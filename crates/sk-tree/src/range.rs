@@ -256,6 +256,27 @@ fn update(id: u32, next: f64, committed: bool, window: &mut Window, cx: &mut App
     changed
 }
 
+/// A cancelled drag puts the value back, with an `input` but no `change` and no haptics.
+fn restore(id: u32, value: f64, window: &mut Window, cx: &mut App) {
+    let changed = tree::with_tree(|t| {
+        if !usable(t, id) || Spec::read(t, id).value(t, id) == value {
+            return false;
+        }
+        let key = t.intern("value");
+        t.set_prop(id, key, Some(value.to_string()));
+        true
+    });
+    if changed {
+        let text = value.to_string();
+        let payload = EventPayload {
+            key: Some(&text),
+            ..Default::default()
+        };
+        crate::render::js_dispatch_app(id, tree::EV_INPUT, &payload, window, cx);
+    }
+    window.refresh();
+}
+
 pub(crate) fn bind_root<E: InteractiveElement>(e: E) -> E {
     e.on_key_down(|ev: &KeyDownEvent, window, cx| {
         if windows::here(window, |w| w.key_prevented) {
@@ -413,7 +434,9 @@ pub(crate) fn children(t: &Tree, id: u32, window: &Window) -> AnyElement {
                     }
                     d.remove(&windows::key(window))
                 });
-                if let Some(drag) = drag {
+                if let Some(drag) = drag.filter(|_| window.vn_press_cancelled()) {
+                    restore(drag.id, drag.initial, window, cx);
+                } else if let Some(drag) = drag {
                     move_to(drag, ev.position, window, cx);
                     let current =
                         tree::read_tree(|t| usable(t, id).then(|| Spec::read(t, id).value(t, id)));

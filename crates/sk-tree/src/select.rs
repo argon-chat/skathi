@@ -438,13 +438,17 @@ pub(crate) fn hit_nothing(kind: VnHitKind, window: &mut Window) {
 }
 
 pub(crate) fn covers(window: &Window, p: Point<Pixels>) -> bool {
+    list_scroll_at(window, p).is_some()
+}
+
+/// The scroll of the list open in `window`, when `p` is in it.
+pub(crate) fn list_scroll_at(window: &Window, p: Point<Pixels>) -> Option<ScrollHandle> {
     let k = windows::key(window);
     OPEN.with(|o| {
         o.borrow()
             .as_ref()
-            .filter(|o| o.window == k)
-            .and_then(|o| o.bounds)
-            .is_some_and(|b| b.contains(&p))
+            .filter(|o| o.window == k && o.bounds.is_some_and(|b| b.contains(&p)))
+            .map(|o| o.scroll.clone())
     })
 }
 

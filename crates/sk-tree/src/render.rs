@@ -5712,6 +5712,12 @@ fn build_iframe<V: 'static>(
                 );
             });
         }
+        // A press a touch gesture took over is released over nothing: the document still hears it end.
+        d = d.on_mouse_up_out(MouseButton::Left, move |ev, window, _| {
+            if window.vn_press_cancelled() {
+                crate::iframe::release_pressed(id, 0, at(ev.position, window));
+            }
+        });
     }
     if let Some(style) = crate::iframe::cursor(id) {
         d = d.cursor(style);

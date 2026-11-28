@@ -4988,9 +4988,13 @@ fn touch_action(
     if single_ident_is(value, "inherit") {
         return Some(LayoutValue::Inherit);
     }
-    // `revert` is not modelled: it resets, as `initial` does.
-    if is_css_wide_keyword(value) {
+    if single_ident_is(value, "initial") || single_ident_is(value, "unset") {
         return Some(LayoutValue::Value(TouchAction::AUTO));
+    }
+    // `revert` and `revert-layer` are not modelled: dropping the declaration keeps the value from
+    // earlier rules, the user agent's in the usual case.
+    if is_css_wide_keyword(value) {
+        return None;
     }
     let mut words = Vec::new();
     for t in value.0.iter() {
@@ -10755,8 +10759,11 @@ mod scrollbar_tests {
             Some(Value(TouchAction::PAN_LEFT.or(TouchAction::PAN_DOWN)))
         );
         assert_eq!(of("inherit"), Some(Inherit));
-        for reset in ["initial", "unset", "revert", "revert-layer"] {
+        for reset in ["initial", "unset"] {
             assert_eq!(of(reset), Some(Value(TouchAction::AUTO)), "{reset}");
+        }
+        for kept in ["revert", "revert-layer"] {
+            assert_eq!(of(kept), None, "{kept}");
         }
         for bad in [
             "none pan-x",

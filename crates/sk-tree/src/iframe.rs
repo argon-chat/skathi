@@ -138,6 +138,8 @@ struct Live {
     answered: bool,
     placed: Option<Placement>,
     cursor: gpui::CursorStyle,
+    /// The DOM buttons it saw go down and not yet up, one bit each.
+    pressed: u8,
 }
 
 /// How many documents may be open at once in the process.
@@ -344,6 +346,7 @@ fn show(
                                 answered: false,
                                 placed: None,
                                 cursor: gpui::CursorStyle::Arrow,
+                                pressed: 0,
                             },
                         )
                     });
@@ -542,6 +545,11 @@ pub(crate) fn pointer(
         if let Some(live) = f.borrow_mut().get_mut(&id) {
             // Not painted: there is no box to be relative to.
             let Some(place) = live.placed else { return };
+            match kind {
+                PointerKind::Down(b) => live.pressed |= 1 << b,
+                PointerKind::Up(b) => live.pressed &= !(1 << b),
+                _ => {}
+            }
             let input = PointerInput {
                 kind,
                 x: at.0 - place.bounds[0],
@@ -553,6 +561,19 @@ pub(crate) fn pointer(
             live.frame.pointer(input);
         }
     });
+}
+
+/// The document's press of DOM `button` ends with its release at `at` (the app cancelled the press
+/// over nothing), when it saw that button go down.
+pub(crate) fn release_pressed(id: u32, button: u8, at: (f32, f32)) {
+    let held = FRAMES.with(|f| {
+        f.borrow()
+            .get(&id)
+            .is_some_and(|live| live.pressed & (1 << button) != 0)
+    });
+    if held {
+        pointer(id, PointerKind::Up(button), at, 0, false, false);
+    }
 }
 
 thread_local! {
@@ -766,6 +787,7 @@ mod tests {
                     answered: false,
                     placed: None,
                     cursor: gpui::CursorStyle::Arrow,
+                    pressed: 0,
                 },
             )
         });

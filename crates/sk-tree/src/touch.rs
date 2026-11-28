@@ -138,6 +138,8 @@ pub(crate) struct TouchState {
     span_from: Option<f32>,
     /// Containers whose glide the sequence's first finger stopped.
     caught: Vec<u32>,
+    /// The first finger landed in an open `<select>` list drawn in the window: a pan scrolls it.
+    list: Option<gpui::ScrollHandle>,
 }
 
 /// What a finger lifting leaves for [`contact_ends`] to do.
@@ -166,6 +168,7 @@ impl TouchState {
             anchor,
             origin,
             span_from,
+            list,
             ..
         } = self;
         let a = contacts.iter().find(|c| Some(c.id) == *anchor)?;
@@ -210,9 +213,13 @@ impl TouchState {
                 }
                 let d = along(*axis, a.sample.position - *last);
                 *last = a.sample.position;
-                scroller
-                    .filter(|_| d != 0.0)
-                    .map(|id| Step::Pan(id, *axis, d))
+                if d == 0.0 {
+                    return None;
+                }
+                if list.is_some() {
+                    return Some(Step::PanList(d));
+                }
+                scroller.map(|id| Step::Pan(id, *axis, d))
             }
             Gesture::Pinch { span: last } => {
                 let (now_span, mid) = span(contacts.iter())?;
@@ -655,34 +662,40 @@ fn contact_starts(id: TouchId, first: bool, window: &mut Window, cx: &mut App) {
     }
     let k = windows::key(window);
     let caught = crate::scroll::stop_touch_glides(|s| windows::window_of_node(s) == k);
-    // A finger on a scrollbar drags it, and one in an open picker picks, as the mouse does.
-    let owned = sk_elements::scrollbar::grabbed()
-        || crate::select::covers(window, at)
-        || crate::color_picker::covers(window, at);
+    // A finger on a scrollbar drags it, and one in an open color picker picks, as the mouse does.
+    let owned = sk_elements::scrollbar::grabbed() || crate::color_picker::covers(window, at);
+    let list = crate::select::list_scroll_at(window, at).filter(|_| !owned);
     let now = Instant::now();
     let due = now + window.vn_gesture_tuning().long_press_duration;
-    windows::here(window, |w| {
+    let due = windows::here(window, |w| {
         let t = &mut w.touch;
         if let Some(c) = t.get(id) {
             c.tap &= caught.is_empty();
         }
         t.velocity.clear();
         t.velocity.push(now, at);
-        t.allowed = action;
-        t.scrollers = scrollers;
         t.anchor = Some(id);
         t.origin = at;
         t.span_from = None;
         t.caught = caught;
+        // The list is the host's own: the page's `touch-action` and scroll containers have no say.
+        if list.is_some() {
+            t.allowed = TouchAction::PAN_Y;
+            t.scrollers = Vec::new();
+        } else {
+            t.allowed = action;
+            t.scrollers = scrollers;
+        }
+        let long_press = (list.is_none() && !owned).then_some(due);
+        t.list = list;
         t.gesture = if owned {
             Gesture::Done
         } else {
-            Gesture::Pending {
-                long_press: Some(due),
-            }
+            Gesture::Pending { long_press }
         };
+        long_press
     });
-    if !owned {
+    if let Some(due) = due {
         sk_runtime::frames::wake_at(due);
     }
 }
@@ -732,6 +745,7 @@ fn can_move(id: u32, axis: Axis, delta: f32) -> bool {
 enum Step {
     StartPan(Axis, f32),
     Pan(u32, Axis, f32),
+    PanList(f32),
     StartPinch,
     Pinch(f32, Point<Pixels>),
     LongPress(TouchId),
@@ -754,6 +768,14 @@ fn gesture_frame(window: &mut Window, cx: &mut App) {
         Some(Step::Pan(id, axis, d)) => {
             if let Some(handle) = crate::render::scroll_handle_of(id) {
                 crate::scroll::pan(id, &handle, axis, d);
+            }
+        }
+        Some(Step::PanList(d)) => {
+            if let Some(handle) = windows::here(window, |w| w.touch.list.clone()) {
+                let (mut o, max) = (handle.offset(), handle.max_offset());
+                o.y = (o.y + gpui::px(d)).clamp(-max.y, gpui::px(0.));
+                handle.set_offset(o);
+                window.refresh();
             }
         }
         Some(Step::StartPinch) => start_pinch(window, cx),
@@ -977,6 +999,7 @@ fn sequence_end(window: &mut Window) {
         w.touch.anchor = None;
         w.touch.span_from = None;
         w.touch.scrollers.clear();
+        w.touch.list = None;
         std::mem::take(&mut w.touch.caught)
     });
     for id in caught {
@@ -1776,6 +1799,58 @@ mod tests {
         assert_eq!(s.span_from, Some(80.0));
         move_to(&mut s, 2, p(150.0, 0.0));
         assert!(matches!(s.step(Instant::now()), Some(Step::Pinch(..))));
+    }
+
+    #[test]
+    fn a_pinch_needs_pinch_zoom_and_an_uncancelled_touch() {
+        for (allowed, prevented, pinches) in [
+            (TouchAction::AUTO, false, true),
+            (TouchAction::PAN, false, false),
+            (TouchAction::AUTO, true, false),
+        ] {
+            let mut s = fingers(&[0.0, 100.0]);
+            s.allowed = allowed;
+            s.span_from = Some(100.0);
+            s.get(TouchId(2)).unwrap().prevented = prevented;
+            move_to(&mut s, 2, p(160.0, 0.0));
+            let step = s.step(Instant::now());
+            assert_eq!(
+                matches!(step, Some(Step::StartPinch)),
+                pinches,
+                "{allowed:?} prevented {prevented}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_press_needs_its_time_and_a_lone_finger_that_stayed() {
+        let t0 = Instant::now();
+        let due = t0 + Duration::from_millis(500);
+        let pending = |xs: &[f32]| {
+            let mut s = fingers(xs);
+            s.gesture = Gesture::Pending {
+                long_press: Some(due),
+            };
+            s
+        };
+        let mut s = pending(&[0.0]);
+        assert!(s.step(t0).is_none(), "too early");
+        assert!(matches!(s.step(due), Some(Step::LongPress(TouchId(1)))));
+        assert!(s.step(due).is_none(), "once");
+
+        let mut s = pending(&[0.0]);
+        s.allowed = TouchAction::NONE;
+        move_to(&mut s, 1, p(30.0, 0.0));
+        s.get(TouchId(1)).unwrap().tap = false;
+        assert!(s.step(due).is_none(), "moved past the slop");
+
+        let mut s = pending(&[0.0]);
+        s.begin(&touch(9), at(200.0));
+        assert!(s.step(due).is_none(), "a second finger joined");
+
+        let mut s = pending(&[0.0]);
+        s.get(TouchId(1)).unwrap().prevented = true;
+        assert!(s.step(due).is_none(), "touchstart cancelled");
     }
 
     #[test]
