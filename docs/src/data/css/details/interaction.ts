@@ -144,6 +144,8 @@ const dragging = ref(false);
       "A pan whose direction is not allowed is not started: the finger's pointer events go on.",
       "`<input type=range>` has `touch-action: pan-y` by default, so its thumb follows a finger moving sideways.",
       "`touch-action` decides nothing about a long press: that still fires `contextmenu`.",
+      "`inherit` takes the parent's value; `revert` and `revert-layer` act as `initial` (`auto`), so on a range input they drop its `pan-y` too.",
+      "`getComputedStyle()` reports it in the grammar's order, `pan-x pan-y pinch-zoom` as `manipulation`.",
     ],
   },
   appearance: {

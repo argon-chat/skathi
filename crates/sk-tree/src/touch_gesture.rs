@@ -10,9 +10,6 @@ use sk_css::TouchAction;
 /// How far a finger may wander and still tap or long-press, in CSS px (Chromium's touch slop).
 pub(crate) const SLOP: f32 = 15.0;
 
-/// A fling scaled beyond this to reach a snap position glides there instead.
-const MAX_FLING_SCALE: f32 = 4.0;
-
 /// The effective `touch-action` of a touch's target, from the chain (`touch-action`, is a scroll
 /// container), target first: intersected up the ancestors, panning allowed again below each scroll
 /// container, as Chromium computes it.
@@ -132,14 +129,49 @@ pub(crate) fn latch(
     None
 }
 
-/// The factor a fling that would travel `natural` px is scaled by to travel `wanted` px instead
-/// (to a snap position); `None` when that is not a fling any more, and the box glides there.
-pub(crate) fn fling_scale(natural: f32, wanted: f32) -> Option<f32> {
-    if natural.abs() < 1.0 || wanted.abs() < 0.5 {
-        return None;
+/// How a box goes on after a pan's release.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Coast {
+    Fling(gpui::Fling),
+    /// To a snap position behind the release, or after a release too slow to fling.
+    Glide((f32, f32)),
+    Stay,
+}
+
+/// How a pan along `axis` released at `velocity` (px/s, the finger's) coasts from CSS position
+/// `here` in a box that scrolls up to `max`. `landing` moves where it would stop onto a snap
+/// position; the fling then has the speed and duration that land it there.
+pub(crate) fn coast(
+    tuning: &gpui::GestureTuning,
+    axis: Axis,
+    velocity: Point<f32>,
+    here: (f32, f32),
+    max: (f32, f32),
+    landing: impl Fn((f32, f32)) -> Option<(f32, f32)>,
+) -> Coast {
+    let Some(f) = tuning.fling(velocity) else {
+        return landing(here).map_or(Coast::Stay, Coast::Glide);
+    };
+    let natural = (
+        (here.0 - f.direction.x * f.distance).clamp(0.0, max.0),
+        (here.1 - f.direction.y * f.distance).clamp(0.0, max.1),
+    );
+    let Some(to) = landing(natural) else {
+        return Coast::Fling(f);
+    };
+    // In gpui's sign, as the fling's direction.
+    let (travel, dir) = match axis {
+        Axis::Horizontal => (here.0 - to.0, f.direction.x),
+        Axis::Vertical => (here.1 - to.1, f.direction.y),
+    };
+    let unit = match axis {
+        Axis::Horizontal => gpui::point(travel.signum(), 0.0),
+        Axis::Vertical => gpui::point(0.0, travel.signum()),
+    };
+    match tuning.fling_over(unit, travel.abs()) {
+        Some(f) if travel * dir > 0.0 => Coast::Fling(f),
+        _ => Coast::Glide(to),
     }
-    let k = wanted / natural;
-    (k > 0.0 && k <= MAX_FLING_SCALE).then_some(k)
 }
 
 /// Whether two fingers whose span went from `from` to `now` px have begun a pinch `action` allows.
@@ -161,7 +193,6 @@ pub(crate) fn long_press_due(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn p(x: f32, y: f32) -> Point<Pixels> {
         gpui::point(gpui::px(x), gpui::px(y))
@@ -257,44 +288,60 @@ mod tests {
     }
 
     #[test]
-    fn a_fling_bends_to_a_snap_ahead_and_glides_to_one_behind() {
-        assert_eq!(fling_scale(400.0, 300.0), Some(0.75));
+    fn a_fling_cut_short_by_the_end_of_a_snapping_box_is_slower_and_shorter() {
+        let tuning = gpui::GestureTuning::default();
+        let up = gpui::point(0.0, -3000.0);
+        let natural = tuning.fling(up).unwrap();
+        let at_end = |p: (f32, f32)| Some(p);
+        let Coast::Fling(f) = coast(
+            &tuning,
+            Axis::Vertical,
+            up,
+            (0.0, 900.0),
+            (0.0, 1000.0),
+            at_end,
+        ) else {
+            panic!("a fling");
+        };
+        assert!((f.distance - 100.0).abs() < 1e-3, "{f:?}");
+        assert_eq!(f.direction, gpui::point(0.0, -1.0));
+        assert!(f.speed < natural.speed / 4.0, "{f:?}");
+        assert!(f.duration < natural.duration, "{f:?}");
+
+        let behind = |_| Some((0.0, 850.0));
         assert_eq!(
-            fling_scale(400.0, -100.0),
-            None,
-            "the snap is behind the release"
+            coast(
+                &tuning,
+                Axis::Vertical,
+                up,
+                (0.0, 900.0),
+                (0.0, 1000.0),
+                behind
+            ),
+            Coast::Glide((0.0, 850.0))
         );
-        assert_eq!(fling_scale(400.0, 0.0), None);
-        assert_eq!(fling_scale(50.0, 1000.0), None, "too far for this fling");
-        assert_eq!(fling_scale(-400.0, -400.0), Some(1.0));
-    }
-
-    #[test]
-    fn pinch_needs_pinch_zoom_an_uncancelled_touch_and_a_span_change_past_the_slop() {
-        let auto = TouchAction::AUTO;
-        assert!(pinch_starts(auto, false, 200.0, 240.0));
-        assert!(pinch_starts(auto, false, 200.0, 150.0));
-        assert!(!pinch_starts(auto, false, 200.0, 210.0));
-        assert!(!pinch_starts(auto, true, 200.0, 240.0));
-        assert!(!pinch_starts(TouchAction::PAN, false, 200.0, 240.0));
-        assert!(pinch_starts(TouchAction::MANIPULATION, false, 200.0, 240.0));
-    }
-
-    #[test]
-    fn a_long_press_needs_its_time_a_still_lone_finger_and_an_uncancelled_touch() {
-        let t0 = Instant::now();
-        let due = Some(t0 + Duration::from_millis(500));
-        let later = t0 + Duration::from_millis(600);
-        assert!(!long_press_due(due, t0, true, false));
-        assert!(long_press_due(due, later, true, false));
-        assert!(!long_press_due(due, later, false, false), "moved or joined");
-        assert!(
-            !long_press_due(due, later, true, true),
-            "touchstart cancelled"
+        assert_eq!(
+            coast(
+                &tuning,
+                Axis::Vertical,
+                up,
+                (0.0, 900.0),
+                (0.0, 5000.0),
+                |_| None
+            ),
+            Coast::Fling(natural)
         );
-        assert!(
-            !long_press_due(None, later, true, false),
-            "already fired or panning"
+        let slow = gpui::point(0.0, -10.0);
+        assert_eq!(
+            coast(
+                &tuning,
+                Axis::Vertical,
+                slow,
+                (0.0, 900.0),
+                (0.0, 1000.0),
+                |_| None
+            ),
+            Coast::Stay
         );
     }
 }

@@ -62,8 +62,10 @@ struct Glide {
     duration: Duration,
     /// The offset the glide last wrote: anything else means something else scrolled the box.
     last: Point<Pixels>,
-    /// A touch fling's curve, scaled to land on `to`; `None` is the programmatic curve.
-    fling: Option<(gpui::Fling, f32)>,
+    /// A touch fling's curve, landing on `to`; `None` is the programmatic curve.
+    fling: Option<gpui::Fling>,
+    /// A touch started it (a fling, a snap settle after a pan): the next touch stops it.
+    touch: bool,
 }
 
 impl Glide {
@@ -76,16 +78,17 @@ impl Glide {
             duration: glide_duration(distance),
             last: from,
             fling: None,
+            touch: false,
         }
     }
 
     fn at(&self, now: Instant) -> (Point<Pixels>, bool) {
         let elapsed = now.saturating_duration_since(self.start);
-        if let Some((fling, scale)) = self.fling {
+        if let Some(fling) = self.fling {
             if elapsed >= self.duration {
                 return (self.to, true);
             }
-            let d = fling.distance_at(elapsed) * scale;
+            let d = fling.distance_at(elapsed);
             return (
                 Point {
                     x: self.from.x + px(fling.direction.x * d),
@@ -313,6 +316,16 @@ pub(crate) fn glide_to(id: u32, handle: &ScrollHandle, to: (f32, f32)) {
     apply(id, handle, want, false, true);
 }
 
+/// [`glide_to`] for a touch's snap settle, which the next touch stops.
+pub(crate) fn settle_to(id: u32, handle: &ScrollHandle, to: (f32, f32)) {
+    glide_to(id, handle, to);
+    GLIDES.with(|g| {
+        if let Some(glide) = g.borrow_mut().get_mut(&id) {
+            glide.touch = true;
+        }
+    });
+}
+
 /// A re-snap's move to CSS position `to`, at once.
 pub(crate) fn jump_to(id: u32, handle: &ScrollHandle, to: (f32, f32)) {
     let want = Point {
@@ -339,10 +352,10 @@ pub(crate) fn pan(id: u32, handle: &ScrollHandle, axis: gpui::Axis, delta: f32) 
     }
 }
 
-/// Coasts `id` along `fling`, its distance scaled by `scale` (1 for the fling's own end).
-pub(crate) fn fling(id: u32, handle: &ScrollHandle, fling: gpui::Fling, scale: f32) {
+/// Coasts `id` along `fling`.
+pub(crate) fn fling(id: u32, handle: &ScrollHandle, fling: gpui::Fling) {
     let from = handle.offset();
-    let d = fling.distance * scale;
+    let d = fling.distance;
     let to = Point {
         x: from.x + px(fling.direction.x * d),
         y: from.y + px(fling.direction.y * d),
@@ -356,23 +369,31 @@ pub(crate) fn fling(id: u32, handle: &ScrollHandle, fling: gpui::Fling, scale: f
                 start: Instant::now(),
                 duration: fling.duration,
                 last: from,
-                fling: Some((fling, scale)),
+                fling: Some(fling),
+                touch: true,
             },
         )
     });
 }
 
-/// Stops the glides of the boxes in `ids`, as a finger touching down does; true when one moved.
-pub(crate) fn stop_glides(ids: impl IntoIterator<Item = u32>) -> bool {
+/// Stops `id`'s glide, whatever started it: a finger took the box.
+pub(crate) fn stop_glide(id: u32) {
+    GLIDES.with(|g| g.borrow_mut().remove(&id));
+}
+
+/// Stops the glides a touch started (flings, snap settles) in the boxes `mine` accepts, as a
+/// finger touching down does; the boxes they moved.
+pub(crate) fn stop_touch_glides(mine: impl Fn(u32) -> bool) -> Vec<u32> {
     GLIDES.with(|g| {
         let mut g = g.borrow_mut();
-        if g.is_empty() {
-            return false;
-        }
-        let mut stopped = false;
-        for id in ids {
-            stopped |= g.remove(&id).is_some();
-        }
+        let mut stopped = Vec::new();
+        g.retain(|&id, glide| {
+            let stop = glide.touch && mine(id);
+            if stop {
+                stopped.push(id);
+            }
+            !stop
+        });
         stopped
     })
 }
@@ -759,19 +780,19 @@ mod tests {
     }
 
     #[test]
-    fn a_scaled_fling_decelerates_onto_its_landing_and_a_touch_stops_it() {
+    fn a_fling_decelerates_onto_its_landing_and_only_touch_glides_stop_for_a_touch() {
         let tuning = gpui::GestureTuning::default();
         let fling = tuning
-            .fling(gpui::point(0.0, -2000.0))
-            .expect("fast enough");
+            .fling_over(gpui::point(0.0, -1.0), 300.0)
+            .expect("a distance");
         let handle = ScrollHandle::new();
-        super::fling(7, &handle, fling, 0.5);
+        super::fling(7, &handle, fling);
         let (start, duration, to) = GLIDES.with(|g| {
             let g = g.borrow();
             let glide = g.get(&7).expect("flinging");
             (glide.start, glide.duration, glide.to)
         });
-        assert_eq!(to.y, px(-fling.distance * 0.5));
+        assert_eq!(to.y, px(-300.0));
         let at = |t: Duration| {
             GLIDES
                 .with(|g| g.borrow().get(&7).map(|glide| glide.at(start + t)))
@@ -788,9 +809,18 @@ mod tests {
             (last, step) = (p.y, moved);
         }
         assert_eq!(at(duration), (to, true));
-        assert!(stop_glides([3, 7]));
+        let programmatic = Point {
+            x: px(0.),
+            y: px(-50.),
+        };
+        GLIDES.with(|g| {
+            g.borrow_mut()
+                .insert(8, Glide::new(Point::default(), programmatic))
+        });
+        assert_eq!(stop_touch_glides(|id| id != 9), [7]);
         assert!(glide_target(7).is_none());
-        assert!(!stop_glides([7]));
+        assert_eq!(glide_target(8), Some(programmatic), "scrollTo glides on");
+        stop_glide(8);
     }
 
     #[test]

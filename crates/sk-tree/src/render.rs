@@ -4061,8 +4061,13 @@ fn begin_press_focus(window: &mut Window, cx: &mut App) {
 }
 
 fn cancel_press_focus(window: &mut Window) {
-    windows::here(window, |w| w.press_focus.cancelled = true);
+    drop_press_focus(window);
     window.prevent_default();
+}
+
+/// The press under way moves no focus when its dispatch is over.
+pub(crate) fn drop_press_focus(window: &Window) {
+    windows::here(window, |w| w.press_focus.cancelled = true);
 }
 
 /// A mouse-down's default action once its dispatch is over: the `mousedown`'s microtask checkpoint,

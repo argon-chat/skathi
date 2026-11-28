@@ -194,6 +194,7 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "opacity",
     "z-index",
     "pointer-events",
+    "touch-action",
     "transform",
     "transform-origin",
     "zoom",
@@ -575,6 +576,7 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
         }
         .into(),
         "dynamic-range-limit" => crate::inherit::dynamic_range_limit_in(t, id).to_css(),
+        "touch-action" => crate::inherit::layout_value(t, id, false, |x| x.touch_action).to_css(),
         "field-sizing" => crate::inherit::layout_value(t, id, false, |x| x.field_sizing)
             .as_str()
             .into(),
@@ -972,6 +974,35 @@ mod tests {
         ] {
             assert!(!prop(inner, name).is_empty(), "{name}");
         }
+    }
+
+    #[test]
+    fn computed_touch_action_is_canonical_and_inherits_only_when_asked() {
+        let (outer, inherits, plain, both) = tree::with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let outer = t.create_element(div);
+            t.insert(outer, root, 0);
+            t.set_class(outer, "outer");
+            let inherits = t.create_element(div);
+            t.insert(inherits, outer, 0);
+            t.set_class(inherits, "inherits");
+            let plain = t.create_element(div);
+            t.insert(plain, outer, 1);
+            let both = t.create_element(div);
+            t.insert(both, root, 1);
+            t.set_class(both, "both");
+            (outer, inherits, plain, both)
+        });
+        tree::set_engine(sk_css::Engine::compile(
+            ".outer { touch-action: pinch-zoom pan-y pan-left } .inherits { touch-action: inherit } \
+             .both { touch-action: pan-y pinch-zoom pan-x }",
+        ));
+        tree::restyle_all();
+        assert_eq!(prop(outer, "touch-action"), "pan-left pan-y pinch-zoom");
+        assert_eq!(prop(inherits, "touch-action"), "pan-left pan-y pinch-zoom");
+        assert_eq!(prop(plain, "touch-action"), "auto", "not inherited");
+        assert_eq!(prop(both, "touch-action"), "manipulation");
     }
 
     #[test]

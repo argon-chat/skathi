@@ -206,7 +206,7 @@ pub struct Extras {
     pub scrollbar_color: Option<(gpui::Hsla, gpui::Hsla)>,
     pub overscroll_x: Option<OverscrollBehavior>,
     pub overscroll_y: Option<OverscrollBehavior>,
-    pub touch_action: Option<TouchAction>,
+    pub touch_action: Option<crate::LayoutValue<TouchAction>>,
     /// `contain` includes paint containment: the box clips its content as `overflow: clip` does.
     pub contain_paint: Option<bool>,
     /// The axes `contain` size-contains ([`Extras::CONTAIN_WIDTH`], [`Extras::CONTAIN_HEIGHT`]).
@@ -400,6 +400,37 @@ impl TouchAction {
             out = out.or(bits);
         }
         Some(out)
+    }
+
+    /// The computed value as `getComputedStyle` writes it, in the grammar's order.
+    pub fn to_css(self) -> String {
+        match self {
+            Self::AUTO => return "auto".into(),
+            Self::NONE => return "none".into(),
+            Self::MANIPULATION => return "manipulation".into(),
+            _ => {}
+        }
+        let x = match (
+            self.contains(Self::PAN_LEFT),
+            self.contains(Self::PAN_RIGHT),
+        ) {
+            (true, true) => Some("pan-x"),
+            (true, false) => Some("pan-left"),
+            (false, true) => Some("pan-right"),
+            _ => None,
+        };
+        let y = match (self.contains(Self::PAN_UP), self.contains(Self::PAN_DOWN)) {
+            (true, true) => Some("pan-y"),
+            (true, false) => Some("pan-up"),
+            (false, true) => Some("pan-down"),
+            _ => None,
+        };
+        let zoom = self.contains(Self::PINCH_ZOOM).then_some("pinch-zoom");
+        [x, y, zoom]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -4951,13 +4982,15 @@ fn overscroll(
 fn touch_action(
     value: &lightningcss::properties::custom::TokenList,
     diagnostics: &mut Vec<String>,
-) -> Option<TouchAction> {
+) -> Option<crate::LayoutValue<TouchAction>> {
+    use crate::LayoutValue;
     use lightningcss::properties::custom::{Token, TokenOrValue};
-    if single_ident_is(value, "initial") || single_ident_is(value, "unset") {
-        return Some(TouchAction::AUTO);
+    if single_ident_is(value, "inherit") {
+        return Some(LayoutValue::Inherit);
     }
+    // `revert` is not modelled: it resets, as `initial` does.
     if is_css_wide_keyword(value) {
-        return None;
+        return Some(LayoutValue::Value(TouchAction::AUTO));
     }
     let mut words = Vec::new();
     for t in value.0.iter() {
@@ -4980,7 +5013,7 @@ fn touch_action(
                 .to_string(),
         );
     }
-    parsed
+    parsed.map(LayoutValue::Value)
 }
 
 fn window_control(
@@ -10708,19 +10741,23 @@ mod scrollbar_tests {
 
     #[test]
     fn touch_action_takes_the_spec_combinations_only() {
+        use crate::LayoutValue::{Inherit, Value};
         let of = |v: &str| extras_of(&format!("touch-action: {v}")).touch_action;
-        assert_eq!(of("auto"), Some(TouchAction::AUTO));
-        assert_eq!(of("none"), Some(TouchAction::NONE));
-        assert_eq!(of("manipulation"), Some(TouchAction::MANIPULATION));
+        assert_eq!(of("auto"), Some(Value(TouchAction::AUTO)));
+        assert_eq!(of("none"), Some(Value(TouchAction::NONE)));
+        assert_eq!(of("manipulation"), Some(Value(TouchAction::MANIPULATION)));
         assert_eq!(
             of("pan-y pinch-zoom"),
-            Some(TouchAction::PAN_Y.or(TouchAction::PINCH_ZOOM))
+            Some(Value(TouchAction::PAN_Y.or(TouchAction::PINCH_ZOOM)))
         );
         assert_eq!(
             of("pan-left pan-down"),
-            Some(TouchAction::PAN_LEFT.or(TouchAction::PAN_DOWN))
+            Some(Value(TouchAction::PAN_LEFT.or(TouchAction::PAN_DOWN)))
         );
-        assert_eq!(of("initial"), Some(TouchAction::AUTO));
+        assert_eq!(of("inherit"), Some(Inherit));
+        for reset in ["initial", "unset", "revert", "revert-layer"] {
+            assert_eq!(of(reset), Some(Value(TouchAction::AUTO)), "{reset}");
+        }
         for bad in [
             "none pan-x",
             "pan-x auto",
@@ -10729,6 +10766,36 @@ mod scrollbar_tests {
             "zoom",
         ] {
             assert_eq!(of(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn touch_action_serialises_every_combination_in_the_grammar_order() {
+        let xs = ["", "pan-x", "pan-left", "pan-right"];
+        let ys = ["", "pan-y", "pan-up", "pan-down"];
+        for x in xs {
+            for y in ys {
+                for zoom in ["", "pinch-zoom"] {
+                    let words: Vec<&str> =
+                        [zoom, y, x].into_iter().filter(|w| !w.is_empty()).collect();
+                    let Some(v) = TouchAction::parse(words.iter().copied()) else {
+                        assert!(words.is_empty());
+                        continue;
+                    };
+                    let canonical: Vec<&str> =
+                        [x, y, zoom].into_iter().filter(|w| !w.is_empty()).collect();
+                    let expected = if v == TouchAction::MANIPULATION {
+                        "manipulation".to_string()
+                    } else {
+                        canonical.join(" ")
+                    };
+                    assert_eq!(v.to_css(), expected, "{words:?}");
+                    assert_eq!(TouchAction::parse(v.to_css().split(' ')), Some(v));
+                }
+            }
+        }
+        for keyword in ["auto", "none", "manipulation"] {
+            assert_eq!(TouchAction::parse([keyword]).unwrap().to_css(), keyword);
         }
     }
 

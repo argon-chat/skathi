@@ -375,7 +375,10 @@ impl Element for TextElement {
         // Selection drags must work outside the element's hitbox, so the listeners live on the window.
         let state = self.state.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble && event.pressed_button == Some(MouseButton::Left) {
+            if phase == DispatchPhase::Bubble
+                && event.pressed_button == Some(MouseButton::Left)
+                && !window.vn_touch_mouse()
+            {
                 state.update(cx, |state, cx| state.on_mouse_drag(event, window, cx));
             }
         });

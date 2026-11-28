@@ -263,13 +263,14 @@ describe("touch gestures", () => {
         await sleep(8);
       }
       await app.send("touch", { x: 100, y: 250, kind: "end", id: 1 });
+      const lifted = await scrollTop("list");
       await sleep(60);
       await touch("start", 2, 100, 280);
       const caught = await scrollTop("list");
       await sleep(300);
       expect(await scrollTop("list")).toBe(caught);
       await touch("end", 2, 100, 280);
-      expect(caught).toBeGreaterThan(50);
+      expect(caught).toBeGreaterThan(lifted);
       expect(tapPresses(await log())).toEqual([]);
     },
     T,
@@ -329,7 +330,7 @@ describe("touch gestures", () => {
       await touch("end", 2, 380, 380);
       await touch("end", 1, 280, 380);
       const seen = (await log()).filter((l) => /^(gesture|wheel|pointercancel)/.test(l));
-      expect(seen.slice(0, 3)).toEqual(["pointercancel@zoom:A", "pointercancel@zoom:B", "gesturestart@zoom:1"]);
+      expect(seen.slice(0, 3)).toEqual(["pointercancel@zoom:A", "pointercancel@zoom:B", "gesturestart@zoom:one"]);
       expect(seen).toContain("gesturechange@zoom:out");
       expect(seen).toContain("wheel@zoom:ctrl:-1");
       expect(seen.at(-1)).toBe("gestureend@zoom:out");

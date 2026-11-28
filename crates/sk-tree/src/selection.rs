@@ -1307,15 +1307,28 @@ pub(crate) fn paint_listeners(window: &mut Window) {
         return;
     }
     window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
-        if phase == DispatchPhase::Capture {
+        // A finger dragging pans; it does not select, as in Chrome.
+        if phase == DispatchPhase::Capture && !window.vn_touch_mouse() {
             moved(ev.position, ev.pressed_button, window, cx);
         }
     });
 }
 
 fn on_release(ev: &MouseUpEvent, window: &mut Window, cx: &mut App) {
-    if ev.button == MouseButton::Left && WORK.with(|c| c.get()) {
+    if ev.button != MouseButton::Left || !WORK.with(|c| c.get()) {
+        return;
+    }
+    if window.vn_press_cancelled() {
+        drop_gesture();
+    } else {
         released(ev.position, window, cx);
+    }
+}
+
+/// The press in progress selects nothing more: it was cancelled.
+pub(crate) fn drop_gesture() {
+    if STATE.with(|s| s.borrow().gesture.is_some()) {
+        finish();
     }
 }
 

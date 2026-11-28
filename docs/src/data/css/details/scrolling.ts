@@ -189,7 +189,7 @@ messages.scrollTo({ top: 0, behavior: "instant" });`,
       "A snap area longer than the snapport can be scrolled through freely; the container snaps again past its edges.",
       "With `mandatory`, the container snaps on its first layout too.",
       'A snap glide uses the same curve as `scrollTo({ behavior: "smooth" })`, and the user scrolling again stops it.',
-      "A finger pan snaps when the finger lifts. A fling is aimed at the snap position nearest to where it would have stopped and bends its curve to land there; when that position is behind the fling or much farther, the box glides there instead. A finger touching down stops a fling or a snap glide.",
+      "A finger pan snaps when the finger lifts. A fling is aimed at the snap position nearest to where it would have stopped, the end of the box included, and starts at the speed that coasts exactly there, so a nearer position makes a slower, shorter fling; when that position is behind the fling, the box glides there instead. A finger touching down anywhere in the window stops a fling or a snap glide a touch started; a `scrollTo()` or `scrollIntoView()` glide goes on.",
     ],
   },
   "scroll-snap-align": {

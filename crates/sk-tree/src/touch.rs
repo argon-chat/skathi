@@ -63,7 +63,7 @@ pub(crate) struct Contact {
     prevented: bool,
     /// Its `touchstart` or a `touchmove` was cancelled: no compatibility mouse events or click.
     no_compat: bool,
-    /// Its `touchmove`s may be cancelled; not once a host gesture has taken it over.
+    /// Its `touchstart` and `touchmove`s may be cancelled; not once a host gesture has it.
     moves_cancelable: bool,
     /// A host gesture took it over: its pointer got `pointercancel`, its TouchEvents go on.
     pointer_cancelled: bool,
@@ -89,6 +89,8 @@ enum Gesture {
     Pinch {
         span: f32,
     },
+    /// The page or `touch-action` refused the pan: only a pinch may still begin.
+    NoPan,
     /// Nothing more for this sequence.
     Done,
 }
@@ -128,8 +130,9 @@ pub(crate) struct TouchState {
     allowed: TouchAction,
     /// The scroll containers under the sequence's first finger, innermost first.
     scrollers: Vec<Scroller>,
-    /// The finger a pan follows.
+    /// The finger a pan follows, and where it was when it began to lead.
     anchor: Option<TouchId>,
+    origin: Point<Pixels>,
     velocity: gpui::VelocityTracker,
     /// The first two fingers' distance when the second went down.
     span_from: Option<f32>,
@@ -137,9 +140,148 @@ pub(crate) struct TouchState {
     caught: Vec<u32>,
 }
 
+/// What a finger lifting leaves for [`contact_ends`] to do.
+#[derive(Debug, Default, PartialEq)]
+struct Leaving {
+    /// A pinch it was half of ended, about there.
+    pinch_end: Option<Point<Pixels>>,
+    /// It was the pan's last finger: the box coasts.
+    release_pan: bool,
+    /// After a pinch, the finger left leads: the scroll containers under its target are the pan's.
+    lead: Option<u32>,
+}
+
 impl TouchState {
     pub(crate) fn take_release(&mut self) -> Option<Release> {
         self.release.take()
+    }
+
+    /// The host's gesture, a frame on: after this frame's `touchmove`s, whose `preventDefault()`
+    /// it reads.
+    fn step(&mut self, now: Instant) -> Option<Step> {
+        let TouchState {
+            contacts,
+            gesture,
+            allowed,
+            anchor,
+            origin,
+            span_from,
+            ..
+        } = self;
+        let a = contacts.iter().find(|c| Some(c.id) == *anchor)?;
+        let prevented = contacts.iter().any(page_prevented);
+        let pinch = || {
+            let from = (*span_from)?;
+            let (now_span, _) = span(contacts.iter())?;
+            gesture::pinch_starts(*allowed, prevented, from, now_span).then_some(Step::StartPinch)
+        };
+        match gesture {
+            Gesture::Pending { long_press } => {
+                if let Some(step) = pinch() {
+                    return Some(step);
+                }
+                match gesture::decide_pan(*origin, a.sample.position, page_prevented(a), *allowed) {
+                    gesture::Pan::Wait => {
+                        if gesture::long_press_due(*long_press, now, a.tap, prevented) {
+                            *long_press = None;
+                            return Some(Step::LongPress(a.id));
+                        }
+                        None
+                    }
+                    gesture::Pan::Start(axis) => Some(Step::StartPan(
+                        axis,
+                        along(axis, a.sample.position - *origin),
+                    )),
+                    gesture::Pan::Refuse => {
+                        *gesture = Gesture::NoPan;
+                        None
+                    }
+                }
+            }
+            Gesture::NoPan => pinch(),
+            Gesture::Pan {
+                axis,
+                scroller,
+                last,
+                ..
+            } => {
+                if let Some(step) = pinch() {
+                    return Some(step);
+                }
+                let d = along(*axis, a.sample.position - *last);
+                *last = a.sample.position;
+                scroller
+                    .filter(|_| d != 0.0)
+                    .map(|id| Step::Pan(id, *axis, d))
+            }
+            Gesture::Pinch { span: last } => {
+                let (now_span, mid) = span(contacts.iter())?;
+                if *last <= 0.0 || (now_span - *last).abs() < 0.5 {
+                    return None;
+                }
+                let delta = now_span / *last - 1.0;
+                *last = now_span;
+                Some(Step::Pinch(delta, mid))
+            }
+            Gesture::Idle | Gesture::Done => None,
+        }
+    }
+
+    /// Every finger still delivering pointer events, a host gesture's from now on: no tap, no
+    /// cancelable `touchmove`. The caller sends their `pointercancel`.
+    fn hand_over(&mut self) -> Vec<(TouchId, bool)> {
+        self.contacts
+            .iter_mut()
+            .filter(|c| !c.pointer_cancelled)
+            .map(|c| {
+                c.pointer_cancelled = true;
+                c.tap = false;
+                c.moves_cancelable = false;
+                c.pending = false;
+                (c.id, c.primary)
+            })
+            .collect()
+    }
+
+    /// A finger that went down while the host pans or pinches joins that gesture.
+    fn joins(&self) -> bool {
+        matches!(self.gesture, Gesture::Pan { .. } | Gesture::Pinch { .. })
+    }
+
+    /// Contact `id` is lifting: a pinch it was half of ends and the finger left may pan; a pan or
+    /// a pending gesture it led passes to another finger, or the pan coasts.
+    fn leave(&mut self, id: TouchId, now: Instant) -> Leaving {
+        let mut out = Leaving::default();
+        let pair = self.contacts.iter().take(2).any(|c| c.id == id);
+        if pair && matches!(self.gesture, Gesture::Pinch { .. }) {
+            out.pinch_end = span(self.contacts.iter()).map(|s| s.1);
+            self.gesture = Gesture::Pending { long_press: None };
+        }
+        if pair {
+            self.span_from = span(self.contacts.iter().filter(|c| c.id != id)).map(|s| s.0);
+        }
+        if self.anchor != Some(id) && out.pinch_end.is_none() {
+            return out;
+        }
+        match self.contacts.iter().find(|c| c.id != id) {
+            Some(next) => {
+                let at = next.sample.position;
+                if out.pinch_end.is_some() {
+                    out.lead = Some(if next.target_gone { 0 } else { next.target });
+                }
+                self.anchor = Some(next.id);
+                self.origin = at;
+                self.velocity.clear();
+                self.velocity.push(now, at);
+                match &mut self.gesture {
+                    Gesture::Pan { last, .. } => *last = at,
+                    Gesture::Pending { long_press } => *long_press = None,
+                    _ => {}
+                }
+            }
+            None => out.release_pan = matches!(self.gesture, Gesture::Pan { .. }),
+        }
+        out
     }
 
     /// A new contact: primary when no other is down. A second finger ends the first one's tap.
@@ -329,8 +471,17 @@ pub(crate) fn handle(ev: &TouchEvent, window: &mut Window, cx: &mut App) -> bool
             } else {
                 secondary_down(ev.id, window, cx);
             }
-            contact_starts(ev.id, primary, window);
+            contact_starts(ev.id, primary, window, cx);
             fire(tree::EV_TOUCHSTART, &[ev.id], None, window, cx);
+            let cancelled =
+                windows::here(window, |w| w.touch.get(ev.id).is_some_and(|c| c.prevented));
+            if primary && cancelled {
+                // The press the finger made is not a mouse press after all: no focus move, no
+                // `:active`, no selection.
+                crate::render::drop_press_focus(window);
+                crate::live_state::set_active(window, None);
+                crate::selection::drop_gesture();
+            }
         }
         TouchPhase::Moved => {
             let sample = sample_of(ev);
@@ -428,7 +579,7 @@ fn touch_chain(window: &Window, target: u32) -> (TouchAction, Vec<Scroller>) {
         let mut cur = target;
         while let Some(n) = t.node(cur) {
             let cs = n.computed.as_ref();
-            let own = cs.and_then(|cs| cs.extras.touch_action).unwrap_or_default();
+            let own = cs.and_then(|cs| cs.extras.touch_action);
             // The root is the viewport: its `touch-action` holds for the whole page.
             let scroller = cur == root || crate::render::scroll_handle_of(cur).is_some();
             actions.push((own, scroller && cur != root));
@@ -452,62 +603,93 @@ fn touch_chain(window: &Window, target: u32) -> (TouchAction, Vec<Scroller>) {
             }
             cur = n.parent;
         }
-        (gesture::effective(&actions), scrollers)
+        // `inherit` takes the parent's computed value, the walk's next entry.
+        let mut parent = TouchAction::AUTO;
+        let mut computed: Vec<(TouchAction, bool)> = actions
+            .iter()
+            .rev()
+            .map(|&(own, scroller)| {
+                parent = match own {
+                    Some(sk_css::LayoutValue::Value(v)) => v,
+                    Some(sk_css::LayoutValue::Inherit) => parent,
+                    None => TouchAction::AUTO,
+                };
+                (parent, scroller)
+            })
+            .collect();
+        computed.reverse();
+        (gesture::effective(&computed), scrollers)
     })
 }
 
-/// A finger went down: the first of a sequence stops the glides it lands on (and is no tap then)
-/// and may become a long press or a pan; a second can begin a pinch.
-fn contact_starts(id: TouchId, first: bool, window: &mut Window) {
-    let Some(target) = windows::here(window, |w| w.touch.get(id).map(|c| c.target)) else {
+/// A finger went down: the first of a sequence stops the flings in the window (and is no tap then)
+/// and may become a long press or a pan, unless it took a scrollbar or an open picker; a second can
+/// begin a pinch; one landing during a pan or a pinch joins it.
+fn contact_starts(id: TouchId, first: bool, window: &mut Window, cx: &mut App) {
+    let Some((target, at)) = windows::here(window, |w| {
+        w.touch.get(id).map(|c| (c.target, c.sample.position))
+    }) else {
         return;
     };
     let (action, scrollers) = touch_chain(window, target);
     if !first {
-        windows::here(window, |w| {
+        let joins = windows::here(window, |w| {
             let t = &mut w.touch;
             t.allowed = t.allowed.and(action);
             if let Gesture::Pending { long_press } = &mut t.gesture {
                 *long_press = None;
             }
             if t.contacts.len() == 2 {
-                t.span_from = span(&t.contacts).map(|s| s.0);
+                t.span_from = span(t.contacts.iter()).map(|s| s.0);
             }
+            let joins = t.joins();
+            if let Some(c) = t.get(id).filter(|_| joins) {
+                c.moves_cancelable = false;
+            }
+            joins
         });
+        if joins {
+            take_over(window, cx);
+        }
         return;
     }
-    let caught: Vec<u32> = scrollers
-        .iter()
-        .map(|s| s.id)
-        .filter(|&s| crate::scroll::stop_glides([s]))
-        .collect();
+    let k = windows::key(window);
+    let caught = crate::scroll::stop_touch_glides(|s| windows::window_of_node(s) == k);
+    // A finger on a scrollbar drags it, and one in an open picker picks, as the mouse does.
+    let owned = sk_elements::scrollbar::grabbed()
+        || crate::select::covers(window, at)
+        || crate::color_picker::covers(window, at);
     let now = Instant::now();
     let due = now + window.vn_gesture_tuning().long_press_duration;
     windows::here(window, |w| {
         let t = &mut w.touch;
-        let at = t.get(id).map(|c| {
+        if let Some(c) = t.get(id) {
             c.tap &= caught.is_empty();
-            c.sample.position
-        });
-        t.velocity.clear();
-        if let Some(at) = at {
-            t.velocity.push(now, at);
         }
+        t.velocity.clear();
+        t.velocity.push(now, at);
         t.allowed = action;
         t.scrollers = scrollers;
         t.anchor = Some(id);
+        t.origin = at;
         t.span_from = None;
         t.caught = caught;
-        t.gesture = Gesture::Pending {
-            long_press: Some(due),
+        t.gesture = if owned {
+            Gesture::Done
+        } else {
+            Gesture::Pending {
+                long_press: Some(due),
+            }
         };
     });
-    sk_runtime::frames::wake_at(due);
+    if !owned {
+        sk_runtime::frames::wake_at(due);
+    }
 }
 
 /// The first two fingers' distance and midpoint.
-fn span(contacts: &[Contact]) -> Option<(f32, Point<Pixels>)> {
-    let [a, b, ..] = contacts else { return None };
+fn span<'a>(mut contacts: impl Iterator<Item = &'a Contact>) -> Option<(f32, Point<Pixels>)> {
+    let (a, b) = (contacts.next()?, contacts.next()?);
     let (p, q) = (a.sample.position, b.sample.position);
     let (dx, dy) = (f32::from(q.x - p.x), f32::from(q.y - p.y));
     let mid = Point {
@@ -555,79 +737,18 @@ enum Step {
     LongPress(TouchId),
 }
 
-/// The host's gesture, a frame on: after this frame's `touchmove`s, whose `preventDefault()` it
-/// reads.
 fn gesture_frame(window: &mut Window, cx: &mut App) {
-    let now = Instant::now();
-    let step = windows::here(window, |w| {
-        let TouchState {
-            contacts,
-            gesture,
-            allowed,
-            anchor,
-            span_from,
-            ..
-        } = &mut w.touch;
-        let a = contacts.iter().find(|c| Some(c.id) == *anchor)?;
-        let prevented = contacts.iter().any(page_prevented);
-        let pinch = || {
-            let from = (*span_from)?;
-            let (now_span, _) = span(contacts)?;
-            gesture::pinch_starts(*allowed, prevented, from, now_span).then_some(Step::StartPinch)
+    let (step, due) = windows::here(window, |w| {
+        let step = w.touch.step(Instant::now());
+        let due = match w.touch.gesture {
+            Gesture::Pending { long_press } => long_press,
+            _ => None,
         };
-        match gesture {
-            Gesture::Pending { long_press } => {
-                if let Some(step) = pinch() {
-                    return Some(step);
-                }
-                match gesture::decide_pan(a.start, a.sample.position, page_prevented(a), *allowed) {
-                    gesture::Pan::Wait => {
-                        if gesture::long_press_due(*long_press, now, a.tap, prevented) {
-                            *long_press = None;
-                            return Some(Step::LongPress(a.id));
-                        }
-                        if let Some(due) = *long_press {
-                            sk_runtime::frames::wake_at(due);
-                        }
-                        None
-                    }
-                    gesture::Pan::Start(axis) => Some(Step::StartPan(
-                        axis,
-                        along(axis, a.sample.position - a.start),
-                    )),
-                    gesture::Pan::Refuse => {
-                        *gesture = Gesture::Done;
-                        None
-                    }
-                }
-            }
-            Gesture::Pan {
-                axis,
-                scroller,
-                last,
-                ..
-            } => {
-                if let Some(step) = pinch() {
-                    return Some(step);
-                }
-                let d = along(*axis, a.sample.position - *last);
-                *last = a.sample.position;
-                scroller
-                    .filter(|_| d != 0.0)
-                    .map(|id| Step::Pan(id, *axis, d))
-            }
-            Gesture::Pinch { span: last } => {
-                let (now_span, mid) = span(contacts)?;
-                if *last <= 0.0 || (now_span - *last).abs() < 0.5 {
-                    return None;
-                }
-                let delta = now_span / *last - 1.0;
-                *last = now_span;
-                Some(Step::Pinch(delta, mid))
-            }
-            Gesture::Idle | Gesture::Done => None,
-        }
+        (step, due)
     });
+    if let Some(due) = due {
+        sk_runtime::frames::wake_at(due);
+    }
     match step {
         Some(Step::StartPan(axis, delta)) => start_pan(axis, delta, window, cx),
         Some(Step::Pan(id, axis, d)) => {
@@ -660,7 +781,7 @@ fn start_pan(axis: Axis, delta: f32, window: &mut Window, cx: &mut App) {
         .and_then(crate::render::scroll_handle_of)
         .map_or((0.0, 0.0), |h| css(&h));
     if let Some(id) = scroller {
-        crate::scroll::stop_glides([id]);
+        crate::scroll::stop_glide(id);
         crate::snap::hold(id, true);
     }
     windows::here(window, |w| {
@@ -704,30 +825,20 @@ fn release_pan(fling: bool, window: &mut Window) {
     let Some(handle) = crate::render::scroll_handle_of(id) else {
         return;
     };
-    let fling = fling.then(|| window.vn_gesture_tuning().fling(v)).flatten();
-    let here = css(&handle);
-    let Some(f) = fling else {
-        if let Some(to) = crate::snap::touch_landing(id, &handle, from, here) {
-            crate::scroll::glide_to(id, &handle, to);
-        }
-        return;
-    };
+    let velocity = if fling { v } else { Default::default() };
     let max = handle.max_offset();
-    let natural = (
-        (here.0 - f.direction.x * f.distance).clamp(0.0, f32::from(max.x)),
-        (here.1 - f.direction.y * f.distance).clamp(0.0, f32::from(max.y)),
+    let coast = gesture::coast(
+        &window.vn_gesture_tuning(),
+        axis,
+        velocity,
+        css(&handle),
+        (f32::from(max.x), f32::from(max.y)),
+        |at| crate::snap::touch_landing(id, &handle, from, at),
     );
-    let Some(to) = crate::snap::touch_landing(id, &handle, from, natural) else {
-        crate::scroll::fling(id, &handle, f, 1.0);
-        return;
-    };
-    let (dir, wanted) = match axis {
-        Axis::Horizontal => (f.direction.x, here.0 - to.0),
-        Axis::Vertical => (f.direction.y, here.1 - to.1),
-    };
-    match gesture::fling_scale(dir * f.distance, wanted) {
-        Some(k) => crate::scroll::fling(id, &handle, f, k),
-        None => crate::scroll::glide_to(id, &handle, to),
+    match coast {
+        gesture::Coast::Fling(f) => crate::scroll::fling(id, &handle, f),
+        gesture::Coast::Glide(to) => crate::scroll::settle_to(id, &handle, to),
+        gesture::Coast::Stay => {}
     }
 }
 
@@ -738,7 +849,7 @@ fn start_pinch(window: &mut Window, cx: &mut App) {
     }
     take_over(window, cx);
     let Some((from, (now, mid))) = windows::here(window, |w| {
-        Some((w.touch.span_from?, span(&w.touch.contacts)?))
+        Some((w.touch.span_from?, span(w.touch.contacts.iter())?))
     }) else {
         return;
     };
@@ -748,7 +859,8 @@ fn start_pinch(window: &mut Window, cx: &mut App) {
     pinch(TouchPhase::Moved, now / from - 1.0, mid, window, cx);
 }
 
-/// A step of a two-finger pinch, delivered as the trackpad's: `GestureEvent`s and Ctrl+wheel.
+/// A step of a two-finger pinch, delivered as the trackpad's: `GestureEvent`s and Ctrl+wheel. The
+/// mouse stays where it was: the fingers are not it.
 fn pinch(phase: TouchPhase, delta: f32, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
     let event = PinchEvent {
         position: at,
@@ -756,7 +868,7 @@ fn pinch(phase: TouchPhase, delta: f32, at: Point<Pixels>, window: &mut Window, 
         modifiers: window.modifiers(),
         phase,
     };
-    window.dispatch_event(PlatformInput::Pinch(event), cx);
+    window.vn_dispatch_off_pointer(PlatformInput::Pinch(event), cx);
 }
 
 /// A finger held still long enough: `contextmenu` where it is, as a right click's, and no click
@@ -788,14 +900,7 @@ fn long_press(id: TouchId, window: &mut Window, cx: &mut App) {
 /// Every finger still delivering pointer events gets `pointercancel`: a host gesture has the
 /// sequence now. Their TouchEvents go on, no longer cancelable.
 fn take_over(window: &mut Window, cx: &mut App) {
-    let live: Vec<(TouchId, bool)> = windows::here(window, |w| {
-        w.touch
-            .contacts
-            .iter()
-            .filter(|c| !c.pointer_cancelled)
-            .map(|c| (c.id, c.primary))
-            .collect()
-    });
+    let live = windows::here(window, |w| w.touch.hand_over());
     for (id, primary) in live {
         if primary {
             cancel_primary_pointer(id, window, cx);
@@ -807,18 +912,14 @@ fn take_over(window: &mut Window, cx: &mut App) {
         }
         windows::here(window, |w| {
             if let Some(c) = w.touch.get(id) {
-                c.pointer_cancelled = true;
-                c.tap = false;
-                c.moves_cancelable = false;
-                c.pending = false;
                 c.capture = None;
             }
         });
     }
 }
 
-/// The primary finger's pointer is cancelled while the finger stays down: gpui's press ends
-/// unclicked, then `pointercancel`, `pointerout` and `pointerleave`.
+/// The primary finger's pointer is cancelled while the finger stays down: gpui's press ends,
+/// released over nothing, then `pointercancel`, `pointerout` and `pointerleave`.
 fn cancel_primary_pointer(id: TouchId, window: &mut Window, cx: &mut App) {
     let Some(c) = windows::here(window, |w| w.touch.get(id).cloned()) else {
         return;
@@ -830,13 +931,8 @@ fn cancel_primary_pointer(id: TouchId, window: &mut Window, cx: &mut App) {
         w.touch.release = Some(Release::Cancel);
     });
     crate::render::cancel_touch(window, cx, position);
-    synthesize(window, cx, |modifiers| {
-        PlatformInput::MouseUp(MouseUpEvent {
-            button: MouseButton::Left,
-            position,
-            modifiers,
-            click_count: c.taps,
-        })
+    as_finger(window, cx, |window, cx| {
+        window.vn_cancel_press(position, c.taps, cx);
     });
     synthesize(window, cx, |modifiers| {
         PlatformInput::MouseExited(MouseExitEvent {
@@ -853,49 +949,21 @@ fn cancel_primary_pointer(id: TouchId, window: &mut Window, cx: &mut App) {
 /// Contact `id` is ending: a pan it led coasts on or passes to another finger, a pinch it was
 /// half of ends.
 fn contact_ends(id: TouchId, cancelled: bool, window: &mut Window, cx: &mut App) {
-    let (anchor, others, pinching, panning) = windows::here(window, |w| {
-        let t = &w.touch;
-        let other = t
-            .contacts
-            .iter()
-            .find(|c| c.id != id)
-            .map(|c| (c.id, c.sample.position));
-        (
-            t.anchor == Some(id),
-            other,
-            matches!(t.gesture, Gesture::Pinch { .. }),
-            matches!(t.gesture, Gesture::Pan { .. }),
-        )
-    });
-    if pinching {
-        let mid = windows::here(window, |w| span(&w.touch.contacts)).map(|s| s.1);
-        windows::here(window, |w| w.touch.gesture = Gesture::Done);
+    let leaving = windows::here(window, |w| w.touch.leave(id, Instant::now()));
+    if let Some(at) = leaving.pinch_end {
         let phase = if cancelled {
             TouchPhase::Cancelled
         } else {
             TouchPhase::Ended
         };
-        let at = mid.unwrap_or_default();
         pinch(phase, 0.0, at, window, cx);
     }
-    windows::here(window, |w| w.touch.span_from = None);
-    if !anchor {
-        return;
+    if let Some(target) = leaving.lead {
+        let (_, scrollers) = touch_chain(window, target);
+        windows::here(window, |w| w.touch.scrollers = scrollers);
     }
-    match others {
-        Some((next, at)) => windows::here(window, |w| {
-            let t = &mut w.touch;
-            t.anchor = Some(next);
-            t.velocity.clear();
-            t.velocity.push(Instant::now(), at);
-            match &mut t.gesture {
-                Gesture::Pan { last, .. } => *last = at,
-                g @ Gesture::Pending { .. } => *g = Gesture::Done,
-                _ => {}
-            }
-        }),
-        None if panning => release_pan(!cancelled, window),
-        None => {}
+    if leaving.release_pan {
+        release_pan(!cancelled, window);
     }
 }
 
@@ -915,7 +983,7 @@ fn sequence_end(window: &mut Window) {
         if let Some(handle) = crate::render::scroll_handle_of(id) {
             let here = css(&handle);
             if let Some(to) = crate::snap::touch_landing(id, &handle, here, here) {
-                crate::scroll::glide_to(id, &handle, to);
+                crate::scroll::settle_to(id, &handle, to);
             }
         }
     }
@@ -968,6 +1036,7 @@ fn primary_down(
             c.target = target;
         }
     });
+    sk_elements::scrollbar::forget_grab();
     synthesize(window, cx, |modifiers| {
         PlatformInput::MouseDown(MouseDownEvent {
             button: MouseButton::Left,
@@ -1019,16 +1088,20 @@ fn primary_end(id: TouchId, cancelled: bool, window: &mut Window, cx: &mut App) 
     });
     if cancelled {
         crate::render::cancel_touch(window, cx, position);
+        // gpui's press ends all the same; the wave it opens fires nothing.
+        as_finger(window, cx, |window, cx| {
+            window.vn_cancel_press(position, contact.taps, cx);
+        });
+    } else {
+        synthesize(window, cx, |modifiers| {
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers,
+                click_count: contact.taps,
+            })
+        });
     }
-    // Sent even when cancelled, so gpui ends its press; the wave it opens fires nothing then.
-    synthesize(window, cx, |modifiers| {
-        PlatformInput::MouseUp(MouseUpEvent {
-            button: MouseButton::Left,
-            position,
-            modifiers,
-            click_count: contact.taps,
-        })
-    });
     synthesize(window, cx, |modifiers| {
         PlatformInput::MouseExited(MouseExitEvent {
             position,
@@ -1110,8 +1183,17 @@ fn synthesize(
     input: impl FnOnce(gpui::Modifiers) -> PlatformInput,
 ) {
     let input = input(window.modifiers());
+    as_finger(window, cx, |window, cx| {
+        window.dispatch_event(input, cx);
+    });
+}
+
+/// Runs `f`, whose mouse events stand for the primary contact.
+fn as_finger(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut Window, &mut App)) {
     windows::here(window, |w| w.touch.synthesizing = true);
-    window.dispatch_event(input, cx);
+    window.set_vn_touch_mouse(true);
+    f(window, cx);
+    window.set_vn_touch_mouse(false);
     windows::here(window, |w| w.touch.synthesizing = false);
 }
 
@@ -1291,6 +1373,13 @@ pub(crate) fn gc(live: &impl Fn(u32) -> bool) {
             }
         }
         w.touch.compat_over.retain(|&id| live(id));
+        if let Gesture::Pan { scroller, .. } = &mut w.touch.gesture {
+            if scroller.is_some_and(|s| !live(s)) {
+                *scroller = None;
+            }
+        }
+        w.touch.scrollers.retain(|s| live(s.id));
+        w.touch.caught.retain(|&id| live(id));
     });
 }
 
@@ -1379,7 +1468,7 @@ fn fire(
         }
         let cancelable = match code {
             tree::EV_TOUCHCANCEL => false,
-            tree::EV_TOUCHMOVE | tree::EV_TOUCHEND => event.moves_cancelable,
+            tree::EV_TOUCHSTART | tree::EV_TOUCHMOVE | tree::EV_TOUCHEND => event.moves_cancelable,
             _ => true,
         };
         let payload = EventPayload {
@@ -1634,6 +1723,102 @@ mod tests {
         assert_eq!(first, LAST_ID);
         let wrapped = next_pointer_id(|id| id == FIRST_ID);
         assert_eq!(wrapped, FIRST_ID + 1);
+    }
+
+    fn p(x: f32, y: f32) -> Point<Pixels> {
+        gpui::point(gpui::px(x), gpui::px(y))
+    }
+
+    /// A sequence of fingers at `xs` on one row, the first leading.
+    fn fingers(xs: &[f32]) -> TouchState {
+        let mut s = TouchState::default();
+        for (i, &x) in xs.iter().enumerate() {
+            s.begin(&touch(i as u64 + 1), at(x));
+            s.get(TouchId(i as u64 + 1)).unwrap().target = 10 + i as u32;
+        }
+        s.anchor = Some(TouchId(1));
+        s.origin = p(xs[0], 0.0);
+        s.allowed = TouchAction::AUTO;
+        s.gesture = Gesture::Pending { long_press: None };
+        s
+    }
+
+    fn move_to(s: &mut TouchState, i: u64, to: Point<Pixels>) {
+        s.get(TouchId(i)).unwrap().sample.position = to;
+    }
+
+    #[test]
+    fn the_finger_left_after_a_pinch_pans() {
+        let mut s = fingers(&[0.0, 100.0]);
+        s.gesture = Gesture::Pinch { span: 100.0 };
+        let left = s.leave(TouchId(1), Instant::now());
+        assert_eq!(left.pinch_end, Some(p(50.0, 0.0)));
+        assert_eq!(left.lead, Some(11), "its own scroll containers");
+        assert!(!left.release_pan);
+        s.finish(TouchId(1));
+        assert_eq!(s.anchor, Some(TouchId(2)));
+        assert!(s.step(Instant::now()).is_none(), "still within the slop");
+        move_to(&mut s, 2, p(100.0, -40.0));
+        assert!(matches!(
+            s.step(Instant::now()),
+            Some(Step::StartPan(Axis::Vertical, d)) if d == -40.0
+        ));
+    }
+
+    #[test]
+    fn a_third_finger_lifting_leaves_the_pinch_of_the_other_two() {
+        let mut s = fingers(&[0.0, 100.0, 300.0]);
+        s.gesture = Gesture::Pinch { span: 100.0 };
+        s.span_from = Some(80.0);
+        assert_eq!(s.leave(TouchId(3), Instant::now()), Leaving::default());
+        s.finish(TouchId(3));
+        assert!(matches!(s.gesture, Gesture::Pinch { .. }));
+        assert_eq!(s.span_from, Some(80.0));
+        move_to(&mut s, 2, p(150.0, 0.0));
+        assert!(matches!(s.step(Instant::now()), Some(Step::Pinch(..))));
+    }
+
+    #[test]
+    fn a_refused_pan_still_lets_two_fingers_pinch() {
+        let mut s = fingers(&[0.0]);
+        s.allowed = TouchAction::PINCH_ZOOM;
+        move_to(&mut s, 1, p(0.0, 40.0));
+        assert!(s.step(Instant::now()).is_none());
+        assert!(matches!(s.gesture, Gesture::NoPan));
+        s.begin(&touch(2), at(100.0));
+        s.span_from = span(s.contacts.iter()).map(|s| s.0);
+        assert!(s.step(Instant::now()).is_none(), "not spread yet");
+        move_to(&mut s, 2, p(160.0, 40.0));
+        assert!(matches!(s.step(Instant::now()), Some(Step::StartPinch)));
+    }
+
+    #[test]
+    fn a_finger_landing_during_a_pan_joins_it_and_its_last_finger_lifting_coasts() {
+        let mut s = fingers(&[0.0]);
+        s.gesture = Gesture::Pan {
+            axis: Axis::Vertical,
+            scroller: Some(5),
+            last: p(0.0, 0.0),
+            from: (0.0, 0.0),
+        };
+        assert_eq!(s.hand_over(), [(TouchId(1), true)]);
+        s.begin(&touch(2), at(50.0));
+        assert!(s.joins());
+        assert_eq!(s.hand_over(), [(TouchId(2), false)], "only the newcomer");
+        let c = s.get(TouchId(2)).unwrap();
+        assert!(c.pointer_cancelled && !c.moves_cancelable && !c.tap);
+
+        let left = s.leave(TouchId(1), Instant::now());
+        assert_eq!(left, Leaving::default(), "the other finger carries on");
+        s.finish(TouchId(1));
+        assert_eq!(s.anchor, Some(TouchId(2)));
+        assert!(matches!(s.gesture, Gesture::Pan { last, .. } if last == p(50.0, 0.0)));
+        move_to(&mut s, 2, p(50.0, 20.0));
+        assert!(matches!(
+            s.step(Instant::now()),
+            Some(Step::Pan(5, Axis::Vertical, d)) if d == 20.0
+        ));
+        assert!(s.leave(TouchId(2), Instant::now()).release_pan);
     }
 
     #[test]

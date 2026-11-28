@@ -165,6 +165,20 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
+thread_local! {
+    static GRABBED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a press is dragging a scrollbar's thumb (or jumped its track) and has not ended.
+pub fn grabbed() -> bool {
+    GRABBED.with(Cell::get)
+}
+
+/// A new press begins: whatever grab a bar that has since gone away left behind is over.
+pub fn forget_grab() {
+    GRABBED.with(|g| g.set(false));
+}
+
 /// Puts every scroll container under the pointer back where the current wheel event found it, and
 /// says whether one had moved. For a cancelled `wheel`: gpui's listeners have already scrolled, so
 /// the embedder calls this and stops propagation. Only meaningful during that event's dispatch.
@@ -816,6 +830,7 @@ impl Element for Scrollbar {
             .is_some_and(|axis| !prepaint.axes.iter().any(|ax| ax.axis == axis))
         {
             s.dragging = None;
+            GRABBED.with(|g| g.set(false));
             state.set(s);
             if let Some(f) = &self.on_gesture {
                 f(Gesture::Release);
@@ -913,6 +928,7 @@ impl Element for Scrollbar {
                             jumped = true;
                         }
                         s.dragging = Some(axis);
+                        GRABBED.with(|g| g.set(true));
                         s.last_scroll = Some(Instant::now());
                         state.set(s);
                         if jumped {
@@ -1040,6 +1056,7 @@ impl Element for Scrollbar {
                                 s.last_offset = o;
                             }
                             s.dragging = None;
+                            GRABBED.with(|g| g.set(false));
                             s.last_scroll = Some(Instant::now());
                             state.set(s);
                             if moved {

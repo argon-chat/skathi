@@ -65,7 +65,7 @@ const pad = (id: string) => ({
 
 const rows = (n: number) => Array.from({ length: n }, (_, i) => h("div", { class: "row" }, String(i)));
 const gesture = (e: Event & { scale?: number }) =>
-  state.log.push(`${e.type}@${where(e)}:${(e.scale ?? 0) > 1 ? "out" : (e.scale ?? 0) < 1 ? "in" : "1"}`);
+  state.log.push(`${e.type}@${where(e)}:${(e.scale ?? 0) > 1 ? "out" : (e.scale ?? 0) < 1 ? "in" : "one"}`);
 const zoomPad = (id: string) => ({
   id,
   onGesturestart: gesture,
