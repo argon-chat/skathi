@@ -175,6 +175,8 @@ And a finger now scrolls things. Drag a list and it follows; let go fast and it 
 
 Two fingers pinch like a trackpad: `gesturestart`, `gesturechange`, `gestureend` and a Ctrl+`wheel`, unless `touch-action` leaves `pinch-zoom` out. Holding a finger still for half a second fires `contextmenu` (and no `click` after), and `:hover` sticks to whatever you last tapped, like it does in Chrome.
 
+Tap a text field with a finger or a pen and Windows brings up its touch keyboard; move focus off editable content and it goes away. A mouse click doesn't, and neither does `focus()` from script, same as Chrome. `inputmode` (or the `type`) picks the layout, so `inputmode="decimal"` asks for the number layout, and `inputmode="none"` keeps the keyboard out of the way of your own keypad. For full control there's `virtualkeyboardpolicy="manual"` with `navigator.virtualKeyboard.show()` and `hide()`, and `overlaysContent` with `boundingRect` and `geometrychange` if you'd rather lay out around the keyboard yourself; otherwise a field the keyboard covers scrolls up above it. Windows still decides whether the keyboard shows at all, so with a hardware keyboard attached you usually won't see it. Honest note: we haven't had this one on a touch device yet. The rules for when to show and hide it are unit-tested, the calls into Windows aren't, so tell us how it behaves on yours.
+
 ## Notifications
 
 ```ts
