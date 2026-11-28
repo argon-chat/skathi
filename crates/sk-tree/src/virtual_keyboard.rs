@@ -6,9 +6,10 @@
 //! is scrolled above it, unless the page set `overlaysContent` and lays itself out from
 //! `boundingRect` and `geometrychange`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::time::Instant;
 
 use gpui::{App, Pixels, Point, Window};
 use sk_runtime::host::global;
@@ -43,6 +44,8 @@ pub(crate) struct Field {
 pub(crate) struct Tap {
     pub(crate) focused_before: u32,
     pub(crate) path: Vec<u32>,
+    /// A cancelled `touchend`: no tap for the page, but the focus its press moved stays moved.
+    pub(crate) focus_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,12 +54,16 @@ enum Modality {
     Pen,
 }
 
+type Rect = (f32, f32, f32, f32);
+
 #[derive(Default)]
 pub(crate) struct WindowKeyboard {
-    editing: Option<u32>,
-    press: Option<(Modality, u32, Point<Pixels>)>,
+    editing: Option<Field>,
+    press: Option<(Modality, u32, Point<Pixels>, Instant)>,
     tap: Option<Tap>,
+    script: Option<Ask>,
     inset: f32,
+    rect: Rect,
 }
 
 impl WindowKeyboard {
@@ -68,27 +75,33 @@ impl WindowKeyboard {
         tap: Option<Tap>,
         script: Option<Ask>,
     ) -> Option<Ask> {
-        let was = std::mem::replace(&mut self.editing, focused.map(|f| f.id));
+        let was = std::mem::replace(&mut self.editing, focused);
         let Some(field) = focused else {
             return was.is_some().then_some(Ask::Hide);
         };
         if field.suppressed {
-            return (was != Some(field.id)).then_some(Ask::Hide);
+            let already = was.is_some_and(|w| w.id == field.id && w.suppressed);
+            return (!already).then_some(Ask::Hide);
         }
         if field.manual {
             return script;
         }
         let tap = tap?;
-        (tap.focused_before != field.id || tap.path.contains(&field.id)).then_some(Ask::Show)
+        let landed = !tap.focus_only && tap.path.contains(&field.id);
+        (tap.focused_before != field.id || landed).then_some(Ask::Show)
     }
 }
 
 thread_local! {
-    static SCRIPT: Cell<Option<Ask>> = const { Cell::new(None) };
-    static OVERLAYS: Cell<bool> = const { Cell::new(false) };
-    static RECT: Cell<(f32, f32, f32, f32)> = const { Cell::new((0.0, 0.0, 0.0, 0.0)) };
-    /// Each context's `navigator.virtualKeyboard` and its `ongeometrychange`.
-    static OBJECTS: RefCell<HashMap<ContextId, (u64, u64)>> = RefCell::new(HashMap::new());
+    /// Each context's `navigator.virtualKeyboard`, its `ongeometrychange` and `overlaysContent`.
+    static OBJECTS: RefCell<HashMap<ContextId, Object>> = RefCell::new(HashMap::new());
+}
+
+#[derive(Clone, Copy)]
+struct Object {
+    object: u64,
+    handler: u64,
+    overlays: bool,
 }
 
 fn flag(t: &Tree, id: u32, name: &str) -> bool {
@@ -127,65 +140,73 @@ pub(crate) fn pressed(window: &Window, primary: bool) {
     };
     let at = window.mouse_position();
     let before = windows::focused_node(windows::key(window));
+    let now = Instant::now();
     windows::here(window, |w| {
-        w.keyboard.press = modality.map(|m| (m, before, at))
+        w.keyboard.press = modality.map(|m| (m, before, at, now))
     });
 }
 
-/// A pen lifted: a tap if it stayed where it went down.
+/// A pen lifted: a tap if it stayed where it went down for less than a finger's long press.
 pub(crate) fn released(window: &Window) {
     let at = window.mouse_position();
     let press = windows::here(window, |w| match w.keyboard.press {
         Some((Modality::Pen, ..)) => w.keyboard.press.take(),
         _ => None,
     });
-    if let Some((_, before, from)) = press {
+    if let Some((_, before, from, since)) = press {
         let (dx, dy) = (f32::from(at.x - from.x), f32::from(at.y - from.y));
         let slop = crate::touch_gesture::SLOP;
-        if dx * dx + dy * dy <= slop * slop {
-            note_tap(window, before, at);
+        let held = since.elapsed() >= window.vn_gesture_tuning().long_press_duration;
+        if dx * dx + dy * dy <= slop * slop && !held {
+            note_tap(window, before, at, false);
         }
     }
 }
 
-/// The primary finger's press ended as a tap at `at`.
-pub(crate) fn tapped(window: &Window, at: Point<Pixels>) {
+/// The primary finger's press ended as a tap at `at`; `focus_only` when its `touchend` was
+/// cancelled.
+pub(crate) fn tapped(window: &Window, at: Point<Pixels>, focus_only: bool) {
     let press = windows::here(window, |w| match w.keyboard.press {
         Some((Modality::Touch, ..)) => w.keyboard.press.take(),
         _ => None,
     });
-    if let Some((_, before, _)) = press {
-        note_tap(window, before, at);
+    if let Some((_, before, ..)) = press {
+        note_tap(window, before, at, focus_only);
     }
 }
 
-fn note_tap(window: &Window, focused_before: u32, at: Point<Pixels>) {
+fn note_tap(window: &Window, focused_before: u32, at: Point<Pixels>, focus_only: bool) {
     let path = crate::pointer::path_at(window, at);
     windows::here(window, |w| {
         w.keyboard.tap = Some(Tap {
             focused_before,
             path,
+            focus_only,
         })
     });
 }
 
-/// Once a frame: asks the platform for what the frame decided, and follows the keyboard's cover.
+fn overlays() -> bool {
+    JsRuntime::try_with(|rt| entry(rt.raw()))
+        .flatten()
+        .is_some_and(|o| o.overlays)
+}
+
+/// Once a frame, in every window: asks the platform for what the frame decided, and follows the
+/// keyboard's cover.
 pub(crate) fn tick(window: &mut Window, cx: &mut App) {
-    if !window.is_window_active() {
-        windows::here(window, |w| w.keyboard.tap = None);
-        return;
-    }
+    let active = window.is_window_active();
     let k = windows::key(window);
     let focused_id = windows::focused_node(k);
     let focused = (focused_id != 0)
         .then(|| tree::read_tree(|t| field(t, focused_id)))
         .flatten();
-    let script = SCRIPT.with(Cell::take);
     let (ask, moved) = windows::here(window, |w| {
-        let before = w.keyboard.editing;
-        let tap = w.keyboard.tap.take();
+        let before = w.keyboard.editing.map(|f| f.id);
+        let tap = w.keyboard.tap.take().filter(|_| active);
+        let script = w.keyboard.script.take();
         let ask = w.keyboard.frame(focused, tap, script);
-        (ask, before != w.keyboard.editing)
+        (ask, before != w.keyboard.editing.map(|f| f.id))
     });
     match ask {
         Some(Ask::Show) => window.request_virtual_keyboard(),
@@ -199,14 +220,13 @@ pub(crate) fn tick(window: &mut Window, cx: &mut App) {
     });
     let viewport = window.viewport_size();
     let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
-    let overlays = OVERLAYS.with(Cell::get);
-    if overlays {
+    if overlays() {
         let rect = if inset > 0.0 {
             (0.0, height - inset, width, inset)
         } else {
             (0.0, 0.0, 0.0, 0.0)
         };
-        if RECT.with(|r| r.replace(rect)) != rect {
+        if windows::here(window, |w| std::mem::replace(&mut w.keyboard.rect, rect)) != rect {
             geometry_changed(window, cx);
         }
     } else if inset > 0.0 && (changed || moved) {
@@ -242,13 +262,40 @@ fn geometry_changed(window: &mut Window, cx: &mut App) {
     });
 }
 
-unsafe fn object(g: *mut c_void) -> Option<u64> {
+fn entry(g: *mut c_void) -> Option<Object> {
     let id = context::id_of(g)?;
-    OBJECTS.with(|o| o.borrow().get(&id).map(|e| e.0))
+    OBJECTS.with(|o| o.borrow().get(&id).copied())
 }
 
-unsafe fn is_keyboard(g: *mut c_void, this: u64) -> bool {
-    unsafe { this != 0 && object(g) == Some(this) }
+fn object(g: *mut c_void) -> Option<u64> {
+    entry(g).map(|o| o.object)
+}
+
+fn update(g: *mut c_void, f: impl FnOnce(&mut Object)) {
+    if let Some(id) = context::id_of(g) {
+        OBJECTS.with(|o| o.borrow_mut().get_mut(&id).map(f));
+    }
+}
+
+/// The document's request goes to every window; each acts on it for its own focused field.
+fn ask(request: Ask) {
+    windows::each(|_, w| w.keyboard.script = Some(request));
+    tree::with_tree(|t| t.mark_dirty());
+}
+
+/// The covered part of whichever window the keyboard covers.
+fn covered() -> Rect {
+    let mut rect = (0.0, 0.0, 0.0, 0.0);
+    windows::each(|_, w| {
+        if w.keyboard.rect.3 > 0.0 {
+            rect = w.keyboard.rect;
+        }
+    });
+    rect
+}
+
+fn is_keyboard(g: *mut c_void, this: u64) -> bool {
+    this != 0 && object(g) == Some(this)
 }
 
 unsafe fn has_been_active(g: *mut c_void) -> bool {
@@ -264,21 +311,17 @@ host_fn!(fn show(g, args) {
             return throw_type_error(g, "Illegal invocation");
         }
         if has_been_active(g) {
-            SCRIPT.with(|s| s.set(Some(Ask::Show)));
-            tree::with_tree(|t| t.mark_dirty());
+            ask(Ask::Show);
         }
     }
     UNDEF
 });
 
 host_fn!(fn hide(g, args) {
-    unsafe {
-        if !is_keyboard(g, args.this().0) {
-            return throw_type_error(g, "Illegal invocation");
-        }
+    if !is_keyboard(g, args.this().0) {
+        return unsafe { throw_type_error(g, "Illegal invocation") };
     }
-    SCRIPT.with(|s| s.set(Some(Ask::Hide)));
-    tree::with_tree(|t| t.mark_dirty());
+    ask(Ask::Hide);
     UNDEF
 });
 
@@ -287,17 +330,15 @@ host_fn!(fn bounding_rect(g, args) {
         if !is_keyboard(g, args.this().0) {
             return throw_type_error(g, "Illegal invocation");
         }
-        crate::geometry_js::dom_rect(g, RECT.with(Cell::get))
+        crate::geometry_js::dom_rect(g, covered())
     }
 });
 
 host_fn!(fn get_overlays(g, args) {
-    unsafe {
-        if !is_keyboard(g, args.this().0) {
-            return throw_type_error(g, "Illegal invocation");
-        }
+    if !is_keyboard(g, args.this().0) {
+        return unsafe { throw_type_error(g, "Illegal invocation") };
     }
-    enc_bool(OVERLAYS.with(Cell::get))
+    enc_bool(entry(g).is_some_and(|o| o.overlays))
 });
 
 host_fn!(fn set_overlays(g, args) {
@@ -306,9 +347,9 @@ host_fn!(fn set_overlays(g, args) {
             return throw_type_error(g, "Illegal invocation");
         }
         let on = sk_runtime::host::truthy(g, args.arg(0).0);
-        OVERLAYS.with(|o| o.set(on));
+        update(g, |o| o.overlays = on);
         if !on {
-            RECT.with(|r| r.set((0.0, 0.0, 0.0, 0.0)));
+            windows::each(|_, w| w.keyboard.rect = (0.0, 0.0, 0.0, 0.0));
         }
         tree::with_tree(|t| t.mark_dirty());
     }
@@ -316,15 +357,13 @@ host_fn!(fn set_overlays(g, args) {
 });
 
 host_fn!(fn get_ongeometrychange(g, args) {
-    unsafe {
-        if !is_keyboard(g, args.this().0) {
-            return throw_type_error(g, "Illegal invocation");
-        }
-        let id = context::id_of(g);
-        id.and_then(|id| OBJECTS.with(|o| o.borrow().get(&id).map(|e| e.1)))
-            .filter(|v| is_cell(*v))
-            .unwrap_or(NULL)
+    if !is_keyboard(g, args.this().0) {
+        return unsafe { throw_type_error(g, "Illegal invocation") };
     }
+    entry(g)
+        .map(|o| o.handler)
+        .filter(|v| is_cell(*v))
+        .unwrap_or(NULL)
 });
 
 host_fn!(fn set_ongeometrychange(g, args) {
@@ -332,18 +371,14 @@ host_fn!(fn set_ongeometrychange(g, args) {
         if !is_keyboard(g, args.this().0) {
             return throw_type_error(g, "Illegal invocation");
         }
-        let Some(id) = context::id_of(g) else { return UNDEF };
         let v = args.arg(0).0;
         let handler = if events::is_callable(g, v) { v } else { NULL };
         if is_cell(handler) {
             redjs_protect(g, handler);
         }
-        let old = OBJECTS.with(|o| {
-            o.borrow_mut()
-                .get_mut(&id)
-                .map(|e| std::mem::replace(&mut e.1, handler))
-        });
-        if let Some(old) = old.filter(|v| is_cell(*v)) {
+        let mut old = NULL;
+        update(g, |o| old = std::mem::replace(&mut o.handler, handler));
+        if is_cell(old) {
             redjs_unprotect(g, old);
         }
     }
@@ -351,7 +386,7 @@ host_fn!(fn set_ongeometrychange(g, args) {
 });
 
 host_fn!(fn navigator_virtual_keyboard(g, _args) {
-    unsafe { object(g).unwrap_or(UNDEF) }
+    object(g).unwrap_or(UNDEF)
 });
 
 pub(crate) fn install(rt: &JsRuntime) {
@@ -382,7 +417,16 @@ pub(crate) fn install(rt: &JsRuntime) {
         );
         let object = new_object(g, class.proto);
         redjs_protect(g, object);
-        OBJECTS.with(|o| o.borrow_mut().insert(id, (object, NULL)));
+        OBJECTS.with(|o| {
+            o.borrow_mut().insert(
+                id,
+                Object {
+                    object,
+                    handler: NULL,
+                    overlays: false,
+                },
+            )
+        });
 
         let ctor = get(g, global(g), "Navigator");
         let proto = if is_cell(ctor) {
@@ -431,7 +475,34 @@ mod tests {
         Some(Tap {
             focused_before,
             path: path.to_vec(),
+            focus_only: false,
         })
+    }
+
+    #[test]
+    fn a_cancelled_touchend_shows_it_only_for_the_focus_it_moved() {
+        let mut k = WindowKeyboard::default();
+        let cancelled = |focused_before, path: &[u32]| {
+            Some(Tap {
+                focus_only: true,
+                ..tap(focused_before, path).unwrap()
+            })
+        };
+        k.frame(input(5), None, None);
+        assert_eq!(k.frame(input(5), cancelled(5, &[5]), None), None);
+        assert_eq!(k.frame(input(6), cancelled(5, &[6]), None), Some(Ask::Show));
+    }
+
+    #[test]
+    fn inputmode_turning_none_on_the_focused_field_puts_it_away() {
+        let mut k = WindowKeyboard::default();
+        let none = Some(Field {
+            suppressed: true,
+            ..input(4).unwrap()
+        });
+        assert_eq!(k.frame(input(4), tap(0, &[4]), None), Some(Ask::Show));
+        assert_eq!(k.frame(none, None, None), Some(Ask::Hide));
+        assert_eq!(k.frame(none, None, None), None);
     }
 
     #[test]
@@ -468,7 +539,10 @@ mod tests {
         sk_runtime::testing::on_js_thread(|| {
             JsRuntime::with(|rt| {
                 install(rt);
-                SCRIPT.with(|s| s.set(None));
+                let (a, b) = (9001, 9002);
+                let script = |k| windows::of(k, |w| w.keyboard.script.take());
+                script(a);
+                script(b);
                 let ran = rt.eval(
                     "globalThis.vkOut = (() => { const k = navigator.virtualKeyboard, log = []; \
                      k.show(); log.push(String(k === navigator.virtualKeyboard && k instanceof EventTarget)); \
@@ -488,18 +562,20 @@ mod tests {
                 let out = rt.ctx().global_get("vkOut").unwrap().0;
                 let out = unsafe { read_string(rt.raw(), out).unwrap_or_default() };
                 assert_eq!(out, "true|true|0,0,0,0|true|null|true");
-                assert_eq!(
-                    SCRIPT.with(Cell::take),
-                    None,
-                    "show() before any activation"
-                );
+                assert_eq!(script(a), None, "show() before any activation");
                 rt.eval(
                     "Object.defineProperty(navigator, 'userActivation', { value: { hasBeenActive: true }, configurable: true }); \
                      navigator.virtualKeyboard.show(); delete navigator.userActivation;",
                     "virtual-keyboard-test",
                 )
                 .ok();
-                assert_eq!(SCRIPT.with(Cell::take), Some(Ask::Show));
+                assert_eq!(
+                    (script(a), script(b)),
+                    (Some(Ask::Show), Some(Ask::Show)),
+                    "each window hears it"
+                );
+                windows::forget(a);
+                windows::forget(b);
             })
         });
     }

@@ -1155,11 +1155,13 @@ pub(crate) fn lifted(lift: &Lift, pressed: bool, window: &mut Window, cx: &mut A
     pointer::hover_now(window, cx, c.sample.position, false, &lift.packet);
     let proceed = fire(tree::EV_TOUCHEND, &[], Some(c), window, cx);
     let tap = pressed && proceed && c.tap && !c.no_compat;
+    if pressed && c.tap && !c.no_compat {
+        crate::virtual_keyboard::tapped(window, c.sample.position, !proceed);
+    }
     if tap {
         windows::here(window, |w| {
             w.touch.last_tap = Some((Instant::now(), c.start, c.taps));
         });
-        crate::virtual_keyboard::tapped(window, c.sample.position);
         compat_mouse(c, window, cx);
     }
     tap

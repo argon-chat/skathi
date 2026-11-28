@@ -166,9 +166,19 @@ pub(crate) fn is_text_field(t: &Tree, id: u32) -> bool {
                 .unwrap_or("text")
                 .trim()
                 .to_ascii_lowercase();
-            matches!(
+            // An unknown type is text in HTML; dates and times are typed here, with no picker.
+            !matches!(
                 kind.as_str(),
-                "" | "text" | "search" | "url" | "tel" | "email" | "password" | "number"
+                "hidden"
+                    | "checkbox"
+                    | "radio"
+                    | "range"
+                    | "color"
+                    | "file"
+                    | "submit"
+                    | "image"
+                    | "reset"
+                    | "button"
             )
         }
         _ => false,
@@ -292,6 +302,24 @@ mod tests {
 
     fn is(sel: &str, id: u32) -> bool {
         !dom::query(sel, id, QueryMode::SelfOnly).unwrap().is_empty()
+    }
+
+    #[test]
+    fn an_unknown_type_is_a_text_field_and_a_control_type_is_not() {
+        tree::with_tree(|t| {
+            let (input, kind) = (t.intern("input"), t.intern("type"));
+            for (value, text) in [
+                (None, true),
+                (Some("Week"), true),
+                (Some("bogus"), true),
+                (Some(" checkbox "), false),
+                (Some("hidden"), false),
+            ] {
+                let id = t.create_element(input);
+                t.set_prop(id, kind, value.map(Into::into));
+                assert_eq!(is_text_field(t, id), text, "{value:?}");
+            }
+        });
     }
 
     #[test]

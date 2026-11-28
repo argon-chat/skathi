@@ -550,8 +550,9 @@ const domAndEvents = section("DOM and events", [
       platforms: { windows: PART, macos: NO, linux: PLAN },
       notes: [
         "On `<input>`, `<textarea>` and `<sk-editor>`. `text`, `decimal`, `numeric`, `tel`, `search`, `email` and `url` set the Windows touch keyboard's layout through the window's input scope (`IS_NUMBER`, `IS_DIGITS`, `IS_TELEPHONE_FULLTELEPHONENUMBER`, `IS_SEARCH`, `IS_EMAIL_SMTPEMAILADDRESS`, `IS_URL`), as Chrome does on Windows.",
-        "Without `inputmode`, the `<input type>` picks it: `number`, `tel`, `search`, `email` and `url`. A password field gets the password layout whatever `inputmode` says, except `none`.",
-        '`inputmode="none"` keeps the touch keyboard away when the field is tapped, and puts it away when focus moves into the field.',
+        'The `<input type>` adds its own scope, as in Chrome: `number`, `tel`, `search`, `email`, `url`, and `IS_PRIVATE` for `password`. `type="password" inputmode="numeric"` gets `IS_PRIVATE` and `IS_DIGITS`.',
+        "The scopes are set on every Windows machine, with or without a touch screen. Microsoft's Chinese, Japanese and Korean IMEs switch to direct input in an email, URL, number, telephone or password field, as in Chrome; the window goes back to `IS_DEFAULT` when focus leaves the field.",
+        '`inputmode="none"` keeps the touch keyboard away when the field is tapped, and puts it away when focus moves into the field or the attribute is set on the focused field.',
         "`search` also makes the confirm key a Search key unless `enterkeyhint` says otherwise. A value HTML does not define is ignored with an advisory.",
       ],
       limitations: [
@@ -1312,14 +1313,15 @@ const systemIntegration = section("System integration", [
     {
       platforms: { windows: PART, macos: NO, linux: PLAN },
       notes: [
-        "On Windows, tapping a text field with a finger or pen brings up the touch keyboard, and focus leaving editable content puts it away, as in Chrome. A mouse click or a script's `focus()` alone does not bring it up. The fields are `<input>` types that take text, `<textarea>` and `<sk-editor>`, not read-only or disabled.",
-        "Windows decides whether the keyboard appears: by default not while a hardware keyboard is attached, following the user's touch keyboard setting. The host asks through the window's `InputPane` (`TryShow`, `TryHide`) and never steals focus.",
-        'With `virtualkeyboardpolicy="manual"` on the field, a tap does not bring it up: `navigator.virtualKeyboard.show()` and `hide()` do, while that field has focus. `show()` works once the user has interacted with the page (`navigator.userActivation.hasBeenActive`), as in Chrome.',
+        "On Windows, tapping a text field with a finger or pen brings up the touch keyboard, and focus leaving editable content puts it away, as in Chrome. A mouse click or a script's `focus()` alone does not bring it up. A tap whose `touchend` is cancelled brings it up only when the tap moved the focus into the field, so focus and keyboard agree. A pen held down for longer than a finger's long press is not a tap. The fields are `<textarea>`, `<sk-editor>` and every `<input>` type typed into, unknown types included, not read-only or disabled.",
+        "Windows decides whether the keyboard appears: by default not while a hardware keyboard is attached, following the user's touch keyboard setting. The host asks through the window's `InputPane` (`TryShow`, `TryHide`) and never steals focus. Show and hide calls are spaced 300 ms apart and the last one wins, as in Chrome; a hide waits that long, so a focus change that lands on a field again keeps the keyboard up.",
+        'With `virtualkeyboardpolicy="manual"` on the field, a tap does not bring it up: `navigator.virtualKeyboard.show()` and `hide()` do, while that field has focus. With pop-out windows, each window acts on the call for its own focused field. `show()` works once the user has interacted with the page (`navigator.userActivation.hasBeenActive`), as in Chrome.',
         "While the keyboard covers the focused field, the field is scrolled into the part of its scroll containers above the keyboard.",
         "With `overlaysContent = true`, nothing is scrolled for you: `boundingRect` is the keyboard's rectangle in window CSS px, and `geometrychange` fires on `navigator.virtualKeyboard` when it changes. With `overlaysContent` false, `boundingRect` is all zeros and no `geometrychange` fires, as in Chrome.",
       ],
       limitations: [
         "Not tried on a touch device yet: the decisions (when to show and hide, `inputmode`, the policy) and the JS object are unit-tested, the Windows calls are not.",
+        "Needs Windows 10 version 1803 or later, as in Chrome; on earlier versions the keyboard is not raised for you.",
         "Only a keyboard docked at the bottom of the window is reported; a floating one covers nothing as far as the page is told, which is what Windows reports for it.",
         "The window does not shrink while the keyboard is up: a field nothing can scroll stays under it. Lay the page out from `boundingRect` with `overlaysContent` for that.",
         "`env(keyboard-inset-*)` is not supported.",

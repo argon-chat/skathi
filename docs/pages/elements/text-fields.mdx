@@ -266,9 +266,9 @@ A `<textarea>` is the same editor with several lines. Its initial value comes fr
 
 ## Touch keyboard
 
-On a Windows touch screen, tapping a field with a finger or pen brings up the touch keyboard, and moving focus away from editable content puts it away, as in Chrome. Clicking with the mouse or calling `focus()` from script does not bring it up. Windows has the last word: by default it shows nothing while a hardware keyboard is attached, following the user's touch keyboard setting. The host never takes focus from another window for it.
+On a Windows touch screen, tapping a field with a finger or pen brings up the touch keyboard, and moving focus away from editable content puts it away, as in Chrome. Clicking with the mouse or calling `focus()` from script does not bring it up. A tap whose `touchend` the page cancels still brings it up when the tap moved the focus into a field. Windows has the last word: by default it shows nothing while a hardware keyboard is attached, following the user's touch keyboard setting. The host never takes focus from another window for it. Like Chrome, it asks Windows 10 version 1803 or later; on earlier versions the keyboard is not raised for you.
 
-[`inputmode`](/web-platform/inputmode/) picks the layout, and without it the `type` does:
+A field gets the input scopes of its `type` and of its [`inputmode`](/web-platform/inputmode/), as in Chrome. The layout follows them:
 
 | `inputmode`        | Or `type`  | Windows input scope                |
 | ------------------ | ---------- | ---------------------------------- |
@@ -278,10 +278,12 @@ On a Windows touch screen, tapping a field with a finger or pen brings up the to
 | `search`           | `search`   | `IS_SEARCH`                        |
 | `email`            | `email`    | `IS_EMAIL_SMTPEMAILADDRESS`        |
 | `url`              | `url`      | `IS_URL`                           |
-|                    | `password` | `IS_PASSWORD`                      |
+|                    | `password` | `IS_PRIVATE`                       |
 | `text`, or nothing |            | `IS_DEFAULT`                       |
 
-`inputmode="none"` keeps the keyboard away, for a field with its own keypad. `virtualkeyboardpolicy="manual"` hands it to the page: a tap does not bring the keyboard up, [`navigator.virtualKeyboard`](/web-platform/virtual-keyboard/)`.show()` and `.hide()` do. When the keyboard covers the focused field, the field is scrolled up above it.
+So `<input type="password" inputmode="numeric">` gets `IS_PRIVATE` and `IS_DIGITS`. The scopes are set on every Windows machine, touch screen or not, and Microsoft's Chinese, Japanese and Korean IMEs switch to direct input in an email, URL, number, telephone or password field, as they do in Chrome. When focus moves on, the window goes back to `IS_DEFAULT`.
+
+`inputmode="none"` keeps the keyboard away, for a field with its own keypad; setting it on the focused field puts the keyboard away. `virtualkeyboardpolicy="manual"` hands it to the page: a tap does not bring the keyboard up, [`navigator.virtualKeyboard`](/web-platform/virtual-keyboard/)`.show()` and `.hide()` do. With pop-out windows, each window acts on them for its own focused field. When the keyboard covers the focused field, the field is scrolled up above it. Show and hide calls are spaced 300 ms apart as in Chrome, and a hide waits that long, so focus moving from one field to another through a button keeps the keyboard up.
 
 ```vue
 <script setup lang="ts">

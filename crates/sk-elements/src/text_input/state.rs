@@ -568,8 +568,7 @@ impl TextInputState {
     }
 
     /// `Some((configuration, queries))` the first time gpui has queried a configuration not yet
-    /// reported. The Windows platform window's `set_text_input_configuration` is a no-op, so this is
-    /// the only evidence gpui took it.
+    /// reported.
     pub fn newly_forwarded_configuration(&mut self) -> Option<(TextInputConfiguration, u64)> {
         let queried = self.queried_config.as_ref()?;
         if self.reported_config.as_ref() == Some(queried) {

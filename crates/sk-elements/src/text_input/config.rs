@@ -3,7 +3,7 @@
 //!
 //! An absent attribute keeps gpui's default (the platform's), not the browser's (spellcheck,
 //! sentence autocapitalize); an app that wants those writes them. On Windows only the input mode
-//! is used, as the touch keyboard's layout.
+//! and the type's mode are used, as the touch keyboard's input scopes.
 //!
 //! `type="search"` / `inputmode="search"` make the confirm key a Search key unless `enterkeyhint`
 //! says otherwise. `type="password"` forces all assistance off, overriding explicit attributes.
@@ -103,24 +103,21 @@ pub fn configuration(attributes: InputAttributes<'_>) -> MappedConfiguration {
             mode
         }
     };
-    config.input_mode = mode
-        .or_else(|| match input_type.as_deref()? {
-            "number" => Some(TextInputMode::Decimal),
-            "tel" => Some(TextInputMode::Tel),
-            "search" => Some(TextInputMode::Search),
-            "email" => Some(TextInputMode::Email),
-            "url" => Some(TextInputMode::Url),
-            _ => None,
-        })
-        .unwrap_or_default();
+    config.input_type = match input_type.as_deref() {
+        Some("number") => TextInputMode::Decimal,
+        Some("tel") => TextInputMode::Tel,
+        Some("search") => TextInputMode::Search,
+        Some("email") => TextInputMode::Email,
+        Some("url") => TextInputMode::Url,
+        Some("password") => TextInputMode::Password,
+        _ => TextInputMode::Text,
+    };
+    config.input_mode = mode.unwrap_or(config.input_type);
 
     if input_type.as_deref() == Some("password") {
         config.autocorrect = false;
         config.autocapitalize = Autocapitalize::None;
         config.suggestions = false;
-        if config.input_mode != TextInputMode::None {
-            config.input_mode = TextInputMode::Password;
-        }
     }
 
     MappedConfiguration {
@@ -290,6 +287,7 @@ mod tests {
                 suggestions: false,
                 input_action: TextInputAction::Done,
                 input_mode: TextInputMode::Password,
+                input_type: TextInputMode::Password,
             }
         );
         assert!(mapped.unsupported.is_empty());
@@ -315,9 +313,15 @@ mod tests {
         assert_eq!(mode(Some("url"), Some("text")), TextInputMode::Text);
         assert_eq!(
             mode(Some("password"), Some("numeric")),
-            TextInputMode::Password
+            TextInputMode::Numeric
         );
         assert_eq!(mode(Some("password"), Some("none")), TextInputMode::None);
+        let password = configuration(InputAttributes {
+            input_type: Some("password"),
+            inputmode: Some("numeric"),
+            ..attrs()
+        });
+        assert_eq!(password.config.input_type, TextInputMode::Password);
         assert_eq!(mode(None, None), TextInputMode::Text);
 
         let unknown = configuration(InputAttributes {
