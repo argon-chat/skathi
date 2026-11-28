@@ -117,6 +117,54 @@ test("the schema and the CSS custom data ship in @skathi-native/runtime", () => 
   }
 });
 
+describe("Windows signing config", () => {
+  const root = tmp();
+  const configPath = join(tmp(), "outside.json");
+  writeFileSync(join(root, "main.ts"), "");
+  function load(sign: Record<string, unknown>) {
+    writeFileSync(configPath, JSON.stringify({ windows: { sign } }));
+    return loadAppConfig(root, { configPath }).windows.sign;
+  }
+
+  test("the PFX path stays relative to the app root with an external config", () => {
+    expect(load({ provider: "pfx", file: "../keys/app.pfx", passwordEnv: "APP_PFX_PASSWORD" })).toEqual({
+      provider: "pfx",
+      file: resolve(root, "../keys/app.pfx"),
+      passwordEnv: "APP_PFX_PASSWORD",
+    });
+  });
+
+  test("the Windows store provider accepts a pasted thumbprint and an explicit store location", () => {
+    const thumbprint = "00112233445566778899AABBCCDDEEFF00112233";
+    const pasted = "\u200e" + thumbprint.toLowerCase().match(/../g)!.join(": ");
+    expect(load({ provider: "windows-store", thumbprint: pasted, storeLocation: "LocalMachine" })).toEqual({
+      provider: "windows-store",
+      thumbprint,
+      storeLocation: "LocalMachine",
+    });
+  });
+
+  test("invalid and mixed provider options fail without disclosing values", () => {
+    const thumbprint = "0".repeat(40);
+    const bad = [
+      { provider: "pfx" },
+      { provider: "pfx", file: "  " },
+      { provider: "pfx", file: "app.pfx", passwordEnv: "A=B" },
+      { provider: "pfx", file: "app.pfx", password: "secret-text" },
+      { provider: "pfx", file: "app.pfx", credentials: "powershell" },
+      { provider: "windows-store" },
+      { provider: "windows-store", thumbprint: "secret-text" },
+      { provider: "windows-store", thumbprint, storeLocation: "Other" },
+      { provider: "windows-store", thumbprint, file: "app.pfx" },
+      { provider: "azure-key-vault", file: "app.pfx" },
+    ];
+    for (const sign of bad) {
+      expect(() => load(sign)).toThrow(/sign|thumbprint|PFX|store location/);
+      expect(() => load(sign)).not.toThrow(/secret-text/);
+    }
+  });
+});
+
 describe("window placement", () => {
   const load = (window: Record<string, unknown>) => {
     const dir = tmp();

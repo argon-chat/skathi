@@ -39,7 +39,12 @@ import { removedFeatures } from "../aot/uses";
 import { requireAppDependencies } from "./app-deps";
 import { aotCheck, aotPlatformProblem, buildNative, hostAot, type NativeBuild } from "./aot-build";
 import { collectAssets, type AssetFile } from "./assets";
-import { windowsSigningHook, type AzureSigningOptions } from "./azure-sign";
+import {
+  signingFileFilter,
+  windowsSigningHook,
+  type AzureSigningOptions,
+  type WindowsSigningOptions,
+} from "./windows-signing";
 import { appLibraries, appPrograms, copyAppLibraries } from "./ffi-libs";
 import {
   ConfigError,
@@ -132,6 +137,8 @@ export interface BuildOptions {
   sign?: string | false | undefined;
   /** Authenticode-sign the finished Windows executable and its shipped DLLs. */
   windowsSign?: WindowsSigner | undefined;
+  windowsSigning?: WindowsSigningOptions | undefined;
+  /** @deprecated Use windowsSigning. */
   azureSigning?: AzureSigningOptions | undefined;
   /**
    * `sk build` is "debug": devtools always in, the bundle not minified, <app>/dist/debug. `sk publish` is
@@ -583,9 +590,10 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   const t0 = performance.now();
   const platform = options.platform ?? currentPlatform();
   const config = loadAppConfig(options.target, { configPath: options.configPath, platform });
+  const signingOptions = options.windowsSigning ?? options.azureSigning;
   const windowsSign =
     (platform === "windows" ? options.windowsSign : undefined) ??
-    windowsSigningHook(platform, config.windows.sign, options.azureSigning);
+    windowsSigningHook(platform, config.windows.sign, signingOptions);
   requireAppDependencies(config.appRoot, dirname(config.entry));
   const warnings = [...config.warnings];
   const aot = options.aot ?? config.aot;
@@ -739,6 +747,8 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     known.set(a.key, file);
     collected.files.push(file);
   }
+  const keepAsset = signingFileFilter(config.windows.sign, signingOptions);
+  if (keepAsset) collected.files = collected.files.filter((asset) => keepAsset(asset.path));
   collected.files.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   collected.totalBytes = collected.files.reduce((n, f) => n + f.size, 0);
   const msAssets = performance.now() - ta;
@@ -851,7 +861,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   const msNative = performance.now() - tn;
   const sidecars: Sidecars = { packs, icu, containers };
   if (options.payloadOnly && platform === "windows" && windowsSign) {
-    if (options.azureSigning && options.azureSigning.enabled !== false && ![...containers.values()].some(Boolean)) {
+    if (signingOptions && signingOptions.enabled !== false && ![...containers.values()].some(Boolean)) {
       throw new ConfigError(
         "this --payload-only build produced no Windows DLL to sign; build the executable to sign it",
       );

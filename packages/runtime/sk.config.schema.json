@@ -350,14 +350,65 @@
           "type": "object",
           "required": ["provider"],
           "properties": {
-            "provider": { "description": "The signing service.", "const": "azure-key-vault" },
+            "provider": {
+              "description": "Where Skathi finds the code-signing certificate and its private key.",
+              "enum": ["azure-key-vault", "pfx", "windows-store"]
+            },
             "credentials": {
               "description": "Read Azure credentials from command options and SIGN_* variables, or from PowerShell SecretManagement.",
               "enum": ["direct", "powershell"],
               "default": "direct"
             },
+            "file": {
+              "description": "Path to the PKCS#12 file containing the code-signing certificate and private key. Required for pfx. Relative paths start at the app root.",
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "passwordEnv": {
+              "description": "Name of the environment variable containing the PFX password.",
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "default": "SK_SIGN_PFX_PASSWORD"
+            },
+            "thumbprint": {
+              "description": "SHA-1 thumbprint of the certificate in the Windows Personal (My) store. Required for windows-store.",
+              "type": "string",
+              "pattern": "^[\\s:\\u200e]*(?:[0-9A-Fa-f][\\s:\\u200e]*){40}$"
+            },
+            "storeLocation": {
+              "description": "Which Windows Personal (My) store contains the certificate.",
+              "enum": ["CurrentUser", "LocalMachine"],
+              "default": "CurrentUser"
+            },
             "timestampUrl": { "description": "The RFC 3161 timestamp endpoint.", "type": "string", "format": "uri" }
           },
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": { "provider": { "const": "azure-key-vault" }, "credentials": {}, "timestampUrl": {} },
+              "patternProperties": { "^\\$": {} },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["file"],
+              "properties": { "provider": { "const": "pfx" }, "file": {}, "passwordEnv": {}, "timestampUrl": {} },
+              "patternProperties": { "^\\$": {} },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["thumbprint"],
+              "properties": {
+                "provider": { "const": "windows-store" },
+                "thumbprint": {},
+                "storeLocation": {},
+                "timestampUrl": {}
+              },
+              "patternProperties": { "^\\$": {} },
+              "additionalProperties": false
+            }
+          ],
           "patternProperties": { "^\\$": {} },
           "additionalProperties": false
         },

@@ -508,7 +508,9 @@ async function write(ctx: PackageContext): Promise<Artifact[]> {
   const o = config.windows.msix;
   const exeRel = relative(ctx.buildDir, ctx.exe).split(sep).join("/");
   if (exeRel.startsWith("..")) throw new Error(`${ctx.exe} is not inside ${ctx.buildDir}`);
-  const payload = payloadFiles(ctx.buildDir);
+  const payload = payloadFiles(ctx.buildDir).filter(
+    (file) => ctx.includePayloadFile?.(join(ctx.buildDir, file)) ?? true,
+  );
   const clash = payload.find(reservedPath);
   if (clash)
     throw new Error(

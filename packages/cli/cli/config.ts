@@ -87,10 +87,34 @@ export interface WindowsConfig {
   sign?: WindowsSigningConfig;
 }
 
-export interface WindowsSigningConfig {
-  provider: "azure-key-vault";
-  credentials?: "direct" | "powershell";
-  timestampUrl?: string;
+export type WindowsSigningConfig = { timestampUrl?: string } & (
+  | { provider: "azure-key-vault"; credentials?: "direct" | "powershell" }
+  | { provider: "pfx"; file: string; passwordEnv?: string }
+  | { provider: "windows-store"; thumbprint: string; storeLocation?: "CurrentUser" | "LocalMachine" }
+);
+
+export const DEFAULT_PFX_PASSWORD_ENV = "SK_SIGN_PFX_PASSWORD";
+
+export function signingPasswordEnv(value: unknown): string {
+  if (typeof value !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(value))
+    throw new ConfigError(
+      "The PFX password environment variable name must use letters, digits or underscores and start with a letter or underscore.",
+    );
+  return value;
+}
+
+export function signingThumbprint(value: unknown): string {
+  // Windows' certificate viewer can include a left-to-right mark when copying the thumbprint.
+  const hex = typeof value === "string" ? value.replace(/[\s:\u200e]/g, "").toUpperCase() : "";
+  if (!/^[A-F0-9]{40}$/.test(hex))
+    throw new ConfigError("The Windows certificate thumbprint must be a SHA-1 fingerprint of 40 hexadecimal digits.");
+  return hex;
+}
+
+export function signingStoreLocation(value: unknown): "CurrentUser" | "LocalMachine" {
+  if (value !== "CurrentUser" && value !== "LocalMachine")
+    throw new ConfigError('The Windows certificate store location must be "CurrentUser" or "LocalMachine".');
+  return value;
 }
 
 export function timestampEndpoint(value: unknown): string {
@@ -100,25 +124,40 @@ export function timestampEndpoint(value: unknown): string {
   return url.href;
 }
 
-function parseWindowsSigning(value: unknown): WindowsSigningConfig {
+function parseWindowsSigning(value: unknown, appRoot: string): WindowsSigningConfig {
   if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new ConfigError('sk.config.json "windows.sign" must be an object with provider "azure-key-vault".');
+    throw new ConfigError('sk.config.json "windows.sign" must be an object with a signing provider.');
   const settings = value as Record<string, unknown>;
-  if (
-    Object.keys(settings).some(
-      (key) => !key.startsWith("$") && !["provider", "credentials", "timestampUrl"].includes(key),
-    )
-  )
+  const provider = settings.provider;
+  if (provider !== "azure-key-vault" && provider !== "pfx" && provider !== "windows-store")
     throw new ConfigError(
-      'sk.config.json "windows.sign" accepts provider, credentials and timestampUrl. Supply Azure credentials at invocation.',
+      'sk.config.json "windows.sign.provider" must be "azure-key-vault", "pfx" or "windows-store".',
     );
-  if (settings.provider !== "azure-key-vault")
-    throw new ConfigError('sk.config.json "windows.sign.provider" must be "azure-key-vault".');
-  const config: WindowsSigningConfig = { provider: settings.provider };
-  if (settings.credentials !== undefined) {
-    if (settings.credentials !== "direct" && settings.credentials !== "powershell")
-      throw new ConfigError('sk.config.json "windows.sign.credentials" must be "direct" or "powershell".');
-    config.credentials = settings.credentials;
+  const providerKeys = {
+    "azure-key-vault": ["credentials"],
+    pfx: ["file", "passwordEnv"],
+    "windows-store": ["thumbprint", "storeLocation"],
+  };
+  const known = ["provider", "timestampUrl", ...providerKeys[provider]];
+  if (Object.keys(settings).some((key) => !key.startsWith("$") && !known.includes(key)))
+    throw new ConfigError(`sk.config.json "windows.sign" with provider "${provider}" accepts ${known.join(", ")}.`);
+
+  let config: WindowsSigningConfig;
+  if (provider === "pfx") {
+    if (typeof settings.file !== "string" || !settings.file.trim())
+      throw new ConfigError('sk.config.json "windows.sign.file" must be the path to the PFX file.');
+    config = { provider, file: resolve(appRoot, settings.file.trim()) };
+    if (settings.passwordEnv !== undefined) config.passwordEnv = signingPasswordEnv(settings.passwordEnv);
+  } else if (provider === "windows-store") {
+    config = { provider, thumbprint: signingThumbprint(settings.thumbprint) };
+    if (settings.storeLocation !== undefined) config.storeLocation = signingStoreLocation(settings.storeLocation);
+  } else {
+    config = { provider };
+    if (settings.credentials !== undefined) {
+      if (settings.credentials !== "direct" && settings.credentials !== "powershell")
+        throw new ConfigError('sk.config.json "windows.sign.credentials" must be "direct" or "powershell".');
+      config.credentials = settings.credentials;
+    }
   }
   if (settings.timestampUrl !== undefined) config.timestampUrl = timestampEndpoint(settings.timestampUrl);
   return config;
@@ -907,7 +946,7 @@ export function loadAppConfig(
     windows.company = str(w.company, where("windows.company"));
     windows.copyright = str(w.copyright, where("windows.copyright"));
     windows.description = str(w.description, where("windows.description"));
-    if (w.sign !== undefined) windows.sign = parseWindowsSigning(w.sign);
+    if (w.sign !== undefined) windows.sign = parseWindowsSigning(w.sign, appRoot);
     if (w.console !== undefined) {
       if (typeof w.console !== "boolean")
         throw new ConfigError('sk.config.json "windows.console" must be true or false');

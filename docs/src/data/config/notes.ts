@@ -343,6 +343,10 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
   "windows.sign": { example: { provider: "azure-key-vault", credentials: "powershell" } },
   "windows.sign.provider": { example: "azure-key-vault" },
   "windows.sign.credentials": { example: "powershell" },
+  "windows.sign.file": { example: "../release-keys/notes.pfx" },
+  "windows.sign.passwordEnv": { example: "NOTES_SIGNING_PASSWORD" },
+  "windows.sign.thumbprint": { example: "00112233445566778899AABBCCDDEEFF00112233" },
+  "windows.sign.storeLocation": { example: "CurrentUser" },
   "windows.sign.timestampUrl": { example: "http://timestamp.digicert.com" },
   macos: {
     platforms: "macOS.",

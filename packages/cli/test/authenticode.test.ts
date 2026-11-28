@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
-import { constants, privateEncrypt, X509Certificate } from "node:crypto";
-import { appendFileSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { constants, privateEncrypt } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { signAuthenticode } from "../cli/authenticode";
 import { writeAppx } from "../cli/package/appx";
+import { copyPe, signatureThumbprints, signingFixture } from "./authenticode-fixture";
 
 const windows = test.skipIf(process.platform !== "win32" || !Bun.which("openssl"));
 const manifest = `<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
@@ -20,58 +20,14 @@ windows(
   "sk sign embeds the Key Vault signature and RFC 3161 timestamp in a PE and an MSIX",
   async () => {
     const dir = mkdtempSync(join(tmpdir(), "sk-authenticode-"));
-    const openssl = (args: string[]) => execFileSync("openssl", args, { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
     try {
-      for (const [name, subject, usage] of [
-        ["signer", "Skathi Test", "codeSigning"],
-        ["tsa", "Test Timestamp", "timeStamping"],
-      ] as const) {
-        openssl([
-          "req",
-          "-new",
-          "-x509",
-          "-days",
-          "2",
-          "-newkey",
-          "rsa:2048",
-          "-nodes",
-          "-subj",
-          `/CN=${subject}`,
-          "-addext",
-          "basicConstraints=critical,CA:FALSE",
-          "-addext",
-          "keyUsage=critical,digitalSignature",
-          "-addext",
-          `extendedKeyUsage=critical,${usage}`,
-          "-keyout",
-          `${name}.key`,
-          "-out",
-          `${name}.pem`,
-        ]);
-      }
-      const certificate = new X509Certificate(readFileSync(join(dir, "signer.pem")));
-      const tsa = new X509Certificate(readFileSync(join(dir, "tsa.pem")));
+      const { certificate, thumbprints, timestamp } = signingFixture(dir);
       const key = readFileSync(join(dir, "signer.key"));
       const signDigest = async (digest: Buffer) =>
         privateEncrypt(
           { key, padding: constants.RSA_PKCS1_PADDING },
           Buffer.concat([Buffer.from("3031300d060960864801650304020105000420", "hex"), digest]),
         );
-      writeFileSync(
-        join(dir, "ts.conf"),
-        [
-          "[tsa]",
-          "default_tsa=local",
-          "[local]",
-          "serial=ts.serial",
-          "signer_cert=tsa.pem",
-          "signer_key=tsa.key",
-          "signer_digest=sha256",
-          "default_policy=1.2.3.4.1",
-          "digests=sha256",
-        ].join("\n"),
-      );
-      writeFileSync(join(dir, "ts.serial"), "01\n");
       let timestampRequests = 0;
       let signatures = 0;
       const vault = "https://sk-test.vault.azure.net";
@@ -98,17 +54,13 @@ windows(
             return Response.json({ value: signed.toString("base64url") });
           }
           if (pathname !== "/timestamp") return new Response(null, { status: 404 });
-          writeFileSync(join(dir, "request.tsq"), Buffer.from(await request.arrayBuffer()));
-          const reply = openssl(["ts", "-reply", "-config", "ts.conf", "-queryfile", "request.tsq"]);
           timestampRequests++;
-          return new Response(reply, { headers: { "Content-Type": "application/timestamp-reply" } });
+          return timestamp(request);
         },
       });
       try {
         const exe = join(dir, "sample.exe");
-        copyFileSync(join(process.env.SystemRoot!, "System32", "whoami.exe"), exe);
-        // Change the catalog hash so PowerShell verifies our embedded signature.
-        appendFileSync(exe, "Skathi signing test");
+        copyPe("whoami.exe", exe);
         const msix = join(dir, "sample.msix");
         writeAppx(msix, ["logo.png"], () => Buffer.from("test"), manifest);
         const preload = join(dir, "mock-azure.js");
@@ -144,24 +96,7 @@ windows(
         );
         const diagnostic = await new Response(child.stderr).text();
         expect(await child.exited, diagnostic).toBe(0);
-        for (const path of [exe, msix]) {
-          const thumbprints = execFileSync(
-            Bun.which("pwsh") ?? "powershell.exe",
-            [
-              "-NoProfile",
-              "-NonInteractive",
-              "-Command",
-              "$s = Get-AuthenticodeSignature -LiteralPath $env:SK_TEST_SIGNED_FILE; $s.SignerCertificate.Thumbprint; $s.TimeStamperCertificate.Thumbprint",
-            ],
-            { env: { ...process.env, SK_TEST_SIGNED_FILE: path }, encoding: "utf8" },
-          )
-            .trim()
-            .split(/\s+/);
-          expect(thumbprints).toEqual([
-            certificate.fingerprint.replaceAll(":", ""),
-            tsa.fingerprint.replaceAll(":", ""),
-          ]);
-        }
+        for (const path of [exe, msix]) expect(signatureThumbprints(path)).toEqual(thumbprints);
         expect(signatures).toBeGreaterThanOrEqual(2);
         expect(timestampRequests).toBeGreaterThanOrEqual(2);
 

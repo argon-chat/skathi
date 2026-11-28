@@ -11,7 +11,7 @@ import {
   type OptionValues,
 } from "@commander-js/extra-typings";
 import { aotFlags } from "./aot-build";
-import { signWindowsFiles, type AzureSigningOptions } from "./azure-sign";
+import { signWindowsFiles, type WindowsSigningOptions } from "./windows-signing";
 import { buildApp, summary } from "./build-app";
 import {
   ConfigError,
@@ -68,8 +68,14 @@ const hidden = <Flags extends string>(flags: Flags) => new Option(flags).hideHel
 
 const collect = (value: string, all: string[]) => [...all, value];
 
-function azureOptions<A extends unknown[], O extends OptionValues, G extends OptionValues>(cmd: Command<A, O, G>) {
+function signingOptions<A extends unknown[], O extends OptionValues, G extends OptionValues>(cmd: Command<A, O, G>) {
   return cmd
+    .optionsGroup("Windows signing")
+    .option("--pfx <file>", "Sign with a local PKCS#12 certificate and private key")
+    .option("--pfx-password-env <name>", "Read the PFX password from this variable (default: SK_SIGN_PFX_PASSWORD)")
+    .option("--thumbprint <sha1>", "Select a certificate in the Windows personal store by thumbprint")
+    .option("--store-location <location>", "CurrentUser (default) or LocalMachine")
+    .option("--timestamp-url <url>", "RFC 3161 timestamp server (SIGN_TR, default: DigiCert)")
     .optionsGroup("Azure Key Vault")
     .option("--powershell-vault", "Read the five SIGN_* credentials using PowerShell SecretManagement")
     .option("--kvu <url>", "Vault URL (SIGN_KVU)")
@@ -77,26 +83,40 @@ function azureOptions<A extends unknown[], O extends OptionValues, G extends Opt
     .option("--kvi <id>", "Application client ID (SIGN_KVI)")
     .option("--kvs <secret>", "Client secret (SIGN_KVS)")
     .option("--kvt <id>", "Microsoft Entra tenant ID (SIGN_KVT)")
-    .option("--timestamp-url <url>", "RFC 3161 timestamp server (SIGN_TR, default: DigiCert)")
     .optionsGroup("Options");
 }
 
-function azureSelection(
+function signingSelection(
   platform: Platform,
   sign: string | false | undefined,
-  options: AzureSigningOptions,
-): AzureSigningOptions | undefined {
-  const { kvu, kvc, kvi, kvs, kvt, powershellVault, timestampUrl } = options;
-  const azure = { kvu, kvc, kvi, kvs, kvt, powershellVault, timestampUrl };
-  const explicit = Object.values(azure).some((value) => value !== undefined);
-  if (explicit && sign === false) throw new ConfigError("--no-sign conflicts with Azure signing options.");
+  options: WindowsSigningOptions,
+): WindowsSigningOptions | undefined {
+  const { kvu, kvc, kvi, kvs, kvt, powershellVault, timestampUrl, pfx, pfxPasswordEnv, thumbprint, storeLocation } =
+    options;
+  const signing = {
+    kvu,
+    kvc,
+    kvi,
+    kvs,
+    kvt,
+    powershellVault,
+    timestampUrl,
+    pfx,
+    pfxPasswordEnv,
+    thumbprint,
+    storeLocation,
+  };
+  const explicit = Object.values(signing).some((value) => value !== undefined);
+  if (explicit && sign === false) throw new ConfigError("--no-sign conflicts with Windows signing options.");
   if (platform !== "windows") {
-    if (explicit) throw new ConfigError("Azure Authenticode signing requires a Windows target.");
+    if (explicit) throw new ConfigError("Authenticode signing requires a Windows target.");
     return undefined;
   }
   if (sign === false) return { enabled: false };
-  if (sign !== undefined && sign !== "azure") throw new ConfigError("For Windows, use --sign azure or --no-sign.");
-  return sign === "azure" || explicit ? { ...azure, enabled: true } : undefined;
+  const provider = sign === "azure" ? "azure-key-vault" : sign;
+  if (provider !== undefined && provider !== "azure-key-vault" && provider !== "pfx" && provider !== "windows-store")
+    throw new ConfigError("For Windows, use --sign azure, pfx or windows-store, or --no-sign.");
+  return provider || explicit ? { ...signing, provider, enabled: true } : undefined;
 }
 
 /** The options of `names` given on the line, for pairs that contradict each other. */
@@ -241,7 +261,7 @@ export function cli(run: Run): Command {
     });
 
   for (const [mode, text] of Object.entries(BUILD_MODES)) {
-    const cmd = azureOptions(
+    const cmd = signingOptions(
       program
         .command(mode)
         .summary(text.summary)
@@ -251,7 +271,7 @@ export function cli(run: Run): Command {
         .option("--out <dir>", "Output directory (default: <app>/dist/debug or dist/release)")
         .option("--define <K=V>", "A Vite-style define; repeatable", collect, [])
         .option("--config <path>", "An sk.config.json outside the app")
-        .option("--sign <identity>", "Windows: azure for Azure Key Vault. macOS: codesign identity (- for ad hoc)")
+        .option("--sign <identity>", "Windows: azure, pfx or windows-store. macOS: codesign identity (- for ad hoc)")
         .option("--no-sign", "Leave the build unsigned")
         .option("--console", "Windows: keep the console window")
         .option("--aot", "Compile the app to a native image on Windows x64 or macOS arm64")
@@ -305,7 +325,7 @@ export function cli(run: Run): Command {
         color: errColor,
         platform,
         sign,
-        azureSigning: azureSelection(platform ?? currentPlatform(), sign, o),
+        windowsSigning: signingSelection(platform ?? currentPlatform(), sign, o),
         mode: mode === "publish" ? "release" : "debug",
       }).finally(() => progress.end());
       if (o.json) {
@@ -367,12 +387,13 @@ export function cli(run: Run): Command {
     });
   }
 
-  azureOptions(program.command("sign"))
-    .summary("Sign existing Windows executables, DLLs or MSIX packages with Azure Key Vault")
+  signingOptions(program.command("sign"))
+    .summary("Sign existing Windows executables, DLLs or MSIX packages")
     .argument("<files...>", "Files to sign in place")
-    .action((files, options) => signWindowsFiles(files, options));
+    .option("--sign <provider>", "azure, pfx or windows-store (default: Azure Key Vault)")
+    .action((files, options) => signWindowsFiles(files, signingSelection("windows", options.sign, options) ?? {}));
 
-  const packageCmd = azureOptions(
+  const packageCmd = signingOptions(
     program
       .command("package")
       .summary("Release build, then the installable packages")
@@ -387,7 +408,7 @@ export function cli(run: Run): Command {
       .option("--exe <file>", "With --from: the program inside the folder")
       .option("--config <path>", "An sk.config.json outside the app")
       .option("--platform <os>", "windows, macos or linux (default: this OS)")
-      .option("--sign <provider>", "Windows: azure for Azure Key Vault")
+      .option("--sign <provider>", "Windows: azure, pfx or windows-store")
       .option("--no-sign", "Skip configured Windows signing")
       .option("--aot", "Compile the app to a native image on Windows x64 or macOS arm64")
       .option("--json", "Print the written files as JSON"),
@@ -407,7 +428,11 @@ export function cli(run: Run): Command {
       target: app ?? ".",
       configPath: o.config,
       platform,
-      azureSigning: azureSelection(platform, typeof o.sign === "string" || o.sign === false ? o.sign : undefined, o),
+      windowsSigning: signingSelection(
+        platform,
+        typeof o.sign === "string" || o.sign === false ? o.sign : undefined,
+        o,
+      ),
       formats: o.format?.split(",").filter((f) => f.trim()),
       out: o.out,
       build: o.build,

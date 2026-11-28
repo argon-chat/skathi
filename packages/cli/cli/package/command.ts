@@ -3,7 +3,12 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { buildApp } from "../build-app";
-import { windowsSigningHook, type AzureSigningOptions } from "../azure-sign";
+import {
+  signingFileFilter,
+  windowsSigningHook,
+  type AzureSigningOptions,
+  type WindowsSigningOptions,
+} from "../windows-signing";
 import { ConfigError, loadAppConfig, type AppConfig } from "../config";
 import { currentPlatform, type Platform } from "../platform";
 import { paint, quietProgress, type Progress } from "../term";
@@ -37,6 +42,8 @@ export interface PackageOptions {
   aot?: boolean | undefined;
   sign?: SignHook | null;
   windowsSign?: WindowsSigner | undefined;
+  windowsSigning?: WindowsSigningOptions | undefined;
+  /** @deprecated Use windowsSigning. */
   azureSigning?: AzureSigningOptions | undefined;
   /** The system sk runs on; default: this one. */
   host?: Platform;
@@ -120,9 +127,10 @@ export async function packageApp(options: PackageOptions): Promise<PackageResult
   let buildDir: string;
   let exe: string;
   let appBundle: string | null = null;
+  const signingOptions = options.windowsSigning ?? options.azureSigning;
   const windowsSign =
     (platform === "windows" ? options.windowsSign : undefined) ??
-    windowsSigningHook(platform, app.windows.sign, options.azureSigning);
+    windowsSigningHook(platform, app.windows.sign, signingOptions);
   const prebuilt = options.from !== undefined || options.build === false;
   if (prebuilt) {
     ({ buildDir, exe } = locate(app, platform, options));
@@ -138,7 +146,7 @@ export async function packageApp(options: PackageOptions): Promise<PackageResult
       mode: "release",
       aot: options.aot,
       windowsSign,
-      azureSigning: options.azureSigning,
+      windowsSigning: signingOptions,
       color: options.color ?? false,
       progress,
     });
@@ -167,6 +175,7 @@ export async function packageApp(options: PackageOptions): Promise<PackageResult
     icon: (size) => iconAt(sources, size),
     sign: options.sign === undefined ? (windowsSign ?? null) : options.sign,
     signPayload: prebuilt ? windowsSign : undefined,
+    includePayloadFile: signingFileFilter(app.windows.sign, signingOptions),
   };
   const artifacts: Artifact[] = [];
   try {

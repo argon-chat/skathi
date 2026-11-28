@@ -231,6 +231,8 @@ export interface PackageContext extends PackageCheckContext {
   sign: SignHook | null;
   /** Signs copies of executable payload files when packaging an existing Windows build. */
   signPayload?: WindowsSigner | undefined;
+  /** Excludes the local signing key from packaged files. */
+  includePayloadFile?: ((path: string) => boolean) | undefined;
 }
 
 export type SignHook = (path: string, format: FormatName) => Promise<void>;

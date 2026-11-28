@@ -130,8 +130,13 @@ function constraintsOf(node: Schema, prefix = ""): string[] {
   if (typeof n.additionalProperties === "object") out.push(...constraintsOf(n.additionalProperties, "each value: "));
   for (const branch of n.oneOf ?? []) {
     const b = deref(branch);
-    if (b.properties && b.required?.length) say(`an object requires ${b.required.map((k) => `\`${k}\``).join(", ")}`);
-    if (b.properties && b.additionalProperties === false) say("an object with unknown keys is an error");
+    if (b.properties && b.required?.length) {
+      const choice = Object.entries(b.properties).find(([, prop]) => "const" in prop);
+      const subject = choice ? `\`${choice[0]} = ${JSON.stringify(choice[1].const)}\`` : "an object";
+      say(`${subject} requires ${b.required.map((k) => `\`${k}\``).join(", ")}`);
+    }
+    if (b.properties && b.additionalProperties === false && n.additionalProperties !== false)
+      say("an object with unknown keys is an error");
     if (!b.properties) out.push(...constraintsOf(b, prefix));
   }
   return out;
@@ -266,11 +271,15 @@ function exampleDocument(path: string, value: unknown, nodes: ReadonlyMap<string
     const outer = parts.slice(0, i);
     const ownerPath = joinPath(outer.at(-1) === "[]" ? outer.slice(0, -1) : outer);
     const owner = i === 0 ? root : objectOf(nodes.get(ownerPath) ?? {});
-    const siblings = (owner?.required ?? [])
+    const branch = owner?.oneOf?.find((b) => {
+      const child = b.properties?.[part];
+      return child && (!("const" in child) || child.const === current);
+    });
+    const siblings = [...new Set([...(owner?.required ?? []), ...(branch?.required ?? [])])]
       .filter((key) => key !== part)
       .map((key) => {
         const sibling = joinPath([...outer, key]);
-        return [key, exampleValue(sibling, nodes.get(sibling) ?? {})] as const;
+        return [key, branch?.properties?.[key]?.const ?? exampleValue(sibling, nodes.get(sibling) ?? {})] as const;
       });
     current = Object.fromEntries([...siblings, [part, current]]);
   }

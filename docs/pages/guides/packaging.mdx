@@ -110,7 +110,54 @@ The value is written as Windows prints it: attributes joined by a comma and one 
 
 ### Signing
 
-With an RSA code-signing certificate in Azure Key Vault, `sk package` can sign the Windows executables and DLLs before packing them, then sign the finished MSIX. The service principal needs permission to read the certificate and sign with its key (`certificates/get` and `keys/sign`). The private key stays in Azure.
+`sk build` and `sk publish` sign Windows executables and DLLs after writing their resources. `sk package` packs the signed binaries, then signs the finished MSIX. Use `sk sign` to sign existing files in place. All three providers use SHA-256 and an RFC 3161 timestamp. To change the default DigiCert timestamp service, set `--timestamp-url`, `windows.sign.timestampUrl` or `SIGN_TR`, in descending order of precedence. Pass `--no-sign` to skip configured signing for one build or package.
+
+Windows uses the system Authenticode APIs. To sign Windows files with Azure or a PFX on macOS or Linux, install Jsign on `PATH`. On a Mac, `brew install jsign` installs it. For a native macOS app, use the Developer ID identity in `macos.sign`. [Jsign installation](https://ebourg.github.io/jsign/)
+
+#### PFX file
+
+Supply a PKCS#12 file containing the certificate and its private key. For a password-protected PFX, set `SK_SIGN_PFX_PASSWORD` in your release environment. For a PFX with an empty password, leave the variable unset.
+
+```powershell
+sk package . --platform windows --sign pfx --pfx ..\release-keys\notes.pfx
+```
+
+To use a password already stored as a CI secret, pass its environment variable name with `--pfx-password-env` or set `passwordEnv` in the config. A `--pfx` path is relative to the current working directory. The config’s `file` path is relative to the app root.
+
+```json
+{
+  "windows": {
+    "sign": { "provider": "pfx", "file": "../release-keys/notes.pfx", "passwordEnv": "NOTES_SIGNING_PASSWORD" }
+  }
+}
+```
+
+#### Windows certificate store
+
+On Windows, select a code-signing certificate by its SHA-1 thumbprint. By default Skathi opens the current user's Personal store (`CurrentUser\My`). Use `--store-location LocalMachine` for a certificate in the machine's Personal store. The account running the command needs access to its private key.
+
+```powershell
+Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Select-Object Subject, Thumbprint
+sk package . --platform windows --sign windows-store --thumbprint 00112233445566778899AABBCCDDEEFF00112233
+```
+
+Replace the example thumbprint with the one printed for your certificate. To reuse a machine-store certificate for builds, set its location in the config. [PowerShell Certificate provider](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/about/about_certificate_provider)
+
+```json
+{
+  "windows": {
+    "sign": {
+      "provider": "windows-store",
+      "thumbprint": "00112233445566778899AABBCCDDEEFF00112233",
+      "storeLocation": "LocalMachine"
+    }
+  }
+}
+```
+
+#### Azure Key Vault
+
+With an RSA code-signing certificate in Azure Key Vault, the service principal needs permission to read the certificate and sign with its key (`certificates/get` and `keys/sign`). The private key stays in Azure.
 
 ```powershell
 sk package . --platform windows --sign azure --kvu $kvu --kvc $kvc --kvi $kvi --kvs $kvs --kvt $kvt
@@ -118,19 +165,19 @@ sk package . --platform windows --sign azure --kvu $kvu --kvc $kvc --kvi $kvi --
 
 In CI, set `SIGN_KVU` (vault URL), `SIGN_KVC` (certificate name), `SIGN_KVI` (client ID), `SIGN_KVS` (client secret) and `SIGN_KVT` (tenant ID), then run `sk package . --platform windows --sign azure`. An explicit option takes precedence over its environment variable. Using the environment keeps the client secret out of the command line.
 
-For interactive releases, store those same five text entries in a registered PowerShell SecretManagement vault. Run the command in a terminal where the vault can prompt for its password. Skathi reads all five entries in one PowerShell session.
+For interactive releases, store those same five text entries in a vault registered with the Microsoft.PowerShell.SecretManagement module. On macOS or Linux this also requires `pwsh`. Run the command in a terminal where the vault can prompt for its password. Skathi reads all five entries in one PowerShell session.
 
 ```powershell
 sk package . --platform windows --powershell-vault
 ```
 
-`sk build` and `sk publish` accept the same signing options. Use `sk sign` to sign existing files in place with either credential source.
+For existing files, supply the same Azure credentials to `sk sign`.
 
 ```powershell
 sk sign --powershell-vault .\Notes.exe .\plugin.dll .\Notes.msix
 ```
 
-To enable this by default for Windows builds and packages, add the provider to `sk.config.json`. Use `"credentials": "direct"` for environment variables or command options. Pass `--no-sign` to skip signing for one invocation.
+To enable this by default for Windows builds and packages, add the provider to `sk.config.json`. Use `"credentials": "direct"` for environment variables or command options.
 
 ```json
 {
@@ -140,19 +187,9 @@ To enable this by default for Windows builds and packages, add the provider to `
 }
 ```
 
-Windows uses the system Authenticode APIs. To sign Windows files on macOS or Linux, install Jsign on `PATH` (tested with 7.6). On a Mac, `brew install jsign` installs it. Vault mode also needs `pwsh` and the Microsoft.PowerShell.SecretManagement module. For a native macOS app, use the Developer ID identity in `macos.sign`. [Jsign installation](https://ebourg.github.io/jsign/)
+### Installing the signed package
 
-Azure signatures use SHA-256 and a DigiCert RFC 3161 timestamp by default. To select your timestamp service, set `--timestamp-url`, `windows.sign.timestampUrl` or `SIGN_TR`, in descending order of precedence.
-
-With a local PFX, sign the unsigned package using `signtool` from the Windows SDK and the certificate whose subject is the publisher.
-
-```powershell
-signtool sign /fd SHA256 /a /f .\certificate.pfx /p $password /tr http://timestamp.digicert.com /td SHA256 .\dist\package\com.example.notes_1.4.0.0_x64.msix
-```
-
-A certificate in the user's store is picked with `/n "<subject CN>"` or `/sha1 <thumbprint>` instead of `/f`. To try a package on your own machine without a trusted certificate, sign it with a self-signed certificate whose subject is the publisher and add that certificate to Trusted People first.
-
-Then install it:
+For a local test, sign with a self-signed certificate whose subject is the publisher and add that certificate to Trusted People on the test machine. Install the signed package with PowerShell.
 
 ```powershell
 Add-AppxPackage .\dist\package\com.example.notes_1.4.0.0_x64.msix
