@@ -177,6 +177,8 @@ Two fingers pinch like a trackpad: `gesturestart`, `gesturechange`, `gestureend`
 
 Tap a text field with a finger or a pen and Windows brings up its touch keyboard; move focus off editable content and it goes away. A mouse click doesn't, and neither does `focus()` from script, same as Chrome. `inputmode` (or the `type`) picks the layout, so `inputmode="decimal"` asks for the number layout, and `inputmode="none"` keeps the keyboard out of the way of your own keypad. For full control there's `virtualkeyboardpolicy="manual"` with `navigator.virtualKeyboard.show()` and `hide()`, and `overlaysContent` with `boundingRect` and `geometrychange` if you'd rather lay out around the keyboard yourself; otherwise a field the keyboard covers scrolls up above it. Windows still decides whether the keyboard shows at all, so with a hardware keyboard attached you usually won't see it. Honest note: we haven't had this one on a touch device yet. The rules for when to show and hide it are unit-tested, the calls into Windows aren't, so tell us how it behaves on yours.
 
+Linux gets the same fingers under Wayland. Contacts come from the compositor's `wl_touch`, a frame at a time, with the contact's shape and orientation when the compositor sends them (there's no pressure in `wl_touch`, so `force` stays 0), and a compositor grabbing the touch for its own gesture cancels your fingers cleanly. A finger on a `-webkit-app-region: drag` area moves the window, and `startDragging()` from a finger's `pointerdown` hands it to the compositor. `navigator.maxTouchPoints` is 10 with a touch screen on the seat and 0 without, the same fixed number Chromium reports there, since nothing tells an app the real one. Text fields tell the compositor's on-screen keyboard what they want through text-input-v3 (`inputmode="numeric"` asks for digits, a password for hidden input), and a tap asks the compositor to show it. X11 doesn't get touch, and won't: it's on its way out of Skathi. Same honest note as above, louder: the `wl_touch` handling is unit-tested on recorded event sequences and compiles on Linux, but nobody has put a finger on it yet.
+
 ## Notifications
 
 ```ts
@@ -248,7 +250,7 @@ These defaults lose to any rule of yours, whatever its specificity, like a brows
 - **Steam Controller** outside a Steam game session and away from its Puck relies on the OS driver or Steam Input. Steamworks action sets and glyphs need your own Steamworks integration.
 - **Global shortcuts** work on Windows and macOS only.
 - **Notifications on Linux** support a subset of the options; check `capabilities()`.
-- **Touch** is Windows only. Cancelling `touchstart` comes too late to stop a text field taking focus and placing its caret, and a finger does not scroll inside a `<textarea>` or `<sk-editor>`.
+- **Touch** is Windows and Wayland only, with no touch on macOS or X11. Under Wayland the page isn't told where the on-screen keyboard is, and a compositor with text-input-v3 version 1 can't be asked to hide it. Cancelling `touchstart` comes too late to stop a text field taking focus and placing its caret, and a finger does not scroll inside a `<textarea>` or `<sk-editor>`.
 
 </Aside>
 
