@@ -18,7 +18,17 @@
 // writes nothing beside the exe: the ICU data and every asset go in the payload, the images into its own sections.
 
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { parseCheckConfig } from "../check/config";
 import { cssDiagnostics, readStyleSources } from "../check/css";
@@ -29,6 +39,7 @@ import { removedFeatures } from "../aot/uses";
 import { requireAppDependencies } from "./app-deps";
 import { aotCheck, aotPlatformProblem, buildNative, hostAot, type NativeBuild } from "./aot-build";
 import { collectAssets, type AssetFile } from "./assets";
+import { windowsSigningHook, type AzureSigningOptions } from "./azure-sign";
 import { appLibraries, appPrograms, copyAppLibraries } from "./ffi-libs";
 import {
   ConfigError,
@@ -81,6 +92,7 @@ import {
 } from "./macos-bundle";
 import { currentPlatform, type Platform } from "./platform";
 import { readPayload } from "./payload";
+import type { WindowsSigner } from "./package/types";
 import { stamp, type StampResult } from "./stamp";
 import { lineProgress, logTo, paint, progressFor, seconds, type Progress } from "./term";
 import { buildVersionInfo, numericVersion } from "./versioninfo";
@@ -118,6 +130,9 @@ export interface BuildOptions {
   platform?: Platform | undefined;
   /** macOS: a codesign identity (`-` = ad hoc), or false for none; over `macos.sign`. */
   sign?: string | false | undefined;
+  /** Authenticode-sign the finished Windows executable and its shipped DLLs. */
+  windowsSign?: WindowsSigner | undefined;
+  azureSigning?: AzureSigningOptions | undefined;
   /**
    * `sk build` is "debug": devtools always in, the bundle not minified, <app>/dist/debug. `sk publish` is
    * "release": no devtools unless sk.config.json has "publishDevtools": true; <app>/dist/release. Unset:
@@ -340,6 +355,7 @@ interface PackageInput {
   outDir: string;
   work: string;
   options: BuildOptions;
+  windowsSign: WindowsSigner | undefined;
   warnings: string[];
   log: (line: string) => void;
 }
@@ -352,9 +368,7 @@ interface Packaged {
   elf?: ElfStampResult;
 }
 
-function stampExe({ config, host, inputs, sidecars, images, outDir, options, log }: PackageInput): Packaged {
-  writeSidecars(outDir, sidecars);
-  copyAppLibraries(config, outDir, "windows");
+function stampExe({ config, host, inputs, images, outDir, options, log }: PackageInput): Packaged {
   const fv = numericVersion(config.version);
   const exeFile = `${config.exeName}.exe`;
   const exe = join(outDir, exeFile);
@@ -384,6 +398,45 @@ function stampExe({ config, host, inputs, sidecars, images, outDir, options, log
     log,
   });
   return { exe, payload: stamped.payload, stamp: stamped, bundle: null };
+}
+
+async function windowsExe(input: PackageInput): Promise<Packaged> {
+  const { config, outDir, sidecars, windowsSign: sign } = input;
+  const dir = sign ? mkdtempSync(join(input.work, "windows-sign-")) : outDir;
+  try {
+    writeSidecars(dir, sidecars);
+    const libraries = copyAppLibraries(config, dir, "windows");
+    const result = stampExe({ ...input, outDir: dir });
+    if (!sign) return result;
+
+    const exe = basename(result.exe);
+    const names = [...libraries, ...[...sidecars.containers].filter(([, bytes]) => bytes).map(([file]) => file), exe];
+    const binaries = new Map(names.map((file) => [file.toLowerCase(), file]));
+    for (const file of binaries.values()) await sign(join(dir, file));
+
+    const files = [
+      ...sidecars.packs.map((pack) => pack.file),
+      ...(sidecars.icu ? [ICU_PACK] : []),
+      ...binaries.values(),
+    ];
+    for (const file of files) {
+      const dest = join(outDir, file);
+      mkdirSync(dirname(dest), { recursive: true });
+      renameSync(join(dir, file), dest);
+    }
+    if (!sidecars.icu) rmSync(join(outDir, ICU_PACK), { force: true });
+    for (const [file, bytes] of sidecars.containers) {
+      if (!bytes && !binaries.has(file.toLowerCase())) rmSync(join(outDir, file), { force: true });
+    }
+    result.exe = join(outDir, exe);
+    if (result.stamp) {
+      result.stamp.out = result.exe;
+      result.stamp.bytes = statSync(result.exe).size;
+    }
+    return result;
+  } finally {
+    if (sign) rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 export function macInfoFor(config: AppConfig, hasIcon: boolean) {
@@ -504,8 +557,8 @@ function linuxExe({ config, host, inputs, sidecars, outDir }: PackageInput): Pac
   return { exe: elf.out, payload: elf.payload, stamp: null, bundle: null, elf };
 }
 
-const PACKAGERS: Record<Platform, (input: PackageInput) => Packaged> = {
-  windows: stampExe,
+const PACKAGERS: Record<Platform, (input: PackageInput) => Packaged | Promise<Packaged>> = {
+  windows: windowsExe,
   macos: macBundle,
   linux: linuxExe,
 };
@@ -530,6 +583,9 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   const t0 = performance.now();
   const platform = options.platform ?? currentPlatform();
   const config = loadAppConfig(options.target, { configPath: options.configPath, platform });
+  const windowsSign =
+    (platform === "windows" ? options.windowsSign : undefined) ??
+    windowsSigningHook(platform, config.windows.sign, options.azureSigning);
   requireAppDependencies(config.appRoot, dirname(config.entry));
   const warnings = [...config.warnings];
   const aot = options.aot ?? config.aot;
@@ -794,6 +850,25 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   }
   const msNative = performance.now() - tn;
   const sidecars: Sidecars = { packs, icu, containers };
+  if (options.payloadOnly && platform === "windows" && windowsSign) {
+    if (options.azureSigning && options.azureSigning.enabled !== false && ![...containers.values()].some(Boolean)) {
+      throw new ConfigError(
+        "this --payload-only build produced no Windows DLL to sign; build the executable to sign it",
+      );
+    }
+    const dir = mkdtempSync(join(work, "windows-sign-"));
+    try {
+      for (const [file, bytes] of containers) {
+        if (!bytes) continue;
+        const path = join(dir, file);
+        writeFileSync(path, bytes);
+        await windowsSign(path);
+        containers.set(file, readFileSync(path));
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
   writeSidecars(work, sidecars);
   // The host refuses an unsigned image library; an embedder who bundles it signs it again.
   if (options.payloadOnly && platform === "macos" && process.platform === "darwin") {
@@ -812,7 +887,19 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   if (options.payloadOnly || !host) {
     workPayload = standalonePayload(inputs, format);
   } else {
-    packaged = PACKAGERS[platform]({ config, host, inputs, sidecars, images, outDir, work, options, warnings, log });
+    packaged = await PACKAGERS[platform]({
+      config,
+      host,
+      inputs,
+      sidecars,
+      images,
+      outDir,
+      work,
+      options,
+      windowsSign,
+      warnings,
+      log,
+    });
     workPayload = packaged.payload;
     if (options.standaloneWorkPayload) {
       const base = packaged.stamp?.payloadRva ?? packaged.elf?.payloadOffset ?? 0;

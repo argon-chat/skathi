@@ -345,6 +345,22 @@
           "type": "string"
         },
         "description": { "description": "FileDescription in the exe's version info.", "type": "string" },
+        "sign": {
+          "description": "Sign Windows binaries and MSIX packages after building them.",
+          "type": "object",
+          "required": ["provider"],
+          "properties": {
+            "provider": { "description": "The signing service.", "const": "azure-key-vault" },
+            "credentials": {
+              "description": "Read Azure credentials from command options and SIGN_* variables, or from PowerShell SecretManagement.",
+              "enum": ["direct", "powershell"],
+              "default": "direct"
+            },
+            "timestampUrl": { "description": "The RFC 3161 timestamp endpoint.", "type": "string", "format": "uri" }
+          },
+          "patternProperties": { "^\\$": {} },
+          "additionalProperties": false
+        },
         "console": {
           "description": "Build a console-subsystem exe that keeps its console window.",
           "type": "boolean",

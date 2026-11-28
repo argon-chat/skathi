@@ -2,9 +2,9 @@
 // the build folder as the payload, and an optional .appinstaller feed. The package is written unsigned
 // (appx.ts); `ctx.sign` signs it.
 
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import type { Rgba } from "../icon";
 import { iconAt, iconOnCanvas, iconSources } from "./icons";
 import { reservedPath, writeAppx } from "./appx";
@@ -550,12 +550,23 @@ async function write(ctx: PackageContext): Promise<Artifact[]> {
   const version = msixVersion(config.identity.version);
   const fileName = `${o.identityName}_${version}_${o.architecture}.msix`;
   const out = join(ctx.outDir, fileName);
+  const draft = ctx.sign ? join(ctx.workDir, fileName) : out;
   const files = [...payload, ...generated.keys()].sort();
   ctx.log.info(`Publisher: ${o.publisher}`);
+  const signedPayload = new Map<string, string>();
+  if (ctx.signPayload) {
+    for (const path of payload.filter((p) => /\.(exe|dll)$/i.test(p))) {
+      const copy = join(ctx.workDir, "payload", path);
+      mkdirSync(dirname(copy), { recursive: true });
+      copyFileSync(join(ctx.buildDir, path), copy);
+      await ctx.signPayload(copy);
+      signedPayload.set(path, copy);
+    }
+  }
   const { bytes } = writeAppx(
-    out,
+    draft,
     files,
-    (p) => generated.get(p) ?? new Uint8Array(readFileSync(join(ctx.buildDir, p))),
+    (p) => generated.get(p) ?? new Uint8Array(readFileSync(signedPayload.get(p) ?? join(ctx.buildDir, p))),
     manifest,
   );
   writeFileSync(join(ctx.workDir, "AppxManifest.xml"), manifest);
@@ -563,11 +574,12 @@ async function write(ctx: PackageContext): Promise<Artifact[]> {
 
   let signed = false;
   if (ctx.sign) {
-    await ctx.sign(out, "msix");
+    await ctx.sign(draft, "msix");
+    renameSync(draft, out);
     signed = true;
   } else {
     ctx.log.warn(
-      `${fileName} is unsigned and Windows installs only signed packages: sign it with signtool sign /fd SHA256 and a certificate whose subject is the Publisher above`,
+      `${fileName} is unsigned. Use sk sign for Azure Key Vault or signtool for a local certificate matching the Publisher above.`,
     );
   }
   const artifacts: Artifact[] = [{ path: out, kind: "installer", format: "msix", signed }];

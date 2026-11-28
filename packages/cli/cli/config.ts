@@ -23,7 +23,7 @@
 //                                the libraries skathi:ffi may load; none without it
 //   "permissions": { "process": [{ "name": "git", "path": "$PATH/git", "args": ["status"] }] }
 //                                the programs skathi:process may start, and their arguments
-//   "windows": { exeName, icon, company, copyright, description, console }
+//   "windows": { exeName, icon, company, copyright, description, console, sign }
 //   "macos": { bundleId, exeName, icon, category, minimumSystemVersion, copyright,
 //              microphoneUsageDescription, cameraUsageDescription, sign }
 //
@@ -84,6 +84,44 @@ export interface WindowsConfig {
   copyright?: string | undefined;
   description?: string | undefined;
   console?: boolean;
+  sign?: WindowsSigningConfig;
+}
+
+export interface WindowsSigningConfig {
+  provider: "azure-key-vault";
+  credentials?: "direct" | "powershell";
+  timestampUrl?: string;
+}
+
+export function timestampEndpoint(value: unknown): string {
+  const url = typeof value === "string" ? URL.parse(value) : null;
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash)
+    throw new ConfigError("The signing timestamp URL must be an HTTP or HTTPS endpoint without embedded credentials.");
+  return url.href;
+}
+
+function parseWindowsSigning(value: unknown): WindowsSigningConfig {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new ConfigError('sk.config.json "windows.sign" must be an object with provider "azure-key-vault".');
+  const settings = value as Record<string, unknown>;
+  if (
+    Object.keys(settings).some(
+      (key) => !key.startsWith("$") && !["provider", "credentials", "timestampUrl"].includes(key),
+    )
+  )
+    throw new ConfigError(
+      'sk.config.json "windows.sign" accepts provider, credentials and timestampUrl. Supply Azure credentials at invocation.',
+    );
+  if (settings.provider !== "azure-key-vault")
+    throw new ConfigError('sk.config.json "windows.sign.provider" must be "azure-key-vault".');
+  const config: WindowsSigningConfig = { provider: settings.provider };
+  if (settings.credentials !== undefined) {
+    if (settings.credentials !== "direct" && settings.credentials !== "powershell")
+      throw new ConfigError('sk.config.json "windows.sign.credentials" must be "direct" or "powershell".');
+    config.credentials = settings.credentials;
+  }
+  if (settings.timestampUrl !== undefined) config.timestampUrl = timestampEndpoint(settings.timestampUrl);
+  return config;
 }
 
 /** `"macos"`, defaults applied. Read on every platform, so a typo fails a Windows build too. */
@@ -305,6 +343,7 @@ export const WINDOWS_KEYS: ReadonlySet<string> = new Set([
   "copyright",
   "description",
   "console",
+  "sign",
 ]);
 const REMOVED_WINDOWS_KEYS = new Set(["host", "features", "without"]);
 export const MACOS_KEYS: ReadonlySet<string> = new Set([
@@ -868,6 +907,7 @@ export function loadAppConfig(
     windows.company = str(w.company, where("windows.company"));
     windows.copyright = str(w.copyright, where("windows.copyright"));
     windows.description = str(w.description, where("windows.description"));
+    if (w.sign !== undefined) windows.sign = parseWindowsSigning(w.sign);
     if (w.console !== undefined) {
       if (typeof w.console !== "boolean")
         throw new ConfigError('sk.config.json "windows.console" must be true or false');

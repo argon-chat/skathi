@@ -110,7 +110,41 @@ The value is written as Windows prints it: attributes joined by a comma and one 
 
 ### Signing
 
-The package is written unsigned. Sign it with `signtool` from the Windows SDK and the certificate whose subject is the publisher, with a timestamp so the signature outlives the certificate:
+With an RSA code-signing certificate in Azure Key Vault, `sk package` can sign the Windows executables and DLLs before packing them, then sign the finished MSIX. The service principal needs permission to read the certificate and sign with its key (`certificates/get` and `keys/sign`). The private key stays in Azure.
+
+```powershell
+sk package . --platform windows --sign azure --kvu $kvu --kvc $kvc --kvi $kvi --kvs $kvs --kvt $kvt
+```
+
+In CI, set `SIGN_KVU` (vault URL), `SIGN_KVC` (certificate name), `SIGN_KVI` (client ID), `SIGN_KVS` (client secret) and `SIGN_KVT` (tenant ID), then run `sk package . --platform windows --sign azure`. An explicit option takes precedence over its environment variable. Using the environment keeps the client secret out of the command line.
+
+For interactive releases, store those same five text entries in a registered PowerShell SecretManagement vault. Run the command in a terminal where the vault can prompt for its password. Skathi reads all five entries in one PowerShell session.
+
+```powershell
+sk package . --platform windows --powershell-vault
+```
+
+`sk build` and `sk publish` accept the same signing options. Use `sk sign` to sign existing files in place with either credential source.
+
+```powershell
+sk sign --powershell-vault .\Notes.exe .\plugin.dll .\Notes.msix
+```
+
+To enable this by default for Windows builds and packages, add the provider to `sk.config.json`. Use `"credentials": "direct"` for environment variables or command options. Pass `--no-sign` to skip signing for one invocation.
+
+```json
+{
+  "windows": {
+    "sign": { "provider": "azure-key-vault", "credentials": "powershell" }
+  }
+}
+```
+
+Windows uses the system Authenticode APIs. To sign Windows files on macOS or Linux, install Jsign on `PATH` (tested with 7.6). On a Mac, `brew install jsign` installs it. Vault mode also needs `pwsh` and the Microsoft.PowerShell.SecretManagement module. For a native macOS app, use the Developer ID identity in `macos.sign`. [Jsign installation](https://ebourg.github.io/jsign/)
+
+Azure signatures use SHA-256 and a DigiCert RFC 3161 timestamp by default. To select your timestamp service, set `--timestamp-url`, `windows.sign.timestampUrl` or `SIGN_TR`, in descending order of precedence.
+
+With a local PFX, sign the unsigned package using `signtool` from the Windows SDK and the certificate whose subject is the publisher.
 
 ```powershell
 signtool sign /fd SHA256 /a /f .\certificate.pfx /p $password /tr http://timestamp.digicert.com /td SHA256 .\dist\package\com.example.notes_1.4.0.0_x64.msix

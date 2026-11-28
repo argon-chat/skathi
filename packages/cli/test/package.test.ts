@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { keyRange, packageFindings } from "../check/package";
 import { loadAppConfig } from "../cli/config";
@@ -365,6 +365,58 @@ describe('sk.config.json "package"', () => {
 });
 
 describe("sk package --from", () => {
+  test.each(["from", "no-build"])(
+    "%s signs copies of the PE files before constructing and signing the MSIX",
+    async (mode) => {
+      const config = app(msixConfig());
+      const build = join(config.appRoot, "dist", "release");
+      const out = join(config.appRoot, "pkg");
+      mkdirSync(join(build, "plugins"), { recursive: true });
+      const inputs = { "Notes.exe": "exe", "plugins/Example.DLL": "dll", "notes.txt": "notes" };
+      for (const [path, bytes] of Object.entries(inputs)) writeFileSync(join(build, path), bytes);
+      const signed: string[] = [];
+      const options = {
+        target: config.appRoot,
+        platform: "windows" as const,
+        exe: "Notes.exe",
+        out,
+        ...(mode === "from" ? { from: build } : { build: false }),
+      };
+      const result = await packageApp({
+        ...options,
+        windowsSign: async (file) => {
+          signed.push(basename(file));
+          if (!file.endsWith(".msix")) {
+            appendFileSync(file, "-signed");
+            return;
+          }
+          const zip = readZip(readFileSync(file));
+          for (const [path, bytes] of Object.entries(inputs)) {
+            const entry = zip.entries.find((e) => e.name === path)!;
+            expect(zip.data(entry).toString()).toBe(path.endsWith(".txt") ? bytes : bytes + "-signed");
+          }
+        },
+      });
+      const installer = result.artifacts[0]!;
+      expect(installer.signed).toBe(true);
+      expect(signed).toEqual(["Notes.exe", "Example.DLL", basename(installer.path)]);
+      for (const [path, bytes] of Object.entries(inputs)) expect(readFileSync(join(build, path), "utf8")).toBe(bytes);
+      const published = readFileSync(installer.path);
+
+      await expect(
+        packageApp({
+          ...options,
+          windowsSign: async (file) => {
+            writeFileSync(file, "partial");
+            if (file.endsWith(".msix")) throw new Error("signing failed");
+          },
+        }),
+      ).rejects.toThrow("signing failed");
+      expect(readFileSync(installer.path).equals(published)).toBe(true);
+      expect(readdirSync(out)).toEqual([basename(installer.path)]);
+    },
+  );
+
   test("writes an MSIX of the folder and refuses a config with errors before writing anything", async () => {
     const config = app(msixConfig());
     const build = join(config.appRoot, "out");

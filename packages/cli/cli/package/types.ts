@@ -229,9 +229,12 @@ export interface PackageContext extends PackageCheckContext {
   icon(size: number): Uint8Array | null;
   /** Called with each package written before it is listed as an artifact; signing (#53) slots in here. */
   sign: SignHook | null;
+  /** Signs copies of executable payload files when packaging an existing Windows build. */
+  signPayload?: WindowsSigner | undefined;
 }
 
 export type SignHook = (path: string, format: FormatName) => Promise<void>;
+export type WindowsSigner = (path: string) => Promise<void>;
 
 export type ArtifactKind =
   /** What a user installs: `.msix`, `.dmg`, `.AppImage`, `.deb`, `.exe` setup. */

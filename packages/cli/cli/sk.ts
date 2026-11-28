@@ -3,8 +3,15 @@
 // Rust toolchain. Every command and option is declared once here; help.ts lays the help out.
 
 import { spawn } from "node:child_process";
-import { Command, CommanderError, Option, type CommandUnknownOpts } from "@commander-js/extra-typings";
+import {
+  Command,
+  CommanderError,
+  Option,
+  type CommandUnknownOpts,
+  type OptionValues,
+} from "@commander-js/extra-typings";
 import { aotFlags } from "./aot-build";
+import { signWindowsFiles, type AzureSigningOptions } from "./azure-sign";
 import { buildApp, summary } from "./build-app";
 import {
   ConfigError,
@@ -21,7 +28,7 @@ import { dev } from "./dev";
 import { helpFormat, section } from "./help";
 import { addHost, BUN_RANGE, buildHost, CLI_VERSION, DEV_HOST, HostError, hostInfo, resolveHost } from "./host";
 import { fetchHost } from "./host-fetch";
-import { currentPlatform, parsePlatform } from "./platform";
+import { currentPlatform, parsePlatform, type Platform } from "./platform";
 import { colorEnabled, lineProgress, logTo, paint, progressFor } from "./term";
 import { PIN } from "../effects/redslangc";
 import { cacheRoots, formatInventory, formatPrune, inventory, needed, prune } from "./workload-cache";
@@ -60,6 +67,37 @@ function refuseParts(o: { without?: unknown; features?: unknown }): void {
 const hidden = <Flags extends string>(flags: Flags) => new Option(flags).hideHelp();
 
 const collect = (value: string, all: string[]) => [...all, value];
+
+function azureOptions<A extends unknown[], O extends OptionValues, G extends OptionValues>(cmd: Command<A, O, G>) {
+  return cmd
+    .optionsGroup("Azure Key Vault")
+    .option("--powershell-vault", "Read the five SIGN_* credentials using PowerShell SecretManagement")
+    .option("--kvu <url>", "Vault URL (SIGN_KVU)")
+    .option("--kvc <name>", "Signing certificate name (SIGN_KVC)")
+    .option("--kvi <id>", "Application client ID (SIGN_KVI)")
+    .option("--kvs <secret>", "Client secret (SIGN_KVS)")
+    .option("--kvt <id>", "Microsoft Entra tenant ID (SIGN_KVT)")
+    .option("--timestamp-url <url>", "RFC 3161 timestamp server (SIGN_TR, default: DigiCert)")
+    .optionsGroup("Options");
+}
+
+function azureSelection(
+  platform: Platform,
+  sign: string | false | undefined,
+  options: AzureSigningOptions,
+): AzureSigningOptions | undefined {
+  const { kvu, kvc, kvi, kvs, kvt, powershellVault, timestampUrl } = options;
+  const azure = { kvu, kvc, kvi, kvs, kvt, powershellVault, timestampUrl };
+  const explicit = Object.values(azure).some((value) => value !== undefined);
+  if (explicit && sign === false) throw new ConfigError("--no-sign conflicts with Azure signing options.");
+  if (platform !== "windows") {
+    if (explicit) throw new ConfigError("Azure Authenticode signing requires a Windows target.");
+    return undefined;
+  }
+  if (sign === false) return { enabled: false };
+  if (sign !== undefined && sign !== "azure") throw new ConfigError("For Windows, use --sign azure or --no-sign.");
+  return sign === "azure" || explicit ? { ...azure, enabled: true } : undefined;
+}
 
 /** The options of `names` given on the line, for pairs that contradict each other. */
 function given(cmd: CommandUnknownOpts, ...names: string[]): Set<string> {
@@ -203,33 +241,35 @@ export function cli(run: Run): Command {
     });
 
   for (const [mode, text] of Object.entries(BUILD_MODES)) {
-    const cmd = program
-      .command(mode)
-      .summary(text.summary)
-      .description(text.about)
-      .argument("[app]")
-      .option("--platform <os>", "windows, macos or linux (default: this OS)")
-      .option("--out <dir>", "Output directory (default: <app>/dist/debug or dist/release)")
-      .option("--define <K=V>", "A Vite-style define; repeatable", collect, [])
-      .option("--config <path>", "An sk.config.json outside the app")
-      .option("--sign <identity>", "macOS: codesign identity (- for ad hoc)")
-      .option("--no-sign", "macOS: leave the bundle unsigned")
-      .option("--console", "Windows: keep the console window")
-      .option("--aot", "Compile the app to a native image on Windows x64 or macOS arm64")
-      .addOption(hidden("--no-aot"))
-      .option("--json", "Print the result as JSON")
-      .optionsGroup("Advanced")
-      .option("--workload <exe>", "Target this workload when stamping an executable or building a standalone payload")
-      .option("--payload-only", "Write app.skpk and any sidecars to dist/<mode>/.sk without stamping an executable")
-      .option("--aot-inputs", "Keep the typed sources for a later AOT compile")
-      .option("--aot-compiler <exe>", "Compile native images with this sk-aot binary (or SK_AOT_COMPILER)")
-      .option("--shader-compiler <exe>", "Compile effect shaders with this redslangc (or SK_REDSLANGC)")
-      .addOption(hidden("--host <exe>"))
-      .addOption(hidden("--variant <name>"))
-      .addOption(hidden("--allow-workload-mismatch"))
-      .addOption(hidden("--allow-host-mismatch"))
-      .addOption(hidden("--without [parts]"))
-      .addOption(hidden("--features [parts]"));
+    const cmd = azureOptions(
+      program
+        .command(mode)
+        .summary(text.summary)
+        .description(text.about)
+        .argument("[app]")
+        .option("--platform <os>", "windows, macos or linux (default: this OS)")
+        .option("--out <dir>", "Output directory (default: <app>/dist/debug or dist/release)")
+        .option("--define <K=V>", "A Vite-style define; repeatable", collect, [])
+        .option("--config <path>", "An sk.config.json outside the app")
+        .option("--sign <identity>", "Windows: azure for Azure Key Vault. macOS: codesign identity (- for ad hoc)")
+        .option("--no-sign", "Leave the build unsigned")
+        .option("--console", "Windows: keep the console window")
+        .option("--aot", "Compile the app to a native image on Windows x64 or macOS arm64")
+        .addOption(hidden("--no-aot"))
+        .option("--json", "Print the result as JSON")
+        .optionsGroup("Advanced")
+        .option("--workload <exe>", "Target this workload when stamping an executable or building a standalone payload")
+        .option("--payload-only", "Write app.skpk and any sidecars to dist/<mode>/.sk without stamping an executable")
+        .option("--aot-inputs", "Keep the typed sources for a later AOT compile")
+        .option("--aot-compiler <exe>", "Compile native images with this sk-aot binary (or SK_AOT_COMPILER)")
+        .option("--shader-compiler <exe>", "Compile effect shaders with this redslangc (or SK_REDSLANGC)")
+        .addOption(hidden("--host <exe>"))
+        .addOption(hidden("--variant <name>"))
+        .addOption(hidden("--allow-workload-mismatch"))
+        .addOption(hidden("--allow-host-mismatch"))
+        .addOption(hidden("--without [parts]"))
+        .addOption(hidden("--features [parts]")),
+    );
     const seen = given(cmd, "aot", "no-aot", "sign", "no-sign");
     cmd.action(async (app, o) => {
       refuseParts(o);
@@ -241,7 +281,7 @@ export function cli(run: Run): Command {
       }
       if (seen.has("sign") && seen.has("no-sign")) throw new ConfigError("--sign and --no-sign contradict each other");
       const sign = typeof o.sign === "string" ? o.sign.trim() : o.sign === false ? false : undefined;
-      if (sign === "") throw new ConfigError('--sign needs a codesign identity ("-" for ad hoc)');
+      if (sign === "") throw new ConfigError("--sign needs a signing identity");
       const aot = aotFlags({
         aot: seen.has("aot"),
         "no-aot": seen.has("no-aot"),
@@ -265,6 +305,7 @@ export function cli(run: Run): Command {
         color: errColor,
         platform,
         sign,
+        azureSigning: azureSelection(platform ?? currentPlatform(), sign, o),
         mode: mode === "publish" ? "release" : "debug",
       }).finally(() => progress.end());
       if (o.json) {
@@ -326,46 +367,62 @@ export function cli(run: Run): Command {
     });
   }
 
-  program
-    .command("package")
-    .summary("Release build, then the installable packages")
-    .description(
-      'sk publish, then the packages sk.config.json "package" lists for the OS (Windows: msix; macOS: dmg; Linux: appimage), in <app>/dist/package.',
-    )
-    .argument("[app]")
-    .option("--format <list>", "Only these formats, comma-separated (default: package.<os>.formats)")
-    .option("--out <dir>", "Output directory (default: package.out, else <app>/dist/package)")
-    .option("--no-build", "Package what the last sk publish wrote to <app>/dist/release")
-    .option("--from <dir>", "Package this folder instead of building, such as an embedding program's output")
-    .option("--exe <file>", "With --from: the program inside the folder")
-    .option("--config <path>", "An sk.config.json outside the app")
-    .option("--platform <os>", "windows, macos or linux (default: this OS)")
-    .option("--aot", "Compile the app to a native image on Windows x64 or macOS arm64")
-    .option("--json", "Print the written files as JSON")
-    .action(async (app, o) => {
-      if (o.exe !== undefined && o.from === undefined)
-        throw new ConfigError("--exe names the program inside --from <dir>");
-      const { packageApp, packageSummary } = await import("./package/command");
-      const progress = progressFor(process.stderr, errColor);
-      const result = await packageApp({
-        target: app ?? ".",
-        configPath: o.config,
-        platform: o.platform === undefined ? undefined : parsePlatform(o.platform),
-        formats: o.format?.split(",").filter((f) => f.trim()),
-        out: o.out,
-        build: o.build,
-        from: o.from,
-        exe: o.exe,
-        ...(o.aot === true && { aot: true }),
-        progress,
-        color: errColor,
-      }).finally(() => progress.end());
-      console.log(
-        o.json
-          ? JSON.stringify({ platform: result.platform, artifacts: result.artifacts }, null, 2)
-          : packageSummary(result, outColor),
-      );
-    });
+  azureOptions(program.command("sign"))
+    .summary("Sign existing Windows executables, DLLs or MSIX packages with Azure Key Vault")
+    .argument("<files...>", "Files to sign in place")
+    .action((files, options) => signWindowsFiles(files, options));
+
+  const packageCmd = azureOptions(
+    program
+      .command("package")
+      .summary("Release build, then the installable packages")
+      .description(
+        'sk publish, then the packages sk.config.json "package" lists for the OS (Windows: msix; macOS: dmg; Linux: appimage), in <app>/dist/package.',
+      )
+      .argument("[app]")
+      .option("--format <list>", "Only these formats, comma-separated (default: package.<os>.formats)")
+      .option("--out <dir>", "Output directory (default: package.out, else <app>/dist/package)")
+      .option("--no-build", "Package what the last sk publish wrote to <app>/dist/release")
+      .option("--from <dir>", "Package this folder instead of building, such as an embedding program's output")
+      .option("--exe <file>", "With --from: the program inside the folder")
+      .option("--config <path>", "An sk.config.json outside the app")
+      .option("--platform <os>", "windows, macos or linux (default: this OS)")
+      .option("--sign <provider>", "Windows: azure for Azure Key Vault")
+      .option("--no-sign", "Skip configured Windows signing")
+      .option("--aot", "Compile the app to a native image on Windows x64 or macOS arm64")
+      .option("--json", "Print the written files as JSON"),
+  );
+  const packageSign = given(packageCmd, "sign", "no-sign");
+  packageCmd.action(async (app, o) => {
+    if (o.exe !== undefined && o.from === undefined)
+      throw new ConfigError("--exe names the program inside --from <dir>");
+    if (packageSign.has("sign") && packageSign.has("no-sign"))
+      throw new ConfigError("--sign and --no-sign contradict each other");
+    const platform = o.platform === undefined ? currentPlatform() : parsePlatform(o.platform);
+    if (platform !== "windows" && packageSign.size)
+      throw new ConfigError("sk package --sign and --no-sign require a Windows target.");
+    const { packageApp, packageSummary } = await import("./package/command");
+    const progress = progressFor(process.stderr, errColor);
+    const result = await packageApp({
+      target: app ?? ".",
+      configPath: o.config,
+      platform,
+      azureSigning: azureSelection(platform, typeof o.sign === "string" || o.sign === false ? o.sign : undefined, o),
+      formats: o.format?.split(",").filter((f) => f.trim()),
+      out: o.out,
+      build: o.build,
+      from: o.from,
+      exe: o.exe,
+      ...(o.aot === true && { aot: true }),
+      progress,
+      color: errColor,
+    }).finally(() => progress.end());
+    console.log(
+      o.json
+        ? JSON.stringify({ platform: result.platform, artifacts: result.artifacts }, null, 2)
+        : packageSummary(result, outColor),
+    );
+  });
 
   const colorFlags = { color: run.color === true, "no-color": run.color === false };
   program

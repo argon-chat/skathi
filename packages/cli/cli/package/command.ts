@@ -1,8 +1,9 @@
 // `sk package`: `sk publish` (unless --no-build or --from), then every format the platform lists.
 
-import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { buildApp } from "../build-app";
+import { windowsSigningHook, type AzureSigningOptions } from "../azure-sign";
 import { ConfigError, loadAppConfig, type AppConfig } from "../config";
 import { currentPlatform, type Platform } from "../platform";
 import { paint, quietProgress, type Progress } from "../term";
@@ -17,6 +18,7 @@ import {
   type PackageContext,
   type Problem,
   type SignHook,
+  type WindowsSigner,
 } from "./types";
 
 export interface PackageOptions {
@@ -34,6 +36,8 @@ export interface PackageOptions {
   exe?: string | undefined;
   aot?: boolean | undefined;
   sign?: SignHook | null;
+  windowsSign?: WindowsSigner | undefined;
+  azureSigning?: AzureSigningOptions | undefined;
   /** The system sk runs on; default: this one. */
   host?: Platform;
   progress?: Progress;
@@ -116,7 +120,11 @@ export async function packageApp(options: PackageOptions): Promise<PackageResult
   let buildDir: string;
   let exe: string;
   let appBundle: string | null = null;
-  if (options.from !== undefined || options.build === false) {
+  const windowsSign =
+    (platform === "windows" ? options.windowsSign : undefined) ??
+    windowsSigningHook(platform, app.windows.sign, options.azureSigning);
+  const prebuilt = options.from !== undefined || options.build === false;
+  if (prebuilt) {
     ({ buildDir, exe } = locate(app, platform, options));
     if (platform === "macos") {
       appBundle = exe;
@@ -129,6 +137,8 @@ export async function packageApp(options: PackageOptions): Promise<PackageResult
       platform,
       mode: "release",
       aot: options.aot,
+      windowsSign,
+      azureSigning: options.azureSigning,
       color: options.color ?? false,
       progress,
     });
@@ -139,9 +149,8 @@ export async function packageApp(options: PackageOptions): Promise<PackageResult
   }
 
   const outDir = resolve(options.out ?? config.outDir);
-  const workDir = join(outDir, ".sk-package");
-  rmSync(workDir, { recursive: true, force: true });
-  mkdirSync(workDir, { recursive: true });
+  mkdirSync(outDir, { recursive: true });
+  const workDir = mkdtempSync(join(outDir, ".sk-package-"));
   const sources = iconSources(config.icons);
   const ctx: PackageContext = {
     appRoot: app.appRoot,
@@ -156,7 +165,8 @@ export async function packageApp(options: PackageOptions): Promise<PackageResult
     workDir,
     log: { info: (line) => progress.info(line), warn: (line) => progress.warn(line) },
     icon: (size) => iconAt(sources, size),
-    sign: options.sign ?? null,
+    sign: options.sign === undefined ? (windowsSign ?? null) : options.sign,
+    signPayload: prebuilt ? windowsSign : undefined,
   };
   const artifacts: Artifact[] = [];
   try {
