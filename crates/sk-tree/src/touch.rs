@@ -154,6 +154,11 @@ struct Leaving {
 }
 
 impl TouchState {
+    /// gpui's mouse event under way stands for the primary finger.
+    pub(crate) fn synthesizing(&self) -> bool {
+        self.synthesizing
+    }
+
     pub(crate) fn take_release(&mut self) -> Option<Release> {
         self.release.take()
     }
@@ -1154,6 +1159,7 @@ pub(crate) fn lifted(lift: &Lift, pressed: bool, window: &mut Window, cx: &mut A
         windows::here(window, |w| {
             w.touch.last_tap = Some((Instant::now(), c.start, c.taps));
         });
+        crate::virtual_keyboard::tapped(window, c.sample.position);
         compat_mouse(c, window, cx);
     }
     tap

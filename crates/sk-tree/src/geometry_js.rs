@@ -102,7 +102,7 @@ unsafe fn rect(g: *mut c_void, this: u64, kind: &str, painted: bool) -> Option<R
     }
 }
 
-unsafe fn dom_rect(g: *mut c_void, (x, y, w, h): Rect) -> u64 {
+pub(crate) unsafe fn dom_rect(g: *mut c_void, (x, y, w, h): Rect) -> u64 {
     unsafe {
         let args = [x, y, w, h].map(|v| enc_f64(f64::from(v)));
         let mut out = UNDEF;

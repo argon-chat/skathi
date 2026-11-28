@@ -481,6 +481,28 @@ pub(crate) fn into_view(
     inline: Align,
     behavior: Behavior,
 ) -> Result<bool, String> {
+    into_view_within(id, block, inline, behavior, None)
+}
+
+/// [`into_view`] into the part of each scroller above window `y` = `limit`: what a virtual
+/// keyboard covering the rest leaves visible.
+pub(crate) fn into_view_above(
+    id: u32,
+    block: Align,
+    inline: Align,
+    behavior: Behavior,
+    limit: f32,
+) -> Result<bool, String> {
+    into_view_within(id, block, inline, behavior, Some(limit))
+}
+
+fn into_view_within(
+    id: u32,
+    block: Align,
+    inline: Align,
+    behavior: Behavior,
+    limit: Option<f32>,
+) -> Result<bool, String> {
     // `true`: the rectangles and clamps are from the last painted frame ([`Info::stale`]); the JS
     // side turns it into the one advisory.
     let stale = crate::dom::layout_if_stale(id);
@@ -537,10 +559,13 @@ pub(crate) fn into_view(
             f32::from(viewport.origin.x) + bl,
             f32::from(viewport.origin.y) + bt,
         );
-        let (vw, vh) = (
+        let (vw, mut vh) = (
             (f32::from(viewport.size.width) - bl - br).max(0.0),
             (f32::from(viewport.size.height) - bt - bb).max(0.0),
         );
+        if let Some(limit) = limit {
+            vh = vh.min((limit - vy).max(0.0));
+        }
         // `scroll-padding` shrinks the viewport it aligns to.
         let pad = snap.padding_px(vw, vh);
         let dx = align_delta(inline, x, w, vx + pad[3], (vw - pad[3] - pad[1]).max(0.0));

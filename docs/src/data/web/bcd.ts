@@ -17,6 +17,8 @@ export const overrides: Readonly<Record<string, string | null>> = {
   "scroll-into-view": "api.Element.scrollIntoView",
   "match-media": "api.Window.matchMedia",
   contenteditable: "html.global_attributes.contenteditable",
+  inputmode: "html.global_attributes.inputmode",
+  "virtual-keyboard": "api.Navigator.virtualKeyboard",
   "fullscreen-api": "api.Element.requestFullscreen",
   "web-animations": "api.Element.animate",
   "view-transitions": "api.Document.startViewTransition",

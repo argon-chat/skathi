@@ -176,6 +176,7 @@ pub(crate) fn capture_listeners(window: &mut Window) {
                 crate::pen::mouse_button(window, window.vn_pen().is_none());
             }
             crate::pointer_lock::note_gesture();
+            crate::virtual_keyboard::pressed(window, ev.button == gpui::MouseButton::Left);
             crate::pen::end_stroke(window);
         }
     });
@@ -184,6 +185,7 @@ pub(crate) fn capture_listeners(window: &mut Window) {
             crate::touch::note_mouse_event(window, cx);
             if ev.button == gpui::MouseButton::Left {
                 crate::pen::mouse_button(window, false);
+                crate::virtual_keyboard::released(window);
             }
             crate::pen::end_stroke(window);
         }

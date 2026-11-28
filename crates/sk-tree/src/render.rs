@@ -638,6 +638,7 @@ fn button_code(b: MouseButton) -> f64 {
 /// hover resolves first so `mouseleave`/`mouseenter` precede `mousemove`.
 pub fn flush_pending_mouse_move(window: &mut Window, cx: &mut App) {
     crate::pointer_lock::tick(window, cx);
+    crate::virtual_keyboard::tick(window, cx);
     // The frame's script runs after this: its queries see this window's modality as
     // `:focus-visible` paints it.
     crate::live_state::note_modality(window);

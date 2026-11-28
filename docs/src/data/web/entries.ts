@@ -529,7 +529,7 @@ const domAndEvents = section("DOM and events", [
       "On macOS and Linux the host does not deliver touch input yet.",
       "`altitudeAngle`, `azimuthAngle` and `touchType` keep their defaults.",
     ],
-    related: ["pointer-event", "pointer-event-pointer-type", "navigator-max-touch-points"],
+    related: ["pointer-event", "pointer-event-pointer-type", "navigator-max-touch-points", "virtual-keyboard"],
     aliases: [
       "touch events",
       "Touch",
@@ -541,6 +541,27 @@ const domAndEvents = section("DOM and events", [
       "ontouchstart",
     ],
   }),
+  feat(
+    "inputmode",
+    "inputmode",
+    PART,
+    "Says what kind of text a field takes, which picks the touch keyboard's layout.",
+    {
+      platforms: { windows: PART, macos: NO, linux: PLAN },
+      notes: [
+        "On `<input>`, `<textarea>` and `<sk-editor>`. `text`, `decimal`, `numeric`, `tel`, `search`, `email` and `url` set the Windows touch keyboard's layout through the window's input scope (`IS_NUMBER`, `IS_DIGITS`, `IS_TELEPHONE_FULLTELEPHONENUMBER`, `IS_SEARCH`, `IS_EMAIL_SMTPEMAILADDRESS`, `IS_URL`), as Chrome does on Windows.",
+        "Without `inputmode`, the `<input type>` picks it: `number`, `tel`, `search`, `email` and `url`. A password field gets the password layout whatever `inputmode` says, except `none`.",
+        '`inputmode="none"` keeps the touch keyboard away when the field is tapped, and puts it away when focus moves into the field.',
+        "`search` also makes the confirm key a Search key unless `enterkeyhint` says otherwise. A value HTML does not define is ignored with an advisory.",
+      ],
+      limitations: [
+        "Which layouts the touch keyboard actually offers for each scope is up to Windows. The mapping is unit-tested; it has not been tried on a touch device yet.",
+        "macOS has no touch keyboard, so the attribute changes nothing there.",
+      ],
+      related: ["virtual-keyboard", "touch-event"],
+      aliases: ["inputMode", "input mode", "virtual keyboard layout", "touch keyboard layout"],
+    },
+  ),
   iface("ResizeObserver", PART, "Reports changes to the size of an element.", {
     notes: [OBSERVER_NOTE],
     limitations: [
@@ -1283,6 +1304,40 @@ const systemIntegration = section("System integration", [
     limitations: ["On macOS and Linux it is `0`: the host does not deliver touch input there yet."],
     related: ["pointer-event-pointer-type"],
   }),
+  api(
+    "virtual-keyboard",
+    "VirtualKeyboard API",
+    PART,
+    "Shows and hides the on-screen keyboard and reports where it covers the window.",
+    {
+      platforms: { windows: PART, macos: NO, linux: PLAN },
+      notes: [
+        "On Windows, tapping a text field with a finger or pen brings up the touch keyboard, and focus leaving editable content puts it away, as in Chrome. A mouse click or a script's `focus()` alone does not bring it up. The fields are `<input>` types that take text, `<textarea>` and `<sk-editor>`, not read-only or disabled.",
+        "Windows decides whether the keyboard appears: by default not while a hardware keyboard is attached, following the user's touch keyboard setting. The host asks through the window's `InputPane` (`TryShow`, `TryHide`) and never steals focus.",
+        'With `virtualkeyboardpolicy="manual"` on the field, a tap does not bring it up: `navigator.virtualKeyboard.show()` and `hide()` do, while that field has focus. `show()` works once the user has interacted with the page (`navigator.userActivation.hasBeenActive`), as in Chrome.',
+        "While the keyboard covers the focused field, the field is scrolled into the part of its scroll containers above the keyboard.",
+        "With `overlaysContent = true`, nothing is scrolled for you: `boundingRect` is the keyboard's rectangle in window CSS px, and `geometrychange` fires on `navigator.virtualKeyboard` when it changes. With `overlaysContent` false, `boundingRect` is all zeros and no `geometrychange` fires, as in Chrome.",
+      ],
+      limitations: [
+        "Not tried on a touch device yet: the decisions (when to show and hide, `inputmode`, the policy) and the JS object are unit-tested, the Windows calls are not.",
+        "Only a keyboard docked at the bottom of the window is reported; a floating one covers nothing as far as the page is told, which is what Windows reports for it.",
+        "The window does not shrink while the keyboard is up: a field nothing can scroll stays under it. Lay the page out from `boundingRect` with `overlaysContent` for that.",
+        "`env(keyboard-inset-*)` is not supported.",
+        "macOS has no touch keyboard: the object exists and does nothing.",
+      ],
+      related: ["inputmode", "touch-event"],
+      aliases: [
+        "navigator.virtualKeyboard",
+        "VirtualKeyboard",
+        "virtualkeyboardpolicy",
+        "overlaysContent",
+        "geometrychange",
+        "touch keyboard",
+        "on-screen keyboard",
+        "soft keyboard",
+      ],
+    },
+  ),
   prop("navigator.userAgentData", OK, "Structured information about the browser and platform.", {
     notes: ["`getHighEntropyValues` is supported."],
     aliases: ["NavigatorUAData", "getHighEntropyValues", "User-Agent Client Hints"],

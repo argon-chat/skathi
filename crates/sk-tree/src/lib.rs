@@ -81,6 +81,7 @@ mod video;
 mod video_device;
 mod view_transition;
 mod view_transition_js;
+mod virtual_keyboard;
 mod waapi;
 pub mod windows;
 
@@ -565,6 +566,7 @@ pub fn install(rt: &JsRuntime) {
     font_api::install(rt);
     effect_texture::install();
     view_transition_js::install(rt);
+    virtual_keyboard::install(rt);
 }
 
 // A browser lays out on read; here layout happens during a frame, so a DOM read before the first

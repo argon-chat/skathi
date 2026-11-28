@@ -262,7 +262,40 @@ A `<textarea>` is the same editor with several lines. Its initial value comes fr
 
 `minlength`, `pattern`, `min`, `max`, `step` and `required` are reflected as properties but not enforced, and no constraint validation runs: there is no `checkValidity()` or `validity`, and a form's `submit` fires whatever the fields hold.
 
-`autofocus` does nothing. `cols` and `wrap` are ignored: a textarea always wraps lines to its width. `spellcheck`, `autocorrect`, `autocapitalize`, `enterkeyhint` and `inputmode` are passed to the platform's text input, which ignores them on desktop: there is no spell-check underline.
+`autofocus` does nothing. `cols` and `wrap` are ignored: a textarea always wraps lines to its width. `spellcheck`, `autocorrect`, `autocapitalize` and `enterkeyhint` are passed to the platform's text input, which ignores them on desktop: there is no spell-check underline. `inputmode` and `virtualkeyboardpolicy` are for the touch keyboard, below.
+
+## Touch keyboard
+
+On a Windows touch screen, tapping a field with a finger or pen brings up the touch keyboard, and moving focus away from editable content puts it away, as in Chrome. Clicking with the mouse or calling `focus()` from script does not bring it up. Windows has the last word: by default it shows nothing while a hardware keyboard is attached, following the user's touch keyboard setting. The host never takes focus from another window for it.
+
+[`inputmode`](/web-platform/inputmode/) picks the layout, and without it the `type` does:
+
+| `inputmode`        | Or `type`  | Windows input scope                |
+| ------------------ | ---------- | ---------------------------------- |
+| `decimal`          | `number`   | `IS_NUMBER`                        |
+| `numeric`          |            | `IS_DIGITS`                        |
+| `tel`              | `tel`      | `IS_TELEPHONE_FULLTELEPHONENUMBER` |
+| `search`           | `search`   | `IS_SEARCH`                        |
+| `email`            | `email`    | `IS_EMAIL_SMTPEMAILADDRESS`        |
+| `url`              | `url`      | `IS_URL`                           |
+|                    | `password` | `IS_PASSWORD`                      |
+| `text`, or nothing |            | `IS_DEFAULT`                       |
+
+`inputmode="none"` keeps the keyboard away, for a field with its own keypad. `virtualkeyboardpolicy="manual"` hands it to the page: a tap does not bring the keyboard up, [`navigator.virtualKeyboard`](/web-platform/virtual-keyboard/)`.show()` and `.hide()` do. When the keyboard covers the focused field, the field is scrolled up above it.
+
+```vue
+<script setup lang="ts">
+const showKeyboard = () => navigator.virtualKeyboard.show();
+</script>
+
+<template>
+  <input inputmode="decimal" placeholder="Amount" />
+  <input type="email" />
+  <input virtualkeyboardpolicy="manual" @dblclick="showKeyboard" />
+</template>
+```
+
+This has not been tried on a touch device yet: the decisions are unit-tested, the calls into Windows are not. macOS has no touch keyboard.
 
 ## Keys
 
