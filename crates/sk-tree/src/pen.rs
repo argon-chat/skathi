@@ -359,6 +359,11 @@ pub fn packet(
     out
 }
 
+/// Arms the next dispatch with `packet`, whatever its event.
+pub(crate) fn arm_packet(packet: Vec<f64>) {
+    NEXT.with(|n| *n.borrow_mut() = Some(packet));
+}
+
 pub(crate) fn take() -> Option<Vec<f64>> {
     NEXT.with(|n| n.borrow_mut().take())
 }

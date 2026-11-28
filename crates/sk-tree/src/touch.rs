@@ -1,5 +1,7 @@
-//! Touch contacts as `pointerType: "touch"` pointers. The primary contact drives gpui's mouse,
-//! carrying its own packet; every other contact is hit-tested, captured and delivered here.
+//! Touch contacts as `pointerType: "touch"` pointers and as TouchEvents. The primary contact
+//! drives gpui's mouse, carrying its own packet; every other contact is hit-tested, captured and
+//! delivered here. A tap of the primary contact ends with the compatibility mouse events, after
+//! its `touchend`.
 
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -10,12 +12,15 @@ use gpui::{
 };
 
 use crate::render::{js_wave_app, mouse_payload};
-use crate::{pointer, tree, windows};
+use crate::{pointer, tree, windows, EventPayload};
 
 /// `pointerId`s for touch contacts: after the mouse's (1) and the pen's (2), one per contact,
 /// never two alive at once.
 const FIRST_ID: u32 = 3;
 const LAST_ID: u32 = 1 << 20;
+
+/// How far a finger may wander and still tap, in CSS px (Chromium's touch slop).
+const TAP_SLOP: f32 = 15.0;
 
 thread_local! {
     static NEXT_ID: Cell<u32> = const { Cell::new(FIRST_ID) };
@@ -31,7 +36,8 @@ fn next_pointer_id(taken: impl Fn(u32) -> bool) -> u32 {
     })
 }
 
-struct Contact {
+#[derive(Clone)]
+pub(crate) struct Contact {
     id: TouchId,
     pointer_id: u32,
     primary: bool,
@@ -42,15 +48,35 @@ struct Contact {
     over: Vec<u32>,
     capture: Option<u32>,
     taps: usize,
+    /// The element it went down on, every TouchEvent's target for its whole life.
+    target: u32,
+    /// The target was freed; its id may name another node now.
+    target_gone: bool,
+    force: Option<f32>,
+    orientation: Option<f32>,
+    start: Point<Pixels>,
+    /// Still a tap: it stayed within [`TAP_SLOP`] and no other finger joined it.
+    tap: bool,
+    /// Moved since its last `touchmove`.
+    unreported_move: bool,
+    /// The page cancelled its `touchstart` or a cancelable `touchmove`.
+    prevented: bool,
+    /// Its `touchstart` or a `touchmove` was cancelled: no compatibility mouse events or click.
+    no_compat: bool,
+    /// Its `touchmove`s may be cancelled; not once a host gesture has taken it over.
+    moves_cancelable: bool,
+}
+
+/// The primary contact's release, for the up wave its `MouseUp` opens.
+pub(crate) struct Lift {
+    packet: Vec<f64>,
+    contact: Contact,
 }
 
 /// How the primary contact's release reaches the up wave its `MouseUp` opens.
 pub(crate) enum Release {
-    /// Lifted: the wave leaves the window after `mouseup`, before `click`.
-    Up {
-        packet: Vec<f64>,
-        position: Point<Pixels>,
-    },
+    /// Lifted: the wave leaves the window and fires `touchend` after `mouseup`, before `click`.
+    Up(Lift),
     Cancel,
 }
 
@@ -66,6 +92,9 @@ pub(crate) struct TouchState {
     /// The script released the primary contact's capture during its press.
     released: bool,
     last_tap: Option<Tap>,
+    /// Where the last tap left the compatibility mouse, target first, and that tap's `pointerId`.
+    compat_over: Vec<u32>,
+    compat_id: u32,
 }
 
 impl TouchState {
@@ -73,12 +102,15 @@ impl TouchState {
         self.release.take()
     }
 
-    /// A new contact: primary when no other is down.
-    fn begin(&mut self, id: TouchId, sample: PenSample) -> (u32, bool) {
+    /// A new contact: primary when no other is down. A second finger ends the first one's tap.
+    fn begin(&mut self, ev: &TouchEvent, sample: PenSample) -> (u32, bool) {
         let primary = self.contacts.is_empty();
+        for c in &mut self.contacts {
+            c.tap = false;
+        }
         let pointer_id = next_pointer_id(|p| self.contacts.iter().any(|c| c.pointer_id == p));
         self.contacts.push(Contact {
-            id,
+            id: ev.id,
             pointer_id,
             primary,
             sample,
@@ -87,6 +119,16 @@ impl TouchState {
             over: Vec::new(),
             capture: None,
             taps: 1,
+            target: 0,
+            target_gone: false,
+            force: ev.force,
+            orientation: ev.orientation,
+            start: sample.position,
+            tap: true,
+            unreported_move: false,
+            prevented: false,
+            no_compat: false,
+            moves_cancelable: true,
         });
         (pointer_id, primary)
     }
@@ -121,28 +163,54 @@ pub(crate) fn mouse_packet(window: &Window) -> Option<Vec<f64>> {
     Some(crate::pen::touch_packet(pointer_id, true, &sample))
 }
 
+fn compat_packet(pointer_id: u32, sample: &PenSample) -> Vec<f64> {
+    let mut packet = crate::pen::touch_packet(pointer_id, true, sample);
+    packet[0] += crate::pen::COMPAT_ONLY;
+    packet
+}
+
 /// A mouse or pen event of the platform's own: gpui's mouse is no longer the finger's. A primary
-/// finger still down is cancelled first, under its own packet, so the runtime ends its contact.
+/// finger still down is cancelled first, under its own packet, so the runtime ends its contact;
+/// the compatibility mouse a tap left behind leaves.
 pub(crate) fn note_mouse_event(window: &mut Window, cx: &mut App) {
-    let interrupted = windows::here(window, |w| {
+    let (interrupted, compat) = windows::here(window, |w| {
         if w.touch.synthesizing {
-            return None;
+            return (None, None);
         }
         w.touch.mouse = None;
-        let c = w.touch.contacts.iter().find(|c| c.primary)?;
-        w.touch.mouse = Some((c.pointer_id, c.sample));
-        Some((c.id, c.pointer_id, c.sample))
+        let compat = (!w.touch.compat_over.is_empty())
+            .then(|| (std::mem::take(&mut w.touch.compat_over), w.touch.compat_id));
+        let c = w.touch.contacts.iter().find(|c| c.primary);
+        let interrupted = c.map(|c| (c.id, c.pointer_id, c.sample));
+        if let Some((_, pointer_id, sample)) = interrupted {
+            w.touch.mouse = Some((pointer_id, sample));
+        }
+        (interrupted, compat)
     });
+    if let Some((old, pointer_id)) = compat {
+        let position = window.mouse_position();
+        let sample = PenSample {
+            position,
+            ..Default::default()
+        };
+        crate::pen::with_packet(compat_packet(pointer_id, &sample), || {
+            pointer::boundary_events(&old, &[], position, -1.0, window, cx)
+        });
+    }
     let Some((id, pointer_id, sample)) = interrupted else {
         return;
     };
+    catch_up(window, cx);
     let packet = crate::pen::touch_packet(pointer_id, true, &sample);
     crate::render::cancel_touch(window, cx, sample.position);
     pointer::hover_now(window, cx, sample.position, false, &packet);
-    windows::here(window, |w| {
-        w.touch.finish(id);
+    let ended = windows::here(window, |w| {
         w.touch.mouse = None;
+        w.touch.finish(id)
     });
+    if let Some(ended) = ended {
+        fire(tree::EV_TOUCHCANCEL, &[], Some(&ended), window, cx);
+    }
 }
 
 /// The count a tap at `at` starts, after the tap `last`, as a click count: taps close enough in
@@ -192,26 +260,39 @@ fn double_tap(_scale: f32) -> (Duration, (f32, f32)) {
     (Duration::from_millis(500), (4.0, 4.0))
 }
 
+fn beyond_slop(from: Point<Pixels>, to: Point<Pixels>) -> bool {
+    let (dx, dy) = (f32::from(to.x - from.x), f32::from(to.y - from.y));
+    dx * dx + dy * dy > TAP_SLOP * TAP_SLOP
+}
+
 pub(crate) fn handle(ev: &TouchEvent, window: &mut Window, cx: &mut App) -> bool {
     match ev.phase {
         TouchPhase::Started => {
             if windows::here(window, |w| w.touch.get(ev.id).is_some()) {
                 end(ev.id, true, window, cx);
             }
+            catch_up(window, cx);
             let sample = sample_of(ev);
-            let (pointer_id, primary) = windows::here(window, |w| w.touch.begin(ev.id, sample));
+            let (pointer_id, primary) = windows::here(window, |w| w.touch.begin(ev, sample));
             if primary {
                 primary_down(ev.id, pointer_id, sample, window, cx);
             } else {
                 secondary_down(ev.id, window, cx);
             }
+            fire(tree::EV_TOUCHSTART, &[ev.id], None, window, cx);
         }
         TouchPhase::Moved => {
             let sample = sample_of(ev);
             let primary = windows::here(window, |w| {
                 let pointer_id = w.touch.get(ev.id).map(|c| {
                     c.sample = sample;
+                    c.force = ev.force;
+                    c.orientation = ev.orientation;
                     c.pending = !c.primary;
+                    c.unreported_move = true;
+                    if beyond_slop(c.start, sample.position) {
+                        c.tap = false;
+                    }
                     (c.pointer_id, c.primary)
                 });
                 match pointer_id {
@@ -241,6 +322,12 @@ pub(crate) fn handle(ev: &TouchEvent, window: &mut Window, cx: &mut App) -> bool
         TouchPhase::Ended | TouchPhase::Cancelled => {
             let known = windows::here(window, |w| {
                 w.touch.get(ev.id).map(|c| {
+                    if c.sample.position != ev.position {
+                        c.unreported_move = true;
+                        if beyond_slop(c.start, ev.position) {
+                            c.tap = false;
+                        }
+                    }
                     c.sample = PenSample {
                         position: ev.position,
                         ..c.sample
@@ -259,11 +346,29 @@ pub(crate) fn handle(ev: &TouchEvent, window: &mut Window, cx: &mut App) -> bool
 /// gesture of the host's own).
 pub(crate) fn end(id: TouchId, cancelled: bool, window: &mut Window, cx: &mut App) {
     let primary = windows::here(window, |w| w.touch.get(id).map(|c| c.primary));
+    if primary.is_none() {
+        return;
+    }
+    catch_up(window, cx);
     match primary {
         Some(true) => primary_end(id, cancelled, window, cx),
         Some(false) => secondary_end(id, cancelled, window, cx),
         None => {}
     }
+}
+
+/// Whether the page cancelled contact `id`'s `touchstart` or a cancelable `touchmove`: a touch
+/// gesture of the host's (scrolling, zooming) must then leave it alone.
+#[allow(dead_code)]
+pub(crate) fn page_prevented(window: &Window, id: TouchId) -> bool {
+    windows::here(window, |w| w.touch.get(id).is_some_and(|c| c.prevented))
+}
+
+/// Delivers what moved before a press or release: the pointer moves, then the `touchmove`s.
+fn catch_up(window: &mut Window, cx: &mut App) {
+    flush(window, cx);
+    crate::render::deliver_move_before_button(window, cx);
+    flush_moves(window, cx);
 }
 
 fn primary_down(
@@ -288,6 +393,11 @@ fn primary_down(
     let packet = crate::pen::touch_packet(pointer_id, true, &sample);
     pointer::hover_now(window, cx, position, true, &packet);
     let target = pointer::target_at(window, position);
+    windows::here(window, |w| {
+        if let Some(c) = w.touch.get(id) {
+            c.target = target;
+        }
+    });
     synthesize(window, cx, |modifiers| {
         PlatformInput::MouseDown(MouseDownEvent {
             button: MouseButton::Left,
@@ -319,10 +429,10 @@ fn primary_end(id: TouchId, cancelled: bool, window: &mut Window, cx: &mut App) 
         w.touch.release = Some(if cancelled {
             Release::Cancel
         } else {
-            Release::Up {
+            Release::Up(Lift {
                 packet: packet.clone(),
-                position,
-            }
+                contact: contact.clone(),
+            })
         });
     });
     if cancelled {
@@ -344,8 +454,64 @@ fn primary_end(id: TouchId, cancelled: bool, window: &mut Window, cx: &mut App) 
             modifiers,
         })
     });
-    if !crate::render::touch_leave_scheduled(window) {
+    if crate::render::touch_leave_scheduled(window) {
+        return;
+    }
+    if cancelled {
         pointer::hover_now(window, cx, position, false, &packet);
+        fire(tree::EV_TOUCHCANCEL, &[], Some(&contact), window, cx);
+    } else {
+        lifted(&Lift { packet, contact }, true, window, cx);
+    }
+}
+
+/// The lifted primary finger leaves the window, then hears its `touchend`; a tap that nothing
+/// cancelled goes on with the compatibility mouse events. True when its `click` may follow.
+pub(crate) fn lifted(lift: &Lift, pressed: bool, window: &mut Window, cx: &mut App) -> bool {
+    let c = &lift.contact;
+    pointer::hover_now(window, cx, c.sample.position, false, &lift.packet);
+    let proceed = fire(tree::EV_TOUCHEND, &[], Some(c), window, cx);
+    let tap = pressed && proceed && c.tap && !c.no_compat;
+    if tap {
+        compat_mouse(c, window, cx);
+    }
+    tap
+}
+
+/// A tap's compatibility mouse events, as Touch Events §8 has them: the mouse moves to where the
+/// finger lifted (`mouseover`, `mouseenter`), then `mousemove`, `mousedown`, `mouseup`.
+fn compat_mouse(c: &Contact, window: &mut Window, cx: &mut App) {
+    let position = c.sample.position;
+    let packet = compat_packet(c.pointer_id, &c.sample);
+    let path = pointer::path_at(window, position);
+    let old = windows::here(window, |w| {
+        w.touch.compat_id = c.pointer_id;
+        std::mem::replace(&mut w.touch.compat_over, path.clone())
+    });
+    crate::pen::with_packet(packet.clone(), || {
+        pointer::boundary_events(&old, &path, position, -1.0, window, cx)
+    });
+    let Some(&target) = path.first() else {
+        return;
+    };
+    let mods = window.modifiers();
+    for (code, payload) in [
+        (tree::EV_MOUSEMOVE, mouse_payload(position, -1.0, &mods)),
+        (
+            tree::EV_MOUSEDOWN,
+            crate::render::mouse_payload_n(position, 0.0, &mods, c.taps),
+        ),
+        (
+            tree::EV_MOUSEUP,
+            crate::render::mouse_payload_n(position, 0.0, &mods, c.taps),
+        ),
+    ] {
+        if tree::read_tree(|t| crate::render::path_listens(t, target, code)) {
+            crate::pen::arm_packet(packet.clone());
+            js_wave_app(window, cx, || {
+                crate::haptics::dispatch(target, code, &payload)
+            });
+        }
     }
 }
 
@@ -397,11 +563,9 @@ fn send(
         return true;
     };
     let payload = mouse_payload(sample.position, button, &window.modifiers());
-    let packet = crate::pen::touch_packet(pointer_id, false, &sample);
-    crate::pen::with_packet(packet, || {
-        js_wave_app(window, cx, || {
-            crate::haptics::dispatch(node, event, &payload)
-        })
+    crate::pen::arm_packet(crate::pen::touch_packet(pointer_id, false, &sample));
+    js_wave_app(window, cx, || {
+        crate::haptics::dispatch(node, event, &payload)
     })
 }
 
@@ -430,6 +594,7 @@ fn secondary_down(id: TouchId, window: &mut Window, cx: &mut App) {
     windows::here(window, |w| {
         if let Some(c) = w.touch.get(id) {
             c.capture = Some(target);
+            c.target = target;
         }
     });
     send(id, target, tree::EV_MOUSEDOWN, 0.0, window, cx);
@@ -468,7 +633,14 @@ fn secondary_end(id: TouchId, cancelled: bool, window: &mut Window, cx: &mut App
         }
     }
     boundary(id, Vec::new(), -1.0, window, cx);
-    windows::here(window, |w| w.touch.finish(id));
+    if let Some(ended) = windows::here(window, |w| w.touch.finish(id)) {
+        let code = if cancelled {
+            tree::EV_TOUCHCANCEL
+        } else {
+            tree::EV_TOUCHEND
+        };
+        fire(code, &[], Some(&ended), window, cx);
+    }
 }
 
 /// Delivers the moves of the contacts other than the primary, once a frame as for the mouse.
@@ -484,6 +656,162 @@ pub(crate) fn flush(window: &mut Window, cx: &mut App) {
     for id in moved {
         secondary_move(id, window, cx);
     }
+}
+
+/// The `touchmove`s owed since the last ones, after the frame's pointer moves: one per target,
+/// listing every contact on it that moved.
+pub(crate) fn flush_moves(window: &mut Window, cx: &mut App) {
+    let moved: Vec<TouchId> = windows::here(window, |w| {
+        w.touch
+            .contacts
+            .iter_mut()
+            .filter_map(|c| std::mem::take(&mut c.unreported_move).then_some(c.id))
+            .collect()
+    });
+    if !moved.is_empty() {
+        fire(tree::EV_TOUCHMOVE, &moved, None, window, cx);
+    }
+}
+
+/// Notes the touch targets that were freed, before their ids can be handed out again.
+pub(crate) fn gc(live: &impl Fn(u32) -> bool) {
+    windows::each(|_, w| {
+        for c in &mut w.touch.contacts {
+            if c.target != 0 && !live(c.target) {
+                c.target_gone = true;
+            }
+        }
+        w.touch.compat_over.retain(|&id| live(id));
+    });
+}
+
+/// `radiusX`, `radiusY` and `rotationAngle` of a contact `width` × `height` turned by
+/// `orientation` degrees: the angle in `[0, 90)`, as Touch Events has it, the radii swapped when
+/// a quarter turn brings it there. 0 for what the digitizer does not report.
+fn ellipse(width: f32, height: f32, orientation: Option<f32>) -> (f64, f64, f64) {
+    let (rx, ry) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
+    let angle = f64::from(orientation.unwrap_or(0.0)).rem_euclid(180.0);
+    if angle >= 90.0 {
+        (ry, rx, angle - 90.0)
+    } else {
+        (rx, ry, angle)
+    }
+}
+
+/// Members per touch in a TouchEvent's list: flags ([`LISTED`], [`CHANGED`]), `identifier`, the
+/// target's node, `clientX`/`Y`, `screenX`/`Y`, `radiusX`/`Y`, `rotationAngle`, `force`.
+const STRIDE: usize = 11;
+const LISTED: f64 = 1.0;
+const CHANGED: f64 = 2.0;
+
+struct Entry {
+    id: TouchId,
+    target: u32,
+    gone: bool,
+    live: bool,
+    moves_cancelable: bool,
+    values: [f64; STRIDE - 1],
+}
+
+fn entry(c: &Contact, live: bool, origin: Point<Pixels>) -> Entry {
+    let p = c.sample.position;
+    let (rx, ry, angle) = ellipse(c.sample.width, c.sample.height, c.orientation);
+    Entry {
+        id: c.id,
+        target: c.target,
+        gone: c.target_gone,
+        live,
+        moves_cancelable: c.moves_cancelable,
+        values: [
+            f64::from(c.pointer_id),
+            f64::from(c.target),
+            f64::from(p.x),
+            f64::from(p.y),
+            f64::from(p.x + origin.x),
+            f64::from(p.y + origin.y),
+            rx,
+            ry,
+            angle,
+            f64::from(c.force.unwrap_or(0.0)),
+        ],
+    }
+}
+
+/// Fires `code` for the `changed` contacts (or the `ended` one) at each of their targets; false
+/// when a listener cancelled one. A cancelled `touchstart` or `touchmove` marks its contacts.
+fn fire(
+    code: u32,
+    changed: &[TouchId],
+    ended: Option<&Contact>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let origin = window.bounds().origin;
+    let entries: Vec<Entry> = windows::here(window, |w| {
+        w.touch
+            .contacts
+            .iter()
+            .map(|c| entry(c, true, origin))
+            .chain(ended.map(|c| entry(c, false, origin)))
+            .collect()
+    });
+    let is_changed = |e: &Entry| !e.live || changed.contains(&e.id);
+    let mut targets: Vec<u32> = Vec::new();
+    for e in entries.iter().filter(|e| is_changed(e) && e.target != 0) {
+        if !targets.contains(&e.target) {
+            targets.push(e.target);
+        }
+    }
+    let modifiers = crate::render::mods_bits(&window.modifiers());
+    let mut proceed = true;
+    for target in targets {
+        let here = |e: &&Entry| is_changed(e) && e.target == target;
+        let gone = entries.iter().filter(here).any(|e| e.gone)
+            || tree::read_tree(|t| t.node(target).is_none());
+        // A start and an end always go out: the runtime keeps the element each touch started on
+        // from one to the other.
+        let heard = code != tree::EV_TOUCHMOVE
+            || gone
+            || tree::read_tree(|t| crate::render::path_listens(t, target, code));
+        if !heard {
+            continue;
+        }
+        let cancelable = match code {
+            tree::EV_TOUCHCANCEL => false,
+            tree::EV_TOUCHMOVE => entries.iter().filter(here).all(|e| e.moves_cancelable),
+            _ => true,
+        };
+        let mut packet = Vec::with_capacity(1 + entries.len() * STRIDE);
+        packet.push(entries.len() as f64);
+        for e in &entries {
+            let mut flags = if e.live { LISTED } else { 0.0 };
+            if is_changed(e) && e.target == target {
+                flags += CHANGED;
+            }
+            packet.push(flags);
+            packet.extend_from_slice(&e.values);
+        }
+        let payload = EventPayload {
+            a: if cancelable { 1.0 } else { 0.0 },
+            d: modifiers,
+            ..Default::default()
+        };
+        crate::pen::arm_packet(packet);
+        let ok = js_wave_app(window, cx, || crate::dispatch_event(target, code, &payload));
+        if !ok {
+            proceed = false;
+            if cancelable && (code == tree::EV_TOUCHSTART || code == tree::EV_TOUCHMOVE) {
+                let ids: Vec<TouchId> = entries.iter().filter(here).map(|e| e.id).collect();
+                windows::here(window, |w| {
+                    for c in w.touch.contacts.iter_mut().filter(|c| ids.contains(&c.id)) {
+                        c.prevented = true;
+                        c.no_compat = true;
+                    }
+                });
+            }
+        }
+    }
+    proceed
 }
 
 /// `setPointerCapture` / `releasePointerCapture` for a touch `pointerId`.
@@ -545,10 +873,17 @@ mod tests {
         }
     }
 
+    fn touch(i: u64) -> TouchEvent {
+        TouchEvent {
+            id: TouchId(i),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn ten_contacts_get_their_own_ids_and_only_the_first_is_primary() {
         let mut s = TouchState::default();
-        let begun: Vec<(u32, bool)> = (0..10).map(|i| s.begin(TouchId(i), at(i as f32))).collect();
+        let begun: Vec<(u32, bool)> = (0..10).map(|i| s.begin(&touch(i), at(i as f32))).collect();
         let mut ids: Vec<u32> = begun.iter().map(|b| b.0).collect();
         assert!(
             ids.iter().all(|&id| id >= FIRST_ID),
@@ -568,16 +903,25 @@ mod tests {
     #[test]
     fn the_primary_lifting_makes_no_other_contact_primary_until_the_sequence_ends() {
         let mut s = TouchState::default();
-        s.begin(TouchId(1), at(0.0));
-        s.begin(TouchId(2), at(1.0));
+        s.begin(&touch(1), at(0.0));
+        s.begin(&touch(2), at(1.0));
         assert!(s.finish(TouchId(1)).is_some_and(|c| c.primary));
-        let (_, third) = s.begin(TouchId(3), at(2.0));
+        let (_, third) = s.begin(&touch(3), at(2.0));
         assert!(!third, "another finger is still down");
         assert!(s.contacts.iter().all(|c| !c.primary));
         s.finish(TouchId(2));
         s.finish(TouchId(3));
-        let (_, next) = s.begin(TouchId(4), at(3.0));
+        let (_, next) = s.begin(&touch(4), at(3.0));
         assert!(next, "a new touch sequence");
+    }
+
+    #[test]
+    fn a_second_finger_ends_the_first_ones_tap() {
+        let mut s = TouchState::default();
+        s.begin(&touch(1), at(0.0));
+        assert!(s.contacts[0].tap);
+        s.begin(&touch(2), at(50.0));
+        assert!(!s.contacts[0].tap);
     }
 
     #[test]
@@ -601,5 +945,13 @@ mod tests {
         assert_eq!(first, LAST_ID);
         let wrapped = next_pointer_id(|id| id == FIRST_ID);
         assert_eq!(wrapped, FIRST_ID + 1);
+    }
+
+    #[test]
+    fn the_contact_ellipse_turns_less_than_a_quarter() {
+        assert_eq!(ellipse(0.0, 0.0, None), (0.0, 0.0, 0.0));
+        assert_eq!(ellipse(20.0, 10.0, Some(30.0)), (10.0, 5.0, 30.0));
+        assert_eq!(ellipse(20.0, 10.0, Some(120.0)), (5.0, 10.0, 30.0));
+        assert_eq!(ellipse(20.0, 10.0, Some(200.0)), (10.0, 5.0, 20.0));
     }
 }

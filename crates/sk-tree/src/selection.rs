@@ -863,7 +863,7 @@ fn up(t: &Tree, id: u32, pred: impl Fn(&Tree, &Node) -> bool) -> bool {
 }
 
 fn listened(t: &Tree, target: u32, code: u32) -> bool {
-    let bit = 1u64 << code;
+    let bit = 1u128 << code;
     let mut cur = target;
     for _ in 0..4096 {
         let Some(n) = t.node(cur) else { return false };
@@ -1499,7 +1499,7 @@ pub(crate) fn tick(window: &mut Window, cx: &mut App) -> bool {
         let root = tree::read_tree(|t| t.root);
         let listening = tree::read_tree(|t| {
             t.node(root)
-                .is_some_and(|n| n.listeners & (1u64 << EV_SELECTIONCHANGE) != 0)
+                .is_some_and(|n| n.listeners & (1u128 << EV_SELECTIONCHANGE) != 0)
         });
         if listening {
             crate::render::js_dispatch_app(

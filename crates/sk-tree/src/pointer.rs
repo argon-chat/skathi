@@ -20,7 +20,7 @@ use sk_runtime::{host_fn, JsRuntime};
 use crate::tree::{self, Kind, Tree};
 use crate::windows;
 
-const PRESS_BITS: u64 = (1 << tree::EV_CLICK)
+const PRESS_BITS: tree::Listeners = (1 << tree::EV_CLICK)
     | (1 << tree::EV_MOUSEDOWN)
     | (1 << tree::EV_MOUSEUP)
     | (1 << tree::EV_CONTEXTMENU)
@@ -622,33 +622,16 @@ pub(crate) fn hover_now(
         w.hover.when = Some(std::time::Instant::now());
         (w.hover.path != path).then(|| std::mem::replace(&mut w.hover.path, path.clone()))
     });
-    if let Some(old) = old {
-        touch_boundary(&old, &path, pos, -1.0, packet, window, cx);
+    let Some(old) = old else { return };
+    // Only the pointer events: a finger's compatibility mouse moves after its tap
+    // (`crate::touch`).
+    let mut packet = packet.to_vec();
+    if let Some(flags) = packet.first_mut() {
+        *flags += crate::pen::POINTER_ONLY;
     }
-}
-
-/// A touch's boundary events: its pointer events first, then the compatibility mouse events.
-fn touch_boundary(
-    old: &[u32],
-    new: &[u32],
-    pos: Point<Pixels>,
-    button: f64,
-    packet: &[f64],
-    window: &mut Window,
-    cx: &mut App,
-) {
-    for (part, styles) in [
-        (crate::pen::POINTER_ONLY, true),
-        (crate::pen::COMPAT_ONLY, false),
-    ] {
-        let mut packet = packet.to_vec();
-        if let Some(flags) = packet.first_mut() {
-            *flags += part;
-        }
-        crate::pen::with_packet(packet, || {
-            hover_moved(old, new, pos, button, styles, window, cx)
-        });
-    }
+    crate::pen::with_packet(packet, || {
+        hover_moved(&old, &path, pos, -1.0, true, window, cx)
+    });
 }
 
 /// The boundary events of a pointer that is not the mouse's (a second finger): `old` to `new`
@@ -711,7 +694,7 @@ fn hover_moved(
     // for them, `pointer-events` notwithstanding: it decides what is hit, not who hears about it.
     let has = |t: &Tree, id: u32, ev: u32| {
         t.node(id)
-            .is_some_and(|n| (n.listeners | crate::haptics::mask(n)) & (1u64 << ev) != 0)
+            .is_some_and(|n| (n.listeners | crate::haptics::mask(n)) & (1u128 << ev) != 0)
     };
     // `mouseover`/`mouseout` bubble, so anything on the path may be the one listening.
     let (from, to) = (old.first().copied(), new.first().copied());

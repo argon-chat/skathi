@@ -97,6 +97,17 @@ pub const EV_MOUSEOUT: u32 = 60;
 pub const EV_GESTURESTART: u32 = 61;
 pub const EV_GESTURECHANGE: u32 = 62;
 pub const EV_GESTUREEND: u32 = 63;
+// 64 and 65 are protocol-only codes (a file drag over the window, a document drag the system
+// runs) with no listener bit.
+/// A touch contact's TouchEvents, at the element it started on. The touch list rides the pointer
+/// packet argument (`crate::touch`); `a` is 1 when the event may be cancelled.
+pub const EV_TOUCHSTART: u32 = 66;
+pub const EV_TOUCHMOVE: u32 = 67;
+pub const EV_TOUCHEND: u32 = 68;
+pub const EV_TOUCHCANCEL: u32 = 69;
+
+/// A node's listener bits, one per event code.
+pub type Listeners = u128;
 
 /// Every host event code with the name JS knows it by; devtools lists from here.
 pub const EVENT_NAMES: &[(u32, &str)] = &[
@@ -163,6 +174,10 @@ pub const EVENT_NAMES: &[(u32, &str)] = &[
     (EV_GESTURESTART, "gesturestart"),
     (EV_GESTURECHANGE, "gesturechange"),
     (EV_GESTUREEND, "gestureend"),
+    (EV_TOUCHSTART, "touchstart"),
+    (EV_TOUCHMOVE, "touchmove"),
+    (EV_TOUCHEND, "touchend"),
+    (EV_TOUCHCANCEL, "touchcancel"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,7 +205,7 @@ pub struct Node {
     pub props: Vec<(u32, String, u32)>,
     /// Vue `<style scoped>` hashes; a child component's root carries its own and its parent's.
     pub scopes: Vec<String>,
-    pub listeners: u64,
+    pub listeners: Listeners,
     pub(crate) inline_dirty: bool,
     /// Whether the element has a `style` attribute: set by any inline write, cleared only by removing it.
     pub style_present: bool,
@@ -1114,10 +1129,10 @@ impl Tree {
         if let Some(n) = self.node_mut(id) {
             // `event` is a code, not a bit index: a JS mirror ahead of this build would overflow
             // the shift.
-            if event >= u64::BITS {
+            if event >= Listeners::BITS {
                 return;
             }
-            let bit = 1u64 << event;
+            let bit = 1 << event;
             if on {
                 n.listeners |= bit;
             } else {

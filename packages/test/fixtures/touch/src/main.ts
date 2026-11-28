@@ -1,10 +1,41 @@
 import { createApp, defineComponent, h } from "@skathi-native/runtime";
 import "./touch.css";
 
-const state = { log: [] as string[] };
+const state = {
+  log: [] as string[],
+  /** A pad's listener cancels this TouchEvent. */
+  prevent: null as string | null,
+  /** The document's touchstart listener, passive by default, tries to cancel. */
+  documentPrevents: false,
+};
 (globalThis as { __SK_TEST_TOUCH__?: unknown }).__SK_TEST_TOUCH__ = state;
 
+interface TouchPoint {
+  identifier: number;
+  force: number;
+  radiusX: number;
+  radiusY: number;
+}
+interface TouchEvent extends Event {
+  touches: ArrayLike<TouchPoint>;
+  targetTouches: ArrayLike<TouchPoint>;
+  changedTouches: ArrayLike<TouchPoint>;
+}
+
 const where = (e: Event) => (e.currentTarget as Element).id;
+const ids = (list: ArrayLike<TouchPoint>) => Array.from(list, (t) => `:${t.identifier}`).join("");
+const touchLine = (e: TouchEvent) => {
+  const first = e.changedTouches[0];
+  const shape = first ? `:f${first.force.toFixed(2)}:r${first.radiusX}x${first.radiusY}` : "";
+  return `${e.type}@${where(e)}:${e.cancelable ? "c" : "n"}:touches${ids(e.touches)}:target${ids(e.targetTouches)}:changed${ids(e.changedTouches)}${shape}`;
+};
+const onTouch = (e: TouchEvent) => {
+  state.log.push(touchLine(e));
+  if (state.prevent === e.type) e.preventDefault();
+};
+document.addEventListener("touchstart", (e) => {
+  if (state.documentPrevents) e.preventDefault();
+});
 const pointer = (e: PointerEvent) =>
   `${e.type}@${where(e)}:${e.pointerType}:${e.pointerId}:${e.isPrimary ? "primary" : "other"}:b${e.buttons}:p${e.pressure.toFixed(2)}:${e.width}x${e.height}`;
 
@@ -22,6 +53,11 @@ const pad = (id: string) => ({
   onMouseleave: () => state.log.push(`mouseleave@${id}`),
   onGotpointercapture: (e: PointerEvent) => state.log.push(`got@${where(e)}:${e.pointerId}`),
   onLostpointercapture: (e: PointerEvent) => state.log.push(`lost@${where(e)}:${e.pointerId}`),
+  onTouchstart: onTouch,
+  onTouchmove: onTouch,
+  onTouchend: onTouch,
+  onTouchcancel: onTouch,
+  onMousemove: () => state.log.push(`mousemove@${id}`),
   onMousedown: () => state.log.push(`mousedown@${id}`),
   onMouseup: () => state.log.push(`mouseup@${id}`),
   onClick: () => state.log.push(`click@${id}`),

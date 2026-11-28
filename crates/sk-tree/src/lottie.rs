@@ -692,7 +692,7 @@ fn dispatch_events(ticked: &Ticked, window: &mut Window, cx: &mut App) {
         progress,
     } = *ticked;
     let listeners = tree::read_tree(|t| t.node(id).map(|n| n.listeners)).unwrap_or(0);
-    let listens = |ev: u32| listeners & (1u64 << ev) != 0;
+    let listens = |ev: u32| listeners & (1u128 << ev) != 0;
     if listeners == 0 {
         return;
     }

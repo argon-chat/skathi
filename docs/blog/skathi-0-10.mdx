@@ -146,7 +146,19 @@ canvas.addEventListener("pointerup", (e) => fingers.delete(e.pointerId));
 canvas.addEventListener("pointercancel", (e) => fingers.delete(e.pointerId));
 ```
 
-Each finger stays captured to where it landed, a palm Windows rejects ends in `pointercancel` instead of a click, and only the first finger clicks (double taps included), so a mouse-only app still works with one hand. A finger can drag a borderless window by its `startDragging()` grip, too. `navigator.maxTouchPoints` says what the screen can do. The devtools `touch` command sends contacts without any hardware.
+Each finger stays captured to where it landed, a palm Windows rejects ends in `pointercancel` instead of a click, and a tap ends with the mouse events and `click` a mouse-only app expects, after the touch events, the way Chrome does it (double taps included). A finger can drag a borderless window by its `startDragging()` grip, too. `navigator.maxTouchPoints` says what the screen can do. The devtools `touch` command sends contacts without any hardware.
+
+Code written for phones gets its `TouchEvent`s too: `touchstart`, `touchmove`, `touchend` and `touchcancel`, with `touches`, `targetTouches` and `changedTouches` filled in, each finger's events going to the element it started on even after that element leaves the page, and `radiusX`, `radiusY` and `force` from the screen (0 where it says nothing).
+
+```ts
+slider.addEventListener("touchstart", (e) => e.preventDefault(), { passive: false });
+slider.addEventListener("touchmove", (e) => {
+  const finger = e.targetTouches[0];
+  if (finger) setValue(finger.clientX);
+});
+```
+
+`preventDefault()` on `touchstart` or `touchend` keeps the tap's mouse events and `click` away, passive listeners can't, and `document` listeners are passive unless you say otherwise, like in browsers.
 
 ## Notifications
 
@@ -219,7 +231,7 @@ These defaults lose to any rule of yours, whatever its specificity, like a brows
 - **Steam Controller** outside a Steam game session and away from its Puck relies on the OS driver or Steam Input. Steamworks action sets and glyphs need your own Steamworks integration.
 - **Global shortcuts** work on Windows and macOS only.
 - **Notifications on Linux** support a subset of the options; check `capabilities()`.
-- **Touch** is Windows only, arrives as pointer events (no `TouchEvent` yet), and does not scroll or pinch on its own yet.
+- **Touch** is Windows only and does not scroll or pinch on its own yet.
 
 </Aside>
 

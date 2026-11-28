@@ -2,7 +2,7 @@ import { touchDom } from "./collections";
 import { I } from "./event-names";
 import { optionsChangedIn } from "./select";
 import { notifyMutation } from "./mutation-observer";
-import { releaseCapturesIn } from "./pointer-capture";
+import { isTouchTarget, releaseCapturesIn } from "./pointer-capture";
 import type { HandlerMap, MirrorElement, MirrorNode } from "./types";
 
 export const nodesById = new Map<SkNodeId, MirrorNode>();
@@ -95,7 +95,8 @@ export function detachNode(child: MirrorNode, notify = true): void {
 export function forgetDeep(n: MirrorNode): void {
   releaseCapturesIn(n);
   forEachDeep(n, (d) => {
-    handlers.delete(d);
+    // A touch keeps sending its events to the element it started on.
+    if (!isTouchTarget(d)) handlers.delete(d);
     if (d.kind === 1 && d.tag === "img") pendingImages.delete(d);
     if (nodesById.get(d.__skId) === d) nodesById.delete(d.__skId);
     else if (looseById.size) looseById.delete(d.__skId);

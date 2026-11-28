@@ -643,13 +643,14 @@ pub fn flush_pending_mouse_move(window: &mut Window, cx: &mut App) {
     crate::live_state::note_modality(window);
     crate::pointer::resolve_hover(window, cx);
     crate::off_input(|| crate::touch::flush(window, cx));
-    let Some((p, target)) = take_pending_move(window, cx) else {
+    if let Some((p, target)) = take_pending_move(window, cx) {
+        let payload = mouse_payload(p.position, p.button, &p.modifiers);
+        // The pump's, before gpui's draw: a forced layout may draw (`crate::off_input`).
+        crate::off_input(|| js_dispatch_app(target, tree::EV_MOUSEMOVE, &payload, window, cx));
+    } else {
         crate::pen::clear_trail(window);
-        return;
-    };
-    let payload = mouse_payload(p.position, p.button, &p.modifiers);
-    // The pump's, before gpui's draw: a forced layout may draw (`crate::off_input`).
-    crate::off_input(|| js_dispatch_app(target, tree::EV_MOUSEMOVE, &payload, window, cx));
+    }
+    crate::off_input(|| crate::touch::flush_moves(window, cx));
 }
 
 /// The coalesced move and its target, its motion armed for the dispatch that follows.
@@ -692,7 +693,7 @@ pub(crate) fn mouse_payload(
 
 /// [`mouse_payload`] for events whose `detail` is the click count: it rides `d` above the four
 /// modifier bits so the hot path still crosses with four doubles.
-fn mouse_payload_n(
+pub(crate) fn mouse_payload_n(
     position: Point<gpui::Pixels>,
     button: f64,
     m: &gpui::Modifiers,
@@ -742,8 +743,9 @@ pub struct UpWave {
     click: Option<(u32, MousePt)>,
     aux: Option<(u32, MousePt)>,
     menu: Option<(u32, MousePt)>,
-    /// A lifted primary finger leaves the window between `mouseup` and `click`.
-    touch_leave: Option<(Vec<f64>, Point<gpui::Pixels>)>,
+    /// A lifted primary finger leaves the window and hears `touchend` between `mouseup` and
+    /// `click`.
+    touch_leave: Option<crate::touch::Lift>,
     scheduled: bool,
     cancelled: bool,
 }
@@ -788,7 +790,7 @@ fn open_up_wave(ev: &MouseUpEvent, window: &mut Window, cx: &mut App) {
         let cancelled = press.as_ref().is_some_and(|p| p.cancelled)
             || matches!(release, Some(crate::touch::Release::Cancel));
         let touch_leave = match release {
-            Some(crate::touch::Release::Up { packet, position }) => Some((packet, position)),
+            Some(crate::touch::Release::Up(lift)) => Some(lift),
             _ => None,
         };
         w.up_waves.retain(|wave| wave.scheduled);
@@ -830,7 +832,7 @@ fn bind_root_mouse<E: gpui::InteractiveElement>(mut e: E) -> E {
 
 /// A press or release delivers the coalesced `mousemove` first, as Chromium does; otherwise a move
 /// and the release after it in one frame were heard release first.
-fn deliver_move_before_button(window: &mut Window, cx: &mut App) {
+pub(crate) fn deliver_move_before_button(window: &mut Window, cx: &mut App) {
     let Some((p, target)) = take_pending_move(window, cx) else {
         return;
     };
@@ -895,21 +897,20 @@ fn flush_up_waves(window: &mut Window, cx: &mut App) {
         }) else {
             return;
         };
-        let leave = |window: &mut Window, cx: &mut App| {
-            if let Some((packet, position)) = &wave.touch_leave {
-                crate::pointer::hover_now(window, cx, *position, false, packet);
-            }
+        let leave = |window: &mut Window, cx: &mut App, pressed: bool| match &wave.touch_leave {
+            Some(lift) => crate::touch::lifted(lift, pressed, window, cx),
+            None => true,
         };
         if wave.cancelled {
-            leave(window, cx);
+            leave(window, cx, false);
             continue;
         }
         if let Some((id, p)) = wave.mouseup {
             js_dispatch_app(id, tree::EV_MOUSEUP, &p.payload(), window, cx);
             windows::here(window, |w| w.pointer_capture = None);
         }
-        leave(window, cx);
-        if let Some((id, p)) = wave.click {
+        let clicks = leave(window, cx, true);
+        if let Some((id, p)) = wave.click.filter(|_| clicks) {
             js_dispatch_app(id, tree::EV_CLICK, &p.payload(), window, cx);
         }
         // Blink finishes the release (`mouseup`, click family) before showing the Windows context
@@ -1166,7 +1167,7 @@ fn intent_payload(intent: &sk_elements::InputIntent) -> EventPayload<'static> {
 }
 
 pub(crate) fn path_listens(t: &Tree, id: u32, code: u32) -> bool {
-    let bit = 1u64 << code;
+    let bit = 1u128 << code;
     let mut cur = id;
     for _ in 0..4096 {
         let Some(n) = t.node(cur) else { return false };
@@ -1517,7 +1518,7 @@ fn wheel_listener_above(t: &Tree, id: u32) -> bool {
         let Some(node) = t.node(cur) else {
             return false;
         };
-        if node.listeners & (1u64 << tree::EV_WHEEL) != 0 {
+        if node.listeners & (1u128 << tree::EV_WHEEL) != 0 {
             return true;
         }
         if node.parent == 0 {
@@ -1542,7 +1543,7 @@ pub(crate) fn report_scroll(id: u32, handle: &ScrollHandle, window: &mut Window,
     });
     let listens = tree::read_tree(|t| {
         t.node(id)
-            .is_some_and(|n| n.listeners & (1u64 << tree::EV_SCROLL) != 0)
+            .is_some_and(|n| n.listeners & (1u128 << tree::EV_SCROLL) != 0)
     });
     if moved && listens {
         let payload = EventPayload {
@@ -1753,7 +1754,7 @@ fn advise_interactive_in_drag_region(
     if extras.window_drag == Some(WindowDrag::None) || extras.window_control.is_some() {
         return;
     }
-    const POINTER: u64 =
+    const POINTER: tree::Listeners =
         (1 << tree::EV_CLICK) | (1 << tree::EV_MOUSEDOWN) | (1 << tree::EV_MOUSEUP);
     if node.listeners & POINTER == 0 {
         return;
@@ -2503,7 +2504,7 @@ fn build_node<V: 'static>(
                 } else {
                     pointer_mask(node)
                 };
-                let bit = move |ev: u32| mask & (1u64 << ev) != 0;
+                let bit = move |ev: u32| mask & (1u128 << ev) != 0;
                 // `<input>` and `<textarea>` are the same native widget (only
                 // `TextInputOptions::multiline` differs, see `build_input`). `<input type=file>` is
                 // not: it keeps the ordinary wrapper's focus handle so Enter and Space reach it as
@@ -3901,7 +3902,7 @@ fn extras_of(node: &crate::tree::Node) -> sk_css::Extras {
         .unwrap_or_default()
 }
 
-const POINTER_BITS: u64 = (1 << tree::EV_CLICK)
+const POINTER_BITS: tree::Listeners = (1 << tree::EV_CLICK)
     | (1 << tree::EV_MOUSEDOWN)
     | (1 << tree::EV_MOUSEUP)
     | (1 << tree::EV_CONTEXTMENU)
@@ -3917,7 +3918,7 @@ const POINTER_BITS: u64 = (1 << tree::EV_CLICK)
 /// the same tree and its DOM ancestors lie in no element gpui lays out, yet their (`document`'s)
 /// listeners hear its events bubble, so it takes their bits. `pointer-events: none` never takes a
 /// root's away: a modal layer sets it on `body`.
-fn root_mask(t: &Tree, node: &crate::tree::Node) -> u64 {
+fn root_mask(t: &Tree, node: &crate::tree::Node) -> tree::Listeners {
     let mut mask = node.listeners | crate::haptics::mask(node);
     let mut cur = node.parent;
     for _ in 0..4096 {
@@ -3931,7 +3932,7 @@ fn root_mask(t: &Tree, node: &crate::tree::Node) -> u64 {
     mask
 }
 
-fn pointer_mask(node: &crate::tree::Node) -> u64 {
+fn pointer_mask(node: &crate::tree::Node) -> tree::Listeners {
     let mask = node.listeners | crate::haptics::mask(node);
     // Not on the root: dismissable layers set `body.style.pointerEvents = "none"` while a modal is
     // open, and the root is the keystroke path, so honouring it would kill Escape-to-dismiss.
@@ -4383,7 +4384,7 @@ pub(crate) fn claim_key_event(window: &Window) -> bool {
 fn bind_events<E, V>(
     mut e: E,
     id: u32,
-    mask: u64,
+    mask: tree::Listeners,
     click_focus: Option<FocusHandle>,
     focusable: bool,
     keys_here: bool,
@@ -4393,7 +4394,7 @@ where
     E: gpui::StatefulInteractiveElement + 'static,
     V: 'static,
 {
-    let bit = move |ev: u32| mask & (1u64 << ev) != 0;
+    let bit = move |ev: u32| mask & (1u128 << ev) != 0;
     // gpui runs listeners innermost first and the JS side walks the ancestors itself, so the first
     // to run claims the event and the rest stay quiet; otherwise an outer `@click` ran twice. A
     // mouse-up's `mouseup`, `click` and `contextmenu` are claimed into one wave delivered after
@@ -6283,7 +6284,7 @@ fn build_input<V: 'static>(
     };
 
     let mask = pointer_mask(node);
-    let bit = move |ev: u32| mask & (1u64 << ev) != 0;
+    let bit = move |ev: u32| mask & (1u128 << ev) != 0;
 
     // sk-elements reports an edit from a `window.defer`, outside gpui's key dispatch, so a forced
     // layout may draw in the `input` handler.

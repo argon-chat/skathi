@@ -737,7 +737,7 @@ fn dispatch_events(id: u32, events: &[MediaEvent], window: &mut Window, cx: &mut
     }
     for &event in events {
         let code = event_code(event);
-        if listeners & (1u64 << code) == 0 {
+        if listeners & (1u128 << code) == 0 {
             continue;
         }
         let error = (event == MediaEvent::Error)

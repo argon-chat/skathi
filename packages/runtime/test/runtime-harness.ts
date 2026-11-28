@@ -109,6 +109,10 @@ type RuntimeModule = typeof import("../src/runtime");
 export type MirrorElement = ReturnType<RuntimeModule["nodeOps"]["createElement"]>;
 export type MirrorNode = Parameters<RuntimeModule["nodeOps"]["remove"]>[0];
 type EventName =
+  | "touchstart"
+  | "touchmove"
+  | "touchend"
+  | "touchcancel"
   | "click"
   | "mousedown"
   | "mouseup"

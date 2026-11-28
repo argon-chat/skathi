@@ -438,7 +438,7 @@ describe("interfaces over objects that already existed", () => {
   });
 });
 
-describe("touch events, which are not delivered", () => {
+describe("touch handlers", () => {
   test("no ontouchstart, as desktop Chrome without a touch screen", () => {
     const { rt, g, vue } = world();
     const el = vue("div");

@@ -94,7 +94,18 @@ const HANDLER_ATTRS = [
   "waiting",
   "wheel",
 ];
-for (const type of HANDLER_ATTRS) {
+/** `ontouchstart` and the rest exist only with a touch screen at startup, as in desktop Chromium and Firefox: pages
+ * read `"ontouchstart" in window` as "this is a touch device". */
+export const TOUCH_HANDLERS = ["touchstart", "touchend", "touchmove", "touchcancel"];
+export const touchCapable = (): boolean => {
+  try {
+    const nav = typeof navigator !== "undefined" ? (navigator as { maxTouchPoints?: unknown } | null) : null;
+    return Number(nav?.maxTouchPoints) > 0;
+  } catch {
+    return false;
+  }
+};
+for (const type of touchCapable() ? [...HANDLER_ATTRS, ...TOUCH_HANDLERS] : HANDLER_ATTRS) {
   const prop = `on${type}`;
   defineDomGet(
     prop,
@@ -679,10 +690,11 @@ function invoke(
   else if (appRoot) syncListenerFlag(appRoot, name);
 }
 
-export function propagate(target: MirrorNode, name: string, ev: Event): boolean {
+/** `detached`: the target is out of the document, so `document` and `window` are not on its path. */
+export function propagate(target: MirrorNode, name: string, ev: Event, detached = false): boolean {
   const path: PropagationTarget[] = [];
   for (let n: MirrorNode | null = target; n; n = n.parentNode) path.push(n);
-  if (globalHandlers.size) {
+  if (globalHandlers.size && !detached) {
     if (globalThis.document) path.push(globalThis.document);
     path.push(globalThis);
   }
@@ -700,7 +712,8 @@ export function propagate(target: MirrorNode, name: string, ev: Event): boolean 
     origStopIm?.();
   };
   const at = (node: PropagationTarget, phase: Phase) => {
-    const buckets = isMirrorNode(node) ? handlers.get(node)?.[name] : globalHandlers.get(node)?.[name];
+    // A freed node (a touch's target taken out of the tree) is no mirror node any more but keeps its listeners.
+    const buckets = handlers.get(node as MirrorNode)?.[name] ?? globalHandlers.get(node)?.[name];
     const eventPhase =
       node === target ? EVENT_PHASE.atTarget : phase === "capture" ? EVENT_PHASE.capturing : EVENT_PHASE.bubbling;
     if (buckets) invoke(buckets, phase, eventPhase, ev, node, name, state);

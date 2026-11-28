@@ -29,10 +29,10 @@ pub struct NodeInfo {
 }
 
 /// The listener bits as names, off [`tree::EVENT_NAMES`], so this listing cannot drift from the codes.
-fn event_names(mask: u64) -> Vec<&'static str> {
+fn event_names(mask: tree::Listeners) -> Vec<&'static str> {
     tree::EVENT_NAMES
         .iter()
-        .filter(|(ev, _)| mask & (1u64 << ev) != 0)
+        .filter(|(ev, _)| mask & (1u128 << ev) != 0)
         .map(|(_, n)| *n)
         .collect()
 }

@@ -948,7 +948,7 @@ fn dispatch(events: Vec<(u32, Event)>, window: &mut Window, cx: &mut App) {
                 },
             ),
         };
-        if listeners & (1u64 << code) != 0 {
+        if listeners & (1u128 << code) != 0 {
             crate::render::js_dispatch_app(id, code, &payload, window, cx);
         }
     }

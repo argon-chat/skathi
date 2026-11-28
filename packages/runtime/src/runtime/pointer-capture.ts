@@ -132,6 +132,14 @@ export const pointer: PointerState = {
 };
 /** Touch contacts that are down, by `pointerId`: each is a pointer of its own. */
 export const touches = new Map<number, PointerState>();
+/** The element each live touch started on, by `identifier`: its TouchEvents' target even once out of the tree. */
+export const touchTargets = new Map<number, MirrorNode>();
+export function isTouchTarget(n: MirrorNode): boolean {
+  for (const t of touchTargets.values()) if (t === n) return true;
+  return false;
+}
+/** Lifted primary touches whose `pointerdown` was cancelled: their tap's `mousedown`, `mousemove` and `mouseup` are not fired. */
+export const compatSuppressed = new Set<number>();
 /** Implicit captures not announced yet: a touch's, taken before its `pointerdown` listeners run. */
 const pendingImplicit = new Set<number>();
 

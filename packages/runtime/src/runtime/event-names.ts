@@ -93,6 +93,12 @@ export const EV_CODES = {
   gesturestart: 61,
   gesturechange: 62,
   gestureend: 63,
+  // 64 and 65 are protocol-only (an external drag, a system drag). A touch's TouchEvents arrive at the element it
+  // started on, the touch list in the packet argument and `a` 1 when cancelable (`touch-events.ts`).
+  touchstart: 66,
+  touchmove: 67,
+  touchend: 68,
+  touchcancel: 69,
 } as const;
 
 /** `InputEvent.inputType` by host code: indexes sk-elements' `text_input::InputType` (lockstep, test/protocol-codes.test.ts). 0: none. */

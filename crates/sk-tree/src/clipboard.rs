@@ -69,7 +69,7 @@ impl Verb {
 }
 
 pub(crate) fn listened(t: &Tree, target: u32, verb: Verb) -> bool {
-    let bit = 1u64 << verb.code();
+    let bit = 1u128 << verb.code();
     let mut cur = target;
     while let Some(n) = t.node(cur) {
         if n.listeners & bit != 0 {

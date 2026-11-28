@@ -153,9 +153,9 @@ g.__SK_TEST_DOM__ = {
         new g.AnimationEvent("animationend") instanceof g.Event,
       ],
       touch: [
-        "ontouchstart" in window,
-        "ontouchstart" in dom.documentElement,
-        "ontouchstart" in list,
+        "ontouchstart" in window === navigator.maxTouchPoints > 0,
+        "ontouchstart" in dom.documentElement === navigator.maxTouchPoints > 0,
+        "ontouchstart" in list === navigator.maxTouchPoints > 0,
         Number.isInteger(navigator.maxTouchPoints) && navigator.maxTouchPoints >= 0,
         typeof g.TouchEvent,
         typeof g.Touch,

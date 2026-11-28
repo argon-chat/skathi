@@ -20,6 +20,7 @@ import { dndRearm, dndState } from "./listeners";
 import {
   announceImplicitCapture,
   beginImplicitCapture,
+  compatSuppressed,
   pointer,
   pointerCaptures,
   pointerSource,
@@ -39,6 +40,9 @@ import { theGlobal } from "./interfaces";
 import { isSelectEl, pickOption } from "./select";
 import { isRangeInput, rangeValue } from "./controls";
 import { withCause } from "./perf-advice";
+import { dispatchTouch } from "./touch-events";
+
+const TOUCH_EVENTS = new Set(["touchstart", "touchmove", "touchend", "touchcancel"]);
 
 // A left press and a four-pixel move start the DOM gesture. The host exports
 // the data store after a successful dragstart. Synthetic or unsupported
@@ -356,9 +360,13 @@ const dispatchHostEvent: SkDispatcher = (nodeId, evCode, a, b, c, d, key, data, 
   if (!name) return true;
   if (name === "pointerlockchange" || name === "pointerlockerror")
     return propagateAtDocument(name, new Event(name, { bubbles: true }));
+  if (TOUCH_EVENTS.has(name)) return dispatchTouch(name, a, d, pen);
   const src = pointerSource(pen);
   const touch = src.type === "touch";
-  const contact = touch ? noteTouch(name, src, a, b, c, d) : undefined;
+  // A tap's compatibility mouse events, after its `touchend`: mouse events only, the contact already gone.
+  const tapCompat = touch && src.part === "compat";
+  const contact = touch && !tapCompat ? noteTouch(name, src, a, b, c, d) : undefined;
+  if (contact && src.primary && name === "mousedown") compatSuppressed.clear();
   if (!touch && (name === "mousedown" || name === "mousemove" || name === "mouseup" || name === "pointercancel")) {
     // The pointer that was pressed is done with when another one reports.
     if (src.id !== pointer.source.id) {
@@ -449,7 +457,7 @@ const dispatchHostEvent: SkDispatcher = (nodeId, evCode, a, b, c, d, key, data, 
   const boundary = name === "mouseover" || name === "mouseout";
   const related = boundary ? (key ? (nodeById(Number(key)) ?? null) : null) : undefined;
   const relate = (ev: Event) => (related === undefined ? ev : withRelatedTarget(ev, related));
-  if (touch && name === "mousedown") beginImplicitCapture(target, src.id);
+  if (contact && name === "mousedown") beginImplicitCapture(target, src.id);
   // `preventDefault()` on a derived pointer event cancels its source.
   const derived = DERIVED_OF[name];
   let proceed = true;
@@ -466,10 +474,10 @@ const dispatchHostEvent: SkDispatcher = (nodeId, evCode, a, b, c, d, key, data, 
   if (src.type === "pen" && name === "mousedown") pointer.compatSuppressed = !proceed;
   if (contact && name === "mousedown") contact.compatSuppressed = !proceed;
   const compat = name === "mousedown" || name === "mousemove" || name === "mouseup";
-  // A touch contact other than the primary fires no mouse events at all; the primary's boundary mouse events are not
-  // suppressed by a cancelled `pointerdown` (Pointer Events §11).
+  // A touch fires mouse events only after a tap, as Chromium does; a cancelled `pointerdown` suppresses its
+  // `mousedown`, `mousemove` and `mouseup` but not the boundary events (Pointer Events §11).
   const suppressed = touch
-    ? MOUSE_EVENTS.has(name) && (!src.primary || src.part === "pointer" || (compat && !!contact?.compatSuppressed))
+    ? MOUSE_EVENTS.has(name) && (!tapCompat || (compat && compatSuppressed.has(src.id)))
     : compat && src.type === "pen" && pointer.compatSuppressed;
   if (!touch && (name === "mouseup" || name === "pointercancel")) pointer.compatSuppressed = false;
   // Skipping the source event when nothing listens is safe: the only `preventDefault()` that could set the flag
@@ -529,9 +537,16 @@ const dispatchHostEvent: SkDispatcher = (nodeId, evCode, a, b, c, d, key, data, 
         "already scrolled its own content (the boxes around it stay put)",
     );
   }
-  if (touch && name === "mousedown") announceImplicitCapture(src.id);
+  if (contact && name === "mousedown") announceImplicitCapture(src.id);
+  if (tapCompat) {
+    if (name === "mouseup") compatSuppressed.delete(src.id);
+    return proceed;
+  }
   if (name === "mouseup" || name === "pointercancel") releaseCapturedPointer(src.id);
-  if (touch && (name === "mouseup" || name === "pointercancel")) touches.delete(src.id);
+  if (contact && (name === "mouseup" || name === "pointercancel")) {
+    if (contact.compatSuppressed && src.primary) compatSuppressed.add(src.id);
+    touches.delete(src.id);
+  }
   if (!touch && name === "mousedown" && dndState.seen && !dndState.gesture) dndPress(target, a, b, c, proceed);
   return proceed;
 };

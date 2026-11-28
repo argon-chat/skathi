@@ -585,7 +585,17 @@ function onDrop(e: DragEvent, to: number) {
   card.dispatchEvent(new TouchEvent("touchmove", { touches: [touch(toX)], bubbles: true }));
   card.dispatchEvent(new TouchEvent("touchend", { changedTouches: [touch(toX)], bubbles: true }));
 }`,
-        note: "Handle real input with pointer events, which the host does deliver.",
+        note: "On Windows a touch screen fires the same events for real fingers.",
+      },
+      {
+        title: "Drag with one finger without a click afterwards",
+        lang: "ts",
+        code: `knob.addEventListener("touchstart", (e) => e.preventDefault(), { passive: false });
+knob.addEventListener("touchmove", (e) => {
+  const finger = e.targetTouches[0];
+  if (finger) knob.style.translate = \`\${finger.clientX}px 0\`;
+});`,
+        note: "Cancelling touchstart keeps the tap's mouse events and click away.",
       },
     ],
     edgeCases: [

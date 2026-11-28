@@ -394,7 +394,7 @@ pub(crate) fn build<V: 'static>(
     };
 
     let mask = node.listeners;
-    let bit = move |ev: u32| mask & (1u64 << ev) != 0;
+    let bit = move |ev: u32| mask & (1u128 << ev) != 0;
 
     let on_before_input: sk_elements::editor::OnEditorBeforeInput =
         Rc::new(move |intent, window: &mut Window, cx: &mut App| {

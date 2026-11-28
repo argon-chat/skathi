@@ -714,6 +714,7 @@ pub fn flush_changes_kind() -> Flush {
         containers::gc(&|id| tree::read_tree(|t| t.node(id).is_some()));
         render::canvas::gc(|id| tree::read_tree(|t| t.node(id).is_some()));
         tree::animator_gc();
+        touch::gc(&|id| tree::read_tree(|t| t.node(id).is_some()));
         tree::with_tree(|t| t.release_freed());
         FLUSHED_AT_BUILD.with(|c| c.set(Some(render::build_count())));
     }

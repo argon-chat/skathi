@@ -40,11 +40,13 @@ test("EV_CODES is exactly tree.rs's EVENT_NAMES", () => {
   }
 });
 
-test("every host code fits the u64 listener bitset", () => {
-  // `Node::listeners` is a u64, so a code of 64 or more would set no bit at all
-  // and the event would simply never be delivered — silently.
+test("every host code fits the u128 listener bitset", () => {
+  // `Node::listeners` is a u128, so a code of 128 or more would set no bit at all
+  // and the event would simply never be delivered — silently. 64 and 65 are the
+  // dispatcher's protocol-only codes.
   for (const [name, code] of Object.entries(rustEventNames())) {
-    expect(code, `${name} would not fit Node::listeners`).toBeLessThan(64);
+    expect(code, `${name} would not fit Node::listeners`).toBeLessThan(128);
+    expect([64, 65], `${name} takes a protocol-only code`).not.toContain(code);
     expect(code, `${name}: 0 is the reserved "no event" code`).toBeGreaterThan(0);
   }
 });

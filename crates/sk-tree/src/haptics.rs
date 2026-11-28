@@ -86,7 +86,7 @@ fn key_target(t: HapticTarget) -> Target {
         HapticTarget::Pen => Target::Pen,
     }
 }
-pub(crate) fn mask(node: &tree::Node) -> u64 {
+pub(crate) fn mask(node: &tree::Node) -> tree::Listeners {
     let Some(h) = node
         .computed
         .as_ref()
