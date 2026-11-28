@@ -11,6 +11,7 @@
   top: 20px;
   width: 180px;
   height: 200px;
+  touch-action: none;
 }
 
 #left {
@@ -21,4 +22,60 @@
 #right {
   left: 220px;
   background: rgb(240, 230, 230);
+}
+
+#list,
+#snap,
+#menu,
+#zoom,
+#flat {
+  position: absolute;
+  width: 180px;
+  height: 80px;
+}
+
+#list,
+#snap {
+  top: 240px;
+  overflow-y: auto;
+}
+
+#list {
+  left: 20px;
+}
+
+#snap {
+  left: 220px;
+  scroll-snap-type: y mandatory;
+}
+
+.row {
+  height: 40px;
+}
+
+#snap .row {
+  height: 80px;
+  scroll-snap-align: start;
+}
+
+#menu,
+#zoom {
+  top: 340px;
+}
+
+#menu {
+  left: 20px;
+  background: rgb(230, 240, 230);
+}
+
+#zoom {
+  left: 220px;
+  background: rgb(240, 240, 220);
+}
+
+#flat {
+  top: 430px;
+  left: 220px;
+  touch-action: pan-x pan-y;
+  background: rgb(220, 240, 240);
 }

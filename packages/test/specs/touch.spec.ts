@@ -6,7 +6,7 @@ import { launch, MACOS } from "../src/index";
 
 const app = await launch({
   app: "packages/test/fixtures/touch/src/main.ts",
-  window: [420, 320],
+  window: [420, 520],
   label: "touch",
 });
 afterAll(async () => {
@@ -178,6 +178,168 @@ describe("touch input", () => {
         "lost@right:A",
         "touchcancel@right:n:touches:target:changed:A:f0.00:r0x0",
       ]);
+    },
+    T,
+  );
+});
+
+const scrollTop = async (id: string) =>
+  Number(await app.eval(`document.getElementById(${JSON.stringify(id)}).scrollTop`));
+const resetScroll = async () => {
+  await app.eval(`for (const id of ["list", "snap"]) document.getElementById(id).scrollTop = 0`);
+  await sleep(100);
+};
+
+describe("touch gestures", () => {
+  test.skipIf(MACOS)(
+    "a pan scrolls the list with the finger, cancels the pointer, leaves later touchmoves uncancelable, no click",
+    async () => {
+      await resetScroll();
+      await sleep(800);
+      await log();
+      await touch("start", 1, 100, 300);
+      await touch("move", 1, 100, 270);
+      await touch("move", 1, 100, 230);
+      await touch("move", 1, 100, 220);
+      // Past the gap the release looks for, so nothing flings.
+      await sleep(100);
+      await touch("end", 1, 100, 220);
+      expect(await scrollTop("list")).toBe(50);
+      const seen = await log();
+      expect(seen.filter((l) => /^(pointercancel|touchmove|touchend)/.test(l))).toEqual([
+        "touchmove@list:c:touches:A:target:A:changed:A:f0.00:r0x0",
+        "pointercancel@list:A",
+        "touchmove@list:n:touches:A:target:A:changed:A:f0.00:r0x0",
+        "touchmove@list:n:touches:A:target:A:changed:A:f0.00:r0x0",
+        "touchend@list:n:touches:target:changed:A:f0.00:r0x0",
+      ]);
+      expect(tapPresses(seen)).toEqual([]);
+    },
+    T,
+  );
+
+  test.skipIf(MACOS)(
+    "a cancelled touchmove keeps the list still and the pointer alive",
+    async () => {
+      await resetScroll();
+      await set("prevent", "touchmove");
+      await log();
+      await touch("start", 1, 100, 300);
+      await touch("move", 1, 100, 260);
+      await touch("move", 1, 100, 220);
+      await touch("end", 1, 100, 220);
+      await set("prevent", null);
+      expect(await scrollTop("list")).toBe(0);
+      const seen = await log();
+      expect(seen.some((l) => l.startsWith("pointercancel"))).toBe(false);
+      expect(seen).toContain("pointerup@list:touch:A:primary:b0:p0.00:1x1");
+    },
+    T,
+  );
+
+  test.skipIf(MACOS)(
+    "touch-action: none gets no pan and no pointercancel",
+    async () => {
+      await log();
+      await touch("start", 1, 60, 60);
+      await touch("move", 1, 60, 120);
+      await touch("move", 1, 60, 160);
+      await touch("end", 1, 60, 160);
+      const seen = await log();
+      expect(seen.some((l) => l.startsWith("pointercancel"))).toBe(false);
+      expect(seen.filter((l) => l.startsWith("pointermove@left")).length).toBe(2);
+    },
+    T,
+  );
+
+  test.skipIf(MACOS)(
+    "a fast swipe flings past the finger's travel, and a touch stops the fling",
+    async () => {
+      await resetScroll();
+      await log();
+      await app.send("touch", { x: 100, y: 310, kind: "start", id: 1 });
+      for (let y = 300; y >= 250; y -= 10) {
+        await app.send("touch", { x: 100, y, kind: "move", id: 1 });
+        await sleep(8);
+      }
+      await app.send("touch", { x: 100, y: 250, kind: "end", id: 1 });
+      await sleep(60);
+      await touch("start", 2, 100, 280);
+      const caught = await scrollTop("list");
+      await sleep(300);
+      expect(await scrollTop("list")).toBe(caught);
+      await touch("end", 2, 100, 280);
+      expect(caught).toBeGreaterThan(50);
+      expect(tapPresses(await log())).toEqual([]);
+    },
+    T,
+  );
+
+  test.skipIf(MACOS)(
+    "a pan of a mandatory snap container lands on a snap position",
+    async () => {
+      await resetScroll();
+      await touch("start", 1, 300, 300);
+      await touch("move", 1, 300, 270);
+      await touch("move", 1, 300, 220);
+      await sleep(100);
+      await touch("end", 1, 300, 220);
+      await sleep(700);
+      expect(await scrollTop("snap")).toBe(80);
+    },
+    T,
+  );
+
+  test.skipIf(MACOS)(
+    "a long press fires contextmenu and no click; moving first or a second finger stops it",
+    async () => {
+      await log();
+      await touch("start", 1, 100, 380);
+      await sleep(700);
+      await touch("end", 1, 100, 380);
+      let seen = await log();
+      expect(seen).toContain("contextmenu@menu:b2");
+      expect(tapPresses(seen)).toEqual([]);
+
+      await sleep(800);
+      await touch("start", 1, 100, 380);
+      await touch("move", 1, 140, 380);
+      await sleep(700);
+      await touch("end", 1, 140, 380);
+      expect((await log()).some((l) => l.startsWith("contextmenu"))).toBe(false);
+
+      await sleep(800);
+      await touch("start", 1, 60, 380);
+      await touch("start", 2, 150, 380);
+      await sleep(700);
+      await touch("end", 2, 150, 380);
+      await touch("end", 1, 60, 380);
+      expect((await log()).some((l) => l.startsWith("contextmenu"))).toBe(false);
+    },
+    T,
+  );
+
+  test.skipIf(MACOS)(
+    "two fingers spreading pinch as the trackpad does, unless touch-action leaves out pinch-zoom",
+    async () => {
+      await log();
+      await touch("start", 1, 280, 380);
+      await touch("start", 2, 320, 380);
+      await touch("move", 2, 380, 380);
+      await touch("end", 2, 380, 380);
+      await touch("end", 1, 280, 380);
+      const seen = (await log()).filter((l) => /^(gesture|wheel|pointercancel)/.test(l));
+      expect(seen.slice(0, 3)).toEqual(["pointercancel@zoom:A", "pointercancel@zoom:B", "gesturestart@zoom:1"]);
+      expect(seen).toContain("gesturechange@zoom:out");
+      expect(seen).toContain("wheel@zoom:ctrl:-1");
+      expect(seen.at(-1)).toBe("gestureend@zoom:out");
+
+      await touch("start", 1, 280, 470);
+      await touch("start", 2, 320, 470);
+      await touch("move", 2, 380, 470);
+      await touch("end", 2, 380, 470);
+      await touch("end", 1, 280, 470);
+      expect((await log()).filter((l) => /^(gesture|wheel)/.test(l))).toEqual([]);
     },
     T,
   );

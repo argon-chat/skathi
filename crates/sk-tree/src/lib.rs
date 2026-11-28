@@ -69,6 +69,7 @@ mod text_box;
 mod text_control;
 mod toggle;
 mod touch;
+mod touch_gesture;
 mod tree;
 mod vertical_align;
 #[cfg(feature = "video")]

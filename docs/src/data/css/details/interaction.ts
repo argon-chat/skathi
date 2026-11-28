@@ -126,9 +126,25 @@ const dragging = ref(false);
   height: 480px;
   touch-action: none;
 }`,
+        note: "A finger dragged across it scrolls nothing and keeps its pointer events: no `pointercancel` arrives.",
+      },
+      {
+        title: "Let a horizontal slider take sideways drags and leave vertical ones to the page",
+        lang: "css",
+        code: `.slider {
+  touch-action: pan-y;
+}`,
       },
     ],
-    edgeCases: ['It is accepted without an advisory, and `CSS.supports("touch-action", "none")` returns `true`.'],
+    edgeCases: [
+      "Takes `auto`, `none`, `manipulation`, or any of `pan-x` (or `pan-left`, `pan-right`), `pan-y` (or `pan-up`, `pan-down`) and `pinch-zoom` together. Anything else is dropped with an advisory.",
+      "It does not inherit, but the value that counts is the intersection along the ancestors: an element allows a pan only if it and every ancestor up to its scroll container do, and a pinch only if every ancestor up to the root does. Panning is allowed again inside a scroll container.",
+      "With several fingers down, each one's value is intersected for the whole touch sequence.",
+      "A direction pan value (`pan-left`, `pan-up`, …) names the way the content scrolls: `pan-up` lets a pan start with the finger moving down. Once a pan has started it can reverse.",
+      "A pan whose direction is not allowed is not started: the finger's pointer events go on.",
+      "`<input type=range>` has `touch-action: pan-y` by default, so its thumb follows a finger moving sideways.",
+      "`touch-action` decides nothing about a long press: that still fires `contextmenu`.",
+    ],
   },
   appearance: {
     examples: [

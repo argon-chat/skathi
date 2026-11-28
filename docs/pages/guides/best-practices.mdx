@@ -77,6 +77,20 @@ A template that reads `scrollTop`, or a ref set from it, re-renders on every scr
 
 The handler writes one style on one element; the template is not involved. See [`position`](/css/position/) for how `sticky` resolves its scroll container.
 
+## Keep touch listeners off scrolling content
+
+A `touchmove` listener on a scroll container or anything inside it runs every frame a finger pans it, and the host decides whether to scroll only after it returns.
+
+**Avoid** a `touchmove` listener that calls `preventDefault()` to stop a pan. **Do** say it in CSS: `touch-action: none` on what a finger drags, or `pan-y` on a sideways slider, settles it before any script runs.
+
+```css
+.sketch-area {
+  touch-action: none;
+}
+```
+
+**Do** mark a `touchstart` or `touchmove` listener that only watches `{ passive: true }`, and keep its work small.
+
 ## Do not put v-memo in a nested v-for
 
 Vue gives each `v-memo` in a template one cache. When the `v-memo` is on an inner `v-for`, every iteration of the outer `v-for` shares it: the inner list reuses the cached vnodes of the previous row whenever their keys and memo values match. That happens all the time in a grid, where the inner keys are column ids that repeat in every row. The same vnodes end up mounted in two rows, elements disappear from the screen, and a later update throws `TypeError: null is not an object (evaluating 'el.__vnode = n2')`.

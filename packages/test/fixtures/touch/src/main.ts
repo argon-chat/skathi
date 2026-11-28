@@ -63,9 +63,36 @@ const pad = (id: string) => ({
   onClick: () => state.log.push(`click@${id}`),
 });
 
+const rows = (n: number) => Array.from({ length: n }, (_, i) => h("div", { class: "row" }, String(i)));
+const gesture = (e: Event & { scale?: number }) =>
+  state.log.push(`${e.type}@${where(e)}:${(e.scale ?? 0) > 1 ? "out" : (e.scale ?? 0) < 1 ? "in" : "1"}`);
+const zoomPad = (id: string) => ({
+  id,
+  onGesturestart: gesture,
+  onGesturechange: gesture,
+  onGestureend: gesture,
+  onWheel: (e: WheelEvent) => state.log.push(`wheel@${id}:${e.ctrlKey ? "ctrl" : "plain"}:${Math.sign(e.deltaY)}`),
+  onPointercancel: (e: PointerEvent) => state.log.push(`pointercancel@${id}:${e.pointerId}`),
+});
+
 const Root = defineComponent({
   setup() {
-    return () => h("div", { id: "page" }, [h("div", pad("left")), h("div", pad("right"))]);
+    return () =>
+      h("div", { id: "page" }, [
+        h("div", pad("left")),
+        h("div", pad("right")),
+        h("div", pad("list"), rows(10)),
+        h("div", { id: "snap" }, rows(5)),
+        h("div", {
+          ...pad("menu"),
+          onContextmenu: (e: MouseEvent) => {
+            state.log.push(`contextmenu@menu:b${e.button}`);
+            e.preventDefault();
+          },
+        }),
+        h("div", zoomPad("zoom")),
+        h("div", zoomPad("flat")),
+      ]);
   },
 });
 

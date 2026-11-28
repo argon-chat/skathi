@@ -40,7 +40,7 @@ pub(crate) fn arm(window: &mut Window) {
     }
 }
 
-fn window_root(t: &Tree, window: &Window) -> u32 {
+pub(crate) fn window_root(t: &Tree, window: &Window) -> u32 {
     match windows::root_of(windows::key(window)) {
         0 => t.root,
         popped => popped,
@@ -575,7 +575,7 @@ pub(crate) fn resolve_hover(window: &mut Window, cx: &mut App) {
     let path = if inside {
         path_at(window, pos)
     } else {
-        Vec::new()
+        crate::touch::sticky_hover(window)
     };
     let old = windows::here(window, |w| {
         w.hover.from = Some((pos, inside, built));
@@ -660,6 +660,37 @@ fn boundary(old: &[u32], new: &[u32]) -> (Vec<u32>, Vec<u32>) {
     (left, entered)
 }
 
+fn restyle_hover(left: &[u32], entered: &[u32], window: &mut Window, cx: &mut App) {
+    for &id in left {
+        tree::note_hover(id, false);
+    }
+    for &id in entered {
+        tree::note_hover(id, true);
+    }
+    let restyled = tree::with_tree(|t| {
+        let mut any = false;
+        for &id in left.iter().chain(entered) {
+            any |= t.touch_hover_styled(id);
+        }
+        any
+    });
+    if restyled {
+        crate::render::request_repaint(window, cx);
+    }
+}
+
+/// Moves `:hover` to `path` without boundary events: a tap's hover staying on what it tapped,
+/// whose boundary events were the compatibility mouse's.
+pub(crate) fn set_hover_quietly(path: Vec<u32>, window: &mut Window, cx: &mut App) {
+    let old = windows::here(window, |w| {
+        (w.hover.path != path).then(|| std::mem::replace(&mut w.hover.path, path.clone()))
+    });
+    if let Some(old) = old {
+        let (left, entered) = boundary(&old, &path);
+        restyle_hover(&left, &entered, window, cx);
+    }
+}
+
 fn hover_moved(
     old: &[u32],
     new: &[u32],
@@ -673,22 +704,7 @@ fn hover_moved(
     if styles {
         // Before any handler: a `mouseenter` listener that restyles must find the transition
         // already aimed at its target.
-        for &id in &left {
-            tree::note_hover(id, false);
-        }
-        for &id in &entered {
-            tree::note_hover(id, true);
-        }
-        let restyled = tree::with_tree(|t| {
-            let mut any = false;
-            for &id in left.iter().chain(&entered) {
-                any |= t.touch_hover_styled(id);
-            }
-            any
-        });
-        if restyled {
-            crate::render::request_repaint(window, cx);
-        }
+        restyle_hover(&left, &entered, window, cx);
     }
     // `mouseenter` and `mouseleave` fire at every element that joins or leaves the path and listens
     // for them, `pointer-events` notwithstanding: it decides what is hit, not who hears about it.

@@ -103,6 +103,7 @@ export const details: Details = {
     edgeCases: [
       "`contain` and `none` behave the same: there is no bounce to suppress, and both keep the wheel from reaching an ancestor scroll box once this one is at its edge.",
       "A wheel gesture locks to the axis it started on.",
+      "A finger pan locks to the axis it started on as well, and stays with the box it began scrolling for the whole gesture, fling included: the innermost box that can move that way, unless a box in between has `contain` or `none` on that axis, in which case nothing scrolls. When the box reaches its edge the pan and the fling stop there; there is no bounce.",
       "The two-value form, such as `overscroll-behavior: auto contain`, is dropped with an advisory; set `overscroll-behavior-x` and `overscroll-behavior-y` instead.",
       "`overscroll-behavior-inline` sets the x axis and `overscroll-behavior-block` the y axis.",
     ],
@@ -188,6 +189,7 @@ messages.scrollTo({ top: 0, behavior: "instant" });`,
       "A snap area longer than the snapport can be scrolled through freely; the container snaps again past its edges.",
       "With `mandatory`, the container snaps on its first layout too.",
       'A snap glide uses the same curve as `scrollTo({ behavior: "smooth" })`, and the user scrolling again stops it.',
+      "A finger pan snaps when the finger lifts. A fling is aimed at the snap position nearest to where it would have stopped and bends its curve to land there; when that position is behind the fling or much farther, the box glides there instead. A finger touching down stops a fling or a snap glide.",
     ],
   },
   "scroll-snap-align": {

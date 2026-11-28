@@ -3,8 +3,8 @@
 //!
 //! - A programmatic or keyboard scroll picks its destination here before it moves
 //!   ([`crate::scroll`]), and a smooth one glides there on the programmatic curve.
-//! - A wheel, touchpad or touch gesture snaps once its events have stopped for [`QUIET`], which
-//!   also waits out momentum. A notched wheel, an arrow key and `scrollBy` are directional, as in
+//! - A wheel or touchpad gesture snaps once its events have stopped for [`QUIET`], which also
+//!   waits out momentum. A finger's pan snaps when it lifts, its fling aimed at the landing. A notched wheel, an arrow key and `scrollBy` are directional, as in
 //!   browsers: they reach at least the next snap position.
 //! - A scrollbar drag or track click snaps on release.
 //! - After a layout change a container goes back to the area it was snapped to, or, when
@@ -303,6 +303,37 @@ pub(crate) fn note_gesture(id: u32, handle: &ScrollHandle, gesture: sk_elements:
             }
         }
     });
+}
+
+/// A finger holds container `id` (`true`) or let go of it: no snapping while held.
+pub(crate) fn hold(id: u32, held: bool) {
+    STATES.with(|s| {
+        if let Some(state) = s.borrow_mut().get_mut(&id) {
+            state.held = held;
+            state.pending = None;
+            state.feedback_at = None;
+        }
+    });
+}
+
+/// Where a touch scroll of `id` that began at CSS position `from` and is headed for `to` comes to
+/// rest; `None` when `id` does not snap.
+pub(crate) fn touch_landing(
+    id: u32,
+    handle: &ScrollHandle,
+    from: (f32, f32),
+    to: (f32, f32),
+) -> Option<(f32, f32)> {
+    STATES.with(|s| s.borrow().contains_key(&id)).then(|| {
+        let aim = Aim {
+            to,
+            from,
+            toward: false,
+            user: true,
+            prefer: None,
+        };
+        settle(id, handle, aim, None)
+    })
 }
 
 /// Where a scroll of `id` aimed at `aim.to` comes to rest; `aim.to` itself when it does not snap.

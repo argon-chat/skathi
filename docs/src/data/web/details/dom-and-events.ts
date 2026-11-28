@@ -311,6 +311,7 @@ const onAuxClick = (e: MouseEvent) => e.button === 1 && emit("close");
     edgeCases: [
       "On events from the host, `pageX` and `pageY` equal `clientX` and `clientY`. `offsetX` and `offsetY` are measured from the target's padding edge when first read.",
       "`buttons` is already `0` on `mouseup`, `click`, `dblclick`, `auxclick` and `contextmenu`.",
+      "A finger's long press fires `contextmenu` with `button` `2` while the finger is still down, and no `click` follows when it lifts.",
       "At most one `mousemove` is delivered per frame; that frame's `mouseleave` and `mouseenter` come before it.",
       "When the pointer moves from one element to another, `mouseleave` and `mouseenter` can come in either order.",
     ],

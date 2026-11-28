@@ -160,6 +160,21 @@ slider.addEventListener("touchmove", (e) => {
 
 `preventDefault()` on `touchstart` or `touchend` keeps the tap's mouse events and `click` away, passive listeners can't, and `document` listeners are passive unless you say otherwise, like in browsers.
 
+And a finger now scrolls things. Drag a list and it follows; let go fast and it flings, slowing down the way gpui's own touch scrolling does, until another touch catches it. A pan sticks to the axis it started on and to the box it started scrolling, hands over to the outer box the way the wheel does, and respects `overscroll-behavior` and scroll snapping (a fling bends to land on a snap position). Once the host pans, the finger's pointer gets `pointercancel` and its `touchmove`s stop being cancelable, so code written for Chrome keeps working; a non-passive listener that cancels `touchstart` or the first `touchmove` keeps the scroll from starting.
+
+`touch-action` is a real property now, intersected up the tree like Chrome does it:
+
+```css
+.sketch-area {
+  touch-action: none; /* no pan, no pinch, no pointercancel: your pointer events, all of them */
+}
+.slider {
+  touch-action: pan-y; /* sideways is yours, up and down still scrolls the page */
+}
+```
+
+Two fingers pinch like a trackpad: `gesturestart`, `gesturechange`, `gestureend` and a Ctrl+`wheel`, unless `touch-action` leaves `pinch-zoom` out. Holding a finger still for half a second fires `contextmenu` (and no `click` after), and `:hover` sticks to whatever you last tapped, like it does in Chrome.
+
 ## Notifications
 
 ```ts
@@ -231,7 +246,7 @@ These defaults lose to any rule of yours, whatever its specificity, like a brows
 - **Steam Controller** outside a Steam game session and away from its Puck relies on the OS driver or Steam Input. Steamworks action sets and glyphs need your own Steamworks integration.
 - **Global shortcuts** work on Windows and macOS only.
 - **Notifications on Linux** support a subset of the options; check `capabilities()`.
-- **Touch** is Windows only and does not scroll or pinch on its own yet.
+- **Touch** is Windows only. Cancelling `touchstart` comes too late to stop focus, the caret or `:active`, and a finger does not scroll inside a `<textarea>` or `<sk-editor>`.
 
 </Aside>
 

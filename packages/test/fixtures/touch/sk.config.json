@@ -4,7 +4,7 @@
   "window": {
     "title": "Skathi — touch (fixture)",
     "width": 420,
-    "height": 320,
+    "height": 520,
     "titleBarStyle": "hidden",
     "titleBarFallback": false
   }

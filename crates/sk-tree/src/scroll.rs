@@ -12,7 +12,8 @@
 //!   glides there over the next frames ([`tick`]); a read sees where it is so far. An instant
 //!   scroll of the same box, or the user scrolling it, stops the glide.
 //! - A box with `scroll-snap-type` lands on a snap position ([`crate::snap`]).
-//! - The keyboard scrolls too ([`bind_root`]).
+//! - The keyboard scrolls too ([`bind_root`]), and a finger ([`pan`], then [`fling`] on gpui's
+//!   touch fling curve, which ends at the box's edge).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -61,6 +62,8 @@ struct Glide {
     duration: Duration,
     /// The offset the glide last wrote: anything else means something else scrolled the box.
     last: Point<Pixels>,
+    /// A touch fling's curve, scaled to land on `to`; `None` is the programmatic curve.
+    fling: Option<(gpui::Fling, f32)>,
 }
 
 impl Glide {
@@ -72,12 +75,26 @@ impl Glide {
             start: Instant::now(),
             duration: glide_duration(distance),
             last: from,
+            fling: None,
         }
     }
 
     fn at(&self, now: Instant) -> (Point<Pixels>, bool) {
-        let t = now.saturating_duration_since(self.start).as_secs_f32()
-            / self.duration.as_secs_f32().max(f32::EPSILON);
+        let elapsed = now.saturating_duration_since(self.start);
+        if let Some((fling, scale)) = self.fling {
+            if elapsed >= self.duration {
+                return (self.to, true);
+            }
+            let d = fling.distance_at(elapsed) * scale;
+            return (
+                Point {
+                    x: self.from.x + px(fling.direction.x * d),
+                    y: self.from.y + px(fling.direction.y * d),
+                },
+                false,
+            );
+        }
+        let t = elapsed.as_secs_f32() / self.duration.as_secs_f32().max(f32::EPSILON);
         if t >= 1.0 {
             return (self.to, true);
         }
@@ -305,6 +322,61 @@ pub(crate) fn jump_to(id: u32, handle: &ScrollHandle, to: (f32, f32)) {
     apply(id, handle, want, false, false);
 }
 
+/// A finger panning `id` by `delta` px along `axis`, in gpui's sign (the finger's direction),
+/// clamped to the scroll range. Ends any glide of the box.
+pub(crate) fn pan(id: u32, handle: &ScrollHandle, axis: gpui::Axis, delta: f32) {
+    GLIDES.with(|g| g.borrow_mut().remove(&id));
+    let before = handle.offset();
+    let max = handle.max_offset();
+    let mut o = before;
+    match axis {
+        gpui::Axis::Vertical => o.y = (o.y + px(delta)).clamp(-max.y, px(0.)),
+        gpui::Axis::Horizontal => o.x = (o.x + px(delta)).clamp(-max.x, px(0.)),
+    }
+    if o != before {
+        handle.set_offset(o);
+        note_moved(id);
+    }
+}
+
+/// Coasts `id` along `fling`, its distance scaled by `scale` (1 for the fling's own end).
+pub(crate) fn fling(id: u32, handle: &ScrollHandle, fling: gpui::Fling, scale: f32) {
+    let from = handle.offset();
+    let d = fling.distance * scale;
+    let to = Point {
+        x: from.x + px(fling.direction.x * d),
+        y: from.y + px(fling.direction.y * d),
+    };
+    GLIDES.with(|g| {
+        g.borrow_mut().insert(
+            id,
+            Glide {
+                from,
+                to,
+                start: Instant::now(),
+                duration: fling.duration,
+                last: from,
+                fling: Some((fling, scale)),
+            },
+        )
+    });
+}
+
+/// Stops the glides of the boxes in `ids`, as a finger touching down does; true when one moved.
+pub(crate) fn stop_glides(ids: impl IntoIterator<Item = u32>) -> bool {
+    GLIDES.with(|g| {
+        let mut g = g.borrow_mut();
+        if g.is_empty() {
+            return false;
+        }
+        let mut stopped = false;
+        for id in ids {
+            stopped |= g.remove(&id).is_some();
+        }
+        stopped
+    })
+}
+
 /// Moves (or starts gliding) to `want`, clamped; answers the position now and the one it goes to.
 fn apply(
     id: u32,
@@ -351,18 +423,19 @@ pub(crate) fn tick() -> bool {
             if handle.offset() != glide.last {
                 return false;
             }
-            let (at, done) = glide.at(now);
+            let (wanted, done) = glide.at(now);
             let max = handle.max_offset();
             let at = Point {
-                x: at.x.clamp(-max.x, px(0.)),
-                y: at.y.clamp(-max.y, px(0.)),
+                x: wanted.x.clamp(-max.x, px(0.)),
+                y: wanted.y.clamp(-max.y, px(0.)),
             };
             if at != glide.last {
                 handle.set_offset(at);
                 glide.last = at;
                 moved.push(id);
             }
-            !done
+            // A fling ends at the edge it runs into.
+            !done && (glide.fling.is_none() || at == wanted)
         })
     });
     for id in &moved {
@@ -683,6 +756,41 @@ mod tests {
         }
         assert_eq!(glide.at(glide.start + glide.duration), (to, true));
         assert!(glide_duration(10.) < glide_duration(400.));
+    }
+
+    #[test]
+    fn a_scaled_fling_decelerates_onto_its_landing_and_a_touch_stops_it() {
+        let tuning = gpui::GestureTuning::default();
+        let fling = tuning
+            .fling(gpui::point(0.0, -2000.0))
+            .expect("fast enough");
+        let handle = ScrollHandle::new();
+        super::fling(7, &handle, fling, 0.5);
+        let (start, duration, to) = GLIDES.with(|g| {
+            let g = g.borrow();
+            let glide = g.get(&7).expect("flinging");
+            (glide.start, glide.duration, glide.to)
+        });
+        assert_eq!(to.y, px(-fling.distance * 0.5));
+        let at = |t: Duration| {
+            GLIDES
+                .with(|g| g.borrow().get(&7).map(|glide| glide.at(start + t)))
+                .expect("flinging")
+        };
+        let (mut last, mut step) = (px(0.), f32::INFINITY);
+        for i in 1..20u32 {
+            let (p, done) = at(duration * i / 20);
+            let moved = f32::from(last - p.y);
+            assert!(
+                !done && moved > 0.0 && moved <= step + 1e-3,
+                "{i}: slows down"
+            );
+            (last, step) = (p.y, moved);
+        }
+        assert_eq!(at(duration), (to, true));
+        assert!(stop_glides([3, 7]));
+        assert!(glide_target(7).is_none());
+        assert!(!stop_glides([7]));
     }
 
     #[test]

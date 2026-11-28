@@ -2401,7 +2401,13 @@ const interaction = section("Interaction", [
     "touch-action",
     PART,
     "Sets which touch gestures, such as panning or pinch-zoom, the browser handles on an element.",
-    { limitations: ["Accepted, but the host does not deliver touch input yet."] },
+    {
+      limitations: [
+        "Touch input reaches the host on Windows only so far.",
+        "There is no double-tap zoom, so `manipulation` behaves as `auto`.",
+        "It applies to non-replaced inline elements too, which the spec leaves out.",
+      ],
+    },
   ),
   nativeProp("appearance", "Sets whether a form control is drawn with its native look.", {
     notes: ["`none` strips a form control's native look."],
