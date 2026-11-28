@@ -206,6 +206,7 @@ pub struct Extras {
     pub scrollbar_color: Option<(gpui::Hsla, gpui::Hsla)>,
     pub overscroll_x: Option<OverscrollBehavior>,
     pub overscroll_y: Option<OverscrollBehavior>,
+    pub touch_action: Option<TouchAction>,
     /// `contain` includes paint containment: the box clips its content as `overflow: clip` does.
     pub contain_paint: Option<bool>,
     /// The axes `contain` size-contains ([`Extras::CONTAIN_WIDTH`], [`Extras::CONTAIN_HEIGHT`]).
@@ -324,6 +325,81 @@ pub enum OverscrollBehavior {
 impl OverscrollBehavior {
     pub fn chains(self) -> bool {
         matches!(self, Self::Auto)
+    }
+}
+
+/// The computed `touch-action`: which touch gestures the host may handle itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TouchAction(u8);
+
+impl Default for TouchAction {
+    fn default() -> Self {
+        Self::AUTO
+    }
+}
+
+impl TouchAction {
+    /// Panning that starts with the finger moving right, scrolling toward the left edge.
+    pub const PAN_LEFT: Self = Self(1);
+    pub const PAN_RIGHT: Self = Self(2);
+    /// Panning that starts with the finger moving down, scrolling toward the top.
+    pub const PAN_UP: Self = Self(4);
+    pub const PAN_DOWN: Self = Self(8);
+    pub const PINCH_ZOOM: Self = Self(16);
+    pub const DOUBLE_TAP_ZOOM: Self = Self(32);
+    pub const NONE: Self = Self(0);
+    pub const PAN_X: Self = Self(1 | 2);
+    pub const PAN_Y: Self = Self(4 | 8);
+    pub const PAN: Self = Self(1 | 2 | 4 | 8);
+    pub const MANIPULATION: Self = Self(1 | 2 | 4 | 8 | 16);
+    pub const AUTO: Self = Self(63);
+
+    pub fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub fn and(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    pub fn or(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// `auto | none | [ [ pan-x | pan-left | pan-right ] || [ pan-y | pan-up | pan-down ] ||
+    /// pinch-zoom ] | manipulation`, from its keywords.
+    pub fn parse<'a>(keywords: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        let mut keywords = keywords.into_iter().map(str::to_ascii_lowercase).peekable();
+        let first = keywords.peek()?.clone();
+        let alone = match first.as_str() {
+            "auto" => Some(Self::AUTO),
+            "none" => Some(Self::NONE),
+            "manipulation" => Some(Self::MANIPULATION),
+            _ => None,
+        };
+        if let Some(value) = alone {
+            keywords.next();
+            return keywords.next().is_none().then_some(value);
+        }
+        let mut out = Self::NONE;
+        let mut seen = [false; 3];
+        for k in keywords {
+            let (bits, group) = match k.as_str() {
+                "pan-x" => (Self::PAN_X, 0),
+                "pan-left" => (Self::PAN_LEFT, 0),
+                "pan-right" => (Self::PAN_RIGHT, 0),
+                "pan-y" => (Self::PAN_Y, 1),
+                "pan-up" => (Self::PAN_UP, 1),
+                "pan-down" => (Self::PAN_DOWN, 1),
+                "pinch-zoom" => (Self::PINCH_ZOOM, 2),
+                _ => return None,
+            };
+            if std::mem::replace(&mut seen[group], true) {
+                return None;
+            }
+            out = out.or(bits);
+        }
+        Some(out)
     }
 }
 
@@ -749,6 +825,9 @@ impl Extras {
         }
         if other.overscroll_y.is_some() {
             self.overscroll_y = other.overscroll_y;
+        }
+        if other.touch_action.is_some() {
+            self.touch_action = other.touch_action;
         }
         if other.contain_paint.is_some() {
             self.contain_paint = other.contain_paint;
@@ -4869,6 +4948,41 @@ fn overscroll(
     }
 }
 
+fn touch_action(
+    value: &lightningcss::properties::custom::TokenList,
+    diagnostics: &mut Vec<String>,
+) -> Option<TouchAction> {
+    use lightningcss::properties::custom::{Token, TokenOrValue};
+    if single_ident_is(value, "initial") || single_ident_is(value, "unset") {
+        return Some(TouchAction::AUTO);
+    }
+    if is_css_wide_keyword(value) {
+        return None;
+    }
+    let mut words = Vec::new();
+    for t in value.0.iter() {
+        match t {
+            TokenOrValue::Token(Token::Ident(s)) => words.push(s.as_ref()),
+            TokenOrValue::Token(Token::WhiteSpace(_)) => {}
+            _ => {
+                words.clear();
+                break;
+            }
+        }
+    }
+    let parsed = TouchAction::parse(words.iter().copied());
+    if parsed.is_none() {
+        once(
+            diagnostics,
+            "a `touch-action` value was not understood — it takes `auto`, `none`, `manipulation`, \
+             or any of `pan-x`/`pan-left`/`pan-right`, `pan-y`/`pan-up`/`pan-down` and \
+             `pinch-zoom`"
+                .to_string(),
+        );
+    }
+    parsed
+}
+
 fn window_control(
     value: &lightningcss::properties::custom::TokenList,
     diagnostics: &mut Vec<String>,
@@ -6689,7 +6803,12 @@ fn apply_property(
                 }
             }
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
-                if name.0.as_ref() == "touch-action" => {}
+                if name.0.as_ref() == "touch-action" =>
+            {
+                if let Some(action) = touch_action(&c.value, diagnostics) {
+                    x.touch_action = Some(action);
+                }
+            }
             // The rest of `will-change` stays a hint; a transform makes the text inside move as
             // one layer.
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
@@ -10585,6 +10704,32 @@ mod scrollbar_tests {
             (track.h - 0.6667).abs() < 0.02,
             "track is blue, got {track:?}"
         );
+    }
+
+    #[test]
+    fn touch_action_takes_the_spec_combinations_only() {
+        let of = |v: &str| extras_of(&format!("touch-action: {v}")).touch_action;
+        assert_eq!(of("auto"), Some(TouchAction::AUTO));
+        assert_eq!(of("none"), Some(TouchAction::NONE));
+        assert_eq!(of("manipulation"), Some(TouchAction::MANIPULATION));
+        assert_eq!(
+            of("pan-y pinch-zoom"),
+            Some(TouchAction::PAN_Y.or(TouchAction::PINCH_ZOOM))
+        );
+        assert_eq!(
+            of("pan-left pan-down"),
+            Some(TouchAction::PAN_LEFT.or(TouchAction::PAN_DOWN))
+        );
+        assert_eq!(of("initial"), Some(TouchAction::AUTO));
+        for bad in [
+            "none pan-x",
+            "pan-x auto",
+            "pan-x pan-left",
+            "pan-y pan-y",
+            "zoom",
+        ] {
+            assert_eq!(of(bad), None, "{bad}");
+        }
     }
 
     #[test]

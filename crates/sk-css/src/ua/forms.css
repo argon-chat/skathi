@@ -45,3 +45,6 @@
 :where(textarea, input)::placeholder {
   color: light-dark(#80838a, #8d9098);
 }
+:where(input[type="range"]) {
+  touch-action: pan-y;
+}

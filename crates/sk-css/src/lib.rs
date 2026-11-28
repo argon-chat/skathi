@@ -92,8 +92,8 @@ pub use mapper::{
     CurrentColorTargets, Decls, Extras, FontRelativeMetrics, InlineMotion, InlinePriority,
     InlineStyle, ListMarker, MaskClips, MaskCompositing, MaskImages, MaskPatch, MaskStack,
     ObjectFit, OverscrollBehavior, PaintLayer, RadiusInherit, ScrollbarWidth, SvgPaint, TextFill,
-    TextTransform, TileLength, UserSelect, VerticalAlign, WhiteSpaceMode, WindowControl,
-    WindowDrag, INITIAL_REM_BASIS, INITIAL_VIEWPORT_BASIS,
+    TextTransform, TileLength, TouchAction, UserSelect, VerticalAlign, WhiteSpaceMode,
+    WindowControl, WindowDrag, INITIAL_REM_BASIS, INITIAL_VIEWPORT_BASIS,
 };
 pub use mapper::{
     box_shadow_css, parse_color, parse_color_in, rotate_css, set_composed_font_families,

@@ -520,7 +520,7 @@ pub const CATALOG: &[Entry] = &[
     e("text-wrap-mode", Unsupported, &[], &["nowrap"], ""),
     e("text-wrap-style", Unsupported, &[], &["balance"], ""),
     e("top", Supported, &["auto", "10px"], &[], ""),
-    e("touch-action", Ignored, &["none", "manipulation"], &[], ""),
+    e("touch-action", Supported, &["none", "manipulation", "pan-x pinch-zoom", "pan-left pan-y"], &[], ""),
     e("transform", Partial, &["none", "translate(1px) rotate(10deg)"], &["rotateX(10deg)", "rotateY(10deg)", "translateZ(1px)", "perspective(100px)", "rotate3d(1, 1, 0, 45deg)", "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)"], "2D only: rotation about the X or Y axis, depth and `perspective()` are not applied"),
     e("transform-box", Unsupported, &[], &["border-box"], ""),
     e("transform-origin", Supported, &["center", "0 0"], &[], ""),
