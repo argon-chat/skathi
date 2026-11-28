@@ -1281,7 +1281,10 @@ fn run_app() {
 
         // Seeded before `JsRuntime::init` so the first `navigator.onLine` read queues no event.
         sk_desktop::network::install();
-        sk_desktop::touch::install();
+        #[cfg(target_os = "linux")]
+        sk_desktop::touch::install(Some(gpui_platform::linux_max_touch_points));
+        #[cfg(not(target_os = "linux"))]
+        sk_desktop::touch::install(None);
 
         #[cfg(all(sk_devtools, not(feature = "native-aot")))]
         if let Some(summary) = devtools_mode.then(|| inspector::engine_without_native(

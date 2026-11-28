@@ -1,13 +1,18 @@
 //! `navigator.maxTouchPoints`: what the touch hardware reports, 0 on a platform whose touch input
-//! the host does not deliver yet.
+//! the host does not deliver.
 
 use sk_runtime::redjs::webapi::navigator;
 
-pub fn install() {
+/// `platform` reads the count off the display server where the host has no OS call of its own
+/// (Linux: the Wayland seat).
+pub fn install(platform: Option<fn() -> u32>) {
     #[cfg(target_os = "windows")]
-    navigator::set_max_touch_points(Some(max_touch_points));
+    {
+        let _ = platform;
+        navigator::set_max_touch_points(Some(max_touch_points));
+    }
     #[cfg(not(target_os = "windows"))]
-    navigator::set_max_touch_points(None);
+    navigator::set_max_touch_points(platform);
 }
 
 #[cfg(target_os = "windows")]

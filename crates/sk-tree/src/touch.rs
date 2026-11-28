@@ -495,6 +495,15 @@ pub(crate) fn handle(ev: &TouchEvent, window: &mut Window, cx: &mut App) -> bool
 fn handle_at(ev: &TouchEvent, window: &mut Window, cx: &mut App) -> bool {
     match ev.phase {
         TouchPhase::Started => {
+            // The app draws the title bar on Linux: a first finger on a drag area moves the window,
+            // as a mouse press there does, and never reaches the page.
+            #[cfg(target_os = "linux")]
+            if windows::here(window, |w| w.touch.contacts.is_empty())
+                && window.window_control_area_at(ev.position) == Some(gpui::WindowControlArea::Drag)
+            {
+                window.start_window_move();
+                return true;
+            }
             if windows::here(window, |w| w.touch.get(ev.id).is_some()) {
                 end(ev.id, true, window, cx);
             }

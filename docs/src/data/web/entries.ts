@@ -373,9 +373,12 @@ const domAndEvents = section("DOM and events", [
       "A finger held still for 500 ms fires `contextmenu` at it, with `button` `2`, as a right click does; there is no `click` when it lifts. Moving past 15 px or a second finger before then stops it, and so does a cancelled `touchstart`.",
       "`:active` applies while a finger is down and ends when a pan or pinch takes it. After a tap, `:hover` stays on the tapped element until the next touch or real mouse input, as in Chrome.",
       "On Windows, touch comes from `WM_POINTER` messages, with the contact rectangle and pressure where the screen reports them. A finger held still fires no `pointermove`. A contact Windows cancels, such as a rejected palm, never fires `pointerdown` when it is rejected at once, or fires `pointercancel` when it was already down. Windows does not turn the contacts into mouse input as well.",
+      "On Linux under Wayland, touch comes from the seat's `wl_touch`, each frame of the compositor's events applied at once. `width` and `height` are the contact ellipse's minor and major axes where the compositor sends a shape, and the orientation where it sends one; `wl_touch` has no pressure, so `pressure` reads as for a finger without it. A `wl_touch.cancel` (the compositor taking the touch for a gesture of its own) ends every finger down with `pointercancel`. Wayland does not turn the contacts into mouse input.",
+      "Under Wayland, a first finger landing on a `-webkit-app-region: drag` area moves the window through the compositor, as a mouse press there does, and the page sees no event for it. `startDragging()` and `startResizeDragging()` called from a finger's `pointerdown` hand that finger to the compositor too; it ends for the page with `pointercancel`.",
     ],
     limitations: [
-      'On macOS and Linux the host does not deliver touch input yet; `"touch"` comes only on Windows.',
+      'On macOS and on Linux under X11 the host delivers no touch input; `"touch"` comes on Windows and under Wayland. X11 support is on its way out of Skathi, so its touch (XInput2) will not be built.',
+      "The Wayland touch path is unit-tested from recorded `wl_touch` event sequences, not yet on a touch screen.",
       "On Linux under X11, a pen moves the core pointer and arrives as the mouse.",
     ],
     related: [
@@ -509,13 +512,13 @@ const domAndEvents = section("DOM and events", [
   eventIface("InputEvent", "An event fired when editable content changes.", ["input events"]),
   eventIface("DragEvent", "An event of a drag-and-drop interaction.", ["drag events", "drag and drop"]),
   iface("TouchEvent", PART, "An event from a touch surface, with its list of touch points.", {
-    platforms: { windows: PART, macos: PLAN, linux: PLAN },
+    platforms: { windows: PART, macos: PLAN, linux: PART },
     notes: [
-      "On Windows a touch screen fires `touchstart`, `touchmove`, `touchend` and `touchcancel`, each after the finger's pointer event for the same change. There is no fixed limit on fingers at once; the touch lists are unit-tested with several fingers on several elements.",
+      "On Windows and on Linux under Wayland a touch screen fires `touchstart`, `touchmove`, `touchend` and `touchcancel`, each after the finger's pointer event for the same change. There is no fixed limit on fingers at once; the touch lists are unit-tested with several fingers on several elements.",
       "Each finger's events go to the element it went down on for its whole life, also once it moves off it. When that element leaves the document, they still go to it, and only its own listeners and those of its detached ancestors hear them, as in Chrome.",
       "`touches` lists every finger down, `targetTouches` those that started on the event's target, `changedTouches` the fingers that changed. Moves arrive once a frame: one `touchmove` per target, with every finger on it that moved. A `touchend` or `touchcancel` lists its finger only in `changedTouches`.",
       "`Touch.identifier` is the finger's `pointerId`. `clientX`/`clientY` and `pageX`/`pageY` are window CSS px (the window does not scroll), `screenX`/`screenY` add the window's position on screen.",
-      "`radiusX` and `radiusY` are half the contact rectangle's width and height, `rotationAngle` the contact's orientation in `[0, 90)`, and `force` its pressure from 0 to 1, each where the touch screen reports it and `0` otherwise, as the spec has it.",
+      "`radiusX` and `radiusY` are half the contact rectangle's width and height, `rotationAngle` the contact's orientation in `[0, 90)`, and `force` its pressure from 0 to 1, each where the touch screen reports it and `0` otherwise, as the spec has it. Under Wayland the radii are half the contact ellipse's axes and `force` is always `0`: `wl_touch` reports no pressure.",
       "`touchstart`, `touchmove` and `touchend` are cancelable when a listener on the path is not passive; `touchcancel` never is. Listeners for `touchstart` and `touchmove` on `window`, `document` and `<body>` are passive unless `{ passive: false }` says otherwise.",
       "`preventDefault()` on `touchstart`, `touchmove` or `touchend` keeps the tap's compatibility mouse events and `click` from firing.",
       "`preventDefault()` on `touchstart`, or on any `touchmove` before a pan or pinch has begun (the one that crosses 15 px included), keeps the host from panning, pinching or long-pressing for that touch; the finger's pointer events go on. A passive listener cannot. Once a pan or pinch has begun, its `touchmove`s and `touchend`s are no longer cancelable, and neither is the `touchstart` of a finger that joins it.",
@@ -526,7 +529,7 @@ const domAndEvents = section("DOM and events", [
     limitations: [
       "`touchstart` fires after a text field has handled the press: it has taken focus and placed its caret, and cancelling `touchstart` does not undo that, unlike in Chrome. Elsewhere a cancelled `touchstart` keeps focus where it was, clears `:active`, and leaves a range input's thumb and a closed `<select>` as they were.",
       "A finger panning a `<textarea>` or `<sk-editor>` scrolls the page or container around it, not the field.",
-      "On macOS and Linux the host does not deliver touch input yet.",
+      "On macOS the host does not deliver touch input yet. On Linux it comes only under Wayland: X11 support is on its way out of Skathi, so X11 touch (XInput2) will not be built.",
       "`altitudeAngle`, `azimuthAngle` and `touchType` keep their defaults.",
     ],
     related: ["pointer-event", "pointer-event-pointer-type", "navigator-max-touch-points", "virtual-keyboard"],
@@ -547,9 +550,10 @@ const domAndEvents = section("DOM and events", [
     PART,
     "Says what kind of text a field takes, which picks the touch keyboard's layout.",
     {
-      platforms: { windows: PART, macos: NO, linux: PLAN },
+      platforms: { windows: PART, macos: NO, linux: PART },
       notes: [
         "On `<input>`, `<textarea>` and `<sk-editor>`. `text`, `decimal`, `numeric`, `tel`, `search`, `email` and `url` set the Windows touch keyboard's layout through the window's input scope (`IS_NUMBER`, `IS_DIGITS`, `IS_TELEPHONE_FULLTELEPHONENUMBER`, `IS_SEARCH`, `IS_EMAIL_SMTPEMAILADDRESS`, `IS_URL`), as Chrome does on Windows.",
+        'On Linux under Wayland, the field\'s kind goes to the compositor\'s input method as the text-input-v3 content purpose: `decimal` is `number`, `numeric` `digits`, `tel` `phone`, `email` and `url` themselves, the rest `normal`; `inputmode` wins over the `type`\'s, and `password` is `password`, or `pin` with `inputmode="numeric"`, hidden and sensitive. `spellcheck` becomes its completion and spellcheck hints, `autocorrect` spellcheck, `autocapitalize` its casing hint. With text-input-v3 version 2, `inputmode="none"` tells the compositor the page brings its own on-screen input.',
         'The `<input type>` adds its own scope, as in Chrome: `number`, `tel`, `search`, `email`, `url`, and `IS_PRIVATE` for `password`. `type="password" inputmode="numeric"` gets `IS_PRIVATE` and `IS_DIGITS`.',
         "The scopes are set on every Windows machine, with or without a touch screen. Microsoft's Chinese, Japanese and Korean IMEs switch to direct input in an email, URL, number, telephone or password field, as in Chrome; the window goes back to `IS_DEFAULT` when focus leaves the field.",
         '`inputmode="none"` keeps the touch keyboard away when the field is tapped, and puts it away when focus moves into the field or the attribute is set on the focused field.',
@@ -557,6 +561,7 @@ const domAndEvents = section("DOM and events", [
       ],
       limitations: [
         "Which layouts the touch keyboard actually offers for each scope is up to Windows. The mapping is unit-tested; it has not been tried on a touch device yet.",
+        "Which layouts a Linux on-screen keyboard offers is up to it; the Wayland mapping is unit-tested, not tried on a compositor's keyboard yet. X11 gets none of this.",
         "macOS has no touch keyboard, so the attribute changes nothing there.",
       ],
       related: ["virtual-keyboard", "touch-event"],
@@ -1301,8 +1306,9 @@ const systemIntegration = section("System integration", [
     platforms: { windows: OK, macos: PART, linux: PART },
     notes: [
       "On Windows, it is the number the touch digitizers report (`SM_MAXIMUMTOUCHES`), read each time, so plugging in or removing a touch screen changes it. It is `0` without one.",
+      "On Linux under Wayland, it is `10` while the seat has a touch capability and `0` without one, followed as the compositor adds or removes it. No Wayland protocol says how many contacts a screen tracks, and the input devices themselves are not readable by an app, so this is Chromium's fixed figure for Wayland.",
     ],
-    limitations: ["On macOS and Linux it is `0`: the host does not deliver touch input there yet."],
+    limitations: ["On macOS, and on Linux under X11, it is `0`: the host does not deliver touch input there."],
     related: ["pointer-event-pointer-type"],
   }),
   api(
@@ -1311,8 +1317,9 @@ const systemIntegration = section("System integration", [
     PART,
     "Shows and hides the on-screen keyboard and reports where it covers the window.",
     {
-      platforms: { windows: PART, macos: NO, linux: PLAN },
+      platforms: { windows: PART, macos: NO, linux: PART },
       notes: [
+        "On Linux under Wayland, the compositor raises its on-screen keyboard for a focused text field through text-input-v3, deciding for itself whether to (GNOME, for one, only after touch input). A tap that asks for the keyboard, or `show()`, sends the compositor's `show_input_panel` where it offers text-input-v3 version 2, and otherwise enables text input again, the signal a version 1 compositor goes by; `hide()` and `inputmode=\"none\"` send `hide_input_panel` with version 2. Focus leaving editable content disables text input, which puts the keyboard away. Composition with a physical keyboard's input method is never reset for a show.",
         "On Windows, tapping a text field with a finger or pen brings up the touch keyboard, and focus leaving editable content puts it away, as in Chrome. A mouse click or a script's `focus()` alone does not bring it up. A tap whose `touchend` is cancelled brings it up only when the tap moved the focus into the field, so focus and keyboard agree. A pen held down for longer than a finger's long press is not a tap. The fields are `<textarea>`, `<sk-editor>` and every `<input>` type typed into, unknown types included, not read-only or disabled.",
         "Windows decides whether the keyboard appears: by default not while a hardware keyboard is attached, following the user's touch keyboard setting. The host asks through the window's `InputPane` (`TryShow`, `TryHide`) and never steals focus. Show and hide calls are spaced 300 ms apart and the last one wins, as in Chrome; a hide waits that long, so a focus change that lands on a field again keeps the keyboard up.",
         'With `virtualkeyboardpolicy="manual"` on the field, a tap does not bring it up: `navigator.virtualKeyboard.show()` and `hide()` do, while that field has focus. With pop-out windows, each window acts on the call for its own focused field. `show()` works once the user has interacted with the page (`navigator.userActivation.hasBeenActive`), as in Chrome.',
@@ -1322,6 +1329,7 @@ const systemIntegration = section("System integration", [
       limitations: [
         "Not tried on a touch device yet: the decisions (when to show and hide, `inputmode`, the policy) and the JS object are unit-tested, the Windows calls are not.",
         "Needs Windows 10 version 1803 or later, as in Chrome; on earlier versions the keyboard is not raised for you.",
+        'Under Wayland, `boundingRect` stays all zeros and no `geometrychange` fires: no protocol tells an app where the on-screen keyboard is. With a version 1 compositor, `hide()` and `inputmode="none"` cannot put a keyboard away. Not tried with a compositor\'s keyboard yet; X11 has none of this.',
         "Only a keyboard docked at the bottom of the window is reported; a floating one covers nothing as far as the page is told, which is what Windows reports for it.",
         "The window does not shrink while the keyboard is up: a field nothing can scroll stays under it. Lay the page out from `boundingRect` with `overlaysContent` for that.",
         "`env(keyboard-inset-*)` is not supported.",
