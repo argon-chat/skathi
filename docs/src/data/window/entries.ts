@@ -3401,7 +3401,7 @@ paint();`,
     slug: "start-dragging",
     name: "appWindow.startDragging()",
     kind: "method",
-    summary: "Starts moving the main window with the mouse, from a `mousedown` handler.",
+    summary: "Starts moving the main window with the mouse or a finger, from a `pointerdown` handler.",
     platforms: all(OK),
     platformSince: MAC_LINUX_0_3,
     syntax: "appWindow.startDragging(): void",
@@ -3409,7 +3409,7 @@ paint();`,
     notes: [
       "It hands the press to the platform's window move, which ends when the user releases the button.",
       "On Windows the move starts after the handler returns, and the page keeps running while the window moves: timers, `requestAnimationFrame`, animations and `<sk-surface>` content. It needs the left button still held then; after a release it does nothing.",
-      "On Windows a finger on a touch screen can start it too: the window follows the finger until it lifts, and the finger's contact ends with `pointercancel` when the move begins. Snap layouts are not offered then, and a maximized window stays put.",
+      "On Windows a finger on a touch screen can start it too, from `pointerdown` or `touchstart`: the window follows the finger until it lifts, and the finger's contact ends with `pointercancel` and `touchcancel` when the move begins. Snap layouts are not offered then, and a maximized window stays put. A finger's `mousedown` comes only after it lifts from a tap, too late to start a move.",
       "An `app-region: drag` area does the same without code, and also maximizes on double-click.",
       "Like Tauri's `startDragging()`.",
     ],
@@ -3420,13 +3420,13 @@ paint();`,
         code: `<script setup lang="ts">
 ${IMPORT}
 
-function grab(e: MouseEvent) {
+function grab(e: PointerEvent) {
   if (e.button === 0) appWindow.startDragging();
 }
 </script>
 
 <template>
-  <div class="grip" @mousedown="grab" />
+  <div class="grip" @pointerdown="grab" />
 </template>`,
       },
     ],

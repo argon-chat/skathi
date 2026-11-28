@@ -38,7 +38,7 @@ async function set(key: "prevent" | "documentPrevents", value: string | boolean 
   await app.eval(`__SK_TEST_TOUCH__.${key} = ${JSON.stringify(value)}`);
 }
 
-const mouseOrClick = (lines: string[]) => lines.filter((l) => /^(mouse|click)/.test(l));
+const tapPresses = (lines: string[]) => lines.filter((l) => /^(mousemove|mousedown|mouseup|click)@/.test(l));
 const TAP_MOUSE = ["mouseover@left", "mousemove@left", "mousedown@left", "mouseup@left", "click@left"];
 
 describe("touch input", () => {
@@ -109,7 +109,7 @@ describe("touch input", () => {
         await log();
         await touch("start", 1, 60, 60);
         await touch("end", 1, 60, 60);
-        expect(mouseOrClick(await log())).toEqual([]);
+        expect(tapPresses(await log())).toEqual([]);
       }
       await set("prevent", null);
       await set("documentPrevents", true);
@@ -118,7 +118,7 @@ describe("touch input", () => {
       await touch("start", 1, 60, 60);
       await touch("end", 1, 60, 60);
       await set("documentPrevents", false);
-      expect(mouseOrClick(await log())).toEqual(TAP_MOUSE.filter((l) => l !== "mouseover@left"));
+      expect(tapPresses(await log())).toEqual(TAP_MOUSE.slice(1));
     },
     T,
   );
@@ -133,7 +133,7 @@ describe("touch input", () => {
       await touch("end", 1, 60, 120);
       const seen = await log();
       expect(seen).toContain("touchmove@left:c:touches:A:target:A:changed:A:f0.00:r0x0");
-      expect(mouseOrClick(seen)).toEqual([]);
+      expect(tapPresses(seen)).toEqual([]);
     },
     T,
   );

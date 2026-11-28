@@ -509,7 +509,7 @@ const domAndEvents = section("DOM and events", [
   iface("TouchEvent", PART, "An event from a touch surface, with its list of touch points.", {
     platforms: { windows: PART, macos: PLAN, linux: PLAN },
     notes: [
-      "On Windows a touch screen fires `touchstart`, `touchmove`, `touchend` and `touchcancel`, each after the finger's pointer event for the same change. Ten contacts at once have been tested.",
+      "On Windows a touch screen fires `touchstart`, `touchmove`, `touchend` and `touchcancel`, each after the finger's pointer event for the same change. There is no fixed limit on fingers at once; the touch lists are unit-tested with several fingers on several elements.",
       "Each finger's events go to the element it went down on for its whole life, also once it moves off it. When that element leaves the document, they still go to it, and only its own listeners and those of its detached ancestors hear them, as in Chrome.",
       "`touches` lists every finger down, `targetTouches` those that started on the event's target, `changedTouches` the fingers that changed. Moves arrive once a frame: one `touchmove` per target, with every finger on it that moved. A `touchend` or `touchcancel` lists its finger only in `changedTouches`.",
       "`Touch.identifier` is the finger's `pointerId`. `clientX`/`clientY` and `pageX`/`pageY` are window CSS px (the window does not scroll), `screenX`/`screenY` add the window's position on screen.",
@@ -519,6 +519,7 @@ const domAndEvents = section("DOM and events", [
       "`ontouchstart`, `ontouchmove`, `ontouchend` and `ontouchcancel` exist on elements, `document` and `window` only when a touch screen is present at startup (`navigator.maxTouchPoints` above 0), as in desktop Chrome and Firefox, so `'ontouchstart' in window` reads as on those browsers. `addEventListener` works either way. Constructible.",
     ],
     limitations: [
+      "`touchstart` fires after the host has handled the press: focus has moved, a text field has placed its caret, `:active` applies and a range input's thumb has jumped. Cancelling `touchstart` does not undo any of that, unlike in Chrome.",
       "Touch does not scroll or zoom yet, so cancelling `touchstart` or `touchmove` stops only the compatibility mouse events.",
       "On macOS and Linux the host does not deliver touch input yet.",
       "`altitudeAngle`, `azimuthAngle` and `touchType` keep their defaults.",

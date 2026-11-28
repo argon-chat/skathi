@@ -322,11 +322,8 @@ pub(crate) fn handle(ev: &TouchEvent, window: &mut Window, cx: &mut App) -> bool
         TouchPhase::Ended | TouchPhase::Cancelled => {
             let known = windows::here(window, |w| {
                 w.touch.get(ev.id).map(|c| {
-                    if c.sample.position != ev.position {
-                        c.unreported_move = true;
-                        if beyond_slop(c.start, ev.position) {
-                            c.tap = false;
-                        }
+                    if beyond_slop(c.start, ev.position) {
+                        c.tap = false;
                     }
                     c.sample = PenSample {
                         position: ev.position,
@@ -382,7 +379,6 @@ fn primary_down(
     let (interval, slop) = double_tap(window.scale_factor());
     let taps = windows::here(window, |w| {
         let taps = next_tap_count(w.touch.last_tap, Instant::now(), position, interval, slop);
-        w.touch.last_tap = Some((Instant::now(), position, taps));
         if let Some(c) = w.touch.get(id) {
             c.taps = taps;
         }
@@ -425,6 +421,8 @@ fn primary_end(id: TouchId, cancelled: bool, window: &mut Window, cx: &mut App) 
     let position = contact.sample.position;
     let packet = crate::pen::touch_packet(contact.pointer_id, true, &contact.sample);
     windows::here(window, |w| {
+        // Only a tap counts towards a double tap ([`lifted`]).
+        w.touch.last_tap = None;
         w.touch.mouse = Some((contact.pointer_id, contact.sample));
         w.touch.release = Some(if cancelled {
             Release::Cancel
@@ -473,6 +471,9 @@ pub(crate) fn lifted(lift: &Lift, pressed: bool, window: &mut Window, cx: &mut A
     let proceed = fire(tree::EV_TOUCHEND, &[], Some(c), window, cx);
     let tap = pressed && proceed && c.tap && !c.no_compat;
     if tap {
+        windows::here(window, |w| {
+            w.touch.last_tap = Some((Instant::now(), c.start, c.taps));
+        });
         compat_mouse(c, window, cx);
     }
     tap
@@ -507,8 +508,9 @@ fn compat_mouse(c: &Contact, window: &mut Window, cx: &mut App) {
         ),
     ] {
         if tree::read_tree(|t| crate::render::path_listens(t, target, code)) {
-            crate::pen::arm_packet(packet.clone());
+            let packet = packet.clone();
             js_wave_app(window, cx, || {
+                crate::pen::arm_packet(packet);
                 crate::haptics::dispatch(target, code, &payload)
             });
         }
@@ -563,8 +565,9 @@ fn send(
         return true;
     };
     let payload = mouse_payload(sample.position, button, &window.modifiers());
-    crate::pen::arm_packet(crate::pen::touch_packet(pointer_id, false, &sample));
+    let packet = crate::pen::touch_packet(pointer_id, false, &sample);
     js_wave_app(window, cx, || {
+        crate::pen::arm_packet(packet);
         crate::haptics::dispatch(node, event, &payload)
     })
 }
@@ -724,7 +727,7 @@ fn entry(c: &Contact, live: bool, origin: Point<Pixels>) -> Entry {
         moves_cancelable: c.moves_cancelable,
         values: [
             f64::from(c.pointer_id),
-            f64::from(c.target),
+            f64::from(if c.target_gone { 0 } else { c.target }),
             f64::from(p.x),
             f64::from(p.y),
             f64::from(p.x + origin.x),
@@ -755,19 +758,11 @@ fn fire(
             .chain(ended.map(|c| entry(c, false, origin)))
             .collect()
     });
-    let is_changed = |e: &Entry| !e.live || changed.contains(&e.id);
-    let mut targets: Vec<u32> = Vec::new();
-    for e in entries.iter().filter(|e| is_changed(e) && e.target != 0) {
-        if !targets.contains(&e.target) {
-            targets.push(e.target);
-        }
-    }
     let modifiers = crate::render::mods_bits(&window.modifiers());
     let mut proceed = true;
-    for target in targets {
-        let here = |e: &&Entry| is_changed(e) && e.target == target;
-        let gone = entries.iter().filter(here).any(|e| e.gone)
-            || tree::read_tree(|t| t.node(target).is_none());
+    for event in per_target(&entries, changed) {
+        let target = event.target;
+        let gone = event.gone || tree::read_tree(|t| t.node(target).is_none());
         // A start and an end always go out: the runtime keeps the element each touch started on
         // from one to the other.
         let heard = code != tree::EV_TOUCHMOVE
@@ -778,40 +773,77 @@ fn fire(
         }
         let cancelable = match code {
             tree::EV_TOUCHCANCEL => false,
-            tree::EV_TOUCHMOVE => entries.iter().filter(here).all(|e| e.moves_cancelable),
+            tree::EV_TOUCHMOVE => event.moves_cancelable,
             _ => true,
         };
-        let mut packet = Vec::with_capacity(1 + entries.len() * STRIDE);
-        packet.push(entries.len() as f64);
-        for e in &entries {
-            let mut flags = if e.live { LISTED } else { 0.0 };
-            if is_changed(e) && e.target == target {
-                flags += CHANGED;
-            }
-            packet.push(flags);
-            packet.extend_from_slice(&e.values);
-        }
         let payload = EventPayload {
             a: if cancelable { 1.0 } else { 0.0 },
             d: modifiers,
             ..Default::default()
         };
-        crate::pen::arm_packet(packet);
-        let ok = js_wave_app(window, cx, || crate::dispatch_event(target, code, &payload));
+        let packet = event.packet;
+        let ok = js_wave_app(window, cx, || {
+            crate::pen::arm_packet(packet);
+            crate::dispatch_event(target, code, &payload)
+        });
         if !ok {
             proceed = false;
             if cancelable && (code == tree::EV_TOUCHSTART || code == tree::EV_TOUCHMOVE) {
-                let ids: Vec<TouchId> = entries.iter().filter(here).map(|e| e.id).collect();
                 windows::here(window, |w| {
-                    for c in w.touch.contacts.iter_mut().filter(|c| ids.contains(&c.id)) {
-                        c.prevented = true;
-                        c.no_compat = true;
+                    for c in w.touch.contacts.iter_mut() {
+                        if event.changed.contains(&c.id) {
+                            c.prevented = true;
+                            c.no_compat = true;
+                        }
                     }
                 });
             }
         }
     }
     proceed
+}
+
+/// One TouchEvent of a [`fire`]: its target, the contacts that changed there, and its touch list.
+struct PerTarget {
+    target: u32,
+    changed: Vec<TouchId>,
+    gone: bool,
+    moves_cancelable: bool,
+    packet: Vec<f64>,
+}
+
+/// The events `changed` (and every entry no longer live) make, one per target in order of first
+/// appearance: every live entry listed, the changed ones on that target flagged.
+fn per_target(entries: &[Entry], changed: &[TouchId]) -> Vec<PerTarget> {
+    let is_changed = |e: &Entry| !e.live || changed.contains(&e.id);
+    let mut out: Vec<PerTarget> = Vec::new();
+    for e in entries.iter().filter(|e| is_changed(e) && e.target != 0) {
+        if out.iter().any(|p| p.target == e.target) {
+            continue;
+        }
+        let here: Vec<&Entry> = entries
+            .iter()
+            .filter(|o| is_changed(o) && o.target == e.target)
+            .collect();
+        let mut packet = Vec::with_capacity(1 + entries.len() * STRIDE);
+        packet.push(entries.len() as f64);
+        for o in entries {
+            let mut flags = if o.live { LISTED } else { 0.0 };
+            if is_changed(o) && o.target == e.target {
+                flags += CHANGED;
+            }
+            packet.push(flags);
+            packet.extend_from_slice(&o.values);
+        }
+        out.push(PerTarget {
+            target: e.target,
+            changed: here.iter().map(|o| o.id).collect(),
+            gone: here.iter().any(|o| o.gone),
+            moves_cancelable: here.iter().all(|o| o.moves_cancelable),
+            packet,
+        });
+    }
+    out
 }
 
 /// `setPointerCapture` / `releasePointerCapture` for a touch `pointerId`.
@@ -915,13 +947,64 @@ mod tests {
         assert!(next, "a new touch sequence");
     }
 
+    /// Each event's target and its list as (`identifier`, flags).
+    fn lists(
+        s: &TouchState,
+        changed: &[u64],
+        ended: Option<&Contact>,
+    ) -> Vec<(u32, Vec<(u32, f64)>)> {
+        let origin = gpui::point(gpui::px(0.0), gpui::px(0.0));
+        let entries: Vec<Entry> = s
+            .contacts
+            .iter()
+            .map(|c| entry(c, true, origin))
+            .chain(ended.map(|c| entry(c, false, origin)))
+            .collect();
+        let changed: Vec<TouchId> = changed.iter().map(|&i| TouchId(i)).collect();
+        per_target(&entries, &changed)
+            .into_iter()
+            .map(|e| {
+                let list = e.packet[1..]
+                    .chunks(STRIDE)
+                    .map(|t| (t[1] as u32, t[0]))
+                    .collect();
+                (e.target, list)
+            })
+            .collect()
+    }
+
     #[test]
-    fn a_second_finger_ends_the_first_ones_tap() {
+    fn touch_lists_across_three_fingers_on_two_targets() {
         let mut s = TouchState::default();
-        s.begin(&touch(1), at(0.0));
-        assert!(s.contacts[0].tap);
-        s.begin(&touch(2), at(50.0));
-        assert!(!s.contacts[0].tap);
+        let down = |s: &mut TouchState, i: u64, target: u32| {
+            let (id, _) = s.begin(&touch(i), at(i as f32));
+            s.get(TouchId(i)).unwrap().target = target;
+            id
+        };
+        let (both, changed) = (LISTED + CHANGED, CHANGED);
+        let a = down(&mut s, 1, 10);
+        assert_eq!(lists(&s, &[1], None), [(10, vec![(a, both)])]);
+        let b = down(&mut s, 2, 20);
+        assert_eq!(lists(&s, &[2], None), [(20, vec![(a, LISTED), (b, both)])]);
+        let c = down(&mut s, 3, 10);
+        assert_eq!(
+            lists(&s, &[1, 2, 3], None),
+            [
+                (10, vec![(a, both), (b, LISTED), (c, both)]),
+                (20, vec![(a, LISTED), (b, both), (c, LISTED)]),
+            ]
+        );
+        let ended = s.finish(TouchId(1)).unwrap();
+        assert_eq!(
+            lists(&s, &[], Some(&ended)),
+            [(10, vec![(b, LISTED), (c, LISTED), (a, changed)])]
+        );
+        down(&mut s, 4, 0);
+        assert_eq!(
+            lists(&s, &[4], None),
+            [],
+            "a finger on nothing has no event"
+        );
     }
 
     #[test]

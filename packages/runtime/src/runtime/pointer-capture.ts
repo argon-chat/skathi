@@ -134,9 +134,32 @@ export const pointer: PointerState = {
 export const touches = new Map<number, PointerState>();
 /** The element each live touch started on, by `identifier`: its TouchEvents' target even once out of the tree. */
 export const touchTargets = new Map<number, MirrorNode>();
-export function isTouchTarget(n: MirrorNode): boolean {
-  for (const t of touchTargets.values()) if (t === n) return true;
-  return false;
+/** Nodes freed while a touch that started inside them was down, by its `identifier`: their listeners are kept for it. */
+export const touchHeld = new Map<number, MirrorNode[]>();
+/**
+ * The nodes of the freed subtree `root` that are a live touch's target or one of its ancestors: as in Chrome, the touch
+ * keeps sending its events along them until it ends. Notes each in `touchHeld`.
+ */
+export function holdForTouches(root: MirrorNode): Set<MirrorNode> {
+  const held = new Set<MirrorNode>();
+  for (const [id, target] of touchTargets) {
+    const path: MirrorNode[] = [];
+    let n: MirrorNode | null = target;
+    for (; n && n !== root; n = n.parentNode) path.push(n);
+    if (!n) continue;
+    path.push(root);
+    touchHeld.set(id, [...(touchHeld.get(id) ?? []), ...path]);
+    for (const p of path) held.add(p);
+  }
+  return held;
+}
+/** A touch ended: its freed nodes that no other live touch holds lose their listeners. */
+export function releaseTouch(id: number, drop: (n: MirrorNode) => void): void {
+  touchTargets.delete(id);
+  const held = touchHeld.get(id);
+  if (!held) return;
+  touchHeld.delete(id);
+  for (const n of held) if (![...touchHeld.values()].some((other) => other.includes(n))) drop(n);
 }
 /** Lifted primary touches whose `pointerdown` was cancelled: their tap's `mousedown`, `mousemove` and `mouseup` are not fired. */
 export const compatSuppressed = new Set<number>();

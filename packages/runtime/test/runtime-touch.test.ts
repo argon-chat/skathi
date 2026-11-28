@@ -376,6 +376,31 @@ describe("TouchEvent", () => {
     void body;
   });
 
+  test("a touch's removed ancestors keep hearing it until it ends", () => {
+    const { rt, body, send } = touchWorld();
+    const card = rt.nodeOps.createElement("div");
+    const span = rt.nodeOps.createElement("span");
+    rt.nodeOps.insert(card, body, null);
+    rt.nodeOps.insert(span, card, null);
+    const seen: string[] = [];
+    for (const type of ["touchmove", "touchend"]) card.addEventListener(type, (e) => seen.push(`card:${e.type}`));
+    send("touchstart", span, [{ id: 3, at: span, flags: LISTED + CHANGED }]);
+    rt.nodeOps.remove(card);
+    send("touchmove", span, [{ id: 3, at: span, flags: LISTED + CHANGED }]);
+    send("touchend", span, [{ id: 3, at: span, flags: CHANGED }]);
+    expect(seen).toEqual(["card:touchmove", "card:touchend"]);
+  });
+
+  test("a touch the runtime never saw start goes nowhere, whatever node the host names", () => {
+    const { a, send } = touchWorld();
+    const seen: string[] = [];
+    a.addEventListener("touchmove", (e) => seen.push(e.type));
+    a.addEventListener("touchend", (e) => seen.push(e.type));
+    send("touchmove", a, [{ id: 7, at: a, flags: LISTED + CHANGED }]);
+    send("touchend", a, [{ id: 7, at: a, flags: CHANGED }]);
+    expect(seen).toEqual([]);
+  });
+
   test("a passive listener cannot cancel; window, document and body listeners are passive by default", () => {
     const { rt, a, send } = touchWorld();
     const cancelable: boolean[] = [];

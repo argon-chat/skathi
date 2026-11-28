@@ -146,7 +146,7 @@ canvas.addEventListener("pointerup", (e) => fingers.delete(e.pointerId));
 canvas.addEventListener("pointercancel", (e) => fingers.delete(e.pointerId));
 ```
 
-Each finger stays captured to where it landed, a palm Windows rejects ends in `pointercancel` instead of a click, and a tap ends with the mouse events and `click` a mouse-only app expects, after the touch events, the way Chrome does it (double taps included). A finger can drag a borderless window by its `startDragging()` grip, too. `navigator.maxTouchPoints` says what the screen can do. The devtools `touch` command sends contacts without any hardware.
+Each finger stays captured to where it landed, and a palm Windows rejects ends in `pointercancel` instead of a click. Mouse events come only after a tap, the way Chrome does it: `mousemove`, `mousedown`, `mouseup` and `click` once the finger has lifted (double taps included). So buttons and links work with a finger, but anything a finger drags needs pointer or touch events. A finger can drag a borderless window by a grip that calls `startDragging()` from `pointerdown`, too. `navigator.maxTouchPoints` says what the screen can do. The devtools `touch` command sends contacts without any hardware.
 
 Code written for phones gets its `TouchEvent`s too: `touchstart`, `touchmove`, `touchend` and `touchcancel`, with `touches`, `targetTouches` and `changedTouches` filled in, each finger's events going to the element it started on even after that element leaves the page, and `radiusX`, `radiusY` and `force` from the screen (0 where it says nothing).
 

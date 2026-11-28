@@ -21,7 +21,7 @@ createApp({
       h("div", {
         id: "bar",
         style: { height: "40px", background: "#2b2d31" },
-        onMousedown: (e: MouseEvent) => {
+        onPointerdown: (e: PointerEvent) => {
           presses++;
           if (e.button === 0) appWindow.startDragging();
         },

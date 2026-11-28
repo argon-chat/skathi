@@ -7,6 +7,7 @@ import {
   pointer,
   pointerCaptures,
   releaseCapturedPointer,
+  touchHeld,
   touchTargets,
   touches,
 } from "./pointer-capture";
@@ -25,6 +26,7 @@ export function teardownDocumentRoot(root: MirrorElement, unmount?: () => void):
   for (const pointerId of Array.from(pointerCaptures.keys())) releaseCapturedPointer(pointerId);
   touches.clear();
   touchTargets.clear();
+  touchHeld.clear();
   compatSuppressed.clear();
   dndState.gesture = null;
   dndState.seen = false;

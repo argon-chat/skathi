@@ -6,7 +6,7 @@ import { globalHandlers } from "./listeners";
 import { appRoot } from "./root";
 import { noteActivation } from "./activation";
 import { theGlobal } from "./interfaces";
-import { touchTargets } from "./pointer-capture";
+import { releaseTouch, touchTargets } from "./pointer-capture";
 
 // Lockstep with sk-tree's touch.rs: [count, then per touch flags, identifier, target node, clientX, clientY,
 // screenX, screenY, radiusX, radiusY, rotationAngle, force].
@@ -79,6 +79,7 @@ export function dispatchTouch(name: string, hostCancelable: number, d: number, r
   const listed: object[] = [];
   const changed: object[] = [];
   const targets = new Map<object, MirrorNode>();
+  const ended: number[] = [];
   let target: MirrorNode | undefined;
   for (let i = 0; i < count; i++) {
     const at = 1 + i * STRIDE;
@@ -88,7 +89,8 @@ export function dispatchTouch(name: string, hostCancelable: number, d: number, r
       const started = nodeById(n[at + 2] as SkNodeId);
       if (started) touchTargets.set(identifier, started);
     }
-    const el = touchTargets.get(identifier) ?? nodeById(n[at + 2] as SkNodeId);
+    // Not the host's node id after the start: by then it may name another element.
+    const el = touchTargets.get(identifier);
     if (!el) continue;
     const touch = new Touch({
       identifier,
@@ -110,9 +112,25 @@ export function dispatchTouch(name: string, hostCancelable: number, d: number, r
       changed.push(touch);
       target ??= el;
     }
-    if (flags & CHANGED && !(flags & LISTED)) touchTargets.delete(identifier);
+    if (flags & CHANGED && !(flags & LISTED)) ended.push(identifier);
   }
-  if (!target) return true;
+  try {
+    return target ? fire(TouchEvent, name, target, hostCancelable, d, listed, changed, targets) : true;
+  } finally {
+    for (const id of ended) releaseTouch(id, (node) => handlers.delete(node));
+  }
+}
+
+function fire(
+  TouchEvent: TouchEventCtor,
+  name: string,
+  target: MirrorNode,
+  hostCancelable: number,
+  d: number,
+  listed: object[],
+  changed: object[],
+  targets: Map<object, MirrorNode>,
+): boolean {
   const path: object[] = [];
   let top: MirrorNode = target;
   for (let p: MirrorNode | null = target; p; p = p.parentNode) {
