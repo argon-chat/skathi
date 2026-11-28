@@ -1230,6 +1230,7 @@ fn run(req: &Json, reply: &Sender<String>) -> Outcome {
                 pressure: num("pressure").map(|p| p.clamp(0.0, 1.0) as f32),
                 width: num("width").map(|w| w.max(0.0) as f32),
                 height: num("height").map(|h| h.max(0.0) as f32),
+                time: num("time").filter(|t| t.is_finite()),
             },
         ),
         "eval" => match arg("js") {
@@ -2263,6 +2264,31 @@ struct TouchExtras {
     pressure: Option<f32>,
     width: Option<f32>,
     height: Option<f32>,
+    /// When it happened, in ms on the caller's clock.
+    time: Option<f64>,
+}
+
+thread_local! {
+    /// The caller's touch clock pinned to the host's: (host instant, caller ms) at the pin, and the
+    /// caller's last reading.
+    static TOUCH_CLOCK: std::cell::Cell<Option<(std::time::Instant, f64, f64)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The host instant of `ms` on the caller's clock. A reading no later than the last one starts the
+/// clock again, pinned to now.
+fn touch_instant(ms: f64) -> std::time::Instant {
+    TOUCH_CLOCK.with(|c| match c.get() {
+        Some((at, from, last)) if ms > last => {
+            c.set(Some((at, from, ms)));
+            at + std::time::Duration::from_secs_f64((ms - from) / 1e3)
+        }
+        _ => {
+            let now = std::time::Instant::now();
+            c.set(Some((now, ms, ms)));
+            now
+        }
+    })
 }
 
 /// A touch contact through gpui's dispatch, the way a platform reports a finger. No OS input.
@@ -2303,8 +2329,11 @@ fn cmd_touch(
         size,
         orientation: None,
     };
+    let at = extras.time.map(touch_instant);
     let done = in_window(node, |window, app| {
+        sk_tree::devtools::stamp_touch(at);
         window.dispatch_event(gpui::PlatformInput::Touch(event), app);
+        sk_tree::devtools::stamp_touch(None);
         window.refresh();
     });
     match done {

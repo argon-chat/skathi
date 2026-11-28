@@ -257,12 +257,14 @@ describe("touch gestures", () => {
     async () => {
       await resetScroll();
       await log();
-      await app.send("touch", { x: 100, y: 310, kind: "start", id: 1 });
+      // A finger moving 10 px every 8 ms on its own clock, however long each command takes to arrive.
+      let time = 0;
+      await app.send("touch", { x: 100, y: 310, kind: "start", id: 1, time });
       for (let y = 300; y >= 250; y -= 10) {
-        await app.send("touch", { x: 100, y, kind: "move", id: 1 });
-        await sleep(8);
+        time += 8;
+        await app.send("touch", { x: 100, y, kind: "move", id: 1, time });
       }
-      await app.send("touch", { x: 100, y: 250, kind: "end", id: 1 });
+      await app.send("touch", { x: 100, y: 250, kind: "end", id: 1, time: time + 8 });
       const lifted = await scrollTop("list");
       await sleep(60);
       await touch("start", 2, 100, 280);

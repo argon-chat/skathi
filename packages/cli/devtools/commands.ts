@@ -441,7 +441,7 @@ export const COMMANDS: CommandSpec[] = [
       "when given, as a digitizer that reports them. No OS input.",
     usage: [
       "  touch    [selector] [--x N --y N] [--kind start|move|end|cancel] [--id N]",
-      "           [--pressure P] [--width N --height N]",
+      "           [--pressure P] [--width N --height N] [--time MS]",
       "                                     a touch contact through gpui's dispatch",
     ],
     args: {
@@ -454,6 +454,10 @@ export const COMMANDS: CommandSpec[] = [
       pressure: int("contact pressure 0..1, as a digitizer that reports it"),
       width: int("contact width, CSS px"),
       height: int("contact height, CSS px"),
+      time: int(
+        "when the contact moved, in ms on the caller's own clock: fling speed comes from these times " +
+          "instead of when each command arrived (default: on arrival)",
+      ),
     },
     cli: (rest, flags) => {
       const base = compact({
@@ -462,6 +466,7 @@ export const COMMANDS: CommandSpec[] = [
         pressure: num(flags.pressure),
         width: num(flags.width),
         height: num(flags.height),
+        time: num(flags.time),
       });
       if (rest[0]) return withIndex({ ...base, selector: rest[0] }, flags);
       const x = num(flags.x);

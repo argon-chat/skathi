@@ -5,6 +5,7 @@
 //! transport. Nothing is dev-gated here: sk-app compiles its callers out under `--features prod`.
 
 pub use crate::drag_source::{arm_document_drag, document_drag_offer, finish_document_drag};
+pub use crate::touch::stamp_touch;
 
 use gpui::{App, Window};
 

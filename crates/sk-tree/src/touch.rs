@@ -24,6 +24,21 @@ const LAST_ID: u32 = 1 << 20;
 
 thread_local! {
     static NEXT_ID: Cell<u32> = const { Cell::new(FIRST_ID) };
+    /// When the touch events about to be dispatched happened, from input with its own clock.
+    static STAMP: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// When the touch event being handled happened.
+    static EVENT_AT: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// The next touch events happened at `at`, not when they arrive (`None`: when they arrive). Their
+/// times are what a fling's speed is measured from.
+pub fn stamp_touch(at: Option<Instant>) {
+    STAMP.with(|s| s.set(at));
+}
+
+/// When the touch event being handled happened.
+fn event_now() -> Instant {
+    EVENT_AT.with(Cell::get).unwrap_or_else(Instant::now)
 }
 
 fn next_pointer_id(taken: impl Fn(u32) -> bool) -> u32 {
@@ -347,7 +362,7 @@ fn sample_of(ev: &TouchEvent) -> PenSample {
         pressure: ev.force.unwrap_or(0.5),
         width,
         height,
-        time: Some(Instant::now()),
+        time: Some(event_now()),
         ..Default::default()
     }
 }
@@ -470,6 +485,14 @@ fn beyond_slop(from: Point<Pixels>, to: Point<Pixels>) -> bool {
 }
 
 pub(crate) fn handle(ev: &TouchEvent, window: &mut Window, cx: &mut App) -> bool {
+    let at = STAMP.with(Cell::get).unwrap_or_else(Instant::now);
+    EVENT_AT.with(|e| e.set(Some(at)));
+    let handled = handle_at(ev, window, cx);
+    EVENT_AT.with(|e| e.set(None));
+    handled
+}
+
+fn handle_at(ev: &TouchEvent, window: &mut Window, cx: &mut App) -> bool {
     match ev.phase {
         TouchPhase::Started => {
             if windows::here(window, |w| w.touch.get(ev.id).is_some()) {
@@ -497,7 +520,7 @@ pub(crate) fn handle(ev: &TouchEvent, window: &mut Window, cx: &mut App) -> bool
         }
         TouchPhase::Moved => {
             let sample = sample_of(ev);
-            let now = Instant::now();
+            let now = event_now();
             let primary = windows::here(window, |w| {
                 let anchor = w.touch.anchor == Some(ev.id);
                 if anchor {
@@ -670,8 +693,8 @@ fn contact_starts(id: TouchId, first: bool, window: &mut Window, cx: &mut App) {
     // A finger on a scrollbar drags it, and one in an open color picker picks, as the mouse does.
     let owned = sk_elements::scrollbar::grabbed() || crate::color_picker::covers(window, at);
     let list = crate::select::list_scroll_at(window, at).filter(|_| !owned);
-    let now = Instant::now();
-    let due = now + window.vn_gesture_tuning().long_press_duration;
+    let now = event_now();
+    let due = Instant::now() + window.vn_gesture_tuning().long_press_duration;
     let due = windows::here(window, |w| {
         let t = &mut w.touch;
         if let Some(c) = t.get(id) {
@@ -832,7 +855,7 @@ fn release_pan(fling: bool, window: &mut Window) {
             from,
             ..
         } => {
-            let mut v = w.touch.velocity.release_velocity(Instant::now());
+            let mut v = w.touch.velocity.release_velocity(event_now());
             match axis {
                 Axis::Horizontal => v.y = 0.0,
                 Axis::Vertical => v.x = 0.0,
@@ -976,7 +999,7 @@ fn cancel_primary_pointer(id: TouchId, window: &mut Window, cx: &mut App) {
 /// Contact `id` is ending: a pan it led coasts on or passes to another finger, a pinch it was
 /// half of ends.
 fn contact_ends(id: TouchId, cancelled: bool, window: &mut Window, cx: &mut App) {
-    let leaving = windows::here(window, |w| w.touch.leave(id, Instant::now()));
+    let leaving = windows::here(window, |w| w.touch.leave(id, event_now()));
     if let Some(at) = leaving.pinch_end {
         let phase = if cancelled {
             TouchPhase::Cancelled
