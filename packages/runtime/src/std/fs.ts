@@ -106,6 +106,43 @@ export interface FileHandle {
   [Symbol.asyncDispose](): Promise<void>;
 }
 
+export interface WatchOptions {
+  /** Folders under it too. On Linux each folder takes one of the system's inotify watches. */
+  recursive?: boolean;
+}
+
+/** `rescan`: changes under `path` were not all kept; read it again. */
+export type FileChangeKind = "created" | "modified" | "removed" | "renamed" | "rescan";
+
+export interface FileChange {
+  readonly kind: FileChangeKind;
+  /** Starts with the path given to `watch`, with the platform's separators (`\` on Windows). */
+  readonly path: string;
+  /** The old path of a `renamed`, when the system named it and the app may read it. */
+  readonly from?: string;
+}
+
+export interface FileChangeEvent extends Event {
+  readonly changes: FileChange[];
+}
+
+export interface FileWatchErrorEvent extends Event {
+  readonly error: FileSystemError;
+  readonly message: string;
+}
+
+/**
+ * Changes in batches, as `change` events or through `for await`. Kept alive while it has a listener
+ * or a pending `next()`; closed when collected without either. An error ends a `for await` and closes it.
+ */
+export interface FileWatcher extends EventTarget, AsyncIterable<FileChange[]> {
+  onchange: ((event: FileChangeEvent) => void) | null;
+  onerror: ((event: FileWatchErrorEvent) => void) | null;
+  /** Lets the system's watch go; a second close does nothing. */
+  close(): void;
+  [Symbol.dispose](): void;
+}
+
 export interface WalkOptions {
   /**
    * Keeps the entries whose path from the walked folder, with `/` between names, matches, case
@@ -172,6 +209,12 @@ export interface FileSystem {
   open(path: string, options?: OpenOptions): Promise<FileHandle>;
   /** The tree under a folder, depth first, by name. A link is an entry, never entered. */
   walk(path: string, options?: WalkOptions): AsyncIterable<DirEntry>;
+  /**
+   * Resolves once the system watch is set. Later changes come in batches, folded: a file made and
+   * removed within one batch gives nothing. A `rescan` names a path to read again. At most 64 at
+   * once.
+   */
+  watch(path: string, options?: WatchOptions): Promise<FileWatcher>;
 }
 
 /** The app's folders, read and written without a permission, and the user's, which need one. */

@@ -22,6 +22,8 @@ mod ops;
 mod stream;
 #[cfg(all(test, feature = "fs"))]
 mod tests;
+#[cfg(feature = "fs")]
+mod watch;
 
 #[cfg(not(feature = "fs"))]
 use error::Failure;
@@ -99,6 +101,7 @@ const FUNCTIONS: &[(&str, u32)] = &[
     ("remove", 2),
     ("file", 1),
     ("open", 2),
+    ("watch", 2),
 ];
 
 /// Answer with a stream or an iterator, so they throw rather than reject.
@@ -153,6 +156,7 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64) {
         {
             stream::install(g);
             handle::install(g);
+            watch::install(g);
         }
         let class = support::class(
             g,
@@ -904,7 +908,7 @@ mod live {
     });
 
     /// In the order of `super::FUNCTIONS`.
-    pub(super) const FUNCTIONS: [HostFn; 17] = [
+    pub(super) const FUNCTIONS: [HostFn; 18] = [
         read_bytes,
         read_text,
         write,
@@ -922,5 +926,6 @@ mod live {
         remove,
         file,
         super::handle::OPEN.1,
+        super::watch::WATCH.1,
     ];
 }

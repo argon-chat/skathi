@@ -16,6 +16,7 @@ use crate::permissions::{canonical, plain};
 /// Links followed in one walk before it is `ELOOP`, as Linux counts.
 const MAX_LINKS: u32 = 40;
 
+#[derive(Clone)]
 pub(crate) struct Grants {
     /// The app's own folders: read and write without a permission.
     pub own: Vec<PathBuf>,
@@ -563,6 +564,11 @@ impl<'a> Check<'a> {
             .or_else(|_| Self::decide_in(&self.resolve_roots(), &opened, access))
             .map_err(|why| self.forbidden(given, access, why))
     }
+}
+
+/// Where the open `file` is on disk.
+pub(crate) fn held_path(file: &File) -> Option<PathBuf> {
+    real_path(file).map(plain)
 }
 
 #[cfg(windows)]

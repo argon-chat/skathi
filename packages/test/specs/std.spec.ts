@@ -901,6 +901,56 @@ describe("skathi:* modules", () => {
   );
 
   test(
+    "skathi:fs watch hears a tree and a file through atomic saves, and stops when closed",
+    async () => {
+      const profile = mkdtempSync(join(tmpdir(), "skathi-fs-"));
+      const outside = mkdtempSync(join(tmpdir(), "skathi-fs-outside-"));
+      let app: SkApp | undefined;
+      try {
+        app = await launch({
+          app: "packages/test/fixtures/std/src/main.ts",
+          window: [420, 300],
+          label: "std-fs-watch",
+          env: { SK_DATA_DIR: profile },
+        });
+        apps.push(app);
+        await app.locator("#ready").waitFor();
+        await app.eval(`__SK_TEST_STD__.startFileWatch(${JSON.stringify(outside)}); 1`);
+        let raw = "null";
+        for (const end = Date.now() + 60_000; raw === "null" && Date.now() < end; await Bun.sleep(100)) {
+          raw = String(await app.eval("String(__SK_TEST_STD__.fileWatchResult)"));
+        }
+        const f = JSON.parse(raw);
+        expect(f.failed).toBeUndefined();
+        const r = f.result;
+        expect(r.sawTree).toBe(true);
+        expect(r.sawRemoved).toBe(true);
+        expect(r.afterClose).toBe(0);
+        expect(r.saves.every((n: number) => n > 0)).toBe(true);
+        expect(r.singlePaths).toEqual([true]);
+        const kinds = process.platform === "darwin" ? ["created", "modified"] : ["modified"];
+        expect(r.singleKinds.every((k: string) => kinds.includes(k))).toBe(true);
+        expect(r.broke).toBe(true);
+        expect(r.ended).toBe(true);
+        expect(r.disposable).toBe(true);
+        expect(r.outside).toBe("EFORBIDDEN");
+        expect(r.missing).toBe("ENOENT");
+      } finally {
+        if (app) {
+          await app.close();
+          await ended(app);
+        }
+        for (const dir of [profile, outside]) {
+          try {
+            rmSync(dir, { recursive: true, force: true, maxRetries: 20 });
+          } catch {}
+        }
+      }
+    },
+    T,
+  );
+
+  test(
     "skathi:process hands a flood of output to JS frame after frame, under the engine's lock",
     async () => {
       const app = await start();

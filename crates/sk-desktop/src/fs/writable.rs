@@ -40,7 +40,8 @@ fn open_swaps() -> &'static Mutex<HashSet<PathBuf>> {
     S.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-fn is_swap_of(candidate: &str, name: &str) -> bool {
+/// Whether `candidate` is the name of a swap file of `name`.
+pub fn is_swap_of(candidate: &str, name: &str) -> bool {
     let Some(rest) = candidate.strip_prefix(name) else {
         return false;
     };
