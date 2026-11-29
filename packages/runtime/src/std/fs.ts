@@ -111,12 +111,12 @@ export interface WatchOptions {
   recursive?: boolean;
 }
 
-/** `rescan`: the system lost changes; read the folder again. */
+/** `rescan`: changes under `path` were not all kept; read it again. */
 export type FileChangeKind = "created" | "modified" | "removed" | "renamed" | "rescan";
 
 export interface FileChange {
   readonly kind: FileChangeKind;
-  /** Starts with the path given to `watch`, as it was given. */
+  /** Starts with the path given to `watch`, with the platform's separators (`\` on Windows). */
   readonly path: string;
   /** The old path of a `renamed`, when the system named it and the app may read it. */
   readonly from?: string;
@@ -209,7 +209,10 @@ export interface FileSystem {
   open(path: string, options?: OpenOptions): Promise<FileHandle>;
   /** The tree under a folder, depth first, by name. A link is an entry, never entered. */
   walk(path: string, options?: WalkOptions): AsyncIterable<DirEntry>;
-  /** Resolves once the watch is set, so no change after the `await` is missed. At most 64 at once. */
+  /**
+   * Resolves once the system watch is set: a change after that is reported, or covered by a
+   * `rescan` of a path to read again. At most 64 at once.
+   */
   watch(path: string, options?: WatchOptions): Promise<FileWatcher>;
 }
 

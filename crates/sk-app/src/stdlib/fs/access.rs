@@ -479,29 +479,6 @@ impl<'a> Check<'a> {
             .map_err(|why| self.forbidden(given, access, why))
     }
 
-    /// Whether `p` is in a folder of the host by its names alone, written or resolved, and in no
-    /// folder of the app's: for a path that may be gone or spelled short by the time it is checked.
-    pub fn host_by_name(&self, p: &Path) -> bool {
-        let under = |root: &Path| {
-            let r: Vec<Component> = root.components().collect();
-            let q: Vec<Component> = p.components().collect();
-            q.len() >= r.len()
-                && r.iter()
-                    .zip(&q)
-                    .all(|(a, b)| same_name(a.as_os_str(), b.as_os_str()))
-        };
-        let roots = self.roots();
-        let host = self.grants.host.iter().map(PathBuf::as_path);
-        let in_host = host
-            .chain(roots.host.iter().map(|r| r.path.as_path()))
-            .any(|r| under(r));
-        let own = self.grants.own.iter().map(PathBuf::as_path);
-        let in_own = own
-            .chain(roots.own.iter().map(|r| r.path.as_path()))
-            .any(|r| under(r));
-        in_host && !in_own
-    }
-
     /// For a call that moves or removes `p` with all it holds: refused when a folder of the host
     /// is inside.
     pub fn keeps_off_host(&self, given: &Path, p: &Resolved) -> Result<(), Failure> {

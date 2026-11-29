@@ -430,10 +430,10 @@ interface FileChange {
   from?: string  // the old path of a "renamed"
 }`,
     notes: [
-      "The promise resolves once the system watch is set, so a change made after the `await` is seen. Changes come in batches gathered over 50 ms: repeats of one path become one change, a file made and removed within the batch is left out, and one removed and made again is `modified`. A batch waits until the watcher has a listener or an iterator, so none is lost between the `await` and setting `onchange`.",
-      '`"rescan"` says the system dropped changes, as it does when a burst outruns it: read the folder again. It is never left out silently.',
-      "Every path is checked as the calls above check it. Each batch is checked with the permissions of that moment. A change outside what the app may read, or inside one of the host's own folders, is never delivered, and the `from` of a rename from such a place is left out. When the watched path itself is no longer allowed, an `EFORBIDDEN` error ends the watcher. Paths start with the path given to `watch`, spelled as it was given.",
-      "`recursive` watches the folders under it too, and does not follow links into others.",
+      "The promise resolves once the system watch is set: a change made after that is reported, or covered by a `rescan`. Changes come in batches gathered over 50 ms: repeats of one path become one change, a file made and removed within the batch is left out, and one removed and made again is `modified`. Batches wait for the first listener or `next()`, so setting `onchange` right after the `await` misses none.",
+      '`"rescan"` names a folder whose changes were not all kept, as when a burst outruns the system or this module: read that path again. It is never left out silently. A path that JS strings cannot hold exactly (a name that is not valid UTF-8 or UTF-16) is not reported; its folder comes as a `rescan` instead.',
+      "Every path is checked as the calls above check it. Each batch is checked with the permissions of that moment. A change outside what the app may read, or inside one of the host's own folders, is never delivered, and the `from` of a rename from such a place is left out. When the watched path itself is no longer allowed, an `EFORBIDDEN` error ends the watcher. Paths start with the path given to `watch`, with the platform's separators: on Windows `C:/data/notes` is reported as `C:\\data\\notes`.",
+      "`recursive` watches the folders under it too, and does not follow links into others. A folder that appears in it, made or moved in, is listed once it is reported, and what it holds comes as `created`, since no system reports what a folder moved in holds and Linux misses what is put in a new folder at once. A folder holding more than 1024 entries comes as a `rescan` of that folder instead. While a folder fills, a file may come as `created` twice.",
       "A file is watched through its folder, by name, so it outlives an atomic save such as `fs.write(path, data, { atomic: true })`, whose temporary file never shows. Removing the file does not close the watcher; it reports `removed`, then `created` or `modified` when the file comes back. The file is reported by the path given, also when that path is a link; a save that replaces the link itself is not seen, since the folder watched is the one the link leads to. Removing, renaming or moving the watched folder, or the folder of a watched file, reports `removed` for the path given and closes the watcher, and nothing from the folder's new place is delivered. Windows does not report a rename of the watched folder itself: the watcher learns of it at the next change in it.",
       "At most 64 watchers are open at once; the next `fs.watch()` rejects with `EMFILE`. `close()`, `using` and leaving a `for await` free the watcher's place at once and stop its changes; the system watch goes a moment later. A watcher with no listener and no pending `next()` is closed when it is collected, and a reload of the page closes them all.",
       "On Windows a watch holds its folder open: the folder itself can still be renamed or removed, but a folder above it cannot be renamed or moved until the watcher is closed.",
@@ -463,13 +463,17 @@ watcher.onchange = async (event) => {
       {
         title: "Follow a project folder until the view closes",
         lang: "ts",
+        note: "Closing the watcher ends the `for await`, however quiet the folder is.",
         code: `import { fs } from "skathi:fs";
+import { onUnmounted } from "vue";
 
-using watcher = await fs.watch(folder, { recursive: true });
+const watcher = await fs.watch(folder, { recursive: true });
+onUnmounted(() => watcher.close());
 for await (const changes of watcher) {
-  if (changes.some((c) => c.kind === "rescan")) await reloadTree();
-  else for (const change of changes) updateEntry(change);
-  if (closed) break;
+  for (const change of changes) {
+    if (change.kind === "rescan") await reloadTree(change.path);
+    else updateEntry(change);
+  }
 }`,
       },
     ],

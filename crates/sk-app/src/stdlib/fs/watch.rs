@@ -149,6 +149,14 @@ impl Watch {
         })
     }
 
+    /// The temporary file of an atomic write, unless it is the file this watch was asked for.
+    fn temporary(&self, real: &Path) -> bool {
+        swap_of(real).is_some()
+            && !(self.name.is_some()
+                && real.parent() == Some(self.dir.as_path())
+                && real.file_name() == self.name.as_deref())
+    }
+
     fn tag(&self) -> u64 {
         self.tag.get().copied().unwrap_or(0)
     }
@@ -206,11 +214,10 @@ impl Watch {
             if self.is_closed() {
                 return;
             }
-            ready.push_back(batch);
-            if ready.len() > MOST_BATCHES {
-                ready.clear();
-                ready.push_back(Batch::Changes(vec![self.rescan()]));
+            if ready.len() >= MOST_BATCHES {
+                fold_backlog(&mut ready, self.rescan());
             }
+            ready.push_back(batch);
         }
         self.post();
     }
@@ -224,7 +231,13 @@ impl Watch {
 
     /// Ended by the system's side: `last` is still delivered.
     fn end(self: &Arc<Self>, last: Batch) {
-        self.push(last);
+        {
+            let mut ready = lock(&self.ready);
+            if self.is_closed() {
+                return;
+            }
+            ready.push_back(last);
+        }
         if self.shut() {
             unroot(self);
             self.post();
@@ -246,6 +259,19 @@ impl Watch {
             from: None,
         }
     }
+}
+
+/// Too many batches waiting become one `rescan`; the last error among them is kept after it.
+pub(crate) fn fold_backlog(queue: &mut VecDeque<Batch>, rescan: Change) {
+    let last = queue
+        .drain(..)
+        .filter_map(|b| match b {
+            Batch::Failed(f) => Some(f),
+            Batch::Changes(_) => None,
+        })
+        .last();
+    queue.push_back(Batch::Changes(vec![rescan]));
+    queue.extend(last.map(Batch::Failed));
 }
 
 struct Root {
@@ -277,11 +303,32 @@ struct Hub {
 static HUB: Mutex<Option<Hub>> = Mutex::new(None);
 static ROUTES: Mutex<Vec<Arc<Watch>>> = Mutex::new(Vec::new());
 
+/// Events on their way from the system's thread to ours; past it they are counted as lost.
+const MOST_QUEUED: usize = 16384;
+
+/// The tags of the system watches whose events did not fit; `None` for an untagged one.
+static LOST: Mutex<Option<HashSet<Option<u64>>>> = Mutex::new(None);
+
+/// Hands the system's events on without ever making its thread wait.
+struct Feed(mpsc::SyncSender<notify::Result<notify::Event>>);
+
+impl notify::EventHandler for Feed {
+    fn handle_event(&mut self, event: notify::Result<notify::Event>) {
+        let tag = match &event {
+            Ok(e) => e.user_data(),
+            Err(e) => e.user_data(),
+        };
+        if let Err(mpsc::TrySendError::Full(_)) = self.0.try_send(event) {
+            lock(&LOST).get_or_insert_with(HashSet::new).insert(tag);
+        }
+    }
+}
+
 fn started(hub: &mut Hub) -> Result<&mut notify::RecommendedWatcher, notify::Error> {
     if hub.watcher.is_none() {
-        let (send, receive) = mpsc::channel();
+        let (send, receive) = mpsc::sync_channel(MOST_QUEUED);
         let config = notify::Config::default().with_follow_symlinks(false);
-        let watcher = notify::RecommendedWatcher::new(send, config)?;
+        let watcher = notify::RecommendedWatcher::new(Feed(send), config)?;
         std::thread::Builder::new()
             .name("skathi-fs-watch".into())
             .spawn(move || run(receive))
@@ -291,13 +338,23 @@ fn started(hub: &mut Hub) -> Result<&mut notify::RecommendedWatcher, notify::Err
     Ok(hub.watcher.as_mut().expect("started above"))
 }
 
-fn add(watch: &Arc<Watch>) -> Result<(), notify::Error> {
+enum Unadded {
+    System(notify::Error),
+    /// The folder at the path is no longer the one this watch was set up for.
+    Moved,
+}
+
+fn add(watch: &Arc<Watch>) -> Result<(), Unadded> {
     let mut stale = None;
     let added = {
         let mut guard = lock(&HUB);
         let hub = guard.get_or_insert_with(Hub::default);
         if let Some(old) = hub.roots.get(&watch.dir) {
             if old.identity != watch.identity {
+                // Only the folder there now may take the place of the one watched before.
+                if folder(&watch.dir) != Some(watch.identity) {
+                    return Err(Unadded::Moved);
+                }
                 stale = Some(old.tag);
                 hub.roots.remove(&watch.dir);
                 if let Some(w) = hub.watcher.as_mut() {
@@ -305,7 +362,7 @@ fn add(watch: &Arc<Watch>) -> Result<(), notify::Error> {
                 }
             }
         }
-        attach(hub, watch)
+        attach(hub, watch).map_err(Unadded::System)
     };
     if let Some(tag) = stale {
         end_all(tag, None);
@@ -553,8 +610,10 @@ fn arm_with(
             _ => return Err(ops::missing(check, Access::Read, given)),
         }
     };
-    let Some(identity) = folder(&dir) else {
-        return Err(ops::missing(check, Access::Read, given));
+    let identity = match ops::folder_identity(&dir) {
+        Ok(Some(identity)) => identity,
+        Ok(None) => return Err(ops::missing(check, Access::Read, given)),
+        Err(e) => return Err(ops::io_err(check, Access::Read, given)(e)),
     };
     if OPEN
         .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
@@ -585,7 +644,10 @@ fn arm_with(
     });
     if let Err(e) = add(&watch) {
         OPEN.fetch_sub(1, Ordering::AcqRel);
-        return Err(from_notify(e, what, given));
+        return Err(match e {
+            Unadded::System(e) => from_notify(e, what, given),
+            Unadded::Moved => ops::missing(check, Access::Read, given),
+        });
     }
     // The system opens the folder by its path again, which a link put there meanwhile would lead
     // elsewhere.
@@ -799,8 +861,6 @@ impl Judge<'_, '_> {
     fn allows(&mut self, real: &Path, shown: &Path) -> bool {
         let r = self.on_disk(real);
         self.check.allow(shown, &r, Access::Read).is_ok()
-            && !self.check.host_by_name(real)
-            && !self.check.host_by_name(&r.path)
     }
 
     /// `real` with its folder as it is on disk now, which may be gone, then its own name.
@@ -837,6 +897,99 @@ impl Judge<'_, '_> {
             existing: folder.existing + usize::from(here),
         }
     }
+}
+
+/// Where the app sees `real`, when it may and it is not the temporary file of an atomic write.
+fn visible(watch: &Watch, judge: &mut Judge, real: &Path) -> Option<PathBuf> {
+    if watch.temporary(real) {
+        return None;
+    }
+    let shown = watch.place(real)?;
+    judge.allows(real, &shown).then_some(shown)
+}
+
+/// Entries listed under one folder that appeared; past it the folder is a `rescan`.
+const MOST_LISTED: usize = 1024;
+
+/// What the folders that appeared in a recursive watch hold, as `created`: no system reports
+/// what a folder moved in holds, and inotify watches a new folder only after reporting it, so
+/// what is put in it at once is missed. Links are listed and not entered, and nothing the app may
+/// not read is listed or entered.
+fn list_appeared(
+    watch: &Watch,
+    judge: &mut Judge,
+    mut appeared: Vec<(PathBuf, PathBuf)>,
+    out: &mut Vec<Change>,
+) {
+    appeared.sort();
+    let mut listed: Vec<PathBuf> = Vec::new();
+    for (dir, shown) in appeared {
+        if listed.iter().any(|d| dir.starts_with(d)) {
+            continue;
+        }
+        listed.push(dir.clone());
+        let mut found = Vec::new();
+        let mut pending = vec![dir];
+        let mut full = false;
+        'walk: while let Some(d) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(&d) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(at) = visible(watch, judge, &path) else {
+                    continue;
+                };
+                if found.len() == MOST_LISTED {
+                    full = true;
+                    break 'walk;
+                }
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    pending.push(path);
+                }
+                found.push(Change {
+                    kind: ChangeKind::Created,
+                    path: at,
+                    from: None,
+                });
+            }
+        }
+        if full {
+            out.push(Change {
+                kind: ChangeKind::Rescan,
+                path: shown,
+                from: None,
+            });
+        } else {
+            out.extend(found);
+        }
+    }
+}
+
+/// A path JS cannot hold exactly is not named, since its lossy spelling may name another file:
+/// the nearest folder that can be named is to be read again instead.
+fn representable(watch: &Watch, changes: Vec<Change>) -> Vec<Change> {
+    changes
+        .into_iter()
+        .map(|mut c| {
+            if c.from.as_ref().is_some_and(|f| f.to_str().is_none()) {
+                c.from = None;
+            }
+            if c.path.to_str().is_some() {
+                return c;
+            }
+            let path = c
+                .path
+                .ancestors()
+                .find(|a| a.to_str().is_some() && a.starts_with(&watch.shown))
+                .map_or_else(|| watch.shown.clone(), Path::to_path_buf);
+            Change {
+                kind: ChangeKind::Rescan,
+                path,
+                from: None,
+            }
+        })
+        .collect()
 }
 
 /// The window's changes as the app sees them: paired renames, the app's spelling, nothing the
@@ -886,13 +1039,7 @@ fn settle(watch: &Watch, check: &Check, w: Window) -> (Vec<Change>, bool) {
         check,
         folders: HashMap::new(),
     };
-    let visible = |judge: &mut Judge, real: &Path| -> Option<PathBuf> {
-        if swap_of(real).is_some() {
-            return None;
-        }
-        let shown = watch.place(real)?;
-        judge.allows(real, &shown).then_some(shown)
-    };
+    let mut appeared = Vec::new();
     let mut out = Vec::new();
     for (kind, path, from) in real.into_iter().flatten() {
         let left = match (kind, &from) {
@@ -901,10 +1048,16 @@ fn settle(watch: &Watch, check: &Check, w: Window) -> (Vec<Change>, bool) {
             _ => None,
         };
         if left == Some(&watch.dir) {
-            return (coalesce(out), true);
+            return (representable(watch, coalesce(out)), true);
+        }
+        let new = matches!(kind, ChangeKind::Created | ChangeKind::Renamed);
+        if watch.recursive && new && path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            if let Some(shown) = visible(watch, &mut judge, &path) {
+                appeared.push((path.clone(), shown));
+            }
         }
         if kind != ChangeKind::Renamed {
-            let Some(shown) = visible(&mut judge, &path) else {
+            let Some(shown) = visible(watch, &mut judge, &path) else {
                 continue;
             };
             let kind = if kind == ChangeKind::Created && swapped.contains(&path) {
@@ -920,15 +1073,18 @@ fn settle(watch: &Watch, check: &Check, w: Window) -> (Vec<Change>, bool) {
             continue;
         }
         let from = from.expect("a rename has its source");
-        match (visible(&mut judge, &path), visible(&mut judge, &from)) {
-            (Some(shown), _) if swap_of(&from).is_some() => out.push(Change {
+        match (
+            visible(watch, &mut judge, &path),
+            visible(watch, &mut judge, &from),
+        ) {
+            (Some(shown), _) if watch.temporary(&from) => out.push(Change {
                 kind: ChangeKind::Modified,
                 path: shown,
                 from: None,
             }),
             (Some(shown), _) => {
                 let source = match watch.show(&from) {
-                    Some(s) if swap_of(&from).is_none() && judge.allows(&from, &s) => Some(s),
+                    Some(s) if !watch.temporary(&from) && judge.allows(&from, &s) => Some(s),
                     _ => None,
                 };
                 out.push(Change {
@@ -945,7 +1101,8 @@ fn settle(watch: &Watch, check: &Check, w: Window) -> (Vec<Change>, bool) {
             (None, None) => {}
         }
     }
-    (coalesce(out), false)
+    list_appeared(watch, &mut judge, appeared, &mut out);
+    (representable(watch, coalesce(out)), false)
 }
 
 fn flush(watch: &Arc<Watch>, mut w: Window) {
@@ -978,23 +1135,37 @@ fn flush(watch: &Arc<Watch>, mut w: Window) {
     }
 }
 
+/// The watches that lost events which did not fit, each with a `rescan`.
+fn mark_lost(windows: &mut HashMap<u64, (Arc<Watch>, Window)>) {
+    let Some(lost) = lock(&LOST).take() else {
+        return;
+    };
+    let watches = lock(&ROUTES).clone();
+    for watch in &watches {
+        if lost.contains(&None) || lost.contains(&Some(watch.tag())) {
+            window(windows, watch).rescan = true;
+        }
+    }
+}
+
 fn run(receive: mpsc::Receiver<notify::Result<notify::Event>>) {
+    // A loss recorded after the last event in the queue is seen at the next wake.
+    const IDLE: Duration = Duration::from_millis(500);
     let mut windows: HashMap<u64, (Arc<Watch>, Window)> = HashMap::new();
     loop {
         let due = windows
             .values()
             .filter_map(|(_, w)| w.started)
             .min()
-            .map(|t| t + WINDOW);
-        let got = match due {
-            None => receive.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            Some(at) => receive.recv_timeout(at.saturating_duration_since(Instant::now())),
-        };
-        match got {
+            .map_or(IDLE, |t| {
+                (t + WINDOW).saturating_duration_since(Instant::now())
+            });
+        match receive.recv_timeout(due.min(IDLE)) {
             Ok(event) => route(event, &mut windows),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
+        mark_lost(&mut windows);
         let now = Instant::now();
         let ripe: Vec<u64> = windows
             .iter()
@@ -1038,6 +1209,8 @@ thread_local! {
     static LISTENED: RefCell<HashMap<u64, (usize, u64)>> = Default::default();
     /// Every watcher made on this thread, which a reload closes.
     static MADE: RefCell<Vec<Weak<Watch>>> = const { RefCell::new(Vec::new()) };
+    /// Counts this thread's reloads: a watch set up across one belongs to no page.
+    static PAGE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 unsafe fn changes_array(g: *mut c_void, changes: &[Change]) -> u64 {
@@ -1079,6 +1252,7 @@ unsafe fn error_event(g: *mut c_void, f: &Failure) -> u64 {
         }
         let event = events::new_trusted_event(g, "error");
         define(g, event, "error", error, 0);
+        define(g, event, "message", js_string(g, &f.message), 0);
         event
     }
 }
@@ -1113,8 +1287,10 @@ unsafe fn settle_next(g: *mut c_void, st: &mut WatchState) {
 /// waits on `next()`.
 unsafe fn refresh(g: *mut c_void, this: u64, st: &mut WatchState) {
     unsafe {
+        // `closed` first: a last batch is queued before the watch is closed.
+        let closed = st.watch.is_closed();
         let pending = !lock(&st.watch.ready).is_empty();
-        let open = !st.watch.is_dropped() && (!st.watch.is_closed() || pending);
+        let open = !st.watch.is_dropped() && (!closed || pending);
         let wanted = open
             && (!st.waiting.is_empty()
                 || events::has_listener(g, this, "change")
@@ -1167,8 +1343,7 @@ fn deliver(watch: &Arc<Watch>) {
                     Batch::Failed(f) => Batch::Failed(f.clone()),
                 });
                 if st.queue.len() > MOST_BATCHES {
-                    st.queue.clear();
-                    st.queue.push_back(Batch::Changes(vec![watch.rescan()]));
+                    fold_backlog(&mut st.queue, watch.rescan());
                 }
             }
             events::dispatch(g, this, event);
@@ -1192,6 +1367,7 @@ unsafe fn close_state(g: *mut c_void, this: u64, st: &mut WatchState) {
 
 /// Closes every watcher of this thread's page, which is going away.
 fn close_all() {
+    PAGE.with(|p| p.set(p.get() + 1));
     let listened: Vec<(usize, u64)> = LISTENED.with(|l| l.borrow().values().copied().collect());
     for (g, this) in listened {
         let g = g as *mut c_void;
@@ -1293,7 +1469,17 @@ std_fn!(fn fs_watch(g, args) {
     Ok(live::promised(g, || {
         let given = live::path_arg(g, v, what, "the path")?;
         let recursive = live::flag(g, bag, "recursive")?;
-        Ok(live::run(g, what, None, move |c| arm_with(c, &given, recursive, None), |g, watch| unsafe {
+        let page = PAGE.with(|p| p.get());
+        Ok(live::run(g, what, None, move |c| arm_with(c, &given, recursive, None), move |g, watch| unsafe {
+            if PAGE.with(|p| p.get()) != page {
+                watch.close();
+                let f = Failure::new(
+                    "AbortError",
+                    "ECANCELED",
+                    format!("{what}: the page reloaded before the watch was set"),
+                );
+                return Ok(host::rejected_with(g, f.to_js(g)));
+            }
             MADE.with(|m| {
                 let mut m = m.borrow_mut();
                 m.retain(|w| w.strong_count() > 0);

@@ -1687,3 +1687,102 @@ fn a_recursive_watch_does_not_follow_a_link_out() {
         w.discard();
     }
 }
+
+#[test]
+fn a_folder_moved_into_a_recursive_watch_shows_what_it_holds() {
+    let _w = watching();
+    let s = Scratch::new("watchmovedin");
+    let root = s.dir("root");
+    let inner = s.dir("staging/pack/inner");
+    let big = s.dir("staging/big");
+    std::fs::write(inner.parent().unwrap().join("a.txt"), b"a").unwrap();
+    std::fs::write(inner.join("b.txt"), b"b").unwrap();
+    for i in 0..1100 {
+        std::fs::write(big.join(format!("{i}.txt")), b"x").unwrap();
+    }
+    let g = grants(&[&s.0], &[]);
+    let c = check(&g);
+    let w = watch::arm(&c, &root, true).unwrap();
+    let pack = root.join("pack");
+    std::fs::rename(inner.parent().unwrap(), &pack).unwrap();
+    let held = [
+        pack.join("a.txt"),
+        pack.join("inner"),
+        pack.join("inner").join("b.txt"),
+    ];
+    let got = seen(&w, |c| held.iter().all(|p| has(c, ChangeKind::Created, p)));
+    for p in &held {
+        assert!(has(&got, ChangeKind::Created, p), "{p:?}: {got:?}");
+    }
+    let moved = root.join("big");
+    std::fs::rename(&big, &moved).unwrap();
+    let got = seen(&w, |c| has(c, ChangeKind::Rescan, &moved));
+    assert!(has(&got, ChangeKind::Rescan, &moved), "{got:?}");
+    w.discard();
+}
+
+#[test]
+fn a_watched_file_named_like_a_swap_file_is_heard() {
+    let _w = watching();
+    let s = Scratch::new("watchswapname");
+    let dir = s.dir("dir");
+    let file = dir.join("notes.vnswap-1");
+    std::fs::write(&file, b"one").unwrap();
+    let g = grants(&[&dir], &[]);
+    let c = check(&g);
+    let w = watch::arm(&c, &file, false).unwrap();
+    std::fs::write(&file, b"two").unwrap();
+    let got = seen(&w, |c| touched(c, &file));
+    assert!(touched(&got, &file), "{got:?}");
+    w.discard();
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn a_name_js_cannot_hold_is_a_rescan_of_its_folder() {
+    let _w = watching();
+    let s = Scratch::new("watchname");
+    let root = s.dir("root");
+    #[cfg(windows)]
+    let name = {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&[0xD800, u16::from(b'a')])
+    };
+    #[cfg(unix)]
+    let name = {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(vec![0xff, b'a'])
+    };
+    let g = grants(&[&root], &[]);
+    let c = check(&g);
+    let w = watch::arm(&c, &root, true).unwrap();
+    std::fs::write(root.join(&name), b"x").unwrap();
+    let got = seen(&w, |c| has(c, ChangeKind::Rescan, &root));
+    assert!(has(&got, ChangeKind::Rescan, &root), "{got:?}");
+    assert!(got.iter().all(|c| c.path.to_str().is_some()), "{got:?}");
+    w.discard();
+}
+
+#[test]
+fn a_full_backlog_keeps_its_last_error() {
+    let changes = |n: &str| {
+        watch::Batch::Changes(vec![Change {
+            kind: ChangeKind::Modified,
+            path: PathBuf::from(n),
+            from: None,
+        }])
+    };
+    let mut queue: std::collections::VecDeque<watch::Batch> =
+        (0..40).map(|i| changes(&i.to_string())).collect();
+    queue.push_back(watch::Batch::Failed(Failure::new("Error", "EIO", "lost")));
+    queue.extend((0..40).map(|i| changes(&i.to_string())));
+    let rescan = Change {
+        kind: ChangeKind::Rescan,
+        path: PathBuf::from("root"),
+        from: None,
+    };
+    watch::fold_backlog(&mut queue, rescan.clone());
+    assert_eq!(queue.len(), 2);
+    assert!(matches!(&queue[0], watch::Batch::Changes(c) if c == &[rescan]));
+    assert!(matches!(&queue[1], watch::Batch::Failed(f) if f.code == Some("EIO")));
+}
