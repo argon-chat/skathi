@@ -5,7 +5,7 @@ export const gamepad = section("skathi:gamepad", [
     slug: "gamepads",
     name: "gamepads",
     kind: "object",
-    since: "Unreleased",
+    since: "0.10.0",
     summary: "Read connected controllers, bind physical buttons and sticks, and drive rumble motors.",
     declaration: true,
     notes: [

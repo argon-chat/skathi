@@ -530,7 +530,7 @@ export function report(message: string): void {
   {
     slug: "task-queue",
     name: "TaskQueue",
-    since: "Unreleased",
+    since: "0.10.0",
     kind: "class",
     summary: "Run a batch of tasks with a fixed limit on how many can be in progress.",
     declaration: true,

@@ -5,7 +5,7 @@ export const notifications = section("Notifications", [
     slug: "app-notifications",
     name: "appNotifications",
     kind: "interface",
-    since: "Unreleased",
+    since: "0.10.0",
     summary: "Post a native desktop notification, replace or withdraw it by ID, and handle the user's response.",
     platforms: os(OK, OK, PART),
     syntax: `${importLine("appNotifications")}

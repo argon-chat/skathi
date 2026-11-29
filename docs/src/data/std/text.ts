@@ -549,7 +549,7 @@ if (blocked.test(input.value)) showWarning();`,
   {
     slug: "fuzzy-matcher",
     name: "FuzzyMatcher",
-    since: "Unreleased",
+    since: "0.10.0",
     kind: "namespace",
     summary: "Rank command names, paths or other labels and highlight the characters that matched.",
     syntax: `${importLine("skathi:text", "FuzzyMatcher", "type FuzzyMatch")}

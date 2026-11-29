@@ -1504,7 +1504,7 @@ const systemIntegration = section("System integration", [
     PART,
     "Reads controller buttons and axes, reports connections and plays supported rumble effects.",
     {
-      since: "Unreleased",
+      since: "0.10.0",
       aliases: ["navigator.getGamepads", "getGamepads", "Gamepad API"],
     },
   ),

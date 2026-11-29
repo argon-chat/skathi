@@ -162,7 +162,7 @@ decoder.close(): void`,
       {
         value: "info()",
         status: OK,
-        since: "Unreleased",
+        since: "0.10.0",
         note: "Reads the full-resolution display size and EXIF orientation on a worker, before decoding any frame. Orientations 5 through 8 swap the width and height. The orientation is 1 when absent. A stream supplies its metadata once it ends.",
       },
       {
