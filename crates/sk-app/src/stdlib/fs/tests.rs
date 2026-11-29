@@ -10,6 +10,7 @@ use super::handle::{self, Mode};
 use super::live::Lane;
 use super::ops::{self, Payload, WriteOptions};
 use super::stream::{Sink, SinkMode, Source, Walk, WriteShared};
+use super::watch::{self, Change, ChangeKind};
 use crate::stdlib::text::Glob;
 
 struct Scratch(PathBuf);
@@ -1342,4 +1343,347 @@ fn a_file_that_reports_no_size_is_still_read() {
     assert!(!streamed.is_empty());
     let snapshot = ops::snapshot(&c, &stat).unwrap();
     assert!(snapshot.bytes.is_some_and(|b| !b.is_empty()));
+}
+
+/// The watch tests share the one system watcher and the watcher count.
+static WATCHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn watching() -> std::sync::MutexGuard<'static, ()> {
+    WATCHING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Changes seen until `done` holds for them, or the deadline passes.
+fn seen(w: &watch::Watch, done: impl Fn(&[Change]) -> bool) -> Vec<Change> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut out = Vec::new();
+    loop {
+        for batch in w.take() {
+            if let watch::Batch::Changes(c) = batch {
+                out.extend(c);
+            }
+        }
+        if done(&out) || std::time::Instant::now() > deadline {
+            return out;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+fn has(changes: &[Change], kind: ChangeKind, path: &Path) -> bool {
+    changes.iter().any(|c| c.kind == kind && c.path == path)
+}
+
+/// Made or changed: FSEvents keeps a path's earlier flags, so a change can come as `created`.
+fn touched(changes: &[Change], path: &Path) -> bool {
+    has(changes, ChangeKind::Created, path) || has(changes, ChangeKind::Modified, path)
+}
+
+#[test]
+fn a_watch_sees_files_made_changed_renamed_and_removed() {
+    let _w = watching();
+    let s = Scratch::new("watch");
+    let root = s.dir("root");
+    let g = grants(&[&root], &[]);
+    let c = check(&g);
+    let w = watch::arm(&c, &root, true).unwrap();
+    let a = root.join("a.txt");
+    std::fs::write(&a, b"one").unwrap();
+    let got = seen(&w, |c| touched(c, &a));
+    assert!(touched(&got, &a), "{got:?}");
+    std::fs::write(&a, b"two").unwrap();
+    let got = seen(&w, |c| touched(c, &a));
+    assert!(touched(&got, &a), "{got:?}");
+    let b = root.join("b.txt");
+    std::fs::rename(&a, &b).unwrap();
+    let got = seen(&w, |c| has(c, ChangeKind::Renamed, &b) || touched(c, &b));
+    let paired = got.iter().any(|c| {
+        c.kind == ChangeKind::Renamed && c.path == b && c.from.as_deref() == Some(a.as_path())
+    });
+    // FSEvents does not pair the two names of a rename.
+    assert!(
+        paired || (cfg!(target_os = "macos") && has(&got, ChangeKind::Created, &b)),
+        "{got:?}"
+    );
+    std::fs::create_dir(root.join("sub")).unwrap();
+    let deep = root.join("sub").join("deep.txt");
+    std::fs::write(&deep, b"x").unwrap();
+    let got = seen(&w, |c| touched(c, &deep));
+    assert!(touched(&got, &deep), "{got:?}");
+    std::fs::remove_file(&b).unwrap();
+    let got = seen(&w, |c| has(c, ChangeKind::Removed, &b));
+    assert!(has(&got, ChangeKind::Removed, &b), "{got:?}");
+    w.discard();
+}
+
+#[test]
+fn a_watched_file_outlives_an_atomic_save_and_hears_only_itself() {
+    let _w = watching();
+    let s = Scratch::new("watchfile");
+    let dir = s.dir("dir");
+    let file = dir.join("settings.json");
+    std::fs::write(&file, b"{}").unwrap();
+    let g = grants(&[], &[&dir]);
+    let c = check(&g);
+    let w = watch::arm(&c, &file, false).unwrap();
+    let atomic = WriteOptions {
+        atomic: true,
+        ..WriteOptions::default()
+    };
+    for round in 0..3 {
+        ops::write(
+            &c,
+            &file,
+            bytes(format!("{{\"n\":{round}}}").as_bytes()),
+            atomic,
+        )
+        .unwrap();
+        let got = seen(&w, |c| !c.is_empty());
+        let replaced = |c: &Change| {
+            c.kind == ChangeKind::Modified
+                || (cfg!(target_os = "macos") && c.kind == ChangeKind::Created)
+        };
+        assert!(
+            got.iter().all(|c| c.path == file && replaced(c)),
+            "round {round}: {got:?}"
+        );
+        assert!(!got.is_empty(), "round {round}: the watch went quiet");
+    }
+    std::fs::write(dir.join("other.json"), b"{}").unwrap();
+    std::fs::write(&file, b"last").unwrap();
+    let got = seen(&w, |c| touched(c, &file));
+    assert!(got.iter().all(|c| c.path == file), "{got:?}");
+    assert!(touched(&got, &file), "{got:?}");
+    w.discard();
+}
+
+#[test]
+fn a_watch_says_nothing_about_a_host_folder_inside_it() {
+    let _w = watching();
+    let s = Scratch::new("watchhost");
+    let root = s.dir("root");
+    let host = s.dir("root/storage");
+    let g = Grants {
+        host: vec![host.clone()],
+        ..grants(&[&root], &[])
+    };
+    let c = check(&g);
+    let w = watch::arm(&c, &root, true).unwrap();
+    std::fs::write(host.join("permissions.json"), b"{}").unwrap();
+    let marker = root.join("marker.txt");
+    std::fs::write(&marker, b"x").unwrap();
+    let got = seen(&w, |c| c.iter().any(|c| c.path == marker));
+    assert!(got.iter().any(|c| c.path == marker), "{got:?}");
+    assert!(!got.iter().any(|c| c.path.starts_with(&host)), "{got:?}");
+    w.discard();
+}
+
+#[test]
+fn closing_a_watch_lets_the_system_watch_go() {
+    let _w = watching();
+    let s = Scratch::new("watchclose");
+    let root = s.dir("root");
+    let g = grants(&[&root], &[]);
+    let c = check(&g);
+    let first = watch::arm(&c, &root, false).unwrap();
+    let second = watch::arm(&c, &root, true).unwrap();
+    first.discard();
+    assert!(watch::watched(&root));
+    second.discard();
+    assert!(!watch::watched(&root));
+    let again = watch::arm(&c, &root, false).unwrap();
+    let late = root.join("late.txt");
+    std::fs::write(&late, b"x").unwrap();
+    let got = seen(&again, |c| touched(c, &late));
+    assert!(touched(&got, &late), "{got:?}");
+    again.discard();
+}
+
+#[test]
+fn watches_past_the_limit_are_refused_until_one_closes() {
+    let _w = watching();
+    let s = Scratch::new("watchlimit");
+    let root = s.dir("root");
+    let g = grants(&[&root], &[]);
+    let c = check(&g);
+    let mut open = Vec::new();
+    for _ in 0..watch::LIMIT {
+        open.push(watch::arm(&c, &root, false).unwrap());
+    }
+    assert_eq!(code(watch::arm(&c, &root, false)), Some("EMFILE"));
+    open.pop().unwrap().close();
+    open.push(watch::arm(&c, &root, false).unwrap());
+    for w in open {
+        w.discard();
+    }
+}
+
+#[test]
+fn a_watch_of_a_path_outside_the_grants_is_refused() {
+    let _w = watching();
+    let s = Scratch::new("watchrefused");
+    let allowed = s.dir("allowed");
+    let outside = s.dir("outside");
+    let g = grants(&[&allowed], &[]);
+    let c = check(&g);
+    assert_eq!(code(watch::arm(&c, &outside, true)), FORBIDDEN);
+    assert_eq!(
+        code(watch::arm(&c, &allowed.join("missing"), false)),
+        Some("ENOENT")
+    );
+}
+
+#[test]
+fn a_batch_folds_the_changes_of_one_path() {
+    let p = |n: &str| PathBuf::from(n);
+    let ch = |kind, path: &str| Change {
+        kind,
+        path: p(path),
+        from: None,
+    };
+    let folded = watch::coalesce(vec![
+        ch(ChangeKind::Created, "a"),
+        ch(ChangeKind::Modified, "a"),
+        ch(ChangeKind::Removed, "a"),
+        ch(ChangeKind::Removed, "b"),
+        ch(ChangeKind::Created, "b"),
+        ch(ChangeKind::Modified, "c"),
+        ch(ChangeKind::Modified, "c"),
+        ch(ChangeKind::Removed, "d"),
+        ch(ChangeKind::Created, "d"),
+        ch(ChangeKind::Removed, "d"),
+    ]);
+    assert_eq!(
+        folded,
+        [
+            ch(ChangeKind::Modified, "b"),
+            ch(ChangeKind::Modified, "c"),
+            ch(ChangeKind::Removed, "d"),
+        ]
+    );
+}
+
+/// Changes seen until `marker` shows, so everything before it has been settled.
+fn until_marker(w: &watch::Watch, root: &Path) -> Vec<Change> {
+    let marker = root.join("marker.txt");
+    std::fs::write(&marker, b"x").unwrap();
+    let got = seen(w, |c| touched(c, &marker));
+    assert!(touched(&got, &marker), "{got:?}");
+    got
+}
+
+#[test]
+fn a_moved_watched_folder_ends_the_watch_and_tells_nothing_from_its_new_place() {
+    let _w = watching();
+    let s = Scratch::new("watchmoved");
+    let granted = s.dir("granted");
+    let private = s.dir("private");
+    let root = s.dir("granted/proj");
+    let g = grants(&[&granted], &[]);
+    let c = check(&g);
+    let w = watch::arm(&c, &root, true).unwrap();
+    let moved = private.join("proj");
+    std::fs::rename(&root, &moved).unwrap();
+    std::fs::write(moved.join("secret.txt"), b"secret").unwrap();
+    let got = seen(&w, |c| has(c, ChangeKind::Removed, &root));
+    assert!(has(&got, ChangeKind::Removed, &root), "{got:?}");
+    assert!(got.iter().all(|c| c.path == root), "{got:?}");
+    assert!(w.is_closed());
+    assert!(!watch::watched(&root));
+}
+
+#[test]
+fn a_removed_watched_folder_ends_the_watch() {
+    let _w = watching();
+    let s = Scratch::new("watchremoved");
+    let root = s.dir("root");
+    let g = grants(&[&s.0], &[]);
+    let c = check(&g);
+    let w = watch::arm(&c, &root, false).unwrap();
+    std::fs::write(root.join("a.txt"), b"x").unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let got = seen(&w, |c| has(c, ChangeKind::Removed, &root));
+    assert!(has(&got, ChangeKind::Removed, &root), "{got:?}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !w.is_closed() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(w.is_closed());
+}
+
+#[test]
+fn a_rename_into_the_watch_does_not_name_a_closed_source() {
+    let _w = watching();
+    let s = Scratch::new("watchrenamein");
+    let root = s.dir("root");
+    let host = s.dir("root/storage");
+    let outside = s.dir("outside");
+    let g = Grants {
+        host: vec![host.clone()],
+        ..grants(&[&root], &[])
+    };
+    let c = check(&g);
+    let w = watch::arm(&c, &root, true).unwrap();
+    std::fs::write(outside.join("x.txt"), b"x").unwrap();
+    std::fs::write(host.join("y.txt"), b"y").unwrap();
+    let x = root.join("x.txt");
+    let y = root.join("y.txt");
+    std::fs::rename(outside.join("x.txt"), &x).unwrap();
+    std::fs::rename(host.join("y.txt"), &y).unwrap();
+    let mut got = seen(&w, |c| {
+        c.iter().any(|c| c.path == x) && c.iter().any(|c| c.path == y)
+    });
+    got.extend(until_marker(&w, &root));
+    assert!(got.iter().any(|c| c.path == x), "{got:?}");
+    assert!(got.iter().any(|c| c.path == y), "{got:?}");
+    assert!(
+        got.iter()
+            .all(|c| c.from.is_none() && !c.path.starts_with(&host)),
+        "{got:?}"
+    );
+    w.discard();
+}
+
+#[test]
+fn nested_watches_each_hear_a_change_once() {
+    let _w = watching();
+    let s = Scratch::new("watchnested");
+    let root = s.dir("root");
+    let inner = s.dir("root/c");
+    let g = grants(&[&root], &[]);
+    let c = check(&g);
+    let outer = watch::arm(&c, &root, true).unwrap();
+    let nested = watch::arm(&c, &inner, false).unwrap();
+    let f = inner.join("f.txt");
+    std::fs::write(&f, b"x").unwrap();
+    std::fs::remove_file(&f).unwrap();
+    let got = until_marker(&outer, &root);
+    let first = got.iter().find(|c| c.path == f).map(|c| c.kind);
+    assert_ne!(first, Some(ChangeKind::Removed), "{got:?}");
+    nested.discard();
+    outer.discard();
+}
+
+#[test]
+fn a_recursive_watch_does_not_follow_a_link_out() {
+    for &kind in DIR_LINKS {
+        let _w = watching();
+        let s = Scratch::new("watchlink");
+        let root = s.dir("root");
+        let outside = s.dir("outside");
+        if !dir_link(kind, &outside, &root.join("out")) {
+            continue;
+        }
+        let g = grants(&[&root, &outside], &[]);
+        let c = check(&g);
+        let w = watch::arm(&c, &root, true).unwrap();
+        std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
+        let got = until_marker(&w, &root);
+        let out = root.join("out");
+        assert!(
+            !got.iter()
+                .any(|c| c.path.starts_with(&out) && c.path != out),
+            "{kind:?}: {got:?}"
+        );
+        w.discard();
+    }
 }

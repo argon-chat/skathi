@@ -1,4 +1,4 @@
-import { dirs, fs, Path, type FileHandle, type FileSystemError } from "skathi:fs";
+import { dirs, fs, Path, type FileChange, type FileHandle, type FileSystemError } from "skathi:fs";
 import { NativeBuffer } from "skathi:memory";
 import { os } from "skathi:os";
 
@@ -209,5 +209,78 @@ export async function fileStreams(big: string, size: number, outside: string) {
     },
     file: { size: file.size, name: file.name, head: [...head], fetched },
     walk: { walked, globbed: globbed.sort(), shallow, outside: walkOutside },
+  };
+}
+
+const until = async (done: () => boolean, ms = 10_000): Promise<boolean> => {
+  for (const end = Date.now() + ms; !done() && Date.now() < end;) {
+    await new Promise<void>((resume) => setTimeout(() => resume(), 25));
+  }
+  return done();
+};
+
+/** `outside` is a folder the app may not read. */
+export async function fileWatch(outside: string) {
+  const root = Path.join(dirs.data, "watch");
+  await fs.createDir(Path.join(root, "sub"), { recursive: true });
+  const tree: FileChange[] = [];
+  const watcher = await fs.watch(root, { recursive: true });
+  watcher.onchange = (event) => {
+    tree.push(...event.changes);
+  };
+  const a = Path.join(root, "a.txt");
+  const deep = Path.join(root, "sub", "deep.txt");
+  await fs.write(a, "1");
+  await fs.write(deep, "1");
+  const sawTree = await until(() => tree.some((c) => c.path === a) && tree.some((c) => c.path === deep));
+  await fs.remove(a);
+  const sawRemoved = await until(() => tree.some((c) => c.path === a && c.kind === "removed"));
+  watcher.close();
+  const before = tree.length;
+  await fs.write(Path.join(root, "late.txt"), "1");
+  await new Promise<void>((resume) => setTimeout(() => resume(), 300));
+  const afterClose = tree.length - before;
+
+  const settings = Path.join(root, "settings.json");
+  await fs.write(settings, "{}");
+  const single = await fs.watch(settings);
+  const seen: FileChange[] = [];
+  let stop = false;
+  const iterating = (async () => {
+    for await (const changes of single) {
+      seen.push(...changes);
+      if (stop) break;
+    }
+    return true;
+  })();
+  const saves: number[] = [];
+  for (let round = 0; round < 3; round++) {
+    const had = seen.length;
+    await fs.write(settings, JSON.stringify({ round }), { atomic: true });
+    await until(() => seen.length > had);
+    saves.push(seen.length - had);
+    await fs.write(Path.join(root, "sub", "noise.txt"), String(round));
+  }
+  stop = true;
+  await fs.write(settings, "{}", { atomic: true });
+  const broke = await Promise.race([
+    iterating,
+    new Promise<false>((resume) => setTimeout(() => resume(false), 10_000)),
+  ]);
+  if (!broke) single.close();
+  const ended = (await single[Symbol.asyncIterator]().next()).done === true;
+
+  return {
+    sawTree,
+    sawRemoved,
+    afterClose,
+    saves,
+    singlePaths: [...new Set(seen.map((c) => c.path === settings))],
+    singleKinds: [...new Set(seen.map((c) => c.kind))].sort(),
+    broke,
+    ended,
+    disposable: typeof single[Symbol.dispose] === "function",
+    outside: await code(() => fs.watch(outside)),
+    missing: await code(() => fs.watch(Path.join(root, "missing"))),
   };
 }

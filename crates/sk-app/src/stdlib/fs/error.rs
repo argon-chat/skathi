@@ -15,7 +15,7 @@ pub(crate) enum Access {
     Write,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Failure {
     pub name: &'static str,
     pub code: Option<&'static str>,

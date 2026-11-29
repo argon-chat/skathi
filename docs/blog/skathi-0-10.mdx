@@ -227,6 +227,8 @@ These defaults lose to any rule of yours, whatever its specificity, like a brows
 
 Big files are covered too. [`fs.readable()`](/std/fs-readable/) and [`fs.writable()`](/std/fs-writable/) are ordinary web streams, so `fs.readable(a).pipeTo(fs.writable(b))` copies a 10 GB video in about 12 MB of memory (4 read ahead, 8 waiting for the disk), and a fetch body pipes straight to disk. [`fs.file()`](/std/fs-file/) hands out a `File` that only touches the disk when something reads it: give it to `FormData` and the upload streams from disk. [`fs.open()`](/std/fs-open/) keeps a file open for reads and writes at an offset, serial ports and other devices included, with `await using` to close it. And [`fs.walk()`](/std/fs-walk/) goes through a whole tree with a glob, stepping over links instead of following them out of the folder.
 
+And when something else touches your files, [`fs.watch()`](/std/fs-watch/) tells you. Changes arrive in tidy 50 ms batches, as `change` events or through `for await`, and watching a single settings file survives editors that save by swapping in a new copy. If the system can't keep up, you get a `"rescan"` instead of a quiet gap.
+
 - **`FuzzyMatcher`** in `skathi:text` ranks labels for a command palette and tells you which characters matched, for highlighting.
 - **`TaskQueue`** in `skathi:time` runs tasks with a concurrency limit, and one `AbortSignal` cancels a whole batch.
 - **`ImageDecoder.info()`** in `skathi:image` reads the size and EXIF orientation without decoding a single pixel, so a photo can get its space before it arrives.

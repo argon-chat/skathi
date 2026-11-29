@@ -850,6 +850,22 @@ fn open_dir_at(path: &Path) -> io::Result<File> {
     o.open(path)
 }
 
+/// The folder at `path` itself; `None` when a link or something other than a folder is there.
+pub(crate) fn folder_identity(path: &Path) -> io::Result<Option<Identity>> {
+    let file = open_dir_at(path)?;
+    #[cfg(windows)]
+    if matches!(
+        reparse_tag(&file),
+        Some(IO_REPARSE_TAG_SYMLINK | IO_REPARSE_TAG_MOUNT_POINT)
+    ) {
+        return Ok(None);
+    }
+    if !file.metadata()?.is_dir() {
+        return Ok(None);
+    }
+    identity(&file).map(Some)
+}
+
 fn link_in_place(check: &Check, access: Access, given: &Path) -> Failure {
     coded(check, "ELOOP", access, given, "a link was put in its place")
 }
