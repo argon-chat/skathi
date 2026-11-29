@@ -396,6 +396,18 @@ fn same_file(a: &File, b: &File) -> io::Result<bool> {
     Ok(identity(a)? == identity(b)?)
 }
 
+/// Opens `path` to look at what is there; a pipe put there cannot hold the caller.
+pub(super) fn probe(path: &Path) -> io::Result<File> {
+    let mut probe = OpenOptions::new();
+    probe.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        probe.custom_flags(libc::O_NONBLOCK);
+    }
+    probe.open(path)
+}
+
 /// The file a disk-backed `File` reads, opened without blocking; a path that is no longer a
 /// regular file is refused before anything is written.
 pub(super) fn blob_source(
@@ -410,14 +422,7 @@ pub(super) fn blob_source(
     else {
         return Ok(None);
     };
-    let mut probe = OpenOptions::new();
-    probe.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        probe.custom_flags(libc::O_NONBLOCK);
-    }
-    let Ok(source) = probe.open(&disk.path) else {
+    let Ok(source) = probe(&disk.path) else {
         return Ok(None);
     };
     if !source.metadata().is_ok_and(|m| m.is_file()) {

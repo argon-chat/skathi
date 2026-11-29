@@ -636,7 +636,7 @@ impl Sink {
                 ..
             } if !self.mode.append => {
                 if made {
-                    let there = File::open(&path).and_then(|f| ops::identity(&f));
+                    let there = ops::probe(&path).and_then(|f| ops::identity(&f));
                     let same = there.ok() == ops::identity(&file).ok();
                     drop(file);
                     if same {
