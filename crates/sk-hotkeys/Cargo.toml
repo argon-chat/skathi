@@ -11,4 +11,4 @@ homepage.workspace = true
 keycode = "1.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-sk-windows = { path = "../sk-windows", version = "0.9.0", features = ["raw"] }
+sk-windows = { path = "../sk-windows", version = "0.10.0", features = ["raw"] }

@@ -9,7 +9,7 @@ homepage.workspace = true
 include = ["src/**/*"]
 
 [dependencies]
-redjs = { path = "../../vendor/redjs/redjs", version = "0.8.0", default-features = false, features = ["audio"] }
+redjs = { path = "../../vendor/redjs/redjs", version = "0.10.0", default-features = false, features = ["audio"] }
 
 [target.'cfg(windows)'.dependencies]
-sk-windows = { path = "../sk-windows", version = "0.9.0", features = ["win32", "runtime"] }
+sk-windows = { path = "../sk-windows", version = "0.10.0", features = ["win32", "runtime"] }
