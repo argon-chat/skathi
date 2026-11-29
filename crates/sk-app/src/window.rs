@@ -1663,14 +1663,11 @@ pub fn popout_env(
     }
 }
 
-/// `pointer`, `hover` and their `any-` forms: whether a mouse and a touch screen are there now,
-/// read every frame so a device plugged in or removed shows. A pen digitizer is neither.
+/// `pointer`, `hover` and their `any-` forms: whether a fine pointer that hovers and a coarse one
+/// are there now. A pen digitizer is neither.
 fn pointing_devices() -> (bool, bool) {
     #[cfg(target_os = "windows")]
-    return (
-        gpui_windows::mouse_present(),
-        gpui_windows::max_touch_points() > 0,
-    );
+    return gpui_windows::pointer_kinds_present();
     #[cfg(target_os = "linux")]
     return (
         gpui_platform::linux_mouse_present(),

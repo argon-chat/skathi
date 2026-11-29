@@ -3101,7 +3101,7 @@ const mediaFeatures = section("Media features", [
   mf("any-pointer", PART, "Tests the accuracy of any available pointing device.", {
     platforms: { windows: OK, macos: PART, linux: OK },
     values: [
-      v("fine", OK, "Matches while a mouse is present."),
+      v("fine", OK, "Matches while a mouse is present, on Windows unless the device is used as a tablet."),
       v("coarse", PART, "Matches while a touch screen is present (Windows; Linux on Wayland)."),
       v("none", OK, "Matches only with neither a mouse nor a touch screen."),
     ],
