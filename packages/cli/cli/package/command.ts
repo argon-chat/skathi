@@ -3,12 +3,8 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { buildApp } from "../build-app";
-import {
-  signingFileFilter,
-  windowsSigningHook,
-  type AzureSigningOptions,
-  type WindowsSigningOptions,
-} from "../windows-signing";
+import { signingFileFilter, signingKeyPaths } from "../signing-files";
+import { windowsSigningHook, type AzureSigningOptions, type WindowsSigningOptions } from "../windows-signing";
 import { ConfigError, loadAppConfig, type AppConfig } from "../config";
 import { currentPlatform, type Platform } from "../platform";
 import { paint, quietProgress, type Progress } from "../term";
@@ -157,9 +153,10 @@ export async function packageApp(options: PackageOptions): Promise<PackageResult
   }
 
   const outDir = resolve(options.out ?? config.outDir);
+  const sources = iconSources(config.icons);
+  const includePayloadFile = signingFileFilter(signingKeyPaths(app, signingOptions));
   mkdirSync(outDir, { recursive: true });
   const workDir = mkdtempSync(join(outDir, ".sk-package-"));
-  const sources = iconSources(config.icons);
   const ctx: PackageContext = {
     appRoot: app.appRoot,
     app,
@@ -175,7 +172,7 @@ export async function packageApp(options: PackageOptions): Promise<PackageResult
     icon: (size) => iconAt(sources, size),
     sign: options.sign === undefined ? (windowsSign ?? null) : options.sign,
     signPayload: prebuilt ? windowsSign : undefined,
-    includePayloadFile: signingFileFilter(app.windows.sign, signingOptions),
+    includePayloadFile,
   };
   const artifacts: Artifact[] = [];
   try {

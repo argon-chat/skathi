@@ -39,13 +39,9 @@ import { removedFeatures } from "../aot/uses";
 import { requireAppDependencies } from "./app-deps";
 import { aotCheck, aotPlatformProblem, buildNative, hostAot, type NativeBuild } from "./aot-build";
 import { collectAssets, type AssetFile } from "./assets";
-import {
-  signingFileFilter,
-  windowsSigningHook,
-  type AzureSigningOptions,
-  type WindowsSigningOptions,
-} from "./windows-signing";
-import { appLibraries, appPrograms, copyAppLibraries } from "./ffi-libs";
+import { signingFileFilter, signingKeyPaths } from "./signing-files";
+import { windowsSigningHook, type AzureSigningOptions, type WindowsSigningOptions } from "./windows-signing";
+import { appSidecars, copyAppLibraries } from "./ffi-libs";
 import {
   ConfigError,
   loadAppConfig,
@@ -354,6 +350,7 @@ function readTemplate(host: ResolvedHost, platform: Platform): Uint8Array {
 
 interface PackageInput {
   config: AppConfig;
+  keepFile: ((path: string) => boolean) | undefined;
   host: ResolvedHost;
   inputs: SkpkInput[];
   sidecars: Sidecars;
@@ -412,7 +409,7 @@ async function windowsExe(input: PackageInput): Promise<Packaged> {
   const dir = sign ? mkdtempSync(join(input.work, "windows-sign-")) : outDir;
   try {
     writeSidecars(dir, sidecars);
-    const libraries = copyAppLibraries(config, dir, "windows");
+    const libraries = copyAppLibraries(config, dir, "windows", input.keepFile);
     const result = stampExe({ ...input, outDir: dir });
     if (!sign) return result;
 
@@ -465,7 +462,18 @@ export function macInfoFor(config: AppConfig, hasIcon: boolean) {
   };
 }
 
-function macBundle({ config, host, inputs, sidecars, outDir, work, options, warnings, log }: PackageInput): Packaged {
+function macBundle({
+  config,
+  host,
+  inputs,
+  sidecars,
+  outDir,
+  work,
+  options,
+  warnings,
+  log,
+  keepFile,
+}: PackageInput): Packaged {
   const m = config.macos;
   if (m.bundleIdFrom === "id" && !m.bundleId.includes(".")) {
     warnings.push(
@@ -481,8 +489,7 @@ function macBundle({ config, host, inputs, sidecars, outDir, work, options, warn
       `${m.iconPath} is ${Math.max(...icon.sizes)} px at most — the Dock and Finder draw up to 1024 px (512@2x); a 1024 px PNG stays sharp`,
     );
   }
-  const libraries = appLibraries(config, "macos");
-  const programs = appPrograms(config, "macos");
+  const { files, programs } = appSidecars(config, "macos", keepFile);
   const info = macInfoFor(config, !!icon);
   const noJit = host.info.features.includes("no-jit");
   const entitlementsPath = join(work, "entitlements.plist");
@@ -492,9 +499,9 @@ function macBundle({ config, host, inputs, sidecars, outDir, work, options, warn
   const onMac = process.platform === "darwin";
   const codesign = onMac ? Bun.which("codesign") : null;
   const plan = signPlan({ want: options.sign ?? m.sign, app: out, entitlements: entitlementsPath, codesign, onMac });
-  if ((libraries.length || programs.length) && !onMac) {
+  if (files.length && !onMac) {
     warnings.push(
-      `"permissions": ${[...libraries, ...programs].join(", ")} went into Contents/Frameworks unsigned — on the Mac, codesign each of them before the bundle`,
+      `"permissions": ${files.join(", ")} went into Contents/Frameworks unsigned — on the Mac, codesign each of them before the bundle`,
     );
   }
 
@@ -521,7 +528,7 @@ function macBundle({ config, host, inputs, sidecars, outDir, work, options, warn
         );
       }
       // Signed with the app's identity, so the hardened runtime's library validation accepts them.
-      for (const file of [...libraries, ...programs]) {
+      for (const file of files) {
         const relativePath = join("Contents", "Frameworks", file);
         writeSignedImage(
           join(app, relativePath),
@@ -553,9 +560,9 @@ function macBundle({ config, host, inputs, sidecars, outDir, work, options, warn
   };
 }
 
-function linuxExe({ config, host, inputs, sidecars, outDir }: PackageInput): Packaged {
+function linuxExe({ config, host, inputs, sidecars, outDir, keepFile }: PackageInput): Packaged {
   writeSidecars(outDir, sidecars);
-  copyAppLibraries(config, outDir, "linux");
+  copyAppLibraries(config, outDir, "linux", keepFile);
   const elf = stampElf({
     host: host.exe,
     out: join(outDir, config.exeName),
@@ -678,8 +685,10 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   rmSync(stylesJson, { force: true });
   const tb = performance.now();
   const defineArgs = (options.defines ?? []).map((d) => `--define=${d}`);
+  const signingFiles = signingKeyPaths(config, signingOptions);
   const pathArgs = [
     `--app-root=${config.appRoot}`,
+    ...signingFiles.map((path) => `--exclude-signing-file=${path}`),
     ...(config.configPath ? [`--config=${config.configPath}`] : []),
     ...(options.aotInputs ? [`--aot-inputs=${join(work, "aot-inputs")}`] : []),
     ...(options.mode === "debug" ? ["--no-minify"] : []),
@@ -747,7 +756,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     known.set(a.key, file);
     collected.files.push(file);
   }
-  const keepAsset = signingFileFilter(config.windows.sign, signingOptions);
+  const keepAsset = signingFileFilter(signingFiles);
   if (keepAsset) collected.files = collected.files.filter((asset) => keepAsset(asset.path));
   collected.files.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   collected.totalBytes = collected.files.reduce((n, f) => n + f.size, 0);
@@ -899,6 +908,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   } else {
     packaged = await PACKAGERS[platform]({
       config,
+      keepFile: keepAsset,
       host,
       inputs,
       sidecars,

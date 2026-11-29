@@ -15,6 +15,7 @@ import {
 } from "vite";
 import type { AssetURLOptions, AssetURLTagConfig } from "vue/compiler-sfc";
 import { protectHapticPatterns } from "../haptic-patterns";
+import type { SigningSourceGuard } from "../cli/signing-files";
 import {
   appVue,
   DOM_ENTRY,
@@ -124,7 +125,56 @@ function configureVue(plugin: Plugin, appRoot: string): void {
   };
 }
 
-function nativeModules(options: NativeVitePluginOptions): Plugin {
+function signingSources(appRoot: string, guard: SigningSourceGuard): Plugin {
+  let publicDir = "";
+  return {
+    name: "skathi:signing-files",
+    enforce: "pre",
+    config(config) {
+      const limit = config.build?.assetsInlineLimit;
+      if (typeof limit === "number") return;
+      return {
+        build: {
+          assetsInlineLimit(file, bytes) {
+            // Force Vite to retain the source filename for the rejection in generateBundle.
+            return guard.allows(file) ? limit?.(file, bytes) : false;
+          },
+        },
+      };
+    },
+    configResolved(config) {
+      publicDir = config.publicDir;
+    },
+    load: {
+      order: "pre",
+      handler(id) {
+        const file = sourceFile(id);
+        if (file) guard.checkSource(file);
+        if (publicDir && id.startsWith("/")) {
+          const publicFile = sourceFile(join(publicDir, id));
+          if (publicFile) guard.checkSource(publicFile);
+        }
+        return null;
+      },
+    },
+    generateBundle: {
+      order: "post",
+      handler(_, bundle) {
+        for (const output of Object.values(bundle)) {
+          if (output.type === "chunk") guard.checkInline(output.code);
+          else {
+            for (const name of output.originalFileNames) guard.checkSource(resolve(appRoot, name));
+            guard.checkBytes(output.source);
+            if (typeof output.source === "string") guard.checkInline(output.source);
+            else if (output.fileName.endsWith(".css")) guard.checkInline(new TextDecoder().decode(output.source));
+          }
+        }
+      },
+    },
+  };
+}
+
+function nativeModules(options: NativeVitePluginOptions, guard?: SigningSourceGuard): Plugin {
   const installedVue = appVue(options.appRoot);
   const stubs = new Map<string, string>();
   const files = {
@@ -152,6 +202,7 @@ function nativeModules(options: NativeVitePluginOptions): Plugin {
         ...shared,
         configFile: false,
         root: options.appRoot,
+        plugins: guard ? [signingSources(options.appRoot, guard)] : [],
         logLevel: "silent",
         build: {
           write: false,
@@ -366,6 +417,7 @@ function nativeSveltePlugin(options: NativeVitePluginOptions, configured?: Plugi
 export async function nativeVitePlugins(
   options: NativeVitePluginOptions,
   userPlugins: PluginOption[] = [],
+  guard?: SigningSourceGuard,
 ): Promise<Plugin[]> {
   const plugins: Plugin[] = [];
   await collectPlugins(userPlugins, plugins);
@@ -386,7 +438,8 @@ export async function nativeVitePlugins(
     return adapter;
   });
   return [
-    nativeModules(options),
+    ...(guard ? [signingSources(options.appRoot, guard)] : []),
+    nativeModules(options, guard),
     ...plugins,
     ...svelte,
     {

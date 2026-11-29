@@ -198,7 +198,10 @@ export function checkRuntime(bytes: Uint8Array): { end: number; sections: Map<st
   const elf = elfSections(bytes);
   if (bytes[8] !== 0x41 || bytes[9] !== 0x49 || bytes[10] !== 0x02) throw new Error("not an AppImage type-2 runtime");
   for (const name of [".upd_info", ".sha256_sig", ".sig_key"]) {
-    if (!elf.sections.has(name)) throw new Error(`the runtime has no ${name} section`);
+    const section = elf.sections.get(name);
+    if (!section) throw new Error(`the runtime has no ${name} section`);
+    if (!section.size || section.offset + section.size > elf.end)
+      throw new Error(`the runtime has an invalid ${name} section`);
   }
   return elf;
 }
@@ -325,7 +328,7 @@ function addBuild(root: SquashDir, ctx: PackageContext, into: string): void {
       if (skip.some((d) => inside(path, d))) continue;
       const st = statSync(path);
       if (st.isDirectory()) walk(path, `${to}/${name}`);
-      else if (st.isFile() && !name.endsWith(".AppImage")) {
+      else if (st.isFile() && !name.endsWith(".AppImage") && (ctx.includePayloadFile?.(path) ?? true)) {
         put(root, `${to}/${name}`, { type: "file", source: path, executable: isExecutable(headOf(path)) });
       }
     }
@@ -432,6 +435,8 @@ function signImage(path: string, key: string, sections: Map<string, ElfSection>)
 
 async function write(ctx: PackageContext): Promise<Artifact[]> {
   const o = options(ctx.config.linux.appimage);
+  if (ctx.includePayloadFile?.(ctx.exe) === false)
+    throw new Error(`The selected executable is a signing key: ${ctx.exe}`);
   const exeBytes = new Uint8Array(readFileSync(ctx.exe));
   const floor = glibcFloor(exeBytes);
   if (floor) {
@@ -443,15 +448,22 @@ async function write(ctx: PackageContext): Promise<Artifact[]> {
   const runtime = await runtimeBytes(o, ctx.arch, ctx.log);
   const { end, sections } = checkRuntime(runtime);
   const image = new Uint8Array(runtime.subarray(0, end));
+  for (const name of [".sha256_sig", ".sig_key"]) {
+    const section = sections.get(name)!;
+    image.fill(0, section.offset, section.offset + section.size);
+  }
   if (o.updateInformation) {
     const upd = sections.get(".upd_info")!;
+    const info = new TextEncoder().encode(o.updateInformation);
+    if (info.length >= upd.size)
+      throw new Error("The update information does not fit in the runtime's .upd_info section");
     image.fill(0, upd.offset, upd.offset + upd.size);
-    image.set(new TextEncoder().encode(o.updateInformation), upd.offset);
+    image.set(info, upd.offset);
   }
 
   const fs = writeSquashfs(appDir(ctx, o, exeBytes), { compression: o.compression, mtime: mtime() });
   const out = join(ctx.outDir, appImageName(ctx, o));
-  const partial = `${out}.partial`;
+  const partial = join(ctx.workDir, basename(out));
   const fd = openSync(partial, "w");
   try {
     writeSync(fd, image);
@@ -460,21 +472,19 @@ async function write(ctx: PackageContext): Promise<Artifact[]> {
     closeSync(fd);
   }
   chmodSync(partial, 0o755);
-  rmSync(out, { force: true });
+  let signed = false;
+  if (o.signKey) {
+    signImage(partial, o.signKey, sections);
+    signed = true;
+  }
+  if (ctx.sign) {
+    await ctx.sign(partial, "appimage");
+    signed = true;
+  }
   renameSync(partial, out);
   ctx.log.info(
     `${basename(out)}: ${(statSync(out).size / 2 ** 20).toFixed(1)} MiB, squashfs (${o.compression}) at ${end}`,
   );
-
-  let signed = false;
-  if (o.signKey) {
-    signImage(out, o.signKey, sections);
-    signed = true;
-  }
-  if (ctx.sign) {
-    await ctx.sign(out, "appimage");
-    signed = true;
-  }
   const artifacts: Artifact[] = [{ path: out, kind: "installer", format: "appimage", signed }];
 
   if (o.updateInformation) {

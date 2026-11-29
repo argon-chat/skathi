@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { extname, relative, resolve } from "node:path";
+import { extname, resolve } from "node:path";
 import type { AzureCredentialOptions } from "./azure-credentials";
 import {
   ConfigError,
@@ -24,27 +24,6 @@ export interface WindowsSigningOptions extends AzureSigningOptions {
   pfxPasswordEnv?: string | undefined;
   thumbprint?: string | undefined;
   storeLocation?: string | undefined;
-}
-
-/** Exclude the signing key even when an asset glob or --from also picks up a link to it. */
-export function signingFileFilter(config?: WindowsSigningConfig, options?: WindowsSigningOptions) {
-  const keys = new Set(
-    [config?.provider === "pfx" ? config.file : undefined, options?.pfx]
-      .filter((path): path is string => !!path)
-      .map((path) => resolve(path)),
-  );
-  if (!keys.size) return undefined;
-  const privateFiles = [...keys].map((path) => ({
-    path,
-    stat: statSync(path, { bigint: true, throwIfNoEntry: false }),
-  }));
-  return (path: string) => {
-    const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
-    return privateFiles.every(
-      (key) =>
-        relative(key.path, path) !== "" && !(stat?.ino && key.stat?.ino === stat.ino && key.stat.dev === stat.dev),
-    );
-  };
 }
 
 export function windowsSigningHook(platform: Platform, config?: WindowsSigningConfig, options?: WindowsSigningOptions) {
@@ -82,8 +61,8 @@ export function windowsSigningHook(platform: Platform, config?: WindowsSigningCo
       if (!statSync(absolute, { throwIfNoEntry: false })?.isFile())
         throw new ConfigError(`Signing PFX is not a file: ${absolute}`);
       if (process.platform !== "win32") {
-        const { signPfxWithJsign } = await import("./portable-authenticode");
-        return (path) => signPfxWithJsign(path, absolute, name, password, timestamp);
+        const { portablePfxSigner } = await import("./portable-authenticode");
+        return portablePfxSigner(absolute, name, password, timestamp);
       }
       const { localAuthenticodeSigner } = await import("./local-authenticode");
       return localAuthenticodeSigner({ provider: "pfx", file: absolute, password }, timestamp);

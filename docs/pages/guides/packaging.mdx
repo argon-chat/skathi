@@ -116,7 +116,14 @@ Windows uses the system Authenticode APIs. To sign Windows files with Azure or a
 
 #### PFX file
 
-Supply a PKCS#12 file containing the certificate and its private key. For a password-protected PFX, set `SK_SIGN_PFX_PASSWORD` in your release environment. For a PFX with an empty password, leave the variable unset.
+Supply a PKCS#12 file containing one private key with a currently valid certificate that allows code signing. Other certificates and keys may be present. For a password-protected PFX, set `SK_SIGN_PFX_PASSWORD` in your release environment. For a PFX with an empty password, leave the variable unset.
+
+On macOS and Linux, Skathi selects the signing identity with Java’s `keytool` from `JAVA_HOME/bin` or `PATH`. If macOS cannot find the Java runtime installed with Homebrew’s Jsign, point `JAVA_HOME` at its JDK.
+
+```sh
+jdk=$(brew deps jsign | grep -E '^openjdk(@[0-9]+)?$' | head -n 1)
+export JAVA_HOME="$(brew --prefix "$jdk")/libexec/openjdk.jdk/Contents/Home"
+```
 
 ```powershell
 sk package . --platform windows --sign pfx --pfx ..\release-keys\notes.pfx

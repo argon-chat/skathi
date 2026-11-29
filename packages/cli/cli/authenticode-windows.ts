@@ -3,6 +3,7 @@ import { X509Certificate } from "node:crypto";
 import { extname, join, resolve } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import type { WindowsSignJob } from "./authenticode";
+import { allowsCodeSigning, currentlyValid } from "./signing-certificate";
 
 const { path, key, timestampUrl } = workerData as WindowsSignJob;
 const system = join(process.env.SystemRoot ?? "C:\\Windows", "System32");
@@ -76,10 +77,9 @@ function blob(bytes: Uint8Array): bigint {
   return address(descriptor);
 }
 
-function codeSigningCertificate(context: bigint): boolean {
+function certificateAt(context: bigint): X509Certificate {
   const data = toBuffer(context, 0, 24);
-  const { keyUsage } = new X509Certificate(toBuffer(data.readBigUInt64LE(8), 0, data.readUInt32LE(16)));
-  return !keyUsage || keyUsage.includes("1.3.6.1.5.5.7.3.3") || keyUsage.includes("2.5.29.37.0");
+  return new X509Certificate(toBuffer(data.readBigUInt64LE(8), 0, data.readUInt32LE(16)));
 }
 
 const callback = key.provider === "remote" ? remoteCallback(key.response) : undefined;
@@ -102,13 +102,19 @@ try {
     if (!certStore) throw new Error("Windows could not open the PFX. Check the file and its password.");
     const CERT_FIND_HAS_PRIVATE_KEY = 21 << 16;
     let candidate = 0n;
+    let outsideValidity = false;
     try {
       while (
         (candidate = BigInt(
           crypto.symbols.CertFindCertificateInStore(certStore, 1, 0, CERT_FIND_HAS_PRIVATE_KEY, 0, candidate),
         ))
       ) {
-        if (!codeSigningCertificate(candidate)) continue;
+        const leaf = certificateAt(candidate);
+        if (!allowsCodeSigning(leaf)) continue;
+        if (!currentlyValid(leaf)) {
+          outsideValidity = true;
+          continue;
+        }
         if (cert)
           throw new Error("The PFX contains multiple code-signing keys. Supply a PFX with a single signing identity.");
         cert = BigInt(crypto.symbols.CertDuplicateCertificateContext(candidate));
@@ -116,6 +122,7 @@ try {
     } finally {
       if (candidate) crypto.symbols.CertFreeCertificateContext(candidate);
     }
+    if (!cert && outsideValidity) throw new Error("The PFX signing certificate is expired or not yet valid.");
     if (!cert) throw new Error("The PFX must contain a code-signing certificate and its private key.");
   } else {
     const location = key.storeLocation === "LocalMachine" ? 0x20000 : 0x10000;
@@ -136,7 +143,9 @@ try {
       ),
     );
     if (!cert) throw new Error(`No certificate with that thumbprint was found in ${key.storeLocation}\\My.`);
-    if (!codeSigningCertificate(cert)) throw new Error("The selected certificate does not allow code signing.");
+    const leaf = certificateAt(cert);
+    if (!allowsCodeSigning(leaf)) throw new Error("The selected certificate does not allow code signing.");
+    if (!currentlyValid(leaf)) throw new Error("The selected certificate is expired or not yet valid.");
   }
   const file = struct(24);
   file.writeBigUInt64LE(wide(resolve(path)), 8);

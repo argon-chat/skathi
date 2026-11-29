@@ -8,15 +8,20 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, extname, isAbsolute, join } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
 import { isPng } from "../icon";
+import { envName } from "../signing-files";
 import { AD_HOC, ICON_NAME } from "../macos-bundle";
 import type {
   Artifact,
@@ -57,7 +62,6 @@ export const DEFAULT_APPLICATIONS_POSITION: DmgPoint = { x: 480, y: 170 };
 
 const NOT_ON_MAC =
   "a .dmg is made with macOS's own tools (hdiutil, codesign, notarytool): run sk package for macOS on a Mac";
-const ENV_REF = /^env:([A-Za-z_][A-Za-z0-9_]*)$/;
 const COLOR = /^#[0-9a-fA-F]{6}$/;
 const FILE_NAME_UNSAFE = /[/\\:\x00-\x1f]/;
 
@@ -197,10 +201,7 @@ function parseNotarize(v: unknown): DmgNotarize | string {
   return shape;
 }
 
-/** A setting that must come from the environment: `"env:NAME"`. */
-export function envName(value: string): string | null {
-  return ENV_REF.exec(value)?.[1] ?? null;
-}
+export { envName } from "../signing-files";
 
 function signIdentity(ctx: PackageCheckContext, dmg: ResolvedDmg): string | null {
   if (dmg.sign === false) return null;
@@ -706,11 +707,12 @@ export function mountPointFrom(plist: string): string {
 }
 
 /** Bytes an HFS+ copy of `path` takes, in 4 KiB blocks plus one per entry for its catalog record. */
-export function diskUsage(path: string): number {
+export function diskUsage(path: string, include?: PackageContext["includePayloadFile"]): number {
+  if (include?.(path) === false) throw new Error(`Move the signing key out of the app before packaging: ${path}`);
   const st = lstatSync(path);
   const own = 4096 + Math.ceil(st.size / 4096) * 4096;
   if (!st.isDirectory()) return own;
-  return readdirSync(path).reduce((n, f) => n + diskUsage(join(path, f)), own);
+  return readdirSync(path).reduce((n, f) => n + diskUsage(join(path, f), include), own);
 }
 
 async function exec(cmd: string, args: string[]): Promise<{ code: number; out: string; err: string }> {
@@ -720,8 +722,8 @@ async function exec(cmd: string, args: string[]): Promise<{ code: number; out: s
   return { code, out, err };
 }
 
-async function run(cmd: string, args: string[]): Promise<string> {
-  const r = await exec(cmd, args);
+async function run(cmd: string, args: string[], execute = exec): Promise<string> {
+  const r = await execute(cmd, args);
   if (r.code !== 0) {
     const what = cmd === "xcrun" ? args.slice(0, 2).join(" ") : `${basename(cmd)} ${args[0] ?? ""}`;
     throw new Error(`${what} failed (exit ${r.code}):\n${(r.err.trim() || r.out.trim()).slice(0, 4000)}`);
@@ -729,10 +731,16 @@ async function run(cmd: string, args: string[]): Promise<string> {
   return r.out;
 }
 
-async function notarise(path: string, creds: NotaryCredentials, log: PackageContext["log"]): Promise<void> {
+export async function notarise(
+  path: string,
+  stapleTarget: string,
+  creds: NotaryCredentials,
+  log: PackageContext["log"],
+  execute = exec,
+): Promise<void> {
   log.info(`notarising ${basename(path)} (notarytool waits for Apple's answer, usually a few minutes)`);
   // notarytool exits non-zero for a rejected submission too, with its JSON still on stdout.
-  const submitted = await exec("xcrun", notarySubmitArgs(path, creds));
+  const submitted = await execute("xcrun", notarySubmitArgs(path, creds));
   if (submitted.code !== 0 && !submitted.out.trim().startsWith("{")) {
     throw new Error(
       `notarytool submit failed (exit ${submitted.code}):\n${submitted.err.trim() || submitted.out.trim()}`,
@@ -742,7 +750,7 @@ async function notarise(path: string, creds: NotaryCredentials, log: PackageCont
   if (result.status !== "Accepted") {
     let details = "";
     try {
-      details = await run("xcrun", ["notarytool", "log", result.id, ...notaryAuthArgs(creds)]);
+      details = await run("xcrun", ["notarytool", "log", result.id, ...notaryAuthArgs(creds)], execute);
     } catch (e) {
       details = (e as Error).message;
     }
@@ -750,8 +758,8 @@ async function notarise(path: string, creds: NotaryCredentials, log: PackageCont
       `notarisation of ${basename(path)} was ${result.status.toLowerCase()} (submission ${result.id}): ${result.message}\n${details.trim()}`,
     );
   }
-  await run("xcrun", ["stapler", "staple", path]);
-  log.info(`notarised and stapled ${basename(path)}`);
+  await run("xcrun", ["stapler", "staple", stapleTarget], execute);
+  log.info(`notarised and stapled ${basename(stapleTarget)}`);
 }
 
 async function detach(mount: string): Promise<void> {
@@ -774,24 +782,31 @@ async function write(ctx: PackageContext): Promise<Artifact[]> {
   if (!app || !existsSync(app)) throw new Error("sk build wrote no .app to put in the disk image");
   const dmg = resolved(ctx);
   const appName = basename(app);
+  const source = realpathSync(app);
+  const workRelative = relative(source, realpathSync(ctx.workDir));
+  if (!isAbsolute(workRelative) && workRelative !== ".." && !workRelative.startsWith(`..${sep}`))
+    throw new Error("Choose a package output directory outside the app bundle.");
+  const include = ctx.includePayloadFile;
+  const appBytes = diskUsage(source, include);
+  if (
+    dmg.background &&
+    include &&
+    [dmg.background, dmg.background.replace(/\.png$/i, "@2x.png")].some((path) => !include(path))
+  )
+    throw new Error("The configured disk image background is a signing key. Choose another image.");
   const work = join(ctx.workDir, "dmg");
   rmSync(work, { recursive: true, force: true });
   mkdirSync(work, { recursive: true });
 
   let creds: NotaryCredentials | null = null;
-  const keyFile = join(work, "AuthKey.p8");
+  const credentialsDir = dmg.notarize ? mkdtempSync(join(tmpdir(), "sk-notary-")) : null;
   try {
-    if (dmg.notarize) {
-      creds = notaryCredentials(dmg.notarize, process.env, keyFile);
-      const zip = join(work, `${appName}.zip`);
-      await run("ditto", ["-c", "-k", "--keepParent", app, zip]);
-      await notarise(zip, creds, ctx.log);
-      await run("xcrun", ["stapler", "staple", app]);
-    }
+    if (dmg.notarize && credentialsDir)
+      creds = notaryCredentials(dmg.notarize, process.env, join(credentialsDir, "AuthKey.p8"));
 
     const rw = join(work, "rw.dmg");
     const extra = (dmg.background ? statSync(dmg.background).size * 3 : 0) + (2 << 20);
-    const megabytes = Math.ceil(((diskUsage(app) + extra) * 1.1) / (1 << 20)) + 16;
+    const megabytes = Math.ceil(((appBytes + extra) * 1.1) / (1 << 20)) + 16;
     await run("hdiutil", hdiutilCreateArgs(rw, dmg.volumeName, megabytes));
     const mount = mountPointFrom(
       await run("hdiutil", [
@@ -807,7 +822,13 @@ async function write(ctx: PackageContext): Promise<Artifact[]> {
       ]),
     );
     try {
-      await run("ditto", [app, join(mount, appName)]);
+      const stagedApp = join(mount, appName);
+      await run("ditto", [app, stagedApp]);
+      if (creds) {
+        const zip = join(work, `${appName}.zip`);
+        await run("ditto", ["-c", "-k", "--keepParent", stagedApp, zip]);
+        await notarise(zip, stagedApp, creds, ctx.log);
+      }
       symlinkSync("/Applications", join(mount, "Applications"));
       let background: { alias: Uint8Array } | null = null;
       if (dmg.background) {
@@ -848,23 +869,25 @@ async function write(ctx: PackageContext): Promise<Artifact[]> {
 
     mkdirSync(ctx.outDir, { recursive: true });
     const out = join(ctx.outDir, `${dmg.fileName.replace("{arch}", ctx.arch)}.dmg`);
-    await run("hdiutil", hdiutilConvertArgs(rw, out, dmg.format));
+    const draft = join(ctx.workDir, basename(out));
+    await run("hdiutil", hdiutilConvertArgs(rw, draft, dmg.format));
     rmSync(rw, { force: true });
 
     let signed = false;
     const identity = signIdentity(ctx, dmg);
     if (ctx.sign) {
-      await ctx.sign(out, "dmg");
+      await ctx.sign(draft, "dmg");
       signed = true;
     } else if (identity) {
-      await run("codesign", ["--force", "--timestamp", "--sign", identity, out]);
+      await run("codesign", ["--force", "--timestamp", "--sign", identity, draft]);
       signed = true;
     }
-    if (creds) await notarise(out, creds, ctx.log);
+    if (creds) await notarise(draft, draft, creds, ctx.log);
+    renameSync(draft, out);
     ctx.log.info(`wrote ${out}`);
     return [{ path: out, kind: "installer", format: "dmg", signed }];
   } finally {
-    rmSync(keyFile, { force: true });
+    if (credentialsDir) rmSync(credentialsDir, { recursive: true, force: true });
   }
 }
 

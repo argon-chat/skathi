@@ -92,6 +92,17 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
+      - if: runner.os == 'Windows'
+        name: Authenticode signing with Azure, a PFX and the Windows certificate store
+        env:
+          SK_TEST_WINDOWS_CERT_STORE: "1"
+        run: |
+          openssl version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          bun test --timeout 30000 packages/cli/test/signing-certificate.test.ts packages/cli/test/azure-credentials.test.ts packages/cli/test/azure-key-vault.test.ts packages/cli/test/authenticode.test.ts packages/cli/test/local-authenticode.test.ts packages/cli/test/local-signing.test.ts
+      - if: runner.os == 'macOS'
+        name: Sign and verify a packaged disk image
+        run: bun test packages/cli/test/package-dmg.test.ts
       # The CLI's prepack builds the release CSS checker; this makes that a cache hit.
       - uses: ./.github/actions/css-checker
         with:

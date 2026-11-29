@@ -52,9 +52,26 @@ export function appPrograms(config: AppConfig, platform: Platform): string[] {
   return found;
 }
 
+export function appSidecars(config: AppConfig, platform: Platform, keepFile?: (path: string) => boolean) {
+  const programs = appPrograms(config, platform);
+  const files = [...appLibraries(config, platform), ...programs];
+  for (const file of files) {
+    if (keepFile && !keepFile(join(config.appRoot, file)))
+      throw new ConfigError(
+        `A signing key is declared as an application library or program: ${file}. Remove it from permissions.`,
+      );
+  }
+  return { files, programs };
+}
+
 /** Copies every `$APP` library and program into `dir` at its own path; returns the files written, relative to `dir`. */
-export function copyAppLibraries(config: AppConfig, dir: string, platform: Platform): string[] {
-  const files = [...appLibraries(config, platform), ...appPrograms(config, platform)];
+export function copyAppLibraries(
+  config: AppConfig,
+  dir: string,
+  platform: Platform,
+  keepFile?: (path: string) => boolean,
+): string[] {
+  const { files } = appSidecars(config, platform, keepFile);
   for (const file of files) {
     const target = join(dir, file);
     mkdirSync(dirname(target), { recursive: true });

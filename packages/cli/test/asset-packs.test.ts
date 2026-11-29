@@ -4,11 +4,13 @@
 
 import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { splitPacks, writeIcuPack } from "../cli/build-app";
 import { ConfigError, loadAppConfig } from "../cli/config";
+import { copyAppLibraries } from "../cli/ffi-libs";
+import { signingFileFilter, signingKeyPaths } from "../cli/signing-files";
 import { readPayload } from "../cli/payload";
 import { KIND, NAMES, PAGE } from "../cli/skpk";
 
@@ -54,6 +56,27 @@ describe("config", () => {
     }
   });
 });
+
+test.each(["windows", "macos", "linux"] as const)(
+  "%s rejects signing keys declared as $APP libraries and programs",
+  (platform) => {
+    for (const permission of ["ffi", "process"]) {
+      const name = permission === "ffi" ? "db.dll" : "tool.exe";
+      const at = app(`${platform}-${permission}-key`, {
+        windows: { sign: { provider: "pfx", file: "release.pfx" } },
+        permissions: { [permission]: [{ name: "sample", path: `$APP/${name}` }] },
+      });
+      writeFileSync(join(at, "release.pfx"), "test-only key");
+      linkSync(join(at, "release.pfx"), join(at, name));
+      const config = loadAppConfig(at, { platform });
+      const out = join(at, "out");
+      expect(() => copyAppLibraries(config, out, platform, signingFileFilter(signingKeyPaths(config)))).toThrow(
+        "signing key",
+      );
+      expect(existsSync(join(out, name))).toBe(false);
+    }
+  },
+);
 
 test('"permissions.ffi" keeps the path of the platform and refuses one that leaves the app', () => {
   const ffi = [

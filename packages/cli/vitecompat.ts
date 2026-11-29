@@ -1054,6 +1054,7 @@ export function inlineCssImports(
   warn: (m: string) => void,
   seen: Set<string> = new Set([resolve(from)]),
   assets?: Map<string, string>,
+  checkSource?: ((file: string) => void) | undefined,
 ): string {
   css = rebaseCssUrls(css, from, docRoot, assets);
   if (!css.includes("@import")) return css;
@@ -1078,7 +1079,8 @@ export function inlineCssImports(
       const abs = resolve(target);
       if (seen.has(abs)) return ""; // a cycle, or a second import of the same sheet: postcss-import skips it too
       seen.add(abs);
-      const inner = inlineCssImports(readFileSync(abs, "utf8"), abs, docRoot, warn, seen, assets);
+      checkSource?.(abs);
+      const inner = inlineCssImports(readFileSync(abs, "utf8"), abs, docRoot, warn, seen, assets, checkSource);
       const m = media.trim();
       return m && !/^(layer|supports)\b/.test(m) ? `@media ${m} {\n${inner}\n}` : inner;
     },
@@ -1112,7 +1114,8 @@ function attrsOf(tag: string): Record<string, string> {
 }
 
 /** What a Vite app's `index.html` contributes; the rest is named in `advisories`. */
-export function liftIndexHtml(htmlPath: string, docRoot: string): LiftedHtml {
+export function liftIndexHtml(htmlPath: string, docRoot: string, checkSource?: (file: string) => void): LiftedHtml {
+  checkSource?.(htmlPath);
   const raw = readFileSync(htmlPath, "utf8");
   const html = raw.replace(/<!--[\s\S]*?-->/g, (c) => " ".repeat(c.length));
   const out: LiftedHtml = { headCss: [], bodyCss: [], scripts: [], rootClasses: [], rootAttrs: {}, advisories: [] };
@@ -1164,6 +1167,7 @@ export function liftIndexHtml(htmlPath: string, docRoot: string): LiftedHtml {
         out.advisories.push(`${label(at)}: <link rel=stylesheet href=${J(href)}> names no file — skipped`);
         continue;
       }
+      checkSource?.(abs);
       const text = readFileSync(abs, "utf8");
       sink.push({ text: a.media ? `@media ${a.media} {\n${text}\n}` : text, from: abs });
     } else {

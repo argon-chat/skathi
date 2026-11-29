@@ -511,6 +511,8 @@ async function write(ctx: PackageContext): Promise<Artifact[]> {
   const payload = payloadFiles(ctx.buildDir).filter(
     (file) => ctx.includePayloadFile?.(join(ctx.buildDir, file)) ?? true,
   );
+  if (ctx.includePayloadFile?.(ctx.exe) === false)
+    throw new Error(`The selected executable is a signing key: ${ctx.exe}`);
   const clash = payload.find(reservedPath);
   if (clash)
     throw new Error(
@@ -580,9 +582,7 @@ async function write(ctx: PackageContext): Promise<Artifact[]> {
     renameSync(draft, out);
     signed = true;
   } else {
-    ctx.log.warn(
-      `${fileName} is unsigned. Use sk sign for Azure Key Vault or signtool for a local certificate matching the Publisher above.`,
-    );
+    ctx.log.warn(`${fileName} is unsigned. Use sk sign with a certificate matching the Publisher above.`);
   }
   const artifacts: Artifact[] = [{ path: out, kind: "installer", format: "msix", signed }];
   const feedFile = `${o.identityName}.appinstaller`;

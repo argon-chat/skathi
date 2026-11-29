@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -49,6 +50,63 @@ function linkPackages(app: string, ...names: string[]): void {
     symlinkSync(installed, link, "junction");
   }
 }
+
+test.each([
+  ["Bun inline import", false, 'import data from "./linked.dat?inline"; globalThis.data = data;'],
+  ["Vite emitted import", true, 'import data from "./linked.dat?url&no-inline"; globalThis.data = data;'],
+  ["Vite inline glob", true, 'globalThis.data = import.meta.glob("./*.dat", { eager: true, query: "?inline" });'],
+  ["Vite asset URL", true, 'globalThis.data = new URL("./linked.dat?inline", import.meta.url);'],
+  ["Vite automatic asset URL", true, 'globalThis.data = new URL("./linked.dat", import.meta.url);'],
+  ["Vite CSS URL", true, 'import "./style.css";'],
+] as const)(
+  "%s rejects an imported signing key before writing the bundle",
+  (_, vite, entry) => {
+    const app = appWith({
+      "sk.config.json": JSON.stringify({ windows: { sign: { provider: "pfx", file: "release.pfx" } } }),
+      "release.pfx": "fixture key bytes",
+      "src/main.ts": entry,
+      "src/style.css": '.sample { background-image: url("./linked.dat?inline"); }',
+      ...(vite ? { "vite.config.mjs": "export default {};" } : {}),
+    });
+    linkSync(join(app, "release.pfx"), join(app, "src", "linked.dat"));
+    const out = join(app, "out");
+    const result = run("build", app, "--out", out, "--payload-only", "--no-sign");
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr.toString()).toContain("A signing key is imported");
+    expect(existsSync(join(out, ".sk", "app.prod.js"))).toBe(false);
+    expect(existsSync(join(out, ".sk", "app.skpk"))).toBe(false);
+  },
+  30_000,
+);
+
+test("CLI PFX overrides and file-backed notary keys are excluded from imports", () => {
+  const app = appWith({
+    "sk.config.json": "{}",
+    "src/main.ts": 'import key from "./release.dat?raw"; globalThis.key = key;',
+    "src/release.dat": "private test fixture",
+  });
+  const args = ["build", app, "--payload-only", "--platform", "windows"];
+  const key = join(app, "src", "release.dat");
+  const pfx = run(...args, "--pfx", key);
+  expect(pfx.exitCode).not.toBe(0);
+  expect(pfx.stderr.toString()).toContain("A signing key is imported");
+
+  writeFileSync(join(app, "vite.config.mjs"), "export default {};");
+  writeFileSync(
+    join(app, "sk.config.json"),
+    JSON.stringify({
+      package: { macos: { dmg: { notarize: { apiKey: "env:SK_TEST_NOTARY_FILE" } } } },
+    }),
+  );
+  const notary = Bun.spawnSync([process.execPath, cli, ...args, "--no-sign"], {
+    cwd: scratch,
+    env: { ...process.env, SK_TEST_NOTARY_FILE: key },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(notary.exitCode).not.toBe(0);
+  expect(notary.stderr.toString()).toContain("A signing key is imported");
+}, 30_000);
 
 test("sk build uses the target app's Vite config, Vue plugin and assets in the native payload", () => {
   const app = appWith({

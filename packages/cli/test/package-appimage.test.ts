@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import type { AppConfig } from "../cli/config";
+import { signingFileFilter } from "../cli/signing-files";
 import { appImageName, checkRuntime, distributionsFor, format, glibcFloor } from "../cli/package/appimage";
 import { desktopEntry } from "../cli/package/freedesktop";
 import { dir, put, SQUASHFS_MAGIC, writeSquashfs, type Compression } from "../cli/package/squashfs";
@@ -334,8 +335,14 @@ describe("format", () => {
     writeFileSync(join(build, "icu.skpk"), noise(5000, 3));
     writeFileSync(join(build, "lib", "libsqlite3.so"), fakeElf([], false));
     writeFileSync(join(build, ".hidden"), "no");
+    const key = join(build, "lib", "signer.pfx");
+    writeFileSync(key, "test fixture");
     const runtimePath = join(root, "runtime-x86_64");
     const runtime = fakeRuntime();
+    for (const name of [".sha256_sig", ".sig_key"]) {
+      const section = checkRuntime(runtime).sections.get(name)!;
+      runtime.fill(0xab, section.offset, section.offset + section.size);
+    }
     writeFileSync(runtimePath, runtime);
 
     const update = "gh-releases-zsync|example|notes|latest|My_Notes-*-x86_64.AppImage.zsync";
@@ -362,6 +369,7 @@ describe("format", () => {
       log: { info: (l) => lines.push(l), warn: (l) => lines.push(l) },
       icon: (size) => (size <= 256 ? icon : null),
       sign: null,
+      includePayloadFile: signingFileFilter([key]),
     };
     expect(format.validate(ctx)).toEqual([]);
     const artifacts = await format.write(ctx);
@@ -372,6 +380,10 @@ describe("format", () => {
     const image = new Uint8Array(readFileSync(path));
     const { end, sections } = checkRuntime(runtime);
     const upd = sections.get(".upd_info")!;
+    for (const name of [".sha256_sig", ".sig_key"]) {
+      const section = sections.get(name)!;
+      expect(image.subarray(section.offset, section.offset + section.size).every((byte) => byte === 0)).toBe(true);
+    }
     expect(image.subarray(0, upd.offset)).toEqual(runtime.subarray(0, upd.offset));
     expect(new TextDecoder().decode(image.subarray(upd.offset, upd.offset + update.length))).toBe(update);
     expect(image[upd.offset + update.length]).toBe(0);
@@ -386,6 +398,7 @@ describe("format", () => {
     expect(fileAt(appDir, "usr/lib/Notes/icu.skpk").mode).toBe(0o644);
     expect(fileAt(appDir, "usr/lib/Notes/lib/libsqlite3.so").mode).toBe(0o755);
     expect(() => at(appDir, "usr/lib/Notes/.hidden")).toThrow();
+    expect(() => at(appDir, "usr/lib/Notes/lib/signer.pfx")).toThrow();
     expect(at(appDir, ".DirIcon")).toEqual({ type: "symlink", target: "com.example.notes.png" });
     expect(fileAt(appDir, "com.example.notes.png").bytes).toEqual(icon);
     expect(fileAt(appDir, "usr/share/icons/hicolor/256x256/apps/com.example.notes.png").bytes).toEqual(icon);
@@ -400,5 +413,14 @@ describe("format", () => {
     expect(
       new TextDecoder().decode(fileAt(appDir, "usr/share/metainfo/com.example.notes.metainfo.xml").bytes),
     ).toContain('<launchable type="desktop-id">com.example.notes.desktop</launchable>');
+    const failed = format.write({
+      ...ctx,
+      sign: async (draft) => {
+        writeFileSync(draft, "incomplete signature");
+        throw new Error("signer unavailable");
+      },
+    });
+    await expect(failed).rejects.toThrow("signer unavailable");
+    expect(new Uint8Array(readFileSync(path))).toEqual(image);
   });
 });

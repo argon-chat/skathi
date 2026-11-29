@@ -26,6 +26,7 @@ import type { BuildStyles, ModuleGraph } from "./check/graph";
 import { pruneVendorPrefixes } from "./css-prefixes";
 import { SVELTE_SOURCE, compileSvelte, SvelteRendererError } from "./svelte";
 import { nativeSvelteRenderer, viteConfigFile } from "./cli/config";
+import { signingSourceGuard } from "./cli/signing-files";
 import { protectHapticPatterns } from "./haptic-patterns";
 import { importsNumeric, NumericLowering } from "./numeric";
 import {
@@ -75,10 +76,12 @@ let aotInputsDir: string | undefined;
 let graphOut: string | undefined;
 let minify = true;
 const positional: string[] = [];
+const signingFiles: string[] = [];
 for (let i = 0; i < argv.length; i++) {
   const arg = argv[i]!;
   const flag = arg.split("=", 1)[0];
   if (arg === "--no-minify") minify = false;
+  else if (arg.startsWith("--exclude-signing-file=")) signingFiles.push(resolve(arg.slice(arg.indexOf("=") + 1)));
   else if (flag === "--config" || flag === "--app-root" || flag === "--aot-inputs" || flag === "--graph") {
     const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : argv[++i];
     if (!value?.trim() || value.startsWith("--")) throw new Error(`${flag} needs a path`);
@@ -123,6 +126,8 @@ function readSkConfig(): Record<string, unknown> {
 }
 const SK_CONFIG = readSkConfig();
 const NATIVE_SVELTE = nativeSvelteRenderer(SK_CONFIG.svelte);
+const signingGuard = signingSourceGuard(signingFiles);
+const checkSource = signingGuard?.checkSource;
 
 function windowConfig(): string {
   const cfg = SK_CONFIG;
@@ -256,7 +261,7 @@ function writeAtomic(path: string, text: string) {
 }
 
 const INDEX_HTML = join(SK_CONFIG_DIR, "index.html");
-const LIFTED: LiftedHtml | null = existsSync(INDEX_HTML) ? liftIndexHtml(INDEX_HTML, SK_CONFIG_DIR) : null;
+const LIFTED: LiftedHtml | null = existsSync(INDEX_HTML) ? liftIndexHtml(INDEX_HTML, SK_CONFIG_DIR, checkSource) : null;
 const HTML_PRELUDE =
   LIFTED &&
   (LIFTED.scripts.length ||
@@ -303,7 +308,7 @@ function inlinePage(piece: CssPiece): boolean {
 
 async function viteCss(text: string, from: string, label: string): Promise<string> {
   const seen = new Set([resolve(from)]);
-  let css = inlineCssImports(text, from, SK_CONFIG_DIR, advise, seen, ASSETS);
+  let css = inlineCssImports(text, from, SK_CONFIG_DIR, advise, seen, ASSETS, checkSource);
   noteStyles(seen);
   if (TW_CONFIG && needsTailwindPass(css)) {
     try {
@@ -490,6 +495,7 @@ const GRAPH_LOADED = new Set<string>();
 const RENDERER_ERRORS: ModuleGraph["errors"] = [];
 const SHAPE_NOTES = new Map<string, number>();
 const SHAPES = {
+  inlined: checkSource,
   sourceLoaded:
     AOT_INPUTS || graphOut
       ? (file: string, source: string, transformed: string) => {
@@ -529,6 +535,20 @@ const numericPlugin = {
     });
   },
 };
+
+const sourceGuard = checkSource
+  ? [
+      {
+        name: "sk-signing-files",
+        setup(build: Bun.PluginBuilder) {
+          build.onLoad({ filter: /.*/ }, ({ path }) => {
+            checkSource(path);
+            return undefined;
+          });
+        },
+      },
+    ]
+  : [];
 
 const vuePlugin = {
   name: "vue-sfc-prod",
@@ -650,7 +670,7 @@ async function writeGraph(out: string) {
     format: "esm",
     target: "browser",
     define: DEFINES,
-    plugins: [viteShapesPlugin(SHAPES), vuePlugin, entryPlugin],
+    plugins: [...sourceGuard, viteShapesPlugin(SHAPES), vuePlugin, entryPlugin],
     conditions: PROD_CONDITIONS,
     minify: minify ? { whitespace: true, identifiers: true, syntax: true } : false,
     sourcemap: "external",
@@ -737,7 +757,7 @@ async function build() {
     metafile: true,
     target: "browser",
     define: DEFINES,
-    plugins: [numericPlugin, viteShapesPlugin(SHAPES), vuePlugin, entryPlugin],
+    plugins: [...sourceGuard, numericPlugin, viteShapesPlugin(SHAPES), vuePlugin, entryPlugin],
     conditions: PROD_CONDITIONS,
     minify: minify ? { whitespace: true, identifiers: true, syntax: true } : false,
     sourcemap: "none",
@@ -747,7 +767,7 @@ async function build() {
     throw new Error("prod build failed");
   }
   checkAppModules(result.metafile!.inputs);
-  await bundleWorklets(SHAPES);
+  await bundleWorklets(SHAPES, checkSource);
   const body = tagModuleNamespaces(await result.outputs[0]!.text()).code;
 
   if (/\b__DEV__\b/.test(body)) {
@@ -859,6 +879,7 @@ async function run(): Promise<void> {
     entry: ENTRY_ABS,
     outFile: OUT_FILE,
     configFile,
+    signingGuard,
     skConfig: SK_CONFIG,
     aliases: buildAliases(),
     defines: DEFINES,

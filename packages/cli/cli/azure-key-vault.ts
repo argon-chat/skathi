@@ -1,6 +1,7 @@
 import { X509Certificate } from "node:crypto";
 import type { AzureCredentials } from "./azure-credentials";
 import { ConfigError } from "./config";
+import { allowsCodeSigning, currentlyValid } from "./signing-certificate";
 
 const clouds = [
   { suffix: "vault.azure.net", authority: "login.microsoftonline.com" },
@@ -107,6 +108,8 @@ export function openAzureVault(credentials: AzureCredentials, request: HttpReque
     }
     if (cert.publicKey.asymmetricKeyType !== "rsa")
       throw new ConfigError("Azure signing requires an RSA code-signing certificate.");
+    if (!allowsCodeSigning(cert)) throw new ConfigError("The Azure signing certificate does not allow code signing.");
+    if (!currentlyValid(cert)) throw new ConfigError("The Azure signing certificate is expired or not yet valid.");
     const signUrl = `${key.origin}${key.pathname}/sign?api-version=${apiVersion}`;
     return {
       certificate: cert.raw,

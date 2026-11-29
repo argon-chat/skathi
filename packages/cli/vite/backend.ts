@@ -7,6 +7,7 @@ import { FRAMEWORK_FILE } from "../check/frameworks";
 import type { BuildStyles, ModuleGraph } from "../check/graph";
 import { collectAssets } from "../cli/assets";
 import { nativeSvelteRenderer } from "../cli/config";
+import type { SigningSourceGuard } from "../cli/signing-files";
 import { pruneVendorPrefixes } from "../css-prefixes";
 import { declaresDependency, packageDir, RUNTIME_SRC_DIR } from "../runtime-path";
 import {
@@ -32,6 +33,7 @@ export interface NativeViteBuildOptions {
   graphOut?: string | undefined;
   aotInputs?: AotInputs | undefined;
   finishScript: (code: string) => string;
+  signingGuard?: SigningSourceGuard | undefined;
   finishAot?: (code: string, defines: Record<string, string>) => void;
 }
 
@@ -130,9 +132,10 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
   const plugins = await nativeVitePlugins(
     { appRoot, aliases: options.aliases, nativeSvelte: nativeSvelteRenderer(options.skConfig.svelte) },
     user.plugins,
+    options.signingGuard,
   );
   const htmlPath = join(appRoot, "index.html");
-  const page = existsSync(htmlPath) ? liftIndexHtml(htmlPath, appRoot) : undefined;
+  const page = existsSync(htmlPath) ? liftIndexHtml(htmlPath, appRoot, options.signingGuard?.checkSource) : undefined;
   for (const warning of page?.advisories ?? []) console.log(`[prod] advisory: ${warning}`);
   const styles = new Set<string>();
   const htmlSheets = new Map<string, CssPiece>();

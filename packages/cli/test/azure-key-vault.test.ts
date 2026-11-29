@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test";
 import { X509Certificate } from "node:crypto";
-import { rootCertificates } from "node:tls";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { openAzureVault } from "../cli/azure-key-vault";
 import { windowsSigningHook } from "../cli/azure-sign";
+import { signingFixture } from "./authenticode-fixture";
 
 const credentials = {
   kvu: "https://release.vault.azure.net",
@@ -13,9 +16,7 @@ const credentials = {
 };
 
 test("one scoped token signs SHA-256 digests with the certificate's versioned key", async () => {
-  const cert = rootCertificates
-    .map((pem) => new X509Certificate(pem))
-    .find((c) => c.publicKey.asymmetricKeyType === "rsa")!;
+  const cert = new X509Certificate(readFileSync(new URL("./fixtures/azure-signer.pem", import.meta.url)));
   const digest = Buffer.alloc(32, 0xfa);
   const key = `${credentials.kvu}/keys/signing-key/version`;
   const calls: string[] = [];
@@ -47,6 +48,34 @@ test("one scoped token signs SHA-256 digests with the certificate's versioned ke
     `${key}/sign?api-version=7.4`,
     `${key}/sign?api-version=7.4`,
   ]);
+});
+
+test.each([
+  ["vault.usgovcloudapi.net", "login.microsoftonline.us"],
+  ["vault.azure.cn", "login.chinacloudapi.cn"],
+])("Azure signing uses the %s authority and resource scope", async (suffix, authority) => {
+  const vault = openAzureVault({ ...credentials, kvu: `https://release.${suffix}` }, async (url, init) => {
+    expect(url).toBe(`https://${authority}/tenant/oauth2/v2.0/token`);
+    expect((init.body as URLSearchParams).get("scope")).toBe(`https://${suffix}/.default`);
+    return Response.json({ access_token: "test", expires_in: 3600 });
+  });
+  expect(await vault.accessToken()).toBe("test");
+});
+
+test.skipIf(!Bun.which("openssl"))("a timestamp-only certificate cannot be used to sign through Azure", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sk-azure-eku-"));
+  try {
+    signingFixture(dir);
+    const cert = new X509Certificate(readFileSync(join(dir, "tsa.pem")));
+    const vault = openAzureVault(credentials, async (url) =>
+      url.includes("/certificates/")
+        ? Response.json({ kid: `${credentials.kvu}/keys/signing-key/version`, cer: cert.raw.toString("base64") })
+        : Response.json({ access_token: "test", expires_in: 3600 }),
+    );
+    await expect(vault.certificateSigner()).rejects.toThrow("does not allow code signing");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a foreign key URL is rejected before sending it a token", async () => {

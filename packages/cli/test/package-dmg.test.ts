@@ -2,18 +2,23 @@
 // validation and the notarytool commands. hdiutil and notarytool themselves only run on a Mac.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadAppConfig } from "../cli/config";
 import { encodePng } from "../cli/icon";
 import { parsePackageConfig } from "../cli/package/config";
+import { signingFileFilter } from "../cli/signing-files";
 import {
   aliasRecord,
   bplist,
+  diskUsage,
   dsStore,
+  format,
   layoutRecords,
   mountPointFrom,
+  notarise,
   notaryCredentials,
   notarySubmitArgs,
   parseNotaryResult,
@@ -351,6 +356,44 @@ describe("validate", () => {
 });
 
 describe("notarytool", () => {
+  test("submits the ZIP and staples the accepted ticket to the packaged app", async () => {
+    const calls: string[][] = [];
+    await notarise(
+      "upload.zip",
+      "mounted/Notes.app",
+      { keychainProfile: "notary", keychain: null },
+      { info() {}, warn() {} },
+      async (cmd, args) => {
+        calls.push([cmd, ...args]);
+        return { code: 0, out: JSON.stringify({ id: "submission", status: "Accepted" }), err: "" };
+      },
+    );
+    expect(calls).toEqual([
+      [
+        "xcrun",
+        "notarytool",
+        "submit",
+        "upload.zip",
+        "--keychain-profile",
+        "notary",
+        "--wait",
+        "--output-format",
+        "json",
+      ],
+      ["xcrun", "stapler", "staple", "mounted/Notes.app"],
+    ]);
+  });
+
+  test("rejects a configured signing key in a prebuilt bundle before making the upload", () => {
+    const root = mkdtempSync(join(dir, "prebuilt-"));
+    const bundle = join(root, "Notes.app");
+    const resources = join(bundle, "Contents", "Resources");
+    mkdirSync(resources, { recursive: true });
+    const key = join(root, "fixture.p8");
+    writeFileSync(key, "test fixture");
+    linkSync(key, join(resources, "data.bin"));
+    expect(() => diskUsage(bundle, signingFileFilter([key]))).toThrow("signing key");
+  });
   const api = { apiKey: "env:ASC_KEY", apiKeyId: "env:ASC_KEY_ID", apiIssuer: "issuer-uuid" };
 
   test("an API key's PEM text goes to a 0600 file, never onto the command line", () => {
@@ -417,6 +460,38 @@ describe("notarytool", () => {
 });
 
 describe("hdiutil", () => {
+  test.skipIf(process.platform !== "darwin")(
+    "publishes a DMG after signing the staged image",
+    async () => {
+      const { ctx } = checkContext({});
+      const appBundle = join(ctx.appRoot, "Notes.app");
+      const macosDir = join(appBundle, "Contents", "MacOS");
+      mkdirSync(macosDir, { recursive: true });
+      writeFileSync(join(macosDir, "Notes"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      const outDir = join(ctx.appRoot, "out");
+      const workDir = join(outDir, "work");
+      mkdirSync(workDir, { recursive: true });
+      const [artifact] = await format.write({
+        ...ctx,
+        arch: process.arch,
+        buildDir: ctx.appRoot,
+        exe: join(macosDir, "Notes"),
+        appBundle,
+        outDir,
+        workDir,
+        icon: () => null,
+        log: { info() {}, warn() {} },
+        sign: async (draft) => {
+          expect(draft.startsWith(workDir + "/")).toBe(true);
+          execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", draft]);
+        },
+      });
+      expect(artifact?.signed).toBe(true);
+      execFileSync("/usr/bin/codesign", ["--verify", "--strict", artifact!.path]);
+    },
+    90_000,
+  );
+
   test("the mount point from attach -plist, with XML escapes", () => {
     const plist =
       "<plist><dict><key>system-entities</key><array><dict><key>content-hint</key><string>GUID_partition_scheme</string></dict>" +
