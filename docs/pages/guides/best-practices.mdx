@@ -241,7 +241,7 @@ Some browser behaviors have nothing to act on in a desktop app. Skathi keeps the
 
 ## Read and write files in the right size
 
-[`skathi:fs`](/std/fs/) works on whole files: `fs.readBytes()` and `fs.readText()` hold the file in memory, and refuse one over 1 GiB. Keep the files the app reads at start small (split a log by day rather than growing one file), check `fs.stat()` before reading a file whose size the app does not control, and do not read a file again on every frame or keystroke: keep what you read.
+`fs.readBytes()` and `fs.readText()` of [`skathi:fs`](/std/fs/) hold the whole file in memory, and refuse one over 1 GiB. Read a file whose size the app does not control (a log, a download, something the user picked) with [`fs.readable()`](/std/fs-readable/), which takes the same memory for any size, and write a large one with [`fs.writable()`](/std/fs-writable/); `readable(a).pipeTo(writable(b))` copies without holding either. To hand a file to `fetch`, `FormData` or a decoder, give it [`fs.file()`](/std/fs-file/) rather than its bytes. Keep the files the app reads at start small (split a log by day rather than growing one file), and do not read a file again on every frame or keystroke: keep what you read.
 
 Save settings, documents and anything the app reads back at start with `fs.write(path, data, { atomic: true })`. A plain write cuts the file and writes it again, so a crash or a full disk in between leaves it short; an atomic write leaves the old file whole until the new one is on disk. Use `fs.append()` for a log, not a read and a write of the whole file.
 

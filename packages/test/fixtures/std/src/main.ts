@@ -7,7 +7,7 @@ import { Runtime, runtime } from "skathi:runtime";
 import { TOML } from "skathi:toml";
 import { binary, encoding } from "./bytes";
 import { time, units } from "./clock";
-import { files } from "./files";
+import { fileStreams, files } from "./files";
 import { EXPECTED, gpu } from "./gpu";
 import { image } from "./image";
 import { memory, memoryWorkers } from "./memory";
@@ -146,6 +146,13 @@ Object.assign(globalThis, {
       void files().then(
         (result) => (this.filesResult = JSON.stringify({ result })),
         (error: unknown) => (this.filesResult = JSON.stringify({ failed: String(error) })),
+      );
+    },
+    fileStreamsResult: null as string | null,
+    startFileStreams(big: string, size: number, outside: string) {
+      void fileStreams(big, size, outside).then(
+        (result) => (this.fileStreamsResult = JSON.stringify({ result })),
+        (error: unknown) => (this.fileStreamsResult = JSON.stringify({ failed: String(error) })),
       );
     },
     floodResult: null as string | null,

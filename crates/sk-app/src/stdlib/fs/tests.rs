@@ -1,10 +1,16 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use sk_runtime::redjs::webapi::blob::{DiskFile, Range, Source as BlobSource};
 
 use super::access::{Check, Grants, Resolved};
 use super::dirs::Layout;
 use super::error::{Access, Failure};
+use super::handle::{self, Mode};
+use super::live::Lane;
 use super::ops::{self, Payload, WriteOptions};
+use super::stream::{Sink, SinkMode, Source, Walk, WriteShared};
+use crate::stdlib::text::Glob;
 
 struct Scratch(PathBuf);
 
@@ -732,4 +738,554 @@ fn text_loses_its_bom_and_a_bad_byte_is_fatal_only_when_asked() {
         ops::decode(b"\xEF\xBB\xBFok", encoding_rs::UTF_8, true).unwrap(),
         "ok"
     );
+}
+
+fn drain(source: &mut Source, c: &Check) -> Result<Vec<u8>, Failure> {
+    source.open(c)?;
+    let stop = AtomicBool::new(false);
+    let mut out = Vec::new();
+    while let Some(chunk) = source.next(&stop)? {
+        assert!(!chunk.is_empty());
+        out.extend(chunk);
+    }
+    Ok(out)
+}
+
+#[test]
+fn a_readable_source_reads_the_range_asked_for() {
+    let s = Scratch::new("source");
+    let dir = s.dir("dir");
+    let bytes: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(dir.join("f"), &bytes).unwrap();
+    let g = grants(&[&dir], &[]);
+    let c = check(&g);
+    let whole = drain(&mut Source::new(dir.join("f"), 0, None, 4096), &c).unwrap();
+    assert!(whole == bytes);
+    let part = drain(
+        &mut Source::new(dir.join("f"), 1000, Some(70_001), 65_536),
+        &c,
+    )
+    .unwrap();
+    assert!(part == bytes[1000..70_001]);
+    let past = drain(&mut Source::new(dir.join("f"), 400_000, None, 4096), &c).unwrap();
+    assert!(past.is_empty());
+}
+
+#[test]
+fn a_readable_source_is_refused_outside_and_missing_where_nothing_is() {
+    let s = Scratch::new("sourcerefused");
+    let allowed = s.dir("allowed");
+    let outside = s.dir("outside");
+    std::fs::write(outside.join("f"), b"secret").unwrap();
+    let g = grants(&[&allowed], &[]);
+    let c = check(&g);
+    assert_eq!(
+        code(drain(
+            &mut Source::new(outside.join("f"), 0, None, 4096),
+            &c
+        )),
+        FORBIDDEN
+    );
+    assert_eq!(
+        code(drain(
+            &mut Source::new(allowed.join("f"), 0, None, 4096),
+            &c
+        )),
+        Some("ENOENT")
+    );
+}
+
+fn sink(path: &Path, append: bool, atomic: bool, exclusive: bool) -> Sink {
+    Sink::new(
+        path.to_path_buf(),
+        SinkMode {
+            append,
+            atomic,
+            exclusive,
+        },
+    )
+}
+
+fn bytes(b: &[u8]) -> Payload {
+    Payload::Bytes(b.to_vec())
+}
+
+fn put(w: &mut Sink, b: &[u8]) -> Result<(), Failure> {
+    w.write(bytes(b), &AtomicBool::new(false))
+}
+
+fn disk_file(path: &Path) -> Payload {
+    let size = std::fs::metadata(path).unwrap().len();
+    Payload::Blob(Range {
+        source: BlobSource::Disk(std::sync::Arc::new(DiskFile {
+            path: path.to_path_buf(),
+            size,
+            mtime: std::fs::metadata(path).unwrap().modified().ok(),
+        })),
+        offset: 0,
+        len: size,
+    })
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_refused_sink_makes_nothing() {
+    let s = Scratch::new("sinkrefused");
+    let readable = s.dir("readable");
+    let outside = s.dir("outside");
+    let g = grants(&[&readable], &[]);
+    let c = check(&g);
+    for path in [outside.join("f"), readable.join("f")] {
+        for atomic in [false, true] {
+            assert_eq!(code(sink(&path, false, atomic, false).open(&c)), FORBIDDEN);
+        }
+    }
+    assert!(names(&outside).is_empty());
+    assert!(names(&readable).is_empty());
+}
+
+#[test]
+fn an_atomic_sink_keeps_the_old_file_until_close_and_nothing_after_abort() {
+    let s = Scratch::new("sinkatomic");
+    let dir = s.dir("dir");
+    let file = dir.join("settings.json");
+    std::fs::write(&file, b"old").unwrap();
+    let g = grants(&[], &[&dir]);
+    let c = check(&g);
+    let mut w = sink(&file, false, true, false);
+    w.open(&c).unwrap();
+    put(&mut w, b"new ").unwrap();
+    put(&mut w, b"content").unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"old");
+    w.close().unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"new content");
+    let mut w = sink(&file, false, true, false);
+    w.open(&c).unwrap();
+    put(&mut w, b"half").unwrap();
+    w.abort();
+    assert_eq!(std::fs::read(&file).unwrap(), b"new content");
+    assert_eq!(names(&dir), ["settings.json"]);
+    let fresh = dir.join("fresh.json");
+    let mut w = sink(&fresh, false, true, false);
+    w.open(&c).unwrap();
+    put(&mut w, b"x").unwrap();
+    w.abort();
+    assert_eq!(names(&dir), ["settings.json"]);
+}
+
+#[test]
+fn a_plain_sink_takes_back_what_it_made_on_abort_but_not_what_it_appended() {
+    let s = Scratch::new("sinkabort");
+    let dir = s.dir("dir");
+    let g = grants(&[], &[&dir]);
+    let c = check(&g);
+    let made = dir.join("made");
+    let mut w = sink(&made, false, false, false);
+    w.open(&c).unwrap();
+    put(&mut w, b"x").unwrap();
+    w.abort();
+    assert!(!made.exists());
+    let log = dir.join("log");
+    std::fs::write(&log, b"kept\n").unwrap();
+    let mut w = sink(&log, true, false, false);
+    w.open(&c).unwrap();
+    put(&mut w, b"added\n").unwrap();
+    w.abort();
+    assert_eq!(std::fs::read(&log).unwrap(), b"kept\nadded\n");
+    std::fs::write(&log, b"kept\n").unwrap();
+    let mut w = sink(&log, false, false, true);
+    assert_eq!(code(w.open(&c)), Some("EEXIST"));
+    let mut w = sink(&log, false, false, false);
+    w.open(&c).unwrap();
+    assert_eq!(
+        std::fs::read(&log).unwrap(),
+        b"kept\n",
+        "cut at the first write"
+    );
+    w.close().unwrap();
+    assert!(std::fs::read(&log).unwrap().is_empty());
+}
+
+#[test]
+fn a_write_does_not_empty_the_file_it_reads_from() {
+    let s = Scratch::new("ownsource");
+    let dir = s.dir("dir");
+    let file = dir.join("f");
+    std::fs::write(&file, b"keep").unwrap();
+    let g = grants(&[], &[&dir]);
+    let c = check(&g);
+    let mut reader = Source::new(file.clone(), 0, None, 2);
+    reader.open(&c).unwrap();
+    assert_eq!(
+        reader.next(&AtomicBool::new(false)).unwrap().unwrap(),
+        b"ke"
+    );
+    let mut w = sink(&file, false, false, false);
+    w.open(&c).unwrap();
+    assert_eq!(code(put(&mut w, b"x")), Some("EINVAL"));
+    assert_eq!(std::fs::read(&file).unwrap(), b"keep");
+    drop(reader);
+    let mut w = sink(&file, false, false, false);
+    w.open(&c).unwrap();
+    put(&mut w, b"x").unwrap();
+    w.close().unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"x");
+
+    std::fs::write(&file, b"keep").unwrap();
+    let wrote = ops::write(&c, &file, disk_file(&file), WriteOptions::default());
+    assert_eq!(code(wrote), Some("EINVAL"));
+    assert_eq!(std::fs::read(&file).unwrap(), b"keep");
+
+    let mut w = sink(&file, false, false, false);
+    w.open(&c).unwrap();
+    let wrote = w.write(disk_file(&file), &AtomicBool::new(false));
+    assert_eq!(code(wrote), Some("EINVAL"));
+    w.abort();
+    assert_eq!(std::fs::read(&file).unwrap(), b"keep");
+}
+
+#[test]
+fn a_write_after_a_failed_one_is_not_made() {
+    let s = Scratch::new("sticky");
+    let dir = s.dir("dir");
+    let file = dir.join("f");
+    std::fs::write(&file, b"keep").unwrap();
+    let g = grants(&[], &[&dir]);
+    let c = check(&g);
+    let mut reader = Source::new(file.clone(), 0, None, 2);
+    reader.open(&c).unwrap();
+    let mut w = sink(&file, false, false, false);
+    w.open(&c).unwrap();
+    let shared = WriteShared::new(w);
+    assert_eq!(code(shared.write(bytes(b"first"))), Some("EINVAL"));
+    drop(reader);
+    shared.write(bytes(b"second")).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"keep");
+}
+
+fn walked(g: &Grants, root: &Path, globs: &[&str], depth: Option<usize>) -> Vec<String> {
+    let globs = globs.iter().map(|p| Glob::new(p, false).unwrap()).collect();
+    let mut walk = Walk::new(root.to_path_buf(), root.to_path_buf(), globs, depth);
+    let c = check(g);
+    let mut out = Vec::new();
+    loop {
+        let (entries, done) = walk.batch(&c).unwrap();
+        for e in entries {
+            let rel = e.path.strip_prefix(root).unwrap();
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            out.push(format!("{rel}:{}", e.kind.name()));
+        }
+        if done {
+            return out;
+        }
+    }
+}
+
+#[test]
+fn a_walk_goes_depth_first_filters_by_glob_and_stops_at_depth() {
+    let s = Scratch::new("walk");
+    let root = s.dir("root");
+    std::fs::create_dir_all(root.join("a/deep")).unwrap();
+    std::fs::create_dir_all(root.join("b")).unwrap();
+    std::fs::write(root.join("a/deep/x.ts"), b"").unwrap();
+    std::fs::write(root.join("a/y.md"), b"").unwrap();
+    std::fs::write(root.join("b/z.ts"), b"").unwrap();
+    std::fs::write(root.join("top.ts"), b"").unwrap();
+    let g = grants(&[&root], &[]);
+    assert_eq!(
+        walked(&g, &root, &[], None),
+        [
+            "a:directory",
+            "a/deep:directory",
+            "a/deep/x.ts:file",
+            "a/y.md:file",
+            "b:directory",
+            "b/z.ts:file",
+            "top.ts:file"
+        ]
+    );
+    assert_eq!(
+        walked(&g, &root, &["**/*.ts"], None),
+        ["a/deep/x.ts:file", "b/z.ts:file", "top.ts:file"]
+    );
+    assert_eq!(
+        walked(&g, &root, &["**/*.ts", "!b/**"], None),
+        ["a/deep/x.ts:file", "top.ts:file"]
+    );
+    assert_eq!(
+        walked(&g, &root, &[], Some(1)),
+        ["a:directory", "b:directory", "top.ts:file"]
+    );
+    assert_eq!(
+        walked(&g, &root, &["*/*"], Some(2)),
+        ["a/deep:directory", "a/y.md:file", "b/z.ts:file"]
+    );
+}
+
+#[test]
+fn a_walk_yields_a_link_and_does_not_enter_it() {
+    for &kind in DIR_LINKS {
+        let s = Scratch::new("walklink");
+        let root = s.dir("root");
+        let outside = s.dir("outside");
+        std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
+        if !dir_link(kind, &outside, &root.join("out")) {
+            continue;
+        }
+        let g = grants(&[&root], &[]);
+        assert_eq!(walked(&g, &root, &[], None), ["out:symlink"], "{kind:?}");
+    }
+}
+
+#[test]
+fn a_walk_does_not_enter_a_folder_swapped_for_a_link_between_batches() {
+    for &kind in DIR_LINKS {
+        let s = Scratch::new("walkswap");
+        let root = s.dir("root");
+        let outside = s.dir("outside");
+        std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
+        for i in 0..300 {
+            std::fs::write(root.join(format!("f{i:03}")), b"").unwrap();
+        }
+        std::fs::write(s.dir("root/z").join("inner.txt"), b"").unwrap();
+        let g = grants(&[&root, &outside], &[]);
+        let c = check(&g);
+        let mut walk = Walk::new(root.clone(), root.clone(), Vec::new(), None);
+        let (first, done) = walk.batch(&c).unwrap();
+        assert!(!done && first.iter().all(|e| e.name.starts_with('f')));
+        std::fs::rename(root.join("z"), s.0.join("moved")).unwrap();
+        if !dir_link(kind, &outside, &root.join("z")) {
+            continue;
+        }
+        let mut rest = Vec::new();
+        loop {
+            let (entries, done) = walk.batch(&c).unwrap();
+            rest.extend(entries.into_iter().map(|e| e.name));
+            if done {
+                break;
+            }
+        }
+        assert_eq!(rest.last().map(String::as_str), Some("z"), "{kind:?}");
+        assert!(!rest.iter().any(|n| n == "secret.txt"), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_walk_lists_a_host_folder_under_it_without_entering() {
+    let s = Scratch::new("walkhost");
+    let work = s.dir("work");
+    let storage = s.dir("work/app/storage");
+    std::fs::write(storage.join("permissions.json"), b"{}").unwrap();
+    std::fs::write(work.join("app/notes.txt"), b"").unwrap();
+    let g = Grants {
+        host: vec![storage.clone()],
+        ..grants(&[&work], &[])
+    };
+    assert_eq!(
+        walked(&g, &work, &[], None),
+        [
+            "app:directory",
+            "app/notes.txt:file",
+            "app/storage:directory"
+        ]
+    );
+    let c = check(&g);
+    let mut walk = Walk::new(storage.clone(), storage.clone(), Vec::new(), None);
+    assert_eq!(code(walk.batch(&c)), FORBIDDEN);
+}
+
+#[test]
+fn a_walk_of_a_refused_or_missing_root_fails() {
+    let s = Scratch::new("walkroot");
+    let allowed = s.dir("allowed");
+    let outside = s.dir("outside");
+    let g = grants(&[&allowed], &[]);
+    let c = check(&g);
+    let mut walk = Walk::new(outside.clone(), outside, Vec::new(), None);
+    assert_eq!(code(walk.batch(&c)), FORBIDDEN);
+    let missing = allowed.join("missing");
+    let mut walk = Walk::new(missing.clone(), missing, Vec::new(), None);
+    assert_eq!(code(walk.batch(&c)), Some("ENOENT"));
+}
+
+fn handle_mode(write: bool) -> Mode {
+    Mode {
+        read: true,
+        write,
+        create: write,
+        ..Mode::default()
+    }
+}
+
+#[test]
+fn a_handle_reads_and_writes_at_offsets_and_keeps_its_own_position() {
+    let s = Scratch::new("handle");
+    let dir = s.dir("dir");
+    let path = dir.join("f");
+    std::fs::write(&path, b"0123456789").unwrap();
+    let g = grants(&[], &[&dir]);
+    let c = check(&g);
+    let mut file = handle::open(&c, &path, handle_mode(true)).unwrap().file;
+    assert_eq!(handle::read(&mut file, 3, None).unwrap(), b"012");
+    assert_eq!(handle::read(&mut file, 2, Some(7)).unwrap(), b"78");
+    assert_eq!(handle::read(&mut file, 3, None).unwrap(), b"345");
+    let wrote = handle::write(&mut file, &bytes(b"AB"), Some(0), "t", &path).unwrap();
+    assert_eq!(wrote, 2);
+    handle::write(&mut file, &bytes(b"xy"), None, "t", &path).unwrap();
+    assert_eq!(handle::read(&mut file, 100, None).unwrap(), b"89");
+    assert!(handle::read(&mut file, 100, None).unwrap().is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), b"AB2345xy89");
+}
+
+#[test]
+fn a_handle_outside_the_list_is_refused_and_one_for_reading_cannot_make_a_file() {
+    let s = Scratch::new("handlerefused");
+    let readable = s.dir("readable");
+    let outside = s.dir("outside");
+    std::fs::write(outside.join("f"), b"x").unwrap();
+    std::fs::write(readable.join("f"), b"x").unwrap();
+    let g = grants(&[&readable], &[]);
+    let c = check(&g);
+    for mode in [handle_mode(false), handle_mode(true)] {
+        assert_eq!(code(handle::open(&c, &outside.join("f"), mode)), FORBIDDEN);
+    }
+    assert_eq!(
+        code(handle::open(&c, &readable.join("f"), handle_mode(true))),
+        FORBIDDEN
+    );
+    assert!(handle::open(&c, &readable.join("f"), handle_mode(false)).is_ok());
+    assert_eq!(
+        code(handle::open(&c, &readable.join("new"), handle_mode(false))),
+        Some("ENOENT")
+    );
+}
+
+#[test]
+fn handles_past_the_limit_are_refused_until_one_closes() {
+    let mut held = Vec::new();
+    while let Some(slot) = handle::Slot::take() {
+        held.push(slot);
+        assert!(held.len() <= handle::LIMIT);
+    }
+    assert!(handle::Slot::take().is_none());
+    held.pop();
+    assert!(handle::Slot::take().is_some());
+}
+
+#[test]
+fn a_lane_runs_its_jobs_one_at_a_time_in_order() {
+    use std::sync::{Arc, Mutex};
+    let lane = Lane::default();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let running = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for i in 0..40 {
+        let (seen, running) = (seen.clone(), running.clone());
+        lane.push(Box::new(move |_| {
+            assert!(!running.swap(true, Ordering::SeqCst), "two jobs at once");
+            std::thread::sleep(std::time::Duration::from_millis(if i % 7 == 0 {
+                5
+            } else {
+                0
+            }));
+            seen.lock().unwrap().push(i);
+            running.store(false, Ordering::SeqCst);
+            Box::new(|| {})
+        }));
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while seen.lock().unwrap().len() < 40 {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(*seen.lock().unwrap(), (0..40).collect::<Vec<_>>());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_handle_takes_a_pipe_without_blocking_on_the_open() {
+    use std::os::unix::ffi::OsStrExt;
+    let s = Scratch::new("handlefifo");
+    let dir = s.dir("dir");
+    let fifo = dir.join("pipe");
+    let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a NUL-terminated path that lives across the call.
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    let g = grants(&[], &[&dir]);
+    let c = check(&g);
+    let write_only = Mode {
+        read: false,
+        write: true,
+        ..Mode::default()
+    };
+    assert_eq!(code(handle::open(&c, &fifo, write_only)), Some("ENOTSUP"));
+    let opened = handle::open(&c, &fifo, handle_mode(false)).unwrap();
+    assert!(opened.blocking);
+}
+
+#[cfg(unix)]
+fn terminal() -> (std::fs::File, PathBuf) {
+    use std::os::fd::FromRawFd;
+    // SAFETY: each call takes the descriptor posix_openpt gave; ptsname's buffer is copied out
+    // at once.
+    unsafe {
+        let fd = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        assert!(fd >= 0);
+        assert_eq!(libc::grantpt(fd), 0);
+        assert_eq!(libc::unlockpt(fd), 0);
+        let name = std::ffi::CStr::from_ptr(libc::ptsname(fd));
+        let path = PathBuf::from(name.to_str().unwrap());
+        (std::fs::File::from_raw_fd(fd), path)
+    }
+}
+
+#[cfg(unix)]
+fn stop_after(ms: u64) -> (std::sync::Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let set = stop.clone();
+    let thread = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        set.store(true, Ordering::Release);
+    });
+    (stop, thread)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_readable_device_leaves_the_pool_and_a_waiting_read_ends_on_close() {
+    let (_main, tty) = terminal();
+    let g = grants(&[tty.parent().unwrap()], &[]);
+    let c = check(&g);
+    let mut source = Source::new(tty, 0, None, 4096);
+    assert!(
+        !source.open(&c).unwrap(),
+        "moved off the pool before a read"
+    );
+    let (stop, stopper) = stop_after(200);
+    let started = std::time::Instant::now();
+    assert!(source.next(&stop).unwrap().is_none());
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    stopper.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_handle_read_waiting_on_a_device_gives_up_when_stopped() {
+    let (_main, tty) = terminal();
+    let g = grants(&[tty.parent().unwrap()], &[]);
+    let c = check(&g);
+    let opened = handle::open(&c, &tty, handle_mode(false)).unwrap();
+    assert!(opened.blocking);
+    let (stop, stopper) = stop_after(200);
+    let started = std::time::Instant::now();
+    assert!(!ops::ready(&opened.file, false, &stop).unwrap());
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    stopper.join().unwrap();
 }

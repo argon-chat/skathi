@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use sk_desktop::fs::writable::{Data, Writable};
 use sk_desktop::Fail;
-use sk_runtime::redjs::webapi::blob::{CopyError, Range};
+use sk_runtime::redjs::webapi::blob::{CopyError, Range, Source};
 
 use super::access::{covers, Check, Resolved};
 use super::dirs;
@@ -22,7 +22,7 @@ pub(crate) enum Payload {
 }
 
 impl Payload {
-    fn write_to(&self, out: &mut File, what: &str, given: &Path) -> Result<(), Failure> {
+    pub fn write_to(&self, out: &mut dyn Write, what: &str, given: &Path) -> Result<(), Failure> {
         let io = |e: io::Error| error::from_io(&e, Access::Write, what, given);
         match self {
             Payload::Bytes(b) => out.write_all(b).map_err(io),
@@ -42,7 +42,15 @@ impl Payload {
         }
     }
 
-    fn into_data(self) -> Data {
+    pub fn len(&self) -> u64 {
+        match self {
+            Payload::Bytes(b) => b.len() as u64,
+            Payload::Native(region) => region.len() as u64,
+            Payload::Blob(range) => range.len,
+        }
+    }
+
+    pub fn into_data(self) -> Data {
         match self {
             Payload::Bytes(b) => Data::Bytes(b),
             // SAFETY: as above.
@@ -68,7 +76,7 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    fn of(t: std::fs::FileType) -> Kind {
+    pub fn of(t: std::fs::FileType) -> Kind {
         if t.is_symlink() {
             Kind::Symlink
         } else if t.is_dir() {
@@ -113,7 +121,7 @@ fn millis(t: io::Result<SystemTime>) -> Option<f64> {
     })
 }
 
-fn info(m: &Metadata) -> Info {
+pub(super) fn info(m: &Metadata) -> Info {
     Info {
         kind: Kind::of(m.file_type()),
         size: m.len(),
@@ -124,17 +132,27 @@ fn info(m: &Metadata) -> Info {
     }
 }
 
-fn io_err(check: &Check, access: Access, given: &Path) -> impl Fn(io::Error) -> Failure + use<> {
+pub(super) fn io_err(
+    check: &Check,
+    access: Access,
+    given: &Path,
+) -> impl Fn(io::Error) -> Failure + use<> {
     let what = check.what.to_string();
     let given = given.to_path_buf();
     move |e| error::from_io(&e, access, &what, &given)
 }
 
-fn coded(check: &Check, code: &'static str, access: Access, given: &Path, detail: &str) -> Failure {
+pub(super) fn coded(
+    check: &Check,
+    code: &'static str,
+    access: Access,
+    given: &Path,
+    detail: &str,
+) -> Failure {
     error::from_code(code, None, access, check.what, given, detail)
 }
 
-fn missing(check: &Check, access: Access, given: &Path) -> Failure {
+pub(super) fn missing(check: &Check, access: Access, given: &Path) -> Failure {
     coded(
         check,
         "ENOENT",
@@ -144,7 +162,7 @@ fn missing(check: &Check, access: Access, given: &Path) -> Failure {
     )
 }
 
-fn from_desktop(check: &Check, f: Fail, access: Access, given: &Path) -> Failure {
+pub(super) fn from_desktop(check: &Check, f: Fail, access: Access, given: &Path) -> Failure {
     let fallback = match f.name {
         "NotFoundError" => "ENOENT",
         "TypeMismatchError" => "EISDIR",
@@ -156,7 +174,7 @@ fn from_desktop(check: &Check, f: Fail, access: Access, given: &Path) -> Failure
 }
 
 /// Makes the own folder `given` lands in, if it is not there yet.
-fn land(check: &Check, given: &Path) -> Result<(), Failure> {
+pub(super) fn land(check: &Check, given: &Path) -> Result<(), Failure> {
     match dirs::layout() {
         Some(layout) => dirs::prepare(given, layout).map_err(io_err(check, Access::Write, given)),
         None => Ok(()),
@@ -164,10 +182,20 @@ fn land(check: &Check, given: &Path) -> Result<(), Failure> {
 }
 
 #[derive(Clone, Copy)]
-enum Open {
+pub(crate) enum Open {
     Read,
-    Write { new: bool },
+    Write {
+        new: bool,
+    },
     Append,
+    /// `FileHandle`: never truncates, which the caller does once the file is checked.
+    Handle {
+        read: bool,
+        write: bool,
+        append: bool,
+        create: bool,
+        new: bool,
+    },
 }
 
 fn options(how: Open) -> OpenOptions {
@@ -177,19 +205,54 @@ fn options(how: Open) -> OpenOptions {
         Open::Write { new: true } => o.write(true).create_new(true),
         Open::Write { new: false } => o.write(true).create(true),
         Open::Append => o.append(true).create(true),
+        Open::Handle {
+            read,
+            write,
+            append,
+            create,
+            new,
+        } => o
+            .read(read)
+            .write(write && !append)
+            .append(append)
+            .create(create && !new)
+            .create_new(new),
     };
     o
 }
 
 /// Never follows a link in the last place, so one put there after the check is not opened through;
 /// then where the file turned out to be is checked again.
-fn open(
+pub(crate) fn open(
     check: &Check,
     path: &Path,
     how: Open,
     given: &Path,
     access: Access,
 ) -> Result<File, Failure> {
+    open_with(check, path, how, given, access, false)
+}
+
+pub(crate) fn open_handle(
+    check: &Check,
+    path: &Path,
+    how: Open,
+    given: &Path,
+    access: Access,
+) -> Result<File, Failure> {
+    open_with(check, path, how, given, access, true)
+}
+
+fn open_with(
+    check: &Check,
+    path: &Path,
+    how: Open,
+    given: &Path,
+    access: Access,
+    pipes: bool,
+) -> Result<File, Failure> {
+    #[cfg(not(unix))]
+    let _ = pipes;
     let mut first = options(how);
     // Non-blocking, so a pipe without a writer cannot hold a worker in `open`.
     #[cfg(unix)]
@@ -207,7 +270,17 @@ fn open(
         Ok(file) => file,
         #[cfg(unix)]
         Err(e) if e.raw_os_error() == Some(libc::ENXIO) => {
-            return Err(not_a_file(check, access, given))
+            return Err(if pipes {
+                coded(
+                    check,
+                    "ENOTSUP",
+                    access,
+                    given,
+                    "it is a socket, or a pipe nothing reads from yet",
+                )
+            } else {
+                not_a_file(check, access, given)
+            })
         }
         Err(e) => return Err(io_err(check, access, given)(e)),
     };
@@ -219,7 +292,7 @@ fn open(
             .metadata()
             .map_err(io_err(check, access, given))?
             .file_type();
-        if kind.is_fifo() || kind.is_socket() {
+        if kind.is_socket() || (kind.is_fifo() && !pipes) {
             return Err(not_a_file(check, access, given));
         }
         // SAFETY: the descriptor is open for both calls.
@@ -250,6 +323,19 @@ fn open(
             drop(file);
             let again = match how {
                 Open::Write { .. } => Open::Write { new: false },
+                Open::Handle {
+                    read,
+                    write,
+                    append,
+                    create,
+                    ..
+                } => Open::Handle {
+                    read,
+                    write,
+                    append,
+                    create,
+                    new: false,
+                },
                 other => other,
             };
             options(again)
@@ -272,18 +358,100 @@ fn not_a_file(check: &Check, access: Access, given: &Path) -> Failure {
     )
 }
 
-/// The same file twice, whatever the names: hard links included.
-fn same_file(a: &File, b: &File) -> io::Result<bool> {
+/// Which file this is, whatever the name: hard links share it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Identity(u64, u64, u64);
+
+pub(crate) fn identity(file: &File) -> io::Result<Identity> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let (a, b) = (a.metadata()?, b.metadata()?);
-        Ok(a.dev() == b.dev() && a.ino() == b.ino())
+        let m = file.metadata()?;
+        Ok(Identity(m.dev(), m.ino(), 0))
     }
     #[cfg(windows)]
     {
-        Ok(file_id(a)? == file_id(b)?)
+        let (volume, high, low) = file_id(file)?;
+        Ok(Identity(volume.into(), high.into(), low.into()))
     }
+}
+
+fn same_file(a: &File, b: &File) -> io::Result<bool> {
+    Ok(identity(a)? == identity(b)?)
+}
+
+pub(super) fn same_source(
+    what: &str,
+    data: &Payload,
+    target: &File,
+    given: &Path,
+) -> Result<(), Failure> {
+    let Payload::Blob(Range {
+        source: Source::Disk(disk),
+        ..
+    }) = data
+    else {
+        return Ok(());
+    };
+    let Ok(source) = File::open(&disk.path) else {
+        return Ok(());
+    };
+    let same =
+        same_file(&source, target).map_err(|e| error::from_io(&e, Access::Write, what, given))?;
+    if same {
+        return Err(error::from_code(
+            "EINVAL",
+            None,
+            Access::Write,
+            what,
+            given,
+            "the data is a File of this same file, which writing would empty first; write with { atomic: true } or to another file",
+        ));
+    }
+    Ok(())
+}
+
+/// Waits until `file` takes a read, or a write, without blocking; `false` once `stop` is set.
+/// Only a device or a pipe ever waits.
+#[cfg(unix)]
+pub(super) fn ready(
+    file: &File,
+    write: bool,
+    stop: &std::sync::atomic::AtomicBool,
+) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    let events = if write { libc::POLLOUT } else { libc::POLLIN };
+    loop {
+        if stop.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(false);
+        }
+        let mut p = libc::pollfd {
+            fd: file.as_raw_fd(),
+            events,
+            revents: 0,
+        };
+        // SAFETY: one pollfd that lives across the call. The timeout lets `stop` be seen.
+        let n = unsafe { libc::poll(&mut p, 1, 100) };
+        if n > 0 {
+            return Ok(true);
+        }
+        if n < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
+    }
+}
+
+/// No path on Windows names a device or a pipe, so nothing there waits.
+#[cfg(windows)]
+pub(super) fn ready(
+    _file: &File,
+    _write: bool,
+    stop: &std::sync::atomic::AtomicBool,
+) -> io::Result<bool> {
+    Ok(!stop.load(std::sync::atomic::Ordering::Acquire))
 }
 
 #[cfg(windows)]
@@ -356,7 +524,7 @@ fn reparse_tag(file: &File) -> Option<u32> {
     (info.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0).then_some(info.tag)
 }
 
-fn existing_file(
+pub(super) fn existing_file(
     check: &Check,
     r: &Resolved,
     access: Access,
@@ -391,7 +559,7 @@ pub(crate) fn read_bytes(check: &Check, given: &Path) -> Result<Vec<u8>, Failure
         Failure::argument(
             "RangeError",
             format!(
-                "{}: {:?} is more than the 1 GiB a whole read takes; read a file this large in parts",
+                "{}: {:?} is more than the 1 GiB a whole read takes; read a file this large with fs.readable()",
                 check.what,
                 given.to_string_lossy()
             ),
@@ -408,6 +576,42 @@ pub(crate) fn read_bytes(check: &Check, given: &Path) -> Result<Vec<u8>, Failure
         return Err(too_big());
     }
     Ok(out)
+}
+
+pub(crate) struct Snapshot {
+    pub path: PathBuf,
+    pub name: String,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+}
+
+/// What a lazy `File` checks every read against, taken from the file opened as reads open it.
+pub(crate) fn snapshot(check: &Check, given: &Path) -> Result<Snapshot, Failure> {
+    land(check, given)?;
+    let r = check.target(given, Access::Read)?;
+    existing_file(check, &r, Access::Read, given)?;
+    let file = open(check, &r.path, Open::Read, given, Access::Read)?;
+    let m = file
+        .metadata()
+        .map_err(io_err(check, Access::Read, given))?;
+    if !m.is_file() {
+        return Err(coded(
+            check,
+            "ENOTSUP",
+            Access::Read,
+            given,
+            "it is a device, which a File cannot stand for; read it with fs.open()",
+        ));
+    }
+    Ok(Snapshot {
+        name: given
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        path: r.path,
+        size: m.len(),
+        modified: m.modified().ok(),
+    })
 }
 
 /// A byte order mark of `encoding` is dropped; with `fatal`, bytes that do not decode are `None`.
@@ -477,6 +681,7 @@ pub(crate) fn write(
         new: options.exclusive || !r.exists(),
     };
     let mut file = open(check, &r.path, how, given, Access::Write)?;
+    same_source(check.what, &data, &file, given)?;
     // Truncated only after the check: a folder swapped for a link cannot cost a file outside.
     file.set_len(0)
         .map_err(io_err(check, Access::Write, given))?;
@@ -514,6 +719,88 @@ pub(crate) fn append(
     Ok(())
 }
 
+/// `path` as a folder, without following a link in its place.
+fn open_dir_at(path: &Path) -> io::Result<File> {
+    let mut o = OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        o.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    o.open(path)
+}
+
+fn link_in_place(check: &Check, access: Access, given: &Path) -> Failure {
+    coded(check, "ELOOP", access, given, "a link was put in its place")
+}
+
+/// The folder at `path`, held open and checked as it is on disk; a link put there fails `ELOOP`.
+fn open_dir(check: &Check, path: &Path, given: &Path) -> Result<File, Failure> {
+    let file = match open_dir_at(path) {
+        Ok(file) => file,
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(link_in_place(check, Access::Read, given))
+        }
+        Err(e) => return Err(io_err(check, Access::Read, given)(e)),
+    };
+    #[cfg(windows)]
+    if matches!(
+        reparse_tag(&file),
+        Some(IO_REPARSE_TAG_SYMLINK | IO_REPARSE_TAG_MOUNT_POINT)
+    ) {
+        return Err(link_in_place(check, Access::Read, given));
+    }
+    if !file
+        .metadata()
+        .map_err(io_err(check, Access::Read, given))?
+        .is_dir()
+    {
+        return Err(coded(
+            check,
+            "ENOTDIR",
+            Access::Read,
+            given,
+            "it is a file, not a folder",
+        ));
+    }
+    check.opened(&file, given, Access::Read)?;
+    Ok(file)
+}
+
+/// The entries of the folder at `path`, a name that is not a string left out. The folder is held
+/// open while it is listed, and the listing is refused when what is at `path` by then is another
+/// folder: `read_dir` follows a link put there in between.
+pub(super) fn list_dir(
+    check: &Check,
+    path: &Path,
+    given: &Path,
+) -> Result<Vec<(String, Kind)>, Failure> {
+    let held = open_dir(check, path, given)?;
+    let listing = std::fs::read_dir(path).map_err(io_err(check, Access::Read, given))?;
+    let now = open_dir_at(path).and_then(|f| identity(&f));
+    if now.ok() != identity(&held).ok() {
+        return Err(link_in_place(check, Access::Read, given));
+    }
+    let mut out = Vec::new();
+    for entry in listing {
+        let entry = entry.map_err(io_err(check, Access::Read, given))?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        out.push((name, entry.file_type().map_or(Kind::Other, Kind::of)));
+    }
+    Ok(out)
+}
+
 /// The entries of a folder by name; a name that is not a string is left out.
 pub(crate) fn list(check: &Check, given: &Path) -> Result<Vec<(String, Kind)>, Failure> {
     land(check, given)?;
@@ -533,15 +820,7 @@ pub(crate) fn list(check: &Check, given: &Path) -> Result<Vec<(String, Kind)>, F
             "it is a file, not a folder",
         ));
     }
-    let mut out = Vec::new();
-    for entry in std::fs::read_dir(&r.path).map_err(io_err(check, Access::Read, given))? {
-        let entry = entry.map_err(io_err(check, Access::Read, given))?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let kind = entry.file_type().map_or(Kind::Other, Kind::of);
-        out.push((name, kind));
-    }
+    let mut out = list_dir(check, &r.path, given)?;
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
 }

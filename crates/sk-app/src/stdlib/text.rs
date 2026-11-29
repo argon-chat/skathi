@@ -1208,7 +1208,7 @@ fn tokens(pattern: &[char]) -> Vec<Token> {
     out
 }
 
-struct Glob {
+pub(super) struct Glob {
     alternatives: Vec<Vec<Token>>,
     negated: bool,
     ignore_case: bool,
@@ -1217,7 +1217,7 @@ struct Glob {
 host_state!(glob, glob_new, Glob, GLOB, "Glob");
 
 impl Glob {
-    fn new(pattern: &str, ignore_case: bool) -> Result<Glob, String> {
+    pub(super) fn new(pattern: &str, ignore_case: bool) -> Result<Glob, String> {
         let mut chars: Vec<char> = pattern.chars().collect();
         let marks = chars.iter().take_while(|c| **c == '!').count();
         chars.drain(..marks);
@@ -1233,7 +1233,13 @@ impl Glob {
         })
     }
 
-    fn matches(&self, path: &str) -> bool {
+    /// Written with a leading `!`: it matches what the rest does not.
+    #[cfg_attr(not(feature = "fs"), allow(dead_code))]
+    pub(super) fn negated(&self) -> bool {
+        self.negated
+    }
+
+    pub(super) fn matches(&self, path: &str) -> bool {
         let path: Vec<char> = path
             .chars()
             .map(|c| if cfg!(windows) && c == '\\' { '/' } else { c })
