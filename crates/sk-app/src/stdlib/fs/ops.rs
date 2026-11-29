@@ -871,7 +871,7 @@ fn link_in_place(check: &Check, access: Access, given: &Path) -> Failure {
 }
 
 /// The folder at `path`, held open and checked as it is on disk; a link put there fails `ELOOP`.
-fn open_dir(check: &Check, path: &Path, given: &Path) -> Result<File, Failure> {
+pub(super) fn open_dir(check: &Check, path: &Path, given: &Path) -> Result<File, Failure> {
     let file = match open_dir_at(path) {
         Ok(file) => file,
         #[cfg(unix)]
@@ -912,26 +912,39 @@ pub(super) fn list_dir(
     path: &Path,
     given: &Path,
 ) -> Result<Vec<(String, Kind)>, Failure> {
+    let (_, entries) = list_held(check, path, given)?;
+    Ok(entries
+        .into_iter()
+        .filter_map(|(name, kind)| Some((name.into_string().ok()?, kind)))
+        .collect())
+}
+
+/// [`list_dir`] with every name, and where the folder listed is on disk.
+pub(super) fn list_held(
+    check: &Check,
+    path: &Path,
+    given: &Path,
+) -> Result<(PathBuf, Vec<(std::ffi::OsString, Kind)>), Failure> {
     let held = open_dir(check, path, given)?;
     let listing = std::fs::read_dir(path).map_err(io_err(check, Access::Read, given))?;
     let now = open_dir_at(path).and_then(|f| identity(&f));
     if now.ok() != identity(&held).ok() {
         return Err(link_in_place(check, Access::Read, given));
     }
+    let Some(real) = super::access::held_path(&held) else {
+        return Err(link_in_place(check, Access::Read, given));
+    };
     let mut out = Vec::new();
     for entry in listing {
         let entry = entry.map_err(io_err(check, Access::Read, given))?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
         let kind = match entry.file_type() {
             Ok(t) => Kind::of(t),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Kind::Other,
             Err(e) => return Err(io_err(check, Access::Read, given)(e)),
         };
-        out.push((name, kind));
+        out.push((entry.file_name(), kind));
     }
-    Ok(out)
+    Ok((real, out))
 }
 
 /// The entries of a folder by name; a name that is not a string is left out.

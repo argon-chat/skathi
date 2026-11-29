@@ -210,8 +210,9 @@ export interface FileSystem {
   /** The tree under a folder, depth first, by name. A link is an entry, never entered. */
   walk(path: string, options?: WalkOptions): AsyncIterable<DirEntry>;
   /**
-   * Resolves once the system watch is set: a change after that is reported, or covered by a
-   * `rescan` of a path to read again. At most 64 at once.
+   * Resolves once the system watch is set. Later changes come in batches, folded: a file made and
+   * removed within one batch gives nothing. A `rescan` names a path to read again. At most 64 at
+   * once.
    */
   watch(path: string, options?: WatchOptions): Promise<FileWatcher>;
 }

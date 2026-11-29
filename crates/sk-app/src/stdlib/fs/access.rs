@@ -566,6 +566,11 @@ impl<'a> Check<'a> {
     }
 }
 
+/// Where the open `file` is on disk.
+pub(crate) fn held_path(file: &File) -> Option<PathBuf> {
+    real_path(file).map(plain)
+}
+
 #[cfg(windows)]
 fn real_path(file: &File) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;

@@ -306,20 +306,46 @@ static ROUTES: Mutex<Vec<Arc<Watch>>> = Mutex::new(Vec::new());
 /// Events on their way from the system's thread to ours; past it they are counted as lost.
 const MOST_QUEUED: usize = 16384;
 
-/// The tags of the system watches whose events did not fit; `None` for an untagged one.
-static LOST: Mutex<Option<HashSet<Option<u64>>>> = Mutex::new(None);
+/// Errors kept while the queue is full; more are counted as lost events.
+const MOST_LOST_ERRORS: usize = 16;
+
+/// Events that did not fit, each with the count of events queued before it, so it is acted on
+/// only once those have been taken: a `rescan` never comes before a change older than it.
+#[derive(Default)]
+struct Lost {
+    /// The tag of the system watch, `None` for an untagged event.
+    events: Vec<(Option<u64>, u64)>,
+    errors: Vec<(notify::Error, u64)>,
+}
+
+static LOST: Mutex<Option<Lost>> = Mutex::new(None);
+static QUEUED: AtomicU64 = AtomicU64::new(0);
 
 /// Hands the system's events on without ever making its thread wait.
 struct Feed(mpsc::SyncSender<notify::Result<notify::Event>>);
 
 impl notify::EventHandler for Feed {
     fn handle_event(&mut self, event: notify::Result<notify::Event>) {
-        let tag = match &event {
-            Ok(e) => e.user_data(),
-            Err(e) => e.user_data(),
+        let event = match self.0.try_send(event) {
+            Ok(()) => {
+                QUEUED.fetch_add(1, Ordering::AcqRel);
+                return;
+            }
+            Err(mpsc::TrySendError::Full(event)) => event,
+            Err(mpsc::TrySendError::Disconnected(_)) => return,
         };
-        if let Err(mpsc::TrySendError::Full(_)) = self.0.try_send(event) {
-            lock(&LOST).get_or_insert_with(HashSet::new).insert(tag);
+        let at = QUEUED.load(Ordering::Acquire);
+        let mut lost = lock(&LOST);
+        let lost = lost.get_or_insert_with(Lost::default);
+        match event {
+            Err(e) if lost.errors.len() < MOST_LOST_ERRORS => lost.errors.push((e, at)),
+            Err(e) => lost.events.push((e.user_data(), at)),
+            Ok(e) => {
+                let tag = e.user_data();
+                if !lost.events.contains(&(tag, at)) {
+                    lost.events.push((tag, at));
+                }
+            }
         }
     }
 }
@@ -585,6 +611,7 @@ fn verify(watch: &Watch, check: &Check) -> Verdict {
 
 /// Starts watching `given` with the permissions of `check`; changes after this returns are not
 /// lost.
+#[cfg(test)]
 pub(crate) fn arm(check: &Check, given: &Path, recursive: bool) -> Result<Arc<Watch>, Failure> {
     arm_with(check, given, recursive, Some(check.grants.clone()))
 }
@@ -805,8 +832,9 @@ fn swap_of(path: &Path) -> Option<OsString> {
 }
 
 /// Same-path changes of one batch as one: repeats once, created then removed not at all,
-/// removed then created as modified.
-pub(crate) fn coalesce(changes: Vec<Change>) -> Vec<Change> {
+/// removed then created as modified. With `gone`, the paths not on disk when the batch settles,
+/// the flags of a change may be stale: a path ends `removed` exactly when it is gone.
+pub(crate) fn coalesce(changes: Vec<Change>, gone: Option<&HashSet<PathBuf>>) -> Vec<Change> {
     let mut out: Vec<Option<Change>> = Vec::new();
     let mut last: HashMap<PathBuf, usize> = HashMap::new();
     for c in changes {
@@ -835,6 +863,7 @@ pub(crate) fn coalesce(changes: Vec<Change>) -> Vec<Change> {
                     ..c
                 })
             }
+            (Some(Created), Removed) if gone.is_some() => out[i] = Some(c),
             (Some(Created), Removed) => {
                 out[i] = None;
                 last.remove(&c.path);
@@ -848,7 +877,19 @@ pub(crate) fn coalesce(changes: Vec<Change>) -> Vec<Change> {
             _ => {}
         }
     }
-    out.into_iter().flatten().collect()
+    let mut out: Vec<Change> = out.into_iter().flatten().collect();
+    if let Some(gone) = gone {
+        for c in &mut out {
+            match c.kind {
+                ChangeKind::Removed if !gone.contains(&c.path) => c.kind = ChangeKind::Modified,
+                ChangeKind::Created | ChangeKind::Modified if gone.contains(&c.path) => {
+                    c.kind = ChangeKind::Removed
+                }
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 /// Decides on the paths of one batch, each folder resolved on disk once.
@@ -908,8 +949,8 @@ fn visible(watch: &Watch, judge: &mut Judge, real: &Path) -> Option<PathBuf> {
     judge.allows(real, &shown).then_some(shown)
 }
 
-/// Entries listed under one folder that appeared; past it the folder is a `rescan`.
-const MOST_LISTED: usize = 1024;
+/// Entries one window looks at in the folders that appeared; past it the watch is a `rescan`.
+const MOST_LISTED: usize = 4096;
 
 /// What the folders that appeared in a recursive watch hold, as `created`: no system reports
 /// what a folder moved in holds, and inotify watches a new folder only after reporting it, so
@@ -917,79 +958,103 @@ const MOST_LISTED: usize = 1024;
 /// not read is listed or entered.
 fn list_appeared(
     watch: &Watch,
-    judge: &mut Judge,
+    check: &Check,
     mut appeared: Vec<(PathBuf, PathBuf)>,
+    told: &HashSet<PathBuf>,
     out: &mut Vec<Change>,
 ) {
     appeared.sort();
     let mut listed: Vec<PathBuf> = Vec::new();
+    let mut budget = MOST_LISTED;
+    let mut found = Vec::new();
     for (dir, shown) in appeared {
         if listed.iter().any(|d| dir.starts_with(d)) {
             continue;
         }
         listed.push(dir.clone());
-        let mut found = Vec::new();
-        let mut pending = vec![dir];
-        let mut full = false;
-        'walk: while let Some(d) = pending.pop() {
-            let Ok(entries) = std::fs::read_dir(&d) else {
-                continue;
+        let mut pending = vec![(dir, shown)];
+        while let Some((d, at)) = pending.pop() {
+            let (real, entries) = match ops::list_held(check, &d, &at) {
+                Ok(listing) => listing,
+                Err(f) if f.code == Some("EFORBIDDEN") || f.code == Some("ENOENT") => continue,
+                Err(_) => {
+                    found.push(Change {
+                        kind: ChangeKind::Rescan,
+                        path: at,
+                        from: None,
+                    });
+                    continue;
+                }
             };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let Some(at) = visible(watch, judge, &path) else {
+            let existing = real.components().count() + 1;
+            for (name, kind) in entries {
+                if budget == 0 {
+                    out.push(watch.rescan());
+                    return;
+                }
+                budget -= 1;
+                let path = d.join(&name);
+                if watch.temporary(&path) {
+                    continue;
+                }
+                let Some(shown) = watch.place(&path) else {
                     continue;
                 };
-                if found.len() == MOST_LISTED {
-                    full = true;
-                    break 'walk;
+                let on_disk = Resolved {
+                    path: real.join(&name),
+                    existing,
+                };
+                if check.allow(&shown, &on_disk, Access::Read).is_err() {
+                    continue;
                 }
-                if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                    pending.push(path);
+                if kind == ops::Kind::Directory {
+                    pending.push((path, shown.clone()));
                 }
-                found.push(Change {
-                    kind: ChangeKind::Created,
-                    path: at,
-                    from: None,
-                });
+                if !told.contains(&shown) {
+                    found.push(Change {
+                        kind: ChangeKind::Created,
+                        path: shown,
+                        from: None,
+                    });
+                }
             }
         }
-        if full {
-            out.push(Change {
-                kind: ChangeKind::Rescan,
-                path: shown,
-                from: None,
-            });
-        } else {
-            out.extend(found);
-        }
     }
+    out.extend(found);
 }
 
 /// A path JS cannot hold exactly is not named, since its lossy spelling may name another file:
 /// the nearest folder that can be named is to be read again instead.
 fn representable(watch: &Watch, changes: Vec<Change>) -> Vec<Change> {
-    changes
-        .into_iter()
-        .map(|mut c| {
-            if c.from.as_ref().is_some_and(|f| f.to_str().is_none()) {
-                c.from = None;
-            }
-            if c.path.to_str().is_some() {
-                return c;
-            }
-            let path = c
-                .path
-                .ancestors()
-                .find(|a| a.to_str().is_some() && a.starts_with(&watch.shown))
-                .map_or_else(|| watch.shown.clone(), Path::to_path_buf);
-            Change {
-                kind: ChangeKind::Rescan,
-                path,
+    let mut out = Vec::with_capacity(changes.len());
+    for mut c in changes {
+        if c.from.as_ref().is_some_and(|f| f.to_str().is_none()) {
+            c.from = None;
+        }
+        if c.path.to_str().is_some() {
+            out.push(c);
+            continue;
+        }
+        // The source of a rename to such a name is gone all the same.
+        if let Some(from) = c.from.take() {
+            out.push(Change {
+                kind: ChangeKind::Removed,
+                path: from,
                 from: None,
-            }
-        })
-        .collect()
+            });
+        }
+        let path = c
+            .path
+            .ancestors()
+            .find(|a| a.to_str().is_some() && a.starts_with(&watch.shown))
+            .map_or_else(|| watch.shown.clone(), Path::to_path_buf);
+        out.push(Change {
+            kind: ChangeKind::Rescan,
+            path,
+            from: None,
+        });
+    }
+    out
 }
 
 /// The window's changes as the app sees them: paired renames, the app's spelling, nothing the
@@ -1040,6 +1105,7 @@ fn settle(watch: &Watch, check: &Check, w: Window) -> (Vec<Change>, bool) {
         folders: HashMap::new(),
     };
     let mut appeared = Vec::new();
+    let mut gone: HashSet<PathBuf> = HashSet::new();
     let mut out = Vec::new();
     for (kind, path, from) in real.into_iter().flatten() {
         let left = match (kind, &from) {
@@ -1048,7 +1114,7 @@ fn settle(watch: &Watch, check: &Check, w: Window) -> (Vec<Change>, bool) {
             _ => None,
         };
         if left == Some(&watch.dir) {
-            return (representable(watch, coalesce(out)), true);
+            return (representable(watch, coalesce(out, sticky(&gone))), true);
         }
         let new = matches!(kind, ChangeKind::Created | ChangeKind::Renamed);
         if watch.recursive && new && path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
@@ -1065,6 +1131,9 @@ fn settle(watch: &Watch, check: &Check, w: Window) -> (Vec<Change>, bool) {
             } else {
                 kind
             };
+            if STICKY_FLAGS && path.symlink_metadata().is_err() {
+                gone.insert(shown.clone());
+            }
             out.push(Change {
                 kind,
                 path: shown,
@@ -1093,16 +1162,35 @@ fn settle(watch: &Watch, check: &Check, w: Window) -> (Vec<Change>, bool) {
                     from: source,
                 });
             }
-            (None, Some(shown)) => out.push(Change {
-                kind: ChangeKind::Removed,
-                path: shown,
-                from: None,
-            }),
+            (None, Some(shown)) => {
+                if STICKY_FLAGS && from.symlink_metadata().is_err() {
+                    gone.insert(shown.clone());
+                }
+                out.push(Change {
+                    kind: ChangeKind::Removed,
+                    path: shown,
+                    from: None,
+                })
+            }
             (None, None) => {}
         }
     }
-    list_appeared(watch, &mut judge, appeared, &mut out);
-    (representable(watch, coalesce(out)), false)
+    let told: HashSet<PathBuf> = out
+        .iter()
+        .flat_map(|c| [Some(&c.path), c.from.as_ref()])
+        .flatten()
+        .cloned()
+        .collect();
+    list_appeared(watch, check, appeared, &told, &mut out);
+    (representable(watch, coalesce(out, sticky(&gone))), false)
+}
+
+/// FSEvents sends a path's earlier flags again with a new change, so a file made a moment ago and
+/// now removed comes as made and removed at once; there the batch ends as the disk does.
+const STICKY_FLAGS: bool = cfg!(target_os = "macos");
+
+fn sticky(gone: &HashSet<PathBuf>) -> Option<&HashSet<PathBuf>> {
+    STICKY_FLAGS.then_some(gone)
 }
 
 fn flush(watch: &Arc<Watch>, mut w: Window) {
@@ -1135,14 +1223,34 @@ fn flush(watch: &Arc<Watch>, mut w: Window) {
     }
 }
 
-/// The watches that lost events which did not fit, each with a `rescan`.
-fn mark_lost(windows: &mut HashMap<u64, (Arc<Watch>, Window)>) {
-    let Some(lost) = lock(&LOST).take() else {
-        return;
+/// The losses whose earlier events have all been routed: a `rescan` for the watches of each lost
+/// event, and each kept error as if it had come through.
+fn mark_lost(windows: &mut HashMap<u64, (Arc<Watch>, Window)>, taken: u64) {
+    let (events, errors) = {
+        let mut guard = lock(&LOST);
+        let Some(lost) = guard.as_mut() else {
+            return;
+        };
+        let (ready, kept) = lost.events.drain(..).partition(|(_, at)| *at <= taken);
+        lost.events = kept;
+        let (failed, kept): (Vec<_>, Vec<_>) =
+            lost.errors.drain(..).partition(|(_, at)| *at <= taken);
+        lost.errors = kept;
+        (ready, failed)
     };
+    let events: Vec<(Option<u64>, u64)> = events;
+    for (e, _) in errors {
+        route(Err(e), windows);
+    }
+    if events.is_empty() {
+        return;
+    }
     let watches = lock(&ROUTES).clone();
     for watch in &watches {
-        if lost.contains(&None) || lost.contains(&Some(watch.tag())) {
+        if events
+            .iter()
+            .any(|(tag, _)| tag.is_none_or(|t| t == watch.tag()))
+        {
             window(windows, watch).rescan = true;
         }
     }
@@ -1152,6 +1260,7 @@ fn run(receive: mpsc::Receiver<notify::Result<notify::Event>>) {
     // A loss recorded after the last event in the queue is seen at the next wake.
     const IDLE: Duration = Duration::from_millis(500);
     let mut windows: HashMap<u64, (Arc<Watch>, Window)> = HashMap::new();
+    let mut taken = 0u64;
     loop {
         let due = windows
             .values()
@@ -1161,11 +1270,14 @@ fn run(receive: mpsc::Receiver<notify::Result<notify::Event>>) {
                 (t + WINDOW).saturating_duration_since(Instant::now())
             });
         match receive.recv_timeout(due.min(IDLE)) {
-            Ok(event) => route(event, &mut windows),
+            Ok(event) => {
+                taken += 1;
+                route(event, &mut windows);
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        mark_lost(&mut windows);
+        mark_lost(&mut windows, taken);
         let now = Instant::now();
         let ripe: Vec<u64> = windows
             .iter()
@@ -1338,13 +1450,13 @@ fn deliver(watch: &Arc<Watch>) {
             };
             let Ok(st) = watch_state(g, this) else { break };
             if st.iterating {
+                if st.queue.len() >= MOST_BATCHES {
+                    fold_backlog(&mut st.queue, watch.rescan());
+                }
                 st.queue.push_back(match &batch {
                     Batch::Changes(c) => Batch::Changes(c.clone()),
                     Batch::Failed(f) => Batch::Failed(f.clone()),
                 });
-                if st.queue.len() > MOST_BATCHES {
-                    fold_backlog(&mut st.queue, watch.rescan());
-                }
             }
             events::dispatch(g, this, event);
         }

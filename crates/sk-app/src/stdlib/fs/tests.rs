@@ -1540,18 +1540,21 @@ fn a_batch_folds_the_changes_of_one_path() {
         path: p(path),
         from: None,
     };
-    let folded = watch::coalesce(vec![
-        ch(ChangeKind::Created, "a"),
-        ch(ChangeKind::Modified, "a"),
-        ch(ChangeKind::Removed, "a"),
-        ch(ChangeKind::Removed, "b"),
-        ch(ChangeKind::Created, "b"),
-        ch(ChangeKind::Modified, "c"),
-        ch(ChangeKind::Modified, "c"),
-        ch(ChangeKind::Removed, "d"),
-        ch(ChangeKind::Created, "d"),
-        ch(ChangeKind::Removed, "d"),
-    ]);
+    let folded = watch::coalesce(
+        vec![
+            ch(ChangeKind::Created, "a"),
+            ch(ChangeKind::Modified, "a"),
+            ch(ChangeKind::Removed, "a"),
+            ch(ChangeKind::Removed, "b"),
+            ch(ChangeKind::Created, "b"),
+            ch(ChangeKind::Modified, "c"),
+            ch(ChangeKind::Modified, "c"),
+            ch(ChangeKind::Removed, "d"),
+            ch(ChangeKind::Created, "d"),
+            ch(ChangeKind::Removed, "d"),
+        ],
+        None,
+    );
     assert_eq!(
         folded,
         [
@@ -1697,7 +1700,7 @@ fn a_folder_moved_into_a_recursive_watch_shows_what_it_holds() {
     let big = s.dir("staging/big");
     std::fs::write(inner.parent().unwrap().join("a.txt"), b"a").unwrap();
     std::fs::write(inner.join("b.txt"), b"b").unwrap();
-    for i in 0..1100 {
+    for i in 0..4200 {
         std::fs::write(big.join(format!("{i}.txt")), b"x").unwrap();
     }
     let g = grants(&[&s.0], &[]);
@@ -1714,10 +1717,9 @@ fn a_folder_moved_into_a_recursive_watch_shows_what_it_holds() {
     for p in &held {
         assert!(has(&got, ChangeKind::Created, p), "{p:?}: {got:?}");
     }
-    let moved = root.join("big");
-    std::fs::rename(&big, &moved).unwrap();
-    let got = seen(&w, |c| has(c, ChangeKind::Rescan, &moved));
-    assert!(has(&got, ChangeKind::Rescan, &moved), "{got:?}");
+    std::fs::rename(&big, root.join("big")).unwrap();
+    let got = seen(&w, |c| has(c, ChangeKind::Rescan, &root));
+    assert!(has(&got, ChangeKind::Rescan, &root), "{got:?}");
     w.discard();
 }
 
@@ -1785,4 +1787,37 @@ fn a_full_backlog_keeps_its_last_error() {
     assert_eq!(queue.len(), 2);
     assert!(matches!(&queue[0], watch::Batch::Changes(c) if c == &[rescan]));
     assert!(matches!(&queue[1], watch::Batch::Failed(f) if f.code == Some("EIO")));
+}
+
+#[test]
+fn stale_flags_end_a_batch_as_the_disk_is() {
+    let ch = |kind, path: &str| Change {
+        kind,
+        path: PathBuf::from(path),
+        from: None,
+    };
+    // FSEvents: "a" was made in an earlier batch and is now removed, its made flag sent again;
+    // "b" was removed and made again.
+    let gone: std::collections::HashSet<PathBuf> = [PathBuf::from("a")].into();
+    let folded = watch::coalesce(
+        vec![
+            ch(ChangeKind::Created, "a"),
+            ch(ChangeKind::Modified, "a"),
+            ch(ChangeKind::Removed, "a"),
+            ch(ChangeKind::Removed, "b"),
+            ch(ChangeKind::Created, "b"),
+            ch(ChangeKind::Modified, "b"),
+        ],
+        Some(&gone),
+    );
+    assert_eq!(
+        folded,
+        [ch(ChangeKind::Removed, "a"), ch(ChangeKind::Modified, "b")]
+    );
+    let present = std::collections::HashSet::new();
+    let folded = watch::coalesce(
+        vec![ch(ChangeKind::Created, "c"), ch(ChangeKind::Removed, "c")],
+        Some(&present),
+    );
+    assert_eq!(folded, [ch(ChangeKind::Modified, "c")]);
 }
