@@ -43,6 +43,18 @@ export async function files() {
   const lentBack = [lent.byteLength, new Uint8Array(lent.buffer)[3]];
   lent.free();
 
+  const badOption = await fs
+    .remove(root, {
+      get recursive(): boolean {
+        throw new Error("option getter");
+      },
+    })
+    .then(
+      () => "removed",
+      (e: unknown) => (e as Error).message,
+    );
+  const keptAfterBadOption = await fs.exists(root);
+
   await fs.remove(root, { recursive: true });
   const gone = await fs.exists(root);
   const missing = await code(() => fs.readText(notes));
@@ -60,6 +72,7 @@ export async function files() {
     gone,
     missing,
     lent: [lentRefused, ...lentBack],
+    badOption: [badOption, keptAfterBadOption],
     forbidden: [
       await code(() => fs.write(Path.join(os.homedir, "sk-fs-spec-forbidden.txt"), "x")),
       await code(() => fs.readText(`${dirs.data}/../../../sk-fs-spec-escape.txt`)),

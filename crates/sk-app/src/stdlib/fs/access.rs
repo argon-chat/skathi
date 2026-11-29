@@ -429,28 +429,33 @@ impl<'a> Check<'a> {
         }
     }
 
+    fn resolve_roots(&self) -> Roots {
+        let all = |list: &[PathBuf]| {
+            list.iter()
+                .map(|r| match self.resolve(r) {
+                    Ok(r) => r,
+                    Err(u) => u.partial,
+                })
+                .collect()
+        };
+        Roots {
+            own: all(&self.grants.own),
+            host: all(&self.grants.host),
+            read: all(&self.grants.read),
+            write: all(&self.grants.write),
+        }
+    }
+
     /// Resolved once per call, at the time of the call.
     fn roots(&self) -> &Roots {
-        self.roots.get_or_init(|| {
-            let all = |list: &[PathBuf]| {
-                list.iter()
-                    .map(|r| match self.resolve(r) {
-                        Ok(r) => r,
-                        Err(u) => u.partial,
-                    })
-                    .collect()
-            };
-            Roots {
-                own: all(&self.grants.own),
-                host: all(&self.grants.host),
-                read: all(&self.grants.read),
-                write: all(&self.grants.write),
-            }
-        })
+        self.roots.get_or_init(|| self.resolve_roots())
     }
 
     fn decide(&self, p: &Resolved, access: Access) -> Result<(), Why> {
-        let roots = self.roots();
+        Self::decide_in(self.roots(), p, access)
+    }
+
+    fn decide_in(roots: &Roots, p: &Resolved, access: Access) -> Result<(), Why> {
         if roots.own.iter().any(|r| covers(r, p)) {
             return Ok(());
         }
@@ -552,7 +557,11 @@ impl<'a> Check<'a> {
             existing: real.components().count(),
             path: real,
         };
-        self.allow(given, &opened, access)
+        // A root that was not there before the call may be the file the call just made, which
+        // the roots resolved at the start do not show; they are resolved again for that.
+        self.decide(&opened, access)
+            .or_else(|_| Self::decide_in(&self.resolve_roots(), &opened, access))
+            .map_err(|why| self.forbidden(given, access, why))
     }
 }
 

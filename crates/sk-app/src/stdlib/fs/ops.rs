@@ -191,10 +191,11 @@ fn open(
     access: Access,
 ) -> Result<File, Failure> {
     let mut first = options(how);
+    // Non-blocking, so a pipe without a writer cannot hold a worker in `open`.
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        first.custom_flags(libc::O_NOFOLLOW);
+        first.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     #[cfg(windows)]
     {
@@ -202,7 +203,35 @@ fn open(
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         first.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let file = first.open(path).map_err(io_err(check, access, given))?;
+    let file = match first.open(path) {
+        Ok(file) => file,
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(libc::ENXIO) => {
+            return Err(not_a_file(check, access, given))
+        }
+        Err(e) => return Err(io_err(check, access, given)(e)),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::FileTypeExt;
+        let kind = file
+            .metadata()
+            .map_err(io_err(check, access, given))?
+            .file_type();
+        if kind.is_fifo() || kind.is_socket() {
+            return Err(not_a_file(check, access, given));
+        }
+        // SAFETY: the descriptor is open for both calls.
+        unsafe {
+            let flags = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);
+            if flags == -1
+                || libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) == -1
+            {
+                return Err(io_err(check, access, given)(io::Error::last_os_error()));
+            }
+        }
+    }
     // Other reparse points (cloud placeholders, deduplicated files) are opened again the normal
     // way, so the system can fill them in.
     #[cfg(windows)]
@@ -230,6 +259,57 @@ fn open(
     };
     check.opened(&file, given, access)?;
     Ok(file)
+}
+
+#[cfg(unix)]
+fn not_a_file(check: &Check, access: Access, given: &Path) -> Failure {
+    coded(
+        check,
+        "ENOTSUP",
+        access,
+        given,
+        "it is a pipe or a socket; whole-file calls do not read or write those",
+    )
+}
+
+/// The same file twice, whatever the names: hard links included.
+fn same_file(a: &File, b: &File) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (a, b) = (a.metadata()?, b.metadata()?);
+        Ok(a.dev() == b.dev() && a.ino() == b.ino())
+    }
+    #[cfg(windows)]
+    {
+        Ok(file_id(a)? == file_id(b)?)
+    }
+}
+
+#[cfg(windows)]
+fn file_id(file: &File) -> io::Result<(u32, u32, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    #[derive(Default)]
+    struct ByHandle {
+        attributes: u32,
+        times: [u32; 6],
+        volume_serial: u32,
+        size: [u32; 2],
+        links: u32,
+        index_high: u32,
+        index_low: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(file: *mut std::ffi::c_void, info: *mut ByHandle) -> i32;
+    }
+    let mut info = ByHandle::default();
+    // SAFETY: the handle is open for the call and `info` is the structure it fills.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((info.volume_serial, info.index_high, info.index_low))
 }
 
 #[cfg(windows)]
@@ -727,6 +807,15 @@ fn copy_file(
         given_to,
         Access::Write,
     )?;
+    if same_file(&source, &target).map_err(io_err(check, Access::Write, given_to))? {
+        return Err(coded(
+            check,
+            "EINVAL",
+            Access::Write,
+            given_to,
+            "it is the same file as the source, which copying would empty",
+        ));
+    }
     let copied = target
         .set_len(0)
         .and_then(|()| io::copy(&mut source, &mut target))

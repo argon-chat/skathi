@@ -277,8 +277,14 @@ pub(crate) fn host_roots() -> Vec<PathBuf> {
             roots.push(folder);
         }
         roots.extend(sk_storage::http_cache::folder());
+        // A relative HOME makes a relative key folder, which storage then reads from the
+        // current folder.
         #[cfg(target_os = "linux")]
-        roots.extend(sk_storage::crypt::key_folder().ok());
+        roots.extend(
+            sk_storage::crypt::key_folder()
+                .ok()
+                .and_then(|p| std::path::absolute(p).ok()),
+        );
     }
     #[cfg(feature = "webview")]
     roots.push(crate::webview_dir());

@@ -112,9 +112,19 @@ impl Writable {
         must_exist: bool,
         exclusive: bool,
     ) -> Result<Writable, Fail> {
+        // An exclusive write is about the entry itself: a link there, dangling or not, is taken.
         #[cfg(unix)]
-        let target = &unix::through_links(target);
-        let existing = match std::fs::metadata(target) {
+        let target = &if exclusive {
+            target.to_path_buf()
+        } else {
+            unix::through_links(target)
+        };
+        let found = if exclusive {
+            std::fs::symlink_metadata(target)
+        } else {
+            std::fs::metadata(target)
+        };
+        let existing = match found {
             Ok(m) if m.is_dir() => return Err(Fail::new("TypeMismatchError", TYPE_MISMATCH)),
             Ok(m) => Some(m),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && !must_exist => None,
@@ -763,6 +773,22 @@ mod tests {
         w.write(None, &bytes(b"mine")).unwrap();
         w.close().unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"mine");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_exclusive_write_takes_a_dangling_link_as_an_existing_entry() {
+        let s = Scratch::new("dangling");
+        let target = s.0.join("new.txt");
+        let referent = s.0.join("referent.txt");
+        std::os::unix::fs::symlink(&referent, &target).unwrap();
+        assert!(Writable::create_new(&target).is_err());
+        std::fs::remove_file(&target).unwrap();
+        let mut w = Writable::create_new(&target).unwrap();
+        w.write(None, &bytes(b"mine")).unwrap();
+        std::os::unix::fs::symlink(&referent, &target).unwrap();
+        assert!(w.close().is_err());
+        assert!(!referent.exists());
     }
 
     #[cfg(unix)]

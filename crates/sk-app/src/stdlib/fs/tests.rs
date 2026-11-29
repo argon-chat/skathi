@@ -622,6 +622,65 @@ fn a_folder_holding_a_host_folder_is_not_moved_removed_or_copied_whole() {
 }
 
 #[test]
+fn a_file_granted_by_its_own_path_can_be_made_by_the_call() {
+    let s = Scratch::new("filegrant");
+    let file = s.dir("dir").join("settings.json");
+    let g = grants(&[], &[&file]);
+    let write = |exclusive| {
+        ops::write(
+            &check(&g),
+            &file,
+            Payload::Bytes(b"{}".to_vec()),
+            WriteOptions {
+                exclusive,
+                ..WriteOptions::default()
+            },
+        )
+    };
+    write(false).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"{}");
+    assert_eq!(code(write(true)), Some("EEXIST"));
+}
+
+#[test]
+fn a_copy_onto_the_source_itself_is_refused_and_keeps_it() {
+    let s = Scratch::new("copyself");
+    let dir = s.dir("dir");
+    let g = grants(&[], &[&dir]);
+    let c = check(&g);
+    std::fs::write(dir.join("a"), b"keep").unwrap();
+    std::fs::hard_link(dir.join("a"), dir.join("b")).unwrap();
+    for to in ["a", "b"] {
+        assert_eq!(
+            code(ops::copy(&c, &dir.join("a"), &dir.join(to), true, false)),
+            Some("EINVAL"),
+            "{to}"
+        );
+    }
+    assert_eq!(std::fs::read(dir.join("a")).unwrap(), b"keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_is_refused_at_once_and_a_device_still_reads() {
+    use std::os::unix::ffi::OsStrExt;
+    let s = Scratch::new("fifo");
+    let dir = s.dir("dir");
+    let fifo = dir.join("pipe");
+    let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a NUL-terminated path that lives across the call.
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    let g = grants(&[], &[&dir, Path::new("/dev/null")]);
+    let c = check(&g);
+    assert_eq!(code(ops::read_bytes(&c, &fifo)), Some("ENOTSUP"));
+    let wrote = ops::append(&c, &fifo, Payload::Bytes(b"x".to_vec()), false);
+    assert_eq!(code(wrote), Some("ENOTSUP"));
+    assert!(ops::read_bytes(&c, Path::new("/dev/null"))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn a_name_on_disk_on_one_side_only_is_another_entry() {
     let root = Resolved {
         path: PathBuf::from("/v/cs/Projects"),

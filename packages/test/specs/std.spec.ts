@@ -769,6 +769,7 @@ describe("skathi:* modules", () => {
           missing: "ENOENT",
           forbidden: ["EFORBIDDEN", "EFORBIDDEN", "EFORBIDDEN"],
           lent: ["EFORBIDDEN", 4, 4],
+          badOption: ["option getter", true],
         });
       } finally {
         if (app) {

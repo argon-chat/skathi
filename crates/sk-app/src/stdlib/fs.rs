@@ -327,8 +327,26 @@ mod live {
         }
     }
 
-    unsafe fn flag(g: *mut c_void, bag: u64, name: &str) -> bool {
-        unsafe { to_bool(g, option(g, bag, name)) }
+    /// A member of the options bag; a getter that throws stops the call before any work is queued.
+    unsafe fn opt(g: *mut c_void, bag: u64, name: &str) -> Result<u64, Bad> {
+        unsafe {
+            if !is_cell(bag) {
+                return Ok(UNDEF);
+            }
+            let key = atom(g, name);
+            let mut out = UNDEF;
+            let failed = glue::rjs_get(g, bag, key, &mut out) != 0;
+            glue::rjs_atom_free(g, key);
+            if failed {
+                glue::rjs_throw(g, out);
+                return Err(Bad::Thrown);
+            }
+            Ok(out)
+        }
+    }
+
+    unsafe fn flag(g: *mut c_void, bag: u64, name: &str) -> Result<bool, Bad> {
+        unsafe { Ok(to_bool(g, opt(g, bag, name)?)) }
     }
 
     unsafe fn uint8_array(g: *mut c_void, bytes: Vec<u8>) -> Js<u64> {
@@ -374,7 +392,7 @@ mod live {
         unsafe {
             if kind(g, v) == KIND_STRING {
                 let text = read_string(g, v).ok_or(Bad::Thrown)?;
-                let label = option(g, bag, "encoding");
+                let label = opt(g, bag, "encoding")?;
                 let bytes = if label == UNDEF {
                     text.into_bytes()
                 } else {
@@ -442,13 +460,13 @@ mod live {
         let (v, bag) = (args.arg(0).0, args.arg(1).0);
         Ok(promised(g, || {
             let path = path_arg(g, v, what, "the path")?;
-            let label = option(g, bag, "encoding");
+            let label = opt(g, bag, "encoding")?;
             let encoding = if label == UNDEF {
                 encoding_rs::UTF_8
             } else {
                 crate::stdlib::encoding::encoding_for(g, label, &format!("{what}: encoding"))?
             };
-            let fatal = flag(g, bag, "fatal");
+            let fatal = flag(g, bag, "fatal")?;
             let name = encoding.name();
             Ok(run(
                 g,
@@ -479,9 +497,9 @@ mod live {
             promised(g, || {
                 let path = path_arg(g, v, what, "the path")?;
                 let options = WriteOptions {
-                    atomic: !appending && flag(g, bag, "atomic"),
-                    exclusive: !appending && flag(g, bag, "exclusive"),
-                    sync: flag(g, bag, "sync"),
+                    atomic: !appending && flag(g, bag, "atomic")?,
+                    exclusive: !appending && flag(g, bag, "exclusive")?,
+                    sync: flag(g, bag, "sync")?,
                 };
                 let (payload, lent) = payload(g, data, bag, what)?;
                 Ok(run(
@@ -538,14 +556,14 @@ mod live {
         let (v, bag) = (args.arg(0).0, args.arg(1).0);
         Ok(promised(g, || {
             let path = path_arg(g, v, what, "the path")?;
-            let recursive = flag(g, bag, "recursive");
+            let recursive = flag(g, bag, "recursive")?;
             Ok(run(g, what, None, move |c| ops::create_dir(c, &path, recursive), resolved_undefined))
         }))
     });
 
     unsafe fn name_part(g: *mut c_void, bag: u64, key: &str, what: &str) -> Result<String, Bad> {
         unsafe {
-            let v = option(g, bag, key);
+            let v = opt(g, bag, key)?;
             if v == UNDEF {
                 return Ok(String::new());
             }
@@ -565,7 +583,7 @@ mod live {
         let what = "fs.createTemp";
         let bag = args.arg(0).0;
         Ok(promised(g, || {
-            let directory = flag(g, bag, "directory");
+            let directory = flag(g, bag, "directory")?;
             let prefix = name_part(g, bag, "prefix", what)?;
             let suffix = name_part(g, bag, "suffix", what)?;
             #[cfg(windows)]
@@ -591,7 +609,7 @@ mod live {
         let (v, bag) = (args.arg(0).0, args.arg(1).0);
         Ok(promised(g, || {
             let path = path_arg(g, v, what, "the path")?;
-            let follow = option(g, bag, "followLinks");
+            let follow = opt(g, bag, "followLinks")?;
             let follow = follow == UNDEF || to_bool(g, follow);
             Ok(run(g, what, None, move |c| ops::stat(c, &path, follow), |g, info| unsafe { info_object(g, info) }))
         }))
@@ -645,7 +663,7 @@ mod live {
         Ok(promised(g, || {
             let from = path_arg(g, from, what, "from")?;
             let to = path_arg(g, to, what, "to")?;
-            let overwrite = flag(g, bag, "overwrite");
+            let overwrite = flag(g, bag, "overwrite")?;
             Ok(run(g, what, None, move |c| ops::rename(c, &from, &to, overwrite), resolved_undefined))
         }))
     });
@@ -656,8 +674,8 @@ mod live {
         Ok(promised(g, || {
             let from = path_arg(g, from, what, "from")?;
             let to = path_arg(g, to, what, "to")?;
-            let overwrite = flag(g, bag, "overwrite");
-            let recursive = flag(g, bag, "recursive");
+            let overwrite = flag(g, bag, "overwrite")?;
+            let recursive = flag(g, bag, "recursive")?;
             Ok(run(g, what, None, move |c| ops::copy(c, &from, &to, overwrite, recursive), resolved_undefined))
         }))
     });
@@ -667,8 +685,8 @@ mod live {
         let (v, bag) = (args.arg(0).0, args.arg(1).0);
         Ok(promised(g, || {
             let path = path_arg(g, v, what, "the path")?;
-            let recursive = flag(g, bag, "recursive");
-            let missing_ok = flag(g, bag, "missingOk");
+            let recursive = flag(g, bag, "recursive")?;
+            let missing_ok = flag(g, bag, "missingOk")?;
             Ok(run(g, what, None, move |c| ops::remove(c, &path, recursive, missing_ok), resolved_undefined))
         }))
     });
