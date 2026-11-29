@@ -230,7 +230,18 @@ pub(crate) fn open(
     given: &Path,
     access: Access,
 ) -> Result<File, Failure> {
-    open_with(check, path, how, given, access, false)
+    open_with(check, path, how, given, access, false, false)
+}
+
+/// [`open`] for a stream: a device stays non-blocking, and is read and written through [`Waiting`].
+pub(crate) fn open_stream(
+    check: &Check,
+    path: &Path,
+    how: Open,
+    given: &Path,
+    access: Access,
+) -> Result<File, Failure> {
+    open_with(check, path, how, given, access, false, true)
 }
 
 pub(crate) fn open_handle(
@@ -240,7 +251,7 @@ pub(crate) fn open_handle(
     given: &Path,
     access: Access,
 ) -> Result<File, Failure> {
-    open_with(check, path, how, given, access, true)
+    open_with(check, path, how, given, access, true, true)
 }
 
 fn open_with(
@@ -250,9 +261,10 @@ fn open_with(
     given: &Path,
     access: Access,
     pipes: bool,
+    waits: bool,
 ) -> Result<File, Failure> {
     #[cfg(not(unix))]
-    let _ = pipes;
+    let _ = (pipes, waits);
     let mut first = options(how);
     // Non-blocking, so a pipe without a writer cannot hold a worker in `open`.
     #[cfg(unix)]
@@ -297,7 +309,7 @@ fn open_with(
         }
         // A device or a pipe behind a handle or a stream stays non-blocking: its reads and writes
         // wait in `ready`, which `stop` can end.
-        if kind.is_file() || !pipes {
+        if kind.is_file() || !waits {
             // SAFETY: the descriptor is open for both calls.
             unsafe {
                 let flags = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);

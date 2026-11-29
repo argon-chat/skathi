@@ -100,7 +100,7 @@ impl Source {
         ops::land(check, &given)?;
         let r = check.target(&given, Access::Read)?;
         ops::existing_file(check, &r, Access::Read, &given)?;
-        let mut file = ops::open(check, &r.path, Open::Read, &given, Access::Read)?;
+        let mut file = ops::open_stream(check, &r.path, Open::Read, &given, Access::Read)?;
         let m = file
             .metadata()
             .map_err(ops::io_err(check, Access::Read, &given))?;
@@ -541,7 +541,7 @@ impl Sink {
                 new: self.mode.exclusive || !r.exists(),
             }
         };
-        let file = ops::open(check, &r.path, how, &given, Access::Write)?;
+        let file = ops::open_stream(check, &r.path, how, &given, Access::Write)?;
         let m = file
             .metadata()
             .map_err(ops::io_err(check, Access::Write, &given))?;
@@ -823,9 +823,29 @@ std_fn!(fn sink_write(g, args) {
         }
         let (data, lent) = live::payload(g, chunk, UNDEF, "fs.writable")?;
         if !shared.opening.swap(true, Ordering::AcqRel) {
+            // A job of its own: a device moves the lane to its thread, and the write must run there.
+            let first = Arc::new(Mutex::new(Some(data)));
+            let (s, held) = (shared.clone(), first.clone());
+            shared.lane.push(Box::new(move |runs| {
+                let opened = runs.then(|| s.open(lock(&held).as_ref()));
+                {
+                    let mut b = lock(&s.backlog);
+                    match opened {
+                        Some(Ok(())) => {}
+                        Some(Err(f)) => b.failure = Some(f),
+                        None => b.failed = true,
+                    }
+                }
+                Box::new(|| {})
+            }));
             return Ok(on_lane(g, &shared, lent, move |s| {
-                s.open(Some(&data))?;
-                s.write(data)
+                if let Some(f) = lock(&s.backlog).refusal() {
+                    return Err(f);
+                }
+                match lock(&first).take() {
+                    Some(data) => s.write(data),
+                    None => Ok(()),
+                }
             }, live::resolved_undefined));
         }
         if lent.is_some() {
