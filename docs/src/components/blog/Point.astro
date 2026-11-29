@@ -1,0 +1,25 @@
+---
+import type { ComponentProps } from "astro/types";
+import Icon from "../Icon.astro";
+
+interface Props {
+  icon: ComponentProps<typeof Icon>["name"];
+  title: string;
+  /** What it applies to, such as "macOS" or "Rust hosts". */
+  tag?: string;
+  tone?: "pink" | "lilac" | "blue" | "yellow";
+}
+
+const { icon, title, tag, tone = "pink" } = Astro.props;
+---
+
+<li class="point" data-tone={tone}>
+  <span class="point-icon"><Icon name={icon} size={18} /></span>
+  <p class="point-title">
+    {title}
+    {tag && <span class="point-tag">{tag}</span>}
+  </p>
+  <div class="point-body">
+    <slot />
+  </div>
+</li>

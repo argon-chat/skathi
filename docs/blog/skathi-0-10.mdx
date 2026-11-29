@@ -23,6 +23,8 @@ import Feature from "../src/components/blog/Feature.astro";
 import FeatureGrid from "../src/components/blog/FeatureGrid.astro";
 import Figure from "../src/components/blog/Figure.astro";
 import Migration from "../src/components/blog/Migration.astro";
+import Point from "../src/components/blog/Point.astro";
+import Points from "../src/components/blog/Points.astro";
 import Demo from "../src/components/Demo.astro";
 import contextMenuShot from "../src/assets/blog-0-10/context-menu.png";
 import shortcutsShot from "../src/assets/blog-0-10/shortcuts.png";
@@ -311,13 +313,28 @@ for await (const changes of watcher) reload();
 
 If Skathi lives inside your own Rust program, four things changed under you.
 
-**SkBank.** Standalone payloads (`sk build --payload-only`) are now written as SkBank, a new archive format that also reads from .NET. The CLI checks the host: one that advertises `payloadFormat` 3 gets SkBank, an older one still gets SKPK v1. The file extension stays `.skpk`.
+<Points label="Changes for embedders">
+<Point icon="package" title="SkBank" tag="Payloads" tone="blue">
 
-**Frame timing for layers.** `LayerFrame` now carries `picture`, the ID of the frame a backdrop composited from your layer, and `target_present_at`, when the page frame is meant to reach the screen (from `CAMetalDisplayLink` on macOS). A video player can match its own frames and schedule its drawable for the same moment.
+Standalone payloads (`sk build --payload-only`) are now written as SkBank, a new archive format that also reads from .NET. The CLI checks the host: one that advertises `payloadFormat` 3 gets SkBank, an older one still gets SKPK v1. The file extension stays `.skpk`.
 
-**macOS fullscreen.** With a native video layer and a custom fullscreen transition, entering fullscreen could stall the window for half a second. Frames are now presented with their Core Animation transaction: on an M3 Max at 120 Hz, gaps over 450 ms went from 5 of 12 entries to 0 of 21.
+</Point>
+<Point icon="layers" title="Frame timing for layers" tag="Native layers" tone="lilac">
 
-**Rust 2024.** The crates moved to the 2024 edition. Local development builds keep only line tables for our code and skip debug info for dependencies, so `target/` grows much more slowly.
+`LayerFrame` now carries `picture`, the ID of the frame a backdrop composited from your layer, and `target_present_at`, when the page frame is meant to reach the screen (from `CAMetalDisplayLink` on macOS). A video player can match its own frames and schedule its drawable for the same moment.
+
+</Point>
+<Point icon="monitor" title="Fullscreen without the stall" tag="macOS" tone="pink">
+
+With a native video layer and a custom fullscreen transition, entering fullscreen could stall the window for half a second. Frames are now presented with their Core Animation transaction: on an M3 Max at 120 Hz, gaps over 450 ms went from 5 of 12 entries to 0 of 21.
+
+</Point>
+<Point icon="cpu" title="Rust 2024" tag="Build" tone="yellow">
+
+The crates moved to the 2024 edition. Local development builds keep only line tables for our code and skip debug info for dependencies, so `target/` grows much more slowly.
+
+</Point>
+</Points>
 
 ## Fixes worth knowing
 

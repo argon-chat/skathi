@@ -1,0 +1,11 @@
+---
+interface Props {
+  label: string;
+}
+
+const { label } = Astro.props;
+---
+
+<ul class="points" aria-label={label}>
+  <slot />
+</ul>

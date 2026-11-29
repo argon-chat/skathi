@@ -576,6 +576,71 @@
     color: var(--muted);
     font-size: var(--fs-ui);
   }
+  .prose .points {
+    margin: 28px 0 40px;
+    padding: 0;
+    list-style: none;
+  }
+  .prose .point {
+    --tone: var(--candy-pink);
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr);
+    column-gap: 16px;
+    margin: 0;
+    padding: 20px 0 18px;
+    border-top: 1px solid var(--border);
+  }
+  .prose .point:last-child {
+    border-bottom: 1px solid var(--border);
+  }
+  .point[data-tone="lilac"] {
+    --tone: var(--candy-lilac);
+  }
+  .point[data-tone="blue"] {
+    --tone: var(--candy-blue);
+  }
+  .point[data-tone="yellow"] {
+    --tone: var(--candy-yellow);
+  }
+  .point-icon {
+    grid-row: span 2;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--tone) 15%, transparent);
+    color: var(--tone);
+  }
+  .prose .point-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    min-height: 36px;
+    margin: 0;
+    color: var(--text);
+    font-size: var(--fs-lg);
+    font-weight: 600;
+    line-height: 1.45;
+  }
+  .point-tag {
+    padding: 0 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--tone) 14%, transparent);
+    color: var(--tone);
+    font-size: var(--fs-xs);
+    font-weight: 600;
+    line-height: 1.8;
+  }
+  .prose .point-body {
+    font-size: var(--fs-md);
+    line-height: 1.75;
+  }
+  .prose .point-body > :last-child {
+    margin-bottom: 0;
+  }
+
   .prose .migration-list {
     margin: 0;
     padding: 0;
