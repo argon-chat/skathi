@@ -148,6 +148,15 @@ describe("SK6xxx: permissions", () => {
     expect(lines(none, "src/process.ts")).toEqual(["1:SK6001"]);
   });
 
+  test("literal fs paths are compared with permissions.fs, and wide entries are flagged", () => {
+    expect(lines(report(), "src/files.ts")).toEqual(["1:SK6009", "8:SK6008", "10:SK6008"]);
+    expect(
+      only(report(), "SK6008").map((d) => `${d.file}:${d.range.start.line + 1}:${d.range.start.character}`),
+    ).toEqual(["node_modules/file-kit/index.js:3:37", "src/files.ts:8:11", "src/files.ts:10:38"]);
+    expect(lines(report(), "node_modules/file-kit/index.js")).toEqual(["1:SK6005", "3:SK6008"]);
+    expect(only(report(), "SK6009")).toHaveLength(1);
+  });
+
   test("without permissions the import is the error, and check.allow cannot hide it", () => {
     const none = analyzeRules({ permissions: undefined, allow: new Map([["SK6001", ["src/**"]]]) });
     expect(lines(none, "src/native.ts")).toEqual(["1:SK6001"]);

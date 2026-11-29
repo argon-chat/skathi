@@ -3,6 +3,7 @@ import { binary } from "./binary";
 import { collections } from "./collections";
 import { encoding } from "./encoding";
 import { ffi } from "./ffi";
+import { fs } from "./fs";
 import { gpu } from "./gpu";
 import { gamepad } from "./gamepad";
 import { image } from "./image";
@@ -41,6 +42,8 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
     "C functions of a library the app ships or the system has, called from JS without a Rust build. Only the libraries sk.config.json lists under `permissions.ffi` load. A fault in the library ends the app; for your own native code, write a [native module](/embedding/native-modules/).",
   "skathi:process":
     "Programs started from JS without a shell: their output and input as streams, their exit code, and a run-to-the-end form that answers with the output as text. Only the programs sk.config.json lists under `permissions.process` start, with the arguments the list allows.",
+  "skathi:fs":
+    "Files and folders by path, on worker threads: read and write whole files, list, copy, move and remove, the app's own folders, and path strings by the platform's rules. The app's folders need no permission; any other path must be under an entry of `permissions.fs`.",
   "skathi:memory":
     "Native memory JS reads and writes without a copy and frees when it says so: buffers the host allocates, an arena that frees a frame's buffers at once, and strided views over them. FFI, `skathi:binary` and `skathi:gpu` take the buffers as they are.",
   "skathi:image":
@@ -69,6 +72,7 @@ export const entries: readonly StdEntry[] = [
   ...encoding,
   ...ffi,
   ...process,
+  ...fs,
   ...memory,
   ...image,
   ...gpu,

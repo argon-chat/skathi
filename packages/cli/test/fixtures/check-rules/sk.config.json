@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "permissions": {
     "ffi": [{ "name": "crt", "path": "$SYSTEM/msvcrt" }],
-    "process": [{ "name": "git", "path": "$PATH/git", "args": ["status"] }]
+    "process": [{ "name": "git", "path": "$PATH/git", "args": ["status"] }],
+    "fs": { "read": ["C:/Data/Shared", "$HOME"], "write": [{ "windows": "C:/Data/Out" }] }
   },
   "check": {
     "allow": {

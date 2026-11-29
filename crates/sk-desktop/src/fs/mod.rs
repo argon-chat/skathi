@@ -216,13 +216,14 @@ pub enum Access {
     Write,
 }
 
-/// An `io::Error` → the DOMException a promise rejects with. The Win32 code decides first, since
-/// std folds several of them into `Other`.
+/// An `io::Error` → the DOMException a promise rejects with. On Windows the Win32 code decides
+/// first, since std folds several of them into `Other`; an errno is never read as a Win32 code.
 pub fn fail_io(e: &std::io::Error, access: Access) -> Fail {
     use std::io::ErrorKind as K;
     let os = e.raw_os_error();
+    let win32 = os.filter(|_| cfg!(windows));
     let named = |name: &'static str, msg: &str| Fail::new(name, msg);
-    let f = match (os, e.kind()) {
+    let f = match (win32, e.kind()) {
         (Some(2 | 3), _) | (_, K::NotFound) => named("NotFoundError", NOT_FOUND),
         // ERROR_DIR_NOT_EMPTY: removeEntry without `recursive`.
         (Some(145), _) | (_, K::DirectoryNotEmpty) => {
@@ -703,6 +704,28 @@ pub(crate) mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_os_code_is_read_as_the_platform_reads_it() {
+        let f = fail_io(&std::io::Error::from_raw_os_error(5), Access::Read);
+        assert_eq!(f.os_error, Some(5));
+        // ERROR_ACCESS_DENIED on Windows, EIO elsewhere.
+        let expected = if cfg!(windows) {
+            "NotAllowedError"
+        } else {
+            "InvalidStateError"
+        };
+        assert_eq!(f.name, expected);
+        #[cfg(unix)]
+        assert_eq!(
+            fail_io(
+                &std::io::Error::from_raw_os_error(libc::ENODEV),
+                Access::Write
+            )
+            .name,
+            "InvalidStateError"
+        );
     }
 
     #[test]

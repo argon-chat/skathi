@@ -1,0 +1,914 @@
+use std::fs::{File, Metadata, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use sk_desktop::fs::writable::{Data, Writable};
+use sk_desktop::Fail;
+use sk_runtime::redjs::webapi::blob::{CopyError, Range};
+
+use super::access::{covers, Check, Resolved};
+use super::dirs;
+use super::error::{self, Access, Failure};
+use crate::stdlib::memory::Region;
+
+pub(crate) const WHOLE_LIMIT: u64 = 1 << 30;
+
+pub(crate) enum Payload {
+    Bytes(Vec<u8>),
+    /// A `NativeBuffer`'s memory, lent for the write.
+    Native(Region),
+    Blob(Range),
+}
+
+impl Payload {
+    fn write_to(&self, out: &mut File, what: &str, given: &Path) -> Result<(), Failure> {
+        let io = |e: io::Error| error::from_io(&e, Access::Write, what, given);
+        match self {
+            Payload::Bytes(b) => out.write_all(b).map_err(io),
+            // SAFETY: the buffer is detached from JS while it is lent.
+            Payload::Native(region) => out.write_all(unsafe { region.bytes() }).map_err(io),
+            Payload::Blob(range) => match range.copy_into(out) {
+                Ok(()) => Ok(()),
+                Err(CopyError::Write(e)) => Err(io(e)),
+                Err(CopyError::Read(r)) => Err(Failure {
+                    name: r.name(),
+                    code: Some("EIO"),
+                    os_error: None,
+                    path: None,
+                    message: format!("{what}: the Blob could not be read: {}", r.message()),
+                }),
+            },
+        }
+    }
+
+    fn into_data(self) -> Data {
+        match self {
+            Payload::Bytes(b) => Data::Bytes(b),
+            // SAFETY: as above.
+            Payload::Native(region) => Data::Bytes(unsafe { region.bytes() }.to_vec()),
+            Payload::Blob(range) => Data::Blob(range),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WriteOptions {
+    pub atomic: bool,
+    pub exclusive: bool,
+    pub sync: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    File,
+    Directory,
+    Symlink,
+    Other,
+}
+
+impl Kind {
+    fn of(t: std::fs::FileType) -> Kind {
+        if t.is_symlink() {
+            Kind::Symlink
+        } else if t.is_dir() {
+            Kind::Directory
+        } else if t.is_file() {
+            Kind::File
+        } else {
+            Kind::Other
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::File => "file",
+            Kind::Directory => "directory",
+            Kind::Symlink => "symlink",
+            Kind::Other => "other",
+        }
+    }
+}
+
+pub(crate) struct Info {
+    pub kind: Kind,
+    pub size: u64,
+    pub modified: f64,
+    pub created: Option<f64>,
+    pub accessed: Option<f64>,
+    pub readonly: bool,
+}
+
+pub(crate) struct Space {
+    pub total: u64,
+    pub free: u64,
+    pub available: u64,
+}
+
+fn millis(t: io::Result<SystemTime>) -> Option<f64> {
+    let t = t.ok()?;
+    Some(match t.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(d) => d.as_secs_f64() * 1000.0,
+        Err(e) => -(e.duration().as_secs_f64() * 1000.0),
+    })
+}
+
+fn info(m: &Metadata) -> Info {
+    Info {
+        kind: Kind::of(m.file_type()),
+        size: m.len(),
+        modified: millis(m.modified()).unwrap_or(0.0),
+        created: millis(m.created()),
+        accessed: millis(m.accessed()),
+        readonly: m.permissions().readonly(),
+    }
+}
+
+fn io_err(check: &Check, access: Access, given: &Path) -> impl Fn(io::Error) -> Failure + use<> {
+    let what = check.what.to_string();
+    let given = given.to_path_buf();
+    move |e| error::from_io(&e, access, &what, &given)
+}
+
+fn coded(check: &Check, code: &'static str, access: Access, given: &Path, detail: &str) -> Failure {
+    error::from_code(code, None, access, check.what, given, detail)
+}
+
+fn missing(check: &Check, access: Access, given: &Path) -> Failure {
+    coded(
+        check,
+        "ENOENT",
+        access,
+        given,
+        "there is no such file or folder",
+    )
+}
+
+fn from_desktop(check: &Check, f: Fail, access: Access, given: &Path) -> Failure {
+    let fallback = match f.name {
+        "NotFoundError" => "ENOENT",
+        "TypeMismatchError" => "EISDIR",
+        "QuotaExceededError" => "ENOSPC",
+        "NotAllowedError" | "NoModificationAllowedError" => "EACCES",
+        _ => "EIO",
+    };
+    error::from_os(f.os_error, fallback, access, check.what, given, &f.message)
+}
+
+/// Makes the own folder `given` lands in, if it is not there yet.
+fn land(check: &Check, given: &Path) -> Result<(), Failure> {
+    match dirs::layout() {
+        Some(layout) => dirs::prepare(given, layout).map_err(io_err(check, Access::Write, given)),
+        None => Ok(()),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Open {
+    Read,
+    Write { new: bool },
+    Append,
+}
+
+fn options(how: Open) -> OpenOptions {
+    let mut o = OpenOptions::new();
+    match how {
+        Open::Read => o.read(true),
+        Open::Write { new: true } => o.write(true).create_new(true),
+        Open::Write { new: false } => o.write(true).create(true),
+        Open::Append => o.append(true).create(true),
+    };
+    o
+}
+
+/// Never follows a link in the last place, so one put there after the check is not opened through;
+/// then where the file turned out to be is checked again.
+fn open(
+    check: &Check,
+    path: &Path,
+    how: Open,
+    given: &Path,
+    access: Access,
+) -> Result<File, Failure> {
+    let mut first = options(how);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        first.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        first.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = first.open(path).map_err(io_err(check, access, given))?;
+    // Other reparse points (cloud placeholders, deduplicated files) are opened again the normal
+    // way, so the system can fill them in.
+    #[cfg(windows)]
+    let file = match reparse_tag(&file) {
+        None => file,
+        Some(IO_REPARSE_TAG_SYMLINK | IO_REPARSE_TAG_MOUNT_POINT) => {
+            return Err(coded(
+                check,
+                "ELOOP",
+                access,
+                given,
+                "a link was put in its place",
+            ));
+        }
+        Some(_) => {
+            drop(file);
+            let again = match how {
+                Open::Write { .. } => Open::Write { new: false },
+                other => other,
+            };
+            options(again)
+                .open(path)
+                .map_err(io_err(check, access, given))?
+        }
+    };
+    check.opened(&file, given, access)?;
+    Ok(file)
+}
+
+#[cfg(windows)]
+const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+#[cfg(windows)]
+const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+
+/// `Some(0)` when the tag cannot be read: the file is then opened the normal way and checked.
+#[cfg(windows)]
+fn reparse_tag(file: &File) -> Option<u32> {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    struct AttributeTag {
+        attributes: u32,
+        tag: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandleEx(
+            file: *mut std::ffi::c_void,
+            class: i32,
+            info: *mut std::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+    const FILE_ATTRIBUTE_TAG_INFO: i32 = 9;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let mut info = AttributeTag {
+        attributes: 0,
+        tag: 0,
+    };
+    // SAFETY: the handle is open for the call and `info` is the size said.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FILE_ATTRIBUTE_TAG_INFO,
+            (&raw mut info).cast(),
+            std::mem::size_of::<AttributeTag>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Some(0);
+    }
+    (info.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0).then_some(info.tag)
+}
+
+fn existing_file(
+    check: &Check,
+    r: &Resolved,
+    access: Access,
+    given: &Path,
+) -> Result<Metadata, Failure> {
+    if !r.exists() {
+        return Err(missing(check, access, given));
+    }
+    let m = std::fs::metadata(&r.path).map_err(io_err(check, access, given))?;
+    if m.is_dir() {
+        return Err(coded(
+            check,
+            "EISDIR",
+            access,
+            given,
+            "it is a folder, not a file",
+        ));
+    }
+    Ok(m)
+}
+
+pub(crate) fn read_bytes(check: &Check, given: &Path) -> Result<Vec<u8>, Failure> {
+    land(check, given)?;
+    let r = check.target(given, Access::Read)?;
+    existing_file(check, &r, Access::Read, given)?;
+    let file = open(check, &r.path, Open::Read, given, Access::Read)?;
+    let len = file
+        .metadata()
+        .map_err(io_err(check, Access::Read, given))?
+        .len();
+    let too_big = || {
+        Failure::argument(
+            "RangeError",
+            format!(
+                "{}: {:?} is more than the 1 GiB a whole read takes; read a file this large in parts",
+                check.what,
+                given.to_string_lossy()
+            ),
+        )
+    };
+    if len > WHOLE_LIMIT {
+        return Err(too_big());
+    }
+    let mut out = Vec::with_capacity(len as usize);
+    file.take(WHOLE_LIMIT + 1)
+        .read_to_end(&mut out)
+        .map_err(io_err(check, Access::Read, given))?;
+    if out.len() as u64 > WHOLE_LIMIT {
+        return Err(too_big());
+    }
+    Ok(out)
+}
+
+/// A byte order mark of `encoding` is dropped; with `fatal`, bytes that do not decode are `None`.
+pub(crate) fn decode(
+    bytes: &[u8],
+    encoding: &'static encoding_rs::Encoding,
+    fatal: bool,
+) -> Option<String> {
+    if fatal {
+        encoding
+            .decode_without_bom_handling_and_without_replacement(strip_bom(bytes, encoding))
+            .map(|s| s.into_owned())
+    } else {
+        Some(encoding.decode_with_bom_removal(bytes).0.into_owned())
+    }
+}
+
+fn strip_bom<'a>(bytes: &'a [u8], encoding: &'static encoding_rs::Encoding) -> &'a [u8] {
+    match encoding_rs::Encoding::for_bom(bytes) {
+        Some((found, len)) if found == encoding => &bytes[len..],
+        _ => bytes,
+    }
+}
+
+pub(crate) fn write(
+    check: &Check,
+    given: &Path,
+    data: Payload,
+    options: WriteOptions,
+) -> Result<(), Failure> {
+    land(check, given)?;
+    let r = check.target(given, Access::Write)?;
+    if r.exists() {
+        if options.exclusive {
+            return Err(coded(
+                check,
+                "EEXIST",
+                Access::Write,
+                given,
+                "the file is already there",
+            ));
+        }
+        if std::fs::metadata(&r.path).is_ok_and(|m| m.is_dir()) {
+            return Err(coded(
+                check,
+                "EISDIR",
+                Access::Write,
+                given,
+                "it is a folder, not a file",
+            ));
+        }
+    }
+    if options.atomic {
+        let mut w = if options.exclusive {
+            Writable::create_new(&r.path)
+        } else {
+            Writable::open(&r.path, false, false)
+        }
+        .map_err(|f| from_desktop(check, f, Access::Write, given))?;
+        w.write(None, &data.into_data())
+            .map_err(|f| from_desktop(check, f, Access::Write, given))?;
+        return w
+            .close()
+            .map_err(|f| from_desktop(check, f, Access::Write, given));
+    }
+    let how = Open::Write {
+        new: options.exclusive || !r.exists(),
+    };
+    let mut file = open(check, &r.path, how, given, Access::Write)?;
+    // Truncated only after the check: a folder swapped for a link cannot cost a file outside.
+    file.set_len(0)
+        .map_err(io_err(check, Access::Write, given))?;
+    data.write_to(&mut file, check.what, given)?;
+    if options.sync {
+        file.sync_all()
+            .map_err(io_err(check, Access::Write, given))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn append(
+    check: &Check,
+    given: &Path,
+    data: Payload,
+    sync: bool,
+) -> Result<(), Failure> {
+    land(check, given)?;
+    let r = check.target(given, Access::Write)?;
+    if r.exists() && std::fs::metadata(&r.path).is_ok_and(|m| m.is_dir()) {
+        return Err(coded(
+            check,
+            "EISDIR",
+            Access::Write,
+            given,
+            "it is a folder, not a file",
+        ));
+    }
+    let mut file = open(check, &r.path, Open::Append, given, Access::Write)?;
+    data.write_to(&mut file, check.what, given)?;
+    if sync {
+        file.sync_all()
+            .map_err(io_err(check, Access::Write, given))?;
+    }
+    Ok(())
+}
+
+/// The entries of a folder by name; a name that is not a string is left out.
+pub(crate) fn list(check: &Check, given: &Path) -> Result<Vec<(String, Kind)>, Failure> {
+    land(check, given)?;
+    let r = check.target(given, Access::Read)?;
+    if !r.exists() {
+        return Err(missing(check, Access::Read, given));
+    }
+    if !std::fs::metadata(&r.path)
+        .map_err(io_err(check, Access::Read, given))?
+        .is_dir()
+    {
+        return Err(coded(
+            check,
+            "ENOTDIR",
+            Access::Read,
+            given,
+            "it is a file, not a folder",
+        ));
+    }
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(&r.path).map_err(io_err(check, Access::Read, given))? {
+        let entry = entry.map_err(io_err(check, Access::Read, given))?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let kind = entry.file_type().map_or(Kind::Other, Kind::of);
+        out.push((name, kind));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+pub(crate) fn create_dir(check: &Check, given: &Path, recursive: bool) -> Result<(), Failure> {
+    land(check, given)?;
+    let r = check.target(given, Access::Write)?;
+    let made = if recursive {
+        std::fs::create_dir_all(&r.path)
+    } else {
+        std::fs::create_dir(&r.path)
+    };
+    made.map_err(io_err(check, Access::Write, given))
+}
+
+/// A new file or folder with a name no one else has, in `dirs.temp`.
+pub(crate) fn create_temp(
+    check: &Check,
+    directory: bool,
+    prefix: &str,
+    suffix: &str,
+) -> Result<PathBuf, Failure> {
+    let Some(layout) = dirs::layout() else {
+        return Err(coded(
+            check,
+            "ENOENT",
+            Access::Write,
+            Path::new(""),
+            "this system has no folder for the app's temporary files",
+        ));
+    };
+    let mut last = None;
+    for _ in 0..16 {
+        let random = uuid::Uuid::new_v4().simple().to_string();
+        let path = layout
+            .temp
+            .join(format!("{prefix}{}{suffix}", &random[..16]));
+        land(check, &path)?;
+        let r = check.target(&path, Access::Write)?;
+        let made = if directory {
+            std::fs::create_dir(&r.path).map_err(io_err(check, Access::Write, &path))
+        } else {
+            open(
+                check,
+                &r.path,
+                Open::Write { new: true },
+                &path,
+                Access::Write,
+            )
+            .map(drop)
+        };
+        match made {
+            Ok(()) => return Ok(path),
+            Err(f) if f.code == Some("EEXIST") => last = Some(f),
+            Err(f) => return Err(f),
+        }
+    }
+    Err(last.expect("sixteen attempts"))
+}
+
+pub(crate) fn stat(check: &Check, given: &Path, follow: bool) -> Result<Info, Failure> {
+    land(check, given)?;
+    let m = if follow {
+        let r = check.target(given, Access::Read)?;
+        if !r.exists() {
+            return Err(missing(check, Access::Read, given));
+        }
+        std::fs::metadata(&r.path)
+    } else {
+        let r = check.entry(given, Access::Read)?;
+        std::fs::symlink_metadata(&r.path)
+    };
+    m.map(|m| info(&m))
+        .map_err(io_err(check, Access::Read, given))
+}
+
+pub(crate) fn exists(check: &Check, given: &Path) -> Result<bool, Failure> {
+    land(check, given)?;
+    Ok(check.target(given, Access::Read)?.exists())
+}
+
+pub(crate) fn read_link(check: &Check, given: &Path) -> Result<PathBuf, Failure> {
+    let r = check.entry(given, Access::Read)?;
+    let m = std::fs::symlink_metadata(&r.path).map_err(io_err(check, Access::Read, given))?;
+    if !m.file_type().is_symlink() {
+        return Err(coded(
+            check,
+            "EINVAL",
+            Access::Read,
+            given,
+            "it is not a link",
+        ));
+    }
+    std::fs::read_link(&r.path)
+        .map(crate::permissions::plain)
+        .map_err(io_err(check, Access::Read, given))
+}
+
+pub(crate) fn real_path(check: &Check, given: &Path) -> Result<PathBuf, Failure> {
+    land(check, given)?;
+    let r = check.target(given, Access::Read)?;
+    if !r.exists() {
+        return Err(missing(check, Access::Read, given));
+    }
+    Ok(r.path)
+}
+
+pub(crate) fn space(check: &Check, given: &Path) -> Result<Space, Failure> {
+    land(check, given)?;
+    let r = check.target(given, Access::Read)?;
+    let on_disk: PathBuf = r.path.components().take(r.existing).collect();
+    disk_space(&on_disk).map_err(io_err(check, Access::Read, given))
+}
+
+#[cfg(windows)]
+fn disk_space(path: &Path) -> io::Result<Space> {
+    let folder = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
+    let wide = wide(folder);
+    let (mut available, mut total, mut free) = (0u64, 0u64, 0u64);
+    // SAFETY: a NUL-terminated path and three out-values that live across the call.
+    let ok = unsafe {
+        sk_windows::raw::GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, &mut total, &mut free)
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Space {
+        total,
+        free,
+        available,
+    })
+}
+
+#[cfg(unix)]
+fn disk_space(path: &Path) -> io::Result<Space> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: a zeroed statvfs is a valid out-value.
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a NUL-terminated path and an out-value that live across the call.
+    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let unit = s.f_frsize as u64;
+    Ok(Space {
+        total: s.f_blocks as u64 * unit,
+        free: s.f_bfree as u64 * unit,
+        available: s.f_bavail as u64 * unit,
+    })
+}
+
+/// A path for a direct Win32 call: `\\?\` in front of a long one, which std adds for its own calls.
+#[cfg(windows)]
+fn wide(p: &Path) -> Vec<u16> {
+    let s = p.as_os_str().to_string_lossy();
+    let s = if s.len() >= 248 && !s.starts_with(r"\\?\") {
+        match s.strip_prefix(r"\\") {
+            Some(unc) => format!(r"\\?\UNC\{unc}"),
+            None => format!(r"\\?\{s}"),
+        }
+    } else {
+        s.into_owned()
+    };
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+#[cfg(windows)]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    let (f, t) = (wide(from), wide(to));
+    // SAFETY: two NUL-terminated paths that live across the call.
+    if unsafe { sk_windows::raw::MoveFileExW(f.as_ptr(), t.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let f = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let t = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: two NUL-terminated paths that live across the call.
+    let r = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            f.as_ptr(),
+            libc::AT_FDCWD,
+            t.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if r == 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    if !matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) {
+        return Err(e);
+    }
+    // A file system without RENAME_NOREPLACE: a hard link fails where the name is taken, but a
+    // folder has none, and looking first would race.
+    if std::fs::symlink_metadata(from)?.is_dir() {
+        return Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP));
+    }
+    std::fs::hard_link(from, to)?;
+    if let Err(e) = std::fs::remove_file(from) {
+        let _ = std::fs::remove_file(to);
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let f = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let t = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: two NUL-terminated paths that live across the call.
+    if unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub(crate) fn rename(
+    check: &Check,
+    from: &Path,
+    to: &Path,
+    overwrite: bool,
+) -> Result<(), Failure> {
+    land(check, from)?;
+    land(check, to)?;
+    let a = check.entry(from, Access::Write)?;
+    let b = check.entry(to, Access::Write)?;
+    if !a.exists() {
+        return Err(missing(check, Access::Write, from));
+    }
+    check.keeps_off_host(from, &a)?;
+    check.keeps_off_host(to, &b)?;
+    let moved = if overwrite {
+        std::fs::rename(&a.path, &b.path)
+    } else {
+        rename_new(&a.path, &b.path)
+    };
+    moved.map_err(io_err(check, Access::Write, to))
+}
+
+/// Both ends opened as `open` does, so neither is reached through a link put in its place.
+fn copy_file(
+    check: &Check,
+    (from, given_from): (&Path, &Path),
+    (to, given_to): (&Path, &Path),
+    overwrite: bool,
+) -> Result<(), Failure> {
+    let mut source = open(check, from, Open::Read, given_from, Access::Read)?;
+    let mut target = open(
+        check,
+        to,
+        Open::Write { new: !overwrite },
+        given_to,
+        Access::Write,
+    )?;
+    let copied = target
+        .set_len(0)
+        .and_then(|()| io::copy(&mut source, &mut target))
+        .and_then(|_| target.set_permissions(source.metadata()?.permissions()));
+    if let Err(e) = copied {
+        if !overwrite {
+            drop(target);
+            let _ = std::fs::remove_file(to);
+        }
+        return Err(io_err(check, Access::Write, given_to)(e));
+    }
+    Ok(())
+}
+
+fn no_link_at(check: &Check, path: &Path) -> Result<Option<Metadata>, Failure> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => Err(coded(
+            check,
+            "ENOTSUP",
+            Access::Write,
+            path,
+            "the copy would write through a link there",
+        )),
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io_err(check, Access::Write, path)(e)),
+    }
+}
+
+/// A folder and what is in it, stopping at a link on either side or a name that is not a string:
+/// a link in the source would carry files from elsewhere into the copy, one in the target would
+/// write elsewhere.
+fn copy_tree(check: &Check, from: &Path, to: &Path, overwrite: bool) -> Result<(), Failure> {
+    let fail = |at: &Path| io_err(check, Access::Write, at);
+    match std::fs::create_dir(to) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && overwrite => {
+            if !no_link_at(check, to)?.is_some_and(|m| m.is_dir()) {
+                return Err(fail(to)(e));
+            }
+        }
+        Err(e) => return Err(fail(to)(e)),
+    }
+    for entry in std::fs::read_dir(from).map_err(io_err(check, Access::Read, from))? {
+        let entry = entry.map_err(io_err(check, Access::Read, from))?;
+        let source = entry.path();
+        let Ok(name) = entry.file_name().into_string() else {
+            return Err(coded(
+                check,
+                "ENOTSUP",
+                Access::Read,
+                &source,
+                "the name is not text, so it cannot be copied",
+            ));
+        };
+        let target = to.join(&name);
+        match entry.file_type().map(Kind::of) {
+            Ok(Kind::Directory) => copy_tree(check, &source, &target, overwrite)?,
+            Ok(Kind::File) => {
+                no_link_at(check, &target)?;
+                copy_file(check, (&source, &source), (&target, &target), overwrite)?
+            }
+            Ok(Kind::Symlink) => {
+                return Err(coded(
+                    check,
+                    "ENOTSUP",
+                    Access::Read,
+                    &source,
+                    "a recursive copy does not follow or copy links",
+                ))
+            }
+            Ok(Kind::Other) => {
+                return Err(coded(
+                    check,
+                    "ENOTSUP",
+                    Access::Read,
+                    &source,
+                    "only files and folders are copied",
+                ))
+            }
+            Err(e) => return Err(io_err(check, Access::Read, &source)(e)),
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn copy(
+    check: &Check,
+    from: &Path,
+    to: &Path,
+    overwrite: bool,
+    recursive: bool,
+) -> Result<(), Failure> {
+    land(check, from)?;
+    land(check, to)?;
+    let a = check.target(from, Access::Read)?;
+    if !a.exists() {
+        return Err(missing(check, Access::Read, from));
+    }
+    let b = check.target(to, Access::Write)?;
+    let m = std::fs::metadata(&a.path).map_err(io_err(check, Access::Read, from))?;
+    if m.is_dir() {
+        if !recursive {
+            return Err(coded(
+                check,
+                "EISDIR",
+                Access::Read,
+                from,
+                "it is a folder; copy it with { recursive: true }",
+            ));
+        }
+        if covers(&a, &b) {
+            return Err(coded(
+                check,
+                "EINVAL",
+                Access::Write,
+                to,
+                "a folder cannot be copied into itself",
+            ));
+        }
+        check.keeps_off_host(from, &a)?;
+        check.keeps_off_host(to, &b)?;
+        return copy_tree(check, &a.path, &b.path, overwrite);
+    }
+    if !m.is_file() {
+        return Err(coded(
+            check,
+            "ENOTSUP",
+            Access::Read,
+            from,
+            "only files and folders are copied",
+        ));
+    }
+    if b.exists() && b.path.is_dir() {
+        return Err(coded(
+            check,
+            "EISDIR",
+            Access::Write,
+            to,
+            "it is a folder; name the file to copy to",
+        ));
+    }
+    copy_file(check, (&a.path, from), (&b.path, to), overwrite)
+}
+
+pub(crate) fn remove(
+    check: &Check,
+    given: &Path,
+    recursive: bool,
+    missing_ok: bool,
+) -> Result<(), Failure> {
+    let r = check.entry(given, Access::Write)?;
+    let m = match std::fs::symlink_metadata(&r.path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && missing_ok => return Ok(()),
+        Err(e) => return Err(io_err(check, Access::Write, given)(e)),
+    };
+    let removed = if m.file_type().is_symlink() {
+        remove_link(&r.path, &m)
+    } else if m.is_dir() {
+        if recursive {
+            check.keeps_off_host(given, &r)?;
+            std::fs::remove_dir_all(&r.path)
+        } else {
+            std::fs::remove_dir(&r.path)
+        }
+    } else {
+        std::fs::remove_file(&r.path)
+    };
+    removed.map_err(io_err(check, Access::Write, given))
+}
+
+/// The link itself, never what it points at.
+fn remove_link(path: &Path, m: &Metadata) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if m.file_type().is_symlink_dir() {
+            return std::fs::remove_dir(path);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = m;
+    std::fs::remove_file(path)
+}

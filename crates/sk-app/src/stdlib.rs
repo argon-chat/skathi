@@ -11,6 +11,7 @@ mod binary;
 mod collections;
 mod encoding;
 mod ffi;
+mod fs;
 mod image;
 pub(crate) mod memory;
 mod os;
@@ -25,10 +26,11 @@ mod units;
 #[cfg(feature = "native-aot")]
 pub(crate) use runtime::set_app_native;
 
-/// Settles the promises of nonblocking FFI calls, image work, child processes and differences
+/// Settles the promises of nonblocking FFI calls, file work, image work, child processes and differences
 /// that finished on other threads.
 pub(crate) fn pump() {
     ffi::pump();
+    fs::pump();
     image::pump();
     process::pump();
     text::pump();
@@ -59,6 +61,7 @@ pub(crate) fn install(rt: &JsRuntime) {
         collections::install(g, std);
         encoding::install(g, std);
         ffi::install(g, std);
+        fs::install(g, std);
         image::install(g, std);
         memory::install(g, std);
         process::install(g, std);

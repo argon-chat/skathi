@@ -23,6 +23,8 @@
 //                                the libraries skathi:ffi may load; none without it
 //   "permissions": { "process": [{ "name": "git", "path": "$PATH/git", "args": ["status"] }] }
 //                                the programs skathi:process may start, and their arguments
+//   "permissions": { "fs": { "read": ["$DOCUMENTS"], "write": [{ "linux": "/sys/class/backlight" }] } }
+//                                what skathi:fs may reach besides the app's own folders; write includes read
 //   "windows": { exeName, icon, company, copyright, description, console, sign }
 //   "macos": { bundleId, exeName, icon, category, minimumSystemVersion, copyright,
 //              microphoneUsageDescription, cameraUsageDescription, sign }
@@ -534,17 +536,82 @@ export interface ProcessPermission {
   args?: true | ProcessArgRule[];
 }
 
+/** The paths `skathi:fs` may reach beyond the app's own folders, for this platform. */
+export interface FsPermission {
+  read: string[];
+  /** Also readable. */
+  write: string[];
+}
+
 export interface Permissions {
   ffi: FfiPermission[];
   /** Whether code may make a `NativePointer` from a bare address. */
   ffiAddress: boolean;
   process: ProcessPermission[];
+  fs: FsPermission;
 }
 
-export const PERMISSION_KEYS: ReadonlySet<string> = new Set(["ffi", "ffiAddress", "process"]);
+export const PERMISSION_KEYS: ReadonlySet<string> = new Set(["ffi", "ffiAddress", "process", "fs"]);
 export const FFI_PERMISSION_KEYS: ReadonlySet<string> = new Set(["name", "path"]);
 export const PROCESS_PERMISSION_KEYS: ReadonlySet<string> = new Set(["name", "path", "args"]);
+export const FS_PERMISSION_KEYS: ReadonlySet<string> = new Set(["read", "write"]);
 const FFI_PLATFORMS: ReadonlySet<string> = new Set(["windows", "macos", "linux"]);
+/** What a "permissions.fs" path may start with besides an absolute path. */
+export const FS_PREFIXES: readonly string[] = ["$HOME", "$DOCUMENTS", "$DOWNLOADS", "$DESKTOP"];
+
+/** A "permissions.fs" path, checked for `os` (`null`: a path for every platform). */
+function fsPath(value: string, where: string, os: Platform | null): string {
+  const windowsPath = /^[A-Za-z]:[\\/]/.test(value) || /^[\\/]{2}[^\\/?.][^\\/]*[\\/][^\\/]+/.test(value);
+  const posixPath = value.startsWith("/") && !value.startsWith("//");
+  const prefix = FS_PREFIXES.find((p) => value === p || value.startsWith(`${p}/`) || value.startsWith(`${p}\\`));
+  const absolute = os === "windows" ? windowsPath : os === null ? windowsPath || posixPath : posixPath;
+  if (!(prefix || absolute) || /(^|[\\/])\.\.([\\/]|$)/.test(value)) {
+    throw new ConfigError(
+      `${where} must be an absolute path or start with ${FS_PREFIXES.join(", ")} ("$DOCUMENTS/Reports"), without "..", not ${JSON.stringify(value)}`,
+    );
+  }
+  return value;
+}
+
+function readFsList(raw: unknown, key: string, platform: Platform): string[] {
+  const where = `sk.config.json "permissions.fs.${key}"`;
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new ConfigError(`${where} must be an array of paths`);
+  const out: string[] = [];
+  for (const [i, entry] of raw.entries()) {
+    if (typeof entry === "string") {
+      out.push(fsPath(entry, `${where}[${i}]`, null));
+      continue;
+    }
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new ConfigError(`${where}[${i}] must be a path, or an object of paths by platform`);
+    }
+    for (const [os, value] of Object.entries(entry as Record<string, unknown>)) {
+      if (!FFI_PLATFORMS.has(os)) {
+        throw new ConfigError(`${where}[${i}] has unknown platform ${JSON.stringify(os)} — windows, macos or linux`);
+      }
+      if (typeof value !== "string") throw new ConfigError(`${where}[${i}].${os} must be a string`);
+      fsPath(value, `${where}[${i}].${os}`, os as Platform);
+      if (os === platform) out.push(value);
+    }
+  }
+  return out;
+}
+
+function readFs(raw: unknown, platform: Platform): FsPermission {
+  if (raw === undefined) return { read: [], write: [] };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new ConfigError('sk.config.json "permissions.fs" must be { "read": [...], "write": [...] }');
+  }
+  const extra = Object.keys(raw).filter((key) => !FS_PERMISSION_KEYS.has(key) && !key.startsWith("$"));
+  if (extra.length) {
+    throw new ConfigError(
+      `sk.config.json "permissions.fs" has unknown key(s) ${extra.map((k) => JSON.stringify(k)).join(", ")} — known keys are read, write`,
+    );
+  }
+  const fs = raw as Record<string, unknown>;
+  return { read: readFsList(fs.read, "read", platform), write: readFsList(fs.write, "write", platform) };
+}
 
 /** Lookaround and backreferences: JS has them, the host's matcher does not. */
 const UNSUPPORTED_PATTERN = /\(\?<?[=!]|\\[1-9]|\\k</;
@@ -733,7 +800,12 @@ export function readPermissions(raw: unknown, platform: Platform): Permissions |
     }
     if (path !== undefined) ffi.push({ name: e.name, path });
   }
-  return { ffi, ffiAddress: p.ffiAddress === true, process: readProcess(p.process, platform) };
+  return {
+    ffi,
+    ffiAddress: p.ffiAddress === true,
+    process: readProcess(p.process, platform),
+    fs: readFs(p.fs, platform),
+  };
 }
 
 export function nativeSvelteRenderer(config: unknown): boolean {

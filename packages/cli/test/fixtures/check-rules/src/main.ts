@@ -13,5 +13,23 @@ import plain from "./plain.js";
 import App from "./App.vue";
 import { libraries } from "./native";
 import { kit } from "native-kit";
+import { files } from "file-kit";
 
-console.log(builtins, clean, dynamic, loops, timers, typed, patch, loose, evil, shorthand, hidden, plain, App, libraries, kit);
+console.log(
+  builtins,
+  clean,
+  dynamic,
+  loops,
+  timers,
+  typed,
+  patch,
+  loose,
+  evil,
+  shorthand,
+  hidden,
+  plain,
+  App,
+  libraries,
+  kit,
+  files,
+);

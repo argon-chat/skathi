@@ -1,6 +1,6 @@
 //! Application-scoped native notifications. Only owned Rust data crosses into the OS worker.
 
-mod image;
+pub(crate) mod image;
 mod options;
 #[cfg(target_os = "windows")]
 mod windows;

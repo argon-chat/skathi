@@ -112,7 +112,7 @@ fn handle_open(value: usize) -> bool {
 }
 
 fn me() -> PathBuf {
-    resolve::canonical(&std::env::current_exe().unwrap()).unwrap()
+    crate::permissions::canonical(&std::env::current_exe().unwrap()).unwrap()
 }
 
 fn entry(name: &str, path: &str, args: ProcessArgs) -> ProcessEntry {
@@ -180,7 +180,7 @@ fn temp_dir(name: &str) -> TempDir {
     let dir = std::env::temp_dir().join(format!("sk-process-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    TempDir(resolve::canonical(&dir).unwrap())
+    TempDir(crate::permissions::canonical(&dir).unwrap())
 }
 
 fn alive(pid: u32) -> bool {

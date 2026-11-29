@@ -45,6 +45,9 @@ ffi = []
 # `skathi:process`: programs listed under `"permissions.process"` in sk.config.json, started without a
 # shell. Off, `Process.spawn()` throws `NotSupportedError` and no spawning code is linked.
 process = ["dep:regex"]
+# `skathi:fs`: files and folders by path, in the app's own folders and what `"permissions.fs"` lists.
+# Off, the module is there and every call rejects with `NotSupportedError`.
+fs = []
 
 # Compiles out the devtools protocol listener, the embedded inspector and the F12 key, which every
 # build includes otherwise (an app can also disable them at runtime). For a build that must prove
@@ -57,7 +60,7 @@ devtools = []
 
 # Web Audio (`AudioContext` & co) via sk-runtime. `--no-default-features` builds a host with no
 # audio, about 40 fewer crates.
-default = ["audio", "spatial-audio", "storages", "clipboard", "indexeddb", "webgpu", "native-dx12", "types", "lottie", "video", "hotkeys", "gamepad", "webview", "ffi", "process"]
+default = ["audio", "spatial-audio", "storages", "clipboard", "indexeddb", "webgpu", "native-dx12", "types", "lottie", "video", "hotkeys", "gamepad", "webview", "ffi", "process", "fs"]
 audio = ["sk-runtime/audio", "sk-permissions/audio", "sk-tree/audio"]
 # `panningModel: "spatial"` and `AudioContext.spatialAudio`: Windows spatial audio objects.
 spatial-audio = ["audio", "dep:sk-audio"]

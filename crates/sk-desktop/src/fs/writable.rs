@@ -31,6 +31,8 @@ pub struct Writable {
     file: Option<File>,
     cursor: u64,
     finished: bool,
+    /// `close()` fails rather than replace a file that is there by then.
+    exclusive: bool,
 }
 
 fn open_swaps() -> &'static Mutex<HashSet<PathBuf>> {
@@ -96,11 +98,33 @@ fn open_swap_file(p: &Path) -> std::io::Result<File> {
 impl Writable {
     /// `must_exist` is the File System Access rule (a deleted file is `NotFoundError`); a download writes a target the dialog only named.
     pub fn open(target: &Path, keep_existing: bool, must_exist: bool) -> Result<Writable, Fail> {
-        match std::fs::metadata(target) {
+        Writable::start(target, keep_existing, must_exist, false)
+    }
+
+    /// A new file at `target`: `close()` fails with the system's "already exists" if one is there.
+    pub fn create_new(target: &Path) -> Result<Writable, Fail> {
+        Writable::start(target, false, false, true)
+    }
+
+    fn start(
+        target: &Path,
+        keep_existing: bool,
+        must_exist: bool,
+        exclusive: bool,
+    ) -> Result<Writable, Fail> {
+        #[cfg(unix)]
+        let target = &unix::through_links(target);
+        let existing = match std::fs::metadata(target) {
             Ok(m) if m.is_dir() => return Err(Fail::new("TypeMismatchError", TYPE_MISMATCH)),
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !must_exist => {}
+            Ok(m) => Some(m),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !must_exist => None,
             Err(e) => return Err(fail_io(&e, Access::Read)),
+        };
+        if exclusive && existing.is_some() {
+            return Err(fail_io(
+                &std::io::Error::from_raw_os_error(ALREADY_EXISTS),
+                Access::Write,
+            ));
         }
         sweep_orphans(target);
         let name = target
@@ -119,6 +143,10 @@ impl Writable {
             };
             match open_swap_file(&swap) {
                 Ok(mut file) => {
+                    #[cfg(unix)]
+                    if let Some(m) = &existing {
+                        let _ = file.set_permissions(m.permissions());
+                    }
                     open_swaps()
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
@@ -129,6 +157,7 @@ impl Writable {
                         file: None,
                         cursor: 0,
                         finished: false,
+                        exclusive,
                     };
                     if keep_existing {
                         let copied = File::open(target)
@@ -147,7 +176,7 @@ impl Writable {
             }
         }
         Err(fail_io(
-            &last.unwrap_or_else(|| std::io::Error::from_raw_os_error(80)),
+            &last.unwrap_or_else(|| std::io::Error::from_raw_os_error(ALREADY_EXISTS)),
             Access::Write,
         ))
     }
@@ -229,7 +258,15 @@ impl Writable {
             self.abort();
             return Err(fail_io(&e, Access::Write));
         }
-        let r = replace(&self.target, &self.swap);
+        let r = if self.exclusive {
+            replace_new(&self.target, &self.swap)
+        } else {
+            replace(&self.target, &self.swap)
+        };
+        #[cfg(unix)]
+        if r.is_ok() {
+            unix::sync_parent(&self.target);
+        }
         self.forget_swap();
         self.finished = true;
         if r.is_err() {
@@ -325,6 +362,91 @@ fn replace(target: &Path, swap: &Path) -> std::io::Result<()> {
 #[cfg(not(windows))]
 fn replace(target: &Path, swap: &Path) -> std::io::Result<()> {
     std::fs::rename(swap, target)
+}
+
+#[cfg(windows)]
+const ALREADY_EXISTS: i32 = 80;
+#[cfg(unix)]
+const ALREADY_EXISTS: i32 = libc::EEXIST;
+
+#[cfg(windows)]
+fn replace_new(target: &Path, swap: &Path) -> std::io::Result<()> {
+    use sk_windows::raw::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+    let (t, s) = (win_path(target), win_path(swap));
+    if unsafe { MoveFileExW(s.as_ptr(), t.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn replace_new(target: &Path, swap: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    match unix::rename_noreplace(swap, target) {
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) => {}
+        done => return done,
+    }
+    // A hard link fails where the name is taken, which a plain rename would not.
+    std::fs::hard_link(swap, target)?;
+    let _ = std::fs::remove_file(swap);
+    Ok(())
+}
+
+#[cfg(unix)]
+mod unix {
+    use std::path::{Path, PathBuf};
+
+    /// The file a chain of links ends at, so a swap replaces it rather than the link.
+    pub(super) fn through_links(target: &Path) -> PathBuf {
+        let mut at = target.to_path_buf();
+        for _ in 0..40 {
+            match std::fs::symlink_metadata(&at) {
+                Ok(m) if m.file_type().is_symlink() => match std::fs::read_link(&at) {
+                    Ok(next) => {
+                        at = match at.parent() {
+                            Some(parent) => parent.join(next),
+                            None => next,
+                        }
+                    }
+                    Err(_) => return at,
+                },
+                _ => return at,
+            }
+        }
+        at
+    }
+
+    /// Without it the rename may not survive a power cut.
+    pub(super) fn sync_parent(target: &Path) {
+        if let Some(parent) = target.parent() {
+            if let Ok(dir) = std::fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let from = CString::new(from.as_os_str().as_bytes())?;
+        let to = CString::new(to.as_os_str().as_bytes())?;
+        // SAFETY: both are NUL-terminated paths that live across the call.
+        let r = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                from.as_ptr(),
+                libc::AT_FDCWD,
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if r == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
 }
 
 /// A path the wide Win32 calls take: `\\?\` in front of a long absolute one (std adds it itself, a direct call does not).
@@ -431,6 +553,7 @@ fn finish(w: u64, close: bool) -> Result<u32, Fail> {
                 file: None,
                 cursor: 0,
                 finished: true,
+                exclusive: false,
             },
         );
         drop(guard);
@@ -616,6 +739,50 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(e.name, "NotReadableError");
+    }
+
+    #[test]
+    fn an_exclusive_write_never_replaces_a_file_that_appeared_meanwhile() {
+        let s = Scratch::new("exclusive");
+        let target = s.0.join("new.txt");
+        std::fs::write(&target, b"there").unwrap();
+        assert!(Writable::create_new(&target).is_err());
+        std::fs::remove_file(&target).unwrap();
+        let mut w = Writable::create_new(&target).unwrap();
+        w.write(None, &bytes(b"mine")).unwrap();
+        std::fs::write(&target, b"theirs").unwrap();
+        assert!(w.close().is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"theirs");
+        assert_eq!(
+            std::fs::read_dir(&s.0).unwrap().count(),
+            1,
+            "no swap is left"
+        );
+        std::fs::remove_file(&target).unwrap();
+        let mut w = Writable::create_new(&target).unwrap();
+        w.write(None, &bytes(b"mine")).unwrap();
+        w.close().unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"mine");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_file_keeps_its_mode_and_a_link_to_it_stays_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = Scratch::new("mode");
+        let real = s.0.join("real.sh");
+        std::fs::write(&real, b"old").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let link = s.0.join("link.sh");
+        std::os::unix::fs::symlink("real.sh", &link).unwrap();
+        write_whole(&link, &bytes(b"new")).unwrap();
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read(&real).unwrap(), b"new");
+        let mode = std::fs::metadata(&real).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o750);
     }
 
     #[test]

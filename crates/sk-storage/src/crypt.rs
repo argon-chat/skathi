@@ -19,6 +19,8 @@ pub(crate) mod envelope;
 mod keychain;
 #[cfg(target_os = "linux")]
 mod secret_service;
+#[cfg(target_os = "linux")]
+pub use secret_service::key_folder;
 
 pub trait SecretProvider: Send + Sync {
     fn name(&self) -> &'static str;

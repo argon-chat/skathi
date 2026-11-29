@@ -20,6 +20,10 @@ declare module "skathi:ffi" {
   export * from "@skathi-native/runtime/std/ffi";
 }
 
+declare module "skathi:fs" {
+  export * from "@skathi-native/runtime/std/fs";
+}
+
 declare module "skathi:gpu" {
   export * from "@skathi-native/runtime/std/gpu";
 }

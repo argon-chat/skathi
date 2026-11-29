@@ -122,6 +122,8 @@ struct Config {
     ffi: Vec<(String, String)>,
     ffi_address: bool,
     process: Vec<crate::permissions::ProcessEntry>,
+    fs_read: Vec<String>,
+    fs_write: Vec<String>,
     backdrop: Option<String>,
     text_rendering: Option<TextRendering>,
 }
@@ -186,8 +188,24 @@ pub(crate) fn storage_encrypted() -> Option<bool> {
     CONFIG.get()?.storage_encrypted
 }
 
+static STANDALONE_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
 pub(crate) fn data_dir() -> Option<&'static Path> {
-    CONFIG.get()?.data_dir.as_deref()
+    match CONFIG.get() {
+        Some(config) => config.data_dir.as_deref(),
+        None => STANDALONE_DATA_DIR.get().map(PathBuf::as_path),
+    }
+}
+
+/// `SK_DATA_DIR` for the host's own exe, which has no `Builder::data_dir`.
+pub(crate) fn adopt_data_dir_override() -> Result<Option<&'static Path>, String> {
+    let Some(directory) = resolve_data_dir(None, data_dir_override().map(PathBuf::into_os_string))
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+    prepare_directory(Some(&directory), None).map_err(|e| e.to_string())?;
+    Ok(Some(STANDALONE_DATA_DIR.get_or_init(|| directory)))
 }
 
 /// The environment's profile override, if this launch uses it.
@@ -199,7 +217,10 @@ pub fn data_dir_override() -> Option<PathBuf> {
 
 #[cfg(windows)]
 pub(crate) fn profile_overridden() -> bool {
-    CONFIG.get().is_some_and(|c| c.profile_overridden)
+    match CONFIG.get() {
+        Some(config) => config.profile_overridden,
+        None => STANDALONE_DATA_DIR.get().is_some(),
+    }
 }
 
 fn resolve_data_dir(
@@ -259,6 +280,8 @@ pub(crate) fn permissions() -> crate::permissions::Permissions {
         ffi: config.map(|c| c.ffi.clone()).unwrap_or_default(),
         ffi_address: config.is_some_and(|c| c.ffi_address),
         process: config.map(|c| c.process.clone()).unwrap_or_default(),
+        fs_read: config.map(|c| c.fs_read.clone()).unwrap_or_default(),
+        fs_write: config.map(|c| c.fs_write.clone()).unwrap_or_default(),
         app_dir: std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(PathBuf::from))
@@ -392,6 +415,8 @@ pub struct Builder {
     ffi: Vec<(String, String)>,
     ffi_address: bool,
     process: Vec<crate::permissions::ProcessEntry>,
+    fs_read: Vec<String>,
+    fs_write: Vec<String>,
     backdrop: Option<String>,
     display_change: Option<DisplayChange>,
     metal_frame_source: MetalFrameSource,
@@ -451,6 +476,8 @@ impl Builder {
             ffi: Vec::new(),
             ffi_address: false,
             process: Vec::new(),
+            fs_read: Vec::new(),
+            fs_write: Vec::new(),
             backdrop: None,
             display_change: None,
             metal_frame_source: MetalFrameSource::Auto,
@@ -677,6 +704,20 @@ impl Builder {
         self
     }
 
+    /// Lets the app's `skathi:fs` read `path` and everything under it: an absolute path, or one
+    /// starting with `$HOME`, `$DOCUMENTS`, `$DOWNLOADS` or `$DESKTOP`. The payload's list is not read.
+    pub fn allow_fs_read(mut self, path: impl Into<String>) -> Self {
+        self.fs_read.push(path.into());
+        self
+    }
+
+    /// Lets the app's `skathi:fs` write and read `path` and everything under it, written as for
+    /// [`Self::allow_fs_read`].
+    pub fn allow_fs_write(mut self, path: impl Into<String>) -> Self {
+        self.fs_write.push(path.into());
+        self
+    }
+
     /// Starts Skathi on a thread of its own and returns at once; events emitted before the app
     /// is ready wait for it. On macOS this returns `Error::MainThreadRequired`: use
     /// `Self::run_on_main_thread` instead.
@@ -867,6 +908,8 @@ impl Builder {
             ffi: self.ffi,
             ffi_address: self.ffi_address,
             process: self.process,
+            fs_read: self.fs_read,
+            fs_write: self.fs_write,
             app_menu: self.app_menu,
             backdrop: self.backdrop,
             text_rendering: self.text_rendering,

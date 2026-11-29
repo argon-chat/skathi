@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   FFI_PERMISSION_KEYS,
+  FS_PERMISSION_KEYS,
   loadAppConfig,
   MACOS_KEYS,
   PACK_KEYS,
@@ -59,6 +60,7 @@ describe("the schema and the loader know the same keys", () => {
     expect(props(permissions)).toEqual(sorted(PERMISSION_KEYS));
     expect(props(permissions?.properties?.ffi?.items)).toEqual(sorted(FFI_PERMISSION_KEYS));
     expect(props(permissions?.properties?.process?.items)).toEqual(sorted(PROCESS_PERMISSION_KEYS));
+    expect(props(permissions?.properties?.fs)).toEqual(sorted(FS_PERMISSION_KEYS));
     for (const s of [windows, macos, pack]) {
       expect(s?.additionalProperties).toBe(false);
       expect(Object.keys(s?.patternProperties ?? {})).toEqual(["^\\$"]);

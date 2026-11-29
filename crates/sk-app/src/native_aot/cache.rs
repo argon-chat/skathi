@@ -18,7 +18,7 @@ fn digest_is_valid(digest: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
-fn root() -> Result<PathBuf, String> {
+pub(crate) fn root() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("SK_AOT_CACHE_DIR") {
         let path = PathBuf::from(path);
         if !path.is_absolute() {

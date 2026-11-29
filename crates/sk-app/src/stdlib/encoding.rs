@@ -308,7 +308,7 @@ fn detect(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// `text` in `encoding`; a character it has no bytes for becomes `?`.
-fn encode(text: &str, encoding: &'static Encoding) -> Vec<u8> {
+pub(super) fn encode(text: &str, encoding: &'static Encoding) -> Vec<u8> {
     if encoding == UTF_16LE {
         return text.encode_utf16().flat_map(u16::to_le_bytes).collect();
     }
@@ -334,7 +334,7 @@ fn encode(text: &str, encoding: &'static Encoding) -> Vec<u8> {
     }
 }
 
-unsafe fn encoding_for(g: *mut c_void, v: u64, what: &str) -> Js<&'static Encoding> {
+pub(super) unsafe fn encoding_for(g: *mut c_void, v: u64, what: &str) -> Js<&'static Encoding> {
     unsafe {
         let label = string(g, v, &format!("{what}: the label"))?;
         match Encoding::for_label(label.as_bytes()) {
