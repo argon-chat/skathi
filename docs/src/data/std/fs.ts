@@ -121,7 +121,7 @@ interface WriteOptions {
         name: "data",
         type: "Data",
         description:
-          "A string is encoded with `encoding`. A [`NativeBuffer`](/std/memory/) is lent to the worker without a copy and is detached until the call settles; an `ArrayBuffer` or typed array is copied once.",
+          "A string is encoded with `encoding`. A [`NativeBuffer`](/std/native-buffer/) is lent to the worker without a copy and is detached until the call settles; an `ArrayBuffer` or typed array is copied once.",
       },
       { name: "options", type: "WriteOptions", description: "See below." },
     ],
