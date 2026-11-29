@@ -1516,6 +1516,7 @@ fn window_buttons_rect(s: &Snapshot) -> Option<[f32; 4]> {
 fn css_env(s: &Snapshot, dark: bool, reduce_motion: bool) -> sk_css::Env {
     let (visible, t) = titlebar_rect(s);
     let power = crate::power::state();
+    let (fine_pointer, coarse_pointer) = pointing_devices();
     sk_css::Env {
         viewport_width: s.inner_width,
         viewport_height: s.inner_height,
@@ -1524,7 +1525,8 @@ fn css_env(s: &Snapshot, dark: bool, reduce_motion: bool) -> sk_css::Env {
         scale_factor: s.scale,
         display_mode: display_mode(s.fullscreen),
         titlebar_area: visible.then_some([t.0, t.1, t.2, t.3]),
-        coarse_pointer: coarse_pointer(),
+        fine_pointer,
+        coarse_pointer,
         safe_area_insets: [0.0; 4],
         reduce_transparency: crate::transparency::reduce_transparency(),
         device_size: device_size(s.screen.0, s.screen.1, (s.inner_width, s.inner_height)),
@@ -1636,6 +1638,7 @@ pub fn popout_env(
     let titlebar_area = (!os_chrome).then_some([0.0, 0.0, viewport.0, title_bar_height]);
     let monitor = window.display(cx).map(|d| d.bounds().size);
     let power = crate::power::state();
+    let (fine_pointer, coarse_pointer) = pointing_devices();
     sk_css::Env {
         viewport_width: viewport.0,
         viewport_height: viewport.1,
@@ -1647,7 +1650,8 @@ pub fn popout_env(
         titlebar_area,
         power_scheme: power.scheme,
         compute_pressure: power.pressure,
-        coarse_pointer: coarse_pointer(),
+        fine_pointer,
+        coarse_pointer,
         safe_area_insets: [0.0; 4],
         reduce_transparency: crate::transparency::reduce_transparency(),
         device_size: device_size(
@@ -1659,28 +1663,21 @@ pub fn popout_env(
     }
 }
 
-/// `any-pointer: coarse`: a touch screen or pen digitizer is attached (`SM_DIGITIZER`, as Chromium). Cached.
-fn coarse_pointer() -> bool {
-    use std::sync::OnceLock;
-    static CACHED: OnceLock<bool> = OnceLock::new();
-    *CACHED.get_or_init(|| {
-        #[cfg(target_os = "windows")]
-        {
-            const SM_DIGITIZER: i32 = 94;
-            const ANY_DIGITIZER: i32 = 0x01 | 0x02 | 0x04 | 0x08;
-            // SAFETY: a pure read of a system metric; no pointers involved.
-            let value = unsafe {
-                windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
-                    windows::Win32::UI::WindowsAndMessaging::SYSTEM_METRICS_INDEX(SM_DIGITIZER),
-                )
-            };
-            value & ANY_DIGITIZER != 0
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            false
-        }
-    })
+/// `pointer`, `hover` and their `any-` forms: whether a mouse and a touch screen are there now,
+/// read every frame so a device plugged in or removed shows. A pen digitizer is neither.
+fn pointing_devices() -> (bool, bool) {
+    #[cfg(target_os = "windows")]
+    return (
+        gpui_windows::mouse_present(),
+        gpui_windows::max_touch_points() > 0,
+    );
+    #[cfg(target_os = "linux")]
+    return (
+        gpui_platform::linux_mouse_present(),
+        gpui_platform::linux_max_touch_points() > 0,
+    );
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    (true, false)
 }
 
 fn rect(t: (f32, f32, f32, f32)) -> Json {

@@ -604,6 +604,30 @@ knob.addEventListener("touchmove", (e) => {
       "A `touches` entry that is not a `Touch` throws a `TypeError` from the `TouchEvent` constructor.",
     ],
   },
+  "touch-hardware": {
+    examples: [
+      {
+        title: "Read only what the screen reports",
+        lang: "ts",
+        code: `const multiTouch = navigator.maxTouchPoints > 1;
+let pressures = new Set<number>();
+
+canvas.addEventListener("pointerdown", () => (pressures = new Set()));
+canvas.addEventListener("pointermove", (e) => {
+  if (e.pointerType !== "touch" || !e.buttons) return;
+  pressures.add(e.pressure);
+  // A screen without pressure reads 0.5 throughout; only a varying value is a measurement.
+  const width = pressures.size > 1 ? 2 + 8 * e.pressure : 4;
+  // 1 × 1 is "no contact size", not a one-pixel finger.
+  const blob = e.width > 1 || e.height > 1 ? Math.max(e.width, e.height) : width;
+  draw(e.clientX, e.clientY, blob);
+});
+
+zoomButtons.hidden = multiTouch; // a single-touch panel cannot pinch`,
+        note: "An infrared frame or a resistive panel reports no pressure and may report no contact size or only one contact.",
+      },
+    ],
+  },
   "resize-observer": {
     examples: [
       {

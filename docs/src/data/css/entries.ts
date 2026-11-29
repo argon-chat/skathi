@@ -3099,13 +3099,13 @@ const mediaFeatures = section("Media features", [
     related: ["media-any-hover", "media-pointer"],
   }),
   mf("any-pointer", PART, "Tests the accuracy of any available pointing device.", {
-    platforms: { windows: OK, macos: PART, linux: PART },
+    platforms: { windows: OK, macos: PART, linux: OK },
     values: [
-      v("fine", OK, "Always matches."),
-      v("coarse", PART, "Matches on Windows when a touch screen or pen digitizer is present."),
-      v("none", OK, "Never matches."),
+      v("fine", OK, "Matches while a mouse is present."),
+      v("coarse", PART, "Matches while a touch screen is present (Windows; Linux on Wayland)."),
+      v("none", OK, "Matches only with neither a mouse nor a touch screen."),
     ],
-    limitations: ["`coarse` never matches on macOS and Linux, even with a touch screen."],
+    limitations: ["`coarse` never matches on macOS, whose touch input the host does not deliver."],
     related: ["media-pointer"],
   }),
   mf("any-hover", OK, "Tests whether any available pointing device can hover over elements.", {

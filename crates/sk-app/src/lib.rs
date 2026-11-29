@@ -1283,7 +1283,9 @@ fn run_app() {
         sk_desktop::network::install();
         #[cfg(target_os = "linux")]
         sk_desktop::touch::install(Some(gpui_platform::linux_max_touch_points));
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "windows")]
+        sk_desktop::touch::install(Some(gpui_windows::max_touch_points));
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         sk_desktop::touch::install(None);
 
         #[cfg(all(sk_devtools, not(feature = "native-aot")))]

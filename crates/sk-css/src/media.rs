@@ -19,8 +19,9 @@ pub struct Env {
     /// `None` while the overlay is not visible (OS chrome, fullscreen, minimised): the variables are
     /// then undefined and `env(titlebar-area-height, 40px)` takes its fallback, as in a browser.
     pub titlebar_area: Option<[f32; 4]>,
-    /// The primary pointer of a desktop window is always the mouse (`pointer: fine`, `hover:
-    /// hover`); only `any-pointer` can widen to other hardware.
+    /// A mouse is present: a fine pointer that hovers, and the primary pointer while there is one.
+    pub fine_pointer: bool,
+    /// A touch screen is present: a coarse pointer that cannot hover.
     pub coarse_pointer: bool,
     /// Exists so `env(safe-area-inset-*)` from PWA sheets resolves: a fallback-less unknown `env()`
     /// invalidates its declaration.
@@ -94,6 +95,7 @@ impl Default for Env {
             scale_factor: 1.0,
             display_mode: DisplayMode::WindowControlsOverlay,
             titlebar_area: Some([0.0, 0.0, 1024.0, 32.0]),
+            fine_pointer: true,
             coarse_pointer: false,
             safe_area_insets: [0.0; 4],
             reduce_transparency: false,
@@ -182,18 +184,24 @@ impl Feature {
             Feature::ReducedMotion(reduce) => env.reduce_motion == reduce,
             Feature::Resolution(cmp, dppx) => cmp.eval(env.scale_factor, dppx),
             Feature::Display(mode) => env.display_mode == mode,
-            // The PRIMARY pointer of a desktop window is the mouse gpui delivers `PlatformInput`
-            // from, whatever else is plugged in — the same answer a browser gives in a desktop
-            // window on a touch laptop.
-            Feature::Pointer { any, want } => match want {
-                PointerKind::None => false,
-                PointerKind::Fine => true,
-                PointerKind::Coarse => any && env.coarse_pointer,
+            // As Chromium: the mouse is the primary pointer while there is one, whatever else is
+            // plugged in; a touch screen without one (a kiosk) is.
+            Feature::Pointer { any: true, want } => match want {
+                PointerKind::None => !env.fine_pointer && !env.coarse_pointer,
+                PointerKind::Fine => env.fine_pointer,
+                PointerKind::Coarse => env.coarse_pointer,
             },
-            Feature::Hover { any, want } => {
-                let _ = any;
-                want
+            Feature::Pointer { any: false, want } => {
+                let primary = if env.fine_pointer {
+                    PointerKind::Fine
+                } else if env.coarse_pointer {
+                    PointerKind::Coarse
+                } else {
+                    PointerKind::None
+                };
+                primary == want
             }
+            Feature::Hover { want, .. } => want == env.fine_pointer,
             Feature::ReducedTransparency(reduce) => env.reduce_transparency == reduce,
             Feature::DeviceWidth(cmp, px) => cmp.eval(env.device_size.0, px),
             Feature::DeviceHeight(cmp, px) => cmp.eval(env.device_size.1, px),
@@ -479,7 +487,14 @@ fn parse_feature(f: &MediaFeature<'_>) -> Result<Cond, Unsupported> {
             PrefersReducedTransparency => Cond::Feature(Feature::ReducedTransparency(true)),
             PrefersColorScheme => Cond::Always,
             PrefersReducedMotion => Cond::Feature(Feature::ReducedMotion(true)),
-            PointerId | AnyPointer | HoverId | AnyHover => Cond::Always,
+            id @ (PointerId | AnyPointer) => Cond::Not(Box::new(Cond::Feature(Feature::Pointer {
+                any: id == AnyPointer,
+                want: PointerKind::None,
+            }))),
+            id @ (HoverId | AnyHover) => Cond::Not(Box::new(Cond::Feature(Feature::Hover {
+                any: id == AnyHover,
+                want: false,
+            }))),
             Resolution | DisplayModeId | DynamicRange | VideoDynamicRange => Cond::Always,
             _ => return Err("an unsupported media feature"),
         },
@@ -744,7 +759,26 @@ mod tests {
             coarse_pointer: true,
             ..Env::default()
         };
+        let kiosk = Env {
+            fine_pointer: false,
+            coarse_pointer: true,
+            ..Env::default()
+        };
+        let nothing = Env {
+            fine_pointer: false,
+            ..Env::default()
+        };
         let t = |q: &str, env: &Env| cond(q).unwrap().eval(env);
+
+        assert!(
+            t("(pointer: coarse)", &kiosk),
+            "a touch screen without a mouse"
+        );
+        assert!(t("(hover: none)", &kiosk) && t("(any-hover: none)", &kiosk));
+        assert!(!t("(any-pointer: fine)", &kiosk) && t("(any-pointer: coarse)", &kiosk));
+        assert!(t("(pointer)", &kiosk) && !t("(hover)", &kiosk));
+        assert!(t("(pointer: none)", &nothing) && t("(any-pointer: none)", &nothing));
+        assert!(!t("(pointer)", &nothing) && !t("(any-pointer)", &nothing));
 
         for env in [&mouse, &touch] {
             assert!(
