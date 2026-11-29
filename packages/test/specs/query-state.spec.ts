@@ -39,23 +39,39 @@ const box = async (selector: string): Promise<Bounds> => {
   return b;
 };
 
-const shoot = async () => {
+const sampleRings = async () => {
   const shot = readPng(await app.screenshot());
   const k = shot.width / 460;
-  return { at: (x: number, y: number): Rgb => shot.at(Math.floor((x + 0.5) * k), Math.floor((y + 0.5) * k)) };
+  // Sample the middle of the fixture's 4px shadow at the left edge of the control.
+  return ({ x, y, h }: Bounds): Rgb => shot.at(Math.floor((x - 2 + 0.5) * k), Math.floor((y + h / 2 + 0.5) * k));
 };
 const red = ([r, g, b]: Rgb) => r > 200 && g < 60 && b < 60;
 const blue = ([r, g, b]: Rgb) => b > 200 && r < 60 && g < 60;
+
+async function expectActive(id: string): Promise<void> {
+  bunExpect(
+    await until(
+      () => js<string>("return document.activeElement.id"),
+      (active) => active === id,
+    ),
+  ).toBe(id);
+}
+
+async function tabToButton(): Promise<Bounds> {
+  await app.locator("#a").press("Tab");
+  await expectActive("b");
+  const b = await box("#b");
+  const sample = await until(sampleRings, (at) => blue(at(b)));
+  bunExpect(blue(sample(b)), `button focus ring RGB ${sample(b)}`).toBe(true);
+  return b;
+}
 
 describe("focus in a query", () => {
   test(
     "a click focuses a button without showing it; the focus is the only :focus",
     async () => {
       await app.locator("#a").click({ real: true });
-      await until(
-        () => js<string>("return document.activeElement.id"),
-        (id) => id === "a",
-      );
+      await expectActive("a");
       bunExpect(
         await matches([
           ["a", ":focus"],
@@ -78,11 +94,7 @@ describe("focus in a query", () => {
   test.skipIf(!SCREENSHOTS)(
     "Tab shows the focus, in the query and on screen",
     async () => {
-      await app.press("Tab");
-      await until(
-        () => js<string>("return document.activeElement.id"),
-        (id) => id === "b",
-      );
+      await tabToButton();
       bunExpect(
         await matches([
           ["b", ":focus-visible"],
@@ -90,9 +102,6 @@ describe("focus in a query", () => {
         ]),
       ).toEqual([true, false]);
       bunExpect(await ids(":focus-visible")).toEqual(["b"]);
-      const b = await box("#b");
-      const s = await until(shoot, (s) => blue(s.at(b.x - 2, b.y + b.h / 2)));
-      bunExpect(blue(s.at(b.x - 2, b.y + b.h / 2))).toBe(true);
     },
     T,
   );
@@ -100,11 +109,9 @@ describe("focus in a query", () => {
   test.skipIf(!SCREENSHOTS)(
     "a click into a text field shows its focus, as in Chromium",
     async () => {
+      const b = await tabToButton();
       await app.locator("#field").click({ real: true });
-      await until(
-        () => js<string>("return document.activeElement.id"),
-        (id) => id === "field",
-      );
+      await expectActive("field");
       bunExpect(
         await matches([
           ["field", ":focus-visible"],
@@ -112,10 +119,10 @@ describe("focus in a query", () => {
         ]),
       ).toEqual([true, false]);
       const f = await box("#field");
-      const s = await until(shoot, (s) => red(s.at(f.x - 2, f.y + f.h / 2)));
-      bunExpect(red(s.at(f.x - 2, f.y + f.h / 2))).toBe(true);
-      const b = await box("#b");
-      bunExpect(blue(s.at(b.x - 2, b.y + b.h / 2))).toBe(false);
+      const sample = await until(sampleRings, (at) => red(at(f)));
+      const pixel = sample(f);
+      bunExpect(red(pixel), `text field focus ring RGB ${pixel}`).toBe(true);
+      bunExpect(blue(sample(b)), `previous button focus ring RGB ${sample(b)}`).toBe(false);
     },
     T,
   );

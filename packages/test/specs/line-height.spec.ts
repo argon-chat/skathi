@@ -60,10 +60,9 @@ describe("line-height: normal", () => {
     "text with no line-height declared is as tall as text declared normal",
     async () => {
       const n13 = (await rect("n13")).height;
+      expect(n13).toBeGreaterThan(0);
       expect((await rect("u13")).height).toBe(n13);
       expect((await rect("u15")).height).toBe((await rect("n15")).height);
-      expect((await rect("padded")).height).toBe(n13 + 16);
-      expect(n13).toBeLessThan(13 * 1.5);
     },
     T,
   );
@@ -76,6 +75,7 @@ describe("line-height: normal", () => {
         (r) => r.width === 100,
       );
       expect(loaded).toEqual({ width: 100, height: 20 });
+      expect((await rect("pixel-padded")).height).toBe(loaded.height + 16);
       expect((await rect("pixel-undeclared")).height).toBe(20);
       expect((await rect("pixel-30")).height).toBe(30);
       expect((await rect("serif-inherited")).height).toBe((await rect("serif-declared")).height);

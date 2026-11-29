@@ -37,24 +37,25 @@ createApp({
         h("div", { style: { fontSize: "13px", lineHeight: "normal" } }, [h("span", { id: "n13" }, "Settings…")]),
         h("div", { style: { fontSize: "15px" } }, [h("span", { id: "u15" }, "Settings…")]),
         h("div", { style: { fontSize: "15px", lineHeight: "normal" } }, [h("span", { id: "n15" }, "Settings…")]),
+        span("pixel-undeclared", "Frame", undefined, "pixel"),
+        span("pixel-normal", "Frame", { lineHeight: "normal" }, "pixel"),
         h(
           "button",
           {
-            id: "padded",
+            id: "pixel-padded",
+            class: "pixel",
             style: {
               display: "block",
               width: "240px",
               padding: "8px 10px",
               border: "0",
-              fontSize: "13px",
+              lineHeight: "normal",
               textAlign: "left",
             },
           },
-          "Fullscreen",
+          "Frame",
         ),
 
-        span("pixel-undeclared", "Frame", undefined, "pixel"),
-        span("pixel-normal", "Frame", { lineHeight: "normal" }, "pixel"),
         h("div", { class: "pixel", style: { lineHeight: "normal" } }, [
           h("div", { class: "row" }, [h("span", { id: "pixel-30", style: { fontSize: "30px" } }, "Frame")]),
           h("div", { class: "row" }, [h("span", { id: "serif-inherited", style: { fontFamily: "serif" } }, "Frame")]),
