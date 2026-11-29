@@ -626,6 +626,26 @@ canvas.addEventListener("pointermove", (e) => {
 zoomButtons.hidden = multiTouch; // a single-touch panel cannot pinch`,
         note: "An infrared frame or a resistive panel reports no pressure and may report no contact size or only one contact.",
       },
+      {
+        title: "Pan and zoom the same way on every platform",
+        lang: "ts",
+        code: `let scale = 1;
+
+view.addEventListener("pointerdown", (e) => view.setPointerCapture(e.pointerId));
+view.addEventListener("pointermove", (e) => {
+  if (e.buttons && e.isPrimary) panBy(e.movementX, e.movementY);
+});
+view.addEventListener(
+  "wheel",
+  (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    scale = Math.min(8, Math.max(0.25, scale * Math.exp(-e.deltaY / 100)));
+  },
+  { passive: false },
+);`,
+        note: "Pointer events cover the mouse, a pen and a finger; a trackpad pinch and a two-finger pinch both arrive as Ctrl+wheel, so this runs unchanged on a Mac, which has no touch. Give the view `touch-action: pinch-zoom` so one finger drags it instead of scrolling the page and two still pinch.",
+      },
     ],
   },
   "resize-observer": {

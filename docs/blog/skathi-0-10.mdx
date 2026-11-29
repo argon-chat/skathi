@@ -252,7 +252,7 @@ These defaults lose to any rule of yours, whatever its specificity, like a brows
 - **Steam Controller** outside a Steam game session and away from its Puck relies on the OS driver or Steam Input. Steamworks action sets and glyphs need your own Steamworks integration.
 - **Global shortcuts** work on Windows and macOS only.
 - **Notifications on Linux** support a subset of the options; check `capabilities()`.
-- **Touch** is Windows and Wayland only, with no touch on macOS or X11. Under Wayland the page isn't told where the on-screen keyboard is, and a compositor with text-input-v3 version 1 can't be asked to hide it. Cancelling `touchstart` comes too late to stop a text field taking focus and placing its caret, and a finger does not scroll inside a `<textarea>` or `<sk-editor>`.
+- **Touch** is Windows and Wayland only, with none on X11. Macs have no touch screens, so a Mac reports none either: `maxTouchPoints` is 0 and trackpad gestures arrive as `wheel` and `gesture*` events, exactly as before. Under Wayland the page isn't told where the on-screen keyboard is, and a compositor with text-input-v3 version 1 can't be asked to hide it. Cancelling `touchstart` comes too late to stop a text field taking focus and placing its caret, and a finger does not scroll inside a `<textarea>` or `<sk-editor>`.
 
 </Aside>
 

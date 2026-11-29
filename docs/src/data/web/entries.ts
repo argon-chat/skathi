@@ -505,6 +505,7 @@ const domAndEvents = section("DOM and events", [
     notes: [
       "Desktop trackpad magnification sends gesturestart, gesturechange and gestureend to the element where the gesture began. Read clientX and clientY for the current gesture position.",
       "A scale update sends Ctrl+wheel to the element under the gesture centre. Cancelling the associated gesture event suppresses that wheel, including when gestureend carries the last change in scale.",
+      "On macOS the trackpad's magnify events are the gesture; `touch-action` does not apply to it. Trackpad rotation and smart zoom (a two-finger double tap) fire nothing.",
     ],
     limitations: ["The native input backends currently report rotation as 0."],
     related: ["wheel-event"],
@@ -513,7 +514,7 @@ const domAndEvents = section("DOM and events", [
   eventIface("InputEvent", "An event fired when editable content changes.", ["input events"]),
   eventIface("DragEvent", "An event of a drag-and-drop interaction.", ["drag events", "drag and drop"]),
   iface("TouchEvent", PART, "An event from a touch surface, with its list of touch points.", {
-    platforms: { windows: PART, macos: PLAN, linux: PART },
+    platforms: { windows: PART, macos: NO, linux: PART },
     notes: [
       "On Windows and on Linux under Wayland a touch screen fires `touchstart`, `touchmove`, `touchend` and `touchcancel`, each after the finger's pointer event for the same change. There is no fixed limit on fingers at once; the touch lists are unit-tested with several fingers on several elements.",
       "Each finger's events go to the element it went down on for its whole life, also once it moves off it. When that element leaves the document, they still go to it, and only its own listeners and those of its detached ancestors hear them, as in Chrome.",
@@ -530,7 +531,7 @@ const domAndEvents = section("DOM and events", [
     limitations: [
       "`touchstart` fires after a text field has handled the press: it has taken focus and placed its caret, and cancelling `touchstart` does not undo that, unlike in Chrome. Elsewhere a cancelled `touchstart` keeps focus where it was, clears `:active`, and leaves a range input's thumb and a closed `<select>` as they were.",
       "A finger panning a `<textarea>` or `<sk-editor>` scrolls the page or container around it, not the field.",
-      "On macOS the host does not deliver touch input yet. On Linux it comes only under Wayland: X11 support is on its way out of Skathi, so X11 touch (XInput2) will not be built.",
+      "macOS has no touch input: Macs have no touch screens, so no `TouchEvent` comes from the host there (see Touch hardware). On Linux it comes only under Wayland: X11 support is on its way out of Skathi, so X11 touch (XInput2) will not be built.",
       "`altitudeAngle`, `azimuthAngle` and `touchType` keep their defaults.",
     ],
     related: [
@@ -557,7 +558,7 @@ const domAndEvents = section("DOM and events", [
     PART,
     "What capacitive screens, infrared and optical frames, resistive panels and pen digitizers report, and what a page reads when they leave something out.",
     {
-      platforms: { windows: PART, macos: PLAN, linux: PART },
+      platforms: { windows: PART, macos: NO, linux: PART },
       notes: [
         "Touch hardware differs in what it measures. A capacitive screen usually reports ten contacts, each with a contact box and often pressure. An infrared or optical frame around a large display reports fewer (often two to six, some twenty or more), with a large contact box or none, and no pressure. A resistive panel reports one contact and rarely more than its position. Skathi passes on what the device reports and never fills in what it leaves out; the defaults below are the ones the Pointer Events and Touch Events specs give.",
         "Contacts: `navigator.maxTouchPoints` is the most contacts the touch screens report at once. On Windows it is `SM_MAXIMUMTOUCHES`, the largest number of contacts any digitizer reports (pens included), and `0` unless a touch digitizer is ready, so a pen tablet alone reads `0`, as in Chrome. It is read once and again after Windows reports a device or settings change. Under Wayland it is `10` while the seat has touch and `0` without, because no Wayland protocol says how many contacts a screen tracks. Every contact the system delivers reaches the page: there is no limit of ten anywhere.",
@@ -569,11 +570,13 @@ const domAndEvents = section("DOM and events", [
         "Ghost contacts: an older frame may report a contact for a frame or two, or one that jumps. They are delivered as reported; Skathi does not filter them, since a filter would also drop real taps. A contact that ends without a proper lift still ends for the page. It ends with `pointercancel` and `touchcancel` when Windows cancels it (a rejected palm, a device removed while touched), when another window captures it, when its id goes down again before its lift came, when the Wayland seat loses its touch capability, and on `wl_touch.cancel`. It ends with `pointerup` and `touchend` when Windows reports it no longer in contact without the lift message, or delivers the lift of a pointer it can no longer describe.",
         "Palm rejection is the device's and the system's: Windows may cancel a contact the device marked as possibly accidental, and the page then sees `pointercancel`. Skathi does not read `POINTER_FLAG_CONFIDENCE` itself: a device that rejects accidental touches on its own need not report confidence, so its absence does not mean a palm.",
         "Feature-detect rather than assume a phone screen: read `navigator.maxTouchPoints` before relying on two-finger gestures and keep a one-finger way to do the same; treat `width` and `height` of `1` as no contact size; do not scale strokes by `pressure` on touch unless it varies; and use `(any-pointer: coarse)` for hit-target sizes.",
+        "macOS: Macs have no touch screens, and Skathi reports none. `navigator.maxTouchPoints` is `0`, `'ontouchstart' in window` is false, no pointer is `\"touch\"` and no `TouchEvent` comes from the host. The trackpad is the mouse: two-finger scrolling is `wheel` with pixel deltas, momentum included; a pinch is `gesturestart`, `gesturechange` and `gestureend` with a Ctrl+`wheel`; a Force Touch press changes the mouse's `pressure`; rotation and smart zoom fire nothing. A tablet pen, and an Apple Pencil through Sidecar where macOS delivers it as tablet events, is `\"pen\"` with pressure and tilt. A third-party touch display's driver gives macOS mouse input, so it arrives as the mouse. `(pointer: fine)`, `(any-pointer: fine)`, `(hover: hover)` and `(any-hover: hover)` match, `coarse` never does. `touch-action` changes nothing there: it applies only to fingers on a touch screen, never to the trackpad or the wheel, as in browsers. `navigator.virtualKeyboard` exists and does nothing.",
+        "For code that works on all three platforms: press and drag with pointer events, which cover the mouse, a pen and a finger alike, rather than touch events; take zoom from Ctrl+`wheel` or the `gesture*` events, which a trackpad pinch fires on every platform and two fingers fire on a touch screen; leave scrolling to the host or read `wheel`; and treat touch as an extra, detected with `navigator.maxTouchPoints` or `(any-pointer: coarse)`, never as a requirement.",
         "To report a device's behaviour, run the app with `GPUI_TOUCH_TRACE` set to a file path: each process appends every touch message it receives (Windows `WM_POINTER` or Wayland `wl_touch`) as text to that path with its process id added, so `touch.trace` becomes `touch-1234.trace`. It is off unless set.",
       ],
       limitations: [
         "Each hardware kind is covered by unit tests replaying synthetic traces modelled on the documented behaviour of those devices, not by captures from them, and none has been tried on such a device yet.",
-        "On macOS the host does not deliver touch input. On Linux it comes only under Wayland.",
+        "No touch input on macOS. Raw trackpad contacts (`NSTouch`) are positions on the trackpad, not on the window, and no browser exposes them as touches, so they are not delivered. On Linux touch comes only under Wayland.",
       ],
       related: ["touch-event", "pointer-event-pointer-type", "pointer-event-pressure", "navigator-max-touch-points"],
       aliases: [
@@ -1350,12 +1353,13 @@ const systemIntegration = section("System integration", [
     related: ["navigator-language", "accept-language"],
   }),
   prop("navigator.maxTouchPoints", PART, "How many touch contacts the device reports at once.", {
-    platforms: { windows: OK, macos: PART, linux: PART },
+    platforms: { windows: OK, macos: OK, linux: PART },
     notes: [
       "On Windows, it is the most contacts any digitizer reports (`SM_MAXIMUMTOUCHES`), and `0` without a touch digitizer that is ready, also with only a pen tablet, as in Chrome. It is read again after Windows reports a device or settings change, so plugging in or removing a touch screen changes it.",
       "On Linux under Wayland, it is `10` while the seat has a touch capability and `0` without one, followed as the compositor adds or removes it. No Wayland protocol says how many contacts a screen tracks, and the input devices themselves are not readable by an app, so this is Chromium's fixed figure for Wayland.",
+      "On macOS it is always `0`, as in browsers there: Macs have no touch screens, the trackpad is the mouse, and a touch display's driver gives macOS mouse input.",
     ],
-    limitations: ["On macOS, and on Linux under X11, it is `0`: the host does not deliver touch input there."],
+    limitations: ["On Linux under X11 it is `0`: the host does not deliver touch input there."],
     related: ["pointer-event-pointer-type", "touch-hardware"],
   }),
   api(
