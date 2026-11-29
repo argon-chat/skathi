@@ -642,6 +642,11 @@
     .post .prose .wide {
       margin-inline: -40px;
     }
+    .prose > .migration {
+      position: relative;
+      z-index: 1;
+      margin-inline: -40px;
+    }
   }
   /* Wide enough for the TOC in the right margin: the post is centred on the page. */
   @media (min-width: 1384px) {

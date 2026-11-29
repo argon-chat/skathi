@@ -133,7 +133,9 @@ function initializePage(): void {
   });
 
   const prose = document.querySelector<HTMLElement>(".prose");
-  prose?.querySelectorAll<HTMLElement>(".wide").forEach((block) => (block.dataset["railBend"] = ""));
+  prose
+    ?.querySelectorAll<HTMLElement>(".wide, :scope > blockquote, :scope > .callout, :scope > .migration")
+    .forEach((block) => (block.dataset["railBend"] = ""));
   const rail = prose ? document.createElement("div") : undefined;
   const svgNS = "http://www.w3.org/2000/svg";
   const railSvg = document.createElementNS(svgNS, "svg");

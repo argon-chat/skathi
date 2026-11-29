@@ -1614,6 +1614,15 @@
       z-index: 1;
       margin-inline: -40px;
     }
+    /* Out as far as demo frames, so the rail bends around them too; the text stays on the column. */
+    .prose > :is(blockquote, .callout) {
+      z-index: 1;
+      margin-inline: -40px;
+      padding-inline: 40px;
+    }
+    .prose > :is(blockquote, .callout)::before {
+      left: 11px;
+    }
     /* The TOC sits at the right padding. The column, with the rail's 40px bleed and the right
        reach of any wide block, is centred between the sidebar and the TOC; --lead is the
        space before it. --shell-w is the shell's inner width: 100% in its own grid, 100cqw

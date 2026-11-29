@@ -7,6 +7,7 @@ import { watchApiSources } from "./scripts/watch-api";
 import { codeTransformers } from "./src/lib/code";
 import docsContent, { sectionSince } from "./src/lib/docs-content";
 import slang from "./src/lib/slang";
+import vueHtml from "shiki/langs/vue-html.mjs";
 
 const site = process.env["SITE_URL"] ?? "https://skathi.land";
 
@@ -73,7 +74,7 @@ export default defineConfig({
     shikiConfig: {
       themes: { light: "github-light", dark: "github-dark" },
       defaultColor: false,
-      langs: [slang],
+      langs: [slang, ...vueHtml],
       transformers: codeTransformers,
     },
   },

@@ -66,7 +66,17 @@ const metaTransformer: ShikiTransformer = {
   },
 };
 
+// The Vue grammar expects a single-file component: a bare template snippet is markup to it only
+// inside a <template> block.
+const bareTemplate: ShikiTransformer = {
+  name: "skathi:bare-template",
+  preprocess(code, options) {
+    if (options.lang === "vue" && !/^\s*<(template|script|style)[\s>]/m.test(code)) options.lang = "vue-html";
+  },
+};
+
 export const codeTransformers: ShikiTransformer[] = [
+  bareTemplate,
   transformerNotationFocus(),
   transformerNotationHighlight(),
   transformerNotationDiff(),
