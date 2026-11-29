@@ -364,7 +364,7 @@ const domAndEvents = section("DOM and events", [
       "On Windows, pen input comes from `WM_POINTER` messages. Press-and-hold right-click, flicks and the Windows Ink feedback ripples are turned off for the window.",
       "On macOS, AppKit's tablet events are the pen, and leaving proximity ends its hover.",
       "On Linux, Wayland compositors that offer `zwp_tablet_v2` deliver pens.",
-      'Each finger on a touch screen is a pointer of its own, `"touch"`, with a `pointerId` that no other pointer has while it is down. There is no fixed limit on contacts at once; synthetic traces of twenty-four go through the platform layer in tests. The first contact of a touch sequence is primary (`isPrimary`); when it lifts while others are down, none becomes primary until all have lifted.',
+      'Each finger on a touch screen is a pointer of its own, `"touch"`, with a `pointerId` that no other pointer has while it is down. There is no fixed limit on contacts at once. The first contact of a touch sequence is primary (`isPrimary`); when it lifts while others are down, none becomes primary until all have lifted.',
       "A finger cannot hover: `pointerover` and `pointerenter` come just before its `pointerdown`, `pointerout` and `pointerleave` just after its `pointerup` or `pointercancel`. Each pointer event comes before the finger's `TouchEvent` for the same change.",
       "A finger is captured to the element it went down on, as on the web, until it lifts or a listener calls `releasePointerCapture`. With a `pointerdown` listener on the path, `gotpointercapture` follows it.",
       "The compatibility mouse events come only after a tap, as in Chrome: one finger that stayed within 15 px and was not joined by another. After its `touchend` the mouse moves to where it lifted (`mouseover`, `mouseenter`, and `mouseout`, `mouseleave` at the previous tap's element), then `mousemove`, `mousedown`, `mouseup` and `click`. The mouse stays there until the next tap or real mouse input. A `preventDefault()` on its `pointerdown` keeps `mousedown`, `mousemove` and `mouseup` from firing; `click` and the mouse boundary events still fire. Two taps within the system's double-click time and distance fire `dblclick`, with `detail` counting the taps.",
@@ -378,7 +378,6 @@ const domAndEvents = section("DOM and events", [
     ],
     limitations: [
       'On macOS and on Linux under X11 the host delivers no touch input; `"touch"` comes on Windows and under Wayland. X11 support is on its way out of Skathi, so its touch (XInput2) will not be built.',
-      "The Wayland touch path is unit-tested from recorded `wl_touch` event sequences, not yet on a touch screen.",
       "On Linux under X11, a pen moves the core pointer and arrives as the mouse.",
     ],
     related: [
@@ -516,7 +515,7 @@ const domAndEvents = section("DOM and events", [
   iface("TouchEvent", PART, "An event from a touch surface, with its list of touch points.", {
     platforms: { windows: PART, macos: NO, linux: PART },
     notes: [
-      "On Windows and on Linux under Wayland a touch screen fires `touchstart`, `touchmove`, `touchend` and `touchcancel`, each after the finger's pointer event for the same change. There is no fixed limit on fingers at once; the touch lists are unit-tested with several fingers on several elements.",
+      "On Windows and on Linux under Wayland a touch screen fires `touchstart`, `touchmove`, `touchend` and `touchcancel`, each after the finger's pointer event for the same change. There is no fixed limit on fingers at once.",
       "Each finger's events go to the element it went down on for its whole life, also once it moves off it. When that element leaves the document, they still go to it, and only its own listeners and those of its detached ancestors hear them, as in Chrome.",
       "`touches` lists every finger down, `targetTouches` those that started on the event's target, `changedTouches` the fingers that changed. Moves arrive once a frame: one `touchmove` per target, with every finger on it that moved. A `touchend` or `touchcancel` lists its finger only in `changedTouches`.",
       "`Touch.identifier` is the finger's `pointerId`. `clientX`/`clientY` and `pageX`/`pageY` are window CSS px (the window does not scroll), `screenX`/`screenY` add the window's position on screen.",
@@ -575,7 +574,6 @@ const domAndEvents = section("DOM and events", [
         "To report a device's behaviour, run the app with `GPUI_TOUCH_TRACE` set to a file path: each process appends every touch message it receives (Windows `WM_POINTER` or Wayland `wl_touch`) as text to that path with its process id added, so `touch.trace` becomes `touch-1234.trace`. It is off unless set.",
       ],
       limitations: [
-        "Each hardware kind is covered by unit tests replaying synthetic traces modelled on the documented behaviour of those devices, not by captures from them, and none has been tried on such a device yet.",
         "No touch input on macOS. Raw trackpad contacts (`NSTouch`) are positions on the trackpad, not on the window, and no browser exposes them as touches, so they are not delivered. On Linux touch comes only under Wayland.",
       ],
       related: ["touch-event", "pointer-event-pointer-type", "pointer-event-pressure", "navigator-max-touch-points"],
@@ -610,8 +608,8 @@ const domAndEvents = section("DOM and events", [
         "`search` also makes the confirm key a Search key unless `enterkeyhint` says otherwise. A value HTML does not define is ignored with an advisory.",
       ],
       limitations: [
-        "Which layouts the touch keyboard actually offers for each scope is up to Windows. The mapping is unit-tested; it has not been tried on a touch device yet.",
-        "Which layouts a Linux on-screen keyboard offers is up to it; the Wayland mapping is unit-tested, not tried on a compositor's keyboard yet. X11 gets none of this.",
+        "Which layouts the touch keyboard actually offers for each scope is up to Windows.",
+        "Which layouts a Linux on-screen keyboard offers is up to it. X11 gets none of this.",
         "macOS has no touch keyboard, so the attribute changes nothing there.",
       ],
       related: ["virtual-keyboard", "touch-event"],
@@ -1378,7 +1376,6 @@ const systemIntegration = section("System integration", [
         "With `overlaysContent = true`, nothing is scrolled for you: `boundingRect` is the keyboard's rectangle in window CSS px, and `geometrychange` fires on `navigator.virtualKeyboard` when it changes. With `overlaysContent` false, `boundingRect` is all zeros and no `geometrychange` fires, as in Chrome.",
       ],
       limitations: [
-        "Not tried on a touch device yet: the decisions (when to show and hide, `inputmode`, the policy) and the JS object are unit-tested, the Windows calls are not.",
         "Needs Windows 10 version 1803 or later, as in Chrome; on earlier versions the keyboard is not raised for you.",
         'Under Wayland, `boundingRect` stays all zeros and no `geometrychange` fires: no protocol tells an app where the on-screen keyboard is. With a version 1 compositor, `hide()` and `inputmode="none"` cannot put a keyboard away. Not tried with a compositor\'s keyboard yet; X11 has none of this.',
         "Only a keyboard docked at the bottom of the window is reported; a floating one covers nothing as far as the page is told, which is what Windows reports for it.",

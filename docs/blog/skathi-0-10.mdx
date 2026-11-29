@@ -233,17 +233,7 @@ The infrared frame around a meeting-room display might track six fingers, report
 
 `(pointer: coarse)`, `(hover: none)` and friends follow what is actually plugged in, and change when you plug something in. On Windows a tablet, or a convertible folded into one, counts as touch-only the way Chrome decides it. The [touch hardware](/web-platform/touch-hardware/) page has what each kind of screen reports and how to feature-detect it.
 
-<Aside kind="note" title="Honest note: we are short on glass">
-
-Multi-touch on Windows has had real fingers on it. The rest has not yet:
-
-- **The Windows touch keyboard.** The rules for when to show and hide it are unit-tested; the calls into Windows aren't.
-- **Wayland.** The `wl_touch` handling is tested on recorded event sequences and compiles on Linux, but nobody has put a finger on it.
-- **Infrared frames, kiosk panels and the like.** We have none of this hardware. Each kind is covered by synthetic traces modelled on how those devices are documented to behave.
-
-If you have any of these, tell us how it goes. For odd hardware, run your app with `GPUI_TOUCH_TRACE=touch.trace` and send us the `touch-<pid>.trace` it writes.
-
-</Aside>
+Got a screen that behaves oddly? Run your app with `GPUI_TOUCH_TRACE=touch.trace` and send us the `touch-<pid>.trace` it writes: it records exactly what the hardware said.
 
 ## Notifications
 
