@@ -288,6 +288,7 @@ mod tests {
                 input_action: TextInputAction::Done,
                 input_mode: TextInputMode::Password,
                 input_type: TextInputMode::Password,
+                multiline: false,
             }
         );
         assert!(mapped.unsupported.is_empty());

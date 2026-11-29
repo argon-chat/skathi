@@ -1761,14 +1761,20 @@ fn advise_interactive_in_drag_region(
         return;
     }
     let tag = t.name(node.tag);
+    let here = if cfg!(target_os = "windows") {
+        "on Windows Skathi still delivers its click, but on macOS and Linux a press there \
+         moves the window and the element gets no click"
+    } else {
+        "here a press there (or a finger, under Wayland) moves the window instead and the \
+         element gets no click; only Windows still delivers it"
+    };
     warn_compat(
         "window-drag/interactive",
         &format!(
             "<{tag}> has a pointer listener inside a `window-drag: move` region without \
              `window-drag: none`. In a browser and in Electron a drag region swallows ALL \
-             pointer events, so this element would be dead there; Skathi still delivers \
-             the click. Add `window-drag: none` (or `--window-control: …` for a caption \
-             button)."
+             pointer events, so this element would be dead there; {here}. Add \
+             `window-drag: none` (or `--window-control: …` for a caption button)."
         ),
     );
 }
@@ -6453,7 +6459,8 @@ pub(crate) fn input_configuration(
         inputmode: t.prop(id, "inputmode"),
         input_type: (!multiline).then(|| t.prop(id, "type")).flatten(),
     };
-    let mapped = sk_elements::configuration(attributes);
+    let mut mapped = sk_elements::configuration(attributes);
+    mapped.config.multiline = multiline;
     let element = if multiline { "textarea" } else { "input" };
     for (attribute, value) in &mapped.unsupported {
         warn_compat(
