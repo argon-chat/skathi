@@ -2403,7 +2403,7 @@ const interaction = section("Interaction", [
     "Sets which touch gestures, such as panning or pinch-zoom, the browser handles on an element.",
     {
       limitations: [
-        "Touch input reaches the host on Windows only so far.",
+        "Touch input reaches the host on Windows and on Linux under Wayland; macOS has no touch input, and the trackpad and the wheel ignore `touch-action`.",
         "There is no double-tap zoom, so `manipulation` behaves as `auto`.",
         "It applies to non-replaced inline elements too, which the spec leaves out.",
       ],
