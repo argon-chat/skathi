@@ -9,7 +9,7 @@
 //! - `statistics`: the engine's nonzero counters.
 
 use bun_aot::builtins::table::text_of;
-use bun_aot::engine::{EngineResult, builtin_of, feature_of};
+use bun_aot::engine::{builtin_of, feature_of, EngineResult};
 use bun_aot::statistics::StatisticId;
 use std::collections::BTreeSet;
 use std::fmt::Write;
