@@ -1,6 +1,6 @@
 @layer blog {
   .blog {
-    --post-width: 720px;
+    --post-width: 820px;
     --post-toc: 220px;
     position: relative;
     isolation: isolate;
@@ -714,7 +714,7 @@
     }
   }
   /* Wide enough for the TOC in the right margin: the post is centred on the page. */
-  @media (min-width: 1384px) {
+  @media (min-width: 1484px) {
     .post-shell {
       grid-template-columns: minmax(0, 1fr) minmax(0, var(--post-width)) minmax(0, 1fr);
       column-gap: 0;
@@ -729,9 +729,9 @@
       margin-left: 64px;
     }
   }
-  @media (min-width: 1600px) {
+  @media (min-width: 1620px) {
     .blog {
-      --post-width: 840px;
+      --post-width: 940px;
     }
   }
   @media (max-width: 1250px) {
