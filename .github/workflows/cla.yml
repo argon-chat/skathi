@@ -1,0 +1,124 @@
+name: CLA
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  statuses: write
+
+concurrency:
+  group: cla
+  cancel-in-progress: false
+
+jobs:
+  cla:
+    if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          # Accounts that do not sign: Argon staff and bots.
+          EXEMPT: "0xF6,dependabot[bot],github-actions[bot]"
+        with:
+          script: |
+            const PHRASE = "I have read the CLA and I agree to it.";
+            const BRANCH = "cla-signatures";
+            const FILE = "signatures.json";
+            const MARKER = "<!-- skathi-cla -->";
+            const { owner, repo } = context.repo;
+            const exempt = new Set(process.env.EXEMPT.split(",").map((s) => s.trim().toLowerCase()));
+
+            const number = context.payload.pull_request?.number ?? context.payload.issue.number;
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+            if (pr.state !== "open") return;
+
+            const commits = await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number: number, per_page: 100 });
+            const authors = new Map();
+            const unlinked = [];
+            for (const c of commits) {
+              if (c.author?.login) authors.set(c.author.login.toLowerCase(), c.author);
+              else unlinked.push(`${c.sha.slice(0, 7)} (${c.commit.author?.email ?? "no email"})`);
+            }
+            authors.set(pr.user.login.toLowerCase(), pr.user);
+
+            const load = async () => {
+              try {
+                const { data } = await github.rest.repos.getContent({ owner, repo, path: FILE, ref: BRANCH });
+                return { sha: data.sha, list: JSON.parse(Buffer.from(data.content, "base64").toString("utf8")) };
+              } catch (e) {
+                if (e.status !== 404) throw e;
+                return { sha: undefined, list: [] };
+              }
+            };
+            let { sha, list } = await load();
+            const signed = () => new Set(list.map((s) => s.id));
+            const needs = (u) => u.type !== "Bot" && !exempt.has(u.login.toLowerCase()) && !signed().has(u.id);
+
+            if (context.eventName === "issue_comment") {
+              const comment = context.payload.comment;
+              const says = comment.body.trim().replace(/^>\s*/, "").toLowerCase() === PHRASE.toLowerCase();
+              const author = authors.get(comment.user.login.toLowerCase());
+              if (!says || !author || !needs(author)) return;
+
+              const { data: cla } = await github.rest.repos.getContent({ owner, repo, path: "CLA.md", ref: pr.base.ref });
+              list.push({
+                login: comment.user.login,
+                id: comment.user.id,
+                signed_at: comment.created_at,
+                pull_request: number,
+                comment: comment.html_url,
+                cla_blob: cla.sha,
+              });
+              try {
+                await github.rest.git.getRef({ owner, repo, ref: `heads/${BRANCH}` });
+              } catch (e) {
+                if (e.status !== 404) throw e;
+                const empty = await github.rest.git.createTree({ owner, repo, tree: [{ path: "README.md", mode: "100644", type: "blob", content: "CLA signatures for this repository. Written by the CLA workflow.\n" }] });
+                const root = await github.rest.git.createCommit({ owner, repo, message: "chore(cla): start the signature record", tree: empty.data.sha, parents: [] });
+                await github.rest.git.createRef({ owner, repo, ref: `refs/heads/${BRANCH}`, sha: root.data.sha });
+              }
+              await github.rest.repos.createOrUpdateFileContents({
+                owner, repo, path: FILE, branch: BRANCH, sha,
+                message: `chore(cla): ${comment.user.login} signed in #${number}`,
+                content: Buffer.from(JSON.stringify(list, null, 2) + "\n").toString("base64"),
+              });
+            }
+
+            const missing = [...authors.values()].filter(needs).map((u) => u.login);
+            const ok = missing.length === 0 && unlinked.length === 0;
+
+            await github.rest.repos.createCommitStatus({
+              owner, repo, sha: pr.head.sha, context: "CLA",
+              state: ok ? "success" : "failure",
+              description: ok ? "Every author has signed" : "Waiting for a signature",
+              target_url: `https://github.com/${owner}/${repo}/blob/${pr.base.ref}/CLA.md`,
+            });
+
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
+            const mine = comments.find((c) => c.body.includes(MARKER));
+            if (ok && !mine) return;
+
+            const lines = [MARKER];
+            if (ok) {
+              lines.push("Every author of this pull request has signed the contributor agreement. Thank you.");
+            } else {
+              lines.push(`Thank you for the pull request. Before it can be merged, each author has to accept the [contributor agreement](https://github.com/${owner}/${repo}/blob/${pr.base.ref}/CLA.md). It is signed once and covers later pull requests too.`);
+              if (missing.length) {
+                lines.push("", `Still to sign: ${missing.map((l) => "`" + l + "`").join(", ")}. To sign, post a comment here with exactly this text:`, "", `> ${PHRASE}`);
+              }
+              if (unlinked.length) {
+                lines.push("", `These commits are not linked to a GitHub account, so nobody can sign for them: ${unlinked.join(", ")}. Add the commit email to your GitHub account, or amend the commits with an email that is on it.`);
+              }
+            }
+            const body = lines.join("\n");
+            if (mine) {
+              if (mine.body !== body) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number: number, body });
+            }

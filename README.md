@@ -53,7 +53,10 @@ cargo build -p sk-app --target <triple>   # x86_64-pc-windows-msvc, aarch64-appl
 
 ## License
 
-[Apache-2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
+[Apache-2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option. The [`iot/`](iot/) directory is the
+exception: it is under the [Business Source License 1.1](iot/LICENSE).
+
+Contributions need a signed [contributor agreement](CLA.md); see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 The host statically links JavaScriptCore from Bun's WebKit build, parts of which are LGPL-2. Its
 source is at [oven-sh/WebKit](https://github.com/oven-sh/WebKit), at the commit named in

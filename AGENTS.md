@@ -13,6 +13,8 @@ and Linux hosts exist.
 - `packages/test` (`@skathi-native/test`): end-to-end specs that drive a real host.
 - `scripts/`: repo tooling (preludes, shaders, release hosts, AOT).
 - `apps/*`: sample and test apps (`apps/hello` is the main one).
+- `iot/`: Skathi IoT, under the Business Source License (`iot/LICENSE`), not Apache/MIT. It may depend on
+  the open crates; nothing outside it, gpui and redjs included, depends on it or holds IoT-only code.
 
 ## Commands
 
