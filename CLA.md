@@ -2,7 +2,7 @@
 
 Version 1.0
 
-Thank you for contributing to Skathi. This agreement says what rights you give Argon Inc ("Argon") in what you contribute, and what stays yours. You sign it once, and it covers every contribution you make to this repository after that.
+Thank you for contributing to Skathi. This agreement says what rights you give Argon Inc. LLC, a company registered in the Republic of Armenia ("Argon"), in what you contribute, and what stays yours. You sign it once, and it covers every contribution you make to this repository after that.
 
 ## 1. Definitions
 
