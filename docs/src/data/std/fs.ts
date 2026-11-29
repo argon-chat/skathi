@@ -32,10 +32,16 @@ fs.realPath(path: string): Promise<string>
 fs.space(path: string): Promise<DiskSpace>
 fs.rename(from: string, to: string, options?: { overwrite?: boolean }): Promise<void>
 fs.copy(from: string, to: string, options?: { overwrite?: boolean; recursive?: boolean }): Promise<void>
-fs.remove(path: string, options?: { recursive?: boolean; missingOk?: boolean }): Promise<void>`,
+fs.remove(path: string, options?: { recursive?: boolean; missingOk?: boolean }): Promise<void>
+fs.readable(path: string, options?: ReadableOptions): ReadableStream<Uint8Array>
+fs.writable(path: string, options?: WritableOptions): WritableStream<Data>
+fs.file(path: string): Promise<File>
+fs.open(path: string, options?: OpenOptions): Promise<FileHandle>
+fs.walk(path: string, options?: WalkOptions): AsyncIterable<DirEntry>`,
     notes: [
       REACH,
       RESOLVED,
+      "Whole-file calls hold the file in memory. A large file goes through [`fs.readable()`](/std/fs-readable/) and [`fs.writable()`](/std/fs-writable/), reads and writes at an offset through [`fs.open()`](/std/fs-open/), and a file handed to `fetch` or a decoder through [`fs.file()`](/std/fs-file/). [`fs.walk()`](/std/fs-walk/) goes through a whole tree.",
       "Every path is absolute. Build one from [`dirs`](/std/fs-dirs/) with [`Path.join()`](/std/fs-path/); a relative path is a `TypeError`.",
       '`list` gives one level, `{ name, path, kind }`, with a link as `"symlink"` whatever it points at. `stat` follows links unless `followLinks` is `false`. `exists` answers `false` only when the path is not there: a path outside the permissions still rejects.',
       "`rename` and `copy` refuse to replace what is there unless `overwrite` is `true`. `rename` moves a link, not what it points at, and rejects with `EXDEV` across volumes. `copy` of a folder needs `recursive` and stops with `ENOTSUP` at a link inside the source or, with `overwrite`, inside the target. `remove` of a folder needs `recursive`, which never follows a link. A folder that holds one of the host's folders cannot be renamed, removed or copied whole.",
@@ -48,7 +54,7 @@ fs.remove(path: string, options?: { recursive?: boolean; missingOk?: boolean }):
       '`NotAllowedError` with `code` `"EFORBIDDEN"`: the path is outside the app\'s folders and `"permissions.fs"`, a link leads out of them, it is one of the host\'s folders, or a write was asked of a `"read"` entry.',
       "`NotSupportedError`: the host was built without the `fs` feature. Hosts that `sk build` uses have it.",
       "`TypeError`: a path that is not a string, is relative, or has a NUL character or a lone surrogate; on Windows also a device path or a name Windows does not take as a file name.",
-      "`RangeError`: a file over 1 GiB given to `readBytes` or `readText`, or an encoding `skathi:encoding` does not know.",
+      "`RangeError`: a file over 1 GiB given to `readBytes` or `readText` (stream it with `fs.readable()`), or an encoding `skathi:encoding` does not know.",
     ],
     examples: [
       {
@@ -71,7 +77,7 @@ const folder = Path.join(dirs.documents, "Reports");
 const csv = (await fs.list(folder)).filter((e) => e.kind === "file" && Path.extname(e.name) === ".csv");`,
       },
     ],
-    related: ["fs-write", "fs-dirs", "fs-path"],
+    related: ["fs-write", "fs-readable", "fs-open", "fs-walk", "fs-dirs", "fs-path"],
     aliases: [
       "file system",
       "filesystem",
@@ -148,6 +154,258 @@ await fs.write(Path.join(dirs.config, "settings.json"), JSON.stringify(settings,
     ],
     related: ["fs", "fs-dirs"],
     aliases: ["writeFile", "atomic write", "save", "append", "appendFile", "WriteOptions"],
+  },
+  {
+    slug: "fs-readable",
+    name: "fs.readable()",
+    kind: "function",
+    summary: "A file as a stream of chunks, read ahead on a worker, for files too large to hold or to pipe somewhere.",
+    syntax: `${importLine("skathi:fs", "fs")}
+
+fs.readable(path: string, options?: ReadableOptions): ReadableStream<Uint8Array>
+
+interface ReadableOptions {
+  start?: number      // the first byte; default 0
+  end?: number        // the byte after the last one, as Blob.slice() counts
+  chunkSize?: number  // up to 1 MiB; default 64 KiB
+}`,
+    returns: "The stream, at once. The file is opened on a worker at the first read.",
+    notes: [
+      "Each chunk is a `Uint8Array` over the bytes the worker read, without a copy. A worker reads ahead of what the app has taken, up to 4 MiB (at least 2 chunks, at most 64), one chunk a job so other streams get their turn, and no further, so a file of any size takes the same memory.",
+      "On macOS and Linux a device such as `/dev/ttyUSB0` is read on a thread of its own and only 2 chunks ahead, as what is read from it cannot be read again; a chunk is what one read gave, so it may be short. Cancelling the stream ends a read that waits for data within about 100 ms. Each such stream counts against the 256 open handles of [`fs.open()`](/std/fs-open/). On Windows no path reaches a device.",
+      "A refused path, a missing file or a folder is the error of the first read. An argument that cannot work (a relative path, `chunkSize` 0 or over 1 MiB, `end` before `start`) throws at once.",
+      "Chunks reach JS once a frame. A larger `chunkSize` moves more per frame: use 1 MiB to copy a large file, the default to parse as it comes.",
+      "`pipeTo(fs.writable(other))` copies a file in pieces. Writing back to the file being read is refused with `EINVAL` rather than emptying it, as is a chunk that is an [`fs.file()`](/std/fs-file/) of the file written; write with `{ atomic: true }` for that. `(await fs.file(p)).stream().pipeTo(fs.writable(p))` is not caught, as that stream is not this module's: it empties the file before reading it.",
+      REACH,
+    ],
+    edgeCases: [
+      "`ENOENT`: the file is not there. `EISDIR`: it is a folder.",
+      "`ENOTSUP`: a pipe or a socket. Open one with `fs.open()`.",
+    ],
+    examples: [
+      {
+        title: "Count the lines of a large log",
+        lang: "ts",
+        code: `import { dirs, fs, Path } from "skathi:fs";
+
+let lines = 0;
+for await (const chunk of fs.readable(Path.join(dirs.logs, "app.log"), { chunkSize: 1 << 20 })) {
+  for (const byte of chunk) if (byte === 10) lines++;
+}`,
+      },
+      {
+        title: "Save a download to disk",
+        lang: "ts",
+        code: `import { dirs, fs, Path } from "skathi:fs";
+
+const response = await fetch(url);
+await response.body!.pipeTo(fs.writable(Path.join(dirs.cache, "model.bin"), { atomic: true }));`,
+      },
+    ],
+    related: ["fs-writable", "fs-file", "fs-open", "fs"],
+    aliases: ["createReadStream", "read stream", "ReadableStream", "large file", "stream", "ReadableOptions"],
+  },
+  {
+    slug: "fs-writable",
+    name: "fs.writable()",
+    kind: "function",
+    summary: "A stream that writes its chunks to a file in order, done on close and taken back on abort.",
+    syntax: `${importLine("skathi:fs", "fs")}
+
+fs.writable(path: string, options?: WritableOptions): WritableStream<Data>
+
+interface WritableOptions {
+  append?: boolean     // add to the end
+  atomic?: boolean     // the file appears on close()
+  exclusive?: boolean  // EEXIST when the file is there
+}`,
+    returns:
+      "The stream, at once. The file is opened on a worker at the first write, or at `close()` when nothing was written; `abort()` before either leaves the path as it was.",
+    notes: [
+      "A chunk is anything [`fs.write()`](/std/fs-write/) takes: a string as UTF-8, a typed array, an `ArrayBuffer`, a `NativeBuffer` (lent until its write settles) or a `Blob`.",
+      "A write answers once its chunk is taken, while less than 8 MiB waits for the disk; past that it answers when the disk catches up. So a resolved `write()` means the chunk was accepted, not written: `close()` resolving is when everything is. A write that fails rejects the next write, or `close()`, and nothing queued after it is written. A `NativeBuffer` chunk always waits for its own write, since it is lent.",
+      "Without options the file is made, or emptied at the first chunk, and written in place. `append` adds to the end. `atomic` writes beside the file and swaps it in on `close()`: until then readers see the old one.",
+      "`abort()` takes back what it can: with `atomic` the old file stays as it was, and a file the stream made is removed. What `append` added stays, as something else may have appended after it. A file the stream emptied stays empty, after `abort()` or a failed `close()` alike.",
+      "On macOS and Linux a device takes its chunks on a thread of its own, and `abort()` ends a write that waits for it within about 100 ms.",
+      "A refused path, a missing folder or `exclusive` with the file there is the error of the first write. A bad argument (a relative path, `append` with `atomic` or `exclusive`) throws at once.",
+      REACH,
+    ],
+    edgeCases: [
+      "`EINVAL`: the file is the one an `fs.readable()` stream is reading, or the chunk is an `fs.file()` of it, which a plain write would empty. Write with `atomic`.",
+      "`ENOSPC`: the disk is full; with `atomic` the old file is left as it was.",
+    ],
+    examples: [
+      {
+        title: "Write a report row by row",
+        lang: "ts",
+        code: `import { dirs, fs, Path } from "skathi:fs";
+
+const writer = fs.writable(Path.join(dirs.documents, "report.csv"), { atomic: true }).getWriter();
+for (const row of rows) await writer.write(row.join(",") + "\\n");
+await writer.close();`,
+      },
+    ],
+    related: ["fs-readable", "fs-write", "fs"],
+    aliases: ["createWriteStream", "write stream", "WritableStream", "pipeTo", "WritableOptions"],
+  },
+  {
+    slug: "fs-file",
+    name: "fs.file()",
+    kind: "function",
+    summary: "A web `File` over a file on disk that reads the disk only when it is read.",
+    syntax: `${importLine("skathi:fs", "fs")}
+
+fs.file(path: string): Promise<File>`,
+    returns: "A promise of a `File` named after the path's last part, with its type from the extension.",
+    notes: [
+      "The size and modification time are taken on a worker; no byte is read until the `File` is. It goes wherever a `Blob` does: `fetch` and `FormData` bodies, `Response`, `createImageBitmap`, `ImageDecoder`, `slice()` and `stream()`.",
+      "If the file changes after the `File` was made, reading it fails with `NotReadableError`, as a picked file does in a browser.",
+      "A file that reports no size but has content, as `/proc` and `/sys` files on Linux do, is read whole when the `File` is made, since its size could not be known otherwise.",
+      "Reading the `File` later needs nothing more: the path was checked once, here.",
+      REACH,
+    ],
+    edgeCases: ["`ENOTSUP`: a device, which a `File` cannot stand for. Read it with `fs.open()`."],
+    examples: [
+      {
+        title: "Upload a file without reading it first",
+        lang: "ts",
+        code: `import { fs } from "skathi:fs";
+
+const body = new FormData();
+body.append("file", await fs.file(path));
+await fetch(uploadUrl, { method: "POST", body });`,
+      },
+    ],
+    related: ["fs-readable", "fs"],
+    aliases: ["File", "Blob", "upload", "FormData", "lazy file"],
+  },
+  {
+    slug: "fs-open",
+    name: "fs.open()",
+    kind: "function",
+    summary:
+      "A file kept open for reads and writes at a position of its own or at an offset, devices and pipes included.",
+    syntax: `${importLine("skathi:fs", "fs")}
+
+fs.open(path: string, options?: OpenOptions): Promise<FileHandle>
+
+interface OpenOptions {
+  read?: boolean       // default true
+  write?: boolean
+  create?: boolean     // make it when it is not there
+  truncate?: boolean   // empty it
+  append?: boolean     // every write at the end
+  exclusive?: boolean  // EEXIST when it is there
+}
+
+interface FileHandle {
+  read(length: number, options?: { at?: number }): Promise<Uint8Array>
+  write(data: Data, options?: { at?: number }): Promise<number>
+  truncate(size: number): Promise<void>
+  sync(): Promise<void>
+  stat(): Promise<FileInfo>
+  close(): Promise<void>
+  [Symbol.asyncDispose](): Promise<void>
+}`,
+    notes: [
+      "Without `at` a handle reads and writes at its own position, which moves on; with `at` it reads or writes there and the position stays. `at` with `append` is a `TypeError`: systems disagree on what it would do.",
+      "`read` may answer fewer bytes than asked before the end, as a device or a pipe does. Only an empty array is the end.",
+      "The calls of one handle run one at a time, in the order made, so a write followed by a read need not wait for the write in between. `close()` settles after the calls before it; calls after it reject.",
+      "On macOS and Linux a handle takes a device such as `/dev/ttyUSB0` or a named pipe, which the whole-file calls refuse. Opening one never blocks, and such a handle runs its calls on a thread of its own, so it holds up no other handle or stream. Within the handle a read waits until data comes, and the calls after it wait with it; `close()` ends that wait within about 100 ms, and the read rejects with `EIO`.",
+      "Connect the writer of a named pipe before reading from it: with none, a read may answer the end at once rather than wait.",
+      "On Windows no path reaches a device or a pipe, so a handle never waits for data; a read from a slow network share runs to its end, and `close()` does not cut it short.",
+      "At most 256 handles are open at once; the next `fs.open()` rejects with `EMFILE`. One that is collected unclosed is closed then, but close handles yourself: `await using` does it at the end of the block.",
+      REACH,
+    ],
+    edgeCases: [
+      "`ENOENT`: the file is not there and neither `create` nor `exclusive` was given.",
+      "`EACCES`: `write` on a handle opened without it, or `read` on one opened with `read: false`.",
+      "`ENOTSUP`: a socket, or a pipe opened for writing that nothing reads yet.",
+      "`TypeError`: `create`, `truncate` or `exclusive` without `write` or `append`, `truncate` with `append`, or `truncate()` on a handle opened with `append`.",
+      "`RangeError`: `read(0)`. `sync()` on a handle that only reads does nothing.",
+    ],
+    examples: [
+      {
+        title: "Patch a header in place",
+        lang: "ts",
+        code: `import { fs } from "skathi:fs";
+
+await using file = await fs.open(path, { write: true });
+const header = await file.read(16, { at: 0 });
+header[4] = version;
+await file.write(header, { at: 0 });`,
+      },
+      {
+        title: "Talk to a serial device on Linux",
+        lang: "ts",
+        note: 'sk.config.json: "permissions": { "fs": { "write": [{ "linux": "/dev/ttyUSB0" }] } }. The read waits until the device answers, so a timer closes the port if it does not, and the read rejects with `EIO`. A second `close()` does nothing.',
+        code: `import { fs } from "skathi:fs";
+
+const port = await fs.open("/dev/ttyUSB0", { write: true });
+const timeout = setTimeout(() => port.close(), 2000);
+try {
+  await port.write("STATUS\\n");
+  const reply = new TextDecoder().decode(await port.read(256));
+  console.log(reply);
+} finally {
+  clearTimeout(timeout);
+  await port.close();
+}`,
+      },
+    ],
+    related: ["fs-readable", "fs"],
+    aliases: [
+      "FileHandle",
+      "open",
+      "fd",
+      "file descriptor",
+      "pread",
+      "pwrite",
+      "seek",
+      "device",
+      "serial",
+      "OpenOptions",
+    ],
+  },
+  {
+    slug: "fs-walk",
+    name: "fs.walk()",
+    kind: "function",
+    summary: "Every entry under a folder, depth first, without following links, optionally filtered by a glob.",
+    syntax: `${importLine("skathi:fs", "fs")}
+
+fs.walk(path: string, options?: WalkOptions): AsyncIterable<DirEntry>
+
+interface WalkOptions {
+  glob?: string | string[]  // matched against the path from the folder, with "/"
+  depth?: number            // levels to go down; 1 is the folder's own entries
+}`,
+    notes: [
+      "Entries come in batches of 256 read on a worker, each folder by name, a folder before what it holds. The folder itself is not an entry.",
+      'A link is an entry with `kind: "symlink"` and is never entered, whatever it points at; on Windows a junction is a link too. Decide yourself whether to follow one.',
+      "`glob` keeps the entries whose path from the folder matches, written with `/` on every platform and the syntax of [`Glob`](/std/glob/), case-sensitive on every platform: `*.jpg` does not match `PHOTO.JPG`. A pattern starting with `!` drops what it matches. The whole tree is still walked, a folder dropped with `!dir/**` too: limit it with `depth`.",
+      "A folder inside one of the host's own folders or outside what the app may read, one the system will not open (`EACCES`, `EPERM`), one that went away, and one swapped for a link after it was listed are listed but not entered. A name that is not text is left out.",
+      "Leaving a `for await` early stops the walk.",
+      REACH,
+    ],
+    edgeCases: [
+      "`ENOENT`, `ENOTDIR` or `EFORBIDDEN` for the folder itself reject the first step; any other failure to read a folder in the tree rejects the step after the entries gathered before it.",
+      "`RangeError`: a glob that does not parse.",
+    ],
+    examples: [
+      {
+        title: "Find the images in a folder tree",
+        lang: "ts",
+        code: `import { fs } from "skathi:fs";
+
+const images: string[] = [];
+for await (const entry of fs.walk(folder, { glob: ["**/*.{png,jpg,jpeg,PNG,JPG,JPEG}", "!**/thumbnails/**"] })) {
+  if (entry.kind === "file") images.push(entry.path);
+}`,
+      },
+    ],
+    related: ["fs", "fs-readable"],
+    aliases: ["walk", "readdir recursive", "glob", "find", "tree", "WalkOptions"],
   },
   {
     slug: "fs-dirs",

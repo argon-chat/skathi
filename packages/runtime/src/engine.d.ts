@@ -518,6 +518,10 @@ interface ReadableStreamDefaultReader<R = unknown> {
 interface ReadableStream<R = unknown> extends AsyncIterable<R> {
   getReader(): ReadableStreamDefaultReader<R>;
   cancel(reason?: unknown): Promise<void>;
+  pipeTo(
+    destination: WritableStream<R>,
+    options?: { preventClose?: boolean; preventAbort?: boolean; preventCancel?: boolean; signal?: AbortSignal },
+  ): Promise<void>;
   readonly locked: boolean;
 }
 interface WritableStreamDefaultWriter<W = unknown> {

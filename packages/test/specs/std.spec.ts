@@ -1,5 +1,18 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { arch, homedir, hostname, platform, tmpdir } from "node:os";
 import { join } from "node:path";
 import { killTree, launch, WINDOWS, type SkApp } from "../src/index";
@@ -779,6 +792,109 @@ describe("skathi:* modules", () => {
         try {
           rmSync(profile, { recursive: true, force: true, maxRetries: 20 });
         } catch {}
+      }
+    },
+    T,
+  );
+
+  test(
+    "skathi:fs streams a large file intact without holding it, and keeps handles and walks in bounds",
+    async () => {
+      const profile = mkdtempSync(join(tmpdir(), "skathi-fs-"));
+      const outsideDir = mkdtempSync(join(tmpdir(), "skathi-fs-outside-"));
+      const outside = join(outsideDir, "outside.bin");
+      let app: SkApp | undefined;
+      try {
+        const data = join(profile, "data");
+        const tree = join(data, "tree");
+        mkdirSync(join(tree, "a", "b"), { recursive: true });
+        writeFileSync(join(tree, "a", "x.txt"), "x");
+        writeFileSync(join(tree, "a", "b", "y.txt"), "y");
+        writeFileSync(join(tree, "c.md"), "c");
+        writeFileSync(join(outsideDir, "secret.txt"), "secret");
+        symlinkSync(outsideDir, join(tree, "out"), WINDOWS ? "junction" : "dir");
+        const size = 384 * 1024 * 1024;
+        const big = join(data, "big.bin");
+        const piece = randomBytes(1024 * 1024 + 7);
+        const fd = openSync(big, "w");
+        for (let at = 0; at < size; at += piece.length) writeSync(fd, piece, 0, Math.min(piece.length, size - at));
+        closeSync(fd);
+
+        app = await launch({
+          app: "packages/test/fixtures/std/src/main.ts",
+          window: [420, 300],
+          label: "std-fs-streams",
+          env: { SK_DATA_DIR: profile },
+        });
+        apps.push(app);
+        await app.locator("#ready").waitFor();
+        const pid = app.pid;
+        const rss = () =>
+          WINDOWS
+            ? Number(
+                execFileSync("pwsh", ["-NoProfile", "-Command", `(Get-Process -Id ${pid}).WorkingSet64`], {
+                  encoding: "utf8",
+                  windowsHide: true,
+                }).trim(),
+              )
+            : Number(execFileSync("ps", ["-o", "rss=", "-p", String(pid)], { encoding: "utf8" }).trim()) * 1024;
+        const initial = rss();
+        let peak = initial;
+        await app.eval(
+          `__SK_TEST_STD__.startFileStreams(${JSON.stringify(big)}, ${size}, ${JSON.stringify(outside)}); 1`,
+        );
+        let raw = "null";
+        for (const end = Date.now() + 50_000; raw === "null" && Date.now() < end; await Bun.sleep(100)) {
+          peak = Math.max(peak, rss());
+          raw = String(await app.eval("String(__SK_TEST_STD__.fileStreamsResult)"));
+        }
+        const f = JSON.parse(raw);
+        expect(f.failed).toBeUndefined();
+        const r = f.result;
+        const copied = readFileSync(join(data, "streams", "copy.bin"));
+        const source = readFileSync(big).subarray(1000, size - 1000);
+        expect(copied.length).toBe(source.length);
+        expect(copied.equals(source)).toBe(true);
+        expect(peak - initial).toBeLessThan(size / 2);
+        expect(existsSync(outside)).toBe(false);
+        expect(r.refused).toEqual(["EFORBIDDEN", "EFORBIDDEN", "TypeError"]);
+        expect(r.atomic).toEqual(["old", "new", "new", "EEXIST"]);
+        expect(r.ownFile).toEqual(["EINVAL", "new"]);
+        expect(r.lazy).toEqual([false, false, 0]);
+        expect(r.left).toEqual(["copy.bin", "settings.json"]);
+        expect(r.handle).toEqual({
+          wrote: 11,
+          atSix: "world",
+          size: 12,
+          own: "",
+          whole: "HELLO world!",
+          end: 0,
+          atAppend: ["TypeError", "TypeError"],
+          zeroRead: "RangeError",
+          readOnlySync: "ok",
+          disposable: true,
+          afterClose: "EIO",
+          limit: "256:EMFILE",
+          reopened: "ok",
+          outside: "EFORBIDDEN",
+        });
+        expect(r.file).toEqual({ size, name: "big.bin", head: [...piece.subarray(0, 4)], fetched: "new" });
+        expect(r.walk).toEqual({
+          walked: ["a:directory", "a/b:directory", "a/b/y.txt:file", "a/x.txt:file", "c.md:file", "out:symlink"],
+          globbed: ["x.txt", "y.txt"],
+          shallow: ["a", "c.md", "out"],
+          outside: "EFORBIDDEN",
+        });
+      } finally {
+        if (app) {
+          await app.close();
+          await ended(app);
+        }
+        for (const dir of [profile, outsideDir]) {
+          try {
+            rmSync(dir, { recursive: true, force: true, maxRetries: 20 });
+          } catch {}
+        }
       }
     },
     T,

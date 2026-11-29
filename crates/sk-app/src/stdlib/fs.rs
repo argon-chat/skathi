@@ -15,7 +15,11 @@ mod access;
 mod dirs;
 mod error;
 #[cfg(feature = "fs")]
+mod handle;
+#[cfg(feature = "fs")]
 mod ops;
+#[cfg(feature = "fs")]
+mod stream;
 #[cfg(all(test, feature = "fs"))]
 mod tests;
 
@@ -33,6 +37,29 @@ pub(crate) fn pump() {}
 #[cfg(feature = "fs")]
 unsafe fn path_string(g: *mut c_void, path: &std::path::Path) -> u64 {
     unsafe { js_string(g, &path.to_string_lossy()) }
+}
+
+/// Left out where the engine has no such symbol.
+#[cfg(feature = "fs")]
+unsafe fn symbol_method(g: *mut c_void, proto: u64, symbol: &str, name: &str, f: HostFn) {
+    unsafe {
+        let global = sk_runtime::redjs::glue::rjs_global(g);
+        let key = get(g, get(g, global, "Symbol"), symbol);
+        if key == UNDEF {
+            return;
+        }
+        let object = get(g, global, "Object");
+        let desc = new_object(g, UNDEF);
+        define(g, desc, "value", make_fn(g, name, 0, f), 0);
+        define(g, desc, "writable", TRUE, 0);
+        define(g, desc, "configurable", TRUE, 0);
+        let _ = call(
+            g,
+            get(g, object, "defineProperty"),
+            object,
+            &[proto, key, desc],
+        );
+    }
 }
 
 macro_rules! dir_getter {
@@ -70,16 +97,31 @@ const FUNCTIONS: &[(&str, u32)] = &[
     ("rename", 3),
     ("copy", 3),
     ("remove", 2),
+    ("file", 1),
+    ("open", 2),
 ];
 
+/// Answer with a stream or an iterator, so they throw rather than reject.
+const SYNC_FUNCTIONS: &[(&str, u32)] = &[("readable", 2), ("writable", 2), ("walk", 2)];
+
 #[cfg(not(feature = "fs"))]
-std_fn!(fn off(g, _args) {
-    let failure = Failure::new(
+fn unsupported() -> Failure {
+    Failure::new(
         "NotSupportedError",
         "ENOTSUP",
         "skathi:fs: this host was built without the \"fs\" feature; build it with that feature to read and write files by path",
-    );
-    Ok(host::rejected_with(g, failure.to_js(g)))
+    )
+}
+
+#[cfg(not(feature = "fs"))]
+std_fn!(fn off(g, _args) {
+    Ok(host::rejected_with(g, unsupported().to_js(g)))
+});
+
+#[cfg(not(feature = "fs"))]
+std_fn!(fn off_sync(g, _args) {
+    sk_runtime::redjs::glue::rjs_throw(g, unsupported().to_js(g));
+    Err(Thrown)
 });
 
 pub(super) unsafe fn install(g: *mut c_void, std: u64) {
@@ -96,6 +138,21 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64) {
                 off as HostFn
             };
             static_fn(g, functions, name, *arity, f);
+        }
+        for (i, (name, arity)) in SYNC_FUNCTIONS.iter().enumerate() {
+            #[cfg(feature = "fs")]
+            let f = stream::FUNCTIONS[i].1;
+            #[cfg(not(feature = "fs"))]
+            let f = {
+                let _ = i;
+                off_sync as HostFn
+            };
+            static_fn(g, functions, name, *arity, f);
+        }
+        #[cfg(feature = "fs")]
+        {
+            stream::install(g);
+            handle::install(g);
         }
         let class = support::class(
             g,
@@ -130,7 +187,7 @@ mod live {
     use std::collections::VecDeque;
     use std::ffi::c_void;
     use std::path::{Path, PathBuf};
-    use std::sync::{Condvar, Mutex};
+    use std::sync::{mpsc, Arc, Condvar, Mutex};
 
     use sk_runtime::host;
     use sk_runtime::redjs::ffi::{redjs_protect, redjs_unprotect};
@@ -144,9 +201,9 @@ mod live {
     use crate::stdlib::memory::{self, Region};
     use crate::stdlib::support::*;
 
-    type Done = Box<dyn FnOnce() + Send>;
+    pub(super) type Done = Box<dyn FnOnce() + Send>;
     /// Called with `false` when no worker could take it: it then answers without doing the work.
-    type Job = Box<dyn FnOnce(bool) -> Done + Send>;
+    pub(super) type Job = Box<dyn FnOnce(bool) -> Done + Send>;
 
     const WORKERS: usize = 4;
 
@@ -181,7 +238,7 @@ mod live {
         }
     }
 
-    fn finish(done: Done) {
+    pub(super) fn finish(done: Done) {
         FINISHED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -191,7 +248,7 @@ mod live {
     }
 
     /// Calls past the four workers wait their turn: `Promise.all` over a big folder is ordinary code.
-    fn submit(job: Job) {
+    pub(super) fn submit(job: Job) {
         let mut guard = POOL.lock().unwrap_or_else(|e| e.into_inner());
         let pool = guard.get_or_insert_with(Pool::default);
         pool.waiting.push_back(job);
@@ -221,7 +278,95 @@ mod live {
         }
     }
 
-    enum Bad {
+    #[derive(Default)]
+    struct LaneState {
+        busy: bool,
+        waiting: VecDeque<Job>,
+        own: Option<mpsc::Sender<Job>>,
+    }
+
+    /// The work of one stream, handle or walk: one job at a time in the order given, each answered
+    /// before the next starts. Jobs dispatched after [`Lane::detach`] run on a thread of their own.
+    #[derive(Clone, Default)]
+    pub(super) struct Lane(Arc<Mutex<LaneState>>);
+
+    impl Lane {
+        fn lock(&self) -> std::sync::MutexGuard<'_, LaneState> {
+            self.0.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        pub fn push(&self, job: Job) {
+            let mut s = self.lock();
+            if s.busy {
+                s.waiting.push_back(job);
+                return;
+            }
+            s.busy = true;
+            let own = s.own.clone();
+            drop(s);
+            self.dispatch(job, own);
+        }
+
+        fn dispatch(&self, job: Job, own: Option<mpsc::Sender<Job>>) {
+            let lane = self.clone();
+            let job: Job = Box::new(move |runs| {
+                finish(job(runs));
+                let next = {
+                    let mut s = lane.lock();
+                    match s.waiting.pop_front() {
+                        Some(next) => Some((next, s.own.clone())),
+                        None => {
+                            s.busy = false;
+                            None
+                        }
+                    }
+                };
+                if let Some((next, own)) = next {
+                    lane.dispatch(next, own);
+                }
+                Box::new(|| {})
+            });
+            match own {
+                Some(own) => {
+                    // The thread is gone only if a job panicked through it; the rest fail rather
+                    // than block a worker of the pool.
+                    if let Err(mpsc::SendError(job)) = own.send(job) {
+                        job(false)();
+                    }
+                }
+                None => submit(job),
+            }
+        }
+
+        /// From a job of this lane: the jobs after it run on a thread of their own. When that
+        /// thread cannot start the lane stays on the pool, and the caller must not block on it.
+        pub fn detach(&self) -> std::io::Result<()> {
+            let (send, receive) = mpsc::channel::<Job>();
+            let spawned = std::thread::Builder::new()
+                .name("skathi-fs-device".into())
+                .spawn(move || {
+                    for job in receive {
+                        job(true)();
+                    }
+                });
+            spawned?;
+            self.lock().own = Some(send);
+            Ok(())
+        }
+    }
+
+    /// [`Lane::detach`] for `what`, its failure as the call's.
+    pub(super) fn detach(lane: &Lane, what: &str) -> Result<(), Failure> {
+        lane.detach().map_err(|e| {
+            Failure::new(
+                "OperationError",
+                "EIO",
+                format!("{what}: the host could not start a thread to wait on the device ({e}); close devices you are done with and try again"),
+            )
+        })
+    }
+
+    pub(super) enum Bad {
         Failure(Failure),
         Thrown,
     }
@@ -238,7 +383,7 @@ mod live {
         }
     }
 
-    unsafe fn pending_exception(g: *mut c_void) -> u64 {
+    pub(super) unsafe fn pending_exception(g: *mut c_void) -> u64 {
         unsafe {
             let mut error = UNDEF;
             glue::rjs_exception_pending(g, &mut error);
@@ -247,7 +392,7 @@ mod live {
     }
 
     /// The promise `start` made, or one rejected with what was wrong with the arguments.
-    unsafe fn promised(g: *mut c_void, start: impl FnOnce() -> Result<u64, Bad>) -> u64 {
+    pub(super) unsafe fn promised(g: *mut c_void, start: impl FnOnce() -> Result<u64, Bad>) -> u64 {
         unsafe {
             match start() {
                 Ok(promise) => promise,
@@ -257,38 +402,59 @@ mod live {
         }
     }
 
-    /// Runs `work` on a worker with the permissions as they are now; `answer` makes the value on
-    /// the JS thread. A lent `NativeBuffer` comes back first, whatever the outcome.
-    unsafe fn run<R: Send + 'static>(
+    /// What `start` made, or the exception it raised thrown at the caller.
+    pub(super) unsafe fn thrown(
+        g: *mut c_void,
+        start: impl FnOnce() -> Result<u64, Bad>,
+    ) -> Js<u64> {
+        unsafe {
+            match start() {
+                Ok(v) => Ok(v),
+                Err(Bad::Failure(f)) => {
+                    glue::rjs_throw(g, f.to_js(g));
+                    Err(Thrown)
+                }
+                Err(Bad::Thrown) => Err(Thrown),
+            }
+        }
+    }
+
+    /// `work`, run where the job is taken, a panic or a job no thread took turned into a failure.
+    pub(super) fn guarded<R>(
+        what: &str,
+        runs: bool,
+        work: impl FnOnce() -> Result<R, Failure>,
+    ) -> Result<R, Failure> {
+        if !runs {
+            return Err(Failure::new(
+                "OperationError",
+                "EIO",
+                format!("{what}: the host could not start a thread to do the work"),
+            ));
+        }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| {
+            Err(Failure::new(
+                "InvalidStateError",
+                "EIO",
+                format!("{what}: the call failed inside the host"),
+            ))
+        })
+    }
+
+    /// A promise and the job that settles it: `work` on a worker, `answer` making the value on the
+    /// JS thread. A lent `NativeBuffer` comes back first, whatever the outcome.
+    pub(super) unsafe fn task<R: Send + 'static>(
         g: *mut c_void,
         what: &'static str,
         lent: Option<u64>,
-        work: impl FnOnce(&Check) -> Result<R, Failure> + Send + 'static,
+        work: impl FnOnce() -> Result<R, Failure> + Send + 'static,
         answer: impl FnOnce(*mut c_void, R) -> Js<u64> + Send + 'static,
-    ) -> u64 {
+    ) -> (u64, Job) {
         unsafe {
             let (promise, settler) = host::deferred(g);
             let g = g as usize;
-            submit(Box::new(move |runs| {
-                let result = if runs {
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let grants = Grants::current();
-                        work(&Check::new(what, &grants))
-                    }))
-                    .unwrap_or_else(|_| {
-                        Err(Failure::new(
-                            "InvalidStateError",
-                            "EIO",
-                            format!("{what}: the call failed inside the host"),
-                        ))
-                    })
-                } else {
-                    Err(Failure::new(
-                        "OperationError",
-                        "EIO",
-                        format!("{what}: the host could not start a thread to do the work"),
-                    ))
-                };
+            let job: Job = Box::new(move |runs| {
+                let result = guarded(what, runs, work);
                 Box::new(move || {
                     let g = g as *mut c_void;
                     returned(g, lent);
@@ -300,12 +466,37 @@ mod live {
                         Err(f) => settler.reject(g, f.to_js(g)),
                     }
                 })
-            }));
+            });
+            (promise, job)
+        }
+    }
+
+    /// [`task`] with the permissions as they are when it runs, on the pool.
+    pub(super) unsafe fn run<R: Send + 'static>(
+        g: *mut c_void,
+        what: &'static str,
+        lent: Option<u64>,
+        work: impl FnOnce(&Check) -> Result<R, Failure> + Send + 'static,
+        answer: impl FnOnce(*mut c_void, R) -> Js<u64> + Send + 'static,
+    ) -> u64 {
+        unsafe {
+            let (promise, job) = task(g, what, lent, move || checked(what, work), answer);
+            submit(job);
             promise
         }
     }
 
-    unsafe fn path_arg(g: *mut c_void, v: u64, what: &str, name: &str) -> Result<PathBuf, Bad> {
+    pub(super) fn checked<R>(what: &str, work: impl FnOnce(&Check) -> R) -> R {
+        let grants = Grants::current();
+        work(&Check::new(what, &grants))
+    }
+
+    pub(super) unsafe fn path_arg(
+        g: *mut c_void,
+        v: u64,
+        what: &str,
+        name: &str,
+    ) -> Result<PathBuf, Bad> {
         unsafe {
             if kind(g, v) != KIND_STRING {
                 return Err(Failure::argument(
@@ -328,7 +519,7 @@ mod live {
     }
 
     /// A member of the options bag; a getter that throws stops the call before any work is queued.
-    unsafe fn opt(g: *mut c_void, bag: u64, name: &str) -> Result<u64, Bad> {
+    pub(super) unsafe fn opt(g: *mut c_void, bag: u64, name: &str) -> Result<u64, Bad> {
         unsafe {
             if !is_cell(bag) {
                 return Ok(UNDEF);
@@ -345,11 +536,11 @@ mod live {
         }
     }
 
-    unsafe fn flag(g: *mut c_void, bag: u64, name: &str) -> Result<bool, Bad> {
+    pub(super) unsafe fn flag(g: *mut c_void, bag: u64, name: &str) -> Result<bool, Bad> {
         unsafe { Ok(to_bool(g, opt(g, bag, name)?)) }
     }
 
-    unsafe fn uint8_array(g: *mut c_void, bytes: Vec<u8>) -> Js<u64> {
+    pub(super) unsafe fn uint8_array(g: *mut c_void, bytes: Vec<u8>) -> Js<u64> {
         unsafe {
             let region = Region::from_vec(bytes);
             let Some(buffer) = memory::array_buffer(g, &region, true) else {
@@ -368,7 +559,7 @@ mod live {
         }
     }
 
-    unsafe fn info_object(g: *mut c_void, info: Info) -> Js<u64> {
+    pub(super) unsafe fn info_object(g: *mut c_void, info: Info) -> Js<u64> {
         unsafe {
             let o = new_object(g, UNDEF);
             define(g, o, "kind", js_string(g, info.kind.name()), 0);
@@ -383,7 +574,7 @@ mod live {
 
     /// What `write` and `append` take, read before the call leaves the JS thread. A `NativeBuffer`
     /// is lent, detached until it comes back; anything else is copied.
-    unsafe fn payload(
+    pub(super) unsafe fn payload(
         g: *mut c_void,
         v: u64,
         bag: u64,
@@ -433,7 +624,7 @@ mod live {
         }
     }
 
-    unsafe fn returned(g: *mut c_void, lent: Option<u64>) {
+    pub(super) unsafe fn returned(g: *mut c_void, lent: Option<u64>) {
         unsafe {
             if let Some(v) = lent {
                 memory::come_back(g, v);
@@ -442,7 +633,7 @@ mod live {
         }
     }
 
-    fn resolved_undefined(_: *mut c_void, _: ()) -> Js<u64> {
+    pub(super) fn resolved_undefined(_: *mut c_void, _: ()) -> Js<u64> {
         Ok(UNDEF)
     }
 
@@ -543,7 +734,7 @@ mod live {
     });
 
     /// The folder as the app named it, with the platform's separator.
-    fn shown(path: &Path) -> PathBuf {
+    pub(super) fn shown(path: &Path) -> PathBuf {
         if cfg!(windows) {
             PathBuf::from(path.to_string_lossy().replace('/', "\\"))
         } else {
@@ -691,8 +882,29 @@ mod live {
         }))
     });
 
+    std_fn!(fn file(g, args) {
+        let what = "fs.file";
+        let v = args.arg(0).0;
+        Ok(promised(g, || {
+            let path = path_arg(g, v, what, "the path")?;
+            Ok(run(g, what, None, move |c| ops::snapshot(c, &path), |g, s| unsafe {
+                let Some(bytes) = s.bytes else {
+                    return Ok(sk_runtime::redjs::webapi::file::create_file(g, &s.path, &s.name, None, s.size, s.modified, ""));
+                };
+                let parts = new_array(g);
+                set_i(g, parts, 0, uint8_array(g, bytes)?);
+                let options = new_object(g, UNDEF);
+                if let Some(ms) = s.modified.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
+                    define(g, options, "lastModified", enc_f64(ms.as_millis() as f64), 0);
+                }
+                let class = get(g, glue::rjs_global(g), "File");
+                crate::stdlib::support::construct(g, class, &[parts, js_string(g, &s.name), options])
+            }))
+        }))
+    });
+
     /// In the order of `super::FUNCTIONS`.
-    pub(super) const FUNCTIONS: [HostFn; 15] = [
+    pub(super) const FUNCTIONS: [HostFn; 17] = [
         read_bytes,
         read_text,
         write,
@@ -708,5 +920,7 @@ mod live {
         rename,
         copy,
         remove,
+        file,
+        super::handle::OPEN.1,
     ];
 }
