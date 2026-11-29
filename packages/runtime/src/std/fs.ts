@@ -162,8 +162,8 @@ export interface FileSystem {
   readable(path: string, options?: ReadableOptions): ReadableStream<Uint8Array>;
   /**
    * Writes chunks as they come, up to 8 MiB behind the disk: a write resolves once its chunk is
-   * taken, `close()` once all are written. A refused path or `exclusive` errors the first write; a
-   * bad argument throws.
+   * taken, `close()` once all are written. Nothing is opened before the first write or `close()`.
+   * A refused path or `exclusive` errors the first write; a bad argument throws.
    */
   writable(path: string, options?: WritableOptions): WritableStream<Data>;
   /** A `File` that reads the disk only when read: for `fetch`, `FormData`, decoders, `slice()`. */

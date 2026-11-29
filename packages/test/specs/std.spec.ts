@@ -860,6 +860,7 @@ describe("skathi:* modules", () => {
         expect(r.refused).toEqual(["EFORBIDDEN", "EFORBIDDEN", "TypeError"]);
         expect(r.atomic).toEqual(["old", "new", "new", "EEXIST"]);
         expect(r.ownFile).toEqual(["EINVAL", "new"]);
+        expect(r.lazy).toEqual([false, false, 0]);
         expect(r.left).toEqual(["copy.bin", "settings.json"]);
         expect(r.handle).toEqual({
           wrote: 11,

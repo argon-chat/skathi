@@ -328,16 +328,19 @@ mod live {
             });
             match own {
                 Some(own) => {
+                    // The thread is gone only if a job panicked through it; the rest fail rather
+                    // than block a worker of the pool.
                     if let Err(mpsc::SendError(job)) = own.send(job) {
-                        submit(job);
+                        job(false)();
                     }
                 }
                 None => submit(job),
             }
         }
 
-        /// From a job of this lane: the jobs after it run on a thread of their own.
-        pub fn detach(&self) {
+        /// From a job of this lane: the jobs after it run on a thread of their own. When that
+        /// thread cannot start the lane stays on the pool, and the caller must not block on it.
+        pub fn detach(&self) -> std::io::Result<()> {
             let (send, receive) = mpsc::channel::<Job>();
             let spawned = std::thread::Builder::new()
                 .name("skathi-fs-device".into())
@@ -346,10 +349,21 @@ mod live {
                         job(true)();
                     }
                 });
-            if spawned.is_ok() {
-                self.lock().own = Some(send);
-            }
+            spawned?;
+            self.lock().own = Some(send);
+            Ok(())
         }
+    }
+
+    /// [`Lane::detach`] for `what`, its failure as the call's.
+    pub(super) fn detach(lane: &Lane, what: &str) -> Result<(), Failure> {
+        lane.detach().map_err(|e| {
+            Failure::new(
+                "OperationError",
+                "EIO",
+                format!("{what}: the host could not start a thread to wait on the device ({e}); close devices you are done with and try again"),
+            )
+        })
     }
 
     pub(super) enum Bad {
@@ -874,7 +888,17 @@ mod live {
         Ok(promised(g, || {
             let path = path_arg(g, v, what, "the path")?;
             Ok(run(g, what, None, move |c| ops::snapshot(c, &path), |g, s| unsafe {
-                Ok(sk_runtime::redjs::webapi::file::create_file(g, &s.path, &s.name, None, s.size, s.modified, ""))
+                let Some(bytes) = s.bytes else {
+                    return Ok(sk_runtime::redjs::webapi::file::create_file(g, &s.path, &s.name, None, s.size, s.modified, ""));
+                };
+                let parts = new_array(g);
+                set_i(g, parts, 0, uint8_array(g, bytes)?);
+                let options = new_object(g, UNDEF);
+                if let Some(ms) = s.modified.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
+                    define(g, options, "lastModified", enc_f64(ms.as_millis() as f64), 0);
+                }
+                let class = get(g, glue::rjs_global(g), "File");
+                crate::stdlib::support::construct(g, class, &[parts, js_string(g, &s.name), options])
             }))
         }))
     });

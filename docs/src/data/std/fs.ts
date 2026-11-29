@@ -219,7 +219,8 @@ interface WritableOptions {
   atomic?: boolean     // the file appears on close()
   exclusive?: boolean  // EEXIST when the file is there
 }`,
-    returns: "The stream, at once. The file is opened on a worker.",
+    returns:
+      "The stream, at once. The file is opened on a worker at the first write, or at `close()` when nothing was written; `abort()` before either leaves the path as it was.",
     notes: [
       "A chunk is anything [`fs.write()`](/std/fs-write/) takes: a string as UTF-8, a typed array, an `ArrayBuffer`, a `NativeBuffer` (lent until its write settles) or a `Blob`.",
       "A write answers once its chunk is taken, while less than 8 MiB waits for the disk; past that it answers when the disk catches up. So a resolved `write()` means the chunk was accepted, not written: `close()` resolving is when everything is. A write that fails rejects the next write, or `close()`, and nothing queued after it is written. A `NativeBuffer` chunk always waits for its own write, since it is lent.",
@@ -259,6 +260,7 @@ fs.file(path: string): Promise<File>`,
     notes: [
       "The size and modification time are taken on a worker; no byte is read until the `File` is. It goes wherever a `Blob` does: `fetch` and `FormData` bodies, `Response`, `createImageBitmap`, `ImageDecoder`, `slice()` and `stream()`.",
       "If the file changes after the `File` was made, reading it fails with `NotReadableError`, as a picked file does in a browser.",
+      "A file that reports no size but has content, as `/proc` and `/sys` files on Linux do, is read whole when the `File` is made, since its size could not be known otherwise.",
       "Reading the `File` later needs nothing more: the path was checked once, here.",
       REACH,
     ],
@@ -336,12 +338,19 @@ await file.write(header, { at: 0 });`,
       {
         title: "Talk to a serial device on Linux",
         lang: "ts",
-        note: 'sk.config.json: "permissions": { "fs": { "write": [{ "linux": "/dev/ttyUSB0" }] } }. The read waits until the device answers; leaving the block closes the port, which ends that wait.',
+        note: 'sk.config.json: "permissions": { "fs": { "write": [{ "linux": "/dev/ttyUSB0" }] } }. The read waits until the device answers, so a timer closes the port if it does not, and the read rejects with `EIO`. A second `close()` does nothing.',
         code: `import { fs } from "skathi:fs";
 
-await using port = await fs.open("/dev/ttyUSB0", { write: true });
-await port.write("STATUS\\n");
-const reply = new TextDecoder().decode(await port.read(256));`,
+const port = await fs.open("/dev/ttyUSB0", { write: true });
+const timeout = setTimeout(() => port.close(), 2000);
+try {
+  await port.write("STATUS\\n");
+  const reply = new TextDecoder().decode(await port.read(256));
+  console.log(reply);
+} finally {
+  clearTimeout(timeout);
+  await port.close();
+}`,
       },
     ],
     related: ["fs-readable", "fs"],

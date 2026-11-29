@@ -1134,14 +1134,15 @@ fn a_handle_reads_and_writes_at_offsets_and_keeps_its_own_position() {
     let g = grants(&[], &[&dir]);
     let c = check(&g);
     let mut file = handle::open(&c, &path, handle_mode(true)).unwrap().file;
-    assert_eq!(handle::read(&mut file, 3, None).unwrap(), b"012");
-    assert_eq!(handle::read(&mut file, 2, Some(7)).unwrap(), b"78");
-    assert_eq!(handle::read(&mut file, 3, None).unwrap(), b"345");
-    let wrote = handle::write(&mut file, &bytes(b"AB"), Some(0), "t", &path).unwrap();
+    let go = AtomicBool::new(false);
+    assert_eq!(handle::read(&mut file, 3, None, &go).unwrap(), b"012");
+    assert_eq!(handle::read(&mut file, 2, Some(7), &go).unwrap(), b"78");
+    assert_eq!(handle::read(&mut file, 3, None, &go).unwrap(), b"345");
+    let wrote = handle::write(&mut file, &bytes(b"AB"), Some(0), "t", &path, &go).unwrap();
     assert_eq!(wrote, 2);
-    handle::write(&mut file, &bytes(b"xy"), None, "t", &path).unwrap();
-    assert_eq!(handle::read(&mut file, 100, None).unwrap(), b"89");
-    assert!(handle::read(&mut file, 100, None).unwrap().is_empty());
+    handle::write(&mut file, &bytes(b"xy"), None, "t", &path, &go).unwrap();
+    assert_eq!(handle::read(&mut file, 100, None, &go).unwrap(), b"89");
+    assert!(handle::read(&mut file, 100, None, &go).unwrap().is_empty());
     assert_eq!(std::fs::read(&path).unwrap(), b"AB2345xy89");
 }
 
@@ -1168,8 +1169,16 @@ fn a_handle_outside_the_list_is_refused_and_one_for_reading_cannot_make_a_file()
     );
 }
 
+/// Held by every test that takes a handle slot, so the count is not moved under the limit test.
+static SLOTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn slots() -> std::sync::MutexGuard<'static, ()> {
+    SLOTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[test]
 fn handles_past_the_limit_are_refused_until_one_closes() {
+    let _slots = slots();
     let mut held = Vec::new();
     while let Some(slot) = handle::Slot::take() {
         held.push(slot);
@@ -1233,16 +1242,21 @@ fn a_handle_takes_a_pipe_without_blocking_on_the_open() {
 #[cfg(unix)]
 fn terminal() -> (std::fs::File, PathBuf) {
     use std::os::fd::FromRawFd;
-    // SAFETY: each call takes the descriptor posix_openpt gave; ptsname's buffer is copied out
-    // at once.
+    // ptsname answers in storage shared by the process; ptsname_r is not on every macOS.
+    static PTSNAME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // SAFETY: each call takes the descriptor posix_openpt gave; ptsname's answer is checked and
+    // copied out while the lock is held.
     unsafe {
         let fd = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
         assert!(fd >= 0);
+        let main = std::fs::File::from_raw_fd(fd);
         assert_eq!(libc::grantpt(fd), 0);
         assert_eq!(libc::unlockpt(fd), 0);
-        let name = std::ffi::CStr::from_ptr(libc::ptsname(fd));
-        let path = PathBuf::from(name.to_str().unwrap());
-        (std::fs::File::from_raw_fd(fd), path)
+        let _lock = PTSNAME.lock().unwrap_or_else(|e| e.into_inner());
+        let name = libc::ptsname(fd);
+        assert!(!name.is_null());
+        let path = PathBuf::from(std::ffi::CStr::from_ptr(name).to_str().unwrap());
+        (main, path)
     }
 }
 
@@ -1260,6 +1274,7 @@ fn stop_after(ms: u64) -> (std::sync::Arc<AtomicBool>, std::thread::JoinHandle<(
 #[cfg(unix)]
 #[test]
 fn a_readable_device_leaves_the_pool_and_a_waiting_read_ends_on_close() {
+    let _slots = slots();
     let (_main, tty) = terminal();
     let g = grants(&[tty.parent().unwrap()], &[]);
     let c = check(&g);
@@ -1278,14 +1293,53 @@ fn a_readable_device_leaves_the_pool_and_a_waiting_read_ends_on_close() {
 #[cfg(unix)]
 #[test]
 fn a_handle_read_waiting_on_a_device_gives_up_when_stopped() {
-    let (_main, tty) = terminal();
+    use std::io::Write;
+    let (mut main, tty) = terminal();
     let g = grants(&[tty.parent().unwrap()], &[]);
     let c = check(&g);
     let opened = handle::open(&c, &tty, handle_mode(false)).unwrap();
     assert!(opened.blocking);
+    let mut file = opened.file;
+    main.write_all(b"hi\n").unwrap();
+    let go = AtomicBool::new(false);
+    assert_eq!(handle::read(&mut file, 16, None, &go).unwrap(), b"hi\n");
     let (stop, stopper) = stop_after(200);
     let started = std::time::Instant::now();
-    assert!(!ops::ready(&opened.file, false, &stop).unwrap());
+    assert!(handle::read(&mut file, 16, None, &stop).is_err());
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
     stopper.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_chunk_whose_path_became_a_pipe_is_refused_before_the_target_is_made() {
+    use std::os::unix::ffi::OsStrExt;
+    let s = Scratch::new("blobfifo");
+    let dir = s.dir("dir");
+    let fifo = dir.join("pipe");
+    let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a NUL-terminated path that lives across the call.
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    let g = grants(&[], &[&dir]);
+    let c = check(&g);
+    let out = dir.join("out");
+    let wrote = ops::write(&c, &out, disk_file(&fifo), WriteOptions::default());
+    assert_eq!(code(wrote), Some("ENOTSUP"));
+    assert!(!out.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_that_reports_no_size_is_still_read() {
+    let stat = PathBuf::from("/proc/self/stat");
+    assert_eq!(std::fs::metadata(&stat).unwrap().len(), 0);
+    let g = grants(&[Path::new("/proc")], &[]);
+    let c = check(&g);
+    let mut file = handle::open(&c, &stat, handle_mode(false)).unwrap().file;
+    let read = handle::read(&mut file, 4096, None, &AtomicBool::new(false)).unwrap();
+    assert!(!read.is_empty());
+    let streamed = drain(&mut Source::new(stat.clone(), 0, None, 4096), &c).unwrap();
+    assert!(!streamed.is_empty());
+    let snapshot = ops::snapshot(&c, &stat).unwrap();
+    assert!(snapshot.bytes.is_some_and(|b| !b.is_empty()));
 }

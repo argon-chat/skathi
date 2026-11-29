@@ -142,16 +142,10 @@ impl Source {
                 .read_to_end(&mut buf)
                 .map_err(fail)?
         } else {
-            if !ops::ready(file, false, stop).map_err(fail)? {
-                self.close();
-                return Ok(None);
-            }
             buf.resize(want, 0);
-            let n = loop {
-                match file.read(&mut buf) {
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    r => break r.map_err(fail)?,
-                }
+            let n = match (ops::Waiting { file, stop }).read(&mut buf) {
+                Err(_) if stop.load(Ordering::Acquire) => 0,
+                r => r.map_err(fail)?,
             };
             buf.truncate(n);
             if n < want / 2 {
@@ -232,7 +226,7 @@ impl ReadShared {
                 let mut source = lock(&shared.source);
                 if !source.opened && !live::checked("fs.readable", |c| source.open(c))? {
                     shared.ahead.store(DEVICE_AHEAD, Ordering::Relaxed);
-                    shared.lane.detach();
+                    live::detach(&shared.lane, "fs.readable")?;
                     return Ok(Step::Moved);
                 }
                 Ok(match source.next(&shared.stop)? {
@@ -241,6 +235,9 @@ impl ReadShared {
                 })
             });
             let moved = matches!(read, Ok(Step::Moved));
+            if read.is_err() {
+                lock(&shared.source).close();
+            }
             let mut q = lock(&shared.queue);
             match read {
                 Ok(Step::Moved) => {}
@@ -594,16 +591,17 @@ impl Sink {
 
     /// Writes `data`; on a device it waits for room only until `stop` is set.
     pub fn write(&mut self, data: Payload, stop: &AtomicBool) -> Result<(), Failure> {
-        self.empty(Some(&data))?;
         let (what, given) = (self.what, self.given.clone());
+        ops::blob_source(what, &data, &given)?;
+        self.empty(Some(&data))?;
         let closed = self.closed();
-        let io = self.io();
         match &mut self.target {
-            Target::Plain { file, regular, .. } => {
-                if !*regular && !ops::ready(file, true, stop).map_err(io)? {
-                    return Err(closed);
+            Target::Plain { file, .. } => {
+                let wrote = data.write_to(&mut ops::Waiting { file, stop }, what, &given);
+                match wrote {
+                    Err(_) if stop.load(Ordering::Acquire) => Err(closed),
+                    r => r,
                 }
-                data.write_to(file, what, &given)
             }
             Target::Atomic(w) => w.write(None, &data.into_data()).map_err(|f| {
                 error::from_os(f.os_error, "EIO", Access::Write, what, &given, &f.message)
@@ -683,6 +681,8 @@ impl Backlog {
 
 pub(crate) struct WriteShared {
     lane: Lane,
+    /// Set when the first write or `close()` queues the open: until then nothing is on disk.
+    opening: AtomicBool,
     stop: AtomicBool,
     sink: Mutex<Sink>,
     backlog: Mutex<Backlog>,
@@ -692,10 +692,30 @@ impl WriteShared {
     pub fn new(sink: Sink) -> WriteShared {
         WriteShared {
             lane: Lane::default(),
+            opening: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             sink: Mutex::new(sink),
             backlog: Mutex::new(Backlog::default()),
         }
+    }
+
+    /// Opens the file, refusing first a `File` chunk that would block; a device moves the lane
+    /// to a thread of its own.
+    fn open(&self, data: Option<&Payload>) -> Result<(), Failure> {
+        let opened = (|| {
+            let mut sink = lock(&self.sink);
+            if let Some(data) = data {
+                ops::blob_source(sink.what, data, &sink.given)?;
+            }
+            if !live::checked("fs.writable", |c| sink.open(c))? {
+                live::detach(&self.lane, "fs.writable").inspect_err(|_| sink.abort())?;
+            }
+            Ok(())
+        })();
+        if opened.is_err() {
+            lock(&self.backlog).failed = true;
+        }
+        opened
     }
 
     /// Writes `data`, or drops it when a write before it failed.
@@ -794,17 +814,6 @@ unsafe fn on_lane<R: Send + 'static>(
     }
 }
 
-std_fn!(fn sink_start(g, args) {
-    let shared = write_state(g, args.this().0)?.shared.clone();
-    Ok(on_lane(g, &shared, None, |s| {
-        let regular = live::checked("fs.writable", |c| lock(&s.sink).open(c))?;
-        if !regular {
-            s.lane.detach();
-        }
-        Ok(())
-    }, live::resolved_undefined))
-});
-
 std_fn!(fn sink_write(g, args) {
     let shared = write_state(g, args.this().0)?.shared.clone();
     let chunk = args.arg(0).0;
@@ -813,6 +822,12 @@ std_fn!(fn sink_write(g, args) {
             return Err(f.into());
         }
         let (data, lent) = live::payload(g, chunk, UNDEF, "fs.writable")?;
+        if !shared.opening.swap(true, Ordering::AcqRel) {
+            return Ok(on_lane(g, &shared, lent, move |s| {
+                s.open(Some(&data))?;
+                s.write(data)
+            }, live::resolved_undefined));
+        }
         if lent.is_some() {
             return Ok(on_lane(g, &shared, lent, move |s| {
                 if let Some(f) = lock(&s.backlog).refusal() {
@@ -827,7 +842,11 @@ std_fn!(fn sink_write(g, args) {
 
 std_fn!(fn sink_close(g, args) {
     let shared = write_state(g, args.this().0)?.shared.clone();
-    Ok(on_lane(g, &shared, None, |s| {
+    let unopened = !shared.opening.swap(true, Ordering::AcqRel);
+    Ok(on_lane(g, &shared, None, move |s| {
+        if unopened {
+            s.open(None)?;
+        }
         let refused = lock(&s.backlog).refusal();
         if let Some(f) = refused {
             lock(&s.sink).abort();
@@ -840,6 +859,7 @@ std_fn!(fn sink_close(g, args) {
 std_fn!(fn sink_abort(g, args) {
     let shared = write_state(g, args.this().0)?.shared.clone();
     shared.stop.store(true, Ordering::Release);
+    shared.opening.store(true, Ordering::Release);
     Ok(on_lane(g, &shared, None, |s| { lock(&s.sink).abort(); Ok(()) }, live::resolved_undefined))
 });
 
@@ -860,8 +880,7 @@ std_fn!(fn writable(g, args) {
         let this = write_state_new(g, WriteState { shared });
         let underlying = new_object(g, UNDEF);
         for (name, arity, f) in [
-            ("start", 1, sink_start as HostFn),
-            ("write", 2, sink_write),
+            ("write", 2, sink_write as HostFn),
             ("close", 0, sink_close),
             ("abort", 1, sink_abort),
         ] {
@@ -1123,6 +1142,9 @@ unsafe fn fetch(g: *mut c_void, this: u64, it: &mut WalkState) {
                             }
                         }
                     }
+                    if it.done {
+                        end_walk(it);
+                    }
                     answer(g, obj, it);
                 }
                 redjs_unprotect(g, obj);
@@ -1141,12 +1163,24 @@ std_fn!(fn walk_next(g, args) {
     Ok(promise)
 });
 
+/// Lets go of the folders still to visit; a batch in flight does this when it comes back.
+fn end_walk(it: &WalkState) {
+    if let Ok(mut walk) = it.walk.try_lock() {
+        walk.stack = Vec::new();
+        walk.started = true;
+        walk.failure = None;
+    }
+}
+
 std_fn!(fn walk_return(g, args) {
     let this = args.this().0;
     let it = walk_state(g, this)?;
     it.done = true;
     it.failure = None;
-    it.buffer.clear();
+    it.buffer = VecDeque::new();
+    if !it.fetching {
+        end_walk(it);
+    }
     answer(g, this, it);
     Ok(host::resolved(g, step(g, args.arg(0).0, true)))
 });

@@ -125,6 +125,15 @@ export async function fileStreams(big: string, size: number, outside: string) {
   const keptOwn = await fs.readText(settings);
   const left = (await fs.list(root)).map((e) => e.name).sort();
 
+  const lazyPath = Path.join(root, "lazy.txt");
+  const untouched = fs.writable(lazyPath);
+  await new Promise<void>((done) => setTimeout(() => done(), 100));
+  const beforeWrite = await fs.exists(lazyPath);
+  await untouched.abort();
+  const afterLazyAbort = await fs.exists(lazyPath);
+  await fs.writable(lazyPath).close();
+  const lazy = [beforeWrite, afterLazyAbort, (await fs.readBytes(lazyPath)).length];
+
   const handlePath = Path.join(root, "handle.bin");
   const handle = await fs.open(handlePath, { write: true, create: true });
   const queued = [
@@ -180,6 +189,7 @@ export async function fileStreams(big: string, size: number, outside: string) {
     refused: [refusedRead, refusedWrite, thrown],
     atomic: [beforeClose, afterClose, afterAbort, exclusive],
     ownFile: [ownFile, keptOwn],
+    lazy,
     left,
     handle: {
       wrote,

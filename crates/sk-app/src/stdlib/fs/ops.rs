@@ -295,13 +295,17 @@ fn open_with(
         if kind.is_socket() || (kind.is_fifo() && !pipes) {
             return Err(not_a_file(check, access, given));
         }
-        // SAFETY: the descriptor is open for both calls.
-        unsafe {
-            let flags = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);
-            if flags == -1
-                || libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) == -1
-            {
-                return Err(io_err(check, access, given)(io::Error::last_os_error()));
+        // A device or a pipe behind a handle or a stream stays non-blocking: its reads and writes
+        // wait in `ready`, which `stop` can end.
+        if kind.is_file() || !pipes {
+            // SAFETY: the descriptor is open for both calls.
+            unsafe {
+                let flags = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);
+                if flags == -1
+                    || libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) == -1
+                {
+                    return Err(io_err(check, access, given)(io::Error::last_os_error()));
+                }
             }
         }
     }
@@ -380,20 +384,50 @@ fn same_file(a: &File, b: &File) -> io::Result<bool> {
     Ok(identity(a)? == identity(b)?)
 }
 
+/// The file a disk-backed `File` reads, opened without blocking; a path that is no longer a
+/// regular file is refused before anything is written.
+pub(super) fn blob_source(
+    what: &str,
+    data: &Payload,
+    given: &Path,
+) -> Result<Option<File>, Failure> {
+    let Payload::Blob(Range {
+        source: Source::Disk(disk),
+        ..
+    }) = data
+    else {
+        return Ok(None);
+    };
+    let mut probe = OpenOptions::new();
+    probe.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        probe.custom_flags(libc::O_NONBLOCK);
+    }
+    let Ok(source) = probe.open(&disk.path) else {
+        return Ok(None);
+    };
+    if !source.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(error::from_code(
+            "ENOTSUP",
+            None,
+            Access::Write,
+            what,
+            given,
+            "the data is a File whose path is no longer a regular file; write its bytes instead",
+        ));
+    }
+    Ok(Some(source))
+}
+
 pub(super) fn same_source(
     what: &str,
     data: &Payload,
     target: &File,
     given: &Path,
 ) -> Result<(), Failure> {
-    let Payload::Blob(Range {
-        source: Source::Disk(disk),
-        ..
-    }) = data
-    else {
-        return Ok(());
-    };
-    let Ok(source) = File::open(&disk.path) else {
+    let Some(source) = blob_source(what, data, given)? else {
         return Ok(());
     };
     let same =
@@ -452,6 +486,47 @@ pub(super) fn ready(
     stop: &std::sync::atomic::AtomicBool,
 ) -> io::Result<bool> {
     Ok(!stop.load(std::sync::atomic::Ordering::Acquire))
+}
+
+/// `file` read or written through [`ready`]: a device or a pipe stays non-blocking, so a call
+/// that would block waits there, and fails once `stop` is set.
+pub(super) struct Waiting<'a> {
+    pub file: &'a File,
+    pub stop: &'a std::sync::atomic::AtomicBool,
+}
+
+impl Waiting<'_> {
+    fn again<T>(&self, write: bool, mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+        loop {
+            match f() {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if !ready(self.file, write, self.stop)? {
+                        return Err(io::Error::other("closed"));
+                    }
+                }
+                r => return r,
+            }
+        }
+    }
+}
+
+impl Read for Waiting<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut file = self.file;
+        self.again(false, || file.read(buf))
+    }
+}
+
+impl Write for Waiting<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut file = self.file;
+        self.again(true, || file.write(buf))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(windows)]
@@ -583,6 +658,8 @@ pub(crate) struct Snapshot {
     pub name: String,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    /// The content, read now, of a file that reports no size but has some, as `/proc` files do.
+    pub bytes: Option<Vec<u8>>,
 }
 
 /// What a lazy `File` checks every read against, taken from the file opened as reads open it.
@@ -603,6 +680,21 @@ pub(crate) fn snapshot(check: &Check, given: &Path) -> Result<Snapshot, Failure>
             "it is a device, which a File cannot stand for; read it with fs.open()",
         ));
     }
+    let mut bytes = None;
+    if m.len() == 0 {
+        let mut out = Vec::new();
+        (&file)
+            .take(WHOLE_LIMIT + 1)
+            .read_to_end(&mut out)
+            .map_err(io_err(check, Access::Read, given))?;
+        if out.len() as u64 > WHOLE_LIMIT {
+            return Err(Failure::argument(
+                "RangeError",
+                format!("{}: the file reports no size and holds more than 1 GiB; read it with fs.readable()", check.what),
+            ));
+        }
+        bytes = (!out.is_empty()).then_some(out);
+    }
     Ok(Snapshot {
         name: given
             .file_name()
@@ -611,6 +703,7 @@ pub(crate) fn snapshot(check: &Check, given: &Path) -> Result<Snapshot, Failure>
         path: r.path,
         size: m.len(),
         modified: m.modified().ok(),
+        bytes,
     })
 }
 
@@ -643,6 +736,7 @@ pub(crate) fn write(
     options: WriteOptions,
 ) -> Result<(), Failure> {
     land(check, given)?;
+    blob_source(check.what, &data, given)?;
     let r = check.target(given, Access::Write)?;
     if r.exists() {
         if options.exclusive {
@@ -700,6 +794,7 @@ pub(crate) fn append(
     sync: bool,
 ) -> Result<(), Failure> {
     land(check, given)?;
+    blob_source(check.what, &data, given)?;
     let r = check.target(given, Access::Write)?;
     if r.exists() && std::fs::metadata(&r.path).is_ok_and(|m| m.is_dir()) {
         return Err(coded(
@@ -796,7 +891,12 @@ pub(super) fn list_dir(
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        out.push((name, entry.file_type().map_or(Kind::Other, Kind::of)));
+        let kind = match entry.file_type() {
+            Ok(t) => Kind::of(t),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Kind::Other,
+            Err(e) => return Err(io_err(check, Access::Read, given)(e)),
+        };
+        out.push((name, kind));
     }
     Ok(out)
 }

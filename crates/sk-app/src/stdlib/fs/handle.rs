@@ -124,7 +124,12 @@ fn retry<T>(mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     }
 }
 
-pub(crate) fn read(file: &mut File, length: usize, at: Option<u64>) -> io::Result<Vec<u8>> {
+pub(crate) fn read(
+    file: &mut File,
+    length: usize,
+    at: Option<u64>,
+    stop: &AtomicBool,
+) -> io::Result<Vec<u8>> {
     let mut length = length;
     let m = file.metadata()?;
     if m.is_file() {
@@ -132,14 +137,15 @@ pub(crate) fn read(file: &mut File, length: usize, at: Option<u64>) -> io::Resul
             Some(at) => at,
             None => file.stream_position()?,
         };
-        length = length.min(m.len().saturating_sub(pos) as usize);
-        if length == 0 {
-            return Ok(Vec::new());
-        }
+        // Only a hint: `/proc` and `/sys` files report no size and still have content.
+        length = match m.len().saturating_sub(pos) {
+            0 => length.min(64 << 10),
+            left => length.min(left as usize),
+        };
     }
     let mut buf = vec![0u8; length];
     let n = match at {
-        None => retry(|| file.read(&mut buf))?,
+        None => ops::Waiting { file, stop }.read(&mut buf)?,
         Some(at) => retry(|| read_at(file, &mut buf, at))?,
     };
     buf.truncate(n);
@@ -189,9 +195,11 @@ pub(crate) fn write(
     at: Option<u64>,
     what: &str,
     given: &Path,
+    stop: &AtomicBool,
 ) -> Result<u64, Failure> {
+    ops::blob_source(what, data, given)?;
     match at {
-        None => data.write_to(file, what, given)?,
+        None => data.write_to(&mut ops::Waiting { file, stop }, what, given)?,
         Some(at) => {
             #[cfg(windows)]
             let kept = file
@@ -209,7 +217,6 @@ pub(crate) fn write(
 
 struct Inner {
     file: Option<(File, Slot)>,
-    blocking: bool,
 }
 
 struct Shared {
@@ -295,7 +302,7 @@ std_fn!(fn fs_open(g, args) {
             lane: Lane::default(),
             given: given.clone(),
             stop: AtomicBool::new(false),
-            inner: Mutex::new(Inner { file: None, blocking: false }),
+            inner: Mutex::new(Inner { file: None }),
         });
         let (s, lane) = (shared.clone(), shared.lane.clone());
         let (promise, job) = live::task(
@@ -305,11 +312,9 @@ std_fn!(fn fs_open(g, args) {
             move || {
                 let opened = live::checked(what, |c| open(c, &given, mode))?;
                 if opened.blocking {
-                    s.lane.detach();
+                    live::detach(&s.lane, what)?;
                 }
-                let mut inner = s.inner();
-                inner.file = Some((opened.file, slot));
-                inner.blocking = opened.blocking;
+                s.inner().file = Some((opened.file, slot));
                 Ok(())
             },
             move |g, ()| unsafe { Ok(handle_new(g, Handle { shared, mode, closed: false })) },
@@ -319,7 +324,7 @@ std_fn!(fn fs_open(g, args) {
     }))
 });
 
-type Work<R> = Box<dyn FnOnce(&mut File, &Path) -> Result<R, Failure> + Send>;
+type Work<R> = Box<dyn FnOnce(&mut File, &Path, &AtomicBool) -> Result<R, Failure> + Send>;
 
 /// Queues `work` on the handle's file after what was asked before it; rejects at once when the
 /// handle is closed or was not opened for it.
@@ -377,20 +382,14 @@ unsafe fn queue<R: Send + 'static>(
                         )
                     };
                     let mut inner = s.inner();
-                    let blocking = inner.blocking;
                     let Some((file, _)) = inner.file.as_mut() else {
                         return Err(closed());
                     };
-                    if blocking && needs.is_some() {
-                        let write = needs == Some(Access::Write);
-                        let access = if write { Access::Write } else { Access::Read };
-                        let ready = ops::ready(file, write, &s.stop)
-                            .map_err(|e| error::from_io(&e, access, what, &s.given))?;
-                        if !ready {
-                            return Err(closed());
-                        }
+                    let done = work(file, &s.given, &s.stop);
+                    if done.is_err() && s.stop.load(Ordering::Acquire) {
+                        return Err(closed());
                     }
-                    work(file, &s.given)
+                    done
                 },
                 answer,
             );
@@ -422,8 +421,8 @@ std_fn!(fn handle_read(g, args) {
             return Err(Failure::argument("RangeError", format!("{what}: length is more than the 1 GiB one read takes; read in parts")).into());
         }
         let at = at(g, bag, what)?;
-        Ok((None, Box::new(move |file: &mut File, given: &Path| {
-            read(file, length, at).map_err(|e| error::from_io(&e, Access::Read, what, given))
+        Ok((None, Box::new(move |file: &mut File, given: &Path, stop: &AtomicBool| {
+            read(file, length, at, stop).map_err(|e| error::from_io(&e, Access::Read, what, given))
         }) as Work<Vec<u8>>))
     }, |g, bytes| unsafe { live::uint8_array(g, bytes) })
 });
@@ -438,7 +437,7 @@ std_fn!(fn handle_write(g, args) {
             return Err(Failure::argument("TypeError", format!("{what}: a handle opened with append writes at the end; leave out at, or open it without append")).into());
         }
         let (data, lent) = live::payload(g, data, UNDEF, what)?;
-        Ok((lent, Box::new(move |file: &mut File, given: &Path| write(file, &data, at, what, given))
+        Ok((lent, Box::new(move |file: &mut File, given: &Path, stop: &AtomicBool| write(file, &data, at, what, given, stop))
             as Work<u64>))
     }, |_, n| Ok(enc_f64(n as f64)))
 });
@@ -452,7 +451,7 @@ std_fn!(fn handle_truncate(g, args) {
             return Err(Failure::argument("TypeError", format!("{what}: a handle opened with append only adds to the end; open it with write to truncate")).into());
         }
         let size = support::count(g, size, &format!("{what}: size"))? as u64;
-        Ok((None, Box::new(move |file: &mut File, given: &Path| {
+        Ok((None, Box::new(move |file: &mut File, given: &Path, _: &AtomicBool| {
             file.set_len(size).map_err(|e| error::from_io(&e, Access::Write, what, given))
         }) as Work<()>))
     }, live::resolved_undefined)
@@ -462,7 +461,7 @@ std_fn!(fn handle_sync(g, args) {
     let what = "FileHandle.sync";
     let writes = handle(g, args.this().0)?.mode.writes();
     queue(g, args.this().0, what, None, |_| {
-        Ok((None, Box::new(move |file: &mut File, given: &Path| {
+        Ok((None, Box::new(move |file: &mut File, given: &Path, _: &AtomicBool| {
             if !writes {
                 return Ok(());
             }
@@ -474,7 +473,7 @@ std_fn!(fn handle_sync(g, args) {
 std_fn!(fn handle_stat(g, args) {
     let what = "FileHandle.stat";
     queue(g, args.this().0, what, None, |_| {
-        Ok((None, Box::new(move |file: &mut File, given: &Path| {
+        Ok((None, Box::new(move |file: &mut File, given: &Path, _: &AtomicBool| {
             file.metadata().map(|m| ops::info(&m)).map_err(|e| error::from_io(&e, Access::Read, what, given))
         }) as Work<Info>))
     }, |g, info| unsafe { live::info_object(g, info) })
