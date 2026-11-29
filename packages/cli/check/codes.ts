@@ -436,11 +436,29 @@ const CODES: CodeInfo[] = [
   {
     code: "SK6005",
     severity: "warning",
-    title: "a dependency imports `skathi:ffi` or `skathi:process`",
+    title: "a dependency imports `skathi:ffi`, `skathi:process` or `skathi:fs`",
     explanation:
-      "Code in node_modules loads native libraries and calls them inside the app's process, or starts programs, with the permissions the app's sk.config.json gives. It can use any entry in the list, not only the one the package is for.",
+      "Code in node_modules loads native libraries and calls them inside the app's process, starts programs, or reads and writes files, with the permissions the app's sk.config.json gives. It can use any entry in the list, not only the one the package is for, and with `skathi:fs` the app's own folders too.",
     example: 'node_modules/some-codec/index.js: import { dlopen } from "skathi:ffi";',
-    fix: "Read what the package loads, calls or starts; allow SK6005 for the package once you trust it.",
+    fix: "Read what the package loads, calls, starts or touches on disk; allow SK6005 for the package once you trust it.",
+  },
+  {
+    code: "SK6008",
+    severity: "warning",
+    title: 'an absolute path given to `fs.*` is not covered by "permissions.fs"',
+    explanation:
+      'The path is a literal, and no literal entry of "permissions.fs" for the same platform covers it (for a write, an entry under "write"). Unless an entry starting with $HOME, $DOCUMENTS, $DOWNLOADS or $DESKTOP does, which the check cannot expand on this machine, the call rejects with EFORBIDDEN. The app\'s own folders need no entry, but their paths come from `dirs`, not literals.',
+    example: 'await fs.readText("/etc/panel/config.toml"); // "permissions.fs" lists "/var/lib/panel" only',
+    fix: 'Add the path or a folder above it to "permissions.fs" ("read" or "write"), or keep the file in the app\'s own folders: Path.join(dirs.config, "config.toml").',
+  },
+  {
+    code: "SK6009",
+    severity: "warning",
+    title: 'a "permissions.fs" entry opens the whole home folder or a whole disk',
+    explanation:
+      'An entry of "$HOME", a drive root (C:\\) or "/" lets the app\'s code, and every package in it, read or write everything the user can. The host still keeps its own folders closed, but the user\'s documents, keys and other apps\' data are open. The warning is reported where `skathi:fs` is imported.',
+    example: '"permissions": { "fs": { "read": ["$HOME"] } }',
+    fix: 'List the folders the app needs: "$DOCUMENTS/Reports", "$DOWNLOADS". Allow SK6009 once the wide entry is what you mean.',
   },
   {
     code: "SK7001",

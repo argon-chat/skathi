@@ -15,8 +15,57 @@ pub(crate) struct Permissions {
     /// The programs `skathi:process` may start.
     #[cfg_attr(not(feature = "process"), allow(dead_code))]
     pub process: Vec<ProcessEntry>,
+    /// The paths `skathi:fs` may read, as listed: absolute or `$HOME`-style.
+    #[cfg_attr(not(feature = "fs"), allow(dead_code))]
+    pub fs_read: Vec<String>,
+    /// The paths `skathi:fs` may write, and read.
+    #[cfg_attr(not(feature = "fs"), allow(dead_code))]
+    pub fs_write: Vec<String>,
     /// What `$APP` stands for.
     pub app_dir: PathBuf,
+}
+
+/// `\\?\C:\x` is `C:\x`, and `\\?\UNC\host\share` is `\\host\share`; other paths stay.
+#[cfg_attr(not(any(feature = "process", feature = "fs")), allow(dead_code))]
+pub(crate) fn plain(path: PathBuf) -> PathBuf {
+    if !cfg!(windows) {
+        return path;
+    }
+    let Some(s) = path.to_str() else { return path };
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
+/// Windows file names compare without case.
+#[cfg_attr(not(feature = "process"), allow(dead_code))]
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
+}
+
+/// The file itself: links followed, `.` and `..` gone, and on Windows the long name in the case
+/// on disk, without trailing dots or spaces.
+#[cfg_attr(not(any(feature = "process", feature = "fs")), allow(dead_code))]
+pub(crate) fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(path).map(plain)
+}
+
+fn strings(v: Option<&Json>) -> Vec<String> {
+    v.and_then(Json::as_arr)
+        .map(|list| {
+            list.iter()
+                .filter_map(|e| Some(e.as_str()?.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The arguments a program of `"permissions.process"` may be started with.
@@ -100,6 +149,8 @@ impl Permissions {
                 .and_then(Json::as_arr)
                 .map(|list| list.iter().filter_map(process_entry).collect())
                 .unwrap_or_default(),
+            fs_read: strings(v.get("fs").and_then(|fs| fs.get("read"))),
+            fs_write: strings(v.get("fs").and_then(|fs| fs.get("write"))),
             app_dir,
         }
     }

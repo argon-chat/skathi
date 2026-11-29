@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { arch, homedir, hostname, platform } from "node:os";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { arch, homedir, hostname, platform, tmpdir } from "node:os";
+import { join } from "node:path";
 import { killTree, launch, WINDOWS, type SkApp } from "../src/index";
 
 const T = 60_000;
@@ -729,6 +730,56 @@ describe("skathi:* modules", () => {
       expect(r.roundTrip).toEqual({ length: 4 * 1024 * 1024, sum: 4 * 1024 * 1024 });
       expect(r.killed).toBeNull();
       expect([r.unlisted, r.path, r.relative]).toEqual(["NotAllowedError", "NotAllowedError", "NotAllowedError"]);
+    },
+    T,
+  );
+
+  test(
+    "skathi:fs reads and writes in the app's own folders and refuses a path outside them",
+    async () => {
+      const profile = mkdtempSync(join(tmpdir(), "skathi-fs-"));
+      let app: SkApp | undefined;
+      try {
+        app = await launch({
+          app: "packages/test/fixtures/std/src/main.ts",
+          window: [420, 300],
+          label: "std-fs",
+          env: { SK_DATA_DIR: profile },
+        });
+        apps.push(app);
+        await app.locator("#ready").waitFor();
+        await app.eval("__SK_TEST_STD__.startFiles(); 1");
+        let raw = "null";
+        for (const end = Date.now() + 20_000; raw === "null" && Date.now() < end; await Bun.sleep(50)) {
+          raw = String(await app.eval("String(__SK_TEST_STD__.filesResult)"));
+        }
+        const f = JSON.parse(raw);
+        expect(f.failed).toBeUndefined();
+        expect(f.result).toEqual({
+          text: "first line\nsecond line\n",
+          size: 23,
+          exclusive: "EEXIST",
+          saved: '{"a":2}',
+          overwrite: "EEXIST",
+          listed: ["copy.txt:file", "nested:directory", "settings.json:file"],
+          copiedSize: 23,
+          kind: "file",
+          tempInside: true,
+          gone: false,
+          missing: "ENOENT",
+          forbidden: ["EFORBIDDEN", "EFORBIDDEN", "EFORBIDDEN"],
+          lent: ["EFORBIDDEN", 4, 4],
+          badOption: ["option getter", true],
+        });
+      } finally {
+        if (app) {
+          await app.close();
+          await ended(app);
+        }
+        try {
+          rmSync(profile, { recursive: true, force: true, maxRetries: 20 });
+        } catch {}
+      }
     },
     T,
   );

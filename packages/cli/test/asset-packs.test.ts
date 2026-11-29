@@ -92,6 +92,7 @@ test('"permissions.ffi" keeps the path of the platform and refuses one that leav
     ],
     ffiAddress: false,
     process: [],
+    fs: { read: [], write: [] },
   });
   expect(on("macos")?.ffi).toEqual([{ name: "db", path: "$APP/lib/db" }]);
   expect(loadAppConfig(app("ffi-none", {})).permissions).toBeUndefined();
@@ -148,6 +149,25 @@ test('"permissions.process" keeps the path of the platform and its argument rule
   bad({ name: "t", path: "$APP/t", args: [{ pattern: "(?=x)" }] });
   bad({ name: "t", path: "$APP/t", args: [{ regex: "x" }] });
   bad({ name: ".t", path: "$APP/t" });
+});
+
+test('"permissions.fs" keeps the paths of the platform and refuses relative ones, $APP and ".."', () => {
+  const fs = {
+    read: ["$DOCUMENTS", { linux: "/sys/class/thermal", windows: "D:\\Logs" }],
+    write: ["$HOME/notes", { macos: "/Users/Shared/app" }],
+  };
+  const on = (platform: "windows" | "macos" | "linux") =>
+    loadAppConfig(app(`fs-${platform}`, { permissions: { fs } }), { platform }).permissions?.fs;
+  expect(on("linux")).toEqual({ read: ["$DOCUMENTS", "/sys/class/thermal"], write: ["$HOME/notes"] });
+  expect(on("windows")).toEqual({ read: ["$DOCUMENTS", "D:\\Logs"], write: ["$HOME/notes"] });
+  expect(on("macos")).toEqual({ read: ["$DOCUMENTS"], write: ["$HOME/notes", "/Users/Shared/app"] });
+  const bad = (fs: unknown, platform: "windows" | "linux" = "linux") =>
+    expect(() => loadAppConfig(app("fs-bad", { permissions: { fs } }), { platform })).toThrow(ConfigError);
+  for (const path of ["notes", "$APP/data", "$HOMEDIR/x", "$HOME/../x", "/a/../b", "//?/C:/x"]) bad({ read: [path] });
+  bad({ write: [{ linux: "C:/x" }] });
+  bad({ write: [{ windows: "/x" }] }, "windows");
+  bad({ read: "$HOME" });
+  bad({ list: [] });
 });
 
 test('"intl" is "full" unless the config says "invariant", and nothing else is accepted', () => {

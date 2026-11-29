@@ -96,7 +96,7 @@ fn cache_name(key: &[u8; 32]) -> String {
     name
 }
 
-fn cache_folder() -> Option<PathBuf> {
+pub(crate) fn cache_folder() -> Option<PathBuf> {
     if std::env::var_os("SK_BYTECODE_CACHE").is_some_and(|value| value == "0") {
         return None;
     }

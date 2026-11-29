@@ -176,7 +176,7 @@
       "enum": ["skathi-mode", "optimized"]
     },
     "permissions": {
-      "description": "What the app's code may reach outside the web platform. Nothing is allowed without it. An embedded app has what its embedder allows instead.",
+      "description": "What the app's code may reach outside the web platform. Without it the app has only its own folders through skathi:fs, and nothing of the rest. An embedded app has what its embedder allows instead.",
       "type": "object",
       "additionalProperties": false,
       "patternProperties": { "^\\$": {} },
@@ -239,6 +239,24 @@
                   }
                 ]
               }
+            }
+          }
+        },
+        "fs": {
+          "description": "The paths skathi:fs may reach besides the app's own folders (dirs.data, config, cache, logs, temp), which need no entry. A folder covers everything under it; there are no patterns. The folders the host keeps for itself (storage, caches, the WebView profile) stay closed whatever is listed.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": { "^\\$": {} },
+          "properties": {
+            "read": {
+              "description": "Paths the app may read.",
+              "type": "array",
+              "items": { "$ref": "#/definitions/fsPath" }
+            },
+            "write": {
+              "description": "Paths the app may write, and read: a path here need not be repeated under read.",
+              "type": "array",
+              "items": { "$ref": "#/definitions/fsPath" }
             }
           }
         }
@@ -900,6 +918,21 @@
     }
   },
   "definitions": {
+    "fsPath": {
+      "description": "An absolute path, or one that starts with $HOME, $DOCUMENTS, $DOWNLOADS or $DESKTOP (\"$DOCUMENTS/Reports\"), without \"..\". An object gives a path for each of windows, macos and linux; a platform left out has no entry. A network share (\\\\server\\share) is reached only through an entry on that share.",
+      "oneOf": [
+        { "type": "string" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "windows": { "type": "string" },
+            "macos": { "type": "string" },
+            "linux": { "type": "string" }
+          }
+        }
+      ]
+    },
     "dmgPoint": {
       "type": "object",
       "properties": {

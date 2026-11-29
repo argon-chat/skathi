@@ -899,8 +899,9 @@ fn system_color_picker(window_json: Option<&str>) -> bool {
         .is_some_and(|w| w.get("colorPicker").and_then(json::Json::as_str) == Some("system"))
 }
 
+/// Where the system webview of `<iframe>` keeps its profile.
 #[cfg(feature = "webview")]
-fn install_iframe_backend() {
+pub(crate) fn webview_dir() -> std::path::PathBuf {
     #[cfg(feature = "storages")]
     let data = embed::data_dir()
         .map(std::path::Path::to_path_buf)
@@ -911,12 +912,15 @@ fn install_iframe_backend() {
         });
     #[cfg(not(feature = "storages"))]
     let data: Option<std::path::PathBuf> = None;
-    let user_data = data
-        .unwrap_or_else(|| std::env::temp_dir().join("skathi"))
-        .join("webview");
+    data.unwrap_or_else(|| std::env::temp_dir().join("skathi"))
+        .join("webview")
+}
+
+#[cfg(feature = "webview")]
+fn install_iframe_backend() {
     let config = sk_webview::Config {
         assets: std::rc::Rc::new(|path| sk_tree::read_app_asset(path)),
-        user_data,
+        user_data: webview_dir(),
         page_origin: "app://redjs".into(),
         devtools: !cfg!(feature = "prod"),
     };
@@ -1101,12 +1105,21 @@ fn run_host(standalone: bool) {
         } else {
             boot_mode::app_name()
         };
-        if let sk_desktop::launch::Outcome::Exit(code) = sk_desktop::launch::start_with_activation(
+        let data_dir = if args.host.devtools {
+            None
+        } else {
+            embed::adopt_data_dir_override().unwrap_or_else(|e| {
+                eprintln!("[skathi] SK_DATA_DIR: {e}; set it to an absolute folder or unset it");
+                std::process::exit(1);
+            })
+        };
+        if let sk_desktop::launch::Outcome::Exit(code) = sk_desktop::launch::start_with_profile(
             args,
             launch_cfg.as_deref(),
             build_name,
             dev_slot,
             !notifications::background_launch(),
+            data_dir,
         ) {
             std::process::exit(code);
         }

@@ -205,7 +205,7 @@ The test needs the devtools port. `sk build` makes a debug build, which always h
 
 `packagedExe({ app })` runs `sk build` for you and returns `{ exe, name }` to pass to `launch()`. It needs the host `sk build` would use; in a Skathi checkout it may otherwise build one with Cargo, which takes minutes.
 
-A packaged app keeps its storage between runs, like any installed app: localStorage, IndexedDB and cookies written by one run are there in the next. Start each test file from a known state instead of assuming an empty store.
+A packaged app keeps its storage between runs, like any installed app: localStorage, IndexedDB and cookies written by one run are there in the next. Start each test file from a known state instead of assuming an empty store, or pass `env: { SK_DATA_DIR: folder }` with an absolute, empty folder: the profile and the [`dirs`](/std/fs-dirs/) folders of `skathi:fs` then live there.
 
 ## Running without taking over your desktop
 

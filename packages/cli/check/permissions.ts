@@ -2,6 +2,12 @@ import type ts from "typescript";
 import { rangeOf, type Finding } from "./finding";
 import type { TypeScript, Unit } from "./program";
 
+/** A "permissions.fs" path and the platform it is for (`null`: every platform). */
+export interface FsEntry {
+  path: string;
+  os: "windows" | "macos" | "linux" | null;
+}
+
 /** `"permissions"` of sk.config.json as the check needs it: names on any platform. */
 export interface Allowed {
   ffi: ReadonlySet<string>;
@@ -9,10 +15,74 @@ export interface Allowed {
   process: ReadonlySet<string>;
   /** Entries that find their program on PATH or take any arguments. */
   processWide: readonly string[];
+  fsRead: readonly FsEntry[];
+  /** Also readable. */
+  fsWrite: readonly FsEntry[];
 }
 
 const FFI = "skathi:ffi";
 const PROCESS = "skathi:process";
+const FS = "skathi:fs";
+
+/** The `fs.*` functions and which of their arguments is a path read or written. */
+const FS_CALLS: Readonly<Record<string, readonly ("read" | "write")[]>> = {
+  readBytes: ["read"],
+  readText: ["read"],
+  list: ["read"],
+  stat: ["read"],
+  exists: ["read"],
+  readLink: ["read"],
+  realPath: ["read"],
+  space: ["read"],
+  write: ["write"],
+  append: ["write"],
+  createDir: ["write"],
+  remove: ["write"],
+  rename: ["write", "write"],
+  copy: ["read", "write"],
+};
+
+function fsEntries(list: unknown): FsEntry[] {
+  const out: FsEntry[] = [];
+  for (const entry of Array.isArray(list) ? (list as unknown[]) : []) {
+    if (typeof entry === "string") out.push({ path: entry, os: null });
+    else if (entry && typeof entry === "object")
+      for (const [os, path] of Object.entries(entry))
+        if (typeof path === "string" && (os === "windows" || os === "macos" || os === "linux")) out.push({ path, os });
+  }
+  return out;
+}
+
+/** A path's parts and the platforms it can be a path of; `null` for one that is not absolute. */
+function absolute(path: string): { parts: string[]; windows: boolean } | null {
+  const windows = /^[A-Za-z]:[\\/]/.test(path) || /^[\\/]{2}[^\\/]/.test(path);
+  if (!windows && !path.startsWith("/")) return null;
+  const parts = path.split(windows ? /[\\/]+/ : /\/+/).filter((p) => p !== "" && p !== ".");
+  const out: string[] = [];
+  for (const part of parts) {
+    if (part === "..") out.pop();
+    else out.push(windows ? part.toLowerCase() : part);
+  }
+  return { parts: out, windows };
+}
+
+function coveredBy(path: string, entries: readonly FsEntry[]): boolean {
+  const p = absolute(path);
+  if (!p) return true;
+  return entries.some((entry) => {
+    if (entry.path.startsWith("$")) return false;
+    if (entry.os !== null && (entry.os === "windows") !== p.windows) return false;
+    const r = absolute(entry.path);
+    return (
+      !!r && r.windows === p.windows && r.parts.length <= p.parts.length && r.parts.every((x, i) => x === p.parts[i])
+    );
+  });
+}
+
+/** An entry that opens a whole home folder or a whole disk. */
+function tooWide(path: string): boolean {
+  return /^\$HOME[\\/]?$/.test(path) || /^[A-Za-z]:[\\/]?$/.test(path) || /^\/+$/.test(path);
+}
 
 function names(list: unknown): Set<string> {
   const out = new Set<string>();
@@ -36,11 +106,19 @@ export function allowedOf(raw: unknown): Allowed {
     const e = entry as Record<string, unknown>;
     if (typeof e.name === "string" && (e.args === true || onPath(e.path))) processWide.push(e.name);
   }
-  return { ffi: names(p.ffi), ffiAddress: p.ffiAddress === true, process: names(p.process), processWide };
+  const fs = p.fs && typeof p.fs === "object" ? (p.fs as Record<string, unknown>) : {};
+  return {
+    ffi: names(p.ffi),
+    ffiAddress: p.ffiAddress === true,
+    process: names(p.process),
+    processWide,
+    fsRead: fsEntries(fs.read),
+    fsWrite: fsEntries(fs.write),
+  };
 }
 
 interface Module {
-  name: typeof FFI | typeof PROCESS;
+  name: typeof FFI | typeof PROCESS | typeof FS;
   imports: ts.Expression[];
   /** Local names of the export whose calls take the checked name. */
   bindings: Set<ts.Node>;
@@ -49,6 +127,9 @@ interface Module {
 }
 
 export class PermissionRules {
+  /** SK6009 is about the config, so it is reported once, at the first import of `skathi:fs`. */
+  private wideReported = false;
+
   constructor(
     private readonly typescript: TypeScript,
     private readonly checker: ts.TypeChecker,
@@ -68,12 +149,12 @@ export class PermissionRules {
       });
 
     const modules = new Map<string, Module>(
-      [FFI, PROCESS].map((name) => [
+      [FFI, PROCESS, FS].map((name) => [
         name,
         { name, imports: [], bindings: new Set(), namespaces: new Set(), calls: [] } as Module,
       ]),
     );
-    const exported = (m: Module) => (m.name === FFI ? "dlopen" : "Process");
+    const exported = (m: Module) => (m.name === FFI ? "dlopen" : m.name === PROCESS ? "Process" : "fs");
     for (const statement of file.statements) {
       if (!t.isImportDeclaration(statement) || !t.isStringLiteral(statement.moduleSpecifier)) continue;
       const m = modules.get(statement.moduleSpecifier.text);
@@ -94,8 +175,10 @@ export class PermissionRules {
         } else {
           const ffi = modules.get(FFI)!;
           const process = modules.get(PROCESS)!;
+          const fs = modules.get(FS)!;
           if (this.isDlopen(node.expression, ffi)) ffi.calls.push(node);
           else if (this.isSpawn(node.expression, process)) process.calls.push(node);
+          else if (this.isFsCall(node.expression, fs)) fs.calls.push(node);
         }
       }
       t.forEachChild(node, visit);
@@ -129,6 +212,28 @@ export class PermissionRules {
           "the library name given to `dlopen()` is not a literal, so it cannot be checked",
         );
       }
+    }
+
+    const fs = modules.get(FS)!;
+    const fsFirst = fs.imports[0];
+    if (fsFirst) {
+      if (unit.owner)
+        report(
+          "SK6005",
+          `the package \`${unit.owner.name}\` imports \`${FS}\`: it reads and writes files with this app's permissions`,
+          fsFirst,
+        );
+      if (!this.wideReported) {
+        this.wideReported = true;
+        for (const entry of [...this.allowed.fsRead, ...this.allowed.fsWrite])
+          if (tooWide(entry.path))
+            report(
+              "SK6009",
+              `"permissions.fs" entry ${JSON.stringify(entry.path)} opens ${entry.path.startsWith("$") ? "the whole home folder" : "a whole disk"}`,
+              fsFirst,
+            );
+      }
+      this.fsPaths(fs.calls, report);
     }
 
     const process = modules.get(PROCESS)!;
@@ -191,6 +296,45 @@ export class PermissionRules {
         report("SK6002", message, name, help);
       }
     }
+  }
+
+  /** Literal absolute paths given to `fs.*`, against the literal entries of "permissions.fs". */
+  private fsPaths(
+    calls: ts.CallExpression[],
+    report: (code: string, message: string, node: ts.Node, help?: string) => void,
+  ): void {
+    const t = this.typescript;
+    for (const call of calls) {
+      const callee = call.expression as ts.PropertyAccessExpression;
+      const method = callee.name.text;
+      for (const [i, access] of (FS_CALLS[method] ?? []).entries()) {
+        const arg = call.arguments[i];
+        if (!arg || t.isSpreadElement(arg)) continue;
+        const entries = access === "write" ? this.allowed.fsWrite : [...this.allowed.fsRead, ...this.allowed.fsWrite];
+        for (const value of this.literals(arg) ?? []) {
+          if (coveredBy(value, entries)) continue;
+          report(
+            "SK6008",
+            `\`fs.${method}(${JSON.stringify(value)})\`: no literal entry of "permissions.fs.${access}" covers this path, so the call rejects with EFORBIDDEN unless a "$HOME"-style entry does`,
+            arg,
+            `Add the path or a folder above it to "permissions.fs.${access}", or keep the app's files under dirs.data, dirs.config and the other own folders.`,
+          );
+        }
+      }
+    }
+  }
+
+  /** `fs.readText(…)` and the rest, also as `ns.fs.readText(…)`. */
+  private isFsCall(callee: ts.Expression, m: Module): boolean {
+    const t = this.typescript;
+    if (!t.isPropertyAccessExpression(callee) || !Object.hasOwn(FS_CALLS, callee.name.text)) return false;
+    const target = callee.expression;
+    if (t.isIdentifier(target)) return this.declared(target, m.bindings);
+    return (
+      t.isPropertyAccessExpression(target) &&
+      target.name.text === "fs" &&
+      this.declared(target.expression, m.namespaces)
+    );
   }
 
   private declared(node: ts.Node, among: Set<ts.Node>): boolean {

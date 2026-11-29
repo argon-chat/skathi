@@ -54,6 +54,8 @@ gamepad = ["sk-app/gamepad"]
 ffi = ["sk-app/ffi"]
 # `skathi:process`: starting the programs sk.config.json or `Builder::allow_process` lists.
 process = ["sk-app/process"]
+# `skathi:fs`: files by path, in the app's own folders and what `Builder::allow_fs_read` and `allow_fs_write` list.
+fs = ["sk-app/fs"]
 # `<iframe>` (WebView2).
 webview = ["sk-app/webview"]
 

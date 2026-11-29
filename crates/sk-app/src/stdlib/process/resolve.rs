@@ -4,7 +4,9 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 
-use crate::permissions::{Permissions, ProcessArg, ProcessArgs, ProcessEntry};
+use crate::permissions::{
+    canonical, same_path, Permissions, ProcessArg, ProcessArgs, ProcessEntry,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Refusal {
@@ -32,36 +34,6 @@ fn with_exe(path: PathBuf) -> PathBuf {
     } else {
         path
     }
-}
-
-/// `\\?\C:\x` is `C:\x`, and `\\?\UNC\host\share` is `\\host\share`; other paths stay.
-pub(super) fn plain(path: PathBuf) -> PathBuf {
-    if !cfg!(windows) {
-        return path;
-    }
-    let Some(s) = path.to_str() else { return path };
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{rest}"));
-    }
-    match s.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
-        _ => path,
-    }
-}
-
-/// Windows file names compare without case.
-pub(super) fn same_path(a: &Path, b: &Path) -> bool {
-    if cfg!(windows) {
-        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-    } else {
-        a == b
-    }
-}
-
-/// The file itself: links followed, `.` and `..` gone, and on Windows the long name in the case
-/// on disk, without trailing dots or spaces.
-pub(super) fn canonical(path: &Path) -> std::io::Result<PathBuf> {
-    std::fs::canonicalize(path).map(plain)
 }
 
 #[cfg(windows)]

@@ -217,13 +217,17 @@ fn describe(op: &str, e: &KeyringError) -> String {
     }
 }
 
-/// `$XDG_DATA_HOME/vue-native/keys/<account>.key` (`~/.local/share` without an absolute `XDG_DATA_HOME`).
-fn key_file(account: &str) -> Result<PathBuf, String> {
+/// `$XDG_DATA_HOME/vue-native/keys` (`~/.local/share` without an absolute `XDG_DATA_HOME`).
+pub fn key_folder() -> Result<PathBuf, String> {
     let data = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .ok_or("neither XDG_DATA_HOME nor HOME is set")?;
+    Ok(data.join("vue-native/keys"))
+}
+
+fn key_file(account: &str) -> Result<PathBuf, String> {
     let name: String = account
         .chars()
         .map(|c| {
@@ -234,7 +238,7 @@ fn key_file(account: &str) -> Result<PathBuf, String> {
             }
         })
         .collect();
-    Ok(data.join("vue-native/keys").join(format!("{name}.key")))
+    Ok(key_folder()?.join(format!("{name}.key")))
 }
 
 fn from_file(path: &PathBuf) -> Result<([u8; KEY_LEN], Origin), String> {

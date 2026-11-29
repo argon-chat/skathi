@@ -239,6 +239,14 @@ Some browser behaviors have nothing to act on in a desktop app. Skathi keeps the
 - **Storage.** [`localStorage`](/web-platform/local-storage/) and [IndexedDB](/web-platform/indexed-db/) are saved to disk. To move them to another folder or encrypt them at rest, call `appStorage.setStorageFolder(path, { encrypted: true })` before the first `indexedDB` call, which fixes the folder for the run. `localStorage` reaches the disk at most once per frame and when the app quits; `appStorage.flush()` writes the pending change at once.
 - **Events the host does not deliver.** Adding a listener for one, or an `@event` handler, prints an advisory that the handler will never fire. Treat that advisory as a bug in your code, not as noise.
 
+## Read and write files in the right size
+
+[`skathi:fs`](/std/fs/) works on whole files: `fs.readBytes()` and `fs.readText()` hold the file in memory, and refuse one over 1 GiB. Keep the files the app reads at start small (split a log by day rather than growing one file), check `fs.stat()` before reading a file whose size the app does not control, and do not read a file again on every frame or keystroke: keep what you read.
+
+Save settings, documents and anything the app reads back at start with `fs.write(path, data, { atomic: true })`. A plain write cuts the file and writes it again, so a crash or a full disk in between leaves it short; an atomic write leaves the old file whole until the new one is on disk. Use `fs.append()` for a log, not a read and a write of the whole file.
+
+Keep the app's files under [`dirs`](/std/fs-dirs/) (`dirs.data`, `dirs.config`, `dirs.cache`), which need no permission, and list in `"permissions.fs"` only the folders the user's work lives in. An entry for the whole home folder lets every package in the app read the user's files; `sk check` warns about it (SK6009).
+
 ## Choose how much locale data to ship
 
 On Windows and Linux, `Intl`, `toLocaleString()`, `localeCompare()` and `Intl.Segmenter` read ICU's locale data. A published app carries only the root locale in its exe, and `sk build` and `sk publish` put the rest beside it as `icu.skpk`, about 12 MB. An app that shows no locale-formatted text, or formats it itself, can leave that file out with `"intl": "invariant"` in [sk.config.json](/sk-config/#intl). `sk dev` and macOS apps always have every locale.

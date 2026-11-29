@@ -5,6 +5,7 @@ import * as binary from "./binary";
 import * as collections from "./collections";
 import * as encoding from "./encoding";
 import * as ffi from "./ffi";
+import * as fs from "./fs";
 import * as gamepad from "./gamepad";
 import * as gpu from "./gpu";
 import * as image from "./image";
@@ -30,6 +31,8 @@ export const stdModules: Readonly<Record<string, Record<string, unknown>>> = {
   encoding,
   /** `dlopen()` for C functions of the libraries the config allows, `struct()` and callbacks */
   ffi,
+  /** `fs`, `dirs` and `Path` for files and folders by path, in the app's folders and what the config allows */
+  fs,
   /** `gamepads` for controller snapshots, button and axis events, and rumble */
   gamepad,
   /** `wgsl` types, `struct()`, `GpuTimer`, `readTexture()`, `readBuffer()` for WebGPU */

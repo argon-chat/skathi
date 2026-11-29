@@ -76,7 +76,7 @@ mod tests {
 }
 
 #[cfg(any(target_os = "macos", windows))]
-mod cache {
+pub(crate) mod cache {
     use std::env;
     use std::fs::{self, OpenOptions};
     use std::io::{self, Write};
@@ -89,7 +89,7 @@ mod cache {
     const MAX_FILES: usize = 256;
     const RETENTION: Duration = Duration::from_secs(35 * 24 * 3600);
 
-    fn cache_root() -> io::Result<PathBuf> {
+    pub(crate) fn cache_root() -> io::Result<PathBuf> {
         #[cfg(windows)]
         if sk_permissions::package::has_identity() {
             let local = windows::Storage::ApplicationData::Current()

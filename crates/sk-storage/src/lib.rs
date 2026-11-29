@@ -242,6 +242,11 @@ pub fn default_folder(app_name: Option<&str>) -> PathBuf {
     }
 }
 
+/// The folder name the app's storage goes under, for other per-app folders to match it.
+pub fn app_folder_name(from_embedder: Option<&str>) -> String {
+    resolve_app_name(from_embedder)
+}
+
 pub(crate) fn resolve_app_name(from_embedder: Option<&str>) -> String {
     let env = std::env::var("SK_APP_NAME").ok();
     let stem = exe_stem().unwrap_or_default();
@@ -361,7 +366,8 @@ fn relocate(folder: &Path, encrypted: Option<bool>) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn current_folder() -> PathBuf {
+/// Where `localStorage` is now; `appStorage.setStorageFolder` can move it.
+pub fn current_folder() -> PathBuf {
     let folder = storage().state.lock().unwrap().folder.clone();
     if folder.as_os_str().is_empty() {
         default_folder(embedder_app_name().as_deref())

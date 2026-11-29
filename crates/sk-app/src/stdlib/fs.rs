@@ -1,0 +1,712 @@
+//! `skathi:fs`: files and folders by path, within the app's own folders and what "permissions.fs"
+//! lists. Every call answers with a promise; the disk work, the permission walk included, runs on
+//! the module's own workers.
+
+use std::ffi::c_void;
+
+#[cfg(not(feature = "fs"))]
+use sk_runtime::host;
+use sk_runtime::redjs::webapi::util::*;
+
+use super::support::{self, *};
+
+#[cfg(feature = "fs")]
+mod access;
+mod dirs;
+mod error;
+#[cfg(feature = "fs")]
+mod ops;
+#[cfg(all(test, feature = "fs"))]
+mod tests;
+
+#[cfg(not(feature = "fs"))]
+use error::Failure;
+
+#[cfg(feature = "fs")]
+pub(crate) fn pump() {
+    live::pump();
+}
+
+#[cfg(not(feature = "fs"))]
+pub(crate) fn pump() {}
+
+#[cfg(feature = "fs")]
+unsafe fn path_string(g: *mut c_void, path: &std::path::Path) -> u64 {
+    unsafe { js_string(g, &path.to_string_lossy()) }
+}
+
+macro_rules! dir_getter {
+    ($name:ident, $value:expr) => {
+        sk_runtime::host_fn!(fn $name(g, _args) {
+            let path: Option<std::path::PathBuf> = $value;
+            unsafe { js_string(g, &path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()) }
+        });
+    };
+}
+
+dir_getter!(dirs_data, dirs::layout().map(|l| l.data.clone()));
+dir_getter!(dirs_config, dirs::layout().map(|l| l.config.clone()));
+dir_getter!(dirs_cache, dirs::layout().map(|l| l.cache.clone()));
+dir_getter!(dirs_logs, dirs::layout().map(|l| l.logs.clone()));
+dir_getter!(dirs_temp, dirs::layout().map(|l| l.temp.clone()));
+dir_getter!(dirs_home, dirs::user().home.clone());
+dir_getter!(dirs_documents, dirs::user().documents.clone());
+dir_getter!(dirs_downloads, dirs::user().downloads.clone());
+dir_getter!(dirs_desktop, dirs::user().desktop.clone());
+
+const FUNCTIONS: &[(&str, u32)] = &[
+    ("readBytes", 1),
+    ("readText", 2),
+    ("write", 3),
+    ("append", 3),
+    ("list", 1),
+    ("createDir", 2),
+    ("createTemp", 1),
+    ("stat", 2),
+    ("exists", 1),
+    ("readLink", 1),
+    ("realPath", 1),
+    ("space", 1),
+    ("rename", 3),
+    ("copy", 3),
+    ("remove", 2),
+];
+
+#[cfg(not(feature = "fs"))]
+std_fn!(fn off(g, _args) {
+    let failure = Failure::new(
+        "NotSupportedError",
+        "ENOTSUP",
+        "skathi:fs: this host was built without the \"fs\" feature; build it with that feature to read and write files by path",
+    );
+    Ok(host::rejected_with(g, failure.to_js(g)))
+});
+
+pub(super) unsafe fn install(g: *mut c_void, std: u64) {
+    unsafe {
+        let module = new_object(g, UNDEF);
+        let functions = new_object(g, UNDEF);
+        to_string_tag(g, functions, "FileSystem");
+        for (i, (name, arity)) in FUNCTIONS.iter().enumerate() {
+            #[cfg(feature = "fs")]
+            let f = live::FUNCTIONS[i];
+            #[cfg(not(feature = "fs"))]
+            let f = {
+                let _ = i;
+                off as HostFn
+            };
+            static_fn(g, functions, name, *arity, f);
+        }
+        let class = support::class(
+            g,
+            &ClassSpec {
+                name: "Dirs",
+                arity: 0,
+                construct: None,
+                parent_proto: 0,
+                methods: &[],
+                getters: &[
+                    ("data", dirs_data),
+                    ("config", dirs_config),
+                    ("cache", dirs_cache),
+                    ("logs", dirs_logs),
+                    ("temp", dirs_temp),
+                    ("home", dirs_home),
+                    ("documents", dirs_documents),
+                    ("downloads", dirs_downloads),
+                    ("desktop", dirs_desktop),
+                ],
+                accessors: &[],
+            },
+        );
+        define(g, module, "fs", super::frozen(g, functions), 0);
+        define(g, module, "dirs", new_object(g, class.proto), 0);
+        define(g, std, "fs", module, 0);
+    }
+}
+
+#[cfg(feature = "fs")]
+mod live {
+    use std::collections::VecDeque;
+    use std::ffi::c_void;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Condvar, Mutex};
+
+    use sk_runtime::host;
+    use sk_runtime::redjs::ffi::{redjs_protect, redjs_unprotect};
+    use sk_runtime::redjs::glue;
+    use sk_runtime::redjs::webapi::util::*;
+
+    use super::access::{Check, Grants};
+    use super::error::Failure;
+    use super::ops::{self, Info, Kind, Payload, WriteOptions};
+    use super::path_string;
+    use crate::stdlib::memory::{self, Region};
+    use crate::stdlib::support::*;
+
+    type Done = Box<dyn FnOnce() + Send>;
+    /// Called with `false` when no worker could take it: it then answers without doing the work.
+    type Job = Box<dyn FnOnce(bool) -> Done + Send>;
+
+    const WORKERS: usize = 4;
+
+    #[derive(Default)]
+    struct Pool {
+        waiting: VecDeque<Job>,
+        threads: usize,
+        idle: usize,
+    }
+
+    static POOL: Mutex<Option<Pool>> = Mutex::new(None);
+    static WORK: Condvar = Condvar::new();
+    static FINISHED: Mutex<Vec<Done>> = Mutex::new(Vec::new());
+
+    fn work() {
+        loop {
+            let job = {
+                let mut guard = POOL.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    let pool = guard.get_or_insert_with(Pool::default);
+                    if let Some(job) = pool.waiting.pop_front() {
+                        break job;
+                    }
+                    pool.idle += 1;
+                    guard = WORK.wait(guard).unwrap_or_else(|e| e.into_inner());
+                    if let Some(pool) = guard.as_mut() {
+                        pool.idle -= 1;
+                    }
+                }
+            };
+            finish(job(true));
+        }
+    }
+
+    fn finish(done: Done) {
+        FINISHED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(done);
+        sk_runtime::frames::wake();
+        crate::background::prompt();
+    }
+
+    /// Calls past the four workers wait their turn: `Promise.all` over a big folder is ordinary code.
+    fn submit(job: Job) {
+        let mut guard = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = guard.get_or_insert_with(Pool::default);
+        pool.waiting.push_back(job);
+        if pool.idle == 0 && pool.threads < WORKERS {
+            let spawned = std::thread::Builder::new()
+                .name(format!("skathi-fs-{}", pool.threads))
+                .spawn(work);
+            if spawned.is_ok() {
+                pool.threads += 1;
+            } else if pool.threads == 0 {
+                let unserved = std::mem::take(&mut pool.waiting);
+                drop(guard);
+                for job in unserved {
+                    finish(job(false));
+                }
+                return;
+            }
+        }
+        drop(guard);
+        WORK.notify_one();
+    }
+
+    pub(super) fn pump() {
+        let finished = std::mem::take(&mut *FINISHED.lock().unwrap_or_else(|e| e.into_inner()));
+        for done in finished {
+            done();
+        }
+    }
+
+    enum Bad {
+        Failure(Failure),
+        Thrown,
+    }
+
+    impl From<Failure> for Bad {
+        fn from(f: Failure) -> Bad {
+            Bad::Failure(f)
+        }
+    }
+
+    impl From<Thrown> for Bad {
+        fn from(_: Thrown) -> Bad {
+            Bad::Thrown
+        }
+    }
+
+    unsafe fn pending_exception(g: *mut c_void) -> u64 {
+        unsafe {
+            let mut error = UNDEF;
+            glue::rjs_exception_pending(g, &mut error);
+            error
+        }
+    }
+
+    /// The promise `start` made, or one rejected with what was wrong with the arguments.
+    unsafe fn promised(g: *mut c_void, start: impl FnOnce() -> Result<u64, Bad>) -> u64 {
+        unsafe {
+            match start() {
+                Ok(promise) => promise,
+                Err(Bad::Failure(f)) => host::rejected_with(g, f.to_js(g)),
+                Err(Bad::Thrown) => host::rejected_with(g, pending_exception(g)),
+            }
+        }
+    }
+
+    /// Runs `work` on a worker with the permissions as they are now; `answer` makes the value on
+    /// the JS thread. A lent `NativeBuffer` comes back first, whatever the outcome.
+    unsafe fn run<R: Send + 'static>(
+        g: *mut c_void,
+        what: &'static str,
+        lent: Option<u64>,
+        work: impl FnOnce(&Check) -> Result<R, Failure> + Send + 'static,
+        answer: impl FnOnce(*mut c_void, R) -> Js<u64> + Send + 'static,
+    ) -> u64 {
+        unsafe {
+            let (promise, settler) = host::deferred(g);
+            let g = g as usize;
+            submit(Box::new(move |runs| {
+                let result = if runs {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let grants = Grants::current();
+                        work(&Check::new(what, &grants))
+                    }))
+                    .unwrap_or_else(|_| {
+                        Err(Failure::new(
+                            "InvalidStateError",
+                            "EIO",
+                            format!("{what}: the call failed inside the host"),
+                        ))
+                    })
+                } else {
+                    Err(Failure::new(
+                        "OperationError",
+                        "EIO",
+                        format!("{what}: the host could not start a thread to do the work"),
+                    ))
+                };
+                Box::new(move || {
+                    let g = g as *mut c_void;
+                    returned(g, lent);
+                    match result {
+                        Ok(value) => match answer(g, value) {
+                            Ok(v) => settler.resolve(g, v),
+                            Err(Thrown) => settler.reject(g, pending_exception(g)),
+                        },
+                        Err(f) => settler.reject(g, f.to_js(g)),
+                    }
+                })
+            }));
+            promise
+        }
+    }
+
+    unsafe fn path_arg(g: *mut c_void, v: u64, what: &str, name: &str) -> Result<PathBuf, Bad> {
+        unsafe {
+            if kind(g, v) != KIND_STRING {
+                return Err(Failure::argument(
+                    "TypeError",
+                    format!("{what}: {name} must be a string"),
+                )
+                .into());
+            }
+            let units = read_string16(g, v).ok_or(Bad::Thrown)?;
+            let Ok(text) = String::from_utf16(&units) else {
+                return Err(Failure::argument(
+                    "TypeError",
+                    format!("{what}: {name} has a lone surrogate, which no file name holds"),
+                )
+                .into());
+            };
+            let grants = Grants::listed();
+            Ok(Check::new(what, &grants).path(&text)?)
+        }
+    }
+
+    /// A member of the options bag; a getter that throws stops the call before any work is queued.
+    unsafe fn opt(g: *mut c_void, bag: u64, name: &str) -> Result<u64, Bad> {
+        unsafe {
+            if !is_cell(bag) {
+                return Ok(UNDEF);
+            }
+            let key = atom(g, name);
+            let mut out = UNDEF;
+            let failed = glue::rjs_get(g, bag, key, &mut out) != 0;
+            glue::rjs_atom_free(g, key);
+            if failed {
+                glue::rjs_throw(g, out);
+                return Err(Bad::Thrown);
+            }
+            Ok(out)
+        }
+    }
+
+    unsafe fn flag(g: *mut c_void, bag: u64, name: &str) -> Result<bool, Bad> {
+        unsafe { Ok(to_bool(g, opt(g, bag, name)?)) }
+    }
+
+    unsafe fn uint8_array(g: *mut c_void, bytes: Vec<u8>) -> Js<u64> {
+        unsafe {
+            let region = Region::from_vec(bytes);
+            let Some(buffer) = memory::array_buffer(g, &region, true) else {
+                return range_error(g, "the file is more than an ArrayBuffer holds");
+            };
+            construct(g, get(g, glue::rjs_global(g), "Uint8Array"), &[buffer])
+        }
+    }
+
+    unsafe fn date(g: *mut c_void, ms: Option<f64>) -> Js<u64> {
+        unsafe {
+            match ms {
+                Some(ms) => construct(g, get(g, glue::rjs_global(g), "Date"), &[enc_f64(ms)]),
+                None => Ok(NULL),
+            }
+        }
+    }
+
+    unsafe fn info_object(g: *mut c_void, info: Info) -> Js<u64> {
+        unsafe {
+            let o = new_object(g, UNDEF);
+            define(g, o, "kind", js_string(g, info.kind.name()), 0);
+            define(g, o, "size", enc_f64(info.size as f64), 0);
+            define(g, o, "modified", date(g, Some(info.modified))?, 0);
+            define(g, o, "created", date(g, info.created)?, 0);
+            define(g, o, "accessed", date(g, info.accessed)?, 0);
+            define(g, o, "readonly", enc_bool(info.readonly), 0);
+            Ok(o)
+        }
+    }
+
+    /// What `write` and `append` take, read before the call leaves the JS thread. A `NativeBuffer`
+    /// is lent, detached until it comes back; anything else is copied.
+    unsafe fn payload(
+        g: *mut c_void,
+        v: u64,
+        bag: u64,
+        what: &str,
+    ) -> Result<(Payload, Option<u64>), Bad> {
+        unsafe {
+            if kind(g, v) == KIND_STRING {
+                let text = read_string(g, v).ok_or(Bad::Thrown)?;
+                let label = opt(g, bag, "encoding")?;
+                let bytes = if label == UNDEF {
+                    text.into_bytes()
+                } else {
+                    let encoding = crate::stdlib::encoding::encoding_for(
+                        g,
+                        label,
+                        &format!("{what}: encoding"),
+                    )?;
+                    crate::stdlib::encoding::encode(&text, encoding)
+                };
+                return Ok((Payload::Bytes(bytes), None));
+            }
+            if let Some(view) = buffer_source(g, v) {
+                return Ok((Payload::Bytes(view.bytes().to_vec()), None));
+            }
+            match memory::send(g, v) {
+                Ok(Some(region)) => {
+                    redjs_protect(g, v);
+                    return Ok((Payload::Native(region), Some(v)));
+                }
+                Ok(None) => {}
+                Err(problem) => {
+                    return Err(Failure::argument(
+                        "InvalidStateError",
+                        format!("{what}: {problem}"),
+                    )
+                    .into())
+                }
+            }
+            if let Some(range) = sk_runtime::redjs::webapi::blob::range_of(g, v) {
+                return Ok((Payload::Blob(range), None));
+            }
+            Err(Failure::argument(
+                "TypeError",
+                format!("{what}: the data must be a string, an ArrayBuffer, a typed array, a DataView, a NativeBuffer or a Blob"),
+            )
+            .into())
+        }
+    }
+
+    unsafe fn returned(g: *mut c_void, lent: Option<u64>) {
+        unsafe {
+            if let Some(v) = lent {
+                memory::come_back(g, v);
+                redjs_unprotect(g, v);
+            }
+        }
+    }
+
+    fn resolved_undefined(_: *mut c_void, _: ()) -> Js<u64> {
+        Ok(UNDEF)
+    }
+
+    std_fn!(fn read_bytes(g, args) {
+        let what = "fs.readBytes";
+        let v = args.arg(0).0;
+        Ok(promised(g, || {
+            let path = path_arg(g, v, what, "the path")?;
+            Ok(run(g, what, None, move |c| ops::read_bytes(c, &path), |g, bytes| unsafe { uint8_array(g, bytes) }))
+        }))
+    });
+
+    std_fn!(fn read_text(g, args) {
+        let what = "fs.readText";
+        let (v, bag) = (args.arg(0).0, args.arg(1).0);
+        Ok(promised(g, || {
+            let path = path_arg(g, v, what, "the path")?;
+            let label = opt(g, bag, "encoding")?;
+            let encoding = if label == UNDEF {
+                encoding_rs::UTF_8
+            } else {
+                crate::stdlib::encoding::encoding_for(g, label, &format!("{what}: encoding"))?
+            };
+            let fatal = flag(g, bag, "fatal")?;
+            let name = encoding.name();
+            Ok(run(
+                g,
+                what,
+                None,
+                move |c| {
+                    let bytes = ops::read_bytes(c, &path)?;
+                    ops::decode(&bytes, encoding, fatal).ok_or_else(|| {
+                        Failure::argument(
+                            "TypeError",
+                            format!("{what}: {:?} is not valid {name}; leave out fatal to read it with U+FFFD in place of what does not decode", path.to_string_lossy()),
+                        )
+                        .at(&path)
+                    })
+                },
+                |g, text| unsafe { Ok(js_string(g, &text)) },
+            ))
+        }))
+    });
+
+    unsafe fn write_like(
+        g: *mut c_void,
+        (v, data, bag): (u64, u64, u64),
+        what: &'static str,
+        appending: bool,
+    ) -> u64 {
+        unsafe {
+            promised(g, || {
+                let path = path_arg(g, v, what, "the path")?;
+                let options = WriteOptions {
+                    atomic: !appending && flag(g, bag, "atomic")?,
+                    exclusive: !appending && flag(g, bag, "exclusive")?,
+                    sync: flag(g, bag, "sync")?,
+                };
+                let (payload, lent) = payload(g, data, bag, what)?;
+                Ok(run(
+                    g,
+                    what,
+                    lent,
+                    move |c| {
+                        if appending {
+                            ops::append(c, &path, payload, options.sync)
+                        } else {
+                            ops::write(c, &path, payload, options)
+                        }
+                    },
+                    resolved_undefined,
+                ))
+            })
+        }
+    }
+
+    std_fn!(fn write(g, args) { Ok(write_like(g, (args.arg(0).0, args.arg(1).0, args.arg(2).0), "fs.write", false)) });
+    std_fn!(fn append(g, args) { Ok(write_like(g, (args.arg(0).0, args.arg(1).0, args.arg(2).0), "fs.append", true)) });
+
+    std_fn!(fn list(g, args) {
+        let what = "fs.list";
+        let v = args.arg(0).0;
+        Ok(promised(g, || {
+            let path = path_arg(g, v, what, "the path")?;
+            let shown = shown(&path);
+            Ok(run(g, what, None, move |c| ops::list(c, &path), move |g, entries| unsafe {
+                let out = new_array(g);
+                for (i, (name, kind)) in entries.into_iter().enumerate() {
+                    let o = new_object(g, UNDEF);
+                    define(g, o, "name", js_string(g, &name), 0);
+                    define(g, o, "path", path_string(g, &shown.join(&name)), 0);
+                    define(g, o, "kind", js_string(g, Kind::name(kind)), 0);
+                    set_i(g, out, i as u32, o);
+                }
+                Ok(out)
+            }))
+        }))
+    });
+
+    /// The folder as the app named it, with the platform's separator.
+    fn shown(path: &Path) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(path.to_string_lossy().replace('/', "\\"))
+        } else {
+            path.to_path_buf()
+        }
+    }
+
+    std_fn!(fn create_dir(g, args) {
+        let what = "fs.createDir";
+        let (v, bag) = (args.arg(0).0, args.arg(1).0);
+        Ok(promised(g, || {
+            let path = path_arg(g, v, what, "the path")?;
+            let recursive = flag(g, bag, "recursive")?;
+            Ok(run(g, what, None, move |c| ops::create_dir(c, &path, recursive), resolved_undefined))
+        }))
+    });
+
+    unsafe fn name_part(g: *mut c_void, bag: u64, key: &str, what: &str) -> Result<String, Bad> {
+        unsafe {
+            let v = opt(g, bag, key)?;
+            if v == UNDEF {
+                return Ok(String::new());
+            }
+            let text = string(g, v, &format!("{what}: {key}"))?;
+            if text.contains(['/', '\\', '\0']) {
+                return Err(Failure::argument(
+                    "TypeError",
+                    format!("{what}: {key} {text:?} must be part of a name, without a separator"),
+                )
+                .into());
+            }
+            Ok(text)
+        }
+    }
+
+    std_fn!(fn create_temp(g, args) {
+        let what = "fs.createTemp";
+        let bag = args.arg(0).0;
+        Ok(promised(g, || {
+            let directory = flag(g, bag, "directory")?;
+            let prefix = name_part(g, bag, "prefix", what)?;
+            let suffix = name_part(g, bag, "suffix", what)?;
+            #[cfg(windows)]
+            if sk_desktop::fs::check_name(&format!("{prefix}x{suffix}")).is_err() {
+                return Err(Failure::argument(
+                    "TypeError",
+                    format!("{what}: {prefix:?} and {suffix:?} do not make a name Windows takes"),
+                )
+                .into());
+            }
+            Ok(run(
+                g,
+                what,
+                None,
+                move |c| ops::create_temp(c, directory, &prefix, &suffix),
+                |g, path| unsafe { Ok(path_string(g, &path)) },
+            ))
+        }))
+    });
+
+    std_fn!(fn stat(g, args) {
+        let what = "fs.stat";
+        let (v, bag) = (args.arg(0).0, args.arg(1).0);
+        Ok(promised(g, || {
+            let path = path_arg(g, v, what, "the path")?;
+            let follow = opt(g, bag, "followLinks")?;
+            let follow = follow == UNDEF || to_bool(g, follow);
+            Ok(run(g, what, None, move |c| ops::stat(c, &path, follow), |g, info| unsafe { info_object(g, info) }))
+        }))
+    });
+
+    std_fn!(fn exists(g, args) {
+        let what = "fs.exists";
+        let v = args.arg(0).0;
+        Ok(promised(g, || {
+            let path = path_arg(g, v, what, "the path")?;
+            Ok(run(g, what, None, move |c| ops::exists(c, &path), |_, there| Ok(enc_bool(there))))
+        }))
+    });
+
+    std_fn!(fn read_link(g, args) {
+        let what = "fs.readLink";
+        let v = args.arg(0).0;
+        Ok(promised(g, || {
+            let path = path_arg(g, v, what, "the path")?;
+            Ok(run(g, what, None, move |c| ops::read_link(c, &path), |g, target| unsafe { Ok(path_string(g, &target)) }))
+        }))
+    });
+
+    std_fn!(fn real_path(g, args) {
+        let what = "fs.realPath";
+        let v = args.arg(0).0;
+        Ok(promised(g, || {
+            let path = path_arg(g, v, what, "the path")?;
+            Ok(run(g, what, None, move |c| ops::real_path(c, &path), |g, real| unsafe { Ok(path_string(g, &real)) }))
+        }))
+    });
+
+    std_fn!(fn space(g, args) {
+        let what = "fs.space";
+        let v = args.arg(0).0;
+        Ok(promised(g, || {
+            let path = path_arg(g, v, what, "the path")?;
+            Ok(run(g, what, None, move |c| ops::space(c, &path), |g, s| unsafe {
+                let o = new_object(g, UNDEF);
+                define(g, o, "total", enc_f64(s.total as f64), 0);
+                define(g, o, "free", enc_f64(s.free as f64), 0);
+                define(g, o, "available", enc_f64(s.available as f64), 0);
+                Ok(o)
+            }))
+        }))
+    });
+
+    std_fn!(fn rename(g, args) {
+        let what = "fs.rename";
+        let (from, to, bag) = (args.arg(0).0, args.arg(1).0, args.arg(2).0);
+        Ok(promised(g, || {
+            let from = path_arg(g, from, what, "from")?;
+            let to = path_arg(g, to, what, "to")?;
+            let overwrite = flag(g, bag, "overwrite")?;
+            Ok(run(g, what, None, move |c| ops::rename(c, &from, &to, overwrite), resolved_undefined))
+        }))
+    });
+
+    std_fn!(fn copy(g, args) {
+        let what = "fs.copy";
+        let (from, to, bag) = (args.arg(0).0, args.arg(1).0, args.arg(2).0);
+        Ok(promised(g, || {
+            let from = path_arg(g, from, what, "from")?;
+            let to = path_arg(g, to, what, "to")?;
+            let overwrite = flag(g, bag, "overwrite")?;
+            let recursive = flag(g, bag, "recursive")?;
+            Ok(run(g, what, None, move |c| ops::copy(c, &from, &to, overwrite, recursive), resolved_undefined))
+        }))
+    });
+
+    std_fn!(fn remove(g, args) {
+        let what = "fs.remove";
+        let (v, bag) = (args.arg(0).0, args.arg(1).0);
+        Ok(promised(g, || {
+            let path = path_arg(g, v, what, "the path")?;
+            let recursive = flag(g, bag, "recursive")?;
+            let missing_ok = flag(g, bag, "missingOk")?;
+            Ok(run(g, what, None, move |c| ops::remove(c, &path, recursive, missing_ok), resolved_undefined))
+        }))
+    });
+
+    /// In the order of `super::FUNCTIONS`.
+    pub(super) const FUNCTIONS: [HostFn; 15] = [
+        read_bytes,
+        read_text,
+        write,
+        append,
+        list,
+        create_dir,
+        create_temp,
+        stat,
+        exists,
+        read_link,
+        real_path,
+        space,
+        rename,
+        copy,
+        remove,
+    ];
+}

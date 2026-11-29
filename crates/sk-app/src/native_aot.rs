@@ -13,7 +13,7 @@ use std::{cell::RefCell, ffi::OsStr, fs::File, path::Path};
 #[cfg(sk_devtools)]
 use std::{io::Read, path::PathBuf};
 
-mod cache;
+pub(crate) mod cache;
 mod container;
 #[cfg(sk_devtools)]
 include!(concat!(env!("OUT_DIR"), "/devtools/native_inspector.rs"));

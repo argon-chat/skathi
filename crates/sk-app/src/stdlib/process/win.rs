@@ -33,7 +33,6 @@ use sk_windows::raw::{
 };
 
 use super::child::{Child, Exit, Request, Signal, Spawned, State, Stdio};
-use super::resolve;
 
 /// The command line CreateProcessW takes, in UTF-16 units with its NUL.
 const COMMAND_LINE_LIMIT: usize = 32_767;
@@ -113,8 +112,8 @@ fn hold(program: &Path) -> io::Result<File> {
     if n == 0 || n >= buf.len() {
         return Err(last_error());
     }
-    let opened = resolve::plain(String::from_utf16_lossy(&buf[..n]).into());
-    if !resolve::same_path(&opened, program) {
+    let opened = crate::permissions::plain(String::from_utf16_lossy(&buf[..n]).into());
+    if !crate::permissions::same_path(&opened, program) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "the program changed while it was being started",

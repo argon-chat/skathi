@@ -34,6 +34,11 @@ static STATE: Mutex<State> = Mutex::new(State {
     error: None,
 });
 
+/// The cache's folder once [`install`] or [`install_at`] turned it on.
+pub fn folder() -> Option<PathBuf> {
+    STATE.lock().unwrap().dir.clone()
+}
+
 pub fn folder_for(app_name: &str) -> Result<PathBuf, String> {
     Ok(folders::user_folder("LOCALAPPDATA", app_name)?
         .join("cache")

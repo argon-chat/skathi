@@ -29,6 +29,8 @@ const FEATURES: &[(&str, bool)] = &[
     ("gamepad", cfg!(feature = "gamepad")),
     ("webview", cfg!(feature = "webview")),
     ("battery", cfg!(feature = "battery")),
+    ("ffi", cfg!(feature = "ffi")),
+    ("fs", cfg!(feature = "fs")),
     ("process", cfg!(feature = "process")),
     ("devtools", cfg!(sk_devtools)),
     ("native-aot", cfg!(feature = "native-aot")),
