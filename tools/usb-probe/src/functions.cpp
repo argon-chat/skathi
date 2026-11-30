@@ -393,13 +393,16 @@ static uint16_t reportSize(uint8_t id) {
 extern "C" uint16_t tud_hid_get_report_cb(uint8_t, uint8_t id, hid_report_type_t type, uint8_t *buf,
                                           uint16_t len) {
   if (type != HID_REPORT_TYPE_FEATURE) return 0;
-  if (id == kReportMemory && len >= kMemoryLen) {
-    memcpy(buf, memory, kMemoryLen);
-    return kMemoryLen;
+  // A host may ask for the start of a report only.
+  if (id == kReportMemory) {
+    uint16_t n = len < kMemoryLen ? len : kMemoryLen;
+    memcpy(buf, memory, n);
+    return n;
   }
-  if (id == kReportReboot && len >= kRebootLen) {
-    memset(buf, 0, kRebootLen);
-    return kRebootLen;
+  if (id == kReportReboot) {
+    uint16_t n = len < kRebootLen ? len : kRebootLen;
+    memset(buf, 0, n);
+    return n;
   }
   return 0;
 }

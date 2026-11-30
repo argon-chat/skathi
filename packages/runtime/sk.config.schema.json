@@ -264,6 +264,11 @@
           "description": "The serial ports skathi:serial may open. A port is allowed when a rule names the path given to serial.open(), the device a link there leads to (/dev/serial/by-id/… to /dev/ttyUSB0), or a link in /dev/serial that leads to the device. \"*\" in a rule stands for the rest of a name and never for a \"/\" (\"/dev/ttyUSB*\", \"COM1*\"); \"*\" alone, \"/dev/*\" or \"COM*\" allows any serial port (sk check warns, SK6010). A { \"usb\": { \"vendorId\": \"0403\", \"productId\": \"6001\", \"serialNumber\": \"A50285BI\" } } rule allows the ports of that USB device under any name. serial.list() and the connect and disconnect events show only the ports the rules allow. Only ports with a device behind them open: never a terminal, /dev/tty or a pseudo-terminal.",
           "type": "array",
           "items": { "$ref": "#/definitions/serialRule" }
+        },
+        "hid": {
+          "description": "The USB HID devices skathi:hid may open, each rule naming an interface by its USB ids. A rule with usagePage, and usage, opens only the collections that have them. Keyboards, mice, touch screens and security keys never open, whatever the rules say. hid.list() and the connect and disconnect events show only the devices and collections the rules allow.",
+          "type": "array",
+          "items": { "$ref": "#/definitions/hidRule" }
         }
       }
     },
@@ -989,6 +994,46 @@
           }
         }
       ]
+    },
+    "hidRule": {
+      "description": "A USB HID interface by its ids. A rule with no productId allows any device with that vendor id (sk check warns, SK6011).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vendorId"],
+      "dependencies": { "usage": ["usagePage"] },
+      "properties": {
+        "vendorId": {
+          "description": "Four hex digits, as lsusb and Device Manager print it: \"1209\".",
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{4}$"
+        },
+        "productId": {
+          "description": "Four hex digits: \"0001\".",
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{4}$"
+        },
+        "serialNumber": {
+          "description": "The device's USB serial number, exactly as the device reports it; Windows reports it in capitals and compares it without letter case.",
+          "type": "string",
+          "minLength": 1
+        },
+        "interface": {
+          "description": "The USB interface number, for a device with several HID interfaces.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "usagePage": {
+          "description": "Four hex digits: only the collections of this usage page open (\"ff00\" for a vendor page, \"008c\" for a barcode scanner).",
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{4}$"
+        },
+        "usage": {
+          "description": "Four hex digits: only the collections of this usage, on usagePage, open.",
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{4}$"
+        }
+      }
     },
     "dmgPoint": {
       "type": "object",

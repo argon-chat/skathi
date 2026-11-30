@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import {
   FFI_PERMISSION_KEYS,
   FS_PERMISSION_KEYS,
+  HID_RULE_KEYS,
   loadAppConfig,
   MACOS_KEYS,
   PACK_KEYS,
@@ -65,6 +66,7 @@ describe("the schema and the loader know the same keys", () => {
     const serialRule = schema.definitions?.serialRule as { oneOf?: Schema[] } | undefined;
     const usb = serialRule?.oneOf?.find((s) => s.properties?.usb)?.properties?.usb;
     expect(props(usb)).toEqual(sorted(SERIAL_USB_KEYS));
+    expect(props(schema.definitions?.hidRule)).toEqual(sorted(HID_RULE_KEYS));
     for (const s of [windows, macos, pack]) {
       expect(s?.additionalProperties).toBe(false);
       expect(Object.keys(s?.patternProperties ?? {})).toEqual(["^\\$"]);

@@ -180,6 +180,17 @@ describe("SK6xxx: permissions", () => {
     expect(lines(none, "src/serial.ts")).toEqual(["1:SK6001"]);
   });
 
+  test('skathi:hid needs "permissions.hid", and a rule without a product or a package importing it is flagged', () => {
+    expect(lines(report(), "src/hid.ts")).toEqual(["1:SK6011"]);
+    expect(lines(report(), "node_modules/hid-kit/index.js")).toEqual(["1:SK6005"]);
+    const product = analyzeRules({ permissions: allowedOf({ hid: [{ vendorId: "1209", productId: "0001" }] }) });
+    expect(lines(product, "src/hid.ts")).toEqual([]);
+    const byInterface = analyzeRules({ permissions: allowedOf({ hid: [{ vendorId: "1209", interface: 2 }] }) });
+    expect(lines(byInterface, "src/hid.ts")).toEqual(["1:SK6011"]);
+    const none = analyzeRules({ permissions: allowedOf({ serial: ["COM3"] }) });
+    expect(lines(none, "src/hid.ts")).toEqual(["1:SK6001"]);
+  });
+
   test("without permissions the import is the error, and check.allow cannot hide it", () => {
     const none = analyzeRules({ permissions: undefined, allow: new Map([["SK6001", ["src/**"]]]) });
     expect(lines(none, "src/native.ts")).toEqual(["1:SK6001"]);

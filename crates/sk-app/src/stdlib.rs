@@ -12,6 +12,7 @@ mod collections;
 mod encoding;
 mod ffi;
 mod fs;
+mod hid;
 mod image;
 pub(crate) mod memory;
 mod os;
@@ -63,6 +64,7 @@ pub(crate) fn install(rt: &JsRuntime) {
         encoding::install(g, std);
         ffi::install(g, std);
         fs::install(g, std);
+        hid::install(g, std);
         image::install(g, std);
         memory::install(g, std);
         process::install(g, std);

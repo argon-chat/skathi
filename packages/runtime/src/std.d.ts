@@ -60,6 +60,10 @@ declare module "skathi:runtime" {
   export * from "@skathi-native/runtime/std/runtime";
 }
 
+declare module "skathi:hid" {
+  export * from "@skathi-native/runtime/std/hid";
+}
+
 declare module "skathi:serial" {
   export * from "@skathi-native/runtime/std/serial";
 }

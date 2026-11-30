@@ -5,7 +5,8 @@
     "ffi": [{ "name": "crt", "path": "$SYSTEM/msvcrt" }],
     "process": [{ "name": "git", "path": "$PATH/git", "args": ["status"] }],
     "fs": { "read": ["C:/Data/Shared", "$HOME"], "write": [{ "windows": "C:/Data/Out" }] },
-    "serial": ["*", { "windows": "COM3" }]
+    "serial": ["*", { "windows": "COM3" }],
+    "hid": [{ "vendorId": "1209", "usagePage": "ff00" }]
   },
   "check": {
     "allow": {

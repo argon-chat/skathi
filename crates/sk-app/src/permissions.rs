@@ -24,6 +24,9 @@ pub(crate) struct Permissions {
     /// The ports `skathi:serial` may open.
     #[cfg_attr(not(feature = "serial"), allow(dead_code))]
     pub serial: Vec<SerialRule>,
+    /// The HID devices `skathi:hid` may open.
+    #[cfg_attr(not(feature = "hid"), allow(dead_code))]
+    pub hid: Vec<HidRule>,
     /// What `$APP` stands for.
     pub app_dir: PathBuf,
 }
@@ -159,6 +162,93 @@ fn serial_rule(e: &Json) -> Option<SerialRule> {
     }))
 }
 
+/// A rule of `"permissions.hid"`: a USB HID interface by the vendor's id, and optionally the
+/// product's, the serial number and the interface number; with a usage page, and a usage, only
+/// the collections that have them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HidRule {
+    pub vendor_id: u16,
+    pub product_id: Option<u16>,
+    /// Compared as [`SerialUsb::serial_number`] is.
+    pub serial_number: Option<String>,
+    pub interface: Option<u8>,
+    pub usage_page: Option<u16>,
+    pub usage: Option<u16>,
+}
+
+impl HidRule {
+    pub fn new(vendor_id: u16) -> HidRule {
+        HidRule {
+            vendor_id,
+            product_id: None,
+            serial_number: None,
+            interface: None,
+            usage_page: None,
+            usage: None,
+        }
+    }
+
+    pub fn product_id(mut self, id: u16) -> HidRule {
+        self.product_id = Some(id);
+        self
+    }
+
+    pub fn serial_number(mut self, serial: impl Into<String>) -> HidRule {
+        self.serial_number = Some(serial.into());
+        self
+    }
+
+    pub fn interface(mut self, number: u8) -> HidRule {
+        self.interface = Some(number);
+        self
+    }
+
+    pub fn usage_page(mut self, page: u16) -> HidRule {
+        self.usage_page = Some(page);
+        self
+    }
+
+    /// A usage means something only on its page.
+    pub fn usage(mut self, page: u16, usage: u16) -> HidRule {
+        self.usage_page = Some(page);
+        self.usage = Some(usage);
+        self
+    }
+}
+
+/// A malformed rule allows nothing.
+fn hid_rule(e: &Json) -> Option<HidRule> {
+    const KEYS: [&str; 6] = [
+        "vendorId",
+        "productId",
+        "serialNumber",
+        "interface",
+        "usagePage",
+        "usage",
+    ];
+    match e {
+        Json::Obj(entries) if entries.iter().all(|(k, _)| KEYS.contains(&k.as_str())) => {}
+        _ => return None,
+    }
+    let interface = |v: &Json| {
+        let n = v.as_f64()?;
+        (n.fract() == 0.0 && (0.0..=255.0).contains(&n)).then_some(n as u8)
+    };
+    let serial_number = |v: &Json| {
+        let s = v.as_str()?;
+        (!s.is_empty()).then(|| s.to_string())
+    };
+    let rule = HidRule {
+        vendor_id: usb_id(e.get("vendorId")?)?,
+        product_id: optional(e.get("productId"), usb_id)?,
+        serial_number: optional(e.get("serialNumber"), serial_number)?,
+        interface: optional(e.get("interface"), interface)?,
+        usage_page: optional(e.get("usagePage"), usb_id)?,
+        usage: optional(e.get("usage"), usb_id)?,
+    };
+    (rule.usage.is_none() || rule.usage_page.is_some()).then_some(rule)
+}
+
 /// `Some(None)` for a key left out, `None` for one that is malformed.
 fn optional<T>(v: Option<&Json>, read: impl Fn(&Json) -> Option<T>) -> Option<Option<T>> {
     match v {
@@ -254,6 +344,11 @@ impl Permissions {
                 .get("serial")
                 .and_then(Json::as_arr)
                 .map(|list| list.iter().filter_map(serial_rule).collect())
+                .unwrap_or_default(),
+            hid: v
+                .get("hid")
+                .and_then(Json::as_arr)
+                .map(|list| list.iter().filter_map(hid_rule).collect())
                 .unwrap_or_default(),
             app_dir,
         }
@@ -451,6 +546,35 @@ mod tests {
                         .interface(1)
                 ),
                 SerialRule::Usb(SerialUsb::new(0x1a86)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hid_rule_names_a_device_by_hex_ids_and_a_malformed_one_allows_nothing() {
+        let p = Permissions::parse(
+            r#"{"hid":[
+                {"vendorId":"1209","productId":"0001","serialNumber":"SKPROBE01","interface":2,"usagePage":"FF00","usage":"0001"},
+                {"vendorId":"16c0"},
+                {"vendorId":"1209","usagePage":65280},
+                {"vendorId":"1209","usagePage":"ff00","usage":"1"},
+                {"vendorId":"1209","usage":"0001"},
+                {"vendorId":"1209","interface":-1},
+                {"vendorId":"1209","usb":{}},
+                {"productId":"0001"},
+                "1209"
+            ]}"#,
+            PathBuf::new(),
+        );
+        assert_eq!(
+            p.hid,
+            [
+                HidRule::new(0x1209)
+                    .product_id(0x0001)
+                    .serial_number("SKPROBE01")
+                    .interface(2)
+                    .usage(0xff00, 0x0001),
+                HidRule::new(0x16c0),
             ]
         );
     }

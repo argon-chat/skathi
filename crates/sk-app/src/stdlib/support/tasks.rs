@@ -1,7 +1,10 @@
 //! Work finished on other threads, settled on the JS thread: the promise of a call, the argument
 //! errors that reject it, and the queue the pump drains.
 
-#![cfg_attr(not(any(feature = "fs", feature = "serial")), allow(dead_code))]
+#![cfg_attr(
+    not(any(feature = "fs", feature = "serial", feature = "hid")),
+    allow(dead_code)
+)]
 
 use std::ffi::c_void;
 use std::sync::Mutex;

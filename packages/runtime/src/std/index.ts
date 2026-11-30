@@ -8,6 +8,7 @@ import * as ffi from "./ffi";
 import * as fs from "./fs";
 import * as gamepad from "./gamepad";
 import * as gpu from "./gpu";
+import * as hid from "./hid";
 import * as image from "./image";
 import * as memory from "./memory";
 import * as network from "./network";
@@ -38,6 +39,8 @@ export const stdModules: Readonly<Record<string, Record<string, unknown>>> = {
   gamepad,
   /** `wgsl` types, `struct()`, `GpuTimer`, `readTexture()`, `readBuffer()` for WebGPU */
   gpu,
+  /** The USB HID devices the config allows: `hid.list()`, `connect` and `disconnect`, and `hid.open()` with input reports as events, output and feature reports */
+  hid,
   /** `ImageDecoder`, `ImageEncoder`, `Image` for metadata, frame decoding and encoding off-thread */
   image,
   /** `NativeBuffer`, `Arena`, `MemoryView` for native memory without a copy, freed on demand */

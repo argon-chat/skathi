@@ -27,6 +27,8 @@
 //                                what skathi:fs may reach besides the app's own folders; write includes read
 //   "permissions": { "serial": ["/dev/serial/by-id/usb-FTDI_*", { "windows": "COM3" }, { "usb": { "vendorId": "0403" } }] }
 //                                the serial ports skathi:serial may open; "*" for any
+//   "permissions": { "hid": [{ "vendorId": "1209", "productId": "0001", "usagePage": "ff00" }] }
+//                                the USB HID devices skathi:hid may open, and with a usage page only those collections
 //   "windows": { exeName, icon, company, copyright, description, console, sign }
 //   "macos": { bundleId, exeName, icon, category, minimumSystemVersion, copyright,
 //              microphoneUsageDescription, cameraUsageDescription, sign }
@@ -553,6 +555,18 @@ export interface Permissions {
   fs: FsPermission;
   /** The serial ports skathi:serial may open: paths, names, `"*"`, or USB devices. */
   serial: SerialRule[];
+  /** The USB HID devices skathi:hid may open. */
+  hid: HidRule[];
+}
+
+/** A USB HID interface skathi:hid may open; with `usagePage`, and `usage`, only those collections. Ids are four hex digits. */
+export interface HidRule {
+  vendorId: string;
+  productId?: string;
+  serialNumber?: string;
+  interface?: number;
+  usagePage?: string;
+  usage?: string;
 }
 
 /** A USB device whose serial ports skathi:serial may open, wherever it is plugged in. Ids are four hex digits. */
@@ -566,11 +580,19 @@ export interface SerialUsbRule {
 
 export type SerialRule = string | { usb: SerialUsbRule };
 
-export const PERMISSION_KEYS: ReadonlySet<string> = new Set(["ffi", "ffiAddress", "process", "fs", "serial"]);
+export const PERMISSION_KEYS: ReadonlySet<string> = new Set(["ffi", "ffiAddress", "process", "fs", "serial", "hid"]);
 export const FFI_PERMISSION_KEYS: ReadonlySet<string> = new Set(["name", "path"]);
 export const PROCESS_PERMISSION_KEYS: ReadonlySet<string> = new Set(["name", "path", "args"]);
 export const FS_PERMISSION_KEYS: ReadonlySet<string> = new Set(["read", "write"]);
 export const SERIAL_USB_KEYS: ReadonlySet<string> = new Set(["vendorId", "productId", "serialNumber", "interface"]);
+export const HID_RULE_KEYS: ReadonlySet<string> = new Set([
+  "vendorId",
+  "productId",
+  "serialNumber",
+  "interface",
+  "usagePage",
+  "usage",
+]);
 const FFI_PLATFORMS: ReadonlySet<string> = new Set(["windows", "macos", "linux"]);
 /** What a "permissions.fs" path may start with besides an absolute path. */
 export const FS_PREFIXES: readonly string[] = ["$HOME", "$DOCUMENTS", "$DOWNLOADS", "$DESKTOP"];
@@ -648,30 +670,16 @@ function serialRule(value: string, where: string, os: Platform | null): string {
   return value;
 }
 
-function readSerialUsb(raw: unknown, where: string): SerialUsbRule {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new ConfigError(
-      `${where} must be { "vendorId": "0403", "productId"?: "6001", "serialNumber"?: …, "interface"?: 0 }`,
-    );
-  }
-  const usb = raw as Record<string, unknown>;
-  const extra = Object.keys(usb).filter((key) => !SERIAL_USB_KEYS.has(key));
+/** The USB ids of a rule: vendorId, and optionally productId, serialNumber and interface. */
+function readUsbIds(usb: Record<string, unknown>, where: string, keys: ReadonlySet<string>): SerialUsbRule {
+  const extra = Object.keys(usb).filter((key) => !keys.has(key));
   if (extra.length) {
     throw new ConfigError(
-      `${where} has unknown key(s) ${extra.map((k) => JSON.stringify(k)).join(", ")} — known keys are ${[...SERIAL_USB_KEYS].join(", ")}`,
+      `${where} has unknown key(s) ${extra.map((k) => JSON.stringify(k)).join(", ")} — known keys are ${[...keys].join(", ")}`,
     );
   }
-  const id = (key: string) => {
-    const value = usb[key];
-    if (typeof value !== "string" || !/^[0-9a-fA-F]{4}$/.test(value)) {
-      throw new ConfigError(
-        `${where}.${key} must be four hex digits in a string, as lsusb and Device Manager print it ("0403"), not ${JSON.stringify(value)}`,
-      );
-    }
-    return value.toLowerCase();
-  };
-  const rule: SerialUsbRule = { vendorId: id("vendorId") };
-  if (usb.productId !== undefined) rule.productId = id("productId");
+  const rule: SerialUsbRule = { vendorId: hexId(usb, "vendorId", where) };
+  if (usb.productId !== undefined) rule.productId = hexId(usb, "productId", where);
   if (usb.serialNumber !== undefined) {
     if (typeof usb.serialNumber !== "string" || usb.serialNumber === "") {
       throw new ConfigError(`${where}.serialNumber must be a non-empty string`);
@@ -686,6 +694,49 @@ function readSerialUsb(raw: unknown, where: string): SerialUsbRule {
     rule.interface = n;
   }
   return rule;
+}
+
+function hexId(o: Record<string, unknown>, key: string, where: string): string {
+  const value = o[key];
+  if (typeof value !== "string" || !/^[0-9a-fA-F]{4}$/.test(value)) {
+    throw new ConfigError(
+      `${where}.${key} must be four hex digits in a string, as lsusb and Device Manager print it ("0403"), not ${JSON.stringify(value)}`,
+    );
+  }
+  return value.toLowerCase();
+}
+
+function readSerialUsb(raw: unknown, where: string): SerialUsbRule {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new ConfigError(
+      `${where} must be { "vendorId": "0403", "productId"?: "6001", "serialNumber"?: …, "interface"?: 0 }`,
+    );
+  }
+  return readUsbIds(raw as Record<string, unknown>, where, SERIAL_USB_KEYS);
+}
+
+function readHid(raw: unknown): HidRule[] {
+  const where = 'sk.config.json "permissions.hid"';
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new ConfigError(`${where} must be an array of { "vendorId": "1209", … }`);
+  return raw.map((entry, i) => {
+    const at = `${where}[${i}]`;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new ConfigError(
+        `${at} must be { "vendorId": "1209", "productId"?: "0001", "serialNumber"?: …, "interface"?: 2, "usagePage"?: "ff00", "usage"?: "0001" }`,
+      );
+    }
+    const o = entry as Record<string, unknown>;
+    const rule: HidRule = readUsbIds(o, at, HID_RULE_KEYS);
+    if (o.usagePage !== undefined) rule.usagePage = hexId(o, "usagePage", at);
+    if (o.usage !== undefined) {
+      if (o.usagePage === undefined) {
+        throw new ConfigError(`${at}.usage means nothing without "usagePage": add the page the usage is on ("ff00")`);
+      }
+      rule.usage = hexId(o, "usage", at);
+    }
+    return rule;
+  });
 }
 
 function readSerial(raw: unknown, platform: Platform): SerialRule[] {
@@ -918,6 +969,7 @@ export function readPermissions(raw: unknown, platform: Platform): Permissions |
     process: readProcess(p.process, platform),
     fs: readFs(p.fs, platform),
     serial: readSerial(p.serial, platform),
+    hid: readHid(p.hid),
   };
 }
 

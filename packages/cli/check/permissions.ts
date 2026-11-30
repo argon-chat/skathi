@@ -20,12 +20,15 @@ export interface Allowed {
   fsWrite: readonly FsEntry[];
   /** "permissions.serial" rules for every platform: paths and names, and USB devices. */
   serial: readonly (string | { usb: unknown })[];
+  /** "permissions.hid" rules. */
+  hid: readonly unknown[];
 }
 
 const FFI = "skathi:ffi";
 const PROCESS = "skathi:process";
 const FS = "skathi:fs";
 const SERIAL = "skathi:serial";
+const HID = "skathi:hid";
 
 /** The `fs.*` functions and which of their arguments is a path read or written. */
 const FS_CALLS: Readonly<Record<string, readonly ("read" | "write")[]>> = {
@@ -106,9 +109,15 @@ function anyPort(rule: string): boolean {
 /** The vendor of a USB rule that names nothing else. */
 function vendorOnly(usb: unknown): string | undefined {
   if (!usb || typeof usb !== "object") return undefined;
-  const keys = Object.keys(usb);
   const vendor = (usb as Record<string, unknown>).vendorId;
-  return keys.length === 1 && typeof vendor === "string" ? vendor : undefined;
+  return Object.keys(usb).length === 1 && typeof vendor === "string" ? vendor : undefined;
+}
+
+/** The vendor of a HID rule without `productId`: an interface or a usage page is found on any of its products. */
+function noProduct(rule: unknown): string | undefined {
+  if (!rule || typeof rule !== "object") return undefined;
+  const r = rule as Record<string, unknown>;
+  return r.productId === undefined && typeof r.vendorId === "string" ? r.vendorId : undefined;
 }
 
 function names(list: unknown): Set<string> {
@@ -142,11 +151,12 @@ export function allowedOf(raw: unknown): Allowed {
     fsRead: fsEntries(fs.read),
     fsWrite: fsEntries(fs.write),
     serial: serialRules(p.serial),
+    hid: Array.isArray(p.hid) ? (p.hid as unknown[]) : [],
   };
 }
 
 interface Module {
-  name: typeof FFI | typeof PROCESS | typeof FS | typeof SERIAL;
+  name: typeof FFI | typeof PROCESS | typeof FS | typeof SERIAL | typeof HID;
   imports: ts.Expression[];
   /** Local names of the export whose calls take the checked name. */
   bindings: Set<ts.Node>;
@@ -159,6 +169,8 @@ export class PermissionRules {
   private wideReported = false;
   /** SK6010 and SK6011 likewise, at the first import of `skathi:serial`. */
   private anyPortReported = false;
+  /** SK6011 for "permissions.hid", at the first import of `skathi:hid`. */
+  private hidVendorReported = false;
 
   constructor(
     private readonly typescript: TypeScript,
@@ -179,7 +191,7 @@ export class PermissionRules {
       });
 
     const modules = new Map<string, Module>(
-      [FFI, PROCESS, FS, SERIAL].map((name) => [
+      [FFI, PROCESS, FS, SERIAL, HID].map((name) => [
         name,
         { name, imports: [], bindings: new Set(), namespaces: new Set(), calls: [] } as Module,
       ]),
@@ -296,6 +308,34 @@ export class PermissionRules {
               "SK6011",
               `"permissions.serial" USB rule for vendor ${JSON.stringify(vendor)} allows every serial port of every device it makes`,
               serialFirst,
+            );
+        }
+      }
+    }
+
+    const hidFirst = modules.get(HID)!.imports[0];
+    if (hidFirst) {
+      if (unit.owner)
+        report(
+          "SK6005",
+          `the package \`${unit.owner.name}\` imports \`${HID}\`: it opens HID devices with this app's permissions`,
+          hidFirst,
+        );
+      if (!this.allowed.hid.length) {
+        report(
+          "SK6001",
+          `\`${HID}\` is imported, but sk.config.json has no "permissions.hid": every hid.open() rejects`,
+          hidFirst,
+        );
+      } else if (!this.hidVendorReported) {
+        this.hidVendorReported = true;
+        for (const rule of this.allowed.hid) {
+          const vendor = noProduct(rule);
+          if (vendor !== undefined)
+            report(
+              "SK6011",
+              `"permissions.hid" rule for vendor ${JSON.stringify(vendor)} names no productId, so it allows any HID device that vendor id is on`,
+              hidFirst,
             );
         }
       }
