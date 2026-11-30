@@ -253,10 +253,12 @@ jobs:
           if [ ! -f "$dir/profiles/$PROFILE.json" ]; then
             git clone --quiet --depth 1 --branch vulkan-sdk-1.4.363.0 https://github.com/KhronosGroup/Vulkan-Profiles "$dir/src"
             cmake -S "$dir/src" -B "$dir/build" -D CMAKE_BUILD_TYPE=Release -D UPDATE_DEPS=ON -D BUILD_TESTS=OFF
-            cmake --build "$dir/build" --target VkLayer_khronos_profiles --parallel
+            cmake --build "$dir/build" --target ProfilesLayer --parallel
             mkdir -p "$dir/layer" "$dir/profiles"
-            find "$dir/build" -name 'libVkLayer_khronos_profiles.so' -exec cp {} "$dir/layer/" \;
+            find "$dir/build" -name '*VkLayer_khronos_profiles.so' -exec cp {} "$dir/layer/" \;
             find "$dir/build" -name 'VkLayer_khronos_profiles.json' -exec cp {} "$dir/layer/" \;
+            grep library_path "$dir/layer/VkLayer_khronos_profiles.json"
+            ls -l "$dir/layer"
             cp "$dir/src/profiles/$PROFILE.json" "$dir/profiles/"
             rm -rf "$dir/src" "$dir/build"
           fi
