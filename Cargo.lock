@@ -5712,6 +5712,7 @@ dependencies = [
  "sk-elements",
  "sk-ffi",
  "sk-gamepad",
+ "sk-hid",
  "sk-hotkeys",
  "sk-locale",
  "sk-payload",
@@ -5844,6 +5845,16 @@ dependencies = [
  "objc2-io-kit",
  "sha2 0.11.2",
  "sk-windows",
+]
+
+[[package]]
+name = "sk-hid"
+version = "0.10.0"
+dependencies = [
+ "libc",
+ "objc2-core-foundation",
+ "objc2-io-kit",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

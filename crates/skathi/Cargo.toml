@@ -58,6 +58,8 @@ process = ["sk-app/process"]
 fs = ["sk-app/fs"]
 # `skathi:serial`: the serial ports `Builder::allow_serial` lists.
 serial = ["sk-app/serial"]
+# `skathi:hid`: the USB HID devices `Builder::allow_hid` lists.
+hid = ["sk-app/hid"]
 # `<iframe>` (WebView2).
 webview = ["sk-app/webview"]
 

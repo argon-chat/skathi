@@ -51,6 +51,9 @@ fs = ["dep:notify"]
 # `skathi:serial`: the serial ports `"permissions.serial"` lists. Off, the module is there and
 # `serial.open()` rejects with `NotSupportedError`.
 serial = ["dep:sk-serial"]
+# `skathi:hid`: the USB HID devices `"permissions.hid"` lists. Off, the module is there and
+# `hid.open()` rejects with `NotSupportedError`.
+hid = ["dep:sk-hid"]
 
 # Compiles out the devtools protocol listener, the embedded inspector and the F12 key, which every
 # build includes otherwise (an app can also disable them at runtime). For a build that must prove
@@ -63,7 +66,7 @@ devtools = []
 
 # Web Audio (`AudioContext` & co) via sk-runtime. `--no-default-features` builds a host with no
 # audio, about 40 fewer crates.
-default = ["audio", "spatial-audio", "storages", "clipboard", "indexeddb", "webgpu", "native-dx12", "types", "lottie", "video", "hotkeys", "gamepad", "webview", "ffi", "process", "fs", "serial"]
+default = ["audio", "spatial-audio", "storages", "clipboard", "indexeddb", "webgpu", "native-dx12", "types", "lottie", "video", "hotkeys", "gamepad", "webview", "ffi", "process", "fs", "serial", "hid"]
 audio = ["sk-runtime/audio", "sk-permissions/audio", "sk-tree/audio"]
 # `panningModel: "spatial"` and `AudioContext.spatialAudio`: Windows spatial audio objects.
 spatial-audio = ["audio", "dep:sk-audio"]
@@ -136,6 +139,7 @@ sk-gamepad = { path = "../sk-gamepad", version = "0.10.0", optional = true }
 sk-audio = { path = "../sk-audio", version = "0.10.0", optional = true }
 sk-permissions = { path = "../sk-permissions", version = "0.10.0" }
 sk-serial = { path = "../sk-serial", version = "0.10.0", optional = true }
+sk-hid = { path = "../sk-hid", version = "0.10.0", optional = true }
 sk-locale = { path = "../sk-locale", version = "0.10.0" }
 sk-storage = { path = "../sk-storage", version = "0.10.0", optional = true }
 sk-clipboard = { path = "../sk-clipboard", version = "0.10.0", optional = true }

@@ -30,7 +30,7 @@ mod module;
 mod native_buffer;
 #[cfg(feature = "types")]
 mod types;
-pub use crate::permissions::{ProcessArg, ProcessArgs, SerialUsb};
+pub use crate::permissions::{HidRule, ProcessArg, ProcessArgs, SerialUsb};
 pub use bytes::Bytes;
 pub use host_context::{HostContext, HostCookie, SameSite};
 pub use host_file::HostFile;
@@ -125,6 +125,7 @@ struct Config {
     fs_read: Vec<String>,
     fs_write: Vec<String>,
     serial: Vec<crate::permissions::SerialRule>,
+    hid: Vec<HidRule>,
     backdrop: Option<String>,
     text_rendering: Option<TextRendering>,
 }
@@ -284,6 +285,7 @@ pub(crate) fn permissions() -> crate::permissions::Permissions {
         fs_read: config.map(|c| c.fs_read.clone()).unwrap_or_default(),
         fs_write: config.map(|c| c.fs_write.clone()).unwrap_or_default(),
         serial: config.map(|c| c.serial.clone()).unwrap_or_default(),
+        hid: config.map(|c| c.hid.clone()).unwrap_or_default(),
         app_dir: std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(PathBuf::from))
@@ -420,6 +422,7 @@ pub struct Builder {
     fs_read: Vec<String>,
     fs_write: Vec<String>,
     serial: Vec<crate::permissions::SerialRule>,
+    hid: Vec<HidRule>,
     backdrop: Option<String>,
     display_change: Option<DisplayChange>,
     metal_frame_source: MetalFrameSource,
@@ -482,6 +485,7 @@ impl Builder {
             fs_read: Vec::new(),
             fs_write: Vec::new(),
             serial: Vec::new(),
+            hid: Vec::new(),
             backdrop: None,
             display_change: None,
             metal_frame_source: MetalFrameSource::Auto,
@@ -740,6 +744,14 @@ impl Builder {
         self
     }
 
+    /// Lets the app's `skathi:hid` open a USB HID interface:
+    /// `HidRule::new(0x1209).product_id(0x0001).usage_page(0xff00)`. With a usage page, and a
+    /// usage, only the collections that have them open. The payload's list is not read.
+    pub fn allow_hid(mut self, rule: HidRule) -> Self {
+        self.hid.push(rule);
+        self
+    }
+
     /// Starts Skathi on a thread of its own and returns at once; events emitted before the app
     /// is ready wait for it. On macOS this returns `Error::MainThreadRequired`: use
     /// `Self::run_on_main_thread` instead.
@@ -933,6 +945,7 @@ impl Builder {
             fs_read: self.fs_read,
             fs_write: self.fs_write,
             serial: self.serial,
+            hid: self.hid,
             app_menu: self.app_menu,
             backdrop: self.backdrop,
             text_rendering: self.text_rendering,

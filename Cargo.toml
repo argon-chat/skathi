@@ -27,6 +27,7 @@ members = [
     "crates/sk-resample",   # the downscaled image copies' pixel kernel (optimised in dev, below)
     "crates/sk-ffi",        # skathi:ffi: calling C functions by signature, build-time invoke stubs
     "crates/sk-serial",     # skathi:serial: serial ports without JS: open, settings, reads with timeouts, lines
+    "crates/sk-hid",        # skathi:hid: USB HID devices without JS: collections, input, output and feature reports
     "crates/sk-app",        # host binary shell
     "crates/skathi",        # the facade an embedder depends on
     "crates/skathi-macros", # #[skathi::module] and #[skathi::data]

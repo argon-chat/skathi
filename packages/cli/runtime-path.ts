@@ -44,6 +44,7 @@ export const STD_MODULES: readonly string[] = [
   "fs",
   "gamepad",
   "gpu",
+  "hid",
   "image",
   "memory",
   "network",

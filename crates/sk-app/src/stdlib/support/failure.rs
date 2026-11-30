@@ -1,7 +1,10 @@
 //! What a failed call rejects with: an `Error` whose `name` is the web's, `code` Node's, `osError`
 //! the system's number, and `path` the path it was about.
 
-#![cfg_attr(not(any(feature = "fs", feature = "serial")), allow(dead_code))]
+#![cfg_attr(
+    not(any(feature = "fs", feature = "serial", feature = "hid")),
+    allow(dead_code)
+)]
 
 use std::ffi::c_void;
 use std::io;

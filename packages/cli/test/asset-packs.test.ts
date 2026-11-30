@@ -94,6 +94,7 @@ test('"permissions.ffi" keeps the path of the platform and refuses one that leav
     process: [],
     fs: { read: [], write: [] },
     serial: [],
+    hid: [],
   });
   expect(on("macos")?.ffi).toEqual([{ name: "db", path: "$APP/lib/db" }]);
   expect(loadAppConfig(app("ffi-none", {})).permissions).toBeUndefined();
@@ -203,6 +204,27 @@ test('"permissions.serial" keeps the rules of the platform and USB rules, and re
   bad([{ ios: "/dev/x" }]);
   bad([{}]);
   bad("COM3");
+});
+
+test('"permissions.hid" keeps rules by hex ids, and refuses anything else', () => {
+  const rule = { vendorId: "1209", productId: "00AB", serialNumber: "SKPROBE01", interface: 2, usagePage: "FF00" };
+  const read = (hid: unknown) => loadAppConfig(app("hid", { permissions: { hid } })).permissions?.hid;
+  expect(read([rule, { vendorId: "16c0", usagePage: "000C", usage: "0001" }])).toEqual([
+    { ...rule, productId: "00ab", usagePage: "ff00" },
+    { vendorId: "16c0", usagePage: "000c", usage: "0001" },
+  ]);
+  for (const bad of [
+    "1209",
+    [{ vendorId: 4617 }],
+    [{ productId: "0001" }],
+    [{ vendorId: "1209", usagePage: 65280 }],
+    [{ vendorId: "1209", usagePage: "ff00", usage: "1" }],
+    [{ vendorId: "1209", usage: "0001" }],
+    [{ vendorId: "1209", interface: 256 }],
+    [{ usb: { vendorId: "1209" } }],
+    ["1209"],
+  ])
+    expect(() => read(bad)).toThrow(ConfigError);
 });
 
 test('"intl" is "full" unless the config says "invariant", and nothing else is accepted', () => {
