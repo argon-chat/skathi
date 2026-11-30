@@ -330,7 +330,7 @@ function setDeps(id: ModuleId, list: ModuleId[] | null | undefined): void {
 function vendor(id: ModuleId): Namespace {
   if (id.startsWith("native:")) return nativeNs.nativeModule(id.slice(7));
   if (id.startsWith("skathi:")) {
-    const exports = stdNs.stdModules[id.slice(7)];
+    const exports = stdNs.stdModules[id.slice(7)] ?? nativeNs.hostStdModule(id.slice(7));
     if (exports) return exports;
     throw new Error("[sk] unknown standard module " + id);
   }

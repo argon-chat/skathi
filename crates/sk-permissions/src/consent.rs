@@ -73,6 +73,14 @@ pub fn set_asker(f: Asker) {
     let _ = ASKER.set(f);
 }
 
+static ALWAYS_ASK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Asks the [`set_asker`] question even where the platform gates no capture (Linux), for a host whose
+/// asker answers from its own policy rather than a dialog.
+pub fn require_asking() {
+    ALWAYS_ASK.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn installed_asker() -> Option<Asker> {
     ASKER.get().copied()
 }
@@ -205,7 +213,7 @@ impl Shared {
     }
 
     fn prompts(&self, cap: Capability) -> bool {
-        self.asks && prompts(cap)
+        (self.asks || ALWAYS_ASK.load(std::sync::atomic::Ordering::Relaxed)) && prompts(cap)
     }
 
     fn native_prompt(&self, cap: Capability) -> bool {

@@ -666,6 +666,43 @@ pub const OPTIONAL: [(&str, bool); 6] = [
     ("webgpu", cfg!(feature = "webgpu")),
 ];
 
+/// Every part a host can be built without, as `--sk-host-info` and `runtime.features` of
+/// `skathi:runtime` name the ones it has.
+pub const FEATURES: &[(&str, bool)] = &[
+    ("audio", cfg!(feature = "audio")),
+    ("spatial-audio", cfg!(feature = "spatial-audio")),
+    ("storages", cfg!(feature = "storages")),
+    ("clipboard", cfg!(feature = "clipboard")),
+    ("indexeddb", cfg!(feature = "indexeddb")),
+    ("webgpu", cfg!(feature = "webgpu")),
+    ("lottie", cfg!(feature = "lottie")),
+    ("video", cfg!(feature = "video")),
+    ("hotkeys", cfg!(feature = "hotkeys")),
+    ("gamepad", cfg!(feature = "gamepad")),
+    ("webview", cfg!(feature = "webview")),
+    ("battery", cfg!(feature = "battery")),
+    ("ffi", cfg!(feature = "ffi")),
+    ("fs", cfg!(feature = "fs")),
+    ("process", cfg!(feature = "process")),
+    ("serial", cfg!(feature = "serial")),
+    ("hid", cfg!(feature = "hid")),
+    ("usb", cfg!(feature = "usb")),
+    ("tray", cfg!(feature = "tray")),
+    ("notifications", cfg!(feature = "notifications")),
+    ("dialogs", cfg!(feature = "dialogs")),
+    ("share", cfg!(feature = "share")),
+    ("webauthn", cfg!(feature = "webauthn")),
+    ("media-session", cfg!(feature = "media-session")),
+    ("capture", cfg!(feature = "capture")),
+    ("network", cfg!(feature = "network")),
+    ("badge", cfg!(feature = "badge")),
+    ("power", cfg!(feature = "power")),
+    ("x11", cfg!(feature = "x11")),
+    ("accessibility", cfg!(feature = "accessibility")),
+    ("xdg-portal", cfg!(feature = "xdg-portal")),
+    ("keyring", cfg!(feature = "keyring")),
+];
+
 /// This host's variant: `aot-nojit` or `aot-nojit-devtools` without the JIT, `standard` when nothing optional was left out,
 /// else what was, as `no-<part>` joined by `+` in [`OPTIONAL`]'s order. `sk build` keys its host
 /// cache by it, and asks for one by it.
@@ -703,16 +740,20 @@ pub fn host_info_json() -> String {
         (cfg!(feature = "no-wasm"), "no-wasm"),
         (cfg!(feature = "no-interpreter"), "no-interpreter"),
         (cfg!(feature = "no-devtools"), "no-devtools"),
-        (cfg!(feature = "audio"), "audio"),
-        (cfg!(feature = "storages"), "storages"),
-        (cfg!(feature = "clipboard"), "clipboard"),
-        (cfg!(feature = "indexeddb"), "indexeddb"),
-        (cfg!(feature = "webgpu"), "webgpu"),
-    ] {
+    ]
+    .into_iter()
+    .chain(FEATURES.iter().map(|&(name, on)| (on, name)))
+    {
         if on {
             features.push(Json::s(name));
         }
     }
+    let std_modules = crate::stdlib::MODULES
+        .iter()
+        .copied()
+        .chain(crate::embed::std_modules().iter().map(String::as_str))
+        .map(Json::s)
+        .collect();
     #[cfg(feature = "native-aot")]
     let aot = crate::native_aot::host_identity();
     #[cfg(not(feature = "native-aot"))]
@@ -731,8 +772,10 @@ pub fn host_info_json() -> String {
         ("protocol", Json::s(env!("SK_RUNTIME_PROTOCOL"))),
         ("crate", Json::s(env!("CARGO_PKG_VERSION"))),
         ("variant", Json::s(host_variant())),
+        ("edition", Json::s(crate::embed::edition())),
         ("devtools", Json::Bool(cfg!(sk_devtools))),
         ("features", Json::arr(features)),
+        ("stdModules", Json::arr(std_modules)),
         ("jscPin", Json::s(env!("SK_JSC_PIN"))),
         (
             "payloadFormat",
@@ -1002,6 +1045,10 @@ mod tests {
             .and_then(crate::json::Json::as_str)
             .unwrap();
         assert_eq!(variant, super::host_variant());
+        assert_eq!(
+            v.get("edition").and_then(crate::json::Json::as_str),
+            Some("desktop")
+        );
         if !cfg!(feature = "no-jit") {
             assert_eq!(
                 variant == "standard",

@@ -27,14 +27,15 @@ pub mod scripted;
 
 pub use ask::{ask, ask_with, Ask, Present, Reply};
 
-#[cfg(target_os = "windows")]
+#[cfg(all(feature = "dialogs", target_os = "windows"))]
 mod win;
-#[cfg(target_os = "windows")]
+#[cfg(all(feature = "dialogs", target_os = "windows"))]
 use win as imp;
 
 #[cfg(target_os = "macos")]
+#[cfg_attr(not(feature = "dialogs"), allow(dead_code))]
 mod mac;
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "dialogs", target_os = "macos"))]
 use mac as imp;
 #[cfg(target_os = "macos")]
 pub use mac::ns_window_of_view;
@@ -43,14 +44,25 @@ pub(crate) use mac::window_of;
 #[cfg(any(target_os = "macos", test))]
 mod mac_plan;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "dialogs", target_os = "linux"))]
 mod linux;
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "dialogs", target_os = "linux"))]
 use linux as imp;
 
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+#[cfg(not(all(
+    feature = "dialogs",
+    any(target_os = "windows", target_os = "macos", target_os = "linux")
+)))]
 mod imp {
     use super::*;
+
+    const WHY: &str = if cfg!(feature = "dialogs") {
+        "is not implemented on this platform yet"
+    } else {
+        "is not in this host: it was built without Skathi's `dialogs` feature; build the host with \
+         the `dialogs` feature to use one"
+    };
+
     pub(super) fn pick(
         _: &Native,
         _: isize,
@@ -58,19 +70,19 @@ mod imp {
     ) -> Result<Option<Vec<PathBuf>>, Fail> {
         Err(Fail::new(
             "NotSupportedError",
-            "file dialogs are not implemented on this platform yet",
+            format!("a file dialog {WHY}"),
         ))
     }
     pub(super) fn ask(_: &Ask, _: isize, _: &Cancellation) -> Result<Option<usize>, Fail> {
         Err(Fail::new(
             "NotSupportedError",
-            "native questions are not implemented on this platform yet",
+            format!("a native question {WHY}"),
         ))
     }
     pub(super) fn color(_: &str, _: isize, _: &Cancellation) -> Result<Option<String>, Fail> {
         Err(Fail::new(
             "NotSupportedError",
-            "color pickers are not implemented on this platform yet",
+            format!("a colour picker {WHY}"),
         ))
     }
     pub(super) fn known_folder(_: Known) -> Option<PathBuf> {
@@ -490,6 +502,15 @@ pub fn set_owner_resolver(f: fn() -> Option<Owner>) {
     let _ = RESOLVER.set(f);
 }
 
+#[cfg_attr(
+    not(any(
+        feature = "badge",
+        feature = "media-session",
+        feature = "share",
+        feature = "webauthn"
+    )),
+    allow(dead_code)
+)]
 pub(crate) fn current_owner() -> Option<Owner> {
     RESOLVER.get().and_then(|f| f())
 }

@@ -22,6 +22,7 @@ pub fn owner() -> Option<sk_desktop::dialog::Owner> {
     crate::window::dialog_parent_of(key).map(|hwnd| sk_desktop::dialog::Owner { key, hwnd })
 }
 
+#[cfg(feature = "dialogs")]
 pub fn ask_permission(q: sk_permissions::Question, reply: Box<dyn FnOnce(Option<usize>) + Send>) {
     let capability = q.capability;
     let ask = sk_desktop::dialog::Ask {

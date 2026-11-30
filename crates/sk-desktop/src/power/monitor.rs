@@ -7,9 +7,11 @@ use std::time::Duration;
 mod platform;
 #[cfg(target_os = "macos")]
 #[path = "monitor_mac.rs"]
+#[cfg_attr(not(feature = "power"), allow(dead_code))]
 mod platform;
 #[cfg(target_os = "windows")]
 #[path = "monitor_win.rs"]
+#[cfg_attr(not(feature = "power"), allow(dead_code))]
 mod platform;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -91,7 +93,10 @@ impl Sampler {
 
 pub fn init() {
     INIT.call_once(|| {
-        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        #[cfg(all(
+            feature = "power",
+            any(target_os = "windows", target_os = "macos", target_os = "linux")
+        ))]
         platform::subscribe();
     });
 }
@@ -104,6 +109,7 @@ pub fn scheme() -> Scheme {
     }
 }
 
+#[cfg_attr(not(feature = "power"), allow(dead_code))]
 fn set_scheme(scheme: Scheme) {
     if SCHEME.swap(scheme as u8, Relaxed) != scheme as u8 {
         sk_runtime::frames::wake();
@@ -111,6 +117,7 @@ fn set_scheme(scheme: Scheme) {
 }
 
 #[cfg(target_os = "macos")]
+#[cfg_attr(not(feature = "power"), allow(dead_code))]
 fn set_thermal(thermal: Pressure) {
     if THERMAL.swap(thermal as u8, Relaxed) == thermal as u8 {
         return;

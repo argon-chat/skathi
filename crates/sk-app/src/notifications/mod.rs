@@ -15,8 +15,8 @@ mod linux;
 #[cfg(target_os = "linux")]
 use linux::Backend;
 
+use crate::js::Roots;
 use crate::js::{self, Context, Value};
-use crate::tray::Roots;
 use serde_json::{json, Value as Json};
 use sha2::{Digest, Sha256};
 use sk_runtime::{

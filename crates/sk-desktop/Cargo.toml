@@ -9,6 +9,27 @@ homepage.workspace = true
 
 # `args` is pure and dependency-free on purpose: `main()` reads it before anything else exists.
 
+# `args`, `launch`, `shell`, `fs` and `touch` are always built: the host itself needs them.
+[features]
+default = ["tray", "dialogs", "share", "webauthn", "media-session", "capture", "network", "badge", "power"]
+tray = []
+# File pickers, Save As, native questions and the colour picker. Off, each answers NotSupportedError.
+dialogs = ["dep:ashpd", "ashpd/file_chooser", "dep:async-io", "dep:futures-lite"]
+# Web Share (Windows, macOS).
+share = []
+# Passkeys through `navigator.credentials` (Windows, macOS).
+webauthn = []
+# `navigator.mediaSession` (Windows, macOS).
+media-session = []
+# `appCapture`. Off, it is the stand-in with no sources.
+capture = []
+# `navigator.connection` and `skathi:network`, from the OS (NetworkManager on Linux).
+network = ["dep:zbus", "dep:async-io", "dep:futures-lite"]
+# `navigator.setAppBadge` (Windows, macOS).
+badge = []
+# The system power profile and the Screen Wake Lock API. Off, the profile reads as balanced.
+power = ["dep:ashpd", "dep:futures-lite"]
+
 [dependencies]
 sk-runtime = { path = "../sk-runtime", version = "0.10.0", default-features = false }
 serde_json = "1"
@@ -153,8 +174,8 @@ objc2-authentication-services = { version = "0.3.2", default-features = false, f
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
-ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "file_chooser"] }
-async-io = "2"
-futures-lite = "2"
-# NetworkManager's connectivity and metered flag, for `skathi:network`; ashpd brings zbus in already.
-zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io"], optional = true }
+async-io = { version = "2", optional = true }
+futures-lite = { version = "2", optional = true }
+# NetworkManager's connectivity and metered flag, for `skathi:network`.
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"], optional = true }

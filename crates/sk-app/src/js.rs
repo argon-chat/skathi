@@ -49,6 +49,50 @@ where
     })
 }
 
+/// Values protected while a native call holds them, released on drop unless taken.
+pub(crate) struct Roots<'a> {
+    context: &'a Context,
+    pub(crate) values: Vec<Value>,
+}
+#[cfg_attr(
+    not(any(
+        feature = "tray",
+        feature = "hotkeys",
+        feature = "gamepad",
+        feature = "notifications"
+    )),
+    allow(dead_code)
+)]
+impl<'a> Roots<'a> {
+    pub(crate) fn new(context: &'a Context) -> Self {
+        Self {
+            context,
+            values: Vec::new(),
+        }
+    }
+    pub(crate) fn keep(&mut self, value: Value) -> Value {
+        if value.is_cell() {
+            self.context.protect(value);
+            self.values.push(value);
+        }
+        value
+    }
+    #[cfg_attr(not(feature = "tray"), allow(dead_code))]
+    pub(crate) fn take(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.values)
+    }
+}
+impl Drop for Roots<'_> {
+    fn drop(&mut self) {
+        release(self.context, std::mem::take(&mut self.values));
+    }
+}
+pub(crate) fn release(context: &Context, values: Vec<Value>) {
+    for value in values {
+        context.unprotect(value);
+    }
+}
+
 type Task = Box<dyn FnOnce(&Context) + Send + 'static>;
 const QUEUE_CAPACITY: usize = 1024;
 const DRAIN_CAP: usize = 16;

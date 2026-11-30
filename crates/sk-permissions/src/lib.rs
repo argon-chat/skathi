@@ -27,7 +27,7 @@ pub mod linux;
 #[cfg(any(target_os = "macos", test))]
 mod tcc;
 
-pub use consent::{set_app_name, set_asker, set_camera_capture, Asker, Question};
+pub use consent::{require_asking, set_app_name, set_asker, set_camera_capture, Asker, Question};
 pub use sk_runtime::redjs::webapi::permissions::{Capability as Cap, PermissionState as State};
 
 const DRAIN_CAP: usize = 16;

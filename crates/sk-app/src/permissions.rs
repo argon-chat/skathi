@@ -30,6 +30,9 @@ pub(crate) struct Permissions {
     /// The USB devices `skathi:usb` may open.
     #[cfg_attr(not(feature = "usb"), allow(dead_code))]
     pub usb: Vec<UsbRule>,
+    /// The capture permissions (`"microphone"`, `"camera"`) granted without asking, in a host without dialogs.
+    #[cfg_attr(feature = "dialogs", allow(dead_code))]
+    pub media: Vec<String>,
     /// What `$APP` stands for.
     pub app_dir: PathBuf,
 }
@@ -493,6 +496,7 @@ impl Permissions {
                 .and_then(Json::as_arr)
                 .map(|list| list.iter().filter_map(usb_rule).collect())
                 .unwrap_or_default(),
+            media: strings(v.get("media")),
             app_dir,
         }
     }
@@ -558,6 +562,17 @@ fn candidates(path: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// The permission question in a host without dialogs: Allow for what `"permissions.media"` lists,
+/// Block for the rest, and no window.
+#[cfg(not(feature = "dialogs"))]
+pub(crate) fn answer_from_config(
+    q: sk_permissions::Question,
+    reply: Box<dyn FnOnce(Option<usize>) + Send>,
+) {
+    let granted = current().media.iter().any(|m| m == q.capability.web_name());
+    reply(Some(if granted { 0 } else { 1 }));
 }
 
 static CURRENT: OnceLock<Permissions> = OnceLock::new();

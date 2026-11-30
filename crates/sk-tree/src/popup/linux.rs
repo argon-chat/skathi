@@ -252,6 +252,31 @@ pub(super) fn update(
     }
 }
 
+#[cfg(not(feature = "x11"))]
+mod x11 {
+    use gpui::{Bounds, Pixels};
+
+    use crate::windows::Rect;
+
+    #[derive(Clone, Copy)]
+    pub(super) struct Found {
+        pub rect: Rect,
+        pub work: Rect,
+        pub top_level: u32,
+    }
+
+    pub(super) fn anchor(_: u32, _: f32, _: Rect, _: Bounds<Pixels>) -> Option<Found> {
+        None
+    }
+
+    pub(super) fn configure(_: u32, _: [i32; 4], _: Option<u32>) -> bool {
+        false
+    }
+
+    pub(super) fn pass_through(_: u32, _: [i32; 4], _: i32) {}
+}
+
+#[cfg(feature = "x11")]
 mod x11 {
     use std::cell::{OnceCell, RefCell};
 

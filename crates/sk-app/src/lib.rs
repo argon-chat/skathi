@@ -79,7 +79,17 @@ mod memory;
 mod microphone;
 #[cfg(feature = "native-aot")]
 mod native_aot;
+#[cfg(feature = "notifications")]
 mod notifications;
+#[cfg(not(feature = "notifications"))]
+mod notifications {
+    pub(crate) fn initialize() {}
+    pub(crate) fn background_launch() -> bool {
+        false
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_display(_: &str) {}
+}
 mod occlusion;
 mod owner;
 mod payload;
@@ -107,6 +117,7 @@ mod spatial_audio;
 mod stdlib;
 mod text_rendering;
 mod transparency;
+#[cfg(feature = "tray")]
 pub mod tray;
 mod wheel_scroll;
 mod window;
@@ -403,13 +414,20 @@ mod startup_tests {
 
 const HIDDEN_START_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
+fn tray_shown() -> bool {
+    #[cfg(feature = "tray")]
+    return sk_desktop::tray::Tray::app_shown();
+    #[cfg(not(feature = "tray"))]
+    false
+}
+
 /// A hidden start with no tray icon and no shown window after [`HIDDEN_START_GRACE`] shows the
 /// window, so a failed tray cannot strand the app.
 fn reveal_if_unreachable(cx: &mut App) {
     cx.spawn(async move |cx| {
         cx.background_executor().timer(HIDDEN_START_GRACE).await;
         let _ = cx.update(|_| {
-            if shutdown::is_closing() || window::revealed() || sk_desktop::tray::Tray::app_shown() {
+            if shutdown::is_closing() || window::revealed() || tray_shown() {
                 return;
             }
             let line = format!(
@@ -1293,6 +1311,7 @@ fn run_app() {
         }
 
         // Seeded before `JsRuntime::init` so the first `navigator.onLine` read queues no event.
+        #[cfg(feature = "network")]
         sk_desktop::network::install();
         #[cfg(target_os = "linux")]
         sk_desktop::touch::install(Some(gpui_platform::linux_max_touch_points));
@@ -1361,7 +1380,13 @@ fn run_app() {
             sk_desktop::install(rt);
             // A file dialog is owned by the window published for the call that asked.
             sk_desktop::dialog::set_owner_resolver(dialogs::owner);
+            #[cfg(feature = "dialogs")]
             sk_permissions::set_asker(dialogs::ask_permission);
+            #[cfg(not(feature = "dialogs"))]
+            {
+                sk_permissions::set_asker(permissions::answer_from_config);
+                sk_permissions::require_asking();
+            }
             sk_permissions::set_app_name(&cfg.title);
             crash_window::set_app_name(&cfg.title);
             // Before any app code: the area loads lazily, so a late install would hand the app an empty `localStorage`.
@@ -1391,8 +1416,8 @@ fn run_app() {
                     sk_storage::http_cache::install(http_cache_mb);
                 }
             }
-            // Without storage the answers last for the run.
-            #[cfg(feature = "storages")]
+            // Without storage the answers last for the run; without dialogs the config answers every run.
+            #[cfg(all(feature = "storages", feature = "dialogs"))]
             sk_permissions::set_decisions_file(sk_storage::cookies::folder().map(|f| f.join("permissions.json")));
             #[cfg(feature = "storages")]
             sk_tree::color_picker::set_recents_file(sk_storage::cookies::folder().map(|f| f.join("recent-colors.txt")));
@@ -1403,7 +1428,9 @@ fn run_app() {
             gamepad::install(rt)?;
             // Embedding plugins initialize against the installed storage and cookie jar.
             if !devtools_mode {
+                #[cfg(feature = "tray")]
                 tray::install(rt)?;
+                #[cfg(feature = "notifications")]
                 notifications::install(rt)?;
                 #[cfg(feature = "hotkeys")]
                 hotkeys::install(rt)?;

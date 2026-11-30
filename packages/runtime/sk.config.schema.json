@@ -274,6 +274,12 @@
           "description": "The USB devices skathi:usb may open, each rule naming a device by its USB ids. An app claims an interface a rule lists (every interface without \"interfaces\"), and an interface of a protected class (audio, cdc, dfu, hid, mass-storage, printer, smart-card, video, wireless) only when the rule names the class in \"protectedInterfaces\". Hubs, security keys and HID interfaces with a keyboard, a pointer or a security key never open, whatever the rules say. usb.list() and the connect and disconnect events show only the devices the rules allow.",
           "type": "array",
           "items": { "$ref": "#/definitions/usbRule" }
+        },
+        "media": {
+          "description": "The capture permissions a host built without dialogs grants when the app asks; it denies the rest, and never shows a window. A host with dialogs asks the user instead.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["microphone", "camera"] }
         }
       }
     },

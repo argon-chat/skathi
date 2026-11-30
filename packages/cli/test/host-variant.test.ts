@@ -107,4 +107,9 @@ describe("checkHost", () => {
     const trimmed = { ...info, variant: "no-audio", features: info.features.filter((f) => f !== "audio") };
     expect(checkHost("trimmed.exe", trimmed, null, false)).not.toBeNull();
   });
+
+  test("a host of another edition is refused even with every engine feature", () => {
+    expect(checkHost("slim.exe", { ...info, edition: "mobile" }, "standard", false)).not.toBeNull();
+    expect(checkHost("desktop.exe", { ...info, edition: "desktop" }, "standard", false)).toBeNull();
+  });
 });

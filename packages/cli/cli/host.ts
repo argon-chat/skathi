@@ -72,6 +72,8 @@ export interface HostInfo {
   protocol?: string;
   crate: string;
   variant: Variant;
+  /** Absent on older hosts, which are all desktop. */
+  edition?: string;
   devtools: boolean;
   features: string[];
   jscPin: string;
@@ -224,6 +226,10 @@ export const DEV_HOST: Variant = "dev";
 
 export function checkHost(exe: string, info: HostInfo, variant: Variant | null, allowMismatch: boolean): string | null {
   const mismatch = versionMismatch(exe, info, allowMismatch);
+  const edition = info.edition ?? "desktop";
+  if (edition !== "desktop") {
+    return `${exe} is a ${edition} host — sk uses only desktop workloads; install or build a desktop one`;
+  }
   if (variant === DEV_HOST) {
     return info.mode === "dev"
       ? mismatch

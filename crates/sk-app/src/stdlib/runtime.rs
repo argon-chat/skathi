@@ -16,25 +16,7 @@ pub(crate) fn set_app_native(native: bool) {
     APP_NATIVE.store(native, Ordering::Relaxed);
 }
 
-const FEATURES: &[(&str, bool)] = &[
-    ("audio", cfg!(feature = "audio")),
-    ("spatial-audio", cfg!(feature = "spatial-audio")),
-    ("storages", cfg!(feature = "storages")),
-    ("clipboard", cfg!(feature = "clipboard")),
-    ("indexeddb", cfg!(feature = "indexeddb")),
-    ("webgpu", cfg!(feature = "webgpu")),
-    ("lottie", cfg!(feature = "lottie")),
-    ("video", cfg!(feature = "video")),
-    ("hotkeys", cfg!(feature = "hotkeys")),
-    ("gamepad", cfg!(feature = "gamepad")),
-    ("webview", cfg!(feature = "webview")),
-    ("battery", cfg!(feature = "battery")),
-    ("ffi", cfg!(feature = "ffi")),
-    ("fs", cfg!(feature = "fs")),
-    ("process", cfg!(feature = "process")),
-    ("serial", cfg!(feature = "serial")),
-    ("hid", cfg!(feature = "hid")),
-    ("usb", cfg!(feature = "usb")),
+const BUILD: &[(&str, bool)] = &[
     ("devtools", cfg!(sk_devtools)),
     ("native-aot", cfg!(feature = "native-aot")),
     ("no-jit", cfg!(feature = "no-jit")),
@@ -97,7 +79,8 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64) {
             2,
         );
         let names = new_array(g);
-        for (i, (name, _)) in FEATURES.iter().filter(|(_, on)| *on).enumerate() {
+        let on = payload::FEATURES.iter().chain(BUILD).filter(|(_, on)| *on);
+        for (i, (name, _)) in on.enumerate() {
             set_i(g, names, i as u32, js_string(g, name));
         }
         let global = sk_runtime::host::global(g);
@@ -108,6 +91,13 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64) {
             call(g, construct, UNDEF, &[get(g, global, "Set"), arguments]).unwrap_or(UNDEF);
         let instance = new_object(g, class.proto);
         define(g, instance, "features", features, 1 | 4);
+        define(
+            g,
+            instance,
+            "edition",
+            js_string(g, crate::embed::edition()),
+            1 | 4,
+        );
         define(g, std, "Runtime", class.ctor, 0);
         define(g, std, "runtime", instance, 0);
     }

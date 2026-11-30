@@ -14,7 +14,9 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+#[cfg(feature = "keyring")]
 use futures_lite::future::block_on;
+#[cfg(feature = "keyring")]
 use oo7::dbus::{Collection, Error as DbusError, Service};
 
 use super::envelope::{self, MasterKey, Origin, KEY_LEN};
@@ -81,20 +83,7 @@ fn load(account: &str) -> Result<(MasterKey, &'static str), String> {
         let (bytes, origin) = from_file(&file)?;
         (bytes, origin, KEY_FILE)
     } else {
-        match block_on(Service::new()) {
-            Ok(service) => {
-                let (bytes, origin) = from_keyring(&service, account)?;
-                (bytes, origin, KEYRING)
-            }
-            Err(e) if absent(&e) => {
-                eprintln!(
-                    "[storage] no Secret Service on this session ({e}); the storage key is a file"
-                );
-                let (bytes, origin) = from_file(&file)?;
-                (bytes, origin, KEY_FILE)
-            }
-            Err(e) => return Err(format!("Secret Service: could not connect: {e}")),
-        }
+        from_service(account, &file)?
     };
     let key = MasterKey::new(&bytes);
     bytes.fill(0);
@@ -111,12 +100,40 @@ fn load(account: &str) -> Result<(MasterKey, &'static str), String> {
     key.map(|k| (k, store))
 }
 
+#[cfg(feature = "keyring")]
+fn from_service(
+    account: &str,
+    file: &PathBuf,
+) -> Result<([u8; KEY_LEN], Origin, &'static str), String> {
+    match block_on(Service::new()) {
+        Ok(service) => {
+            let (bytes, origin) = from_keyring(&service, account)?;
+            Ok((bytes, origin, KEYRING))
+        }
+        Err(e) if absent(&e) => {
+            eprintln!(
+                "[storage] no Secret Service on this session ({e}); the storage key is a file"
+            );
+            let (bytes, origin) = from_file(file)?;
+            Ok((bytes, origin, KEY_FILE))
+        }
+        Err(e) => Err(format!("Secret Service: could not connect: {e}")),
+    }
+}
+
+#[cfg(not(feature = "keyring"))]
+fn from_service(_: &str, file: &PathBuf) -> Result<([u8; KEY_LEN], Origin, &'static str), String> {
+    let (bytes, origin) = from_file(file)?;
+    Ok((bytes, origin, KEY_FILE))
+}
+
 fn fresh() -> Result<[u8; KEY_LEN], String> {
     let mut k = [0u8; KEY_LEN];
     envelope::fill_random(&mut k)?;
     Ok(k)
 }
 
+#[cfg(feature = "keyring")]
 fn absent(e: &DbusError) -> bool {
     let what = format!("{e:?}");
     [
@@ -129,11 +146,13 @@ fn absent(e: &DbusError) -> bool {
     .any(|s| what.contains(s))
 }
 
+#[cfg(feature = "keyring")]
 enum KeyringError {
     Raced,
     Failed(DbusError),
 }
 
+#[cfg(feature = "keyring")]
 fn from_keyring(service: &Service, account: &str) -> Result<([u8; KEY_LEN], Origin), String> {
     let attributes = [("service", SERVICE), ("account", account)];
     let collection = block_on(async {
@@ -176,6 +195,7 @@ fn from_keyring(service: &Service, account: &str) -> Result<([u8; KEY_LEN], Orig
     )
 }
 
+#[cfg(feature = "keyring")]
 async fn oldest_item(
     collection: &Collection,
     attributes: &[(&str, &str); 2],
@@ -190,6 +210,7 @@ async fn oldest_item(
     Ok(best.map(|(_, item)| item))
 }
 
+#[cfg(feature = "keyring")]
 async fn oldest(
     collection: &Collection,
     attributes: &[(&str, &str); 2],
@@ -203,6 +224,7 @@ async fn oldest(
     Ok(Some(item.secret().await?.as_bytes().to_vec()))
 }
 
+#[cfg(feature = "keyring")]
 fn describe(op: &str, e: &KeyringError) -> String {
     match e {
         KeyringError::Raced => {
