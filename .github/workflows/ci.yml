@@ -207,9 +207,11 @@ jobs:
           - name: Linux x64
             os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-          - name: Linux arm64
+          # Boards of this class have Vulkan 1.1 GPUs: lavapipe answers as one through the Profiles layer.
+          - name: Linux arm64, Vulkan 1.1
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+            vulkan_profile: VP_ANDROID_baseline_2022
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     env:
@@ -237,6 +239,45 @@ jobs:
           sudo -n apt-get install -y -q --no-install-recommends xvfb xauth openbox mesa-vulkan-drivers libvulkan1 \
             libegl1 libgl1-mesa-dri libxkbcommon-x11-0 fonts-dejavu-core gstreamer1.0-plugins-base \
             gstreamer1.0-plugins-good gstreamer1.0-libav
+      - if: matrix.vulkan_profile
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vulkan-profiles
+          key: vulkan-profiles-${{ runner.arch }}-vulkan-sdk-1.4.363.0
+      - if: matrix.vulkan_profile
+        name: Vulkan Profiles layer
+        env:
+          PROFILE: ${{ matrix.vulkan_profile }}
+        run: |
+          dir="$RUNNER_TEMP/vulkan-profiles"
+          if [ ! -f "$dir/profiles/$PROFILE.json" ]; then
+            git clone --quiet --depth 1 --branch vulkan-sdk-1.4.363.0 https://github.com/KhronosGroup/Vulkan-Profiles "$dir/src"
+            cmake -S "$dir/src" -B "$dir/build" -D CMAKE_BUILD_TYPE=Release -D UPDATE_DEPS=ON -D BUILD_TESTS=OFF
+            cmake --build "$dir/build" --target VkLayer_khronos_profiles --parallel
+            mkdir -p "$dir/layer" "$dir/profiles"
+            find "$dir/build" -name 'libVkLayer_khronos_profiles.so' -exec cp {} "$dir/layer/" \;
+            find "$dir/build" -name 'VkLayer_khronos_profiles.json' -exec cp {} "$dir/layer/" \;
+            cp "$dir/src/profiles/$PROFILE.json" "$dir/profiles/"
+            rm -rf "$dir/src" "$dir/build"
+          fi
+          sudo -n apt-get install -y -q --no-install-recommends vulkan-tools
+          {
+            echo "VK_ADD_LAYER_PATH=$dir/layer"
+            echo "VK_LOADER_LAYERS_ENABLE=*khronos_profiles"
+            echo "VK_KHRONOS_PROFILES_PROFILE_FILE=$dir/profiles/$PROFILE.json"
+            echo "VK_KHRONOS_PROFILES_PROFILE_NAME=$PROFILE"
+            # The API version, features, limits and formats; extensions stay the driver's, as the
+            # profile lists Android's surface where the runner has X11's.
+            echo "VK_KHRONOS_PROFILES_SIMULATE_CAPABILITIES=SIMULATE_API_VERSION_BIT,SIMULATE_FEATURES_BIT,SIMULATE_PROPERTIES_BIT,SIMULATE_FORMATS_BIT"
+            echo "VK_KHRONOS_PROFILES_EMULATE_PORTABILITY=false"
+            echo "SK_LOG=gpui_wgpu=info"
+          } >> "$GITHUB_ENV"
+      - if: matrix.vulkan_profile
+        name: The device answers as Vulkan 1.1
+        run: |
+          summary=$(vulkaninfo --summary 2>&1)
+          echo "$summary" | grep -E 'apiVersion|deviceName|driverName'
+          echo "$summary" | grep -qE 'apiVersion *= *1\.1\.' || { echo "::error::the Profiles layer did not take"; exit 1; }
       # Not a workspace member: the packaging spec builds it.
       - name: shadcn app dependencies
         run: bun install --frozen-lockfile --cwd apps/shadcn
@@ -256,6 +297,17 @@ jobs:
         name: Specs
         working-directory: packages/test
         run: xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" sh -c 'openbox & bun test specs --timeout 30000'
+      # GL would pass the specs too: every host must have drawn through the Vulkan 1.1 device.
+      - if: matrix.vulkan_profile
+        name: The hosts drew through Vulkan
+        working-directory: packages/test/.sk-test/logs
+        run: |
+          grep -h 'Selected GPU' ./*.log | sed 's/.*Selected GPU/Selected GPU/' | sort | uniq -c
+          grep -qh 'Selected GPU' ./*.log || { echo "::error::no host logged its GPU"; exit 1; }
+          if grep -h 'Selected GPU' ./*.log | grep -v '(Vulkan)'; then
+            echo "::error::a host drew through something else than Vulkan"
+            exit 1
+          fi
       # The macOS VM drops an occasional input or frame; a test gets two more tries there.
       - if: runner.os == 'macOS'
         name: Specs
