@@ -79,17 +79,26 @@ impl Open {
     }
 }
 
-fn open(id: &str) -> sk_hid::Result<Open> {
+fn by_id(id: &str) -> impl Fn(&DeviceInfo) -> bool + Send + 'static {
+    let id = id.to_string();
+    move |d| d.id == id
+}
+
+/// The board's interface wherever it is, listed or not.
+fn the_board(d: &DeviceInfo) -> bool {
+    (d.vendor_id, d.product_id, d.interface) == (0x1209, 0x0001, Some(2))
+}
+
+fn open(pick: impl Fn(&DeviceInfo) -> bool + Send + 'static) -> sk_hid::Result<Open> {
     let (input_tx, input) = mpsc::channel();
     let (gone_tx, gone) = mpsc::channel();
-    let id = id.to_string();
     let input_tx = std::sync::Mutex::new(input_tx);
     let opened = answer(|done| {
         sk_hid::open(
             Box::new(move |all: &[DeviceInfo]| {
                 let d = all
                     .iter()
-                    .find(|d| d.id == id)
+                    .find(|d| pick(d))
                     .cloned()
                     .ok_or_else(|| sk_hid::Error::new(Code::NotFound, "no board"))?;
                 let keep = (0..d.collections.len()).collect();
@@ -184,7 +193,8 @@ struct Plain<'a>(&'a str);
 
 impl Drop for Plain<'_> {
     fn drop(&mut self) {
-        if probe().is_some_and(|d| d.has_blocked()) {
+        // On macOS the `kbd` profile is not listed at all.
+        if probe().is_none_or(|d| d.has_blocked()) {
             command(self.0, "hid plain");
             wait_for(false);
         }
@@ -216,8 +226,8 @@ fn the_probe_boards_hid_interface_in_both_profiles() {
         [Report { id: 3, len: 16 }, Report { id: 4, len: 4 }]
     );
 
-    let o = open(&d.id).unwrap();
-    assert_eq!(open(&d.id).err().map(|e| e.code), Some(Code::Busy));
+    let o = open(by_id(&d.id)).unwrap();
+    assert_eq!(open(by_id(&d.id)).err().map(|e| e.code), Some(Code::Busy));
     echo_and_features(&o);
     stream(&port, &o, 2, 5);
     stream(&port, &o, 1, 3);
@@ -226,25 +236,46 @@ fn the_probe_boards_hid_interface_in_both_profiles() {
     assert_eq!(closed.unwrap_err().code, Code::Closed);
 
     command(&port, "hid kbd");
-    let d = wait_for(true);
-    assert_eq!(d.collections.len(), 1);
-    assert_eq!(
-        (d.collections[0].usage_page, d.collections[0].usage),
-        (0xff00, 0x01)
-    );
-    let o = open(&d.id).unwrap();
-    echo_and_features(&o);
-    let kbd = answer(|done| o.device.send_report(5, vec![0], None, done));
-    assert_eq!(kbd.unwrap_err().code, Code::Forbidden);
-    stream(&port, &o, 2, 5);
+    let o = if cfg!(target_os = "macos") {
+        // macOS opens the interface whole, keyboard and all: it is not listed, and not opened.
+        let until = Instant::now() + WAIT;
+        while probe().is_some() {
+            assert!(Instant::now() < until, "the board kept its plain profile");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let refused = loop {
+            match open(the_board) {
+                Err(e) if e.code == Code::NotFound && Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                r => break r,
+            }
+        };
+        assert_eq!(refused.err().map(|e| e.code), Some(Code::Forbidden));
+        command(&port, "hid plain");
+        open(by_id(&wait_for(false).id)).unwrap()
+    } else {
+        let d = wait_for(true);
+        assert_eq!(d.collections.len(), 1);
+        assert_eq!(
+            (d.collections[0].usage_page, d.collections[0].usage),
+            (0xff00, 0x01)
+        );
+        let o = open(by_id(&d.id)).unwrap();
+        echo_and_features(&o);
+        let kbd = answer(|done| o.device.send_report(5, vec![0], None, done));
+        assert_eq!(kbd.unwrap_err().code, Code::Forbidden);
+        stream(&port, &o, 2, 5);
+        o
+    };
 
     command(&port, "unplug 1500");
     o.gone.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(o.device.is_gone());
     let gone = answer(|done| o.device.send_report(1, vec![1], None, done));
     assert_eq!(gone.unwrap_err().code, Code::Gone);
-    let d = wait_for(true);
-    let o = open(&d.id).unwrap();
+    let d = wait_for(!cfg!(target_os = "macos"));
+    let o = open(by_id(&d.id)).unwrap();
     echo_and_features(&o);
     drop(o);
 }

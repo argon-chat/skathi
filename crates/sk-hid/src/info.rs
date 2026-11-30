@@ -82,8 +82,9 @@ impl DeviceInfo {
 }
 
 /// Collections no rule opens: they carry what a user types, points at or signs with. Mirrors the
-/// WebHID blocklist, plus touch screens and touch pads, which show taps on a PIN pad, and anything
-/// whose input reports carry keyboard keys under another name. `usages` are those of the
+/// WebHID blocklist and Chromium's protected system controls (80-8F, A0-B7), plus touch screens
+/// and touch pads, which show taps on a PIN pad, and anything whose input reports carry keyboard
+/// keys under another name. `usages` are those of the
 /// top-level collection and of every collection inside it, as the kernel takes a pointer nested
 /// in a vendor collection for a pointer all the same.
 pub fn blocked(usages: &[(u16, u16)], input_pages: &[u16]) -> bool {
@@ -93,7 +94,8 @@ pub fn blocked(usages: &[(u16, u16)], input_pages: &[u16]) -> bool {
     const KEYBOARD: u16 = 0x0007;
     usages.iter().any(|&(page, usage)| {
         page == FIDO
-            || (page == DESKTOP && matches!(usage, 0x01 | 0x02 | 0x06 | 0x07 | 0x80))
+            || (page == DESKTOP
+                && matches!(usage, 0x01 | 0x02 | 0x06 | 0x07 | 0x80..=0x8f | 0xa0..=0xb7))
             || (page == DIGITIZER && matches!(usage, 0x04 | 0x05))
     }) || input_pages.contains(&KEYBOARD)
 }
@@ -127,6 +129,9 @@ mod tests {
             (0x0001, 0x06),
             (0x0001, 0x07),
             (0x0001, 0x80),
+            (0x0001, 0x8f),
+            (0x0001, 0xa0),
+            (0x0001, 0xb7),
             (0x000d, 0x04),
             (0x000d, 0x05),
         ] {
@@ -136,6 +141,8 @@ mod tests {
             (0x0001, 0x04),
             (0x0001, 0x05),
             (0x0001, 0x08),
+            (0x0001, 0x90),
+            (0x0001, 0xb8),
             (0x000c, 0x01),
             (0x000d, 0x01),
             (0x000d, 0x02),

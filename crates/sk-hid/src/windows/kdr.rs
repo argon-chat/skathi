@@ -20,6 +20,8 @@ pub(crate) struct Expect {
     pub usage: u16,
     /// Input, output and feature report byte lengths, id byte included.
     pub lengths: [usize; 3],
+    /// Input, output and feature button and value caps.
+    pub caps: [usize; 3],
     pub links: usize,
 }
 
@@ -27,7 +29,8 @@ fn u16_at(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
 }
 
-/// The whole preparsed data's size as its header gives it, if the header is the one expected.
+/// The whole preparsed data's size, from the counts `HidP_GetCaps` gave, if the header is the one
+/// expected: a cap per button and value cap of each kind, in order, and the link collections.
 pub(crate) fn size(head: &[u8], expect: &Expect) -> Option<usize> {
     if head.get(..8)? != MAGIC
         || u16_at(head, 8)? != expect.usage
@@ -35,17 +38,24 @@ pub(crate) fn size(head: &[u8], expect: &Expect) -> Option<usize> {
     {
         return None;
     }
-    for (i, &len) in expect.lengths.iter().enumerate() {
-        if usize::from(u16_at(head, 16 + i * 8 + 6)?) != len {
+    let mut first = 0;
+    for i in 0..3 {
+        let info = 16 + i * 8;
+        let at = |n| u16_at(head, info + n).map(usize::from);
+        let n = expect.caps[i];
+        if at(0)? != first || at(2)? != n || at(4)? != first + n || at(6)? != expect.lengths[i] {
             return None;
         }
+        first += n;
     }
-    let caps_bytes = usize::from(u16_at(head, 40)?);
-    let links = usize::from(u16_at(head, 42)?);
-    if caps_bytes % CAP != 0 || links != expect.links || links == 0 {
+    let links = expect.links;
+    if usize::from(u16_at(head, 40)?) != first * CAP
+        || usize::from(u16_at(head, 42)?) != links
+        || links == 0
+    {
         return None;
     }
-    let total = HEADER + caps_bytes + links * LINK;
+    let total = HEADER + first * CAP + links * LINK;
     (total <= MOST).then_some(total)
 }
 

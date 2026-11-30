@@ -9,10 +9,12 @@ use std::time::{Duration, Instant};
 use crate::sys::{self, Waker};
 use crate::DeviceInfo;
 
-/// Every USB HID interface with at least one collection an app may reach, by id.
+/// Every USB HID interface with at least one collection an app may reach, by id. macOS opens an
+/// interface whole, so there one with a blocked collection is never reachable.
 pub fn list() -> io::Result<Vec<DeviceInfo>> {
     let mut devices = all()?;
-    devices.retain(|d| !d.collections.is_empty());
+    devices
+        .retain(|d| !d.collections.is_empty() && !(cfg!(target_os = "macos") && d.has_blocked()));
     Ok(devices)
 }
 
@@ -30,6 +32,9 @@ const DEBOUNCE: Duration = Duration::from_millis(100);
 const DEBOUNCE_MAX: Duration = Duration::from_millis(1000);
 /// One more list this long after the last notice, for what is finished later still.
 const LATE: Duration = Duration::from_millis(2000);
+/// A list that failed is tried again this much later for each try so far, up to `TRIES` times.
+const RETRY: Duration = Duration::from_millis(250);
+const TRIES: u32 = 5;
 
 pub(crate) enum Woke {
     /// The system says a device may have come or gone.
@@ -95,13 +100,30 @@ pub fn watch(on: impl Fn(Vec<DeviceInfo>) + Send + 'static) -> io::Result<Watch>
     Ok(Watch { stop })
 }
 
+/// When to list again after a list failed, or `None` once it has failed too often in a row.
+fn failed(tries: &mut u32) -> Option<Instant> {
+    *tries += 1;
+    (*tries <= TRIES).then(|| Instant::now() + RETRY * *tries)
+}
+
 fn run(
     mut source: impl Source,
     stop: &Stop,
     list: impl Fn() -> io::Result<Vec<DeviceInfo>>,
     on: impl Fn(Vec<DeviceInfo>),
 ) {
-    let mut known = list().unwrap_or_default();
+    let mut tries = 0u32;
+    let mut retry: Option<Instant> = None;
+    let mut known = match list() {
+        Ok(d) => d,
+        Err(_) => {
+            retry = failed(&mut tries);
+            Vec::new()
+        }
+    };
+    if stop.is_set() {
+        return;
+    }
     on(known.clone());
     let mut pending: Option<Instant> = None;
     let mut last: Option<Instant> = None;
@@ -112,7 +134,7 @@ fn run(
             .zip(last)
             .map(|(p, l)| (l + DEBOUNCE).min(p + DEBOUNCE_MAX));
         let later = last.filter(|_| late).map(|l| l + LATE);
-        let due = soon.into_iter().chain(later).min();
+        let due = soon.into_iter().chain(later).chain(retry).min();
         match source.wait(due.map(|d| d.saturating_duration_since(now))) {
             Woke::Stop => return,
             Woke::Changed => {
@@ -131,14 +153,21 @@ fn run(
             .zip(last)
             .is_some_and(|(p, l)| (l + DEBOUNCE).min(p + DEBOUNCE_MAX) <= now);
         let late_due = late && last.is_some_and(|l| l + LATE <= now);
-        if !soon_due && !late_due {
+        let retry_due = retry.is_some_and(|r| r <= now);
+        if !soon_due && !late_due && !retry_due {
             continue;
         }
         pending = None;
         if late_due {
             late = false;
         }
-        let Ok(devices) = list() else { continue };
+        retry = None;
+        let Ok(devices) = list() else {
+            // What was known stays known until a list succeeds.
+            retry = failed(&mut tries);
+            continue;
+        };
+        tries = 0;
         if stop.is_set() {
             return;
         }
@@ -159,5 +188,71 @@ mod tests {
             assert!(!d.collections.is_empty(), "{d:?}");
         }
         drop(watch(|_| {}).unwrap());
+    }
+
+    /// Says a device changed once, then waits as asked, until told to stop.
+    struct Fake {
+        changed: bool,
+        stop: Arc<AtomicBool>,
+        until: Instant,
+    }
+
+    impl Source for Fake {
+        fn wait(&mut self, timeout: Option<Duration>) -> Woke {
+            if self.stop.load(Ordering::Acquire) || Instant::now() > self.until {
+                return Woke::Stop;
+            }
+            if !std::mem::replace(&mut self.changed, true) {
+                return Woke::Changed;
+            }
+            std::thread::sleep(timeout.unwrap_or(Duration::from_millis(10)));
+            Woke::Quiet
+        }
+    }
+
+    #[test]
+    fn a_device_removed_while_the_late_list_fails_is_reported_by_the_retry() {
+        let gone = Arc::new(AtomicBool::new(false));
+        let stop = Stop {
+            stopped: AtomicBool::new(false),
+            waker: Waker::new().unwrap(),
+        };
+        let device = DeviceInfo {
+            id: "probe".into(),
+            ..DeviceInfo::default()
+        };
+        // The first list and the prompt one after the notice still see the device; the late one
+        // fails, and the device is gone by the next.
+        let answers = std::sync::Mutex::new(vec![
+            Ok(vec![device.clone()]),
+            Ok(vec![device.clone()]),
+            Err(io::Error::other("busy")),
+            Ok(Vec::new()),
+        ]);
+        let seen = std::sync::Mutex::new(Vec::new());
+        let source = Fake {
+            changed: false,
+            stop: gone.clone(),
+            until: Instant::now() + Duration::from_secs(20),
+        };
+        run(
+            source,
+            &stop,
+            || {
+                let mut a = answers.lock().unwrap();
+                if a.len() > 1 {
+                    a.remove(0)
+                } else {
+                    Ok(Vec::new())
+                }
+            },
+            |d| {
+                if d.is_empty() {
+                    gone.store(true, Ordering::Release);
+                }
+                seen.lock().unwrap().push(d.len());
+            },
+        );
+        assert_eq!(*seen.lock().unwrap(), [1, 0]);
     }
 }

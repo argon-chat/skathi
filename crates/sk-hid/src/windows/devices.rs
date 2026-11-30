@@ -243,8 +243,9 @@ fn preparsed_bytes(pp: &Preparsed, expect: &kdr::Expect) -> Option<Vec<u8>> {
     // SAFETY: the preparsed data begins with this header, which HidP_GetCaps has just read.
     let head = unsafe { std::slice::from_raw_parts(start, kdr::HEADER) };
     let size = kdr::size(head, expect)?;
-    // SAFETY: the header agrees with HidP_GetCaps on every field it repeats, so the sizes it
-    // gives are those the system allocated the data with.
+    // SAFETY: the size is counted from what HidP_GetCaps reports, not from the header, and only
+    // once the header agrees with it on every count it repeats: a cap for each button and value
+    // cap, and a node for each link collection, as the system lays the data out.
     Some(unsafe { std::slice::from_raw_parts(start, size) }.to_vec())
 }
 
@@ -275,6 +276,11 @@ pub(crate) fn caps(file: HANDLE) -> io::Result<Caps> {
         usage_page: c.UsagePage,
         usage: c.Usage,
         lengths: out.lengths,
+        caps: [
+            usize::from(c.NumberInputButtonCaps) + usize::from(c.NumberInputValueCaps),
+            usize::from(c.NumberOutputButtonCaps) + usize::from(c.NumberOutputValueCaps),
+            usize::from(c.NumberFeatureButtonCaps) + usize::from(c.NumberFeatureValueCaps),
+        ],
         links: usize::from(c.NumberLinkCollectionNodes),
     };
     let ends = preparsed_bytes(&pp, &expect).and_then(|b| kdr::lengths(&b, &expect));

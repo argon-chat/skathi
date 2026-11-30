@@ -35,7 +35,7 @@ const EXCLUSIVE_ACCESS: IOReturn = 0xe000_02c5_u32 as IOReturn;
 const NO_DEVICE: IOReturn = 0xe000_02c0_u32 as IOReturn;
 const NOT_ATTACHED: IOReturn = 0xe000_02d9_u32 as IOReturn;
 const NOT_RESPONDING: IOReturn = 0xe000_02ed_u32 as IOReturn;
-const OFFLINE: IOReturn = 0xe000_02f0_u32 as IOReturn;
+const OFFLINE: IOReturn = 0xe000_02d7_u32 as IOReturn;
 
 /// The watch turns its run loop briefly enough that a stop is seen without a signal.
 pub(crate) struct Waker;
@@ -293,7 +293,8 @@ struct Shared {
     stopped: AtomicBool,
     run_loop: Mutex<Option<RunLoop>>,
     requests: Mutex<VecDeque<Request>>,
-    /// Calls IOKit has taken and not ended: the device is not closed under them.
+    /// Calls queued or with IOKit and not ended: at most one, and the device is not closed under
+    /// it.
     flying: Arc<AtomicUsize>,
 }
 
@@ -491,6 +492,10 @@ impl MacReader {
     /// Hands the calls waiting to IOKit, on this run loop.
     fn begin(&mut self) {
         loop {
+            // A stopping device sends nothing more; its Drop answers what is queued.
+            if self.state.stopped.load(Ordering::Acquire) {
+                return;
+            }
             let next = self
                 .state
                 .requests
@@ -506,12 +511,12 @@ impl MacReader {
                 flying: self.state.flying.clone(),
             });
             let Some(ptr) = NonNull::new(p.buf.as_mut_ptr()) else {
+                self.state.flying.fetch_sub(1, Ordering::AcqRel);
                 let _ = p.tx.send(Err(io::Error::other("no buffer")));
                 continue;
             };
             let len = p.len;
             let raw = Box::into_raw(p);
-            self.state.flying.fetch_add(1, Ordering::AcqRel);
             let d = &*self.device.0;
             // SAFETY: the buffer and the length live in the Pending, which only `on_done` frees,
             // once IOKit ends the call.
@@ -569,6 +574,16 @@ impl Reader for MacReader {
 
 impl Drop for MacReader {
     fn drop(&mut self) {
+        let unstarted = std::mem::take(
+            &mut *self
+                .state
+                .requests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        self.state
+            .flying
+            .fetch_sub(unstarted.len(), Ordering::AcqRel);
         let until = Instant::now() + SETTLE;
         while self.state.flying.load(Ordering::Acquire) > 0 && Instant::now() < until {
             // SAFETY: a static the framework defines.
@@ -613,6 +628,8 @@ struct MacCalls {
 
 /// How often a call that waits looks whether it was given up on.
 const SLICE: Duration = Duration::from_millis(50);
+/// How often a call waiting for the one before it looks whether that one has ended.
+const TICK: Duration = Duration::from_millis(5);
 
 impl MacCalls {
     fn call(
@@ -626,6 +643,14 @@ impl MacCalls {
         if buf.is_empty() {
             buf.push(0);
         }
+        // One call with IOKit at a time: one given up on here may still be out there.
+        while self.state.flying.load(Ordering::Acquire) > 0 {
+            if (call.cancelled)() || call.left().is_some_and(|l| l.is_zero()) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(call.left().map_or(SLICE, |l| l.min(SLICE)).min(TICK));
+        }
+        self.state.flying.fetch_add(1, Ordering::AcqRel);
         let (tx, rx) = mpsc::channel();
         let timeout_ms = call.left().map_or(NO_TIMEOUT_MS, |l| {
             (l.as_secs_f64() * 1000.0).clamp(1.0, NO_TIMEOUT_MS)
@@ -653,6 +678,16 @@ impl MacCalls {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             if (call.cancelled)() || call.left().is_some_and(|l| l.is_zero()) {
+                // Still queued, it is never sent: the caller is told it failed. With the slot
+                // held, the queue holds this call alone.
+                let mut q = self
+                    .state
+                    .requests
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if q.pop_front().is_some() {
+                    self.state.flying.fetch_sub(1, Ordering::AcqRel);
+                }
                 return Err(io::ErrorKind::TimedOut.into());
             }
         }

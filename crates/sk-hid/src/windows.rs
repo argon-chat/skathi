@@ -41,6 +41,9 @@ const IOCTL_HID_GET_FEATURE: u32 = 0xb0192;
 const CANCEL_WAIT_MS: u32 = 1000;
 /// How often a call that waits looks whether it was given up on.
 const SLICE_MS: u32 = 50;
+/// Reads waited on at once: WaitForMultipleObjects takes 64 handles, two of them the stop and the
+/// removal events.
+const MOST_READS: usize = 62;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -274,6 +277,18 @@ pub(crate) fn open(info: &DeviceInfo, keep: &[usize]) -> Result<Backend> {
             "the device changed between the check and the open",
         )
     };
+    let reading = keep
+        .iter()
+        .filter(|&&i| info.collections.get(i).is_some_and(|c| !c.input.is_empty()))
+        .count();
+    if reading > MOST_READS {
+        return Err(Error::new(
+            Code::NotSupported,
+            format!(
+                "the device has {reading} collections with input reports, and Windows waits on at most {MOST_READS} at once; narrow the rule with usagePage"
+            ),
+        ));
+    }
     let mut cols = Vec::new();
     for &i in keep {
         let collection = info.collections.get(i).ok_or_else(changed)?.clone();
@@ -302,7 +317,7 @@ pub(crate) fn open(info: &DeviceInfo, keep: &[usize]) -> Result<Backend> {
     });
     let stop = Arc::new(Waker::manual().map_err(|e| Error::system(&e, "opening the device"))?);
     let removed = Arc::new(Waker::manual().map_err(|e| Error::system(&e, "opening the device"))?);
-    let notices = cols
+    let notices: Vec<Notice> = cols
         .cols
         .iter()
         .filter_map(|c| Notice::register(c.file.0, removed.0))
@@ -314,6 +329,13 @@ pub(crate) fn open(info: &DeviceInfo, keep: &[usize]) -> Result<Backend> {
             io.buf = vec![0; c.lengths[0]];
             reads.push((i, io));
         }
+    }
+    // Without a read waiting, only the notices would tell of an unplug.
+    if reads.is_empty() && notices.len() < cols.cols.len() {
+        return Err(Error::new(
+            Code::NotSupported,
+            "Windows takes no unplug notices for the device, and it has no input reports that would tell of one",
+        ));
     }
     Ok(Backend {
         reader: Box::new(WinReader {
@@ -442,7 +464,8 @@ impl Reader for WinReader {
             if woke == WAIT_OBJECT_0 {
                 return Next::Stopped;
             }
-            if woke == WAIT_OBJECT_0 + 1 {
+            // The removal notice, or a wait that failed, which no read would end.
+            if woke == WAIT_OBJECT_0 + 1 || woke >= WAIT_OBJECT_0 + handles.len() as u32 {
                 return Next::Gone;
             }
             for (i, io) in &mut self.reads {

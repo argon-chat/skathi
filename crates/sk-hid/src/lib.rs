@@ -8,6 +8,8 @@ mod device;
 mod error;
 mod info;
 mod list;
+#[cfg(any(target_os = "linux", test))]
+mod slot;
 
 #[cfg(target_os = "linux")]
 mod linux;

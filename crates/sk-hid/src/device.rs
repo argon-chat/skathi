@@ -192,7 +192,10 @@ impl Layout {
     fn wanted(&self, id: u8, length: Option<usize>) -> Result<(usize, usize)> {
         let slot = self.slot(Kind::Feature, id)?;
         let keep = length.unwrap_or(slot.len);
-        Ok((keep + usize::from(self.numbered), keep))
+        let len = keep
+            .checked_add(usize::from(self.numbered))
+            .ok_or_else(|| Error::new(Code::Invalid, "the length asked for is too large"))?;
+        Ok((len, keep))
     }
 
     fn received(&self, raw: Vec<u8>, keep: usize) -> Vec<u8> {
@@ -248,6 +251,8 @@ struct Inner {
     /// The app was told reports are waiting and has not taken them yet.
     told: bool,
     closers: Vec<Reply<()>>,
+    /// The device's threads have ended and its claim is let go: a close answers at once.
+    released: bool,
 }
 
 type Status = Mutex<Inner>;
@@ -424,6 +429,7 @@ pub(crate) fn start(
                 listening: false,
                 told: false,
                 closers: Vec::new(),
+                released: false,
             }));
             let opening = catch_unwind(AssertUnwindSafe(|| {
                 let (mut info, keep) = find()?;
@@ -478,7 +484,7 @@ pub(crate) fn start(
             }));
             let lost =
                 catch_unwind(AssertUnwindSafe(|| read(&shared, reader.as_mut()))).unwrap_or(true);
-            let closers = {
+            {
                 let mut inner = shared.lock();
                 let closing = inner.state == State::Closing;
                 inner.state = if lost && !closing {
@@ -487,22 +493,23 @@ pub(crate) fn start(
                     State::Closed
                 };
                 inner.queue.clear();
-                std::mem::take(&mut inner.closers)
-            };
+            }
             shared.calls_ready.notify_all();
             let _ = caller.join();
             drop(reader);
             drop(claim);
-            if shared.state() == State::Gone {
+            let (state, closers) = {
+                let mut inner = shared.lock();
+                inner.released = true;
+                (inner.state, std::mem::take(&mut inner.closers))
+            };
+            if state == State::Gone {
                 gone();
             } else {
                 drop(gone);
-                for done in closers {
-                    done(Ok(()));
-                }
-                for done in std::mem::take(&mut shared.lock().closers) {
-                    done(Ok(()));
-                }
+            }
+            for done in closers {
+                done(Ok(()));
             }
         })?;
     Ok(())
@@ -545,45 +552,70 @@ fn serve(shared: &Shared, mut calls: Box<dyn Calls>) {
         let cancelled = || shared.state() != State::Open;
         let at = |timeout: Option<Duration>| timeout.and_then(|t| Instant::now().checked_add(t));
         let calls = calls.as_mut();
-        let ran = catch_unwind(AssertUnwindSafe(|| match op {
-            Op::Send {
-                kind,
-                id,
-                report,
-                timeout,
-                done,
-            } => {
-                let call = Call {
-                    deadline: at(timeout),
-                    cancelled: &cancelled,
-                };
-                let r = if kind == Kind::Feature {
-                    calls.set_feature(id, &report, &call)
-                } else {
-                    calls.output(id, &report, &call)
-                };
-                done(r.map_err(|e| shared.mapped(&e, calls, "sending the report")));
+        // The reply stays outside the unwind, so a call whose backend panics is still answered.
+        let panicked =
+            match op {
+                Op::Send {
+                    kind,
+                    id,
+                    report,
+                    timeout,
+                    done,
+                } => {
+                    let call = Call {
+                        deadline: at(timeout),
+                        cancelled: &cancelled,
+                    };
+                    let r = catch_unwind(AssertUnwindSafe(|| {
+                        if kind == Kind::Feature {
+                            calls.set_feature(id, &report, &call)
+                        } else {
+                            calls.output(id, &report, &call)
+                        }
+                    }));
+                    match r {
+                        Ok(r) => {
+                            done(r.map_err(|e| shared.mapped(&e, calls, "sending the report")));
+                            false
+                        }
+                        Err(_) => {
+                            done(Err(Error::failed()));
+                            true
+                        }
+                    }
+                }
+                Op::Receive {
+                    id,
+                    len,
+                    keep,
+                    timeout,
+                    done,
+                } => {
+                    let call = Call {
+                        deadline: at(timeout),
+                        cancelled: &cancelled,
+                    };
+                    match catch_unwind(AssertUnwindSafe(|| calls.get_feature(id, len, &call))) {
+                        Ok(r) => {
+                            done(r.map(|raw| shared.layout.received(raw, keep)).map_err(|e| {
+                                shared.mapped(&e, calls, "reading the feature report")
+                            }));
+                            false
+                        }
+                        Err(_) => {
+                            done(Err(Error::failed()));
+                            true
+                        }
+                    }
+                }
+            };
+        if panicked {
+            {
+                let mut inner = shared.lock();
+                if inner.state != State::Gone {
+                    inner.state = State::Closing;
+                }
             }
-            Op::Receive {
-                id,
-                len,
-                keep,
-                timeout,
-                done,
-            } => {
-                let call = Call {
-                    deadline: at(timeout),
-                    cancelled: &cancelled,
-                };
-                let r = calls.get_feature(id, len, &call);
-                done(
-                    r.map(|raw| shared.layout.received(raw, keep))
-                        .map_err(|e| shared.mapped(&e, calls, "reading the feature report")),
-                );
-            }
-        }));
-        if ran.is_err() {
-            shared.lock().state = State::Closing;
             shared.stopper.stop();
         }
     }
@@ -720,6 +752,10 @@ impl Device {
                     None
                 }
                 State::Closing => {
+                    inner.closers.push(done);
+                    return;
+                }
+                State::Closed | State::Gone if !inner.released => {
                     inner.closers.push(done);
                     return;
                 }

@@ -140,6 +140,15 @@ fn a_usage_takes_the_usage_page_in_force_at_its_main_item() {
 }
 
 #[test]
+fn every_range_before_a_main_item_counts() {
+    // Keyboard 0007:0000-0065 in 4-byte usages, then FF00:0001-0008.
+    let two_ranges = "06 00 FF 09 01 A1 01 1B 00 00 07 00 2B 65 00 07 00 19 01 29 08 75 08 95 06 15 00 25 65 81 00 C0";
+    let p = parse(&hex(two_ranges)).unwrap();
+    assert!(p.collections[0].input_pages.contains(&0x0007));
+    assert!(split(&p.collections).0.is_empty());
+}
+
+#[test]
 fn a_pointer_nested_in_a_vendor_collection_is_blocked() {
     let p = parse(&hex("06 00 FF 09 01 A1 01 05 01 09 01 A1 00 05 09 19 01 29 03 15 00 25 01 95 03 75 01 81 02 95 01 75 05 81 01 05 01 09 30 09 31 15 81 25 7F 75 08 95 02 81 06 C0 C0")).unwrap();
     let top = &p.collections[0];
@@ -160,6 +169,12 @@ fn broken_descriptors_are_refused() {
         "FE 05 00 01",
         // A usage range from page FF00 to page 0007.
         "06 00 FF 09 01 A1 01 19 01 2B 03 00 07 00 75 08 95 01 81 02 C0",
+        // The plain profile without its last End Collection.
+        &PROBE_PLAIN[..PROBE_PLAIN.len() - 3],
+        // A usage minimum with no maximum.
+        "06 00 FF 09 01 A1 01 19 01 75 08 95 01 81 02 C0",
+        // Two minimums before one maximum.
+        "06 00 FF 09 01 A1 01 19 01 19 02 29 03 75 08 95 01 81 02 C0",
         // A field before the first report id.
         "06 00 FF 09 01 A1 01 75 08 95 01 81 02 85 01 95 01 81 02 C0",
         // A report of 65535 fields of 65535 bits.

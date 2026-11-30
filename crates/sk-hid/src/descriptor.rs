@@ -62,28 +62,52 @@ impl Raw {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Named {
+    One(Raw),
+    Range(Raw, Raw),
+}
+
+/// The usages named since the last main item, in the order they came.
 #[derive(Default)]
 struct Locals {
-    usages: Vec<Raw>,
+    named: Vec<Named>,
     min: Option<Raw>,
     max: Option<Raw>,
 }
 
 impl Locals {
-    /// The usages named, with their pages; a range must stay on one page.
-    fn resolved(&self, page: u16) -> Result<Vec<(u16, u16)>, &'static str> {
-        if let (Some(min), Some(max)) = (self.min, self.max)
-            && min.page(page) != max.page(page)
-        {
-            return Err("a usage range spans two usage pages");
+    fn bound(&mut self, min: bool, raw: Raw) -> Result<(), &'static str> {
+        let end = if min { &mut self.min } else { &mut self.max };
+        if end.replace(raw).is_some() {
+            return Err("a usage range has two minimums or two maximums");
         }
-        Ok(self
-            .usages
-            .iter()
-            .chain(&self.min)
-            .chain(&self.max)
-            .map(|u| u.usage(page))
-            .collect())
+        if let (Some(lo), Some(hi)) = (self.min, self.max) {
+            self.named.push(Named::Range(lo, hi));
+            (self.min, self.max) = (None, None);
+        }
+        Ok(())
+    }
+
+    /// The usages named, with their pages: a single usage, and each end of a range, which must
+    /// stay on one page.
+    fn resolved(&self, page: u16) -> Result<Vec<(u16, u16)>, &'static str> {
+        if self.min.is_some() || self.max.is_some() {
+            return Err("a usage range has a minimum or a maximum but not both");
+        }
+        let mut out = Vec::with_capacity(self.named.len() * 2);
+        for n in &self.named {
+            match *n {
+                Named::One(u) => out.push(u.usage(page)),
+                Named::Range(lo, hi) => {
+                    if lo.page(page) != hi.page(page) {
+                        return Err("a usage range spans two usage pages");
+                    }
+                    out.extend([lo.usage(page), hi.usage(page)]);
+                }
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -196,11 +220,14 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Parsed, &'static str> {
                 stack.push(globals);
             }
             (1, 0xb) => globals = stack.pop().ok_or("a pop without a push")?,
-            (2, 0x0) => locals.usages.push(Raw { value, size }),
-            (2, 0x1) => locals.min = Some(Raw { value, size }),
-            (2, 0x2) => locals.max = Some(Raw { value, size }),
+            (2, 0x0) => locals.named.push(Named::One(Raw { value, size })),
+            (2, 0x1) => locals.bound(true, Raw { value, size })?,
+            (2, 0x2) => locals.bound(false, Raw { value, size })?,
             _ => {}
         }
+    }
+    if depth != 0 {
+        return Err("a collection never ends");
     }
     if numbered && bits.iter().any(|(&(_, id), &n)| id == 0 && n > 0) {
         return Err("a field comes before the first report id");

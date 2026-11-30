@@ -365,6 +365,10 @@ fn on_input(id: u64) {
             Err(_) => Vec::new(),
         };
         for r in reports {
+            // A listener may have closed the device.
+            if device_state(g, this).is_ok_and(|st| st.live.is_closed()) {
+                break;
+            }
             let event = events::new_trusted_event(g, "inputreport");
             define(g, event, "reportId", enc_f64(f64::from(r.id)), 2);
             if let Ok(data) = tasks::uint8_array(g, r.data) {
@@ -405,7 +409,10 @@ fn close_all() {
     for live in made.iter().filter_map(Weak::upgrade) {
         live.close(Box::new(|_| {}));
     }
-    let listened: Vec<(usize, u64)> = LISTENED.with(|l| l.borrow().values().copied().collect());
+    // The old page's devices hear nothing more; a call still waiting unprotects its device when
+    // it is answered.
+    let listened: Vec<(usize, u64)> =
+        LISTENED.with(|l| l.borrow_mut().drain().map(|(_, v)| v).collect());
     for (g, this) in listened {
         let g = g as *mut c_void;
         // SAFETY: on the JS thread; `this` is protected while it is in `LISTENED`.
@@ -432,11 +439,13 @@ unsafe fn send(g: *mut c_void, this: u64, id: u64, data: u64, bag: u64, feature:
         } else {
             "device.sendReport"
         };
-        let st = device_state(g, this)?;
+        device_state(g, this)?;
         Ok(tasks::promised(g, || {
             let id = report_id(g, id, what)?;
             let data = support::bytes_arg(g, data, &format!("{what}: the data"))?.to_vec();
             let timeout = span(g, bag, what)?;
+            // Taken once the arguments are read: a getter among them may call this device.
+            let st = device_state(g, this)?;
             let (promise, reply) = call(g, this, st, what, tasks::resolved_undefined);
             if feature {
                 st.live.device.send_feature_report(id, data, timeout, reply);
@@ -451,7 +460,7 @@ unsafe fn send(g: *mut c_void, this: u64, id: u64, data: u64, bag: u64, feature:
 std_fn!(fn device_receive_feature_report(g, args) {
     let what = "device.receiveFeatureReport";
     let this = args.this().0;
-    let st = device_state(g, this)?;
+    device_state(g, this)?;
     let (id, bag) = (args.arg(0).0, args.arg(1).0);
     Ok(tasks::promised(g, || {
         let id = report_id(g, id, what)?;
@@ -460,6 +469,7 @@ std_fn!(fn device_receive_feature_report(g, args) {
             n => n.map(|n| n as usize),
         };
         let timeout = span(g, bag, what)?;
+        let st = device_state(g, this)?;
         let (promise, reply) = call(g, this, st, what, |g, bytes| unsafe { tasks::uint8_array(g, bytes) });
         st.live.device.receive_feature_report(id, length, timeout, reply);
         Ok(promise)
@@ -501,14 +511,14 @@ unsafe fn handler_get(g: *mut c_void, this: u64, slot: &'static str) -> Js<u64> 
 
 unsafe fn handler_set(g: *mut c_void, this: u64, slot: &'static str, v: u64) -> Js<u64> {
     unsafe {
-        let st = device_state(g, this)?;
+        device_state(g, this)?;
         support::slot_set(
             g,
             this,
             slot,
             if events::is_callable(g, v) { v } else { NULL },
         );
-        refresh(g, this, st);
+        refresh(g, this, device_state(g, this)?);
         Ok(UNDEF)
     }
 }

@@ -7,13 +7,14 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::descriptor::parse;
 use crate::device::{Backend, Call, Calls, Next, Reader, Stopper};
 use crate::info::split;
 use crate::list::{Stop, Woke};
+use crate::slot::Slot;
 use crate::{Code, DeviceInfo, Error, Result};
 
 fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
@@ -258,6 +259,7 @@ pub(crate) fn open(info: &DeviceInfo, _keep: &[usize]) -> Result<Backend> {
         calls: Box::new(LinuxCalls {
             fd,
             numbered: info.numbered,
+            slot: Arc::default(),
         }),
         stopper: Box::new(LinuxStop(stop)),
         descriptor: Some(descriptor),
@@ -376,13 +378,11 @@ impl Reader for LinuxReader {
 struct LinuxCalls {
     fd: Arc<OwnedFd>,
     numbered: bool,
+    slot: Arc<Slot>,
 }
 
-/// How often a call that waits looks whether it was given up on.
-const SLICE: Duration = Duration::from_millis(50);
-
 impl LinuxCalls {
-    /// Runs `f` on a thread of its own: hidraw's writes and feature calls block in the kernel
+    /// Runs `f` in the device's call slot: hidraw's writes and feature calls block in the kernel
     /// whatever the descriptor's flags say. One given up on keeps the descriptor until it ends.
     fn helper<T: Send + 'static>(
         &self,
@@ -390,26 +390,7 @@ impl LinuxCalls {
         f: impl FnOnce(RawFd) -> io::Result<T> + Send + 'static,
     ) -> io::Result<T> {
         let fd = self.fd.clone();
-        let (tx, rx) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("skathi-hid-call".into())
-            .spawn(move || {
-                let _ = tx.send(f(fd.as_raw_fd()));
-            })?;
-        loop {
-            let left = call.left();
-            let wait = left.map_or(SLICE, |l| l.min(SLICE));
-            match rx.recv_timeout(wait) {
-                Ok(r) => return r,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(io::Error::other("the call's thread ended"))
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-            }
-            if (call.cancelled)() || call.left().is_some_and(|l| l.is_zero()) {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-        }
+        self.slot.run(call, move || f(fd.as_raw_fd()))
     }
 
     /// `report` led by its id, 0 where the device has none, as hidraw takes it.
@@ -508,6 +489,25 @@ pub(crate) struct Source {
     attributes: bool,
 }
 
+/// An inotify descriptor watching `/dev`, kept only if the watch was added: the system can make
+/// the descriptor and still refuse the watch, past its quota.
+fn dev_watch() -> io::Result<OwnedFd> {
+    // SAFETY: inotify_init1 takes no pointers.
+    let fd = cvt(unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) })?;
+    // SAFETY: just made, owned by nothing else.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let dev = CString::new("/dev").unwrap_or_default();
+    let events = libc::IN_CREATE
+        | libc::IN_DELETE
+        | libc::IN_MOVED_FROM
+        | libc::IN_MOVED_TO
+        | libc::IN_ATTRIB
+        | libc::IN_ONLYDIR;
+    // SAFETY: a valid C string.
+    cvt(unsafe { libc::inotify_add_watch(fd.as_raw_fd(), dev.as_ptr(), events) })?;
+    Ok(fd)
+}
+
 impl Source {
     pub(crate) fn new(stop: Arc<Stop>) -> io::Result<Source> {
         let udev = Path::new(UDEV_CONTROL).exists();
@@ -516,25 +516,11 @@ impl Source {
         } else {
             uevents(if udev { GROUP_UDEV } else { GROUP_KERNEL }).ok()
         };
-        // SAFETY: inotify_init1 takes no pointers.
-        let inotify = cvt(unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) })
-            .ok()
-            // SAFETY: just made, owned by nothing else.
-            .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
-        if let Some(fd) = &inotify {
-            let dev = CString::new("/dev").unwrap_or_default();
-            let events = libc::IN_CREATE
-                | libc::IN_DELETE
-                | libc::IN_MOVED_FROM
-                | libc::IN_MOVED_TO
-                | libc::IN_ATTRIB
-                | libc::IN_ONLYDIR;
-            // SAFETY: a valid C string.
-            unsafe { libc::inotify_add_watch(fd.as_raw_fd(), dev.as_ptr(), events) };
-        }
-        if netlink.is_none() && inotify.is_none() {
-            return Err(io::Error::last_os_error());
-        }
+        let inotify = match dev_watch() {
+            Ok(fd) => Some(fd),
+            Err(e) if netlink.is_none() => return Err(e),
+            Err(_) => None,
+        };
         Ok(Source {
             stop,
             attributes: netlink.is_none() || !udev,
@@ -581,7 +567,10 @@ impl Source {
                 let name = &buf[at + head..end];
                 let attrib_only = event.mask & libc::IN_ATTRIB != 0
                     && event.mask & (libc::IN_CREATE | libc::IN_DELETE) == 0;
-                if name.starts_with(b"hidraw") && (self.attributes || !attrib_only) {
+                // An overflow names no file and may be all that is left of a change.
+                if event.mask & libc::IN_Q_OVERFLOW != 0
+                    || name.starts_with(b"hidraw") && (self.attributes || !attrib_only)
+                {
                     changed = true;
                 }
                 at = end;
