@@ -282,8 +282,8 @@ impl Port {
         id
     }
 
-    /// Ends a read made by [`Port::read`]: it answers empty, and the bytes it had are the first
-    /// the next read gets.
+    /// Ends a read made by [`Port::read`]: it answers empty, and the bytes it had go to the next
+    /// read, after any given back and before what the device brings later.
     pub fn abort_read(&self, id: u64) {
         self.submit(Op::AbortRead(id));
     }
@@ -455,30 +455,29 @@ fn after(at: Instant, span: Duration) -> Option<Instant> {
     at.checked_add(span)
 }
 
+/// A read takes its bytes from [`Waiting`] only when it answers.
 struct Reading {
     id: u64,
     max: usize,
     options: ReadOptions,
     done: Reply<Vec<u8>>,
-    got: Vec<u8>,
-    /// How much of `got` came from outside the device: given back or brought in late.
-    served: usize,
     started: Instant,
+    /// When bytes last came while it waited.
     last: Option<Instant>,
+    /// A device read is in flight for it.
     flying: bool,
 }
 
 impl Reading {
-    fn complete(&self) -> bool {
-        self.got.len() >= self.max
-            || (!self.options.exact && !self.got.is_empty() && self.options.idle.is_none())
+    fn complete(&self, have: usize) -> bool {
+        have >= self.max || (!self.options.exact && have > 0 && self.options.idle.is_none())
     }
 
-    fn deadline(&self) -> Option<Instant> {
+    fn deadline(&self, have: usize) -> Option<Instant> {
         let timeout = self
             .options
             .timeout
-            .filter(|_| self.options.exact || self.got.is_empty())
+            .filter(|_| self.options.exact || have == 0)
             .and_then(|t| after(self.started, t));
         let idle = self
             .options
@@ -489,6 +488,38 @@ impl Reading {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
+    }
+}
+
+/// Bytes no read has answered yet, in the order reads get them.
+#[derive(Default)]
+struct Waiting {
+    /// Given back with [`Port::unread`], the latest first.
+    given: Vec<u8>,
+    /// What reads that were ended early had, and what their device reads brought in late.
+    kept: Vec<u8>,
+    /// From the device since the last device read was ended early.
+    fresh: Vec<u8>,
+}
+
+impl Waiting {
+    fn len(&self) -> usize {
+        self.given.len() + self.kept.len() + self.fresh.len()
+    }
+
+    /// The first `n` bytes, in order.
+    fn take(&mut self, mut n: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(n);
+        for part in [&mut self.given, &mut self.kept, &mut self.fresh] {
+            let k = n.min(part.len());
+            out.extend(part.drain(..k));
+            n -= k;
+        }
+        out
+    }
+
+    fn clear(&mut self) {
+        *self = Waiting::default();
     }
 }
 
@@ -519,8 +550,7 @@ struct Worker<D: Device> {
     settings: Settings,
     reads: VecDeque<Reading>,
     reading: Option<Reading>,
-    /// Bytes an aborted read had, for the next read.
-    leftover: Vec<u8>,
+    waiting: Waiting,
     writes: VecDeque<Job>,
     writing: Option<Job>,
 }
@@ -534,7 +564,7 @@ impl<D: Device> Worker<D> {
             settings,
             reads: VecDeque::new(),
             reading: None,
-            leftover: Vec::new(),
+            waiting: Waiting::default(),
             writes: VecDeque::new(),
             writing: None,
         }
@@ -582,8 +612,12 @@ impl<D: Device> Worker<D> {
                 let timeout = self.timeout();
                 let ready = self.device.wait(timeout);
                 let late = self.device.late_bytes();
-                self.arrive(late, false);
+                if !late.is_empty() {
+                    self.waiting.kept.extend(late);
+                    self.came();
+                }
                 lost = self.settle(ready).is_err();
+                self.answer_if_done();
             }
             if !lost {
                 lost = self.expire().is_err();
@@ -608,21 +642,22 @@ impl<D: Device> Worker<D> {
                 max,
                 options,
                 done,
-                got: Vec::new(),
-                served: 0,
                 started: Instant::now(),
                 last: None,
                 flying: false,
             }),
-            Op::Unread(bytes) => self.arrive(bytes, true),
+            Op::Unread(mut bytes) => {
+                if !bytes.is_empty() {
+                    bytes.append(&mut self.waiting.given);
+                    self.waiting.given = bytes;
+                    self.came();
+                    self.answer_if_done();
+                }
+            }
             Op::AbortRead(id) => {
                 if self.reading.as_ref().is_some_and(|r| r.id == id) {
                     let mut r = self.reading.take().expect("checked above");
-                    if r.flying {
-                        r.got.extend(self.device.cancel_read());
-                    }
-                    r.got.append(&mut self.leftover);
-                    self.leftover = r.got;
+                    self.end_device_read(&mut r);
                     (r.done)(Ok(Vec::new()));
                 } else if let Some(i) = self.reads.iter().position(|r| r.id == id) {
                     let r = self.reads.remove(i).expect("found above");
@@ -680,72 +715,73 @@ impl<D: Device> Worker<D> {
                 }
                 r => done(r.map_err(|e| Error::system(&e, "reading the modem lines"))),
             },
-            Op::Flush(which, done) => match self.device.flush(which) {
-                Err(e) if gone(&self.device, &e) => {
-                    done(Err(Error::gone()));
-                    return Taken::Gone;
+            Op::Flush(which, done) => {
+                if which != Buffers::Output {
+                    self.waiting.clear();
                 }
-                r => done(r.map_err(|e| Error::system(&e, "discarding the buffers"))),
-            },
+                match self.device.flush(which) {
+                    Err(e) if gone(&self.device, &e) => {
+                        done(Err(Error::gone()));
+                        return Taken::Gone;
+                    }
+                    r => done(r.map_err(|e| Error::system(&e, "discarding the buffers"))),
+                }
+            }
             Op::Close(done) => return Taken::Close(done),
         }
         Taken::Kept
     }
 
-    /// The next read, served first from what an aborted read left.
+    /// The next reads, each answered at once when the bytes waiting already end it.
     fn next_read(&mut self) {
         while self.reading.is_none() {
             let Some(mut r) = self.reads.pop_front() else {
                 return;
             };
             r.started = Instant::now();
-            if !self.leftover.is_empty() {
-                let n = self.leftover.len().min(r.max);
-                r.got.extend(self.leftover.drain(..n));
-                r.served = n;
+            if self.waiting.len() > 0 {
                 r.last = Some(r.started);
             }
-            if r.complete() {
-                (r.done)(Ok(r.got));
-            } else {
-                self.reading = Some(r);
-            }
+            self.reading = Some(r);
+            self.answer_if_done();
         }
     }
 
-    /// Bytes for the reader from outside the device, older than what it reads from the device
-    /// from now on: the active read takes them ahead of its own device bytes, up to its `max`,
-    /// and the rest wait in `leftover`, first in it when `first` and last otherwise.
-    fn arrive(&mut self, mut bytes: Vec<u8>, first: bool) {
-        if bytes.is_empty() {
-            return;
+    /// Bytes came for the active read: its idle time counts from now.
+    fn came(&mut self) {
+        if let Some(r) = self.reading.as_mut() {
+            r.last = Some(Instant::now());
         }
-        let Some(r) = self.reading.as_mut() else {
-            if first {
-                bytes.append(&mut self.leftover);
-                self.leftover = bytes;
-            } else {
-                self.leftover.extend(bytes);
-            }
+    }
+
+    /// Ends the device read in flight for `r`. What came before it and what it brings back
+    /// are kept ahead of what the device brings after, as any late bytes of it will be.
+    fn end_device_read(&mut self, r: &mut Reading) {
+        let fresh = std::mem::take(&mut self.waiting.fresh);
+        self.waiting.kept.extend(fresh);
+        if r.flying {
+            r.flying = false;
+            let back = self.device.cancel_read();
+            self.waiting.kept.extend(back);
+        }
+    }
+
+    /// Answers the active read with what is waiting, up to its `max`.
+    fn answer(&mut self) {
+        let Some(mut r) = self.reading.take() else {
             return;
         };
-        let fresh = r.got.split_off(r.served);
-        r.served += bytes.len();
-        r.got.extend(bytes);
-        r.got.extend(fresh);
-        r.last = Some(Instant::now());
-        if r.got.len() > r.max {
-            let mut rest = r.got.split_off(r.max);
-            r.served = r.served.min(r.max);
-            rest.append(&mut self.leftover);
-            self.leftover = rest;
+        if r.flying {
+            self.end_device_read(&mut r);
         }
-        if r.complete() {
-            let r = self.reading.take().expect("checked above");
-            if r.flying {
-                self.leftover.extend(self.device.cancel_read());
-            }
-            (r.done)(Ok(r.got));
+        let n = r.max.min(self.waiting.len());
+        (r.done)(Ok(self.waiting.take(n)));
+    }
+
+    fn answer_if_done(&mut self) {
+        let have = self.waiting.len();
+        if self.reading.as_ref().is_some_and(|r| r.complete(have)) {
+            self.answer();
         }
     }
 
@@ -770,10 +806,11 @@ impl<D: Device> Worker<D> {
     /// Starts what can start: the next read and the next write, a drain that is done.
     fn advance(&mut self) -> std::result::Result<(), ()> {
         self.next_read();
+        let have = self.waiting.len();
         if let Some(r) = self.reading.as_mut()
             && !r.flying
         {
-            match self.device.begin_read(r.max - r.got.len()) {
+            match self.device.begin_read(r.max.saturating_sub(have).max(1)) {
                 Ok(()) => r.flying = true,
                 Err(e) if self.device.is_gone(&e) => return Err(()),
                 Err(e) => {
@@ -873,7 +910,8 @@ impl<D: Device> Worker<D> {
     }
 
     fn timeout(&self) -> Option<Duration> {
-        let mut due: Option<Instant> = self.reading.as_ref().and_then(Reading::deadline);
+        let have = self.waiting.len();
+        let mut due: Option<Instant> = self.reading.as_ref().and_then(|r| r.deadline(have));
         let mut sooner = |t: Instant| due = Some(due.map_or(t, |d| d.min(t)));
         match &self.writing {
             Some(Job::Data {
@@ -886,24 +924,22 @@ impl<D: Device> Worker<D> {
     }
 
     fn settle(&mut self, ready: Ready) -> std::result::Result<(), ()> {
-        if let Some(read) = ready.read
-            && let Some(r) = self.reading.as_mut()
-        {
-            r.flying = false;
+        if let Some(read) = ready.read {
+            if let Some(r) = self.reading.as_mut() {
+                r.flying = false;
+            }
             match read {
-                Ok(bytes) if !bytes.is_empty() => {
-                    r.got.extend_from_slice(&bytes);
-                    r.last = Some(Instant::now());
-                    if r.complete() {
-                        let r = self.reading.take().expect("checked above");
-                        (r.done)(Ok(r.got));
+                Ok(bytes) => {
+                    if !bytes.is_empty() {
+                        self.waiting.fresh.extend(bytes);
+                        self.came();
                     }
                 }
-                Ok(_) => {}
                 Err(e) if self.device.is_gone(&e) => return Err(()),
                 Err(e) => {
-                    let r = self.reading.take().expect("checked above");
-                    (r.done)(Err(Error::system(&e, "reading")));
+                    if let Some(r) = self.reading.take() {
+                        (r.done)(Err(Error::system(&e, "reading")));
+                    }
                 }
             }
         }
@@ -951,17 +987,14 @@ impl<D: Device> Worker<D> {
     /// Ends a read whose time is up with what it has, and fails a write whose time is up.
     fn expire(&mut self) -> std::result::Result<(), ()> {
         let now = Instant::now();
+        let have = self.waiting.len();
         if self
             .reading
             .as_ref()
-            .and_then(Reading::deadline)
+            .and_then(|r| r.deadline(have))
             .is_some_and(|d| d <= now)
         {
-            let mut r = self.reading.take().expect("checked above");
-            if r.flying {
-                r.got.extend(self.device.cancel_read());
-            }
-            (r.done)(Ok(r.got));
+            self.answer();
         }
         let late = matches!(&self.writing, Some(Job::Data { deadline: Some(d), .. }) if *d <= now);
         if late && let Some(Job::Data { flying, done, .. }) = self.writing.take() {
@@ -985,9 +1018,7 @@ impl<D: Device> Worker<D> {
     /// Fails everything waiting with `error`, and every call made after it.
     fn end(&mut self, error: fn() -> Error, state: State) {
         if let Some(mut r) = self.reading.take() {
-            if r.flying {
-                r.got.extend(self.device.cancel_read());
-            }
+            self.end_device_read(&mut r);
             (r.done)(Err(error()));
         }
         if let Some(job) = self.writing.take() {

@@ -694,3 +694,81 @@ fn late_bytes_reach_a_read_that_is_waiting() {
         Ok(b"xy".to_vec())
     );
 }
+
+#[test]
+fn late_and_device_bytes_of_one_wait_are_both_kept() {
+    let line = Line::default();
+    let (port, _) = open_line(&line);
+    let pending = active_read(&port, &line, 2, ReadOptions::default());
+    {
+        let mut state = line.state();
+        state.late = b"ab".to_vec();
+        state.input.extend(b"cd");
+    }
+    assert_eq!(
+        pending.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Ok(b"ab".to_vec())
+    );
+    assert_eq!(read(&port, 8, ReadOptions::default()), Ok(b"cd".to_vec()));
+}
+
+#[test]
+fn the_latest_bytes_given_back_come_first() {
+    let line = Line::default();
+    let (port, _) = open_line(&line);
+    let exact = ReadOptions {
+        exact: true,
+        ..Default::default()
+    };
+    let pending = active_read(&port, &line, 4, exact);
+    port.unread(b"cd".to_vec());
+    port.unread(b"ab".to_vec());
+    assert_eq!(
+        pending.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Ok(b"abcd".to_vec())
+    );
+}
+
+#[test]
+fn a_read_never_answers_more_than_it_asked_for() {
+    let line = Line::default();
+    let (port, _) = open_line(&line);
+    let exact = ReadOptions {
+        exact: true,
+        ..Default::default()
+    };
+    let pending = active_read(&port, &line, 4, exact);
+    port.unread(b"ab".to_vec());
+    // Calls run in order: once this answers, the bytes given back are with the read.
+    answer(|done| port.signals(done)).unwrap();
+    line.send(b"cdef");
+    assert_eq!(
+        pending.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Ok(b"abcd".to_vec())
+    );
+    assert_eq!(read(&port, 8, ReadOptions::default()), Ok(b"ef".to_vec()));
+}
+
+#[test]
+fn bytes_a_flush_of_the_input_discards_reach_no_read() {
+    let line = Line::default();
+    let (port, _) = open_line(&line);
+    port.unread(b"old".to_vec());
+    assert_eq!(answer(|done| port.flush(Buffers::Input, done)), Ok(()));
+    line.send(b"new");
+    assert_eq!(read(&port, 8, ReadOptions::default()), Ok(b"new".to_vec()));
+}
+
+#[test]
+fn bytes_waiting_answer_an_idle_read_once_the_line_is_quiet() {
+    let line = Line::default();
+    let (port, _) = open_line(&line);
+    port.unread(b"ab".to_vec());
+    let started = Instant::now();
+    let idle = ReadOptions {
+        idle: ms(100),
+        ..Default::default()
+    };
+    assert_eq!(read(&port, 8, idle), Ok(b"ab".to_vec()));
+    assert!(started.elapsed() >= Duration::from_millis(100));
+}
