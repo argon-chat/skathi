@@ -104,6 +104,63 @@ impl Settings {
     }
 }
 
+/// RS-485 direction control by the UART's driver, which drives RTS around each transmission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rs485 {
+    /// RTS high while sending; `false` drives it low while sending.
+    pub rts_on_send: bool,
+    /// Milliseconds from raising RTS to the first bit, at most [`Rs485::MAX_DELAY_MS`].
+    pub delay_before_send: u32,
+    /// Milliseconds from the last bit to dropping RTS, at most [`Rs485::MAX_DELAY_MS`].
+    pub delay_after_send: u32,
+    /// Hear our own transmission.
+    pub receive_own: bool,
+    /// Switch on the port's built-in bus terminator.
+    pub termination: bool,
+}
+
+impl Default for Rs485 {
+    fn default() -> Rs485 {
+        Rs485 {
+            rts_on_send: true,
+            delay_before_send: 0,
+            delay_after_send: 0,
+            receive_own: false,
+            termination: false,
+        }
+    }
+}
+
+impl Rs485 {
+    /// The kernel's cap on either delay.
+    pub const MAX_DELAY_MS: u32 = 100;
+
+    /// Refuses delays past the cap, and RS-485 with hardware flow control: both drive RTS.
+    pub fn check(&self, settings: &Settings) -> Result<(), Error> {
+        for (name, ms) in [
+            ("delayBeforeSend", self.delay_before_send),
+            ("delayAfterSend", self.delay_after_send),
+        ] {
+            if ms > Rs485::MAX_DELAY_MS {
+                return Err(Error::new(
+                    Code::Invalid,
+                    format!(
+                        "rs485.{name} must be from 0 to {} milliseconds",
+                        Rs485::MAX_DELAY_MS
+                    ),
+                ));
+            }
+        }
+        if settings.flow == Flow::Hardware {
+            return Err(Error::new(
+                Code::Invalid,
+                "rs485 does not go with flowControl \"hardware\": both drive RTS",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// The settings a `configure` changes; `None` keeps what the port has when the call runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SettingsPatch {
@@ -112,6 +169,8 @@ pub struct SettingsPatch {
     pub parity: Option<Parity>,
     pub stop_bits: Option<u8>,
     pub flow: Option<Flow>,
+    /// `Some(None)` turns RS-485 off.
+    pub rs485: Option<Option<Rs485>>,
 }
 
 impl SettingsPatch {
@@ -134,6 +193,7 @@ impl From<Settings> for SettingsPatch {
             parity: Some(s.parity),
             stop_bits: Some(s.stop_bits),
             flow: Some(s.flow),
+            rs485: None,
         }
     }
 }

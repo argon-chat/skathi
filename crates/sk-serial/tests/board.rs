@@ -97,6 +97,7 @@ fn board() {
             data_terminal_ready: false,
             request_to_send: true,
             usb: false,
+            rs485: None,
         },
     )
     .unwrap();
@@ -118,6 +119,7 @@ fn board() {
                 data_terminal_ready: false,
                 request_to_send: true,
                 usb: false,
+                rs485: None,
             }
         )
         .err()
@@ -241,6 +243,7 @@ fn board() {
                 data_terminal_ready: true,
                 request_to_send: true,
                 usb: false,
+                rs485: None,
             },
         ) {
             Ok(opened) => break opened,

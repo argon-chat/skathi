@@ -14,7 +14,7 @@ use sk_runtime::redjs::glue;
 use sk_runtime::redjs::webapi::events;
 use sk_runtime::redjs::webapi::util::*;
 use sk_serial::{
-    Buffers, Code, Config, Flow, Lines, Parity, ReadOptions, Reply, Settings, SettingsPatch,
+    Buffers, Code, Config, Flow, Lines, Parity, ReadOptions, Reply, Rs485, Settings, SettingsPatch,
     Signals, Target,
 };
 
@@ -360,7 +360,53 @@ unsafe fn patch_from(g: *mut c_void, bag: u64, what: &str) -> Result<SettingsPat
         if let Some(f) = [Flow::None, Flow::Hardware, Flow::Software].get(flow) {
             s.flow = Some(*f);
         }
+        s.rs485 = rs485_from(g, opt(g, bag, "rs485")?, what)?;
         Ok(s)
+    }
+}
+
+/// `undefined` keeps RS-485 as it is, `null` turns it off.
+unsafe fn rs485_from(g: *mut c_void, v: u64, what: &str) -> Result<Option<Option<Rs485>>, Bad> {
+    unsafe {
+        if v == UNDEF {
+            return Ok(None);
+        }
+        if v == NULL {
+            return Ok(Some(None));
+        }
+        if !is_cell(v) || support::kind(g, v) == KIND_STRING {
+            return Err(Failure::argument(
+                "TypeError",
+                format!("{what}: rs485 must be an object or null"),
+            )
+            .into());
+        }
+        let delay = |name: &str| -> Result<u32, Bad> {
+            let d = opt(g, v, name)?;
+            if d == UNDEF {
+                return Ok(0);
+            }
+            let ms = ms_arg(g, d, &format!("{what}: rs485.{name}"))?;
+            if ms.fract() != 0.0 || !(0.0..=f64::from(Rs485::MAX_DELAY_MS)).contains(&ms) {
+                return Err(Failure::argument(
+                    "RangeError",
+                    format!(
+                        "{what}: rs485.{name} must be a whole number of milliseconds from 0 to {}",
+                        Rs485::MAX_DELAY_MS
+                    ),
+                )
+                .into());
+            }
+            Ok(ms as u32)
+        };
+        let base = Rs485::default();
+        Ok(Some(Some(Rs485 {
+            rts_on_send: line(g, v, "rtsOnSend")?.unwrap_or(base.rts_on_send),
+            delay_before_send: delay("delayBeforeSend")?,
+            delay_after_send: delay("delayAfterSend")?,
+            receive_own: line(g, v, "receiveOwn")?.unwrap_or(base.receive_own),
+            termination: line(g, v, "termination")?.unwrap_or(base.termination),
+        })))
     }
 }
 
@@ -800,13 +846,14 @@ std_fn!(fn serial_open(g, args) {
         if !is_cell(bag) || opt(g, bag, "baudRate")? == UNDEF {
             return Err(Failure::argument("TypeError", format!("{what}: options.baudRate is required")).into());
         }
-        let settings = patch_from(g, bag, what)?.apply_to(&Settings::new(0));
+        let patch = patch_from(g, bag, what)?;
         let rules = Rules::current();
         let config = Config {
-            settings,
+            settings: patch.apply_to(&Settings::new(0)),
             data_terminal_ready: line(g, bag, "dataTerminalReady")?.unwrap_or(true),
             request_to_send: line(g, bag, "requestToSend")?.unwrap_or(true),
             usb: rules.by_usb(),
+            rs485: patch.rs485.flatten(),
         };
         if rules.is_empty() {
             return Err(failure(what, &given, &refusal(&rules, &given)).into());

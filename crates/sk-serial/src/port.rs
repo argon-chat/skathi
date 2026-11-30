@@ -7,7 +7,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use crate::settings::{Buffers, Field, Lines, ReadOptions, Settings, SettingsPatch, Signals};
+use crate::settings::{
+    Buffers, Field, Lines, ReadOptions, Rs485, Settings, SettingsPatch, Signals,
+};
 use crate::sys::{self, Waker};
 use crate::{Code, Error, Result, Target};
 
@@ -16,6 +18,9 @@ pub type Allow = Box<dyn FnOnce(&Target) -> Result<()> + Send>;
 
 /// How often a drain looks at what the driver still holds.
 const DRAIN_TICK: Duration = Duration::from_millis(2);
+/// Said of a port closed because its RS-485 state could not be read.
+const UNKNOWN_RS485: &str =
+    "; the port's RS-485 state could not be read back, so the port is closed; open it again";
 /// How long an open waits for this process's own port on the same device to finish closing.
 const RELEASE_WAIT: Duration = Duration::from_secs(2);
 
@@ -44,6 +49,19 @@ pub(crate) trait Device: Send {
         Vec::new()
     }
     fn is_gone(&self, e: &io::Error) -> bool;
+    /// Turns RS-485 direction control on with `rs485`, or off with `None`, and checks that the
+    /// driver took it all; the state the port had before goes back when the device is dropped.
+    fn set_rs485(&mut self, _rs485: Option<&Rs485>) -> Result<()> {
+        Err(crate::rs485::unsupported())
+    }
+    /// Whether [`Device::set_rs485`] may work here at all.
+    fn has_rs485(&self) -> bool {
+        false
+    }
+    /// RS-485 as the driver has it now; `None` when it is off or the port has none.
+    fn rs485_now(&mut self) -> io::Result<Option<Rs485>> {
+        Ok(None)
+    }
 }
 
 #[derive(Default)]
@@ -164,6 +182,7 @@ pub struct Config {
     pub request_to_send: bool,
     /// Look up the port's USB device for `allow`, and check after the open that it is still there.
     pub usb: bool,
+    pub rs485: Option<Rs485>,
 }
 
 /// Opens `given` on a thread of the port's own: `allow` decides on the port found there, `done`
@@ -218,19 +237,46 @@ pub(crate) fn start<D: Device + 'static>(
             let opening = catch_unwind(AssertUnwindSafe(|| {
                 locate().and_then(|target| {
                     config.settings.check()?;
+                    if let Some(r) = &config.rs485 {
+                        r.check(&config.settings)?;
+                        if !cfg!(target_os = "linux") {
+                            return Err(crate::rs485::unsupported());
+                        }
+                    }
                     let claim = Claim::take(target.key(), &shared)?;
                     let mut device = device(&target, &shared.waker, &config)?;
+                    // RS-485 lives in the driver: it may be on already, set at boot or by
+                    // another program.
+                    let rs485 = match config.rs485 {
+                        Some(r) => Some(r),
+                        None => device
+                            .rs485_now()
+                            .map_err(|e| Error::system(&e, "reading the port's RS-485 state"))?,
+                    };
+                    if let Some(r) = &rs485 {
+                        r.check(&config.settings)?;
+                    }
+                    // Before the line settings, so a refusal leaves the port as it was; the
+                    // device puts RS-485 back as it is dropped.
+                    if let Some(r) = &config.rs485 {
+                        device.set_rs485(Some(r))?;
+                    }
                     let before = device
                         .current()
                         .map_err(|e| Error::system(&e, "reading the port's settings"))?;
                     let settings = configure(&mut device, &before, &config.settings)?;
+                    // Under RS-485 the driver drives RTS.
+                    let lines = Config {
+                        request_to_send: config.request_to_send || rs485.is_some(),
+                        ..config
+                    };
                     device
-                        .open_lines(&config)
+                        .open_lines(&lines)
                         .map_err(|e| Error::system(&e, "setting DTR and RTS"))?;
-                    Ok((target, claim, device, settings))
+                    Ok((target, claim, device, settings, rs485))
                 })
             }));
-            let (target, claim, device, settings) = match opening {
+            let (target, claim, device, settings, rs485) = match opening {
                 Ok(Ok(o)) => o,
                 Ok(Err(e)) => return done(Err(e)),
                 Err(_) => return done(Err(Error::failed())),
@@ -242,7 +288,7 @@ pub(crate) fn start<D: Device + 'static>(
                 target,
                 settings,
             }));
-            Worker::new(device, claim, shared, settings).run(gone);
+            Worker::new(device, claim, shared, settings, rs485).run(gone);
         })?;
     Ok(())
 }
@@ -550,6 +596,9 @@ struct Worker<D: Device> {
     _claim: Claim,
     shared: Arc<Shared>,
     settings: Settings,
+    rs485: Option<Rs485>,
+    /// RS-485 could not be read back after a refusal: the port closes, as RTS may be either's.
+    rs485_unknown: bool,
     reads: VecDeque<Reading>,
     reading: Option<Reading>,
     waiting: Waiting,
@@ -558,12 +607,20 @@ struct Worker<D: Device> {
 }
 
 impl<D: Device> Worker<D> {
-    fn new(device: D, claim: Claim, shared: Arc<Shared>, settings: Settings) -> Worker<D> {
+    fn new(
+        device: D,
+        claim: Claim,
+        shared: Arc<Shared>,
+        settings: Settings,
+        rs485: Option<Rs485>,
+    ) -> Worker<D> {
         Worker {
             device,
             _claim: claim,
             shared,
             settings,
+            rs485,
+            rs485_unknown: false,
             reads: VecDeque::new(),
             reading: None,
             waiting: Waiting::default(),
@@ -609,6 +666,10 @@ impl<D: Device> Worker<D> {
             }
             if !lost {
                 lost = self.advance().is_err();
+            }
+            if self.rs485_unknown {
+                self.end(Error::failed, State::Closed);
+                return End::Closed(Box::new(|_| {}));
             }
             if !lost {
                 let timeout = self.timeout();
@@ -703,6 +764,12 @@ impl<D: Device> Worker<D> {
             }
             Op::Drain(done) => self.writes.push_back(Job::Drain(done)),
             Op::Configure(s, done) => self.writes.push_back(Job::Configure(s, done)),
+            Op::Lines(lines, done) if self.rs485.is_some() && lines.request_to_send.is_some() => {
+                done(Err(Error::new(
+                    Code::Locked,
+                    "the driver drives RTS while rs485 is on; turn it off with configure({ rs485: null }) first",
+                )));
+            }
             Op::Lines(lines, done) => match self.device.set_lines(&lines) {
                 Err(e) if gone(&self.device, &e) => {
                     done(Err(Error::gone()));
@@ -887,9 +954,7 @@ impl<D: Device> Worker<D> {
                         (Job::Drain(done), r) => done(r),
                         (Job::Configure(_, done), Err(e)) => done(Err(e)),
                         (Job::Configure(patch, done), Ok(())) => {
-                            let before = self.settings;
-                            let want = patch.apply_to(&before);
-                            let applied = configure(&mut self.device, &before, &want);
+                            let applied = self.reconfigure(&patch);
                             match &applied {
                                 Ok(s) => self.settings = *s,
                                 Err(e) => {
@@ -908,6 +973,83 @@ impl<D: Device> Worker<D> {
                     }
                 }
             }
+        }
+    }
+
+    /// Applies `patch`, RS-485 included, or nothing of it. RS-485 goes off before the settings
+    /// change and on after, so RTS is never driven by both it and flow control.
+    fn reconfigure(&mut self, patch: &SettingsPatch) -> Result<Settings> {
+        let before = self.settings;
+        let want = patch.apply_to(&before);
+        let rs485 = patch.rs485.unwrap_or(self.rs485);
+        want.check()?;
+        if let Some(r) = &rs485 {
+            r.check(&want)?;
+        }
+        if rs485 == self.rs485 {
+            return configure(&mut self.device, &before, &want);
+        }
+        if rs485.is_some() && !self.device.has_rs485() {
+            return Err(crate::rs485::unsupported());
+        }
+        let old = self.rs485;
+        if rs485.is_none() {
+            self.apply_rs485(None)?;
+            return configure(&mut self.device, &before, &want).map_err(|mut e| {
+                if e.code != Code::Gone && self.apply_rs485(old.as_ref()).is_err() {
+                    self.tell_rs485(&mut e, "could not be turned back on");
+                }
+                e
+            });
+        }
+        let applied = configure(&mut self.device, &before, &want)?;
+        match self.apply_rs485(rs485.as_ref()) {
+            Ok(()) => Ok(applied),
+            Err(e) if e.code == Code::Gone => Err(e),
+            Err(mut e) => {
+                let now = if applied == before {
+                    applied
+                } else {
+                    configure(&mut self.device, &applied, &before).unwrap_or_else(|back| {
+                        e.detail
+                            .push_str("; the settings before it could not all be put back");
+                        back.settings.unwrap_or(applied)
+                    })
+                };
+                Err(e.with_settings(Some(now)))
+            }
+        }
+    }
+
+    /// Sets RS-485 on the device; after a refusal the device's own state is taken, since a
+    /// driver that refused may not have gone back to what it had.
+    fn apply_rs485(&mut self, want: Option<&Rs485>) -> Result<()> {
+        match self.device.set_rs485(want) {
+            Ok(()) => {
+                self.rs485 = want.copied();
+                Ok(())
+            }
+            Err(e) if e.code == Code::Gone => Err(e),
+            Err(mut e) => {
+                match self.device.rs485_now() {
+                    Ok(found) => self.rs485 = found,
+                    Err(_) => {
+                        self.rs485_unknown = true;
+                        e.detail.push_str(UNKNOWN_RS485);
+                    }
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn tell_rs485(&self, e: &mut Error, what: &str) {
+        if self.rs485_unknown {
+            e.detail.push_str(UNKNOWN_RS485);
+        } else {
+            let state = if self.rs485.is_some() { "on" } else { "off" };
+            e.detail
+                .push_str(&format!("; rs485 {what} and is {state} now"));
         }
     }
 

@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::{cvt, Seen};
+use crate::rs485::Raw;
 use crate::settings::{Flow, Parity, Settings};
 use crate::{Code, Error, Result};
 
@@ -144,6 +145,19 @@ pub(super) fn wait(
         writable: r & libc::POLLOUT != 0,
         hangup: r & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0,
     })
+}
+
+pub(super) fn get_rs485(fd: RawFd) -> io::Result<Raw> {
+    let mut r = Raw::default();
+    // SAFETY: TIOCGRS485 writes a struct serial_rs485, which `Raw` lays out.
+    cvt(unsafe { libc::ioctl(fd, libc::TIOCGRS485, &mut r as *mut Raw) })?;
+    Ok(r)
+}
+
+pub(super) fn set_rs485(fd: RawFd, r: &Raw) -> io::Result<()> {
+    let mut r = *r;
+    // SAFETY: TIOCSRS485 reads a struct serial_rs485 and may write back what it took.
+    cvt(unsafe { libc::ioctl(fd, libc::TIOCSRS485, &mut r as *mut Raw) }).map(|_| ())
 }
 
 pub(super) fn get(fd: RawFd) -> io::Result<libc::termios2> {

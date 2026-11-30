@@ -97,17 +97,22 @@ fn config() -> Config {
         data_terminal_ready: true,
         request_to_send: true,
         usb: false,
+        rs485: None,
     }
 }
 
 fn open_pty(p: &Pty) -> Result<(Port, Settings, mpsc::Receiver<()>)> {
+    open_pty_with(p, config())
+}
+
+fn open_pty_with(p: &Pty, config: Config) -> Result<(Port, Settings, mpsc::Receiver<()>)> {
     let target = p.target();
     let (gone_tx, gone_rx) = mpsc::channel();
     let opened = answer(|done| {
         start(
             move || Ok(target),
             super::open,
-            config(),
+            config,
             Box::new(move || {
                 let _ = gone_tx.send(());
             }),
@@ -344,4 +349,17 @@ fn a_link_moved_between_the_check_and_the_open_is_refused() {
         .unwrap_err();
     assert_eq!(e.code, Code::Forbidden);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rs485_on_a_port_without_it_opens_nothing() {
+    let p = pty();
+    let rs485 = Config {
+        rs485: Some(crate::Rs485::default()),
+        ..config()
+    };
+    let e = open_pty_with(&p, rs485).err().unwrap();
+    assert_eq!(e.code, Code::NotSupported, "{e}");
+    let (port, _, _) = open_pty(&p).unwrap();
+    drop(port);
 }

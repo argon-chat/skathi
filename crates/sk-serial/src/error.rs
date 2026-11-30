@@ -24,6 +24,8 @@ pub enum Code {
     Aborted,
     /// The system's own error, in [`Error::os`].
     System,
+    /// A line the port's mode drives, as RTS under RS-485.
+    Locked,
 }
 
 impl Code {
@@ -38,6 +40,7 @@ impl Code {
             Code::Gone => "ENODEV",
             Code::TimedOut => "ETIMEDOUT",
             Code::Aborted => "ECANCELED",
+            Code::Locked => "ELOCKED",
             Code::Closed | Code::System => "EIO",
         }
     }
