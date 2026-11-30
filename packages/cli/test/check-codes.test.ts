@@ -5,6 +5,7 @@ import { effectFindings, runCheck } from "../check";
 import { ALL_CODES, REGISTRY, RETIRED } from "../check/codes";
 import { parseCheckConfig } from "../check/config";
 import { packageFindings } from "../check/package";
+import { allowedOf } from "../check/permissions";
 import { loadAppConfig } from "../cli/config";
 import { parsePackageConfig } from "../cli/package/config";
 import { validateDmg } from "../cli/package/dmg";
@@ -39,6 +40,7 @@ describe("the code registry", () => {
     const add = (codes: { code: string }[]) => codes.forEach((d) => seen.add(d.code));
     add(analyzeRules().diagnostics);
     add(analyzeRules({ permissions: undefined }).diagnostics);
+    add(analyzeRules({ permissions: allowedOf({ serial: [{ usb: { vendorId: "0403" } }] }) }).diagnostics);
     add(analyzeCss().diagnostics);
     add(analyzeFrameworks().diagnostics);
     add(analyzeUnit(["broken.ts", "missing.ts"]).diagnostics);

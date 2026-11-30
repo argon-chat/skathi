@@ -69,9 +69,37 @@ impl Announced {
     fn is(&self, port: &PortInfo) -> bool {
         self.info.path == port.path
             && match (&self.usb, &port.usb) {
-                (Some(a), Some(b)) => a.same_device(b),
+                (Some(a), Some(b)) => {
+                    a.vendor_id == b.vendor_id
+                        && a.product_id == b.product_id
+                        && agree(&a.serial_number, &b.serial_number)
+                        && agree(&a.interface, &b.interface)
+                }
                 _ => true,
             }
+    }
+
+    fn learn(&mut self, usb: &Option<Usb>) {
+        let Some(new) = usb else { return };
+        match &mut self.usb {
+            None => self.usb = Some(new.clone()),
+            Some(known) => {
+                if known.serial_number.is_none() {
+                    known.serial_number.clone_from(&new.serial_number);
+                }
+                if known.interface.is_none() {
+                    known.interface = new.interface;
+                }
+            }
+        }
+    }
+}
+
+/// A value one side does not know yet is not a difference.
+fn agree<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
     }
 }
 
@@ -96,9 +124,7 @@ fn announce(announced: &mut Vec<Announced>, now: Vec<PortInfo>) -> Vec<Change> {
         match found {
             Some(i) => {
                 seen[i] = true;
-                if a.usb.is_none() {
-                    a.usb = now[i].usb.clone();
-                }
+                a.learn(&now[i].usb);
                 true
             }
             None => {
@@ -640,6 +666,34 @@ mod tests {
             [
                 Change::Connected(early.clone()),
                 Change::Disconnected(early)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_serial_number_a_later_list_adds_does_not_make_another_port() {
+        let rules = Rules::of(&["COM*"]);
+        let mut early = port("COM9", Some((0x1209, "SKPROBE01")), &[]);
+        let usb = early.usb.as_mut().unwrap();
+        usb.serial_number = None;
+        usb.interface = None;
+        let late = port("COM9", Some((0x1209, "SKPROBE01")), &[]);
+        let other = port("COM9", Some((0x1209, "SKPROBE02")), &[]);
+        assert_eq!(
+            heard(
+                &rules,
+                vec![
+                    vec![],
+                    vec![early.clone()],
+                    vec![late],
+                    vec![early.clone()],
+                    vec![other.clone()]
+                ]
+            ),
+            [
+                Change::Connected(early.clone()),
+                Change::Disconnected(early),
+                Change::Connected(other)
             ]
         );
     }
