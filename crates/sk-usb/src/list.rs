@@ -118,7 +118,8 @@ const DEBOUNCE: Duration = Duration::from_millis(100);
 const DEBOUNCE_MAX: Duration = Duration::from_millis(1000);
 /// One more list this long after the last notice, for what is finished later still.
 const LATE: Duration = Duration::from_millis(2000);
-/// A list that failed is tried again this much later for each try so far, up to `TRIES` times.
+/// A list that failed is tried again this much later for each try so far, up to `TRIES` of it,
+/// until one succeeds.
 const RETRY: Duration = Duration::from_millis(250);
 const TRIES: u32 = 5;
 
@@ -223,8 +224,8 @@ pub fn watch(on: impl Fn(Vec<DeviceInfo>) + Send + 'static) -> Result<Watch> {
 
 /// When to list again after a list failed, or `None` once it has failed too often in a row.
 fn failed(tries: &mut u32) -> Option<Instant> {
-    *tries += 1;
-    (*tries <= TRIES).then(|| Instant::now() + RETRY * *tries)
+    *tries = (*tries + 1).min(TRIES);
+    Some(Instant::now() + RETRY * *tries)
 }
 
 pub(crate) fn run(

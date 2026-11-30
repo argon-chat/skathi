@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
@@ -13,6 +14,8 @@ struct Bus {
     /// What a cancelled IN transfer had taken in before the cancel.
     partial: Vec<u8>,
     asked: Vec<usize>,
+    /// OUT transfers put on the bus.
+    submitted: Vec<Vec<u8>>,
     sent: Vec<Vec<u8>>,
     /// OUT transfers sit until cancelled.
     hold_out: bool,
@@ -20,6 +23,8 @@ struct Bus {
     deaf: bool,
     /// A cancelled transfer ends as unplugged.
     unplug_on_cancel: bool,
+    /// An IN transfer ends with a fault on the bus.
+    fault: bool,
 }
 
 struct Fake {
@@ -41,6 +46,7 @@ impl Pipe for Fake {
     }
 
     fn submit_out(&mut self, data: Vec<u8>) {
+        self.bus.lock().unwrap().submitted.push(data.clone());
         self.pending = Some((false, 0, data));
     }
 
@@ -78,6 +84,12 @@ impl Pipe for Fake {
                 status: Status::Done,
             });
         }
+        if is_in && bus.fault {
+            return Some(Completion {
+                data: Vec::new(),
+                status: Status::Fault,
+            });
+        }
         if is_in && let Some(mut arrival) = bus.arrivals.pop_front() {
             if arrival.len() > len {
                 let rest = arrival.split_off(len);
@@ -111,6 +123,13 @@ struct Running {
 
 impl Running {
     fn new(bus: Bus) -> Running {
+        Running::with(bus, |s, _| match s {
+            Status::Gone => Error::gone(),
+            _ => Error::new(Code::System, "failed"),
+        })
+    }
+
+    fn with(bus: Bus, failure: impl Fn(Status, bool) -> Error + Send + 'static) -> Running {
         let lane = Arc::new(Lane::default());
         let bus = Arc::new(Mutex::new(bus));
         let (theirs, wire) = (lane.clone(), bus.clone());
@@ -120,10 +139,7 @@ impl Running {
                 pending: None,
                 cancelled: false,
             };
-            serve(&theirs, &mut fake, &|s, _| match s {
-                Status::Gone => Error::gone(),
-                _ => Error::new(Code::System, "failed"),
-            });
+            serve(&theirs, &mut fake, &failure);
         });
         Running {
             lane,
@@ -176,6 +192,27 @@ fn bytes(range: std::ops::Range<u8>) -> Vec<u8> {
     range.collect()
 }
 
+fn until(what: &str, f: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !f() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+impl Running {
+    fn on_bus(&self, data: Vec<u8>) {
+        until("the OUT transfer is on the bus", || {
+            self.bus.lock().unwrap().submitted.last() == Some(&data)
+        });
+    }
+
+    fn queue(&self) -> (Option<u64>, Vec<u64>) {
+        let s = self.lane.lock();
+        (s.current, s.ops.iter().filter_map(Op::id).collect())
+    }
+}
+
 #[test]
 fn a_read_asks_for_whole_packets_and_what_is_left_over_goes_to_the_next_read() {
     let r = Running::new(Bus {
@@ -210,7 +247,8 @@ fn an_abort_ends_only_its_own_transfer_and_the_rest_keep_their_order() {
     let a = r.write(1, vec![1]);
     let b = r.write(2, vec![2]);
     let c = r.write(3, vec![3]);
-    std::thread::sleep(Duration::from_millis(30));
+    r.on_bus(vec![1]);
+    assert_eq!(r.queue(), (Some(1), vec![2, 3]));
     r.lane.abort(2);
     assert_eq!(got(&b).unwrap_err().code, Code::Cancelled);
     assert!(a.try_recv().is_err(), "the first is still on the bus");
@@ -222,12 +260,40 @@ fn an_abort_ends_only_its_own_transfer_and_the_rest_keep_their_order() {
     r.bus.lock().unwrap().hold_out = true;
     let d = r.write(4, vec![4]);
     let e = r.write(5, vec![5]);
-    std::thread::sleep(Duration::from_millis(30));
+    r.on_bus(vec![4]);
+    assert_eq!(r.queue(), (Some(4), vec![5]));
     r.lane.abort(4);
     assert_eq!(got(&d).unwrap_err().code, Code::Cancelled);
     r.bus.lock().unwrap().hold_out = false;
     got(&e).unwrap();
     assert_eq!(r.bus.lock().unwrap().sent, [vec![1], vec![3], vec![5]]);
+}
+
+#[test]
+fn an_abort_between_taking_a_transfer_and_submitting_it_sends_nothing() {
+    let lane = Lane::default();
+    let bus = Arc::new(Mutex::new(Bus::default()));
+    let mut fake = Fake {
+        bus: bus.clone(),
+        pending: None,
+        cancelled: false,
+    };
+    let (tx, rx) = mpsc::channel();
+    lane.push(Op::Out {
+        id: 1,
+        data: vec![1],
+        timeout: None,
+        done: Box::new(move |r| {
+            let _ = tx.send(r);
+        }),
+    });
+    let op = lane.next().unwrap();
+    lane.abort(1);
+    let failure = |_: Status, _: bool| Error::new(Code::System, "failed");
+    run(&lane, &mut fake, &mut VecDeque::new(), op, &failure);
+    assert_eq!(got(&rx).unwrap_err().code, Code::Cancelled);
+    assert!(bus.lock().unwrap().submitted.is_empty());
+    assert_eq!(lane.lock().current, None);
 }
 
 #[test]
@@ -263,6 +329,50 @@ fn a_transfer_given_up_on_that_ends_unplugged_reports_the_device_gone() {
     });
     let e = got(&r.read(1, 8, Some(Duration::from_millis(20)))).unwrap_err();
     assert_eq!(e.code, Code::Gone);
+}
+
+/// A fake whose IN transfers fault, judged with the device leaving `leaves_after` later, if at all.
+fn faulting(leaves_after: Option<Duration>) -> (Running, Arc<AtomicBool>) {
+    let gone = Arc::new(AtomicBool::new(false));
+    let lost = Arc::new(AtomicBool::new(false));
+    if let Some(after) = leaves_after {
+        let gone = gone.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            gone.store(true, Ordering::Release);
+        });
+    }
+    let (g, l) = (gone.clone(), lost.clone());
+    let r = Running::with(
+        Bus {
+            fault: true,
+            ..Bus::default()
+        },
+        move |s, out| {
+            let presence = Presence {
+                gone: &|| g.load(Ordering::Acquire),
+                listed: &|| true,
+                answers: &|| leaves_after.is_none(),
+                lose: &|| l.store(true, Ordering::Release),
+            };
+            judge(s, out, &presence, &|| None, Duration::from_millis(300))
+        },
+    );
+    (r, lost)
+}
+
+#[test]
+fn a_fault_while_the_device_leaves_reports_it_gone() {
+    let (r, lost) = faulting(Some(Duration::from_millis(50)));
+    assert_eq!(got(&r.read(1, 8, None)).unwrap_err().code, Code::Gone);
+    assert!(lost.load(Ordering::Acquire));
+}
+
+#[test]
+fn a_fault_on_a_device_that_stays_is_an_error_of_the_bus() {
+    let (r, lost) = faulting(None);
+    assert_eq!(got(&r.read(1, 8, None)).unwrap_err().code, Code::System);
+    assert!(!lost.load(Ordering::Acquire));
 }
 
 #[test]

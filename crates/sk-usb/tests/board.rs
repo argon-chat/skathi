@@ -67,16 +67,22 @@ fn replug(port: &str, line: &str) -> DeviceInfo {
 /// before it stays off the bus, so it counts as back once it has stayed for a second.
 fn back() -> DeviceInfo {
     let until = Instant::now() + WAIT;
-    loop {
-        let d = wait_for_board();
-        let since = Instant::now();
-        while board_listed() && since.elapsed() < Duration::from_secs(1) {
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        if since.elapsed() >= Duration::from_secs(1) {
-            return d;
-        }
+    'again: loop {
         assert!(Instant::now() < until, "the board did not stay on the bus");
+        let first = wait_for_board();
+        let since = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(100));
+            let now = sk_usb::list().unwrap().into_iter().find(the_board);
+            match now {
+                Some(d) if d.id == first.id => {
+                    if since.elapsed() >= Duration::from_secs(1) {
+                        return d;
+                    }
+                }
+                _ => continue 'again,
+            }
+        }
     }
 }
 
@@ -305,7 +311,10 @@ fn the_probe_boards_vendor_interface() {
     let r = o.read(ep, 4096, Some(300));
     assert_eq!(r.unwrap_err().code, Code::TimedOut);
     let kept = o.read(ep, 4096, Some(300));
-    assert_eq!(kept.unwrap(), (0..128u8).collect::<Vec<u8>>());
+    // usbip drops what an unlinked URB had taken in.
+    if std::env::var_os("SK_USB_OVER_USBIP").is_none() {
+        assert_eq!(kept.unwrap(), (0..128u8).collect::<Vec<u8>>());
+    }
 
     o.request(ECHO, 0);
     o.write(ep, Vec::new()).unwrap();
@@ -319,6 +328,8 @@ fn the_probe_boards_vendor_interface() {
     let reset = answer(|done| o.device.reset(done));
     if cfg!(windows) {
         assert_eq!(reset.unwrap_err().code, Code::NotSupported);
+    } else {
+        reset.unwrap();
     }
 
     let o = if cfg!(windows) {
@@ -336,8 +347,8 @@ fn the_probe_boards_vendor_interface() {
     command(&port, "offbus 1500");
     o.gone.recv_timeout(WAIT).unwrap();
     assert!(o.device.is_gone());
-    let r = waiting.recv_timeout(WAIT).unwrap();
-    assert_eq!(r.unwrap_err().code, Code::Gone);
+    let e = waiting.recv_timeout(WAIT).unwrap().unwrap_err();
+    assert_eq!(e.code, Code::Gone, "{e:?}");
     assert_eq!(o.read(ep, 8, None).unwrap_err().code, Code::Gone);
     answer(|done| o.device.close(done)).unwrap();
 

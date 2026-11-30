@@ -61,43 +61,36 @@ pub(crate) fn report_descriptor(d: &nusb::DeviceInfo, n: u8) -> Option<Vec<u8>> 
 }
 
 /// The block devices under `dir`, real directories only: sysfs links lead back up.
-fn disks(dir: &Path, depth: u32, out: &mut Vec<String>) {
+fn disks(dir: &Path, depth: u32, out: &mut Vec<String>) -> std::io::Result<()> {
     if depth == 0 {
-        return;
+        return Ok(());
     }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        if !e.file_type().is_ok_and(|t| t.is_dir()) {
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        if !e.file_type()?.is_dir() {
             continue;
         }
         if e.file_name() == "block" {
-            if let Ok(names) = fs::read_dir(e.path()) {
-                out.extend(
-                    names
-                        .flatten()
-                        .map(|n| n.file_name().to_string_lossy().into_owned()),
-                );
+            for n in fs::read_dir(e.path())? {
+                out.push(n?.file_name().to_string_lossy().into_owned());
             }
         } else {
-            disks(&e.path(), depth - 1, out);
+            disks(&e.path(), depth - 1, out)?;
         }
     }
+    Ok(())
 }
 
 /// `disk` and its partitions, as /sys/class/block names them.
-fn with_partitions(disk: &str) -> Vec<String> {
+fn with_partitions(disk: &str) -> std::io::Result<Vec<String>> {
     let mut out = vec![disk.to_string()];
-    if let Ok(entries) = fs::read_dir(Path::new("/sys/class/block").join(disk)) {
-        out.extend(
-            entries
-                .flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|name| name.starts_with(disk) && name.len() > disk.len()),
-        );
+    for e in fs::read_dir(Path::new("/sys/class/block").join(disk))? {
+        let name = e?.file_name().to_string_lossy().into_owned();
+        if name.starts_with(disk) && name.len() > disk.len() {
+            out.push(name);
+        }
     }
-    out
+    Ok(out)
 }
 
 fn has_holders(block: &str) -> bool {
@@ -105,33 +98,38 @@ fn has_holders(block: &str) -> bool {
         .is_ok_and(|mut d| d.next().is_some())
 }
 
-/// Why a disk of the interface may not be taken from its driver: mounted, held by
-/// device-mapper, md or swap anywhere on the system, or not checkable at all.
-pub(crate) fn disk_in_use(d: &nusb::DeviceInfo, n: u8) -> Option<String> {
+/// The disks of the interface, each opened with `O_EXCL` so that nothing mounts or claims it or
+/// a partition of it while they are held; or why they cannot be: mounted, held by device-mapper,
+/// md or swap anywhere on the system, or not checkable at all.
+pub(crate) fn hold_disks(d: &nusb::DeviceInfo, n: u8) -> Result<Vec<fs::File>, String> {
     use std::os::unix::fs::OpenOptionsExt;
-    let dir = dir_of(d, n)?;
+    let unreadable = |e: std::io::Error| format!("its disks could not be looked up ({e})");
+    let dir = dir_of(d, n).ok_or("its disks could not be looked up")?;
     let mut found = Vec::new();
-    disks(&dir, 8, &mut found);
+    disks(&dir, 8, &mut found).map_err(unreadable)?;
+    let mut held = Vec::new();
     for disk in found {
-        for block in with_partitions(&disk) {
+        for block in with_partitions(&disk).map_err(unreadable)? {
             if has_holders(&block) {
-                return Some(format!(
+                return Err(format!(
                     "/dev/{block} is held by device-mapper, md or another driver"
                 ));
             }
-            let node = format!("/dev/{block}");
-            match fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_EXCL | libc::O_CLOEXEC)
-                .open(&node)
-            {
-                Ok(_) => {}
-                Err(e) if e.raw_os_error() == Some(libc::EBUSY) => {
-                    return Some(format!("{node} is mounted or in use"));
-                }
-                Err(e) => return Some(format!("{node} could not be checked ({e})")),
+        }
+        // The kernel refuses O_EXCL on a whole disk while any partition of it is claimed, and
+        // a partition while the whole disk is.
+        let node = format!("/dev/{disk}");
+        match fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_EXCL | libc::O_CLOEXEC)
+            .open(&node)
+        {
+            Ok(f) => held.push(f),
+            Err(e) if e.raw_os_error() == Some(libc::EBUSY) => {
+                return Err(format!("{node} or a partition of it is mounted or in use"));
             }
+            Err(e) => return Err(format!("{node} could not be checked ({e})")),
         }
     }
-    None
+    Ok(held)
 }

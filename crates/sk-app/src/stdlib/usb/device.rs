@@ -23,6 +23,7 @@ use crate::stdlib::support::failure::{code_of, name_of, Access, Failure};
 use crate::stdlib::support::tasks::{self, opt, pending_exception, Bad};
 use crate::stdlib::support::{self, *};
 use crate::stdlib::time::ms_arg;
+use sk_runtime::redjs::webapi::abort;
 
 /// Devices open at once; past it `usb.open` rejects with `EMFILE`.
 const LIMIT: usize = 16;
@@ -303,8 +304,8 @@ unsafe fn options(g: *mut c_void, bag: u64, what: &str) -> Result<Options, Bad> 
         };
         let signal = match opt(g, bag, "signal")? {
             UNDEF => None,
-            s if is_cell(s) && kind(g, s) != KIND_STRING => {
-                if to_bool(g, get(g, s, "aborted")) {
+            s if abort::is_signal(g, s) => {
+                if abort::is_aborted(g, s) {
                     return Err(Failure::new(
                         "AbortError",
                         "ECANCELED",

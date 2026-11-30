@@ -151,14 +151,26 @@ interface UsbDeviceEvent extends Event {
         code: `import { usb, type UsbDevice, type UsbDeviceInfo } from "skathi:usb";
 
 let device: UsbDevice | null = null;
+let opening = false;
 
 async function attach(info: UsbDeviceInfo) {
-  device = await usb.open(info);
-  await device.claimInterface(3);
-  device.ondisconnect = () => (device = null);
+  if (device || opening) return;
+  opening = true;
+  let opened: UsbDevice | null = null;
+  try {
+    opened = await usb.open(info);
+    await opened.claimInterface(3);
+    opened.ondisconnect = () => (device = null);
+    device = opened;
+  } catch (e) {
+    await opened?.close();
+    console.error("could not open the device", e);
+  } finally {
+    opening = false;
+  }
 }
 
-usb.onconnect = (e) => attach(e.device);
+usb.onconnect = (e) => void attach(e.device);
 const [present] = await usb.list();
 if (present) await attach(present);`,
       },
@@ -265,10 +277,11 @@ interface UsbConfiguration {
       "Transfers go only through interfaces the app has claimed. A control transfer with recipient `interface` must name a claimed interface in the low byte of `index`, one with `endpoint` an endpoint of one; `device` and `other` go through the first claimed interface. SET_ADDRESS, SET_DESCRIPTOR, SET_CONFIGURATION, SET_INTERFACE and SET_FEATURE of the standard requests reject with `EFORBIDDEN` in either direction, as the device's setup is the system's: use `selectAlternateInterface()` for an alternate setting.",
       "`transferIn()` answers one arrival of data, at most `length` bytes: a short packet ends it. The transfer asks the device for `length` rounded up to the endpoint's packet size, and bytes past `length` go to the next `transferIn()` of the endpoint, so none are lost. So do the bytes that came before a timeout or an abort.",
       "`transferOut()` with empty data sends a zero-length packet, which ends a transfer whose length is a whole number of packets.",
-      "On one endpoint transfers go one after another in the order they were made, up to 64 waiting; endpoints are independent of each other. `length` and `data` go up to 16 MiB.",
-      "`timeout` rejects a transfer with `ETIMEDOUT` when it has not ended in time, counted from when it reaches the bus. A time over 30 days is no limit, and without `timeout` a transfer waits as long as the device does. `signal` rejects it with `ECANCELED` (an `AbortError`) when aborted; an aborted signal rejects before anything is sent.",
+      "On one endpoint transfers go one after another in the order they were made, up to 64 at a time, the one on the bus included; endpoints are independent of each other. `length` and `data` go up to 16 MiB.",
+      "`timeout` rejects a transfer with `ETIMEDOUT` when it has not ended in time, counted from when it reaches the bus. A time over 30 days is no limit, and without `timeout` a transfer waits as long as the device does. `signal` rejects it with `ECANCELED` (an `AbortError`) when aborted; an aborted signal rejects before anything is sent. The system cannot take back a control transfer once it is on the bus, so an aborted one may still reach the device, and the next control transfer waits until it ends, up to 5 seconds.",
       "A stalled endpoint rejects with `EPIPE`; `clearHalt()` clears it after the transfers already waiting on it.",
       "`releaseInterface()` and `selectAlternateInterface()` reject the transfers waiting on the interface's endpoints with `ECANCELED`.",
+      "An alternate setting of a HID interface whose report descriptor has a keyboard, a pointer, a touch screen or a security key, or cannot be read, rejects with `EFORBIDDEN` and releases the interface.",
       "`reset()` resets the device; the device is gone after it and fires `disconnect`: open it again.",
       "When the device is unplugged it closes itself: calls that wait reject with `ENODEV`, and the device fires `disconnect`. Every call after it rejects with `ENODEV`, and `close()` passes. A device that comes back is a new one: open it again from [`usb.onconnect`](/std/usb-events/).",
       "`close()` rejects the calls that wait with `EIO`, releases the claimed interfaces and settles once the device's thread has let it go. A second `close()` does nothing.",

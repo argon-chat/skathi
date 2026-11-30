@@ -69,13 +69,19 @@ impl Rules {
                 format!("interface {n} is not in the \"interfaces\" of a rule of \"permissions.usb\" for this device; add it there")
             });
         }
-        let missing = classes
-            .iter()
-            .find(|c| !listed.iter().any(|r| r.protected_interfaces.contains(*c)));
-        let Some(class) = missing else {
+        let covers = |r: &&&UsbRule| classes.iter().all(|c| r.protected_interfaces.contains(c));
+        if listed.iter().any(covers) {
             return Ok(());
-        };
-        let name = class.name();
+        }
+        let missing = listed
+            .iter()
+            .find_map(|r| {
+                classes
+                    .iter()
+                    .find(|c| !r.protected_interfaces.contains(*c))
+            })
+            .or(classes.first());
+        let name = missing.map_or("", |c| c.name());
         Err(if self.embedded {
             format!("interface {n} is of the protected class {name}; the program this app is embedded in allows it with UsbRule::protected_interface")
         } else {
@@ -194,6 +200,14 @@ mod tests {
             .protected_interface(UsbClass::Audio)
             .protected_interface(UsbClass::Dfu)]);
         assert!(both.claimable(&probe, &speaker).is_ok());
+        let apart = Rules::with(vec![
+            UsbRule::new(0x1209).protected_interface(UsbClass::Audio),
+            UsbRule::new(0x1209).protected_interface(UsbClass::Dfu),
+        ]);
+        assert!(
+            apart.claimable(&probe, &speaker).is_err(),
+            "one rule must name every class of the interface"
+        );
     }
 
     #[test]

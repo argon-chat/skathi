@@ -24,6 +24,8 @@ pub(crate) enum Status {
     Done,
     Cancelled,
     Stalled,
+    /// A fault on the bus, which a device leaving it also gives.
+    Fault,
     Gone,
     Failed(Error),
 }
@@ -167,6 +169,20 @@ impl Lane {
         }
     }
 
+    /// Puts the current transfer on the bus with `submit`, unless it was aborted or the lane
+    /// stopped since [`Lane::next`] took it: an abort comes either before this or after the submit.
+    fn start(&self, submit: impl FnOnce()) -> Option<Error> {
+        let s = self.lock();
+        if let Some(e) = &s.stop {
+            return Some(e.clone());
+        }
+        if s.abort_current {
+            return Some(Error::cancelled());
+        }
+        submit();
+        None
+    }
+
     fn finished(&self) {
         let mut s = self.lock();
         s.current = None;
@@ -259,59 +275,79 @@ fn finish(
 pub(crate) fn serve(lane: &Lane, pipe: &mut dyn Pipe, failure: &dyn Fn(Status, bool) -> Error) {
     let mut stash: VecDeque<u8> = VecDeque::new();
     while let Some(op) = lane.next() {
-        let ran = catch_unwind(AssertUnwindSafe(|| match op {
-            Op::In {
-                len, timeout, done, ..
-            } => {
-                let answer = Answer(Some(done));
-                if !stash.is_empty() {
-                    let n = len.min(stash.len());
-                    lane.finished();
-                    return answer.send(Ok(stash.drain(..n).collect()));
-                }
-                let packet = pipe.packet().max(1);
-                pipe.submit_in(len.div_ceil(packet) * packet);
-                let (c, why) = finish(lane, pipe, timeout, false, failure);
-                lane.finished();
-                let mut data = c.data;
-                let r = match (why, c.status) {
-                    (None, Status::Done) => {
-                        if data.len() > len {
-                            stash.extend(data.drain(len..));
-                        }
-                        return answer.send(Ok(data));
-                    }
-                    (Some(e), _) => e,
-                    (None, s) => failure(s, false),
-                };
-                stash.extend(data);
-                answer.send(Err(r));
-            }
-            Op::Out {
-                data,
-                timeout,
-                done,
-                ..
-            } => {
-                let answer = Answer(Some(done));
-                pipe.submit_out(data);
-                let (c, why) = finish(lane, pipe, timeout, true, failure);
-                lane.finished();
-                answer.send(match (why, c.status) {
-                    (None, Status::Done) => Ok(()),
-                    (Some(e), _) => Err(e),
-                    (None, s) => Err(failure(s, true)),
-                });
-            }
-            Op::ClearHalt { done } => {
-                let answer = Answer(Some(done));
-                let r = pipe.clear_halt();
-                lane.finished();
-                answer.send(r);
-            }
+        let ran = catch_unwind(AssertUnwindSafe(|| {
+            run(lane, pipe, &mut stash, op, failure)
         }));
         if ran.is_err() {
             lane.stop(Error::failed());
+        }
+    }
+}
+
+/// Runs `op`, which [`Lane::next`] made current; `stash` holds bytes an IN transfer got past
+/// what it asked for.
+fn run(
+    lane: &Lane,
+    pipe: &mut dyn Pipe,
+    stash: &mut VecDeque<u8>,
+    op: Op,
+    failure: &dyn Fn(Status, bool) -> Error,
+) {
+    match op {
+        Op::In {
+            len, timeout, done, ..
+        } => {
+            let answer = Answer(Some(done));
+            if !stash.is_empty() {
+                let n = len.min(stash.len());
+                lane.finished();
+                return answer.send(Ok(stash.drain(..n).collect()));
+            }
+            let packet = pipe.packet().max(1);
+            if let Some(e) = lane.start(|| pipe.submit_in(len.div_ceil(packet) * packet)) {
+                lane.finished();
+                return answer.send(Err(e));
+            }
+            let (c, why) = finish(lane, pipe, timeout, false, failure);
+            lane.finished();
+            let mut data = c.data;
+            let r = match (why, c.status) {
+                (None, Status::Done) => {
+                    if data.len() > len {
+                        stash.extend(data.drain(len..));
+                    }
+                    return answer.send(Ok(data));
+                }
+                (Some(e), _) => e,
+                (None, s) => failure(s, false),
+            };
+            stash.extend(data);
+            answer.send(Err(r));
+        }
+        Op::Out {
+            data,
+            timeout,
+            done,
+            ..
+        } => {
+            let answer = Answer(Some(done));
+            if let Some(e) = lane.start(|| pipe.submit_out(data)) {
+                lane.finished();
+                return answer.send(Err(e));
+            }
+            let (c, why) = finish(lane, pipe, timeout, true, failure);
+            lane.finished();
+            answer.send(match (why, c.status) {
+                (None, Status::Done) => Ok(()),
+                (Some(e), _) => Err(e),
+                (None, s) => Err(failure(s, true)),
+            });
+        }
+        Op::ClearHalt { done } => {
+            let answer = Answer(Some(done));
+            let r = pipe.clear_halt();
+            lane.finished();
+            answer.send(r);
         }
     }
 }
@@ -363,6 +399,7 @@ impl Pipe for Endpoint {
             Err(TransferError::Cancelled) => Status::Cancelled,
             Err(TransferError::Stall) => Status::Stalled,
             Err(TransferError::Disconnected) => Status::Gone,
+            Err(TransferError::Fault) => Status::Fault,
             Err(e) => Status::Failed(transfer_error(e)),
         };
         Some(Completion { data, status })
@@ -374,6 +411,78 @@ impl Pipe for Endpoint {
 
     fn clear_halt(&mut self) -> Result<()> {
         each!(self, e => e.clear_halt().wait()).map_err(|e| Error::usb(&e, "clearing the halt"))
+    }
+}
+
+/// How long a transfer that failed in a way an unplug also causes waits to learn whether the
+/// device is leaving: the host controller reports the fault before the unplug.
+pub(crate) const FAULT_WAIT: Duration = Duration::from_millis(400);
+
+/// What a failed transfer asks to learn whether its device is still there.
+pub(crate) struct Presence<'a> {
+    /// The system has said the device is gone.
+    pub gone: &'a dyn Fn() -> bool,
+    /// The device is in the system's list; slow while it leaves.
+    pub listed: &'a dyn Fn() -> bool,
+    /// The device answers a standard request now.
+    pub answers: &'a dyn Fn() -> bool,
+    /// Marks the device gone.
+    pub lose: &'a dyn Fn(),
+}
+
+/// The error of a transfer that failed on its own. `halted` reads the endpoint's halt bit, as
+/// WinUSB reports any failure on the bus as a stall. A failure an unplug also causes is the
+/// device leaving unless, within `wait`, it answers a request.
+pub(crate) fn judge(
+    s: Status,
+    out: bool,
+    p: &Presence,
+    halted: &dyn Fn() -> Option<bool>,
+    wait: Duration,
+) -> Error {
+    let lost = || {
+        (p.lose)();
+        Error::gone()
+    };
+    if matches!(s, Status::Gone) || (p.gone)() {
+        return lost();
+    }
+    let unclear = |e: Error| {
+        let until = Instant::now() + wait;
+        loop {
+            if (p.gone)() {
+                return lost();
+            }
+            if (p.answers)() {
+                return e;
+            }
+            if Instant::now() >= until {
+                return lost();
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    };
+    let unless_unlisted = |e: Error| if (p.listed)() { e } else { lost() };
+    match s {
+        Status::Stalled if cfg!(windows) => match halted() {
+            Some(true) => Error::stalled(),
+            Some(false) => unclear(Error::new(
+                Code::System,
+                "the transfer failed on the bus; try it again",
+            )),
+            None => unclear(Error::new(
+                Code::System,
+                "the transfer failed, and the endpoint's status could not be read",
+            )),
+        },
+        Status::Stalled => unless_unlisted(Error::stalled()),
+        Status::Fault => unclear(transfer_error(TransferError::Fault)),
+        Status::Failed(e) => unless_unlisted(e),
+        Status::Cancelled => unless_unlisted(Error::new(
+            Code::System,
+            "the system cancelled the transfer; try it again",
+        )),
+        Status::Done | Status::Gone => Error::timed_out(out),
     }
 }
 

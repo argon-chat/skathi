@@ -119,8 +119,9 @@ std_fn!(fn usb_list(g, args) {
         let spawned = std::thread::Builder::new()
             .name("skathi-usb-list".into())
             .spawn(|| settle_all(tasks::guarded(WHAT, true, || listed(WHAT, sk_usb::list()))));
-        if spawned.is_err() {
-            settle_all(tasks::guarded(WHAT, false, || Ok(Vec::new())));
+        if let Err(e) = spawned {
+            let e = sk_usb::Error::new(sk_usb::Code::System, format!("starting the thread that lists the devices: {e}"));
+            settle_all(listed(WHAT, Err(e)));
         }
         Ok(promise)
     }))

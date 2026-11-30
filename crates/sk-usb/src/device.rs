@@ -31,6 +31,8 @@ const RELEASE_WAIT: Duration = Duration::from_secs(2);
 const CONTROL_MOST: Duration = Duration::from_secs(24 * 3600);
 /// How long reading a HID interface's report descriptor may take.
 const DESCRIPTOR_WAIT: Duration = Duration::from_secs(2);
+/// How long an aborted control transfer may hold back the next one.
+const ABANDONED_WAIT: Duration = Duration::from_secs(5);
 
 /// What a transfer is known by to [`Device::abort`], and how long it may take once it starts.
 #[derive(Clone, Copy, Debug)]
@@ -208,37 +210,21 @@ impl Shared {
         self.wake();
     }
 
-    /// A transfer that failed on its own: a stall and an unplug can look alike, so the system's
-    /// list says which it was.
-    fn failure(&self, s: Status, out: bool, halted: &dyn Fn() -> Option<bool>) -> Error {
-        let gone = match &s {
-            Status::Gone => true,
-            _ => !crate::list::present(self.id),
+    /// A transfer that failed on its own; see [`pipe::judge`].
+    fn failure(&self, s: Status, out: bool, interface: &nusb::Interface, addr: u8) -> Error {
+        let presence = pipe::Presence {
+            gone: &|| self.state() == State::Gone,
+            listed: &|| crate::list::present(self.id),
+            answers: &|| answers(interface),
+            lose: &|| self.lose(),
         };
-        if gone {
-            self.lose();
-            return Error::gone();
-        }
-        match s {
-            // WinUSB reports any failure on the bus as a stall; the endpoint's halt bit says.
-            Status::Stalled if cfg!(windows) => match halted() {
-                Some(true) => Error::stalled(),
-                Some(false) => {
-                    Error::new(Code::System, "the transfer failed on the bus; try it again")
-                }
-                None => Error::new(
-                    Code::System,
-                    "the transfer failed, and the endpoint's status could not be read",
-                ),
-            },
-            Status::Stalled => Error::stalled(),
-            Status::Failed(e) => e,
-            Status::Cancelled => Error::new(
-                Code::System,
-                "the system cancelled the transfer; try it again",
-            ),
-            Status::Done | Status::Gone => Error::timed_out(out),
-        }
+        pipe::judge(
+            s,
+            out,
+            &presence,
+            &|| halted(interface, addr),
+            pipe::FAULT_WAIT,
+        )
     }
 }
 
@@ -278,7 +264,7 @@ fn open_error(e: &nusb::Error, d: &DeviceInfo) -> Error {
     error
 }
 
-/// The serial number the open device reports.
+/// The serial number the open device reports, trimmed as [`crate::list`] trims it.
 fn serial_of(device: &nusb::Device) -> Option<String> {
     const WAIT: Duration = Duration::from_secs(1);
     const US_ENGLISH: u16 = 0x0409;
@@ -289,14 +275,33 @@ fn serial_of(device: &nusb::Device) -> Option<String> {
             .wait()
             .ok()
     };
-    read(US_ENGLISH).or_else(|| {
+    let serial = read(US_ENGLISH).or_else(|| {
         let language = device
             .get_string_descriptor_supported_languages(WAIT)
             .wait()
             .ok()?
             .next()?;
         read(language)
-    })
+    })?;
+    Some(serial.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Whether the device answers a standard GET_STATUS.
+fn answers(interface: &nusb::Interface) -> bool {
+    interface
+        .control_in(
+            ControlIn {
+                control_type: ControlType::Standard,
+                recipient: UsbRecipient::Device,
+                request: 0x00,
+                value: 0,
+                index: 0,
+                length: 2,
+            },
+            Duration::from_millis(200),
+        )
+        .wait()
+        .is_ok()
 }
 
 /// The halt bit of endpoint `addr`, from a standard GET_STATUS.
@@ -430,16 +435,16 @@ fn run(choose: Choose, gone: Box<dyn FnOnce() + Send>, done: Reply<Opened>) {
     }
     drop(device);
     drop(claim);
-    let (state, closers) = {
-        let mut inner = shared.lock();
-        inner.released = true;
-        (inner.state, std::mem::take(&mut inner.closers))
-    };
-    if state == State::Gone {
+    if shared.state() == State::Gone {
         gone();
     } else {
         drop(gone);
     }
+    let closers = {
+        let mut inner = shared.lock();
+        inner.released = true;
+        std::mem::take(&mut inner.closers)
+    };
     for done in closers {
         done(Ok(()));
     }
@@ -493,10 +498,20 @@ impl Host<'_> {
                 if inner.state != State::Open {
                     return;
                 }
-                inner.ops.pop_front()
+                let op = inner.ops.pop_front();
+                if let Some(id) = op.as_ref().and_then(Op::id) {
+                    inner.control = Some((id, false));
+                }
+                op
             };
             match op {
                 Some(op) => self.run(op),
+                None if watch.is_none() => {
+                    if !crate::list::present(self.shared.id) {
+                        self.shared.lose();
+                    }
+                    std::thread::park_timeout(Duration::from_millis(500));
+                }
                 None => std::thread::park_timeout(Duration::from_millis(500)),
             }
         }
@@ -541,8 +556,7 @@ impl Host<'_> {
                 call,
                 done,
             } => {
-                let a = Answer(Some(done));
-                a.send(self.control(setup, call, false, |i, timeout| {
+                self.control(setup, call, false, Answer(Some(done)), |i, timeout| {
                     i.control_in(
                         ControlIn {
                             control_type: control_type(setup.request_type),
@@ -554,7 +568,7 @@ impl Host<'_> {
                         },
                         timeout,
                     )
-                }));
+                });
             }
             Op::ControlOut {
                 setup,
@@ -562,8 +576,7 @@ impl Host<'_> {
                 call,
                 done,
             } => {
-                let a = Answer(Some(done));
-                a.send(self.control(setup, call, true, |i, timeout| {
+                self.control(setup, call, true, Answer(Some(done)), |i, timeout| {
                     i.control_out(
                         ControlOut {
                             control_type: control_type(setup.request_type),
@@ -575,7 +588,7 @@ impl Host<'_> {
                         },
                         timeout,
                     )
-                }));
+                });
             }
             Op::Reset { done } => {
                 let a = Answer(Some(done));
@@ -629,57 +642,49 @@ impl Host<'_> {
             ));
         }
         #[cfg(target_os = "linux")]
-        {
+        let disks = {
             if interface.is_hid()
                 && let Some(d) = crate::linux::report_descriptor(self.system, number)
                 && sk_hid::descriptor_blocked(&d)
             {
                 return Err(blocked_hid(number));
             }
-            if interface.protected().contains(&"mass-storage")
-                && let Some(why) = crate::linux::disk_in_use(self.system, number)
-            {
-                return Err(Error::new(
-                    Code::Busy,
-                    format!(
-                        "a disk of interface {number} cannot be taken from its driver: {why}; unmount and release it first"
-                    ),
-                ));
+            if interface.protected().contains(&"mass-storage") {
+                crate::linux::hold_disks(self.system, number).map_err(|why| {
+                    Error::new(
+                        Code::Busy,
+                        format!(
+                            "a disk of interface {number} cannot be taken from its driver: {why}; unmount and release it first"
+                        ),
+                    )
+                })?
+            } else {
+                Vec::new()
             }
-        }
+        };
         let claimed = if detach {
             self.device.detach_and_claim_interface(number).wait()
         } else {
             self.device.claim_interface(number).wait()
         };
+        #[cfg(target_os = "linux")]
+        drop(disks);
         let claimed = claimed.map_err(|e| claim_error(&e, number, driver.as_deref()))?;
         let detached = cfg!(target_os = "linux") && detach && driver.is_some();
-        if interface.is_hid() {
-            let len = interface
-                .alternate(claimed.get_alt_setting())
-                .and_then(|a| a.report_len)
-                .unwrap_or(4096);
-            let descriptor = claimed
-                .control_in(
-                    ControlIn {
-                        control_type: ControlType::Standard,
-                        recipient: UsbRecipient::Interface,
-                        request: 0x06,
-                        value: 0x2200,
-                        index: u16::from(number),
-                        length: len,
-                    },
-                    DESCRIPTOR_WAIT,
-                )
-                .wait();
-            if !descriptor.is_ok_and(|d| !sk_hid::descriptor_blocked(&d)) {
-                self.give_back(number, claimed, detached);
-                return Err(blocked_hid(number));
-            }
-        }
         let setting = claimed.get_alt_setting();
-        let workers = match interface.alternate(setting) {
-            Some(a) => self.workers(&claimed, a),
+        if interface.is_hid() && !hid_allowed(&claimed, number, interface.alternate(setting)) {
+            self.give_back(number, claimed, detached);
+            return Err(blocked_hid(number));
+        }
+        let workers = match interface
+            .alternate(setting)
+            .map(|a| self.workers(&claimed, a))
+        {
+            Some(Ok(w)) => w,
+            Some(Err(e)) => {
+                self.give_back(number, claimed, detached);
+                return Err(e);
+            }
             None => BTreeMap::new(),
         };
         self.shared.lock().claimed.insert(
@@ -716,7 +721,7 @@ impl Host<'_> {
         }
     }
 
-    fn workers(&self, interface: &nusb::Interface, a: &Alternate) -> BTreeMap<u8, Worker> {
+    fn workers(&self, interface: &nusb::Interface, a: &Alternate) -> Result<BTreeMap<u8, Worker>> {
         let mut out = BTreeMap::new();
         for e in &a.endpoints {
             let addr = e.address();
@@ -742,23 +747,32 @@ impl Host<'_> {
             let thread = std::thread::Builder::new()
                 .name("skathi-usb-endpoint".into())
                 .spawn(move || {
-                    let halted = || halted(&interface, addr);
                     pipe::serve(&theirs, &mut endpoint, &|s, out| {
-                        shared.failure(s, out, &halted)
+                        shared.failure(s, out, &interface, addr)
                     });
                 });
-            if let Ok(thread) = thread {
-                out.insert(
-                    addr,
-                    Worker {
-                        lane,
-                        kind: e.kind,
-                        thread,
-                    },
-                );
+            match thread {
+                Ok(thread) => {
+                    out.insert(
+                        addr,
+                        Worker {
+                            lane,
+                            kind: e.kind,
+                            thread,
+                        },
+                    );
+                }
+                Err(err) => {
+                    let e = Error::new(
+                        Code::System,
+                        format!("starting the thread of endpoint {addr:#04x}: {err}"),
+                    );
+                    Self::stop_workers(out, &e);
+                    return Err(e);
+                }
             }
         }
-        out
+        Ok(out)
     }
 
     fn stop_workers(workers: BTreeMap<u8, Worker>, e: &Error) {
@@ -806,22 +820,38 @@ impl Host<'_> {
             .map_err(|e| Error::usb(&e, "selecting the alternate setting"));
         if r.is_ok() {
             c.setting = setting;
+            if interface.is_hid() && !hid_allowed(&c.interface, number, Some(alternate)) {
+                self.give_back(number, c.interface, c.detached);
+                return Err(blocked_hid(number));
+            }
         }
         if let Some(a) = interface.alternate(c.setting) {
-            c.workers = self.workers(&c.interface, if r.is_ok() { alternate } else { a });
+            match self.workers(&c.interface, a) {
+                Ok(w) => c.workers = w,
+                Err(e) => {
+                    self.give_back(number, c.interface, c.detached);
+                    return Err(e);
+                }
+            }
         }
         self.shared.lock().claimed.insert(number, c);
         r
     }
 
-    fn control<T, F: MaybeFuture<Output = std::result::Result<T, TransferError>>>(
+    /// `serve` made the call the one under way as it took it off the queue, so an abort that came
+    /// since is seen here and nothing is sent.
+    fn control<
+        T: Send + 'static,
+        F: MaybeFuture<Output = std::result::Result<T, TransferError>>,
+    >(
         &self,
         setup: Setup,
         call: Call,
         out: bool,
+        answer: Answer<T>,
         send: impl FnOnce(&nusb::Interface, Duration) -> F,
-    ) -> Result<T> {
-        let interface = {
+    ) {
+        let via = {
             let mut inner = self.shared.lock();
             let held: Vec<Held> = inner
                 .claimed
@@ -831,25 +861,46 @@ impl Host<'_> {
                     endpoints: c.workers.keys().copied().collect(),
                 })
                 .collect();
-            let via = route(&setup, &held)?;
-            inner.control = Some((call.id, false));
-            inner.claimed[&via].interface.clone()
+            let via = if inner.state != State::Open {
+                Err(refusal(inner.state))
+            } else if inner.control.is_some_and(|(_, aborted)| aborted) {
+                Err(Error::cancelled())
+            } else {
+                route(&setup, &held).map(|via| inner.claimed[&via].interface.clone())
+            };
+            if via.is_err() {
+                inner.control = None;
+            }
+            via
         };
+        let interface = match via {
+            Ok(i) => i,
+            Err(e) => return answer.send(Err(e)),
+        };
+        let started = Instant::now();
         let timeout = call.timeout.unwrap_or(CONTROL_MOST);
-        let transfer = send(&interface, timeout);
-        let shared = self.shared.clone();
-        let r = park::wait(transfer.into_future(), None, move || {
-            let inner = shared.lock();
+        let mut transfer = std::pin::pin!(send(&interface, timeout).into_future());
+        let r = park::wait(transfer.as_mut(), None, || {
+            let inner = self.shared.lock();
             inner.state != State::Open || inner.control.is_some_and(|(_, aborted)| aborted)
         });
+        if r.is_none() && self.shared.state() == State::Open {
+            // nusb cannot cancel a control transfer: the next one waits for this one to end.
+            answer.send(Err(Error::cancelled()));
+            let until = (started + timeout).min(Instant::now() + ABANDONED_WAIT);
+            let _ = park::wait(transfer.as_mut(), Some(until), || {
+                self.shared.state() != State::Open
+            });
+            self.shared.lock().control = None;
+            return;
+        }
         let state = {
             let mut inner = self.shared.lock();
             inner.control = None;
             inner.state
         };
-        match r {
-            None if state != State::Open => Err(refusal(state)),
-            None => Err(Error::cancelled()),
+        answer.send(match r {
+            None => Err(refusal(state)),
             Some(Ok(v)) => Ok(v),
             Some(Err(TransferError::Cancelled)) => Err(Error::timed_out(out)),
             Some(Err(TransferError::Stall)) => {
@@ -863,17 +914,45 @@ impl Host<'_> {
                     Err(Error::gone())
                 }
             }
+            Some(Err(TransferError::Fault)) => {
+                Err(self.shared.failure(Status::Fault, out, &interface, 0))
+            }
             Some(Err(TransferError::Disconnected)) => {
                 self.shared.lose();
                 Err(Error::gone())
             }
-            Some(Err(e)) => {
-                Err(self
-                    .shared
-                    .failure(Status::Failed(pipe::transfer_error(e)), out, &|| None))
-            }
-        }
+            Some(Err(e)) => Err(self.shared.failure(
+                Status::Failed(pipe::transfer_error(e)),
+                out,
+                &interface,
+                0,
+            )),
+        });
     }
+}
+
+/// Whether the report descriptor of HID interface `number` reads whole, at the length its HID
+/// descriptor gives, and has no collection [`sk_hid::descriptor_blocked`] closes.
+fn hid_allowed(interface: &nusb::Interface, number: u8, a: Option<&Alternate>) -> bool {
+    let want = a.and_then(|a| a.report_len);
+    let Ok(d) = interface
+        .control_in(
+            ControlIn {
+                control_type: ControlType::Standard,
+                recipient: UsbRecipient::Interface,
+                request: 0x06,
+                value: 0x2200,
+                index: u16::from(number),
+                length: want.unwrap_or(4096),
+            },
+            DESCRIPTOR_WAIT,
+        )
+        .wait()
+    else {
+        return false;
+    };
+    let whole = want.is_none_or(|l| d.len() == usize::from(l));
+    whole && !d.is_empty() && !sk_hid::descriptor_blocked(&d)
 }
 
 fn blocked_hid(number: u8) -> Error {
