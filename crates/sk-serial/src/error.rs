@@ -1,6 +1,8 @@
 use std::fmt;
 use std::io;
 
+use crate::settings::Settings;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Code {
     /// No rule allows the port, it is not a serial port, or what opened is not what was checked.
@@ -46,6 +48,8 @@ pub struct Error {
     pub code: Code,
     pub os: Option<i32>,
     pub detail: String,
+    /// A failed `configure`: the settings the port has after it, when they could be read.
+    pub settings: Option<Settings>,
 }
 
 impl Error {
@@ -54,6 +58,7 @@ impl Error {
             code,
             os: None,
             detail: detail.into(),
+            settings: None,
         }
     }
 
@@ -62,7 +67,13 @@ impl Error {
             code: Code::System,
             os: e.raw_os_error(),
             detail: format!("{doing}: {e}"),
+            settings: None,
         }
+    }
+
+    pub(crate) fn with_settings(mut self, settings: Option<Settings>) -> Error {
+        self.settings = settings;
+        self
     }
 
     pub fn with_os(mut self, e: &io::Error) -> Error {

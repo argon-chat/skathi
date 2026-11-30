@@ -270,6 +270,23 @@ fn settings_reach_the_line() {
 }
 
 #[test]
+fn drains_on_a_driver_without_a_shift_register_call_answer() {
+    let p = pty();
+    let (port, _, _) = open_pty(&p).unwrap();
+    assert_eq!(
+        answer(|done| port.write(b"abc".to_vec(), None, done)),
+        Ok(())
+    );
+    let first = later(|done| port.drain(done));
+    let second = later(|done| port.drain(done));
+    assert_eq!(p.receive(3), b"abc");
+    let wait = Duration::from_secs(5);
+    assert_eq!(first.recv_timeout(wait).unwrap(), Ok(()));
+    assert_eq!(second.recv_timeout(wait).unwrap(), Ok(()));
+    assert_eq!(answer(|done| port.close(done)), Ok(()));
+}
+
+#[test]
 fn a_port_opens_once() {
     let p = pty();
     let (_port, _, _) = open_pty(&p).unwrap();

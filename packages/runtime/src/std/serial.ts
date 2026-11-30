@@ -34,7 +34,7 @@ export interface SerialReadOptions {
 }
 
 export interface SerialWriteOptions {
-  /** Rejects with `ETIMEDOUT` when the data has not gone out in time, counted from when the write starts; what was left is discarded. */
+  /** Rejects with `ETIMEDOUT` when the data has not gone out in time, counted from when the write starts; everything the driver still holds is discarded, earlier writes that had not left included. */
   timeout?: number | TimeSpan;
 }
 

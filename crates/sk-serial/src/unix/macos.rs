@@ -1,6 +1,6 @@
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use objc2_core_foundation::{CFDictionary, CFRetained, CFString};
 use objc2_io_kit::{
@@ -72,6 +72,11 @@ impl Waker {
     pub(super) fn fd(&self) -> RawFd {
         self.read.as_raw_fd()
     }
+
+    /// The end a write to wakes the port thread.
+    pub(super) fn notify_fd(&self) -> RawFd {
+        self.write.as_raw_fd()
+    }
 }
 
 fn wake_pipe_drain(fd: RawFd) {
@@ -128,9 +133,9 @@ pub(super) fn is_port(real: &str, _device: u64) -> Result<()> {
     ))
 }
 
-/// Nothing queued is all macOS tells: its drivers have no call for the shift register.
-pub(super) fn shifter_empty(_fd: RawFd) -> io::Result<bool> {
-    Ok(true)
+/// macOS drivers have no call for the shift register: `tcdrain` on a helper tells.
+pub(super) fn shifter_empty(_fd: RawFd) -> io::Result<Option<bool>> {
+    Ok(None)
 }
 
 /// `select` takes descriptors below FD_SETSIZE only.
@@ -148,14 +153,17 @@ pub(super) fn fits(fd: RawFd) -> Result<()> {
 /// `select` reports an unplugged device only to a read.
 const PROBE: Duration = Duration::from_secs(1);
 
+/// `next_probe` is when the next probe is due, kept across calls so wakes cannot put it off.
 pub(super) fn wait(
     fd: RawFd,
     wake: RawFd,
     read: bool,
     write: bool,
     timeout: Option<Duration>,
+    next_probe: &mut Instant,
 ) -> io::Result<Seen> {
-    let t = timeout.map_or(PROBE, |t| t.min(PROBE));
+    let to_probe = next_probe.saturating_duration_since(Instant::now());
+    let t = timeout.map_or(to_probe, |t| t.min(to_probe));
     // SAFETY: fd_set is plain data, and every descriptor is below FD_SETSIZE (`fits`).
     unsafe {
         let mut reads: libc::fd_set = std::mem::zeroed();
@@ -197,9 +205,11 @@ pub(super) fn wait(
             writable: write && libc::FD_ISSET(fd, &writes),
             hangup: false,
         };
-        if n == 0 && !read {
+        let now = Instant::now();
+        if now >= *next_probe {
+            *next_probe = now + PROBE;
             let mut bits: libc::c_int = 0;
-            if libc::ioctl(fd, TIOCMGET, &mut bits as *mut libc::c_int) < 0 {
+            if !read && libc::ioctl(fd, TIOCMGET, &mut bits as *mut libc::c_int) < 0 {
                 seen.hangup = super::is_gone(&io::Error::last_os_error());
             }
         }

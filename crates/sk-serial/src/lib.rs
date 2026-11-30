@@ -20,7 +20,9 @@ compile_error!("sk-serial supports Linux, macOS and Windows");
 
 pub use error::{Code, Error, Result};
 pub use port::{open, Allow, Config, Opened, Port, Reply};
-pub use settings::{Buffers, Field, Flow, Lines, Parity, ReadOptions, Settings, Signals};
+pub use settings::{
+    Buffers, Field, Flow, Lines, Parity, ReadOptions, Settings, SettingsPatch, Signals,
+};
 
 /// A port found by [`open`] and handed to its `allow` before anything opens it.
 #[derive(Clone, Debug, PartialEq, Eq)]

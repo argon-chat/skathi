@@ -1,7 +1,7 @@
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{cvt, Seen};
 use crate::settings::{Flow, Parity, Settings};
@@ -31,6 +31,11 @@ impl Waker {
     }
 
     pub(super) fn fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+
+    /// The descriptor a write to wakes the port thread.
+    pub(super) fn notify_fd(&self) -> RawFd {
         self.0.as_raw_fd()
     }
 }
@@ -69,13 +74,14 @@ pub(super) fn fits(_fd: RawFd) -> Result<()> {
 /// <linux/serial.h>; libc has it for few targets.
 const TIOCSER_TEMT: libc::c_int = 1;
 
-/// Whether the last byte has left the shift register; a driver that cannot tell counts as done.
-pub(super) fn shifter_empty(fd: RawFd) -> io::Result<bool> {
+/// Whether the last byte has left the shift register; `None` from a driver that cannot tell
+/// (CP210x, most USB adapters, ptys).
+pub(super) fn shifter_empty(fd: RawFd) -> io::Result<Option<bool>> {
     let mut lsr: libc::c_int = 0;
     // SAFETY: TIOCSERGETLSR writes an int.
     match cvt(unsafe { libc::ioctl(fd, libc::TIOCSERGETLSR, &mut lsr as *mut libc::c_int) }) {
-        Ok(_) => Ok(lsr & TIOCSER_TEMT != 0),
-        Err(e) if super::is_unsupported(&e) => Ok(true),
+        Ok(_) => Ok(Some(lsr & TIOCSER_TEMT != 0)),
+        Err(e) if super::is_unsupported(&e) => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -96,6 +102,7 @@ pub(super) fn wait(
     read: bool,
     write: bool,
     timeout: Option<Duration>,
+    _next_probe: &mut Instant,
 ) -> io::Result<Seen> {
     let mut events = 0;
     if read {

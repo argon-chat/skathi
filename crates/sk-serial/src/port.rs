@@ -7,7 +7,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use crate::settings::{Buffers, Field, Lines, ReadOptions, Settings, Signals};
+use crate::settings::{Buffers, Field, Lines, ReadOptions, Settings, SettingsPatch, Signals};
 use crate::sys::{self, Waker};
 use crate::{Code, Error, Result, Target};
 
@@ -66,7 +66,7 @@ enum Op {
     },
     AbortWrite(u64),
     Drain(Reply<()>),
-    Configure(Settings, Reply<Settings>),
+    Configure(SettingsPatch, Reply<Settings>),
     Lines(Lines, Reply<()>),
     Signals(Reply<Signals>),
     Flush(Buffers, Reply<()>),
@@ -311,9 +311,10 @@ impl Port {
         self.submit(Op::Drain(done));
     }
 
-    /// Applies `settings` once the writes before it have left; answers what the driver took.
-    pub fn configure(&self, settings: Settings, done: Reply<Settings>) {
-        self.submit(Op::Configure(settings, done));
+    /// Applies `patch` to the settings the port has once the writes before it have left;
+    /// answers what the driver took.
+    pub fn configure(&self, patch: impl Into<SettingsPatch>, done: Reply<Settings>) {
+        self.submit(Op::Configure(patch.into(), done));
     }
 
     pub fn set_lines(&self, lines: Lines, done: Reply<()>) {
@@ -382,7 +383,8 @@ fn refuse_with(op: Op, e: fn() -> Error) {
     }
 }
 
-/// Applies `want`, or names the setting the driver refused and puts `before` back.
+/// Applies `want`, or names the setting the driver refused and puts `before` back. The error
+/// carries the settings the port has after it, read back when `before` did not go back.
 pub(crate) fn configure(
     device: &mut dyn Device,
     before: &Settings,
@@ -400,16 +402,30 @@ pub(crate) fn configure(
         .into_iter()
         .filter(|f| before.with(*f, want) != *before)
         .find(|f| device.apply(&before.with(*f, want)).is_err());
-    let _ = device.apply(before);
+    let (now, restored) = match device.apply(before) {
+        Ok(s) => (Some(s), true),
+        Err(e) if device.is_gone(&e) => return Err(Error::gone()),
+        Err(_) => match device.current() {
+            Ok(s) => (Some(s), false),
+            Err(e) if device.is_gone(&e) => return Err(Error::gone()),
+            Err(_) => (None, false),
+        },
+    };
     let what = match refused {
         Some(f) => format!("{} {}", f.name(), value(f, want)),
         None => "these settings together".to_string(),
     };
+    let kept = if restored {
+        ""
+    } else {
+        "; the settings before it could not all be put back"
+    };
     Err(Error::new(
         Code::NotSupported,
-        format!("the driver does not take {what} ({e})"),
+        format!("the driver does not take {what} ({e}){kept}"),
     )
-    .with_os(&e))
+    .with_os(&e)
+    .with_settings(now))
 }
 
 fn value(field: Field, s: &Settings) -> String {
@@ -473,7 +489,7 @@ enum Job {
         flying: bool,
     },
     Drain(Reply<()>),
-    Configure(Settings, Reply<Settings>),
+    Configure(SettingsPatch, Reply<Settings>),
 }
 
 enum End {
@@ -771,18 +787,22 @@ impl<D: Device> Worker<D> {
                             self.writing = Some(job);
                             return Err(());
                         }
-                        Err(e) => Err(e),
+                        Err(e) => Err(Error::system(&e, "waiting for the output to leave")),
                     };
-                    match job {
-                        Job::Drain(done) => done(
-                            drained
-                                .map_err(|e| Error::system(&e, "waiting for the output to leave")),
-                        ),
-                        Job::Configure(want, done) => {
+                    match (job, drained) {
+                        (Job::Drain(done), r) => done(r),
+                        (Job::Configure(_, done), Err(e)) => done(Err(e)),
+                        (Job::Configure(patch, done), Ok(())) => {
                             let before = self.settings;
+                            let want = patch.apply_to(&before);
                             let applied = configure(&mut self.device, &before, &want);
-                            if let Ok(s) = &applied {
-                                self.settings = *s;
+                            match &applied {
+                                Ok(s) => self.settings = *s,
+                                Err(e) => {
+                                    if let Some(s) = e.settings {
+                                        self.settings = s;
+                                    }
+                                }
                             }
                             let lost = matches!(&applied, Err(e) if e.code == Code::Gone);
                             done(applied);
@@ -790,7 +810,7 @@ impl<D: Device> Worker<D> {
                                 return Err(());
                             }
                         }
-                        Job::Data { .. } => unreachable!("matched above"),
+                        (Job::Data { .. }, _) => unreachable!("matched above"),
                     }
                 }
             }

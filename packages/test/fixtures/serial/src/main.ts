@@ -23,7 +23,7 @@ async function line(port: SerialPort): Promise<string> {
 }
 
 async function info(port: SerialPort): Promise<Record<string, unknown>> {
-  await new Promise((r) => setTimeout(r, 50));
+  await new Promise<void>((r) => setTimeout(r, 50));
   await port.write("info\n");
   return JSON.parse(await line(port)) as Record<string, unknown>;
 }
@@ -79,12 +79,12 @@ async function run(path: string) {
   await port.write("unplug 2500\n");
   await line(port);
   const lost = await code(() => port.read(1));
-  await new Promise((r) => setTimeout(r, 200));
+  await new Promise<void>((r) => setTimeout(r, 200));
   const after = await code(() => port.write("x"));
   await port.close();
 
   let back = "";
-  for (const end = Date.now() + 15000; Date.now() < end; await new Promise((r) => setTimeout(r, 200))) {
+  for (const end = Date.now() + 15000; Date.now() < end; await new Promise<void>((r) => setTimeout(r, 200))) {
     back = await code(async () => {
       await using again = await serial.open(path, { baudRate: 115200 });
       await info(again);

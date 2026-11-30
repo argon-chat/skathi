@@ -315,9 +315,9 @@ impl Io {
         Some(Ok(n as usize))
     }
 
-    /// Cancels the call in flight and waits a while for it; the bytes it moved. A driver that
-    /// does not let go in time keeps the buffer, OVERLAPPED and event, which are leaked to it.
-    fn cancel(&mut self, file: HANDLE) -> usize {
+    /// Cancels the call in flight and waits a while for it; the bytes it moved. A call the
+    /// driver does not end in time goes to `retired` with its buffer, OVERLAPPED and event.
+    fn cancel(&mut self, file: HANDLE, retired: &mut Vec<Retired>) -> usize {
         if self.flight != Flight::Flying {
             return 0;
         }
@@ -332,18 +332,49 @@ impl Io {
         if reaped {
             return self.overlapped.InternalHigh;
         }
-        // SAFETY: an all-zero OVERLAPPED is valid.
-        let stuck = std::mem::replace(
-            &mut self.overlapped,
-            Box::new(unsafe { std::mem::zeroed() }),
-        );
-        std::mem::forget(stuck);
-        std::mem::forget(std::mem::take(&mut self.buf));
         // Without a new event the old one serves on: a late signal only wakes the thread once.
-        if let Ok(fresh) = event(true) {
-            self.event = fresh;
-        }
+        let event = match event(true) {
+            Ok(fresh) => Some(std::mem::replace(&mut self.event, fresh)),
+            Err(_) => None,
+        };
+        retired.push(Retired {
+            // SAFETY: an all-zero OVERLAPPED is valid.
+            overlapped: std::mem::replace(
+                &mut self.overlapped,
+                Box::new(unsafe { std::mem::zeroed() }),
+            ),
+            _buf: std::mem::take(&mut self.buf),
+            event,
+        });
         0
+    }
+}
+
+/// A cancelled call the driver had not ended: what it may still write to stays alive until it
+/// has, or is leaked if the port closes first.
+struct Retired {
+    overlapped: Box<OVERLAPPED>,
+    _buf: Vec<u8>,
+    event: Option<HANDLE>,
+}
+
+impl Retired {
+    fn ended(&self, file: HANDLE) -> bool {
+        let mut n = 0u32;
+        // SAFETY: the OVERLAPPED the call was made with, still alive; no wait.
+        unsafe {
+            GetOverlappedResult(file, &*self.overlapped, &mut n, 0) != 0
+                || GetLastError() != ERROR_IO_INCOMPLETE
+        }
+    }
+}
+
+impl Drop for Retired {
+    fn drop(&mut self) {
+        if let Some(event) = self.event {
+            // SAFETY: owned here, and the call that used it has ended.
+            unsafe { CloseHandle(event) };
+        }
     }
 }
 
@@ -367,17 +398,30 @@ pub(crate) struct Serial {
     write: Io,
     dtr: bool,
     rts: bool,
+    retired: Vec<Retired>,
 }
 
 // SAFETY: the handles and buffers belong to the port's thread, which is the only one using them.
 unsafe impl Send for Serial {}
 
+impl Serial {
+    /// Frees the cancelled calls the driver has ended since.
+    fn reap(&mut self) {
+        let file = self.file;
+        self.retired.retain(|r| !r.ended(file));
+    }
+}
+
 impl Drop for Serial {
     fn drop(&mut self) {
-        self.read.cancel(self.file);
-        self.write.cancel(self.file);
+        self.read.cancel(self.file, &mut self.retired);
+        self.write.cancel(self.file, &mut self.retired);
+        self.reap();
+        for still in self.retired.drain(..) {
+            std::mem::forget(still);
+        }
         self.notice = None;
-        // SAFETY: owned here; nothing is in flight any more.
+        // SAFETY: owned here; what is still in flight was leaked to the driver above.
         unsafe { CloseHandle(self.file) };
     }
 }
@@ -418,6 +462,7 @@ pub(crate) fn open(target: &Target, waker: &Waker, config: &Config) -> Result<Se
         write,
         dtr: config.data_terminal_ready,
         rts: config.request_to_send,
+        retired: Vec::new(),
     };
     // SAFETY: COMMPROP is plain data the call fills.
     let mut prop: COMMPROP = unsafe { std::mem::zeroed() };
@@ -666,6 +711,9 @@ impl Device for Serial {
 
     fn wait(&mut self, timeout: Option<Duration>) -> Ready {
         let mut ready = Ready::default();
+        if !self.retired.is_empty() {
+            self.reap();
+        }
         let gone = |s: &Serial| s.notice.as_ref().is_some_and(Notice::gone);
         if gone(self) {
             ready.gone = true;
@@ -713,12 +761,15 @@ impl Device for Serial {
     }
 
     fn cancel_read(&mut self) -> Vec<u8> {
-        let n = self.read.cancel(self.file).min(self.read.buf.len());
+        let n = self
+            .read
+            .cancel(self.file, &mut self.retired)
+            .min(self.read.buf.len());
         self.read.buf[..n].to_vec()
     }
 
     fn cancel_write(&mut self) -> usize {
-        self.write.cancel(self.file)
+        self.write.cancel(self.file, &mut self.retired)
     }
 
     fn is_gone(&self, e: &io::Error) -> bool {

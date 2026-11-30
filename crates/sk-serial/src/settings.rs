@@ -104,6 +104,40 @@ impl Settings {
     }
 }
 
+/// The settings a `configure` changes; `None` keeps what the port has when the call runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SettingsPatch {
+    pub baud_rate: Option<u32>,
+    pub data_bits: Option<u8>,
+    pub parity: Option<Parity>,
+    pub stop_bits: Option<u8>,
+    pub flow: Option<Flow>,
+}
+
+impl SettingsPatch {
+    pub fn apply_to(&self, s: &Settings) -> Settings {
+        Settings {
+            baud_rate: self.baud_rate.unwrap_or(s.baud_rate),
+            data_bits: self.data_bits.unwrap_or(s.data_bits),
+            parity: self.parity.unwrap_or(s.parity),
+            stop_bits: self.stop_bits.unwrap_or(s.stop_bits),
+            flow: self.flow.unwrap_or(s.flow),
+        }
+    }
+}
+
+impl From<Settings> for SettingsPatch {
+    fn from(s: Settings) -> SettingsPatch {
+        SettingsPatch {
+            baud_rate: Some(s.baud_rate),
+            data_bits: Some(s.data_bits),
+            parity: Some(s.parity),
+            stop_bits: Some(s.stop_bits),
+            flow: Some(s.flow),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Signals {
     pub clear_to_send: bool,

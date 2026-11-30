@@ -18,6 +18,10 @@ struct LineState {
     gone: bool,
     settings: Option<Settings>,
     refuse_baud: Option<u32>,
+    /// A refused baud rate half-applies the parity and leaves the driver refusing every apply.
+    breaks_on_refusal: bool,
+    broken: bool,
+    drain_fails: bool,
     output_flushes: usize,
     panic: bool,
 }
@@ -56,8 +60,20 @@ impl Device for Mock {
 
     fn apply(&mut self, s: &Settings) -> io::Result<Settings> {
         let mut line = self.line.state();
+        let refused = || Err(io::Error::from(io::ErrorKind::InvalidInput));
+        if line.broken {
+            return refused();
+        }
         if line.refuse_baud == Some(s.baud_rate) {
-            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+            if line.breaks_on_refusal {
+                let now = line.settings.unwrap_or(Settings::new(9600));
+                line.settings = Some(Settings {
+                    parity: s.parity,
+                    ..now
+                });
+                line.broken = true;
+            }
+            return refused();
         }
         line.settings = Some(*s);
         Ok(*s)
@@ -87,6 +103,9 @@ impl Device for Mock {
     }
 
     fn drained(&mut self) -> io::Result<bool> {
+        if self.line.state().drain_fails {
+            return Err(io::Error::from(io::ErrorKind::Other));
+        }
         Ok(true)
     }
 
@@ -465,6 +484,84 @@ fn a_port_reopens_while_its_close_is_still_under_way() {
     assert_eq!(busy.map_err(|e| e.code), Err(Code::Busy));
     port.close(Box::new(|_| {}));
     open_as(&line, target).expect("the closing port lets go of the device");
+}
+
+#[test]
+fn configures_made_at_once_each_change_only_their_own_settings() {
+    let line = Line::default();
+    line.state().refuse_baud = Some(12_345);
+    let (port, _) = open_line(&line);
+    let patch = |f: fn(&mut SettingsPatch)| {
+        let mut p = SettingsPatch::default();
+        f(&mut p);
+        p
+    };
+    let baud = later(|done| port.configure(patch(|p| p.baud_rate = Some(57_600)), done));
+    let parity = later(|done| port.configure(patch(|p| p.parity = Some(Parity::Even)), done));
+    let wait = Duration::from_secs(5);
+    assert_eq!(
+        baud.recv_timeout(wait).unwrap().map(|s| s.baud_rate),
+        Ok(57_600)
+    );
+    let both = Settings {
+        parity: Parity::Even,
+        ..Settings::new(57_600)
+    };
+    assert_eq!(parity.recv_timeout(wait).unwrap(), Ok(both));
+
+    let refused = later(|done| port.configure(patch(|p| p.baud_rate = Some(12_345)), done));
+    let flow = later(|done| port.configure(patch(|p| p.flow = Some(Flow::Hardware)), done));
+    let e = refused.recv_timeout(wait).unwrap().unwrap_err();
+    assert_eq!(e.code, Code::NotSupported);
+    assert_eq!(
+        flow.recv_timeout(wait).unwrap(),
+        Ok(Settings {
+            flow: Flow::Hardware,
+            ..both
+        })
+    );
+}
+
+#[test]
+fn a_refusal_that_cannot_be_undone_answers_what_the_port_has() {
+    let line = Line::default();
+    line.state().refuse_baud = Some(12_345);
+    line.state().breaks_on_refusal = true;
+    let (port, _) = open_line(&line);
+    let want = Settings {
+        parity: Parity::Odd,
+        ..Settings::new(12_345)
+    };
+    let e = answer(|done| port.configure(want, done)).unwrap_err();
+    assert_eq!(e.code, Code::NotSupported);
+    assert!(e.detail.contains("baudRate 12345"), "{}", e.detail);
+    let there = Settings {
+        parity: Parity::Odd,
+        ..Settings::new(115_200)
+    };
+    assert_eq!(e.settings, Some(there));
+    line.state().broken = false;
+    let stop = SettingsPatch {
+        stop_bits: Some(2),
+        ..Default::default()
+    };
+    assert_eq!(
+        answer(|done| port.configure(stop, done)),
+        Ok(Settings {
+            stop_bits: 2,
+            ..there
+        })
+    );
+}
+
+#[test]
+fn a_drain_that_fails_fails_the_configure_and_changes_nothing() {
+    let line = Line::default();
+    let (port, _) = open_line(&line);
+    line.state().drain_fails = true;
+    let e = answer(|done| port.configure(Settings::new(9600), done)).unwrap_err();
+    assert_eq!(e.code, Code::System);
+    assert_eq!(line.state().settings, Some(Settings::new(115_200)));
 }
 
 #[test]

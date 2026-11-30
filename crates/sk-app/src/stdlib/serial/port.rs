@@ -14,7 +14,8 @@ use sk_runtime::redjs::glue;
 use sk_runtime::redjs::webapi::events;
 use sk_runtime::redjs::webapi::util::*;
 use sk_serial::{
-    Buffers, Code, Config, Flow, Lines, Parity, ReadOptions, Reply, Settings, Signals, Target,
+    Buffers, Code, Config, Flow, Lines, Parity, ReadOptions, Reply, Settings, SettingsPatch,
+    Signals, Target,
 };
 
 use super::rules::Rules;
@@ -225,12 +226,19 @@ unsafe fn call<R: Send + 'static>(
         refresh(g, this, st);
         let path = st.live.path.clone();
         promise_of(g, move |g, r| {
+            let mut now = None;
             let outcome = match r {
                 Ok(v) => made(g, answer(g, this, v)),
-                Err(e) => Err(failure(what, &path, &e).to_js(g)),
+                Err(e) => {
+                    now = e.settings;
+                    Err(failure(what, &path, &e).to_js(g))
+                }
             };
             // `this` stayed protected while the call waited.
             if let Ok(st) = port_state(g, this) {
+                if let Some(s) = now {
+                    st.settings = s;
+                }
                 st.pending -= 1;
                 refresh(g, this, st);
             }
@@ -311,22 +319,18 @@ unsafe fn small(g: *mut c_void, bag: u64, name: &str, what: &str) -> Result<Opti
     }
 }
 
-/// `base` with what the bag sets; what no port can do is refused on the port's thread.
-unsafe fn settings_from(
-    g: *mut c_void,
-    bag: u64,
-    mut s: Settings,
-    what: &str,
-) -> Result<Settings, Bad> {
+/// What the bag sets; what no port can do is refused on the port's thread.
+unsafe fn patch_from(g: *mut c_void, bag: u64, what: &str) -> Result<SettingsPatch, Bad> {
     unsafe {
-        if let Some(n) = small(g, bag, "baudRate", what)? {
-            s.baud_rate = n;
-        }
+        let mut s = SettingsPatch {
+            baud_rate: small(g, bag, "baudRate", what)?,
+            ..Default::default()
+        };
         if let Some(n) = small(g, bag, "dataBits", what)? {
-            s.data_bits = u8::try_from(n).unwrap_or(0);
+            s.data_bits = Some(u8::try_from(n).unwrap_or(0));
         }
         if let Some(n) = small(g, bag, "stopBits", what)? {
-            s.stop_bits = u8::try_from(n).unwrap_or(0);
+            s.stop_bits = Some(u8::try_from(n).unwrap_or(0));
         }
         let parity = support::choice(
             g,
@@ -344,7 +348,7 @@ unsafe fn settings_from(
         ]
         .get(parity)
         {
-            s.parity = *p;
+            s.parity = Some(*p);
         }
         let flow = support::choice(
             g,
@@ -354,7 +358,7 @@ unsafe fn settings_from(
             &format!("{what}: flowControl"),
         )?;
         if let Some(f) = [Flow::None, Flow::Hardware, Flow::Software].get(flow) {
-            s.flow = *f;
+            s.flow = Some(*f);
         }
         Ok(s)
     }
@@ -502,7 +506,7 @@ std_fn!(fn port_configure(g, args) {
     let st = port_state(g, this)?;
     let bag = args.arg(0).0;
     Ok(tasks::promised(g, || {
-        let want = settings_from(g, bag, st.settings, what)?;
+        let want = patch_from(g, bag, what)?;
         let (promise, reply) = call(g, this, st, what, |g, this, applied: Settings| unsafe {
             if let Ok(st) = port_state(g, this) {
                 st.settings = applied;
@@ -661,8 +665,7 @@ std_fn!(fn sink_write(g, args) {
         }
         let path = live.path.clone();
         let (promise, reply) = promise_of(g, move |g, r| match r {
-            // Written before `close()`, which discards what has not gone out.
-            Ok(()) | Err(sk_serial::Error { code: Code::Closed, .. }) => Ok(UNDEF),
+            Ok(()) => Ok(UNDEF),
             Err(e) => Err(unsafe { failure(what, &path, &e).to_js(g) }),
         });
         st.writing = Some(live.port.write_with_id(data, None, reply));
@@ -775,7 +778,7 @@ std_fn!(fn serial_open(g, args) {
         if !is_cell(bag) || opt(g, bag, "baudRate")? == UNDEF {
             return Err(Failure::argument("TypeError", format!("{what}: options.baudRate is required")).into());
         }
-        let settings = settings_from(g, bag, Settings::new(0), what)?;
+        let settings = patch_from(g, bag, what)?.apply_to(&Settings::new(0));
         let config = Config {
             settings,
             data_terminal_ready: line(g, bag, "dataTerminalReady")?.unwrap_or(true),

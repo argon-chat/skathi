@@ -4,7 +4,9 @@ use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::port::{Config, Device, Ready};
 use crate::settings::{Buffers, Lines, Settings, Signals};
@@ -87,18 +89,39 @@ pub(crate) fn locate(given: &str) -> Result<Target> {
 pub(crate) struct Serial {
     fd: OwnedFd,
     wake: RawFd,
+    notify: RawFd,
     read_max: Option<usize>,
     out: Vec<u8>,
     writing: bool,
     /// macOS: a speed only IOSSIOSPEED sets, which tcgetattr does not report.
     custom_baud: Option<u32>,
+    /// A `tcdrain` on a helper thread, set once it returned.
+    drainer: Option<Arc<AtomicBool>>,
+    next_probe: Instant,
 }
 
 impl Drop for Serial {
     fn drop(&mut self) {
         // SAFETY: the descriptor is open until `fd` drops after this.
-        unsafe { libc::ioctl(self.fd.as_raw_fd(), os::TIOCNXCL) };
+        unsafe {
+            if self
+                .drainer
+                .as_ref()
+                .is_some_and(|d| !d.load(Ordering::Acquire))
+            {
+                // Lets the helper's tcdrain return; until it does, its duplicate keeps the
+                // device open, which a reopen only meets in that short moment.
+                libc::tcflush(self.fd.as_raw_fd(), libc::TCOFLUSH);
+            }
+            libc::ioctl(self.fd.as_raw_fd(), os::TIOCNXCL);
+        }
     }
+}
+
+fn duplicate(fd: RawFd) -> io::Result<OwnedFd> {
+    // SAFETY: fcntl makes a new descriptor, owned by what it returns.
+    let new = cvt(unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) })?;
+    Ok(unsafe { OwnedFd::from_raw_fd(new) })
 }
 
 /// Opens the real path of `target` without following a link, and checks by device number that
@@ -164,16 +187,51 @@ pub(crate) fn open(target: &Target, waker: &Waker, _config: &Config) -> Result<S
     Ok(Serial {
         fd,
         wake: waker.fd(),
+        notify: waker.notify_fd(),
         read_max: None,
         out: Vec::new(),
         writing: false,
         custom_baud: None,
+        drainer: None,
+        next_probe: Instant::now(),
     })
 }
 
 impl Serial {
     fn raw(&self) -> RawFd {
         self.fd.as_raw_fd()
+    }
+
+    /// For a driver that cannot tell whether its last byte left: `tcdrain`, which blocks, runs
+    /// on a helper that wakes the port thread; one at a time, and drains wait for the same one.
+    fn drained_on_helper(&mut self) -> io::Result<bool> {
+        if let Some(done) = &self.drainer {
+            if !done.load(Ordering::Acquire) {
+                return Ok(false);
+            }
+            self.drainer = None;
+            return Ok(true);
+        }
+        let fd = duplicate(self.raw())?;
+        let wake = duplicate(self.notify)?;
+        let done = Arc::new(AtomicBool::new(false));
+        let told = done.clone();
+        std::thread::Builder::new()
+            .name("skathi-serial-drain".into())
+            .spawn(move || {
+                // SAFETY: plain calls on descriptors this thread owns.
+                unsafe {
+                    while libc::tcdrain(fd.as_raw_fd()) < 0
+                        && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+                    {
+                    }
+                    told.store(true, Ordering::Release);
+                    let one = 1u64;
+                    libc::write(wake.as_raw_fd(), (&one as *const u64).cast(), 8);
+                }
+            })?;
+        self.drainer = Some(done);
+        Ok(false)
     }
 
     fn modem(&self, request: os::Request, bits: libc::c_int) -> io::Result<()> {
@@ -268,7 +326,10 @@ impl Device for Serial {
         if n > 0 {
             return Ok(false);
         }
-        os::shifter_empty(self.raw())
+        match os::shifter_empty(self.raw())? {
+            Some(empty) => Ok(empty),
+            None => self.drained_on_helper(),
+        }
     }
 
     fn begin_read(&mut self, max: usize) -> io::Result<()> {
@@ -291,6 +352,7 @@ impl Device for Serial {
             self.read_max.is_some(),
             self.writing,
             timeout,
+            &mut self.next_probe,
         ) {
             Ok(seen) => seen,
             Err(e) => {
