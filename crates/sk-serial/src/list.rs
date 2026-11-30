@@ -160,13 +160,31 @@ pub fn watch(on: impl Fn(Vec<PortInfo>) + Send + 'static) -> io::Result<Watch> {
     Ok(Watch { stop })
 }
 
+/// A list that failed is tried again this much later for each failure in a row, at most five
+/// times as much.
+const RETRY: Duration = Duration::from_millis(250);
+const TRIES: u32 = 5;
+
+fn failed(tries: &mut u32) -> Option<Instant> {
+    *tries = (*tries + 1).min(TRIES);
+    Some(Instant::now() + RETRY * *tries)
+}
+
 fn run(
     mut source: impl Source,
     stop: &Stop,
     list: impl Fn() -> io::Result<Vec<PortInfo>>,
     on: impl Fn(Vec<PortInfo>),
 ) {
-    let mut known = list().unwrap_or_default();
+    let mut tries = 0u32;
+    let mut retry: Option<Instant> = None;
+    let mut known = match list() {
+        Ok(ports) => ports,
+        Err(_) => {
+            retry = failed(&mut tries);
+            Vec::new()
+        }
+    };
     on(known.clone());
     // The first notice not yet listed, and the time of the last one.
     let mut pending: Option<Instant> = None;
@@ -178,7 +196,7 @@ fn run(
             .zip(last)
             .map(|(p, l)| (l + DEBOUNCE).min(p + DEBOUNCE_MAX));
         let later = last.filter(|_| late).map(|l| l + LATE);
-        let due = soon.into_iter().chain(later).min();
+        let due = soon.into_iter().chain(later).chain(retry).min();
         match source.wait(due.map(|d| d.saturating_duration_since(now))) {
             Woke::Stop => return,
             Woke::Changed => {
@@ -197,14 +215,21 @@ fn run(
             .zip(last)
             .is_some_and(|(p, l)| (l + DEBOUNCE).min(p + DEBOUNCE_MAX) <= now);
         let late_due = late && last.is_some_and(|l| l + LATE <= now);
-        if !soon_due && !late_due {
+        let retry_due = retry.is_some_and(|r| r <= now);
+        if !soon_due && !late_due && !retry_due {
             continue;
         }
         pending = None;
         if late_due {
             late = false;
         }
-        let Ok(ports) = list() else { continue };
+        retry = None;
+        let Ok(ports) = list() else {
+            // What was known stays known until a list succeeds.
+            retry = failed(&mut tries);
+            continue;
+        };
+        tries = 0;
         if stop.is_set() {
             return;
         }
@@ -307,5 +332,33 @@ mod tests {
         });
         assert_eq!(*seen.lock().unwrap(), [vec![], vec![port("/dev/ttyACM0")]]);
         assert_eq!(*calls.lock().unwrap(), 2);
+    }
+
+    #[test]
+    fn a_port_removed_while_a_list_fails_is_reported_by_the_retry() {
+        let lists = Mutex::new(vec![
+            Ok(vec![port("/dev/ttyACM0")]),
+            Err(io::Error::other("busy")),
+            Ok(vec![]),
+        ]);
+        let next = || {
+            let mut l = lists.lock().unwrap();
+            if l.len() > 1 {
+                l.remove(0)
+            } else {
+                Ok(vec![])
+            }
+        };
+        let seen = Mutex::new(Vec::new());
+        let stop = Stop {
+            stopped: AtomicBool::new(false),
+            waker: Waker::new().unwrap(),
+        };
+        use Woke::{Changed, Quiet};
+        let script = vec![Changed, Quiet, Quiet, Quiet, Quiet, Quiet, Quiet];
+        run(Script(script), &stop, next, |l| {
+            seen.lock().unwrap().push(l.len())
+        });
+        assert_eq!(*seen.lock().unwrap(), [1, 0]);
     }
 }

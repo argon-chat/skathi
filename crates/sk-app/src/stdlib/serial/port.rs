@@ -478,7 +478,7 @@ unsafe fn locked(g: *mut c_void, this: u64, slot: &'static str, owner: &'static 
 std_fn!(fn port_read(g, args) {
     let what = "port.read";
     let this = args.this().0;
-    let st = port_state(g, this)?;
+    port_state(g, this)?;
     let (n, bag) = (args.arg(0).0, args.arg(1).0);
     Ok(tasks::promised(g, || {
         let max = support::count(g, n, &format!("{what}: maxBytes"))?;
@@ -491,7 +491,7 @@ std_fn!(fn port_read(g, args) {
             exact: tasks::flag(g, bag, "exact")?,
         };
         if locked(g, this, "readable", "readableSource") {
-            return Err(locked_failure(what, &st.live.path, "readable").into());
+            return Err(locked_failure(what, &port_state(g, this)?.live.path, "readable").into());
         }
         // A pull left waiting by a released reader gives way; what it had goes to this read.
         let src = support::slot_get(g, this, "readableSource");
@@ -501,6 +501,8 @@ std_fn!(fn port_read(g, args) {
         {
             s.live.port.abort_read(id);
         }
+        // Taken once the arguments are read: a getter among them may call this port.
+        let st = port_state(g, this)?;
         let (promise, reply) = call(g, this, st, what, |g, _, bytes| unsafe { tasks::uint8_array(g, bytes) });
         st.live.port.read(max, options, reply);
         Ok(promise)
@@ -510,14 +512,15 @@ std_fn!(fn port_read(g, args) {
 std_fn!(fn port_write(g, args) {
     let what = "port.write";
     let this = args.this().0;
-    let st = port_state(g, this)?;
+    port_state(g, this)?;
     let (v, bag) = (args.arg(0).0, args.arg(1).0);
     Ok(tasks::promised(g, || {
         let data = data_arg(g, v, what)?;
         let timeout = span(g, bag, "timeout", what)?;
         if locked(g, this, "writable", "writableSink") {
-            return Err(locked_failure(what, &st.live.path, "writable").into());
+            return Err(locked_failure(what, &port_state(g, this)?.live.path, "writable").into());
         }
+        let st = port_state(g, this)?;
         let (promise, reply) = call(g, this, st, what, |_, _, ()| Ok(UNDEF));
         st.live.port.write(data, timeout, reply);
         Ok(promise)
@@ -535,11 +538,12 @@ std_fn!(fn port_drain(g, args) {
 std_fn!(fn port_flush(g, args) {
     let what = "port.flush";
     let this = args.this().0;
-    let st = port_state(g, this)?;
+    port_state(g, this)?;
     let v = args.arg(0).0;
     Ok(tasks::promised(g, || {
         let which = support::choice(g, v, &["input", "output", "both"], 2, &format!("{what}: which"))?;
         let which = [Buffers::Input, Buffers::Output, Buffers::Both][which];
+        let st = port_state(g, this)?;
         let (promise, reply) = call(g, this, st, what, |_, _, ()| Ok(UNDEF));
         st.live.port.flush(which, reply);
         Ok(promise)
@@ -549,10 +553,11 @@ std_fn!(fn port_flush(g, args) {
 std_fn!(fn port_configure(g, args) {
     let what = "port.configure";
     let this = args.this().0;
-    let st = port_state(g, this)?;
+    port_state(g, this)?;
     let bag = args.arg(0).0;
     Ok(tasks::promised(g, || {
         let want = patch_from(g, bag, what)?;
+        let st = port_state(g, this)?;
         let (promise, reply) = call(g, this, st, what, |g, this, applied: Settings| unsafe {
             if let Ok(st) = port_state(g, this) {
                 st.settings = applied;
@@ -567,7 +572,7 @@ std_fn!(fn port_configure(g, args) {
 std_fn!(fn port_set_signals(g, args) {
     let what = "port.setSignals";
     let this = args.this().0;
-    let st = port_state(g, this)?;
+    port_state(g, this)?;
     let bag = args.arg(0).0;
     Ok(tasks::promised(g, || {
         let lines = Lines {
@@ -575,6 +580,7 @@ std_fn!(fn port_set_signals(g, args) {
             request_to_send: line(g, bag, "requestToSend")?,
             brk: line(g, bag, "break")?,
         };
+        let st = port_state(g, this)?;
         let (promise, reply) = call(g, this, st, what, |_, _, ()| Ok(UNDEF));
         st.live.port.set_lines(lines, reply);
         Ok(promise)
