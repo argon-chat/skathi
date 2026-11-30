@@ -5,6 +5,7 @@
 mod error;
 mod list;
 mod port;
+mod rs485;
 mod settings;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -23,7 +24,7 @@ pub use error::{Code, Error, Result};
 pub use list::{list, natural, watch, PortInfo, Usb, Watch};
 pub use port::{open, Allow, Config, Opened, Port, Reply};
 pub use settings::{
-    Buffers, Field, Flow, Lines, Parity, ReadOptions, Settings, SettingsPatch, Signals,
+    Buffers, Field, Flow, Lines, Parity, ReadOptions, Rs485, Settings, SettingsPatch, Signals,
 };
 
 /// A port found by [`open`] and handed to its `allow` before anything opens it.

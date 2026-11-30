@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::port::{Config, Device, Ready};
+#[cfg(target_os = "linux")]
+use crate::settings::Rs485;
 use crate::settings::{Buffers, Lines, Settings, Signals};
 use crate::{Code, Error, Result, Target};
 
@@ -110,10 +112,21 @@ pub(crate) struct Serial {
     /// A `tcdrain` on a helper thread.
     drainer: Option<Drained>,
     next_probe: Instant,
+    /// The RS-485 state before this port first changed it; it outlives the descriptor.
+    #[cfg(target_os = "linux")]
+    rs485_before: Option<crate::rs485::Raw>,
 }
 
 impl Drop for Serial {
     fn drop(&mut self) {
+        // What is still to go out goes before direction control does, or its tail would leave
+        // the UART with no one driving the transceiver.
+        #[cfg(target_os = "linux")]
+        if let Some(before) = &self.rs485_before {
+            // SAFETY: a plain call on the open descriptor.
+            unsafe { libc::tcflush(self.raw(), libc::TCOFLUSH) };
+            let _ = os::set_rs485(self.raw(), before);
+        }
         // SAFETY: the descriptor is open until `fd` drops after this.
         unsafe {
             if self.drainer.as_ref().is_some_and(|d| d.lock().is_none()) {
@@ -217,7 +230,20 @@ pub(crate) fn open(target: &Target, waker: &Waker, config: &Config) -> Result<Se
         custom_baud: None,
         drainer: None,
         next_probe: Instant::now(),
+        #[cfg(target_os = "linux")]
+        rs485_before: None,
     })
+}
+
+#[cfg(target_os = "linux")]
+fn rs485_error(e: &io::Error) -> Error {
+    if is_gone(e) {
+        return Error::gone();
+    }
+    if is_unsupported(e) {
+        return crate::rs485::unsupported().with_os(e);
+    }
+    Error::system(e, "setting RS-485")
 }
 
 impl Serial {
@@ -446,6 +472,56 @@ impl Device for Serial {
 
     fn is_gone(&self, e: &io::Error) -> bool {
         is_gone(e)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn has_rs485(&self) -> bool {
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    fn rs485_now(&mut self) -> Option<Rs485> {
+        os::get_rs485(self.raw())
+            .ok()
+            .and_then(|raw| crate::rs485::found(&raw))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_rs485(&mut self, want: Option<&Rs485>) -> Result<()> {
+        let fd = self.raw();
+        let now = os::get_rs485(fd).map_err(|e| rs485_error(&e))?;
+        let ask = crate::rs485::wanted(&now, want);
+        self.rs485_before.get_or_insert(now);
+        if let Err(e) = os::set_rs485(fd, &ask) {
+            // The driver has RS-485, as TIOCGRS485 answered, but refuses these options
+            // (sc16is7xx a delay after sending, max310x a delay over 15 ms).
+            if errno_is(&e, &[libc::EINVAL, libc::ERANGE]) {
+                return Err(Error::new(
+                    Code::NotSupported,
+                    "the driver has RS-485 but does not take these rs485 options; the port keeps the RS-485 state it had",
+                )
+                .with_os(&e));
+            }
+            return Err(rs485_error(&e));
+        }
+        let got = os::get_rs485(fd).map_err(|e| rs485_error(&e))?;
+        if let Some(option) = crate::rs485::refused(&ask, &got) {
+            let state = if os::set_rs485(fd, &now).is_ok() {
+                "the RS-485 state before it is put back".to_string()
+            } else {
+                let on = if crate::rs485::found(&got).is_some() {
+                    "on"
+                } else {
+                    "off"
+                };
+                format!("the RS-485 state before it could not be put back, and RS-485 is {on} as the driver took it")
+            };
+            return Err(Error::new(
+                Code::NotSupported,
+                format!("the driver does not take {option}; {state}"),
+            ));
+        }
+        Ok(())
     }
 }
 

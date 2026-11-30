@@ -15,7 +15,29 @@ export interface SerialSettings {
   stopBits?: number;
   /** `"hardware"` is RTS/CTS, `"software"` XON/XOFF. Default `"none"`. */
   flowControl?: FlowControl;
+  /**
+   * RS-485 direction control by the port's driver, Linux only; not with `flowControl: "hardware"`.
+   * `null` in `configure()` turns it off. A USB RS-485 adapter switches direction itself and needs none.
+   */
+  rs485?: Rs485Options | null;
 }
+
+/** What the driver does with RTS around each transmission on a half-duplex RS-485 bus. */
+export interface Rs485Options {
+  /** RTS high while sending, low otherwise; `false` the other way round. Default `true`. */
+  rtsOnSend?: boolean;
+  /** Milliseconds from raising RTS to the first bit, a whole number from 0 to 100. Default 0. */
+  delayBeforeSend?: number | TimeSpan;
+  /** Milliseconds from the last bit to dropping RTS, a whole number from 0 to 100. Default 0. */
+  delayAfterSend?: number | TimeSpan;
+  /** Hear our own transmission. Default `false`. */
+  receiveOwn?: boolean;
+  /** Switch on the port's built-in bus terminator, where it has one. Default `false`. */
+  termination?: boolean;
+}
+
+/** The settings as the driver applied them. */
+export type AppliedSerialSettings = Required<Omit<SerialSettings, "rs485">>;
 
 export interface SerialOpenOptions extends SerialSettings {
   /** DTR right after the port opens. Default `true`; many boards reset when it rises. */
@@ -61,7 +83,7 @@ export interface SerialPort extends EventTarget {
   /** As given to `serial.open()`. */
   readonly path: string;
   /** What the driver applied, read back after each change. */
-  readonly settings: Readonly<Required<SerialSettings>>;
+  readonly settings: Readonly<AppliedSerialSettings>;
   /**
    * Waits for at least one byte and answers what has come, up to `maxBytes`. Rejects with `ELOCKED`
    * while `readable` is locked.
@@ -80,7 +102,8 @@ export interface SerialPort extends EventTarget {
   readonly readable: ReadableStream<Uint8Array>;
   readonly writable: WritableStream<BufferSource | NativeBuffer | string>;
   /** Changes some settings once the writes before it have left; answers what the driver applied. */
-  configure(settings: Partial<SerialSettings>): Promise<Required<SerialSettings>>;
+  configure(settings: Partial<SerialSettings>): Promise<AppliedSerialSettings>;
+  /** Rejects with `ELOCKED` when it sets `requestToSend` while `rs485` is on. */
   setSignals(signals: SerialOutputSignals): Promise<void>;
   getSignals(): Promise<SerialInputSignals>;
   /** The device was unplugged: every call after it rejects with `ENODEV`; open the port again once it is back. */

@@ -27,6 +27,9 @@ struct LineState {
     /// What a read given up on brings in after all.
     late: Vec<u8>,
     reads_begun: usize,
+    rs485: Option<Rs485>,
+    refuse_rs485: bool,
+    lines: Vec<Lines>,
 }
 
 #[derive(Clone, Default)]
@@ -82,7 +85,8 @@ impl Device for Mock {
         Ok(*s)
     }
 
-    fn set_lines(&mut self, _: &Lines) -> io::Result<()> {
+    fn set_lines(&mut self, lines: &Lines) -> io::Result<()> {
+        self.line.state().lines.push(*lines);
         Ok(())
     }
 
@@ -174,6 +178,23 @@ impl Device for Mock {
     fn is_gone(&self, e: &io::Error) -> bool {
         e.kind() == io::ErrorKind::BrokenPipe
     }
+
+    fn has_rs485(&self) -> bool {
+        true
+    }
+
+    fn rs485_now(&mut self) -> Option<Rs485> {
+        self.line.state().rs485
+    }
+
+    fn set_rs485(&mut self, rs485: Option<&Rs485>) -> Result<()> {
+        let mut line = self.line.state();
+        if rs485.is_some() && line.refuse_rs485 {
+            return Err(Error::new(Code::NotSupported, "no termination"));
+        }
+        line.rs485 = rs485.copied();
+        Ok(())
+    }
 }
 
 fn config(settings: Settings) -> Config {
@@ -182,6 +203,7 @@ fn config(settings: Settings) -> Config {
         data_terminal_ready: true,
         request_to_send: true,
         usb: false,
+        rs485: None,
     }
 }
 
@@ -193,6 +215,10 @@ fn open_line(line: &Line) -> (Port, mpsc::Receiver<()>) {
 }
 
 fn open_as(line: &Line, target: Target) -> Result<(Port, mpsc::Receiver<()>)> {
+    open_with(line, target, config(Settings::new(115_200)))
+}
+
+fn open_with(line: &Line, target: Target, config: Config) -> Result<(Port, mpsc::Receiver<()>)> {
     let (gone_tx, gone_rx) = mpsc::channel();
     let line = line.clone();
     let opened = answer(|done| {
@@ -205,7 +231,7 @@ fn open_as(line: &Line, target: Target) -> Result<(Port, mpsc::Receiver<()>)> {
                     write: None,
                 })
             },
-            config(Settings::new(115_200)),
+            config,
             Box::new(move || {
                 let _ = gone_tx.send(());
             }),
@@ -772,4 +798,117 @@ fn bytes_waiting_answer_an_idle_read_once_the_line_is_quiet() {
     };
     assert_eq!(read(&port, 8, idle), Ok(b"ab".to_vec()));
     assert!(started.elapsed() >= Duration::from_millis(100));
+}
+
+fn patched(f: impl FnOnce(&mut SettingsPatch)) -> SettingsPatch {
+    let mut p = SettingsPatch::default();
+    f(&mut p);
+    p
+}
+
+fn lines(f: impl FnOnce(&mut Lines)) -> Lines {
+    let mut l = Lines::default();
+    f(&mut l);
+    l
+}
+
+#[test]
+fn rs485_and_hardware_flow_never_go_together() {
+    let line = Line::default();
+    let hardware = config(Settings {
+        flow: Flow::Hardware,
+        ..Settings::new(115_200)
+    });
+    let both = Config {
+        rs485: Some(Rs485::default()),
+        ..hardware
+    };
+    let opened = open_with(&line, Target::plain("mock-rs485-flow", 9_485), both);
+    assert_eq!(opened.err().map(|e| e.code), Some(Code::Invalid));
+
+    let (port, _) = open_line(&line);
+    let on = patched(|p| p.rs485 = Some(Some(Rs485::default())));
+    assert!(answer(|done| port.configure(on, done)).is_ok());
+    let flow = patched(|p| p.flow = Some(Flow::Hardware));
+    let e = answer(|done| port.configure(flow, done)).unwrap_err();
+    assert_eq!(e.code, Code::Invalid);
+    assert_eq!(line.state().rs485, Some(Rs485::default()));
+    assert_eq!(line.state().settings.map(|s| s.flow), Some(Flow::None));
+
+    let swap = patched(|p| {
+        p.flow = Some(Flow::Hardware);
+        p.rs485 = Some(None);
+    });
+    assert_eq!(
+        answer(|done| port.configure(swap, done)).map(|s| s.flow),
+        Ok(Flow::Hardware)
+    );
+    assert_eq!(line.state().rs485, None);
+}
+
+#[test]
+fn a_configure_whose_rs485_the_driver_refuses_changes_nothing() {
+    let line = Line::default();
+    line.state().refuse_rs485 = true;
+    let (port, _) = open_line(&line);
+    let want = patched(|p| {
+        p.baud_rate = Some(9_600);
+        p.rs485 = Some(Some(Rs485 {
+            termination: true,
+            ..Rs485::default()
+        }));
+    });
+    let e = answer(|done| port.configure(want, done)).unwrap_err();
+    assert_eq!(e.code, Code::NotSupported);
+    assert_eq!(e.settings.map(|s| s.baud_rate), Some(115_200));
+    assert_eq!(line.state().settings.map(|s| s.baud_rate), Some(115_200));
+    assert_eq!(line.state().rs485, None);
+    let same = answer(|done| port.configure(SettingsPatch::default(), done));
+    assert_eq!(same.map(|s| s.baud_rate), Ok(115_200));
+}
+
+#[test]
+fn rts_is_the_drivers_while_rs485_is_on() {
+    let line = Line::default();
+    let (port, _) = open_line(&line);
+    let on = patched(|p| p.rs485 = Some(Some(Rs485::default())));
+    answer(|done| port.configure(on, done)).unwrap();
+    let rts = lines(|l| l.request_to_send = Some(false));
+    let e = answer(|done| port.set_lines(rts, done)).unwrap_err();
+    assert_eq!(e.code, Code::Locked);
+    let dtr = lines(|l| {
+        l.data_terminal_ready = Some(false);
+        l.brk = Some(true);
+    });
+    assert_eq!(answer(|done| port.set_lines(dtr, done)), Ok(()));
+    assert_eq!(line.state().lines, [dtr]);
+
+    let off = patched(|p| p.rs485 = Some(None));
+    answer(|done| port.configure(off, done)).unwrap();
+    assert_eq!(answer(|done| port.set_lines(rts, done)), Ok(()));
+}
+
+#[test]
+fn rs485_the_port_already_has_is_the_ports_until_turned_off() {
+    let line = Line::default();
+    line.state().rs485 = Some(Rs485::default());
+    let hardware = config(Settings {
+        flow: Flow::Hardware,
+        ..Settings::new(115_200)
+    });
+    let opened = open_with(&line, Target::plain("mock-rs485-found", 9_486), hardware);
+    assert_eq!(opened.err().map(|e| e.code), Some(Code::Invalid));
+
+    let (port, _) = open_line(&line);
+    let rts = lines(|l| l.request_to_send = Some(true));
+    let e = answer(|done| port.set_lines(rts, done)).unwrap_err();
+    assert_eq!(e.code, Code::Locked);
+    let flow = patched(|p| p.flow = Some(Flow::Hardware));
+    let e = answer(|done| port.configure(flow, done)).unwrap_err();
+    assert_eq!(e.code, Code::Invalid);
+
+    let off = patched(|p| p.rs485 = Some(None));
+    answer(|done| port.configure(off, done)).unwrap();
+    assert_eq!(line.state().rs485, None);
+    assert_eq!(answer(|done| port.set_lines(rts, done)), Ok(()));
 }

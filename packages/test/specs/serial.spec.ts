@@ -35,6 +35,7 @@ test.if(!!BOARD)(
     expect(r.seen[1]).toMatch(/^connect .* SKPROBE01$/);
     expect(r.forbidden).toBe("EFORBIDDEN");
     expect(r.noBaud).toBe("TypeError");
+    expect([r.rs485, r.afterRs485]).toEqual(["ENOTSUP", "ok"]);
     const first = { baudRate: 57600, dataBits: 7, parity: "even", stopBits: 2 };
     expect(r.opened).toEqual({ ...first, flowControl: "none" });
     expect(r.board).toMatchObject({ ...first, stopBits: "2", dtr: true, rts: true });

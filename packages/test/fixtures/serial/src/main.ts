@@ -33,6 +33,8 @@ async function run(path: string) {
   const byInfo = await code(async () => listed && (await serial.open(listed, { baudRate: 9600 })).close());
   const forbidden = await code(() => serial.open(path.replace(/\d+$/, "") + "x/../y", { baudRate: 9600 }));
   const noBaud = await code(() => serial.open(path, {} as { baudRate: number }));
+  const rs485 = await code(() => serial.open(path, { baudRate: 9600, rs485: {} }));
+  const afterRs485 = await code(async () => (await serial.open(path, { baudRate: 9600 })).close());
 
   const port = await serial.open(path, { baudRate: 57600, dataBits: 7, parity: "even", stopBits: 2 });
   const opened = { ...port.settings };
@@ -111,6 +113,8 @@ async function run(path: string) {
     seen,
     forbidden,
     noBaud,
+    rs485,
+    afterRs485,
     opened,
     board,
     busy,

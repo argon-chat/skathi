@@ -14,6 +14,8 @@ const UNPLUG =
   "When the device is unplugged the port closes itself: calls that wait reject with `ENODEV`, a stream that reads or writes errors with it, and the port fires `disconnect`. Every call after it rejects with `ENODEV`, and `close()` passes. A device that comes back is not the same port: open it again. Its name may change (`ttyUSB0` to `ttyUSB1`, `COM5` to `COM7`), so allow it by a `usb` rule, wait for it with [`serial.onconnect`](/std/serial-events/), and open the port the event carries.";
 const THREAD =
   "Each open port has a thread of its own that waits for bytes, for room to write and for the app at once. Reads run one after another, and so do writes, but a read that waits holds up neither a write nor `setSignals()`, `getSignals()` or `flush()`: start a read, then send the request.";
+const RS485 =
+  "`rs485` hands the direction of a half-duplex RS-485 bus to the UART's driver: it raises RTS, which drives the transceiver's DE pin, while a frame goes out and drops it after the last bit, so a reply that comes right after is not missed. `rtsOnSend: false` is for a transceiver wired the other way round, `delayBeforeSend` and `delayAfterSend` hold RTS a few milliseconds longer for a slow transceiver, `receiveOwn` lets the app hear its own frames (to check them for collisions), and `termination` switches on a board's built-in terminator. It works on Linux, on a UART whose driver does RS-485 (the 8250 family with RS-485 set up, i.MX, STM32, the Raspberry Pi's PL011 and others). A driver without it, an option the driver does not take, macOS and Windows reject with `ENOTSUP` and leave the port as it was; `open()` then opens nothing, and on macOS and Windows the device is not even opened, so DTR does not rise. A USB RS-485 adapter (FTDI, CH340 or CP2102 with a transceiver) switches direction itself and needs no `rs485`. It does not go with `flowControl: \"hardware\"`, as both drive RTS (`EINVAL`), and while it is on `setSignals({ requestToSend })` rejects with `ELOCKED`. A port found with RS-485 already on, set up at boot or left by another program, counts as on even when `open()` did not ask for it. `configure({ rs485: null })` turns it off, and `close()` puts back what the port had before the app opened it, as the setting outlives the open port.";
 const RELOAD =
   "A reload of the page closes every port the page opened, and an `open()` that finishes after it closes its port and rejects with `AbortError`. A port whose object is collected with no call waiting and no `disconnect` listener is closed then; `await using` closes one at the end of its block.";
 
@@ -36,6 +38,15 @@ interface SerialOpenOptions {
   flowControl?: "none" | "hardware" | "software" // RTS/CTS or XON/XOFF
   dataTerminalReady?: boolean                    // default true
   requestToSend?: boolean                        // default true
+  rs485?: Rs485Options | null                    // Linux: direction control by the driver
+}
+
+interface Rs485Options {
+  rtsOnSend?: boolean                            // default true: RTS high while sending
+  delayBeforeSend?: number | TimeSpan            // whole milliseconds, 0 to 100; default 0
+  delayAfterSend?: number | TimeSpan             // whole milliseconds, 0 to 100; default 0
+  receiveOwn?: boolean                           // default false
+  termination?: boolean                          // default false: the built-in terminator
 }`,
     params: [
       {
@@ -59,6 +70,7 @@ interface SerialOpenOptions {
       EXCLUSIVE,
       "DTR and RTS are raised as the port opens, as the system and Web Serial do, and many boards (Arduino, ESP32) reset when DTR rises. `dataTerminalReady: false` lowers it right after the open. On Linux and macOS the kernel raises both lines as it opens the port, so a short pulse passes all the same.",
       "The port is set raw: no echo, no line editing, no translation of line ends, and the carrier is ignored. A byte with a parity or framing error comes as it is. What the port keeps after it closes, such as lowering the lines (HUPCL) or an FTDI latency timer, is left as the system has it.",
+      RS485,
       "At most 32 ports are open at once; the next `open()` rejects with `EMFILE`.",
       ERRORS,
       '`sk check` reports an import of `skathi:serial` in an app with no `"permissions.serial"` as the error SK6001, a rule for any port (`"*"`, `"/dev/*"`, `"COM*"`) as the warning SK6010, a `usb` rule with only `vendorId` as the warning SK6011, and a package in node_modules that imports it as the warning SK6005.',
@@ -68,8 +80,9 @@ interface SerialOpenOptions {
       "`NotFoundError`: there is no such port, or a `COM` name the system does not list.",
       '`NoModificationAllowedError` with `code` `"EBUSY"`: the port is open in this app or locked by another process.',
       "`NotSupportedError`: the host was built without the `serial` feature, or the driver refused a setting. Hosts that `sk build` uses have the feature.",
-      "`TypeError`: `options.baudRate` is missing, or a setting is not a number or one of the names above.",
-      "`RangeError`: `baudRate`, `dataBits` or `stopBits` is negative or not a whole number.",
+      '`TypeError`: `options.baudRate` is missing, a setting is not a number or one of the names above, or `flowControl: "hardware"` comes with `rs485` or on a port that already has RS-485 on (`code` `"EINVAL"`).',
+      "`RangeError`: `baudRate`, `dataBits` or `stopBits` is negative or not a whole number, or an `rs485` delay is not a whole number of milliseconds from 0 to 100.",
+      '`NotSupportedError` with `code` `"ENOTSUP"` for `rs485`: the port has no direction control of its own, the driver does not take one of the options, or the app runs on macOS or Windows. Nothing stays open.',
     ],
     examples: [
       {
@@ -223,14 +236,14 @@ if (present) await attach(present);`,
     syntax: `${importLine("skathi:serial", "serial")}
 
 readonly port.path: string
-readonly port.settings: Required<SerialSettings>
+readonly port.settings: Required<Omit<SerialSettings, "rs485">>
 port.read(maxBytes: number, options?: { timeout?: number | TimeSpan; idle?: number | TimeSpan; exact?: boolean }): Promise<Uint8Array>
 port.write(data: string | BufferSource | NativeBuffer, options?: { timeout?: number | TimeSpan }): Promise<void>
 port.drain(): Promise<void>
 port.flush(which?: "input" | "output" | "both"): Promise<void>
 readonly port.readable: ReadableStream<Uint8Array>
 readonly port.writable: WritableStream<BufferSource | NativeBuffer | string>
-port.configure(settings: Partial<SerialSettings>): Promise<Required<SerialSettings>>
+port.configure(settings: Partial<SerialSettings>): Promise<Required<Omit<SerialSettings, "rs485">>>
 port.setSignals(signals: { dataTerminalReady?: boolean; requestToSend?: boolean; break?: boolean }): Promise<void>
 port.getSignals(): Promise<{ clearToSend: boolean; dataSetReady: boolean; dataCarrierDetect: boolean; ringIndicator: boolean }>
 port.ondisconnect: ((event: Event) => void) | null
@@ -242,8 +255,8 @@ port[Symbol.asyncDispose](): Promise<void>`,
       "[`read()`](/std/serial-port-read/) answers what has come, with a timeout, a pause that ends a frame, or an exact length.",
       "`write()` sends a string as UTF-8, and settles once the bytes are with the driver. With `timeout` it rejects with `ETIMEDOUT` when they have not gone in time, as on a port with hardware flow control that no one reads; everything the driver still holds is discarded, bytes of earlier writes that had not left yet included, and the error does not say how much went. Call `drain()` before a write that may time out when the earlier bytes matter, and let no other write start between the two. Writes run one after another, and as with reads, a write's `timeout` counts from when it starts going out, not from when it was queued behind another; a time over 30 days is no limit. `drain()` settles once everything written before it has left the port.",
       "`readable` and `writable` are the same bytes as web streams, for `pipeTo()`, `TextDecoderStream` and `for await`. `readable` reads nothing ahead: bytes leave the driver only when its reader asks, so after `releaseLock()` `read()` loses nothing. Aborting `writable` ends the write going out and discards what the driver still holds, as a timeout does. While a stream is locked, `read()` or `write()` of its direction rejects with `ELOCKED`. Cancelling a reader leaves the port open, and `readable` is a new stream after it.",
-      "`configure()` waits for the writes before it to leave, then changes the settings; it does not wait for reads. `settings` is what the driver applied, read back each time. On macOS the system does not report a speed outside its standard list back, so `settings` shows the one asked for.",
-      "`setSignals()` sets DTR, RTS and break; `break: true` holds the line in break until `break: false`. `getSignals()` reads CTS, DSR, DCD and RI. On a Bluetooth port the driver may answer `ENOTSUP`.",
+      "`configure()` waits for the writes before it to leave, then changes the settings; it does not wait for reads. It changes everything it is given or nothing: an `rs485` the driver refuses puts the other settings back too, and an absent `rs485` leaves it as it is. `settings` is what the driver applied, read back each time. On macOS the system does not report a speed outside its standard list back, so `settings` shows the one asked for.",
+      "`setSignals()` sets DTR, RTS and break; `break: true` holds the line in break until `break: false`. While `rs485` is on the driver drives RTS, and `requestToSend` rejects with `ELOCKED`. `getSignals()` reads CTS, DSR, DCD and RI. On a Bluetooth port the driver may answer `ENOTSUP`.",
       "`close()` rejects the calls that wait with `EIO`, discards what has not gone out (call `drain()` first to keep it), ends `readable` without an error, and settles once the port's thread has let it go. A second `close()` does nothing.",
       UNPLUG,
       RELOAD,
@@ -254,6 +267,7 @@ port[Symbol.asyncDispose](): Promise<void>`,
       '`InvalidStateError` with `code` `"ELOCKED"`: `read()` while `readable` is locked, or `write()` while `writable` is.',
       '`InvalidStateError` with `code` `"EIO"`: a call after `close()`.',
       "`NotSupportedError`: the driver refused a setting of `configure()` (the message names it; the old settings stay) or a line of `setSignals()`.",
+      '`TypeError` with `code` `"EINVAL"`: `configure()` would leave `rs485` on together with `flowControl: "hardware"`.',
     ],
     examples: [
       {
@@ -349,7 +363,7 @@ interface SerialReadOptions {
       {
         title: "A Modbus RTU request and its reply",
         lang: "ts",
-        note: "Function 3 answers 5 bytes plus 2 for each register, and an error answers 5 bytes in all, so the read waits for the full length and stops early when the line goes quiet.",
+        note: "Function 3 answers 5 bytes plus 2 for each register, and an error answers 5 bytes in all, so the read waits for the full length and stops early when the line goes quiet. A USB RS-485 adapter switches direction itself; on a board's own UART wired to a transceiver, open the port with `rs485: {}` (Linux) so the driver drops RTS as soon as the request has gone out.",
         code: `import { serial } from "skathi:serial";
 
 await using port = await serial.open("/dev/ttyUSB0", { baudRate: 9600, parity: "even" });
