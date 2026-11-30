@@ -108,4 +108,4 @@ runs:
     - if: runner.os == 'Linux'
       name: Native dependencies
       shell: bash
-      run: bash vendor/redjs/setup.sh --platform linux-amd64
+      run: bash vendor/redjs/setup.sh --platform "linux-${{ runner.arch == 'ARM64' && 'arm64' || 'amd64' }}"

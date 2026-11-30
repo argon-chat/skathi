@@ -26,7 +26,7 @@ export const TARGET =
   {
     win32: "x86_64-pc-windows-msvc",
     darwin: `${process.arch === "arm64" ? "aarch64" : "x86_64"}-apple-darwin`,
-  }[process.platform as string] ?? "x86_64-unknown-linux-gnu";
+  }[process.platform as string] ?? `${process.arch === "arm64" ? "aarch64" : "x86_64"}-unknown-linux-gnu`;
 export const EXE_SUFFIX = process.platform === "win32" ? ".exe" : "";
 export const DEFAULT_EXE = join(REPO, "target", TARGET, "debug", `sk-app${EXE_SUFFIX}`);
 
