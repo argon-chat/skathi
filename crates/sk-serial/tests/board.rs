@@ -1,4 +1,4 @@
-//! Against the board flashed from `tools/serial-probe`. Runs when `SK_SERIAL_BOARD` names its
+//! Against the board flashed from `tools/usb-probe`. Runs when `SK_SERIAL_BOARD` names its
 //! port (`COM9`, `/dev/ttyACM0`); without it the test passes without doing anything.
 
 use std::sync::atomic::{AtomicBool, Ordering};
