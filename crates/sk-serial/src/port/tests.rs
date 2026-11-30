@@ -930,6 +930,18 @@ fn rs485_the_port_already_has_is_the_ports_until_turned_off() {
 }
 
 #[test]
+fn a_port_whose_rs485_state_cannot_be_read_does_not_open() {
+    let line = Line::default();
+    line.state().rs485_unreadable = true;
+    let plain = config(Settings::new(115_200));
+    let opened = open_with(&line, Target::plain("mock-rs485-unread", 9_487), plain);
+    assert!(opened.is_err());
+    line.state().rs485_unreadable = false;
+    let plain = config(Settings::new(115_200));
+    assert!(open_with(&line, Target::plain("mock-rs485-unread", 9_487), plain).is_ok());
+}
+
+#[test]
 fn after_a_refused_rs485_the_port_has_what_the_driver_kept() {
     let line = Line::default();
     line.state().half_rs485 = true;

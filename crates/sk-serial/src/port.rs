@@ -247,7 +247,12 @@ pub(crate) fn start<D: Device + 'static>(
                     let mut device = device(&target, &shared.waker, &config)?;
                     // RS-485 lives in the driver: it may be on already, set at boot or by
                     // another program.
-                    let rs485 = config.rs485.or_else(|| device.rs485_now().ok().flatten());
+                    let rs485 = match config.rs485 {
+                        Some(r) => Some(r),
+                        None => device
+                            .rs485_now()
+                            .map_err(|e| Error::system(&e, "reading the port's RS-485 state"))?,
+                    };
                     if let Some(r) = &rs485 {
                         r.check(&config.settings)?;
                     }
