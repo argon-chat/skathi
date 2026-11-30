@@ -18,6 +18,9 @@ pub type Allow = Box<dyn FnOnce(&Target) -> Result<()> + Send>;
 
 /// How often a drain looks at what the driver still holds.
 const DRAIN_TICK: Duration = Duration::from_millis(2);
+/// Said of a port closed because its RS-485 state could not be read.
+const UNKNOWN_RS485: &str =
+    "; the port's RS-485 state could not be read back, so the port is closed; open it again";
 /// How long an open waits for this process's own port on the same device to finish closing.
 const RELEASE_WAIT: Duration = Duration::from_secs(2);
 
@@ -56,8 +59,8 @@ pub(crate) trait Device: Send {
         false
     }
     /// RS-485 as the driver has it now; `None` when it is off or the port has none.
-    fn rs485_now(&mut self) -> Option<Rs485> {
-        None
+    fn rs485_now(&mut self) -> io::Result<Option<Rs485>> {
+        Ok(None)
     }
 }
 
@@ -244,7 +247,7 @@ pub(crate) fn start<D: Device + 'static>(
                     let mut device = device(&target, &shared.waker, &config)?;
                     // RS-485 lives in the driver: it may be on already, set at boot or by
                     // another program.
-                    let rs485 = config.rs485.or_else(|| device.rs485_now());
+                    let rs485 = config.rs485.or_else(|| device.rs485_now().ok().flatten());
                     if let Some(r) = &rs485 {
                         r.check(&config.settings)?;
                     }
@@ -589,6 +592,8 @@ struct Worker<D: Device> {
     shared: Arc<Shared>,
     settings: Settings,
     rs485: Option<Rs485>,
+    /// RS-485 could not be read back after a refusal: the port closes, as RTS may be either's.
+    rs485_unknown: bool,
     reads: VecDeque<Reading>,
     reading: Option<Reading>,
     waiting: Waiting,
@@ -610,6 +615,7 @@ impl<D: Device> Worker<D> {
             shared,
             settings,
             rs485,
+            rs485_unknown: false,
             reads: VecDeque::new(),
             reading: None,
             waiting: Waiting::default(),
@@ -655,6 +661,10 @@ impl<D: Device> Worker<D> {
             }
             if !lost {
                 lost = self.advance().is_err();
+            }
+            if self.rs485_unknown {
+                self.end(Error::failed, State::Closed);
+                return End::Closed(Box::new(|_| {}));
             }
             if !lost {
                 let timeout = self.timeout();
@@ -979,26 +989,17 @@ impl<D: Device> Worker<D> {
         }
         let old = self.rs485;
         if rs485.is_none() {
-            self.device.set_rs485(None)?;
-            self.rs485 = None;
+            self.apply_rs485(None)?;
             return configure(&mut self.device, &before, &want).map_err(|mut e| {
-                if e.code != Code::Gone {
-                    if self.device.set_rs485(old.as_ref()).is_ok() {
-                        self.rs485 = old;
-                    } else {
-                        e.detail
-                            .push_str("; rs485 could not be turned back on and is off now");
-                    }
+                if e.code != Code::Gone && self.apply_rs485(old.as_ref()).is_err() {
+                    self.tell_rs485(&mut e, "could not be turned back on");
                 }
                 e
             });
         }
         let applied = configure(&mut self.device, &before, &want)?;
-        match self.device.set_rs485(rs485.as_ref()) {
-            Ok(()) => {
-                self.rs485 = rs485;
-                Ok(applied)
-            }
+        match self.apply_rs485(rs485.as_ref()) {
+            Ok(()) => Ok(applied),
             Err(e) if e.code == Code::Gone => Err(e),
             Err(mut e) => {
                 let now = if applied == before {
@@ -1012,6 +1013,38 @@ impl<D: Device> Worker<D> {
                 };
                 Err(e.with_settings(Some(now)))
             }
+        }
+    }
+
+    /// Sets RS-485 on the device; after a refusal the device's own state is taken, since a
+    /// driver that refused may not have gone back to what it had.
+    fn apply_rs485(&mut self, want: Option<&Rs485>) -> Result<()> {
+        match self.device.set_rs485(want) {
+            Ok(()) => {
+                self.rs485 = want.copied();
+                Ok(())
+            }
+            Err(e) if e.code == Code::Gone => Err(e),
+            Err(mut e) => {
+                match self.device.rs485_now() {
+                    Ok(found) => self.rs485 = found,
+                    Err(_) => {
+                        self.rs485_unknown = true;
+                        e.detail.push_str(UNKNOWN_RS485);
+                    }
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn tell_rs485(&self, e: &mut Error, what: &str) {
+        if self.rs485_unknown {
+            e.detail.push_str(UNKNOWN_RS485);
+        } else {
+            let state = if self.rs485.is_some() { "on" } else { "off" };
+            e.detail
+                .push_str(&format!("; rs485 {what} and is {state} now"));
         }
     }
 

@@ -480,10 +480,12 @@ impl Device for Serial {
     }
 
     #[cfg(target_os = "linux")]
-    fn rs485_now(&mut self) -> Option<Rs485> {
-        os::get_rs485(self.raw())
-            .ok()
-            .and_then(|raw| crate::rs485::found(&raw))
+    fn rs485_now(&mut self) -> io::Result<Option<Rs485>> {
+        match os::get_rs485(self.raw()) {
+            Ok(raw) => Ok(crate::rs485::found(&raw)),
+            Err(e) if is_unsupported(&e) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -504,7 +506,21 @@ impl Device for Serial {
             }
             return Err(rs485_error(&e));
         }
-        let got = os::get_rs485(fd).map_err(|e| rs485_error(&e))?;
+        let got = match os::get_rs485(fd) {
+            Ok(got) => got,
+            Err(e) => {
+                let mut error = rs485_error(&e);
+                if error.code != Code::Gone {
+                    let back = if os::set_rs485(fd, &now).is_ok() {
+                        "; the RS-485 state before it is put back"
+                    } else {
+                        "; the RS-485 state before it could not be put back"
+                    };
+                    error.detail.push_str(back);
+                }
+                return Err(error);
+            }
+        };
         if let Some(option) = crate::rs485::refused(&ask, &got) {
             let state = if os::set_rs485(fd, &now).is_ok() {
                 "the RS-485 state before it is put back".to_string()

@@ -29,6 +29,9 @@ struct LineState {
     reads_begun: usize,
     rs485: Option<Rs485>,
     refuse_rs485: bool,
+    /// A refused RS-485 is left on, without what was refused, and cannot be put back.
+    half_rs485: bool,
+    rs485_unreadable: bool,
     lines: Vec<Lines>,
 }
 
@@ -183,12 +186,25 @@ impl Device for Mock {
         true
     }
 
-    fn rs485_now(&mut self) -> Option<Rs485> {
-        self.line.state().rs485
+    fn rs485_now(&mut self) -> io::Result<Option<Rs485>> {
+        let line = self.line.state();
+        if line.rs485_unreadable {
+            return Err(io::Error::from(io::ErrorKind::Other));
+        }
+        Ok(line.rs485)
     }
 
     fn set_rs485(&mut self, rs485: Option<&Rs485>) -> Result<()> {
         let mut line = self.line.state();
+        if let Some(r) = rs485
+            && line.half_rs485
+        {
+            line.rs485 = Some(Rs485 {
+                termination: false,
+                ..*r
+            });
+            return Err(Error::new(Code::NotSupported, "no termination"));
+        }
         if rs485.is_some() && line.refuse_rs485 {
             return Err(Error::new(Code::NotSupported, "no termination"));
         }
@@ -911,4 +927,33 @@ fn rs485_the_port_already_has_is_the_ports_until_turned_off() {
     answer(|done| port.configure(off, done)).unwrap();
     assert_eq!(line.state().rs485, None);
     assert_eq!(answer(|done| port.set_lines(rts, done)), Ok(()));
+}
+
+#[test]
+fn after_a_refused_rs485_the_port_has_what_the_driver_kept() {
+    let line = Line::default();
+    line.state().half_rs485 = true;
+    let (port, _) = open_line(&line);
+    let terminated = patched(|p| {
+        p.rs485 = Some(Some(Rs485 {
+            termination: true,
+            ..Rs485::default()
+        }))
+    });
+    let e = answer(|done| port.configure(terminated, done)).unwrap_err();
+    assert_eq!(e.code, Code::NotSupported);
+    let rts = lines(|l| l.request_to_send = Some(true));
+    let e = answer(|done| port.set_lines(rts, done)).unwrap_err();
+    assert_eq!(e.code, Code::Locked);
+    let off = patched(|p| p.rs485 = Some(None));
+    answer(|done| port.configure(off, done)).unwrap();
+    assert_eq!(line.state().rs485, None);
+    assert_eq!(answer(|done| port.set_lines(rts, done)), Ok(()));
+
+    line.state().rs485_unreadable = true;
+    let e = answer(|done| port.configure(terminated, done)).unwrap_err();
+    assert_eq!(e.code, Code::NotSupported);
+    // Closed as the port's thread ends, or failed with it when the call came in first.
+    let e = answer(|done| port.set_lines(rts, done)).unwrap_err();
+    assert!(matches!(e.code, Code::Closed | Code::System), "{e}");
 }

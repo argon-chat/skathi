@@ -55,10 +55,11 @@ pub(crate) fn wanted(now: &Raw, want: Option<&Rs485>) -> Raw {
     }
 }
 
-/// What the port has, as the app would have asked for it; `None` when RS-485 is off.
+/// What the port has, as the app would have asked for it; `None` when RS-485 is off, or in
+/// RS-422 mode, where the driver does not switch RTS around frames.
 pub(crate) fn found(raw: &Raw) -> Option<Rs485> {
     let on = |bits: u32| raw.flags & bits != 0;
-    on(ENABLED).then(|| Rs485 {
+    (on(ENABLED) && !on(MODE_RS422)).then(|| Rs485 {
         rts_on_send: on(RTS_ON_SEND) || !on(RTS_AFTER_SEND),
         delay_before_send: raw.delay_rts_before_send,
         delay_after_send: raw.delay_rts_after_send,
@@ -122,6 +123,11 @@ mod tests {
         assert_eq!(on.flags, addressed | ENABLED | RTS_ON_SEND);
         assert_eq!(found(&on), Some(Rs485::default()));
         assert_eq!(found(&before), None);
+        let rs422 = Raw {
+            flags: ENABLED | RTS_ON_SEND | MODE_RS422,
+            ..Default::default()
+        };
+        assert_eq!(found(&rs422), None);
         assert_eq!(on.rest, before.rest);
 
         let all = wanted(
