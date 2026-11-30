@@ -1,4 +1,4 @@
-// Against the board flashed from `tools/serial-probe`, when SK_SERIAL_BOARD names its port.
+// Against the board flashed from `tools/usb-probe`, when SK_SERIAL_BOARD names its port.
 
 import { afterAll, expect, test } from "bun:test";
 import { launch, type SkApp } from "../src/index";

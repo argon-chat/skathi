@@ -24,7 +24,7 @@ dist/
 /tools/*
 !/tools/sk-aot/
 !/tools/windows-bindings/
-!/tools/serial-probe/
+!/tools/usb-probe/
 /tools/windows-bindings/target/
 
 # Fetched Lottie measurement corpus (crates/sk-lottie/tools/fetch-corpus.sh).
