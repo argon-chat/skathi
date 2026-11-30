@@ -15,6 +15,7 @@ import * as numeric from "./numeric";
 import * as os from "./os";
 import * as process from "./process";
 import * as runtime from "./runtime";
+import * as serial from "./serial";
 import * as text from "./text";
 import * as time from "./time";
 import * as toml from "./toml";
@@ -51,6 +52,8 @@ export const stdModules: Readonly<Record<string, Record<string, unknown>>> = {
   process,
   /** The Skathi version, the host's features, AOT and single-file */
   runtime,
+  /** `serial.open()` for the serial ports the config allows: reads with timeouts, writes, streams, modem lines */
+  serial,
   /** `StringBuilder`, `StringReader`, `StringWriter`, `TextDiff`, `TextSearch`, `FuzzyMatcher`, `Glob` */
   text,
   /** `TimeSpan`, `Stopwatch`, `Deadline`, `Backoff`, `RetryPolicy`, `RateLimiter`, `TaskQueue`, `Timer` */

@@ -339,7 +339,7 @@ await file.write(header, { at: 0 });`,
       {
         title: "Talk to a serial device on Linux",
         lang: "ts",
-        note: 'sk.config.json: "permissions": { "fs": { "write": [{ "linux": "/dev/ttyUSB0" }] } }. The read waits until the device answers, so a timer closes the port if it does not, and the read rejects with `EIO`. A second `close()` does nothing.',
+        note: 'sk.config.json: "permissions": { "fs": { "write": [{ "linux": "/dev/ttyUSB0" }] } }. The port keeps the settings it already has, and the read waits until the device answers, so a timer closes the port if it does not, and the read rejects with `EIO`. A second `close()` does nothing. For a serial port, [`serial.open()`](/std/serial-open/) is the better way: it sets the speed and framing, reads with a timeout, keeps the port to this app and works on Windows too.',
         code: `import { fs } from "skathi:fs";
 
 const port = await fs.open("/dev/ttyUSB0", { write: true });

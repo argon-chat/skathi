@@ -51,6 +51,7 @@ export const STD_MODULES: readonly string[] = [
   "os",
   "process",
   "runtime",
+  "serial",
   "text",
   "time",
   "toml",

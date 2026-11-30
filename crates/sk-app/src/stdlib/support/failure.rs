@@ -1,7 +1,7 @@
 //! What a failed call rejects with: an `Error` whose `name` is the web's, `code` Node's, `osError`
 //! the system's number, and `path` the path it was about.
 
-#![cfg_attr(not(feature = "fs"), allow(dead_code))]
+#![cfg_attr(not(any(feature = "fs", feature = "serial")), allow(dead_code))]
 
 use std::ffi::c_void;
 use std::io;
@@ -76,7 +76,7 @@ impl Failure {
     }
 }
 
-fn name_of(code: &'static str, access: Access) -> &'static str {
+pub(crate) fn name_of(code: &'static str, access: Access) -> &'static str {
     match code {
         "EFORBIDDEN" => "NotAllowedError",
         "EPERM" | "EACCES" => match access {
@@ -89,13 +89,15 @@ fn name_of(code: &'static str, access: Access) -> &'static str {
         "EBUSY" => "NoModificationAllowedError",
         "ENOSPC" | "EMFILE" => "QuotaExceededError",
         "ENOTSUP" => "NotSupportedError",
+        "ENODEV" => "NetworkError",
+        "ETIMEDOUT" => "TimeoutError",
         "ELOOP" | "ENAMETOOLONG" | "EINVAL" => "TypeError",
         _ => "InvalidStateError",
     }
 }
 
 #[cfg(windows)]
-fn code_of(os: i32) -> &'static str {
+pub(crate) fn code_of(os: i32) -> &'static str {
     match os {
         2 | 3 | 15 | 53 | 67 => "ENOENT",
         5 | 19 => "EACCES",
@@ -115,7 +117,7 @@ fn code_of(os: i32) -> &'static str {
 }
 
 #[cfg(unix)]
-fn code_of(os: i32) -> &'static str {
+pub(crate) fn code_of(os: i32) -> &'static str {
     match os {
         libc::EPERM => "EPERM",
         libc::EACCES | libc::EROFS => "EACCES",

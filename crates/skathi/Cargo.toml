@@ -56,6 +56,8 @@ ffi = ["sk-app/ffi"]
 process = ["sk-app/process"]
 # `skathi:fs`: files by path, in the app's own folders and what `Builder::allow_fs_read` and `allow_fs_write` list.
 fs = ["sk-app/fs"]
+# `skathi:serial`: the serial ports `Builder::allow_serial` lists.
+serial = ["sk-app/serial"]
 # `<iframe>` (WebView2).
 webview = ["sk-app/webview"]
 

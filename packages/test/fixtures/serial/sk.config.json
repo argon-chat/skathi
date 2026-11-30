@@ -1,0 +1,14 @@
+{
+  "name": "sk-test-serial",
+  "version": "1.0.0",
+
+  "permissions": {
+    "serial": [{ "windows": "COM*", "linux": "/dev/ttyACM*", "macos": "/dev/cu.usbmodem*" }]
+  },
+
+  "window": {
+    "title": "Skathi — skathi:serial (fixture)",
+    "width": 420,
+    "height": 300
+  }
+}

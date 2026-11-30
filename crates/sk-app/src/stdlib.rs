@@ -17,6 +17,7 @@ pub(crate) mod memory;
 mod os;
 mod process;
 mod runtime;
+mod serial;
 mod support;
 mod text;
 mod time;
@@ -30,7 +31,7 @@ pub(crate) use runtime::set_app_native;
 /// that finished on other threads.
 pub(crate) fn pump() {
     ffi::pump();
-    fs::pump();
+    support::tasks::pump();
     image::pump();
     process::pump();
     text::pump();
@@ -65,6 +66,7 @@ pub(crate) fn install(rt: &JsRuntime) {
         image::install(g, std);
         memory::install(g, std);
         process::install(g, std);
+        serial::install(g, std);
         text::install(g, std);
         time::install(g, std);
         units::install(g, std);

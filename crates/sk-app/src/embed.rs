@@ -124,6 +124,7 @@ struct Config {
     process: Vec<crate::permissions::ProcessEntry>,
     fs_read: Vec<String>,
     fs_write: Vec<String>,
+    serial: Vec<String>,
     backdrop: Option<String>,
     text_rendering: Option<TextRendering>,
 }
@@ -282,6 +283,7 @@ pub(crate) fn permissions() -> crate::permissions::Permissions {
         process: config.map(|c| c.process.clone()).unwrap_or_default(),
         fs_read: config.map(|c| c.fs_read.clone()).unwrap_or_default(),
         fs_write: config.map(|c| c.fs_write.clone()).unwrap_or_default(),
+        serial: config.map(|c| c.serial.clone()).unwrap_or_default(),
         app_dir: std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(PathBuf::from))
@@ -417,6 +419,7 @@ pub struct Builder {
     process: Vec<crate::permissions::ProcessEntry>,
     fs_read: Vec<String>,
     fs_write: Vec<String>,
+    serial: Vec<String>,
     backdrop: Option<String>,
     display_change: Option<DisplayChange>,
     metal_frame_source: MetalFrameSource,
@@ -478,6 +481,7 @@ impl Builder {
             process: Vec::new(),
             fs_read: Vec::new(),
             fs_write: Vec::new(),
+            serial: Vec::new(),
             backdrop: None,
             display_change: None,
             metal_frame_source: MetalFrameSource::Auto,
@@ -718,6 +722,14 @@ impl Builder {
         self
     }
 
+    /// Lets the app's `skathi:serial` open the ports `rule` names: a path (`/dev/ttyUSB0`,
+    /// `/dev/serial/by-id/…`) or a name (`COM3`), `*` standing for the rest of a name, or `"*"`
+    /// for any serial port. The payload's list is not read.
+    pub fn allow_serial(mut self, rule: impl Into<String>) -> Self {
+        self.serial.push(rule.into());
+        self
+    }
+
     /// Starts Skathi on a thread of its own and returns at once; events emitted before the app
     /// is ready wait for it. On macOS this returns `Error::MainThreadRequired`: use
     /// `Self::run_on_main_thread` instead.
@@ -910,6 +922,7 @@ impl Builder {
             process: self.process,
             fs_read: self.fs_read,
             fs_write: self.fs_write,
+            serial: self.serial,
             app_menu: self.app_menu,
             backdrop: self.backdrop,
             text_rendering: self.text_rendering,

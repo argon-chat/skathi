@@ -8,12 +8,12 @@ use std::ffi::c_void;
 use sk_runtime::host;
 use sk_runtime::redjs::webapi::util::*;
 
+use super::support::failure as error;
 use super::support::{self, *};
 
 #[cfg(feature = "fs")]
 mod access;
 mod dirs;
-mod error;
 #[cfg(feature = "fs")]
 mod handle;
 #[cfg(feature = "fs")]
@@ -29,40 +29,12 @@ mod watch;
 use error::Failure;
 
 #[cfg(feature = "fs")]
-pub(crate) fn pump() {
-    live::pump();
-}
-
-#[cfg(not(feature = "fs"))]
-pub(crate) fn pump() {}
-
-#[cfg(feature = "fs")]
 unsafe fn path_string(g: *mut c_void, path: &std::path::Path) -> u64 {
     unsafe { js_string(g, &path.to_string_lossy()) }
 }
 
-/// Left out where the engine has no such symbol.
 #[cfg(feature = "fs")]
-unsafe fn symbol_method(g: *mut c_void, proto: u64, symbol: &str, name: &str, f: HostFn) {
-    unsafe {
-        let global = sk_runtime::redjs::glue::rjs_global(g);
-        let key = get(g, get(g, global, "Symbol"), symbol);
-        if key == UNDEF {
-            return;
-        }
-        let object = get(g, global, "Object");
-        let desc = new_object(g, UNDEF);
-        define(g, desc, "value", make_fn(g, name, 0, f), 0);
-        define(g, desc, "writable", TRUE, 0);
-        define(g, desc, "configurable", TRUE, 0);
-        let _ = call(
-            g,
-            get(g, object, "defineProperty"),
-            object,
-            &[proto, key, desc],
-        );
-    }
-}
+use support::symbol_method;
 
 macro_rules! dir_getter {
     ($name:ident, $value:expr) => {
@@ -193,8 +165,7 @@ mod live {
     use std::path::{Path, PathBuf};
     use std::sync::{mpsc, Arc, Condvar, Mutex};
 
-    use sk_runtime::host;
-    use sk_runtime::redjs::ffi::{redjs_protect, redjs_unprotect};
+    use sk_runtime::redjs::ffi::redjs_protect;
     use sk_runtime::redjs::glue;
     use sk_runtime::redjs::webapi::util::*;
 
@@ -202,12 +173,13 @@ mod live {
     use super::error::Failure;
     use super::ops::{self, Info, Kind, Payload, WriteOptions};
     use super::path_string;
-    use crate::stdlib::memory::{self, Region};
+    use crate::stdlib::memory;
     use crate::stdlib::support::*;
 
-    pub(super) type Done = Box<dyn FnOnce() + Send>;
-    /// Called with `false` when no worker could take it: it then answers without doing the work.
-    pub(super) type Job = Box<dyn FnOnce(bool) -> Done + Send>;
+    pub(super) use crate::stdlib::support::tasks::{
+        finish, flag, guarded, opt, pending_exception, promised, resolved_undefined, task, thrown,
+        uint8_array, Bad, Done, Job,
+    };
 
     const WORKERS: usize = 4;
 
@@ -220,7 +192,6 @@ mod live {
 
     static POOL: Mutex<Option<Pool>> = Mutex::new(None);
     static WORK: Condvar = Condvar::new();
-    static FINISHED: Mutex<Vec<Done>> = Mutex::new(Vec::new());
 
     fn work() {
         loop {
@@ -240,15 +211,6 @@ mod live {
             };
             finish(job(true));
         }
-    }
-
-    pub(super) fn finish(done: Done) {
-        FINISHED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(done);
-        sk_runtime::frames::wake();
-        crate::background::prompt();
     }
 
     /// Calls past the four workers wait their turn: `Promise.all` over a big folder is ordinary code.
@@ -273,13 +235,6 @@ mod live {
         }
         drop(guard);
         WORK.notify_one();
-    }
-
-    pub(super) fn pump() {
-        let finished = std::mem::take(&mut *FINISHED.lock().unwrap_or_else(|e| e.into_inner()));
-        for done in finished {
-            done();
-        }
     }
 
     #[derive(Default)]
@@ -370,111 +325,6 @@ mod live {
         })
     }
 
-    pub(super) enum Bad {
-        Failure(Failure),
-        Thrown,
-    }
-
-    impl From<Failure> for Bad {
-        fn from(f: Failure) -> Bad {
-            Bad::Failure(f)
-        }
-    }
-
-    impl From<Thrown> for Bad {
-        fn from(_: Thrown) -> Bad {
-            Bad::Thrown
-        }
-    }
-
-    pub(super) unsafe fn pending_exception(g: *mut c_void) -> u64 {
-        unsafe {
-            let mut error = UNDEF;
-            glue::rjs_exception_pending(g, &mut error);
-            error
-        }
-    }
-
-    /// The promise `start` made, or one rejected with what was wrong with the arguments.
-    pub(super) unsafe fn promised(g: *mut c_void, start: impl FnOnce() -> Result<u64, Bad>) -> u64 {
-        unsafe {
-            match start() {
-                Ok(promise) => promise,
-                Err(Bad::Failure(f)) => host::rejected_with(g, f.to_js(g)),
-                Err(Bad::Thrown) => host::rejected_with(g, pending_exception(g)),
-            }
-        }
-    }
-
-    /// What `start` made, or the exception it raised thrown at the caller.
-    pub(super) unsafe fn thrown(
-        g: *mut c_void,
-        start: impl FnOnce() -> Result<u64, Bad>,
-    ) -> Js<u64> {
-        unsafe {
-            match start() {
-                Ok(v) => Ok(v),
-                Err(Bad::Failure(f)) => {
-                    glue::rjs_throw(g, f.to_js(g));
-                    Err(Thrown)
-                }
-                Err(Bad::Thrown) => Err(Thrown),
-            }
-        }
-    }
-
-    /// `work`, run where the job is taken, a panic or a job no thread took turned into a failure.
-    pub(super) fn guarded<R>(
-        what: &str,
-        runs: bool,
-        work: impl FnOnce() -> Result<R, Failure>,
-    ) -> Result<R, Failure> {
-        if !runs {
-            return Err(Failure::new(
-                "OperationError",
-                "EIO",
-                format!("{what}: the host could not start a thread to do the work"),
-            ));
-        }
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| {
-            Err(Failure::new(
-                "InvalidStateError",
-                "EIO",
-                format!("{what}: the call failed inside the host"),
-            ))
-        })
-    }
-
-    /// A promise and the job that settles it: `work` on a worker, `answer` making the value on the
-    /// JS thread. A lent `NativeBuffer` comes back first, whatever the outcome.
-    pub(super) unsafe fn task<R: Send + 'static>(
-        g: *mut c_void,
-        what: &'static str,
-        lent: Option<u64>,
-        work: impl FnOnce() -> Result<R, Failure> + Send + 'static,
-        answer: impl FnOnce(*mut c_void, R) -> Js<u64> + Send + 'static,
-    ) -> (u64, Job) {
-        unsafe {
-            let (promise, settler) = host::deferred(g);
-            let g = g as usize;
-            let job: Job = Box::new(move |runs| {
-                let result = guarded(what, runs, work);
-                Box::new(move || {
-                    let g = g as *mut c_void;
-                    returned(g, lent);
-                    match result {
-                        Ok(value) => match answer(g, value) {
-                            Ok(v) => settler.resolve(g, v),
-                            Err(Thrown) => settler.reject(g, pending_exception(g)),
-                        },
-                        Err(f) => settler.reject(g, f.to_js(g)),
-                    }
-                })
-            });
-            (promise, job)
-        }
-    }
-
     /// [`task`] with the permissions as they are when it runs, on the pool.
     pub(super) unsafe fn run<R: Send + 'static>(
         g: *mut c_void,
@@ -519,38 +369,6 @@ mod live {
             };
             let grants = Grants::listed();
             Ok(Check::new(what, &grants).path(&text)?)
-        }
-    }
-
-    /// A member of the options bag; a getter that throws stops the call before any work is queued.
-    pub(super) unsafe fn opt(g: *mut c_void, bag: u64, name: &str) -> Result<u64, Bad> {
-        unsafe {
-            if !is_cell(bag) {
-                return Ok(UNDEF);
-            }
-            let key = atom(g, name);
-            let mut out = UNDEF;
-            let failed = glue::rjs_get(g, bag, key, &mut out) != 0;
-            glue::rjs_atom_free(g, key);
-            if failed {
-                glue::rjs_throw(g, out);
-                return Err(Bad::Thrown);
-            }
-            Ok(out)
-        }
-    }
-
-    pub(super) unsafe fn flag(g: *mut c_void, bag: u64, name: &str) -> Result<bool, Bad> {
-        unsafe { Ok(to_bool(g, opt(g, bag, name)?)) }
-    }
-
-    pub(super) unsafe fn uint8_array(g: *mut c_void, bytes: Vec<u8>) -> Js<u64> {
-        unsafe {
-            let region = Region::from_vec(bytes);
-            let Some(buffer) = memory::array_buffer(g, &region, true) else {
-                return range_error(g, "the file is more than an ArrayBuffer holds");
-            };
-            construct(g, get(g, glue::rjs_global(g), "Uint8Array"), &[buffer])
         }
     }
 
@@ -626,19 +444,6 @@ mod live {
             )
             .into())
         }
-    }
-
-    pub(super) unsafe fn returned(g: *mut c_void, lent: Option<u64>) {
-        unsafe {
-            if let Some(v) = lent {
-                memory::come_back(g, v);
-                redjs_unprotect(g, v);
-            }
-        }
-    }
-
-    pub(super) fn resolved_undefined(_: *mut c_void, _: ()) -> Js<u64> {
-        Ok(UNDEF)
     }
 
     std_fn!(fn read_bytes(g, args) {
