@@ -12,6 +12,7 @@ import {
   PACK_KEYS,
   PERMISSION_KEYS,
   PROCESS_PERMISSION_KEYS,
+  SERIAL_USB_KEYS,
   TOP_LEVEL,
   WINDOWS_KEYS,
 } from "../cli/config";
@@ -61,6 +62,9 @@ describe("the schema and the loader know the same keys", () => {
     expect(props(permissions?.properties?.ffi?.items)).toEqual(sorted(FFI_PERMISSION_KEYS));
     expect(props(permissions?.properties?.process?.items)).toEqual(sorted(PROCESS_PERMISSION_KEYS));
     expect(props(permissions?.properties?.fs)).toEqual(sorted(FS_PERMISSION_KEYS));
+    const serialRule = schema.definitions?.serialRule as { oneOf?: Schema[] } | undefined;
+    const usb = serialRule?.oneOf?.find((s) => s.properties?.usb)?.properties?.usb;
+    expect(props(usb)).toEqual(sorted(SERIAL_USB_KEYS));
     for (const s of [windows, macos, pack]) {
       expect(s?.additionalProperties).toBe(false);
       expect(Object.keys(s?.patternProperties ?? {})).toEqual(["^\\$"]);

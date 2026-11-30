@@ -162,6 +162,8 @@ pub struct Config {
     pub settings: Settings,
     pub data_terminal_ready: bool,
     pub request_to_send: bool,
+    /// Look up the port's USB device for `allow`, and check after the open that it is still there.
+    pub usb: bool,
 }
 
 /// Opens `given` on a thread of the port's own: `allow` decides on the port found there, `done`
@@ -178,7 +180,7 @@ pub fn open(
     done: Reply<Opened>,
 ) -> io::Result<()> {
     start(
-        move || match sys::locate(&given) {
+        move || match sys::locate(&given, config.usb) {
             Ok(target) => {
                 allow(&target)?;
                 Ok(target)

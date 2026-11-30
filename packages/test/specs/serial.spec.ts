@@ -28,6 +28,11 @@ test.if(!!BOARD)(
     const f = JSON.parse(raw);
     expect(f.failed).toBeUndefined();
     const r = f.result;
+    expect(r.usb).toMatchObject({ vendorId: 0x1209, productId: 0x0001, serialNumber: "SKPROBE01", interface: 0 });
+    expect(r.byInfo).toBe("ok");
+    expect(r.seen).toHaveLength(2);
+    expect(r.seen[0]).toMatch(/^disconnect .* SKPROBE01$/);
+    expect(r.seen[1]).toMatch(/^connect .* SKPROBE01$/);
     expect(r.forbidden).toBe("EFORBIDDEN");
     expect(r.noBaud).toBe("TypeError");
     const first = { baudRate: 57600, dataBits: 7, parity: "even", stopBits: 2 };
@@ -56,6 +61,24 @@ test.if(!!BOARD)(
 );
 
 test.if(!!BOARD)(
+  "a usb rule lists and opens the board by its ids alone",
+  async () => {
+    const app = await launch({ app: "packages/test/fixtures/serial-usb", window: [420, 300], label: "serial-usb" });
+    apps.push(app);
+    await app.locator("#ready").waitFor();
+    await app.eval(`__SK_TEST_SERIAL_USB__.start(${JSON.stringify(BOARD)}); 1`);
+    let raw = "null";
+    for (const end = Date.now() + 20_000; raw === "null" && Date.now() < end; await Bun.sleep(100)) {
+      raw = String(await app.eval("String(__SK_TEST_SERIAL_USB__.result)"));
+    }
+    const f = JSON.parse(raw);
+    expect(f.failed).toBeUndefined();
+    expect(f.result).toEqual({ listed: ["SKPROBE01"], opened: "ok", byInfo: "ok" });
+  },
+  60_000,
+);
+
+test.if(!!BOARD)(
   "a page reload closes the ports the old page held",
   async () => {
     const app = await start();
@@ -67,6 +90,8 @@ test.if(!!BOARD)(
       }
       return answer;
     };
+    await app.eval("__SK_TEST_SERIAL__.listen(); 1");
+    expect(await app.eval("__SK_TEST_SERIAL__.listening")).toBe(true);
     expect(await ask("hold")).toBe("ok");
     expect(await ask("open")).toBe("EBUSY");
     await app.eval(`(() => { globalThis.oldSerialPage = 1; location.reload(); return "asked"; })()`);
@@ -74,6 +99,7 @@ test.if(!!BOARD)(
       if ((await app.eval("typeof globalThis.oldSerialPage")) === "undefined") break;
     }
     await app.locator("#ready").waitFor();
+    expect(await app.eval("__SK_TEST_SERIAL__.listening")).toBe(false);
     expect(await ask("open")).toBe("ok");
   },
   60_000,

@@ -181,6 +181,7 @@ fn config(settings: Settings) -> Config {
         settings,
         data_terminal_ready: true,
         request_to_send: true,
+        usb: false,
     }
 }
 

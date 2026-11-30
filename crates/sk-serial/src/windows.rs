@@ -42,6 +42,10 @@ use crate::port::{Config, Device, Ready};
 use crate::settings::{Buffers, Flow, Lines, Parity, Settings, Signals};
 use crate::{Code, Error, Result, Target};
 
+mod ports;
+
+pub(crate) use ports::{ports, Source};
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -172,7 +176,7 @@ fn is_com_name(name: &str) -> bool {
         && name[3..].bytes().all(|b| b.is_ascii_digit())
 }
 
-pub(crate) fn locate(given: &str) -> Result<Target> {
+pub(crate) fn locate(given: &str, usb: bool) -> Result<Target> {
     let Some(name) = crate::windows_name(given) else {
         return Err(Error::new(
             Code::Forbidden,
@@ -183,6 +187,8 @@ pub(crate) fn locate(given: &str) -> Result<Target> {
     match ports.into_iter().find(|p| p.eq_ignore_ascii_case(name)) {
         Some(real) => Ok(Target {
             given: given.to_string(),
+            usb: if usb { ports::usb_of(&real) } else { None },
+            aliases: Vec::new(),
             real,
         }),
         None if is_com_name(name) => Err(Error::new(Code::NotFound, "there is no such port")),
@@ -492,6 +498,13 @@ pub(crate) fn open(target: &Target, waker: &Waker, config: &Config) -> Result<Se
         unsafe { GetFileType(file) == FILE_TYPE_CHAR && GetCommProperties(file, &mut prop) != 0 };
     if !is_port {
         return Err(Error::new(Code::Forbidden, "it is not a serial port"));
+    }
+    // A name freed by one device may be given to another between the check and the open.
+    if config.usb && !crate::Usb::same(&target.usb, &ports::usb_of(&target.real)) {
+        return Err(Error::new(
+            Code::Forbidden,
+            "the port changed between the check and the open",
+        ));
     }
     // A read answers as soon as a byte is there, and otherwise waits for one: the port thread
     // keeps its own time.

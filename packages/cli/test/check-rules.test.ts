@@ -158,7 +158,7 @@ describe("SK6xxx: permissions", () => {
     expect(only(report(), "SK6009")).toHaveLength(1);
   });
 
-  test('skathi:serial needs "permissions.serial", and "*" or a package importing it is flagged once', () => {
+  test('skathi:serial needs "permissions.serial", and "*", a vendor alone or a package importing it is flagged once', () => {
     expect(lines(report(), "src/serial.ts")).toEqual(["1:SK6010"]);
     expect(lines(report(), "node_modules/port-kit/index.js")).toEqual(["1:SK6005"]);
     expect(only(report(), "SK6010")).toHaveLength(1);
@@ -170,6 +170,12 @@ describe("SK6xxx: permissions", () => {
     }
     const narrow = analyzeRules({ permissions: allowedOf({ serial: ["/dev/ttyUSB*", { windows: "COM1*" }] }) });
     expect(lines(narrow, "src/serial.ts")).toEqual([]);
+    const byVendor = analyzeRules({ permissions: allowedOf({ serial: [{ usb: { vendorId: "0403" } }] }) });
+    expect(lines(byVendor, "src/serial.ts")).toEqual(["1:SK6011"]);
+    const byProduct = analyzeRules({
+      permissions: allowedOf({ serial: [{ usb: { vendorId: "0403", productId: "6001" } }] }),
+    });
+    expect(lines(byProduct, "src/serial.ts")).toEqual([]);
     const none = analyzeRules({ permissions: undefined });
     expect(lines(none, "src/serial.ts")).toEqual(["1:SK6001"]);
   });

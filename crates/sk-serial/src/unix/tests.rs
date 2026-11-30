@@ -96,6 +96,7 @@ fn config() -> Config {
         settings: Settings::new(115_200),
         data_terminal_ready: true,
         request_to_send: true,
+        usb: false,
     }
 }
 
@@ -318,10 +319,10 @@ fn what_is_not_a_port_is_refused_before_it_opens() {
         "/dev/../etc/passwd",
         "/tmp",
     ] {
-        let e = locate(path).unwrap_err();
+        let e = locate(path, false).unwrap_err();
         assert_eq!(e.code, Code::Forbidden, "{path}: {e}");
     }
-    let e = locate("/dev/sk-serial-no-such-port").unwrap_err();
+    let e = locate("/dev/sk-serial-no-such-port", false).unwrap_err();
     assert_eq!(e.code, Code::NotFound);
 }
 

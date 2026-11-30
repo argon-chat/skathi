@@ -21,9 +21,9 @@ pub(crate) struct Permissions {
     /// The paths `skathi:fs` may write, and read.
     #[cfg_attr(not(feature = "fs"), allow(dead_code))]
     pub fs_write: Vec<String>,
-    /// The ports `skathi:serial` may open: paths or names, `*` ending a name, or `"*"`.
+    /// The ports `skathi:serial` may open.
     #[cfg_attr(not(feature = "serial"), allow(dead_code))]
-    pub serial: Vec<String>,
+    pub serial: Vec<SerialRule>,
     /// What `$APP` stands for.
     pub app_dir: PathBuf,
 }
@@ -69,6 +69,102 @@ fn strings(v: Option<&Json>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// A rule of `"permissions.serial"`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "serial"), allow(dead_code))]
+pub(crate) enum SerialRule {
+    /// A path or name, `*` standing for the rest of a name, or `"*"`.
+    Port(String),
+    Usb(SerialUsb),
+}
+
+/// The serial ports of a USB device, wherever it is plugged in: the vendor's id, and optionally
+/// the product's, the device's serial number and the interface of a device with several ports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SerialUsb {
+    pub vendor_id: u16,
+    pub product_id: Option<u16>,
+    /// Compared exactly, but without ASCII case on Windows, which reports serial numbers in
+    /// capitals.
+    pub serial_number: Option<String>,
+    pub interface: Option<u8>,
+}
+
+impl SerialUsb {
+    pub fn new(vendor_id: u16) -> SerialUsb {
+        SerialUsb {
+            vendor_id,
+            product_id: None,
+            serial_number: None,
+            interface: None,
+        }
+    }
+
+    pub fn product_id(mut self, id: u16) -> SerialUsb {
+        self.product_id = Some(id);
+        self
+    }
+
+    pub fn serial_number(mut self, serial: impl Into<String>) -> SerialUsb {
+        self.serial_number = Some(serial.into());
+        self
+    }
+
+    pub fn interface(mut self, number: u8) -> SerialUsb {
+        self.interface = Some(number);
+        self
+    }
+}
+
+/// An id as the config writes it: four hex digits.
+fn usb_id(v: &Json) -> Option<u16> {
+    let s = v.as_str()?;
+    if s.len() != 4 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u16::from_str_radix(s, 16).ok()
+}
+
+/// A malformed rule allows nothing.
+fn serial_rule(e: &Json) -> Option<SerialRule> {
+    if let Some(s) = e.as_str() {
+        return Some(SerialRule::Port(s.to_string()));
+    }
+    let only = |v: &Json, known: &[&str]| match v {
+        Json::Obj(entries) => entries.iter().all(|(k, _)| known.contains(&k.as_str())),
+        _ => false,
+    };
+    if !only(e, &["usb"]) {
+        return None;
+    }
+    let usb = e.get("usb")?;
+    if !only(usb, &["vendorId", "productId", "serialNumber", "interface"]) {
+        return None;
+    }
+    let interface = |v: &Json| {
+        let n = v.as_f64()?;
+        (n.fract() == 0.0 && (0.0..=255.0).contains(&n)).then_some(n as u8)
+    };
+    let serial_number = |v: &Json| {
+        let s = v.as_str()?;
+        (!s.is_empty()).then(|| s.to_string())
+    };
+    Some(SerialRule::Usb(SerialUsb {
+        vendor_id: usb_id(usb.get("vendorId")?)?,
+        product_id: optional(usb.get("productId"), usb_id)?,
+        serial_number: optional(usb.get("serialNumber"), serial_number)?,
+        interface: optional(usb.get("interface"), interface)?,
+    }))
+}
+
+/// `Some(None)` for a key left out, `None` for one that is malformed.
+fn optional<T>(v: Option<&Json>, read: impl Fn(&Json) -> Option<T>) -> Option<Option<T>> {
+    match v {
+        None => Some(None),
+        Some(v) => read(v).map(Some),
+    }
 }
 
 /// The arguments a program of `"permissions.process"` may be started with.
@@ -154,7 +250,11 @@ impl Permissions {
                 .unwrap_or_default(),
             fs_read: strings(v.get("fs").and_then(|fs| fs.get("read"))),
             fs_write: strings(v.get("fs").and_then(|fs| fs.get("write"))),
-            serial: strings(v.get("serial")),
+            serial: v
+                .get("serial")
+                .and_then(Json::as_arr)
+                .map(|list| list.iter().filter_map(serial_rule).collect())
+                .unwrap_or_default(),
             app_dir,
         }
     }
@@ -316,6 +416,41 @@ mod tests {
                         ProcessArg::Matches("^-".into())
                     ])
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_serial_rule_is_a_port_or_a_usb_device_and_a_malformed_one_allows_nothing() {
+        let p = Permissions::parse(
+            r#"{"serial":[
+                "/dev/ttyUSB*",
+                {"usb":{"vendorId":"0403","productId":"6001","serialNumber":"A50285BI","interface":1}},
+                {"usb":{"vendorId":"1A86"}},
+                {"usb":{"vendorId":"403"}},
+                {"usb":{"vendorId":"+403"}},
+                {"usb":{"vendorId":"0403","productId":6001}},
+                {"usb":{"vendorId":"0403","interface":1.5}},
+                {"usb":{"vendorId":"0403","interface":256}},
+                {"usb":{"productId":"6001"}},
+                {"usb":{"vendorId":"0403","serialNumber":""}},
+                {"usb":{"vendorId":"0403","serial":"A50285BI"}},
+                {"usb":{"vendorId":"0403"},"linux":"/dev/ttyS0"},
+                {"linux":"/dev/ttyS0"}
+            ]}"#,
+            PathBuf::new(),
+        );
+        assert_eq!(
+            p.serial,
+            [
+                SerialRule::Port("/dev/ttyUSB*".into()),
+                SerialRule::Usb(
+                    SerialUsb::new(0x0403)
+                        .product_id(0x6001)
+                        .serial_number("A50285BI")
+                        .interface(1)
+                ),
+                SerialRule::Usb(SerialUsb::new(0x1a86)),
             ]
         );
     }

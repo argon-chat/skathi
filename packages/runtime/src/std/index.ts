@@ -52,7 +52,7 @@ export const stdModules: Readonly<Record<string, Record<string, unknown>>> = {
   process,
   /** The Skathi version, the host's features, AOT and single-file */
   runtime,
-  /** `serial.open()` for the serial ports the config allows: reads with timeouts, writes, streams, modem lines */
+  /** The serial ports the config allows: `serial.list()`, `connect` and `disconnect`, and `serial.open()` with reads with timeouts, writes, streams, modem lines */
   serial,
   /** `StringBuilder`, `StringReader`, `StringWriter`, `TextDiff`, `TextSearch`, `FuzzyMatcher`, `Glob` */
   text,

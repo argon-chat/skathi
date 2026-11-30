@@ -35,6 +35,7 @@ const reply = await port.read(256, { timeout: 1000, idle: 20 });
 - **Streams when you want them.** [`port.readable`](/std/serial-port/) and `port.writable` are web streams for a GPS or a log that never stops talking. Switch back to `read()` after `releaseLock()` and no byte goes missing.
 - **Any speed, and the odd framing.** Whatever baud rate the driver takes, 5 to 8 data bits, mark and space parity, hardware or software flow control. `port.settings` tells you what the driver actually applied.
 - **Unplugging is an event.** Pull the cable and the port fires `disconnect`; whatever was waiting rejects with `ENODEV`.
+- **Plugging in is one too.** [`serial.list()`](/std/serial-list/) shows the ports that are there, with their USB ids and serial numbers, and `serial.onconnect` tells you when a board comes back, even if it came back as `COM7` instead of `COM5`. Hand the event's port straight to `serial.open()`.
 - **Yours alone, and only what you asked for.** A port opens exclusively, and only the ports named under `"permissions.serial"` in sk.config.json open at all:
 
 ```json
@@ -43,6 +44,12 @@ const reply = await port.read(256, { timeout: 1000, idle: 20 });
     "serial": ["/dev/ttyUSB*", { "windows": "COM3", "macos": "/dev/cu.usbserial-*" }]
   }
 }
+```
+
+Or name the device itself, wherever it is plugged in. The ids are checked before the port opens, so nobody else's board gets reset by DTR:
+
+```json
+{ "usb": { "vendorId": "0403", "productId": "6001", "serialNumber": "A50285BI" } }
 ```
 
 Start at [`serial.open()`](/std/serial-open/).

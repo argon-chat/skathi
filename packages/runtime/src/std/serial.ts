@@ -102,12 +102,70 @@ export interface SerialError extends Error {
   readonly path?: string;
 }
 
-export interface Serial {
+/** What USB says of a port's device. */
+export interface SerialUsbInfo {
+  readonly vendorId: number;
+  readonly productId: number;
+  readonly serialNumber?: string;
+  readonly manufacturer?: string;
+  readonly product?: string;
+  /** The USB interface the port belongs to, on a device with several ports. */
+  readonly interface?: number;
+}
+
+export interface SerialPortInfo {
+  /** What `serial.open()` takes: `/dev/ttyUSB0`, `/dev/cu.usbserial-A50285BI`, `COM3`. */
+  readonly path: string;
+  /** How the system names the port: `USB Serial Device (COM3)`, or the USB product's name. */
+  readonly name: string;
+  readonly usb?: SerialUsbInfo;
+  /** Linux: the links in `/dev/serial/by-id` and `by-path` that lead to the port. */
+  readonly aliases: readonly string[];
+}
+
+export interface SerialPortEvent extends Event {
+  readonly port: SerialPortInfo;
+}
+
+interface SerialEvents {
+  connect: SerialPortEvent;
+  disconnect: SerialPortEvent;
+}
+
+/**
+ * `connect` and `disconnect` fire for the ports "permissions.serial" allows; the system is watched
+ * while something listens, and a reload removes the page's listeners.
+ */
+export interface Serial extends EventTarget {
   /**
    * Opens a port "permissions.serial" allows: a path (`/dev/ttyUSB0`, `/dev/serial/by-id/…`,
-   * `/dev/cu.usbserial-…`) or a name (`COM3`).
+   * `/dev/cu.usbserial-…`), a name (`COM3`), or a port from `list()` or an event.
    */
-  open(path: string, options: SerialOpenOptions): Promise<SerialPort>;
+  open(port: string | SerialPortInfo, options: SerialOpenOptions): Promise<SerialPort>;
+  /** The serial ports there are that "permissions.serial" allows, by path. */
+  list(): Promise<SerialPortInfo[]>;
+  onconnect: ((event: SerialPortEvent) => void) | null;
+  ondisconnect: ((event: SerialPortEvent) => void) | null;
+  addEventListener<K extends keyof SerialEvents>(
+    type: K,
+    listener: (event: SerialEvents[K]) => void,
+    options?: boolean | AddEventListenerOptions,
+  ): void;
+  addEventListener(
+    type: string,
+    listener: EventListenerOrEventListenerObject | null,
+    options?: boolean | AddEventListenerOptions,
+  ): void;
+  removeEventListener<K extends keyof SerialEvents>(
+    type: K,
+    listener: (event: SerialEvents[K]) => void,
+    options?: boolean | EventListenerOptions,
+  ): void;
+  removeEventListener(
+    type: string,
+    listener: EventListenerOrEventListenerObject | null,
+    options?: boolean | EventListenerOptions,
+  ): void;
 }
 
 declare const __sk_std: { serial: { serial: Serial } };
