@@ -461,6 +461,8 @@ struct Reading {
     options: ReadOptions,
     done: Reply<Vec<u8>>,
     got: Vec<u8>,
+    /// How much of `got` came from outside the device: given back or brought in late.
+    served: usize,
     started: Instant,
     last: Option<Instant>,
     flying: bool,
@@ -579,7 +581,8 @@ impl<D: Device> Worker<D> {
             if !lost {
                 let timeout = self.timeout();
                 let ready = self.device.wait(timeout);
-                self.leftover.extend(self.device.late_bytes());
+                let late = self.device.late_bytes();
+                self.arrive(late, false);
                 lost = self.settle(ready).is_err();
             }
             if !lost {
@@ -606,14 +609,12 @@ impl<D: Device> Worker<D> {
                 options,
                 done,
                 got: Vec::new(),
+                served: 0,
                 started: Instant::now(),
                 last: None,
                 flying: false,
             }),
-            Op::Unread(mut bytes) => {
-                bytes.append(&mut self.leftover);
-                self.leftover = bytes;
-            }
+            Op::Unread(bytes) => self.arrive(bytes, true),
             Op::AbortRead(id) => {
                 if self.reading.as_ref().is_some_and(|r| r.id == id) {
                     let mut r = self.reading.take().expect("checked above");
@@ -701,6 +702,7 @@ impl<D: Device> Worker<D> {
             if !self.leftover.is_empty() {
                 let n = self.leftover.len().min(r.max);
                 r.got.extend(self.leftover.drain(..n));
+                r.served = n;
                 r.last = Some(r.started);
             }
             if r.complete() {
@@ -708,6 +710,42 @@ impl<D: Device> Worker<D> {
             } else {
                 self.reading = Some(r);
             }
+        }
+    }
+
+    /// Bytes for the reader from outside the device, older than what it reads from the device
+    /// from now on: the active read takes them ahead of its own device bytes, up to its `max`,
+    /// and the rest wait in `leftover`, first in it when `first` and last otherwise.
+    fn arrive(&mut self, mut bytes: Vec<u8>, first: bool) {
+        if bytes.is_empty() {
+            return;
+        }
+        let Some(r) = self.reading.as_mut() else {
+            if first {
+                bytes.append(&mut self.leftover);
+                self.leftover = bytes;
+            } else {
+                self.leftover.extend(bytes);
+            }
+            return;
+        };
+        let fresh = r.got.split_off(r.served);
+        r.served += bytes.len();
+        r.got.extend(bytes);
+        r.got.extend(fresh);
+        r.last = Some(Instant::now());
+        if r.got.len() > r.max {
+            let mut rest = r.got.split_off(r.max);
+            r.served = r.served.min(r.max);
+            rest.append(&mut self.leftover);
+            self.leftover = rest;
+        }
+        if r.complete() {
+            let r = self.reading.take().expect("checked above");
+            if r.flying {
+                self.leftover.extend(self.device.cancel_read());
+            }
+            (r.done)(Ok(r.got));
         }
     }
 

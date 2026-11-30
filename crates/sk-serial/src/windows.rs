@@ -387,6 +387,8 @@ impl Drop for Retired {
 const CANCEL_WAIT_MS: u32 = 1000;
 /// Without unplug notices, how often an idle port asks the driver whether the device is there.
 const PROBE_MS: u32 = 1000;
+/// How often cancelled calls the driver still holds are looked at again.
+const RETIRED_MS: u32 = 100;
 
 impl Drop for Io {
     fn drop(&mut self) {
@@ -751,6 +753,13 @@ impl Device for Serial {
         });
         if self.notice.is_none() {
             ms = ms.min(PROBE_MS);
+        }
+        // Retired calls' events are not waited on: they are looked at again this often.
+        if !self.retired.is_empty() {
+            ms = ms.min(RETIRED_MS);
+        }
+        if !self.late.is_empty() {
+            ms = 0;
         }
         // SAFETY: every handle is an open event.
         let woke = unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, ms) };

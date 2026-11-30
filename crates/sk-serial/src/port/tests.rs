@@ -26,6 +26,7 @@ struct LineState {
     panic: bool,
     /// What a read given up on brings in after all.
     late: Vec<u8>,
+    reads_begun: usize,
 }
 
 #[derive(Clone, Default)]
@@ -113,6 +114,7 @@ impl Device for Mock {
 
     fn begin_read(&mut self, max: usize) -> io::Result<()> {
         self.read = Some(max);
+        self.line.state().reads_begun += 1;
         Ok(())
     }
 
@@ -631,4 +633,64 @@ fn a_panic_on_the_port_thread_fails_what_waits_and_closes_the_port() {
     assert_eq!(got.map_err(|e| e.code), Err(Code::System));
     let after = answer(|done| port.signals(done));
     assert_eq!(after.map_err(|e| e.code), Err(Code::Closed));
+}
+
+/// A read on the port thread, once the device has been asked for its bytes.
+fn active_read(
+    port: &Port,
+    line: &Line,
+    max: usize,
+    options: ReadOptions,
+) -> mpsc::Receiver<Result<Vec<u8>>> {
+    let begun = line.state().reads_begun;
+    let pending = later(|done| {
+        port.read(max, options, done);
+    });
+    until(|| line.state().reads_begun > begun);
+    pending
+}
+
+#[test]
+fn bytes_given_back_during_a_read_come_before_its_device_bytes() {
+    let line = Line::default();
+    let (port, _) = open_line(&line);
+    let exact = ReadOptions {
+        exact: true,
+        ..Default::default()
+    };
+    let pending = active_read(&port, &line, 4, exact);
+    line.send(b"cd");
+    until(|| line.state().input.is_empty());
+    port.unread(b"ab".to_vec());
+    assert_eq!(
+        pending.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Ok(b"abcd".to_vec())
+    );
+}
+
+#[test]
+fn bytes_given_back_past_a_reads_max_come_first_on_the_next() {
+    let line = Line::default();
+    let (port, _) = open_line(&line);
+    let pending = active_read(&port, &line, 2, ReadOptions::default());
+    port.unread(b"abcd".to_vec());
+    assert_eq!(
+        pending.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Ok(b"ab".to_vec())
+    );
+    line.send(b"e");
+    assert_eq!(read(&port, 8, ReadOptions::default()), Ok(b"cd".to_vec()));
+    assert_eq!(read(&port, 8, ReadOptions::default()), Ok(b"e".to_vec()));
+}
+
+#[test]
+fn late_bytes_reach_a_read_that_is_waiting() {
+    let line = Line::default();
+    let (port, _) = open_line(&line);
+    let pending = active_read(&port, &line, 4, ReadOptions::default());
+    line.state().late = b"xy".to_vec();
+    assert_eq!(
+        pending.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Ok(b"xy".to_vec())
+    );
 }
