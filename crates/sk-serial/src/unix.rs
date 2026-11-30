@@ -4,8 +4,7 @@ use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::port::{Config, Device, Ready};
@@ -95,8 +94,8 @@ pub(crate) struct Serial {
     writing: bool,
     /// macOS: a speed only IOSSIOSPEED sets, which tcgetattr does not report.
     custom_baud: Option<u32>,
-    /// A `tcdrain` on a helper thread, set once it returned.
-    drainer: Option<Arc<AtomicBool>>,
+    /// A `tcdrain` on a helper thread.
+    drainer: Option<Drained>,
     next_probe: Instant,
 }
 
@@ -104,17 +103,23 @@ impl Drop for Serial {
     fn drop(&mut self) {
         // SAFETY: the descriptor is open until `fd` drops after this.
         unsafe {
-            if self
-                .drainer
-                .as_ref()
-                .is_some_and(|d| !d.load(Ordering::Acquire))
-            {
+            if self.drainer.as_ref().is_some_and(|d| d.lock().is_none()) {
                 // Lets the helper's tcdrain return; until it does, its duplicate keeps the
                 // device open, which a reopen only meets in that short moment.
                 libc::tcflush(self.fd.as_raw_fd(), libc::TCOFLUSH);
             }
             libc::ioctl(self.fd.as_raw_fd(), os::TIOCNXCL);
         }
+    }
+}
+
+/// What a helper's `tcdrain` answered, once it has.
+#[derive(Clone, Default)]
+struct Drained(Arc<Mutex<Option<io::Result<()>>>>);
+
+impl Drained {
+    fn lock(&self) -> MutexGuard<'_, Option<io::Result<()>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -206,29 +211,30 @@ impl Serial {
     /// on a helper that wakes the port thread; one at a time, and drains wait for the same one.
     fn drained_on_helper(&mut self) -> io::Result<bool> {
         if let Some(done) = &self.drainer {
-            if !done.load(Ordering::Acquire) {
+            let Some(r) = done.lock().take() else {
                 return Ok(false);
-            }
+            };
             self.drainer = None;
-            return Ok(true);
+            return r.map(|()| true);
         }
         let fd = duplicate(self.raw())?;
         let wake = duplicate(self.notify)?;
-        let done = Arc::new(AtomicBool::new(false));
+        let done = Drained::default();
         let told = done.clone();
         std::thread::Builder::new()
             .name("skathi-serial-drain".into())
             .spawn(move || {
-                // SAFETY: plain calls on descriptors this thread owns.
-                unsafe {
-                    while libc::tcdrain(fd.as_raw_fd()) < 0
-                        && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
-                    {
+                let r = loop {
+                    // SAFETY: a plain call on a descriptor this thread owns.
+                    match cvt(unsafe { libc::tcdrain(fd.as_raw_fd()) }) {
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                        r => break r.map(|_| ()),
                     }
-                    told.store(true, Ordering::Release);
-                    let one = 1u64;
-                    libc::write(wake.as_raw_fd(), (&one as *const u64).cast(), 8);
-                }
+                };
+                *told.lock() = Some(r);
+                let one = 1u64;
+                // SAFETY: writes 8 bytes from a local to a descriptor this thread owns.
+                unsafe { libc::write(wake.as_raw_fd(), (&one as *const u64).cast(), 8) };
             })?;
         self.drainer = Some(done);
         Ok(false)

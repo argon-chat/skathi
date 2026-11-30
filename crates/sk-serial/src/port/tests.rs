@@ -24,6 +24,8 @@ struct LineState {
     drain_fails: bool,
     output_flushes: usize,
     panic: bool,
+    /// What a read given up on brings in after all.
+    late: Vec<u8>,
 }
 
 #[derive(Clone, Default)]
@@ -163,6 +165,10 @@ impl Device for Mock {
         0
     }
 
+    fn late_bytes(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.line.state().late)
+    }
+
     fn is_gone(&self, e: &io::Error) -> bool {
         e.kind() == io::ErrorKind::BrokenPipe
     }
@@ -243,9 +249,9 @@ fn a_read_answers_what_came_and_idle_waits_for_the_line_to_go_quiet() {
 
     line.send(b"cd");
     line.send_later(Duration::from_millis(10), b"ef");
-    line.send_later(Duration::from_millis(150), b"gh");
+    line.send_later(Duration::from_millis(900), b"gh");
     let options = ReadOptions {
-        idle: ms(60),
+        idle: ms(300),
         ..Default::default()
     };
     assert_eq!(read(&port, 16, options), Ok(b"cdef".to_vec()));
@@ -418,7 +424,7 @@ fn what_an_aborted_read_had_goes_to_the_next_read() {
         }),
     );
     line.send(b"abc");
-    std::thread::sleep(Duration::from_millis(30));
+    until(|| line.state().input.is_empty());
     port.abort_read(id);
     assert_eq!(
         first.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -427,6 +433,55 @@ fn what_an_aborted_read_had_goes_to_the_next_read() {
     assert_eq!(read(&port, 2, ReadOptions::default()), Ok(b"ab".to_vec()));
     line.send(b"d");
     assert_eq!(read(&port, 2, exact), Ok(b"cd".to_vec()));
+}
+
+/// Waits for what another thread does, failing the test if it never happens.
+fn until(done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < deadline, "it never happened");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn bytes_given_back_come_before_what_an_aborted_read_kept() {
+    let line = Line::default();
+    let (port, _) = open_line(&line);
+    let (tx, first) = mpsc::channel();
+    let id = port.read(
+        8,
+        ReadOptions {
+            exact: true,
+            ..Default::default()
+        },
+        Box::new(move |r| {
+            let _ = tx.send(r);
+        }),
+    );
+    line.send(b"cd");
+    until(|| line.state().input.is_empty());
+    port.abort_read(id);
+    assert_eq!(
+        first.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Ok(Vec::new())
+    );
+    port.unread(b"ab".to_vec());
+    line.send(b"e");
+    assert_eq!(read(&port, 3, ReadOptions::default()), Ok(b"abc".to_vec()));
+    assert_eq!(read(&port, 8, ReadOptions::default()), Ok(b"d".to_vec()));
+    assert_eq!(read(&port, 8, ReadOptions::default()), Ok(b"e".to_vec()));
+}
+
+#[test]
+fn what_a_read_given_up_on_brings_in_late_goes_to_the_next_read() {
+    let line = Line::default();
+    let (port, _) = open_line(&line);
+    line.state().late = b"xy".to_vec();
+    until(|| line.state().late.is_empty());
+    line.send(b"z");
+    assert_eq!(read(&port, 2, ReadOptions::default()), Ok(b"xy".to_vec()));
+    assert_eq!(read(&port, 2, ReadOptions::default()), Ok(b"z".to_vec()));
 }
 
 #[test]
@@ -442,7 +497,7 @@ fn an_aborted_write_fails_and_the_next_one_goes_out() {
             let _ = tx.send(r);
         }),
     );
-    std::thread::sleep(Duration::from_millis(30));
+    until(|| line.state().output.len() == 2);
     port.abort_write(id);
     let r = stuck.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(r.map_err(|e| e.code), Err(Code::Aborted));

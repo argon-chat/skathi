@@ -589,6 +589,20 @@ unsafe fn controller_call(g: *mut c_void, controller: u64, method: &str, args: &
     }
 }
 
+/// Whether bytes a pull brings would reach no reader: the stream was cancelled or let go of.
+unsafe fn unread_by_stream(g: *mut c_void, src: u64) -> bool {
+    unsafe {
+        if source_state(g, src).is_ok_and(|s| !s.done) {
+            let port = support::slot_get(g, src, "port");
+            if is_cell(port) && support::slot_get(g, port, "readableSource") == src {
+                let stream = support::slot_get(g, port, "readable");
+                return !to_bool(g, get(g, stream, "locked"));
+            }
+        }
+        true
+    }
+}
+
 std_fn!(fn source_pull(g, args) {
     let src = args.this().0;
     let controller = args.arg(0).0;
@@ -604,6 +618,12 @@ std_fn!(fn source_pull(g, args) {
     let (promise, reply) = promise_of(g, move |g, r: sk_serial::Result<Vec<u8>>| unsafe {
         let ended = r.is_err();
         match r {
+            // No reader waits for them: the next `read()` or pull gets them first.
+            Ok(bytes) if !bytes.is_empty() && unread_by_stream(g, src) => {
+                if let Ok(st) = source_state(g, src) {
+                    st.live.port.unread(bytes);
+                }
+            }
             Ok(bytes) if !bytes.is_empty() => match tasks::uint8_array(g, bytes) {
                 Ok(chunk) => controller_call(g, controller, "enqueue", &[chunk]),
                 Err(Thrown) => controller_call(g, controller, "error", &[pending_exception(g)]),

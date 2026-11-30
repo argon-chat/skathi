@@ -39,6 +39,10 @@ pub(crate) trait Device: Send {
     fn cancel_read(&mut self) -> Vec<u8>;
     /// Ends the write in flight; the bytes it wrote.
     fn cancel_write(&mut self) -> usize;
+    /// Bytes a cancelled read brought in after it was given up on, oldest first.
+    fn late_bytes(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
     fn is_gone(&self, e: &io::Error) -> bool;
 }
 
@@ -58,6 +62,7 @@ enum Op {
         done: Reply<Vec<u8>>,
     },
     AbortRead(u64),
+    Unread(Vec<u8>),
     Write {
         id: u64,
         data: Vec<u8>,
@@ -283,6 +288,13 @@ impl Port {
         self.submit(Op::AbortRead(id));
     }
 
+    /// Gives bytes back: the next read gets them before anything else.
+    pub fn unread(&self, bytes: Vec<u8>) {
+        if !bytes.is_empty() {
+            self.submit(Op::Unread(bytes));
+        }
+    }
+
     /// Writes run one after another, independently of reads. `timeout` counts from when the
     /// write starts going out.
     pub fn write(&self, data: Vec<u8>, timeout: Option<Duration>, done: Reply<()>) {
@@ -379,7 +391,7 @@ fn refuse_with(op: Op, e: fn() -> Error) {
         Op::Configure(_, done) => done(Err(e())),
         Op::Signals(done) => done(Err(e())),
         Op::Close(done) => done(Ok(())),
-        Op::AbortRead(_) | Op::AbortWrite(_) => {}
+        Op::AbortRead(_) | Op::AbortWrite(_) | Op::Unread(_) => {}
     }
 }
 
@@ -567,6 +579,7 @@ impl<D: Device> Worker<D> {
             if !lost {
                 let timeout = self.timeout();
                 let ready = self.device.wait(timeout);
+                self.leftover.extend(self.device.late_bytes());
                 lost = self.settle(ready).is_err();
             }
             if !lost {
@@ -597,6 +610,10 @@ impl<D: Device> Worker<D> {
                 last: None,
                 flying: false,
             }),
+            Op::Unread(mut bytes) => {
+                bytes.append(&mut self.leftover);
+                self.leftover = bytes;
+            }
             Op::AbortRead(id) => {
                 if self.reading.as_ref().is_some_and(|r| r.id == id) {
                     let mut r = self.reading.take().expect("checked above");

@@ -171,9 +171,9 @@ fn timeout_idle_and_exact_end_a_read() {
 
     p.send(b"ab");
     p.send_later(Duration::from_millis(10), b"cd");
-    p.send_later(Duration::from_millis(200), b"ef");
+    p.send_later(Duration::from_millis(900), b"ef");
     let idle = ReadOptions {
-        idle: ms(80),
+        idle: ms(300),
         ..Default::default()
     };
     assert_eq!(read(&port, 16, idle), Ok(b"abcd".to_vec()));
