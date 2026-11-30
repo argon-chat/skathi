@@ -191,6 +191,21 @@ describe("SK6xxx: permissions", () => {
     expect(lines(none, "src/hid.ts")).toEqual(["1:SK6001"]);
   });
 
+  test('skathi:usb needs "permissions.usb", and a rule without a product, a protected class or a package importing it is flagged', () => {
+    expect(lines(report(), "src/usb.ts")).toEqual(["1:SK6011", "1:SK6012"]);
+    expect(lines(report(), "node_modules/usb-kit/index.js")).toEqual(["1:SK6005"]);
+    const product = analyzeRules({ permissions: allowedOf({ usb: [{ vendorId: "1209", productId: "0001" }] }) });
+    expect(lines(product, "src/usb.ts")).toEqual([]);
+    const twoClasses = analyzeRules({
+      permissions: allowedOf({ usb: [{ vendorId: "1209", productId: "0001", protectedInterfaces: ["dfu", "cdc"] }] }),
+    });
+    expect(lines(twoClasses, "src/usb.ts")).toEqual(["1:SK6012", "1:SK6012"]);
+    const byInterface = analyzeRules({ permissions: allowedOf({ usb: [{ vendorId: "1209", interfaces: [3] }] }) });
+    expect(lines(byInterface, "src/usb.ts")).toEqual(["1:SK6011"]);
+    const none = analyzeRules({ permissions: allowedOf({ hid: [{ vendorId: "1209", productId: "0001" }] }) });
+    expect(lines(none, "src/usb.ts")).toEqual(["1:SK6001"]);
+  });
+
   test("without permissions the import is the error, and check.allow cannot hide it", () => {
     const none = analyzeRules({ permissions: undefined, allow: new Map([["SK6001", ["src/**"]]]) });
     expect(lines(none, "src/native.ts")).toEqual(["1:SK6001"]);

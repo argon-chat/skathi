@@ -27,6 +27,9 @@ pub(crate) struct Permissions {
     /// The HID devices `skathi:hid` may open.
     #[cfg_attr(not(feature = "hid"), allow(dead_code))]
     pub hid: Vec<HidRule>,
+    /// The USB devices `skathi:usb` may open.
+    #[cfg_attr(not(feature = "usb"), allow(dead_code))]
+    pub usb: Vec<UsbRule>,
     /// What `$APP` stands for.
     pub app_dir: PathBuf,
 }
@@ -249,6 +252,141 @@ fn hid_rule(e: &Json) -> Option<HidRule> {
     (rule.usage.is_none() || rule.usage_page.is_some()).then_some(rule)
 }
 
+/// A class of USB interfaces an app claims only when a rule of `"permissions.usb"` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsbClass {
+    Audio,
+    /// Classes 02 and 0A.
+    Cdc,
+    Dfu,
+    Hid,
+    MassStorage,
+    Printer,
+    SmartCard,
+    /// Classes 0E and 10.
+    Video,
+    Wireless,
+}
+
+impl UsbClass {
+    pub const ALL: [UsbClass; 9] = [
+        UsbClass::Audio,
+        UsbClass::Cdc,
+        UsbClass::Dfu,
+        UsbClass::Hid,
+        UsbClass::MassStorage,
+        UsbClass::Printer,
+        UsbClass::SmartCard,
+        UsbClass::Video,
+        UsbClass::Wireless,
+    ];
+
+    /// The name sk.config.json gives it.
+    pub fn name(self) -> &'static str {
+        match self {
+            UsbClass::Audio => "audio",
+            UsbClass::Cdc => "cdc",
+            UsbClass::Dfu => "dfu",
+            UsbClass::Hid => "hid",
+            UsbClass::MassStorage => "mass-storage",
+            UsbClass::Printer => "printer",
+            UsbClass::SmartCard => "smart-card",
+            UsbClass::Video => "video",
+            UsbClass::Wireless => "wireless",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<UsbClass> {
+        UsbClass::ALL.into_iter().find(|c| c.name() == name)
+    }
+}
+
+/// A rule of `"permissions.usb"`: a USB device by the vendor's id, and optionally the product's
+/// and the serial number; the interfaces it may claim, all but the protected classes unless
+/// listed, and the protected classes it may claim too.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsbRule {
+    pub vendor_id: u16,
+    pub product_id: Option<u16>,
+    /// Compared as [`SerialUsb::serial_number`] is.
+    pub serial_number: Option<String>,
+    pub interfaces: Option<Vec<u8>>,
+    pub protected_interfaces: Vec<UsbClass>,
+}
+
+impl UsbRule {
+    pub fn new(vendor_id: u16) -> UsbRule {
+        UsbRule {
+            vendor_id,
+            product_id: None,
+            serial_number: None,
+            interfaces: None,
+            protected_interfaces: Vec::new(),
+        }
+    }
+
+    pub fn product_id(mut self, id: u16) -> UsbRule {
+        self.product_id = Some(id);
+        self
+    }
+
+    pub fn serial_number(mut self, serial: impl Into<String>) -> UsbRule {
+        self.serial_number = Some(serial.into());
+        self
+    }
+
+    /// Only these interface numbers may be claimed.
+    pub fn interfaces(mut self, numbers: impl IntoIterator<Item = u8>) -> UsbRule {
+        self.interfaces = Some(numbers.into_iter().collect());
+        self
+    }
+
+    /// Interfaces of this protected class may be claimed too.
+    pub fn protected_interface(mut self, class: UsbClass) -> UsbRule {
+        if !self.protected_interfaces.contains(&class) {
+            self.protected_interfaces.push(class);
+        }
+        self
+    }
+}
+
+/// A malformed rule allows nothing.
+fn usb_rule(e: &Json) -> Option<UsbRule> {
+    const KEYS: [&str; 5] = [
+        "vendorId",
+        "productId",
+        "serialNumber",
+        "interfaces",
+        "protectedInterfaces",
+    ];
+    match e {
+        Json::Obj(entries) if entries.iter().all(|(k, _)| KEYS.contains(&k.as_str())) => {}
+        _ => return None,
+    }
+    let number = |v: &Json| {
+        let n = v.as_f64()?;
+        (n.fract() == 0.0 && (0.0..=255.0).contains(&n)).then_some(n as u8)
+    };
+    let serial_number = |v: &Json| {
+        let s = v.as_str()?;
+        (!s.is_empty()).then(|| s.to_string())
+    };
+    let interfaces = |v: &Json| v.as_arr()?.iter().map(number).collect::<Option<Vec<u8>>>();
+    let classes = |v: &Json| {
+        v.as_arr()?
+            .iter()
+            .map(|c| UsbClass::from_name(c.as_str()?))
+            .collect::<Option<Vec<UsbClass>>>()
+    };
+    Some(UsbRule {
+        vendor_id: usb_id(e.get("vendorId")?)?,
+        product_id: optional(e.get("productId"), usb_id)?,
+        serial_number: optional(e.get("serialNumber"), serial_number)?,
+        interfaces: optional(e.get("interfaces"), interfaces)?,
+        protected_interfaces: optional(e.get("protectedInterfaces"), classes)?.unwrap_or_default(),
+    })
+}
+
 /// `Some(None)` for a key left out, `None` for one that is malformed.
 fn optional<T>(v: Option<&Json>, read: impl Fn(&Json) -> Option<T>) -> Option<Option<T>> {
     match v {
@@ -349,6 +487,11 @@ impl Permissions {
                 .get("hid")
                 .and_then(Json::as_arr)
                 .map(|list| list.iter().filter_map(hid_rule).collect())
+                .unwrap_or_default(),
+            usb: v
+                .get("usb")
+                .and_then(Json::as_arr)
+                .map(|list| list.iter().filter_map(usb_rule).collect())
                 .unwrap_or_default(),
             app_dir,
         }
@@ -575,6 +718,35 @@ mod tests {
                     .interface(2)
                     .usage(0xff00, 0x0001),
                 HidRule::new(0x16c0),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_usb_rule_names_a_device_and_the_protected_classes_it_opens_and_a_malformed_one_allows_nothing(
+    ) {
+        let p = Permissions::parse(
+            r#"{"usb":[
+                {"vendorId":"1209","productId":"0001","serialNumber":"SKPROBE01","interfaces":[3],"protectedInterfaces":["smart-card","cdc"]},
+                {"vendorId":"16c0"},
+                {"vendorId":"1209","protectedInterfaces":["keyboard"]},
+                {"vendorId":"1209","protectedInterfaces":"cdc"},
+                {"vendorId":"1209","interfaces":[256]},
+                {"vendorId":"1209","interface":3},
+                {"productId":"0001"}
+            ]}"#,
+            PathBuf::new(),
+        );
+        assert_eq!(
+            p.usb,
+            [
+                UsbRule::new(0x1209)
+                    .product_id(0x0001)
+                    .serial_number("SKPROBE01")
+                    .interfaces([3])
+                    .protected_interface(UsbClass::SmartCard)
+                    .protected_interface(UsbClass::Cdc),
+                UsbRule::new(0x16c0),
             ]
         );
     }

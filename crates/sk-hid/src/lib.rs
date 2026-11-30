@@ -30,7 +30,7 @@ compile_error!("sk-hid supports Linux, macOS and Windows");
 pub use descriptor::Kind;
 pub use device::{open, Choose, Device, InputReport, Opened, Reply, QUEUE};
 pub use error::{Code, Error, Result};
-pub use info::{blocked, Collection, DeviceInfo, Report};
+pub use info::{blocked, descriptor_blocked, Collection, DeviceInfo, Report};
 pub use list::{list, watch, Watch};
 
 #[cfg(test)]

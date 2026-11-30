@@ -6,7 +6,8 @@
     "process": [{ "name": "git", "path": "$PATH/git", "args": ["status"] }],
     "fs": { "read": ["C:/Data/Shared", "$HOME"], "write": [{ "windows": "C:/Data/Out" }] },
     "serial": ["*", { "windows": "COM3" }],
-    "hid": [{ "vendorId": "1209", "usagePage": "ff00" }]
+    "hid": [{ "vendorId": "1209", "usagePage": "ff00" }],
+    "usb": [{ "vendorId": "1209", "productId": "0001", "protectedInterfaces": ["dfu"] }, { "vendorId": "16c0" }]
   },
   "check": {
     "allow": {

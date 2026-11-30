@@ -20,6 +20,7 @@ import { categories, type Category, type StdEntry } from "./shared";
 import { time } from "./time";
 import { toml } from "./toml";
 import { units } from "./units";
+import { usb } from "./usb";
 
 export { categories };
 export type { Category, StdEntry };
@@ -50,6 +51,8 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
     "Serial ports opened for this app alone: speed and framing, reads with a timeout, a pause that ends a frame or an exact length, writes with a timeout, web streams, and the modem lines. The ports there are, and events as they come and go. Only the ports sk.config.json allows under `permissions.serial`, by name or by USB device, are shown or open, and only ports with a device behind them.",
   "skathi:hid":
     "USB HID devices that are not keyboards or mice: input reports as events, output and feature reports with timeouts, the devices there are, and events as they come and go. Only the devices sk.config.json allows under `permissions.hid` are shown or open, and only the collections its rules name; security keys, keyboards, pointers and touch screens never are.",
+  "skathi:usb":
+    "USB devices with no driver of their own, as a board running your firmware is: claim an interface, then control, bulk and interrupt transfers with timeouts and an `AbortSignal`, the devices there are, and events as they come and go. Only the devices sk.config.json allows under `permissions.usb` are shown or open; interfaces of classes with a module or permission of their own (cdc, hid, mass storage and the rest) stay closed unless a rule names the class, and hubs and security keys never open.",
   "skathi:memory":
     "Native memory JS reads and writes without a copy and frees when it says so: buffers the host allocates, an arena that frees a frame's buffers at once, and strided views over them. FFI, `skathi:binary` and `skathi:gpu` take the buffers as they are.",
   "skathi:image":
@@ -81,6 +84,7 @@ export const entries: readonly StdEntry[] = [
   ...fs,
   ...serial,
   ...hid,
+  ...usb,
   ...memory,
   ...image,
   ...gpu,

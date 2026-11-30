@@ -22,6 +22,8 @@ export interface Allowed {
   serial: readonly (string | { usb: unknown })[];
   /** "permissions.hid" rules. */
   hid: readonly unknown[];
+  /** "permissions.usb" rules. */
+  usb: readonly unknown[];
 }
 
 const FFI = "skathi:ffi";
@@ -29,6 +31,27 @@ const PROCESS = "skathi:process";
 const FS = "skathi:fs";
 const SERIAL = "skathi:serial";
 const HID = "skathi:hid";
+const USB = "skathi:usb";
+
+/** What a protected class of USB interfaces gives the app that claims one. */
+const PROTECTED_GIVES: Readonly<Record<string, string>> = {
+  "mass-storage": 'reads and writes a disk past "permissions.fs"',
+  cdc: 'opens a serial port past "permissions.serial"',
+  dfu: "changes the device's firmware",
+  hid: 'reads and sends a HID device\'s reports past "permissions.hid"',
+  "smart-card": "talks to the card in a reader",
+  printer: "prints",
+  audio: "records and plays sound",
+  video: "reads a camera",
+  wireless: "drives a Bluetooth or other radio adapter",
+};
+
+/** The protected classes a USB rule names. */
+function protectedOf(rule: unknown): string[] {
+  if (!rule || typeof rule !== "object") return [];
+  const list = (rule as Record<string, unknown>).protectedInterfaces;
+  return Array.isArray(list) ? list.filter((c): c is string => typeof c === "string") : [];
+}
 
 /** The `fs.*` functions and which of their arguments is a path read or written. */
 const FS_CALLS: Readonly<Record<string, readonly ("read" | "write")[]>> = {
@@ -113,7 +136,7 @@ function vendorOnly(usb: unknown): string | undefined {
   return Object.keys(usb).length === 1 && typeof vendor === "string" ? vendor : undefined;
 }
 
-/** The vendor of a HID rule without `productId`: an interface or a usage page is found on any of its products. */
+/** The vendor of a HID or USB rule without `productId`: an interface or a usage page is found on any of its products. */
 function noProduct(rule: unknown): string | undefined {
   if (!rule || typeof rule !== "object") return undefined;
   const r = rule as Record<string, unknown>;
@@ -152,11 +175,12 @@ export function allowedOf(raw: unknown): Allowed {
     fsWrite: fsEntries(fs.write),
     serial: serialRules(p.serial),
     hid: Array.isArray(p.hid) ? (p.hid as unknown[]) : [],
+    usb: Array.isArray(p.usb) ? (p.usb as unknown[]) : [],
   };
 }
 
 interface Module {
-  name: typeof FFI | typeof PROCESS | typeof FS | typeof SERIAL | typeof HID;
+  name: typeof FFI | typeof PROCESS | typeof FS | typeof SERIAL | typeof HID | typeof USB;
   imports: ts.Expression[];
   /** Local names of the export whose calls take the checked name. */
   bindings: Set<ts.Node>;
@@ -171,6 +195,8 @@ export class PermissionRules {
   private anyPortReported = false;
   /** SK6011 for "permissions.hid", at the first import of `skathi:hid`. */
   private hidVendorReported = false;
+  /** SK6011 and SK6012 for "permissions.usb", at the first import of `skathi:usb`. */
+  private usbRulesReported = false;
 
   constructor(
     private readonly typescript: TypeScript,
@@ -191,7 +217,7 @@ export class PermissionRules {
       });
 
     const modules = new Map<string, Module>(
-      [FFI, PROCESS, FS, SERIAL, HID].map((name) => [
+      [FFI, PROCESS, FS, SERIAL, HID, USB].map((name) => [
         name,
         { name, imports: [], bindings: new Set(), namespaces: new Set(), calls: [] } as Module,
       ]),
@@ -336,6 +362,40 @@ export class PermissionRules {
               "SK6011",
               `"permissions.hid" rule for vendor ${JSON.stringify(vendor)} names no productId, so it allows any HID device that vendor id is on`,
               hidFirst,
+            );
+        }
+      }
+    }
+
+    const usbFirst = modules.get(USB)!.imports[0];
+    if (usbFirst) {
+      if (unit.owner)
+        report(
+          "SK6005",
+          `the package \`${unit.owner.name}\` imports \`${USB}\`: it opens USB devices with this app's permissions`,
+          usbFirst,
+        );
+      if (!this.allowed.usb.length) {
+        report(
+          "SK6001",
+          `\`${USB}\` is imported, but sk.config.json has no "permissions.usb": every usb.open() rejects`,
+          usbFirst,
+        );
+      } else if (!this.usbRulesReported) {
+        this.usbRulesReported = true;
+        for (const rule of this.allowed.usb) {
+          const vendor = noProduct(rule);
+          if (vendor !== undefined)
+            report(
+              "SK6011",
+              `"permissions.usb" rule for vendor ${JSON.stringify(vendor)} names no productId, so it allows any USB device that vendor id is on`,
+              usbFirst,
+            );
+          for (const name of protectedOf(rule))
+            report(
+              "SK6012",
+              `"permissions.usb" lets the app claim ${JSON.stringify(name)} interfaces: the app ${PROTECTED_GIVES[name] ?? "takes an interface from the system's driver"}`,
+              usbFirst,
             );
         }
       }

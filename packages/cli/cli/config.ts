@@ -29,6 +29,8 @@
 //                                the serial ports skathi:serial may open; "*" for any
 //   "permissions": { "hid": [{ "vendorId": "1209", "productId": "0001", "usagePage": "ff00" }] }
 //                                the USB HID devices skathi:hid may open, and with a usage page only those collections
+//   "permissions": { "usb": [{ "vendorId": "1209", "productId": "0001", "interfaces": [3] }] }
+//                                the USB devices skathi:usb may open; "protectedInterfaces" for the protected classes
 //   "windows": { exeName, icon, company, copyright, description, console, sign }
 //   "macos": { bundleId, exeName, icon, category, minimumSystemVersion, copyright,
 //              microphoneUsageDescription, cameraUsageDescription, sign }
@@ -557,6 +559,30 @@ export interface Permissions {
   serial: SerialRule[];
   /** The USB HID devices skathi:hid may open. */
   hid: HidRule[];
+  /** The USB devices skathi:usb may open. */
+  usb: UsbRule[];
+}
+
+/** The interface classes a "permissions.usb" rule must name before the app claims one. */
+export const USB_PROTECTED_CLASSES: readonly string[] = [
+  "audio",
+  "cdc",
+  "dfu",
+  "hid",
+  "mass-storage",
+  "printer",
+  "smart-card",
+  "video",
+  "wireless",
+];
+
+/** A USB device skathi:usb may open: the interfaces it may claim, and the protected classes among them. Ids are four hex digits. */
+export interface UsbRule {
+  vendorId: string;
+  productId?: string;
+  serialNumber?: string;
+  interfaces?: number[];
+  protectedInterfaces?: string[];
 }
 
 /** A USB HID interface skathi:hid may open; with `usagePage`, and `usage`, only those collections. Ids are four hex digits. */
@@ -580,7 +606,22 @@ export interface SerialUsbRule {
 
 export type SerialRule = string | { usb: SerialUsbRule };
 
-export const PERMISSION_KEYS: ReadonlySet<string> = new Set(["ffi", "ffiAddress", "process", "fs", "serial", "hid"]);
+export const PERMISSION_KEYS: ReadonlySet<string> = new Set([
+  "ffi",
+  "ffiAddress",
+  "process",
+  "fs",
+  "serial",
+  "hid",
+  "usb",
+]);
+export const USB_RULE_KEYS: ReadonlySet<string> = new Set([
+  "vendorId",
+  "productId",
+  "serialNumber",
+  "interfaces",
+  "protectedInterfaces",
+]);
 export const FFI_PERMISSION_KEYS: ReadonlySet<string> = new Set(["name", "path"]);
 export const PROCESS_PERMISSION_KEYS: ReadonlySet<string> = new Set(["name", "path", "args"]);
 export const FS_PERMISSION_KEYS: ReadonlySet<string> = new Set(["read", "write"]);
@@ -734,6 +775,42 @@ function readHid(raw: unknown): HidRule[] {
         throw new ConfigError(`${at}.usage means nothing without "usagePage": add the page the usage is on ("ff00")`);
       }
       rule.usage = hexId(o, "usage", at);
+    }
+    return rule;
+  });
+}
+
+function readUsb(raw: unknown): UsbRule[] {
+  const where = 'sk.config.json "permissions.usb"';
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new ConfigError(`${where} must be an array of { "vendorId": "1209", … }`);
+  return raw.map((entry, i) => {
+    const at = `${where}[${i}]`;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new ConfigError(
+        `${at} must be { "vendorId": "1209", "productId"?: "0001", "serialNumber"?: …, "interfaces"?: [3], "protectedInterfaces"?: ["smart-card"] }`,
+      );
+    }
+    const o = entry as Record<string, unknown>;
+    const rule: UsbRule = readUsbIds(o, at, USB_RULE_KEYS);
+    if (o.interfaces !== undefined) {
+      const list = o.interfaces;
+      if (
+        !Array.isArray(list) ||
+        !list.every((n) => typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 255)
+      ) {
+        throw new ConfigError(`${at}.interfaces must be a list of whole numbers from 0 to 255`);
+      }
+      rule.interfaces = list as number[];
+    }
+    if (o.protectedInterfaces !== undefined) {
+      const list = o.protectedInterfaces;
+      if (!Array.isArray(list) || !list.every((c) => typeof c === "string" && USB_PROTECTED_CLASSES.includes(c))) {
+        throw new ConfigError(
+          `${at}.protectedInterfaces must be a list of ${USB_PROTECTED_CLASSES.map((c) => JSON.stringify(c)).join(", ")}`,
+        );
+      }
+      rule.protectedInterfaces = list as string[];
     }
     return rule;
   });
@@ -970,6 +1047,7 @@ export function readPermissions(raw: unknown, platform: Platform): Permissions |
     fs: readFs(p.fs, platform),
     serial: readSerial(p.serial, platform),
     hid: readHid(p.hid),
+    usb: readUsb(p.usb),
   };
 }
 
