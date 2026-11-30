@@ -1,5 +1,5 @@
 import { createApp, h } from "@skathi-native/runtime";
-import { serial, type SerialError, type SerialPort } from "skathi:serial";
+import { serial, type SerialError, type SerialPort, type SerialPortEvent } from "skathi:serial";
 
 const text = new TextDecoder();
 
@@ -29,6 +29,8 @@ async function info(port: SerialPort): Promise<Record<string, unknown>> {
 }
 
 async function run(path: string) {
+  const listed = (await serial.list()).find((p) => p.path === path || p.aliases.includes(path));
+  const byInfo = await code(async () => listed && (await serial.open(listed, { baudRate: 9600 })).close());
   const forbidden = await code(() => serial.open(path.replace(/\d+$/, "") + "x/../y", { baudRate: 9600 }));
   const noBaud = await code(() => serial.open(path, {} as { baudRate: number }));
 
@@ -74,6 +76,11 @@ async function run(path: string) {
   writer.releaseLock();
   const viaWriter = text.decode(await port.read(5, { exact: true, timeout: 5000 }));
 
+  const seen: string[] = [];
+  const connected = (e: SerialPortEvent) => seen.push(`connect ${e.port.path} ${e.port.usb?.serialNumber}`);
+  serial.addEventListener("connect", connected);
+  serial.ondisconnect = (e) => seen.push(`disconnect ${e.port.path} ${e.port.usb?.serialNumber}`);
+
   let told = 0;
   port.addEventListener("disconnect", () => told++);
   await port.write("unplug 2500\n");
@@ -92,8 +99,16 @@ async function run(path: string) {
     if (back === "ok") break;
   }
   const reopened = await code(async () => (await serial.open(path, { baudRate: 115200 })).close());
+  for (const end = Date.now() + 5000; seen.length < 2 && Date.now() < end;) {
+    await new Promise<void>((r) => setTimeout(r, 100));
+  }
+  serial.removeEventListener("connect", connected);
+  serial.ondisconnect = null;
 
   return {
+    usb: listed?.usb,
+    byInfo,
+    seen,
     forbidden,
     noBaud,
     opened,
@@ -140,6 +155,12 @@ Object.assign(globalThis, {
       void code(async () => (state.held = await serial.open(path, { baudRate: 115200 }))).then(
         (c) => (state.result = c),
       );
+    },
+    listen() {
+      serial.onconnect = () => {};
+    },
+    get listening() {
+      return serial.onconnect !== null;
     },
     open(path: string) {
       state.result = null;

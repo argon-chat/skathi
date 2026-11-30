@@ -3,6 +3,7 @@
 //! Nothing here knows about JS; every call answers through a callback from the port's thread.
 
 mod error;
+mod list;
 mod port;
 mod settings;
 
@@ -19,6 +20,7 @@ use windows as sys;
 compile_error!("sk-serial supports Linux, macOS and Windows");
 
 pub use error::{Code, Error, Result};
+pub use list::{list, natural, watch, PortInfo, Usb, Watch};
 pub use port::{open, Allow, Config, Opened, Port, Reply};
 pub use settings::{
     Buffers, Field, Flow, Lines, Parity, ReadOptions, Settings, SettingsPatch, Signals,
@@ -31,6 +33,11 @@ pub struct Target {
     pub given: String,
     /// Unix: the device node the path leads to. Windows: the port's name as the system spells it.
     pub real: String,
+    /// What USB says of the port's device, found by its name before it opens; looked up only
+    /// when [`Config::usb`] asks for it.
+    pub usb: Option<Usb>,
+    /// Linux: the links under /dev/serial/by-id and by-path that lead to the port.
+    pub aliases: Vec<String>,
     #[cfg(unix)]
     pub(crate) device: u64,
 }
@@ -41,6 +48,8 @@ impl Target {
         Target {
             given: path.into(),
             real: path.into(),
+            usb: None,
+            aliases: Vec::new(),
             #[cfg(unix)]
             device,
         }
@@ -51,6 +60,8 @@ impl Target {
         Target {
             given: given.into(),
             real: given.into(),
+            usb: None,
+            aliases: Vec::new(),
             #[cfg(unix)]
             device: 0,
         }
@@ -64,13 +75,15 @@ impl Target {
         return self.real.to_ascii_uppercase();
     }
 
-    /// What a rule may match: the path given and, through a link, the node it leads to.
+    /// What a rule may match: the path given, the node it leads to, and the links to that node.
     pub fn names(&self) -> Vec<&str> {
-        if self.given == self.real {
-            vec![&self.given]
-        } else {
-            vec![&self.given, &self.real]
+        let mut names = vec![self.given.as_str()];
+        for n in std::iter::once(&self.real).chain(&self.aliases) {
+            if !names.contains(&n.as_str()) {
+                names.push(n);
+            }
         }
+        names
     }
 }
 

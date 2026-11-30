@@ -96,6 +96,7 @@ fn board() {
             settings,
             data_terminal_ready: false,
             request_to_send: true,
+            usb: false,
         },
     )
     .unwrap();
@@ -115,7 +116,8 @@ fn board() {
             Config {
                 settings,
                 data_terminal_ready: false,
-                request_to_send: true
+                request_to_send: true,
+                usb: false,
             }
         )
         .err()
@@ -238,6 +240,7 @@ fn board() {
                 settings: Settings::new(115_200),
                 data_terminal_ready: true,
                 request_to_send: true,
+                usb: false,
             },
         ) {
             Ok(opened) => break opened,

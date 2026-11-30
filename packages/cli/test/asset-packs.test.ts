@@ -171,18 +171,33 @@ test('"permissions.fs" keeps the paths of the platform and refuses relative ones
   bad({ list: [] });
 });
 
-test('"permissions.serial" keeps the rules of the platform and refuses paths outside /dev and USB rules', () => {
-  const serial = ["/dev/serial/by-id/usb-FTDI_*-port0", { windows: "COM3", macos: "/dev/cu.usbserial-*" }, "*"];
+test('"permissions.serial" keeps the rules of the platform and USB rules, and refuses paths outside /dev', () => {
+  const usb = { usb: { vendorId: "0403", productId: "60AB", serialNumber: "A50285BI", interface: 1 } };
+  const serial = ["/dev/serial/by-id/usb-FTDI_*-port0", { windows: "COM3", macos: "/dev/cu.usbserial-*" }, "*", usb];
   const on = (platform: "windows" | "macos" | "linux") =>
     loadAppConfig(app(`serial-${platform}`, { permissions: { serial } }), { platform }).permissions?.serial;
-  expect(on("linux")).toEqual(["/dev/serial/by-id/usb-FTDI_*-port0", "*"]);
-  expect(on("windows")).toEqual(["/dev/serial/by-id/usb-FTDI_*-port0", "COM3", "*"]);
-  expect(on("macos")).toEqual(["/dev/serial/by-id/usb-FTDI_*-port0", "/dev/cu.usbserial-*", "*"]);
+  const read = { usb: { ...usb.usb, productId: "60ab" } };
+  expect(on("linux")).toEqual(["/dev/serial/by-id/usb-FTDI_*-port0", "*", read]);
+  expect(on("windows")).toEqual(["/dev/serial/by-id/usb-FTDI_*-port0", "COM3", "*", read]);
+  expect(on("macos")).toEqual(["/dev/serial/by-id/usb-FTDI_*-port0", "/dev/cu.usbserial-*", "*", read]);
   const bad = (serial: unknown, platform: "windows" | "linux" = "linux") =>
     expect(() => loadAppConfig(app("serial-bad", { permissions: { serial } }), { platform })).toThrow(ConfigError);
   for (const rule of ["", "/dev/../etc/passwd", "/dev/", "/tmp/ttyS0", "C:\\COM3", "\\\\server\\COM3", "COM3:"])
     bad([rule]);
-  bad([{ usb: { vendorId: "0403" } }]);
+  for (const rule of [
+    { vendorId: "403" },
+    { vendorId: 1027 },
+    { vendorId: "+403" },
+    { productId: "6001" },
+    { vendorId: "0403", productId: "60010" },
+    { vendorId: "0403", serialNumber: "" },
+    { vendorId: "0403", interface: 1.5 },
+    { vendorId: "0403", interface: 256 },
+    { vendorId: "0403", serial: "A50285BI" },
+    "0403",
+  ])
+    bad([{ usb: rule }]);
+  bad([{ usb: { vendorId: "0403" }, linux: "/dev/ttyUSB0" }]);
   bad([{ linux: "COM3" }]);
   bad([{ windows: "/dev/ttyS0" }], "windows");
   bad([{ ios: "/dev/x" }]);

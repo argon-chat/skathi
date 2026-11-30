@@ -18,8 +18,8 @@ export interface Allowed {
   fsRead: readonly FsEntry[];
   /** Also readable. */
   fsWrite: readonly FsEntry[];
-  /** "permissions.serial" rules for every platform. */
-  serial: readonly string[];
+  /** "permissions.serial" rules for every platform: paths and names, and USB devices. */
+  serial: readonly (string | { usb: unknown })[];
 }
 
 const FFI = "skathi:ffi";
@@ -87,10 +87,11 @@ function tooWide(path: string): boolean {
   return /^\$HOME[\\/]?$/.test(path) || /^[A-Za-z]:[\\/]?$/.test(path) || /^\/+$/.test(path);
 }
 
-function serialRules(list: unknown): string[] {
-  const out: string[] = [];
+function serialRules(list: unknown): (string | { usb: unknown })[] {
+  const out: (string | { usb: unknown })[] = [];
   for (const entry of Array.isArray(list) ? (list as unknown[]) : []) {
     if (typeof entry === "string") out.push(entry);
+    else if (entry && typeof entry === "object" && "usb" in entry) out.push({ usb: entry.usb });
     else if (entry && typeof entry === "object")
       for (const rule of Object.values(entry)) if (typeof rule === "string") out.push(rule);
   }
@@ -100,6 +101,14 @@ function serialRules(list: unknown): string[] {
 /** A rule that names no port: `*` over everything under /dev, or over every port name. */
 function anyPort(rule: string): boolean {
   return /^(\/dev\/|(\\\\\.\\)?(com)?)?\*+$/i.test(rule);
+}
+
+/** The vendor of a USB rule that names nothing else. */
+function vendorOnly(usb: unknown): string | undefined {
+  if (!usb || typeof usb !== "object") return undefined;
+  const keys = Object.keys(usb);
+  const vendor = (usb as Record<string, unknown>).vendorId;
+  return keys.length === 1 && typeof vendor === "string" ? vendor : undefined;
 }
 
 function names(list: unknown): Set<string> {
@@ -148,7 +157,7 @@ interface Module {
 export class PermissionRules {
   /** SK6009 is about the config, so it is reported once, at the first import of `skathi:fs`. */
   private wideReported = false;
-  /** SK6010 likewise, at the first import of `skathi:serial`. */
+  /** SK6010 and SK6011 likewise, at the first import of `skathi:serial`. */
   private anyPortReported = false;
 
   constructor(
@@ -272,14 +281,22 @@ export class PermissionRules {
           serialFirst,
         );
       } else if (!this.anyPortReported) {
-        const any = this.allowed.serial.find(anyPort);
-        if (any !== undefined) {
-          this.anyPortReported = true;
+        this.anyPortReported = true;
+        const any = this.allowed.serial.find((rule) => typeof rule === "string" && anyPort(rule));
+        if (any !== undefined)
           report(
             "SK6010",
             `"permissions.serial" entry ${JSON.stringify(any)} lets the app open any serial port`,
             serialFirst,
           );
+        for (const rule of this.allowed.serial) {
+          const vendor = typeof rule === "string" ? undefined : vendorOnly(rule.usb);
+          if (vendor !== undefined)
+            report(
+              "SK6011",
+              `"permissions.serial" USB rule for vendor ${JSON.stringify(vendor)} allows every serial port of every device it makes`,
+              serialFirst,
+            );
         }
       }
     }

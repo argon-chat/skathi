@@ -96,7 +96,7 @@ fn failure(what: &str, path: &str, e: &sk_serial::Error) -> Failure {
 
 fn refusal(rules: &Rules, given: &str) -> sk_serial::Error {
     let detail = if rules.embedded {
-        "it is not allowed by the program this app is embedded in; it allows ports with Builder::allow_serial".to_string()
+        "it is not allowed by the program this app is embedded in; it allows ports with Builder::allow_serial or Builder::allow_serial_usb".to_string()
     } else {
         format!("it is not covered by \"permissions.serial\" of sk.config.json; add \"permissions\": {{ \"serial\": [{given:?}] }}")
     };
@@ -794,17 +794,20 @@ std_fn!(fn serial_open(g, args) {
     let what = "serial.open";
     let (v, bag) = (args.arg(0).0, args.arg(1).0);
     Ok(tasks::promised(g, || {
+        // A `SerialPortInfo` from `serial.list()` or an event names its port by `path`.
+        let v = if is_cell(v) && kind(g, v) != KIND_STRING { opt(g, v, "path")? } else { v };
         let given = support::string(g, v, &format!("{what}: the path"))?;
         if !is_cell(bag) || opt(g, bag, "baudRate")? == UNDEF {
             return Err(Failure::argument("TypeError", format!("{what}: options.baudRate is required")).into());
         }
         let settings = patch_from(g, bag, what)?.apply_to(&Settings::new(0));
+        let rules = Rules::current();
         let config = Config {
             settings,
             data_terminal_ready: line(g, bag, "dataTerminalReady")?.unwrap_or(true),
             request_to_send: line(g, bag, "requestToSend")?.unwrap_or(true),
+            usb: rules.by_usb(),
         };
-        let rules = Rules::current();
         if rules.is_empty() {
             return Err(failure(what, &given, &refusal(&rules, &given)).into());
         }
@@ -849,7 +852,7 @@ std_fn!(fn serial_open(g, args) {
             }))
         });
         let allow: sk_serial::Allow = Box::new(move |target: &Target| {
-            if rules.allows(&target.names()) {
+            if rules.allows(&target.names(), target.usb.as_ref()) {
                 Ok(())
             } else {
                 Err(refusal(&rules, &target.given))

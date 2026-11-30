@@ -11,7 +11,7 @@ homepage.workspace = true
 libc = "0.2.189"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFDictionary", "CFString"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFDate", "CFDictionary", "CFNumber", "CFRunLoop", "CFString"] }
 objc2-io-kit = { version = "0.3.2", default-features = false, features = ["std", "libc"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -24,4 +24,5 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Registry",
     "Win32_Devices_Communication",
     "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
 ] }

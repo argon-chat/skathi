@@ -30,7 +30,7 @@ mod module;
 mod native_buffer;
 #[cfg(feature = "types")]
 mod types;
-pub use crate::permissions::{ProcessArg, ProcessArgs};
+pub use crate::permissions::{ProcessArg, ProcessArgs, SerialUsb};
 pub use bytes::Bytes;
 pub use host_context::{HostContext, HostCookie, SameSite};
 pub use host_file::HostFile;
@@ -124,7 +124,7 @@ struct Config {
     process: Vec<crate::permissions::ProcessEntry>,
     fs_read: Vec<String>,
     fs_write: Vec<String>,
-    serial: Vec<String>,
+    serial: Vec<crate::permissions::SerialRule>,
     backdrop: Option<String>,
     text_rendering: Option<TextRendering>,
 }
@@ -419,7 +419,7 @@ pub struct Builder {
     process: Vec<crate::permissions::ProcessEntry>,
     fs_read: Vec<String>,
     fs_write: Vec<String>,
-    serial: Vec<String>,
+    serial: Vec<crate::permissions::SerialRule>,
     backdrop: Option<String>,
     display_change: Option<DisplayChange>,
     metal_frame_source: MetalFrameSource,
@@ -726,7 +726,17 @@ impl Builder {
     /// `/dev/serial/by-id/…`) or a name (`COM3`), `*` standing for the rest of a name, or `"*"`
     /// for any serial port. The payload's list is not read.
     pub fn allow_serial(mut self, rule: impl Into<String>) -> Self {
-        self.serial.push(rule.into());
+        self.serial
+            .push(crate::permissions::SerialRule::Port(rule.into()));
+        self
+    }
+
+    /// Lets the app's `skathi:serial` open the ports of a USB device, wherever it is plugged in:
+    /// `SerialUsb::new(0x0403).product_id(0x6001).serial_number("A50285BI")`. The ids are
+    /// checked before the port opens. The payload's list is not read.
+    pub fn allow_serial_usb(mut self, device: SerialUsb) -> Self {
+        self.serial
+            .push(crate::permissions::SerialRule::Usb(device));
         self
     }
 

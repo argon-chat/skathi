@@ -17,8 +17,15 @@ mod os;
 #[cfg(target_os = "macos")]
 #[path = "unix/macos.rs"]
 mod os;
+#[cfg(target_os = "linux")]
+#[path = "unix/linux_ports.rs"]
+mod ports;
+#[cfg(target_os = "macos")]
+#[path = "unix/macos_ports.rs"]
+mod ports;
 
 pub(crate) use os::Waker;
+pub(crate) use ports::{ports, Source};
 
 /// The largest single read() a read asks of the driver.
 const CHUNK: usize = 64 * 1024;
@@ -60,7 +67,7 @@ fn missing(e: &io::Error) -> Error {
 
 /// The port at `given`, checked before anything opens it: a path under /dev whose real path is
 /// also there, and a tty with a device behind it. No error names where a link leads.
-pub(crate) fn locate(given: &str) -> Result<Target> {
+pub(crate) fn locate(given: &str, usb: bool) -> Result<Target> {
     if !crate::unix_name_ok(given) {
         return Err(not_a_port(
             "a port is an absolute path under /dev, without \".\" or \"..\"",
@@ -80,6 +87,12 @@ pub(crate) fn locate(given: &str) -> Result<Target> {
     os::is_port(&real, meta.rdev())?;
     Ok(Target {
         given: given.to_string(),
+        usb: if usb {
+            ports::usb_of(&real, meta.rdev())
+        } else {
+            None
+        },
+        aliases: ports::aliases_of(&real),
         real,
         device: meta.rdev(),
     })
@@ -131,7 +144,7 @@ fn duplicate(fd: RawFd) -> io::Result<OwnedFd> {
 
 /// Opens the real path of `target` without following a link, and checks by device number that
 /// it is still the port that was checked, by its real path and by the path given.
-pub(crate) fn open(target: &Target, waker: &Waker, _config: &Config) -> Result<Serial> {
+pub(crate) fn open(target: &Target, waker: &Waker, config: &Config) -> Result<Serial> {
     let path = CString::new(target.real.as_bytes())
         .map_err(|_| not_a_port("the path holds a NUL character"))?;
     let flags =
@@ -170,6 +183,11 @@ pub(crate) fn open(target: &Target, waker: &Waker, _config: &Config) -> Result<S
         if again.rdev() != target.device {
             return Err(swapped());
         }
+    }
+    // A device number outlives its device: another adapter plugged in between may get it.
+    if config.usb && !crate::Usb::same(&target.usb, &ports::usb_of(&target.real, st.st_rdev as u64))
+    {
+        return Err(swapped());
     }
     // SAFETY: ioctl and flock on a descriptor this function owns.
     unsafe {

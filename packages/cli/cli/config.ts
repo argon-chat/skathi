@@ -25,7 +25,7 @@
 //                                the programs skathi:process may start, and their arguments
 //   "permissions": { "fs": { "read": ["$DOCUMENTS"], "write": [{ "linux": "/sys/class/backlight" }] } }
 //                                what skathi:fs may reach besides the app's own folders; write includes read
-//   "permissions": { "serial": ["/dev/serial/by-id/usb-FTDI_*", { "windows": "COM3" }] }
+//   "permissions": { "serial": ["/dev/serial/by-id/usb-FTDI_*", { "windows": "COM3" }, { "usb": { "vendorId": "0403" } }] }
 //                                the serial ports skathi:serial may open; "*" for any
 //   "windows": { exeName, icon, company, copyright, description, console, sign }
 //   "macos": { bundleId, exeName, icon, category, minimumSystemVersion, copyright,
@@ -551,14 +551,26 @@ export interface Permissions {
   ffiAddress: boolean;
   process: ProcessPermission[];
   fs: FsPermission;
-  /** The serial ports skathi:serial may open: paths, names, or `"*"`. */
-  serial: string[];
+  /** The serial ports skathi:serial may open: paths, names, `"*"`, or USB devices. */
+  serial: SerialRule[];
 }
+
+/** A USB device whose serial ports skathi:serial may open, wherever it is plugged in. Ids are four hex digits. */
+export interface SerialUsbRule {
+  vendorId: string;
+  productId?: string;
+  serialNumber?: string;
+  /** The USB interface of a device with several ports. */
+  interface?: number;
+}
+
+export type SerialRule = string | { usb: SerialUsbRule };
 
 export const PERMISSION_KEYS: ReadonlySet<string> = new Set(["ffi", "ffiAddress", "process", "fs", "serial"]);
 export const FFI_PERMISSION_KEYS: ReadonlySet<string> = new Set(["name", "path"]);
 export const PROCESS_PERMISSION_KEYS: ReadonlySet<string> = new Set(["name", "path", "args"]);
 export const FS_PERMISSION_KEYS: ReadonlySet<string> = new Set(["read", "write"]);
+export const SERIAL_USB_KEYS: ReadonlySet<string> = new Set(["vendorId", "productId", "serialNumber", "interface"]);
 const FFI_PLATFORMS: ReadonlySet<string> = new Set(["windows", "macos", "linux"]);
 /** What a "permissions.fs" path may start with besides an absolute path. */
 export const FS_PREFIXES: readonly string[] = ["$HOME", "$DOCUMENTS", "$DOWNLOADS", "$DESKTOP"];
@@ -636,11 +648,51 @@ function serialRule(value: string, where: string, os: Platform | null): string {
   return value;
 }
 
-function readSerial(raw: unknown, platform: Platform): string[] {
+function readSerialUsb(raw: unknown, where: string): SerialUsbRule {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new ConfigError(
+      `${where} must be { "vendorId": "0403", "productId"?: "6001", "serialNumber"?: …, "interface"?: 0 }`,
+    );
+  }
+  const usb = raw as Record<string, unknown>;
+  const extra = Object.keys(usb).filter((key) => !SERIAL_USB_KEYS.has(key));
+  if (extra.length) {
+    throw new ConfigError(
+      `${where} has unknown key(s) ${extra.map((k) => JSON.stringify(k)).join(", ")} — known keys are ${[...SERIAL_USB_KEYS].join(", ")}`,
+    );
+  }
+  const id = (key: string) => {
+    const value = usb[key];
+    if (typeof value !== "string" || !/^[0-9a-fA-F]{4}$/.test(value)) {
+      throw new ConfigError(
+        `${where}.${key} must be four hex digits in a string, as lsusb and Device Manager print it ("0403"), not ${JSON.stringify(value)}`,
+      );
+    }
+    return value.toLowerCase();
+  };
+  const rule: SerialUsbRule = { vendorId: id("vendorId") };
+  if (usb.productId !== undefined) rule.productId = id("productId");
+  if (usb.serialNumber !== undefined) {
+    if (typeof usb.serialNumber !== "string" || usb.serialNumber === "") {
+      throw new ConfigError(`${where}.serialNumber must be a non-empty string`);
+    }
+    rule.serialNumber = usb.serialNumber;
+  }
+  if (usb.interface !== undefined) {
+    const n = usb.interface;
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > 255) {
+      throw new ConfigError(`${where}.interface must be a whole number from 0 to 255`);
+    }
+    rule.interface = n;
+  }
+  return rule;
+}
+
+function readSerial(raw: unknown, platform: Platform): SerialRule[] {
   const where = 'sk.config.json "permissions.serial"';
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) throw new ConfigError(`${where} must be an array of port paths or names`);
-  const out: string[] = [];
+  const out: SerialRule[] = [];
   for (const [i, entry] of raw.entries()) {
     if (typeof entry === "string") {
       out.push(serialRule(entry, `${where}[${i}]`, null));
@@ -650,9 +702,13 @@ function readSerial(raw: unknown, platform: Platform): string[] {
       throw new ConfigError(`${where}[${i}] must be a port path or name, or an object of them by platform`);
     }
     if ("usb" in entry) {
-      throw new ConfigError(
-        `${where}[${i}]: rules by USB id are not available in this version; name the port by its path ("/dev/serial/by-id/…") or name ("COM3")`,
-      );
+      if (Object.keys(entry).length > 1) {
+        throw new ConfigError(
+          `${where}[${i}]: "usb" does not go with windows, macos or linux in one rule; give each its own entry`,
+        );
+      }
+      out.push({ usb: readSerialUsb((entry as Record<string, unknown>).usb, `${where}[${i}].usb`) });
+      continue;
     }
     if (Object.keys(entry).length === 0) {
       throw new ConfigError(`${where}[${i}] is empty; give a rule for windows, macos or linux`);

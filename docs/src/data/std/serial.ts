@@ -1,7 +1,7 @@
 import { importLine, section } from "./shared";
 
 const PERMISSION =
-  'A port opens only if a rule of [`"permissions.serial"`](/sk-config/#permissions) in sk.config.json names it: a path (`"/dev/ttyUSB0"`, `"/dev/serial/by-id/usb-FTDI_FT232R_A50285BI-if00-port0"`, `"/dev/cu.usbserial-1410"`) or a port name (`"COM3"`), where `*` stands for the rest of a name and never for a `/` (`"/dev/ttyUSB*"`, `"COM1*"`). `{ "windows": …, "macos": …, "linux": … }` gives one rule per platform, and `"*"` allows any serial port, which `sk check` warns about (SK6010). A link is allowed by its own path or by the device it leads to. The rule is the same under `sk dev`. An app embedded in another program opens what that program allows with `Builder::allow_serial()` instead, and the `serial` feature of the `skathi` crate must be on. `"permissions.fs"` does not open a port for `skathi:serial`: one is about files, the other about ports.';
+  'A port opens only if a rule of [`"permissions.serial"`](/sk-config/#permissions) in sk.config.json names it: a path (`"/dev/ttyUSB0"`, `"/dev/serial/by-id/usb-FTDI_FT232R_A50285BI-if00-port0"`, `"/dev/cu.usbserial-1410"`) or a port name (`"COM3"`), where `*` stands for the rest of a name and never for a `/` (`"/dev/ttyUSB*"`, `"COM1*"`). `{ "windows": …, "macos": …, "linux": … }` gives one rule per platform, and `"*"` allows any serial port, which `sk check` warns about (SK6010). A link is allowed by its own path or by the device it leads to, and on Linux a device by the links to it in `/dev/serial/by-id` and `by-path`, so a rule for a by-id link also opens `/dev/ttyACM0` when that is where the link leads. `{ "usb": { "vendorId": "0403", "productId": "6001", "serialNumber": "A50285BI" } }` allows the ports of a USB device under whatever name it gets: the ids are four hex digits, as lsusb and Device Manager print them, `productId`, `serialNumber` and `interface` may be left out, and the rule cannot share an entry with platform keys. A `vendorId` alone allows every device built on that chip, someone else\'s modem included, which `sk check` warns about (SK6011); `serialNumber` tells two of the same adapter apart, and `interface` the ports of one device. `serialNumber` is compared exactly as the device reports it, except on Windows, which reports it in capitals and compares it without case. With a `usb` rule, the port\'s device is looked up by the port\'s name before it opens, so a board no rule names is never reset by DTR, and again once it is open, so a device that took the name in between is refused. The rules are the same under `sk dev`. An app embedded in another program opens what that program allows with `Builder::allow_serial()` and `Builder::allow_serial_usb()` instead, and the `serial` feature of the `skathi` crate must be on. `"permissions.fs"` does not open a port for `skathi:serial`: one is about files, the other about ports.';
 const PORTS =
   'Only a port with a device behind it opens, whatever the rules say, so `"*"` or `"/dev/*"` never reaches the user\'s terminal. On Linux that is a tty with a device in sysfs (`/sys/dev/char/<major>:<minor>/device`): pseudo-terminals, virtual consoles, `/dev/console` and `/dev/tty` are refused. On macOS it is a callout device IOKit lists for a serial port (`/dev/cu.*`); `/dev/tty.*` is refused with a hint to use its `cu.*` twin, as it waits for a carrier. On Windows it is a name the system lists under `HARDWARE\\DEVICEMAP\\SERIALCOMM` that opens as a character device and answers as a comm port; `\\\\.\\COM10` and `COM10` are the same port.';
 const CHECKED =
@@ -11,7 +11,7 @@ const EXCLUSIVE =
 const ERRORS =
   'A call rejects with an `Error` whose `code` says what happened, `osError` the system\'s own number and `path` the port: `"EFORBIDDEN"` (`NotAllowedError`: no rule names the port, it is not a serial port, or what opened is not what was checked), `"ENOENT"` (`NotFoundError`), `"EBUSY"` (this app or another process holds it), `"EACCES"` (the system does not let the user open it; on Linux, a user outside the `dialout` group), `"EINVAL"` (`TypeError`: a setting no port has), `"ENOTSUP"` (`NotSupportedError`: the driver refused a setting or a call; the message names it), `"EMFILE"` (32 ports are open), `"ENODEV"` (`NetworkError`: the device was unplugged), `"ETIMEDOUT"` (`TimeoutError`: a write did not finish in time), `"ELOCKED"` (`InvalidStateError`: a stream holds the direction) and `"EIO"` (`InvalidStateError`: a call after `close()`).';
 const UNPLUG =
-  "When the device is unplugged the port closes itself: calls that wait reject with `ENODEV`, a stream that reads or writes errors with it, and the port fires `disconnect`. Every call after it rejects with `ENODEV`, and `close()` passes. A device that comes back is not the same port: open it again, and since its name may change (`ttyUSB0` to `ttyUSB1`), name it by `/dev/serial/by-id/…` on Linux.";
+  "When the device is unplugged the port closes itself: calls that wait reject with `ENODEV`, a stream that reads or writes errors with it, and the port fires `disconnect`. Every call after it rejects with `ENODEV`, and `close()` passes. A device that comes back is not the same port: open it again. Its name may change (`ttyUSB0` to `ttyUSB1`, `COM5` to `COM7`), so allow it by a `usb` rule, wait for it with [`serial.onconnect`](/std/serial-events/), and open the port the event carries.";
 const THREAD =
   "Each open port has a thread of its own that waits for bytes, for room to write and for the app at once. Reads run one after another, and so do writes, but a read that waits holds up neither a write nor `setSignals()`, `getSignals()` or `flush()`: start a read, then send the request.";
 const RELOAD =
@@ -26,7 +26,7 @@ export const serial = section("skathi:serial", [
     summary: "Opens a serial port sk.config.json allows, for this app alone, with the speed and framing given.",
     syntax: `${importLine("skathi:serial", "serial")}
 
-serial.open(path: string, options: SerialOpenOptions): Promise<SerialPort>
+serial.open(port: string | SerialPortInfo, options: SerialOpenOptions): Promise<SerialPort>
 
 interface SerialOpenOptions {
   baudRate: number                               // any whole number the driver takes
@@ -39,10 +39,10 @@ interface SerialOpenOptions {
 }`,
     params: [
       {
-        name: "path",
-        type: "string",
+        name: "port",
+        type: "string | SerialPortInfo",
         description:
-          "A path under `/dev` on Linux and macOS (`/dev/ttyUSB0`, `/dev/ttyACM0`, `/dev/serial/by-id/…`, `/dev/cu.usbmodem1101`), or a port name on Windows (`COM3`).",
+          "A path under `/dev` on Linux and macOS (`/dev/ttyUSB0`, `/dev/ttyACM0`, `/dev/serial/by-id/…`, `/dev/cu.usbmodem1101`), a port name on Windows (`COM3`), or a [`SerialPortInfo`](/std/serial-port-info/) from `serial.list()` or a `connect` event, which opens its `path`.",
       },
       {
         name: "options",
@@ -61,7 +61,7 @@ interface SerialOpenOptions {
       "The port is set raw: no echo, no line editing, no translation of line ends, and the carrier is ignored. A byte with a parity or framing error comes as it is. What the port keeps after it closes, such as lowering the lines (HUPCL) or an FTDI latency timer, is left as the system has it.",
       "At most 32 ports are open at once; the next `open()` rejects with `EMFILE`.",
       ERRORS,
-      '`sk check` reports an import of `skathi:serial` in an app with no `"permissions.serial"` as the error SK6001, a rule for any port (`"*"`, `"/dev/*"`, `"COM*"`) as the warning SK6010, and a package in node_modules that imports it as the warning SK6005.',
+      '`sk check` reports an import of `skathi:serial` in an app with no `"permissions.serial"` as the error SK6001, a rule for any port (`"*"`, `"/dev/*"`, `"COM*"`) as the warning SK6010, a `usb` rule with only `vendorId` as the warning SK6011, and a package in node_modules that imports it as the warning SK6005.',
     ],
     edgeCases: [
       '`NotAllowedError` with `code` `"EFORBIDDEN"`: no rule names the port, it is not a serial port, it is `/dev/tty.*` on macOS, or a link changed between the check and the open. A path no rule names is refused before the app learns anything of it: whether it exists, is a port, or where a link there leads.',
@@ -83,7 +83,7 @@ await port.write("version\\n");
 const reply = new TextDecoder().decode(await port.read(256, { timeout: 500, idle: 30 }));`,
       },
     ],
-    related: ["serial-port", "serial-port-read"],
+    related: ["serial-port", "serial-port-read", "serial-list", "serial-events"],
     aliases: [
       "serial",
       "serial port",
@@ -95,7 +95,124 @@ const reply = new TextDecoder().decode(await port.read(256, { timeout: 500, idle
       "SerialOpenOptions",
       "baudRate",
       "dialout",
+      "USB vendor id",
+      "VID PID",
     ],
+  },
+  {
+    slug: "serial-list",
+    name: "serial.list()",
+    kind: "function",
+    since: "Unreleased",
+    summary: "The serial ports there are that sk.config.json allows, with what USB says of their devices.",
+    syntax: `${importLine("skathi:serial", "serial")}
+
+serial.list(): Promise<SerialPortInfo[]>`,
+    returns:
+      'A [`SerialPortInfo`](/std/serial-port-info/) for each port with a device behind it that a rule of `"permissions.serial"` allows, by path.',
+    notes: [
+      'A port is listed when a rule names its path or one of its `aliases`, or a `usb` rule names its device. Without `"permissions.serial"` the list is empty.',
+      "Only ports `serial.open()` would take are listed: on Linux a tty with a device in sysfs and a node in `/dev`, less the placeholders the kernel keeps for on-board UARTs that are not fitted; on macOS the `/dev/cu.*` callout devices IOKit lists; on Windows the ports under `HARDWARE\\DEVICEMAP\\SERIALCOMM`.",
+      "The system is asked on a thread of its own; the page goes on meanwhile.",
+    ],
+    edgeCases: [
+      "The promise rejects only when the system cannot be asked at all, as on Linux without sysfs at `/sys`.",
+      "`NotSupportedError`: the host was built without the `serial` feature.",
+    ],
+    examples: [
+      {
+        title: "Offer the boards that are plugged in",
+        lang: "ts",
+        note: 'sk.config.json: "permissions": { "serial": [{ "usb": { "vendorId": "303a" } }] }',
+        code: `import { serial } from "skathi:serial";
+
+const boards = await serial.list();
+choices.value = boards.map((p) => ({ label: \`\${p.name} (\${p.path})\`, port: p }));
+
+// once the user picked one
+await using port = await serial.open(choice.port, { baudRate: 115200 });`,
+      },
+    ],
+    related: ["serial-port-info", "serial-events", "serial-open"],
+    aliases: ["list ports", "enumerate serial ports", "getPorts", "COM ports", "/dev/serial/by-id"],
+  },
+  {
+    slug: "serial-events",
+    name: "serial.onconnect",
+    kind: "object",
+    since: "Unreleased",
+    summary: "`connect` and `disconnect` on the `serial` object, as a port sk.config.json allows comes and goes.",
+    syntax: `${importLine("skathi:serial", "serial")}
+
+serial.onconnect: ((event: SerialPortEvent) => void) | null
+serial.ondisconnect: ((event: SerialPortEvent) => void) | null
+serial.addEventListener(type: "connect" | "disconnect", listener: (event: SerialPortEvent) => void): void
+
+interface SerialPortEvent extends Event {
+  readonly port: SerialPortInfo
+}`,
+    notes: [
+      "An event fires only for a port `serial.list()` would show: one a rule allows by its path, an alias or its USB device. A port a rule allows only by an alias or its device connects once the system has made the link or reported the device, which can be a moment after the port itself appears.",
+      "`event.port` is a [`SerialPortInfo`](/std/serial-port-info/), and `serial.open(event.port, …)` opens it. A `disconnect` carries what its `connect` did, so a port that went can still be told by its USB serial number. `event.target` and `event.currentTarget` are `serial`; `this` in a listener is not, so use `event.target` or an arrow function.",
+      "The system is watched from the first listener or handler to the last; `once` and `signal` take a listener away as they do on any `EventTarget`. A reload of the page removes the page's listeners and handlers and what it set on `serial`, and the watch stops with them.",
+      "On Linux the watch hears udev, so when `connect` fires the port is ready: its permissions are set and its `/dev/serial/by-id` links made. It also watches `/dev`, which is what it hears where uevents do not arrive, as in a Flatpak or a container. On macOS it takes IOKit's notices, on Windows those of COM port and modem interfaces and changes to `HARDWARE\\DEVICEMAP\\SERIALCOMM`.",
+      "A port whose path now leads to another device fires `disconnect` for the old one and `connect` for the new one.",
+      "`disconnect` on the module is about the system's ports. An open [`SerialPort`](/std/serial-port/) fires its own `disconnect` when its device goes.",
+    ],
+    examples: [
+      {
+        title: "Reopen a board when it is plugged back in",
+        lang: "ts",
+        note: 'sk.config.json: "permissions": { "serial": [{ "usb": { "vendorId": "1209", "productId": "0001", "serialNumber": "SKPROBE01" } }] }',
+        code: `import { serial, type SerialPort, type SerialPortInfo } from "skathi:serial";
+
+let port: SerialPort | null = null;
+
+async function attach(info: SerialPortInfo) {
+  port = await serial.open(info, { baudRate: 115200 });
+  port.ondisconnect = () => (port = null);
+}
+
+serial.onconnect = (e) => attach(e.port);
+const [present] = await serial.list();
+if (present) await attach(present);`,
+      },
+    ],
+    related: ["serial-list", "serial-port-info", "serial-port"],
+    aliases: ["connect", "disconnect", "hotplug", "plugged in", "unplugged", "SerialPortEvent", "serial.ondisconnect"],
+  },
+  {
+    slug: "serial-port-info",
+    name: "SerialPortInfo",
+    kind: "type",
+    since: "Unreleased",
+    summary:
+      "A serial port as `serial.list()` and the `connect` and `disconnect` events give it: its path, its name and its USB device.",
+    syntax: `interface SerialPortInfo {
+  readonly path: string                 // "/dev/ttyUSB0", "/dev/cu.usbserial-A50285BI", "COM3"
+  readonly name: string                 // "USB Serial Device (COM3)", or the USB product's name
+  readonly usb?: {
+    readonly vendorId: number           // 0x0403
+    readonly productId: number          // 0x6001
+    readonly serialNumber?: string
+    readonly manufacturer?: string
+    readonly product?: string
+    readonly interface?: number         // the USB interface of the port
+  }
+  readonly aliases: readonly string[]   // Linux: /dev/serial/by-id/… and by-path/…
+}`,
+    notes: [
+      "`path` is what `serial.open()` takes, and the object itself may be given to it.",
+      "`name` is how the system names the port: the device's friendly name on Windows; on Linux and macOS the USB product's name, or the node's when there is none.",
+      "`usb` is there for a port of a USB device. The ids are numbers here; a `usb` rule of sk.config.json writes them as four hex digits. A field the device does not report is left out. `interface` tells the ports of a device with several apart, as a `usb` rule's `interface` does.",
+      "`aliases` lists, on Linux, the links udev makes in `/dev/serial/by-id` and `/dev/serial/by-path`; it is empty on macOS and Windows.",
+    ],
+    limitations: [
+      "On Windows `manufacturer` is left out: the system keeps the driver's maker, not the device's.",
+      "On Windows `product` is the name the device reports for the port, which for a device with several ports may be its interface's rather than its own.",
+    ],
+    related: ["serial-list", "serial-events", "serial-open"],
+    aliases: ["vendorId", "productId", "serialNumber", "USB serial number", "by-id"],
   },
   {
     slug: "serial-port",

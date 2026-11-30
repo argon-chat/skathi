@@ -470,6 +470,15 @@ const CODES: CodeInfo[] = [
     fix: 'Name the ports the app uses: "/dev/serial/by-id/usb-FTDI_FT232R_A50285BI-if00-port0", "/dev/ttyUSB*", { "windows": "COM3" }. Allow SK6010 once any port is what you mean, as in a terminal app that lets the user pick any port.',
   },
   {
+    code: "SK6011",
+    severity: "warning",
+    title: 'a "permissions.serial" USB rule names only a vendor',
+    explanation:
+      'A rule with only "vendorId" allows every serial port of every device that vendor makes: FTDI, Silicon Labs, WCH and Microchip chips sit in thousands of products, from debug probes to 3D printers and UPS units. The warning is reported where `skathi:serial` is imported.',
+    example: '"permissions": { "serial": [{ "usb": { "vendorId": "0403" } }] }',
+    fix: 'Add "productId", and "serialNumber" for one device: { "usb": { "vendorId": "0403", "productId": "6001", "serialNumber": "A50285BI" } }. Allow SK6011 once every device of the vendor is what you mean.',
+  },
+  {
     code: "SK7001",
     severity: "error",
     title: "two `skathi:numeric` types meet in one operator",

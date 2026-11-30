@@ -46,7 +46,7 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
   "skathi:fs":
     "Files and folders by path, on worker threads: read and write whole files, list, copy, move and remove, the app's own folders, and path strings by the platform's rules. The app's folders need no permission; any other path must be under an entry of `permissions.fs`.",
   "skathi:serial":
-    "Serial ports opened for this app alone: speed and framing, reads with a timeout, a pause that ends a frame or an exact length, writes with a timeout, web streams, and the modem lines. Only the ports sk.config.json names under `permissions.serial` open, and only ports with a device behind them.",
+    "Serial ports opened for this app alone: speed and framing, reads with a timeout, a pause that ends a frame or an exact length, writes with a timeout, web streams, and the modem lines. The ports there are, and events as they come and go. Only the ports sk.config.json allows under `permissions.serial`, by name or by USB device, are shown or open, and only ports with a device behind them.",
   "skathi:memory":
     "Native memory JS reads and writes without a copy and frees when it says so: buffers the host allocates, an arena that frees a frame's buffers at once, and strided views over them. FFI, `skathi:binary` and `skathi:gpu` take the buffers as they are.",
   "skathi:image":
