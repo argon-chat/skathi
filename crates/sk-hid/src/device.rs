@@ -612,7 +612,7 @@ fn serve(shared: &Shared, mut calls: Box<dyn Calls>) {
         if panicked {
             {
                 let mut inner = shared.lock();
-                if inner.state != State::Gone {
+                if inner.state == State::Open {
                     inner.state = State::Closing;
                 }
             }

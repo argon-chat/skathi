@@ -4,7 +4,7 @@
 //! another.
 
 use std::io;
-use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use crate::device::Call;
@@ -18,14 +18,38 @@ pub(crate) struct Slot {
     freed: Condvar,
 }
 
+/// Frees the slot when the call's thread ends, however it ends.
+struct Held(Arc<Slot>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        *self.0.lock() = false;
+        self.0.freed.notify_all();
+    }
+}
+
+static SLOTS: Mutex<Vec<(String, Weak<Slot>)>> = Mutex::new(Vec::new());
+
 impl Slot {
-    fn lock(&self) -> MutexGuard<'_, bool> {
-        self.busy.lock().unwrap_or_else(|e| e.into_inner())
+    /// The slot of the device with this id: a call still out from an earlier open keeps it.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn of(id: &str) -> Arc<Slot> {
+        let mut slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+        slots.retain(|(_, s)| s.strong_count() > 0);
+        if let Some(s) = slots
+            .iter()
+            .find(|(k, _)| k == id)
+            .and_then(|(_, s)| s.upgrade())
+        {
+            return s;
+        }
+        let s = Arc::new(Slot::default());
+        slots.push((id.to_string(), Arc::downgrade(&s)));
+        s
     }
 
-    fn free(&self) {
-        *self.lock() = false;
-        self.freed.notify_all();
+    fn lock(&self) -> MutexGuard<'_, bool> {
+        self.busy.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn given_up(call: &Call) -> bool {
@@ -40,6 +64,7 @@ impl Slot {
     ) -> io::Result<T> {
         {
             let mut busy = self.lock();
+            let mut waited = false;
             while *busy {
                 if Self::given_up(call) {
                     return Err(io::ErrorKind::TimedOut.into());
@@ -50,22 +75,23 @@ impl Slot {
                     .wait_timeout(busy, wait)
                     .unwrap_or_else(|e| e.into_inner())
                     .0;
+                waited = true;
+            }
+            if waited && Self::given_up(call) {
+                return Err(io::ErrorKind::TimedOut.into());
             }
             *busy = true;
         }
-        let slot = self.clone();
+        let held = Held(self.clone());
         let (tx, rx) = mpsc::channel();
-        let spawned = std::thread::Builder::new()
+        // A thread that does not start drops the closure, and the slot with it.
+        std::thread::Builder::new()
             .name("skathi-hid-call".into())
             .spawn(move || {
                 let r = f();
-                slot.free();
+                drop(held);
                 let _ = tx.send(r);
-            });
-        if let Err(e) = spawned {
-            self.free();
-            return Err(e);
-        }
+            })?;
         loop {
             let wait = call.left().map_or(SLICE, |l| l.min(SLICE));
             match rx.recv_timeout(wait) {
@@ -105,12 +131,15 @@ mod tests {
         };
 
         let counted = started.clone();
+        let (running, ran) = mpsc::channel();
         let first = slot.run(&call(50), move || {
             counted.fetch_add(1, Ordering::SeqCst);
+            let _ = running.send(());
             let _ = hold.recv();
             Ok(1)
         });
         assert_eq!(first.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        ran.recv_timeout(Duration::from_secs(10)).unwrap();
 
         let counted = started.clone();
         let second = slot.run(&call(50), move || {

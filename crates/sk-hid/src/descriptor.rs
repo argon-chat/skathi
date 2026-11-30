@@ -100,10 +100,14 @@ impl Locals {
             match *n {
                 Named::One(u) => out.push(u.usage(page)),
                 Named::Range(lo, hi) => {
-                    if lo.page(page) != hi.page(page) {
+                    let (lo, hi) = (lo.usage(page), hi.usage(page));
+                    if lo.0 != hi.0 {
                         return Err("a usage range spans two usage pages");
                     }
-                    out.extend([lo.usage(page), hi.usage(page)]);
+                    if lo.1 > hi.1 {
+                        return Err("a usage range ends before it begins");
+                    }
+                    out.extend([lo, hi]);
                 }
             }
         }

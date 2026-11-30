@@ -259,7 +259,7 @@ pub(crate) fn open(info: &DeviceInfo, _keep: &[usize]) -> Result<Backend> {
         calls: Box::new(LinuxCalls {
             fd,
             numbered: info.numbered,
-            slot: Arc::default(),
+            slot: Slot::of(&info.id),
         }),
         stopper: Box::new(LinuxStop(stop)),
         descriptor: Some(descriptor),
@@ -426,9 +426,10 @@ impl Calls for LinuxCalls {
 
     fn get_feature(&mut self, id: u8, len: usize, call: &Call) -> io::Result<Vec<u8>> {
         let lead = usize::from(!self.numbered);
-        let mut buf = vec![0u8; len + lead];
+        let size = len.checked_add(lead).ok_or(io::ErrorKind::InvalidInput)?;
+        let request = hidiocgfeature(size)?;
+        let mut buf = vec![0u8; size];
         buf[0] = id;
-        let request = hidiocgfeature(buf.len())?;
         let mut got = self.helper(call, move |fd| {
             let n = ioctl(fd, request, buf.as_mut_ptr())?;
             buf.truncate(n as usize);

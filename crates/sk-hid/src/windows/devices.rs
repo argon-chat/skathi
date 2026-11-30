@@ -189,52 +189,63 @@ impl Drop for Preparsed {
     }
 }
 
-fn button_caps(kind: HIDP_REPORT_TYPE, n: u16, pp: &Preparsed) -> Vec<HIDP_BUTTON_CAPS> {
+/// A caps call that fails would leave usages out of what the blocklist sees.
+fn unread() -> io::Error {
+    io::Error::other("the system could not read the collection's caps")
+}
+
+fn button_caps(
+    kind: HIDP_REPORT_TYPE,
+    n: u16,
+    pp: &Preparsed,
+) -> io::Result<Vec<HIDP_BUTTON_CAPS>> {
     let mut caps = vec![HIDP_BUTTON_CAPS::default(); usize::from(n)];
     let mut len = n;
     if n == 0 {
-        return caps;
+        return Ok(caps);
     }
     // SAFETY: the array holds `len` entries.
-    let r = unsafe { HidP_GetButtonCaps(kind, caps.as_mut_ptr(), &mut len, pp.0) };
-    caps.truncate(if r == HIDP_STATUS_SUCCESS {
-        usize::from(len)
-    } else {
-        0
-    });
-    caps
+    if unsafe { HidP_GetButtonCaps(kind, caps.as_mut_ptr(), &mut len, pp.0) } != HIDP_STATUS_SUCCESS
+    {
+        return Err(unread());
+    }
+    caps.truncate(usize::from(len));
+    Ok(caps)
 }
 
-fn value_caps(kind: HIDP_REPORT_TYPE, n: u16, pp: &Preparsed) -> Vec<HIDP_VALUE_CAPS> {
+fn value_caps(kind: HIDP_REPORT_TYPE, n: u16, pp: &Preparsed) -> io::Result<Vec<HIDP_VALUE_CAPS>> {
     let mut caps = vec![HIDP_VALUE_CAPS::default(); usize::from(n)];
     let mut len = n;
     if n == 0 {
-        return caps;
+        return Ok(caps);
     }
     // SAFETY: the array holds `len` entries.
-    let r = unsafe { HidP_GetValueCaps(kind, caps.as_mut_ptr(), &mut len, pp.0) };
-    caps.truncate(if r == HIDP_STATUS_SUCCESS {
-        usize::from(len)
-    } else {
-        0
-    });
-    caps
+    if unsafe { HidP_GetValueCaps(kind, caps.as_mut_ptr(), &mut len, pp.0) } != HIDP_STATUS_SUCCESS
+    {
+        return Err(unread());
+    }
+    caps.truncate(usize::from(len));
+    Ok(caps)
 }
 
 /// The usage of every collection the parser knows of in this one, its own first.
-fn link_usages(n: u16, pp: &Preparsed) -> Vec<(u16, u16)> {
+fn link_usages(n: u16, pp: &Preparsed) -> io::Result<Vec<(u16, u16)>> {
     let mut nodes = vec![HIDP_LINK_COLLECTION_NODE::default(); usize::from(n)];
     let mut len = u32::from(n);
+    if n == 0 {
+        return Ok(Vec::new());
+    }
     // SAFETY: the array holds `len` entries.
-    let r = unsafe { HidP_GetLinkCollectionNodes(nodes.as_mut_ptr(), &mut len, pp.0) };
-    if r != HIDP_STATUS_SUCCESS {
-        return Vec::new();
+    if unsafe { HidP_GetLinkCollectionNodes(nodes.as_mut_ptr(), &mut len, pp.0) }
+        != HIDP_STATUS_SUCCESS
+    {
+        return Err(unread());
     }
     nodes.truncate(len as usize);
-    nodes
+    Ok(nodes
         .iter()
         .map(|n| (n.LinkUsagePage, n.LinkUsage))
-        .collect()
+        .collect())
 }
 
 /// The preparsed data as bytes, if it is laid out as [`kdr`] expects.
@@ -254,9 +265,7 @@ pub(crate) fn caps(file: HANDLE) -> io::Result<Caps> {
     let mut c = HIDP_CAPS::default();
     // SAFETY: valid preparsed data and an out pointer.
     if unsafe { HidP_GetCaps(pp.0, &mut c) } != HIDP_STATUS_SUCCESS {
-        return Err(io::Error::other(
-            "the system could not read the collection's caps",
-        ));
+        return Err(unread());
     }
     let mut out = Caps {
         usage_page: c.UsagePage,
@@ -268,7 +277,7 @@ pub(crate) fn caps(file: HANDLE) -> io::Result<Caps> {
         ],
         ..Caps::default()
     };
-    out.usages = link_usages(c.NumberLinkCollectionNodes, &pp);
+    out.usages = link_usages(c.NumberLinkCollectionNodes, &pp)?;
     if out.usages.first() != Some(&(c.UsagePage, c.Usage)) {
         out.usages.insert(0, (c.UsagePage, c.Usage));
     }
@@ -306,8 +315,8 @@ pub(crate) fn caps(file: HANDLE) -> io::Result<Caps> {
     ];
     let mut ids_of = Vec::new();
     for (kind, which, nb, nv) in kinds {
-        let buttons = button_caps(which, nb, &pp);
-        let values = value_caps(which, nv, &pp);
+        let buttons = button_caps(which, nb, &pp)?;
+        let values = value_caps(which, nv, &pp)?;
         let ids: BTreeSet<u8> = buttons
             .iter()
             .map(|b| b.ReportID)

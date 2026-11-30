@@ -175,6 +175,8 @@ fn broken_descriptors_are_refused() {
         "06 00 FF 09 01 A1 01 19 01 75 08 95 01 81 02 C0",
         // Two minimums before one maximum.
         "06 00 FF 09 01 A1 01 19 01 19 02 29 03 75 08 95 01 81 02 C0",
+        // A range from 5 down to 3.
+        "06 00 FF 09 01 A1 01 19 05 29 03 75 08 95 01 81 02 C0",
         // A field before the first report id.
         "06 00 FF 09 01 A1 01 75 08 95 01 81 02 85 01 95 01 81 02 C0",
         // A report of 65535 fields of 65535 bits.

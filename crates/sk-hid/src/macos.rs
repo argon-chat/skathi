@@ -320,7 +320,11 @@ struct MacStop(Arc<Shared>);
 
 impl Stopper for MacStop {
     fn stop(&self) {
-        self.0.stopped.store(true, Ordering::Release);
+        {
+            // Under the queue's lock, so no call is taken from it once this is set.
+            let _queue = self.0.requests.lock().unwrap_or_else(|e| e.into_inner());
+            self.0.stopped.store(true, Ordering::Release);
+        }
         if let Some(r) = &*self.0.run_loop.lock().unwrap_or_else(|e| e.into_inner()) {
             r.run_loop.stop();
         }
@@ -493,15 +497,17 @@ impl MacReader {
     fn begin(&mut self) {
         loop {
             // A stopping device sends nothing more; its Drop answers what is queued.
-            if self.state.stopped.load(Ordering::Acquire) {
-                return;
-            }
-            let next = self
-                .state
-                .requests
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .pop_front();
+            let next = {
+                let mut queue = self
+                    .state
+                    .requests
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if self.state.stopped.load(Ordering::Acquire) {
+                    return;
+                }
+                queue.pop_front()
+            };
             let Some(req) = next else { return };
             let mut p = Box::new(Pending {
                 len: report_len(&req.buf),

@@ -142,6 +142,7 @@ fn run(
                 pending.get_or_insert(now);
                 last = Some(now);
                 late = true;
+                tries = 0;
             }
             Woke::Quiet => {}
         }
