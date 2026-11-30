@@ -183,7 +183,7 @@ fn descriptor_of(fd: RawFd) -> io::Result<Vec<u8>> {
 
 fn udev_hint(info: &DeviceInfo) -> String {
     format!(
-        "this user may not open {node}; a udev rule for the device's interface gives access: SUBSYSTEM==\"hidraw\", IMPORT{{builtin}}=\"usb_id\", ENV{{ID_VENDOR_ID}}==\"{v:04x}\", ENV{{ID_MODEL_ID}}==\"{p:04x}\", ENV{{ID_USB_INTERFACE_NUM}}==\"{i:02x}\", TAG+=\"uaccess\"",
+        "this user may not open {node}; a udev rule for the device's interface gives access: SUBSYSTEM==\"hidraw\", SUBSYSTEMS==\"usb\", ATTRS{{modalias}}==\"usb:v{v:04X}p{p:04X}*\", ATTRS{{bInterfaceNumber}}==\"{i:02x}\", TAG+=\"uaccess\"",
         node = info.node,
         v = info.vendor_id,
         p = info.product_id,
