@@ -93,6 +93,7 @@ test('"permissions.ffi" keeps the path of the platform and refuses one that leav
     ffiAddress: false,
     process: [],
     fs: { read: [], write: [] },
+    serial: [],
   });
   expect(on("macos")?.ffi).toEqual([{ name: "db", path: "$APP/lib/db" }]);
   expect(loadAppConfig(app("ffi-none", {})).permissions).toBeUndefined();
@@ -168,6 +169,25 @@ test('"permissions.fs" keeps the paths of the platform and refuses relative ones
   bad({ write: [{ windows: "/x" }] }, "windows");
   bad({ read: "$HOME" });
   bad({ list: [] });
+});
+
+test('"permissions.serial" keeps the rules of the platform and refuses paths outside /dev and USB rules', () => {
+  const serial = ["/dev/serial/by-id/usb-FTDI_*-port0", { windows: "COM3", macos: "/dev/cu.usbserial-*" }, "*"];
+  const on = (platform: "windows" | "macos" | "linux") =>
+    loadAppConfig(app(`serial-${platform}`, { permissions: { serial } }), { platform }).permissions?.serial;
+  expect(on("linux")).toEqual(["/dev/serial/by-id/usb-FTDI_*-port0", "*"]);
+  expect(on("windows")).toEqual(["/dev/serial/by-id/usb-FTDI_*-port0", "COM3", "*"]);
+  expect(on("macos")).toEqual(["/dev/serial/by-id/usb-FTDI_*-port0", "/dev/cu.usbserial-*", "*"]);
+  const bad = (serial: unknown, platform: "windows" | "linux" = "linux") =>
+    expect(() => loadAppConfig(app("serial-bad", { permissions: { serial } }), { platform })).toThrow(ConfigError);
+  for (const rule of ["", "/dev/../etc/passwd", "/dev/", "/tmp/ttyS0", "C:\\COM3", "\\\\server\\COM3", "COM3:"])
+    bad([rule]);
+  bad([{ usb: { vendorId: "0403" } }]);
+  bad([{ linux: "COM3" }]);
+  bad([{ windows: "/dev/ttyS0" }], "windows");
+  bad([{ ios: "/dev/x" }]);
+  bad([{}]);
+  bad("COM3");
 });
 
 test('"intl" is "full" unless the config says "invariant", and nothing else is accepted', () => {

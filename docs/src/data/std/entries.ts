@@ -13,6 +13,7 @@ import { numeric } from "./numeric";
 import { os } from "./os";
 import { process } from "./process";
 import { runtime } from "./runtime";
+import { serial } from "./serial";
 import { text } from "./text";
 import { categories, type Category, type StdEntry } from "./shared";
 import { time } from "./time";
@@ -44,6 +45,8 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
     "Programs started from JS without a shell: their output and input as streams, their exit code, and a run-to-the-end form that answers with the output as text. Only the programs sk.config.json lists under `permissions.process` start, with the arguments the list allows.",
   "skathi:fs":
     "Files and folders by path, on worker threads: read and write whole files, list, copy, move and remove, the app's own folders, and path strings by the platform's rules. The app's folders need no permission; any other path must be under an entry of `permissions.fs`.",
+  "skathi:serial":
+    "Serial ports opened for this app alone: speed and framing, reads with a timeout, a pause that ends a frame or an exact length, writes with a timeout, web streams, and the modem lines. Only the ports sk.config.json names under `permissions.serial` open, and only ports with a device behind them.",
   "skathi:memory":
     "Native memory JS reads and writes without a copy and frees when it says so: buffers the host allocates, an arena that frees a frame's buffers at once, and strided views over them. FFI, `skathi:binary` and `skathi:gpu` take the buffers as they are.",
   "skathi:image":
@@ -73,6 +76,7 @@ export const entries: readonly StdEntry[] = [
   ...ffi,
   ...process,
   ...fs,
+  ...serial,
   ...memory,
   ...image,
   ...gpu,

@@ -396,12 +396,12 @@ const CODES: CodeInfo[] = [
   {
     code: "SK6001",
     severity: "error",
-    title: "`skathi:ffi` or `skathi:process` is imported, but the app allows nothing for it",
+    title: "`skathi:ffi`, `skathi:process` or `skathi:serial` is imported, but the app allows nothing for it",
     explanation:
-      'A library is loaded by a name from "permissions.ffi" in sk.config.json, and a program is started by a name from "permissions.process". The list for the imported module is missing or empty, so every `dlopen()` or `Process.spawn()` in this file throws NotAllowedError. `check.allow` cannot hide this error.',
+      'A library is loaded by a name from "permissions.ffi" in sk.config.json, a program is started by a name from "permissions.process", and a serial port is opened when "permissions.serial" names it. The list for the imported module is missing or empty, so every `dlopen()` or `Process.spawn()` in this file throws NotAllowedError, and every `serial.open()` rejects with EFORBIDDEN. `check.allow` cannot hide this error.',
     example:
       'import { dlopen } from "skathi:ffi";\n\nconst user32 = dlopen("user32", { GetSystemMetrics: { args: ["i32"], returns: "i32" } });',
-    fix: 'List what the app loads or starts: "permissions": { "ffi": [{ "name": "user32", "path": "$SYSTEM/user32" }] }, or "permissions": { "process": [{ "name": "ffmpeg", "path": "$APP/bin/ffmpeg", "args": true }] }.',
+    fix: 'List what the app loads, starts or opens: "permissions": { "ffi": [{ "name": "user32", "path": "$SYSTEM/user32" }] }, "permissions": { "process": [{ "name": "ffmpeg", "path": "$APP/bin/ffmpeg", "args": true }] }, or "permissions": { "serial": ["/dev/serial/by-id/usb-FTDI_*", { "windows": "COM3" }] }.',
     firm: true,
   },
   {
@@ -436,11 +436,11 @@ const CODES: CodeInfo[] = [
   {
     code: "SK6005",
     severity: "warning",
-    title: "a dependency imports `skathi:ffi`, `skathi:process` or `skathi:fs`",
+    title: "a dependency imports `skathi:ffi`, `skathi:process`, `skathi:fs` or `skathi:serial`",
     explanation:
-      "Code in node_modules loads native libraries and calls them inside the app's process, starts programs, or reads and writes files, with the permissions the app's sk.config.json gives. It can use any entry in the list, not only the one the package is for, and with `skathi:fs` the app's own folders too.",
+      "Code in node_modules loads native libraries and calls them inside the app's process, starts programs, reads and writes files, or opens serial ports, with the permissions the app's sk.config.json gives. It can use any entry in the list, not only the one the package is for, and with `skathi:fs` the app's own folders too.",
     example: 'node_modules/some-codec/index.js: import { dlopen } from "skathi:ffi";',
-    fix: "Read what the package loads, calls, starts or touches on disk; allow SK6005 for the package once you trust it.",
+    fix: "Read what the package loads, calls, starts, touches on disk or sends to a port; allow SK6005 for the package once you trust it.",
   },
   {
     code: "SK6008",
@@ -459,6 +459,15 @@ const CODES: CodeInfo[] = [
       'An entry of "$HOME", a drive root (C:\\) or "/" lets the app\'s code, and every package in it, read or write everything the user can. The host still keeps its own folders closed, but the user\'s documents, keys and other apps\' data are open. The warning is reported where `skathi:fs` is imported.',
     example: '"permissions": { "fs": { "read": ["$HOME"] } }',
     fix: 'List the folders the app needs: "$DOCUMENTS/Reports", "$DOWNLOADS". Allow SK6009 once the wide entry is what you mean.',
+  },
+  {
+    code: "SK6010",
+    severity: "warning",
+    title: '"permissions.serial" allows any serial port',
+    explanation:
+      'With "*", "/dev/*" or "COM*" the app\'s code, and every package in it, can open every serial port on the machine: a modem, a console cable, another device\'s programming port. Terminals and other devices that are not serial ports stay closed. The warning is reported where `skathi:serial` is imported.',
+    example: '"permissions": { "serial": ["*"] }',
+    fix: 'Name the ports the app uses: "/dev/serial/by-id/usb-FTDI_FT232R_A50285BI-if00-port0", "/dev/ttyUSB*", { "windows": "COM3" }. Allow SK6010 once any port is what you mean, as in a terminal app that lets the user pick any port.',
   },
   {
     code: "SK7001",

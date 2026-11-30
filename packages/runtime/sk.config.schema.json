@@ -259,6 +259,11 @@
               "items": { "$ref": "#/definitions/fsPath" }
             }
           }
+        },
+        "serial": {
+          "description": "The serial ports skathi:serial may open. A port is allowed when a rule names the path given to serial.open() or the device a link there leads to (/dev/serial/by-id/… to /dev/ttyUSB0). \"*\" in a rule stands for the rest of a name and never for a \"/\" (\"/dev/ttyUSB*\", \"COM1*\"); \"*\" alone, \"/dev/*\" or \"COM*\" allows any serial port (sk check warns, SK6010). Only ports with a device behind them open: never a terminal, /dev/tty or a pseudo-terminal.",
+          "type": "array",
+          "items": { "$ref": "#/definitions/serialRule" }
         }
       }
     },
@@ -929,6 +934,22 @@
             "windows": { "type": "string" },
             "macos": { "type": "string" },
             "linux": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "serialRule": {
+      "description": "A port path under /dev (\"/dev/ttyUSB0\", \"/dev/serial/by-id/usb-FTDI_FT232R_A50285BI-if00-port0\", \"/dev/cu.usbserial-1410\") or a Windows port name (\"COM3\"). An object gives a rule for each of windows, macos and linux; a platform left out has no rule.",
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "windows": { "type": "string", "minLength": 1 },
+            "macos": { "type": "string", "minLength": 1 },
+            "linux": { "type": "string", "minLength": 1 }
           }
         }
       ]

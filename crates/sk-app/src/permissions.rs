@@ -21,6 +21,9 @@ pub(crate) struct Permissions {
     /// The paths `skathi:fs` may write, and read.
     #[cfg_attr(not(feature = "fs"), allow(dead_code))]
     pub fs_write: Vec<String>,
+    /// The ports `skathi:serial` may open: paths or names, `*` ending a name, or `"*"`.
+    #[cfg_attr(not(feature = "serial"), allow(dead_code))]
+    pub serial: Vec<String>,
     /// What `$APP` stands for.
     pub app_dir: PathBuf,
 }
@@ -151,6 +154,7 @@ impl Permissions {
                 .unwrap_or_default(),
             fs_read: strings(v.get("fs").and_then(|fs| fs.get("read"))),
             fs_write: strings(v.get("fs").and_then(|fs| fs.get("write"))),
+            serial: strings(v.get("serial")),
             app_dir,
         }
     }

@@ -5718,6 +5718,7 @@ dependencies = [
  "sk-permissions",
  "sk-resample",
  "sk-runtime",
+ "sk-serial",
  "sk-sticker",
  "sk-storage",
  "sk-tree",
@@ -5913,6 +5914,16 @@ dependencies = [
  "redjs-webgpu",
  "serde_json",
  "skathi-gpui",
+]
+
+[[package]]
+name = "sk-serial"
+version = "0.10.0"
+dependencies = [
+ "libc",
+ "objc2-core-foundation",
+ "objc2-io-kit",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

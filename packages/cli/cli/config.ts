@@ -25,6 +25,8 @@
 //                                the programs skathi:process may start, and their arguments
 //   "permissions": { "fs": { "read": ["$DOCUMENTS"], "write": [{ "linux": "/sys/class/backlight" }] } }
 //                                what skathi:fs may reach besides the app's own folders; write includes read
+//   "permissions": { "serial": ["/dev/serial/by-id/usb-FTDI_*", { "windows": "COM3" }] }
+//                                the serial ports skathi:serial may open; "*" for any
 //   "windows": { exeName, icon, company, copyright, description, console, sign }
 //   "macos": { bundleId, exeName, icon, category, minimumSystemVersion, copyright,
 //              microphoneUsageDescription, cameraUsageDescription, sign }
@@ -549,9 +551,11 @@ export interface Permissions {
   ffiAddress: boolean;
   process: ProcessPermission[];
   fs: FsPermission;
+  /** The serial ports skathi:serial may open: paths, names, or `"*"`. */
+  serial: string[];
 }
 
-export const PERMISSION_KEYS: ReadonlySet<string> = new Set(["ffi", "ffiAddress", "process", "fs"]);
+export const PERMISSION_KEYS: ReadonlySet<string> = new Set(["ffi", "ffiAddress", "process", "fs", "serial"]);
 export const FFI_PERMISSION_KEYS: ReadonlySet<string> = new Set(["name", "path"]);
 export const PROCESS_PERMISSION_KEYS: ReadonlySet<string> = new Set(["name", "path", "args"]);
 export const FS_PERMISSION_KEYS: ReadonlySet<string> = new Set(["read", "write"]);
@@ -611,6 +615,58 @@ function readFs(raw: unknown, platform: Platform): FsPermission {
   }
   const fs = raw as Record<string, unknown>;
   return { read: readFsList(fs.read, "read", platform), write: readFsList(fs.write, "write", platform) };
+}
+
+/** A "permissions.serial" rule, checked for `os` (`null`: a rule for every platform). */
+function serialRule(value: string, where: string, os: Platform | null): string {
+  const device = /^\/dev\/[^/]/.test(value) && !/\/\/|\/$|(^|\/)\.\.?(\/|$)/.test(value) && !value.includes("\0");
+  const name = /^(\\\\\.\\)?[^\\/:?"<>|\x00-\x1f]{1,64}$/.test(value);
+  const ok = value === "*" || (os === "windows" ? name : os === null ? device || name : device);
+  if (!ok) {
+    const shape =
+      os === "windows"
+        ? 'a port name ("COM3")'
+        : os === null
+          ? 'a path under /dev or a port name ("COM3")'
+          : "a path under /dev";
+    throw new ConfigError(
+      `${where} must be ${shape}, where "*" stands for the rest of a name, or "*" for any port; not ${JSON.stringify(value)}`,
+    );
+  }
+  return value;
+}
+
+function readSerial(raw: unknown, platform: Platform): string[] {
+  const where = 'sk.config.json "permissions.serial"';
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new ConfigError(`${where} must be an array of port paths or names`);
+  const out: string[] = [];
+  for (const [i, entry] of raw.entries()) {
+    if (typeof entry === "string") {
+      out.push(serialRule(entry, `${where}[${i}]`, null));
+      continue;
+    }
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new ConfigError(`${where}[${i}] must be a port path or name, or an object of them by platform`);
+    }
+    if ("usb" in entry) {
+      throw new ConfigError(
+        `${where}[${i}]: rules by USB id are not available in this version; name the port by its path ("/dev/serial/by-id/…") or name ("COM3")`,
+      );
+    }
+    if (Object.keys(entry).length === 0) {
+      throw new ConfigError(`${where}[${i}] is empty; give a rule for windows, macos or linux`);
+    }
+    for (const [os, value] of Object.entries(entry as Record<string, unknown>)) {
+      if (!FFI_PLATFORMS.has(os)) {
+        throw new ConfigError(`${where}[${i}] has unknown platform ${JSON.stringify(os)} — windows, macos or linux`);
+      }
+      if (typeof value !== "string") throw new ConfigError(`${where}[${i}].${os} must be a string`);
+      serialRule(value, `${where}[${i}].${os}`, os as Platform);
+      if (os === platform) out.push(value);
+    }
+  }
+  return out;
 }
 
 /** Lookaround and backreferences: JS has them, the host's matcher does not. */
@@ -805,6 +861,7 @@ export function readPermissions(raw: unknown, platform: Platform): Permissions |
     ffiAddress: p.ffiAddress === true,
     process: readProcess(p.process, platform),
     fs: readFs(p.fs, platform),
+    serial: readSerial(p.serial, platform),
   };
 }
 

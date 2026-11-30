@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { CheckReport } from "../check/schema";
 import { parseCheckConfig } from "../check/config";
+import { allowedOf } from "../check/permissions";
 import { analyzeRules, analyzeUnit, lines, only } from "./check-fixtures";
 
 let cached: CheckReport | undefined;
@@ -155,6 +156,22 @@ describe("SK6xxx: permissions", () => {
     ).toEqual(["node_modules/file-kit/index.js:3:37", "src/files.ts:8:11", "src/files.ts:10:38"]);
     expect(lines(report(), "node_modules/file-kit/index.js")).toEqual(["1:SK6005", "3:SK6008"]);
     expect(only(report(), "SK6009")).toHaveLength(1);
+  });
+
+  test('skathi:serial needs "permissions.serial", and "*" or a package importing it is flagged once', () => {
+    expect(lines(report(), "src/serial.ts")).toEqual(["1:SK6010"]);
+    expect(lines(report(), "node_modules/port-kit/index.js")).toEqual(["1:SK6005"]);
+    expect(only(report(), "SK6010")).toHaveLength(1);
+    const named = analyzeRules({ permissions: allowedOf({ serial: [{ windows: "COM3" }] }) });
+    expect(lines(named, "src/serial.ts")).toEqual([]);
+    for (const wide of ["/dev/*", { windows: "COM*" }, { windows: "\\\\.\\com*" }]) {
+      const flagged = analyzeRules({ permissions: allowedOf({ serial: ["/dev/ttyUSB0", wide] }) });
+      expect(lines(flagged, "src/serial.ts")).toEqual(["1:SK6010"]);
+    }
+    const narrow = analyzeRules({ permissions: allowedOf({ serial: ["/dev/ttyUSB*", { windows: "COM1*" }] }) });
+    expect(lines(narrow, "src/serial.ts")).toEqual([]);
+    const none = analyzeRules({ permissions: undefined });
+    expect(lines(none, "src/serial.ts")).toEqual(["1:SK6001"]);
   });
 
   test("without permissions the import is the error, and check.allow cannot hide it", () => {

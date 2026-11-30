@@ -10,6 +10,9 @@ use sk_runtime::redjs::ffi::{RjsAbInfo, RjsTaInfo};
 use sk_runtime::redjs::glue;
 use sk_runtime::redjs::webapi::util::*;
 
+pub(crate) mod failure;
+pub(crate) mod tasks;
+
 pub(super) const RANGE_ERROR: u32 = 2;
 pub(super) const SYNTAX_ERROR: u32 = 3;
 
@@ -355,6 +358,35 @@ pub(super) unsafe fn slot_get(g: *mut c_void, object: u64, name: &'static str) -
 pub(super) unsafe fn static_fn(g: *mut c_void, object: u64, name: &str, arity: u32, f: HostFn) {
     unsafe {
         define(g, object, name, make_fn(g, name, arity, f), 2);
+    }
+}
+
+/// Left out where the engine has no such symbol.
+#[cfg(any(feature = "fs", feature = "serial"))]
+pub(super) unsafe fn symbol_method(
+    g: *mut c_void,
+    proto: u64,
+    symbol: &str,
+    name: &str,
+    f: HostFn,
+) {
+    unsafe {
+        let global = glue::rjs_global(g);
+        let key = get(g, get(g, global, "Symbol"), symbol);
+        if key == UNDEF {
+            return;
+        }
+        let object = get(g, global, "Object");
+        let desc = new_object(g, UNDEF);
+        define(g, desc, "value", make_fn(g, name, 0, f), 0);
+        define(g, desc, "writable", TRUE, 0);
+        define(g, desc, "configurable", TRUE, 0);
+        let _ = call(
+            g,
+            get(g, object, "defineProperty"),
+            object,
+            &[proto, key, desc],
+        );
     }
 }
 

@@ -4,7 +4,8 @@
   "permissions": {
     "ffi": [{ "name": "crt", "path": "$SYSTEM/msvcrt" }],
     "process": [{ "name": "git", "path": "$PATH/git", "args": ["status"] }],
-    "fs": { "read": ["C:/Data/Shared", "$HOME"], "write": [{ "windows": "C:/Data/Out" }] }
+    "fs": { "read": ["C:/Data/Shared", "$HOME"], "write": [{ "windows": "C:/Data/Out" }] },
+    "serial": ["*", { "windows": "COM3" }]
   },
   "check": {
     "allow": {

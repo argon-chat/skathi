@@ -18,11 +18,14 @@ export interface Allowed {
   fsRead: readonly FsEntry[];
   /** Also readable. */
   fsWrite: readonly FsEntry[];
+  /** "permissions.serial" rules for every platform. */
+  serial: readonly string[];
 }
 
 const FFI = "skathi:ffi";
 const PROCESS = "skathi:process";
 const FS = "skathi:fs";
+const SERIAL = "skathi:serial";
 
 /** The `fs.*` functions and which of their arguments is a path read or written. */
 const FS_CALLS: Readonly<Record<string, readonly ("read" | "write")[]>> = {
@@ -84,6 +87,21 @@ function tooWide(path: string): boolean {
   return /^\$HOME[\\/]?$/.test(path) || /^[A-Za-z]:[\\/]?$/.test(path) || /^\/+$/.test(path);
 }
 
+function serialRules(list: unknown): string[] {
+  const out: string[] = [];
+  for (const entry of Array.isArray(list) ? (list as unknown[]) : []) {
+    if (typeof entry === "string") out.push(entry);
+    else if (entry && typeof entry === "object")
+      for (const rule of Object.values(entry)) if (typeof rule === "string") out.push(rule);
+  }
+  return out;
+}
+
+/** A rule that names no port: `*` over everything under /dev, or over every port name. */
+function anyPort(rule: string): boolean {
+  return /^(\/dev\/|(\\\\\.\\)?(com)?)?\*+$/i.test(rule);
+}
+
 function names(list: unknown): Set<string> {
   const out = new Set<string>();
   for (const entry of Array.isArray(list) ? (list as unknown[]) : []) {
@@ -114,11 +132,12 @@ export function allowedOf(raw: unknown): Allowed {
     processWide,
     fsRead: fsEntries(fs.read),
     fsWrite: fsEntries(fs.write),
+    serial: serialRules(p.serial),
   };
 }
 
 interface Module {
-  name: typeof FFI | typeof PROCESS | typeof FS;
+  name: typeof FFI | typeof PROCESS | typeof FS | typeof SERIAL;
   imports: ts.Expression[];
   /** Local names of the export whose calls take the checked name. */
   bindings: Set<ts.Node>;
@@ -129,6 +148,8 @@ interface Module {
 export class PermissionRules {
   /** SK6009 is about the config, so it is reported once, at the first import of `skathi:fs`. */
   private wideReported = false;
+  /** SK6010 likewise, at the first import of `skathi:serial`. */
+  private anyPortReported = false;
 
   constructor(
     private readonly typescript: TypeScript,
@@ -149,7 +170,7 @@ export class PermissionRules {
       });
 
     const modules = new Map<string, Module>(
-      [FFI, PROCESS, FS].map((name) => [
+      [FFI, PROCESS, FS, SERIAL].map((name) => [
         name,
         { name, imports: [], bindings: new Set(), namespaces: new Set(), calls: [] } as Module,
       ]),
@@ -234,6 +255,33 @@ export class PermissionRules {
             );
       }
       this.fsPaths(fs.calls, report);
+    }
+
+    const serialFirst = modules.get(SERIAL)!.imports[0];
+    if (serialFirst) {
+      if (unit.owner)
+        report(
+          "SK6005",
+          `the package \`${unit.owner.name}\` imports \`${SERIAL}\`: it opens serial ports with this app's permissions`,
+          serialFirst,
+        );
+      if (!this.allowed.serial.length) {
+        report(
+          "SK6001",
+          `\`${SERIAL}\` is imported, but sk.config.json has no "permissions.serial": every serial.open() rejects`,
+          serialFirst,
+        );
+      } else if (!this.anyPortReported) {
+        const any = this.allowed.serial.find(anyPort);
+        if (any !== undefined) {
+          this.anyPortReported = true;
+          report(
+            "SK6010",
+            `"permissions.serial" entry ${JSON.stringify(any)} lets the app open any serial port`,
+            serialFirst,
+          );
+        }
+      }
     }
 
     const process = modules.get(PROCESS)!;
