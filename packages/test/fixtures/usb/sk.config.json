@@ -1,0 +1,15 @@
+{
+  "name": "sk-test-usb",
+  "version": "1.0.0",
+
+  "permissions": {
+    "serial": [{ "usb": { "vendorId": "1209", "productId": "0001", "serialNumber": "SKPROBE01" } }],
+    "usb": [{ "vendorId": "1209", "productId": "0001", "serialNumber": "SKPROBE01" }]
+  },
+
+  "window": {
+    "title": "Skathi — skathi:usb (fixture)",
+    "width": 420,
+    "height": 300
+  }
+}

@@ -269,6 +269,11 @@
           "description": "The USB HID devices skathi:hid may open, each rule naming an interface by its USB ids. A rule with usagePage, and usage, opens only the collections that have them. Keyboards, mice, touch screens and security keys never open, whatever the rules say. hid.list() and the connect and disconnect events show only the devices and collections the rules allow.",
           "type": "array",
           "items": { "$ref": "#/definitions/hidRule" }
+        },
+        "usb": {
+          "description": "The USB devices skathi:usb may open, each rule naming a device by its USB ids. An app claims an interface a rule lists (every interface without \"interfaces\"), and an interface of a protected class (audio, cdc, dfu, hid, mass-storage, printer, smart-card, video, wireless) only when the rule names the class in \"protectedInterfaces\". Hubs, security keys and HID interfaces with a keyboard, a pointer or a security key never open, whatever the rules say. usb.list() and the connect and disconnect events show only the devices the rules allow.",
+          "type": "array",
+          "items": { "$ref": "#/definitions/usbRule" }
         }
       }
     },
@@ -1032,6 +1037,42 @@
           "description": "Four hex digits: only the collections of this usage, on usagePage, open.",
           "type": "string",
           "pattern": "^[0-9a-fA-F]{4}$"
+        }
+      }
+    },
+    "usbRule": {
+      "description": "A USB device by its ids. A rule with no productId allows any device with that vendor id (sk check warns, SK6011); a rule with protectedInterfaces is reported too (SK6012).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vendorId"],
+      "properties": {
+        "vendorId": {
+          "description": "Four hex digits, as lsusb and Device Manager print it: \"1209\".",
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{4}$"
+        },
+        "productId": {
+          "description": "Four hex digits: \"0001\".",
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{4}$"
+        },
+        "serialNumber": {
+          "description": "The device's USB serial number, exactly as the device reports it; Windows reports it in capitals and compares it without letter case.",
+          "type": "string",
+          "minLength": 1
+        },
+        "interfaces": {
+          "description": "The interface numbers the app may claim; without it, every interface that is not of a protected class.",
+          "type": "array",
+          "items": { "type": "integer", "minimum": 0, "maximum": 255 }
+        },
+        "protectedInterfaces": {
+          "description": "Protected classes the app may claim on this device: \"mass-storage\" reads a disk past permissions.fs, \"cdc\" a serial port past permissions.serial, \"dfu\" changes the firmware.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": ["audio", "cdc", "dfu", "hid", "mass-storage", "printer", "smart-card", "video", "wireless"]
+          }
         }
       }
     },

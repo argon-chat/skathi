@@ -2,7 +2,7 @@
 //! errors that reject it, and the queue the pump drains.
 
 #![cfg_attr(
-    not(any(feature = "fs", feature = "serial", feature = "hid")),
+    not(any(feature = "fs", feature = "serial", feature = "hid", feature = "usb")),
     allow(dead_code)
 )]
 

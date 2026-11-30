@@ -24,6 +24,7 @@ mod text;
 mod time;
 mod toml;
 mod units;
+mod usb;
 
 #[cfg(feature = "native-aot")]
 pub(crate) use runtime::set_app_native;
@@ -72,6 +73,7 @@ pub(crate) fn install(rt: &JsRuntime) {
         text::install(g, std);
         time::install(g, std);
         units::install(g, std);
+        usb::install(g, std);
         if let Err(e) = toml::install(rt.ctx(), crate::js::Value(std)) {
             eprintln!("[std] skathi:toml could not be installed: {e}");
         }

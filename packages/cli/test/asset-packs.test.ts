@@ -95,6 +95,7 @@ test('"permissions.ffi" keeps the path of the platform and refuses one that leav
     fs: { read: [], write: [] },
     serial: [],
     hid: [],
+    usb: [],
   });
   expect(on("macos")?.ffi).toEqual([{ name: "db", path: "$APP/lib/db" }]);
   expect(loadAppConfig(app("ffi-none", {})).permissions).toBeUndefined();
@@ -223,6 +224,22 @@ test('"permissions.hid" keeps rules by hex ids, and refuses anything else', () =
     [{ vendorId: "1209", interface: 256 }],
     [{ usb: { vendorId: "1209" } }],
     ["1209"],
+  ])
+    expect(() => read(bad)).toThrow(ConfigError);
+});
+
+test('"permissions.usb" keeps rules by hex ids with interfaces and named protected classes, and refuses anything else', () => {
+  const read = (usb: unknown) => loadAppConfig(app("usb", { permissions: { usb } })).permissions?.usb;
+  const rule = { vendorId: "1209", productId: "00AB", interfaces: [3], protectedInterfaces: ["smart-card"] };
+  expect(read([rule, { vendorId: "16c0" }])).toEqual([{ ...rule, productId: "00ab" }, { vendorId: "16c0" }]);
+  for (const bad of [
+    "1209",
+    [{ vendorId: "1209", interface: 3 }],
+    [{ vendorId: "1209", interfaces: 3 }],
+    [{ vendorId: "1209", interfaces: [256] }],
+    [{ vendorId: "1209", protectedInterfaces: ["keyboard"] }],
+    [{ vendorId: "1209", protectedInterfaces: "cdc" }],
+    [{ productId: "0001" }],
   ])
     expect(() => read(bad)).toThrow(ConfigError);
 });

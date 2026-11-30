@@ -30,7 +30,7 @@ mod module;
 mod native_buffer;
 #[cfg(feature = "types")]
 mod types;
-pub use crate::permissions::{HidRule, ProcessArg, ProcessArgs, SerialUsb};
+pub use crate::permissions::{HidRule, ProcessArg, ProcessArgs, SerialUsb, UsbClass, UsbRule};
 pub use bytes::Bytes;
 pub use host_context::{HostContext, HostCookie, SameSite};
 pub use host_file::HostFile;
@@ -126,6 +126,7 @@ struct Config {
     fs_write: Vec<String>,
     serial: Vec<crate::permissions::SerialRule>,
     hid: Vec<HidRule>,
+    usb: Vec<UsbRule>,
     backdrop: Option<String>,
     text_rendering: Option<TextRendering>,
 }
@@ -286,6 +287,7 @@ pub(crate) fn permissions() -> crate::permissions::Permissions {
         fs_write: config.map(|c| c.fs_write.clone()).unwrap_or_default(),
         serial: config.map(|c| c.serial.clone()).unwrap_or_default(),
         hid: config.map(|c| c.hid.clone()).unwrap_or_default(),
+        usb: config.map(|c| c.usb.clone()).unwrap_or_default(),
         app_dir: std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(PathBuf::from))
@@ -423,6 +425,7 @@ pub struct Builder {
     fs_write: Vec<String>,
     serial: Vec<crate::permissions::SerialRule>,
     hid: Vec<HidRule>,
+    usb: Vec<UsbRule>,
     backdrop: Option<String>,
     display_change: Option<DisplayChange>,
     metal_frame_source: MetalFrameSource,
@@ -486,6 +489,7 @@ impl Builder {
             fs_write: Vec::new(),
             serial: Vec::new(),
             hid: Vec::new(),
+            usb: Vec::new(),
             backdrop: None,
             display_change: None,
             metal_frame_source: MetalFrameSource::Auto,
@@ -752,6 +756,14 @@ impl Builder {
         self
     }
 
+    /// Lets the app's `skathi:usb` open a USB device:
+    /// `UsbRule::new(0x1209).product_id(0x0001).interfaces([3])`. Interfaces of a protected class
+    /// (`UsbClass`) are claimed only when the rule names the class. The payload's list is not read.
+    pub fn allow_usb(mut self, rule: UsbRule) -> Self {
+        self.usb.push(rule);
+        self
+    }
+
     /// Starts Skathi on a thread of its own and returns at once; events emitted before the app
     /// is ready wait for it. On macOS this returns `Error::MainThreadRequired`: use
     /// `Self::run_on_main_thread` instead.
@@ -946,6 +958,7 @@ impl Builder {
             fs_write: self.fs_write,
             serial: self.serial,
             hid: self.hid,
+            usb: self.usb,
             app_menu: self.app_menu,
             backdrop: self.backdrop,
             text_rendering: self.text_rendering,

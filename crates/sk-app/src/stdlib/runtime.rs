@@ -34,6 +34,7 @@ const FEATURES: &[(&str, bool)] = &[
     ("process", cfg!(feature = "process")),
     ("serial", cfg!(feature = "serial")),
     ("hid", cfg!(feature = "hid")),
+    ("usb", cfg!(feature = "usb")),
     ("devtools", cfg!(sk_devtools)),
     ("native-aot", cfg!(feature = "native-aot")),
     ("no-jit", cfg!(feature = "no-jit")),

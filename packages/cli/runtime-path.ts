@@ -57,6 +57,7 @@ export const STD_MODULES: readonly string[] = [
   "time",
   "toml",
   "units",
+  "usb",
 ];
 export const isStdModule = (spec: string) => spec.startsWith("skathi:");
 

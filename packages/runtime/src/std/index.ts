@@ -21,6 +21,7 @@ import * as text from "./text";
 import * as time from "./time";
 import * as toml from "./toml";
 import * as units from "./units";
+import * as usb from "./usb";
 
 export const stdModules: Readonly<Record<string, Record<string, unknown>>> = {
   /** `app.quit()`, `app.restart()`, `app.getVersion()`, and the `app*` objects */
@@ -65,4 +66,6 @@ export const stdModules: Readonly<Record<string, Record<string, unknown>>> = {
   toml,
   /** `DataSize`, `Frequency`, `Angle` */
   units,
+  /** The USB devices the config allows: `usb.list()`, `connect` and `disconnect`, and `usb.open()` with interface claims, control, bulk and interrupt transfers */
+  usb,
 };

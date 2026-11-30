@@ -100,6 +100,15 @@ pub fn blocked(usages: &[(u16, u16)], input_pages: &[u16]) -> bool {
     }) || input_pages.contains(&KEYBOARD)
 }
 
+/// Whether a report descriptor has a collection [`blocked`] closes, or cannot be read.
+pub fn descriptor_blocked(bytes: &[u8]) -> bool {
+    crate::descriptor::parse(bytes).map_or(true, |p| {
+        p.collections
+            .iter()
+            .any(|t| blocked(&t.usages, &t.input_pages))
+    })
+}
+
 /// The collections split into those an app may reach and those it may not.
 #[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn split(tops: &[Top]) -> (Vec<Collection>, Vec<Collection>) {
@@ -159,6 +168,20 @@ mod tests {
         assert!(blocked(&[(0xff00, 0x01)], &[0xff00, 0x0007]));
         assert!(blocked(&[(0x000c, 0x01)], &[0x0007]));
         assert!(!blocked(&[(0xff00, 0x01)], &[0xff00, 0x0009]));
+    }
+
+    #[test]
+    fn a_descriptor_with_a_keyboard_beside_a_vendor_collection_is_blocked_and_garbage_too() {
+        let hex = |s: &str| -> Vec<u8> {
+            s.split_whitespace()
+                .map(|b| u8::from_str_radix(b, 16).unwrap())
+                .collect()
+        };
+        let vendor = "06 00 FF 09 01 A1 01 15 00 26 FF 00 75 08 85 01 09 01 95 3F 81 02 C0";
+        let keyboard = "05 01 09 06 A1 01 85 05 05 07 19 E0 29 E7 15 00 25 01 95 08 75 01 81 02 C0";
+        assert!(!descriptor_blocked(&hex(vendor)));
+        assert!(descriptor_blocked(&hex(&format!("{vendor} {keyboard}"))));
+        assert!(descriptor_blocked(&hex("06 00 FF 09 01 A1")));
     }
 
     #[test]

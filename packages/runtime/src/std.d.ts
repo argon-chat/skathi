@@ -68,6 +68,10 @@ declare module "skathi:serial" {
   export * from "@skathi-native/runtime/std/serial";
 }
 
+declare module "skathi:usb" {
+  export * from "@skathi-native/runtime/std/usb";
+}
+
 declare module "skathi:text" {
   export * from "@skathi-native/runtime/std/text";
 }

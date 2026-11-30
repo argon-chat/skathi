@@ -397,12 +397,12 @@ const CODES: CodeInfo[] = [
     code: "SK6001",
     severity: "error",
     title:
-      "`skathi:ffi`, `skathi:process`, `skathi:serial` or `skathi:hid` is imported, but the app allows nothing for it",
+      "`skathi:ffi`, `skathi:process`, `skathi:serial`, `skathi:hid` or `skathi:usb` is imported, but the app allows nothing for it",
     explanation:
-      'A library is loaded by a name from "permissions.ffi" in sk.config.json, a program is started by a name from "permissions.process", a serial port is opened when "permissions.serial" names it, and a HID device when "permissions.hid" does. The list for the imported module is missing or empty, so every `dlopen()` or `Process.spawn()` in this file throws NotAllowedError, and every `serial.open()` or `hid.open()` rejects with EFORBIDDEN. `check.allow` cannot hide this error.',
+      'A library is loaded by a name from "permissions.ffi" in sk.config.json, a program is started by a name from "permissions.process", a serial port is opened when "permissions.serial" names it, a HID device when "permissions.hid" does, and a USB device when "permissions.usb" does. The list for the imported module is missing or empty, so every `dlopen()` or `Process.spawn()` in this file throws NotAllowedError, and every `serial.open()`, `hid.open()` or `usb.open()` rejects with EFORBIDDEN. `check.allow` cannot hide this error.',
     example:
       'import { dlopen } from "skathi:ffi";\n\nconst user32 = dlopen("user32", { GetSystemMetrics: { args: ["i32"], returns: "i32" } });',
-    fix: 'List what the app loads, starts or opens: "permissions": { "ffi": [{ "name": "user32", "path": "$SYSTEM/user32" }] }, "permissions": { "process": [{ "name": "ffmpeg", "path": "$APP/bin/ffmpeg", "args": true }] }, or "permissions": { "serial": ["/dev/serial/by-id/usb-FTDI_*", { "windows": "COM3" }] }, or "permissions": { "hid": [{ "vendorId": "1209", "productId": "0001" }] }.',
+    fix: 'List what the app loads, starts or opens: "permissions": { "ffi": [{ "name": "user32", "path": "$SYSTEM/user32" }] }, "permissions": { "process": [{ "name": "ffmpeg", "path": "$APP/bin/ffmpeg", "args": true }] }, or "permissions": { "serial": ["/dev/serial/by-id/usb-FTDI_*", { "windows": "COM3" }] }, "permissions": { "hid": [{ "vendorId": "1209", "productId": "0001" }] }, or "permissions": { "usb": [{ "vendorId": "1209", "productId": "0001" }] }.',
     firm: true,
   },
   {
@@ -437,9 +437,10 @@ const CODES: CodeInfo[] = [
   {
     code: "SK6005",
     severity: "warning",
-    title: "a dependency imports `skathi:ffi`, `skathi:process`, `skathi:fs`, `skathi:serial` or `skathi:hid`",
+    title:
+      "a dependency imports `skathi:ffi`, `skathi:process`, `skathi:fs`, `skathi:serial`, `skathi:hid` or `skathi:usb`",
     explanation:
-      "Code in node_modules loads native libraries and calls them inside the app's process, starts programs, reads and writes files, or opens serial ports or HID devices, with the permissions the app's sk.config.json gives. It can use any entry in the list, not only the one the package is for, and with `skathi:fs` the app's own folders too.",
+      "Code in node_modules loads native libraries and calls them inside the app's process, starts programs, reads and writes files, or opens serial ports, HID or USB devices, with the permissions the app's sk.config.json gives. It can use any entry in the list, not only the one the package is for, and with `skathi:fs` the app's own folders too.",
     example: 'node_modules/some-codec/index.js: import { dlopen } from "skathi:ffi";',
     fix: "Read what the package loads, calls, starts, touches on disk or sends to a port or device; allow SK6005 for the package once you trust it.",
   },
@@ -473,11 +474,22 @@ const CODES: CodeInfo[] = [
   {
     code: "SK6011",
     severity: "warning",
-    title: 'a "permissions.serial" USB rule names only a vendor, or a "permissions.hid" rule names no product',
+    title:
+      'a "permissions.serial" USB rule names only a vendor, or a "permissions.hid" or "permissions.usb" rule names no product',
     explanation:
-      'A rule with "vendorId" and no "productId" allows every serial port, or every HID device, that vendor makes: FTDI, Silicon Labs, WCH and Microchip chips sit in thousands of products, from debug probes to 3D printers and UPS units. Some vendor ids are shared by many makers: 1209 (pid.codes), 16c0 (V-USB and Teensy), 0483 (STMicroelectronics) and 303a (Espressif) are in boards of every kind. A HID rule without "productId" is reported whatever else it names: "interface" and "usagePage" narrow which part of a device opens, not which devices. The warning is reported where `skathi:serial` or `skathi:hid` is imported.',
+      'A rule with "vendorId" and no "productId" allows every serial port, HID device or USB device that vendor makes: FTDI, Silicon Labs, WCH and Microchip chips sit in thousands of products, from debug probes to 3D printers and UPS units. Some vendor ids are shared by many makers: 1209 (pid.codes), 16c0 (V-USB and Teensy), 0483 (STMicroelectronics) and 303a (Espressif) are in boards of every kind. A HID rule without "productId" is reported whatever else it names: "interface" and "usagePage" narrow which part of a device opens, not which devices; the same holds for "interfaces" in a USB rule. The warning is reported where `skathi:serial`, `skathi:hid` or `skathi:usb` is imported.',
     example: '"permissions": { "serial": [{ "usb": { "vendorId": "0403" } }], "hid": [{ "vendorId": "1209" }] }',
     fix: 'Add "productId", and "serialNumber" for one device: { "usb": { "vendorId": "0403", "productId": "6001", "serialNumber": "A50285BI" } }, { "vendorId": "1209", "productId": "0001" }. Allow SK6011 once every device of the vendor is what you mean.',
+  },
+  {
+    code: "SK6012",
+    severity: "warning",
+    title: 'a "permissions.usb" rule opens protected interfaces',
+    explanation:
+      'Interfaces of the audio, cdc, dfu, hid, mass-storage, printer, smart-card, video and wireless classes stay closed to `skathi:usb` unless a rule names the class in "protectedInterfaces". Each one reaches past another permission: mass-storage reads and writes the disk block by block, past "permissions.fs"; cdc talks to the serial port, past "permissions.serial"; hid reads the device\'s reports, past "permissions.hid", though keyboards, pointers, touch screens and security keys stay closed whatever the rules say; dfu replaces the device\'s firmware; smart-card talks to the card, PINs and keys included; audio and video record from microphones and cameras. The warning is reported where `skathi:usb` is imported.',
+    example:
+      '"permissions": { "usb": [{ "vendorId": "1209", "productId": "0001", "protectedInterfaces": ["mass-storage"] }] }',
+    fix: 'Use the module meant for the class where there is one ("skathi:serial" for cdc, "skathi:hid" for hid, "skathi:fs" for a mounted disk), or drop the class from "protectedInterfaces". Allow SK6012 once the app needs the raw interface, as a firmware updater needs dfu.',
   },
   {
     code: "SK7001",

@@ -14,6 +14,7 @@ import {
   PERMISSION_KEYS,
   PROCESS_PERMISSION_KEYS,
   SERIAL_USB_KEYS,
+  USB_RULE_KEYS,
   TOP_LEVEL,
   WINDOWS_KEYS,
 } from "../cli/config";
@@ -67,6 +68,7 @@ describe("the schema and the loader know the same keys", () => {
     const usb = serialRule?.oneOf?.find((s) => s.properties?.usb)?.properties?.usb;
     expect(props(usb)).toEqual(sorted(SERIAL_USB_KEYS));
     expect(props(schema.definitions?.hidRule)).toEqual(sorted(HID_RULE_KEYS));
+    expect(props(schema.definitions?.usbRule)).toEqual(sorted(USB_RULE_KEYS));
     for (const s of [windows, macos, pack]) {
       expect(s?.additionalProperties).toBe(false);
       expect(Object.keys(s?.patternProperties ?? {})).toEqual(["^\\$"]);
