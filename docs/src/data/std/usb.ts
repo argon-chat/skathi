@@ -151,23 +151,23 @@ interface UsbDeviceEvent extends Event {
         code: `import { usb, type UsbDevice, type UsbDeviceInfo } from "skathi:usb";
 
 let device: UsbDevice | null = null;
-let opening = false;
+let turn = Promise.resolve();
 
-async function attach(info: UsbDeviceInfo) {
-  if (device || opening) return;
-  opening = true;
-  let opened: UsbDevice | null = null;
-  try {
-    opened = await usb.open(info);
-    await opened.claimInterface(3);
-    opened.ondisconnect = () => (device = null);
-    device = opened;
-  } catch (e) {
-    await opened?.close();
-    console.error("could not open the device", e);
-  } finally {
-    opening = false;
-  }
+// One open at a time: a device reported meanwhile waits its turn, and is skipped if one is open by then.
+function attach(info: UsbDeviceInfo) {
+  turn = turn
+    .then(async () => {
+      if (device) return;
+      const opened = await usb.open(info);
+      await opened.claimInterface(3).catch(async (e: unknown) => {
+        await opened.close();
+        throw e;
+      });
+      opened.ondisconnect = () => (device = null);
+      device = opened;
+    })
+    .catch((e) => console.error("could not open the device", e));
+  return turn;
 }
 
 usb.onconnect = (e) => void attach(e.device);

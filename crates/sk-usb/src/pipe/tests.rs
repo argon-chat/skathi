@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
@@ -25,6 +25,9 @@ struct Bus {
     unplug_on_cancel: bool,
     /// An IN transfer ends with a fault on the bus.
     fault: bool,
+    /// A cancelled transfer ends with a fault on the bus.
+    fault_on_cancel: bool,
+    cleared: usize,
 }
 
 struct Fake {
@@ -61,10 +64,15 @@ impl Pipe for Fake {
         }
         if self.cancelled {
             self.cancelled = false;
-            if bus.unplug_on_cancel {
+            if bus.unplug_on_cancel || bus.fault_on_cancel {
+                let status = if bus.unplug_on_cancel {
+                    Status::Gone
+                } else {
+                    Status::Fault
+                };
                 return Some(Completion {
                     data: Vec::new(),
-                    status: Status::Gone,
+                    status,
                 });
             }
             let data = if is_in {
@@ -111,6 +119,7 @@ impl Pipe for Fake {
     }
 
     fn clear_halt(&mut self) -> Result<()> {
+        self.bus.lock().unwrap().cleared += 1;
         Ok(())
     }
 }
@@ -331,48 +340,147 @@ fn a_transfer_given_up_on_that_ends_unplugged_reports_the_device_gone() {
     assert_eq!(e.code, Code::Gone);
 }
 
-/// A fake whose IN transfers fault, judged with the device leaving `leaves_after` later, if at all.
-fn faulting(leaves_after: Option<Duration>) -> (Running, Arc<AtomicBool>) {
+struct Judged {
+    running: Running,
+    /// The device was marked gone.
+    lost: Arc<AtomicBool>,
+    probes: Arc<AtomicUsize>,
+}
+
+/// `bus` with failures judged by [`judge`]. The first probe of the device fails; after it the
+/// system says the device left if it `departs`, and otherwise the device answers. The wait is
+/// long, so the outcome comes from the probes rather than from the deadline.
+fn judged(bus: Bus, departs: bool) -> Judged {
     let gone = Arc::new(AtomicBool::new(false));
     let lost = Arc::new(AtomicBool::new(false));
-    if let Some(after) = leaves_after {
-        let gone = gone.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(after);
-            gone.store(true, Ordering::Release);
-        });
+    let probes = Arc::new(AtomicUsize::new(0));
+    let (g, l, n) = (gone.clone(), lost.clone(), probes.clone());
+    let running = Running::with(bus, move |s, out| {
+        let answers = || {
+            let first = n.fetch_add(1, Ordering::AcqRel) == 0;
+            if first && departs {
+                g.store(true, Ordering::Release);
+            }
+            !first && !departs
+        };
+        let presence = Presence {
+            gone: &|| g.load(Ordering::Acquire),
+            listed: &|| true,
+            answers: &answers,
+            lose: &|| l.store(true, Ordering::Release),
+        };
+        judge(s, out, &presence, &|| None, Duration::from_secs(30))
+    });
+    Judged {
+        running,
+        lost,
+        probes,
     }
-    let (g, l) = (gone.clone(), lost.clone());
-    let r = Running::with(
-        Bus {
-            fault: true,
-            ..Bus::default()
-        },
-        move |s, out| {
-            let presence = Presence {
-                gone: &|| g.load(Ordering::Acquire),
-                listed: &|| true,
-                answers: &|| leaves_after.is_none(),
-                lose: &|| l.store(true, Ordering::Release),
-            };
-            judge(s, out, &presence, &|| None, Duration::from_millis(300))
-        },
-    );
-    (r, lost)
+}
+
+fn faulting() -> Bus {
+    Bus {
+        fault: true,
+        ..Bus::default()
+    }
 }
 
 #[test]
 fn a_fault_while_the_device_leaves_reports_it_gone() {
-    let (r, lost) = faulting(Some(Duration::from_millis(50)));
-    assert_eq!(got(&r.read(1, 8, None)).unwrap_err().code, Code::Gone);
-    assert!(lost.load(Ordering::Acquire));
+    let j = judged(faulting(), true);
+    assert_eq!(
+        got(&j.running.read(1, 8, None)).unwrap_err().code,
+        Code::Gone
+    );
+    assert!(j.lost.load(Ordering::Acquire));
+    assert_eq!(j.probes.load(Ordering::Acquire), 1);
 }
 
 #[test]
 fn a_fault_on_a_device_that_stays_is_an_error_of_the_bus() {
-    let (r, lost) = faulting(None);
-    assert_eq!(got(&r.read(1, 8, None)).unwrap_err().code, Code::System);
-    assert!(!lost.load(Ordering::Acquire));
+    let j = judged(faulting(), false);
+    assert_eq!(
+        got(&j.running.read(1, 8, None)).unwrap_err().code,
+        Code::System
+    );
+    assert!(!j.lost.load(Ordering::Acquire));
+    assert_eq!(j.probes.load(Ordering::Acquire), 2);
+}
+
+#[test]
+fn a_transfer_given_up_on_that_ends_in_a_fault_is_gone_only_if_the_device_left() {
+    let bus = || Bus {
+        fault_on_cancel: true,
+        ..Bus::default()
+    };
+    let soon = Some(Duration::from_millis(20));
+    let j = judged(bus(), true);
+    assert_eq!(
+        got(&j.running.read(1, 8, soon)).unwrap_err().code,
+        Code::Gone
+    );
+    assert!(j.lost.load(Ordering::Acquire));
+    let j = judged(bus(), false);
+    assert_eq!(
+        got(&j.running.read(1, 8, soon)).unwrap_err().code,
+        Code::TimedOut
+    );
+    assert!(!j.lost.load(Ordering::Acquire));
+}
+
+#[test]
+fn an_aborted_read_leaves_the_bytes_kept_for_the_next() {
+    let lane = Lane::default();
+    let mut fake = Fake {
+        bus: Arc::new(Mutex::new(Bus::default())),
+        pending: None,
+        cancelled: false,
+    };
+    let failure = |_: Status, _: bool| Error::new(Code::System, "failed");
+    let mut stash: VecDeque<u8> = bytes(0..3).into();
+    let read = |id| {
+        let (tx, rx) = mpsc::channel();
+        lane.push(Op::In {
+            id,
+            len: 8,
+            timeout: None,
+            done: Box::new(move |r| {
+                let _ = tx.send(r);
+            }),
+        });
+        rx
+    };
+    let first = read(1);
+    let op = lane.next().unwrap();
+    lane.abort(1);
+    run(&lane, &mut fake, &mut stash, op, &failure);
+    assert_eq!(got(&first).unwrap_err().code, Code::Cancelled);
+    let second = read(2);
+    let op = lane.next().unwrap();
+    run(&lane, &mut fake, &mut stash, op, &failure);
+    assert_eq!(got(&second).unwrap(), bytes(0..3));
+}
+
+#[test]
+fn a_clear_halt_taken_before_a_stop_does_not_run() {
+    let lane = Lane::default();
+    let mut fake = Fake {
+        bus: Arc::new(Mutex::new(Bus::default())),
+        pending: None,
+        cancelled: false,
+    };
+    let (tx, rx) = mpsc::channel();
+    lane.push(Op::ClearHalt {
+        done: Box::new(move |r| {
+            let _ = tx.send(r);
+        }),
+    });
+    let op = lane.next().unwrap();
+    lane.stop(Error::closed());
+    let failure = |_: Status, _: bool| Error::new(Code::System, "failed");
+    run(&lane, &mut fake, &mut VecDeque::new(), op, &failure);
+    assert_eq!(got(&rx).unwrap_err().code, Code::Closed);
+    assert_eq!(fake.bus.lock().unwrap().cleared, 0);
 }
 
 #[test]

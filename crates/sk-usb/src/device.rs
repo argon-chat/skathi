@@ -17,7 +17,7 @@ use nusb::transfer::{
 use nusb::MaybeFuture;
 
 use crate::control::{route, Held, Recipient, RequestType, Setup};
-use crate::info::{address, Alternate, Configuration, Direction, Kind};
+use crate::info::{address, Alternate, Configuration, Direction, Interface, Kind};
 use crate::pipe::{self, Lane, Op as Transfer, Status, MOST};
 use crate::{park, Code, DeviceInfo, Error, Result};
 
@@ -31,6 +31,8 @@ const RELEASE_WAIT: Duration = Duration::from_secs(2);
 const CONTROL_MOST: Duration = Duration::from_secs(24 * 3600);
 /// How long reading a HID interface's report descriptor may take.
 const DESCRIPTOR_WAIT: Duration = Duration::from_secs(2);
+/// How often a device is looked for in the system's list when the hotplug watch is not there.
+const PRESENCE_POLL: Duration = Duration::from_millis(500);
 /// How long an aborted control transfer may hold back the next one.
 const ABANDONED_WAIT: Duration = Duration::from_secs(5);
 
@@ -210,21 +212,30 @@ impl Shared {
         self.wake();
     }
 
-    /// A transfer that failed on its own; see [`pipe::judge`].
-    fn failure(&self, s: Status, out: bool, interface: &nusb::Interface, addr: u8) -> Error {
-        let presence = pipe::Presence {
+    /// What [`pipe::judge`] asks of the device behind `interface`, handed to `f`.
+    fn with_presence<R>(
+        &self,
+        interface: &nusb::Interface,
+        f: impl FnOnce(&pipe::Presence) -> R,
+    ) -> R {
+        f(&pipe::Presence {
             gone: &|| self.state() == State::Gone,
             listed: &|| crate::list::present(self.id),
             answers: &|| answers(interface),
             lose: &|| self.lose(),
-        };
-        pipe::judge(
-            s,
-            out,
-            &presence,
-            &|| halted(interface, addr),
-            pipe::FAULT_WAIT,
-        )
+        })
+    }
+
+    /// A transfer that failed on its own; see [`pipe::judge`].
+    fn failure(&self, s: Status, out: bool, interface: &nusb::Interface, addr: u8) -> Error {
+        self.with_presence(interface, |p| {
+            pipe::judge(s, out, p, &|| halted(interface, addr), pipe::FAULT_WAIT)
+        })
+    }
+
+    /// `e`, or the device gone if it stops answering; see [`pipe::unless_silent`].
+    fn unless_silent(&self, e: Error, interface: &nusb::Interface) -> Error {
+        self.with_presence(interface, |p| pipe::unless_silent(e, p, pipe::FAULT_WAIT))
     }
 }
 
@@ -480,6 +491,7 @@ impl Host<'_> {
     fn serve(&self, mut watch: Option<nusb::hotplug::HotplugWatch>) {
         let waker = park::waker();
         let mut cx = Context::from_waker(&waker);
+        let mut poll_at = Instant::now();
         loop {
             if let Some(w) = watch.as_mut() {
                 match park::ready(w, &mut cx) {
@@ -492,6 +504,12 @@ impl Host<'_> {
                     }
                     None => watch = None,
                 }
+            }
+            if watch.is_none() && Instant::now() >= poll_at {
+                if !crate::list::present(self.shared.id) {
+                    self.shared.lose();
+                }
+                poll_at = Instant::now() + PRESENCE_POLL;
             }
             let op = {
                 let mut inner = self.shared.lock();
@@ -506,13 +524,7 @@ impl Host<'_> {
             };
             match op {
                 Some(op) => self.run(op),
-                None if watch.is_none() => {
-                    if !crate::list::present(self.shared.id) {
-                        self.shared.lose();
-                    }
-                    std::thread::park_timeout(Duration::from_millis(500));
-                }
-                None => std::thread::park_timeout(Duration::from_millis(500)),
+                None => std::thread::park_timeout(PRESENCE_POLL),
             }
         }
     }
@@ -672,7 +684,7 @@ impl Host<'_> {
         let claimed = claimed.map_err(|e| claim_error(&e, number, driver.as_deref()))?;
         let detached = cfg!(target_os = "linux") && detach && driver.is_some();
         let setting = claimed.get_alt_setting();
-        if interface.is_hid() && !hid_allowed(&claimed, number, interface.alternate(setting)) {
+        if !setting_allowed(interface, &claimed, number, setting) {
             self.give_back(number, claimed, detached);
             return Err(blocked_hid(number));
         }
@@ -796,12 +808,12 @@ impl Host<'_> {
                 format!("the device has no interface {number}"),
             )
         })?;
-        let Some(alternate) = interface.alternate(setting) else {
+        if interface.alternate(setting).is_none() {
             return Err(Error::new(
                 Code::NotFound,
                 format!("interface {number} has no alternate setting {setting}"),
             ));
-        };
+        }
         let Some(mut c) = self.shared.lock().claimed.remove(&number) else {
             return Err(Error::new(
                 Code::Invalid,
@@ -820,7 +832,7 @@ impl Host<'_> {
             .map_err(|e| Error::usb(&e, "selecting the alternate setting"));
         if r.is_ok() {
             c.setting = setting;
-            if interface.is_hid() && !hid_allowed(&c.interface, number, Some(alternate)) {
+            if !setting_allowed(interface, &c.interface, number, setting) {
                 self.give_back(number, c.interface, c.detached);
                 return Err(blocked_hid(number));
             }
@@ -838,8 +850,9 @@ impl Host<'_> {
         r
     }
 
-    /// `serve` made the call the one under way as it took it off the queue, so an abort that came
-    /// since is seen here and nothing is sent.
+    /// `serve` made the call the one under way as it took it off the queue, and nusb submits a
+    /// control transfer as `send` makes it, under the lock [`Device::abort`] takes: an abort comes
+    /// either before and nothing is sent, or after the submit.
     fn control<
         T: Send + 'static,
         F: MaybeFuture<Output = std::result::Result<T, TransferError>>,
@@ -851,7 +864,9 @@ impl Host<'_> {
         answer: Answer<T>,
         send: impl FnOnce(&nusb::Interface, Duration) -> F,
     ) {
-        let via = {
+        let started = Instant::now();
+        let timeout = call.timeout.unwrap_or(CONTROL_MOST);
+        let sent = {
             let mut inner = self.shared.lock();
             let held: Vec<Held> = inner
                 .claimed
@@ -868,18 +883,19 @@ impl Host<'_> {
             } else {
                 route(&setup, &held).map(|via| inner.claimed[&via].interface.clone())
             };
-            if via.is_err() {
-                inner.control = None;
+            match via {
+                Ok(interface) => Ok((send(&interface, timeout).into_future(), interface)),
+                Err(e) => {
+                    inner.control = None;
+                    Err(e)
+                }
             }
-            via
         };
-        let interface = match via {
-            Ok(i) => i,
+        let (transfer, interface) = match sent {
+            Ok(s) => s,
             Err(e) => return answer.send(Err(e)),
         };
-        let started = Instant::now();
-        let timeout = call.timeout.unwrap_or(CONTROL_MOST);
-        let mut transfer = std::pin::pin!(send(&interface, timeout).into_future());
+        let mut transfer = std::pin::pin!(transfer);
         let r = park::wait(transfer.as_mut(), None, || {
             let inner = self.shared.lock();
             inner.state != State::Open || inner.control.is_some_and(|(_, aborted)| aborted)
@@ -903,12 +919,13 @@ impl Host<'_> {
             None => Err(refusal(state)),
             Some(Ok(v)) => Ok(v),
             Some(Err(TransferError::Cancelled)) => Err(Error::timed_out(out)),
+            Some(Err(TransferError::Stall)) if cfg!(windows) => {
+                // WinUSB reports any failure on the bus as a stall, a device leaving included.
+                Err(self.shared.unless_silent(control_stall(), &interface))
+            }
             Some(Err(TransferError::Stall)) => {
                 if crate::list::present(self.shared.id) {
-                    Err(Error::new(
-                        Code::Stalled,
-                        "the device refused the request (it stalled)",
-                    ))
+                    Err(control_stall())
                 } else {
                     self.shared.lose();
                     Err(Error::gone())
@@ -931,10 +948,27 @@ impl Host<'_> {
     }
 }
 
+fn control_stall() -> Error {
+    Error::new(Code::Stalled, "the device refused the request (it stalled)")
+}
+
+/// Whether the active alternate `setting` of `info` may be used: a HID one only when
+/// [`hid_allowed`], and on a HID interface an alternate the configuration does not list never.
+fn setting_allowed(info: &Interface, interface: &nusb::Interface, number: u8, setting: u8) -> bool {
+    if !info.is_hid() {
+        return true;
+    }
+    match info.alternate(setting) {
+        Some(a) if a.is_hid() => hid_allowed(interface, number, a),
+        Some(_) => true,
+        None => false,
+    }
+}
+
 /// Whether the report descriptor of HID interface `number` reads whole, at the length its HID
 /// descriptor gives, and has no collection [`sk_hid::descriptor_blocked`] closes.
-fn hid_allowed(interface: &nusb::Interface, number: u8, a: Option<&Alternate>) -> bool {
-    let want = a.and_then(|a| a.report_len);
+fn hid_allowed(interface: &nusb::Interface, number: u8, a: &Alternate) -> bool {
+    let want = a.report_len;
     let Ok(d) = interface
         .control_in(
             ControlIn {

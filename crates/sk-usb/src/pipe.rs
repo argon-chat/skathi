@@ -248,6 +248,10 @@ fn finish(
                     let why = match c.status {
                         Status::Done => None,
                         Status::Gone => Some(failure(Status::Gone, out)),
+                        Status::Fault => {
+                            let e = failure(Status::Fault, out);
+                            Some(if e.code == Code::Gone { e } else { why })
+                        }
                         _ => Some(why),
                     };
                     return (c, why);
@@ -300,8 +304,13 @@ fn run(
             let answer = Answer(Some(done));
             if !stash.is_empty() {
                 let n = len.min(stash.len());
+                let mut taken = Vec::new();
+                let r = match lane.start(|| taken = stash.drain(..n).collect()) {
+                    Some(e) => Err(e),
+                    None => Ok(taken),
+                };
                 lane.finished();
-                return answer.send(Ok(stash.drain(..n).collect()));
+                return answer.send(r);
             }
             let packet = pipe.packet().max(1);
             if let Some(e) = lane.start(|| pipe.submit_in(len.div_ceil(packet) * packet)) {
@@ -345,7 +354,11 @@ fn run(
         }
         Op::ClearHalt { done } => {
             let answer = Answer(Some(done));
-            let r = pipe.clear_halt();
+            let stopped = lane.lock().stop.clone();
+            let r = match stopped {
+                Some(e) => Err(e),
+                None => pipe.clear_halt(),
+            };
             lane.finished();
             answer.send(r);
         }
@@ -430,6 +443,22 @@ pub(crate) struct Presence<'a> {
     pub lose: &'a dyn Fn(),
 }
 
+/// `e` once the device answers a request within `wait`; the device gone if it does not, or if
+/// the system says it left meanwhile.
+pub(crate) fn unless_silent(e: Error, p: &Presence, wait: Duration) -> Error {
+    let until = Instant::now() + wait;
+    loop {
+        if !(p.gone)() && (p.answers)() {
+            return e;
+        }
+        if (p.gone)() || Instant::now() >= until {
+            (p.lose)();
+            return Error::gone();
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 /// The error of a transfer that failed on its own. `halted` reads the endpoint's halt bit, as
 /// WinUSB reports any failure on the bus as a stall. A failure an unplug also causes is the
 /// device leaving unless, within `wait`, it answers a request.
@@ -447,21 +476,7 @@ pub(crate) fn judge(
     if matches!(s, Status::Gone) || (p.gone)() {
         return lost();
     }
-    let unclear = |e: Error| {
-        let until = Instant::now() + wait;
-        loop {
-            if (p.gone)() {
-                return lost();
-            }
-            if (p.answers)() {
-                return e;
-            }
-            if Instant::now() >= until {
-                return lost();
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-    };
+    let unclear = |e: Error| unless_silent(e, p, wait);
     let unless_unlisted = |e: Error| if (p.listed)() { e } else { lost() };
     match s {
         Status::Stalled if cfg!(windows) => match halted() {

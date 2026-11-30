@@ -311,9 +311,12 @@ fn the_probe_boards_vendor_interface() {
     let r = o.read(ep, 4096, Some(300));
     assert_eq!(r.unwrap_err().code, Code::TimedOut);
     let kept = o.read(ep, 4096, Some(300));
-    // usbip drops what an unlinked URB had taken in.
-    if std::env::var_os("SK_USB_OVER_USBIP").is_none() {
-        assert_eq!(kept.unwrap(), (0..128u8).collect::<Vec<u8>>());
+    // usbip drops what an unlinked URB had taken in, and then nothing more comes.
+    match kept {
+        Err(e) if std::env::var_os("SK_USB_OVER_USBIP").is_some() => {
+            assert_eq!(e.code, Code::TimedOut, "{e:?}");
+        }
+        kept => assert_eq!(kept.unwrap(), (0..128u8).collect::<Vec<u8>>()),
     }
 
     o.request(ECHO, 0);

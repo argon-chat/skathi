@@ -113,7 +113,13 @@ impl Interface {
     }
 
     pub(crate) fn is_hid(&self) -> bool {
-        self.alternates.iter().any(|a| a.class == HID)
+        self.alternates.iter().any(Alternate::is_hid)
+    }
+}
+
+impl Alternate {
+    pub(crate) fn is_hid(&self) -> bool {
+        self.class == HID
     }
 }
 
