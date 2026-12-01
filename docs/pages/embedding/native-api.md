@@ -150,7 +150,7 @@ sync.onProgress((done: number, total: number) => {
 
 ### Events the user caused
 
-File pickers and other APIs that need a user gesture refuse a call from a callback the page did not get from a click or a key press. When your event is the user's action (a native button, a hardware key, a menu of your own), call `js::grant_user_activation(cx)` on the JS thread right before you call into the page. It gives the page the same transient activation a click gives, for the same 5 seconds, so the handler can open a picker:
+File pickers and other APIs that need a user gesture refuse a call from a callback the page did not get from a click or a key press. When your event is the user's action (a native button, a hardware key, a menu of your own), call `js::grant_user_activation(cx)` on the JS thread right before you call into the page. It gives the page the same transient activation a click gives, for 5 seconds from that call, so the handler can open a picker:
 
 ```rust
 dispatcher.post(move |cx| {
