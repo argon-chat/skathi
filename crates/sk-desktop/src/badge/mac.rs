@@ -1,8 +1,10 @@
 //! The badge as the Dock tile's label; a flag is a dot, as Chromium shows it. The progress bar is
 //! drawn over the app's icon as the tile's content view, under the label.
 
+use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::{AllocAnyThread, MainThreadMarker};
+use objc2::runtime::Bool;
+use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSBezierPath, NSColor, NSImage, NSImageView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
@@ -50,7 +52,6 @@ fn color(progress: Progress) -> Retained<NSColor> {
     }
 }
 
-#[allow(deprecated)]
 fn draw(
     app: &NSApplication,
     size: NSSize,
@@ -58,29 +59,31 @@ fn draw(
     fill: Retained<NSColor>,
 ) -> Option<Retained<NSImage>> {
     let icon = app.applicationIconImage()?;
-    let image = NSImage::initWithSize(NSImage::alloc(), size);
-    let (w, h) = (size.width, size.height);
-    let track = NSRect::new(
-        NSPoint::new(w * 0.1, h * 0.08),
-        NSSize::new(w * 0.8, h * 0.1),
-    );
-    let radius = track.size.height / 2.0;
-    image.lockFocus();
-    icon.drawInRect(NSRect::new(NSPoint::new(0.0, 0.0), size));
-    NSColor::colorWithWhite_alpha(0.0, 0.55).set();
-    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(track, radius, radius).fill();
-    let inner = NSRect::new(
-        NSPoint::new(track.origin.x + 2.0, track.origin.y + 2.0),
-        NSSize::new(
-            ((track.size.width - 4.0) * fraction).max(0.0),
-            track.size.height - 4.0,
-        ),
-    );
-    if inner.size.width > 0.0 {
-        let r = inner.size.height / 2.0;
-        fill.set();
-        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(inner, r, r).fill();
-    }
-    image.unlockFocus();
-    Some(image)
+    let paint = RcBlock::new(move |bounds: NSRect| {
+        let (w, h) = (bounds.size.width, bounds.size.height);
+        let track = NSRect::new(
+            NSPoint::new(w * 0.1, h * 0.08),
+            NSSize::new(w * 0.8, h * 0.1),
+        );
+        let radius = track.size.height / 2.0;
+        icon.drawInRect(bounds);
+        NSColor::colorWithWhite_alpha(0.0, 0.55).set();
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(track, radius, radius).fill();
+        let inner = NSRect::new(
+            NSPoint::new(track.origin.x + 2.0, track.origin.y + 2.0),
+            NSSize::new(
+                ((track.size.width - 4.0) * fraction).max(0.0),
+                track.size.height - 4.0,
+            ),
+        );
+        if inner.size.width > 0.0 {
+            let r = inner.size.height / 2.0;
+            fill.set();
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(inner, r, r).fill();
+        }
+        Bool::YES
+    });
+    Some(NSImage::imageWithSize_flipped_drawingHandler(
+        size, false, &paint,
+    ))
 }
