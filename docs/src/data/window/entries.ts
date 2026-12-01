@@ -26,7 +26,7 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
   "Pop-out windows":
     "`<SkWindow>` paints part of the same component tree in a second OS window: one JS realm, one Vue or Svelte app, the same reactive state. Mounting the component opens the window and unmounting it closes it. CSS inside it is evaluated against the pop-out's own viewport, while `window.*` and `appWindow` still mean the main window. `taskbar`, `focusable` and `mapFromMain()` work on Windows and macOS, and `monitor` only on Windows. A Svelte app imports it from `@skathi-native/runtime/svelte`, where the events are callback props such as `onclose` and the exposed values are `bind:` props. See [Pop-out windows](/guides/pop-out-windows/).",
   "Taskbar and dock":
-    "The badge on the app icon is `navigator.setAppBadge()`. `appWindow` has no taskbar progress, overlay icon or skip-taskbar call; on Windows, `appWindow.hide()` removes the taskbar button with the window. The window and taskbar icon comes from `sk.config.json` at build time and cannot change at run time.",
+    "The badge on the app icon is `navigator.setAppBadge()`, and the progress bar on it is [`appWindow.setProgressBar()`](/window-api/set-progress-bar/). `appWindow` has no overlay icon or skip-taskbar call; on Windows, `appWindow.hide()` removes the taskbar button with the window. The window and taskbar icon comes from `sk.config.json` at build time and cannot change at run time.",
 };
 
 export interface WindowEntry extends Detail {
