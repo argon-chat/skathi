@@ -390,14 +390,13 @@ fn run(op: &Op, record: bool) -> Result<(), Fail> {
         }
     }
     if record {
-        crate::log_later(
-            "shell",
-            format!(
-                "[shell] {} {} (recorded — SK_SHELL=record)",
-                op.verb(),
-                op.target()
-            ),
+        let line = format!(
+            "[shell] {} {} (recorded — SK_SHELL=record)",
+            op.verb(),
+            op.target()
         );
+        eprintln!("{line}");
+        crate::log_later("shell", line);
         return Ok(());
     }
     match op {
