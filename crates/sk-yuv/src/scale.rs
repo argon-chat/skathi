@@ -134,7 +134,7 @@ impl Scaler {
                     }
                     accumulate::<C>(level, &mut self.acc, weight, &self.bytes);
                 }
-                horizontal::<C>(&self.xt, &self.acc, &mut self.row);
+                horizontal::<C>(level, &self.xt, &self.acc, &mut self.row);
                 finish(oy, &self.row);
             }
             return;
@@ -155,6 +155,7 @@ impl Scaler {
                     source(sy, &mut self.bytes);
                     to_f32::<C>(level, &self.bytes, &mut self.src);
                     horizontal::<C>(
+                        level,
                         &self.xt,
                         &self.src,
                         &mut self.ring[slot * width..(slot + 1) * width],
@@ -210,7 +211,12 @@ fn accumulate<const C: usize>(level: Level, acc: &mut [f32], weight: f32, bytes:
         (_, 4) => sse::accumulate_premultiplied(acc, weight, bytes),
         _ => 0,
     };
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "aarch64")]
+    let done = match (level, C) {
+        (Level::Neon, 4) => neon::accumulate_premultiplied(acc, weight, bytes),
+        _ => 0,
+    };
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let done = {
         let _ = level;
         0
@@ -260,27 +266,33 @@ unsafe fn axpy_avx2(acc: &mut [f32], weight: f32, src: &[f32]) {
     }
 }
 
-pub(crate) fn horizontal<const C: usize>(xt: &Taps, src: &[f32], out: &mut [f32]) {
+pub(crate) fn horizontal<const C: usize>(level: Level, xt: &Taps, src: &[f32], out: &mut [f32]) {
     if xt.is_identity() {
         out.copy_from_slice(src);
         return;
     }
     match xt.n {
-        1 => taps_n::<C, 1>(xt, src, out),
-        2 => taps_n::<C, 2>(xt, src, out),
-        3 => taps_n::<C, 3>(xt, src, out),
-        4 => taps_n::<C, 4>(xt, src, out),
-        5 => taps_n::<C, 5>(xt, src, out),
+        1 => taps_n::<C, 1>(level, xt, src, out),
+        2 => taps_n::<C, 2>(level, xt, src, out),
+        3 => taps_n::<C, 3>(level, xt, src, out),
+        4 => taps_n::<C, 4>(level, xt, src, out),
+        5 => taps_n::<C, 5>(level, xt, src, out),
         _ => taps_any::<C>(xt, src, out),
     }
 }
 
-fn taps_n<const C: usize, const N: usize>(xt: &Taps, src: &[f32], out: &mut [f32]) {
+fn taps_n<const C: usize, const N: usize>(level: Level, xt: &Taps, src: &[f32], out: &mut [f32]) {
     #[cfg(target_arch = "x86_64")]
     if C == 4 {
         sse::taps4::<N>(xt, src, out);
         return;
     }
+    #[cfg(target_arch = "aarch64")]
+    if C == 4 && level == Level::Neon {
+        neon::taps4::<N>(xt, src, out);
+        return;
+    }
+    let _ = level;
     let src: &[[f32; C]] = as_pixels(src);
     for ((px, &first), weights) in as_pixels_mut::<C>(out)
         .iter_mut()
@@ -322,7 +334,12 @@ pub(crate) fn premultiply(level: Level, bgra: &[u8], out: &mut [f32]) {
         Level::Avx2 => unsafe { avx2::premultiply(bgra, out) },
         _ => sse::premultiply(bgra, out),
     };
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "aarch64")]
+    let done = match level {
+        Level::Neon => neon::premultiply(bgra, out),
+        _ => 0,
+    };
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let done = {
         let _ = level;
         0
@@ -336,12 +353,23 @@ pub(crate) fn premultiply(level: Level, bgra: &[u8], out: &mut [f32]) {
     }
 }
 
-pub(crate) fn unpremultiply(row: &[f32], out: &mut [u8]) {
+pub(crate) fn unpremultiply(level: Level, row: &[f32], out: &mut [u8]) {
     debug_assert_eq!(row.len(), out.len());
     #[cfg(target_arch = "x86_64")]
-    let done = sse::unpremultiply(row, out);
-    #[cfg(not(target_arch = "x86_64"))]
-    let done = 0;
+    let done = {
+        let _ = level;
+        sse::unpremultiply(row, out)
+    };
+    #[cfg(target_arch = "aarch64")]
+    let done = match level {
+        Level::Neon => neon::unpremultiply(row, out),
+        _ => 0,
+    };
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    let done = {
+        let _ = level;
+        0
+    };
     for (p, o) in as_pixels::<4>(&row[done * 4..])
         .iter()
         .zip(out[done * 4..].chunks_exact_mut(4))
@@ -478,6 +506,128 @@ mod sse {
             }
             n
         }
+    }
+}
+
+/// The 4-channel loops in NEON (aarch64's baseline), one pixel to a register: the same operations
+/// in the same order as the scalar loops (no fused multiply-add), so the same results.
+#[cfg(target_arch = "aarch64")]
+mod neon {
+    use super::Taps;
+    use std::arch::aarch64::*;
+
+    /// The four pixels in `v` as floats, one to a register.
+    #[inline(always)]
+    fn pixels(v: uint8x16_t) -> [float32x4_t; 4] {
+        // SAFETY: NEON is the baseline; register operations only.
+        unsafe {
+            let lo = vmovl_u8(vget_low_u8(v));
+            let hi = vmovl_high_u8(v);
+            [
+                vcvtq_f32_u32(vmovl_u16(vget_low_u16(lo))),
+                vcvtq_f32_u32(vmovl_high_u16(lo)),
+                vcvtq_f32_u32(vmovl_u16(vget_low_u16(hi))),
+                vcvtq_f32_u32(vmovl_high_u16(hi)),
+            ]
+        }
+    }
+
+    /// `[a, a, a, 1]` for a pixel `[b, g, r, a]`.
+    #[inline(always)]
+    fn alpha_mul(f: float32x4_t) -> float32x4_t {
+        // SAFETY: NEON is the baseline; register operations only.
+        unsafe { vsetq_lane_f32::<3>(1.0, vdupq_laneq_f32::<3>(f)) }
+    }
+
+    pub fn accumulate_premultiplied(acc: &mut [f32], weight: f32, bytes: &[u8]) -> usize {
+        let n = bytes.len().min(acc.len()) / 4;
+        let mut i = 0;
+        // SAFETY: NEON is the baseline; 4 pixels at a time while 4 are left
+        // in both slices.
+        unsafe {
+            let w = vdupq_n_f32(weight);
+            while i + 4 <= n {
+                let px = pixels(vld1q_u8(bytes.as_ptr().add(4 * i)));
+                for (k, f) in px.into_iter().enumerate() {
+                    let dst = acc.as_mut_ptr().add(4 * (i + k));
+                    let p = vmulq_f32(w, vmulq_f32(f, alpha_mul(f)));
+                    vst1q_f32(dst, vaddq_f32(vld1q_f32(dst), p));
+                }
+                i += 4;
+            }
+        }
+        4 * i
+    }
+
+    pub fn premultiply(bgra: &[u8], out: &mut [f32]) -> usize {
+        let n = bgra.len().min(out.len()) / 4;
+        let mut i = 0;
+        // SAFETY: NEON is the baseline; 4 pixels at a time while 4 are left
+        // in both slices.
+        unsafe {
+            while i + 4 <= n {
+                let px = pixels(vld1q_u8(bgra.as_ptr().add(4 * i)));
+                for (k, f) in px.into_iter().enumerate() {
+                    vst1q_f32(
+                        out.as_mut_ptr().add(4 * (i + k)),
+                        vmulq_f32(f, alpha_mul(f)),
+                    );
+                }
+                i += 4;
+            }
+        }
+        i
+    }
+
+    pub fn taps4<const N: usize>(xt: &Taps, src: &[f32], out: &mut [f32]) {
+        let n_src = src.len() / 4;
+        let n_dst = out.len() / 4;
+        assert!(xt.first.len() >= n_dst && xt.weights.len() >= n_dst * N);
+        assert!(xt.first[..n_dst].iter().all(|&f| f as usize + N <= n_src));
+        // SAFETY: NEON is the baseline; every tap is inside `src` and every
+        // weight inside `xt.weights` (asserted), each store inside `out`.
+        unsafe {
+            let w = xt.weights.as_ptr();
+            for o in 0..n_dst {
+                let s = src.as_ptr().add(4 * *xt.first.get_unchecked(o) as usize);
+                let mut acc = vdupq_n_f32(0.0);
+                for k in 0..N {
+                    acc = vaddq_f32(
+                        acc,
+                        vmulq_f32(vdupq_n_f32(*w.add(o * N + k)), vld1q_f32(s.add(4 * k))),
+                    );
+                }
+                vst1q_f32(out.as_mut_ptr().add(4 * o), acc);
+            }
+        }
+    }
+
+    pub fn unpremultiply(row: &[f32], out: &mut [u8]) -> usize {
+        let n = row.len().min(out.len()) / 4;
+        // SAFETY: NEON is the baseline; one pixel in, 4 bytes out, inside both.
+        unsafe {
+            let colour = vld1q_u32([u32::MAX, u32::MAX, u32::MAX, 0].as_ptr());
+            let half = vdupq_n_f32(0.5);
+            let zero = vdupq_n_f32(0.0);
+            for i in 0..n {
+                let p = vld1q_f32(row.as_ptr().add(4 * i));
+                let a = vdupq_laneq_f32::<3>(p);
+                // 1 / a where a > 0, else 0 (the division's inf is masked).
+                let inv = vreinterpretq_f32_u32(vandq_u32(
+                    vreinterpretq_u32_f32(vdivq_f32(vdupq_n_f32(1.0), a)),
+                    vcgtq_f32(a, zero),
+                ));
+                let v = vbslq_f32(colour, vmulq_f32(p, inv), p);
+                // Truncating and saturating, NaN to 0: Rust's `as u8`.
+                let q = vqmovn_u32(vcvtq_u32_f32(vaddq_f32(v, half)));
+                let b = vqmovn_u16(vcombine_u16(q, q));
+                out.as_mut_ptr()
+                    .add(4 * i)
+                    .cast::<u32>()
+                    .write_unaligned(vget_lane_u32::<0>(vreinterpret_u32_u8(b)));
+            }
+        }
+        n
     }
 }
 

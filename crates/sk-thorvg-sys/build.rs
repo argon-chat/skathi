@@ -416,6 +416,9 @@ fn write_config_h(out_dir: &Path) {
     if cfg!(feature = "avx") {
         config.push_str("#define THORVG_AVX_VECTOR_SUPPORT 1\n");
     }
+    // No THORVG_NEON_VECTOR_SUPPORT on aarch64, although NEON is baseline there: 1.1.2's NEON
+    // ALPHA_BLEND is `c * a >> 8` where the C one scales by `a + 1`, so translucent paint over an
+    // opaque pixel leaves alpha 253 instead of 255.
     fs::write(out_dir.join("config.h"), config).expect("write config.h");
 }
 

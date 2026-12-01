@@ -1,6 +1,6 @@
 //! The row kernels: chroma upsampling, and Y, U, V (+ A) to BGRA. Each has a scalar version and, on
-//! x86_64, SSE2 and AVX2 versions that produce the same bytes (the tests compare them on every
-//! width). The arithmetic is chosen so the SIMD versions can do it exactly:
+//! x86_64, SSE2 and AVX2 versions, on aarch64 a NEON version, that produce the same bytes (the
+//! tests compare them on every width). The arithmetic is chosen so the SIMD versions can do it exactly:
 //!
 //! * Chroma upsampling is libyuv's bilinear filter, `(9a + 3b + 3c + d + 8) >> 4`, in 16-bit integers.
 //! * The matrix is in Q13 ([`SHIFT`]): `R = (ky·y + RND + krv·v) >> 13` and alike, with
@@ -18,6 +18,7 @@ pub enum Level {
     Scalar,
     Sse2,
     Avx2,
+    Neon,
 }
 
 impl Level {
@@ -35,6 +36,8 @@ impl Level {
                 levels.push(Level::Avx2);
             }
         }
+        #[cfg(target_arch = "aarch64")]
+        levels.push(Level::Neon);
         levels
     }
 
@@ -43,6 +46,7 @@ impl Level {
             Level::Scalar => "scalar",
             Level::Sse2 => "sse2",
             Level::Avx2 => "avx2",
+            Level::Neon => "neon",
         }
     }
 }
@@ -108,7 +112,7 @@ pub(crate) fn yuva_row(
     }
 }
 
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod simd {
     use super::*;
 
@@ -133,6 +137,123 @@ mod simd {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+mod simd {
+    use super::*;
+    use std::arch::aarch64::*;
+
+    pub fn vblend(level: Level, near: &[u8], far: &[u8], tmp: &mut [u16]) -> usize {
+        if level != Level::Neon {
+            return 0;
+        }
+        let n = near.len().min(far.len()).min(tmp.len().saturating_sub(1));
+        let mut i = 0;
+        // SAFETY: NEON is the aarch64 baseline; 16 lanes read while 16 are left in `near`/`far`,
+        // 16 written while 16 fit in `tmp[1..]`.
+        unsafe {
+            let three = vdupq_n_u8(3);
+            while i + 16 <= n {
+                let a = vld1q_u8(near.as_ptr().add(i));
+                let b = vld1q_u8(far.as_ptr().add(i));
+                let lo = vmlal_u8(vmovl_u8(vget_low_u8(b)), vget_low_u8(a), vget_low_u8(three));
+                let hi = vmlal_high_u8(vmovl_high_u8(b), a, three);
+                let dst = tmp.as_mut_ptr().add(1 + i);
+                vst1q_u16(dst, lo);
+                vst1q_u16(dst.add(8), hi);
+                i += 16;
+            }
+        }
+        i
+    }
+
+    pub fn hblend(level: Level, tmp: &[u16], out: &mut [u8]) -> usize {
+        if level != Level::Neon {
+            return 0;
+        }
+        let cw = tmp.len() - 2;
+        let mut i = 0;
+        // SAFETY: NEON is the aarch64 baseline; `tmp[i..i + 10]` is read while `i + 8 <= cw`
+        // (`tmp.len() == cw + 2`), 16 bytes written while they fit in `out`.
+        unsafe {
+            let eight = vdupq_n_u16(8);
+            while i + 8 <= cw && 2 * (i + 8) <= out.len() {
+                let p = tmp.as_ptr().add(i);
+                let m3 = vmlaq_n_u16(eight, vld1q_u16(p.add(1)), 3);
+                let e = vshrn_n_u16::<4>(vaddq_u16(m3, vld1q_u16(p)));
+                let o = vshrn_n_u16::<4>(vaddq_u16(m3, vld1q_u16(p.add(2))));
+                vst2_u8(out.as_mut_ptr().add(2 * i), uint8x8x2_t(e, o));
+                i += 8;
+            }
+        }
+        i
+    }
+
+    pub fn yuva(
+        level: Level,
+        k: &Coeffs,
+        y: &[u8],
+        u: &[u8],
+        v: &[u8],
+        a: Option<&[u8]>,
+        out: &mut [u8],
+    ) -> usize {
+        if level != Level::Neon {
+            return 0;
+        }
+        let w = y.len().min(u.len()).min(v.len()).min(out.len() / 4);
+        let w = a.map_or(w, |a| w.min(a.len()));
+        let mut x = 0;
+        // SAFETY: NEON is the aarch64 baseline; 8 pixels read from each plane and 32 bytes written
+        // while `x + 8 <= w`, the shortest of them.
+        unsafe {
+            let yoff = vdupq_n_s16(k.yoff);
+            let c128 = vdupq_n_s16(128);
+            let rnd = vdupq_n_s32(RND);
+            let opaque = vdup_n_u8(255);
+            macro_rules! load {
+                ($s:expr_2021) => {
+                    vreinterpretq_s16_u16(vmovl_u8(vld1_u8($s.as_ptr().add(x))))
+                };
+            }
+            macro_rules! pack {
+                ($lo:expr_2021, $hi:expr_2021) => {
+                    vqmovun_s16(vcombine_s16(
+                        vqshrn_n_s32::<{ SHIFT as i32 }>($lo),
+                        vqshrn_n_s32::<{ SHIFT as i32 }>($hi),
+                    ))
+                };
+            }
+            while x + 8 <= w {
+                let yy = vsubq_s16(load!(y), yoff);
+                let uu = vsubq_s16(load!(u), c128);
+                let vv = vsubq_s16(load!(v), c128);
+                let (u0, v0) = (vget_low_s16(uu), vget_low_s16(vv));
+                let yr0 = vmlal_n_s16(rnd, vget_low_s16(yy), k.ky);
+                let yr1 = vmlal_high_n_s16(rnd, yy, k.ky);
+                let b = pack!(
+                    vmlal_n_s16(yr0, u0, k.kbu),
+                    vmlal_high_n_s16(yr1, uu, k.kbu)
+                );
+                let g = pack!(
+                    vmlsl_n_s16(vmlsl_n_s16(yr0, u0, k.kgu), v0, k.kgv),
+                    vmlsl_high_n_s16(vmlsl_high_n_s16(yr1, uu, k.kgu), vv, k.kgv)
+                );
+                let r = pack!(
+                    vmlal_n_s16(yr0, v0, k.krv),
+                    vmlal_high_n_s16(yr1, vv, k.krv)
+                );
+                let alpha = match a {
+                    Some(a) => vld1_u8(a.as_ptr().add(x)),
+                    None => opaque,
+                };
+                vst4_u8(out.as_mut_ptr().add(4 * x), uint8x8x4_t(b, g, r, alpha));
+                x += 8;
+            }
+        }
+        x
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 mod simd {
     use super::*;
@@ -145,7 +266,7 @@ mod simd {
         match level {
             Level::Avx2 => unsafe { vblend_avx2(near, far, tmp) },
             Level::Sse2 => unsafe { vblend_sse2(near, far, tmp) },
-            Level::Scalar => 0,
+            Level::Scalar | Level::Neon => 0,
         }
     }
 
@@ -153,7 +274,7 @@ mod simd {
         match level {
             Level::Avx2 => unsafe { hblend_avx2(tmp, out) },
             Level::Sse2 => unsafe { hblend_sse2(tmp, out) },
-            Level::Scalar => 0,
+            Level::Scalar | Level::Neon => 0,
         }
     }
 
@@ -169,7 +290,7 @@ mod simd {
         match level {
             Level::Avx2 => unsafe { yuva_avx2(k, y, u, v, a, out) },
             Level::Sse2 => unsafe { yuva_sse2(k, y, u, v, a, out) },
-            Level::Scalar => 0,
+            Level::Scalar | Level::Neon => 0,
         }
     }
 

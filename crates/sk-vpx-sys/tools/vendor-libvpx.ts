@@ -8,12 +8,14 @@
  * Without `--src` it downloads the pinned release tarball and checks its
  * sha256. Run it from Git Bash (or any shell where `bash` is a POSIX bash, not
  * WSL's): it runs libvpx's `configure` (bash), `build/make/rtcd.pl` (perl) and
- * `build/make/version.sh` (sh). The generic configuration's `configure` probes
- * a C compiler; `clang` on PATH is enough (no gcc or make is needed).
+ * `build/make/version.sh` (sh). The generic and aarch64 configurations'
+ * `configure` probes a C compiler; `clang` on PATH is enough (no gcc or make is
+ * needed).
  *
  * What it does, in order (VENDOR.md explains why):
- *  1. `configure` twice, into temp dirs: `x86_64-win64-vs17` (the intrinsics
- *     build) and `generic-gnu` (C only, every other target).
+ *  1. `configure` three times, into temp dirs: `x86_64-win64-vs17` (the
+ *     intrinsics build), `arm64-linux-gcc` (NEON, ARMv8.0-A; also serves
+ *     aarch64 macOS) and `generic-gnu` (C only, every other target).
  *  2. `rtcd.pl` for vp9_rtcd.h, vpx_dsp_rtcd.h and vpx_scale_rtcd.h per
  *     configuration, and `version.sh` for vpx_version.h.
  *  3. The no-nasm patch: every entry of `config/asm-only.txt` switched to C in
@@ -86,6 +88,32 @@ const CONFIGS: Config[] = [
     flags: ["--as=nasm", "--enable-static-msvcrt"],
   },
   {
+    name: "aarch64",
+    target: "arm64-linux-gcc",
+    arch: "arm64",
+    // NEON is part of ARMv8.0-A, so it needs no detection. Everything past it
+    // stays off: a dotprod, i8mm or SVE path would need runtime detection to
+    // keep the ARMv8.0 baseline.
+    flags: [
+      "--disable-runtime-cpu-detect",
+      "--disable-neon_dotprod",
+      "--disable-neon_i8mm",
+      "--disable-sve",
+      "--disable-sve2",
+    ],
+    // configure keeps NEON only if the compiler takes -march=armv8-a, so clang
+    // is pointed at aarch64: the Windows SDK's headers serve its header probes
+    // (configure's arm64-linux-gcc result is the same on a Linux or macOS
+    // host, except HAVE_UNISTD_H/HAVE_PTHREAD_H, which this build never
+    // reads), and lld links its `int main` probe without a CRT.
+    env: {
+      CC: "clang --target=aarch64-pc-windows-msvc",
+      CXX: "clang++ --target=aarch64-pc-windows-msvc",
+      LD: "clang --target=aarch64-pc-windows-msvc -fuse-ld=lld -nostdlib -Wl,/entry:main",
+      AR: "llvm-ar",
+    },
+  },
+  {
     name: "generic",
     target: "generic-gnu",
     arch: "generic",
@@ -102,8 +130,7 @@ const RTCD: [sym: string, defs: string][] = [
 ];
 
 /** Headers of other architectures: reachable only under their `#if`s. */
-const FOREIGN =
-  /(^|\/)(arm|mips|ppc|loongarch)(\/|$)|(^|\/)vpx_ports\/(arm|arm_cpudetect|mips|ppc|loongarch|aarch64_cpudetect)\b/;
+const FOREIGN = /(^|\/)(mips|ppc|loongarch)(\/|$)|(^|\/)vpx_ports\/(mips|ppc|loongarch)\b/;
 
 const LICENCE_FILES = ["LICENSE", "PATENTS", "AUTHORS"];
 

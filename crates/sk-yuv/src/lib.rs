@@ -15,9 +15,9 @@
 //!
 //! # Speed
 //!
-//! The row kernels are SSE2 and AVX2, picked at run time ([`Level`]), with a scalar version that
-//! gives the same bytes; the f32 resampling does the same operations in the same order at every
-//! level. Rows stream: a [`Converter`] holds a few rows of scratch, never a frame.
+//! The row kernels are SSE2 and AVX2 (picked at run time, [`Level`]) or NEON, with a scalar
+//! version that gives the same bytes; the f32 resampling does the same operations in the same
+//! order at every level. Rows stream: a [`Converter`] holds a few rows of scratch, never a frame.
 
 mod gamut;
 mod rows;
@@ -299,7 +299,7 @@ impl Converter {
         }
         scaler.run::<4>(level, (w, h), (tw, th), &mut convert, |oy, row| {
             let out = &mut pixels[oy * tw * 4..(oy + 1) * tw * 4];
-            scale::unpremultiply(row, out);
+            scale::unpremultiply(level, row, out);
             if let Some(g) = after {
                 g.apply(out);
             }

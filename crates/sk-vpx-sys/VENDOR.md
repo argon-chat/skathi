@@ -24,19 +24,21 @@ decodes the same files with.
 
 ## What is vendored
 
-| what                            |                                                                                         |
-| ------------------------------- | --------------------------------------------------------------------------------------- |
-| `sources.txt`                   | the 53 C files `build.rs` compiles: 44 for every target, 9 x86 intrinsics files         |
-| the headers those reach         | 81, found by following `#include "..."` from the sources and from the generated headers |
-| `LICENSE`, `PATENTS`, `AUTHORS` | the licence terms, next to the code they cover                                          |
+| what                            |                                                                                                    |
+| ------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `sources.txt`                   | the 74 C files `build.rs` compiles: 44 for every target, 9 x86 intrinsics files, 21 aarch64 (NEON) |
+| the headers those reach         | 89, found by following `#include "..."` from the sources and from the generated headers            |
+| `LICENSE`, `PATENTS`, `AUTHORS` | the licence terms, next to the code they cover                                                     |
 
-137 files, 1.5 MB, out of the release's 27 MB. **Not** vendored:
+166 files, 2 MB, out of the release's 27 MB. **Not** vendored:
 
 - VP8, the VP9 encoder, every encoder-side DSP file, postprocessing.
-- The assembly (`*.asm`): the build has no nasm/yasm (below).
-- Other architectures' code and headers (`arm/`, `mips/`, `ppc/`,
-  `loongarch/`, `vpx_ports/arm*.h` and friends): the `generic` configuration
-  is plain C.
+- The assembly (`*.asm`): the build has no nasm/yasm (below). On arm the
+  assembly is 32-bit only; aarch64 is all intrinsics.
+- The aarch64 files past ARMv8.0-A (`*_neon_dotprod.c`, `*_neon_i8mm.c`,
+  `*_sve.c`, `*_sve2.c`) and the 32-bit arm ones (`aarch32_cpudetect.c`).
+- Other architectures' code and headers (`mips/`, `ppc/`, `loongarch/` and
+  their `vpx_ports/` headers): the `generic` configuration is plain C.
 - `vpx_mem/vpx_mem.c`: `csrc/sk_vpx_mem.c` replaces it (below).
 - The build system (`configure`, `*.mk`, `build/`), tools, examples, tests,
   test vectors, `third_party/`.
@@ -44,19 +46,28 @@ decodes the same files with.
 ## The build
 
 `build.rs` compiles with `cc` from checked-in headers. No `configure`,
-`make`, nasm or yasm runs at build time, and nothing is fetched. Two
-configurations, both made by libvpx's own `configure` with
+`make`, nasm or yasm runs at build time, and nothing is fetched. Three
+configurations, all made by libvpx's own `configure` with
 `--disable-vp8 --disable-vp9-encoder --enable-vp9-decoder --disable-multithread --size-limit=4096x4096`
 (plus the usual `--disable-examples/tools/docs/unit-tests/webm-io/libyuv/postproc`):
 
 | `config/`       | target                                 | what it is                                                    |
 | --------------- | -------------------------------------- | ------------------------------------------------------------- |
 | `x86_64-msvc/`  | `configure --target=x86_64-win64-vs17` | x86_64 with MSVC: SSE2…AVX2 intrinsics, runtime CPU detection |
+| `aarch64/`      | `configure --target=arm64-linux-gcc`   | aarch64 Linux and macOS: NEON intrinsics, called directly     |
 | `generic/`      | `configure --target=generic-gnu`       | every other target: C only                                    |
 | `vpx_version.h` | `build/make/version.sh`                | shared                                                        |
 
-`SK_VPX_CONFIG=generic` forces the C build on x86_64 MSVC as well: the tests
-use it as the reference (below).
+`SK_VPX_CONFIG=generic` forces the C build on x86_64 MSVC and aarch64 as
+well: the tests use it as the reference (below).
+
+`aarch64/` also takes `--disable-runtime-cpu-detect --disable-neon_dotprod
+--disable-neon_i8mm --disable-sve --disable-sve2`. NEON is part of ARMv8.0-A,
+the baseline, so the rtcd headers name the `*_neon` functions directly, with
+no dispatch; everything past ARMv8.0 stays off, because it would need runtime
+detection to keep that baseline. `arm_cpu_caps()` (`aarch64_cpudetect.c`) is
+then a constant. configure gives `arm64-linux-gcc` and `arm64-darwin-gcc`
+the same rtcd headers and `vpx_config.h`, so one directory serves both.
 
 The three choices worth knowing:
 
@@ -137,7 +148,7 @@ other calls through.
 So every C file this crate compiles gets `config/prefix/<configuration>.h`
 force-included (`/FI`, or `-include`): a `#define NAME vnvpx_NAME` for each
 symbol this libvpx defines that another copy would define too, 470 for
-`x86_64-msvc` and 328 for `generic`. `src/lib.rs` and the tests link to the
+`x86_64-msvc`, 428 for `aarch64` and 328 for `generic`. `src/lib.rs` and the tests link to the
 `vnvpx_*` names (`#[link_name]`). Left alone: the crate's own `sk_vpx_*`,
 and the COMDATs the linker merges by design ("pick any": inline CRT
 functions, SIMD constants, string literals).
@@ -147,10 +158,12 @@ built with threads and assembly, no exact memory account or cap
 (`sk_vpx_mem.c` is ours), and `sk-sticker` and its tests would link the
 86 MB call stack to decode a sticker.
 
-`tools/prefix-symbols.ts` regenerates both headers from `dumpbin /symbols`
-of an unprefixed build, then builds with them and checks that every such
-symbol is `vnvpx_*`; `--check` only checks. Run it after any change to
-`sources.txt`, `csrc/` or the generated headers (a version bump):
+`tools/prefix-symbols.ts` regenerates the headers from an unprefixed build,
+then builds with them and checks that every such symbol is `vnvpx_*`;
+`--check` only checks. On Windows it does `x86_64-msvc` and `generic` from
+`dumpbin /symbols`; on an aarch64 macOS or Linux host it does `aarch64` from
+`nm` (every global symbol the library defines). Run it after any change to
+`sources.txt`, `csrc/` or the generated headers (a version bump), on both:
 
 ```
 bun crates/sk-vpx-sys/tools/prefix-symbols.ts
@@ -179,6 +192,10 @@ afterwards: the next run builds it again from scratch.
   libvpx for the same file. With `shim-stats` the run shows the clip reaching
   the SSE2 8-tap shims (~5400 calls), the SSSE3 8-tap and 8-tap averaging
   shims (~2400 and ~480) and, at AVX2, the 4/8-wide averaging shims (~200).
+- **aarch64** (run on Apple Silicon): every NEON convolution against its C,
+  every kernel table and block size, and the clip decoded with the NEON
+  build gives the pure-C hash above. At 72×56 the NEON decoder takes 17 µs
+  a frame against the C build's 38 µs (release, M-series Mac mini).
 - Damaged input (noise, every prefix of the keyframe, bit flips through the
   whole stream): errors, never a crash, and the decoder decodes the next
   keyframe.
@@ -202,21 +219,27 @@ afterwards: the next run builds it again from scratch.
 
 1. Edit `VERSION`, `RELEASE_URL` and `SHA256` in `tools/vendor-libvpx.ts`.
 2. From Git Bash (configure is a bash script; rtcd.pl needs perl; the generic
-   configure probes `clang`, which stands in for gcc):
+   and aarch64 configures probe `clang`, which stands in for gcc; for aarch64
+   it runs as `clang --target=aarch64-pc-windows-msvc`, with the Windows SDK's
+   headers and `lld`, so LLVM's `lld` must be installed with it):
    ```
    bun crates/sk-vpx-sys/tools/vendor-libvpx.ts
    ```
-   It downloads and checks the tarball, runs `configure` for both
+   It downloads and checks the tarball, runs `configure` for the three
    configurations, generates the rtcd and version headers, applies
    `config/asm-only.txt`, and rewrites `libvpx/` from `sources.txt` and the
    include closure. `--src <extracted release>` skips the download.
 3. If the link fails on an unresolved `*_sse2`/`*_ssse3`/`*_avx2` that rtcd
    names: add it to `config/asm-only.txt` and re-run. On an unresolved
    `vpx_filter_block1d*`: add it to `csrc/sk_vpx_asm_shim.c` and to the
-   helper test. On a missing source: add it to `sources.txt`.
-4. `bun crates/sk-vpx-sys/tools/prefix-symbols.ts` (Windows, MSVC): the
-   symbol prefix headers for the new symbol set.
+   helper test. On a missing source: add it to `sources.txt`; on aarch64, an
+   unresolved `*_neon` is a NEON file `sources.txt`'s `[aarch64]` lacks.
+4. `bun crates/sk-vpx-sys/tools/prefix-symbols.ts` on Windows (MSVC) and on
+   an aarch64 Mac or Linux machine: the symbol prefix headers for the new
+   symbol set.
 5. `cargo test -p sk-vpx-sys --features shim-stats`, and the same with
    `SK_VPX_CONFIG=generic` (in its own `CARGO_TARGET_DIR`): both must print
    the same clip hash, and `it_is_the_vendored_release` checks the version.
+   Then `cargo test -p sk-vpx-sys --target aarch64-apple-darwin` (or
+   `aarch64-unknown-linux-gnu`) on an aarch64 machine.
 6. Update the table at the top.
