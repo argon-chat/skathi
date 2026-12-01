@@ -395,7 +395,7 @@ fn run(op: &Op, record: bool) -> Result<(), Fail> {
             op.verb(),
             op.target()
         );
-        eprintln!("{line}");
+        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{line}\n"));
         crate::log_later("shell", line);
         return Ok(());
     }
