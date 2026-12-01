@@ -732,7 +732,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     ? JSON.parse(readFileSync(stylesJson, "utf8"))
     : undefined;
   const msBundle = performance.now() - tb;
-  if (aot) await aotCheck(options.target, options.configPath, progress, options.color ?? false);
+  if (aot) await aotCheck(options.target, options.configPath, progress, options.color ?? false, host?.info.stdModules);
   else {
     const allow = parseCheckConfig(config.raw.check).allow;
     const framework = frameworkBuildLines({ appRoot: config.appRoot, entry: config.entry, styles, allow });

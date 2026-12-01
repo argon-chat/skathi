@@ -906,8 +906,10 @@ async function run(): Promise<void> {
     minify,
     graphOut,
     aotInputs: AOT_INPUTS ?? undefined,
-    hostStdModules:
-      EDITION === "desktop" ? [...(hostStdModules ?? [])].filter((name) => !STD_MODULES.includes(name)) : "any",
+    hostStdModules: {
+      edition: EDITION,
+      served: EDITION === "desktop" ? [...(hostStdModules ?? [])].filter((name) => !STD_MODULES.includes(name)) : "any",
+    },
     finishScript: asciiBundle,
     finishAot: writeAotInputs,
   });

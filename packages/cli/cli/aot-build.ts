@@ -142,8 +142,9 @@ export async function aotCheck(
   configPath: string | undefined,
   progress: Progress,
   color: boolean,
+  stdModules?: readonly string[],
 ): Promise<CheckReport> {
-  const report = await runCheck({ target, configPath, toolVersion: CLI_VERSION, progress });
+  const report = await runCheck({ target, configPath, toolVersion: CLI_VERSION, progress, stdModules });
   const code = exitCode(report, false);
   if (code !== 0) {
     throw new ConfigError(

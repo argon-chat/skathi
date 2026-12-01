@@ -50,11 +50,17 @@ export function hostStdModule(name: string): NativeModule | undefined {
 
 const stdStandIns = new Map<string, NativeModule>();
 
-/** {@link hostStdModule}, or a stand-in whose calls throw when this host has no such module. */
-export function hostStdModuleOrStandIn(name: string): NativeModule {
+/**
+ * {@link hostStdModule}, or a stand-in whose calls throw when this host has no such module. With `edition`, the
+ * first stand-in for a name is reported on the console.
+ */
+export function hostStdModuleOrStandIn(name: string, edition?: string): NativeModule {
   const module = hostStdModule(name);
   if (module) return module;
   let missing = stdStandIns.get(name);
-  if (!missing) stdStandIns.set(name, (missing = standIn(`skathi:${name}`, `this host has no skathi:${name}`)));
+  if (!missing) {
+    stdStandIns.set(name, (missing = standIn(`skathi:${name}`, `this host has no skathi:${name}`)));
+    if (edition) console.warn(`[sk] the ${edition} host has no skathi:${name}; its calls will fail`);
+  }
   return missing;
 }

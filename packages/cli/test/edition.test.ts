@@ -4,6 +4,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { runCheck } from "../check/index";
 import { buildApp } from "../cli/build-app";
 import { devHost } from "../cli/dev";
 import { CLI_VERSION, crossHostInfo, HostError, type HostInfo, REPO_ROOT, repoEditionExe } from "../cli/host";
@@ -62,6 +63,36 @@ describe("skathi: modules a host serves", () => {
     expect(prod(app({}, GPIO), "--std-modules=runtime").status).not.toBe(0);
     expect(prod(app({}, GPIO)).status).not.toBe(0);
   });
+
+  test("through Vite: a listed name matches whole, and a missing module warns once by name and edition", () => {
+    const SENSOR = `import { read } from "skathi:sensor/temp";\n(globalThis as Record<string, unknown>).__read = read;\n`;
+    const desktop = app({}, SENSOR);
+    writeFileSync(join(desktop, "vite.config.mjs"), "export default {};");
+    expect(prod(desktop, "--std-modules=runtime,sensor").status).not.toBe(0);
+    expect(prod(desktop, "--std-modules=runtime,sensor/temp").status).toBe(0);
+
+    const dir = app({ edition: "iot" }, `${GPIO}import "skathi:gpio";\n${SENSOR}`);
+    writeFileSync(join(dir, "vite.config.mjs"), "export default {};");
+    const r = prod(dir);
+    expect(r.status, r.text).toBe(0);
+    const warned: string[] = [];
+    const console = { warn: (line: string) => warned.push(line), log() {}, error() {} };
+    const globals: Record<string, unknown> = {};
+    const served = (name: string) => (name === "sensor/temp" ? { read: () => 21 } : undefined);
+    new Function("globalThis", "console", "__sk_std_module", readFileSync(r.out, "utf8"))(globals, console, served);
+    expect((globals.__read as () => number)()).toBe(21);
+    expect(() => (globals.__pin as () => unknown)()).toThrow();
+    expect(warned.filter((line) => line.includes("skathi:gpio") && line.includes("iot"))).toHaveLength(1);
+    expect(warned.some((line) => line.includes("sensor"))).toBe(false);
+  }, 120_000);
+
+  test("sk check, as sk build --aot runs it, bundles a module the host serves", async () => {
+    const dir = app({}, GPIO);
+    const failed = async (stdModules?: string[]) =>
+      (await runCheck({ target: dir, toolVersion: "test", stdModules })).diagnostics.some((d) => d.code === "SK0004");
+    expect(await failed(["runtime", "gpio"])).toBe(false);
+    expect(await failed()).toBe(true);
+  }, 60_000);
 
   test("a desktop app's built-in module is bundled from Skathi whatever the host lists", () => {
     const FS = `import { Path } from "skathi:fs";\n(globalThis as Record<string, unknown>).__path = Path;\n`;
