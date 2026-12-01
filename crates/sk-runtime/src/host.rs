@@ -206,6 +206,18 @@ pub unsafe fn install_object(g: *mut c_void, name: &str, proto: u64) -> u64 {
     }
 }
 
+/// Starts transient user activation as a key or mouse press does, with the same expiry. Call it
+/// right before delivering a callback for something the user did outside the page (a tray item,
+/// a global hotkey), so the callback can open a file picker.
+pub unsafe fn grant_user_activation(g: *mut c_void) {
+    unsafe {
+        let a = get(g, global(g), "__SK_ACTIVATION__");
+        if is_cell(a) {
+            let _ = call(g, get(g, a, "grant"), a, &[]);
+        }
+    }
+}
+
 thread_local! {
     static WARNED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }

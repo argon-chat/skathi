@@ -286,7 +286,7 @@ Several reads describe different rectangles:
 
 Multi-monitor support is limited today:
 
-- `screen` describes only the display the main window is on. [`screen.isExtended`](/window-api/screen/) tells you whether there are others, and `window.getScreenDetails` is not defined.
+- `screen` describes only the display the main window is on. [`window.getScreenDetails()`](/window-api/get-screen-details/) lists every display, with its position, work area, scale and name, in the coordinates of `getBounds()`.
 - On Windows, `setBounds()` can move the window to another monitor; the position is then clamped into that monitor's work area.
 - On Windows with monitors at different scales, `getBounds()` divides every coordinate by the window's current scale, so a position on another monitor is not in that monitor's CSS pixels.
 - A pop-out can cover a chosen monitor with `<SkWindow cover="monitor" :monitor="1">`, on Windows only. The [pop-out guide](/guides/pop-out-windows/) shows it.

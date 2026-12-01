@@ -178,6 +178,24 @@ mod imp {
         true
     }
 
+    /// The top-left corner of the screen the view's window is on, in points with y down from the
+    /// top of the primary screen: what turns gpui's per-screen window bounds into global ones.
+    pub fn screen_origin(view: usize) -> Option<(f64, f64)> {
+        let window = window_of(view)?;
+        // SAFETY: `NSWindow`/`NSScreen` getters on the main thread.
+        unsafe {
+            let screen: *mut AnyObject = msg_send![window, screen];
+            let s: NSRect = msg_send![screen.as_ref()?, frame];
+            let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
+            let primary: *mut AnyObject = msg_send![screens.as_ref()?, firstObject];
+            let p: NSRect = msg_send![primary.as_ref()?, frame];
+            Some(super::top_left(
+                [s.origin.x, s.origin.y, s.size.width, s.size.height],
+                p.size.height,
+            ))
+        }
+    }
+
     /// The window's frame as `[left, top, right, bottom]`, points, with y down from the top of
     /// the primary screen.
     pub fn frame_top_left(view: usize) -> Option<[f64; 4]> {
@@ -202,6 +220,13 @@ mod imp {
 #[cfg(target_os = "macos")]
 pub use imp::*;
 
+/// An AppKit screen frame (`[x, y, width, height]`, y up from the primary screen's bottom) as its
+/// top-left corner with y down from the primary screen's top.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn top_left(frame: [f64; 4], primary_height: f64) -> (f64, f64) {
+    (frame[0], primary_height - (frame[1] + frame[3]))
+}
+
 /// Maps a rect between two views (CSS px = points, y down from each view's top) through AppKit's
 /// global screen space, where `from` and `to` are the views' rects on screen (y up).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -219,7 +244,33 @@ pub fn map_rect(rect: (f32, f32, f32, f32), from: [f64; 4], to: [f64; 4]) -> (f3
 
 #[cfg(test)]
 mod tests {
-    use super::map_rect;
+    use super::{map_rect, top_left};
+
+    #[test]
+    fn a_screen_frame_becomes_its_top_left_in_the_primary_screens_space() {
+        let primary = [0.0, 0.0, 1512.0, 982.0];
+        assert_eq!(top_left(primary, 982.0), (0.0, 0.0));
+        // Right of the primary, bottoms aligned and taller.
+        assert_eq!(
+            top_left([1512.0, 0.0, 2560.0, 1440.0], 982.0),
+            (1512.0, -458.0)
+        );
+        // Left of the primary, lower down.
+        assert_eq!(
+            top_left([-1920.0, -300.0, 1920.0, 1080.0], 982.0),
+            (-1920.0, 202.0)
+        );
+        // Above the primary.
+        assert_eq!(
+            top_left([200.0, 982.0, 1440.0, 900.0], 982.0),
+            (200.0, -900.0)
+        );
+        // Below it.
+        assert_eq!(
+            top_left([0.0, -1080.0, 1920.0, 1080.0], 982.0),
+            (0.0, 982.0)
+        );
+    }
 
     #[test]
     fn a_rect_crosses_views_through_the_y_up_screen() {

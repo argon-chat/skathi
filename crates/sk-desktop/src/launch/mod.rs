@@ -211,18 +211,146 @@ pub fn config() -> Option<&'static LaunchConfig> {
 }
 
 pub fn info_json() -> String {
-    match BOOT.get() {
+    info_json_with(&OPENED.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// [`info_json`] for the runtime's `appLaunch`: from here on a file or link the system opens the
+/// app with is a `launch` event, not part of this launch.
+pub(crate) fn take_info_json() -> String {
+    let mut opened = OPENED.lock().unwrap_or_else(|e| e.into_inner());
+    opened.taken = true;
+    info_json_with(&opened)
+}
+
+fn info_json_with(opened: &Opened) -> String {
+    let (mut v, mut paths) = match BOOT.get() {
         Some(b) => {
             let mut v = b.info.to_json();
-            v["handles"] = Json::Array(handles_for(&b.info.paths));
             v["singleInstance"] = Json::Bool(b.single_instance);
             v["id"] = Json::String(b.identity.id.clone());
             v["name"] = Json::String(b.identity.name.clone());
-            v.to_string()
+            (v, b.info.paths.clone())
         }
-        None => json!({ "argv": [], "cwd": "", "url": null, "paths": [], "handles": [], "singleInstance": false })
-            .to_string(),
+        None => (
+            json!({ "argv": [], "cwd": "", "url": null, "singleInstance": false }),
+            Vec::new(),
+        ),
+    };
+    paths.extend(opened.paths.iter().cloned());
+    if v["url"].is_null() {
+        if let Some(url) = &opened.url {
+            v["url"] = Json::String(url.clone());
+        }
     }
+    v["handles"] = Json::Array(handles_for(&paths));
+    v["paths"] = json!(paths);
+    v.to_string()
+}
+
+/// Files and links the system opened the app with (macOS `application:openURLs:`), before the
+/// runtime read this launch.
+struct Opened {
+    taken: bool,
+    paths: Vec<String>,
+    url: Option<String>,
+}
+
+static OPENED: std::sync::Mutex<Opened> = std::sync::Mutex::new(Opened {
+    taken: false,
+    paths: Vec::new(),
+    url: None,
+});
+
+/// The path of a `file:` URL, percent-decoded; `None` for any other URL.
+pub fn file_url_path(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("file://")
+        .or_else(|| url.strip_prefix("FILE://"))?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !rest.starts_with('/') {
+        return None;
+    }
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push(h << 4 | l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let path = String::from_utf8_lossy(&out).into_owned();
+    Some(if path.len() > 1 {
+        path.trim_end_matches('/').to_string()
+    } else {
+        path
+    })
+}
+
+/// Files and links the system asked this running app to open (macOS: Finder, Open With, the Dock,
+/// a `myapp://` link). Before the runtime has read the launch they join `appLaunch.paths` / `url`;
+/// after it, each is a `launch` event with `source` `"open-file"` or `"open-url"`.
+pub fn open_urls(urls: &[String]) {
+    let launch_url = BOOT.get().and_then(|b| b.info.url.as_deref());
+    let (paths, links) = absorb(
+        &mut OPENED.lock().unwrap_or_else(|e| e.into_inner()),
+        urls,
+        launch_url,
+    );
+    let event = |source: &str, url: Option<String>, paths: Vec<String>| {
+        json!({
+            "kind": "launch",
+            "source": source,
+            "argv": [],
+            "cwd": "",
+            "url": url,
+            "handles": handles_for(&paths),
+            "paths": paths,
+        })
+        .to_string()
+    };
+    if !paths.is_empty() {
+        crate::emit(event("open-file", None, paths));
+    }
+    for link in links {
+        crate::emit(event("open-url", Some(link), Vec::new()));
+    }
+    crate::wake();
+}
+
+/// Keeps what belongs to this launch; returns the files and links left for `launch` events.
+/// A launch that already has a link from its arguments keeps it, and the others become events.
+fn absorb(
+    opened: &mut Opened,
+    urls: &[String],
+    launch_url: Option<&str>,
+) -> (Vec<String>, Vec<String>) {
+    let mut paths = Vec::new();
+    let mut links = Vec::new();
+    for url in urls {
+        match file_url_path(url) {
+            Some(path) => paths.push(path),
+            None => links.push(url.clone()),
+        }
+    }
+    if !opened.taken {
+        opened.paths.append(&mut paths);
+        match launch_url {
+            Some(url) => links.retain(|link| link != url),
+            None if opened.url.is_none() && !links.is_empty() => {
+                opened.url = Some(links.remove(0));
+            }
+            None => {}
+        }
+    }
+    (paths, links)
 }
 
 pub const MAX_MESSAGE: usize = 1 << 20;
@@ -847,6 +975,67 @@ mod tests {
             Some("other://a"),
             "the flag also carries a scheme registered at run time"
         );
+    }
+
+    #[test]
+    fn files_and_links_the_system_opens_join_the_launch_until_the_runtime_reads_it() {
+        assert_eq!(
+            file_url_path("file:///Users/me/My%20Film.mkv").as_deref(),
+            Some("/Users/me/My Film.mkv")
+        );
+        assert_eq!(
+            file_url_path("file://localhost/tmp/%D1%84.txt").as_deref(),
+            Some("/tmp/ф.txt")
+        );
+        assert_eq!(
+            file_url_path("file:///Users/me/Dir/").as_deref(),
+            Some("/Users/me/Dir")
+        );
+        assert_eq!(file_url_path("file:///a%2").as_deref(), Some("/a%2"));
+        assert_eq!(file_url_path("notes://a"), None);
+        assert_eq!(file_url_path("file://server/share"), None);
+
+        let mut opened = Opened {
+            taken: false,
+            paths: Vec::new(),
+            url: None,
+        };
+        let urls = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let left = absorb(
+            &mut opened,
+            &urls(&["file:///a.mkv", "notes://one", "notes://two"]),
+            None,
+        );
+        assert_eq!(left, (vec![], vec!["notes://two".to_string()]));
+        assert_eq!(opened.paths, vec!["/a.mkv"]);
+        assert_eq!(opened.url.as_deref(), Some("notes://one"));
+        opened.taken = true;
+        let left = absorb(
+            &mut opened,
+            &urls(&["file:///b.mkv", "notes://three"]),
+            None,
+        );
+        assert_eq!(
+            left,
+            (
+                vec!["/b.mkv".to_string()],
+                vec!["notes://three".to_string()]
+            )
+        );
+        assert_eq!(opened.paths, vec!["/a.mkv"]);
+
+        let mut opened = Opened {
+            taken: false,
+            paths: Vec::new(),
+            url: None,
+        };
+        let left = absorb(
+            &mut opened,
+            &urls(&["notes://argv", "notes://other"]),
+            Some("notes://argv"),
+        );
+        assert_eq!(left, (vec![], vec!["notes://other".to_string()]));
+        assert_eq!(opened.url, None);
     }
 
     #[test]

@@ -122,8 +122,8 @@ export interface SkLaunchEvent extends Event {
   readonly cwd: string;
   readonly url: string | null;
   readonly paths: readonly string[];
-  /** `"open-url"` when the second launch was started for a registered scheme, else `"second-instance"`. */
-  readonly source: "second-instance" | "open-url";
+  /** `"open-url"` for a link to a registered scheme, `"open-file"` for files the system opened the running app with (macOS), else `"second-instance"`. */
+  readonly source: "second-instance" | "open-url" | "open-file";
 }
 
 /** Tier 2 of launching (tier 1 is `launchQueue`): raw argv, cwd, existing-path arguments, the single-instance lock, the `launch` event. Untrusted input. */

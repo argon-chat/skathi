@@ -1173,8 +1173,83 @@ fn channel(p: &Property, defer_haptics: bool, diagnostics: &mut Vec<String>) -> 
             Some(v) => Channel::Dynamic("all".to_string(), v),
             None => Channel::Static,
         },
+        Property::FontFamily(families) => match css_wide_family(families) {
+            Some(keyword) => Channel::Dynamic("font-family".to_string(), keyword.to_string()),
+            None => Channel::Static,
+        },
         _ => Channel::Static,
     }
+}
+
+/// lightningcss parses the CSS-wide keywords in `font-family` as generic families.
+fn css_wide_family(families: &[CssFontFamily]) -> Option<&'static str> {
+    use lightningcss::properties::font::GenericFontFamily as G;
+    let [CssFontFamily::Generic(g)] = families else {
+        return None;
+    };
+    Some(match g {
+        G::Initial => "initial",
+        G::Inherit => "inherit",
+        G::Unset => "unset",
+        G::Revert => "revert",
+        G::RevertLayer => "revert-layer",
+        _ => return None,
+    })
+}
+
+/// What `font: inherit` and the other keywords reset, besides the reset-only longhands.
+const FONT_LONGHANDS: [&str; 6] = [
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "font-stretch",
+    "line-height",
+];
+
+/// Dynamic declarations apply after the literal ones, so a keyword reset of `font` or of one of
+/// its longhands that a later literal `p` overrides is dropped here, and a `font` reset keeps
+/// only the longhands `p` does not set.
+fn overridden_font_keywords(p: &Property, dynamic: &mut Decls) {
+    let covered: &[&str] = match p {
+        Property::Font(_) => &[
+            "font",
+            "font-family",
+            "font-size",
+            "font-weight",
+            "font-style",
+            "font-stretch",
+            "font-width",
+            "line-height",
+        ],
+        Property::FontFamily(_) => &["font-family"],
+        Property::FontSize(_) => &["font-size"],
+        Property::FontWeight(_) => &["font-weight"],
+        Property::FontStyle(_) => &["font-style"],
+        Property::FontStretch(_) => &["font-stretch", "font-width"],
+        Property::LineHeight(_) => &["line-height"],
+        _ => return,
+    };
+    let wide = |v: &str| {
+        matches!(
+            v.to_ascii_lowercase().as_str(),
+            "inherit" | "initial" | "unset" | "revert" | "revert-layer"
+        )
+    };
+    let mut kept = Vec::with_capacity(dynamic.len());
+    for (name, value) in dynamic.drain(..) {
+        if wide(&value) && covered.contains(&name.as_str()) {
+            continue;
+        }
+        if wide(&value) && name == "font" {
+            for longhand in FONT_LONGHANDS.iter().filter(|l| !covered.contains(l)) {
+                kept.push((longhand.to_string(), value.clone()));
+            }
+            continue;
+        }
+        kept.push((name, value));
+    }
+    *dynamic = kept;
 }
 
 pub(crate) fn convert_block(block: &DeclarationBlock) -> Converted {
@@ -1217,6 +1292,7 @@ pub(crate) fn convert_block(block: &DeclarationBlock) -> Converted {
                             ),
                         );
                     }
+                    overridden_font_keywords(p, &mut dynamic);
                     apply_static(p, &mut r, &mut extras, &mut font, diagnostics);
                     styled = true;
                 }
@@ -1363,13 +1439,17 @@ fn reset_to_default(name: &str, value: &str, r: &mut StyleRefinement) -> bool {
         "color" => t.color = None,
         "font" => {
             t.font_family = None;
+            t.font_fallbacks = None;
             t.font_size = None;
             t.font_weight = None;
             t.font_style = None;
             t.font_width = None;
             t.line_height = None;
         }
-        "font-family" => t.font_family = None,
+        "font-family" => {
+            t.font_family = None;
+            t.font_fallbacks = None;
+        }
         "font-size" => t.font_size = None,
         "font-weight" => t.font_weight = None,
         "font-style" => t.font_style = None,
@@ -1709,6 +1789,7 @@ pub fn verdict(name: &str, value: &str) -> Verdict {
             r != StyleRefinement::default() || x != Extras::default()
         }
         Some(Property::Custom(c)) if has_substitution(&c.value) => return Verdict::Applied,
+        Some(Property::FontFamily(f)) if css_wide_family(f).is_some() => return Verdict::Applied,
         _ => {
             let style = parse_inline_style(&body, &mut diagnostics);
             style
@@ -1790,6 +1871,7 @@ pub fn parse_inline_style(body: &str, diagnostics: &mut Vec<String>) -> InlineSt
                         Channel::Custom(name, value) => custom.push((name, value)),
                         Channel::Dynamic(name, value) => dynamic.push((name, value)),
                         Channel::Static => {
+                            overridden_font_keywords(p, &mut dynamic);
                             apply_static(p, &mut r, &mut extras, &mut font, diagnostics);
                             styled = true;
                         }
@@ -2372,6 +2454,8 @@ fn font_unit_px(unit: &str, value: f32) -> Option<f32> {
 
 thread_local! {
     static FONT_BASIS: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::NAN) };
+    /// The element's own computed font size, which a `font` shorthand's line height is taken of.
+    static OWN_FONT_SIZE: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::NAN) };
     static FONT_UNITS_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -2389,6 +2473,17 @@ fn em_basis() -> f32 {
 /// an em.
 pub(crate) fn note_font_relative() {
     FONT_UNITS_SEEN.with(|c| c.set(true));
+}
+
+pub(crate) fn with_own_font_size<R>(px: f32, f: impl FnOnce() -> R) -> R {
+    struct Restore(f32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            OWN_FONT_SIZE.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(OWN_FONT_SIZE.with(|c| c.replace(px)));
+    f()
 }
 
 pub(crate) fn with_font_basis<R>(px: f32, f: impl FnOnce() -> R) -> R {
@@ -2413,7 +2508,7 @@ pub(crate) fn noting_font_units<R>(f: impl FnOnce() -> R) -> (R, bool) {
 /// Whether `p` sets `font-size`, which resolves its em against the PARENT's font size where every
 /// other property uses the element's own.
 pub(crate) fn sets_font_size(p: &Property) -> bool {
-    matches!(p, Property::FontSize(_))
+    matches!(p, Property::FontSize(_) | Property::Font(_))
 }
 
 pub(crate) fn apply_at(
@@ -6279,6 +6374,35 @@ fn apply_property(
                 r.text.text_shadow = Some(shadows);
             }
         }
+        Font(font) => {
+            for longhand in [
+                FontFamily(font.family.clone()),
+                FontSize(font.size.clone()),
+                FontStyle(font.style.clone()),
+                FontWeight(font.weight.clone()),
+                FontStretch(font.stretch.clone()),
+                LineHeight(font.line_height.clone()),
+            ] {
+                match longhand {
+                    LineHeight(_) => {
+                        let own = Some(OWN_FONT_SIZE.with(|c| c.get()))
+                            .filter(|px| px.is_finite())
+                            .or_else(|| r.text.font_size.map(font_size_px));
+                        match own {
+                            Some(size) => with_font_basis(size, || {
+                                apply_property(&longhand, r, x, diagnostics)
+                            }),
+                            None => apply_property(&longhand, r, x, diagnostics),
+                        }
+                    }
+                    _ => apply_property(&longhand, r, x, diagnostics),
+                }
+            }
+            r.text.font_size_adjust = Some(gpui::FontSizeAdjust::None);
+            r.text.font_features = Some(gpui::FontFeatures::default());
+            r.text.font_variations = Some(gpui::FontVariations::default());
+        }
+        FontFamily(families) if css_wide_family(families).is_some() => {}
         FontFamily(families) => {
             x.web_font = waiting_web_font(families);
             if let Some(family) = first_available_family(families) {

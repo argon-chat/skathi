@@ -411,8 +411,8 @@ declare var __SK_FS__:
     }
   | undefined;
 
-/** Transient user activation, read by sk-desktop's pickers and permission requests. */
-declare var __SK_ACTIVATION__: { isActive(): boolean; consume(): void } | undefined;
+/** Transient user activation, read by sk-desktop's pickers and permission requests; `grant` is for host callbacks of a user action. */
+declare var __SK_ACTIVATION__: { isActive(): boolean; consume(): void; grant(): void } | undefined;
 
 /** Every SFC's `<style>` block, collected at module-eval time and joined into the first stylesheet by `mount()`. */
 declare var __SK_CSS__: string[] | undefined;
@@ -440,6 +440,7 @@ interface SkWindowRect {
 
 /** `appWindow.startResizeDragging()`'s edge, in Tauri's spelling. */
 type SkResizeDirection = "North" | "NorthEast" | "East" | "SouthEast" | "South" | "SouthWest" | "West" | "NorthWest";
+type SkProgressStatus = "none" | "normal" | "paused" | "error" | "indeterminate";
 
 /** `appWindow.chrome`: `client` is the client area; `contentInset` is how far host-drawn chrome insets the viewport in it (`inner* === client* - inset`; zero in custom-chrome mode). */
 interface SkWindowChrome {
@@ -457,7 +458,7 @@ interface SkWindowChrome {
 }
 
 /**
- * The window facade: an `EventTarget` (`resize`/`move`/`focus`/`blur`, `maximize`/`unmaximize`, `minimize`/`restore`, `fullscreenchange`, `backdropchange`, `close-requested`) with Tauri/Electron-shaped verbs. Every verb is SYNCHRONOUS (JS and the UI thread are the same thread) and returns `undefined`.
+ * The window facade: an `EventTarget` (`resize`/`move`/`moveend`/`resizeend`/`focus`/`blur`, `maximize`/`unmaximize`, `minimize`/`restore`, `fullscreenchange`, `backdropchange`, `close-requested`) with Tauri/Electron-shaped verbs. Every verb is SYNCHRONOUS (JS and the UI thread are the same thread) and returns `undefined`.
  * Its state reads (getters, `is*()`, `get*()`) are reactive in Vue templates, `computed` and `watch`, and, once
  * `@skathi-native/runtime/svelte` is imported, in Svelte templates, `$derived` and `$effect`.
  *
@@ -479,6 +480,11 @@ interface SkAppWindow extends EventTarget {
   hide(options?: { fade?: number }): void;
   isVisible(): boolean;
   startDragging(): void;
+  /**
+   * Progress on the taskbar button (Windows), the Dock icon (macOS) or the launcher entry (Linux docks that read
+   * Unity's). `progress` is 0..1; `status` defaults to `"normal"`; `"none"` removes the bar. A bad argument throws a `TypeError`.
+   */
+  setProgressBar(options: { status?: SkProgressStatus; progress?: number }): void;
   /**
    * Starts the system resize from an edge while the left button is held, as Tauri's; no effect on macOS. Without a
    * direction, the edge nearest the pointer (a corner within 8 px of two edges). An unknown direction throws a `TypeError`.

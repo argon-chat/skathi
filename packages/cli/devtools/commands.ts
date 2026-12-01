@@ -916,7 +916,7 @@ export const COMMANDS: CommandSpec[] = [
       "The dialogs waiting for an answer — <input type=file>, the File System Access pickers, " +
       "<a download>'s Save As, and the app's permission prompt — when the app runs with " +
       "SK_DIALOGS=scripted (nothing reaches the OS then). `list` names each one ({id, window, " +
-      "what, kind, ...}: a file dialog's multiple, filters, startIn, suggestedName; a question's " +
+      "what, kind, ...}: a file dialog's multiple, filters, startIn, suggestedName, title; a question's " +
       '(kind "ask") instruction and buttons); `answer` finishes a file dialog with absolute ' +
       "paths, checked as the OS dialog would check them; `choose` presses a question's button " +
       '(its label, e.g. "Allow", or its index); `cancel` dismisses either, as Esc would. ' +

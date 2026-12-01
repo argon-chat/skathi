@@ -5791,6 +5791,8 @@ name = "sk-clipboard"
 version = "0.10.0"
 dependencies = [
  "image",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "sk-runtime",
  "sk-windows",
  "skathi-gpui",

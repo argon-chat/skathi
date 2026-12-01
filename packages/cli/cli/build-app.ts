@@ -96,6 +96,7 @@ import {
 } from "./macos-bundle";
 import { currentPlatform, type Platform } from "./platform";
 import { readPayload } from "./payload";
+import { fileAssociationsOf } from "./package/config";
 import type { WindowsSigner } from "./package/types";
 import { stamp, type StampResult } from "./stamp";
 import { lineProgress, logTo, paint, progressFor, seconds, type Progress } from "./term";
@@ -466,6 +467,12 @@ export function macInfoFor(config: AppConfig, hasIcon: boolean) {
     microphoneUsageDescription: m.microphoneUsageDescription,
     cameraUsageDescription: m.cameraUsageDescription,
     urlSchemes: config.launch.protocols,
+    documentTypes: fileAssociationsOf(config).map(({ name, extensions, mimeType, role }) => ({
+      name,
+      extensions,
+      mimeType,
+      role,
+    })),
   };
 }
 

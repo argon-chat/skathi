@@ -957,7 +957,10 @@ const storage = section("Storage and files", [
     OK,
     "Opens files and folders on the user's disk through pickers, and reads and writes them through handles.",
     {
-      notes: ["Restored handles are granted on a user activation without a prompt."],
+      notes: [
+        "Restored handles are granted on a user activation without a prompt.",
+        "Two Skathi extensions to the picker options: `startIn` also takes an absolute path (a folder, or a file to start in its folder), and `title` sets the dialog's title (`IFileDialog::SetTitle` on Windows, the panel's title and message on macOS, the portal's title on Linux). Browsers ignore `title` and reject a path in `startIn` with a `TypeError` before using the gesture, so retrying without it in the `catch` still opens the picker.",
+      ],
       related: ["structured-clone", "input-type-file", "navigator-user-activation"],
       aliases: [
         "showOpenFilePicker",
@@ -1404,9 +1407,9 @@ const systemIntegration = section("System integration", [
     aliases: ["navigator.permissions", "Permissions API"],
   }),
   api("async-clipboard", "Async Clipboard", PART, "Reads and writes the system clipboard asynchronously.", {
-    platforms: { windows: OK, macos: PART, linux: PART },
+    platforms: { windows: OK, macos: OK, linux: PART },
     limitations: [
-      "Only Windows writes `ClipboardItem`s (`text/plain`, `text/html`, `image/png`). On macOS and Linux every `write()` rejects with `NotAllowedError` and `read()` returns only `text/plain`, while `writeText` and `readText` work.",
+      "Windows and macOS write and read `ClipboardItem`s (`text/plain`, `text/html`, `image/png`). On Linux every `write()` rejects with `NotAllowedError` and `read()` returns only `text/plain`, while `writeText` and `readText` work.",
     ],
     aliases: ["navigator.clipboard", "ClipboardItem", "clipboard.writeText", "clipboard.readText"],
   }),
@@ -1439,6 +1442,17 @@ const systemIntegration = section("System integration", [
   prop("launchQueue", OK, "Hands an installed app the files or URLs it was launched with.", {
     notes: ["Delivers the files and URLs the app was opened with."],
     aliases: ["LaunchParams", "window.launchQueue", "file handling"],
+  }),
+  method("getScreenDetails", OK, "Lists the displays and says which one holds the window (Window Management API).", {
+    since: "Unreleased",
+    platforms: { windows: OK, macos: OK, linux: PART },
+    limitations: [
+      "Linux: `label` is empty, `isInternal` is `false`, and `devicePixelRatio` is the main window's for every display.",
+    ],
+    notes: [
+      "See [window.getScreenDetails()](/window-api/get-screen-details/) for the coordinates and each platform's values.",
+    ],
+    aliases: ["ScreenDetails", "ScreenDetailed", "Window Management API", "multi-screen"],
   }),
   method("navigator.setAppBadge", OK, "Shows a badge on the app's icon.", {
     platforms: NOT_ON_LINUX,

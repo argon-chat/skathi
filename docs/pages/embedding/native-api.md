@@ -148,6 +148,21 @@ sync.onProgress((done: number, total: number) => {
 
 `post` never blocks. It fails with `PostError::Closed` once the app has closed and `PostError::Full` when 1024 tasks are waiting, which means the producer outruns the UI: coalesce, or drop the stale ones.
 
+### Events the user caused
+
+File pickers and other APIs that need a user gesture refuse a call from a callback the page did not get from a click or a key press. When your event is the user's action (a native button, a hardware key, a menu of your own), call `js::grant_user_activation(cx)` on the JS thread right before you call into the page. It gives the page the same transient activation a click gives, for 5 seconds from that call, so the handler can open a picker:
+
+```rust
+dispatcher.post(move |cx| {
+    if let Some(callback) = LISTENER.with(Cell::get) {
+        js::grant_user_activation(cx);
+        let _ = cx.call(callback, Value::undefined(), &[]);
+    }
+});
+```
+
+Grant it only for events a person caused. Skathi does the same for a tray icon's `onClick`, a tray item's `onSelect`, an `appHotkeys` press, a `launch` event from a second instance or an opened file, and a media session action.
+
 ### Batching per frame
 
 A stream that produces faster than the screen refreshes (log lines, ticks, samples) is cheaper delivered once per frame. Workers push into a queue of your own; `on_frame` drains it on the JS thread right before the frame's JS work, so a handler never sees half an update:

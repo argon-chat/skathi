@@ -15,12 +15,15 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
-use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
+use windows::Win32::UI::Shell::{
+    ITaskbarList3, TaskbarList, TBPFLAG, TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS,
+    TBPF_NORMAL, TBPF_PAUSED,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, DestroyIcon, HICON, ICONINFO, SM_CXSMICON,
 };
 
-use super::label;
+use super::{label, Progress};
 
 thread_local! {
     static TASKBAR: RefCell<Option<ITaskbarList3>> = const { RefCell::new(None) };
@@ -66,6 +69,33 @@ pub fn set(owner: Option<isize>, contents: i64) -> bool {
         let ok = list.SetOverlayIcon(hwnd, icon, &desc).is_ok();
         let _ = DestroyIcon(icon);
         ok
+    }
+}
+
+pub fn set_progress(owner: Option<isize>, _app_id: Option<&str>, progress: Progress) -> bool {
+    let Some(hwnd) = owner else { return false };
+    let Some(list) = taskbar() else { return false };
+    let hwnd = HWND(hwnd as *mut c_void);
+    const TOTAL: u64 = 10_000;
+    let (state, value): (TBPFLAG, Option<f64>) = match progress {
+        Progress::None => (TBPF_NOPROGRESS, None),
+        Progress::Normal(v) => (TBPF_NORMAL, Some(v)),
+        Progress::Paused(v) => (TBPF_PAUSED, Some(v)),
+        Progress::Error(v) => (TBPF_ERROR, Some(v)),
+        Progress::Indeterminate => (TBPF_INDETERMINATE, None),
+    };
+    // SAFETY: `list` is a live ITaskbarList3; a window without a taskbar button ignores both calls.
+    unsafe {
+        // The value first: setting one switches a button without progress to the normal state.
+        if let Some(v) = value {
+            if list
+                .SetProgressValue(hwnd, (v * TOTAL as f64).round() as u64, TOTAL)
+                .is_err()
+            {
+                return false;
+            }
+        }
+        list.SetProgressState(hwnd, state).is_ok()
     }
 }
 

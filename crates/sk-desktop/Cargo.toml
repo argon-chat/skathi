@@ -26,8 +26,8 @@ media-session = []
 capture = []
 # `navigator.connection` and `skathi:network`, from the OS (NetworkManager on Linux).
 network = ["dep:zbus", "dep:async-io", "dep:futures-lite"]
-# `navigator.setAppBadge` (Windows, macOS).
-badge = []
+# `navigator.setAppBadge` (Windows, macOS) and `appWindow.setProgressBar` (Linux: the Unity launcher entry).
+badge = ["dep:zbus", "dep:async-io"]
 # The system power profile and the Screen Wake Lock API. Off, the profile reads as balanced.
 power = ["dep:ashpd", "dep:futures-lite"]
 
@@ -45,6 +45,7 @@ windows = { version = "0.62.2", features = [
     "Media",
     "Storage",
     "Storage_Streams",
+    "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
@@ -100,6 +101,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "block2",
     "NSAlert",
     "NSApplication",
+    "NSBezierPath",
     "NSBitmapImageRep",
     "NSButton",
     "NSCell",
@@ -112,6 +114,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSGraphics",
     "NSImage",
     "NSImageRep",
+    "NSImageView",
     "NSMenu",
     "NSMenuItem",
     "NSOpenPanel",
@@ -120,6 +123,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSResponder",
     "NSRunningApplication",
     "NSSavePanel",
+    "NSScreen",
     "NSSharingService",
     "NSStatusBar",
     "NSStatusBarButton",

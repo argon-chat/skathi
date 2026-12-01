@@ -177,6 +177,7 @@ pub struct Native {
     pub force_start: bool,
     pub suggested_name: Option<String>,
     pub default_ext: Option<String>,
+    pub title: Option<String>,
 }
 
 pub enum Then {
@@ -367,6 +368,17 @@ pub fn parse(req: &str, prev: Vec<PathBuf>) -> Result<(Native, Then), Fail> {
                 bad(format!("{s:?} is not a WellKnownDirectory"))
             })?))
         }
+        Some(Json::Object(o)) if o.contains_key("path") => {
+            let path = PathBuf::from(o.get("path").and_then(Json::as_str).unwrap_or_default());
+            if !path.is_absolute() {
+                return Err(bad(format!("{} is not an absolute path", path.display())));
+            }
+            Some(Start::Path(if path.is_dir() {
+                path
+            } else {
+                path.parent().map(Path::to_path_buf).unwrap_or(path)
+            }))
+        }
         Some(Json::Object(o)) => {
             let h = o.get("h").and_then(Json::as_u64).unwrap_or(0);
             let (path, k) =
@@ -398,6 +410,11 @@ pub fn parse(req: &str, prev: Vec<PathBuf>) -> Result<(Native, Then), Fail> {
         start,
         suggested_name,
         default_ext,
+        title: v
+            .get("title")
+            .and_then(Json::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
     };
     let then = match (kind, files) {
         (Kind::Save, _) => Then::SaveHandle,
@@ -716,6 +733,7 @@ pub fn start_download(data: Data, name: String) -> Result<u32, Fail> {
             .map(|(_, e)| e.to_ascii_lowercase())
             .filter(|e| !e.is_empty()),
         suggested_name: Some(name),
+        title: None,
     };
     start(native, Then::Download(data), "download")
 }
@@ -875,6 +893,7 @@ pub fn describe(n: &Native) -> Json {
         "startIn": start,
         "suggestedName": n.suggested_name,
         "defaultExtension": n.default_ext,
+        "title": n.title,
         "clientGuid": format!("{:032x}", n.client),
     })
 }
@@ -1010,6 +1029,19 @@ mod tests {
         .unwrap();
         assert_eq!(n.start, Some(Start::Path(s.0.clone())));
         fs::release(h);
+        for path in [s.0.join("f.txt"), s.0.clone(), s.0.join("gone.txt")] {
+            let req = json!({ "kind": "open", "startIn": { "path": path }, "title": "Pick" });
+            let (n, _) = parse(&req.to_string(), vec![]).unwrap();
+            assert_eq!(n.start, Some(Start::Path(s.0.clone())), "{path:?}");
+            assert!(n.force_start);
+            assert_eq!(n.title.as_deref(), Some("Pick"));
+        }
+        assert_eq!(
+            parse(r#"{"kind":"open","startIn":{"path":"attic"}}"#, vec![])
+                .err()
+                .map(|f| f.name),
+            Some("TypeError")
+        );
         assert_eq!(
             parse(
                 &format!(r#"{{"kind":"open","startIn":{{"h":{h}}}}}"#),
@@ -1236,6 +1268,7 @@ mod tests {
             force_start: false,
             suggested_name: Some("report.csv".into()),
             default_ext: Some("csv".into()),
+            title: None,
         };
         let t = token_of(start_owned(
             o,
@@ -1284,6 +1317,7 @@ mod tests {
             force_start: false,
             suggested_name: Some(name.into()),
             default_ext: None,
+            title: None,
         };
         start_owned(
             o,

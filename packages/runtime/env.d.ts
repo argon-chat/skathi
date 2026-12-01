@@ -176,6 +176,28 @@ declare global {
   var Screen: { new (): Screen; prototype: Screen };
   var screen: Screen;
 
+  /** A display, in the coordinates of `appWindow.getBounds()`. */
+  interface ScreenDetailed extends Screen {
+    readonly left: number;
+    readonly top: number;
+    readonly devicePixelRatio: number;
+    readonly label: string;
+    readonly isPrimary: boolean;
+    readonly isInternal: boolean;
+    onchange: ((ev: Event) => unknown) | null;
+  }
+  interface ScreenDetails extends EventTarget {
+    readonly screens: readonly ScreenDetailed[];
+    /** The display that holds the main window. */
+    readonly currentScreen: ScreenDetailed;
+    onscreenschange: ((ev: Event) => unknown) | null;
+    oncurrentscreenchange: ((ev: Event) => unknown) | null;
+  }
+  var ScreenDetailed: { new (): ScreenDetailed; prototype: ScreenDetailed };
+  var ScreenDetails: { new (): ScreenDetails; prototype: ScreenDetails };
+  /** The Window Management API; no permission prompt in a desktop app. */
+  function getScreenDetails(): Promise<ScreenDetails>;
+
   /** A query the evaluator cannot run advises rather than answering false forever. */
   function matchMedia(query: string): MediaQueryList;
 
@@ -1781,7 +1803,10 @@ declare global {
   }
   interface FilePickerOptions {
     id?: string;
-    startIn?: WellKnownDirectory | FileSystemHandle;
+    /** A Skathi extension besides the web values: an absolute path, of a folder or of a file in it. */
+    startIn?: WellKnownDirectory | FileSystemHandle | (string & {});
+    /** A Skathi extension: the dialog's title. Browsers ignore it. */
+    title?: string;
     types?: FilePickerAcceptType[];
     excludeAcceptAllOption?: boolean;
   }
@@ -1793,7 +1818,10 @@ declare global {
   }
   interface DirectoryPickerOptions {
     id?: string;
-    startIn?: WellKnownDirectory | FileSystemHandle;
+    /** A Skathi extension besides the web values: an absolute path, of a folder or of a file in it. */
+    startIn?: WellKnownDirectory | FileSystemHandle | (string & {});
+    /** A Skathi extension: the dialog's title. Browsers ignore it. */
+    title?: string;
     mode?: "read" | "readwrite";
   }
   function showOpenFilePicker(options?: OpenFilePickerOptions): Promise<FileSystemFileHandle[]>;

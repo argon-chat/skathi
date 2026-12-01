@@ -183,6 +183,26 @@ export async function saveDocument(text: string) {
 }`,
       },
       {
+        title: "Pick a subtitle file next to the film that is playing",
+        lang: "ts",
+        code: `export async function pickSubtitles(filmPath: string): Promise<File | null> {
+  const types = [{ description: "Subtitles", accept: { "text/plain": [".srt", ".vtt", ".ass"] } }];
+  const options = { types, startIn: filmPath, title: "Choose a subtitle file" };
+  try {
+    const [handle] = await showOpenFilePicker(options).catch((e) => {
+      if (e.name !== "TypeError") throw e;
+      return showOpenFilePicker({ types });
+    });
+    if (!handle) return null;
+    return handle.getFile();
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") return null;
+    throw e;
+  }
+}`,
+        note: "`startIn` as a path and `title` are Skathi extensions. Given a file, the dialog opens in its folder. Where paths are not taken, the first call rejects with a `TypeError` without using the gesture, and the second opens the picker without them.",
+      },
+      {
         title: "Reopen the last project folder on the next launch",
         lang: "ts",
         code: `const db = new Promise<IDBDatabase>((resolve) => {
@@ -207,9 +227,11 @@ export async function reopenFolder(): Promise<FileSystemDirectoryHandle | null> 
     edgeCases: [
       "Without a user gesture every picker rejects with a `SecurityError` and no dialog opens. Options are checked first, so a bad option rejects with a `TypeError` even then.",
       "Cancelling a picker rejects with an `AbortError`; asking for a second picker while one is open rejects with a `NotAllowedError`.",
-      "An extension in `accept` must start with a dot, an `id` may hold at most 32 letters, digits, `_` or `-`, `startIn` must be a handle or one of `desktop`, `documents`, `downloads`, `music`, `pictures` and `videos`, and `excludeAcceptAllOption: true` needs `types`. Otherwise the call rejects with a `TypeError`.",
+      "An extension in `accept` must start with a dot, an `id` may hold at most 32 letters, digits, `_` or `-`, `startIn` must be a handle, an absolute path or one of `desktop`, `documents`, `downloads`, `music`, `pictures` and `videos`, and `excludeAcceptAllOption: true` needs `types`. Otherwise the call rejects with a `TypeError`.",
       "A writable stream writes to a `.vnswap` file beside the target, which stays untouched until `close()` replaces it in one step. `abort()`, a crash or a stream collected without `close()` leaves the file as it was.",
       "A user gesture is a mouse press or a key press, other than Escape or a lone modifier, in the last 5 seconds; `el.click()` and `dispatchEvent` do not count. Opening a picker uses the gesture up, so a second picker from the same click rejects with a `SecurityError`.",
+      "Skathi's own callbacks for a user's action outside the page count as a gesture too, with the same 5 seconds: a tray icon's `onClick` and a tray item's `onSelect`, an `appHotkeys` `onFired` listener for the `down` phase, the `launch` event whose `source` is `\"second-instance\"` or `\"open-file\"`, and a `navigator.mediaSession` action handler. An embedder grants the same for its own native events with `skathi::js::grant_user_activation` ([Native API](/embedding/native-api/#events-the-user-caused)).",
+      "For these callbacks the 5 seconds run from the moment Skathi calls the page, not from the callback's last `await`: a handler that awaits something slow before calling the picker can outlive the gesture and get a `SecurityError`, as in a browser. Call the picker first, or before the long wait.",
     ],
   },
   "input-type-file": {

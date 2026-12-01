@@ -6,7 +6,7 @@ export const os = section("skathi:os", [
     name: "os",
     kind: "object",
     summary:
-      "Reads the operating system synchronously: platform, architecture, release, host name, home and temp folders.",
+      "Reads the operating system synchronously: platform, architecture, release, host name, home and temp folders, and the double-click interval.",
     declaration: true,
     notes: [
       "The values are synchronous and use Node's names, so code and packages written against `process.platform` and `os.arch()` read the same strings.",
@@ -20,11 +20,24 @@ export const os = section("skathi:os", [
       "`hostname` is the DNS host name on Windows and the result of `gethostname` on macOS and Linux.",
       "`homedir` is the user's profile folder on Windows and `$HOME` on macOS and Linux.",
       "`tmpdir` is the user's temp folder on Windows, `$TMPDIR` on macOS, and `$TMPDIR`, else `/tmp`, on Linux. It has no trailing separator.",
-      "The values are read once, on first use, and do not change while the app runs.",
+      "`doubleClickInterval` is the user's double-click time in milliseconds: `GetDoubleClickTime()` on Windows, `NSEvent.doubleClickInterval` on macOS, and GNOME's `org.gnome.desktop.peripherals.mouse double-click` on Linux (400 where it cannot be read). It is the default of a key map's `doubleClickMs`, so a double click there agrees with the rest of the system.",
+      "The values are read once, on first use, and do not change while the app runs, except `doubleClickInterval` on Windows and macOS, which is read at each access and follows a change in the system settings.",
       "The app's own folders are in [`appStorage`](/app-api/app-storage/).",
       "The module also exports `OS`, the class of `os`, for `instanceof` checks. It has no constructor to call.",
     ],
     examples: [
+      {
+        title: "Wait out a double click before a single click acts",
+        lang: "ts",
+        code: `import { os } from "skathi:os";
+
+let pending = 0;
+export function onPictureClick(event: MouseEvent, pause: () => void, fullscreen: () => void): void {
+  clearTimeout(pending);
+  if (event.detail === 2) fullscreen();
+  else pending = setTimeout(pause, os.doubleClickInterval);
+}`,
+      },
       {
         title: "Pick the download for this machine",
         lang: "ts",
@@ -76,6 +89,9 @@ export function displayPath(path: string): string {
       "os.hostname",
       "os.homedir",
       "os.tmpdir",
+      "os.doubleClickInterval",
+      "double-click time",
+      "GetDoubleClickTime",
       "process.platform",
       "node:os",
       "Rosetta",

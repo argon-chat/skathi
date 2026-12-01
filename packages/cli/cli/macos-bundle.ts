@@ -95,14 +95,37 @@ export interface MacInfo {
   microphoneUsageDescription?: string | null;
   cameraUsageDescription?: string | null;
   urlSchemes?: string[];
+  documentTypes?: MacDocumentType[];
 }
+
+/** A `package.fileAssociations` entry as the bundle declares it. */
+export interface MacDocumentType {
+  name: string;
+  extensions: string[];
+  mimeType: string | null;
+  role: "editor" | "viewer" | "none";
+}
+
+const TYPE_ROLES = { editor: "Editor", viewer: "Viewer", none: "Viewer" } as const;
 
 export function infoPlist(m: MacInfo): { [key: string]: PlistValue } {
   const d: { [key: string]: PlistValue } = {
     CFBundleDevelopmentRegion: "en",
     CFBundleDisplayName: m.name,
-    CFBundleExecutable: m.executable,
   };
+  if (m.documentTypes?.length) {
+    d.CFBundleDocumentTypes = m.documentTypes.map((t) => {
+      const entry: { [key: string]: PlistValue } = {
+        CFBundleTypeExtensions: [...t.extensions],
+        CFBundleTypeName: t.name,
+        CFBundleTypeRole: TYPE_ROLES[t.role],
+        LSHandlerRank: t.role === "none" ? "Alternate" : "Default",
+      };
+      if (t.mimeType) entry.CFBundleTypeMIMETypes = [t.mimeType];
+      return entry;
+    });
+  }
+  d.CFBundleExecutable = m.executable;
   if (m.iconFile) d.CFBundleIconFile = m.iconFile;
   d.CFBundleIdentifier = m.bundleId;
   d.CFBundleInfoDictionaryVersion = "6.0";

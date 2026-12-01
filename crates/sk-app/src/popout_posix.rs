@@ -41,9 +41,10 @@ fn set_client_bounds(window: &mut Window, [x, y, w, h]: [Option<f32>; 4]) {
         ));
     }
     if x.is_some() || y.is_some() {
+        let (gx, gy) = crate::window::screen_origin(window);
         let origin = point(
-            x.map_or(frame.origin.x, px),
-            y.map_or(frame.origin.y, |y| px(y) - title_bar),
+            x.map_or(frame.origin.x, |x| px(x - gx)),
+            y.map_or(frame.origin.y, |y| px(y - gy) - title_bar),
         );
         window.vn_set_frame(Some(origin), None);
     }

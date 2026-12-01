@@ -64,6 +64,9 @@ pub(crate) fn wrap(shell: Div, window: &Window, primary: bool) -> Div {
                 }
             } else {
                 window.start_window_move();
+                if primary {
+                    window::system_loop_started(false);
+                }
             }
             cx.stop_propagation();
         })
@@ -101,14 +104,30 @@ pub(crate) fn wrap(shell: Div, window: &Window, primary: bool) -> Div {
         return shell;
     }
     shell.children([
-        edge(ResizeEdge::Top, CursorStyle::ResizeUpDown),
-        edge(ResizeEdge::Bottom, CursorStyle::ResizeUpDown),
-        edge(ResizeEdge::Left, CursorStyle::ResizeLeftRight),
-        edge(ResizeEdge::Right, CursorStyle::ResizeLeftRight),
-        edge(ResizeEdge::TopLeft, CursorStyle::ResizeUpLeftDownRight),
-        edge(ResizeEdge::BottomRight, CursorStyle::ResizeUpLeftDownRight),
-        edge(ResizeEdge::TopRight, CursorStyle::ResizeUpRightDownLeft),
-        edge(ResizeEdge::BottomLeft, CursorStyle::ResizeUpRightDownLeft),
+        edge(ResizeEdge::Top, CursorStyle::ResizeUpDown, primary),
+        edge(ResizeEdge::Bottom, CursorStyle::ResizeUpDown, primary),
+        edge(ResizeEdge::Left, CursorStyle::ResizeLeftRight, primary),
+        edge(ResizeEdge::Right, CursorStyle::ResizeLeftRight, primary),
+        edge(
+            ResizeEdge::TopLeft,
+            CursorStyle::ResizeUpLeftDownRight,
+            primary,
+        ),
+        edge(
+            ResizeEdge::BottomRight,
+            CursorStyle::ResizeUpLeftDownRight,
+            primary,
+        ),
+        edge(
+            ResizeEdge::TopRight,
+            CursorStyle::ResizeUpRightDownLeft,
+            primary,
+        ),
+        edge(
+            ResizeEdge::BottomLeft,
+            CursorStyle::ResizeUpRightDownLeft,
+            primary,
+        ),
     ])
 }
 
@@ -120,7 +139,7 @@ fn toggle_maximize(window: &Window, primary: bool) {
     }
 }
 
-fn edge(edge: ResizeEdge, cursor: CursorStyle) -> impl IntoElement {
+fn edge(edge: ResizeEdge, cursor: CursorStyle, primary: bool) -> impl IntoElement {
     let strip = div()
         .id(("resize-edge", edge as usize))
         .absolute()
@@ -137,6 +156,9 @@ fn edge(edge: ResizeEdge, cursor: CursorStyle) -> impl IntoElement {
     };
     strip.on_mouse_down(MouseButton::Left, move |_, window, cx| {
         window.start_window_resize(edge);
+        if primary {
+            window::system_loop_started(true);
+        }
         cx.stop_propagation();
     })
 }

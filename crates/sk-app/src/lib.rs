@@ -1201,6 +1201,8 @@ fn run_app() {
     // The show is queued, never applied inside AppKit's callback.
     #[cfg(target_os = "macos")]
     app.on_reopen(|_| embed::reopen());
+    #[cfg(target_os = "macos")]
+    app.on_open_urls(embed::open_urls);
     #[cfg(feature = "prod")]
     let app = if payload::get().is_some() {
         payload::install_effects();

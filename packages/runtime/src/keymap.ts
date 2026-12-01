@@ -28,7 +28,7 @@ export interface SkKeyMapOptions {
   readonly enabled?: boolean;
   /** Checked before matching and before completing a gesture. Global input has no DOM event. */
   readonly when?: (event: KeymapInput) => boolean;
-  /** Milliseconds before hold and between releases in a double click. Both default to 500. */
+  /** Milliseconds before hold (default 500) and between releases in a double click (default: the system's double-click time, `os.doubleClickInterval`). */
   readonly holdMs?: number;
   readonly doubleClickMs?: number;
 }

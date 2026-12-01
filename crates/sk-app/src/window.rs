@@ -23,6 +23,8 @@ mod app;
 pub(crate) mod appearance;
 #[path = "window_controls.rs"]
 mod controls;
+#[path = "window_screens.rs"]
+mod screens;
 #[path = "window_web.rs"]
 mod web;
 
@@ -629,6 +631,51 @@ mod win {
         set_always_on_top_hwnd(HWND(raw as *mut _), on);
     }
 
+    /// Hears the main window's move/resize loop end (`WM_EXITSIZEMOVE`) for `moveend` and `resizeend`.
+    pub fn watch_size_move() {
+        use windows::Win32::UI::Shell::SetWindowSubclass;
+        let Some(h) = hwnd() else { return };
+        // SAFETY: the subclass only reads messages and forwards every one to DefSubclassProc.
+        let _ = unsafe { SetWindowSubclass(h, Some(size_move_proc), SIZE_MOVE_SUBCLASS, 0) };
+    }
+
+    const SIZE_MOVE_SUBCLASS: usize = 0x534b_4d56;
+
+    static SIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    unsafe extern "system" fn size_move_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: windows::Win32::Foundation::WPARAM,
+        lparam: windows::Win32::Foundation::LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> windows::Win32::Foundation::LRESULT {
+        use std::sync::atomic::Ordering;
+        match msg {
+            WM_ENTERSIZEMOVE => SIZED.store(false, Ordering::Relaxed),
+            WM_SIZING => SIZED.store(true, Ordering::Relaxed),
+            WM_EXITSIZEMOVE => super::loop_ended(if SIZED.load(Ordering::Relaxed) {
+                super::RESIZE_END
+            } else {
+                super::MOVE_END
+            }),
+            WM_NCDESTROY => {
+                // SAFETY: removes this subclass from the window being destroyed.
+                let _ = unsafe {
+                    windows::Win32::UI::Shell::RemoveWindowSubclass(
+                        hwnd,
+                        Some(size_move_proc),
+                        SIZE_MOVE_SUBCLASS,
+                    )
+                };
+            }
+            _ => {}
+        }
+        // SAFETY: forwards the message unchanged down the subclass chain.
+        unsafe { windows::Win32::UI::Shell::DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
+
     /// `DWMWA_USE_IMMERSIVE_DARK_MODE` (Mica tint and OS caption colours), as gpui writes on OS theme change.
     pub fn set_dark_mode_for(raw: isize, dark: bool) {
         use windows::core::BOOL;
@@ -780,6 +827,72 @@ mod win {
     }
 }
 
+const MOVE_END: u8 = 1;
+const RESIZE_END: u8 = 2;
+static LOOP_ENDS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+#[cfg(target_os = "linux")]
+static LOOP_ARMED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The system's move or resize loop of the main window ended: `moveend` / `resizeend` with the next frame.
+fn loop_ended(kind: u8) {
+    LOOP_ENDS.fetch_or(kind, std::sync::atomic::Ordering::AcqRel);
+    sk_runtime::frames::wake();
+}
+
+/// The main window was handed to the system's move or resize. AppKit's drag returns when the button
+/// is up; a Linux compositor says nothing, so the first mouse move without a button after it is the
+/// end. Windows hears `WM_EXITSIZEMOVE`.
+pub(crate) fn system_loop_started(resize: bool) {
+    let kind = if resize { RESIZE_END } else { MOVE_END };
+    // AppKit resizes only from the window's own edges, heard as the end of a live resize.
+    #[cfg(target_os = "macos")]
+    if !resize {
+        loop_ended(kind);
+    }
+    #[cfg(target_os = "linux")]
+    LOOP_ARMED.fetch_or(kind, std::sync::atomic::Ordering::AcqRel);
+    #[cfg(target_os = "windows")]
+    let _ = kind;
+}
+
+#[cfg(target_os = "linux")]
+fn mouse_moved(pressed: bool) {
+    if !pressed {
+        let armed = LOOP_ARMED.swap(0, std::sync::atomic::Ordering::AcqRel);
+        if armed != 0 {
+            loop_ended(armed);
+        }
+    }
+}
+
+/// AppKit's live resize of the main window, from its edges.
+#[cfg(target_os = "macos")]
+fn watch_live_resize(window: &Window) {
+    use block2::RcBlock;
+    use objc2_foundation::{NSNotificationCenter, NSString};
+    let Some(RawWindowHandle::AppKit(h)) = <Window as HasWindowHandle>::window_handle(window)
+        .ok()
+        .map(|h| h.as_raw())
+    else {
+        return;
+    };
+    let Some(ns_window) = sk_desktop::dialog::ns_window_of_view(h.ns_view.as_ptr()) else {
+        return;
+    };
+    // SAFETY: the NSWindow outlives the observer, which is kept for the process.
+    unsafe {
+        let ns_window = &*(ns_window as *const objc2::runtime::AnyObject);
+        let observer = NSNotificationCenter::defaultCenter()
+            .addObserverForName_object_queue_usingBlock(
+                Some(&NSString::from_str("NSWindowDidEndLiveResizeNotification")),
+                Some(ns_window),
+                None,
+                &RcBlock::new(|_| loop_ended(RESIZE_END)),
+            );
+        std::mem::forget(observer);
+    }
+}
+
 thread_local! {
     /// Each window's HWND, captured once; `appWindow.*` means the primary one, a pop-out is driven via [`hwnd_of`].
     static HWND_CACHE: RefCell<std::collections::HashMap<sk_tree::WinKey, isize>> =
@@ -854,6 +967,22 @@ pub fn forget_window(key: sk_tree::WinKey) {
     NATIVE_WINDOWS.with(|windows| windows.borrow_mut().remove(&key));
     HWND_CACHE.with(|m| m.borrow_mut().remove(&key));
     OS_DARK_SEEN.with(|m| m.borrow_mut().remove(&key));
+}
+
+/// What to add to gpui's window bounds for global coordinates (y down from the primary display's
+/// top-left corner): on macOS gpui's are relative to the screen the window is on.
+pub(crate) fn screen_origin(window: &Window) -> (f32, f32) {
+    #[cfg(target_os = "macos")]
+    {
+        let handle = <Window as HasWindowHandle>::window_handle(window)
+            .ok()
+            .map(|h| h.as_raw());
+        if let Some((x, y)) = crate::popout_mac::screen_origin(crate::popout_mac::view_of(handle)) {
+            return (x as f32, y as f32);
+        }
+    }
+    let _ = window;
+    (0.0, 0.0)
 }
 
 /// The native window a file dialog is owned by: the HWND, or on macOS the `NSWindow`.
@@ -1086,6 +1215,12 @@ pub fn init(cfg: &Config, window: &mut Window, cx: &mut gpui::App) {
     }
     #[cfg(not(target_os = "windows"))]
     posix::init(cfg, window);
+    #[cfg(target_os = "windows")]
+    win::watch_size_move();
+    #[cfg(target_os = "macos")]
+    watch_live_resize(window);
+    #[cfg(target_os = "linux")]
+    sk_tree::observe_mouse_moves(mouse_moved);
     // Before the first snapshot, so nothing can be read through a stale cache.
     window
         .observe_window_display(|_, _| invalidate_display())
@@ -1387,12 +1522,16 @@ pub fn snapshot(window: &Window, cx: &gpui::App) -> Snapshot {
     } = display_part(window, cx);
     let scale = window.scale_factor();
     let fullscreen = window.is_fullscreen();
+    let origin = screen_origin(window);
+    let mut screen = screen;
+    screen.4 += origin.0;
+    screen.5 += origin.1;
     // `GetWindowRect` is physical px; everything else here is CSS px.
     let outer = win::window_rect()
         .map(|(x, y, w, h)| (x / scale, y / scale, w / scale, h / scale))
         .unwrap_or((
-            f32::from(bounds.origin.x),
-            f32::from(bounds.origin.y),
+            f32::from(bounds.origin.x) + origin.0,
+            f32::from(bounds.origin.y) + origin.1,
             f32::from(bounds.size.width),
             f32::from(bounds.size.height),
         ));
@@ -1411,8 +1550,8 @@ pub fn snapshot(window: &Window, cx: &gpui::App) -> Snapshot {
         content_inset: inset,
         outer,
         content: (
-            f32::from(bounds.origin.x),
-            f32::from(bounds.origin.y),
+            f32::from(bounds.origin.x) + origin.0,
+            f32::from(bounds.origin.y) + origin.1,
             f32::from(bounds.size.width),
             f32::from(bounds.size.height),
         ),
@@ -1915,11 +2054,19 @@ pub fn pump(window: &mut Window, cx: &mut gpui::App) {
             window.refresh();
         }
     }
+    let ends = LOOP_ENDS.swap(0, std::sync::atomic::Ordering::AcqRel);
+    if ends & MOVE_END != 0 {
+        kinds.push("moveend");
+    }
+    if ends & RESIZE_END != 0 {
+        kinds.push("resizeend");
+    }
     PREV.with(|p| *p.borrow_mut() = Some(s.clone()));
 
     IN_DISPATCH.with(|f| f.set(true));
     app::dispatch(&kinds);
     web::dispatch_media_changes();
+    screens::pump(window, cx);
     IN_DISPATCH.with(|f| f.set(false));
 }
 
@@ -2199,7 +2346,10 @@ fn apply(op: Op, window: &mut Window, cx: &mut gpui::App) {
             // The env is re-read next frame; nothing else may be painting.
             window.refresh();
         }
-        Op::StartDragging => window.start_window_move(),
+        Op::StartDragging => {
+            window.start_window_move();
+            system_loop_started(false);
+        }
         Op::StartResizeDragging(edge) => {
             if cfg!(target_os = "macos") {
                 advise(NO_RESIZE_DRAG_MACOS);
@@ -2216,6 +2366,7 @@ fn apply(op: Op, window: &mut Window, cx: &mut gpui::App) {
                 )
             });
             window.start_window_resize(edge);
+            system_loop_started(true);
         }
         Op::Hide => {
             if !win::hide() {
@@ -2635,6 +2786,7 @@ pub fn install(rt: &JsRuntime) {
         rt.register(name, *arity, *f);
     }
     web::install(rt);
+    screens::install(rt);
     app::install(rt);
 }
 

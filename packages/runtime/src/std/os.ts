@@ -13,6 +13,8 @@ export interface OS {
   readonly hostname: string;
   readonly homedir: string;
   readonly tmpdir: string;
+  /** The user's double-click time in milliseconds, the default of a key map's `doubleClickMs`. */
+  readonly doubleClickInterval: number;
 }
 
 declare const __sk_std: { OS: { readonly prototype: OS }; os: OS };

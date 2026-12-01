@@ -360,6 +360,11 @@ fn show_panel(
         panel.setTreatsFilePackagesAsDirectories(true);
     }
     panel.setCanCreateDirectories(n.kind != Kind::Open);
+    if let Some(title) = &n.title {
+        let title = NSString::from_str(title);
+        panel.setTitle(Some(&title));
+        panel.setMessage(Some(&title));
+    }
     if n.kind == Kind::Save {
         if let Some(name) = &n.suggested_name {
             panel.setNameFieldStringValue(&NSString::from_str(name));

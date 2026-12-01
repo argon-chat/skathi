@@ -18,7 +18,7 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
   "Main window":
     "`appWindow` and the window globals (`innerWidth`, `screen`, `document.title`, the Fullscreen API) always address the primary window, also when the code runs from a pop-out's event handler. Every number is in CSS px. Verbs return at once: inside an input handler they apply in the same frame, otherwise at the top of the next one. On Linux under Wayland, the compositor does not let an app place, hide or pin its window; each entry lists what it does there instead. See [Windows](/guides/windows/).",
   "Window events":
-    "Most host events are plain `Event`s. The transition events `fullscreenwillchange` and `fullscreencancel` include the destination in `detail.fullscreen`. For the other events, read the new state from `appWindow` in the handler, where the getters are already current. In one frame they fire in a fixed order: `resize`, `visibilitychange`, then `maximize` or `unmaximize`, `minimize` or `restore`, `fullscreenchange`, `backdropchange`, `focus` or `blur`, `move`, `geometrychange`, and last the media query `change` events. Verbs called inside a handler apply on the next frame. See [Closing and running in the background](/guides/closing-and-background/).",
+    "Most host events are plain `Event`s. The transition events `fullscreenwillchange` and `fullscreencancel` include the destination in `detail.fullscreen`. For the other events, read the new state from `appWindow` in the handler, where the getters are already current. In one frame they fire in a fixed order: `resize`, `visibilitychange`, then `maximize` or `unmaximize`, `minimize` or `restore`, `fullscreenchange`, `backdropchange`, `focus` or `blur`, `move`, `geometrychange`, `moveend` or `resizeend`, and last the media query `change` events. Verbs called inside a handler apply on the next frame. See [Closing and running in the background](/guides/closing-and-background/).",
   "Startup configuration":
     "The `window` block of `sk.config.json` is read once, before the main window opens, and a change needs a restart. It is the only place to set the size, the minimum size, `titleBarStyle`, `resizable`, `minimizable` and `maximizable`. A key the host does not know is ignored without a warning. `defineWindow()` applies the keys that can change at run time, after the window exists.",
   "Title bar and chrome":
@@ -26,7 +26,7 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
   "Pop-out windows":
     "`<SkWindow>` paints part of the same component tree in a second OS window: one JS realm, one Vue or Svelte app, the same reactive state. Mounting the component opens the window and unmounting it closes it. CSS inside it is evaluated against the pop-out's own viewport, while `window.*` and `appWindow` still mean the main window. `taskbar`, `focusable` and `mapFromMain()` work on Windows and macOS, and `monitor` only on Windows. A Svelte app imports it from `@skathi-native/runtime/svelte`, where the events are callback props such as `onclose` and the exposed values are `bind:` props. See [Pop-out windows](/guides/pop-out-windows/).",
   "Taskbar and dock":
-    "The badge on the app icon is `navigator.setAppBadge()`. `appWindow` has no taskbar progress, overlay icon or skip-taskbar call; on Windows, `appWindow.hide()` removes the taskbar button with the window. The window and taskbar icon comes from `sk.config.json` at build time and cannot change at run time.",
+    "The badge on the app icon is `navigator.setAppBadge()`, and the progress bar on it is [`appWindow.setProgressBar()`](/window-api/set-progress-bar/). `appWindow` has no overlay icon or skip-taskbar call; on Windows, `appWindow.hide()` removes the taskbar button with the window. The window and taskbar icon comes from `sk.config.json` at build time and cannot change at run time.",
 };
 
 export interface WindowEntry extends Detail {
@@ -89,7 +89,7 @@ const IMPORT = 'import { appWindow } from "skathi:app";';
 const WAYLAND_NO_POSITION =
   "On Linux under Wayland, the compositor places the window: a position is ignored with an advisory, and a size still applies.";
 const MAC_LINUX_SAME_AS_CONTENT =
-  "On macOS and Linux, it equals the content bounds. On macOS, `x` and `y` are relative to the screen the window is on, and the frame includes the title bar.";
+  "On macOS and Linux, it equals the content bounds. On macOS, the frame includes the title bar.";
 
 const mainWindow = section("Main window", [
   {
@@ -210,7 +210,7 @@ const mainWindow = section("Main window", [
       "Its getters and its `is*()` and `get*()` methods are reactive: read inside a template, `computed` or `watch`, they update when the window changes. In Svelte, they are reactive in markup, `$derived` and `$effect` once the app imports `@skathi-native/runtime/svelte`.",
       "Every verb is synchronous and returns `undefined`. Inside an input handler it applies in the same frame; elsewhere, at the top of the next frame.",
       "It always addresses the main window, also when the code runs from a pop-out's handler. A pop-out has no handle object; it is controlled through the props of `<SkWindow>`.",
-      "It is an `EventTarget` for the host events: `close-requested`, `resize`, `focus`, `blur`, `maximize`, `unmaximize`, `minimize`, `restore`, `move`, `fullscreenchange` and `backdropchange`. `resize`, `focus` and `blur` also fire on the global `window`.",
+      "It is an `EventTarget` for the host events: `close-requested`, `resize`, `focus`, `blur`, `maximize`, `unmaximize`, `minimize`, `restore`, `move`, `moveend`, `resizeend`, `fullscreenchange` and `backdropchange`. `resize`, `focus` and `blur` also fire on the global `window`.",
       "Like Tauri's `getCurrentWindow()` or Electron's `BrowserWindow`, with the verbs named the same way.",
     ],
     examples: [
@@ -809,7 +809,7 @@ export function windowInfo() {
       },
     ],
     limitations: [
-      "On macOS, it is the whole window frame, title bar included, with `x` and `y` relative to the screen the window is on.",
+      "On macOS, it is the whole window frame, title bar included.",
       "On Linux under Wayland, the position is not reported reliably.",
     ],
     related: ["get-bounds", "set-content-bounds", "inner-width"],
@@ -835,7 +835,7 @@ export function windowInfo() {
       "The window is neither raised nor activated.",
       "The size is kept at 1 px or more and within the work area.",
       "On Windows, the position is clamped into the work area of the monitor the new rectangle lands on, so the window can move to another monitor but not behind the taskbar.",
-      "On macOS and Linux, the position is not clamped. On macOS, `x` and `y` are relative to the screen the window is on, as `getBounds()` reports them.",
+      "On macOS and Linux, the position is not clamped.",
       "An animated change lays out the content at each intermediate size. Use animate: true for 180 ms with ease-in-out, or provide duration in milliseconds and easing. Move and resize events reflect actual changes during the glide and at its final rectangle. A new bounds request replaces the running glide.",
     ],
     examples: [
@@ -1232,7 +1232,7 @@ function openInspector() {
       },
     ],
     limitations: [
-      "On macOS, the position is relative to the screen the window is on, and it is the content bounds.",
+      "On macOS, it is the content bounds.",
       "On Linux under Wayland, the position is not reported reliably.",
     ],
     related: ["get-bounds", "move-to", "event-move"],
@@ -1544,9 +1544,68 @@ appWindow.setContentBounds({ width, height });`,
       },
     ],
     edgeCases: ["`screen` never fires `change`."],
-    workaround:
-      'There is no list of displays. For a window on another monitor, use `<SkWindow cover="monitor" :monitor>` on Windows.',
-    related: ["screen-orientation", "set-bounds", "sk-window-monitor"],
+    related: ["get-screen-details", "screen-orientation", "set-bounds", "sk-window-monitor"],
+  },
+  {
+    slug: "get-screen-details",
+    name: "window.getScreenDetails()",
+    kind: "method",
+    summary:
+      "Lists every display with its position, size, work area, pixel ratio and name, and says which one holds the main window.",
+    platforms: { windows: OK, macos: OK, linux: PART },
+    since: "Unreleased",
+    mdn: `${MDN}API/Window/getScreenDetails`,
+    syntax: `window.getScreenDetails(): Promise<ScreenDetails>
+
+interface ScreenDetails extends EventTarget {
+  readonly screens: readonly ScreenDetailed[];
+  readonly currentScreen: ScreenDetailed;
+  onscreenschange; oncurrentscreenchange;
+}
+interface ScreenDetailed extends Screen {
+  readonly left, top, width, height: number;
+  readonly availLeft, availTop, availWidth, availHeight: number;
+  readonly devicePixelRatio: number;
+  readonly label: string;
+  readonly isPrimary: boolean;
+  readonly isInternal: boolean;
+  onchange;
+}`,
+    returns: "A promise for the `ScreenDetails`, the same object on every call.",
+    notes: [
+      "Every rectangle is in the coordinates of `appWindow.getBounds()` and `setBounds()`, so a display's `left`/`top` and `availLeft`/`availTop` place a window on it directly. As in a browser, `0, 0` is the top-left corner of the primary display and y grows downward; a display left of or above it has negative `left` or `top`. On Windows the values are physical pixels divided by the main window's scale; on macOS they are points.",
+      "`currentScreen` is the display the main window is on. `devicePixelRatio` is each display's own scale.",
+      "`screenschange` fires when a display is connected or removed, `currentscreenchange` when the main window moves to another display or that display changes, and a `ScreenDetailed`'s `change` when its own values do: a new resolution, scale or work area.",
+      "`label` is the monitor's name (Windows: its EDID name, as in Display settings; macOS: `NSScreen.localizedName`). `isInternal` is `true` for a laptop's built-in panel.",
+      "There is no permission prompt: a desktop app may read its displays.",
+    ],
+    examples: [
+      {
+        title: "Restore a window only where its display still is",
+        lang: "ts",
+        code: `${IMPORT}
+
+export async function restore(saved: { x: number; y: number; width: number; height: number }): Promise<void> {
+  const { screens } = await window.getScreenDetails();
+  // The middle of the title bar: Windows counts invisible resize borders into the frame.
+  const x = saved.x + saved.width / 2;
+  const y = saved.y + 16;
+  const onScreen = screens.some(
+    (s) => x >= s.availLeft && x < s.availLeft + s.availWidth && y >= s.availTop && y < s.availTop + s.availHeight,
+  );
+  appWindow.setBounds(onScreen ? saved : { width: saved.width, height: saved.height });
+}`,
+      },
+    ],
+    edgeCases: [
+      "The list is read the first time it is asked for; until then nothing watches the displays.",
+      "A removed display's `ScreenDetailed` keeps its last values.",
+    ],
+    limitations: [
+      "Linux: `label` is empty, `isInternal` is `false`, and `devicePixelRatio` is the main window's for every display. Under Wayland the displays have the compositor's positions, but the window's own position is unknown, so the two cannot be compared.",
+    ],
+    related: ["screen", "get-bounds", "set-bounds"],
+    aliases: ["Window Management API", "getScreenDetails", "monitors", "displays", "screen.getAllDisplays"],
   },
   {
     slug: "screen-orientation",
@@ -2129,11 +2188,47 @@ appWindow.addEventListener("move", () => {
       },
     ],
     edgeCases: ["On Windows, minimizing moves the window far off-screen, which may fire it."],
-    limitations: [
-      "On macOS, the position is relative to the current screen, so a move to another screen can report a jump.",
-      "On Linux under Wayland, it is not verified.",
+    related: ["screen-x", "get-bounds", "event-moveend"],
+  },
+  {
+    slug: "event-moveend",
+    name: "moveend / resizeend",
+    kind: "event",
+    summary:
+      "Fires on `appWindow` when the system's move or resize of the main window ends: the user let go of the title bar, an edge or a `startDragging()` grip.",
+    platforms: all(PART),
+    since: "Unreleased",
+    syntax: 'appWindow.addEventListener("moveend" | "resizeend", (event: Event) => void)',
+    notes: [
+      HOST_EVENT,
+      "After `startDragging()` the system runs its own move and the page gets no `pointerup`: this is the event that says the button is up. It fires once per drag, after the last `move` or `resize`, also when the window did not end up moving.",
+      "Windows: every move and resize loop of the window, from the title bar, an edge, `app-region: drag`, `startDragging()`, `startResizeDragging()` or a finger, as `WM_EXITSIZEMOVE`. A loop that changed the size is a `resizeend`, any other a `moveend`.",
+      "macOS: `moveend` after a drag started by `startDragging()` or an `app-region: drag` area, and `resizeend` when a live resize from the window's edges ends.",
+      "Linux: after `startDragging()`, `startResizeDragging()`, `app-region: drag` or a resize edge, at the first pointer movement over the window without a button held, which is when the compositor hands the pointer back.",
     ],
-    related: ["screen-x", "get-bounds"],
+    examples: [
+      {
+        title: "Snap a mini player to the nearest corner once the user lets go",
+        lang: "ts",
+        code: `${IMPORT}
+
+appWindow.addEventListener("moveend", () => {
+  const b = appWindow.getBounds();
+  const left = b.x - screen.availLeft < screen.availLeft + screen.availWidth - (b.x + b.width);
+  const top = b.y - screen.availTop < screen.availTop + screen.availHeight - (b.y + b.height);
+  appWindow.setBounds({
+    x: left ? screen.availLeft + 16 : screen.availLeft + screen.availWidth - b.width - 16,
+    y: top ? screen.availTop + 16 : screen.availTop + screen.availHeight - b.height - 16,
+  });
+});`,
+      },
+    ],
+    limitations: [
+      'macOS: a drag of the system title bar (`titleBarStyle: "default"`) fires no `moveend`: AppKit moves the window without telling the app when the drag ends.',
+      "Linux: if the pointer leaves the window as the drag ends (the window stopped at a screen edge), it fires when the pointer next moves over the window.",
+    ],
+    related: ["event-move", "start-dragging", "start-resize-dragging"],
+    aliases: ["dragend", "WM_EXITSIZEMOVE", "windowDidEndLiveResize", "move end", "resize end"],
   },
   {
     slug: "event-fullscreenchange",
@@ -3430,8 +3525,10 @@ function grab(e: PointerEvent) {
 </template>`,
       },
     ],
-    edgeCases: ["Whether the matching `mouseup` reaches the app is not verified."],
-    related: ["app-region", "start-resize-dragging"],
+    edgeCases: [
+      "The `mouseup` that ends the drag may not reach the page; listen for `moveend` on `appWindow`, which fires when the move is over.",
+    ],
+    related: ["app-region", "start-resize-dragging", "event-moveend"],
   },
   {
     slug: "start-resize-dragging",
@@ -3486,6 +3583,64 @@ ${IMPORT}
       "macOS: it does nothing and logs an advisory once. AppKit has no call that starts a resize from inside the window; the window's own edges resize it.",
     ],
     related: ["start-dragging", "config-window-resizable"],
+  },
+  {
+    slug: "set-progress-bar",
+    name: "appWindow.setProgressBar()",
+    kind: "method",
+    summary: "Shows progress on the app's taskbar button or Dock icon: a download, an export, a film's position.",
+    platforms: all(OK),
+    since: "Unreleased",
+    syntax:
+      'appWindow.setProgressBar(options: { status?: "none" | "normal" | "paused" | "error" | "indeterminate"; progress?: number }): void',
+    params: [
+      {
+        name: "options.status",
+        type: "string",
+        description:
+          '`"normal"` (the default), `"paused"` and `"error"` show `progress`; `"indeterminate"` shows activity without an amount; `"none"` removes the bar.',
+        optional: true,
+      },
+      {
+        name: "options.progress",
+        type: "number",
+        description: "The fraction done, from 0 to 1. Values outside are clamped; a missing one is 0.",
+        optional: true,
+      },
+    ],
+    returns: "`undefined`. An unknown status or an argument that is not an object throws a `TypeError`.",
+    notes: [
+      "Windows: the main window's taskbar button fills green, yellow when paused and red on error; indeterminate is the moving marquee.",
+      "macOS: a bar is drawn across the bottom of the Dock icon, in the accent colour, yellow when paused and red on error; indeterminate is a full grey bar. The badge from `navigator.setAppBadge()` stays on top of it.",
+      "Linux: the value is sent as the app's Unity launcher entry, which KDE Plasma's task manager, Dash to Dock and Plank draw on the icon. Paused, error and indeterminate look like normal there. The entry is matched by the desktop entry id: the `Builder::desktop_id` of an embedder, else the app's `\"id\"`.",
+      "Like Electron's `win.setProgressBar()` with its `mode` option.",
+    ],
+    examples: [
+      {
+        title: "A player's position on the taskbar button",
+        lang: "ts",
+        code: `${IMPORT}
+
+export function showPosition(video: HTMLVideoElement): void {
+  const update = () =>
+    appWindow.setProgressBar({
+      status: video.paused ? "paused" : "normal",
+      progress: video.duration ? video.currentTime / video.duration : 0,
+    });
+  for (const event of ["timeupdate", "play", "pause"]) video.addEventListener(event, update);
+  video.addEventListener("emptied", () => appWindow.setProgressBar({ status: "none" }));
+}`,
+      },
+    ],
+    edgeCases: [
+      "On Windows the bar belongs to the taskbar button: a window that has none yet (still hidden) or never will (`skipTaskbar`) shows nothing.",
+    ],
+    limitations: [
+      "Linux: a dock that does not read the Unity launcher entry (GNOME's own dash, for one) shows nothing.",
+      "In a host built without the `badge` feature it throws a `NotSupportedError`.",
+    ],
+    related: ["start-dragging"],
+    aliases: ["setProgressBar", "taskbar progress", "ITaskbarList3", "dock progress", "NSDockTile"],
   },
   {
     slug: "window-controls-overlay",
@@ -5193,7 +5348,7 @@ const taskbar = section("Taskbar and dock", [
     ],
     edgeCases: [
       "A negative number, `NaN` or `Infinity` rejects with `TypeError`.",
-      "On Windows, the badge goes on the window that owns the current call. Which window that is from a timer or a pop-out's handler is not verified.",
+      "On Windows, the badge goes on the window that owns the current call.",
     ],
     limitations: ["On Linux, `navigator.setAppBadge` is `undefined`."],
     related: ["clear-app-badge", "is-minimized"],

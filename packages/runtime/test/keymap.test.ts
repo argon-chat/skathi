@@ -168,6 +168,35 @@ test("presses, exclusive clicks, double clicks and holds share one map with keyb
   }
 });
 
+test("the double-click window defaults to the system's double-click time", () => {
+  jest.useFakeTimers();
+  const input = localInput();
+  const restore = override("__sk_std", { os: { doubleClickInterval: 150 } });
+  const map = defineKeymap({ keys: "F2" });
+  const events: string[] = [];
+  const off = map.on("doubleClick", (e) => events.push(e.type));
+  const click = () => {
+    input.send("keydown", { key: "F2", code: "F2" });
+    input.send("keyup", { key: "F2", code: "F2" });
+  };
+  try {
+    click();
+    jest.advanceTimersByTime(120);
+    click();
+    expect(events).toEqual(["doubleClick"]);
+    jest.advanceTimersByTime(500);
+    click();
+    jest.advanceTimersByTime(180);
+    click();
+    expect(events).toEqual(["doubleClick"]);
+  } finally {
+    off();
+    restore();
+    input.restore();
+    jest.useRealTimers();
+  }
+});
+
 test("app gamepad chords use one physical pad, share a single subscription and cancel on removal", () => {
   const input = localInput();
   const pad = (id: number, mapping = "standard") => ({ id, mapping, buttonValues: [0, 0] });

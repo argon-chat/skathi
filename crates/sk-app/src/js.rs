@@ -49,6 +49,14 @@ where
     })
 }
 
+/// Gives the page transient user activation, as a click does, with the same five-second expiry.
+/// Call it on the VM thread right before handing JS an event the user caused outside the page (a
+/// native button, a hardware key), so the handler may open a file picker or another
+/// activation-gated API. Never call it for events the user did not cause.
+pub fn grant_user_activation(context: &Context) {
+    unsafe { sk_runtime::host::grant_user_activation(context.raw()) }
+}
+
 /// Values protected while a native call holds them, released on drop unless taken.
 pub(crate) struct Roots<'a> {
     context: &'a Context,

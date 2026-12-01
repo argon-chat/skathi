@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use sk_runtime::JsRuntime;
 
 pub mod args;
-#[cfg(all(feature = "badge", any(target_os = "windows", target_os = "macos")))]
+#[cfg(feature = "badge")]
 pub mod badge;
 pub mod capture;
 pub mod dialog;
@@ -31,6 +31,7 @@ pub mod media_session;
 pub mod network;
 mod pool;
 pub mod power;
+pub mod screens;
 #[cfg(all(feature = "share", any(target_os = "windows", target_os = "macos")))]
 pub mod share;
 pub mod shell;

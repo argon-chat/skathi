@@ -224,6 +224,9 @@ fn emit(context: &Context, id: &str, down: bool, cancelled: bool) {
         return;
     }
     context.protect(payload);
+    if down && !cancelled {
+        crate::js::grant_user_activation(context);
+    }
     for key in listeners {
         let Some(callback) = STATE.with(|state| state.borrow().listeners.get(&key).copied()) else {
             continue;
@@ -943,6 +946,23 @@ mod tests {
                 reload(ctx);
                 let after = decode(ctx, ctx.eval(legacy).unwrap()).unwrap();
                 assert!(!service.service.would_change(&after).unwrap());
+            })
+        });
+    }
+
+    #[test]
+    fn a_press_grants_user_activation_before_the_listeners_and_a_release_does_not() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|runtime| {
+                let context = runtime.ctx();
+                let _shared = fresh(context);
+                context.eval("globalThis.__grants=[];globalThis.__SK_ACTIVATION__={grant:()=>__grants.push('grant')};globalThis.__grantOff=__hotkeyProbe.onFired(e=>__grants.push(e.phase))").unwrap();
+                emit(context, "open-file", true, false);
+                emit(context, "open-file", false, false);
+                assert_eq!(text(context, "__grants.join(',')"), "grant,down,up");
+                context
+                    .eval("__grantOff(); delete globalThis.__SK_ACTIVATION__")
+                    .unwrap();
             })
         });
     }
