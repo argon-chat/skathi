@@ -112,4 +112,29 @@ describe("checkHost", () => {
     expect(checkHost("slim.exe", { ...info, edition: "mobile" }, "standard", false)).not.toBeNull();
     expect(checkHost("desktop.exe", { ...info, edition: "desktop" }, "standard", false)).toBeNull();
   });
+
+  test("an iot app takes only an iot host, at its own report of what it has", () => {
+    const iot: HostInfo = { ...info, edition: "iot", features: ["prod", "audio", "storages"] };
+    expect(checkHost("iot", iot, "standard", false, "iot")).toBeNull();
+    expect(checkHost("iot", { ...iot, mode: "dev", variant: "dev" }, "dev", false, "iot")).toBeNull();
+    expect(checkHost("iot", iot, "standard", false)).not.toBeNull();
+    expect(checkHost("desktop", info, "standard", false, "iot")).not.toBeNull();
+    expect(checkHost("iot", iot, "no-devtools", false, "iot")).not.toBeNull();
+    expect(checkHost("iot", { ...iot, mode: "dev" }, "standard", false, "iot")).not.toBeNull();
+    expect(checkHost("iot", { ...iot, skathi: "0.0.1" }, "standard", false, "iot")).not.toBeNull();
+  });
+
+  test("a host that predates editions is a desktop host", () => {
+    expect(checkHost("old", info, "standard", false, "desktop")).toBeNull();
+    expect(checkHost("old", info, "standard", false, "iot")).not.toBeNull();
+  });
+});
+
+describe('"edition"', () => {
+  test("desktop when absent; iot and mobile load; anything else is an error", () => {
+    expect(loadAppConfig(app({})).edition).toBe("desktop");
+    expect(loadAppConfig(app({ edition: "iot" })).edition).toBe("iot");
+    expect(loadAppConfig(app({ edition: "mobile" })).edition).toBe("mobile");
+    expect(() => loadAppConfig(app({ edition: "server" }))).toThrow(ConfigError);
+  });
 });

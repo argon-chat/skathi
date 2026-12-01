@@ -15,12 +15,15 @@ import { signWindowsFiles, type WindowsSigningOptions } from "./windows-signing"
 import { buildApp, summary } from "./build-app";
 import {
   ConfigError,
+  EDITIONS,
+  isEdition,
   noJitVariant,
   parseVariant,
   PARTS_NOT_SELECTABLE,
   platformVariants,
   variantList,
   VARIANTS,
+  type Edition,
   type Variant,
 } from "./config";
 import { createCommand } from "./create";
@@ -57,6 +60,11 @@ function installable(v: string): Variant {
   const name = v.trim();
   if (INSTALLABLE.includes(name)) return name;
   throw new ConfigError(`${JSON.stringify(v)} is not a workload variant — ${INSTALLABLE.join(", ")}`);
+}
+
+function editionOption(v: string | undefined): Edition | undefined {
+  if (v === undefined || isEdition(v)) return v;
+  throw new ConfigError(`--edition: ${JSON.stringify(v)} is not an edition — ${EDITIONS.join(", ")}`);
 }
 
 function refuseParts(o: { without?: unknown; features?: unknown }): void {
@@ -510,12 +518,18 @@ export function cli(run: Run): Command {
     .command("install")
     .description(`Download this version's workloads (default: ${BY_DEFAULT(INSTALLABLE).join(", ")})`)
     .argument("[variants...]")
-    .action(async (variants) => {
+    .option("--edition <name>", `${EDITIONS.join(", ")} (default: desktop)`)
+    .action(async (variants, o) => {
+      const edition = editionOption(o.edition);
       const progress = progressFor(process.stderr, errColor);
       try {
         for (const variant of variants.length ? variants.map(installable) : BY_DEFAULT(INSTALLABLE)) {
           progress.step(`${variant} workload`);
-          const { path } = await fetchHost({ variant, onBytes: (done, total) => progress.bytes(done, total) });
+          const { path } = await fetchHost({
+            variant,
+            edition,
+            onBytes: (done, total) => progress.bytes(done, total),
+          });
           progress.detail(path);
         }
         progress.end();
@@ -561,6 +575,7 @@ export function cli(run: Run): Command {
     .option("--variant <name>", `${variantList(VARIANTS)} (default: standard)`)
     .option("--workload <exe>", "Check this one instead of looking for it")
     .option("--platform <os>", "windows, macos or linux (default: this OS)")
+    .option("--edition <name>", `${EDITIONS.join(", ")} (default: desktop)`)
     .option("--json", "Print it with what it says about itself")
     .addOption(hidden("--host <exe>"))
     .action((o) => {
@@ -568,6 +583,7 @@ export function cli(run: Run): Command {
         variant: o.variant === undefined ? "standard" : parseVariant(o.variant, "--variant"),
         host: o.workload ?? o.host,
         platform: o.platform === undefined ? undefined : parsePlatform(o.platform),
+        edition: editionOption(o.edition),
       });
       console.log(o.json ? JSON.stringify({ exe: h.exe, source: h.source, info: h.info }, null, 2) : h.exe);
     });
@@ -577,10 +593,12 @@ export function cli(run: Run): Command {
     .description("What a workload says about itself (default: the one sk build would use)")
     .argument("[exe]")
     .option("--variant <name>", `${variantList(VARIANTS)} (default: standard)`)
+    .option("--edition <name>", `${EDITIONS.join(", ")} (default: desktop)`)
     .action((exe, o) => {
       const variant = o.variant === undefined ? "standard" : parseVariant(o.variant, "--variant");
+      const edition = editionOption(o.edition);
       // `hostInfo` refuses a stamped exe itself: asking one for its info would launch the app inside it.
-      console.log(JSON.stringify(hostInfo(exe ?? resolveHost({ variant, allowMismatch: true }).exe), null, 2));
+      console.log(JSON.stringify(hostInfo(exe ?? resolveHost({ variant, edition, allowMismatch: true }).exe), null, 2));
     });
 
   workload.addCommand(pruneCommand(workload, run));

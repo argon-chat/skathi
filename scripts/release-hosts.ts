@@ -15,7 +15,7 @@
 //   bun scripts/release-hosts.ts --check-no-interpreter <exe> --map <link.map>
 //     verify a Windows x64 experimental no-interpreter build locally.
 //   bun scripts/release-hosts.ts --merge <dir>
-//     once, over every OS's output: <dir>/hosts.json
+//     once, over every OS's output: <dir>/hosts.json, desktop hosts in "hosts", the others in "editions"
 //   bun scripts/release-hosts.ts --check-tag <tag>
 //     fails unless <tag> is v<version> of every npm package the release publishes
 
@@ -37,7 +37,7 @@ import {
   MANIFEST_NAME,
   sha256,
   type AotCompilerEntry,
-  type HostManifest,
+  groupManifest,
   type HostManifestEntry,
 } from "../packages/cli/cli/host-fetch";
 import {
@@ -45,10 +45,12 @@ import {
   cargoBuildHost,
   checkHost,
   DEV_HOST,
+  hostEdition,
   hostInfo,
   icuDataPath,
   imageTemplatePath,
   inspectorContainerPath,
+  workloadDir,
 } from "../packages/cli/cli/host";
 import { containerName } from "../packages/cli/cli/image-sections";
 import { currentPlatform } from "../packages/cli/cli/platform";
@@ -107,10 +109,11 @@ if (values.merge) {
   for (const { file } of [...hosts, ...beside, ...aot]) {
     if (!existsSync(join(dir, file))) throw new Error(`${file} is listed but missing from ${dir}`);
   }
-  const manifest: HostManifest = { skathi: CLI_VERSION, hosts, ...(aot.length ? { aot } : {}) };
+  const manifest = groupManifest(CLI_VERSION, hosts, aot);
   writeFileSync(join(dir, MANIFEST_NAME), JSON.stringify(manifest, null, 2) + "\n");
   for (const n of [...parts, ...aotParts]) rmSync(join(dir, n));
-  console.log(`[release] ${MANIFEST_NAME}: ${hosts.map((h) => `${h.platform}-${h.arch}-${h.variant}`).join(", ")}`);
+  const names = hosts.map((h) => `${h.platform}-${h.arch}-${workloadDir(h.variant, hostEdition(h.info))}`);
+  console.log(`[release] ${MANIFEST_NAME}: ${names.join(", ")}`);
   process.exit(0);
 }
 
@@ -283,7 +286,7 @@ for (const variant of variants) {
     if (mismatch) throw new Error(`${exe} (${variant}) and ${aotCompiler.path} disagree: ${mismatch}`);
   }
   const bytes = new Uint8Array(readFileSync(exe));
-  const file = hostAssetName(platform, arch, variant);
+  const file = hostAssetName(platform, arch, variant, hostEdition(info));
   writeFileSync(join(out, file), Bun.gzipSync(bytes, { level: 9 }));
   const entry: HostManifestEntry = { platform, arch, variant, file, sha256: sha256(bytes), size: bytes.length, info };
   const icu = icuDataPath({ exe, info });

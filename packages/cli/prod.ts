@@ -1,6 +1,7 @@
 // Production builder: one self-contained IIFE, no loader, no HMR.
 // Usage: bun prod.ts [app-entry.js] [out-file] [--config <path>] [--app-root <path>] [--define=KEY=VALUE ...]
 //        [--graph <path>]: write the bundle's module graph as JSON (for `sk check`) instead of the bundle
+//        [--std-modules=<name,...>]: the `skathi:*` modules the target host serves; another one is an advisory
 //
 //   dist/app.prod.js   IIFE: runtime + every app module + every SFC <style>, minified, __DEV__ = false.
 //                      `sk build` (cli/build-app.ts) packs it into the SKPK payload.
@@ -74,6 +75,8 @@ let configOverride: string | undefined;
 let appRootOverride: string | undefined;
 let aotInputsDir: string | undefined;
 let graphOut: string | undefined;
+/** The `skathi:*` names the target host serves (its `--sk-host-info` "stdModules"); null when no host was asked. */
+let hostStdModules: Set<string> | null = null;
 let minify = true;
 const positional: string[] = [];
 const signingFiles: string[] = [];
@@ -81,6 +84,8 @@ for (let i = 0; i < argv.length; i++) {
   const arg = argv[i]!;
   const flag = arg.split("=", 1)[0];
   if (arg === "--no-minify") minify = false;
+  else if (arg.startsWith("--std-modules="))
+    hostStdModules = new Set(arg.slice("--std-modules=".length).split(",").filter(Boolean));
   else if (arg.startsWith("--exclude-signing-file=")) signingFiles.push(resolve(arg.slice(arg.indexOf("=") + 1)));
   else if (flag === "--config" || flag === "--app-root" || flag === "--aot-inputs" || flag === "--graph") {
     const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : argv[++i];
@@ -125,6 +130,7 @@ function readSkConfig(): Record<string, unknown> {
   }
 }
 const SK_CONFIG = readSkConfig();
+const EDITION = typeof SK_CONFIG.edition === "string" ? SK_CONFIG.edition : "desktop";
 const NATIVE_SVELTE = nativeSvelteRenderer(SK_CONFIG.svelte);
 const signingGuard = signingSourceGuard(signingFiles);
 const checkSource = signingGuard?.checkSource;
@@ -580,7 +586,20 @@ const vuePlugin = {
       contents: `module.exports = require(${J(NATIVE_MODULES_ENTRY.split(sep).join("/"))}).nativeModule(${J(args.path.slice("native:".length))});`,
       loader: "js",
     }));
-    build.onResolve({ filter: /^skathi:/ }, (args: Bun.OnResolveArgs) => ({ path: stdModuleFile(args.path) }));
+    build.onResolve({ filter: /^skathi:/ }, (args: Bun.OnResolveArgs) => {
+      const name = args.path.slice("skathi:".length);
+      const builtIn = STD_MODULES.includes(name);
+      // Without a host to ask, another edition's host may serve any name; a desktop one only Skathi's own.
+      const listed = hostStdModules ? hostStdModules.has(name) : EDITION !== "desktop";
+      if (!builtIn && !listed && EDITION === "desktop") return { path: stdModuleFile(args.path) };
+      if (hostStdModules && !listed && (!builtIn || EDITION !== "desktop"))
+        advise(`the ${EDITION} host this app is built into has no ${args.path}; its calls will fail`);
+      return builtIn ? { path: stdModuleFile(args.path) } : { path: args.path, namespace: "sk-host-std" };
+    });
+    build.onLoad({ filter: /.*/, namespace: "sk-host-std" }, (args: Bun.OnLoadArgs) => ({
+      contents: `module.exports = require(${J(NATIVE_MODULES_ENTRY.split(sep).join("/"))}).hostStdModuleOrStandIn(${J(args.path.slice("skathi:".length))});`,
+      loader: "js",
+    }));
     if (APP_ALIASES.size) {
       const names = [...APP_ALIASES.keys()].map((name) => name.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"));
       build.onResolve({ filter: new RegExp(`^(${names.join("|")})$`) }, (args: Bun.OnResolveArgs) => ({
@@ -887,6 +906,10 @@ async function run(): Promise<void> {
     minify,
     graphOut,
     aotInputs: AOT_INPUTS ?? undefined,
+    hostStdModules: {
+      edition: EDITION,
+      served: EDITION === "desktop" ? [...(hostStdModules ?? [])].filter((name) => !STD_MODULES.includes(name)) : "any",
+    },
     finishScript: asciiBundle,
     finishAot: writeAotInputs,
   });

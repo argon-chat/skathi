@@ -3,6 +3,8 @@
 //
 // The dev host, first hit wins: `--exe` or SK_DEV_HOST; in a checkout, its debug sk-app (`cargo build
 // -p sk-app`); the cached dev host of this version; a download of it from the release (host-fetch.ts).
+// An app of another edition gets that edition's host at each step; in a checkout, only the debug build of
+// its cargo package (host.ts `EDITION_PACKAGES`).
 // An `--exe` built with the skathi crate also writes src/native-modules.d.ts first (types.ts). On macOS
 // the host runs from a dev `.app` (dev-bundle.ts), whose Info.plist carries the app's usage descriptions.
 //
@@ -18,7 +20,7 @@ import { dirname, join } from "node:path";
 import { compileAppEffects, EffectsError, formatProblems, hasAppEffects, writeEffectFiles } from "../effects/compile";
 import { resolveCompiler } from "../effects/redslangc";
 import { requireAppDependencies } from "./app-deps";
-import { loadAppConfig, type AppConfig } from "./config";
+import { DESKTOP, type Edition, loadAppConfig, requireBuildableEdition, type AppConfig } from "./config";
 import { devBundle } from "./dev-bundle";
 import { devEffectsWatch, type EffectsWatch } from "./effects";
 import {
@@ -26,48 +28,76 @@ import {
   checkHost,
   DEV_HOST,
   HostError,
+  hostEdition,
   hostInfo,
+  type HostInfo,
   inspectorContainerPath,
   PKG_DIR,
   REPO_ROOT,
   CLI_VERSION,
+  repoDevBuildCommand,
+  repoEditionExe,
 } from "./host";
 import { fetchHost, type OnBytes } from "./host-fetch";
-import { currentPlatform, hostsFor, repoHostExe } from "./platform";
+import { currentPlatform } from "./platform";
 import { protocolMismatch } from "./protocol";
 import { colorEnabled, paint, progressFor } from "./term";
 import { writeNativeTypes } from "./types";
 
 export async function devHost(
-  options: { exe?: string | undefined; log?: (line: string) => void; onBytes?: OnBytes } = {},
+  options: {
+    exe?: string | undefined;
+    edition?: Edition | undefined;
+    log?: (line: string) => void;
+    onBytes?: OnBytes;
+  } = {},
 ): Promise<string> {
   const log = options.log ?? console.log;
+  const edition = options.edition ?? DESKTOP;
   const named = options.exe ?? process.env.SK_DEV_HOST;
   if (named) {
     if (!existsSync(named)) throw new HostError(`no dev workload at ${named}`);
+    let info: HostInfo | null = null;
     let stale: string | null = null;
+    let failure = "";
     try {
-      stale = protocolMismatch(named, hostInfo(named));
-    } catch {}
+      info = hostInfo(named);
+      stale = protocolMismatch(named, info);
+    } catch (e) {
+      failure = e instanceof Error ? e.message : String(e);
+    }
+    if (!info && edition !== DESKTOP) {
+      throw new HostError(
+        `could not ask ${named} for its edition, and this app is built for ${edition}: ${failure}\n` +
+          `pass a ${edition} dev workload of this Skathi version that answers --sk-host-info`,
+      );
+    }
+    if (info && hostEdition(info) !== edition) {
+      throw new HostError(
+        `${named} is a ${hostEdition(info)} host and the app is built for the ${edition} edition — ` +
+          `pass a ${edition} dev workload, or set "edition": "${hostEdition(info)}" in sk.config.json`,
+      );
+    }
     if (stale) log(`warning: ${stale}; the app will stop at startup if it calls what the host lacks`);
     return named;
   }
-  if (REPO_ROOT) {
-    const debug = repoHostExe(REPO_ROOT, hostsFor(currentPlatform()), "debug");
+  const debug = repoEditionExe(edition, "debug");
+  if (debug) {
     if (existsSync(debug)) {
       const stale = protocolMismatch(debug, hostInfo(debug));
-      if (stale) {
-        throw new HostError(
-          `${stale}: \`${["cargo build -p sk-app", ...hostsFor(currentPlatform()).cargoTarget].join(" ")}\``,
-        );
-      }
+      if (stale) throw new HostError(`${stale}: \`${repoDevBuildCommand(edition)}\``);
       return debug;
     }
+    if (edition !== DESKTOP) {
+      throw new HostError(
+        `no ${edition} dev workload in this checkout: build it with \`${repoDevBuildCommand(edition)}\``,
+      );
+    }
   }
-  const cached = cachedHost(CLI_VERSION, DEV_HOST);
+  const cached = cachedHost(CLI_VERSION, DEV_HOST, currentPlatform(), edition);
   const usable = () => {
     try {
-      return existsSync(cached) && !checkHost(cached, hostInfo(cached), DEV_HOST, false);
+      return existsSync(cached) && !checkHost(cached, hostInfo(cached), DEV_HOST, false, edition);
     } catch {
       return false;
     }
@@ -77,12 +107,10 @@ export async function devHost(
       throw new HostError(
         `no dev workload: ${cached} is missing or unusable and SK_HOST_OFFLINE=1 forbids a download — ` +
           "pass --exe <dev workload>" +
-          (REPO_ROOT
-            ? `, or build one with \`${["cargo build -p sk-app", ...hostsFor(currentPlatform()).cargoTarget].join(" ")}\``
-            : ""),
+          (REPO_ROOT ? `, or build one with \`${repoDevBuildCommand(edition)}\`` : ""),
       );
     }
-    await fetchHost({ variant: DEV_HOST, log, onBytes: options.onBytes });
+    await fetchHost({ variant: DEV_HOST, edition, log, onBytes: options.onBytes });
   }
   return cached;
 }
@@ -120,12 +148,14 @@ export async function dev(
   options: { exe?: string | undefined; shaderCompiler?: string | undefined; color?: boolean | undefined } = {},
 ): Promise<number> {
   const config = loadAppConfig(target);
+  requireBuildableEdition(config.edition);
   requireAppDependencies(config.appRoot, dirname(config.entry), "dev");
   const c = paint(colorEnabled(process.stdout, options.color));
   const progress = progressFor(process.stderr, colorEnabled(process.stderr, options.color));
   progress.step("dev workload");
   const exe = await devHost({
     ...options,
+    edition: config.edition,
     log: (line) => progress.detail(line),
     onBytes: (done, total) => progress.bytes(done, total),
   }).catch((e: unknown) => {

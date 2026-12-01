@@ -51,6 +51,8 @@ export async function buildGraph(options: {
   entry: string;
   appRoot: string;
   configPath: string | null;
+  /** The `skathi:*` modules the target host serves; unknown without a host. */
+  stdModules?: readonly string[] | undefined;
 }): Promise<ModuleGraph> {
   const work = mkdtempSync(join(tmpdir(), "sk-check-"));
   try {
@@ -63,6 +65,7 @@ export async function buildGraph(options: {
         join(work, "app.prod.js"),
         `--app-root=${options.appRoot}`,
         ...(options.configPath ? [`--config=${options.configPath}`] : []),
+        ...(options.stdModules ? [`--std-modules=${options.stdModules.join(",")}`] : []),
         `--graph=${out}`,
       ],
       { cwd: join(options.prodTs, ".."), stdout: "pipe", stderr: "pipe" },

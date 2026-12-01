@@ -288,7 +288,7 @@ function invalidateModule(id: ModuleId): void {
 function defineModule(id: ModuleId, body: string, refs: Reference[], hash: string): void {
   if (definitions.get(id)?.hash === hash) return;
   for (const ref of refs) {
-    if (!ref.spec.startsWith("native:")) continue;
+    if (!ref.spec.startsWith("native:") && !hostServed(ref.spec)) continue;
     let names = nativeNames.get(ref.spec);
     if (!names) nativeNames.set(ref.spec, (names = new Set()));
     for (const name of ref.names)
@@ -332,9 +332,26 @@ function vendor(id: ModuleId): Namespace {
   if (id.startsWith("skathi:")) {
     const exports = stdNs.stdModules[id.slice(7)] ?? nativeNs.hostStdModule(id.slice(7));
     if (exports) return exports;
-    throw new Error("[sk] unknown standard module " + id);
+    const edition = hostEdition();
+    if (edition === "desktop") throw new Error("[sk] unknown standard module " + id);
+    if (!missingStd.has(id)) {
+      missingStd.add(id);
+      console.warn("[sk] the " + edition + " host has no " + id + "; its calls will fail");
+    }
+    return nativeNs.hostStdModuleOrStandIn(id.slice(7));
   }
   return vueExports;
+}
+
+const missingStd = new Set<ModuleId>();
+
+/** A `skathi:` module of the embedder's or a stand-in: like a `native:` one, it exports what is imported. */
+const hostServed = (spec: string) => spec.startsWith("skathi:") && !(spec.slice(7) in stdNs.stdModules);
+
+function hostEdition(): string {
+  const runtime = stdNs.stdModules.runtime?.runtime;
+  const edition = runtime && typeof runtime === "object" && "edition" in runtime ? runtime.edition : undefined;
+  return typeof edition === "string" ? edition : "desktop";
 }
 
 function vendorSource(id: ModuleId): string {

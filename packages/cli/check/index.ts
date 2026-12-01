@@ -39,6 +39,8 @@ export interface CheckOptions {
   deps?: boolean;
   toolVersion: string;
   progress?: Progress | undefined;
+  /** The `skathi:*` modules the host the app is built into serves (`sk build --aot`). */
+  stdModules?: readonly string[] | undefined;
 }
 
 export interface AnalyzeInput {
@@ -114,6 +116,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
       entry: config.entry,
       appRoot: config.appRoot,
       configPath: config.configPath,
+      stdModules: options.stdModules,
     });
   } catch (e) {
     if (!(e instanceof GraphFailure)) throw e;

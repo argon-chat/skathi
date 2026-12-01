@@ -18,7 +18,7 @@ import {
   tailwindProblem,
 } from "../tailwind";
 import { htmlPreludeModule, liftIndexHtml, readPackageJson, type CssPiece } from "../vitecompat";
-import { nativeVitePlugins, sourceFile } from "./plugin";
+import { nativeVitePlugins, sourceFile, type HostStdModules } from "./plugin";
 
 export interface NativeViteBuildOptions {
   appRoot: string;
@@ -32,6 +32,8 @@ export interface NativeViteBuildOptions {
   minify: boolean;
   graphOut?: string | undefined;
   aotInputs?: AotInputs | undefined;
+  /** `skathi:*` names beyond Skathi's own that the host serves; "any" when it may serve any. */
+  hostStdModules?: HostStdModules | undefined;
   finishScript: (code: string) => string;
   signingGuard?: SigningSourceGuard | undefined;
   finishAot?: (code: string, defines: Record<string, string>) => void;
@@ -133,6 +135,7 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
     { appRoot, aliases: options.aliases, nativeSvelte: nativeSvelteRenderer(options.skConfig.svelte) },
     user.plugins,
     options.signingGuard,
+    options.hostStdModules,
   );
   const htmlPath = join(appRoot, "index.html");
   const page = existsSync(htmlPath) ? liftIndexHtml(htmlPath, appRoot, options.signingGuard?.checkSource) : undefined;

@@ -1,7 +1,8 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { cachedHost } from "../cli/host";
 import { cacheRoots, formatInventory, inventory, needed, prune, type CacheRoots } from "../cli/workload-cache";
 import { PIN } from "../effects/redslangc";
 
@@ -123,6 +124,29 @@ describe("prune", () => {
     prune(inventory(roots, "windows"), { current: CURRENT, all: true, roots });
     expect(readdirSync(roots.workloads)).toEqual([]);
   });
+});
+
+test("a desktop host keeps its cache folder; another edition's sits beside it and lists as its own", () => {
+  const saved = process.env.LOCALAPPDATA;
+  try {
+    process.env.LOCALAPPDATA = join(scratch, "editions");
+    const desktop = cachedHost(CURRENT, "dev", "windows");
+    expect(desktop).toBe(join(scratch, "editions", "skathi", "hosts", CURRENT, "dev", "sk-host.exe"));
+    expect(cachedHost(CURRENT, "dev", "windows", "desktop")).toBe(desktop);
+    const iot = cachedHost(CURRENT, "dev", "windows", "iot");
+    expect(dirname(dirname(iot))).toBe(dirname(dirname(desktop)));
+    expect(iot).not.toBe(desktop);
+    file(iot, 400);
+    file(desktop, 300);
+    const listed = inventory(cacheRoots("windows"), "windows").map((e) => [e.edition, e.variant, e.bytes]);
+    expect(listed).toEqual([
+      ["desktop", "dev", 300],
+      ["iot", "dev", 400],
+    ]);
+  } finally {
+    if (saved === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = saved;
+  }
 });
 
 test("the cache lives under LOCALAPPDATA on Windows, beside the native image cache", () => {

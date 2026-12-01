@@ -7,6 +7,8 @@
 // target/x86_64-pc-windows-msvc/release/sk-app.exe, when that is a prod host of this variant and
 // version; 3. the local cache (`sk workload add <exe>`, `sk workload build`, or a download from this
 // version's GitHub release: host-fetch.ts); 4. an error naming them. Paths per OS are in platform.ts.
+// For an app of another edition (sk.config.json "edition"), each step looks for that edition's host: the
+// checkout's is the cargo package of EDITION_PACKAGES, the cache folder carries the edition.
 //
 // A host for another OS cannot be run to ask what it is: only `--workload` / `SK_HOST` names one, its
 // format is sniffed, and what it is comes from a `host.json` beside it or is taken on trust, with a warning.
@@ -33,6 +35,9 @@ import { dirname, join, resolve } from "node:path";
 import type { CompilerInfo } from "../aot/pin";
 import {
   cargoFeatureArgs,
+  DESKTOP,
+  type Edition,
+  EDITIONS,
   ENGINE_FEATURES,
   NO_JIT_VARIANT,
   noJitVariant,
@@ -65,6 +70,23 @@ export const REPO_ROOT: string | null = (() => {
 
 export const REPO_RELEASE_EXE = REPO_ROOT ? repoHostExe(REPO_ROOT, hostsFor(currentPlatform()), "release") : null;
 
+/** The cargo package a checkout builds the host of each edition but desktop from. */
+export const EDITION_PACKAGES: Readonly<Partial<Record<Edition, string>>> = { iot: "sk-iot-host" };
+
+const editionPackage = (edition: Edition): string => EDITION_PACKAGES[edition] ?? "sk-app";
+
+/** The checkout's host of `edition` as cargo builds it for this OS; null outside a checkout. */
+export function repoEditionExe(edition: Edition, profile: "release" | "debug"): string | null {
+  if (!REPO_ROOT) return null;
+  const desktop = repoHostExe(REPO_ROOT, hostsFor(currentPlatform()), profile);
+  if (edition === DESKTOP) return desktop;
+  return join(dirname(desktop), `${editionPackage(edition)}${currentPlatform() === "windows" ? ".exe" : ""}`);
+}
+
+/** The cargo command that builds the checkout's dev host of `edition`. */
+export const repoDevBuildCommand = (edition: Edition): string =>
+  ["cargo build -p", editionPackage(edition), ...hostsFor(currentPlatform()).cargoTarget].join(" ");
+
 export interface HostInfo {
   mode: "prod" | "dev";
   skathi: string;
@@ -76,6 +98,8 @@ export interface HostInfo {
   edition?: string;
   devtools: boolean;
   features: string[];
+  /** Every `skathi:*` module name it serves, its embedder's included; absent on older hosts. */
+  stdModules?: string[];
   jscPin: string;
   payloadFormat: number;
   profile: string;
@@ -159,6 +183,7 @@ export function crossHostInfo(
   exe: string,
   variant: Variant,
   platform: Platform,
+  edition: Edition = DESKTOP,
 ): { info: HostInfo; unverified: string } {
   const problem = formatProblem(exe, platform);
   if (problem) throw new HostError(problem);
@@ -180,8 +205,9 @@ export function crossHostInfo(
     skathi: CLI_VERSION,
     crate: "unknown",
     variant,
+    ...(edition === DESKTOP ? {} : { edition }),
     devtools,
-    features: ["prod", ...(devtools ? [] : ["no-devtools"]), ...ENGINE_FEATURES],
+    features: ["prod", ...(devtools ? [] : ["no-devtools"]), ...(edition === DESKTOP ? ENGINE_FEATURES : [])],
     jscPin: "unknown",
     payloadFormat: 1,
     profile: "unknown",
@@ -189,7 +215,7 @@ export function crossHostInfo(
   return {
     info,
     unverified:
-      `a ${platform} workload cannot be run on ${process.platform} to check it — ${exe} is taken to be a prod ${variant} workload ` +
+      `a ${platform} workload cannot be run on ${process.platform} to check it — ${exe} is taken to be a prod ${variant} ${edition} workload ` +
       `of Skathi ${CLI_VERSION}. Put its \`--sk-host-info\` output in ${sidecar} to have it checked.`,
   };
 }
@@ -218,18 +244,50 @@ export function cacheRoot(platform: Platform = currentPlatform()): string {
   return hostsFor(platform).cacheRoot();
 }
 
-export const cachedHost = (version: string, variant: Variant, platform: Platform = currentPlatform()) =>
-  join(cacheRoot(platform), version, variant, hostsFor(platform).cachedFile);
+/** The cache folder of a host of one version: its variant, after its edition for any edition but desktop (`iot-dev`). */
+export const workloadDir = (variant: Variant, edition: string = DESKTOP): string =>
+  edition === DESKTOP ? variant : `${edition}-${variant}`;
+
+export function parseWorkloadDir(dir: string): { edition: string; variant: Variant } {
+  const edition = EDITIONS.find((e) => e !== DESKTOP && dir.startsWith(`${e}-`));
+  return edition ? { edition, variant: dir.slice(edition.length + 1) } : { edition: DESKTOP, variant: dir };
+}
+
+export const cachedHost = (
+  version: string,
+  variant: Variant,
+  platform: Platform = currentPlatform(),
+  edition: string = DESKTOP,
+) => join(cacheRoot(platform), version, workloadDir(variant, edition), hostsFor(platform).cachedFile);
 
 /** The host `sk dev` runs: every part, built without `prod`, so it reads a dev dist and hot-reloads. Cached and released beside the prod variants under this name. */
 export const DEV_HOST: Variant = "dev";
 
-export function checkHost(exe: string, info: HostInfo, variant: Variant | null, allowMismatch: boolean): string | null {
+export const hostEdition = (info: HostInfo): string => info.edition ?? DESKTOP;
+
+/** `sk workload install` for one variant of `edition`. */
+export const installCommand = (variant: Variant, edition: string = DESKTOP): string =>
+  `sk workload install ${edition === DESKTOP ? "" : `--edition ${edition} `}${variant}`;
+
+function editionMismatch(exe: string, info: HostInfo, edition: string): string | null {
+  const reported = hostEdition(info);
+  return reported === edition
+    ? null
+    : `${exe} is a ${reported} host and the app is built for the ${edition} edition — use a ${edition} workload, ` +
+        `or set "edition": "${reported}" in sk.config.json`;
+}
+
+/** Whether `info` is a host `sk build` (or `sk dev`, for {@link DEV_HOST}) can use for an app of `edition`; the problem when not. */
+export function checkHost(
+  exe: string,
+  info: HostInfo,
+  variant: Variant | null,
+  allowMismatch: boolean,
+  edition: string = DESKTOP,
+): string | null {
   const mismatch = versionMismatch(exe, info, allowMismatch);
-  const edition = info.edition ?? "desktop";
-  if (edition !== "desktop") {
-    return `${exe} is a ${edition} host — sk uses only desktop workloads; install or build a desktop one`;
-  }
+  const wrongEdition = editionMismatch(exe, info, edition);
+  if (wrongEdition) return wrongEdition;
   if (variant === DEV_HOST) {
     return info.mode === "dev"
       ? mismatch
@@ -237,6 +295,8 @@ export function checkHost(exe: string, info: HostInfo, variant: Variant | null, 
   }
   if (info.mode !== "prod") return `${exe} is a ${info.mode} workload — sk build needs one built with --features prod`;
   if (variant && info.variant !== variant) return `${exe} is the ${info.variant} variant, not ${variant}`;
+  // Only desktop's composition is known here; another edition's host is taken at its own report.
+  if (edition !== DESKTOP) return mismatch;
   if (!VARIANTS.includes(info.variant)) {
     return `${exe} is the ${info.variant} variant, which leaves engine parts out — sk build stamps only ${variantList(VARIANTS)} workloads`;
   }
@@ -257,11 +317,11 @@ function versionMismatch(exe: string, info: HostInfo, allowMismatch: boolean): s
   return stale && `${stale} (--allow-workload-mismatch overrides, for maintainers)`;
 }
 
-export function resolveEmbedderHost(path: string, allowMismatch = false): ResolvedHost {
+export function resolveEmbedderHost(path: string, allowMismatch = false, edition: Edition = DESKTOP): ResolvedHost {
   const exe = resolve(path);
   const info = hostInfo(exe);
   if (info.mode !== "prod") throw new HostError(`${exe} must be built with the Skathi prod feature`);
-  const mismatch = versionMismatch(exe, info, allowMismatch);
+  const mismatch = editionMismatch(exe, info, edition) ?? versionMismatch(exe, info, allowMismatch);
   if (mismatch) throw new HostError(mismatch);
   return { exe, info, source: "--workload" };
 }
@@ -305,6 +365,8 @@ export interface ResolveOptions {
   variant: Variant;
   allowMismatch?: boolean | undefined;
   platform?: Platform | undefined;
+  /** The app's edition; desktop when absent. */
+  edition?: Edition | undefined;
   log?: (line: string) => void;
   onBytes?: ((done: number, total: number) => void) | undefined;
 }
@@ -313,6 +375,7 @@ export function resolveHost(options: ResolveOptions): ResolvedHost {
   const log = options.log ?? (() => {});
   const allow = options.allowMismatch ?? false;
   const platform = options.platform ?? currentPlatform();
+  const edition = options.edition ?? DESKTOP;
   const cross = platform !== currentPlatform();
   const explicit = options.host ?? process.env.SK_HOST;
   if (explicit) {
@@ -322,15 +385,15 @@ export function resolveHost(options: ResolveOptions): ResolvedHost {
       if (!existsSync(exe)) throw new HostError(`${exe} does not exist`);
       if (isStamped(exe))
         throw new HostError(`${exe} is a packaged app, not a bare workload (it already carries an app payload)`);
-      const { info, unverified } = crossHostInfo(exe, options.variant, platform);
-      const problem = checkHost(exe, info, options.variant, allow);
+      const { info, unverified } = crossHostInfo(exe, options.variant, platform, edition);
+      const problem = checkHost(exe, info, options.variant, allow, edition);
       if (problem) throw new HostError(problem);
       return { exe, info, source, unverified };
     }
     const format = existsSync(exe) ? formatProblem(exe, platform) : null;
     if (format) throw new HostError(format);
     const info = hostInfo(exe);
-    const problem = checkHost(exe, info, options.variant, allow);
+    const problem = checkHost(exe, info, options.variant, allow, edition);
     if (problem) throw new HostError(problem);
     return { exe, info, source };
   }
@@ -342,48 +405,51 @@ export function resolveHost(options: ResolveOptions): ResolvedHost {
   }
 
   const tried: string[] = [];
-  if (REPO_RELEASE_EXE && existsSync(REPO_RELEASE_EXE)) {
+  const repoExe = repoEditionExe(edition, "release");
+  if (repoExe && existsSync(repoExe)) {
     try {
-      const info = hostInfo(REPO_RELEASE_EXE);
-      const problem = checkHost(REPO_RELEASE_EXE, info, options.variant, allow);
+      const info = hostInfo(repoExe);
+      const problem = checkHost(repoExe, info, options.variant, allow, edition);
       if (!problem) {
-        if (statSync(REPO_RELEASE_EXE).mtimeMs < newestHostSource()) {
+        if (edition === DESKTOP && statSync(repoExe).mtimeMs < newestHostSource()) {
           log(
-            `warning: ${REPO_RELEASE_EXE} is older than the sources it is built from — ` +
+            `warning: ${repoExe} is older than the sources it is built from — ` +
               "`bun packages/cli/cli/sk.ts workload build` rebuilds it",
           );
         }
-        return { exe: REPO_RELEASE_EXE, info, source: "repo" };
+        return { exe: repoExe, info, source: "repo" };
       }
       tried.push(`in-repo: ${problem}`);
     } catch (e) {
       tried.push(`in-repo: ${(e as Error).message}`);
     }
-  } else if (REPO_RELEASE_EXE) {
-    tried.push(`in-repo: ${REPO_RELEASE_EXE} has not been built`);
+  } else if (repoExe) {
+    tried.push(`in-repo: ${repoExe} has not been built`);
   }
 
-  const cached = cachedHost(CLI_VERSION, options.variant);
+  const cached = cachedHost(CLI_VERSION, options.variant, platform, edition);
   if (existsSync(cached)) {
     const info = hostInfo(cached);
-    const problem = checkHost(cached, info, options.variant, allow);
+    const problem = checkHost(cached, info, options.variant, allow, edition);
     if (!problem) return { exe: cached, info, source: "cache" };
     tried.push(`cache: ${problem}`);
   } else {
     tried.push(`cache: ${cached} does not exist`);
   }
 
+  const build: [string, string][] =
+    REPO_ROOT && edition === DESKTOP
+      ? [[`sk workload build ${options.variant}`, "build it from this checkout (cargo)"]]
+      : [];
   const remedies: [string, string][] = [
     [`--workload <${hostsFor(platform).exeFile}>`, "(or SK_HOST=<exe>) a prod workload built from this version"],
-    [`sk workload install ${options.variant}`, `download it from the Skathi ${CLI_VERSION} release`],
+    [installCommand(options.variant, edition), `download it from the Skathi ${CLI_VERSION} release`],
     ["sk workload add <exe>", "import one into the local cache"],
-    ...(REPO_ROOT
-      ? [[`sk workload build ${options.variant}`, "build it from this checkout (cargo)"] as [string, string]]
-      : []),
+    ...build,
   ];
   const width = Math.max(...remedies.map(([how]) => how.length));
   throw new HostError(
-    `no ${options.variant} Skathi ${CLI_VERSION} workload found.\n` +
+    `no ${options.variant} ${edition === DESKTOP ? "" : `${edition} `}Skathi ${CLI_VERSION} workload found.\n` +
       tried.map((t) => `  - ${t}`).join("\n") +
       "\nSupply one of:\n" +
       remedies.map(([how, what]) => `  ${how.padEnd(width)}  ${what}\n`).join(""),
@@ -393,9 +459,10 @@ export function resolveHost(options: ResolveOptions): ResolvedHost {
 export function addHost(exe: string, log: (line: string) => void = () => {}): { path: string; info: HostInfo } {
   const src = resolve(exe);
   const info = hostInfo(src);
-  const problem = checkHost(src, info, null, true);
+  const edition = hostEdition(info);
+  const problem = checkHost(src, info, null, true, edition);
   if (problem) throw new HostError(problem);
-  const dest = cachedHost(info.skathi, info.variant);
+  const dest = cachedHost(info.skathi, info.variant, currentPlatform(), edition);
   mkdirSync(dirname(dest), { recursive: true });
   const tmp = `${dest}.partial`;
   copyFileSync(src, tmp);
@@ -412,7 +479,7 @@ export function addHost(exe: string, log: (line: string) => void = () => {}): { 
     if (from && to && existsSync(from)) copyFileSync(from, to);
   }
   writeFileSync(join(dirname(dest), "host.json"), JSON.stringify(info, null, 2) + "\n");
-  log(`cached ${info.variant} workload ${info.skathi} (${info.profile}) → ${dest}`);
+  log(`cached ${workloadDir(info.variant, edition)} workload ${info.skathi} (${info.profile}) → ${dest}`);
   return { path: dest, info };
 }
 

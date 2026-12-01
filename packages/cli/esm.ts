@@ -123,6 +123,7 @@ export function appModuleError(id: string, format: string | undefined): string |
     format !== "cjs" ||
     id.includes("\0") ||
     id.startsWith("sk-native:native:") ||
+    id.startsWith("sk-host-std:skathi:") ||
     /(?:^|[/\\])node_modules[/\\]/.test(id)
   )
     return null;
