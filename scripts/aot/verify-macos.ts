@@ -35,7 +35,7 @@ const hosts = resolve(values.hosts);
 const dir = resolve(values.out);
 mkdirSync(dir, { recursive: true });
 const scratch = mkdtempSync(join(dir, "macos-aot-"));
-const entries = JSON.parse(readFileSync(join(hosts, "hosts-macos-arm64.json"), "utf8")) as HostManifestEntry[];
+const entries = JSON.parse(readFileSync(join(hosts, "hosts-macos-arm64-desktop.json"), "utf8")) as HostManifestEntry[];
 const [compiler] = JSON.parse(readFileSync(join(hosts, "aot-macos-arm64.json"), "utf8")) as AotCompilerEntry[];
 assert(compiler?.platform === "macos" && compiler.arch === "arm64");
 

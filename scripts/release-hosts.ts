@@ -1,9 +1,10 @@
 // The hosts a skathi release carries (.github/workflows/release.yml; read by packages/cli/cli/host-fetch.ts).
 //
-//   bun scripts/release-hosts.ts --out <dir> [--variant <name>]... [--native-inspector <build.json>] [--no-jit <dir>]
-//     on each OS: cargo-build each variant (default: every published one and the dev host), gzip it into <dir>
-//     and describe it in <dir>/hosts-<platform>-<arch>.json. The prod hosts link only the root ICU locale;
-//     the full ICU data they leave out goes beside them, gzipped, for `sk build` to ship as icu.skpk. With --native-inspector (the
+//   bun scripts/release-hosts.ts --out <dir> [--edition <name>] [--variant <name>]... [--native-inspector <build.json>]
+//       [--no-jit <dir>]
+//     on each OS: cargo-build each variant of the edition (default: desktop; every published variant and the dev host),
+//     gzip it into <dir> and describe it in <dir>/hosts-<platform>-<arch>-<edition>.json. The prod hosts link only the
+//     root ICU locale; the full ICU data they leave out goes beside them, gzipped, for `sk build` to ship as icu.skpk. With --native-inspector (the
 //     build.json of scripts/aot/prepare-inspector.ts), every host carries the native AOT loader (an app
 //     built with --aot runs from its image), every host with devtools runs the inspector's native image
 //     from its companion library, and the sk-aot that compiled it is published beside them
@@ -24,7 +25,15 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { NO_JIT_DEVTOOLS_VARIANT, NO_JIT_VARIANT, noJitVariant, platformVariants } from "../packages/cli/cli/config";
+import {
+  DESKTOP,
+  EDITIONS,
+  isEdition,
+  NO_JIT_DEVTOOLS_VARIANT,
+  NO_JIT_VARIANT,
+  noJitVariant,
+  platformVariants,
+} from "../packages/cli/cli/config";
 import { inventoryPath, REMOVED, TRIMMABLE, type Inventory } from "./aot/no-jit";
 import { writeInspectorContainer } from "./aot/inspector-container";
 import { compilerInfo, compilerMismatch } from "../packages/cli/aot/native";
@@ -61,6 +70,7 @@ const PUBLISHED = ["packages/runtime", "packages/cli", "packages/test", "package
 const { values } = parseArgs({
   options: {
     out: { type: "string" },
+    edition: { type: "string" },
     merge: { type: "string" },
     variant: { type: "string", multiple: true },
     "native-inspector": { type: "string" },
@@ -109,6 +119,13 @@ if (values.merge) {
   for (const { file } of [...hosts, ...beside, ...aot]) {
     if (!existsSync(join(dir, file))) throw new Error(`${file} is listed but missing from ${dir}`);
   }
+  // Two jobs may write an asset of one name; the download keeps one of them.
+  const besideDigests = new Map<string, string>();
+  for (const { file, sha256: digest } of beside) {
+    const actual = besideDigests.get(file) ?? sha256(Bun.gunzipSync(new Uint8Array(readFileSync(join(dir, file)))));
+    besideDigests.set(file, actual);
+    if (actual !== digest) throw new Error(`${file} differs between the hosts that list it`);
+  }
   const manifest = groupManifest(CLI_VERSION, hosts, aot);
   writeFileSync(join(dir, MANIFEST_NAME), JSON.stringify(manifest, null, 2) + "\n");
   for (const n of [...parts, ...aotParts]) rmSync(join(dir, n));
@@ -124,6 +141,16 @@ if (!values.out) {
 
 const out = resolve(values.out);
 mkdirSync(out, { recursive: true });
+const edition = values.edition ?? DESKTOP;
+if (!isEdition(edition)) throw new Error(`--edition: ${edition} is not an edition — ${EDITIONS.join(", ")}`);
+if (
+  edition !== DESKTOP &&
+  (values["native-inspector"] || values["no-jit"] || values.variant?.some((v) => noJitVariant(v)))
+) {
+  throw new Error(
+    `the ${edition} hosts are built without the native AOT loader: drop --native-inspector, --no-jit and the aot-nojit variants`,
+  );
+}
 const platform = currentPlatform();
 const arch = process.arch;
 // The receipt prepare-inspector.ts writes. Its paths go to every build, so redjs and the devtools
@@ -270,6 +297,7 @@ for (const variant of variants) {
       ...(map ? { SK_HOST_LINK_MAP: map } : {}),
     },
     features: inspector ? (devtools ? ["native-aot", "native-inspector"] : ["native-aot"]) : [],
+    edition,
   });
   const info = hostInfo(exe);
   const counterpart = variant === NO_JIT_DEVTOOLS_VARIANT ? "standard" : "no-devtools";
@@ -279,7 +307,7 @@ for (const variant of variants) {
       variant,
       checkLink(variant, exe, map, false, !!inspector, noJitVariant(variant) ? exportsOf.get(counterpart) : undefined),
     );
-  const problem = checkHost(exe, info, variant, false);
+  const problem = checkHost(exe, info, variant, false, edition);
   if (problem) throw new Error(problem);
   if (aotCompiler) {
     const mismatch = info.aot ? compilerMismatch(aotCompiler.info, info.aot) : "the host has no native AOT loader";
@@ -292,10 +320,7 @@ for (const variant of variants) {
   const icu = icuDataPath({ exe, info });
   if (icu) {
     if (!existsSync(icu)) throw new Error(`${exe} links only the root ICU locale, but cargo left no ${icu} beside it`);
-    const data = new Uint8Array(readFileSync(icu));
-    const icuFile = icuAssetName(platform, arch);
-    if (!existsSync(join(out, icuFile))) writeFileSync(join(out, icuFile), Bun.gzipSync(data, { level: 9 }));
-    entry.icu = { file: icuFile, sha256: sha256(data), size: data.length };
+    entry.icu = besideAsset(icuAssetName(platform, arch), new Uint8Array(readFileSync(icu)));
   }
   if (info.aot) {
     const template = new Uint8Array(readFileSync(imageTemplatePath({ exe })));
@@ -314,7 +339,7 @@ for (const variant of variants) {
   entries.push(entry);
   console.log(`[release] ${file}: ${(bytes.length / 1048576).toFixed(1)} MB, cargo ${(ms / 1000).toFixed(0)} s`);
 }
-writeFileSync(join(out, `hosts-${platform}-${arch}.json`), JSON.stringify(entries, null, 2) + "\n");
+writeFileSync(join(out, `hosts-${platform}-${arch}-${edition}.json`), JSON.stringify(entries, null, 2) + "\n");
 if (aotCompiler) {
   const bytes = new Uint8Array(readFileSync(aotCompiler.path));
   const file = aotCompilerAssetName(platform, arch);

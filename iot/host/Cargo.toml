@@ -1,0 +1,20 @@
+[package]
+name = "sk-iot-host"
+description = "The Skathi host of the iot edition: Linux and Wayland, without the desktop services"
+version.workspace = true
+edition.workspace = true
+license = "BUSL-1.1"
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[features]
+prod = ["sk-app/prod"]
+no-devtools = ["sk-app/no-devtools"]
+icu-root = ["sk-app/icu-root"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+sk-app = { path = "../../crates/sk-app", default-features = false, features = [
+    "audio", "storages", "clipboard", "indexeddb", "lottie", "video", "ffi", "process", "fs", "serial", "hid", "usb",
+    "types",
+] }

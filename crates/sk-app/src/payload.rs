@@ -705,7 +705,7 @@ pub const FEATURES: &[(&str, bool)] = &[
 
 /// This host's variant: `aot-nojit` or `aot-nojit-devtools` without the JIT, `standard` when nothing optional was left out,
 /// else what was, as `no-<part>` joined by `+` in [`OPTIONAL`]'s order. `sk build` keys its host
-/// cache by it, and asks for one by it.
+/// cache by it, and asks for one by it. Another edition has its own parts: only devtools counts.
 pub fn host_variant() -> String {
     if cfg!(feature = "no-jit") {
         return if cfg!(sk_devtools) {
@@ -715,9 +715,10 @@ pub fn host_variant() -> String {
         }
         .to_string();
     }
+    let desktop = crate::embed::edition() == "desktop";
     let off: Vec<String> = OPTIONAL
         .iter()
-        .filter(|(_, on)| !on)
+        .filter(|(name, on)| !on && (desktop || *name == "devtools"))
         .map(|(name, _)| format!("no-{name}"))
         .collect();
     if off.is_empty() {
@@ -748,9 +749,7 @@ pub fn host_info_json() -> String {
             features.push(Json::s(name));
         }
     }
-    let std_modules = crate::stdlib::MODULES
-        .iter()
-        .copied()
+    let std_modules = crate::stdlib::carried()
         .chain(crate::embed::std_modules().iter().map(String::as_str))
         .map(Json::s)
         .collect();

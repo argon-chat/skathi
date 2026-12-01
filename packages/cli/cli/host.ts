@@ -41,6 +41,7 @@ import {
   ENGINE_FEATURES,
   NO_JIT_VARIANT,
   noJitVariant,
+  requireBuildableEdition,
   variantList,
   VARIANTS,
   type Variant,
@@ -265,6 +266,10 @@ export const DEV_HOST: Variant = "dev";
 
 export const hostEdition = (info: HostInfo): string => info.edition ?? DESKTOP;
 
+/** `sk workload build` for one variant of `edition`, in a checkout. */
+export const buildCommand = (variant: Variant, edition: string = DESKTOP): string =>
+  `sk workload build ${edition === DESKTOP ? "" : `--edition ${edition} `}${variant}`;
+
 /** `sk workload install` for one variant of `edition`. */
 export const installCommand = (variant: Variant, edition: string = DESKTOP): string =>
   `sk workload install ${edition === DESKTOP ? "" : `--edition ${edition} `}${variant}`;
@@ -438,8 +443,8 @@ export function resolveHost(options: ResolveOptions): ResolvedHost {
   }
 
   const build: [string, string][] =
-    REPO_ROOT && edition === DESKTOP
-      ? [[`sk workload build ${options.variant}`, "build it from this checkout (cargo)"]]
+    REPO_ROOT && checkoutBuilds(edition)
+      ? [[buildCommand(options.variant, edition), "build it from this checkout (cargo)"]]
       : [];
   const remedies: [string, string][] = [
     [`--workload <${hostsFor(platform).exeFile}>`, "(or SK_HOST=<exe>) a prod workload built from this version"],
@@ -492,8 +497,8 @@ function cargo(): string {
   throw new HostError("cargo is not on PATH — building a workload needs the Rust toolchain (sk build does not)");
 }
 
-/** The cargo command line for `variant`, plus `extra` features (`native-inspector` for a release host). */
-export function hostCargoArgs(variant: Variant, extra: string[] = []): string[] {
+/** The cargo command line for `variant` of `edition`, plus `extra` features (`native-inspector` for a release host). */
+export function hostCargoArgs(variant: Variant, extra: string[] = [], edition: Edition = DESKTOP): string[] {
   const args = variant === DEV_HOST ? [] : cargoFeatureArgs(variant);
   const at = args.indexOf("--features");
   if (extra.length) {
@@ -503,12 +508,24 @@ export function hostCargoArgs(variant: Variant, extra: string[] = []): string[] 
   const platform = currentPlatform();
   // rust-lld ships with rustc; sk-app/build.rs gives it /OPT:SAFEICF, which link.exe lacks (~5 MB).
   const linker = platform === "windows" ? ["--config", 'target.x86_64-pc-windows-msvc.linker="rust-lld"'] : [];
-  return ["build", "--release", "-p", "sk-app", ...hostsFor(platform).cargoTarget, ...linker, ...args];
+  return ["build", "--release", "-p", editionPackage(edition), ...hostsFor(platform).cargoTarget, ...linker, ...args];
 }
 
 export interface CargoExtras {
   features?: string[];
   env?: Record<string, string>;
+  edition?: Edition;
+}
+
+/** A checkout builds the host of every edition but desktop on Linux only, where that host runs. */
+const checkoutBuilds = (edition: Edition): boolean => edition === DESKTOP || currentPlatform() === "linux";
+
+/** Throws unless this checkout can build the host of `edition`. */
+export function requireCheckoutBuild(edition: Edition): void {
+  requireBuildableEdition(edition);
+  if (!checkoutBuilds(edition)) {
+    throw new HostError(`the ${edition} host runs on Linux only: build it on Linux x64 or arm64`);
+  }
 }
 
 /** MAINTAINERS ONLY, in a checkout: cargo-builds the bare host for `variant` into the checkout's target/; returns its path. */
@@ -522,7 +539,9 @@ export function cargoBuildHost(
       "sk workload build runs from a Skathi checkout; elsewhere, use sk workload install or sk workload add <exe>",
     );
   }
-  const args = hostCargoArgs(variant, extras.features);
+  const edition = extras.edition ?? DESKTOP;
+  requireCheckoutBuild(edition);
+  const args = hostCargoArgs(variant, extras.features, edition);
   log(`cargo ${args.join(" ")}`);
   const t0 = performance.now();
   const r = spawnSync(cargo(), args, {
@@ -555,15 +574,16 @@ export function cargoBuildHost(
     });
     if (t.status !== 0) throw new HostError(`cargo ${template.join(" ")} failed (exit ${t.status})`);
   }
-  return { exe: REPO_RELEASE_EXE, ms: Math.round(performance.now() - t0) };
+  return { exe: repoEditionExe(edition, "release") ?? REPO_RELEASE_EXE, ms: Math.round(performance.now() - t0) };
 }
 
-/** MAINTAINERS ONLY, in a checkout: builds the bare host for `variant` and imports it into the cache. */
+/** MAINTAINERS ONLY, in a checkout: builds the bare host for `variant` of `edition` and imports it into the cache. */
 export function buildHost(
   variant: Variant,
   log: (line: string) => void = console.log,
+  edition: Edition = DESKTOP,
 ): { path: string; info: HostInfo; ms: number } {
-  const { exe, ms } = cargoBuildHost(variant, log);
+  const { exe, ms } = cargoBuildHost(variant, log, { edition });
   const added = addHost(exe, log);
   if (added.info.variant !== variant) {
     throw new HostError(`built the ${variant} variant but the exe reports ${added.info.variant}`);

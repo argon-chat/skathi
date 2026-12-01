@@ -136,6 +136,8 @@ struct Config {
 static CONFIG: OnceLock<Config> = OnceLock::new();
 static EDITION: OnceLock<String> = OnceLock::new();
 static STD_MODULES: OnceLock<Vec<String>> = OnceLock::new();
+/// The modules of a host exe started by [`Builder::run_host_exe`].
+static EXE_MODULES: OnceLock<(Vec<Module>, Option<module::Executor>)> = OnceLock::new();
 
 /// The names `runtime.edition` is typed with in `skathi:runtime`.
 const EDITIONS: &[&str] = &["desktop", "iot", "mobile"];
@@ -856,7 +858,27 @@ impl Builder {
         Ok(())
     }
 
-    fn answer_host_query(&self) {
+    /// Runs this process as the Skathi host exe itself, as sk-app's own `main` does: its command
+    /// line, single instance, the app's sk.config.json permissions, F12 and the exit code. Only the
+    /// builder's edition and modules apply. Returns only for a startup error or a host query.
+    pub fn run_host_exe(mut self) -> Result<(), Error> {
+        if let Some(problem) = self.module_problem() {
+            return Err(Error::Module(problem));
+        }
+        self.publish_identity();
+        let types_query = std::env::args_os()
+            .nth(1)
+            .is_some_and(|a| a == HOST_TYPES_FLAG);
+        if types_query && !self.modules.is_empty() && !crate::payload::embedded_present() {
+            print!("{}", host_types(&self.modules).map_err(Error::Module)?);
+            return Ok(());
+        }
+        let _ = EXE_MODULES.set((std::mem::take(&mut self.modules), self.executor.take()));
+        crate::run_standalone_exe();
+        Ok(())
+    }
+
+    fn publish_identity(&self) {
         if let Some(edition) = self
             .edition
             .as_ref()
@@ -870,6 +892,10 @@ impl Builder {
                 .filter_map(|m| m.name.strip_prefix("skathi:").map(str::to_owned))
                 .collect(),
         );
+    }
+
+    fn answer_host_query(&self) {
+        self.publish_identity();
         let Some(arg) = std::env::args_os().nth(1) else {
             return;
         };
@@ -1539,9 +1565,15 @@ host_fn!(fn sk_host_functions(_g, _args) {
     JsRuntime::with(|rt| rt.ctx().string(&json)).0
 });
 
-/// Embedded only: in the exe `__sk_host_*` do not exist and `appHost.available` is `false`.
+/// The native modules, embedded or from [`Builder::run_host_exe`]; `__sk_host_*` only when embedded, so in the
+/// exe `appHost.available` is `false`.
 pub(crate) fn install(rt: &JsRuntime) {
     if !active() {
+        if let Some((modules, executor)) = EXE_MODULES.get() {
+            if let Err(e) = module::install(rt.ctx(), modules, executor.clone()) {
+                eprintln!("[embed] the native modules could not be installed: {e}");
+            }
+        }
         return;
     }
     rt.register(
