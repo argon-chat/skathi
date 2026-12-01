@@ -660,6 +660,16 @@ mod win {
             } else {
                 super::MOVE_END
             }),
+            WM_NCDESTROY => {
+                // SAFETY: removes this subclass from the window being destroyed.
+                let _ = unsafe {
+                    windows::Win32::UI::Shell::RemoveWindowSubclass(
+                        hwnd,
+                        Some(size_move_proc),
+                        SIZE_MOVE_SUBCLASS,
+                    )
+                };
+            }
             _ => {}
         }
         // SAFETY: forwards the message unchanged down the subclass chain.

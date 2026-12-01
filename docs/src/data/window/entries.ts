@@ -3531,7 +3531,7 @@ function grab(e: PointerEvent) {
       },
     ],
     edgeCases: [
-      "Whether the matching `mouseup` reaches the app is not verified; `moveend` on `appWindow` fires when the move is over.",
+      "The `mouseup` that ends the drag may not reach the page; listen for `moveend` on `appWindow`, which fires when the move is over.",
     ],
     related: ["app-region", "start-resize-dragging", "event-moveend"],
   },
