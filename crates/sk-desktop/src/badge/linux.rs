@@ -23,9 +23,11 @@ pub fn set_progress(_owner: Option<isize>, app_id: Option<&str>, progress: Progr
         return false;
     };
     // A publisher that could not reach the session bus has gone; the next update starts another.
-    let update = match slot.as_ref().map(|tx| tx.send(update)) {
-        Some(Ok(())) => return true,
-        Some(Err(failed)) => failed.0,
+    let update = match slot.as_ref() {
+        Some(tx) => match tx.send(update) {
+            Ok(()) => return true,
+            Err(failed) => failed.0,
+        },
         None => update,
     };
     let (tx, rx) = channel();
