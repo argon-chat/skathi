@@ -81,6 +81,13 @@ describe("<input type=file> (HTML)", () => {
     expect(calls(rt, "pickForInput")).toEqual([]);
   });
 
+  test("an activation the host grants for a user action outside the page lets click() open the picker", () => {
+    const { rt, input } = fileWorld();
+    (rt.global as unknown as { __SK_ACTIVATION__: { grant(): void } }).__SK_ACTIVATION__.grant();
+    input.click();
+    expect(calls(rt, "pickForInput").length).toBe(1);
+  });
+
   test("a host click is a user's press even when no mousedown came first (nobody listened for one)", () => {
     // The host forwards only what is listened for; the input arms click, not mousedown.
     const { rt, input, host } = fileWorld();

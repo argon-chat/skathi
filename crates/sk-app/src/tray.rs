@@ -65,6 +65,7 @@ fn deliver(context: &Context, epoch: &AtomicU64, generation: u64, id: usize) {
     // A callback may replace the model, releasing every old root, while it runs.
     let mut root = Roots::new(context);
     root.keep(callback);
+    crate::js::grant_user_activation(context);
     if let Err(error) = context.call(callback, Value::undefined(), &[]) {
         let message = match error {
             crate::js::Error::Exception(value) => context.error_info(value).0,
@@ -506,7 +507,7 @@ mod tests {
                 let dispatcher = JsDispatcher::install(context);
                 let epoch = Arc::new(AtomicU64::new(12));
                 let mut decoder = Decoder::new(context, dispatcher, epoch.clone(), 12, None);
-                let value = context.eval("globalThis.__trayCount = 0; ({tooltip:'Test',onClick:()=>__trayCount++,menu:[false,{label:'Muted',checked:true,onSelect:()=>__trayCount+=2},{label:'More',submenu:[{role:'quit'}]}]})").unwrap();
+                let value = context.eval("globalThis.__trayCount = 0; globalThis.__trayActive = 0; globalThis.__SK_ACTIVATION__ = { grant: () => { __trayActive = 1; } }; ({tooltip:'Test',onClick:()=>__trayCount+=__trayActive,menu:[false,{label:'Muted',checked:true,onSelect:()=>__trayCount+=2*__trayActive},{label:'More',submenu:[{role:'quit'}]}]})").unwrap();
                 let options = decoder.options(value).unwrap();
                 assert_eq!(options.menu.len(), 2);
                 assert!(matches!(
@@ -533,6 +534,7 @@ mod tests {
                 );
                 cleanup(context, false);
                 STATE.with(|state| assert!(state.borrow().callbacks.is_empty()));
+                context.eval("delete globalThis.__SK_ACTIVATION__").unwrap();
             })
         });
     }

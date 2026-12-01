@@ -411,8 +411,8 @@ declare var __SK_FS__:
     }
   | undefined;
 
-/** Transient user activation, read by sk-desktop's pickers and permission requests. */
-declare var __SK_ACTIVATION__: { isActive(): boolean; consume(): void } | undefined;
+/** Transient user activation, read by sk-desktop's pickers and permission requests; `grant` is for host callbacks of a user action. */
+declare var __SK_ACTIVATION__: { isActive(): boolean; consume(): void; grant(): void } | undefined;
 
 /** Every SFC's `<style>` block, collected at module-eval time and joined into the first stylesheet by `mount()`. */
 declare var __SK_CSS__: string[] | undefined;

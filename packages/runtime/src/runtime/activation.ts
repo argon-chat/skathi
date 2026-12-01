@@ -4,7 +4,7 @@ import type { AppDesktopError } from "../appapi";
 import { CONTENT_SCHEMES, SCHEME_RE, adviseScheme } from "./links";
 
 // Transient activation: a keydown or mousedown the host delivered in the last five seconds
-// (Chromium's lifespan). `el.click()` and `dispatchEvent` never activate; neither do Escape or a
+// (Chromium's lifespan), or a host callback of a user action (`grant`). `el.click()` and `dispatchEvent` never activate; neither do Escape or a
 // lone modifier.
 const ACTIVATION_MS = 5000;
 let activationAt = -Infinity;
@@ -21,6 +21,7 @@ export function noteActivation(name: string, key: string | undefined): void {
 export const activation = {
   isActive: () => nowMs() - activationAt <= ACTIVATION_MS,
   consume: () => void (activationAt = -Infinity),
+  grant: () => noteActivation("grant", undefined),
 };
 
 if (typeof navigator !== "undefined" && navigator && vacant(navigator, "userActivation")) {

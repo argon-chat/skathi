@@ -185,6 +185,7 @@ pub(super) unsafe fn on_launch(g: *mut c_void, p: &Json) {
             return;
         }
         let url = p["url"].as_str().map(str::to_string);
+        let source = p["source"].as_str().unwrap_or("second-instance");
         let ev = events::new_trusted_event(g, "launch");
         define(g, ev, "argv", strings(g, &p["argv"]), 1);
         define(
@@ -202,13 +203,10 @@ pub(super) unsafe fn on_launch(g: *mut c_void, p: &Json) {
             1,
         );
         define(g, ev, "paths", strings(g, &p["paths"]), 1);
-        define(
-            g,
-            ev,
-            "source",
-            js_string(g, p["source"].as_str().unwrap_or("second-instance")),
-            1,
-        );
+        define(g, ev, "source", js_string(g, source), 1);
+        if source == "second-instance" {
+            sk_runtime::host::grant_user_activation(g);
+        }
         events::dispatch(g, obj, ev);
         enqueue(g, url, p["handles"].clone());
     }
@@ -349,7 +347,7 @@ mod tests {
     #[test]
     fn launches_queue_until_a_consumer_and_fire_the_event() {
         let out = super::super::testing::run(
-            "globalThis.log = []; const r = [typeof __SK_LAUNCH__.argv.length, Object.isFrozen(__SK_LAUNCH__.paths), __SK_LAUNCH__.singleInstance, \
+            "globalThis.log = []; globalThis.__SK_ACTIVATION__ = { grant: () => log.push('grant') }; const r = [typeof __SK_LAUNCH__.argv.length, Object.isFrozen(__SK_LAUNCH__.paths), __SK_LAUNCH__.singleInstance, \
              launchQueue instanceof LaunchQueue]; \
              try { new LaunchParams(); } catch (e) { r.push(e instanceof TypeError); } \
              try { launchQueue.setConsumer(1); } catch (e) { r.push(e instanceof TypeError); } \
@@ -371,11 +369,11 @@ mod tests {
                     &json!({ "argv": [], "cwd": "", "url": null, "paths": [] }),
                 );
                 rt.ctx()
-                    .eval("log.join('|')")
+                    .eval("delete globalThis.__SK_ACTIVATION__; log.join('|')")
                     .and_then(|v| rt.ctx().to_rust_string(v))
                     .unwrap()
             })
         });
-        assert_eq!(log, "own:null:0:true|event:x://y:open-url:app x://y|own:x://y:0:true|event:null:second-instance:|next:null");
+        assert_eq!(log, "own:null:0:true|event:x://y:open-url:app x://y|own:x://y:0:true|grant|event:null:second-instance:|next:null");
     }
 }
