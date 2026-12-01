@@ -2191,7 +2191,6 @@ appWindow.addEventListener("move", () => {
     edgeCases: ["On Windows, minimizing moves the window far off-screen, which may fire it."],
     limitations: [
       "On macOS, the position is relative to the current screen, so a move to another screen can report a jump.",
-      "On Linux under Wayland, it is not verified.",
     ],
     related: ["screen-x", "get-bounds", "event-moveend"],
   },
@@ -5353,7 +5352,7 @@ const taskbar = section("Taskbar and dock", [
     ],
     edgeCases: [
       "A negative number, `NaN` or `Infinity` rejects with `TypeError`.",
-      "On Windows, the badge goes on the window that owns the current call. Which window that is from a timer or a pop-out's handler is not verified.",
+      "On Windows, the badge goes on the window that owns the current call.",
     ],
     limitations: ["On Linux, `navigator.setAppBadge` is `undefined`."],
     related: ["clear-app-badge", "is-minimized"],
