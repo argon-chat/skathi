@@ -90,14 +90,16 @@ fn center(window: &Window) {
     if aw <= 0.0 {
         return;
     }
-    let origin = point(px(al + (aw - ow) / 2.0), px(at + (ah - oh) / 2.0));
+    let (gx, gy) = s.origin;
+    let origin = point(px(al + (aw - ow) / 2.0 - gx), px(at + (ah - oh) / 2.0 - gy));
     if !window.vn_set_frame(Some(origin), None) {
         advise(NO_POSITION);
     }
 }
 
-/// CSS px are gpui's logical px. The size is clamped to the work area; the position is not, so a
-/// window can move to another display (the platform keeps it reachable).
+/// CSS px are gpui's logical px, the position global as `getBounds()` reports it. The size is
+/// clamped to the work area; the position is not, so a window can move to another display (the
+/// platform keeps it reachable).
 pub(super) fn set_bounds(
     window: &mut Window,
     x: Option<f32>,
@@ -132,7 +134,7 @@ pub(super) fn set_bounds(
             Some(y) => y,
             None => oy,
         };
-        point(px(nx), px(ny))
+        point(px(nx - s.origin.0), px(ny - s.origin.1))
     });
     if content {
         if let Some(sz) = new_size {

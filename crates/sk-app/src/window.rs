@@ -969,6 +969,22 @@ pub fn forget_window(key: sk_tree::WinKey) {
     OS_DARK_SEEN.with(|m| m.borrow_mut().remove(&key));
 }
 
+/// What to add to gpui's window bounds for global coordinates (y down from the primary display's
+/// top-left corner): on macOS gpui's are relative to the screen the window is on.
+pub(crate) fn screen_origin(window: &Window) -> (f32, f32) {
+    #[cfg(target_os = "macos")]
+    {
+        let handle = <Window as HasWindowHandle>::window_handle(window)
+            .ok()
+            .map(|h| h.as_raw());
+        if let Some((x, y)) = crate::popout_mac::screen_origin(crate::popout_mac::view_of(handle)) {
+            return (x as f32, y as f32);
+        }
+    }
+    let _ = window;
+    (0.0, 0.0)
+}
+
 /// The native window a file dialog is owned by: the HWND, or on macOS the `NSWindow`.
 pub fn dialog_parent(window: &Window) -> Option<isize> {
     #[cfg(target_os = "macos")]
@@ -1036,6 +1052,8 @@ pub struct Snapshot {
     pub cloaked: bool,
     pub occluded: bool,
     pub screen: (f32, f32, f32, f32, f32, f32),
+    /// [`screen_origin`] when this was read: global minus gpui's coordinates.
+    pub origin: (f32, f32),
     pub displays: usize,
     pub title: String,
     pub backdrop: Backdrop,
@@ -1073,6 +1091,7 @@ impl Default for Snapshot {
             cloaked: false,
             occluded: false,
             screen: (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            origin: (0.0, 0.0),
             displays: 1,
             title: String::new(),
             backdrop: Backdrop::Mica,
@@ -1506,12 +1525,16 @@ pub fn snapshot(window: &Window, cx: &gpui::App) -> Snapshot {
     } = display_part(window, cx);
     let scale = window.scale_factor();
     let fullscreen = window.is_fullscreen();
+    let origin = screen_origin(window);
+    let mut screen = screen;
+    screen.4 += origin.0;
+    screen.5 += origin.1;
     // `GetWindowRect` is physical px; everything else here is CSS px.
     let outer = win::window_rect()
         .map(|(x, y, w, h)| (x / scale, y / scale, w / scale, h / scale))
         .unwrap_or((
-            f32::from(bounds.origin.x),
-            f32::from(bounds.origin.y),
+            f32::from(bounds.origin.x) + origin.0,
+            f32::from(bounds.origin.y) + origin.1,
             f32::from(bounds.size.width),
             f32::from(bounds.size.height),
         ));
@@ -1530,8 +1553,8 @@ pub fn snapshot(window: &Window, cx: &gpui::App) -> Snapshot {
         content_inset: inset,
         outer,
         content: (
-            f32::from(bounds.origin.x),
-            f32::from(bounds.origin.y),
+            f32::from(bounds.origin.x) + origin.0,
+            f32::from(bounds.origin.y) + origin.1,
             f32::from(bounds.size.width),
             f32::from(bounds.size.height),
         ),
@@ -1544,6 +1567,7 @@ pub fn snapshot(window: &Window, cx: &gpui::App) -> Snapshot {
         cloaked: win::is_cloaked(),
         occluded: occluded(),
         screen,
+        origin,
         displays,
         title: live.title,
         backdrop: live.backdrop,

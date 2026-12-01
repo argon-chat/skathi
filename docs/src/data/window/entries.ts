@@ -89,7 +89,7 @@ const IMPORT = 'import { appWindow } from "skathi:app";';
 const WAYLAND_NO_POSITION =
   "On Linux under Wayland, the compositor places the window: a position is ignored with an advisory, and a size still applies.";
 const MAC_LINUX_SAME_AS_CONTENT =
-  "On macOS and Linux, it equals the content bounds. On macOS, `x` and `y` are relative to the screen the window is on, and the frame includes the title bar.";
+  "On macOS and Linux, it equals the content bounds. On macOS, the frame includes the title bar.";
 
 const mainWindow = section("Main window", [
   {
@@ -809,7 +809,7 @@ export function windowInfo() {
       },
     ],
     limitations: [
-      "On macOS, it is the whole window frame, title bar included, with `x` and `y` relative to the screen the window is on.",
+      "On macOS, it is the whole window frame, title bar included.",
       "On Linux under Wayland, the position is not reported reliably.",
     ],
     related: ["get-bounds", "set-content-bounds", "inner-width"],
@@ -835,7 +835,7 @@ export function windowInfo() {
       "The window is neither raised nor activated.",
       "The size is kept at 1 px or more and within the work area.",
       "On Windows, the position is clamped into the work area of the monitor the new rectangle lands on, so the window can move to another monitor but not behind the taskbar.",
-      "On macOS and Linux, the position is not clamped. On macOS, `x` and `y` are relative to the screen the window is on, as `getBounds()` reports them.",
+      "On macOS and Linux, the position is not clamped.",
       "An animated change lays out the content at each intermediate size. Use animate: true for 180 ms with ease-in-out, or provide duration in milliseconds and easing. Move and resize events reflect actual changes during the glide and at its final rectangle. A new bounds request replaces the running glide.",
     ],
     examples: [
@@ -1232,7 +1232,7 @@ function openInspector() {
       },
     ],
     limitations: [
-      "On macOS, the position is relative to the screen the window is on, and it is the content bounds.",
+      "On macOS, it is the content bounds.",
       "On Linux under Wayland, the position is not reported reliably.",
     ],
     related: ["get-bounds", "move-to", "event-move"],
@@ -1573,7 +1573,7 @@ interface ScreenDetailed extends Screen {
 }`,
     returns: "A promise for the `ScreenDetails`, the same object on every call.",
     notes: [
-      "Every rectangle is in the coordinates of `appWindow.getBounds()` and `setBounds()`, so a display's `left`/`top` and `availLeft`/`availTop` place a window on it directly. On Windows that is physical pixels divided by the main window's scale; on macOS points from the top-left corner of the display the main window is on, so the other displays' positions change when the window moves to another one.",
+      "Every rectangle is in the coordinates of `appWindow.getBounds()` and `setBounds()`, so a display's `left`/`top` and `availLeft`/`availTop` place a window on it directly. As in a browser, `0, 0` is the top-left corner of the primary display and y grows downward; a display left of or above it has negative `left` or `top`. On Windows the values are physical pixels divided by the main window's scale; on macOS they are points.",
       "`currentScreen` is the display the main window is on. `devicePixelRatio` is each display's own scale.",
       "`screenschange` fires when a display is connected or removed, `currentscreenchange` when the main window moves to another display or that display changes, and a `ScreenDetailed`'s `change` when its own values do: a new resolution, scale or work area.",
       "`label` is the monitor's name (Windows: its EDID name, as in Display settings; macOS: `NSScreen.localizedName`). `isInternal` is `true` for a laptop's built-in panel.",
@@ -1587,14 +1587,13 @@ interface ScreenDetailed extends Screen {
 
 export async function restore(saved: { x: number; y: number; width: number; height: number }): Promise<void> {
   const { screens } = await window.getScreenDetails();
-  const fits = screens.some(
-    (s) =>
-      saved.x >= s.availLeft &&
-      saved.y >= s.availTop &&
-      saved.x + saved.width <= s.availLeft + s.availWidth &&
-      saved.y + saved.height <= s.availTop + s.availHeight,
+  // The middle of the title bar: Windows counts invisible resize borders into the frame.
+  const x = saved.x + saved.width / 2;
+  const y = saved.y + 16;
+  const onScreen = screens.some(
+    (s) => x >= s.availLeft && x < s.availLeft + s.availWidth && y >= s.availTop && y < s.availTop + s.availHeight,
   );
-  if (fits) appWindow.setBounds(saved);
+  appWindow.setBounds(onScreen ? saved : { width: saved.width, height: saved.height });
 }`,
       },
     ],
@@ -2189,9 +2188,6 @@ appWindow.addEventListener("move", () => {
       },
     ],
     edgeCases: ["On Windows, minimizing moves the window far off-screen, which may fire it."],
-    limitations: [
-      "On macOS, the position is relative to the current screen, so a move to another screen can report a jump.",
-    ],
     related: ["screen-x", "get-bounds", "event-moveend"],
   },
   {
