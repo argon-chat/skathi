@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use zbus::Variant;
 
@@ -11,7 +11,7 @@ use super::Progress;
 
 type Update = (String, Option<f64>);
 
-static SENDER: OnceLock<Mutex<Option<Sender<Update>>>> = OnceLock::new();
+static SENDER: Mutex<Option<Sender<Update>>> = Mutex::new(None);
 
 /// `app_id` is the desktop entry's id (`com.example.Notes` for `com.example.Notes.desktop`).
 pub fn set_progress(_owner: Option<isize>, app_id: Option<&str>, progress: Progress) -> bool {
@@ -19,17 +19,26 @@ pub fn set_progress(_owner: Option<isize>, app_id: Option<&str>, progress: Progr
         return false;
     };
     let update = (format!("application://{id}.desktop"), progress.fraction());
-    let slot = SENDER.get_or_init(|| {
-        let (tx, rx) = channel();
-        let started = std::thread::Builder::new()
-            .name("sk-launcher-entry".into())
-            .spawn(move || async_io::block_on(publish(rx)));
-        Mutex::new(started.ok().map(|_| tx))
-    });
-    let Ok(sender) = slot.lock() else {
+    let Ok(mut slot) = SENDER.lock() else {
         return false;
     };
-    sender.as_ref().is_some_and(|tx| tx.send(update).is_ok())
+    // A publisher that could not reach the session bus has gone; the next update starts another.
+    let update = match slot.as_ref().map(|tx| tx.send(update)) {
+        Some(Ok(())) => return true,
+        Some(Err(failed)) => failed.0,
+        None => update,
+    };
+    let (tx, rx) = channel();
+    let started = std::thread::Builder::new()
+        .name("sk-launcher-entry".into())
+        .spawn(move || async_io::block_on(publish(rx)));
+    if started.is_err() {
+        *slot = None;
+        return false;
+    }
+    let sent = tx.send(update).is_ok();
+    *slot = Some(tx);
+    sent
 }
 
 /// One session-bus connection for the life of the process: a dock drops the entry when its sender leaves the bus.
