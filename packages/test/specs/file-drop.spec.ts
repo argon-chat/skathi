@@ -130,6 +130,20 @@ test("Svelte receives drops in the correct native window", async () => {
     const wins = (await svelte.send("windows")).windows as { id: number; title: string }[];
     const child = wins.find((w) => w.title === "File drop");
     expect(child).toBeDefined();
+    // Only the pop-out root listens for moves. Press a non-draggable child so the runtime
+    // does not arm a document-wide mousemove listener for HTML drag and drop.
+    await svelte.eval(`(() => {
+      const root = document.querySelector(".sk-window-root");
+      root.addEventListener("mousemove", e => {
+        if (e.target === root && e.buttons === 1 && e.clientX === -10) root.classList.add("held-outside");
+      });
+    })()`);
+    const down = await svelte.send("mouse", { kind: "down", selector: "#svelte-child" });
+    const outside = { window: child!.id, x: -10, y: Number(down.y) };
+    await svelte.send("mouse", { ...outside, kind: "move", held: true });
+    await expectLocator(svelte.locator(".sk-window-root")).toHaveClass("held-outside");
+    await svelte.send("mouse", { ...outside, kind: "up" });
+
     expect(
       (await svelte.send("drag-files", { kind: "drop", window: child!.id, selector: "#svelte-child", paths: [file] }))
         .dropEffect,

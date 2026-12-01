@@ -151,7 +151,7 @@ if (process.platform !== "win32") {
     );
 
     test(
-      "foreign capture cancels a held press, while a same-thread hand-off preserves the click",
+      "foreign capture cancels a held press before the next mouse event, while a same-thread hand-off preserves the click",
       async () => {
         await app.eval(`(() => {
           const source = document.querySelector("#main-text");
@@ -182,8 +182,10 @@ if (process.platform !== "win32") {
         try {
           send(0x0201, 1n, at); // WM_LBUTTONDOWN
           send(0x0215, 0n, desktop); // WM_CAPTURECHANGED
-          send(0x0200, 0n, moved); // WM_MOUSEMOVE
           expect(await take()).toEqual(["mousedown", "pointercancel"]);
+
+          send(0x0200, 0n, moved); // WM_MOUSEMOVE
+          expect(await take()).toEqual([]);
 
           send(0x0201, 1n, at);
           send(0x0215, 0n, hud);

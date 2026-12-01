@@ -244,8 +244,8 @@ pub(crate) fn capture_listeners(window: &mut Window) {
                 return None;
             }
             tree::read_tree(|t| {
-                (t.node(t.root)?.listeners & (1 << tree::EV_MOUSEMOVE) != 0)
-                    .then(|| window_root(t, window))
+                let root = window_root(t, window);
+                crate::render::path_listens(t, root, tree::EV_MOUSEMOVE).then_some(root)
             })
         }) else {
             return;
