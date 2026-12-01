@@ -18,6 +18,7 @@ async function result(which: "probe" | "adapter"): Promise<unknown> {
   for (const end = Date.now() + 20_000; raw === "null" && Date.now() < end; await Bun.sleep(50)) {
     raw = String(await app.eval("String(__SK_TEST_EDITIONS__.result)"));
   }
+  if (raw === "null") throw new Error(`the ${which} did not settle in 20 s`);
   const got = JSON.parse(raw) as { value?: unknown; failed?: string };
   expect(got.failed).toBeUndefined();
   return got.value;
@@ -61,8 +62,10 @@ test.if(EDITION === "iot")(
 test.if(EDITION === "iot")(
   "a click on <input type=file> opens no dialog, scripted or not",
   async () => {
+    const clicks = (await app.eval("__SK_TEST_EDITIONS__.fileClicks")) as number;
     await app.locator("#file").click({ real: true });
     await Bun.sleep(500);
+    expect(await app.eval("__SK_TEST_EDITIONS__.fileClicks")).toBe(clicks + 1);
     expect(await app.dialogs()).toEqual([]);
   },
   T,

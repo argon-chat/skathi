@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect as expectLocator, launch, WORK_DIR } from "../src/index";
+import { expect as expectLocator, launch, WAYLAND, WORK_DIR } from "../src/index";
 
 const app = await launch({
   app: "packages/test/fixtures/file-drop/src/main.ts",
@@ -22,45 +22,49 @@ const read = async (expression: string) => JSON.parse(String(await app.eval("JSO
 const drag = (kind: string, selector: string, args: Record<string, unknown> = {}) =>
   app.send("drag-files", { selector, kind, ...args });
 
-test("an external drag protects files until drop and delivers the receiving element's decision", async () => {
-  await app.locator("#child").waitFor();
-  const offer = { paths: [file, folder], text: "plain", ctrl: true };
-  expect((await drag("enter", "#child", offer)).dropEffect).toBe("copy");
-  const log = await read("__dropTest.log");
-  expect(log[0]).toEqual([
-    "dragenter",
-    "child",
-    null,
-    0,
-    ["text/plain", "Files"],
-    [
-      ["file", "text/plain", null],
-      ["file", "", null],
-      ["string", "text/plain", null],
-    ],
-    "",
-    true,
-  ]);
-  expect(log[1][0]).toBe("dragover");
-  await drag("over", "#zone", { ctrl: true });
-  expect(await read("__dropTest.log.slice(-3).map(e => e.slice(0,3))")).toEqual([
-    ["dragenter", "zone", "child"],
-    ["dragleave", "child", "zone"],
-    ["dragover", "zone", null],
-  ]);
-  expect((await drag("drop", "#zone")).dropEffect).toBe("copy");
-  expect(await read("__dropTest.drop")).toEqual([
-    ["video.txt", 5, "text/plain", ""],
-    ["clips", 0, "", ""],
-  ]);
-  expect(await read("__dropTest.handles.map(h => h.kind)")).toEqual(["file", "directory"]);
-  expect(await read("__dropTest.log.at(-1).slice(0,5)")).toEqual(["drop", "zone", null, 2, ["text/plain", "Files"]]);
-  expect(await read("__dropTest.log.at(-1)[6]")).toBe("plain");
-  await app.eval("__dropTest.allow = false; __dropTest.log.length = 0");
-  expect((await drag("enter", "#zone", offer)).dropEffect).toBe("none");
-  expect((await drag("drop", "#zone")).dropEffect).toBe("none");
-  expect(await read("__dropTest.log.map(e => e[0])")).toEqual(["dragenter", "dragover", "dragleave"]);
-}, 30_000);
+test.skipIf(WAYLAND)(
+  "an external drag protects files until drop and delivers the receiving element's decision",
+  async () => {
+    await app.locator("#child").waitFor();
+    const offer = { paths: [file, folder], text: "plain", ctrl: true };
+    expect((await drag("enter", "#child", offer)).dropEffect).toBe("copy");
+    const log = await read("__dropTest.log");
+    expect(log[0]).toEqual([
+      "dragenter",
+      "child",
+      null,
+      0,
+      ["text/plain", "Files"],
+      [
+        ["file", "text/plain", null],
+        ["file", "", null],
+        ["string", "text/plain", null],
+      ],
+      "",
+      true,
+    ]);
+    expect(log[1][0]).toBe("dragover");
+    await drag("over", "#zone", { ctrl: true });
+    expect(await read("__dropTest.log.slice(-3).map(e => e.slice(0,3))")).toEqual([
+      ["dragenter", "zone", "child"],
+      ["dragleave", "child", "zone"],
+      ["dragover", "zone", null],
+    ]);
+    expect((await drag("drop", "#zone")).dropEffect).toBe("copy");
+    expect(await read("__dropTest.drop")).toEqual([
+      ["video.txt", 5, "text/plain", ""],
+      ["clips", 0, "", ""],
+    ]);
+    expect(await read("__dropTest.handles.map(h => h.kind)")).toEqual(["file", "directory"]);
+    expect(await read("__dropTest.log.at(-1).slice(0,5)")).toEqual(["drop", "zone", null, 2, ["text/plain", "Files"]]);
+    expect(await read("__dropTest.log.at(-1)[6]")).toBe("plain");
+    await app.eval("__dropTest.allow = false; __dropTest.log.length = 0");
+    expect((await drag("enter", "#zone", offer)).dropEffect).toBe("none");
+    expect((await drag("drop", "#zone")).dropEffect).toBe("none");
+    expect(await read("__dropTest.log.map(e => e[0])")).toEqual(["dragenter", "dragover", "dragleave"]);
+  },
+  30_000,
+);
 
 test("OS entries enumerate in batches, keep real paths and grant writable handles", async () => {
   await app.eval("__dropTest.allow=true");

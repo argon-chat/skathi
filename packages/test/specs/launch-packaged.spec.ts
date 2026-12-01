@@ -4,7 +4,7 @@ import { afterAll, describe, expect as bunExpect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, launch, packagedExe, REPO, WINDOWS, WORK_DIR } from "../src/index";
+import { EDITION, expect, launch, packagedExe, REPO, type SkApp, WINDOWS, WORK_DIR } from "../src/index";
 import { readPayload } from "../../cli/cli/payload";
 import { KIND, NAMES } from "../../cli/cli/skpk";
 
@@ -53,18 +53,25 @@ mkdirSync(scratch, { recursive: true });
 const doc = join(scratch, "y.txt");
 writeFileSync(doc, "a document the second launch names\n");
 
-const p = await packagedExe({ app: appDir, label: "launch-packaged" });
-const app = await launch({
-  app: "launch-packaged",
-  exe: p.exe,
-  packaged: p.name,
-  label: "launch-packaged",
-  env: { SK_SINGLE_INSTANCE: "1" },
-});
+const DESKTOP = EDITION === "desktop";
+let p!: Awaited<ReturnType<typeof packagedExe>>;
+let app!: SkApp;
+if (DESKTOP) {
+  p = await packagedExe({ app: appDir, label: "launch-packaged" });
+  app = await launch({
+    app: "launch-packaged",
+    exe: p.exe,
+    packaged: p.name,
+    label: "launch-packaged",
+    env: { SK_SINGLE_INSTANCE: "1" },
+  });
+}
 
 afterAll(() => {
-  app.close();
-  spawnSync(p.exe, ["--sk-unregister-protocols"], { cwd: REPO, stdio: "ignore", timeout: 15_000 });
+  if (DESKTOP) {
+    app.close();
+    spawnSync(p.exe, ["--sk-unregister-protocols"], { cwd: REPO, stdio: "ignore", timeout: 15_000 });
+  }
   spawnSync("reg", ["delete", keyOf(scheme), "/f"], { stdio: "ignore" });
   rmSync(scratch, { recursive: true, force: true });
   rmSync(appDir, { recursive: true, force: true });
@@ -93,7 +100,7 @@ async function untilEvents(n: number, ms = 5_000): Promise<Record_> {
   }
 }
 
-describe("the packaged exe", () => {
+describe.skipIf(!DESKTOP)("the packaged exe", () => {
   test(
     "carries the launch keys in its payload and holds the lock",
     async () => {
@@ -135,7 +142,7 @@ describe("the packaged exe", () => {
   );
 });
 
-describe("a second launch of the packaged exe", () => {
+describe.skipIf(!DESKTOP)("a second launch of the packaged exe", () => {
   test(
     "forwards its argv, cwd and paths to the running one and exits 0",
     async () => {
@@ -172,7 +179,7 @@ describe("a second launch of the packaged exe", () => {
   );
 });
 
-describe("uninstalling", () => {
+describe.skipIf(!DESKTOP)("uninstalling", () => {
   test.skipIf(!WINDOWS)(
     "--sk-unregister-protocols removes the exe's keys and exits without a window",
     async () => {

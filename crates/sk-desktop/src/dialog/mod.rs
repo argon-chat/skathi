@@ -588,6 +588,11 @@ pub fn scripted_mode() -> bool {
         })
 }
 
+/// Scripting stands in for the OS dialog, not for the feature: without it every native dialog fails.
+pub fn scripted_native() -> bool {
+    cfg!(feature = "dialogs") && scripted_mode()
+}
+
 pub const ALREADY_ACTIVE: &str = "File picker already active.";
 
 /// A picker is refused if its owner already has a dialog open; a download waits for it.
@@ -651,8 +656,7 @@ fn start_owned(
                 crate::settle(token, Ok(cancelled()));
                 return;
             }
-            // Scripting stands in for the OS dialog, not for the feature: without it every pick fails.
-            let picked = if cfg!(feature = "dialogs") && scripted_mode() {
+            let picked = if scripted_native() {
                 scripted::pick(&native, key, label, &cancel)
             } else {
                 imp::pick(&native, hwnd, &cancel)
@@ -883,7 +887,9 @@ pub fn known_folder(k: Known) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use crate::fs::tests::Scratch;
+    #[cfg(feature = "dialogs")]
     use crate::tests::{token_of, wait_for_settles};
+    #[cfg(feature = "dialogs")]
     use std::sync::atomic::AtomicU64;
 
     fn toks(s: &[&str]) -> Vec<String> {
@@ -1054,8 +1060,10 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "dialogs")]
     static KEY: AtomicU64 = AtomicU64::new(1 << 40);
 
+    #[cfg(feature = "dialogs")]
     fn owner() -> Option<Owner> {
         Some(Owner {
             key: KEY.fetch_add(1, Ordering::Relaxed),
@@ -1063,6 +1071,7 @@ mod tests {
         })
     }
 
+    #[cfg(feature = "dialogs")]
     fn pending_of(window: u64) -> u64 {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
@@ -1082,12 +1091,14 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "dialogs")]
     fn open(owner: Option<Owner>, req: &str, prev: Vec<PathBuf>) -> Result<u32, Fail> {
         let (n, then) = parse(req, prev).unwrap();
         start_owned(owner, n, then, "picker")
     }
 
     #[test]
+    #[cfg(feature = "dialogs")]
     fn a_scripted_open_answers_cancels_and_refuses_a_second_dialog() {
         let s = Scratch::new("dialog-open");
         let (a, b) = (s.0.join("a.txt"), s.0.join("b.txt"));
@@ -1137,6 +1148,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "dialogs")]
     fn a_closing_owner_cancels_its_dialog_and_refuses_new_ones() {
         let o = owner();
         let key = o.unwrap().key;
@@ -1159,6 +1171,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "dialogs")]
     fn a_folder_pick_walks_without_following_links_and_names_relative_paths() {
         let s = Scratch::new("dialog-walk");
         let root = s.0.join("proj");
@@ -1187,6 +1200,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "dialogs")]
     fn a_save_pick_truncates_and_a_download_writes_through_a_swap() {
         let s = Scratch::new("dialog-save");
         let target = s.0.join("out.txt");
@@ -1258,6 +1272,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "dialogs")]
     fn download(o: Option<Owner>, name: &str, bytes: &[u8]) -> Result<u32, Fail> {
         let n = Native {
             kind: Kind::Save,
@@ -1278,6 +1293,7 @@ mod tests {
         )
     }
 
+    #[cfg(feature = "dialogs")]
     fn pending_count(window: u64) -> usize {
         scripted::list()
             .as_array()
@@ -1288,6 +1304,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "dialogs")]
     fn a_download_waits_for_the_open_dialog_instead_of_being_refused() {
         let s = Scratch::new("dialog-queue");
         let o = owner();

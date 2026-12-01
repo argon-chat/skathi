@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, sep } from "node:path";
 import {
   bareHost,
+  EDITION,
   fileContains,
   killTree,
   launch,
@@ -29,6 +30,7 @@ const CLI = join(REPO, "packages", "cli", "cli", "sk.ts");
 const OUT = join(WORK_DIR, "packaged", `spec-${process.pid}`);
 const MARKER = "Skathi devtools";
 const PROBE_KEY = `sk-package-spec-${process.pid}`;
+const DESKTOP = EDITION === "desktop";
 
 let standardHost = "";
 let noDevtoolsHost = "";
@@ -107,12 +109,13 @@ async function evalAsync(app: SkApp, js: string, slot: string): Promise<any> {
 }
 
 beforeAll(async () => {
+  if (!DESKTOP) return;
   mkdirSync(OUT, { recursive: true });
   standardHost = await bareHost("standard", console.log);
   noDevtoolsHost = await bareHost("no-devtools", console.log);
 }, HOST_T);
 
-describe("sk build", () => {
+describe.skipIf(!DESKTOP)("sk build", () => {
   test(
     "hello and shadcn each become one exe with no Rust toolchain on the machine",
     () => {
@@ -151,7 +154,7 @@ describe("sk build", () => {
   );
 });
 
-describe("a packaged hello", () => {
+describe.skipIf(!DESKTOP)("a packaged hello", () => {
   let app: SkApp;
   let exe = "";
 
@@ -259,7 +262,7 @@ describe("a packaged hello", () => {
   );
 });
 
-describe("two packaged apps side by side", () => {
+describe.skipIf(!DESKTOP)("two packaged apps side by side", () => {
   test(
     "hello and shadcn run at once with separate storage",
     async () => {
@@ -305,7 +308,7 @@ describe("two packaged apps side by side", () => {
   );
 });
 
-describe("re-stamping", () => {
+describe.skipIf(!DESKTOP)("re-stamping", () => {
   // Re-stamping rewrites a PE's resources.
   test.skipIf(!WINDOWS)(
     "a stamped exe takes a new payload and keeps its icon and version info",
@@ -345,7 +348,7 @@ describe("re-stamping", () => {
   );
 });
 
-describe("the no-devtools host", () => {
+describe.skipIf(!DESKTOP)("the no-devtools host", () => {
   test(
     "publishes no handshake, listens on no port, and does not contain the inspector",
     async () => {

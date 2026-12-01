@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_EXE, launch, SCREENSHOTS } from "../src/index";
+import { EDITION_EXE, launch, SCREENSHOTS } from "../src/index";
 
 const T = 40_000;
 
@@ -92,7 +92,7 @@ describe("the inspector is embedded in the executable", () => {
 
       // The repo's own exe rather than the staged copy `launch` made: this host is started by hand,
       // so nothing needs to be able to delete it mid-run.
-      const child = spawn(DEFAULT_EXE, ["--devtools", "--target", app.slotDir], {
+      const child = spawn(EDITION_EXE, ["--devtools", "--target", app.slotDir], {
         env: { ...process.env, SK_DIST: slot, SK_WINDOW: "700x520", SK_DEVTOOLS_RAISE: "off" },
         stdio: "ignore",
         detached: false,

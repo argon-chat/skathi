@@ -9,7 +9,7 @@
 import { afterAll, describe, expect as bunExpect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { bareHost, expect, launch, refuseStaleBareHost, REPO, WORK_DIR, type SkApp } from "../src/index";
+import { bareHost, EDITION, expect, launch, refuseStaleBareHost, REPO, WORK_DIR, type SkApp } from "../src/index";
 import { readPayload } from "../../cli/cli/payload";
 import { KIND, NAMES } from "../../cli/cli/skpk";
 import { hostInfo } from "../../cli/cli/host";
@@ -20,6 +20,7 @@ const BUILD_T = 20 * 60_000;
 
 async function setup(): Promise<{ host: string } | { skip: string }> {
   if (process.platform !== "win32" || process.arch !== "x64") return { skip: "AOT builds are Windows x64 only" };
+  if (EDITION !== "desktop") return { skip: "it packages a desktop app" };
   await refuseStaleBareHost("standard");
   const host = await bareHost("standard").catch((e: Error) => e.message);
   if (!host.endsWith(".exe")) return { skip: `no standard host: ${host}` };

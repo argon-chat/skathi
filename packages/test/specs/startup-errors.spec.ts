@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { launch, packagedExe, REPO, WORK_DIR } from "../src/index";
+import { EDITION, launch, packagedExe, REPO, WORK_DIR } from "../src/index";
 import { ensureBuild, resolveEntry } from "../src/dist";
 
 const FIXTURE = join(REPO, "packages", "test", "fixtures", "entry-throws");
@@ -30,7 +30,7 @@ describe("an app whose entry throws", () => {
     expect(ms).toBeLessThan(FAST);
   }, 60_000);
 
-  test(
+  test.skipIf(EDITION !== "desktop")(
     "packaged, exits with code 1 and leaves the error in its log",
     async () => {
       const p = await packagedExe({ app: FIXTURE, label: "entry-throws" });

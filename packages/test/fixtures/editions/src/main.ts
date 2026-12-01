@@ -65,17 +65,22 @@ async function adapter() {
   return (await navigator.gpu.requestAdapter()) === null ? null : "adapter";
 }
 
-Object.assign(globalThis, {
-  __SK_TEST_EDITIONS__: {
-    edition: runtime.edition,
-    result: null as string | null,
-    start(which: "probe" | "adapter") {
-      void (which === "probe" ? probe() : adapter()).then(
-        (value) => (this.result = JSON.stringify({ value })),
-        (error: unknown) => (this.result = JSON.stringify({ failed: String(error) })),
-      );
-    },
+const state = {
+  edition: runtime.edition,
+  result: null as string | null,
+  fileClicks: 0,
+  start(which: "probe" | "adapter") {
+    void (which === "probe" ? probe() : adapter()).then(
+      (value) => (state.result = JSON.stringify({ value })),
+      (error: unknown) => (state.result = JSON.stringify({ failed: String(error) })),
+    );
   },
-});
+};
+Object.assign(globalThis, { __SK_TEST_EDITIONS__: state });
 
-createApp({ render: () => [h("div", { id: "ready" }, "editions"), h("input", { id: "file", type: "file" })] }).mount();
+createApp({
+  render: () => [
+    h("div", { id: "ready" }, "editions"),
+    h("input", { id: "file", type: "file", onClick: () => state.fileClicks++ }),
+  ],
+}).mount();

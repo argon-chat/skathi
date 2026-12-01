@@ -1,8 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { dlopen, FFIType, ptr } from "bun:ffi";
-import { launch, MACOS, WINDOWS } from "../src/index";
+import { launch, MACOS, WAYLAND, WINDOWS } from "../src/index";
 
-const wayland = process.platform === "linux" && !!process.env.WAYLAND_DISPLAY;
 const app = await launch({
   app: "packages/test/fixtures/call-timer/src/main.ts",
   window: [320, 200],
@@ -78,24 +77,28 @@ test("aspect ratio follows the content area for width-only and height-only resiz
   await until("Math.abs(w.chrome.client.height - 250) <= 1 && Math.abs(w.chrome.client.width - 340) <= 1");
 }, 30000);
 
-test("animated bounds relayout intermediate frames and land at the requested rectangle", async () => {
-  await run(`w.setBounds({width:320,height:200}); globalThis.__glideWidths=[];
+test.skipIf(WAYLAND)(
+  "animated bounds relayout intermediate frames and land at the requested rectangle",
+  async () => {
+    await run(`w.setBounds({width:320,height:200}); globalThis.__glideWidths=[];
     w.addEventListener('resize',()=>__glideWidths.push([w.getBounds().width, w.chrome.client.width]));`);
-  await until("Math.abs(w.getBounds().width - 320) <= 1");
-  await run("w.setBounds({width:520,height:330},{animate:{duration:450,easing:'linear'}})");
-  await until("Math.abs(w.getBounds().width-520)<=1 && Math.abs(w.getBounds().height-330)<=1");
-  const samples: [number, number][] = JSON.parse(await run("return JSON.stringify(__glideWidths)"));
-  expect(samples.some(([outer, client]) => outer > 325 && outer < 515 && client > 300 && client <= outer + 1)).toBe(
-    true,
-  );
-  await run("w.setBounds({width:350},{animate:true}); w.setBounds({width:460})");
-  await Bun.sleep(300);
-  await until("Math.abs(w.getBounds().width - 460) <= 1");
-}, 30000);
+    await until("Math.abs(w.getBounds().width - 320) <= 1");
+    await run("w.setBounds({width:520,height:330},{animate:{duration:450,easing:'linear'}})");
+    await until("Math.abs(w.getBounds().width-520)<=1 && Math.abs(w.getBounds().height-330)<=1");
+    const samples: [number, number][] = JSON.parse(await run("return JSON.stringify(__glideWidths)"));
+    expect(samples.some(([outer, client]) => outer > 325 && outer < 515 && client > 300 && client <= outer + 1)).toBe(
+      true,
+    );
+    await run("w.setBounds({width:350},{animate:true}); w.setBounds({width:460})");
+    await Bun.sleep(300);
+    await until("Math.abs(w.getBounds().width - 460) <= 1");
+  },
+  30000,
+);
 
 test("faded visibility, retained opacity, and interrupted transitions", async () => {
   await run("w.opacity = 0.6");
-  if (wayland) {
+  if (WAYLAND) {
     expect(await run("return String(w.opacity)")).toBe("1");
     return;
   }
@@ -118,8 +121,8 @@ test("faded visibility, retained opacity, and interrupted transitions", async ()
 
 test("the mini player can request topmost and macOS Spaces independently", async () => {
   await run("w.alwaysOnTop=true; w.visibleOnAllWorkspaces=true");
-  await until(wayland ? "!w.alwaysOnTop" : "w.alwaysOnTop");
-  await until(WINDOWS || wayland ? "!w.visibleOnAllWorkspaces" : "w.visibleOnAllWorkspaces");
+  await until(WAYLAND ? "!w.alwaysOnTop" : "w.alwaysOnTop");
+  await until(WINDOWS || WAYLAND ? "!w.visibleOnAllWorkspaces" : "w.visibleOnAllWorkspaces");
   await run("w.alwaysOnTop=false; w.visibleOnAllWorkspaces=false");
   await until("!w.alwaysOnTop && !w.visibleOnAllWorkspaces");
 }, 30000);

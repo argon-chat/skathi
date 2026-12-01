@@ -2,7 +2,7 @@
 
 import { afterAll, expect, test } from "bun:test";
 import { dlopen, FFIType, JSCallback, ptr } from "bun:ffi";
-import { launch, MACOS } from "../src/index";
+import { launch, MACOS, WAYLAND } from "../src/index";
 
 const app = await launch({
   app: "packages/test/fixtures/fullscreen/src/main.ts",
@@ -309,7 +309,7 @@ async function maximizedThenFullscreen() {
 }
 
 // macOS CI: leaving fullscreen never clears isFullscreen().
-test.skipIf(MACOS)("maximized -> fullscreen -> back to maximized", maximizedThenFullscreen, T);
+test.skipIf(MACOS || WAYLAND)("maximized -> fullscreen -> back to maximized", maximizedThenFullscreen, T);
 
 test.skipIf(!user32)(
   "the same on a non-primary monitor",

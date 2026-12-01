@@ -386,27 +386,38 @@ jobs:
           echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
           echo "WAYLAND_DISPLAY=$socket" >> "$GITHUB_ENV"
       - name: Specs on the iot host
+        id: iot_specs
         working-directory: packages/test
         env:
           SK_TEST_EDITION: iot
         run: bun test specs --timeout 30000
-      - if: success() || failure()
+      - if: ${{ !cancelled() && steps.iot_specs.outcome != 'skipped' }}
         name: The desktop host finds no WebGPU adapter on this GPU
         working-directory: packages/test
         env:
           SK_TEST_GPU_BELOW_CORE: "1"
         run: bun test specs/editions.spec.ts --timeout 30000
       # A software GL fallback would pass the specs too: every host must have drawn through the Vulkan 1.1 device.
-      - if: success() || failure()
+      - if: ${{ !cancelled() && steps.iot_specs.outcome != 'skipped' }}
         name: The hosts drew through Vulkan
         working-directory: packages/test/.sk-test/logs
         run: |
-          grep -h 'Selected GPU' ./*.log | sed 's/.*Selected GPU/Selected GPU/' | sort | uniq -c
-          grep -qh 'Selected GPU' ./*.log || { echo "::error::no host logged its GPU"; exit 1; }
-          if grep -h 'Selected GPU' ./*.log | grep -v '(Vulkan)'; then
-            echo "::error::a host drew through something else than Vulkan"
-            exit 1
-          fi
+          shopt -s nullglob
+          logs=(./*.log)
+          [ ${#logs[@]} -gt 0 ] || { echo "::error::no host logs"; exit 1; }
+          grep -h 'Selected GPU' "${logs[@]}" | sed 's/.*Selected GPU/Selected GPU/' | sort | uniq -c || true
+          bad=0
+          for log in "${logs[@]}"; do
+            if ! grep -q 'Selected GPU.*(Vulkan)' "$log"; then
+              echo "::error::$log: the host logged no Vulkan GPU"
+              bad=1
+            fi
+            if grep 'Selected GPU' "$log" | grep -v '(Vulkan)'; then
+              echo "::error::$log: the host drew through something else than Vulkan"
+              bad=1
+            fi
+          done
+          exit $bad
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

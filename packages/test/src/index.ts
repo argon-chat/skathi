@@ -15,6 +15,7 @@ export {
   REPO,
   DEFAULT_EXE,
   EDITION,
+  EDITION_EXE,
   EXE_SUFFIX,
   needs,
   TARGET,
@@ -23,7 +24,7 @@ export {
 } from "./dist";
 export type { TestHost } from "./dist";
 export { findOrphans, killTree, reapOrphans } from "./reap";
-export { LINUX, MACOS, ON_SCREEN, SCREENSHOTS, WINDOWS } from "./platform";
+export { LINUX, MACOS, ON_SCREEN, SCREENSHOTS, WAYLAND, WINDOWS } from "./platform";
 export type { Orphan } from "./reap";
 export { featureExe, featureExeDir, fileContains, packagedExe, bareHost, refuseStaleBareHost } from "./features";
 export type { FeatureExeOptions, PackagedExeOptions } from "./features";
