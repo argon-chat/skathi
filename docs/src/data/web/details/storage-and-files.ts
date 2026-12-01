@@ -193,6 +193,7 @@ export async function saveDocument(text: string) {
       if (e.name !== "TypeError") throw e;
       return showOpenFilePicker({ types });
     });
+    if (!handle) return null;
     return handle.getFile();
   } catch (e) {
     if (e instanceof DOMException && e.name === "AbortError") return null;
