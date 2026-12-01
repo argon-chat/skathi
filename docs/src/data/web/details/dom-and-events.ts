@@ -569,7 +569,7 @@ function onDrop(e: DragEvent, to: number) {
       },
     ],
     edgeCases: [
-      'A drag starts after a left press on a `draggable="true"` element moves more than 4 px; the release fires `drop`, then `dragend`, and no `click`.',
+      'A left press on a `draggable="true"` element starts a drag when the pointer exceeds the platform threshold on either axis. Windows uses the system drag distance. Releasing over an accepting target fires `drop`, then `dragend`, and suppresses `click`.',
       "Escape cancels the drag, and a drag ends at the window's edge.",
       "`setDragImage` does nothing: no drag image is drawn.",
       "A file dragged in from the desktop reaches the receiving window through dragenter, dragover, dragleave and drop. Read its files in the drop handler.",

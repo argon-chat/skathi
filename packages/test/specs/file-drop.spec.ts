@@ -141,8 +141,9 @@ test("Svelte receives drops in the correct native window", async () => {
 
     async function startDocumentDrag() {
       await svelte.send("drag-document", { kind: "arm" });
+      const distance = Number(await svelte.eval("__sk_drag_threshold()[0]")) + 1;
       const down = await svelte.send("mouse", { kind: "down", selector: "#drag-source" });
-      await svelte.send("mouse", { kind: "move", x: Number(down.x) + 9, y: Number(down.y), held: true });
+      await svelte.send("mouse", { kind: "move", x: Number(down.x) + distance, y: Number(down.y), held: true });
     }
     const target = { selector: "#svelte-child", window: child!.id };
     await startDocumentDrag();

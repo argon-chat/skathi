@@ -11,6 +11,7 @@ if (process.platform !== "win32") {
     SetProcessDpiAwarenessContext: { args: [FFIType.i64], returns: FFIType.i32 },
     SendMessageW: { args: [FFIType.u64, FFIType.u32, FFIType.u64, FFIType.i64], returns: FFIType.i64 },
     GetForegroundWindow: { args: [], returns: FFIType.u64 },
+    GetDesktopWindow: { args: [], returns: FFIType.u64 },
     GetWindowThreadProcessId: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
     WindowFromPoint: { args: [FFIType.u64], returns: FFIType.u64 },
     GetAncestor: { args: [FFIType.u64, FFIType.u32], returns: FFIType.u64 },
@@ -105,9 +106,8 @@ if (process.platform !== "win32") {
     return user32.symbols.GetAncestor(w, GA_ROOT);
   }
 
-  /** What the window answers when the system asks it before a left click. */
-  const mouseActivate = (hwnd: bigint, top: bigint) =>
-    Number(user32.symbols.SendMessageW(hwnd, WM_MOUSEACTIVATE, top, BigInt(1 | (0x0201 << 16))));
+  const mouseActivate = (hwnd: bigint, top: bigint, message = 0x0201) =>
+    Number(user32.symbols.SendMessageW(hwnd, WM_MOUSEACTIVATE, top, BigInt(1 | (message << 16))));
 
   /** The foreground window, when it is one of the overlays — `null` otherwise. */
   const overlayInForeground = async (): Promise<string | null> => {
@@ -136,13 +136,62 @@ if (process.platform !== "win32") {
     );
 
     test(
-      "a click would not activate it; one on an ordinary gpui window would",
+      "the HUD declines activation for either button and an ordinary window defers only an inactive left press",
       async () => {
         const hud = BigInt((await win("HUD")).hwnd);
         const main = BigInt((await app.send("screenshot", { backend: "print_window" })).hwnd);
         expect(mouseActivate(hud, hud)).toBe(MA_NOACTIVATE);
-        expect(mouseActivate(main, main)).toBe(MA_ACTIVATE);
+        expect(mouseActivate(hud, hud, 0x0204)).toBe(MA_NOACTIVATE);
+        const mainIsActive = user32.symbols.GetForegroundWindow() === main;
+        expect(mouseActivate(main, main)).toBe(mainIsActive ? MA_ACTIVATE : MA_NOACTIVATE);
+        expect(mouseActivate(main, main, 0x0204)).toBe(MA_ACTIVATE);
         expect(await overlayInForeground()).toBeNull();
+      },
+      T,
+    );
+
+    test(
+      "foreign capture cancels a held press, while a same-thread hand-off preserves the click",
+      async () => {
+        await app.eval(`(() => {
+          const source = document.querySelector("#main-text");
+          source.setAttribute("draggable", "true");
+          const events = __SK_TEST_OV__.captureEvents = [];
+          for (const kind of ["mousedown", "pointercancel", "mouseup", "click", "dragstart", "drop"]) {
+            source.addEventListener(kind, e => events.push(e.type));
+          }
+          source.addEventListener("dragover", e => e.preventDefault());
+        })()`);
+        const main = await app.hwnd();
+        const hud = BigInt((await win("HUD")).hwnd);
+        const desktop = user32.symbols.GetDesktopWindow();
+        const thread = (hwnd: bigint) => user32.symbols.GetWindowThreadProcessId(hwnd, null);
+        expect(thread(main)).toBe(thread(hud));
+        expect(thread(desktop)).toBeGreaterThan(0);
+        expect(thread(desktop)).not.toBe(thread(main));
+
+        const b = await app.locator("#main-text").boundingBox();
+        const scale = user32.symbols.GetDpiForWindow(main) / 96;
+        const point = (x: number) => BigInt(Math.round(x * scale) | (Math.round((b.y + b.h / 2) * scale) << 16));
+        const at = point(b.x + 2);
+        const moved = point(b.x + b.w - 2);
+        const send = (msg: number, flags: bigint, value: bigint) =>
+          user32.symbols.SendMessageW(main, msg, flags, value);
+        const take = async (): Promise<string[]> =>
+          JSON.parse(String(await app.eval("JSON.stringify(__SK_TEST_OV__.captureEvents.splice(0))")));
+        try {
+          send(0x0201, 1n, at); // WM_LBUTTONDOWN
+          send(0x0215, 0n, desktop); // WM_CAPTURECHANGED
+          send(0x0200, 0n, moved); // WM_MOUSEMOVE
+          expect(await take()).toEqual(["mousedown", "pointercancel"]);
+
+          send(0x0201, 1n, at);
+          send(0x0215, 0n, hud);
+          send(0x0202, 0n, at); // WM_LBUTTONUP
+          expect(await take()).toEqual(["mousedown", "mouseup", "click"]);
+        } finally {
+          send(0x0202, 0n, at);
+        }
       },
       T,
     );

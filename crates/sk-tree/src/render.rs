@@ -785,10 +785,23 @@ impl Press {
 /// listener gpui runs), whether or not the pointer is over it ([`bind_root_mouse`]).
 fn open_up_wave(ev: &MouseUpEvent, window: &mut Window, cx: &mut App) {
     let button = button_code(ev.button);
+    if ev.click_count == 0 {
+        let pressed = windows::here(window, |w| {
+            w.pending_mouse_move = None;
+            w.mouse_movement = Default::default();
+            w.press.as_ref().is_some_and(|p| p.button == button)
+        });
+        if pressed {
+            cancel_press(window, cx);
+        }
+    } else {
+        deliver_move_before_button(window, cx);
+    }
     windows::here(window, |w| {
         let press = Press::take_for_release(&mut w.press, button);
         let release = w.touch.take_release();
-        let cancelled = press.as_ref().is_some_and(|p| p.cancelled)
+        let cancelled = window.vn_press_cancelled()
+            || press.as_ref().is_some_and(|p| p.cancelled)
             || matches!(release, Some(crate::touch::Release::Cancel));
         let touch_leave = match release {
             Some(crate::touch::Release::Up(lift)) => Some(lift),
@@ -818,15 +831,9 @@ fn bind_root_mouse<E: gpui::InteractiveElement>(mut e: E) -> E {
         begin_press_focus(window, cx)
     });
     e = e.on_any_mouse_down(|_, window, _| windows::here(window, |w| w.press_focus.reached = true));
-    e = e.capture_any_mouse_up(|ev, window, cx| {
-        deliver_move_before_button(window, cx);
-        open_up_wave(ev, window, cx)
-    });
-    for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
-        e = e.on_mouse_up_out(button, |ev, window, cx| {
-            deliver_move_before_button(window, cx);
-            open_up_wave(ev, window, cx)
-        });
+    e = e.capture_any_mouse_up(open_up_wave);
+    for button in MouseButton::all() {
+        e = e.on_mouse_up_out(button, open_up_wave);
     }
     e
 }
@@ -936,10 +943,8 @@ pub(crate) fn cancel_press(window: &mut Window, cx: &mut App) {
         _ => None,
     });
     if let Some((target, position)) = press {
-        if tree::read_tree(|t| t.node(target).is_some()) {
-            let payload = mouse_payload(position, -1.0, &gpui::Modifiers::default());
-            js_dispatch_app(target, tree::EV_POINTERCANCEL, &payload, window, cx);
-        }
+        let payload = mouse_payload(position, -1.0, &gpui::Modifiers::default());
+        js_dispatch_app(target, tree::EV_POINTERCANCEL, &payload, window, cx);
     }
     windows::here(window, |w| w.pointer_capture = None);
 }
@@ -5718,13 +5723,14 @@ fn build_iframe<V: 'static>(
                     m.control,
                 );
             });
+            d = d.on_mouse_up_out(button, move |ev, window, _| {
+                if window.vn_press_cancelled()
+                    && let Some(button) = dom_button(ev.button)
+                {
+                    crate::iframe::release_pressed(id, button, at(ev.position, window));
+                }
+            });
         }
-        // A press a touch gesture took over is released over nothing: the document still hears it end.
-        d = d.on_mouse_up_out(MouseButton::Left, move |ev, window, _| {
-            if window.vn_press_cancelled() {
-                crate::iframe::release_pressed(id, 0, at(ev.position, window));
-            }
-        });
     }
     if let Some(style) = crate::iframe::cursor(id) {
         d = d.cursor(style);
