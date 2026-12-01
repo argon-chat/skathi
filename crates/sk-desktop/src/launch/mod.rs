@@ -298,7 +298,12 @@ pub fn file_url_path(url: &str) -> Option<String> {
 /// a `myapp://` link). Before the runtime has read the launch they join `appLaunch.paths` / `url`;
 /// after it, each is a `launch` event with `source` `"open-file"` or `"open-url"`.
 pub fn open_urls(urls: &[String]) {
-    let (paths, links) = absorb(&mut OPENED.lock().unwrap_or_else(|e| e.into_inner()), urls);
+    let launch_url = BOOT.get().and_then(|b| b.info.url.as_deref());
+    let (paths, links) = absorb(
+        &mut OPENED.lock().unwrap_or_else(|e| e.into_inner()),
+        urls,
+        launch_url,
+    );
     let event = |source: &str, url: Option<String>, paths: Vec<String>| {
         json!({
             "kind": "launch",
@@ -321,7 +326,12 @@ pub fn open_urls(urls: &[String]) {
 }
 
 /// Keeps what belongs to this launch; returns the files and links left for `launch` events.
-fn absorb(opened: &mut Opened, urls: &[String]) -> (Vec<String>, Vec<String>) {
+/// A launch that already has a link from its arguments keeps it, and the others become events.
+fn absorb(
+    opened: &mut Opened,
+    urls: &[String],
+    launch_url: Option<&str>,
+) -> (Vec<String>, Vec<String>) {
     let mut paths = Vec::new();
     let mut links = Vec::new();
     for url in urls {
@@ -332,8 +342,12 @@ fn absorb(opened: &mut Opened, urls: &[String]) -> (Vec<String>, Vec<String>) {
     }
     if !opened.taken {
         opened.paths.append(&mut paths);
-        if opened.url.is_none() && !links.is_empty() {
-            opened.url = Some(links.remove(0));
+        match launch_url {
+            Some(url) => links.retain(|link| link != url),
+            None if opened.url.is_none() && !links.is_empty() => {
+                opened.url = Some(links.remove(0));
+            }
+            None => {}
         }
     }
     (paths, links)
@@ -990,12 +1004,17 @@ mod tests {
         let left = absorb(
             &mut opened,
             &urls(&["file:///a.mkv", "notes://one", "notes://two"]),
+            None,
         );
         assert_eq!(left, (vec![], vec!["notes://two".to_string()]));
         assert_eq!(opened.paths, vec!["/a.mkv"]);
         assert_eq!(opened.url.as_deref(), Some("notes://one"));
         opened.taken = true;
-        let left = absorb(&mut opened, &urls(&["file:///b.mkv", "notes://three"]));
+        let left = absorb(
+            &mut opened,
+            &urls(&["file:///b.mkv", "notes://three"]),
+            None,
+        );
         assert_eq!(
             left,
             (
@@ -1004,6 +1023,19 @@ mod tests {
             )
         );
         assert_eq!(opened.paths, vec!["/a.mkv"]);
+
+        let mut opened = Opened {
+            taken: false,
+            paths: Vec::new(),
+            url: None,
+        };
+        let left = absorb(
+            &mut opened,
+            &urls(&["notes://argv", "notes://other"]),
+            Some("notes://argv"),
+        );
+        assert_eq!(left, (vec![], vec!["notes://other".to_string()]));
+        assert_eq!(opened.url, None);
     }
 
     #[test]
