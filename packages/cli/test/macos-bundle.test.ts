@@ -182,7 +182,7 @@ describe("Info.plist", () => {
       {
         CFBundleTypeExtensions: ["m3u"],
         CFBundleTypeName: "Playlist",
-        CFBundleTypeRole: "None",
+        CFBundleTypeRole: "Viewer",
         LSHandlerRank: "Alternate",
       },
     ]);

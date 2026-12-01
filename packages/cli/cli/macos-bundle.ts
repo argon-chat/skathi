@@ -106,7 +106,7 @@ export interface MacDocumentType {
   role: "editor" | "viewer" | "none";
 }
 
-const TYPE_ROLES = { editor: "Editor", viewer: "Viewer", none: "None" } as const;
+const TYPE_ROLES = { editor: "Editor", viewer: "Viewer", none: "Viewer" } as const;
 
 export function infoPlist(m: MacInfo): { [key: string]: PlistValue } {
   const d: { [key: string]: PlistValue } = {
