@@ -4,9 +4,10 @@ import { afterAll, describe, expect as bunExpect, test } from "bun:test";
 import { create } from "../../cli/cli/create";
 import { compileAppEffects, writeEffectFiles } from "../../cli/effects/compile";
 import { resolveCompiler } from "../../cli/effects/redslangc";
-import { expect, launch, REPO, WINDOWS, WORK_DIR } from "../src/index";
+import { expect, launch, needs, REPO, WINDOWS, WORK_DIR } from "../src/index";
 
 const T = 60_000;
+const DIALOGS = await needs("dialogs");
 const dir = join(WORK_DIR, `player-template-${process.pid}`);
 rmSync(dir, { recursive: true, force: true });
 mkdirSync(WORK_DIR, { recursive: true });
@@ -139,7 +140,7 @@ describe("the player template", () => {
     T,
   );
 
-  test(
+  test.skipIf(!DIALOGS)(
     "Add your music opens a picker and plays the file it returns",
     async () => {
       const file = join(dir, "a tone.wav");

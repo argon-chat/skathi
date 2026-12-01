@@ -6,7 +6,9 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { loadAppConfig } from "@skathi-native/cli/cli/config";
+import { DESKTOP, EDITIONS, type Edition, isEdition, loadAppConfig } from "@skathi-native/cli/cli/config";
+import { EDITION_PACKAGES, type HostInfo } from "@skathi-native/cli/cli/host";
+import type { Feature } from "@skathi-native/runtime/std/runtime";
 import { reapOrphans } from "./reap";
 
 /** The Skathi checkout this harness runs from, or null when it is installed from npm. */
@@ -29,6 +31,22 @@ export const TARGET =
   }[process.platform as string] ?? `${process.arch === "arm64" ? "aarch64" : "x86_64"}-unknown-linux-gnu`;
 export const EXE_SUFFIX = process.platform === "win32" ? ".exe" : "";
 export const DEFAULT_EXE = join(REPO, "target", TARGET, "debug", `sk-app${EXE_SUFFIX}`);
+
+/** The edition whose host `launch()` runs: `SK_TEST_EDITION`, desktop when unset. */
+export const EDITION: Edition = (() => {
+  const named = process.env.SK_TEST_EDITION || DESKTOP;
+  if (!isEdition(named) || named === "mobile") {
+    throw new Error(
+      `SK_TEST_EDITION=${named}: the specs run on ${EDITIONS.filter((e) => e !== "mobile").join(" or ")}`,
+    );
+  }
+  return named;
+})();
+
+const EDITION_PACKAGE = EDITION_PACKAGES[EDITION] ?? "sk-app";
+/** The checkout's debug host of {@link EDITION}: {@link DEFAULT_EXE}, or its edition's cargo package beside it. */
+export const EDITION_EXE = join(dirname(DEFAULT_EXE), `${EDITION_PACKAGE}${EXE_SUFFIX}`);
+const EDITION_BUILD = `cargo build -p ${EDITION_PACKAGE} --target ${TARGET}`;
 
 /** Where the host keeps an app's own files (sk-storage's `LOCALAPPDATA` folder). */
 export function appDataDir(app: string): string {
@@ -211,8 +229,8 @@ export function allocateSlot(cacheDist: string, label: string): string {
 }
 
 /**
- * The dev host a launch runs: `SK_TEST_HOST`, else the checkout's debug build, else the one `sk dev`
- * uses (cached or downloaded).
+ * The dev host of {@link EDITION} a launch runs: `SK_TEST_HOST`, else the checkout's debug build, else
+ * the one `sk dev` uses (cached or downloaded).
  */
 export async function devHostExe(log: BuildLog = () => {}): Promise<string> {
   const named = process.env.SK_TEST_HOST;
@@ -220,14 +238,77 @@ export async function devHostExe(log: BuildLog = () => {}): Promise<string> {
     const exe = resolve(named);
     if (!existsSync(exe)) throw new Error(`SK_TEST_HOST=${named}: no such file`);
     await requireCurrentHost(exe, "rebuild the host SK_TEST_HOST names, or unset SK_TEST_HOST");
+    const edition = (await hostInfoOf(exe)).edition ?? DESKTOP;
+    if (edition !== EDITION) {
+      throw new Error(
+        `SK_TEST_HOST=${named} is a ${edition} host and the specs run on ${EDITION} (SK_TEST_EDITION) — ` +
+          `name a ${EDITION} host, or set SK_TEST_EDITION=${edition}`,
+      );
+    }
     return exe;
   }
   if (CHECKOUT) {
-    if (existsSync(DEFAULT_EXE)) await requireCurrentHost(DEFAULT_EXE, `cargo build -p sk-app --target ${TARGET}`);
-    return DEFAULT_EXE;
+    if (existsSync(EDITION_EXE)) await requireCurrentHost(EDITION_EXE, EDITION_BUILD);
+    else if (EDITION !== DESKTOP) {
+      throw new Error(
+        `no ${EDITION} host at ${EDITION_EXE} (SK_TEST_EDITION=${EDITION}) — build it:\n  ${EDITION_BUILD}`,
+      );
+    }
+    return EDITION_EXE;
   }
   const { devHost } = await import("@skathi-native/cli/cli/dev");
-  return devHost({ log });
+  return devHost({ log, edition: EDITION });
+}
+
+const infos = new Map<string, Promise<HostInfo>>();
+
+/** `exe`'s `--sk-host-info`, asked once per run. */
+function hostInfoOf(exe: string): Promise<HostInfo> {
+  let info = infos.get(exe);
+  if (!info) {
+    info = import("@skathi-native/cli/cli/host").then(({ hostInfo }) => hostInfo(exe));
+    infos.set(exe, info);
+  }
+  return info;
+}
+
+/** What the host `launch()` runs reports about itself. */
+export interface TestHost {
+  exe: string;
+  edition: Edition;
+  /** Every switchable part it was built with. */
+  features: ReadonlySet<string>;
+  /** The `skathi:*` modules it carries; a module it lacks still imports, as a stand-in. */
+  stdModules: ReadonlySet<string>;
+}
+
+let testHostInfo: Promise<TestHost> | null = null;
+
+/** The host `launch()` runs when given no `exe`, and what its `--sk-host-info` says; asked once per run. */
+export function testHost(): Promise<TestHost> {
+  testHostInfo ??= (async () => {
+    const exe = await devHostExe();
+    if (!existsSync(exe))
+      throw new Error(`${exe} is missing — build the host first:\n  ${EDITION_BUILD}   (in ${REPO})`);
+    const info = await hostInfoOf(exe);
+    const edition = info.edition ?? DESKTOP;
+    return {
+      exe,
+      edition: isEdition(edition) ? edition : DESKTOP,
+      features: new Set(info.features),
+      stdModules: new Set(info.stdModules ?? []),
+    };
+  })();
+  return testHostInfo;
+}
+
+/**
+ * Whether the host `launch()` runs carries every one of `features`, for the specs of an API an edition can
+ * leave out: `test.skipIf(!(await needs("webgpu")))(…)`, or `const it = (await needs("webgpu")) ? test : test.skip`.
+ */
+export async function needs(...features: Feature[]): Promise<boolean> {
+  const host = await testHost();
+  return features.every((f) => host.features.has(f));
 }
 
 const checkedHosts = new Map<string, string | null>();
@@ -247,10 +328,10 @@ export async function hostStaleness(exe: string): Promise<string | null> {
 
 /** The executable this run drives, copied aside under its own name. */
 let exeCopy: string | null = null;
-export function stagedExe(source = DEFAULT_EXE): string {
+export function stagedExe(source = EDITION_EXE): string {
   if (exeCopy) return exeCopy;
   if (!existsSync(source)) {
-    throw new Error(`${source} is missing — build the host first:\n  cargo build -p sk-app   (in ${REPO})`);
+    throw new Error(`${source} is missing — build the host first:\n  ${EDITION_BUILD}   (in ${REPO})`);
   }
   const dir = join(WORK_DIR, "bin");
   mkdirSync(dir, { recursive: true });

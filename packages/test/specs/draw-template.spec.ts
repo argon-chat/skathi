@@ -6,8 +6,9 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { create } from "../../cli/cli/create";
-import { appDataDir, launch, readPng, REPO, SCREENSHOTS, WORK_DIR } from "../src/index";
+import { appDataDir, launch, needs, readPng, REPO, SCREENSHOTS, WORK_DIR } from "../src/index";
 
+const WEBGPU = await needs("webgpu");
 mkdirSync(WORK_DIR, { recursive: true });
 const dir = mkdtempSync(join(WORK_DIR, "draw-template-"));
 const profile = `sk-test-${basename(dir)}`;
@@ -169,7 +170,7 @@ async function storedStrokes(): Promise<string> {
   );
 }
 
-describe.if(SCREENSHOTS)("the draw template", () => {
+describe.if(SCREENSHOTS && WEBGPU)("the draw template", () => {
   test("the eraser end erases only the active layer, then the pen returns; undo and redo replay it", async () => {
     await attrIs("ready", "true");
     await app.eval('__SK_WINDOW__.appWindow.theme = "light"');

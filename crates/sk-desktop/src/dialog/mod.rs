@@ -651,7 +651,8 @@ fn start_owned(
                 crate::settle(token, Ok(cancelled()));
                 return;
             }
-            let picked = if scripted_mode() {
+            // Scripting stands in for the OS dialog, not for the feature: without it every pick fails.
+            let picked = if cfg!(feature = "dialogs") && scripted_mode() {
                 scripted::pick(&native, key, label, &cancel)
             } else {
                 imp::pick(&native, hwnd, &cancel)

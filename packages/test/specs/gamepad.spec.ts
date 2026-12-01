@@ -2,9 +2,11 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { launch } from "../src/index";
+import { launch, needs } from "../src/index";
 
-test("web and native gamepad APIs run in the JIT host before any controller gesture", async () => {
+const it = (await needs("gamepad")) ? test : test.skip;
+
+it("web and native gamepad APIs run in the JIT host before any controller gesture", async () => {
   const profile = mkdtempSync(join(tmpdir(), "skathi-gamepad-"));
   try {
     const app = await launch({

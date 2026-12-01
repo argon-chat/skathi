@@ -2,7 +2,10 @@ import { afterAll, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { create } from "../../cli/cli/create";
-import { expect as ui, launch, readPng, REPO, SCREENSHOTS, WINDOWS, WORK_DIR } from "../src/index";
+import { expect as ui, launch, needs, readPng, REPO, SCREENSHOTS, WINDOWS, WORK_DIR } from "../src/index";
+
+const HOTKEYS = await needs("hotkeys");
+const it = (await needs("gamepad")) ? test : test.skip;
 
 mkdirSync(WORK_DIR, { recursive: true });
 const dir = mkdtempSync(join(WORK_DIR, "showcase-features-"));
@@ -41,7 +44,7 @@ async function recordHaptics() {
 }
 const cues = async () => JSON.parse(String(await app.eval("JSON.stringify(cues)")));
 
-test("Gamepad opens from the sidebar and shows both APIs before a controller gesture", async () => {
+it("Gamepad opens from the sidebar and shows both APIs before a controller gesture", async () => {
   await page("gamepad");
   await app.locator("#gamepad-page").waitFor();
   await app.locator('nav a[href="/gamepad"].router-link-exact-active').waitFor();
@@ -84,7 +87,7 @@ async function launchGamepadFixture(label: string) {
   });
 }
 
-test("Gamepad renders live inputs and routes the motors to the selected controller", async () => {
+it("Gamepad renders live inputs and routes the motors to the selected controller", async () => {
   const probe = await launchGamepadFixture("showcase-gamepad-input");
   try {
     await probe.locator('nav a[href="/gamepad"]').click();
@@ -161,7 +164,7 @@ test("Gamepad renders live inputs and routes the motors to the selected controll
   }
 }, 60_000);
 
-test("Gamepad dead zones follow the selected controller and inherit across device, model and global settings", async () => {
+it("Gamepad dead zones follow the selected controller and inherit across device, model and global settings", async () => {
   const probe = await launchGamepadFixture("showcase-gamepad-dead-zones");
   try {
     await probe.locator('nav a[href="/gamepad"]').click();
@@ -262,7 +265,7 @@ test("mouse input and controller layouts update the device prompts", async () =>
   await ui(app.locator('kbd[aria-label="ZL, left trigger plus ZR, right trigger"]')).toHaveText("ZL+ZR");
 }, 30_000);
 
-test.skipIf(!WINDOWS)(
+test.skipIf(!WINDOWS || !HOTKEYS)(
   "the global keymap is enabled and disposed independently of its hints",
   async () => {
     await page("tray");

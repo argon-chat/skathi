@@ -14,7 +14,9 @@ use sk_runtime::redjs::glue;
 use sk_runtime::redjs::webapi::util::*;
 use sk_runtime::redjs::webapi::{blob, file, serialize, uievents};
 
-use super::{awaiting, error, global, rejected, rejected_with};
+#[cfg(feature = "dialogs")]
+use super::error;
+use super::{awaiting, global, rejected, rejected_with};
 use crate::fs::writable::Data;
 use crate::fs::{self, Kind};
 use crate::{dialog, Fail};
@@ -725,6 +727,7 @@ host_fn!(fn writable_truncate(g, args) {
 
 // Pickers
 
+#[cfg(feature = "dialogs")]
 const WELL_KNOWN: &[&str] = &[
     "desktop",
     "documents",
@@ -742,6 +745,7 @@ fn is_token(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(token_char)
 }
 
+#[cfg(feature = "dialogs")]
 unsafe fn validate(
     g: *mut c_void,
     method: &str,
@@ -867,6 +871,7 @@ unsafe fn validate(
     }
 }
 
+#[cfg(feature = "dialogs")]
 unsafe fn picked(g: *mut c_void, token: u32, v: &Json, _m: u64) -> Result<u64, u64> {
     unsafe {
         let method = PICKS
@@ -887,6 +892,7 @@ unsafe fn picked(g: *mut c_void, token: u32, v: &Json, _m: u64) -> Result<u64, u
     }
 }
 
+#[cfg(feature = "dialogs")]
 unsafe fn pick(g: *mut c_void, method: &'static str, kind: &str, o: u64) -> u64 {
     unsafe {
         let mut req = match validate(g, method, o) {
@@ -935,14 +941,17 @@ unsafe fn pick(g: *mut c_void, method: &'static str, kind: &str, o: u64) -> u64 
     }
 }
 
+#[cfg(feature = "dialogs")]
 host_fn!(fn show_open_file_picker(g, args) {
     unsafe { pick(g, "showOpenFilePicker", "open", args.arg(0).0) }
 });
 
+#[cfg(feature = "dialogs")]
 host_fn!(fn show_save_file_picker(g, args) {
     unsafe { pick(g, "showSaveFilePicker", "save", args.arg(0).0) }
 });
 
+#[cfg(feature = "dialogs")]
 host_fn!(fn show_directory_picker(g, args) {
     unsafe { pick(g, "showDirectoryPicker", "folder", args.arg(0).0) }
 });
@@ -1273,6 +1282,8 @@ pub(super) unsafe fn install(g: *mut c_void) {
             }
         });
 
+        // Without the `dialogs` feature the pickers are absent, as in a browser that has none.
+        #[cfg(feature = "dialogs")]
         for (name, f) in [
             ("showOpenFilePicker", show_open_file_picker as HostFn),
             ("showSaveFilePicker", show_save_file_picker),
@@ -1353,6 +1364,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "dialogs")]
     fn pickers_validate_then_need_a_user_activation() {
         let out = super::super::testing::run(
             "const r = []; \

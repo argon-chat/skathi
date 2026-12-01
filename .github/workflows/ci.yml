@@ -293,6 +293,131 @@ jobs:
           if-no-files-found: ignore
           include-hidden-files: true
 
+  # The iot host on what a board of its class has: Wayland only, and a Vulkan 1.1 GPU, which lavapipe answers
+  # as through the Khronos Profiles layer.
+  e2e-iot:
+    name: E2E (Linux arm64, iot, Vulkan 1.1)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      VULKAN_PROFILES_TAG: vulkan-sdk-1.4.363.0
+      VULKAN_PROFILE: VP_ANDROID_baseline_2022
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: ./.github/actions/native
+        with:
+          target: aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: e2e-iot-aarch64-unknown-linux-gnu
+          cache-on-failure: true
+      - name: Compositor and runtime packages
+        run: |
+          sudo -n apt-get update -q
+          sudo -n apt-get install -y -q --no-install-recommends sway mesa-vulkan-drivers libvulkan1 vulkan-tools \
+            libegl1 libgl1-mesa-dri libxkbcommon-x11-0 fonts-dejavu-core gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good gstreamer1.0-libav
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vulkan-profiles
+          key: vulkan-profiles-${{ runner.arch }}-${{ env.VULKAN_PROFILES_TAG }}-${{ env.VULKAN_PROFILE }}
+      - name: Vulkan Profiles layer
+        run: |
+          dir="$RUNNER_TEMP/vulkan-profiles"
+          if [ ! -f "$dir/profiles/$VULKAN_PROFILE.json" ]; then
+            git clone --quiet --depth 1 --branch "$VULKAN_PROFILES_TAG" https://github.com/KhronosGroup/Vulkan-Profiles "$dir/src"
+            cmake -S "$dir/src" -B "$dir/build" -D CMAKE_BUILD_TYPE=Release -D UPDATE_DEPS=ON -D BUILD_TESTS=OFF
+            cmake --build "$dir/build" --target ProfilesLayer --parallel
+            mkdir -p "$dir/layer" "$dir/profiles"
+            find "$dir/build" -name '*VkLayer_khronos_profiles.so' -exec cp {} "$dir/layer/" \;
+            find "$dir/build" -name 'VkLayer_khronos_profiles.json' -exec cp {} "$dir/layer/" \;
+            cp "$dir/src/profiles/$VULKAN_PROFILE.json" "$dir/profiles/"
+            rm -rf "$dir/src" "$dir/build"
+          fi
+          ls -l "$dir/layer"
+          {
+            echo "VK_ADD_LAYER_PATH=$dir/layer"
+            echo "VK_LOADER_LAYERS_ENABLE=*khronos_profiles"
+            echo "VK_KHRONOS_PROFILES_PROFILE_FILE=$dir/profiles/$VULKAN_PROFILE.json"
+            echo "VK_KHRONOS_PROFILES_PROFILE_NAME=$VULKAN_PROFILE"
+            # The API version, features, limits and formats; extensions stay the driver's, as the profile
+            # lists Android's surface where the runner has Wayland's.
+            echo "VK_KHRONOS_PROFILES_SIMULATE_CAPABILITIES=SIMULATE_API_VERSION_BIT,SIMULATE_FEATURES_BIT,SIMULATE_PROPERTIES_BIT,SIMULATE_FORMATS_BIT"
+            echo "VK_KHRONOS_PROFILES_EMULATE_PORTABILITY=false"
+            echo "SK_LOG=gpui_wgpu=info"
+          } >> "$GITHUB_ENV"
+      - name: The device answers as Vulkan 1.1
+        run: |
+          summary=$(vulkaninfo --summary 2>&1)
+          echo "$summary" | grep -E 'apiVersion|deviceName|driverName'
+          echo "$summary" | grep -qE 'apiVersion *= *1\.1\.' || { echo "::error::the Profiles layer did not take"; exit 1; }
+      # Not a workspace member: the packaging spec builds it.
+      - name: shadcn app dependencies
+        run: bun install --frozen-lockfile --cwd apps/shadcn
+      - uses: ./.github/actions/css-checker
+      # Two cargo runs: one would build sk-app once, with the union of both hosts' features.
+      - name: The iot host
+        run: cargo build --locked -p sk-iot-host --target aarch64-unknown-linux-gnu
+      - name: The desktop host
+        run: cargo build --locked -p sk-app --target aarch64-unknown-linux-gnu
+      # Headless sway, no X server: the iot host speaks only Wayland. Windows float, so they keep the size
+      # a spec asks for. It runs until the job ends.
+      - name: Wayland compositor
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"
+          mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+          printf '%s\n' 'xwayland disable' 'output HEADLESS-1 resolution 1920x1080' \
+            'for_window [app_id=".*"] floating enable' > "$RUNNER_TEMP/sway.conf"
+          WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+            setsid sway -c "$RUNNER_TEMP/sway.conf" > "$RUNNER_TEMP/sway.log" 2>&1 < /dev/null &
+          socket=
+          for _ in $(seq 100); do
+            socket=$(ls "$XDG_RUNTIME_DIR" | grep -E '^wayland-[0-9]+$' | head -n 1)
+            [ -n "$socket" ] && break
+            sleep 0.1
+          done
+          [ -n "$socket" ] || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          echo "WAYLAND_DISPLAY=$socket" >> "$GITHUB_ENV"
+      - name: Specs on the iot host
+        working-directory: packages/test
+        env:
+          SK_TEST_EDITION: iot
+        run: bun test specs --timeout 30000
+      - if: success() || failure()
+        name: The desktop host finds no WebGPU adapter on this GPU
+        working-directory: packages/test
+        env:
+          SK_TEST_GPU_BELOW_CORE: "1"
+        run: bun test specs/editions.spec.ts --timeout 30000
+      # A software GL fallback would pass the specs too: every host must have drawn through the Vulkan 1.1 device.
+      - if: success() || failure()
+        name: The hosts drew through Vulkan
+        working-directory: packages/test/.sk-test/logs
+        run: |
+          grep -h 'Selected GPU' ./*.log | sed 's/.*Selected GPU/Selected GPU/' | sort | uniq -c
+          grep -qh 'Selected GPU' ./*.log || { echo "::error::no host logged its GPU"; exit 1; }
+          if grep -h 'Selected GPU' ./*.log | grep -v '(Vulkan)'; then
+            echo "::error::a host drew through something else than Vulkan"
+            exit 1
+          fi
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-iot-aarch64-unknown-linux-gnu
+          path: |
+            .sk-test-artifacts/
+            packages/test/.sk-test/logs/
+            ${{ runner.temp }}/sway.log
+          if-no-files-found: ignore
+          include-hidden-files: true
+
   rustfmt:
     name: Rust format
     runs-on: ubuntu-24.04
