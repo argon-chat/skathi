@@ -90,7 +90,7 @@ fn center(window: &Window) {
     if aw <= 0.0 {
         return;
     }
-    let (gx, gy) = s.origin;
+    let (gx, gy) = super::screen_origin(window);
     let origin = point(px(al + (aw - ow) / 2.0 - gx), px(at + (ah - oh) / 2.0 - gy));
     if !window.vn_set_frame(Some(origin), None) {
         advise(NO_POSITION);
@@ -127,6 +127,7 @@ pub(super) fn set_bounds(
         }
         size(px(nw), px(nh))
     });
+    let (gx, gy) = super::screen_origin(window);
     let origin = (x.is_some() || y.is_some()).then(|| {
         let nx = x.unwrap_or(ox);
         let ny = match y {
@@ -134,7 +135,7 @@ pub(super) fn set_bounds(
             Some(y) => y,
             None => oy,
         };
-        point(px(nx - s.origin.0), px(ny - s.origin.1))
+        point(px(nx - gx), px(ny - gy))
     });
     if content {
         if let Some(sz) = new_size {
