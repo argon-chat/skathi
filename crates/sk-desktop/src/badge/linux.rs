@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use zbus::Variant;
 
@@ -11,7 +12,10 @@ use super::Progress;
 
 type Update = (String, Option<f64>);
 
-static SENDER: Mutex<Option<Sender<Update>>> = Mutex::new(None);
+/// The publisher and when it was last started, so a missing session bus is retried at most every
+/// [`RETRY`] rather than on every update.
+static SENDER: Mutex<(Option<Sender<Update>>, Option<Instant>)> = Mutex::new((None, None));
+const RETRY: Duration = Duration::from_secs(2);
 
 /// `app_id` is the desktop entry's id (`com.example.Notes` for `com.example.Notes.desktop`).
 pub fn set_progress(_owner: Option<isize>, app_id: Option<&str>, progress: Progress) -> bool {
@@ -22,24 +26,27 @@ pub fn set_progress(_owner: Option<isize>, app_id: Option<&str>, progress: Progr
     let Ok(mut slot) = SENDER.lock() else {
         return false;
     };
-    // A publisher that could not reach the session bus has gone; the next update starts another.
-    let update = match slot.as_ref() {
+    let update = match slot.0.as_ref() {
         Some(tx) => match tx.send(update) {
             Ok(()) => return true,
             Err(failed) => failed.0,
         },
         None => update,
     };
+    if slot.1.is_some_and(|at| at.elapsed() < RETRY) {
+        return false;
+    }
+    slot.1 = Some(Instant::now());
     let (tx, rx) = channel();
     let started = std::thread::Builder::new()
         .name("sk-launcher-entry".into())
         .spawn(move || async_io::block_on(publish(rx)));
     if started.is_err() {
-        *slot = None;
+        slot.0 = None;
         return false;
     }
     let sent = tx.send(update).is_ok();
-    *slot = Some(tx);
+    slot.0 = Some(tx);
     sent
 }
 
