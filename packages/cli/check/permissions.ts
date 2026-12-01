@@ -564,7 +564,9 @@ export class PermissionRules {
     const t = this.typescript;
     for (const call of calls) {
       const bag = call.arguments[0];
-      if (!bag || !t.isObjectLiteralExpression(bag) || bag.properties.some((p) => t.isSpreadAssignment(p))) continue;
+      if (!bag || !t.isObjectLiteralExpression(bag)) continue;
+      // A spread or a computed key may replace `host` or `port`.
+      if (bag.properties.some((p) => t.isSpreadAssignment(p) || (p.name && t.isComputedPropertyName(p.name)))) continue;
       const member = (name: string): ts.Expression | undefined => {
         let last: ts.Expression | undefined;
         for (const p of bag.properties) {
