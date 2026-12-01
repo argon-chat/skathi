@@ -440,6 +440,7 @@ interface SkWindowRect {
 
 /** `appWindow.startResizeDragging()`'s edge, in Tauri's spelling. */
 type SkResizeDirection = "North" | "NorthEast" | "East" | "SouthEast" | "South" | "SouthWest" | "West" | "NorthWest";
+type SkProgressStatus = "none" | "normal" | "paused" | "error" | "indeterminate";
 
 /** `appWindow.chrome`: `client` is the client area; `contentInset` is how far host-drawn chrome insets the viewport in it (`inner* === client* - inset`; zero in custom-chrome mode). */
 interface SkWindowChrome {
@@ -479,6 +480,11 @@ interface SkAppWindow extends EventTarget {
   hide(options?: { fade?: number }): void;
   isVisible(): boolean;
   startDragging(): void;
+  /**
+   * Progress on the taskbar button (Windows), the Dock icon (macOS) or the launcher entry (Linux docks that read
+   * Unity's). `progress` is 0..1; `status` defaults to `"normal"`; `"none"` removes the bar. A bad argument throws a `TypeError`.
+   */
+  setProgressBar(options: { status?: SkProgressStatus; progress?: number }): void;
   /**
    * Starts the system resize from an edge while the left button is held, as Tauri's; no effect on macOS. Without a
    * direction, the edge nearest the pointer (a corner within 8 px of two edges). An unknown direction throws a `TypeError`.

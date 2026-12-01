@@ -192,6 +192,41 @@ host_fn!(fn start_resize_dragging(g, args) {
     UNDEF
 });
 
+#[cfg(feature = "badge")]
+host_fn!(fn set_progress_bar(g, args) {
+    use sk_desktop::badge::Progress;
+    let options = args.arg(0).0;
+    let bad = |g| unsafe {
+        host::throw(
+            g,
+            "TypeError",
+            "Pass { status, progress } to setProgressBar: status is none, normal, paused, error or \
+             indeterminate, and progress a number from 0 to 1.",
+        )
+    };
+    if !is_cell(options) || unsafe { host::is_string(g, options) } {
+        return bad(g);
+    }
+    let status = unsafe { get(g, options, "status") };
+    let status = if status == UNDEF { Some("normal".to_string()) } else { unsafe { read_string(g, status) } };
+    let value = unsafe { get(g, options, "progress") };
+    let value = if value == UNDEF { None } else { unsafe { to_number(g, value) }.ok() };
+    let Some(progress) = status.as_deref().and_then(|s| Progress::parse(s, value)) else {
+        return bad(g);
+    };
+    #[cfg(target_os = "windows")]
+    let owner = super::hwnd_raw();
+    #[cfg(not(target_os = "windows"))]
+    let owner = None;
+    #[cfg(target_os = "linux")]
+    let app_id = crate::embed::desktop_id()
+        .or_else(|| sk_desktop::launch::identity().map(|i| i.id.clone()));
+    #[cfg(not(target_os = "linux"))]
+    let app_id: Option<String> = None;
+    sk_desktop::badge::set_progress(owner, app_id.as_deref(), progress);
+    UNDEF
+});
+
 host_fn!(fn close(_g, _args) {
     web::close_window();
     UNDEF
@@ -516,7 +551,8 @@ host_fn!(fn js_refresh(_g, _args) {
 
 pub(super) fn install(rt: &JsRuntime) {
     let g = rt.raw();
-    let methods: Vec<(&str, u32, HostFn)> = [
+    #[cfg_attr(not(feature = "badge"), allow(unused_mut))]
+    let mut methods: Vec<(&str, u32, HostFn)> = [
         ("minimize", 0, minimize as HostFn),
         ("maximize", 0, maximize),
         ("unmaximize", 0, unmaximize),
@@ -540,6 +576,8 @@ pub(super) fn install(rt: &JsRuntime) {
     .into_iter()
     .chain(controls::METHODS)
     .collect();
+    #[cfg(feature = "badge")]
+    methods.push(("setProgressBar", 1, set_progress_bar));
     let accessors: Vec<(&str, HostFn, HostFn)> = [
         ("title", title_get as HostFn, title_set as HostFn),
         ("backdrop", backdrop_get, backdrop_set),
@@ -643,6 +681,38 @@ mod tests {
                 assert_eq!(threw(good), "none", "{good}");
             }
             super::super::PENDING.with(|p| p.borrow_mut().clear());
+        });
+    }
+
+    #[cfg(feature = "badge")]
+    #[test]
+    fn a_progress_bar_with_an_unknown_status_throws_a_type_error() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|rt| {
+                web::install(rt);
+                install(rt);
+            });
+            let threw = |arg: &str| {
+                eval(&format!(
+                    "(() => {{ try {{ __SK_WINDOW__.appWindow.setProgressBar({arg}); return 'none'; }}
+                       catch (e) {{ return e instanceof TypeError ? 'TypeError' : String(e); }} }})()"
+                ))
+            };
+            for bad in [
+                "{ status: 'busy' }",
+                "'normal'",
+                "undefined",
+                "{ status: 3 }",
+            ] {
+                assert_eq!(threw(bad), "TypeError", "{bad}");
+            }
+            for good in [
+                "{ status: 'normal', progress: 0.5 }",
+                "{ progress: 2 }",
+                "{ status: 'none' }",
+            ] {
+                assert_eq!(threw(good), "none", "{good}");
+            }
         });
     }
 

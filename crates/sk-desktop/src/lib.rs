@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use sk_runtime::JsRuntime;
 
 pub mod args;
-#[cfg(all(feature = "badge", any(target_os = "windows", target_os = "macos")))]
+#[cfg(feature = "badge")]
 pub mod badge;
 pub mod capture;
 pub mod dialog;
