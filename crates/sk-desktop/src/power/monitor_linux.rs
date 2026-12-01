@@ -1,14 +1,21 @@
 use std::fs;
 use std::io::{BufRead, BufReader};
+#[cfg(feature = "power")]
 use std::num::NonZeroUsize;
 use std::path::Path;
+#[cfg(feature = "power")]
 use std::time::Duration;
 
+#[cfg(feature = "power")]
 use ashpd::zbus::{message::Type, Connection, MatchRule, MessageStream, Proxy};
+#[cfg(feature = "power")]
 use futures_lite::{stream, StreamExt};
 
-use super::{set_scheme, CpuTimes, Pressure, Scheme};
+#[cfg(feature = "power")]
+use super::{set_scheme, Scheme};
+use super::{CpuTimes, Pressure};
 
+#[cfg(feature = "power")]
 const PROFILES: [(&str, &str); 2] = [
     (
         "org.freedesktop.UPower.PowerProfiles",
@@ -17,6 +24,7 @@ const PROFILES: [(&str, &str); 2] = [
     ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles"),
 ];
 
+#[cfg(feature = "power")]
 fn profile(value: &str) -> Scheme {
     match value {
         "power-saver" => Scheme::Saving,
@@ -25,6 +33,7 @@ fn profile(value: &str) -> Scheme {
     }
 }
 
+#[cfg(feature = "power")]
 async fn scheme(connection: &Connection) -> Scheme {
     for (name, path) in PROFILES {
         if let Ok(proxy) = Proxy::new(connection, name, path, name).await {
@@ -36,6 +45,7 @@ async fn scheme(connection: &Connection) -> Scheme {
     Scheme::Balanced
 }
 
+#[cfg(feature = "power")]
 async fn monitor() -> ashpd::zbus::Result<()> {
     let connection = ashpd::zbus::connection::Builder::system()
         .method_timeout(Duration::from_secs(3))
@@ -72,6 +82,7 @@ async fn monitor() -> ashpd::zbus::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "power")]
 pub(super) fn subscribe() {
     let _ = std::thread::Builder::new()
         .name("sk-power-profiles".into())
@@ -176,6 +187,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "power")]
     fn daemon_profiles_fall_back_to_balanced() {
         assert_eq!(profile("power-saver"), Scheme::Saving);
         assert_eq!(profile("performance"), Scheme::Performance);

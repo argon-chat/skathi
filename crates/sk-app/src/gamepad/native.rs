@@ -1,6 +1,6 @@
 use super::{Sample, Slot};
+use crate::js::Roots;
 use crate::js::{self, Context, Value};
-use crate::tray::Roots;
 use sk_gamepad::PadEvent;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

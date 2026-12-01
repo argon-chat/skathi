@@ -29,6 +29,33 @@ mod usb;
 #[cfg(feature = "native-aot")]
 pub(crate) use runtime::set_app_native;
 
+/// Every `skathi:*` module of Skathi's own library, as `STD_MODULES` in packages/cli/runtime-path.ts.
+/// Each is importable in every host; one whose part was left out throws NotSupportedError when used.
+pub(crate) const MODULES: &[&str] = &[
+    "app",
+    "binary",
+    "collections",
+    "encoding",
+    "ffi",
+    "fs",
+    "gamepad",
+    "gpu",
+    "hid",
+    "image",
+    "memory",
+    "network",
+    "numeric",
+    "os",
+    "process",
+    "runtime",
+    "serial",
+    "text",
+    "time",
+    "toml",
+    "units",
+    "usb",
+];
+
 /// Settles the promises of nonblocking FFI calls, file work, image work, child processes and differences
 /// that finished on other threads.
 pub(crate) fn pump() {

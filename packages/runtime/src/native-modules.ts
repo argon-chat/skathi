@@ -41,3 +41,8 @@ export function nativeModule(name: string): NativeModule {
   modules.set(name, module);
   return module;
 }
+
+/** `skathi:<name>` from the embedding program, for a name Skathi's own library does not have. */
+export function hostStdModule(name: string): NativeModule | undefined {
+  return typeof __sk_std_module === "function" ? __sk_std_module(name) : undefined;
+}

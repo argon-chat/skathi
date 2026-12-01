@@ -8,13 +8,15 @@ repository.workspace = true
 homepage.workspace = true
 
 [features]
-default = ["webgpu", "lottie", "video"]
+default = ["webgpu", "lottie", "video", "x11"]
 webgpu = ["sk-runtime/webgpu", "sk-video?/webgpu"]
 audio = ["sk-runtime/audio"]
 # `<lottie>` and `<sk-sticker>` (ThorVG). Off, both lay out as empty boxes and warn once.
 lottie = ["dep:sk-lottie", "dep:sk-sticker"]
 # `<video>`, and `.webm` stickers when `lottie` is on.
 video = ["dep:sk-video", "sk-sticker?/video"]
+# Popup placement on X11 windows.
+x11 = ["dep:x11rb"]
 
 [dependencies]
 gpui = { package = "skathi-gpui", path = "../../vendor/gpui/crates/gpui", version = "0.10.0", default-features = false }
@@ -106,7 +108,7 @@ gpui_wgpu = { package = "skathi-gpui-wgpu", path = "../../vendor/gpui/crates/gpu
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 # Popup windows: where the opener is on the root window, the monitor's work area, stacking.
-x11rb = { version = "0.13.1", features = ["randr", "shape"] }
+x11rb = { version = "0.13.1", features = ["randr", "shape"], optional = true }
 
 [target.'cfg(not(windows))'.dependencies]
 # No DirectWrite here; Core Text and cosmic-text take only sfnt.

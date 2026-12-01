@@ -1,7 +1,7 @@
 use super::native::{field, invalid};
 use super::{activate, SERVICE};
+use crate::js::Roots;
 use crate::js::{self, Context, Value};
-use crate::tray::Roots;
 use sk_gamepad::DeadZones;
 use std::collections::BTreeMap;
 use std::time::Instant;

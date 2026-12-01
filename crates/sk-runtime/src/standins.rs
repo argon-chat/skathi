@@ -23,6 +23,9 @@ const NO_HOTKEYS: &str =
     "global hotkeys are unavailable in this host: its platform has none, or it was \
      built without Skathi's `hotkeys` feature";
 const NO_TRAY: &str = "native tray is unavailable in this host";
+const NO_NETWORK: &str =
+    "skathi:network is unavailable in this host: it was built without Skathi's \
+     `network` feature; build the host with that feature, or read only `online`";
 
 const PERMISSION_NAMES: [&str; 7] = [
     "microphone",
@@ -215,6 +218,21 @@ crate::host_fn!(fn tray_set(g, args) {
     unsafe { host::throw(g, "NotSupportedError", NO_TRAY) }
 });
 
+crate::host_fn!(fn network_unavailable(g, _args) {
+    unsafe { host::throw(g, "NotSupportedError", NO_NETWORK) }
+});
+
+crate::host_fn!(fn network_online(g, _args) {
+    unsafe {
+        let navigator = get(g, global(g), "navigator");
+        if is_cell(navigator) {
+            get(g, navigator, "onLine")
+        } else {
+            TRUE
+        }
+    }
+});
+
 crate::host_fn!(fn notification_capabilities(g, _args) {
     let caps = json!({
         "available": false, "activation": "none", "management": "none", "maxActions": 0,
@@ -317,6 +335,13 @@ pub unsafe fn install_missing(g: *mut c_void) {
             define(g, o, "available", FALSE, 0);
             host::method(g, o, "set", 1, tray_set);
         }
+        if absent(g, "__SK_NETWORK__") {
+            let o = host::install_object(g, "__SK_NETWORK__", event_target);
+            host::getter(g, o, "online", network_online);
+            for name in ["internet", "type", "metered", "roaming", "overDataLimit"] {
+                host::getter(g, o, name, network_unavailable);
+            }
+        }
         if absent(g, "__sk_appNotifications") {
             let o = host::install_object(g, "__sk_appNotifications", UNDEF);
             host::method(g, o, "capabilities", 0, notification_capabilities);
@@ -375,6 +400,14 @@ mod tests {
         assert_eq!(
             eval("rejections.join(',')"),
             "NotSupportedError:ENOSYS,NotSupportedError:ENOSYS,NotSupportedError:"
+        );
+        assert_eq!(
+            eval(
+                "(() => { const n = __SK_NETWORK__; let name = 'none'; \
+                 try { n.metered; } catch (e) { name = e.name; } \
+                 return [n instanceof EventTarget, name, typeof n.online].join('|'); })()"
+            ),
+            "true|NotSupportedError|boolean"
         );
     }
 }

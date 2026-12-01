@@ -12,21 +12,26 @@ use sk_runtime::redjs::webapi::util::*;
 
 use crate::Fail;
 
+#[cfg(feature = "capture")]
 mod app_capture;
 mod app_launch;
 mod app_shell;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(all(feature = "badge", any(target_os = "windows", target_os = "macos")))]
 mod badge;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(all(feature = "webauthn", any(target_os = "windows", target_os = "macos")))]
 mod credentials;
 mod entries;
 mod fsa;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(all(
+    feature = "media-session",
+    any(target_os = "windows", target_os = "macos")
+))]
 mod media_session;
+#[cfg(feature = "network")]
 mod network;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(all(feature = "share", any(target_os = "windows", target_os = "macos")))]
 mod share;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(all(feature = "power", any(target_os = "windows", target_os = "macos")))]
 mod wake_lock;
 
 pub(crate) use sk_runtime::host::{error, global, rejected, rejected_with};
@@ -136,11 +141,19 @@ pub(crate) unsafe fn awaiting_with(
     }
 }
 
+#[cfg_attr(
+    not(all(feature = "share", any(windows, target_os = "macos"))),
+    allow(dead_code)
+)]
 pub(crate) fn is_pending(token: u32) -> bool {
     PENDING.with(|m| m.borrow().contains_key(&token))
 }
 
 /// Rejects `token`'s promise now; the host's own answer is dropped when it comes.
+#[cfg_attr(
+    not(all(feature = "webauthn", any(windows, target_os = "macos"))),
+    allow(dead_code)
+)]
 pub(crate) unsafe fn abandon(g: *mut c_void, token: u32, reason: u64) {
     unsafe {
         if let Some(p) = PENDING.with(|m| m.borrow_mut().remove(&token)) {
@@ -165,11 +178,15 @@ pub(crate) unsafe fn deliver(
                     app_launch::on_launch(g, &value);
                     true
                 }
+                #[cfg(feature = "network")]
                 Some("network") => {
                     network::on_event(g, &value);
                     true
                 }
-                #[cfg(any(target_os = "windows", target_os = "macos"))]
+                #[cfg(all(
+                    feature = "media-session",
+                    any(target_os = "windows", target_os = "macos")
+                ))]
                 Some("mediasession") => {
                     media_session::on_action(g, &value);
                     true
@@ -204,6 +221,7 @@ pub(crate) unsafe fn deliver(
 }
 
 /// The `on<event>` handler attributes of objects made here.
+#[cfg_attr(not(any(feature = "network", feature = "power")), allow(dead_code))]
 pub(crate) unsafe fn handler_get(g: *mut c_void, this: u64, name: &str) -> u64 {
     unsafe {
         let bag = get_a(g, this, HANDLERS.with(|h| h.get()) as *mut c_void);
@@ -220,6 +238,7 @@ pub(crate) unsafe fn handler_get(g: *mut c_void, this: u64, name: &str) -> u64 {
     }
 }
 
+#[cfg_attr(not(any(feature = "network", feature = "power")), allow(dead_code))]
 pub(crate) unsafe fn handler_set(g: *mut c_void, this: u64, name: &str, v: u64) {
     unsafe {
         if !is_cell(this) {
@@ -236,6 +255,10 @@ pub(crate) unsafe fn handler_set(g: *mut c_void, this: u64, name: &str, v: u64) 
 }
 
 /// `navigator`'s prototype, where the members go as in a browser.
+#[cfg_attr(
+    not(any(feature = "network", target_os = "windows", target_os = "macos")),
+    allow(dead_code)
+)]
 unsafe fn navigator_proto(g: *mut c_void) -> u64 {
     unsafe {
         let ctor = get(g, global(g), "Navigator");
@@ -261,22 +284,31 @@ pub(crate) unsafe fn install(g: *mut c_void) {
         let event_target = get(g, get(g, global(g), "EventTarget"), "prototype");
         app_shell::install(g);
         app_launch::install(g, event_target);
+        #[cfg(feature = "capture")]
         app_capture::install(g);
+        #[cfg(feature = "network")]
         network::install(g, event_target);
         fsa::install(g);
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             let nav = navigator_proto(g);
+            #[cfg(feature = "badge")]
             badge::install(g, nav);
+            #[cfg(feature = "power")]
             wake_lock::install(g, nav, event_target);
+            #[cfg(feature = "media-session")]
             media_session::install(g, nav);
+            #[cfg(feature = "share")]
             share::install(g, nav);
+            #[cfg(feature = "webauthn")]
             credentials::install(g, nav);
+            let _ = nav;
         }
     }
 }
 
 /// A getter returning one object for the context.
+#[cfg_attr(not(any(feature = "network", feature = "power")), allow(dead_code))]
 pub(crate) unsafe fn define_getter(g: *mut c_void, proto: u64, name: &str, f: HostFn) {
     unsafe {
         let object = get(g, global(g), "Object");

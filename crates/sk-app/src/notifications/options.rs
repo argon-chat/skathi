@@ -1,6 +1,6 @@
 use super::{image::ImageInput, native_id, Action, Group, Notice, Request};
+use crate::js::Roots;
 use crate::js::{self, Context, Value};
-use crate::tray::Roots;
 
 fn invalid(cx: &Context, message: &str) -> js::Error {
     js::Error::Exception(cx.error(1, message))

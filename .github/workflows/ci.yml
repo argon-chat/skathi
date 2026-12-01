@@ -186,6 +186,23 @@ jobs:
         run: cargo test --locked -p sk-tree --lib --no-default-features --features webgpu,lottie --target ${{ matrix.target }}
       - name: Release host builds
         run: cargo check --locked -p sk-app --features prod --target ${{ matrix.target }}
+      - if: runner.os == 'Linux' || runner.os == 'Windows'
+        name: Host builds without the desktop services
+        run: >-
+          cargo check --locked -p sk-app --no-default-features --target ${{ matrix.target }}
+          --features audio,storages,clipboard,indexeddb,lottie,video,ffi,process,fs,serial,hid,usb,types
+      - if: runner.os == 'Linux'
+        name: Host builds without the desktop services leave their dependencies out
+        shell: bash
+        run: |
+          left=$(cargo tree --locked -p sk-app --no-default-features --target ${{ matrix.target }} -e normal \
+            --features audio,storages,clipboard,indexeddb,lottie,video,ffi,process,fs,serial,hid,usb,types |
+            grep -E '\b(ashpd|oo7|accesskit_unix|notify-rust|x11rb) v' || true)
+          if [ -n "$left" ]; then
+            echo "::error::a desktop service dependency is still in the slim host; gate it behind its sk-app feature:"
+            echo "$left"
+            exit 1
+          fi
       - if: runner.os == 'macOS'
         name: Metal HDR preserves signed surface colors
         working-directory: vendor/gpui

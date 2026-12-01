@@ -69,7 +69,12 @@ devtools = []
 
 # Web Audio (`AudioContext` & co) via sk-runtime. `--no-default-features` builds a host with no
 # audio, about 40 fewer crates.
-default = ["audio", "spatial-audio", "storages", "clipboard", "indexeddb", "webgpu", "native-dx12", "types", "lottie", "video", "hotkeys", "gamepad", "webview", "ffi", "process", "fs", "serial", "hid", "usb"]
+default = [
+    "audio", "spatial-audio", "storages", "clipboard", "indexeddb", "webgpu", "native-dx12", "types", "lottie", "video",
+    "hotkeys", "gamepad", "webview", "ffi", "process", "fs", "serial", "hid", "usb", "tray", "notifications", "dialogs",
+    "share", "webauthn", "media-session", "capture", "network", "badge", "power", "x11", "accessibility", "xdg-portal",
+    "keyring",
+]
 audio = ["sk-runtime/audio", "sk-permissions/audio", "sk-tree/audio"]
 # `panningModel: "spatial"` and `AudioContext.spatialAudio`: Windows spatial audio objects.
 spatial-audio = ["audio", "dep:sk-audio"]
@@ -95,6 +100,31 @@ hotkeys = ["dep:sk-hotkeys"]
 gamepad = ["dep:sk-gamepad"]
 # `<iframe>` (WebView2 on Windows). Off, an `<iframe>` fires `error` and stays empty.
 webview = ["dep:sk-webview"]
+# `appTray`. Off, it reports `available: false` and `set()` throws NotSupportedError.
+tray = ["sk-desktop/tray"]
+# `appNotifications`. Off, `capabilities()` reports `available: false` and `show()` rejects with NotSupportedError.
+notifications = ["gpui_platform/notifications", "dep:ashpd", "dep:zbus", "dep:async-io"]
+# File pickers, Save As, `<input type=file>` and native questions. Off, each answers NotSupportedError,
+# and a permission request is answered from `"permissions.media"` of sk.config.json without a window.
+dialogs = ["sk-desktop/dialogs"]
+share = ["sk-desktop/share"]
+webauthn = ["sk-desktop/webauthn"]
+media-session = ["sk-desktop/media-session"]
+capture = ["sk-desktop/capture"]
+# `navigator.connection` and `skathi:network`. Off, the module is there and every property throws
+# NotSupportedError; `navigator.onLine` stays true.
+network = ["sk-desktop/network"]
+badge = ["sk-desktop/badge"]
+# The system power profile and the Screen Wake Lock API.
+power = ["sk-desktop/power"]
+# Linux: gpui's X11 backend beside Wayland.
+x11 = ["gpui_platform/x11", "sk-tree/x11"]
+# Linux: AT-SPI for screen readers.
+accessibility = ["gpui_platform/accessibility"]
+# Linux: gpui's XDG desktop portals (open URI, appearance settings).
+xdg-portal = ["gpui_platform/xdg-portal"]
+# Linux: the Secret Service, for gpui and the storage key.
+keyring = ["gpui_platform/keyring", "sk-storage?/keyring"]
 
 [dependencies]
 # `stacker` makes `stacksafe` opt-in in gpui; an arbitrary-depth user DOM needs it for
@@ -135,7 +165,7 @@ sk-payload = { path = "../sk-payload", version = "0.10.0" }
 sk-resample = { path = "../sk-resample", version = "0.10.0" }
 memmap2 = "0.9"
 self_cell = "1"
-sk-desktop = { path = "../sk-desktop", version = "0.10.0" }
+sk-desktop = { path = "../sk-desktop", version = "0.10.0", default-features = false }
 sk-ffi = { path = "../sk-ffi", version = "0.10.0" }
 sk-hotkeys = { path = "../sk-hotkeys", version = "0.10.0", optional = true }
 sk-gamepad = { path = "../sk-gamepad", version = "0.10.0", optional = true }
@@ -145,7 +175,7 @@ sk-serial = { path = "../sk-serial", version = "0.10.0", optional = true }
 sk-hid = { path = "../sk-hid", version = "0.10.0", optional = true }
 sk-usb = { path = "../sk-usb", version = "0.10.0", optional = true }
 sk-locale = { path = "../sk-locale", version = "0.10.0" }
-sk-storage = { path = "../sk-storage", version = "0.10.0", optional = true }
+sk-storage = { path = "../sk-storage", version = "0.10.0", default-features = false, optional = true }
 sk-clipboard = { path = "../sk-clipboard", version = "0.10.0", optional = true }
 futures = "0.3"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
@@ -230,13 +260,13 @@ libc = "0.2"
 mach2 = "0.7"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ashpd = { version = "0.14.3", default-features = false, features = ["async-io"] }
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io"], optional = true }
 # CloseNotification needs the sender and body of standard FDO errors, which zbus 6 discards.
-zbus = { version = "5", default-features = false, features = ["async-io"] }
-async-io = "2"
-# gpui's Linux display backends: Wayland where there is one, X11 elsewhere. Off, gpui_linux is a
-# headless platform.
-gpui_platform = { package = "skathi-gpui-platform", path = "../../vendor/gpui/crates/gpui_platform", version = "0.10.0", default-features = false, features = ["wayland", "x11"] }
+zbus = { version = "5", default-features = false, features = ["async-io"], optional = true }
+async-io = { version = "2", optional = true }
+# gpui's Wayland backend; X11, AT-SPI, portals, the Secret Service and notifications are features
+# above.
+gpui_platform = { package = "skathi-gpui-platform", path = "../../vendor/gpui/crates/gpui_platform", version = "0.10.0", default-features = false, features = ["wayland"] }
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]

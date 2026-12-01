@@ -1,7 +1,7 @@
 //! Native application tray, shared by Rust embedders and direct JavaScript methods.
 //! Values and callbacks stay on the VM thread; the native pump carries only IDs.
 
-use crate::js::{self, Context, JsDispatcher, Value};
+use crate::js::{self, release, Context, JsDispatcher, Roots, Value};
 pub use sk_desktop::tray::{Callback, Error, Icon, MenuItem, Options, Tray, WeakTray};
 use sk_runtime::{redjs, JsRuntime};
 use std::{
@@ -23,38 +23,6 @@ struct State {
 }
 thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
 
-pub(crate) struct Roots<'a> {
-    context: &'a Context,
-    values: Vec<Value>,
-}
-impl<'a> Roots<'a> {
-    pub(crate) fn new(context: &'a Context) -> Self {
-        Self {
-            context,
-            values: Vec::new(),
-        }
-    }
-    pub(crate) fn keep(&mut self, value: Value) -> Value {
-        if value.is_cell() {
-            self.context.protect(value);
-            self.values.push(value);
-        }
-        value
-    }
-    fn take(&mut self) -> Vec<Value> {
-        std::mem::take(&mut self.values)
-    }
-}
-impl Drop for Roots<'_> {
-    fn drop(&mut self) {
-        release(self.context, std::mem::take(&mut self.values));
-    }
-}
-fn release(context: &Context, values: Vec<Value>) {
-    for value in values {
-        context.unprotect(value);
-    }
-}
 fn invalid(context: &Context, message: &str) -> crate::js::Error {
     crate::js::Error::Exception(context.error(1, message))
 }

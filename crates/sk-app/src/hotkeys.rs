@@ -1,8 +1,8 @@
 //! System-wide hotkeys for JavaScript (`__sk_appHotkeys`), over sk-hotkeys.
 //! Values and callbacks stay on the VM thread; the service's worker posts owned events.
 
+use crate::js::Roots;
 use crate::js::{self, Context, JsDispatcher, PostError, Value};
-use crate::tray::Roots;
 pub use sk_hotkeys::{Binding, Button, Chord, Fired, Hotkeys, Status};
 use sk_runtime::JsRuntime;
 use std::{

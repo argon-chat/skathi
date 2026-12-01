@@ -205,7 +205,7 @@ host_fn!(fn actuator_type(g, args) {
 host_fn!(fn event_construct(g, args) {
     JsRuntime::with(|rt| unsafe {
         if args.argc() == 0 { return throw_type_error(g, "GamepadEvent requires a type") }
-        let mut roots = crate::tray::Roots::new(rt.ctx());
+        let mut roots = crate::js::Roots::new(rt.ctx());
         let Ok(ty) = to_js_string(g, args.arg(0).0) else { return UNDEF };
         roots.keep(crate::js::Value(ty));
         let init = args.arg(1).0;

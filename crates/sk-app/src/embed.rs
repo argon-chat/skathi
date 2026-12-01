@@ -103,6 +103,7 @@ pub type Handler = Arc<dyn Fn(Call) + Send + Sync + 'static>;
 struct Config {
     data_dir: Option<PathBuf>,
     #[cfg(windows)]
+    #[cfg_attr(not(feature = "notifications"), allow(dead_code))]
     profile_overridden: bool,
     #[cfg(feature = "storages")]
     storage_encrypted: Option<bool>,
@@ -127,11 +128,27 @@ struct Config {
     serial: Vec<crate::permissions::SerialRule>,
     hid: Vec<HidRule>,
     usb: Vec<UsbRule>,
+    media: Vec<String>,
     backdrop: Option<String>,
     text_rendering: Option<TextRendering>,
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
+static EDITION: OnceLock<String> = OnceLock::new();
+static STD_MODULES: OnceLock<Vec<String>> = OnceLock::new();
+
+/// The names `runtime.edition` is typed with in `skathi:runtime`.
+const EDITIONS: &[&str] = &["desktop", "iot", "mobile"];
+
+/// The edition this host reports: `"desktop"` unless the embedder named another.
+pub(crate) fn edition() -> &'static str {
+    EDITION.get().map_or("desktop", String::as_str)
+}
+
+/// The `skathi:*` modules the embedder registered, by name.
+pub(crate) fn std_modules() -> &'static [String] {
+    STD_MODULES.get().map_or(&[], Vec::as_slice)
+}
 static STARTED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn active() -> bool {
@@ -219,6 +236,7 @@ pub fn data_dir_override() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
+#[cfg_attr(not(feature = "notifications"), allow(dead_code))]
 pub(crate) fn profile_overridden() -> bool {
     match CONFIG.get() {
         Some(config) => config.profile_overridden,
@@ -288,6 +306,7 @@ pub(crate) fn permissions() -> crate::permissions::Permissions {
         serial: config.map(|c| c.serial.clone()).unwrap_or_default(),
         hid: config.map(|c| c.hid.clone()).unwrap_or_default(),
         usb: config.map(|c| c.usb.clone()).unwrap_or_default(),
+        media: config.map(|c| c.media.clone()).unwrap_or_default(),
         app_dir: std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(PathBuf::from))
@@ -344,7 +363,7 @@ pub enum Error {
     LaunchExit(i32),
     /// The configured profile directory could not be prepared.
     DataDirectory(String),
-    /// A native module is misdeclared: a bad or repeated name.
+    /// A native module is misdeclared (a bad or repeated name), or [`Builder::edition`] names no edition.
     Module(String),
     /// [`Builder::backdrop`] was given a name that is not a backdrop.
     Backdrop(String),
@@ -426,6 +445,8 @@ pub struct Builder {
     serial: Vec<crate::permissions::SerialRule>,
     hid: Vec<HidRule>,
     usb: Vec<UsbRule>,
+    media: Vec<String>,
+    edition: Option<String>,
     backdrop: Option<String>,
     display_change: Option<DisplayChange>,
     metal_frame_source: MetalFrameSource,
@@ -490,6 +511,8 @@ impl Builder {
             serial: Vec::new(),
             hid: Vec::new(),
             usb: Vec::new(),
+            media: Vec::new(),
+            edition: None,
             backdrop: None,
             display_change: None,
             metal_frame_source: MetalFrameSource::Auto,
@@ -573,6 +596,25 @@ impl Builder {
         let mut module = Module::new(name.into());
         exports.register(&mut module);
         self.modules.push(module);
+        self
+    }
+
+    /// A module the app imports as `skathi:<name>`, made as for [`Self::module`]; a name Skathi's own library uses is refused.
+    pub fn std_module(self, name: impl Into<String>, exports: impl IntoModule) -> Self {
+        self.module(format!("skathi:{}", name.into()), exports)
+    }
+
+    /// The edition `--sk-host-info` and `runtime.edition` of `skathi:runtime` report (default `"desktop"`);
+    /// a name outside `runtime.edition`'s type fails the start with [`Error::Module`].
+    pub fn edition(mut self, name: impl Into<String>) -> Self {
+        self.edition = Some(name.into());
+        self
+    }
+
+    /// Grants a capture permission (`"microphone"`, `"camera"`) without asking, in a host built
+    /// without the `dialogs` feature; the rest are denied. The payload's list is not read.
+    pub fn allow_media(mut self, name: impl Into<String>) -> Self {
+        self.media.push(name.into());
         self
     }
 
@@ -815,10 +857,31 @@ impl Builder {
     }
 
     fn answer_host_query(&self) {
+        if let Some(edition) = self
+            .edition
+            .as_ref()
+            .filter(|e| EDITIONS.contains(&e.as_str()))
+        {
+            let _ = EDITION.set(edition.clone());
+        }
+        let _ = STD_MODULES.set(
+            self.modules
+                .iter()
+                .filter_map(|m| m.name.strip_prefix("skathi:").map(str::to_owned))
+                .collect(),
+        );
         let Some(arg) = std::env::args_os().nth(1) else {
             return;
         };
         if arg == "--sk-host-info" {
+            if self
+                .edition
+                .as_deref()
+                .is_some_and(|e| !EDITIONS.contains(&e))
+            {
+                eprintln!("{}", self.module_problem().unwrap_or_default());
+                std::process::exit(1);
+            }
             println!("{}", crate::payload::host_info_json());
             std::process::exit(0);
         }
@@ -842,12 +905,25 @@ impl Builder {
     }
 
     fn module_problem(&self) -> Option<String> {
+        if let Some(e) = self.edition.as_deref().filter(|e| !EDITIONS.contains(e)) {
+            return Some(format!(
+                "{e:?} is not an edition: pass one of {} to Builder::edition",
+                EDITIONS.join(", ")
+            ));
+        }
         for (i, m) in self.modules.iter().enumerate() {
             if let Some(problem) = m.problem() {
                 return Some(problem.to_owned());
             }
+            if let Some(name) = m.name.strip_prefix("skathi:") {
+                if crate::stdlib::MODULES.contains(&name) {
+                    return Some(format!(
+                        "skathi:{name} is one of Skathi's own modules; register yours under another name"
+                    ));
+                }
+            }
             if self.modules[..i].iter().any(|other| other.name == m.name) {
-                return Some(format!("native:{} is registered twice", m.name));
+                return Some(format!("{} is registered twice", module::spec(&m.name)));
             }
         }
         None
@@ -959,6 +1035,7 @@ impl Builder {
             serial: self.serial,
             hid: self.hid,
             usb: self.usb,
+            media: self.media,
             app_menu: self.app_menu,
             backdrop: self.backdrop,
             text_rendering: self.text_rendering,
@@ -1495,6 +1572,20 @@ pub(crate) fn install(rt: &JsRuntime) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_edition_or_a_builtin_std_name_is_refused() {
+        assert!(Builder::new().edition("mobile").module_problem().is_none());
+        assert!(Builder::new().edition("tv").module_problem().is_some());
+        let own = Builder::new().std_module("gpio", |m: &mut Module| {
+            m.function("read", |pin: u8| pin);
+        });
+        assert!(own.module_problem().is_none());
+        let clash = Builder::new().std_module("fs", |m: &mut Module| {
+            m.function("read", |pin: u8| pin);
+        });
+        assert!(clash.module_problem().is_some());
+    }
 
     fn drain_queue() -> Vec<(u32, bool, String)> {
         let mut q = QUEUE.lock().unwrap();

@@ -561,6 +561,22 @@ export interface Permissions {
   hid: HidRule[];
   /** The USB devices skathi:usb may open. */
   usb: UsbRule[];
+  /** Granted without asking in a host built without dialogs; the rest are denied there. */
+  media: MediaPermission[];
+}
+
+export const MEDIA_PERMISSIONS = ["microphone", "camera"] as const;
+export type MediaPermission = (typeof MEDIA_PERMISSIONS)[number];
+
+function readMedia(raw: unknown): MediaPermission[] {
+  if (raw === undefined) return [];
+  const known: readonly string[] = MEDIA_PERMISSIONS;
+  if (!Array.isArray(raw) || !raw.every((m): m is MediaPermission => typeof m === "string" && known.includes(m))) {
+    throw new ConfigError(
+      `sk.config.json "permissions.media" must be a list of ${MEDIA_PERMISSIONS.map((m) => JSON.stringify(m)).join(", ")}`,
+    );
+  }
+  return raw;
 }
 
 /** The interface classes a "permissions.usb" rule must name before the app claims one. */
@@ -614,6 +630,7 @@ export const PERMISSION_KEYS: ReadonlySet<string> = new Set([
   "serial",
   "hid",
   "usb",
+  "media",
 ]);
 export const USB_RULE_KEYS: ReadonlySet<string> = new Set([
   "vendorId",
@@ -1048,6 +1065,7 @@ export function readPermissions(raw: unknown, platform: Platform): Permissions |
     serial: readSerial(p.serial, platform),
     hid: readHid(p.hid),
     usb: readUsb(p.usb),
+    media: readMedia(p.media),
   };
 }
 

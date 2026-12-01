@@ -290,7 +290,7 @@ pub(crate) fn host_roots() -> Vec<PathBuf> {
     roots.push(crate::webview_dir());
     #[cfg(all(feature = "prod", not(feature = "no-interpreter")))]
     roots.extend(crate::bytecode::cache_folder());
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(all(feature = "notifications", any(target_os = "macos", windows)))]
     roots.extend(crate::notifications::image::cache::cache_root().ok());
     #[cfg(feature = "native-aot")]
     roots.extend(crate::native_aot::cache::root().ok());

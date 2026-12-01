@@ -96,6 +96,7 @@ test('"permissions.ffi" keeps the path of the platform and refuses one that leav
     serial: [],
     hid: [],
     usb: [],
+    media: [],
   });
   expect(on("macos")?.ffi).toEqual([{ name: "db", path: "$APP/lib/db" }]);
   expect(loadAppConfig(app("ffi-none", {})).permissions).toBeUndefined();

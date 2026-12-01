@@ -337,10 +337,23 @@ fn event_type<T: Typed>(types: &mut Types) -> DataType {
     types.define::<T>()
 }
 
+/// How the app imports the module `name`: `skathi:<name>` for one registered with `Builder::std_module`.
+pub(crate) fn spec(name: &str) -> String {
+    if name.starts_with("skathi:") {
+        name.to_owned()
+    } else {
+        format!("native:{name}")
+    }
+}
+
 impl Module {
     pub(crate) fn new(name: String) -> Self {
-        let problem = (!valid_module_name(&name)).then(|| {
-            format!("native module name {name:?}: use letters, digits, '_', '-', '.' or '/'")
+        let bare = name.strip_prefix("skathi:").unwrap_or(&name);
+        let problem = (!valid_module_name(bare)).then(|| {
+            format!(
+                "module name {:?}: use letters, digits, '_', '-', '.' or '/'",
+                spec(&name)
+            )
         });
         Self {
             name,
@@ -365,8 +378,8 @@ impl Module {
             || taken
         {
             self.problem = Some(format!(
-                "native:{}: {name:?} is {}",
-                self.name,
+                "{}: {name:?} is {}",
+                spec(&self.name),
                 if taken {
                     "registered twice"
                 } else {
@@ -498,12 +511,12 @@ impl Module {
     pub fn event<T: Serialize + Typed + 'static>(&mut self, name: &str) -> &mut Self {
         if self.problem.is_none() && self.events.iter().any(|e| e.name == name) {
             self.problem = Some(format!(
-                "native:{}: event {name:?} is declared twice",
-                self.name
+                "{}: event {name:?} is declared twice",
+                spec(&self.name)
             ));
         }
         if name.is_empty() {
-            self.problem = Some(format!("native:{}: an event needs a name", self.name));
+            self.problem = Some(format!("{}: an event needs a name", spec(&self.name)));
         }
         self.events.push(Event {
             name: name.to_owned(),
@@ -551,7 +564,7 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 fn labeled(module: &Module, entry: &Entry, failure: Failure) -> Failure {
     if failure.kind == 1 {
         Failure {
-            message: format!("native:{}.{}: {}", module.name, entry.name, failure.message),
+            message: format!("{}.{}: {}", spec(&module.name), entry.name, failure.message),
             ..failure
         }
     } else {
@@ -561,8 +574,8 @@ fn labeled(module: &Module, entry: &Entry, failure: Failure) -> Failure {
 
 fn panicked(module: &Module, entry: &Entry, payload: &(dyn std::any::Any + Send)) -> Failure {
     Failure::new(format!(
-        "native:{}.{} panicked: {}",
-        module.name,
+        "{}.{} panicked: {}",
+        spec(&module.name),
         entry.name,
         panic_message(payload)
     ))
@@ -869,8 +882,8 @@ fn event_name(
             Err(type_error(
                 context,
                 &format!(
-                    "native:{} has no such event (it has {})",
-                    module.name,
+                    "{} has no such event (it has {})",
+                    spec(&module.name),
                     if declared.is_empty() {
                         "none".into()
                     } else {
@@ -893,7 +906,7 @@ fn subscribe(
     if context.kind(callback) != 9 {
         return Err(type_error(
             context,
-            &format!("native:{}.on({event:?}, …) needs a function", module.name),
+            &format!("{}.on({event:?}, …) needs a function", spec(&module.name)),
         ));
     }
     STATE.with(|s| {
@@ -979,8 +992,10 @@ fn deliver_event(context: &Context, module: &str, event: &'static str, data: mar
             JsRuntime::with(|rt| {
                 let err = rt.describe(e);
                 eprintln!(
-                    "[native:{module}] a handler for {event:?} threw: {}\n{}",
-                    err.header, err.stack
+                    "[{}] a handler for {event:?} threw: {}\n{}",
+                    spec(module),
+                    err.header,
+                    err.stack
                 );
             });
         }
@@ -1087,8 +1102,8 @@ fn reset(context: &Context) {
     }
 }
 
-/// Builds every module's object before app code and installs `__sk_native_module(name)`, which
-/// the module loader asks for `native:<name>`.
+/// Builds every module's object before app code and installs `__sk_native_module(name)` and
+/// `__sk_std_module(name)`, which the module loader asks for `native:<name>` and `skathi:<name>`.
 pub(crate) fn install(
     context: &Context,
     modules: &'static [Module],
@@ -1101,17 +1116,20 @@ pub(crate) fn install(
         context.protect(object);
         STATE.with(|s| s.borrow_mut().modules.insert(module.name.clone(), object));
     }
-    let lookup = js::function(context, "__sk_native_module", 1, |context, args| {
-        let value = args.arg(0);
-        let name = (context.kind(value) == 5)
-            .then(|| context.read_string(value).ok())
-            .flatten()
-            .unwrap_or_default();
-        Ok(STATE
-            .with(|s| s.borrow().modules.get(&name).copied())
-            .unwrap_or_else(Value::undefined))
-    })?;
-    context.global_set("__sk_native_module", lookup)?;
+    for (global, prefix) in [("__sk_native_module", ""), ("__sk_std_module", "skathi:")] {
+        let lookup = js::function(context, global, 1, move |context, args| {
+            let value = args.arg(0);
+            let name = (context.kind(value) == 5)
+                .then(|| context.read_string(value).ok())
+                .flatten()
+                .filter(|name| !name.starts_with("skathi:"))
+                .unwrap_or_default();
+            Ok(STATE
+                .with(|s| s.borrow().modules.get(&format!("{prefix}{name}")).copied())
+                .unwrap_or_else(Value::undefined))
+        })?;
+        context.global_set(global, lookup)?;
+    }
     js::on_reload(reset);
     sk_runtime::redjs::web::register_pump_source(sk_runtime::redjs::web::PumpSource {
         inflight: src_inflight,
@@ -1202,7 +1220,9 @@ mod tests {
                     crate::embed::Bytes(b.iter().map(|b| b * 2).collect())
                 });
                 m.event::<Point>("moved");
-                let modules: &'static [Module] = Box::leak(vec![m].into_boxed_slice());
+                let mut gpio = Module::new("skathi:gpio".into());
+                gpio.function("read", |pin: u8| pin + 1);
+                let modules: &'static [Module] = Box::leak(vec![m, gpio].into_boxed_slice());
                 install(context, modules, None).unwrap();
                 let eval = |src: &str| -> String {
                     let v = context.eval(src).unwrap();
@@ -1266,6 +1286,13 @@ mod tests {
                     "TypeError"
                 );
                 assert_eq!(eval("typeof __sk_native_module('missing')"), "undefined");
+                assert_eq!(
+                    eval(
+                        "[__sk_std_module('gpio').read(3), typeof __sk_native_module('skathi:gpio'), \
+                         typeof __sk_std_module('demo')].join()"
+                    ),
+                    "4,undefined,undefined"
+                );
                 assert_eq!(
                     eval("[__nm.add(2, 3), __nm.add(2), __nm.add(2, 3, 99)].join()"),
                     "5,12,5"

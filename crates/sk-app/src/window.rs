@@ -1983,6 +1983,7 @@ enum Op {
     Fullscreen(bool, bool),
     Activate(bool),
     #[cfg(target_os = "linux")]
+    #[cfg_attr(not(feature = "notifications"), allow(dead_code))]
     ActivateWithToken(String),
     Bounds {
         x: Option<f32>,
@@ -2402,6 +2403,7 @@ pub(crate) fn request_activate() {
 }
 
 #[cfg(target_os = "linux")]
+#[cfg_attr(not(feature = "notifications"), allow(dead_code))]
 pub(crate) fn activate_with_token(token: String) {
     submit(Op::ActivateWithToken(token));
 }

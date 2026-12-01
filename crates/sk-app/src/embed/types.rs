@@ -308,8 +308,8 @@ fn module(module: &Module) -> Result<String, String> {
     let types = r.declarations()?;
     let imports = imports(&format!("{types}{body}"));
     Ok(format!(
-        "declare module \"native:{}\" {{\n{imports}{types}{body}}}\n",
-        module.name
+        "declare module \"{}\" {{\n{imports}{types}{body}}}\n",
+        super::module::spec(&module.name)
     ))
 }
 
@@ -321,7 +321,7 @@ pub(crate) fn declarations(modules: &[Module]) -> Result<String, String> {
     let mut out = String::from(HEADER);
     for m in modules {
         out.push('\n');
-        out.push_str(&module(m).map_err(|e| format!("native:{}: {e}", m.name))?);
+        out.push_str(&module(m).map_err(|e| format!("{}: {e}", super::module::spec(&m.name)))?);
     }
     Ok(out)
 }

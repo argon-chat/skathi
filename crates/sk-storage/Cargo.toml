@@ -14,8 +14,11 @@ sk-runtime = { path = "../sk-runtime", version = "0.10.0", default-features = fa
 serde_json = "1"
 
 [features]
+default = ["keyring"]
 # IndexedDB on disk (src/idb.rs), encrypted at rest whenever the storage is.
 indexeddb = ["sk-runtime/indexeddb-disk"]
+# Linux: the storage key in the Secret Service. Off, it is always the user-only key file.
+keyring = ["dep:oo7", "dep:futures-lite"]
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Known-folder API rather than %APPDATA%: environment variables are forgeable and absent in
@@ -35,8 +38,8 @@ libc = "0.2.189"
 # Secret Service via oo7, the same source as gpui_linux's (Zed's fork here, crates.io 0.6 once
 # published), driven synchronously with futures-lite. libc: statvfs for IndexedDB's quota.
 ring = "0.17.14"
-oo7 = { git = "https://github.com/zed-industries/oo7", rev = "731c1215edb6905876c6137ab300428c7b8d7c13", version = "0.6", default-features = false, features = ["async-std", "native_crypto"] }
-futures-lite = "2"
+oo7 = { git = "https://github.com/zed-industries/oo7", rev = "731c1215edb6905876c6137ab300428c7b8d7c13", version = "0.6", default-features = false, features = ["async-std", "native_crypto"], optional = true }
+futures-lite = { version = "2", optional = true }
 libc = "0.2.189"
 
 [dev-dependencies]
