@@ -1292,9 +1292,6 @@
     --tone: var(--accent);
     margin: 28px 0 22px;
     padding: 22px 24px 6px;
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    background: color-mix(in srgb, var(--surface) 50%, transparent);
   }
   .prose .pipeline-phase {
     display: flex;
