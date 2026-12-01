@@ -1173,8 +1173,28 @@ fn channel(p: &Property, defer_haptics: bool, diagnostics: &mut Vec<String>) -> 
             Some(v) => Channel::Dynamic("all".to_string(), v),
             None => Channel::Static,
         },
+        Property::FontFamily(families) => match css_wide_family(families) {
+            Some(keyword) => Channel::Dynamic("font-family".to_string(), keyword.to_string()),
+            None => Channel::Static,
+        },
         _ => Channel::Static,
     }
+}
+
+/// lightningcss parses the CSS-wide keywords in `font-family` as generic families.
+fn css_wide_family(families: &[CssFontFamily]) -> Option<&'static str> {
+    use lightningcss::properties::font::GenericFontFamily as G;
+    let [CssFontFamily::Generic(g)] = families else {
+        return None;
+    };
+    Some(match g {
+        G::Initial => "initial",
+        G::Inherit => "inherit",
+        G::Unset => "unset",
+        G::Revert => "revert",
+        G::RevertLayer => "revert-layer",
+        _ => return None,
+    })
 }
 
 pub(crate) fn convert_block(block: &DeclarationBlock) -> Converted {
@@ -1363,13 +1383,17 @@ fn reset_to_default(name: &str, value: &str, r: &mut StyleRefinement) -> bool {
         "color" => t.color = None,
         "font" => {
             t.font_family = None;
+            t.font_fallbacks = None;
             t.font_size = None;
             t.font_weight = None;
             t.font_style = None;
             t.font_width = None;
             t.line_height = None;
         }
-        "font-family" => t.font_family = None,
+        "font-family" => {
+            t.font_family = None;
+            t.font_fallbacks = None;
+        }
         "font-size" => t.font_size = None,
         "font-weight" => t.font_weight = None,
         "font-style" => t.font_style = None,
@@ -1709,6 +1733,7 @@ pub fn verdict(name: &str, value: &str) -> Verdict {
             r != StyleRefinement::default() || x != Extras::default()
         }
         Some(Property::Custom(c)) if has_substitution(&c.value) => return Verdict::Applied,
+        Some(Property::FontFamily(f)) if css_wide_family(f).is_some() => return Verdict::Applied,
         _ => {
             let style = parse_inline_style(&body, &mut diagnostics);
             style
@@ -6279,6 +6304,7 @@ fn apply_property(
                 r.text.text_shadow = Some(shadows);
             }
         }
+        FontFamily(families) if css_wide_family(families).is_some() => {}
         FontFamily(families) => {
             x.web_font = waiting_web_font(families);
             if let Some(family) = first_available_family(families) {

@@ -525,6 +525,12 @@ impl Collector {
 
     fn take_literal(&mut self, p: &Property, diagnostics: &mut Vec<String>) -> bool {
         let id = p.property_id();
+        if let Some(keyword) = css_wide_keyword(p) {
+            if matches!(keyword.as_str(), "initial" | "unset") {
+                self.reset_to_initial(&id);
+            }
+            return true;
+        }
         if matches!(id, PropertyId::Transition(_)) {
             let Some(value) = crate::mapper::value_text(p) else {
                 return false;
@@ -612,6 +618,27 @@ impl Collector {
         }
     }
 
+    /// Empty lists read as each longhand's initial value; `properties` has to say `all`.
+    fn reset_to_initial(&mut self, id: &PropertyId) {
+        self.seen = true;
+        let all = matches!(id, PropertyId::Transition(_));
+        if all || matches!(id, PropertyId::TransitionProperty(_)) {
+            self.properties = Some(vec![vec![TransitionProperty::All]]);
+        }
+        if all || matches!(id, PropertyId::TransitionDuration(_)) {
+            self.durations = Some(Vec::new());
+        }
+        if all || matches!(id, PropertyId::TransitionDelay(_)) {
+            self.delays = Some(Vec::new());
+        }
+        if all || matches!(id, PropertyId::TransitionTimingFunction(_)) {
+            self.easings = Some(Vec::new());
+        }
+        if all || id.name() == "transition-behavior" {
+            self.behaviors = Some(Vec::new());
+        }
+    }
+
     pub(crate) fn finish(self) -> Option<Vec<TransitionSpec>> {
         if !self.seen {
             return None;
@@ -656,6 +683,16 @@ impl Collector {
         }
         Some(out)
     }
+}
+
+/// `transition-property` reads any ident as a property name, so the keywords can arrive typed.
+fn css_wide_keyword(p: &Property) -> Option<String> {
+    let value = crate::mapper::value_text(p)?.to_ascii_lowercase();
+    matches!(
+        value.as_str(),
+        "inherit" | "initial" | "unset" | "revert" | "revert-layer"
+    )
+    .then_some(value)
 }
 
 pub(crate) fn is_transition_id(id: &PropertyId) -> bool {
@@ -1020,6 +1057,30 @@ mod tests {
                 easing: Easing::EaseIn,
                 allow_discrete: false,
             }]
+        );
+    }
+
+    #[test]
+    fn css_wide_keywords_are_not_property_names() {
+        let props = |body: &str| -> Vec<TransitionProperty> {
+            specs(body).into_iter().map(|s| s.property).collect()
+        };
+        for keyword in ["initial", "unset"] {
+            assert_eq!(
+                props(&format!(
+                    "transition-property: opacity; transition-duration: 1s; \
+                     transition-property: {keyword}"
+                )),
+                vec![TransitionProperty::All]
+            );
+        }
+        assert_eq!(
+            props("transition: opacity 1s; transition-property: inherit"),
+            vec![TransitionProperty::Opacity]
+        );
+        assert_eq!(
+            props("transition: opacity 1s; transition: inherit"),
+            vec![TransitionProperty::Opacity]
         );
     }
 

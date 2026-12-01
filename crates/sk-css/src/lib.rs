@@ -4851,6 +4851,26 @@ mod tests {
     }
 
     #[test]
+    fn a_css_wide_font_family_undoes_the_ua_system_font() {
+        let button = Node {
+            tag: "button",
+            class: "",
+            attrs: &[],
+        };
+        let ua = Engine::compile("").compute(button, None, &Env::default());
+        assert!(ua.base.text.font_family.is_some());
+        for keyword in ["inherit", "unset", "initial", "INHERIT"] {
+            let s = Engine::compile(&format!("button {{ font-family: {keyword} }}")).compute(
+                button,
+                None,
+                &Env::default(),
+            );
+            assert_eq!(s.base.text.font_family, None, "{keyword}");
+            assert_eq!(s.base.text.font_fallbacks, None, "{keyword}");
+        }
+    }
+
+    #[test]
     fn focus_visible_is_its_own_rung() {
         let s = states_of(".box:focus-visible { opacity: 0.7 }");
         assert_eq!(s.focus_visible.as_ref().and_then(|f| f.opacity), Some(0.7));
