@@ -72,14 +72,18 @@ export class KeymapGestures {
   private pending: Click | undefined;
   private revision = 0;
   private readonly holdMs: number;
-  private readonly doubleClickMs: number;
+  private doubleClick: number | undefined;
 
   constructor(
     private readonly map: SkKeyMap,
     private readonly options: SkKeyMapOptions,
   ) {
     this.holdMs = delay(options.holdMs, 500, "holdMs");
-    this.doubleClickMs = delay(options.doubleClickMs, systemInput().doubleClickMs, "doubleClickMs");
+    if (options.doubleClickMs !== undefined) this.doubleClick = delay(options.doubleClickMs, 0, "doubleClickMs");
+  }
+
+  private get doubleClickMs() {
+    return (this.doubleClick ??= systemInput().doubleClickMs);
   }
 
   allows(event: KeymapInput) {

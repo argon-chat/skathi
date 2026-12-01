@@ -137,13 +137,8 @@ mod platform {
         None
     }
 
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn GetDoubleClickTime() -> u32;
-    }
-
     pub(super) fn double_click_ms() -> f64 {
-        f64::from(unsafe { GetDoubleClickTime() })
+        f64::from(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() })
     }
 
     pub(super) fn hostname() -> String {
@@ -300,7 +295,6 @@ host_fn!(fn release(g, _args) { unsafe { js_string(g, &info().release) } });
 host_fn!(fn hostname(g, _args) { unsafe { js_string(g, &info().hostname) } });
 host_fn!(fn homedir(g, _args) { unsafe { js_string(g, &info().homedir) } });
 host_fn!(fn tmpdir(g, _args) { unsafe { js_string(g, &info().tmpdir) } });
-// Read on every access: the user can change it while the app runs.
 host_fn!(fn double_click_interval(_g, _args) { enc_f64(platform::double_click_ms()) });
 
 host_fn!(fn distro(g, _args) {
@@ -359,27 +353,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_gsettings_int_is_read_with_or_without_its_type() {
-        assert_eq!(
-            super::gsettings_int(
-                "int32 250
-"
-            ),
-            Some(250)
-        );
-        assert_eq!(
-            super::gsettings_int(
-                "900
-"
-            ),
-            Some(900)
-        );
-        assert_eq!(
-            super::gsettings_int(
-                "No such key
-"
-            ),
-            None
-        );
+        assert_eq!(super::gsettings_int("int32 250\n"), Some(250));
+        assert_eq!(super::gsettings_int("900\n"), Some(900));
+        assert_eq!(super::gsettings_int("No such key\n"), None);
         assert_eq!(super::gsettings_int(""), None);
     }
 
