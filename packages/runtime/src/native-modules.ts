@@ -9,13 +9,13 @@ const modules = new Map<string, NativeModule>();
 // Asked of any module object by bundler interop, promise resolution and coercion.
 const ORDINARY = new Set<PropertyKey>(["then", "__esModule", "default", "toJSON"]);
 
-function standIn(name: string, why: string): NativeModule {
+function standIn(spec: string, why: string): NativeModule {
   const base = {};
   const functions = new Proxy(base, {
     get(target, key, receiver) {
       if (typeof key === "symbol" || ORDINARY.has(key) || key in target) return Reflect.get(target, key, receiver);
       return () => {
-        throw new Error(`native:${name}.${key}(): ${why}; check \`available\` before calling it`);
+        throw new Error(`${spec}.${key}(): ${why}; check \`available\` before calling it`);
       };
     },
   });
@@ -31,12 +31,13 @@ export function nativeModule(name: string): NativeModule {
   if (module) return module;
   if (typeof __sk_native_module !== "function") {
     module = standIn(
-      name,
+      `native:${name}`,
       `native:${name} is provided by the program that embeds this app, and this app is not embedded`,
     );
   } else {
     module =
-      __sk_native_module(name) ?? standIn(name, `the program that embeds this app has no native module "${name}"`);
+      __sk_native_module(name) ??
+      standIn(`native:${name}`, `the program that embeds this app has no native module "${name}"`);
   }
   modules.set(name, module);
   return module;
@@ -45,4 +46,15 @@ export function nativeModule(name: string): NativeModule {
 /** `skathi:<name>` from the embedding program, for a name Skathi's own library does not have. */
 export function hostStdModule(name: string): NativeModule | undefined {
   return typeof __sk_std_module === "function" ? __sk_std_module(name) : undefined;
+}
+
+const stdStandIns = new Map<string, NativeModule>();
+
+/** {@link hostStdModule}, or a stand-in whose calls throw when this host has no such module. */
+export function hostStdModuleOrStandIn(name: string): NativeModule {
+  const module = hostStdModule(name);
+  if (module) return module;
+  let missing = stdStandIns.get(name);
+  if (!missing) stdStandIns.set(name, (missing = standIn(`skathi:${name}`, `this host has no skathi:${name}`)));
+  return missing;
 }

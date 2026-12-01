@@ -1,7 +1,8 @@
 // Prebuilt bare hosts from the Skathi GitHub release of the CLI's own version, so `sk build`
 // needs neither a checkout nor a Rust toolchain. The release (.github/workflows/release.yml,
 // scripts/release-hosts.ts) carries one gzipped host per platform, arch and variant, plus
-// `hosts.json`, which names each with its sha256 and its `--sk-host-info`. Cached beside a host: the full ICU data
+// `hosts.json`, which names each with its sha256 and its `--sk-host-info`: desktop hosts in `hosts`, the
+// hosts of other editions in `editions`, by edition, where a CLI older than editions never looks. Cached beside a host: the full ICU data
 // when it links only the root locale, the empty native image container when it has the AOT loader, and its
 // inspector's container when its inspector runs from one.
 //
@@ -11,12 +12,13 @@
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CompilerInfo } from "../aot/pin";
-import type { Variant } from "./config";
+import { DESKTOP, type Edition, isEdition, type Variant } from "./config";
 import {
   CLI_VERSION,
   cachedHost,
   cacheRoot,
   HostError,
+  hostEdition,
   icuDataPath,
   imageTemplatePath,
   inspectorContainerPath,
@@ -24,6 +26,7 @@ import {
   type HostInfo,
   type ResolvedHost,
   type ResolveOptions,
+  workloadDir,
 } from "./host";
 import { currentPlatform, type Platform } from "./platform";
 
@@ -63,12 +66,37 @@ export interface AotCompilerEntry {
 
 export interface HostManifest {
   skathi: string;
+  /** Desktop hosts only: a CLI that predates editions reads this list and must never get another edition's host. */
   hosts: HostManifestEntry[];
   aot?: AotCompilerEntry[];
+  /** The hosts of every edition but desktop, by edition. */
+  editions?: Partial<Record<Edition, HostManifestEntry[]>>;
 }
 
-export const hostAssetName = (platform: Platform, arch: string, variant: Variant): string =>
-  `sk-host-${platform}-${arch}-${variant}${platform === "windows" ? ".exe" : ""}.gz`;
+/** The hosts of `edition` a manifest lists. */
+export const manifestHosts = (manifest: HostManifest, edition: Edition = DESKTOP): HostManifestEntry[] =>
+  (edition === DESKTOP ? manifest.hosts : manifest.editions?.[edition]) ?? [];
+
+/** A manifest from release entries of any edition, each filed by the edition its host reports. */
+export function groupManifest(skathi: string, entries: HostManifestEntry[], aot: AotCompilerEntry[]): HostManifest {
+  const hosts: HostManifestEntry[] = [];
+  const editions: Partial<Record<Edition, HostManifestEntry[]>> = {};
+  for (const entry of entries) {
+    const edition = hostEdition(entry.info);
+    if (!isEdition(edition)) throw new HostError(`${entry.file} is a host of an unknown edition, ${edition}`);
+    if (edition === DESKTOP) hosts.push(entry);
+    else (editions[edition] ??= []).push(entry);
+  }
+  return {
+    skathi,
+    hosts,
+    ...(aot.length ? { aot } : {}),
+    ...(Object.keys(editions).length ? { editions } : {}),
+  };
+}
+
+export const hostAssetName = (platform: Platform, arch: string, variant: Variant, edition: string = DESKTOP): string =>
+  `sk-host-${platform}-${arch}-${workloadDir(variant, edition)}${platform === "windows" ? ".exe" : ""}.gz`;
 
 export const icuAssetName = (platform: Platform, arch: string): string => `sk-icu-${platform}-${arch}.dat.gz`;
 
@@ -92,6 +120,7 @@ interface ReleaseAsset {
 
 export interface FetchOptions {
   variant: Variant;
+  edition?: Edition | undefined;
   version?: string;
   platform?: Platform;
   arch?: string;
@@ -196,20 +225,31 @@ export async function fetchHost(options: FetchOptions): Promise<{ path: string; 
   const platform = options.platform ?? currentPlatform();
   const arch = options.arch ?? process.arch;
   const log = options.log ?? (() => {});
+  const edition = options.edition ?? DESKTOP;
   const release = await readRelease(version);
   const { manifest, tag } = release;
-  const entry = manifest.hosts.find((h) => h.platform === platform && h.arch === arch && h.variant === options.variant);
-  if (!entry) {
-    const offered = manifest.hosts
-      .filter((h) => h.platform === platform && h.arch === arch)
-      .map((h) => h.variant)
-      .join(", ");
+  const here = manifestHosts(manifest, edition).filter((h) => h.platform === platform && h.arch === arch);
+  if (edition !== DESKTOP && !here.length) {
+    const elsewhere = [...new Set(manifestHosts(manifest, edition).map((h) => `${h.platform}-${h.arch}`))];
     throw new HostError(
-      `release ${tag} has no ${options.variant} workload for ${platform}-${arch}` +
-        (offered ? ` (it has: ${offered}); other variants are built from a checkout with sk workload build` : ""),
+      `there is no ${edition} host for ${platform}-${arch} in Skathi ${version}` +
+        (elsewhere.length
+          ? `; it has ${edition} hosts for ${elsewhere.join(", ")}`
+          : `; the release has no ${edition} hosts at all`),
     );
   }
-  const dest = cachedHost(version, options.variant, platform);
+  const entry = here.find((h) => h.variant === options.variant);
+  if (!entry) {
+    const offered = here.map((h) => h.variant).join(", ");
+    throw new HostError(
+      `release ${tag} has no ${workloadDir(options.variant, edition)} workload for ${platform}-${arch}` +
+        (offered
+          ? ` (it has: ${offered})` +
+            (edition === DESKTOP ? "; other variants are built from a checkout with sk workload build" : "")
+          : ""),
+    );
+  }
+  const dest = cachedHost(version, options.variant, platform, edition);
   await cacheAsset(release, entry.file, entry.size, entry.sha256, dest, log, options.onBytes);
   const icu = icuDataPath({ exe: dest, info: entry.info });
   if (icu && entry.icu) await cacheAsset(release, entry.icu.file, entry.icu.size, entry.icu.sha256, icu, log);
@@ -223,7 +263,7 @@ export async function fetchHost(options: FetchOptions): Promise<{ path: string; 
     await cacheAsset(release, i.file, i.size, i.sha256, inspector, log);
   }
   writeFileSync(join(dirname(dest), "host.json"), JSON.stringify(entry.info, null, 2) + "\n");
-  log(`cached ${options.variant} workload ${version} → ${dest}`);
+  log(`cached ${workloadDir(options.variant, edition)} workload ${version} → ${dest}`);
   return { path: dest, info: entry.info };
 }
 
@@ -261,7 +301,12 @@ export async function resolveOrFetchHost(options: ResolveOptions): Promise<Resol
     const cross = (options.platform ?? currentPlatform()) !== currentPlatform();
     if (!(e instanceof HostError) || named || cross || process.env.SK_HOST_OFFLINE === "1") throw e;
     try {
-      await fetchHost({ variant: options.variant, onBytes: options.onBytes, ...(options.log && { log: options.log }) });
+      await fetchHost({
+        variant: options.variant,
+        edition: options.edition,
+        onBytes: options.onBytes,
+        ...(options.log && { log: options.log }),
+      });
     } catch (f) {
       throw new HostError(`${e.message}\n(downloading it failed too: ${(f as Error).message})`);
     }

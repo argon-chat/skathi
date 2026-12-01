@@ -49,6 +49,7 @@ import {
   NO_JIT_VARIANT,
   noJitVariant,
   parseVariant,
+  requireBuildableEdition,
   type AppConfig,
   type PackConfig,
   type Variant,
@@ -58,9 +59,11 @@ import { stampElf, type ElfStampResult } from "./elf";
 import {
   CLI_VERSION,
   HostError,
+  hostEdition,
   icuDataPath,
   imageTemplatePath,
   inspectorContainerPath,
+  installCommand,
   PKG_DIR,
   resolveEmbedderHost,
   type ResolvedHost,
@@ -101,6 +104,10 @@ import { SKBANK_FORMAT, writeSkBank } from "./skbank";
 import { FORMAT, KIND, NAMES, PAGE, readHeader, skewFor, writeSkpk, type SkpkInput } from "./skpk";
 
 export const PROD_TS = join(PKG_DIR, "prod.ts");
+
+const IOT_LICENCE =
+  "the iot host is under the Business Source License 1.1, not Apache-2.0 or MIT: " +
+  "https://github.com/argon-chat/skathi/blob/master/iot/LICENSE";
 
 export const WARN_PAYLOAD_BYTES = 512 * 1024 * 1024;
 export const MAX_PAYLOAD_BYTES = 1536 * 1024 * 1024;
@@ -342,7 +349,7 @@ function readTemplate(host: ResolvedHost, platform: Platform): Uint8Array {
   if (!existsSync(path)) {
     throw new HostError(
       `the workload has no ${basename(path)} beside ${host.exe}: the empty container a native image is written into — ` +
-        `reinstall the workload (sk workload install ${host.info.variant})`,
+        `reinstall the workload (${installCommand(host.info.variant, hostEdition(host.info))})`,
     );
   }
   return new Uint8Array(readFileSync(path));
@@ -597,6 +604,8 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   const t0 = performance.now();
   const platform = options.platform ?? currentPlatform();
   const config = loadAppConfig(options.target, { configPath: options.configPath, platform });
+  requireBuildableEdition(config.edition);
+  if (config.edition === "iot" && !options.payloadOnly) progress.info(IOT_LICENCE);
   const signingOptions = options.windowsSigning ?? options.azureSigning;
   const windowsSign =
     (platform === "windows" ? options.windowsSign : undefined) ??
@@ -636,7 +645,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   if (!options.payloadOnly || options.host) progress.step("workload");
   const host =
     aot && options.payloadOnly && options.host
-      ? resolveEmbedderHost(options.host, options.allowHostMismatch)
+      ? resolveEmbedderHost(options.host, options.allowHostMismatch, config.edition)
       : options.payloadOnly && !options.host
         ? null
         : await resolveOrFetchHost({
@@ -644,6 +653,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
             variant,
             allowMismatch: options.allowHostMismatch,
             platform,
+            edition: config.edition,
             log,
             onBytes: (done, total) => progress.bytes(done, total),
           });
@@ -692,6 +702,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     ...(config.configPath ? [`--config=${config.configPath}`] : []),
     ...(options.aotInputs ? [`--aot-inputs=${join(work, "aot-inputs")}`] : []),
     ...(options.mode === "debug" ? ["--no-minify"] : []),
+    ...(host?.info.stdModules ? [`--std-modules=${host.info.stdModules.join(",")}`] : []),
   ];
   progress.step("bundle");
   const child = Bun.spawn([process.execPath, PROD_TS, config.entry, jsOut, ...pathArgs, ...defineArgs], {
@@ -799,7 +810,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
       const restore =
         host?.source === "--workload"
           ? `Cargo writes it beside the exe it builds (target/<triple>/<profile>); copy it along with the exe`
-          : `reinstall the workload (sk workload install ${variant})`;
+          : `reinstall the workload (${installCommand(variant, config.edition)})`;
       throw new HostError(
         `the ${variant} workload links only the root ICU locale and the rest of its ICU data, ${icuData}, is missing — ` +
           `${restore}, or set "intl": "invariant" in sk.config.json to ship without it`,
@@ -857,7 +868,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   if (inspector && host?.info.devtools && (!noJit || config.publishDevtools)) {
     if (!existsSync(inspector)) {
       throw new HostError(
-        `the ${variant} workload runs its inspector from ${inspector}, which is missing — reinstall the workload (sk workload install ${variant})`,
+        `the ${variant} workload runs its inspector from ${inspector}, which is missing — reinstall the workload (${installCommand(variant, config.edition)})`,
       );
     }
     const bytes = new Uint8Array(readFileSync(inspector));

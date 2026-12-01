@@ -12,6 +12,7 @@
 //   "packs": [{ "name": "fonts", "match": ["**/*.woff2"] }, { "name": "assets" }]
 //                                assets in their own .skpk files, in order; no "match" takes the rest
 //   "define", "aliases"          Vite's `define`; a bare module name -> the app's own stand-in file
+//   "edition": "iot"             the host the app is built for (default "desktop"; "mobile" is not buildable yet)
 //   "publishDevtools": true      sk publish keeps devtools (the standard host instead of no-devtools)
 //   "aot": true                  sk build and sk publish compile the app to a native image (Windows x64)
 //   "publishJit": false          an AOT sk publish for Windows uses a host without the JIT or WebAssembly
@@ -59,8 +60,23 @@ export const variantList = (variants: readonly Variant[]): string =>
 export const platformVariants = (platform: Platform, arch: string = process.arch): Variant[] =>
   VARIANTS.filter((v) => !noJitVariant(v) || platform === "windows" || (platform === "macos" && arch === "arm64"));
 
-/** The cargo features of sk-app every published host carries (crates/sk-app/src/payload.rs `OPTIONAL`, after devtools). */
+/** The cargo features of sk-app every published desktop host carries (crates/sk-app/src/payload.rs `OPTIONAL`, after devtools). */
 export const ENGINE_FEATURES = ["audio", "clipboard", "storages", "indexeddb", "webgpu"] as const;
+
+/** The set of APIs a host gives the app; a host reports its own in `--sk-host-info`. */
+export type Edition = "desktop" | "iot" | "mobile";
+export const EDITIONS: readonly Edition[] = ["desktop", "iot", "mobile"];
+export const DESKTOP: Edition = "desktop";
+export const isEdition = (value: unknown): value is Edition => EDITIONS.some((e) => e === value);
+
+/** `sk build` and `sk dev` refuse an edition that has no host yet. */
+export function requireBuildableEdition(edition: Edition): void {
+  if (edition === "mobile") {
+    throw new ConfigError(
+      'sk.config.json "edition": "mobile" is not supported yet; build with "desktop" or "iot" for now',
+    );
+  }
+}
 
 export const PARTS_NOT_SELECTABLE =
   "engine parts are no longer selectable: every published app carries the whole engine. " +
@@ -203,6 +219,8 @@ export interface AppConfig {
   assetsDeclared: boolean;
   publicDir: string | null;
   packs: PackConfig[];
+  /** The host edition the app is built for. */
+  edition: Edition;
   /** Whether `sk build` and `sk publish` compile the app to a native image (`--aot` / `--no-aot` win). */
   aot: boolean;
   /** Whether `sk publish` includes devtools. */
@@ -298,6 +316,7 @@ export const TOP_LEVEL: ReadonlySet<string> = new Set([
   "publishJit",
   "publishSingleFile",
   "aot",
+  "edition",
   "svelte",
   "intl",
   "memory",
@@ -1255,6 +1274,12 @@ export function loadAppConfig(
     );
   }
   const textRendering = raw.textRendering as TextRenderingMode | undefined;
+  if (raw.edition !== undefined && !isEdition(raw.edition)) {
+    throw new ConfigError(
+      `sk.config.json "edition" must be ${variantList(EDITIONS.map((e) => JSON.stringify(e)))}; leave it out for "desktop"`,
+    );
+  }
+  const edition = isEdition(raw.edition) ? raw.edition : DESKTOP;
   const permissions = readPermissions(raw.permissions, options.platform ?? currentPlatform());
 
   const windows: WindowsConfig = {};
@@ -1384,6 +1409,7 @@ export function loadAppConfig(
     memory,
     textRendering,
     permissions,
+    edition,
     aot: raw.aot === true,
     windows,
     macos,

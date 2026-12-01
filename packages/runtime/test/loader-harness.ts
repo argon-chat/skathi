@@ -112,7 +112,7 @@ export interface LoaderWorld {
   hardRestarted: () => boolean;
 }
 
-export function createLoader(stdModules: Record<string, Exports> = {}): LoaderWorld {
+export function createLoader(stdModules: Record<string, Exports> = {}, nativeNs: object = {}): LoaderWorld {
   const raw = readTsSource(LOADER_PATH);
   const namespaces: [string, string][] = []; // [localName, specifier]
   const src = raw.replace(NS_IMPORT, (_m, local: string, spec: string) => {
@@ -143,7 +143,9 @@ export function createLoader(stdModules: Record<string, Exports> = {}): LoaderWo
     sandbox,
     (css: string) => stylesheets.push(css),
     consoleStub,
-    ...namespaces.map(([n]) => (n === "runtimeNs" ? runtimeNs : n === "stdNs" ? { stdModules } : {})),
+    ...namespaces.map(([n]) =>
+      n === "runtimeNs" ? runtimeNs : n === "stdNs" ? { stdModules } : n === "nativeNs" ? nativeNs : {},
+    ),
   ];
   // eslint-disable-next-line no-new-func
   new Function(...params, src)(...args);

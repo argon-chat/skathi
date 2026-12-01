@@ -1,17 +1,20 @@
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cachedHost, type HostInfo } from "../cli/host";
+import { cachedHost, HostError, type HostInfo } from "../cli/host";
 import {
   aotCompilerAssetName,
   cachedAotCompiler,
   fetchAotCompiler,
   fetchHost,
+  groupManifest,
   hostAssetName,
   icuAssetName,
+  manifestHosts,
   sha256,
   type HostManifest,
+  type HostManifestEntry,
 } from "../cli/host-fetch";
 
 const VERSION = "9.9.9-test";
@@ -188,4 +191,64 @@ test("sk-aot comes from the same release, checked and cached with what it compil
 
   publish();
   await expect(fetchCompiler()).rejects.toThrow();
+});
+
+describe("editions", () => {
+  const iotHost = new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 9]);
+  const iotInfo: HostInfo = { ...info, mode: "dev", variant: "dev", edition: "iot" };
+  const iotFile = hostAssetName("linux", "arm64", "dev", "iot");
+  const iotEntry: HostManifestEntry = {
+    platform: "linux",
+    arch: "arm64",
+    variant: "dev",
+    file: iotFile,
+    sha256: sha256(iotHost),
+    size: iotHost.length,
+    info: iotInfo,
+  };
+  const desktopEntry: HostManifestEntry = {
+    platform: "linux",
+    arch: "arm64",
+    variant: "dev",
+    file: hostAssetName("linux", "arm64", "dev"),
+    sha256: sha256(host),
+    size: host.length,
+    info: { ...info, mode: "dev", variant: "dev" },
+  };
+  const fetchIot = (arch = "arm64") =>
+    fetchHost({ variant: "dev", edition: "iot", version: VERSION, platform: "linux", arch });
+
+  test("a manifest files every host by the edition it reports, desktop in hosts", () => {
+    const manifest = groupManifest(VERSION, [desktopEntry, iotEntry], []);
+    expect(manifest.hosts).toEqual([desktopEntry]);
+    expect(manifest.editions).toEqual({ iot: [iotEntry] });
+    expect(manifestHosts(manifest, "iot")).toEqual([iotEntry]);
+    expect(manifestHosts(manifest)).toEqual([desktopEntry]);
+    expect(groupManifest(VERSION, [desktopEntry], []).editions).toBeUndefined();
+    expect(manifestHosts({ skathi: VERSION, hosts: [desktopEntry] }, "iot")).toEqual([]);
+  });
+
+  test("an iot host comes from editions and is cached apart from the desktop host", async () => {
+    publish({ hosts: [desktopEntry], editions: { iot: [iotEntry] } });
+    served[iotFile] = Bun.gzipSync(iotHost);
+    served[desktopEntry.file] = Bun.gzipSync(host);
+    const { path, info: got } = await fetchIot();
+    expect(got.edition).toBe("iot");
+    expect(path).toBe(cachedHost(VERSION, "dev", "linux", "iot"));
+    expect(path).not.toBe(cachedHost(VERSION, "dev", "linux"));
+    expect(new Uint8Array(readFileSync(path))).toEqual(iotHost);
+    const desktop = await fetchHost({ variant: "dev", version: VERSION, platform: "linux", arch: "arm64" });
+    expect(new Uint8Array(readFileSync(desktop.path))).toEqual(host);
+  });
+
+  test("a desktop fetch never takes an iot host, and an edition without a host for the platform fails", async () => {
+    publish({ hosts: [], editions: { iot: [iotEntry] } });
+    served[iotFile] = Bun.gzipSync(iotHost);
+    await expect(fetchHost({ variant: "dev", version: VERSION, platform: "linux", arch: "arm64" })).rejects.toThrow(
+      HostError,
+    );
+    await expect(fetchIot("x64")).rejects.toThrow(HostError);
+    publish();
+    await expect(fetchIot()).rejects.toThrow(HostError);
+  });
 });

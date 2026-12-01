@@ -42,6 +42,10 @@ import type { NativeVitePluginOptions } from "./public";
 export type { NativeVitePluginOptions } from "./public";
 
 const NATIVE = "\0skathi:native:";
+const HOST_STD = "\0skathi:host-std:";
+
+/** `skathi:*` names beyond Skathi's own that the host serves; "any" for an edition whose host may serve any. */
+export type HostStdModules = readonly string[] | "any";
 const WORKLET = "\0skathi:worklet:";
 const SVELTE_CSS = "?skathi-svelte.css";
 const DEFAULT_VUE = Symbol.for("@skathi-native/cli/default-vue-plugin");
@@ -174,7 +178,11 @@ function signingSources(appRoot: string, guard: SigningSourceGuard): Plugin {
   };
 }
 
-function nativeModules(options: NativeVitePluginOptions, guard?: SigningSourceGuard): Plugin {
+function nativeModules(
+  options: NativeVitePluginOptions,
+  guard?: SigningSourceGuard,
+  hostStd: HostStdModules = [],
+): Plugin {
   const installedVue = appVue(options.appRoot);
   const stubs = new Map<string, string>();
   const files = {
@@ -190,6 +198,8 @@ function nativeModules(options: NativeVitePluginOptions, guard?: SigningSourceGu
     replacement: normalizePath(file),
   }));
   alias.unshift({ find: /^native:(.+)$/, replacement: NATIVE + "$1.cjs" });
+  if (hostStd === "any") alias.push({ find: /^skathi:(.+)$/, replacement: HOST_STD + "$1.cjs" });
+  else for (const name of hostStd) alias.push({ find: `skathi:${name}`, replacement: `${HOST_STD}${name}.cjs` });
   const worklets = new Map<string, Promise<string>>();
   let workletBuild: Pick<UserConfig, "define" | "resolve"> & { minify: BuildOptions["minify"] } = { minify: true };
   // A worklet scope evaluates one classic script, so the module is built on its own and emitted as an asset.
@@ -277,7 +287,7 @@ function nativeModules(options: NativeVitePluginOptions, guard?: SigningSourceGu
       if (error && sourceFile(info.id)) this.error({ id: info.id, message: error });
     },
     async resolveId(id, importer) {
-      if (id.startsWith(NATIVE)) return id;
+      if (id.startsWith(NATIVE) || id.startsWith(HOST_STD)) return id;
       if (!/[?&](?:sharedworker|worker|worklet)(?:[=&]|$)|\.wasm(?:\?|$)/i.test(id)) return null;
       const [path, query] = id.split("?", 2);
       if (!path) return null;
@@ -309,9 +319,14 @@ function nativeModules(options: NativeVitePluginOptions, guard?: SigningSourceGu
           ...(at && { loc: { file: id, line: at.line, column: at.column } }),
         });
       }
+      const entry = JSON.stringify(normalizePath(NATIVE_MODULES_ENTRY));
+      if (id.startsWith(HOST_STD)) {
+        const name = id.slice(HOST_STD.length, -".cjs".length);
+        return `module.exports = require(${entry}).hostStdModuleOrStandIn(${JSON.stringify(name)});`;
+      }
       if (!id.startsWith(NATIVE)) return stubs.get(id);
       const name = id.slice(NATIVE.length, -".cjs".length);
-      return `module.exports = require(${JSON.stringify(normalizePath(NATIVE_MODULES_ENTRY))}).nativeModule(${JSON.stringify(name)});`;
+      return `module.exports = require(${entry}).nativeModule(${JSON.stringify(name)});`;
     },
     async transform(code, id) {
       if (!/\.(?:[cm]?[jt]sx?|vue|svelte)(?:\?|$)/.test(id)) return null;
@@ -418,6 +433,7 @@ export async function nativeVitePlugins(
   options: NativeVitePluginOptions,
   userPlugins: PluginOption[] = [],
   guard?: SigningSourceGuard,
+  hostStd?: HostStdModules,
 ): Promise<Plugin[]> {
   const plugins: Plugin[] = [];
   await collectPlugins(userPlugins, plugins);
@@ -439,7 +455,7 @@ export async function nativeVitePlugins(
   });
   return [
     ...(guard ? [signingSources(options.appRoot, guard)] : []),
-    nativeModules(options, guard),
+    nativeModules(options, guard, hostStd),
     ...plugins,
     ...svelte,
     {
