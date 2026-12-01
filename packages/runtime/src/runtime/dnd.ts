@@ -44,13 +44,9 @@ import { dispatchTouch } from "./touch-events";
 
 const TOUCH_EVENTS = new Set(["touchstart", "touchmove", "touchend", "touchcancel"]);
 
-// A left press and a four-pixel move start the DOM gesture. The host exports
-// the data store after a successful dragstart. Synthetic or unsupported
-// native input can still complete the gesture inside the document.
-
 declare const __sk_document_drag: (node: number, store: DataTransferLike) => boolean;
 
-const DRAG_THRESHOLD = 4;
+const dragThreshold = theGlobal("__sk_drag_threshold") as (() => readonly [number, number]) | undefined;
 
 export interface DndGesture {
   /** `pressed`: pressed on a draggable, not yet moved far enough. `done`: cancelled while the button is still down; its release is swallowed. */
@@ -58,6 +54,7 @@ export interface DndGesture {
   source: MirrorElement;
   x: number;
   y: number;
+  threshold: readonly [number, number];
   dt: DataTransferLike | null;
   over: MirrorElement | null;
   op: string;
@@ -149,7 +146,16 @@ function dropAllowed(op: string, effectAllowed: string): boolean {
 function dndPress(target: MirrorNode, x: number, y: number, button: number, proceed: boolean): void {
   const source = button === 0 && proceed ? draggableAt(target) : null;
   if (!source) return;
-  dndState.gesture = { phase: "pressed", source, x, y, dt: null, over: null, op: "none" };
+  dndState.gesture = {
+    phase: "pressed",
+    source,
+    x,
+    y,
+    threshold: dragThreshold?.() ?? [2, 2],
+    dt: null,
+    over: null,
+    op: "none",
+  };
   dndRearm();
 }
 
@@ -255,10 +261,15 @@ function dndDispatch(
   if (name === "selectstart") return draggableAt(nodeById(nodeId)) ? false : undefined;
   const g = dndState.gesture;
   if (!g) return undefined;
+  if (name === "pointercancel") {
+    if (g.phase === "dragging") dndCancel(g, x, y, d, false);
+    else if (g.phase !== "system") dndFinish(false);
+    return undefined;
+  }
   const held = !!(pointer.buttons & 1);
   if (g.phase === "pressed") {
     if (name === "mouseup" || (name === "mousemove" && !held)) dndFinish(false);
-    else if (name === "mousemove" && (Math.abs(x - g.x) > DRAG_THRESHOLD || Math.abs(y - g.y) > DRAG_THRESHOLD)) {
+    else if (name === "mousemove" && (Math.abs(x - g.x) > g.threshold[0] || Math.abs(y - g.y) > g.threshold[1])) {
       if (!dndStart(g, x, y, d)) return undefined;
       if (!systemDrag(g)) dndMove(g, nodeById(nodeId), x, y, d);
       return true;

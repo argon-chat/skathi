@@ -233,7 +233,21 @@ pub(crate) fn capture_listeners(window: &mut Window) {
         let moved = window.vn_mouse_movement();
         windows::here(window, |w| w.mouse_movement = w.mouse_movement + moved);
         crate::pen::note_move(window, ev.pressed_button);
-        let Some(id) = routed_target(window) else {
+        let Some(id) = routed_target(window).or_else(|| {
+            // A draggable can cross the viewport on its first move, before a hovered element
+            // can deliver the move that starts the native drag.
+            if ev.pressed_button != Some(gpui::MouseButton::Left)
+                || gpui::Bounds::new(Point::default(), window.viewport_size())
+                    .contains(&ev.position)
+                || !windows::here(window, |w| w.press.as_ref().is_some_and(|p| p.is_active()))
+            {
+                return None;
+            }
+            tree::read_tree(|t| {
+                let root = window_root(t, window);
+                crate::render::path_listens(t, root, tree::EV_MOUSEMOVE).then_some(root)
+            })
+        }) else {
             return;
         };
         windows::here(window, |w| {

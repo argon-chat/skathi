@@ -190,6 +190,16 @@ fn preview(w: &Window, node: u32, hotspot: Option<(i32, i32)>) -> Option<Arc<Pla
     }))
 }
 
+host_fn!(pub(super) fn sk_drag_threshold(g, _args) {
+    let threshold = sk_runtime::with_app(|cx| cx.drag_threshold()).unwrap_or(gpui::DEFAULT_DRAG_THRESHOLD);
+    unsafe {
+        let arr = new_array(g);
+        set_i(g, arr, 0, enc_f64(f32::from(threshold.width) as f64));
+        set_i(g, arr, 1, enc_f64(f32::from(threshold.height) as f64));
+        arr
+    }
+});
+
 host_fn!(pub(super) fn sk_document_drag(g, args) {
     enc_bool(begin(g, crate::arg_id(args.arg(0)), args.arg(1).0))
 });

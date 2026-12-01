@@ -130,6 +130,20 @@ test("Svelte receives drops in the correct native window", async () => {
     const wins = (await svelte.send("windows")).windows as { id: number; title: string }[];
     const child = wins.find((w) => w.title === "File drop");
     expect(child).toBeDefined();
+    // Only the pop-out root listens for moves. Press a non-draggable child so the runtime
+    // does not arm a document-wide mousemove listener for HTML drag and drop.
+    await svelte.eval(`(() => {
+      const root = document.querySelector(".sk-window-root");
+      root.addEventListener("mousemove", e => {
+        if (e.target === root && e.buttons === 1 && e.clientX === -10) root.classList.add("held-outside");
+      });
+    })()`);
+    const down = await svelte.send("mouse", { kind: "down", selector: "#svelte-child" });
+    const outside = { window: child!.id, x: -10, y: Number(down.y) };
+    await svelte.send("mouse", { ...outside, kind: "move", held: true });
+    await expectLocator(svelte.locator(".sk-window-root")).toHaveClass("held-outside");
+    await svelte.send("mouse", { ...outside, kind: "up" });
+
     expect(
       (await svelte.send("drag-files", { kind: "drop", window: child!.id, selector: "#svelte-child", paths: [file] }))
         .dropEffect,
@@ -139,13 +153,15 @@ test("Svelte receives drops in the correct native window", async () => {
     await svelte.send("drag-files", { kind: "drop", selector: "#svelte-main", paths: [folder] });
     await expectLocator(svelte.locator("#svelte-main")).toHaveText("clips");
 
-    async function startDocumentDrag() {
+    async function startDocumentDrag(outside = false) {
       await svelte.send("drag-document", { kind: "arm" });
+      const distance = Number(await svelte.eval("__sk_drag_threshold()[0]")) + 1;
       const down = await svelte.send("mouse", { kind: "down", selector: "#drag-source" });
-      await svelte.send("mouse", { kind: "move", x: Number(down.x) + 9, y: Number(down.y), held: true });
+      const x = outside ? -distance : Number(down.x) + distance;
+      await svelte.send("mouse", { kind: "move", x, y: Number(down.y), held: true });
     }
     const target = { selector: "#svelte-child", window: child!.id };
-    await startDocumentDrag();
+    await startDocumentDrag(true);
     await svelte.send("drag-document", { kind: "enter", ...target });
     expect((await svelte.send("drag-document", { kind: "over", ...target })).dropEffect).toBe("move");
     await expectLocator(svelte.locator("#drag-preview")).toHaveText("0//copyMove");

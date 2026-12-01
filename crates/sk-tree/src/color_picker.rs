@@ -1241,7 +1241,9 @@ fn follow(part: Option<Part>, b: Bounds<Pixels>, window: &mut Window) {
     window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
         if phase.bubble() && ev.button == MouseButton::Left {
             if let Some(p) = dragging().filter(|&p| ours(Some(p))) {
-                drag_to(p, b, ev.position, window, cx);
+                if !window.vn_press_cancelled() {
+                    drag_to(p, b, ev.position, window, cx);
+                }
                 with_open(|o| o.drag = None);
             }
         }

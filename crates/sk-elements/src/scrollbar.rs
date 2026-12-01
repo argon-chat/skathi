@@ -1045,7 +1045,8 @@ impl Element for Scrollbar {
                             } else {
                                 current
                             };
-                            let moved = (next - current).abs() > px(0.5);
+                            let moved =
+                                !window.vn_press_cancelled() && (next - current).abs() > px(0.5);
                             if moved {
                                 if vertical {
                                     o.y = next

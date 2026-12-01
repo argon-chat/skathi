@@ -355,8 +355,9 @@ test("Files accepts disk files and exports both the originals and the current ed
         const f = e.dataTransfer.files[0]; globalThis.droppedNote = [f.name, await f.text()];
       }, {once:true})`);
     await app.send("drag-document", { kind: "arm" });
+    const distance = Number(await app.eval("__sk_drag_threshold()[0]")) + 1;
     const down = await app.send("mouse", { kind: "down", selector });
-    await app.send("mouse", { kind: "move", x: Number(down.x) + 9, y: Number(down.y), held: true });
+    await app.send("mouse", { kind: "move", x: Number(down.x) + distance, y: Number(down.y), held: true });
     // The move is coalesced into the next frame, whose dispatch starts the drag.
     await waitFor("dragStarted");
     await app.send("drag-document", { kind: "enter", ...zone });

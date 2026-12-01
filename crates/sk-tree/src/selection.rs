@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use gpui::{
     AnyElement, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId, HighlightStyle,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, StyledText, TextLayout, Window,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Size, StyledText, TextLayout, Window,
 };
 use sk_css::{TextTransform, UserSelect, WhiteSpaceMode};
 
@@ -76,6 +76,7 @@ enum Grain {
 struct Gesture {
     win: WinKey,
     press: Point<Pixels>,
+    threshold: Size<Pixels>,
     last: Point<Pixels>,
     grain: Grain,
     extend: bool,
@@ -1281,6 +1282,7 @@ fn press(ev: &MouseDownEvent, window: &mut Window, cx: &mut App) {
         s.gesture = Some(Gesture {
             win: k,
             press: p,
+            threshold: cx.drag_threshold(),
             last: p,
             grain,
             extend,
@@ -1332,9 +1334,6 @@ pub(crate) fn drop_gesture() {
     }
 }
 
-/// How far the pointer moves before a press is a drag (CSS px).
-const DRAG_SLOP: f32 = 3.0;
-
 fn moved(p: Point<Pixels>, pressed: Option<MouseButton>, window: &mut Window, cx: &mut App) {
     let k = windows::key(window);
     let go = STATE.with(|s| {
@@ -1350,8 +1349,7 @@ fn moved(p: Point<Pixels>, pressed: Option<MouseButton>, window: &mut Window, cx
         }
         g.last = p;
         if !g.dragging {
-            let (dx, dy) = (f32::from(p.x - g.press.x), f32::from(p.y - g.press.y));
-            g.dragging = dx.hypot(dy) >= DRAG_SLOP;
+            g.dragging = (p - g.press).exceeds_drag_threshold(g.threshold);
         }
         Some(Some(g.dragging))
     });

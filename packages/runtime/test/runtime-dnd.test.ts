@@ -1,6 +1,6 @@
 // HTML drag and drop within the app (runtime/dnd.ts `dndDispatch`): the runtime
 // runs the gesture off the host's mouse events, since gpui drags no DOM
-// elements. A press on a `draggable="true"` element, a move past 4 px, and the
+// elements. A press on a `draggable="true"` element, a move past the threshold, and the
 // drag events fire in a browser's order with one DataTransfer.
 
 import { describe, expect, test } from "bun:test";
@@ -22,8 +22,8 @@ type DragEv = {
 const DRAG_EVENTS = ["dragstart", "drag", "dragenter", "dragover", "dragleave", "drop", "dragend"];
 
 /** `<ul><li draggable><span/></li><li id=b/><li id=c/></ul>` under the root. */
-function world() {
-  const rt = createRuntime();
+function world(globals?: Record<string, unknown>) {
+  const rt = createRuntime(globals ? { globals } : {});
   rt.createApp({ render: () => null }).mount();
   const body = rt.global.document.body;
   const el = (tag: string, parent: N) => {
@@ -83,6 +83,20 @@ describe("arming", () => {
 });
 
 describe("the gesture", () => {
+  test("a drag starts strictly beyond either axis of the platform threshold", () => {
+    for (const [x, y] of [
+      [2, 10],
+      [10, 14],
+    ] as const) {
+      const { label, log, press, move } = world({ __sk_drag_threshold: () => [7, 3] });
+      press(label, 10, 10);
+      move(label, 3, 13);
+      expect(log).toEqual([]);
+      move(label, x, y);
+      expect(log[0]).toBe("dragstart@a");
+    }
+  });
+
   test("a drop: dragstart, enter/over, leave as the target changes, drop, dragend", () => {
     const { a, b, c, label, log, events, press, move, release } = world();
     const list = a.parentNode!;
@@ -216,6 +230,23 @@ describe("the gesture", () => {
     move(b, 10, 40);
     move(c, 10, 60, false);
     expect(log).toEqual(["dragstart@a", "drag@a", "dragenter@b", "dragover@b", "dragleave@b", "dragend@a"]);
+  });
+
+  test("losing capture disarms a press and cancels an accepted drag without a drop", () => {
+    const { rt, b, label, log, events, press, move, release } = world();
+    const cancel = () => rt.host.dispatcher(label.__skId, rt.EV_CODES.pointercancel, 10, 10, -1, 0, undefined);
+    rt.patchProp(b, "onDragover", null, (event: DragEv) => event.preventDefault());
+    press(label);
+    cancel();
+    move(b, 10, 40);
+    expect(log).toEqual([]);
+
+    press(label);
+    move(b, 10, 40);
+    cancel();
+    release(b, 10, 40);
+    expect(log).toEqual(["dragstart@a", "drag@a", "dragenter@b", "dragover@b", "dragleave@b", "dragend@a"]);
+    expect(events.at(-1)!.dataTransfer.dropEffect).toBe("none");
   });
 
   test("a press in a draggable selects no text; elsewhere selectstart is the page's", () => {

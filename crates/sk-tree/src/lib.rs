@@ -531,6 +531,11 @@ pub fn install(rt: &JsRuntime) {
             2,
             drag_source::sk_document_drag as *const _,
         ),
+        (
+            "__sk_drag_threshold",
+            0,
+            drag_source::sk_drag_threshold as *const _,
+        ),
         ("__sk_set_dispatcher", 1, sk_set_dispatcher as *const _),
         ("__sk_query", 3, sk_query as *const _),
         ("__sk_bounds", 1, sk_bounds as *const _),
