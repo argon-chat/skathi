@@ -287,7 +287,7 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
   edition: {
     values: {
       desktop: "The whole engine, on Windows, macOS and Linux.",
-      iot: "Linux arm64 devices. The host is under the [Business Source License](https://github.com/argon-chat/skathi/blob/master/iot/LICENSE), not Apache-2.0 or MIT, and `sk build` says so.",
+      iot: "Linux devices under Wayland, with hosts for arm64 and x64. The host is under the [Business Source License](https://github.com/argon-chat/skathi/blob/master/iot/LICENSE), not Apache-2.0 or MIT, and `sk build` says so.",
       mobile: "Reserved for iOS and Android; `sk dev` and `sk build` refuse it for now.",
     },
     notes: [

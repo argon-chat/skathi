@@ -32,6 +32,7 @@ members = [
     "crates/sk-app",        # host binary shell
     "crates/skathi",        # the facade an embedder depends on
     "crates/skathi-macros", # #[skathi::module] and #[skathi::data]
+    "iot/host",             # the iot edition's host (Business Source License, iot/LICENSE)
 ]
 # Vendor crates must resolve against their own workspace roots (gpui's, redjs's).
 # regen-bindings needs bindgen/libclang; excluded to keep that out of the lockfile.
@@ -55,7 +56,7 @@ skathi-taffy = { path = "vendor/taffy" }
 [profile.release]
 # "s" takes ~7.5 MB off a host. The crates below stay at 3: at "s", layout, prepaint and paint
 # took 15-30% longer per frame. Under LTO the final crate's level sets the pipeline for every
-# crate, so sk-app is among them.
+# crate, so the host binaries (sk-app, sk-iot-host) are among them.
 opt-level = "s"
 lto = "thin"
 codegen-units = 1
@@ -69,6 +70,7 @@ strip = "symbols"
 
 [profile.release.package]
 sk-app.opt-level = 3
+sk-iot-host.opt-level = 3
 sk-runtime.opt-level = 3
 sk-tree.opt-level = 3
 sk-css.opt-level = 3

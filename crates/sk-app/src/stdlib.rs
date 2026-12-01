@@ -56,6 +56,22 @@ pub(crate) const MODULES: &[&str] = &[
     "usb",
 ];
 
+/// The modules of [`MODULES`] whose part this host was built with; the rest import as stand-ins.
+pub(crate) fn carried() -> impl Iterator<Item = &'static str> {
+    MODULES.iter().copied().filter(|name| match *name {
+        "ffi" => cfg!(feature = "ffi"),
+        "fs" => cfg!(feature = "fs"),
+        "gamepad" => cfg!(feature = "gamepad"),
+        "gpu" => cfg!(feature = "webgpu"),
+        "hid" => cfg!(feature = "hid"),
+        "network" => cfg!(feature = "network"),
+        "process" => cfg!(feature = "process"),
+        "serial" => cfg!(feature = "serial"),
+        "usb" => cfg!(feature = "usb"),
+        _ => true,
+    })
+}
+
 /// Settles the promises of nonblocking FFI calls, file work, image work, child processes and differences
 /// that finished on other threads.
 pub(crate) fn pump() {

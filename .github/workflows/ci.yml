@@ -192,14 +192,16 @@ jobs:
           cargo check --locked -p sk-app --no-default-features --target ${{ matrix.target }}
           --features audio,storages,clipboard,indexeddb,lottie,video,ffi,process,fs,serial,hid,usb,types
       - if: runner.os == 'Linux'
-        name: Host builds without the desktop services leave their dependencies out
+        name: The iot release host builds
+        run: cargo check --locked -p sk-iot-host --features prod,no-devtools --target ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        name: The iot host leaves the desktop services' dependencies out
         shell: bash
         run: |
-          left=$(cargo tree --locked -p sk-app --no-default-features --target ${{ matrix.target }} -e normal \
-            --features audio,storages,clipboard,indexeddb,lottie,video,ffi,process,fs,serial,hid,usb,types |
-            grep -E '\b(ashpd|oo7|accesskit_unix|notify-rust|x11rb) v' || true)
+          tree=$(cargo tree --locked -p sk-iot-host --target ${{ matrix.target }} -e normal)
+          left=$(grep -E '\b(ashpd|oo7|accesskit_unix|notify-rust|x11rb) v' <<<"$tree" || true)
           if [ -n "$left" ]; then
-            echo "::error::a desktop service dependency is still in the slim host; gate it behind its sk-app feature:"
+            echo "::error::a desktop service dependency is still in the iot host; gate it behind its sk-app feature:"
             echo "$left"
             exit 1
           fi
@@ -268,6 +270,9 @@ jobs:
       - uses: ./.github/actions/css-checker
       - name: Host
         run: cargo build --locked -p sk-app --target ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        name: The iot host
+        run: cargo build --locked -p sk-iot-host --target ${{ matrix.target }}
       # -noreset: the server must not reset between two hosts, or the next one cannot connect.
       - if: runner.os == 'Linux'
         name: Specs
@@ -314,3 +319,8 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo deny check licenses
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Nothing outside iot/ depends on it
+        run: bun scripts/check-iot-deps.ts

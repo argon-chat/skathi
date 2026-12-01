@@ -7,7 +7,15 @@ import { dirname, join, resolve } from "node:path";
 import { runCheck } from "../check/index";
 import { buildApp } from "../cli/build-app";
 import { devHost } from "../cli/dev";
-import { CLI_VERSION, crossHostInfo, HostError, type HostInfo, REPO_ROOT, repoEditionExe } from "../cli/host";
+import {
+  CLI_VERSION,
+  crossHostInfo,
+  HostError,
+  hostCargoArgs,
+  type HostInfo,
+  REPO_ROOT,
+  repoEditionExe,
+} from "../cli/host";
 import { currentPlatform, type Platform } from "../cli/platform";
 
 const CLI = resolve(import.meta.dir, "..");
@@ -55,6 +63,16 @@ describe("skathi: modules a host serves", () => {
     new Function("globalThis", readFileSync(r.out, "utf8"))(globals);
     expect(typeof globals.__pin).toBe("function");
     expect(() => (globals.__pin as () => unknown)()).toThrow();
+  });
+
+  test("Skathi's own module that an iot host leaves out is a warning; a desktop app is not warned", () => {
+    const GPU = `import * as gpu from "skathi:gpu";\n(globalThis as Record<string, unknown>).__gpu = gpu;\n`;
+    const iot = prod(app({ edition: "iot" }, GPU), "--std-modules=runtime,fs");
+    expect(iot.status, iot.text).toBe(0);
+    expect(warnsAbout(iot.text, "skathi:gpu")).toBe(true);
+    const desktop = prod(app({}, GPU), "--std-modules=runtime,fs");
+    expect(desktop.status, desktop.text).toBe(0);
+    expect(warnsAbout(desktop.text, "skathi:gpu")).toBe(false);
   });
 
   test("a desktop app keeps refusing a name neither Skathi nor its host has", () => {
@@ -151,6 +169,11 @@ describe.skipIf(!REPO_ROOT)("the dev host in a checkout", () => {
       if (saved === undefined) delete process.env.CARGO_TARGET_DIR;
       else process.env.CARGO_TARGET_DIR = saved;
     }
+  });
+
+  test("a prod host of another edition is built from its package with the desktop variant's features", () => {
+    const desktop = hostCargoArgs("no-devtools");
+    expect(hostCargoArgs("no-devtools", [], "iot")).toEqual(desktop.map((a) => (a === "sk-app" ? "sk-iot-host" : a)));
   });
 });
 

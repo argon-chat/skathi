@@ -5899,6 +5899,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sk-iot-host"
+version = "0.10.0"
+dependencies = [
+ "sk-app",
+]
+
+[[package]]
 name = "sk-locale"
 version = "0.10.0"
 dependencies = [

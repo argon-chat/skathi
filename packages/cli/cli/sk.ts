@@ -29,7 +29,17 @@ import {
 import { createCommand } from "./create";
 import { dev } from "./dev";
 import { helpFormat, section } from "./help";
-import { addHost, BUN_RANGE, buildHost, CLI_VERSION, DEV_HOST, HostError, hostInfo, resolveHost } from "./host";
+import {
+  addHost,
+  BUN_RANGE,
+  buildHost,
+  CLI_VERSION,
+  DEV_HOST,
+  HostError,
+  hostInfo,
+  requireCheckoutBuild,
+  resolveHost,
+} from "./host";
 import { fetchHost } from "./host-fetch";
 import { currentPlatform, parsePlatform, type Platform } from "./platform";
 import { colorEnabled, lineProgress, logTo, paint, progressFor } from "./term";
@@ -551,7 +561,10 @@ export function cli(run: Run): Command {
     .command("build")
     .description(`In a Skathi checkout: build workloads with cargo (default: ${BY_DEFAULT(VARIANTS).join(" and ")})`)
     .argument("[variants...]")
-    .action((variants) => {
+    .option("--edition <name>", `${EDITIONS.join(", ")} (default: desktop)`)
+    .action((variants, o) => {
+      const edition = editionOption(o.edition);
+      requireCheckoutBuild(edition ?? "desktop");
       // cargo draws its own progress on the terminal: plain lines around it.
       const lines = lineProgress((line) => console.error(line), errColor);
       try {
@@ -560,7 +573,7 @@ export function cli(run: Run): Command {
           : BY_DEFAULT(VARIANTS);
         for (const variant of chosen) {
           lines.step(`${variant} workload`);
-          lines.detail(buildHost(variant, logTo(lines)).path);
+          lines.detail(buildHost(variant, logTo(lines), edition).path);
         }
         lines.end();
       } catch (e) {
