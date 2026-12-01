@@ -1,6 +1,6 @@
 //! `navigator.clipboard` backend: gpui's `App::read_from_clipboard` / `write_to_clipboard` behind redjs's
 //! `ClipboardHost`. Text goes through gpui because `OpenClipboard` is exclusive and the native <input> copies
-//! through gpui. Items (`win.rs`) open the clipboard themselves (gpui's `ClipboardItem` has no HTML entry);
+//! through gpui. Items (`win.rs`, `mac.rs`) open the clipboard themselves (gpui's `ClipboardItem` has no HTML entry);
 //! both paths open and close around one call on the same thread, so they never overlap. gpui's clipboard
 //! needs an `&App`, available only inside a published frame scope; a call from outside rejects.
 
@@ -39,16 +39,16 @@ impl ClipboardHost for GpuiClipboard {
     }
 
     fn item_types(&self) -> &'static [&'static str] {
-        #[cfg(windows)]
-        return win::TYPES;
-        #[cfg(not(windows))]
+        #[cfg(any(windows, target_os = "macos"))]
+        return platform::TYPES;
+        #[cfg(not(any(windows, target_os = "macos")))]
         return &[];
     }
 
     fn write_items(&self, items: &[(String, Vec<u8>)]) -> Result<(), String> {
-        #[cfg(windows)]
-        return win::write(items);
-        #[cfg(not(windows))]
+        #[cfg(any(windows, target_os = "macos"))]
+        return platform::write(items);
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = items;
             Err(format!(
@@ -59,9 +59,9 @@ impl ClipboardHost for GpuiClipboard {
     }
 
     fn read_items(&self) -> Result<Vec<(String, Vec<u8>)>, String> {
-        #[cfg(windows)]
-        return win::read();
-        #[cfg(not(windows))]
+        #[cfg(any(windows, target_os = "macos"))]
+        return platform::read();
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let text = self.read_text()?;
             Ok(if text.is_empty() {
@@ -74,7 +74,11 @@ impl ClipboardHost for GpuiClipboard {
 }
 
 #[cfg(windows)]
-mod win;
+#[path = "win.rs"]
+mod platform;
+#[cfg(target_os = "macos")]
+#[path = "mac.rs"]
+mod platform;
 
 /// Installs the backend into redjs. Registers no host functions and needs no pump.
 pub fn install() {

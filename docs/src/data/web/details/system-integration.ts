@@ -139,7 +139,7 @@ async function copy() {
     await navigator.clipboard.writeText(summary);
   }
 }`,
-        note: "Item writes work on Windows. On macOS and Linux `write()` rejects and the text fallback runs.",
+        note: "Item writes work on Windows and macOS. On Linux `write()` rejects and the text fallback runs.",
       },
     ],
     edgeCases: [

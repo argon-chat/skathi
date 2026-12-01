@@ -1404,9 +1404,9 @@ const systemIntegration = section("System integration", [
     aliases: ["navigator.permissions", "Permissions API"],
   }),
   api("async-clipboard", "Async Clipboard", PART, "Reads and writes the system clipboard asynchronously.", {
-    platforms: { windows: OK, macos: PART, linux: PART },
+    platforms: { windows: OK, macos: OK, linux: PART },
     limitations: [
-      "Only Windows writes `ClipboardItem`s (`text/plain`, `text/html`, `image/png`). On macOS and Linux every `write()` rejects with `NotAllowedError` and `read()` returns only `text/plain`, while `writeText` and `readText` work.",
+      "Windows and macOS write and read `ClipboardItem`s (`text/plain`, `text/html`, `image/png`). On Linux every `write()` rejects with `NotAllowedError` and `read()` returns only `text/plain`, while `writeText` and `readText` work.",
     ],
     aliases: ["navigator.clipboard", "ClipboardItem", "clipboard.writeText", "clipboard.readText"],
   }),
