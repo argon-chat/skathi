@@ -1197,12 +1197,37 @@ fn css_wide_family(families: &[CssFontFamily]) -> Option<&'static str> {
     })
 }
 
-/// Dynamic declarations apply after the literal ones, so a keyword reset of the family that a
-/// later literal `p` (`font` or `font-family`) overrides is dropped here.
+/// What `font: inherit` and the other keywords reset, besides the reset-only longhands.
+const FONT_LONGHANDS: [&str; 6] = [
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "font-stretch",
+    "line-height",
+];
+
+/// Dynamic declarations apply after the literal ones, so a keyword reset of `font` or of one of
+/// its longhands that a later literal `p` overrides is dropped here, and a `font` reset keeps
+/// only the longhands `p` does not set.
 fn overridden_font_keywords(p: &Property, dynamic: &mut Decls) {
-    let shorthand = match p {
-        Property::Font(_) => true,
-        Property::FontFamily(_) => false,
+    let covered: &[&str] = match p {
+        Property::Font(_) => &[
+            "font",
+            "font-family",
+            "font-size",
+            "font-weight",
+            "font-style",
+            "font-stretch",
+            "font-width",
+            "line-height",
+        ],
+        Property::FontFamily(_) => &["font-family"],
+        Property::FontSize(_) => &["font-size"],
+        Property::FontWeight(_) => &["font-weight"],
+        Property::FontStyle(_) => &["font-style"],
+        Property::FontStretch(_) => &["font-stretch", "font-width"],
+        Property::LineHeight(_) => &["line-height"],
         _ => return,
     };
     let wide = |v: &str| {
@@ -1213,22 +1238,16 @@ fn overridden_font_keywords(p: &Property, dynamic: &mut Decls) {
     };
     let mut kept = Vec::with_capacity(dynamic.len());
     for (name, value) in dynamic.drain(..) {
-        match name.as_str() {
-            "font-family" if wide(&value) => {}
-            "font" if wide(&value) && shorthand => {}
-            "font" if wide(&value) => {
-                for longhand in [
-                    "font-size",
-                    "font-weight",
-                    "font-style",
-                    "font-stretch",
-                    "line-height",
-                ] {
-                    kept.push((longhand.to_string(), value.clone()));
-                }
-            }
-            _ => kept.push((name, value)),
+        if wide(&value) && covered.contains(&name.as_str()) {
+            continue;
         }
+        if wide(&value) && name == "font" {
+            for longhand in FONT_LONGHANDS.iter().filter(|l| !covered.contains(l)) {
+                kept.push((longhand.to_string(), value.clone()));
+            }
+            continue;
+        }
+        kept.push((name, value));
     }
     *dynamic = kept;
 }
@@ -2435,6 +2454,8 @@ fn font_unit_px(unit: &str, value: f32) -> Option<f32> {
 
 thread_local! {
     static FONT_BASIS: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::NAN) };
+    /// The element's own computed font size, which a `font` shorthand's line height is taken of.
+    static OWN_FONT_SIZE: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::NAN) };
     static FONT_UNITS_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -2452,6 +2473,17 @@ fn em_basis() -> f32 {
 /// an em.
 pub(crate) fn note_font_relative() {
     FONT_UNITS_SEEN.with(|c| c.set(true));
+}
+
+pub(crate) fn with_own_font_size<R>(px: f32, f: impl FnOnce() -> R) -> R {
+    struct Restore(f32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            OWN_FONT_SIZE.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(OWN_FONT_SIZE.with(|c| c.replace(px)));
+    f()
 }
 
 pub(crate) fn with_font_basis<R>(px: f32, f: impl FnOnce() -> R) -> R {
@@ -6353,10 +6385,9 @@ fn apply_property(
             ] {
                 match longhand {
                     LineHeight(_) => {
-                        let own = r.text.font_size.map(|size| match size {
-                            gpui::AbsoluteLength::Pixels(p) => f32::from(p),
-                            gpui::AbsoluteLength::Rems(r) => r.0 * rem_basis(),
-                        });
+                        let own = Some(OWN_FONT_SIZE.with(|c| c.get()))
+                            .filter(|px| px.is_finite())
+                            .or_else(|| r.text.font_size.map(font_size_px));
                         match own {
                             Some(size) => with_font_basis(size, || {
                                 apply_property(&longhand, r, x, diagnostics)
@@ -6367,6 +6398,9 @@ fn apply_property(
                     _ => apply_property(&longhand, r, x, diagnostics),
                 }
             }
+            r.text.font_size_adjust = Some(gpui::FontSizeAdjust::None);
+            r.text.font_features = Some(gpui::FontFeatures::default());
+            r.text.font_variations = Some(gpui::FontVariations::default());
         }
         FontFamily(families) if css_wide_family(families).is_some() => {}
         FontFamily(families) => {

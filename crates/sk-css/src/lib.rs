@@ -889,22 +889,23 @@ impl<'a> Half<'a> {
                 } else {
                     font
                 };
-                mapper::with_font_face(face, || {
-                    mapper::apply_at(p, at, bucket, extras, diagnostics)
+                mapper::with_own_font_size(basis, || {
+                    mapper::with_font_face(face, || {
+                        mapper::apply_at(p, at, bucket, extras, diagnostics)
+                    })
                 });
             }
         }
         if let Some(list) = self.dynamic {
             for (name, raw) in list {
-                let at = if name == "font-size" { parent } else { basis };
-                let face = if name == "font-size" {
-                    parent_font
-                } else {
-                    font
-                };
-                mapper::with_font_face(face, || {
-                    mapper::with_font_basis(at, || {
-                        mapper::apply_dynamic(name, raw, vars, env, bucket, extras, diagnostics)
+                let sizes = matches!(name.as_str(), "font-size" | "font");
+                let at = if sizes { parent } else { basis };
+                let face = if sizes { parent_font } else { font };
+                mapper::with_own_font_size(basis, || {
+                    mapper::with_font_face(face, || {
+                        mapper::with_font_basis(at, || {
+                            mapper::apply_dynamic(name, raw, vars, env, bucket, extras, diagnostics)
+                        })
                     })
                 });
             }
@@ -927,6 +928,7 @@ impl<'a> Half<'a> {
                         | lightningcss::properties::Property::FontFamily(_)
                         | lightningcss::properties::Property::FontWeight(_)
                         | lightningcss::properties::Property::FontStyle(_)
+                        | lightningcss::properties::Property::FontStretch(_)
                 )
             }) {
                 mapper::apply_at(
@@ -946,6 +948,8 @@ impl<'a> Half<'a> {
                         | "font-family"
                         | "font-weight"
                         | "font-style"
+                        | "font-stretch"
+                        | "font-width"
                         | "font-feature-settings"
                         | "font-variant-numeric"
                 )
@@ -966,7 +970,7 @@ impl<'a> Half<'a> {
             .is_some_and(|l| l.iter().any(mapper::sets_font_size))
             || self
                 .dynamic
-                .is_some_and(|l| l.iter().any(|(n, _)| n == "font-size"));
+                .is_some_and(|l| l.iter().any(|(n, _)| n == "font-size" || n == "font"));
         if sets {
             let mut scratch = StyleRefinement::default();
             let mut extras = Extras::default();
@@ -977,7 +981,7 @@ impl<'a> Half<'a> {
                 }
             }
             if let Some(list) = self.dynamic {
-                for (name, raw) in list.iter().filter(|(n, _)| n == "font-size") {
+                for (name, raw) in list.iter().filter(|(n, _)| n == "font-size" || n == "font") {
                     mapper::with_font_basis(parent, || {
                         mapper::apply_dynamic(
                             name,
@@ -4923,6 +4927,52 @@ mod tests {
         assert_eq!(t.font_weight, Some(gpui::FontWeight(700.0)));
         assert_eq!(t.font_style, Some(gpui::FontStyle::Italic));
         assert_eq!(t.line_height, Some(gpui::relative(2.0)));
+    }
+
+    #[test]
+    fn the_font_shorthand_and_its_longhands_follow_declaration_order() {
+        let compute = |css: &str| {
+            Engine::compile(css).compute_node_at(
+                box_node(),
+                None,
+                &Rc::default(),
+                None,
+                16.0,
+                &Env::default(),
+                &mut Vec::new(),
+            )
+        };
+        let text = |css: &str| compute(css).base.text.clone();
+
+        let t = text(".box { font: inherit; font-family: Rubik; font: italic 700 15px/2 Arial }");
+        assert_eq!(t.font_size, Some(gpui::px(15.0).into()));
+        assert_eq!(t.font_weight, Some(gpui::FontWeight(700.0)));
+        assert_eq!(t.font_style, Some(gpui::FontStyle::Italic));
+        assert_eq!(t.line_height, Some(gpui::relative(2.0)));
+        let t = text(".box { font: inherit; font-size: 20px }");
+        assert_eq!(t.font_size, Some(gpui::px(20.0).into()));
+        assert_eq!(t.font_weight, None);
+
+        let t = text(".box { font-size-adjust: .5; font-feature-settings: \"smcp\"; font-variation-settings: \"wdth\" 80; font: 15px Rubik }");
+        assert_eq!(t.font_size_adjust, Some(gpui::FontSizeAdjust::None));
+        assert_eq!(t.font_features, Some(gpui::FontFeatures::default()));
+        assert!(t.font_variations == Some(gpui::FontVariations::default()));
+        let t = text(".box { font: 15px Rubik; font-size-adjust: .5 }");
+        assert_ne!(t.font_size_adjust, Some(gpui::FontSizeAdjust::None));
+
+        assert_eq!(
+            text(".box { font: 10px/200% Rubik; font-size: 20px }").line_height,
+            text(".box { font-size: 20px; line-height: 40px }").line_height
+        );
+
+        let c =
+            compute(".box { padding: 1em; font: condensed 15px Arial; font-stretch: expanded }");
+        assert_eq!(c.computed_font.width, gpui::FontWidth(125.0));
+
+        let c = compute(".box { --f: 24px Rubik; font: var(--f); width: 1em }");
+        assert_eq!(c.font_size, 24.0);
+        let c = compute(".box { font-size: 20px; --f: 2em Rubik; font: var(--f) }");
+        assert_eq!(c.base.text.font_size, Some(gpui::px(32.0).into()));
     }
 
     #[test]
