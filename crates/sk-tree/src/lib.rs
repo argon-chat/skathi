@@ -97,6 +97,7 @@ pub use img::{
 };
 pub use inherit::dynamic_range_limit;
 pub use observe::update_layout_observers;
+pub use pointer::observe_mouse_moves;
 pub use pointer_lock::{
     intercept_escape as pointer_lock_intercept_escape, navigated as pointer_lock_navigated,
 };

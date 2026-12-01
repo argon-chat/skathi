@@ -631,6 +631,41 @@ mod win {
         set_always_on_top_hwnd(HWND(raw as *mut _), on);
     }
 
+    /// Hears the main window's move/resize loop end (`WM_EXITSIZEMOVE`) for `moveend` and `resizeend`.
+    pub fn watch_size_move() {
+        use windows::Win32::UI::Shell::SetWindowSubclass;
+        let Some(h) = hwnd() else { return };
+        // SAFETY: the subclass only reads messages and forwards every one to DefSubclassProc.
+        let _ = unsafe { SetWindowSubclass(h, Some(size_move_proc), SIZE_MOVE_SUBCLASS, 0) };
+    }
+
+    const SIZE_MOVE_SUBCLASS: usize = 0x534b_4d56;
+
+    static SIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    unsafe extern "system" fn size_move_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: windows::Win32::Foundation::WPARAM,
+        lparam: windows::Win32::Foundation::LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> windows::Win32::Foundation::LRESULT {
+        use std::sync::atomic::Ordering;
+        match msg {
+            WM_ENTERSIZEMOVE => SIZED.store(false, Ordering::Relaxed),
+            WM_SIZING => SIZED.store(true, Ordering::Relaxed),
+            WM_EXITSIZEMOVE => super::loop_ended(if SIZED.load(Ordering::Relaxed) {
+                super::RESIZE_END
+            } else {
+                super::MOVE_END
+            }),
+            _ => {}
+        }
+        // SAFETY: forwards the message unchanged down the subclass chain.
+        unsafe { windows::Win32::UI::Shell::DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
+
     /// `DWMWA_USE_IMMERSIVE_DARK_MODE` (Mica tint and OS caption colours), as gpui writes on OS theme change.
     pub fn set_dark_mode_for(raw: isize, dark: bool) {
         use windows::core::BOOL;
@@ -779,6 +814,72 @@ mod win {
     }
     pub fn monitor_key() -> Option<(isize, [i32; 8])> {
         None
+    }
+}
+
+const MOVE_END: u8 = 1;
+const RESIZE_END: u8 = 2;
+static LOOP_ENDS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+#[cfg(target_os = "linux")]
+static LOOP_ARMED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The system's move or resize loop of the main window ended: `moveend` / `resizeend` with the next frame.
+fn loop_ended(kind: u8) {
+    LOOP_ENDS.fetch_or(kind, std::sync::atomic::Ordering::AcqRel);
+    sk_runtime::frames::wake();
+}
+
+/// The main window was handed to the system's move or resize. AppKit's drag returns when the button
+/// is up; a Linux compositor says nothing, so the first mouse move without a button after it is the
+/// end. Windows hears `WM_EXITSIZEMOVE`.
+pub(crate) fn system_loop_started(resize: bool) {
+    let kind = if resize { RESIZE_END } else { MOVE_END };
+    // AppKit resizes only from the window's own edges, heard as the end of a live resize.
+    #[cfg(target_os = "macos")]
+    if !resize {
+        loop_ended(kind);
+    }
+    #[cfg(target_os = "linux")]
+    LOOP_ARMED.fetch_or(kind, std::sync::atomic::Ordering::AcqRel);
+    #[cfg(target_os = "windows")]
+    let _ = kind;
+}
+
+#[cfg(target_os = "linux")]
+fn mouse_moved(pressed: bool) {
+    if !pressed {
+        let armed = LOOP_ARMED.swap(0, std::sync::atomic::Ordering::AcqRel);
+        if armed != 0 {
+            loop_ended(armed);
+        }
+    }
+}
+
+/// AppKit's live resize of the main window, from its edges.
+#[cfg(target_os = "macos")]
+fn watch_live_resize(window: &Window) {
+    use block2::RcBlock;
+    use objc2_foundation::{NSNotificationCenter, NSString};
+    let Some(RawWindowHandle::AppKit(h)) = <Window as HasWindowHandle>::window_handle(window)
+        .ok()
+        .map(|h| h.as_raw())
+    else {
+        return;
+    };
+    let Some(ns_window) = sk_desktop::dialog::ns_window_of_view(h.ns_view.as_ptr()) else {
+        return;
+    };
+    // SAFETY: the NSWindow outlives the observer, which is kept for the process.
+    unsafe {
+        let ns_window = &*(ns_window as *const objc2::runtime::AnyObject);
+        let observer = NSNotificationCenter::defaultCenter()
+            .addObserverForName_object_queue_usingBlock(
+                Some(&NSString::from_str("NSWindowDidEndLiveResizeNotification")),
+                Some(ns_window),
+                None,
+                &RcBlock::new(|_| loop_ended(RESIZE_END)),
+            );
+        std::mem::forget(observer);
     }
 }
 
@@ -1088,6 +1189,12 @@ pub fn init(cfg: &Config, window: &mut Window, cx: &mut gpui::App) {
     }
     #[cfg(not(target_os = "windows"))]
     posix::init(cfg, window);
+    #[cfg(target_os = "windows")]
+    win::watch_size_move();
+    #[cfg(target_os = "macos")]
+    watch_live_resize(window);
+    #[cfg(target_os = "linux")]
+    sk_tree::observe_mouse_moves(mouse_moved);
     // Before the first snapshot, so nothing can be read through a stale cache.
     window
         .observe_window_display(|_, _| invalidate_display())
@@ -1917,6 +2024,13 @@ pub fn pump(window: &mut Window, cx: &mut gpui::App) {
             window.refresh();
         }
     }
+    let ends = LOOP_ENDS.swap(0, std::sync::atomic::Ordering::AcqRel);
+    if ends & MOVE_END != 0 {
+        kinds.push("moveend");
+    }
+    if ends & RESIZE_END != 0 {
+        kinds.push("resizeend");
+    }
     PREV.with(|p| *p.borrow_mut() = Some(s.clone()));
 
     IN_DISPATCH.with(|f| f.set(true));
@@ -2202,7 +2316,10 @@ fn apply(op: Op, window: &mut Window, cx: &mut gpui::App) {
             // The env is re-read next frame; nothing else may be painting.
             window.refresh();
         }
-        Op::StartDragging => window.start_window_move(),
+        Op::StartDragging => {
+            window.start_window_move();
+            system_loop_started(false);
+        }
         Op::StartResizeDragging(edge) => {
             if cfg!(target_os = "macos") {
                 advise(NO_RESIZE_DRAG_MACOS);
@@ -2219,6 +2336,7 @@ fn apply(op: Op, window: &mut Window, cx: &mut gpui::App) {
                 )
             });
             window.start_window_resize(edge);
+            system_loop_started(true);
         }
         Op::Hide => {
             if !win::hide() {

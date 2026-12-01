@@ -458,7 +458,7 @@ interface SkWindowChrome {
 }
 
 /**
- * The window facade: an `EventTarget` (`resize`/`move`/`focus`/`blur`, `maximize`/`unmaximize`, `minimize`/`restore`, `fullscreenchange`, `backdropchange`, `close-requested`) with Tauri/Electron-shaped verbs. Every verb is SYNCHRONOUS (JS and the UI thread are the same thread) and returns `undefined`.
+ * The window facade: an `EventTarget` (`resize`/`move`/`moveend`/`resizeend`/`focus`/`blur`, `maximize`/`unmaximize`, `minimize`/`restore`, `fullscreenchange`, `backdropchange`, `close-requested`) with Tauri/Electron-shaped verbs. Every verb is SYNCHRONOUS (JS and the UI thread are the same thread) and returns `undefined`.
  * Its state reads (getters, `is*()`, `get*()`) are reactive in Vue templates, `computed` and `watch`, and, once
  * `@skathi-native/runtime/svelte` is imported, in Svelte templates, `$derived` and `$effect`.
  *

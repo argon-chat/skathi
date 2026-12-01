@@ -26,6 +26,14 @@ const PRESS_BITS: tree::Listeners = (1 << tree::EV_CLICK)
     | (1 << tree::EV_CONTEXTMENU)
     | (1 << tree::EV_AUXCLICK);
 
+static MOVE_OBSERVER: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
+
+/// Hears every mouse move over a window with whether a button is held: after a compositor's move
+/// or resize, the first move without one is where the pointer came back.
+pub fn observe_mouse_moves(observer: fn(bool)) {
+    let _ = MOVE_OBSERVER.set(observer);
+}
+
 /// Turns the targeting on for this window (picks for every element, and the refiner); called once per build.
 pub(crate) fn arm(window: &mut Window) {
     if !window.vn_picks_every_box() {
@@ -217,6 +225,9 @@ pub(crate) fn capture_listeners(window: &mut Window) {
     window.on_mouse_event(|ev: &MouseMoveEvent, phase, window, cx| {
         if phase != DispatchPhase::Capture {
             return;
+        }
+        if let Some(observer) = MOVE_OBSERVER.get() {
+            observer(ev.pressed_button.is_some());
         }
         crate::touch::note_mouse_event(window, cx);
         let moved = window.vn_mouse_movement();
