@@ -10,6 +10,7 @@ import {
   launch,
   LINUX,
   MACOS,
+  WAYLAND,
   readPng,
   SCREENSHOTS,
   type SkApp,
@@ -426,51 +427,55 @@ describe.skipIf(!SCREENSHOTS)("the picker", () => {
 });
 
 describe.skipIf(!NATIVE)("the popup window", () => {
-  test("extends past a small window, takes presses there, and closes when the window is resized", async () => {
-    const small = await launch({
-      app: "packages/test/fixtures/color-picker/src/main.ts",
-      window: [W, 240],
-      label: "color-picker-small",
-    });
-    try {
-      await small.locator("#plain").click({ real: true });
-      const popup = await until(
-        () => popupOf(small),
-        (p) => p !== undefined,
-      );
-      if (!popup) throw new Error("no popup window");
-      const main = (await windows(small)).find((w) => w.kind === "main");
-      if (!main) throw new Error("no main window");
-      expect(popup.owner).toBe(main.id);
-      const panel = {
-        top: popup.screen.y + MARGIN,
-        bottom: popup.screen.y + popup.screen.h - MARGIN,
-      };
-      const below = panel.top > main.screen.y;
-      expect(below ? panel.bottom > main.screen.y + main.screen.h : panel.top < main.screen.y).toBe(true);
-      expect(popup.screen.w - 2 * MARGIN).toBe(POPOVER_W);
-      expect((await windows(small)).find((w) => w.kind === "main")?.focused).toBe(true);
-
-      // The square's bottom-left corner, past the window's bottom edge when the panel hangs below.
-      const sq = { x: MARGIN + 13, y: MARGIN + 13 + 40 };
-      const at = { x: sq.x + 2, y: sq.y + SQUARE.h - 2 };
-      if (below) expect(popup.screen.y + at.y).toBeGreaterThan(main.screen.y + main.screen.h);
-      await small.send("mouse", { window: popup.id, x: at.x, y: at.y, kind: "down" });
-      await small.send("mouse", { window: popup.id, x: at.x, y: at.y, kind: "up" });
-      const read = () => small.eval(`document.getElementById("plain").value`).then(String);
-      expect(await until(read, (v) => v !== "#ff0000")).toMatch(/^#0[0-9a-f]0[0-9a-f]0[0-9a-f]$/);
-
-      await small.eval(`resizeTo(${W + 20}, 300); "ok"`);
-      expect(
-        await until(
+  test.skipIf(WAYLAND)(
+    "extends past a small window, takes presses there, and closes when the window is resized",
+    async () => {
+      const small = await launch({
+        app: "packages/test/fixtures/color-picker/src/main.ts",
+        window: [W, 240],
+        label: "color-picker-small",
+      });
+      try {
+        await small.locator("#plain").click({ real: true });
+        const popup = await until(
           () => popupOf(small),
-          (p) => p === undefined,
-        ),
-      ).toBeUndefined();
-      const events = JSON.parse(String(await small.eval("JSON.stringify(globalThis.log)"))) as string[];
-      expect(events.filter((e) => e.startsWith("change:plain"))).toHaveLength(1);
-    } finally {
-      await small.close();
-    }
-  }, 60_000);
+          (p) => p !== undefined,
+        );
+        if (!popup) throw new Error("no popup window");
+        const main = (await windows(small)).find((w) => w.kind === "main");
+        if (!main) throw new Error("no main window");
+        expect(popup.owner).toBe(main.id);
+        const panel = {
+          top: popup.screen.y + MARGIN,
+          bottom: popup.screen.y + popup.screen.h - MARGIN,
+        };
+        const below = panel.top > main.screen.y;
+        expect(below ? panel.bottom > main.screen.y + main.screen.h : panel.top < main.screen.y).toBe(true);
+        expect(popup.screen.w - 2 * MARGIN).toBe(POPOVER_W);
+        expect((await windows(small)).find((w) => w.kind === "main")?.focused).toBe(true);
+
+        // The square's bottom-left corner, past the window's bottom edge when the panel hangs below.
+        const sq = { x: MARGIN + 13, y: MARGIN + 13 + 40 };
+        const at = { x: sq.x + 2, y: sq.y + SQUARE.h - 2 };
+        if (below) expect(popup.screen.y + at.y).toBeGreaterThan(main.screen.y + main.screen.h);
+        await small.send("mouse", { window: popup.id, x: at.x, y: at.y, kind: "down" });
+        await small.send("mouse", { window: popup.id, x: at.x, y: at.y, kind: "up" });
+        const read = () => small.eval(`document.getElementById("plain").value`).then(String);
+        expect(await until(read, (v) => v !== "#ff0000")).toMatch(/^#0[0-9a-f]0[0-9a-f]0[0-9a-f]$/);
+
+        await small.eval(`resizeTo(${W + 20}, 300); "ok"`);
+        expect(
+          await until(
+            () => popupOf(small),
+            (p) => p === undefined,
+          ),
+        ).toBeUndefined();
+        const events = JSON.parse(String(await small.eval("JSON.stringify(globalThis.log)"))) as string[];
+        expect(events.filter((e) => e.startsWith("change:plain"))).toHaveLength(1);
+      } finally {
+        await small.close();
+      }
+    },
+    60_000,
+  );
 });

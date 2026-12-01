@@ -29,7 +29,7 @@ fn start_owned(owner: Option<Owner>, value: &str) -> Result<u32, Fail> {
     let worker = std::thread::Builder::new()
         .name("sk-color-picker".into())
         .spawn(move || {
-            let picked = if scripted_mode() {
+            let picked = if scripted_native() {
                 scripted::color(&value, key, &cancel)
             } else {
                 imp::color(&value, hwnd, &cancel)
@@ -58,6 +58,7 @@ fn start_owned(owner: Option<Owner>, value: &str) -> Result<u32, Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "dialogs")]
     use std::time::{Duration, Instant};
 
     #[test]
@@ -76,6 +77,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "dialogs")]
     fn scripted_picker_uses_owner_lifecycle_and_settles_selection_or_cancel() {
         let key = 0x434f4c4f52;
         let owner = Some(Owner { key, hwnd: 0 });

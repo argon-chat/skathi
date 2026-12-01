@@ -3,7 +3,7 @@
 
 import { afterAll, expect, test } from "bun:test";
 import { dlopen, FFIType } from "bun:ffi";
-import { launch } from "../src/index";
+import { launch, WAYLAND } from "../src/index";
 
 const app = await launch({
   app: "packages/test/fixtures/no-maximize/src/main.ts",
@@ -33,7 +33,7 @@ const hwnd = await app.hwnd();
 const zoomed = async (): Promise<boolean> =>
   user32 ? user32.symbols.IsZoomed(hwnd) !== 0 : await app.eval("__SK_WINDOW__.appWindow.isMaximized()");
 
-test(
+test.skipIf(WAYLAND)(
   "no maximize box, and maximize requests from the user are ignored",
   async () => {
     if (user32) expect(BigInt(user32.symbols.GetWindowLongPtrW(hwnd, GWL_STYLE)) & WS_MAXIMIZEBOX).toBe(0n);

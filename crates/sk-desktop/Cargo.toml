@@ -13,7 +13,8 @@ homepage.workspace = true
 [features]
 default = ["tray", "dialogs", "share", "webauthn", "media-session", "capture", "network", "badge", "power"]
 tray = []
-# File pickers, Save As, native questions and the colour picker. Off, each answers NotSupportedError.
+# File pickers, Save As, native questions and the colour picker. Off, the File System Access pickers are
+# absent and the rest answer NotSupportedError.
 dialogs = ["dep:ashpd", "ashpd/file_chooser", "dep:async-io", "dep:futures-lite"]
 # Web Share (Windows, macOS).
 share = []

@@ -10,10 +10,11 @@ import { afterAll, describe, expect as bunExpect, test } from "bun:test";
 import { create } from "../../cli/cli/create";
 import { compileAppEffects, writeEffectFiles } from "../../cli/effects/compile";
 import { resolveCompiler } from "../../cli/effects/redslangc";
-import { appDataDir, expect, launch, REPO, type SkApp, WORK_DIR } from "../src/index";
+import { appDataDir, expect, launch, needs, REPO, type SkApp, WORK_DIR } from "../src/index";
 import { seedTimeline } from "./_git-timeline";
 
 const T = 60_000;
+const DIALOGS = await needs("dialogs");
 const hasGit = spawnSync("git", ["--version"], { encoding: "utf8" }).status === 0;
 if (!hasGit) console.warn("[git-template.spec] skipped: git is not installed or not on PATH");
 
@@ -454,7 +455,7 @@ describe.skipIf(!hasGit)("the git template", () => {
     T,
   );
 
-  test(
+  test.skipIf(!DIALOGS)(
     "says so when a folder is not a repository, and reopens a recent one",
     async () => {
       await tab("changes");
@@ -474,7 +475,7 @@ describe.skipIf(!hasGit)("the git template", () => {
     T,
   );
 
-  test(
+  test.skipIf(!DIALOGS)(
     "draws branches, merges and tags on the history timeline",
     async () => {
       const timelineDir = join(scratch, "timeline");
@@ -507,7 +508,7 @@ describe.skipIf(!hasGit)("the git template", () => {
     T,
   );
 
-  test(
+  test.skipIf(!DIALOGS)(
     "reads non-ASCII commit messages that the log's chunks split",
     async () => {
       // ~480 KB of subjects in 3- and 4-byte UTF-8, so the pipe's chunk edges fall inside characters.

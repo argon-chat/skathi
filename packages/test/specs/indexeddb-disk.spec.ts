@@ -1,7 +1,7 @@
 import { afterAll, describe, expect as bunExpect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { appDataDir, expect, launch, packagedExe, REPO, type SkApp } from "../src/index";
+import { appDataDir, EDITION, expect, launch, packagedExe, REPO, type SkApp } from "../src/index";
 
 const T = 60_000;
 const BUILD_T = 20 * 60_000;
@@ -237,7 +237,7 @@ describe("IndexedDB on disk, dev host", () => {
   );
 });
 
-describe("IndexedDB on disk, packaged exe", () => {
+describe.skipIf(EDITION !== "desktop")("IndexedDB on disk, packaged exe", () => {
   test(
     "a packaged app's record survives its restart",
     async () => {

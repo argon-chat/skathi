@@ -5,14 +5,14 @@
 
 import { afterAll, describe, expect as bunExpect, test } from "bun:test";
 import { join } from "node:path";
-import { launch, packagedExe, REPO, type SkApp } from "../src/index";
+import { EDITION, launch, packagedExe, REPO, type SkApp } from "../src/index";
 
 const BUILD_T = 20 * 60_000;
 
 let app: SkApp | null = null;
 afterAll(() => app?.close());
 
-describe("native function identity", () => {
+describe.skipIf(EDITION !== "desktop")("native function identity", () => {
   test(
     "constructors construct, non-constructors refuse, and distinct natives stay distinct",
     async () => {

@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { launch } from "../src/index";
+import { launch, needs } from "../src/index";
 
 const app = await launch({
   app: "packages/test/fixtures/events/src/main.ts",
@@ -9,6 +9,7 @@ const app = await launch({
 afterAll(() => app.close());
 
 const T = 60_000;
+const SPATIAL_AUDIO = await needs("spatial-audio");
 
 async function inPage(body: string): Promise<unknown> {
   await app.eval(
@@ -101,7 +102,7 @@ test(
   T,
 );
 
-test(
+test.skipIf(!SPATIAL_AUDIO)(
   "a 'spatial' panner either gets a spatial renderer or says why it renders with HRTF",
   async () => {
     const got = await inPage(`

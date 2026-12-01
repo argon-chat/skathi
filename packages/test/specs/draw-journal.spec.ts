@@ -3,9 +3,11 @@ import { dlopen, FFIType } from "bun:ffi";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { create } from "../../cli/cli/create";
-import { appDataDir, launch, REPO, WORK_DIR } from "../src/index";
+import { appDataDir, launch, needs, REPO, WORK_DIR } from "../src/index";
 
-test("the native drawing journal retries conflicts, restores drafts and replays sketchbook commands", async () => {
+const it = (await needs("webgpu")) ? test : test.skip;
+
+it("the native drawing journal retries conflicts, restores drafts and replays sketchbook commands", async () => {
   mkdirSync(WORK_DIR, { recursive: true });
   const dir = mkdtempSync(join(WORK_DIR, "draw-journal-"));
   create(dir, { name: "Journal", template: "draw" });

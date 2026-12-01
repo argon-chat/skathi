@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { allocateSlot, ensureBuild, resolveEntry, stagedExe } from "../src/dist";
-import { featureExe, fileContains, killTree, launch, packagedExe, REPO, WORK_DIR } from "../src/index";
+import { EDITION, featureExe, fileContains, killTree, launch, packagedExe, REPO, WORK_DIR } from "../src/index";
 
 const T = 60_000;
 const BUILD_T = 15 * 60_000;
@@ -119,7 +119,7 @@ async function spawnHost(
   return { slot, child };
 }
 
-describe("a shipped build carries its own devtools", () => {
+describe.skipIf(EDITION !== "desktop")("a shipped build carries its own devtools", () => {
   test(
     "`--features prod` answers on the wire and opens the inspector on F12",
     async () => {

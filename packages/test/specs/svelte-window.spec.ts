@@ -4,7 +4,7 @@
 
 import { afterAll, describe, expect as bunExpect, test } from "bun:test";
 import { join } from "node:path";
-import { expect, featureExe, launch, packagedExe, REPO, type SkApp, WINDOWS } from "../src/index";
+import { EDITION, expect, featureExe, launch, packagedExe, REPO, type SkApp, WINDOWS } from "../src/index";
 
 const ENTRY = "packages/test/fixtures/svelte-window/src/main.ts";
 const T = 30_000;
@@ -170,7 +170,7 @@ describe.skipIf(!WINDOWS)("svelte <SkWindow> under sk dev", () => {
   );
 });
 
-describe("svelte <SkWindow> in a packaged build", () => {
+describe.skipIf(EDITION !== "desktop")("svelte <SkWindow> in a packaged build", () => {
   test(
     "the production bundle pops out, reacts to appWindow and closes",
     async () => {

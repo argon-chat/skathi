@@ -5,7 +5,17 @@
 import { afterAll, describe, expect as bunExpect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { featureExe, launch, MACOS, packagedExe, refuseStaleBareHost, REPO, WORK_DIR, type SkApp } from "../src/index";
+import {
+  EDITION,
+  featureExe,
+  launch,
+  MACOS,
+  packagedExe,
+  refuseStaleBareHost,
+  REPO,
+  WORK_DIR,
+  type SkApp,
+} from "../src/index";
 
 const BUILD_T = 20 * 60_000;
 
@@ -66,7 +76,7 @@ async function run(intl: string | undefined) {
 }
 
 // macOS hosts link every ICU locale; none is root-only.
-describe.skipIf(MACOS)("intl", () => {
+describe.skipIf(MACOS || EDITION !== "desktop")("intl", () => {
   test(
     "the default ships icu.skpk and every locale formats as in a browser",
     async () => {

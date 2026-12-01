@@ -2,7 +2,23 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, linkSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { CHECKOUT, DEFAULT_EXE, REPO, TARGET, WORK_DIR, hostStaleness, requireCurrentHost, stagedExe } from "./dist";
+import {
+  CHECKOUT,
+  DEFAULT_EXE,
+  EDITION,
+  REPO,
+  TARGET,
+  WORK_DIR,
+  hostStaleness,
+  requireCurrentHost,
+  stagedExe,
+} from "./dist";
+
+/** These build and package desktop apps on sk-app: a spec for another edition skips what needs them. */
+const notDesktop = (what: string): Error | null =>
+  EDITION === "desktop"
+    ? null
+    : new Error(`${what} gives a desktop host and the specs run on ${EDITION} (SK_TEST_EDITION)`);
 
 export interface FeatureExeOptions {
   /** Cargo features, e.g. */
@@ -101,6 +117,8 @@ const inFlight = new Map<string, Promise<string>>();
 
 /** A `sk-app.exe` built with `features`, staged where a spec can run it. */
 export function featureExe(options: FeatureExeOptions): Promise<string> {
+  const refused = notDesktop("featureExe");
+  if (refused) return Promise.reject(refused);
   if (!CHECKOUT) {
     return Promise.reject(
       new Error(
@@ -163,6 +181,8 @@ export type HostVariant = "standard" | "no-devtools";
  * or the local host cache (`sk workload build` fills it).
  */
 export async function bareHost(variant: HostVariant, log: (l: string) => void = () => {}): Promise<string> {
+  const refused = notDesktop("bareHost");
+  if (refused) throw refused;
   await refuseStaleBareHost(variant);
   const { resolveHost, HostError } = await import("@skathi-native/cli/cli/host");
   try {

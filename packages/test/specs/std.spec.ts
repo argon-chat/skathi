@@ -15,9 +15,10 @@ import {
 } from "node:fs";
 import { arch, homedir, hostname, platform, tmpdir } from "node:os";
 import { join } from "node:path";
-import { killTree, launch, WINDOWS, type SkApp } from "../src/index";
+import { killTree, launch, needs, WINDOWS, type SkApp } from "../src/index";
 
 const T = 60_000;
+const [WEBGPU, NOTIFICATIONS, NETWORK] = await Promise.all([needs("webgpu"), needs("notifications"), needs("network")]);
 const apps: SkApp[] = [];
 const started = new Map<number, RegExp>();
 afterAll(async () => {
@@ -78,7 +79,7 @@ describe("skathi:* modules", () => {
     T,
   );
 
-  test(
+  test.skipIf(!NOTIFICATIONS)(
     "desktop notifications report capabilities and reject invalid posts without prompting",
     async () => {
       const app = await start();
@@ -366,7 +367,7 @@ describe("skathi:* modules", () => {
     T,
   );
 
-  test(
+  test.skipIf(!WEBGPU)(
     "skathi:gpu lays a uniform struct out as the shader compiler does, times a pass and reads back",
     async () => {
       const app = await start();
@@ -569,7 +570,7 @@ describe("skathi:* modules", () => {
     T,
   );
 
-  test(
+  test.skipIf(!NETWORK)(
     "skathi:network reads the connection from the OS",
     async () => {
       const app = await start();
@@ -585,7 +586,7 @@ describe("skathi:* modules", () => {
     T,
   );
 
-  test(
+  test.skipIf(!NETWORK)(
     "navigator.connection follows skathi:network and fires change when the type changes",
     async () => {
       const app = await launch({

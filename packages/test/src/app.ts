@@ -595,6 +595,11 @@ export async function launch(options: LaunchOptions): Promise<SkApp> {
   if (env.SK_WINDOW_FOCUS === undefined) env.SK_WINDOW_FOCUS = "never";
   if (env.SK_CRASH_DUMPS === undefined) env.SK_CRASH_DUMPS = join(WORK_DIR, "crashdumps");
   Object.assign(env, options.env ?? {});
+  // A spec's own SK_LOG keeps the run's per-target directives (CI's `gpui_wgpu=info` names the GPU).
+  const runTargets = (process.env.SK_LOG ?? "").split(",").filter((part) => part.includes("="));
+  if (options.env?.SK_LOG !== undefined && runTargets.length) {
+    env.SK_LOG = [options.env.SK_LOG, ...runTargets].filter(Boolean).join(",");
+  }
   if (env.SK_MEDIA_CAPTURE?.trim().toLowerCase() !== "fake") env.SK_MEDIA_CAPTURE = "deny";
   // Never the real cursor: the person at the machine keeps it. `fake` simulates the lock in gpui.
   if (env.SK_POINTER_LOCK?.trim().toLowerCase() !== "fake") env.SK_POINTER_LOCK = "deny";

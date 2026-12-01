@@ -5,9 +5,10 @@ import { afterAll, describe, expect as bunExpect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, launch, SkCommandError } from "../src/index";
+import { expect, launch, needs, SkCommandError } from "../src/index";
 
 const T = 30_000;
+const DIALOGS = await needs("dialogs");
 const app = await launch({
   app: "packages/test/fixtures/files/src/main.ts",
   window: [480, 300],
@@ -44,7 +45,7 @@ type State = { events: string[]; results: Record<string, any> };
 const state = () => app.eval("JSON.stringify(__SK_TEST_FILES__)").then((s) => JSON.parse(s) as State);
 const result = (key: string) => until(state, (s) => s.results[key] !== undefined).then((s) => s.results[key]);
 
-describe("file dialogs on the host (SK_DIALOGS=scripted)", () => {
+describe.skipIf(!DIALOGS)("file dialogs on the host (SK_DIALOGS=scripted)", () => {
   test(
     "without a gesture every picker rejects with SecurityError, and no dialog is made",
     async () => {

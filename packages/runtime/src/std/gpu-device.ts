@@ -14,6 +14,18 @@ interface Slot {
   pairs: { label: string; begin: number }[];
 }
 
+/** Throws NotSupportedError in a host built without WebGPU; outside a host there is nothing to ask, so it passes. */
+function requireWebGpu(what: string): void {
+  const std = (globalThis as { __sk_std?: { runtime?: { features?: ReadonlySet<string> } } }).__sk_std;
+  const features = std?.runtime?.features;
+  if (!features || features.has("webgpu")) return;
+  throw new DOMException(
+    `skathi:gpu ${what} needs WebGPU, and this host was built without it. Check runtime.features.has("webgpu") ` +
+      `before using a GPU, or build the app for an edition that has WebGPU ("edition": "desktop" in sk.config.json).`,
+    "NotSupportedError",
+  );
+}
+
 /** How many frames may be on their way back at once; a frame past that is not timed. */
 const IN_FLIGHT = 3;
 
@@ -32,6 +44,7 @@ export class GpuTimer {
   #dead = false;
 
   constructor(device: GPUDevice, options: { passes?: number } = {}) {
+    requireWebGpu("new GpuTimer()");
     const passes = options.passes ?? 64;
     if (!Number.isInteger(passes) || passes < 1 || passes > 2048) {
       throw new RangeError(`passes is a whole number from 1 to 2048, not ${passes}`);
@@ -184,6 +197,7 @@ export async function readTexture(
   texture: GPUTexture,
   options: ReadTextureOptions = {},
 ): Promise<TexturePixels> {
+  requireWebGpu("readTexture()");
   const texel = TEXEL_BYTES[texture.format];
   if (texel === undefined) throw new TypeError(`readTexture() cannot read a ${texture.format} texture`);
   const mipLevel = options.mipLevel ?? 0;
@@ -227,6 +241,7 @@ export async function readBuffer(
   byteOffset = 0,
   byteLength = buffer.size - byteOffset,
 ): Promise<ArrayBuffer> {
+  requireWebGpu("readBuffer()");
   if (byteOffset % 4 !== 0 || byteOffset < 0 || byteLength < 0 || byteOffset + byteLength > buffer.size) {
     throw new RangeError(
       `${byteLength} bytes at ${byteOffset} are not a range of a ${buffer.size}-byte buffer at a multiple of 4`,

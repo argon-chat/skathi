@@ -89,7 +89,11 @@ pub(super) fn ask_owned(owner: Option<Owner>, q: Ask, present: Option<Present>, 
                 reply.send(None);
                 return;
             }
-            let answer = if scripted_mode() {
+            let scripted = match present {
+                Some(_) => scripted_mode(),
+                None => scripted_native(),
+            };
+            let answer = if scripted {
                 scripted::ask(&q, key, &cancel)
             } else {
                 let shown = match present {
@@ -181,6 +185,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "dialogs")]
     fn asked(o: Option<Owner>) -> std::sync::mpsc::Receiver<Option<usize>> {
         let (tx, rx) = channel();
         ask_owned(o, question(), None, Box::new(move |a| tx.send(a).unwrap()));
@@ -213,6 +218,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "dialogs")]
     fn a_scripted_question_is_listed_and_answered_by_button_or_dismissed() {
         let o = owner();
         let key = o.unwrap().key;
@@ -245,6 +251,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "dialogs")]
     fn a_question_waits_behind_an_open_picker_and_closes_with_its_window() {
         let o = owner();
         let key = o.unwrap().key;
