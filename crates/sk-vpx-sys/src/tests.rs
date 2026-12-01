@@ -129,6 +129,8 @@ fn the_compound_clip_is_bit_exact() {
         "compound.ivf hash {hash:#018x} (config {})",
         if cfg!(sk_vpx_x86) {
             "x86_64-msvc"
+        } else if cfg!(sk_vpx_aarch64) {
+            "aarch64"
         } else {
             "generic"
         }
@@ -268,3 +270,6 @@ fn a_decoder_moves_between_threads() {
 
 #[cfg(sk_vpx_x86)]
 mod x86;
+
+#[cfg(sk_vpx_aarch64)]
+mod aarch64;

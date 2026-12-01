@@ -382,6 +382,37 @@ fn scaling_is_the_reference_resampler_within_a_rounding() {
 }
 
 #[test]
+fn scaling_gives_the_scalar_bytes_at_every_level() {
+    for ((w, h), (tw, th)) in [
+        ((41, 29), (20, 14)),
+        ((100, 100), (37, 37)),
+        ((41, 29), (1, 1)),
+        ((41, 29), (100, 70)),
+        ((7, 5), (41, 29)),
+        ((33, 1), (65, 3)),
+    ] {
+        let frame = Frame::new(w, h, 5 + w as u64);
+        let mut want = vec![0; tw * th * 4];
+        Converter::with_level(Level::Scalar)
+            .to_bgra(
+                &frame.i420(true),
+                STUDIO601,
+                &mut want,
+                tw as u32,
+                th as u32,
+            )
+            .unwrap();
+        for level in Level::available() {
+            let mut got = vec![0; tw * th * 4];
+            Converter::with_level(level)
+                .to_bgra(&frame.i420(true), STUDIO601, &mut got, tw as u32, th as u32)
+                .unwrap();
+            assert_eq!(got, want, "{w}x{h} to {tw}x{th} {}", level.name());
+        }
+    }
+}
+
+#[test]
 fn a_transparent_pixels_colour_does_not_bleed_into_an_edge() {
     let (w, h) = (8usize, 2usize);
     let y: Vec<u8> = (0..w * h)

@@ -5,6 +5,8 @@
 //! * `x86_64-msvc`: SSE2/SSSE3/AVX2 intrinsics with runtime CPU detection. libvpx's assembly is not
 //!   built: rtcd entries with only an asm version point at C (`config/asm-only.txt`), and the asm
 //!   helpers the intrinsics call are `csrc/sk_vpx_asm_shim.c`.
+//! * `aarch64`: NEON intrinsics, called directly (NEON is part of ARMv8.0-A; nothing past it is
+//!   enabled, so there is no runtime detection). Every aarch64 target but MSVC.
 //! * `generic`: plain C, every other target. `SK_VPX_CONFIG=generic` forces it on x86_64 too, as the
 //!   reference the intrinsics build must match bit for bit (VENDOR.md).
 //!
@@ -13,6 +15,7 @@
 //! (`tools/prefix-symbols.ts` generates it; `SK_VPX_PREFIX=0` omits it, for that tool only).
 //! libvpx is always compiled optimised: a debug build of the decoder is ten times slower.
 
+use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
 
@@ -31,23 +34,35 @@ fn main() {
     println!("cargo:rerun-if-changed=csrc");
     println!("cargo:rerun-if-changed=libvpx");
     println!("cargo::rustc-check-cfg=cfg(sk_vpx_x86)");
+    println!("cargo::rustc-check-cfg=cfg(sk_vpx_aarch64)");
 
-    let native_x86 = arch == "x86_64" && msvc;
+    let native = match arch.as_str() {
+        "x86_64" if msvc => Some("x86_64-msvc"),
+        "aarch64" if !msvc => Some("aarch64"),
+        _ => None,
+    };
     let requested = env::var("SK_VPX_CONFIG").ok().filter(|v| !v.is_empty());
     let config = match requested.as_deref() {
-        None if native_x86 => "x86_64-msvc",
-        None | Some("generic") => "generic",
-        Some("x86_64-msvc") if native_x86 => "x86_64-msvc",
+        None => native.unwrap_or("generic"),
+        Some("generic") => "generic",
+        Some(other) if Some(other) == native => other,
         Some(other) => panic!(
-            "SK_VPX_CONFIG={other}: expected `generic`, or `x86_64-msvc` on an x86_64 MSVC target"
+            "SK_VPX_CONFIG={other}: expected `generic`, `x86_64-msvc` on an x86_64 MSVC target or \
+             `aarch64` on a non-MSVC aarch64 target"
         ),
     };
     let x86 = config == "x86_64-msvc";
     if x86 {
         println!("cargo:rustc-cfg=sk_vpx_x86");
     }
+    if config == "aarch64" {
+        println!("cargo:rustc-cfg=sk_vpx_aarch64");
+    }
 
-    let (common, x86_sources) = sources(&manifest.join("sources.txt"));
+    let mut sections = sources(&manifest.join("sources.txt"));
+    let common = sections.remove("c").unwrap_or_default();
+    let x86_sources = sections.remove("x86_64").unwrap_or_default();
+    let aarch64_sources = sections.remove("aarch64").unwrap_or_default();
     let prefix = (env::var("SK_VPX_PREFIX").as_deref() != Ok("0")).then(|| {
         manifest
             .join("config")
@@ -90,6 +105,11 @@ fn main() {
     }
     build.file(manifest.join("csrc/sk_vpx_mem.c"));
     build.file(manifest.join("csrc/sk_vpx_layout.c"));
+    if config == "aarch64" {
+        for file in &aarch64_sources {
+            build.file(libvpx.join(file));
+        }
+    }
     if env::var_os("CARGO_FEATURE_SHIM_STATS").is_some() {
         build.define("SK_VPX_SHIM_STATS", None);
     }
@@ -121,9 +141,10 @@ fn main() {
     build.compile("sk_vpx");
 }
 
-fn sources(path: &Path) -> (Vec<String>, Vec<String>) {
+/// sources.txt's files by section: `c`, `x86_64`, `aarch64`.
+fn sources(path: &Path) -> HashMap<&'static str, Vec<String>> {
     let text = std::fs::read_to_string(path).expect("sources.txt");
-    let (mut common, mut x86) = (Vec::new(), Vec::new());
+    let mut sections: HashMap<&'static str, Vec<String>> = HashMap::new();
     let mut section = "";
     for line in text.lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
@@ -133,11 +154,13 @@ fn sources(path: &Path) -> (Vec<String>, Vec<String>) {
             section = line;
             continue;
         }
-        match section {
-            "[c]" => common.push(line.to_string()),
-            "[x86_64]" => x86.push(line.to_string()),
+        let key = match section {
+            "[c]" => "c",
+            "[x86_64]" => "x86_64",
+            "[aarch64]" => "aarch64",
             other => panic!("sources.txt: `{line}` is under unknown section {other:?}"),
-        }
+        };
+        sections.entry(key).or_default().push(line.to_string());
     }
-    (common, x86)
+    sections
 }

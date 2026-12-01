@@ -14,7 +14,9 @@
 #   never calls them.
 #
 # [c] is compiled for every target. [x86_64] only with the x86_64-msvc config
-# (intrinsics; a `_avx2.c` file gets /arch:AVX2).
+# (intrinsics; a `_avx2.c` file gets /arch:AVX2). [aarch64] only with the
+# aarch64 config: the NEON intrinsics files the decoder's rtcd names, and the
+# static (no runtime detection) arm_cpu_caps.
 
 [c]
 vpx/src/vpx_codec.c
@@ -72,3 +74,26 @@ vpx_dsp/x86/loopfilter_sse2.c
 vpx_dsp/x86/vpx_subpixel_4t_intrin_sse2.c
 vpx_dsp/x86/vpx_subpixel_8t_intrin_avx2.c
 vpx_dsp/x86/vpx_subpixel_8t_intrin_ssse3.c
+
+[aarch64]
+vpx_ports/aarch64_cpudetect.c
+vp9/common/arm/neon/vp9_iht16x16_add_neon.c
+vp9/common/arm/neon/vp9_iht4x4_add_neon.c
+vp9/common/arm/neon/vp9_iht8x8_add_neon.c
+vpx_dsp/arm/idct16x16_1_add_neon.c
+vpx_dsp/arm/idct16x16_add_neon.c
+vpx_dsp/arm/idct32x32_135_add_neon.c
+vpx_dsp/arm/idct32x32_1_add_neon.c
+vpx_dsp/arm/idct32x32_34_add_neon.c
+vpx_dsp/arm/idct32x32_add_neon.c
+vpx_dsp/arm/idct4x4_1_add_neon.c
+vpx_dsp/arm/idct4x4_add_neon.c
+vpx_dsp/arm/idct8x8_1_add_neon.c
+vpx_dsp/arm/idct8x8_add_neon.c
+vpx_dsp/arm/intrapred_neon.c
+vpx_dsp/arm/loopfilter_neon.c
+vpx_dsp/arm/vpx_convolve8_neon.c
+vpx_dsp/arm/vpx_convolve_avg_neon.c
+vpx_dsp/arm/vpx_convolve_copy_neon.c
+vpx_dsp/arm/vpx_convolve_neon.c
+vpx_dsp/arm/vpx_scaled_convolve8_neon.c
