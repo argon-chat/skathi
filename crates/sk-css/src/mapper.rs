@@ -1198,8 +1198,13 @@ fn css_wide_family(families: &[CssFontFamily]) -> Option<&'static str> {
 }
 
 /// Dynamic declarations apply after the literal ones, so a keyword reset of the family that a
-/// later literal `font` or `font-family` overrides is dropped here.
-fn overridden_font_keywords(dynamic: &mut Decls, shorthand: bool) {
+/// later literal `p` (`font` or `font-family`) overrides is dropped here.
+fn overridden_font_keywords(p: &Property, dynamic: &mut Decls) {
+    let shorthand = match p {
+        Property::Font(_) => true,
+        Property::FontFamily(_) => false,
+        _ => return,
+    };
     let wide = |v: &str| {
         matches!(
             v.to_ascii_lowercase().as_str(),
@@ -1268,11 +1273,7 @@ pub(crate) fn convert_block(block: &DeclarationBlock) -> Converted {
                             ),
                         );
                     }
-                    match p {
-                        Property::Font(_) => overridden_font_keywords(&mut dynamic, true),
-                        Property::FontFamily(_) => overridden_font_keywords(&mut dynamic, false),
-                        _ => {}
-                    }
+                    overridden_font_keywords(p, &mut dynamic);
                     apply_static(p, &mut r, &mut extras, &mut font, diagnostics);
                     styled = true;
                 }
@@ -1851,6 +1852,7 @@ pub fn parse_inline_style(body: &str, diagnostics: &mut Vec<String>) -> InlineSt
                         Channel::Custom(name, value) => custom.push((name, value)),
                         Channel::Dynamic(name, value) => dynamic.push((name, value)),
                         Channel::Static => {
+                            overridden_font_keywords(p, &mut dynamic);
                             apply_static(p, &mut r, &mut extras, &mut font, diagnostics);
                             styled = true;
                         }
@@ -2474,7 +2476,7 @@ pub(crate) fn noting_font_units<R>(f: impl FnOnce() -> R) -> (R, bool) {
 /// Whether `p` sets `font-size`, which resolves its em against the PARENT's font size where every
 /// other property uses the element's own.
 pub(crate) fn sets_font_size(p: &Property) -> bool {
-    matches!(p, Property::FontSize(_))
+    matches!(p, Property::FontSize(_) | Property::Font(_))
 }
 
 pub(crate) fn apply_at(
@@ -6338,6 +6340,32 @@ fn apply_property(
         TextShadow(shadows) => {
             if let Some(shadows) = text_shadows(shadows, diagnostics) {
                 r.text.text_shadow = Some(shadows);
+            }
+        }
+        Font(font) => {
+            for longhand in [
+                FontFamily(font.family.clone()),
+                FontSize(font.size.clone()),
+                FontStyle(font.style.clone()),
+                FontWeight(font.weight.clone()),
+                FontStretch(font.stretch.clone()),
+                LineHeight(font.line_height.clone()),
+            ] {
+                match longhand {
+                    LineHeight(_) => {
+                        let own = r.text.font_size.map(|size| match size {
+                            gpui::AbsoluteLength::Pixels(p) => f32::from(p),
+                            gpui::AbsoluteLength::Rems(r) => r.0 * rem_basis(),
+                        });
+                        match own {
+                            Some(size) => with_font_basis(size, || {
+                                apply_property(&longhand, r, x, diagnostics)
+                            }),
+                            None => apply_property(&longhand, r, x, diagnostics),
+                        }
+                    }
+                    _ => apply_property(&longhand, r, x, diagnostics),
+                }
             }
         }
         FontFamily(families) if css_wide_family(families).is_some() => {}

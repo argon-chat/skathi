@@ -973,9 +973,11 @@ const typography = section("Typography and text", [
     ],
     related: ["font", "font-variation-settings"],
   }),
-  sh("font", PART, "Sets the font's style, weight, size, line height and family in one declaration.", {
-    notes: ["A stylesheet inside an SVG can set `font` on SVG text."],
-    workaround: "In app stylesheets, set the font longhands.",
+  nativeSh("font", "Sets the font's style, weight, size, line height and family in one declaration.", {
+    notes: [
+      "Longhands the declaration leaves out go back to their initial values, as in a browser. A `small-caps` in it is ignored, as `font-variant-caps` is.",
+      "A stylesheet inside an SVG can set `font` on SVG text.",
+    ],
     related: ["font-family", "font-size", "font-weight", "font-style", "line-height"],
   }),
   nativeProp("font-stretch", "Selects a condensed or expanded face of the font.", {

@@ -267,7 +267,7 @@ pub const CATALOG: &[Entry] = &[
     e("flex-wrap", Supported, &["wrap", "nowrap"], &[], ""),
     e("float", Unsupported, &[], &["left"], "Use flex or grid"),
     e("flood-color", Unsupported, &[], &["red"], ""),
-    e("font", Unsupported, &[], &["12px serif"], "Use the longhands"),
+    e("font", Supported, &["12px serif", "italic 700 15px/2 Rubik"], &[], ""),
     e("font-dilation", Supported, &["luminance", "auto"], &[], ""),
     e("font-family", Supported, &["serif", "\"Segoe UI\", sans-serif"], &[], ""),
     e("font-feature-settings", Supported, &["\"tnum\"", "normal"], &[], ""),

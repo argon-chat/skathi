@@ -912,17 +912,19 @@ impl<'a> Half<'a> {
     }
 
     fn font_descriptor(&self, vars: &Vars, env: &Env, into: &mut gpui::TextStyleRefinement) {
+        let mut acc = StyleRefinement::default();
+        acc.text = std::mem::take(into);
         if let Some(refinement) = self.refinement {
-            into.refine(&refinement.text);
+            acc.text.refine(&refinement.text);
         }
-        let mut scratch = StyleRefinement::default();
         let mut extras = Extras::default();
         let mut quiet = Vec::new();
         if let Some(properties) = self.font {
             for property in properties.iter().filter(|property| {
                 matches!(
                     property,
-                    lightningcss::properties::Property::FontFamily(_)
+                    lightningcss::properties::Property::Font(_)
+                        | lightningcss::properties::Property::FontFamily(_)
                         | lightningcss::properties::Property::FontWeight(_)
                         | lightningcss::properties::Property::FontStyle(_)
                 )
@@ -930,7 +932,7 @@ impl<'a> Half<'a> {
                 mapper::apply_at(
                     property,
                     mapper::rem_basis(),
-                    &mut scratch,
+                    &mut acc,
                     &mut extras,
                     &mut quiet,
                 );
@@ -940,17 +942,18 @@ impl<'a> Half<'a> {
             for (name, raw) in properties.iter().filter(|(name, _)| {
                 matches!(
                     name.as_str(),
-                    "font-family"
+                    "font"
+                        | "font-family"
                         | "font-weight"
                         | "font-style"
                         | "font-feature-settings"
                         | "font-variant-numeric"
                 )
             }) {
-                mapper::apply_dynamic(name, raw, vars, env, &mut scratch, &mut extras, &mut quiet);
+                mapper::apply_dynamic(name, raw, vars, env, &mut acc, &mut extras, &mut quiet);
             }
         }
-        into.refine(&scratch.text);
+        *into = acc.text;
     }
 
     fn font_size(&self, vars: &Vars, env: &Env, parent: f32) -> Option<f32> {
@@ -4911,6 +4914,55 @@ mod tests {
         assert_eq!(t.font_size, None);
         let t = text("button { font: 15px Rubik; font-family: inherit }");
         assert_eq!(t.font_family, None);
+        let t = text("button { font: italic 700 15px/2 Rubik }");
+        assert_eq!(
+            t.font_family,
+            text("button { font-family: Rubik }").font_family
+        );
+        assert_eq!(t.font_size, Some(gpui::px(15.0).into()));
+        assert_eq!(t.font_weight, Some(gpui::FontWeight(700.0)));
+        assert_eq!(t.font_style, Some(gpui::FontStyle::Italic));
+        assert_eq!(t.line_height, Some(gpui::relative(2.0)));
+    }
+
+    #[test]
+    fn a_css_wide_family_reaches_the_computed_font_and_inline_styles() {
+        let parent = gpui::Font::default();
+        let compute = |css: &str, style: &str| {
+            let mut diags = Vec::new();
+            let inline = parse_inline_style(style, &mut diags);
+            Engine::compile(css)
+                .compute_node(
+                    box_node(),
+                    Some(&inline),
+                    &Rc::default(),
+                    None,
+                    &Env::default(),
+                    &mut diags,
+                )
+                .computed_font
+                .family
+        };
+        let rubik = compute(".box { font-family: Rubik }", "");
+        assert_ne!(rubik, parent.family);
+        assert_eq!(
+            compute(
+                ".box { font-family: Rubik } .box { font-family: inherit }",
+                ""
+            ),
+            parent.family
+        );
+        assert_eq!(
+            compute("", "font-family: inherit; font-family: Rubik"),
+            rubik
+        );
+        assert_eq!(
+            compute(
+                ".box { font-family: Rubik }",
+                "font-family: Rubik; font-family: inherit"
+            ),
+            parent.family
+        );
     }
 
     #[test]
