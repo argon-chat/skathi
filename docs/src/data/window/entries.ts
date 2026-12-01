@@ -1552,7 +1552,7 @@ appWindow.setContentBounds({ width, height });`,
     kind: "method",
     summary:
       "Lists every display with its position, size, work area, pixel ratio and name, and says which one holds the main window.",
-    platforms: all(OK),
+    platforms: { windows: OK, macos: OK, linux: PART },
     since: "Unreleased",
     mdn: `${MDN}API/Window/getScreenDetails`,
     syntax: `window.getScreenDetails(): Promise<ScreenDetails>

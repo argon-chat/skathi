@@ -1445,6 +1445,10 @@ const systemIntegration = section("System integration", [
   }),
   method("getScreenDetails", OK, "Lists the displays and says which one holds the window (Window Management API).", {
     since: "Unreleased",
+    platforms: { windows: OK, macos: OK, linux: PART },
+    limitations: [
+      "Linux: `label` is empty, `isInternal` is `false`, and `devicePixelRatio` is the main window's for every display.",
+    ],
     notes: [
       "See [window.getScreenDetails()](/window-api/get-screen-details/) for the coordinates and each platform's values.",
     ],
