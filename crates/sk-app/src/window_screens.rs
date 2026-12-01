@@ -129,7 +129,10 @@ fn read(window: &Window, cx: &gpui::App) -> (Vec<Screen>, Option<String>) {
 
 /// Each frame of the main window, once the app has asked.
 pub(super) fn pump(window: &Window, cx: &gpui::App) {
-    if STATE.with(|s| s.borrow().details == 0) {
+    if STATE.with(|s| {
+        let s = s.borrow();
+        s.print.is_none() && s.waiting.is_empty()
+    }) {
         return;
     }
     let print = fingerprint(window, cx);
@@ -144,12 +147,35 @@ pub(super) fn pump(window: &Window, cx: &gpui::App) {
 }
 
 /// What changed between two readings: the screens added or removed (or reordered), and the keys of those whose values moved.
-fn diff(old: &[Screen], new: &[Screen]) -> (bool, Vec<String>) {
+fn diff(
+    old: &[Screen],
+    new: &[Screen],
+    was: Option<&String>,
+    current: Option<&String>,
+) -> (bool, Vec<String>) {
     let keys = |l: &[Screen]| l.iter().map(|s| s.key.clone()).collect::<Vec<_>>();
     let listed = keys(old) != keys(new);
+    // On macOS the origin is the current screen's corner: a move to another one shifts them all.
+    let shift = current
+        .filter(|_| was != current)
+        .and_then(|c| {
+            let o = old.iter().find(|s| &s.key == c)?;
+            let n = new.iter().find(|s| &s.key == c)?;
+            Some((n.left - o.left, n.top - o.top))
+        })
+        .unwrap_or((0.0, 0.0));
     let moved = new
         .iter()
-        .filter(|n| old.iter().any(|o| o.key == n.key && o != *n))
+        .filter(|n| {
+            old.iter().any(|o| {
+                let mut o = o.clone();
+                o.left += shift.0;
+                o.top += shift.1;
+                o.avail_left += shift.0;
+                o.avail_top += shift.1;
+                o.key == n.key && o != **n
+            })
+        })
         .map(|n| n.key.clone())
         .collect();
     (listed, moved)
@@ -162,7 +188,7 @@ unsafe fn apply(g: *mut c_void, print: Vec<f64>, screens: Vec<Screen>, current: 
             let mut s = s.borrow_mut();
             let first = s.print.is_none();
             s.print = Some(print);
-            let (listed, moved) = diff(&s.screens, &screens);
+            let (listed, moved) = diff(&s.screens, &screens, s.current.as_ref(), current.as_ref());
             let current_moved =
                 s.current != current || current.as_ref().is_some_and(|c| moved.contains(c));
             let mut fire = Vec::new();
@@ -477,6 +503,19 @@ mod tests {
             assert_eq!(
                 eval("log.join()"),
                 "changed:1000,current:0,screens:1,current:1920"
+            );
+            let (mut a, mut b) = (screen("A", 0.0), screen("B", 1920.0));
+            fill(vec![a.clone(), b.clone()], "A", 4.0);
+            eval("log.length = 0; for (const s of d.screens) s.onchange = () => log.push('changed:' + s.left); 1");
+            for s in [&mut a, &mut b] {
+                s.left -= 1920.0;
+                s.avail_left -= 1920.0;
+            }
+            fill(vec![a, b], "B", 5.0);
+            assert_eq!(
+                eval("log.join()"),
+                "current:0",
+                "a move to another display that only shifts the origin is no change"
             );
         });
     }
