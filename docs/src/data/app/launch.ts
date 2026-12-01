@@ -63,7 +63,7 @@ export function handleLaunches(open: (path: string) => void): void {
     notes: [
       "`argv` is the whole command line, the executable first, host flags included; the arrays are frozen.",
       "`paths` holds the app's own arguments (host flags left out) that exist on disk, made absolute against `cwd`. Arguments starting with `-` and URLs are skipped.",
-      'On macOS a document does not arrive on the command line: the files the app is started with from Finder ("Open With", a double click on an associated file, a drop on the Dock icon) are added to `paths` and to `launchQueue`\'s `LaunchParams.files`. Files opened that way while the app runs arrive as a `launch` event with `source: "open-file"`.',
+      'On macOS a document does not arrive on the command line: the files the app is started with from Finder ("Open With", a double click on an associated file, a drop on the Dock icon) are added to `paths` and to `launchQueue`\'s `LaunchParams.files`. Files opened that way while the app runs arrive as a `launch` event with `source: "open-file"`, and so do the starting files when macOS sends them after the app has read its launch; `launchQueue` gets them either way.',
       "`cwd` is the working directory at startup, absolute.",
       UNTRUSTED,
     ],
@@ -91,7 +91,7 @@ export const profile = (at >= 0 && appLaunch.argv[at + 1]) || "default";`,
     notes: [
       'Set when Windows started the app for a scheme registered with `registerProtocol()` or the `"protocols"` key. The URL is taken whole from the command line, so quotes and spaces in it arrive unchanged.',
       'A command-line argument whose scheme is in `"protocols"` is the link too, on every platform: a Linux desktop entry for an app that also opens files passes links that way. Its text stays in `argv` as well; an argument with any other scheme is only in `argv`.',
-      'On macOS a link to a scheme of the bundle\'s `CFBundleURLTypes` (`"protocols"`) arrives from the system rather than the command line: the link that starts the app is `appLaunch.url`, and one opened while it runs is a `launch` event, with or without `singleInstance`.',
+      'On macOS a link to a scheme of the bundle\'s `CFBundleURLTypes` (`"protocols"`) arrives from the system rather than the command line: one opened while the app runs is a `launch` event, with or without `singleInstance`. macOS often sends the link that starts the app only after the app has finished launching, so it can be `appLaunch.url` or the first `launch` event. `launchQueue` gets it either way: read deep links there.',
       'With `singleInstance`, a link opened while the app runs arrives as a `launch` event with `source: "open-url"` and `url` instead.',
       UNTRUSTED,
     ],
