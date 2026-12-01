@@ -139,14 +139,15 @@ test("Svelte receives drops in the correct native window", async () => {
     await svelte.send("drag-files", { kind: "drop", selector: "#svelte-main", paths: [folder] });
     await expectLocator(svelte.locator("#svelte-main")).toHaveText("clips");
 
-    async function startDocumentDrag() {
+    async function startDocumentDrag(outside = false) {
       await svelte.send("drag-document", { kind: "arm" });
       const distance = Number(await svelte.eval("__sk_drag_threshold()[0]")) + 1;
       const down = await svelte.send("mouse", { kind: "down", selector: "#drag-source" });
-      await svelte.send("mouse", { kind: "move", x: Number(down.x) + distance, y: Number(down.y), held: true });
+      const x = outside ? -distance : Number(down.x) + distance;
+      await svelte.send("mouse", { kind: "move", x, y: Number(down.y), held: true });
     }
     const target = { selector: "#svelte-child", window: child!.id };
-    await startDocumentDrag();
+    await startDocumentDrag(true);
     await svelte.send("drag-document", { kind: "enter", ...target });
     expect((await svelte.send("drag-document", { kind: "over", ...target })).dropEffect).toBe("move");
     await expectLocator(svelte.locator("#drag-preview")).toHaveText("0//copyMove");
