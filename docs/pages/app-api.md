@@ -53,7 +53,7 @@ remove them in `onUnmounted` in Vue; in Svelte, return the unsubscribe function 
 | [`appPermissions`](/app-api/app-permissions/) | Yes                           | Microphone, camera, screen recording | Microphone                     |
 | [`appCapture`](/app-api/app-capture/)         | Yes                           | Yes                                  | No                             |
 | [`appLocale`](/app-api/app-locale/)           | Yes                           | Yes                                  | Yes                            |
-| [`appLaunch`](/app-api/app-launch/)           | Yes                           | Yes, no custom URL schemes yet       | Yes, no custom URL schemes yet |
+| [`appLaunch`](/app-api/app-launch/)           | Yes                           | Yes                                  | Yes, no custom URL schemes yet |
 | [`appHost`](/app-api/app-host/)               | When embedded                 | When embedded                        | When embedded                  |
 | [`appDevtools`](/app-api/app-devtools/)       | Yes                           | Yes                                  | Yes                            |
 

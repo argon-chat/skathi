@@ -257,7 +257,7 @@ host_fn!(fn is_protocol_registered(g, args) {
 
 pub(super) unsafe fn install(g: *mut c_void, event_target: u64) {
     unsafe {
-        let info: Json = serde_json::from_str(&launch::info_json()).unwrap_or_default();
+        let info: Json = serde_json::from_str(&launch::take_info_json()).unwrap_or_default();
         let params_class = make_host_class::<Params>("LaunchParams");
         let params_cls = define_class(
             g,

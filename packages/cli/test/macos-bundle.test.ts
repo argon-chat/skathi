@@ -163,6 +163,32 @@ describe("Info.plist", () => {
     expect(readPlist(plistXml(d))).toEqual(d);
   });
 
+  test("file associations become document types that Launch Services reads", () => {
+    const d = infoPlist({
+      ...BASE_INFO,
+      documentTypes: [
+        { name: "Film", extensions: ["mkv", "webm"], mimeType: "video/x-matroska", role: "viewer" },
+        { name: "Playlist", extensions: ["m3u"], mimeType: null, role: "none" },
+      ],
+    });
+    expect(d.CFBundleDocumentTypes).toEqual([
+      {
+        CFBundleTypeExtensions: ["mkv", "webm"],
+        CFBundleTypeName: "Film",
+        CFBundleTypeRole: "Viewer",
+        LSHandlerRank: "Default",
+        CFBundleTypeMIMETypes: ["video/x-matroska"],
+      },
+      {
+        CFBundleTypeExtensions: ["m3u"],
+        CFBundleTypeName: "Playlist",
+        CFBundleTypeRole: "None",
+        LSHandlerRank: "Alternate",
+      },
+    ]);
+    expect(readPlist(plistXml(d))).toEqual(d);
+  });
+
   test("text is escaped, and what XML cannot carry is an error rather than a broken plist", () => {
     const name = `Tom & Jerry's <"Show"> ]]> 東京 😀`;
     const xml = plistXml(infoPlist({ ...BASE_INFO, name }));

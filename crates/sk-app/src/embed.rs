@@ -131,6 +131,8 @@ struct Config {
     media: Vec<String>,
     backdrop: Option<String>,
     text_rendering: Option<TextRendering>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    open_urls: Option<OpenUrls>,
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
@@ -453,6 +455,7 @@ pub struct Builder {
     display_change: Option<DisplayChange>,
     metal_frame_source: MetalFrameSource,
     text_rendering: Option<TextRendering>,
+    open_urls: Option<OpenUrls>,
 }
 
 /// Which rasterizer draws text ([`Builder::text_rendering`]), as `"textRendering"` in sk.config.json.
@@ -479,6 +482,7 @@ pub enum MetalFrameSource {
 }
 
 type DisplayChange = Box<dyn Fn(u64, SurfaceDisplay) + Send + Sync>;
+type OpenUrls = Box<dyn Fn(Vec<String>) + Send + Sync>;
 
 impl Default for Builder {
     fn default() -> Self {
@@ -519,6 +523,7 @@ impl Builder {
             display_change: None,
             metal_frame_source: MetalFrameSource::Auto,
             text_rendering: None,
+            open_urls: None,
         }
     }
 
@@ -711,6 +716,17 @@ impl Builder {
         F: Fn(u64, SurfaceDisplay) + Send + Sync + 'static,
     {
         self.display_change = Some(Box::new(changed));
+        self
+    }
+
+    /// macOS: takes the files and links the system opens the app with (`file://` and other URLs,
+    /// from Finder, the Dock or a `myapp://` link), at launch and while it runs, instead of the app's
+    /// `appLaunch`. Runs on the main thread; keep it short. Elsewhere it is never called.
+    pub fn on_open_urls<F>(mut self, open: F) -> Self
+    where
+        F: Fn(Vec<String>) + Send + Sync + 'static,
+    {
+        self.open_urls = Some(Box::new(open));
         self
     }
 
@@ -1065,6 +1081,7 @@ impl Builder {
             app_menu: self.app_menu,
             backdrop: self.backdrop,
             text_rendering: self.text_rendering,
+            open_urls: self.open_urls,
         };
         if CONFIG.set(config).is_err() {
             return Err(Error::AlreadyStarted);
@@ -1510,6 +1527,15 @@ pub(crate) fn setup(runtime: &JsRuntime) -> Result<(), String> {
 #[cfg(target_os = "macos")]
 pub(crate) fn reopen() {
     let _accepted = Handle { _private: () }.show();
+}
+
+/// `application:openURLs:`: the embedder's [`Builder::on_open_urls`], else the app's `appLaunch`.
+#[cfg(target_os = "macos")]
+pub(crate) fn open_urls(urls: Vec<String>) {
+    match CONFIG.get().and_then(|c| c.open_urls.as_ref()) {
+        Some(open) => open(urls),
+        None => sk_desktop::launch::open_urls(&urls),
+    }
 }
 
 /// Applies a show or close the embedder asked for, from the frame's JS wave.

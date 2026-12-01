@@ -45,7 +45,7 @@ export function handleLaunches(open: (path: string) => void): void {
     appWindow.show();
   });
 }`,
-        note: 'Needs `"singleInstance": true` for the later launches to reach this process.',
+        note: 'Needs `"singleInstance": true` for a later launch from the command line to reach this process; on macOS files opened from Finder arrive without it.',
       },
     ],
     related: ["launch-argv", "launch-url", "launch-single-instance", "launch-event", "launch-register-protocol"],
@@ -63,6 +63,7 @@ export function handleLaunches(open: (path: string) => void): void {
     notes: [
       "`argv` is the whole command line, the executable first, host flags included; the arrays are frozen.",
       "`paths` holds the app's own arguments (host flags left out) that exist on disk, made absolute against `cwd`. Arguments starting with `-` and URLs are skipped.",
+      'On macOS a document does not arrive on the command line: the files the app is started with from Finder ("Open With", a double click on an associated file, a drop on the Dock icon) are added to `paths` and to `launchQueue`\'s `LaunchParams.files`. Files opened that way while the app runs arrive as a `launch` event with `source: "open-file"`.',
       "`cwd` is the working directory at startup, absolute.",
       UNTRUSTED,
     ],
@@ -85,11 +86,12 @@ export const profile = (at >= 0 && appLaunch.argv[at + 1]) || "default";`,
     name: "appLaunch.url",
     kind: "property",
     summary: "The deep link (`myapp://…`) this process was started for, or `null`.",
-    platforms: PROTOCOL_PLATFORMS,
+    platforms: os(OK, OK, PLAN),
     syntax: "readonly appLaunch.url: string | null",
     notes: [
       'Set when Windows started the app for a scheme registered with `registerProtocol()` or the `"protocols"` key. The URL is taken whole from the command line, so quotes and spaces in it arrive unchanged.',
       'A command-line argument whose scheme is in `"protocols"` is the link too, on every platform: a Linux desktop entry for an app that also opens files passes links that way. Its text stays in `argv` as well; an argument with any other scheme is only in `argv`.',
+      'On macOS a link to a scheme of the bundle\'s `CFBundleURLTypes` (`"protocols"`) arrives from the system rather than the command line: the link that starts the app is `appLaunch.url`, and one opened while it runs is a `launch` event, with or without `singleInstance`.',
       'With `singleInstance`, a link opened while the app runs arrives as a `launch` event with `source: "open-url"` and `url` instead.',
       UNTRUSTED,
     ],
@@ -113,9 +115,7 @@ export function deepLinks(go: (path: string) => void): void {
 }`,
       },
     ],
-    limitations: [
-      'On macOS, the bundle declares the `"protocols"` schemes, but a link that opens the app is not delivered to `appLaunch` yet. On Linux, no scheme is registered.',
-    ],
+    limitations: ["On Linux, no scheme is registered."],
     related: ["launch-register-protocol", "launch-event", "app-launch"],
     aliases: ["deep link", "open-url", "protocol handler", "custom URL scheme"],
   },
@@ -164,11 +164,11 @@ interface SkLaunchEvent extends Event {
   readonly cwd: string;
   readonly url: string | null;
   readonly paths: readonly string[];
-  readonly source: "second-instance" | "open-url";
+  readonly source: "second-instance" | "open-url" | "open-file";
 }`,
     notes: [
       "`argv`, `cwd` and `url` are the second launch's; `paths` are its file arguments resolved against its own working folder.",
-      '`source` is `"open-url"` when the second launch was started for a link to a registered scheme (Windows; macOS planned), and `"second-instance"` otherwise. A click on the Dock icon with no window shows the window without an event.',
+      '`source` is `"open-url"` when the launch carries a link to a registered scheme, `"open-file"` when macOS asks the running app to open files (Finder, Open With, the Dock icon), and `"second-instance"` otherwise. For the two that come from macOS itself, `argv` is empty and `cwd` is `""`. A click on the Dock icon with no window shows the window without an event.',
       "After the event, `launchQueue`'s consumer receives the same launch as `LaunchParams`.",
       'The window is also brought to the front, unless `"raiseOnSecondInstance"` is `false`, either process runs with `SK_WINDOW_FOCUS=never`, or `SK_LAUNCH_RAISE=off` is set.',
       UNTRUSTED,
@@ -196,7 +196,9 @@ onUnmounted(() => appLaunch.removeEventListener("launch", onLaunch));
 </template>`,
       },
     ],
-    limitations: ['Fires only with `"singleInstance": true`: otherwise each launch is its own process.'],
+    limitations: [
+      'Fires for a second launch only with `"singleInstance": true`: otherwise each launch is its own process. On macOS files and links the system opens the app with arrive without it, since macOS keeps one instance of a bundle.',
+    ],
     related: ["launch-single-instance", "launch-url", "app-launch"],
     aliases: ["second-instance", "SkLaunchEvent", "open-file"],
   },

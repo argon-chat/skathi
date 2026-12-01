@@ -129,6 +129,19 @@ match builder.spawn() {
 
 The running instance receives the second launch's arguments and links through [`appLaunch`](/app-api/app-launch/), and its window comes to the front. Without `desktop_launch`, your exe decides itself whether a second copy may run.
 
+On macOS a document or link does not come on the command line: Finder, the Dock and `myapp://` links hand it to the running process. Skathi delivers those to the app's `appLaunch` (`paths` and `url` at launch, a `launch` event later). An exe that handles them itself takes them with `on_open_urls`, and the app then sees none:
+
+```rust
+let builder = skathi::Builder::new().on_open_urls(|urls| {
+    // `file:///Users/me/Film.mkv`, `notes://note/42`: on the main thread, at launch and later.
+    for url in urls {
+        println!("asked to open {url}");
+    }
+});
+```
+
+The bundle's `Info.plist` decides what the system sends: `CFBundleDocumentTypes` for files and `CFBundleURLTypes` for schemes. `sk build` writes both from `sk.config.json`; an exe with its own bundle writes its own.
+
 ## The macOS menu bar
 
 On macOS Skathi installs the standard menu bar when its window opens: Quit, Hide, Close Window, Enter Full Screen, Minimize and Zoom, with their usual shortcuts. If your exe installs menus of its own, turn this off so they are not replaced:

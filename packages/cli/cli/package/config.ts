@@ -242,6 +242,14 @@ function readIcons(raw: Raw, app: AppConfig, c: Collector, path: (p: string) => 
   return icons;
 }
 
+/** `package.fileAssociations` alone, for the macOS bundle `sk build` writes; problems are `sk package`'s to report. */
+export function fileAssociationsOf(app: AppConfig): FileAssociation[] {
+  const raw = isObject(app.raw.package) ? app.raw.package : {};
+  return readFileAssociations(raw.fileAssociations, new Collector(), (p) =>
+    isAbsolute(p) ? p : join(app.appRoot, p),
+  ).filter((f) => f.extensions.length && f.name);
+}
+
 function readFileAssociations(value: unknown, c: Collector, path: (p: string) => string): FileAssociation[] {
   const at = "package.fileAssociations";
   if (value === undefined) return [];
