@@ -225,6 +225,8 @@ describe("SK6xxx: permissions", () => {
     expect(lines(none, "src/sockets.ts")).toEqual(["1:SK6001"]);
     expect(lines(none, "src/status.ts")).toEqual([]);
     expect(lines(none, "src/lazy-sockets.ts")).toEqual(["1:SK6001"]);
+    expect(lines(none, "src/lazy-status.ts")).toEqual([]);
+    expect(lines(report(), "src/socket-forms.ts")).toEqual(["5:SK6013", "7:SK6013"]);
     expect(lines(report(), "src/lazy-sockets.ts")).toEqual([]);
     expect(lines(report(), "node_modules/socket-kit/lazy.js")).toEqual(["1:SK6005"]);
   });

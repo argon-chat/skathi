@@ -37,6 +37,8 @@ export const RULES_MODULES = [
   "src/sockets.ts",
   "src/status.ts",
   "src/lazy-sockets.ts",
+  "src/lazy-status.ts",
+  "src/socket-forms.ts",
   "node_modules/native-kit/index.js",
   "node_modules/file-kit/index.js",
   "node_modules/port-kit/index.js",

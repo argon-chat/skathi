@@ -17,6 +17,8 @@ pub struct Target {
     pub port: u16,
     /// The zone of a link-local IPv6 address (`eth0`, `12`); permissions do not look at it.
     pub zone: Option<String>,
+    /// The name ended with a dot: the resolver gets it with the dot, so no search domain is tried.
+    pub(crate) absolute: bool,
 }
 
 impl Target {
@@ -61,11 +63,13 @@ impl Target {
                     host: Host::Ip(IpAddr::V4(v4)),
                     port,
                     zone: None,
+                    absolute: false,
                 },
                 None => Target {
                     host: Host::Ip(IpAddr::V6(v6)),
                     port,
                     zone,
+                    absolute: false,
                 },
             });
         }
@@ -80,10 +84,16 @@ impl Target {
                 host: Host::Ip(IpAddr::V4(v4)),
                 port,
                 zone: None,
+                absolute: false,
             });
         }
         match name(host) {
-            Some(name) => Ok(Target { host: Host::Name(name), port, zone: None }),
+            Some(name) => Ok(Target {
+                host: Host::Name(name),
+                port,
+                zone: None,
+                absolute: host.ends_with('.'),
+            }),
             None => Err(invalid(
                 "is neither an IP address nor a host name of letters, digits, hyphens and dots (write other names in punycode)",
             )),

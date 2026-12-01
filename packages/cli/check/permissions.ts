@@ -260,7 +260,7 @@ export class PermissionRules {
       if (t.isCallExpression(node)) {
         const spec = node.arguments[0];
         if (node.expression.kind === t.SyntaxKind.ImportKeyword && spec && t.isStringLiteralLike(spec)) {
-          modules.get(spec.text)?.imports.push(spec);
+          if (spec.text !== NETWORK || this.mayTakeSocket(node)) modules.get(spec.text)?.imports.push(spec);
         } else {
           const ffi = modules.get(FFI)!;
           const process = modules.get(PROCESS)!;
@@ -564,12 +564,20 @@ export class PermissionRules {
     const t = this.typescript;
     for (const call of calls) {
       const bag = call.arguments[0];
-      if (!bag || !t.isObjectLiteralExpression(bag)) continue;
-      const member = (name: string) =>
-        bag.properties.find(
-          (p): p is ts.PropertyAssignment =>
-            t.isPropertyAssignment(p) && (t.isIdentifier(p.name) || t.isStringLiteral(p.name)) && p.name.text === name,
-        )?.initializer;
+      if (!bag || !t.isObjectLiteralExpression(bag) || bag.properties.some((p) => t.isSpreadAssignment(p))) continue;
+      const member = (name: string): ts.Expression | undefined => {
+        let last: ts.Expression | undefined;
+        for (const p of bag.properties) {
+          if (t.isShorthandPropertyAssignment(p) && p.name.text === name) last = p.name;
+          else if (
+            t.isPropertyAssignment(p) &&
+            (t.isIdentifier(p.name) || t.isStringLiteral(p.name)) &&
+            p.name.text === name
+          )
+            last = p.initializer;
+        }
+        return last;
+      };
       const host = member("host");
       const port = member("port");
       if (!host || !port) continue;
@@ -593,6 +601,20 @@ export class PermissionRules {
     }
   }
 
+  /** A dynamic import of skathi:network, unless `const { … } = await import(…)` takes no socket class. */
+  private mayTakeSocket(call: ts.CallExpression): boolean {
+    const t = this.typescript;
+    const awaited = call.parent;
+    if (!t.isAwaitExpression(awaited) || !t.isVariableDeclaration(awaited.parent)) return true;
+    const pattern = awaited.parent.name;
+    if (!t.isObjectBindingPattern(pattern)) return true;
+    return pattern.elements.some((e) => {
+      if (e.dotDotDotToken) return true;
+      const key = e.propertyName ?? e.name;
+      return !(t.isIdentifier(key) || t.isStringLiteral(key)) || SOCKET_CLASSES.has(key.text);
+    });
+  }
+
   /** `TcpSocket.connect(…)`, also as `ns.TcpSocket.connect(…)`. */
   private isConnect(callee: ts.Expression, m: Module): boolean {
     const t = this.typescript;
@@ -610,12 +632,8 @@ export class PermissionRules {
   private numbers(node: ts.Expression): number[] | null {
     const t = this.typescript;
     if (t.isNumericLiteral(node)) return [Number(node.text)];
-    let type: ts.Type;
-    try {
-      type = this.checker.getTypeAtLocation(node);
-    } catch {
-      return null;
-    }
+    const type = this.valueType(node);
+    if (!type) return null;
     const parts = type.isUnion() ? type.types : [type];
     const values: number[] = [];
     for (const part of parts) {
@@ -665,16 +683,27 @@ export class PermissionRules {
     );
   }
 
+  /** The type of the value, the variable's for the name of a shorthand `{ host }`. */
+  private valueType(node: ts.Expression): ts.Type | null {
+    const t = this.typescript;
+    try {
+      const parent = node.parent;
+      if (t.isShorthandPropertyAssignment(parent) && parent.name === node) {
+        const symbol = this.checker.getShorthandAssignmentValueSymbol(parent);
+        return symbol ? this.checker.getTypeOfSymbolAtLocation(symbol, node) : null;
+      }
+      return this.checker.getTypeAtLocation(node);
+    } catch {
+      return null;
+    }
+  }
+
   /** The strings the expression can be, when the types say exactly which. */
   private literals(node: ts.Expression): string[] | null {
     const t = this.typescript;
     if (t.isStringLiteralLike(node)) return [node.text];
-    let type: ts.Type;
-    try {
-      type = this.checker.getTypeAtLocation(node);
-    } catch {
-      return null;
-    }
+    const type = this.valueType(node);
+    if (!type) return null;
     const parts = type.isUnion() ? type.types : [type];
     const values: string[] = [];
     for (const part of parts) {

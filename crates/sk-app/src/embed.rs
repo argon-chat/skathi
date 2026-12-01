@@ -475,12 +475,12 @@ pub struct Builder {
 #[cfg(feature = "sockets")]
 pub fn network_allow() -> sk_net::Allow {
     use crate::permissions::Dest;
-    let rules = &crate::permissions::current().tcp;
-    Box::new(move |t: &sk_net::Target| {
+    Box::new(|t: &sk_net::Target| {
         let dest = match &t.host {
             sk_net::Host::Ip(ip) => Dest::Ip(*ip),
             sk_net::Host::Name(n) => Dest::Name(n),
         };
+        let rules = &crate::permissions::current().tcp;
         rules.iter().any(|r| r.allows(dest, t.port))
     })
 }

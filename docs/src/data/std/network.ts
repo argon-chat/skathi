@@ -249,6 +249,9 @@ interface TcpConnectOptions {
         note: 'sk.config.json: "permissions": { "network": { "tcp": ["192.168.1.50:502"] } }',
         code: `import { TcpSocket } from "skathi:network";
 
+// Read holding registers 0-9 of unit 1: transaction 1, protocol 0, length 6, unit, function 3, start, count.
+const request = Uint8Array.of(0, 1, 0, 0, 0, 6, 1, 3, 0, 0, 0, 10);
+
 await using plc = await TcpSocket.connect({ host: "192.168.1.50", port: 502, timeout: 3000 });
 const writer = plc.writable.getWriter();
 await writer.write(request);
@@ -292,7 +295,7 @@ socket[Symbol.asyncDispose](): Promise<void>`,
       "[`TcpSocket.connect()`](/std/tcp-socket-connect/) makes one; `new TcpSocket()` throws.",
       `\`readable\` gives the bytes as they come. The host reads ahead up to 256 KiB per connection, in chunks of up to 64 KiB; past it the host stops reading and TCP holds the sender back. It ends without an error when the peer closes its side. Its \`cancel()\` stops reading: what comes after is discarded, and writing goes on.`,
       "`writable` takes `BufferSource`, `NativeBuffer` or a string, which goes as UTF-8. A write settles once the system has taken all of its bytes, so the next waits in the stream's queue and a slow peer holds the app back by the usual backpressure.",
-      "`writable.close()` sends what is queued, then FIN: the peer sees the end of the request while `readable` goes on reading its answer. `writable.abort()` is `close()`.",
+      "`writable.close()` sends what is queued, then FIN: the peer sees the end of the request while `readable` goes on reading its answer; a write after it rejects with `TypeError`, as on any closed stream. `writable.abort()` is `close()`.",
       "`close()` closes at once: bytes not yet sent are dropped, and a waiting read or write rejects with `ECANCELED`. To send the rest first, close `writable` and wait for it. A second `close()` does nothing.",
       "`closed` settles once the socket is let go of: after `close()`, or when both sides have closed. A connection reset rejects `closed` and both streams with the same error.",
       "`setNoDelay()` and `setKeepAlive()` change the options `connect()` set. `tls` is `null`, and `startTls()` rejects with `ENOTSUP`: TLS is not available in this host yet.",
@@ -300,7 +303,7 @@ socket[Symbol.asyncDispose](): Promise<void>`,
       RELOAD,
     ],
     edgeCases: [
-      '`NetworkError` with `code` `"ECONNRESET"`: the peer reset the connection. `"EPIPE"`: a write after `writable` was closed, or after the peer went away.',
+      '`NetworkError` with `code` `"ECONNRESET"`: the peer reset the connection. `"EPIPE"`: a write after the peer went away.',
       '`AbortError` with `code` `"ECANCELED"`: a read or write that waited when `close()` was called or the page reloaded.',
       "`setNoDelay()` and `setKeepAlive()` throw once the socket is closed.",
     ],

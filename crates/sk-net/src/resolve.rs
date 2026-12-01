@@ -25,7 +25,12 @@ async fn addresses_with(target: &Target, lookup: Lookup) -> Result<Vec<SocketAdd
         }
         Host::Ip(ip) => Ok(vec![SocketAddr::new(*ip, target.port)]),
         Host::Name(name) => {
-            let (asked, port) = (name.clone(), target.port);
+            let asked = if target.absolute {
+                format!("{name}.")
+            } else {
+                name.clone()
+            };
+            let port = target.port;
             let found = tokio::task::spawn_blocking(move || lookup(&asked, port))
                 .await
                 .map_err(|_| Error::new(Code::Other, "the resolver's thread failed"))??;
@@ -147,11 +152,15 @@ mod tests {
     use super::*;
 
     fn resolve(lookup: Lookup) -> Result<Vec<SocketAddr>> {
+        resolve_host("plc.plant.invalid", lookup)
+    }
+
+    fn resolve_host(host: &str, lookup: Lookup) -> Result<Vec<SocketAddr>> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        let target = Target::parse("plc.plant.invalid", 502).unwrap();
+        let target = Target::parse(host, 502).unwrap();
         rt.block_on(addresses_with(&target, lookup))
     }
 
@@ -175,5 +184,16 @@ mod tests {
         );
         let failed = resolve(|_, _| Err(Error::new(Code::TryAgain, "later")));
         assert_eq!(failed.unwrap_err().code, Code::TryAgain);
+    }
+
+    #[test]
+    fn an_absolute_name_reaches_the_resolver_with_its_dot_and_a_relative_one_without() {
+        let asked = |host| {
+            resolve_host(host, |name, _| Err(Error::new(Code::Other, name)))
+                .unwrap_err()
+                .detail
+        };
+        assert_eq!(asked("Broker.Example.COM."), "broker.example.com.");
+        assert_eq!(asked("broker"), "broker");
     }
 }

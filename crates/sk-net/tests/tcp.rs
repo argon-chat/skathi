@@ -199,11 +199,15 @@ fn reading_can_stop_while_writing_goes_on() {
 
 #[test]
 fn a_closed_port_refuses() {
-    // Bound and not listening: the port stays ours, so no other program can take it meanwhile.
+    // Bound and not listening keeps the port ours on Linux and Windows, which refuse a connect to
+    // it; macOS lets that connect hang, so there the port is freed and another program could take it.
     let held = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
     held.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())
         .unwrap();
     let port = held.local_addr().unwrap().as_socket().unwrap().port();
+    if cfg!(target_os = "macos") {
+        drop(held);
+    }
     let (opened, _) = connect_with(ConnectOptions::new("127.0.0.1", port));
     assert_eq!(opened.err().unwrap().code, Code::Refused);
 }
@@ -272,14 +276,35 @@ fn a_panicking_permission_check_answers_the_connection_canceled() {
 }
 
 #[test]
+fn a_mapped_local_address_binds_as_ipv4() {
+    let port = serve(|peer| {
+        let mut sink = Vec::new();
+        let _ = (&peer).read_to_end(&mut sink);
+    });
+    let mut options = ConnectOptions::new("127.0.0.1", port);
+    options.local_address = Some("::ffff:127.0.0.1".parse().unwrap());
+    let (opened, _end) = connect_with(options);
+    let opened = opened.expect("connects from the mapped address");
+    assert_eq!(
+        opened.local.ip(),
+        "127.0.0.1".parse::<std::net::IpAddr>().unwrap()
+    );
+    call(|r| opened.socket.close(r)).unwrap();
+}
+
+#[test]
 fn a_panicking_reply_ends_the_socket_and_what_waits_is_answered() {
+    let (go_tx, go_rx) = mpsc::channel::<()>();
     let (hold_tx, hold_rx) = mpsc::channel::<()>();
     let port = serve(move |mut peer| {
+        go_rx.recv_timeout(WAIT).unwrap();
         peer.write_all(b"x").unwrap();
         let _ = hold_rx.recv_timeout(WAIT);
     });
     let (socket, end) = open(port);
+    // Nothing has come yet, so the reply waits and runs on the socket's task, not here.
     socket.read(Box::new(|_| panic!("a broken reply")));
+    go_tx.send(()).unwrap();
     assert_eq!(
         end.recv_timeout(WAIT).unwrap().unwrap_err().code,
         Code::Other

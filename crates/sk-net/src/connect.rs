@@ -145,7 +145,7 @@ pub async fn connect(options: ConnectOptions, allow: Allow) -> Result<Stream> {
         ));
     }
     drop(allow);
-    let local = options.local_address;
+    let local = options.local_address.map(|ip| ip.to_canonical());
     let tcp = establish(&options, &target, |addr| attempt(addr, local)).await?;
     let stream = Stream {
         inner: Inner::Tcp(tcp),
@@ -165,7 +165,7 @@ where
 {
     let work = async {
         let mut addrs = resolve::addresses(target).await?;
-        if let Some(local) = options.local_address {
+        if let Some(local) = options.local_address.map(|ip| ip.to_canonical()) {
             addrs.retain(|a| a.is_ipv4() == local.is_ipv4());
             if addrs.is_empty() {
                 return Err(Error::new(
