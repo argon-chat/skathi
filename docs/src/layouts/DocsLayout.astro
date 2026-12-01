@@ -2,6 +2,7 @@
 import type { CollectionEntry } from "astro:content";
 import "../styles/docs.css";
 import Brand from "../components/Brand.astro";
+import EditionLabel from "../components/EditionLabel.vue";
 import Head from "../components/Head.astro";
 import Icon from "../components/Icon.astro";
 import PageActions from "../components/PageActions.vue";
@@ -9,6 +10,7 @@ import Parallax from "../components/Parallax.astro";
 import Pup from "../components/Pup.astro";
 import Search from "../components/Search.vue";
 import ThemeSwitch from "../components/ThemeSwitch.astro";
+import { pageEditions } from "../data/editions";
 import { blogHome } from "../lib/blog";
 import { organizationId, websiteId } from "../lib/schema";
 import {
@@ -89,6 +91,7 @@ const sectionIcons = {
 } as const;
 const status = page?.data.status;
 const fresh = isNew(page?.data.since);
+const editions = page && pageEditions(page.id);
 const site = Astro.site ?? canonical;
 const crumbs = [{ label: "Docs", href: docsHome }, ...trail];
 const structuredData = [
@@ -152,7 +155,9 @@ const structuredData = [
         <Brand docs />
         <Search client:load />
         <div class="edition">
-          <span class="status-dot"></span><span>Desktop SDK</span><span class="edition-tag">v{version}</span>
+          <span class="status-dot"></span><span>SDK v{version}</span><a class="edition-tag" href="/guides/editions/"
+            >Desktop · IoT</a
+          >
         </div>
       </div>
       <nav class="sidebar-nav">
@@ -242,7 +247,7 @@ const structuredData = [
             </div>
           ) : (
             <div class="article-heading">
-              {status || fresh ? (
+              {status || fresh || editions ? (
                 <div class="article-title">
                   <h1>{title}</h1>
                   {status && (
@@ -252,6 +257,7 @@ const structuredData = [
                     </span>
                   )}
                   {fresh && <span class="new-badge new-badge-title">{newLabel}</span>}
+                  {editions && <EditionLabel editions={editions} size="badge" />}
                 </div>
               ) : (
                 <h1>{title}</h1>

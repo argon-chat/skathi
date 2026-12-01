@@ -7,11 +7,12 @@ The parts of Skathi that only a device needs: an app as the interface of an arm6
 Everything in this directory is under the [Business Source License 1.1](LICENSE), not under the Apache-2.0 or MIT licences of the rest of the repository.
 
 - The source is public. Development, evaluation and prototypes are free for anyone.
-- Production use is free for personal and non-commercial projects, and for products whose own source is open.
-- A company shipping or running a product on Skathi IoT needs a commercial licence. It is counted per product, not per device and not per developer, and nothing on the device checks it.
+- Free in production: personal use; non-commercial use by individuals and by charitable, educational and public research organisations; products whose complete source is public under an OSI-approved licence.
+- Business: $499 per year per product line, for commercial shipping and internal production use. Any number of devices with no per-device royalties, the whole team, SDK updates included. It is counted per product line, not per device or per developer, and nothing on the device checks it.
+- Enterprise and OEM: by contract.
 - Each version becomes Apache-2.0 four years after it is published.
 
-For a commercial licence, open an issue in this repository and we will get in touch.
+For a Business licence or Enterprise and OEM terms, write to [sales@skathi.land](mailto:sales@skathi.land).
 
 ## For contributors
 

@@ -251,6 +251,10 @@
     font-size: var(--fs-xs);
     letter-spacing: 0.03em;
   }
+  .edition-tag:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
   .sidebar-nav {
     flex: 1;
     min-height: 0;
@@ -1862,5 +1866,36 @@
       animation: none !important;
       transition: none !important;
     }
+  }
+}
+
+@layer components {
+  .edition-label {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid color-mix(in srgb, var(--hold) 42%, transparent);
+    background: color-mix(in srgb, var(--hold) 9%, transparent);
+    color: var(--hold);
+    font-weight: 550;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    text-decoration: none;
+  }
+  .edition-label-flag {
+    padding: 0 6px;
+    border-radius: 5px;
+    font-size: var(--fs-xs);
+    line-height: 1.7;
+  }
+  .edition-label-badge {
+    padding: 6px 11px;
+    border-radius: 8px;
+    font-size: var(--fs-ui);
+    line-height: 1.4;
+  }
+  a.edition-label:hover {
+    border-color: var(--hold);
   }
 }

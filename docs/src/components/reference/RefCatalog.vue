@@ -12,6 +12,7 @@ import {
 } from "../../lib/reference";
 import PlatformMatrix from "./PlatformMatrix.vue";
 import StatusMark from "./StatusMark.vue";
+import EditionLabel from "../EditionLabel.vue";
 
 const props = defineProps<{
   entries: CatalogEntry[];
@@ -386,6 +387,7 @@ onUnmounted(() => window.removeEventListener("keydown", onGlobalKey));
                     ></code
                   >
                   <span v-if="entry.skathiOnly" class="flag flag-skathi">Skathi</span>
+                  <EditionLabel v-if="entry.editions" :editions="entry.editions" />
                   <span v-if="entry.experimental" class="flag flag-experimental">Experimental</span>
                   <span v-if="entry.link" class="flag flag-link">{{ entry.link.title }}</span>
                   <span v-if="entry.fresh" class="flag flag-new" :title="entry.fresh">{{ newLabel }}</span>
@@ -422,6 +424,7 @@ onUnmounted(() => window.removeEventListener("keydown", onGlobalKey));
                     <code v-if="!isProseName(entry.name)">{{ entry.name }}</code
                     ><span v-else class="row-name-text" v-html="inline(entry.name)"></span>
                     <span v-if="entry.skathiOnly" class="flag flag-skathi">Skathi</span>
+                    <EditionLabel v-if="entry.editions" :editions="entry.editions" />
                     <span v-if="entry.experimental" class="flag flag-experimental">Experimental</span>
                     <span v-if="entry.link" class="flag flag-link">{{ entry.link.title }}</span>
                     <span v-if="entry.fresh" class="flag flag-new" :title="entry.fresh">{{ newLabel }}</span>

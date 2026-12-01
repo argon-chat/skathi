@@ -21,6 +21,8 @@ export const sections = [
 ] as const;
 export const repository = "https://github.com/argon-chat/skathi";
 export const docsHome = "/introduction/";
+/** The IoT landing is not public yet: `astro dev` serves it, a build leaves it and its links out. */
+export const iotLanding = import.meta.env.DEV;
 
 /** A heading in the page's table of contents; `fresh` when its section arrived in the current release. */
 export interface TocHeading extends MarkdownHeading {

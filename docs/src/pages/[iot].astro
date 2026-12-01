@@ -1,0 +1,503 @@
+---
+import { Code } from "astro:components";
+import "../styles/docs.css";
+import "../styles/landing.css";
+import "../styles/iot.css";
+import CardRow from "../components/CardRow.astro";
+import Command from "../components/Command.astro";
+import Head from "../components/Head.astro";
+import Icon from "../components/Icon.astro";
+import Parallax from "../components/Parallax.astro";
+import SectionIntro from "../components/SectionIntro.astro";
+import SiteFooter from "../components/SiteFooter.astro";
+import SiteNav from "../components/SiteNav.astro";
+import Device from "../components/iot/Device.astro";
+import SocChip from "../components/iot/SocChip.astro";
+import Stack from "../components/iot/Stack.astro";
+import { iotLanding, repository, version } from "../lib/docs";
+
+export function getStaticPaths() {
+  return iotLanding ? [{ params: { iot: "iot" } }] : [];
+}
+import { inline } from "../lib/reference";
+import { organizationId } from "../lib/schema";
+
+const title = "Skathi IoT · a Vue and Svelte UI runtime for Linux devices";
+const metaDescription =
+  "Skathi IoT is the iot edition of Skathi: a Vue and Svelte UI runtime for Linux devices, rendered on the GPU through Wayland. Free for personal, non-commercial and open-source use; $499 per year per product line for business.";
+const canonical = new URL("/iot/", Astro.site);
+const licence = `${repository}/blob/master/iot/LICENSE`;
+const sales = "mailto:sales@skathi.land";
+
+const board = `import { serial } from "skathi:serial";
+
+const [found] = await serial.list();
+if (found) {
+  await using port = await serial.open(found, { baudRate: 115200 });
+  await port.write("status\\n");
+  const reply = await port.read(256, { timeout: 500, idle: 30 });
+  status.value = new TextDecoder().decode(reply);
+}`;
+
+const uses = [
+  {
+    kind: "pos",
+    title: "Point of sale",
+    text: "Order screens and payment flows on a counter terminal.",
+    label: "A counter terminal on a stand showing an order with three items, a total and a keypad",
+  },
+  {
+    kind: "kiosk",
+    title: "Self-service kiosks",
+    text: "Check-in, wayfinding and ticketing on a portrait screen.",
+    label: "A portrait kiosk on a pedestal showing check-in, room finder and visitor pass buttons",
+  },
+  {
+    kind: "hmi",
+    title: "Industrial HMI",
+    text: "Machine status, live charts and controls next to the line.",
+    label: "A wide operator panel showing a running production line, a trend chart and three readings",
+  },
+  {
+    kind: "thermostat",
+    title: "Building and home control",
+    text: "Thermostats, wall controllers and appliance displays.",
+    label: "A square thermostat with a round display reading 20.5 degrees in eco mode",
+  },
+] as const;
+
+const carried = [
+  {
+    icon: "cpu",
+    tone: "pink",
+    title: "GPU rendering",
+    text: "Layout, CSS, text and Canvas 2D through the same renderer as the desktop edition, on Vulkan.",
+  },
+  {
+    icon: "braces",
+    tone: "lilac",
+    title: "Web APIs",
+    text: "`fetch`, WebSocket, `localStorage`, IndexedDB and the clipboard, implemented natively in Rust.",
+  },
+  {
+    icon: "volume",
+    tone: "blue",
+    title: "Audio and video",
+    text: "Web Audio, Lottie and `<video>`. Video uses GStreamer when it is installed; without it, `<video>` fires `error`.",
+  },
+  {
+    icon: "plug",
+    tone: "yellow",
+    title: "Device I/O",
+    text: "`skathi:serial`, `skathi:hid` and `skathi:usb` open the ports and devices that sk.config.json allows.",
+  },
+  {
+    icon: "terminal",
+    tone: "pink",
+    title: "Files and processes",
+    text: "`skathi:fs` for files by path, `skathi:process` for listed programs, `skathi:ffi` for C libraries.",
+  },
+  {
+    icon: "refresh",
+    tone: "lilac",
+    title: "Development loop",
+    text: "`sk dev` with hot reload and devtools, on the device or on a Linux PC.",
+  },
+] as const;
+
+const specs = [
+  { term: "Hosts", values: ["Linux arm64", "Linux x64, for development and CI"] },
+  { term: "CPU", values: ["arm64: ARMv8.0-A with NEON", "x64: x86-64-v3"] },
+  { term: "GPU", values: ["A Vulkan 1.1 driver, such as a Mali-class GPU"] },
+  { term: "Display", values: ["A Wayland compositor; no X11"] },
+  { term: "Input", values: ["Touch, mouse and keyboard"] },
+  { term: "System", values: ["Linux with glibc 2.35 or newer", "GStreamer, optional, for <video>"] },
+] as const;
+
+const now = [
+  { name: "skathi:serial", href: "/std/serial-open/", text: "Serial ports: framing, timeouts, modem lines" },
+  { name: "skathi:hid", href: "/std/hid-open/", text: "USB HID devices other than keyboards and mice" },
+  { name: "skathi:usb", href: "/std/usb-open/", text: "USB devices without a driver of their own" },
+] as const;
+
+const tiers = [
+  {
+    name: "Free",
+    tone: "blue",
+    price: "$0",
+    term: "under the licence's additional use grant",
+    items: [
+      "Personal use",
+      "Non-commercial use by individuals, and by charitable, educational and public research organisations",
+      "Products whose complete source is public under an OSI-approved licence",
+      "Development, evaluation and prototypes, for anyone",
+    ],
+    link: { label: "Read iot/LICENSE", href: licence },
+  },
+  {
+    name: "Business",
+    tone: "pink",
+    price: "$499",
+    term: "per year, per product line",
+    items: [
+      "Commercial shipping and internal production use",
+      "Any number of devices, no per-device royalties",
+      "The whole team, no per-developer seats",
+      "SDK updates included",
+    ],
+    link: { label: "Request a licence", href: `${sales}?subject=Skathi%20IoT%20Business%20licence` },
+  },
+  {
+    name: "Enterprise and OEM",
+    tone: "lilac",
+    price: "By contract",
+    term: "for OEMs and larger deployments",
+    items: ["Several product lines under one agreement", "OEM and distribution terms for hardware vendors"],
+    link: { label: "Contact sales", href: `${sales}?subject=Skathi%20IoT%20Enterprise%20and%20OEM` },
+  },
+] as const;
+
+const steps = [
+  {
+    label: "Create",
+    command: "bun create skathi my-app",
+    prompt: true,
+    text: "Choose the minimal template, in Vue or Svelte.",
+    tags: ["Vue 3", "Svelte 5", "TypeScript"],
+  },
+  {
+    label: "Set the edition",
+    command: '"edition": "iot"',
+    prompt: false,
+    text: "Add the key to sk.config.json. The CLI downloads the iot host when it first needs it.",
+    tags: ["sk.config.json"],
+  },
+  {
+    label: "Run",
+    command: "bun run dev",
+    prompt: true,
+    text: "On Linux under Wayland, x64 or arm64. A build targets the architecture of the machine it runs on.",
+    tags: ["Wayland", "arm64", "x64"],
+  },
+] as const;
+
+const site = Astro.site ?? canonical;
+const structuredData = {
+  "@type": "SoftwareApplication",
+  "@id": new URL("/iot/#software", site).href,
+  name: "Skathi IoT",
+  applicationCategory: "DeveloperApplication",
+  applicationSubCategory: "Embedded Linux UI runtime",
+  operatingSystem: "Linux",
+  softwareVersion: version,
+  description: metaDescription,
+  url: canonical.href,
+  image: new URL("/social.png", site).href,
+  license: licence,
+  author: { "@id": organizationId(site) },
+  publisher: { "@id": organizationId(site) },
+};
+---
+
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <Head
+      title={title}
+      description={metaDescription}
+      canonical={canonical}
+      type="website"
+      structuredData={structuredData}
+    />
+  </head>
+  <body class="landing iot-page" transition:animate="none">
+    <a href="#main-content" class="skip-link">Skip to content</a>
+    <Parallax />
+    <SiteNav iot />
+
+    <main id="main-content" tabindex="-1">
+      <section class="hero iot-hero">
+        <div class="hero-art" aria-hidden="true">
+          <span class="glow glow-pink"></span>
+          <span class="glow glow-blue"></span>
+        </div>
+        <div class="hero-copy">
+          <a class="hero-meta" href="/guides/editions/">
+            <span class="status-dot"></span>
+            <strong>Skathi IoT</strong>
+            <span class="hero-meta-text">the iot edition of Skathi v{version}</span>
+            <Icon name="arrow" size={13} />
+          </a>
+          <h1>A UI runtime <span class="candy-text">for Linux devices.</span></h1>
+          <p class="hero-lead">
+            Skathi IoT runs Vue 3 and Svelte 5 apps on Linux boards. It renders on the GPU through Wayland and gives
+            TypeScript access to serial, HID and USB devices. It is the <code>iot</code> edition of Skathi: the same engine,
+            without the desktop services.
+          </p>
+          <Command command="bun create skathi my-app" />
+          <div class="hero-actions">
+            <a class="button button-primary" href="#start">Get started<Icon name="arrow" size={15} /></a>
+            <a class="button" href="#pricing">Pricing</a>
+          </div>
+        </div>
+
+        <div class="hero-side iot-hero-side">
+          <Device
+            kind="panel"
+            label="A wall control panel showing a meeting room: a temperature dial at 21.5 degrees, tiles for lights, blinds, air quality and occupancy, and scene buttons"
+          />
+        </div>
+      </section>
+
+      <section class="iot-band iot-band-tint" aria-labelledby="uses-title">
+        <div class="iot-inner">
+          <SectionIntro variant="center">
+            <Fragment slot="head">
+              <p class="eyebrow eyebrow-pink"><Icon name="monitor" size={15} />Built for</p>
+              <h2 id="uses-title">One runtime for <span class="candy-text">the screen on your product.</span></h2>
+            </Fragment>
+            <p>
+              Skathi IoT is built for products with one app on a touch screen: counter terminals, kiosks, operator
+              panels and wall controllers.
+            </p>
+          </SectionIntro>
+          <CardRow columns="repeat(4, minmax(0, 1fr))" medium="repeat(2, minmax(0, 1fr))" class="iot-uses">
+            {
+              uses.map((use) => (
+                <figure class="iot-use">
+                  <div class="iot-use-stage">
+                    <Device kind={use.kind} label={use.label} />
+                  </div>
+                  <figcaption>
+                    <strong>{use.title}</strong>
+                    <span>{use.text}</span>
+                  </figcaption>
+                </figure>
+              ))
+            }
+          </CardRow>
+        </div>
+      </section>
+
+      <section class="iot-section" aria-labelledby="stack-title">
+        <SectionIntro variant="aside" columns="minmax(0, 1fr) minmax(0, 1fr)" class="intro-reverse">
+          <Fragment slot="head">
+            <p class="eyebrow"><Icon name="layers" size={15} />The stack</p>
+            <h2 id="stack-title">From the SoC <span class="candy-text">to your component.</span></h2>
+          </Fragment>
+          <p>
+            The arm64 host is built for boards with an RK3576-class SoC or similar: Arm cores with NEON and a Mali-class
+            GPU with a Vulkan 1.1 driver. The board runs Linux and a Wayland compositor; Skathi draws the app on the GPU
+            through it.
+          </p>
+          <p>
+            Your app is a Vue or Svelte project like any other Skathi app. The same code runs on the x64 host on a Linux
+            PC, for development and CI.
+          </p>
+          <a slot="foot" class="text-link" href="/architecture/">How Skathi renders<Icon name="arrow" size={14} /></a>
+          <div slot="aside" class="iot-media" data-grow>
+            <Stack />
+          </div>
+        </SectionIntro>
+      </section>
+
+      <section class="iot-section" aria-labelledby="runs-title">
+        <SectionIntro variant="columns">
+          <Fragment slot="head">
+            <p class="eyebrow eyebrow-pink"><Icon name="sparkle" size={15} />What the edition includes</p>
+            <h2 id="runs-title">The Skathi engine, <span class="candy-text">without the desktop services.</span></h2>
+          </Fragment>
+          <p>
+            An iot app is a Skathi app. Layout, CSS, text, Canvas 2D and Vue or Svelte components behave as they do on
+            the desktop, and the development loop is the same.
+          </p>
+          <p>
+            The edition leaves out what a device does not use: tray, global hotkeys, notifications, file dialogs,
+            gamepads, the web view and WebGPU. The host is smaller and needs fewer system libraries on the board.
+          </p>
+          <a slot="foot" class="text-link" href="/guides/editions/#what-each-edition-carries"
+            >What each edition includes<Icon name="arrow" size={14} /></a
+          >
+        </SectionIntro>
+        <CardRow columns="repeat(3, minmax(0, 1fr))" medium="repeat(2, minmax(0, 1fr))">
+          {
+            carried.map((item) => (
+              <article class="feature" data-tone={item.tone}>
+                <span class="feature-icon">
+                  <Icon name={item.icon} size={20} />
+                </span>
+                <h3>{item.title}</h3>
+                <p set:html={inline(item.text)} />
+              </article>
+            ))
+          }
+        </CardRow>
+      </section>
+
+      <section class="iot-band iot-band-dark" aria-labelledby="specs-title">
+        <div class="iot-inner">
+          <SectionIntro variant="aside" columns="minmax(0, 1fr) minmax(0, 1fr)">
+            <Fragment slot="head">
+              <p class="eyebrow"><Icon name="cpu" size={15} />Specifications</p>
+              <h2 id="specs-title">Target hardware</h2>
+            </Fragment>
+            <p>
+              What a board needs to run the arm64 host. Both hosts ship with every Skathi release, beside the desktop
+              hosts.
+            </p>
+            <div class="iot-blueprint">
+              <SocChip variant="line" />
+            </div>
+            <a slot="foot" class="text-link" href="/guides/packaging/#cpu-requirements"
+              >CPU requirements<Icon name="arrow" size={14} /></a
+            >
+            <dl slot="aside" class="iot-specs" data-grow>
+              {
+                specs.map((spec) => (
+                  <div>
+                    <dt>{spec.term}</dt>
+                    {spec.values.map((value) => (
+                      <dd>{value}</dd>
+                    ))}
+                  </div>
+                ))
+              }
+            </dl>
+          </SectionIntro>
+        </div>
+      </section>
+
+      <section class="iot-section" aria-labelledby="devices-title">
+        <SectionIntro variant="columns">
+          <Fragment slot="head">
+            <p class="eyebrow eyebrow-pink"><Icon name="plug" size={15} />Device APIs</p>
+            <h2 id="devices-title">Device access <span class="candy-text">from TypeScript.</span></h2>
+          </Fragment>
+          <p>
+            Serial ports, USB HID devices and raw USB devices are <code>skathi:</code> modules. An app opens only what sk.config.json
+            allows under <code>permissions</code>, and each module reports devices as they connect and disconnect.
+          </p>
+          <p>
+            The modules are in both editions, so device code can be written and debugged on a desktop with the board
+            plugged in over USB, with the same devtools and hot reload, before the app goes onto the device.
+          </p>
+        </SectionIntro>
+        <CardRow columns="minmax(0, 1.05fr) minmax(0, 0.95fr)">
+          <div class="code-panel">
+            <span class="code-file">src/board.ts</span>
+            <Code code={board} lang="ts" themes={{ light: "github-light", dark: "github-dark" }} defaultColor={false} />
+          </div>
+          <div class="effect-card iot-card">
+            <h3>Modules</h3>
+            <ul class="iot-list iot-now">
+              {
+                now.map((item) => (
+                  <li>
+                    <a href={item.href} class="iot-chip iot-chip-link">
+                      <i />
+                      {item.name}
+                    </a>
+                    <span>{item.text}</span>
+                  </li>
+                ))
+              }
+            </ul>
+          </div>
+        </CardRow>
+      </section>
+
+      <section class="iot-band iot-band-price" aria-labelledby="pricing-title" id="pricing">
+        <div class="iot-inner">
+          <SectionIntro variant="columns">
+            <Fragment slot="head">
+              <p class="eyebrow eyebrow-pink"><Icon name="book" size={15} />Licence and pricing</p>
+              <h2 id="pricing-title">Source-available, <span class="candy-text">priced per product line.</span></h2>
+            </Fragment>
+            <p>
+              The iot host is built from the <code>iot/</code> directory of the repository and is under the Business Source
+              License 1.1. Skathi itself, its engine and the desktop hosts stay under Apache-2.0 or MIT.
+            </p>
+            <p>
+              A licence is counted per product line, not per device or developer, and nothing on the device checks it.
+              Each version becomes Apache-2.0 four years after its release.
+            </p>
+          </SectionIntro>
+          <CardRow
+            as="ul"
+            columns="repeat(3, minmax(0, 1fr))"
+            medium="minmax(0, 1fr)"
+            class="iot-tiers"
+            aria-label="Plans"
+          >
+            {
+              tiers.map((tier) => (
+                <li class="iot-tier" data-tone={tier.tone}>
+                  <h3>{tier.name}</h3>
+                  <p class="iot-price">{tier.price}</p>
+                  <p class="iot-term">{tier.term}</p>
+                  <ul>
+                    {tier.items.map((item) => (
+                      <li>{item}</li>
+                    ))}
+                  </ul>
+                  <a class="text-link" href={tier.link.href}>
+                    {tier.link.label}
+                    <Icon name="arrow" size={14} />
+                  </a>
+                </li>
+              ))
+            }
+          </CardRow>
+          <p class="iot-footnote">
+            To buy a Business licence or discuss Enterprise and OEM terms, write to <a href={sales}>sales@skathi.land</a
+            >.
+          </p>
+        </div>
+      </section>
+
+      <section class="iot-section steps" aria-labelledby="start-title" id="start">
+        <SectionIntro variant="center">
+          <h2 slot="head" id="start-title">Getting started <span class="candy-text">on Linux.</span></h2>
+        </SectionIntro>
+        <CardRow as="ol" columns="repeat(3, minmax(0, 1fr))" medium="minmax(0, 1fr)" class="steps-row">
+          {
+            steps.map((step, index) => (
+              <li class="step">
+                <div class="step-head">
+                  <span class="step-number" aria-hidden="true">
+                    {String(index + 1).padStart(2, "0")}
+                  </span>
+                  <h3>{step.label}</h3>
+                </div>
+                <button type="button" class="step-command" data-copy={step.command} aria-label="Copy">
+                  {step.prompt && (
+                    <span class="step-prompt" aria-hidden="true">
+                      $
+                    </span>
+                  )}
+                  <code>{step.command}</code>
+                  <span class="step-copy" data-copy-label>
+                    Copy
+                  </span>
+                </button>
+                <p>{step.text}</p>
+                <ul class="step-tags">
+                  {step.tags.map((tag) => (
+                    <li>{tag}</li>
+                  ))}
+                </ul>
+              </li>
+            ))
+          }
+        </CardRow>
+      </section>
+    </main>
+
+    <SiteFooter />
+    <script>
+      import "../scripts/docs";
+      import "../scripts/parallax";
+      import "../scripts/pup";
+    </script>
+  </body>
+</html>

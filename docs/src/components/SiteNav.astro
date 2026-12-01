@@ -3,7 +3,7 @@ import "../styles/site.css";
 import wolf from "../../../logos/logo_single.svg?url";
 import Icon from "./Icon.astro";
 import ThemeSwitch from "./ThemeSwitch.astro";
-import { docsHome, repository } from "../lib/docs";
+import { docsHome, iotLanding, repository } from "../lib/docs";
 import { blogHome } from "../lib/blog";
 
 interface Props {
@@ -11,9 +11,11 @@ interface Props {
   blog?: "index" | "post";
   /** The repository's star count, shown beside the GitHub mark when known. */
   stars?: number | undefined;
+  /** The IoT landing is the current page. */
+  iot?: boolean;
 }
 
-const { blog, stars } = Astro.props;
+const { blog, stars, iot } = Astro.props;
 const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 ---
 
@@ -25,6 +27,13 @@ const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFracti
     <nav class="site-links" aria-label="Site">
       <a href={docsHome}>Docs</a>
       <a href={blogHome} aria-current={blog === "index" ? "page" : blog === "post" ? "true" : undefined}>Blog</a>
+      {
+        iotLanding && (
+          <a href="/iot/" aria-current={iot ? "page" : undefined}>
+            IoT
+          </a>
+        )
+      }
       <a href="/comparison/" class="wide-only">Compare</a>
       <a href="/css/" class="wide-only">CSS</a>
     </nav>

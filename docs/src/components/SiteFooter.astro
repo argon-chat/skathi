@@ -2,7 +2,7 @@
 import wolf from "../../../logos/logo_single.svg?url";
 import Icon from "./Icon.astro";
 import Pup from "./Pup.astro";
-import { docsHome, repository, version } from "../lib/docs";
+import { docsHome, iotLanding, repository, version } from "../lib/docs";
 import { blogFeed, blogHome } from "../lib/blog";
 
 interface Props {
@@ -19,6 +19,7 @@ const columns = [
       { label: "Introduction", href: docsHome },
       { label: "Quick start", href: "/quick-start/" },
       { label: "Best practices", href: "/guides/best-practices/" },
+      { label: "Editions", href: "/guides/editions/" },
       { label: "Compared with others", href: "/comparison/" },
     ],
   },
@@ -36,6 +37,7 @@ const columns = [
     title: "Project",
     links: [
       { label: "Blog", href: blogHome },
+      ...(iotLanding ? [{ label: "Skathi IoT", href: "/iot/" }] : []),
       { label: "Releases", href: `${repository}/releases`, external: true },
       { label: "Issues", href: `${repository}/issues`, external: true },
       { label: "llms.txt", href: "/llms.txt" },

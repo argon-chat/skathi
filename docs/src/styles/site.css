@@ -353,6 +353,11 @@
       display: none;
     }
   }
+  @media (max-width: 480px) {
+    .site-mark span {
+      display: none;
+    }
+  }
   @media (max-width: 420px) {
     .site-nav-inner,
     .site-tools {

@@ -162,7 +162,7 @@
       "default": false
     },
     "edition": {
-      "description": "The set of APIs the app is built for, and so the host sk dev runs and sk build packs it into. \"desktop\": the whole engine on Windows, macOS and Linux. \"iot\": Linux arm64 devices with one app on screen, without WebGPU, tray, global hotkeys, notifications, dialogs, gamepad or webview; its host is under the Business Source License. \"mobile\" is reserved: sk dev and sk build refuse it for now.",
+      "description": "The set of APIs the app is built for, and so the host sk dev runs and sk build packs it into. \"desktop\": the whole engine on Windows, macOS and Linux. \"iot\": Linux devices (arm64 and x64, under Wayland) with one app on screen, without WebGPU, tray, global hotkeys, notifications, dialogs, gamepad or webview; its host is under the Business Source License. \"mobile\" is reserved: sk dev and sk build refuse it for now.",
       "enum": ["desktop", "iot", "mobile"],
       "default": "desktop"
     },

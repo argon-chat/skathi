@@ -1,4 +1,6 @@
 ---
+import EditionLabel from "../EditionLabel.vue";
+import { moduleEditions } from "../../data/editions";
 import { moduleOverview } from "../../lib/std";
 import { categoryId, inline } from "../../lib/reference";
 ---
@@ -7,18 +9,22 @@ import { categoryId, inline } from "../../lib/reference";
   <thead><tr><th scope="col">Module</th><th scope="col">What it gives</th></tr></thead>
   <tbody>
     {
-      moduleOverview.map(([name, summary]) => (
-        <tr>
-          <>
-            <td>
-              <a href={`#${categoryId(name)}`}>
-                <code>{name}</code>
-              </a>
-            </td>
-            <td set:html={inline(summary)} />
-          </>
-        </tr>
-      ))
+      moduleOverview.map(([name, summary]) => {
+        const editions = moduleEditions(name);
+        return (
+          <tr>
+            <>
+              <td>
+                <a href={`#${categoryId(name)}`}>
+                  <code>{name}</code>
+                </a>
+                {editions && <EditionLabel editions={editions} />}
+              </td>
+              <td set:html={inline(summary)} />
+            </>
+          </tr>
+        );
+      })
     }
   </tbody>
 </table>
