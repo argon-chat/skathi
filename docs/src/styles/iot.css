@@ -1,0 +1,932 @@
+@layer landing {
+  /* Hero */
+  .iot-hero {
+    min-height: 0;
+    padding: 40px 0 72px;
+  }
+  .hero-lead code,
+  .iot-page .feature code,
+  .iot-page .intro-body code {
+    font-size: 0.88em;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--surface-hover);
+    color: var(--code-text);
+  }
+  .iot-hero-side {
+    justify-content: center;
+    min-height: 420px;
+  }
+  .iot-hero-side .device {
+    width: min(560px, 100%);
+    transform: perspective(1600px) rotateY(-9deg) rotateX(3deg);
+  }
+  .iot-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 12px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
+    color: var(--text);
+    font-family: var(--font-code);
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: nowrap;
+  }
+  .iot-chip i {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, var(--candy-pink), var(--candy-blue));
+  }
+  a.iot-chip-link:hover {
+    border-color: var(--accent);
+  }
+
+  .iot-specs dt {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  /* Sections and bands */
+  .iot-section,
+  .iot-inner {
+    width: min(1120px, 100% - 48px);
+    margin: 0 auto;
+  }
+  .iot-section {
+    padding: 88px 0;
+  }
+  .iot-section + .iot-section {
+    border-top: 1px solid var(--border);
+  }
+  .iot-band {
+    padding: 96px 0;
+  }
+  .iot-band-tint {
+    background:
+      radial-gradient(ellipse 60% 70% at 15% 0%, color-mix(in srgb, var(--candy-pink) 12%, transparent), transparent),
+      radial-gradient(ellipse 60% 70% at 85% 100%, color-mix(in srgb, var(--candy-blue) 12%, transparent), transparent),
+      color-mix(in srgb, var(--surface) 60%, var(--bg));
+    border-block: 1px solid var(--border);
+  }
+  .iot-band-price {
+    background:
+      radial-gradient(ellipse 70% 80% at 0% 0%, color-mix(in srgb, var(--candy-lilac) 16%, transparent), transparent),
+      radial-gradient(
+        ellipse 70% 80% at 100% 100%,
+        color-mix(in srgb, var(--candy-pink) 14%, transparent),
+        transparent
+      ),
+      color-mix(in srgb, var(--surface) 50%, var(--bg));
+    border-block: 1px solid var(--border);
+  }
+  .iot-band-dark {
+    --bg: #100f15;
+    --surface: #1d1b25;
+    --surface-hover: #2a2733;
+    --text: #edeaf3;
+    --body: #bcb8c9;
+    --muted: #a09aad;
+    --border: #2c2937;
+    --border-strong: #484151;
+    --accent: #f6a5c7;
+    --code-text: #e3d8ed;
+    background:
+      linear-gradient(color-mix(in srgb, #8ab4f8 7%, transparent) 1px, transparent 1px) 0 0 / 32px 32px,
+      linear-gradient(90deg, color-mix(in srgb, #8ab4f8 7%, transparent) 1px, transparent 1px) 0 0 / 32px 32px,
+      radial-gradient(ellipse 60% 80% at 20% 30%, #1d2440, transparent),
+      #100f15;
+    color: var(--body);
+    color-scheme: dark;
+  }
+  .iot-band-dark h2 {
+    color: var(--text);
+  }
+  .iot-band-dark .intro {
+    margin-bottom: 0;
+  }
+  .iot-band + .iot-section {
+    border-top: 0;
+  }
+  .intro-reverse.intro-aside > .intro-main {
+    order: 2;
+  }
+
+  /* Use cases */
+  .iot-uses {
+    --card-gap: 18px;
+  }
+  .iot-use {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    background: var(--bg);
+    transition:
+      transform 200ms,
+      box-shadow 200ms;
+  }
+  .iot-use:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 18px 50px -20px color-mix(in srgb, var(--candy-lilac) 45%, transparent);
+  }
+  .iot-use-stage {
+    display: grid;
+    place-items: center;
+    aspect-ratio: 4 / 3.4;
+    padding: 18px;
+    background:
+      radial-gradient(circle at 50% 35%, color-mix(in srgb, var(--candy-lilac) 18%, transparent), transparent 70%),
+      color-mix(in srgb, var(--surface) 70%, transparent);
+  }
+  .iot-use figcaption {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 18px 20px 22px;
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  .iot-use figcaption strong {
+    color: var(--text);
+    font-size: 15px;
+  }
+
+  /* Stack */
+  .iot-media {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 28px;
+    border-radius: 18px;
+    background:
+      radial-gradient(circle at 70% 20%, color-mix(in srgb, var(--candy-pink) 16%, transparent), transparent 60%),
+      radial-gradient(circle at 20% 90%, color-mix(in srgb, var(--candy-blue) 16%, transparent), transparent 60%),
+      color-mix(in srgb, var(--surface) 70%, transparent);
+  }
+  .stack-figure {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+    max-width: 420px;
+    margin: 0;
+  }
+  .iot-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .iot-stack li {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border-radius: 11px;
+    background: color-mix(in srgb, var(--bg) 85%, transparent);
+    box-shadow:
+      inset 0 0 0 1px var(--border),
+      var(--lift);
+    font-size: 13px;
+  }
+  .iot-stack li strong {
+    color: var(--text);
+    font-size: 14px;
+  }
+  .iot-stack li span {
+    color: var(--muted);
+    text-align: right;
+  }
+  .iot-stack li[data-tone="app"] {
+    background: linear-gradient(100deg, var(--candy-pink), var(--candy-lilac));
+    box-shadow: var(--lift);
+  }
+  .iot-stack li[data-tone="app"] strong,
+  .iot-stack li[data-tone="app"] span {
+    color: #160d1b;
+  }
+  .iot-stack li[data-tone="host"] {
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--candy-lilac) 60%, transparent),
+      var(--lift);
+  }
+  .stack-soc {
+    position: relative;
+    width: 62%;
+    margin-top: 8px;
+    padding-top: 22px;
+  }
+  .stack-soc::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 50%;
+    width: 2px;
+    height: 22px;
+    background: linear-gradient(var(--candy-lilac), var(--candy-blue));
+  }
+
+  /* SoC drawing */
+  .soc {
+    display: block;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+  }
+  .soc text {
+    font-family: var(--font-code);
+    font-size: 9px;
+    letter-spacing: 0.02em;
+  }
+  .soc-solid .soc-pins rect {
+    fill: color-mix(in srgb, var(--muted) 55%, var(--bg));
+  }
+  .soc-solid .soc-package {
+    fill: #24222c;
+    stroke: #3b3846;
+  }
+  .soc-solid .soc-mark {
+    fill: #3b3846;
+  }
+  .soc-solid .soc-die {
+    fill: #17161d;
+    stroke: color-mix(in srgb, var(--candy-lilac) 40%, transparent);
+  }
+  .soc-solid .soc-block {
+    fill: #201e29;
+    stroke: #34313f;
+  }
+  .soc-solid .soc-core {
+    fill: color-mix(in srgb, var(--candy-pink) 55%, #201e29);
+  }
+  .soc-solid .soc-core-little {
+    fill: color-mix(in srgb, var(--candy-blue) 50%, #201e29);
+  }
+  .soc-solid .soc-gpu {
+    fill: color-mix(in srgb, var(--candy-lilac) 26%, #201e29);
+    stroke: color-mix(in srgb, var(--candy-lilac) 70%, transparent);
+  }
+  .soc-solid text {
+    fill: #c9c3d6;
+  }
+  .soc-solid .soc-gpu-label {
+    fill: #f3eefa;
+    font-weight: 600;
+  }
+  .soc-solid .soc-name {
+    fill: #8f899e;
+    font-size: 8.5px;
+  }
+  .soc-line * {
+    fill: none;
+    stroke: color-mix(in srgb, #8ab4f8 70%, #ffffff);
+    stroke-width: 1;
+  }
+  .soc-line .soc-gpu {
+    stroke: var(--candy-pink);
+    stroke-width: 1.5;
+  }
+  .soc-line text {
+    fill: #c8d6f5;
+    stroke: none;
+  }
+  .soc-line .soc-gpu-label {
+    fill: var(--candy-pink);
+  }
+  .soc-line .soc-labels {
+    stroke: none;
+  }
+
+  /* Spec band */
+  .iot-blueprint {
+    width: min(360px, 80%);
+    margin: 28px 0 8px;
+  }
+  .iot-specs {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    margin: 0;
+  }
+  .iot-specs div {
+    padding: 16px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .iot-specs div:first-child {
+    border-top: 1px solid var(--border);
+  }
+  .iot-specs div:last-child {
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+  .iot-specs dt {
+    margin-bottom: 6px;
+    color: var(--candy-pink);
+  }
+  .iot-specs dd {
+    margin: 0;
+    color: var(--text);
+    font-size: 15px;
+    line-height: 1.7;
+  }
+
+  /* Cards */
+  .iot-card h3 {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+  }
+  .iot-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 14px;
+    line-height: 1.55;
+  }
+  .iot-list li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 12px;
+  }
+  .iot-now li {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .iot-list a {
+    color: var(--accent);
+  }
+  .iot-now .iot-chip {
+    color: var(--text);
+  }
+  /* Pricing */
+  .iot-tier {
+    --tone: var(--candy-pink);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    padding: 28px 26px 26px;
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    background: var(--bg);
+    box-shadow: var(--lift);
+    transition:
+      transform 200ms,
+      border-color 200ms,
+      box-shadow 200ms;
+  }
+  .iot-tier[data-tone="blue"] {
+    --tone: var(--candy-blue);
+  }
+  .iot-tier[data-tone="lilac"] {
+    --tone: var(--candy-lilac);
+  }
+  .iot-tier::before {
+    content: "";
+    position: absolute;
+    inset: -1px -1px auto;
+    height: 4px;
+    border-radius: 18px 18px 0 0;
+    background: var(--tone);
+  }
+  .iot-tier:hover {
+    transform: translateY(-3px);
+    border-color: color-mix(in srgb, var(--tone) 50%, var(--border));
+    box-shadow: 0 18px 50px -20px color-mix(in srgb, var(--tone) 45%, transparent);
+  }
+  .iot-tier h3 {
+    align-self: flex-start;
+    margin: 0;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--tone) 14%, transparent);
+    color: var(--tone);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.6;
+  }
+  .iot-price {
+    margin: 20px 0 0;
+    color: var(--text);
+    font-family: var(--font-heading);
+    font-size: 44px;
+    font-weight: 600;
+    line-height: 1.05;
+    letter-spacing: -0.02em;
+  }
+  .iot-term {
+    margin: 8px 0 0;
+    color: var(--muted);
+    font-size: 13.5px;
+  }
+  .iot-tier ul {
+    margin: 22px 0 26px;
+    padding: 18px 0 0;
+    border-top: 1px solid var(--border);
+    list-style: none;
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  .iot-tier li {
+    position: relative;
+    padding-left: 22px;
+  }
+  .iot-tier li + li {
+    margin-top: 10px;
+  }
+  .iot-tier li::before {
+    content: "";
+    position: absolute;
+    left: 4px;
+    top: 0.62em;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--tone);
+  }
+  .iot-tier .text-link {
+    margin-top: auto;
+  }
+  .iot-footnote {
+    margin: 24px 0 0;
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 1.7;
+    text-align: center;
+  }
+  .iot-footnote a {
+    color: var(--accent);
+    font-weight: 550;
+  }
+
+  /* Devices */
+  .device {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+  }
+  .device-body {
+    width: 100%;
+    padding: 3.2%;
+    border-radius: 6% / 9%;
+    background: linear-gradient(150deg, #34313d, #15141a 60%);
+    box-shadow:
+      inset 0 0 0 1px #ffffff14,
+      inset 0 1px 0 #ffffff22,
+      0 30px 60px -28px #0009,
+      0 10px 24px -14px #0006;
+  }
+  .device-screen {
+    position: relative;
+    container-type: inline-size;
+    overflow: hidden;
+    aspect-ratio: 16 / 10;
+    border-radius: 2.4% / 3.8%;
+    background: #121119;
+  }
+  .device-pos {
+    width: 86%;
+  }
+  .device-pos .device-screen {
+    aspect-ratio: 4 / 3;
+    background: #faf9f6;
+  }
+  .device-stand {
+    width: 22%;
+    height: 22px;
+    background: linear-gradient(#2a2832, #18171d);
+    clip-path: polygon(25% 0, 75% 0, 90% 100%, 10% 100%);
+  }
+  .device-pos::after {
+    content: "";
+    width: 48%;
+    height: 8px;
+    border-radius: 4px;
+    background: #1b1a20;
+    box-shadow: 0 8px 14px -8px #0008;
+  }
+  .device-kiosk {
+    width: 34%;
+  }
+  .device-kiosk .device-body {
+    padding: 5%;
+    border-radius: 9% / 5%;
+  }
+  .device-kiosk .device-screen {
+    aspect-ratio: 9 / 15;
+    border-radius: 4% / 2.4%;
+    background: #faf9f6;
+  }
+  .device-pedestal {
+    width: 22%;
+    height: 34px;
+    background: linear-gradient(90deg, #1b1a20, #34313d 50%, #1b1a20);
+  }
+  .device-kiosk::after {
+    content: "";
+    width: 70%;
+    height: 8px;
+    border-radius: 4px;
+    background: #1b1a20;
+  }
+  .device-hmi .device-body {
+    padding: 5% 4%;
+    border-radius: 3% / 5%;
+    background: linear-gradient(150deg, #5c6069, #3a3d44 55%, #2a2c31);
+  }
+  .device-hmi .device-screen {
+    aspect-ratio: 16 / 9;
+    border-radius: 1%;
+    background: #0d1117;
+  }
+  .device-thermostat {
+    width: 64%;
+  }
+  .device-thermostat .device-body {
+    padding: 9%;
+    border-radius: 22%;
+    background: linear-gradient(150deg, #f4f2ef, #d9d5d0);
+    box-shadow:
+      inset 0 1px 0 #fff,
+      0 24px 40px -22px #0007,
+      0 6px 14px -8px #0005;
+  }
+  .device-thermostat .device-screen {
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: #111017;
+    box-shadow: inset 0 0 0 3px #2a2832;
+  }
+
+  /* Screens: sizes in cqw of the screen */
+  .ui {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    color: #f0edf6;
+    font-family: var(--font-body, inherit);
+    font-size: 2.6cqw;
+    line-height: 1.3;
+  }
+  .ui strong {
+    font-weight: 650;
+  }
+  .ui-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 2.4cqw 3.4cqw 0;
+    color: #9b95aa;
+    font-size: 2.3cqw;
+  }
+  .ui-panel {
+    background:
+      radial-gradient(circle at 20% 40%, #3a2440 0, transparent 45%),
+      radial-gradient(circle at 90% 90%, #1c2a48 0, transparent 50%), #121119;
+  }
+  .ui-panel-main {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 4cqw;
+    padding: 2cqw 3.4cqw;
+  }
+  .ui-dial {
+    position: relative;
+    flex: none;
+    width: 34cqw;
+    aspect-ratio: 1;
+  }
+  .ui-dial svg,
+  .ui-thermo-ring {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    transform: rotate(135deg);
+  }
+  .ui-dial-track,
+  .ui-dial-value {
+    fill: none;
+    stroke-width: 7;
+    stroke-linecap: round;
+  }
+  .ui-dial-track {
+    stroke: #ffffff17;
+    stroke-dasharray: 75 100;
+  }
+  .ui-dial-value {
+    stroke: var(--candy-pink);
+    stroke-dasharray: 52 100;
+  }
+  .ui-dial-text,
+  .ui-thermo-text {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.6cqw;
+  }
+  .ui-dial-text strong {
+    font-size: 8cqw;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+  }
+  .ui-dial-text span {
+    color: #b6afc6;
+    font-size: 2.3cqw;
+  }
+  .ui-tiles {
+    display: grid;
+    flex: 1;
+    grid-template-columns: 1fr 1fr;
+    gap: 2cqw;
+  }
+  .ui-tile {
+    display: flex;
+    flex-direction: column;
+    gap: 1cqw;
+    padding: 2.4cqw;
+    border-radius: 2.4cqw;
+    background: #ffffff0f;
+    color: #b6afc6;
+    font-size: 2.2cqw;
+  }
+  .ui-tile strong {
+    color: #f6f3fb;
+    font-size: 4cqw;
+  }
+  .ui-tile-on {
+    background: linear-gradient(140deg, #f6a5c733, #c9a5f633);
+  }
+  .ui-scenes {
+    display: flex;
+    gap: 2cqw;
+    padding: 0 3.4cqw 3cqw;
+  }
+  .ui-scene {
+    flex: 1;
+    padding: 1.8cqw 0;
+    border-radius: 99cqw;
+    background: #ffffff0f;
+    color: #b6afc6;
+    font-size: 2.3cqw;
+    text-align: center;
+  }
+  .ui-scene-on {
+    background: linear-gradient(100deg, var(--candy-pink), var(--candy-lilac));
+    color: #160d1b;
+    font-weight: 650;
+  }
+
+  .ui-pos {
+    flex-direction: row;
+    gap: 3cqw;
+    padding: 4cqw;
+    color: #2b2632;
+    font-size: 3.4cqw;
+    background: #faf9f6;
+  }
+  .ui-caption {
+    color: #6e6478;
+    font-size: 0.8em;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .ui-pos-order {
+    display: flex;
+    flex: 1.1;
+    flex-direction: column;
+    gap: 2.6cqw;
+  }
+  .ui-line {
+    display: flex;
+    justify-content: space-between;
+  }
+  .ui-total {
+    margin-top: auto;
+    padding-top: 2.6cqw;
+    box-shadow: inset 0 1px 0 #e0dbe2;
+    font-weight: 700;
+  }
+  .ui-pos-side {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2.4cqw;
+  }
+  .ui-keys {
+    display: grid;
+    flex: 1;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1.6cqw;
+  }
+  .ui-keys span {
+    display: grid;
+    place-items: center;
+    border-radius: 1.8cqw;
+    background: #efede9;
+    font-weight: 600;
+  }
+  .ui-pay {
+    padding: 2.6cqw 0;
+    border-radius: 2cqw;
+    background: linear-gradient(100deg, #e0518f, #9b5de5);
+    color: #fff;
+    font-weight: 650;
+    text-align: center;
+  }
+
+  .ui-kiosk {
+    align-items: stretch;
+    gap: 4cqw;
+    padding: 9cqw 8cqw;
+    color: #2b2632;
+    font-size: 6cqw;
+    background: radial-gradient(circle at 50% 0%, #f6a5c744, transparent 55%), #faf9f6;
+  }
+  .ui-kiosk-title {
+    margin-bottom: 4cqw;
+    font-size: 11cqw;
+    line-height: 1.1;
+  }
+  .ui-kiosk-button {
+    padding: 5cqw 6cqw;
+    border-radius: 4cqw;
+    background: #efede9;
+    font-weight: 600;
+  }
+  .ui-kiosk-primary {
+    background: linear-gradient(100deg, #e0518f, #9b5de5);
+    color: #fff;
+  }
+  .ui-kiosk-qr {
+    align-self: center;
+    width: 34cqw;
+    aspect-ratio: 1;
+    margin-top: auto;
+    border-radius: 3cqw;
+    background:
+      conic-gradient(#2b2632 25%, transparent 0 50%, #2b2632 0 75%, transparent 0) 0 0 / 25% 25%,
+      #efede9;
+    opacity: 0.85;
+  }
+  .ui-kiosk .ui-caption:last-child {
+    text-align: center;
+  }
+
+  .ui-hmi {
+    color: #d7e1ee;
+    background: #0d1117;
+  }
+  .ui-led {
+    display: inline-block;
+    width: 1.6cqw;
+    height: 1.6cqw;
+    margin-right: 1cqw;
+    border-radius: 50%;
+    background: #3fb950;
+    box-shadow: 0 0 1.4cqw #3fb950;
+  }
+  .ui-hmi .ui-bar span:first-child {
+    color: #d7e1ee;
+  }
+  .ui-hmi-main {
+    display: flex;
+    flex: 1;
+    gap: 3cqw;
+    padding: 2.4cqw 3.4cqw;
+  }
+  .ui-chart {
+    flex: 1.6;
+    height: 100%;
+    border-radius: 1.6cqw;
+    background:
+      linear-gradient(#ffffff0d 1px, transparent 1px) 0 0 / 100% 25%,
+      #161b22;
+  }
+  .ui-chart polyline {
+    fill: none;
+    stroke: #58a6ff;
+    stroke-width: 2;
+    vector-effect: non-scaling-stroke;
+  }
+  .ui-metrics {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 1.6cqw;
+  }
+  .ui-metrics div {
+    display: flex;
+    flex-direction: column;
+    padding: 1.6cqw 2cqw;
+    border-radius: 1.6cqw;
+    background: #161b22;
+    color: #8b949e;
+    font-size: 2.2cqw;
+  }
+  .ui-metrics strong {
+    color: #e6edf3;
+    font-size: 3.6cqw;
+  }
+  .ui-hmi-foot {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0 3.4cqw 2.6cqw;
+    color: #8b949e;
+    font-size: 2.3cqw;
+  }
+  .ui-stop {
+    padding: 1cqw 3.4cqw;
+    border-radius: 1cqw;
+    background: #da3633;
+    color: #fff;
+    font-weight: 650;
+  }
+
+  .ui-thermo {
+    color: #f0edf6;
+  }
+  .ui-thermo-ring {
+    inset: 8%;
+    width: 84%;
+    height: 84%;
+  }
+  .ui-thermo-ring .ui-dial-value {
+    stroke: #8ab4f8;
+    stroke-dasharray: 44 100;
+  }
+  .ui-thermo-text span {
+    color: #9b95aa;
+    font-size: 6cqw;
+  }
+  .ui-thermo-text strong {
+    font-size: 19cqw;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+  }
+
+  /* Responsive */
+  @media (max-width: 1000px) {
+    .iot-hero-side {
+      display: flex;
+      min-height: 0;
+      padding: 24px 0;
+    }
+    .iot-hero-side .device {
+      transform: none;
+    }
+  }
+  @media (max-width: 900px) {
+    .intro-reverse.intro-aside > .intro-main {
+      order: 0;
+    }
+  }
+  @media (max-width: 700px) {
+    .iot-section {
+      padding: 56px 0;
+    }
+    .iot-band {
+      padding: 64px 0;
+    }
+    .iot-hero {
+      padding: 24px 0 40px;
+    }
+    .iot-media {
+      padding: 18px;
+    }
+    .iot-stack li {
+      flex-direction: column;
+      gap: 2px;
+    }
+    .iot-stack li span {
+      text-align: left;
+    }
+  }
+}

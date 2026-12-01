@@ -1,0 +1,162 @@
+---
+interface Props {
+  kind: "panel" | "pos" | "kiosk" | "hmi" | "thermostat";
+  label: string;
+  class?: string;
+}
+
+const { kind, label, class: className } = Astro.props;
+const trend = [38, 42, 40, 47, 45, 52, 49, 55, 58, 54, 61, 59, 63, 60, 66, 64, 70, 67, 72, 69];
+const points = trend.map((v, i) => `${(i / (trend.length - 1)) * 200},${80 - v}`).join(" ");
+---
+
+<div class:list={["device", `device-${kind}`, className]} role="img" aria-label={label}>
+  <div class="device-body" aria-hidden="true">
+    <div class="device-screen">
+      {
+        kind === "panel" && (
+          <div class="ui ui-panel">
+            <div class="ui-bar">
+              <span>Floor 3 · Meeting room B</span>
+              <span>09:41</span>
+            </div>
+            <div class="ui-panel-main">
+              <div class="ui-dial">
+                <svg viewBox="0 0 100 100">
+                  <circle class="ui-dial-track" cx="50" cy="50" r="42" pathLength="100" />
+                  <circle class="ui-dial-value" cx="50" cy="50" r="42" pathLength="100" />
+                </svg>
+                <div class="ui-dial-text">
+                  <strong>21.5°</strong>
+                  <span>Heating to 22°</span>
+                </div>
+              </div>
+              <div class="ui-tiles">
+                <div class="ui-tile ui-tile-on">
+                  <span>Lights</span>
+                  <strong>70%</strong>
+                </div>
+                <div class="ui-tile">
+                  <span>Blinds</span>
+                  <strong>Open</strong>
+                </div>
+                <div class="ui-tile">
+                  <span>Air quality</span>
+                  <strong>Good</strong>
+                </div>
+                <div class="ui-tile">
+                  <span>Occupancy</span>
+                  <strong>4</strong>
+                </div>
+              </div>
+            </div>
+            <div class="ui-scenes">
+              <span class="ui-scene ui-scene-on">Present</span>
+              <span class="ui-scene">Away</span>
+              <span class="ui-scene">Night</span>
+            </div>
+          </div>
+        )
+      }
+      {
+        kind === "pos" && (
+          <div class="ui ui-pos">
+            <div class="ui-pos-order">
+              <span class="ui-caption">Order 1042</span>
+              <div class="ui-line">
+                <span>Flat white</span>
+                <span>4.20</span>
+              </div>
+              <div class="ui-line">
+                <span>Croissant</span>
+                <span>3.10</span>
+              </div>
+              <div class="ui-line">
+                <span>Orange juice</span>
+                <span>3.80</span>
+              </div>
+              <div class="ui-line ui-total">
+                <span>Total</span>
+                <span>11.10</span>
+              </div>
+            </div>
+            <div class="ui-pos-side">
+              <div class="ui-keys">
+                {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((key) => (
+                  <span>{key}</span>
+                ))}
+              </div>
+              <span class="ui-pay">Charge 11.10</span>
+            </div>
+          </div>
+        )
+      }
+      {
+        kind === "kiosk" && (
+          <div class="ui ui-kiosk">
+            <span class="ui-caption">Welcome</span>
+            <strong class="ui-kiosk-title">How can we help?</strong>
+            <span class="ui-kiosk-button ui-kiosk-primary">Check in</span>
+            <span class="ui-kiosk-button">Find a room</span>
+            <span class="ui-kiosk-button">Visitor pass</span>
+            <span class="ui-kiosk-qr" />
+            <span class="ui-caption">Scan your booking code</span>
+          </div>
+        )
+      }
+      {
+        kind === "hmi" && (
+          <div class="ui ui-hmi">
+            <div class="ui-bar">
+              <span>
+                <i class="ui-led" />
+                Line 2 · Running
+              </span>
+              <span>Shift B</span>
+            </div>
+            <div class="ui-hmi-main">
+              <svg class="ui-chart" viewBox="0 0 200 80" preserveAspectRatio="none">
+                <polyline points={points} />
+              </svg>
+              <div class="ui-metrics">
+                <div>
+                  <span>Pressure</span>
+                  <strong>4.2 bar</strong>
+                </div>
+                <div>
+                  <span>Temperature</span>
+                  <strong>68 °C</strong>
+                </div>
+                <div>
+                  <span>Throughput</span>
+                  <strong>1,240/h</strong>
+                </div>
+              </div>
+            </div>
+            <div class="ui-hmi-foot">
+              <span>No active alarms</span>
+              <span class="ui-stop">Stop</span>
+            </div>
+          </div>
+        )
+      }
+      {
+        kind === "thermostat" && (
+          <div class="ui ui-thermo">
+            <svg viewBox="0 0 100 100" class="ui-thermo-ring">
+              <circle class="ui-dial-track" cx="50" cy="50" r="44" pathLength="100" />
+              <circle class="ui-dial-value" cx="50" cy="50" r="44" pathLength="100" />
+            </svg>
+            <div class="ui-thermo-text">
+              <span>Eco</span>
+              <strong>20.5°</strong>
+              <span>Humidity 42%</span>
+            </div>
+          </div>
+        )
+      }
+    </div>
+  </div>
+  {kind === "pos" && <div class="device-stand" aria-hidden="true" />}
+  {kind === "kiosk" && <div class="device-pedestal" aria-hidden="true" />}
+</div>

@@ -293,6 +293,7 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
     notes: [
       "An API the edition leaves out is missing the way it would be in a browser without it: `navigator.gpu` is undefined, Skathi objects such as `appTray` report `available: false`, and a `skathi:` module still imports but its calls throw.",
       "`sk build` warns when the app imports a `skathi:` module the edition's host does not have.",
+      "[Editions](/guides/editions/) lists what each edition carries and how an app tells what it has.",
     ],
     example: "iot",
   },

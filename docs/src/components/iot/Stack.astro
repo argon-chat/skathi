@@ -1,0 +1,26 @@
+---
+import SocChip from "./SocChip.astro";
+
+const layers = [
+  { name: "Your app", detail: "Vue 3 or Svelte 5, TypeScript", tone: "app" },
+  { name: "Skathi IoT host", detail: "JavaScriptCore, layout, GPU renderer", tone: "host" },
+  { name: "Wayland compositor", detail: "any compositor on the board", tone: "plain" },
+  { name: "GPU driver", detail: "Vulkan 1.1, Mali-class", tone: "plain" },
+] as const;
+---
+
+<figure class="stack-figure">
+  <ol class="iot-stack" aria-label="The software stack, from the app down to the chip">
+    {
+      layers.map((layer) => (
+        <li data-tone={layer.tone}>
+          <strong>{layer.name}</strong>
+          <span>{layer.detail}</span>
+        </li>
+      ))
+    }
+  </ol>
+  <div class="stack-soc">
+    <SocChip />
+  </div>
+</figure>

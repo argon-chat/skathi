@@ -2,6 +2,7 @@ import type { Platform, PlatformSince, Release, Status, ValueSupport } from "../
 import type { Detail, Example, Param } from "../data/details";
 import type { NativeBinding } from "../../scripts/rust-bindings";
 import { isNew, newLabel } from "./release";
+import { editionText, entryEditions, type Edition } from "../data/editions";
 
 export type { Example, Param, Platform, PlatformSince, Release, Status, ValueSupport };
 export { isNew, newLabel };
@@ -72,7 +73,7 @@ export type CatalogEntry = Pick<
   | "aliases"
   | "platformSince"
   | "link"
-> & { changed?: Release; split?: boolean; fresh?: string };
+> & { changed?: Release; split?: boolean; fresh?: string; editions?: readonly Edition[] };
 
 export const platforms: readonly {
   id: Platform;
@@ -266,6 +267,8 @@ export function catalogEntries(ref: Reference): CatalogEntry[] {
     if (entry.aliases?.length) slim.aliases = entry.aliases;
     if (entry.link) slim.link = entry.link;
     if (platformsDiffer(entry)) slim.split = true;
+    const editions = entryEditions(ref.id, entry);
+    if (editions) slim.editions = editions;
     return slim;
   });
 }
@@ -345,6 +348,9 @@ export function entryMarkdown(ref: Reference, entry: RefEntry, site: URL): strin
   const fresh = freshNote(entry);
   if (fresh) lines.push(`- ${newLabel}: ${fresh}.`);
   if (entry.skathiOnly) lines.push(`- Skathi only: not part of the web platform. ${skathiOnlyNote(ref)}`);
+  const editions = entryEditions(ref.id, entry);
+  if (editions)
+    lines.push(`- Editions: ${editionText(editions)}. [Editions](${new URL("/guides/editions/", site).href})`);
   if (entry.experimental) lines.push("- Experimental on the web.");
   if (entry.webDeprecated) lines.push("- Deprecated on the web.");
   if (entry.animates) lines.push(`- Animates: ${entry.animates}.`);

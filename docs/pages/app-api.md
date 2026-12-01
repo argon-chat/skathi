@@ -56,3 +56,5 @@ remove them in `onUnmounted` in Vue; in Svelte, return the unsubscribe function 
 | [`appLaunch`](/app-api/app-launch/)           | Yes                           | Yes, no custom URL schemes yet       | Yes, no custom URL schemes yet |
 | [`appHost`](/app-api/app-host/)               | When embedded                 | When embedded                        | When embedded                  |
 | [`appDevtools`](/app-api/app-devtools/)       | Yes                           | Yes                                  | Yes                            |
+
+The table is for the desktop edition. The [iot edition](/guides/editions/) has no tray, global hotkeys, notifications or screen capture: `appTray`, `appHotkeys`, `appNotifications` and `appCapture` are there and report that they are unavailable.
