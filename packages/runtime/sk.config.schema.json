@@ -276,7 +276,7 @@
           "items": { "$ref": "#/definitions/usbRule" }
         },
         "media": {
-          "description": "The capture permissions a host built without dialogs grants when the app asks; it denies the rest, and never shows a window. A host with dialogs asks the user instead.",
+          "description": "The capture permissions a host built without dialogs grants when the app asks; it denies the rest, and never shows a window, on every platform including Linux. A host with dialogs keeps its platform's consent: it asks the user on Windows and macOS, and grants on Linux.",
           "type": "array",
           "uniqueItems": true,
           "items": { "enum": ["microphone", "camera"] }
