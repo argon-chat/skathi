@@ -227,6 +227,17 @@ host_fn!(fn set_progress_bar(g, args) {
     UNDEF
 });
 
+#[cfg(not(feature = "badge"))]
+host_fn!(fn set_progress_bar(g, _args) {
+    unsafe {
+        host::throw(
+            g,
+            "NotSupportedError",
+            "setProgressBar: this host was built without the taskbar progress bar (the \"badge\" feature)",
+        )
+    }
+});
+
 host_fn!(fn close(_g, _args) {
     web::close_window();
     UNDEF
@@ -551,8 +562,7 @@ host_fn!(fn js_refresh(_g, _args) {
 
 pub(super) fn install(rt: &JsRuntime) {
     let g = rt.raw();
-    #[cfg_attr(not(feature = "badge"), allow(unused_mut))]
-    let mut methods: Vec<(&str, u32, HostFn)> = [
+    let methods: Vec<(&str, u32, HostFn)> = [
         ("minimize", 0, minimize as HostFn),
         ("maximize", 0, maximize),
         ("unmaximize", 0, unmaximize),
@@ -572,12 +582,11 @@ pub(super) fn install(rt: &JsRuntime) {
         ("getContentBounds", 0, get_content_bounds),
         ("setContentBounds", 1, set_content_bounds),
         ("setTitleBarOverlay", 1, set_title_bar_overlay),
+        ("setProgressBar", 1, set_progress_bar),
     ]
     .into_iter()
     .chain(controls::METHODS)
     .collect();
-    #[cfg(feature = "badge")]
-    methods.push(("setProgressBar", 1, set_progress_bar));
     let accessors: Vec<(&str, HostFn, HostFn)> = [
         ("title", title_get as HostFn, title_set as HostFn),
         ("backdrop", backdrop_get, backdrop_set),

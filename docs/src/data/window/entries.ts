@@ -3642,7 +3642,7 @@ export function showPosition(video: HTMLVideoElement): void {
     ],
     limitations: [
       "Linux: a dock that does not read the Unity launcher entry (GNOME's own dash, for one) shows nothing.",
-      "Absent from a host built without the `badge` feature.",
+      "In a host built without the `badge` feature it throws a `NotSupportedError`.",
     ],
     related: ["start-dragging"],
     aliases: ["setProgressBar", "taskbar progress", "ITaskbarList3", "dock progress", "NSDockTile"],
