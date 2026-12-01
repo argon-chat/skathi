@@ -204,7 +204,7 @@ pub(super) unsafe fn on_launch(g: *mut c_void, p: &Json) {
         );
         define(g, ev, "paths", strings(g, &p["paths"]), 1);
         define(g, ev, "source", js_string(g, source), 1);
-        if source == "second-instance" {
+        if matches!(source, "second-instance" | "open-file") {
             sk_runtime::host::grant_user_activation(g);
         }
         events::dispatch(g, obj, ev);

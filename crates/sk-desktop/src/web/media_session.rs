@@ -541,6 +541,7 @@ pub(super) unsafe fn on_action(g: *mut c_void, payload: &serde_json::Value) {
         if let Some(t) = payload["seekTime"].as_f64() {
             define(g, details, "seekTime", enc_f64(t), 0);
         }
+        sk_runtime::host::grant_user_activation(g);
         if let Err(e) = call(g, handler, SESSION.with(|s| s.get()), &[details]) {
             let report = get(g, global(g), "reportError");
             let _ = call(g, report, UNDEF, &[e]);

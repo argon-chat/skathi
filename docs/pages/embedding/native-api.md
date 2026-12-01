@@ -161,7 +161,7 @@ dispatcher.post(move |cx| {
 });
 ```
 
-Grant it only for events a person caused. Skathi does the same for a tray icon's `onClick`, a tray item's `onSelect`, an `appHotkeys` press and a second instance's `launch` event.
+Grant it only for events a person caused. Skathi does the same for a tray icon's `onClick`, a tray item's `onSelect`, an `appHotkeys` press, a `launch` event from a second instance or an opened file, and a media session action.
 
 ### Batching per frame
 
