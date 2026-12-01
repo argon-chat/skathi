@@ -280,6 +280,19 @@
           "type": "array",
           "items": { "$ref": "#/definitions/usbRule" }
         },
+        "network": {
+          "description": "Where the sockets of skathi:network may connect. Without it TcpSocket.connect() rejects with EFORBIDDEN. This is not a network sandbox: fetch, WebSocket and EventSource are not limited by it. Reading the connection status with network needs no permission.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": { "^\\$": {} },
+          "properties": {
+            "tcp": {
+              "description": "The destinations TcpSocket.connect() may reach, each \"host:port\", checked before the name is resolved. The host is an IPv4 address (\"192.168.1.50\"), an IPv6 address in brackets (\"[fe80::1]\"), a subnet (\"10.20.0.0/16\", \"[fd00::/8]\"), a name (\"broker.example.com\", compared without case and without a trailing dot; other scripts in punycode), \"*.\" and a name for every name at any depth under it but not the name itself (\"*.plant.local\"), or \"*\" for any host. A name rule does not open IP addresses, nor an address rule names; where a name resolves to is not checked. The port is a number, a range (\"5000-5010\") or \"*\". An IPv4-mapped IPv6 address is matched as its IPv4 address, and the zone of a link-local address is ignored. sk check warns about a rule that opens any host (SK6014).",
+              "type": "array",
+              "items": { "type": "string", "minLength": 3 }
+            }
+          }
+        },
         "media": {
           "description": "The capture permissions a host built without dialogs grants when the app asks; it denies the rest, and never shows a window, on every platform including Linux. A host with dialogs keeps its platform's consent: it asks the user on Windows and macOS, and grants on Linux.",
           "type": "array",

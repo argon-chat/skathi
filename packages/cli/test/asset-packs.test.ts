@@ -96,6 +96,7 @@ test('"permissions.ffi" keeps the path of the platform and refuses one that leav
     serial: [],
     hid: [],
     usb: [],
+    network: { tcp: [] },
     media: [],
   });
   expect(on("macos")?.ffi).toEqual([{ name: "db", path: "$APP/lib/db" }]);
@@ -243,6 +244,16 @@ test('"permissions.usb" keeps rules by hex ids with interfaces and named protect
     [{ productId: "0001" }],
   ])
     expect(() => read(bad)).toThrow(ConfigError);
+});
+
+test('"permissions.network" keeps tcp rules as written, and refuses malformed ones and kinds not supported yet', () => {
+  const read = (network: unknown) => loadAppConfig(app("network", { permissions: { network } })).permissions?.network;
+  const tcp = ["192.168.1.50:502", "[fd00::/8]:1883", "*.plant.local:1883", "broker.example.com:8883", "*:*"];
+  expect(read({ tcp })).toEqual({ tcp });
+  for (const bad of [["127.1:502"], ["192.168.1.50"], ["10.0.0.1/24:80"], [{ linux: "10.0.0.1:80" }], "10.0.0.1:80"])
+    expect(() => read({ tcp: bad })).toThrow(ConfigError);
+  expect(() => read({ udp: ["10.0.0.1:9"] })).toThrow(ConfigError);
+  expect(() => read(["10.0.0.1:80"])).toThrow(ConfigError);
 });
 
 test('"intl" is "full" unless the config says "invariant", and nothing else is accepted', () => {

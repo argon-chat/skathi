@@ -15,6 +15,7 @@ mod fs;
 mod hid;
 mod image;
 pub(crate) mod memory;
+mod network;
 mod os;
 mod process;
 mod runtime;
@@ -64,7 +65,7 @@ pub(crate) fn carried() -> impl Iterator<Item = &'static str> {
         "gamepad" => cfg!(feature = "gamepad"),
         "gpu" => cfg!(feature = "webgpu"),
         "hid" => cfg!(feature = "hid"),
-        "network" => cfg!(feature = "network"),
+        "network" => cfg!(any(feature = "network", feature = "sockets")),
         "process" => cfg!(feature = "process"),
         "serial" => cfg!(feature = "serial"),
         "usb" => cfg!(feature = "usb"),
@@ -111,6 +112,7 @@ pub(crate) fn install(rt: &JsRuntime) {
         hid::install(g, std);
         image::install(g, std);
         memory::install(g, std);
+        network::install(g, std);
         process::install(g, std);
         serial::install(g, std);
         text::install(g, std);

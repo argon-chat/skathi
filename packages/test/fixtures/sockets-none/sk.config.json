@@ -1,0 +1,10 @@
+{
+  "name": "sk-test-sockets-none",
+  "version": "1.0.0",
+
+  "window": {
+    "title": "Skathi — TcpSocket without rules (fixture)",
+    "width": 420,
+    "height": 300
+  }
+}

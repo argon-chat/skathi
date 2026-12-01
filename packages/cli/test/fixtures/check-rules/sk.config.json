@@ -7,7 +7,8 @@
     "fs": { "read": ["C:/Data/Shared", "$HOME"], "write": [{ "windows": "C:/Data/Out" }] },
     "serial": ["*", { "windows": "COM3" }],
     "hid": [{ "vendorId": "1209", "usagePage": "ff00" }],
-    "usb": [{ "vendorId": "1209", "productId": "0001", "protectedInterfaces": ["dfu"] }, { "vendorId": "16c0" }]
+    "usb": [{ "vendorId": "1209", "productId": "0001", "protectedInterfaces": ["dfu"] }, { "vendorId": "16c0" }],
+    "network": { "tcp": ["192.168.1.50:502", "*.plant.local:1883", "*.com:443"] }
   },
   "check": {
     "allow": {

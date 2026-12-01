@@ -32,6 +32,8 @@
 //                                the USB HID devices skathi:hid may open, and with a usage page only those collections
 //   "permissions": { "usb": [{ "vendorId": "1209", "productId": "0001", "interfaces": [3] }] }
 //                                the USB devices skathi:usb may open; "protectedInterfaces" for the protected classes
+//   "permissions": { "network": { "tcp": ["192.168.1.50:502", "*.plant.local:1883"] } }
+//                                where TcpSocket of skathi:network may connect
 //   "windows": { exeName, icon, company, copyright, description, console, sign }
 //   "macos": { bundleId, exeName, icon, category, minimumSystemVersion, copyright,
 //              microphoneUsageDescription, cameraUsageDescription, sign }
@@ -41,6 +43,7 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { parseRule } from "../network-rules";
 import { currentPlatform, type Platform } from "./platform";
 import { numericVersion } from "./versioninfo";
 
@@ -580,8 +583,15 @@ export interface Permissions {
   hid: HidRule[];
   /** The USB devices skathi:usb may open. */
   usb: UsbRule[];
+  /** Where the sockets of skathi:network may connect. */
+  network: NetworkPermission;
   /** Granted without asking in a host built without dialogs; the rest are denied there. */
   media: MediaPermission[];
+}
+
+/** "host:port" rules by kind of socket. */
+export interface NetworkPermission {
+  tcp: string[];
 }
 
 export const MEDIA_PERMISSIONS = ["microphone", "camera"] as const;
@@ -649,8 +659,10 @@ export const PERMISSION_KEYS: ReadonlySet<string> = new Set([
   "serial",
   "hid",
   "usb",
+  "network",
   "media",
 ]);
+export const NETWORK_PERMISSION_KEYS: ReadonlySet<string> = new Set(["tcp"]);
 export const USB_RULE_KEYS: ReadonlySet<string> = new Set([
   "vendorId",
   "productId",
@@ -889,6 +901,33 @@ function readSerial(raw: unknown, platform: Platform): SerialRule[] {
   return out;
 }
 
+function readNetwork(raw: unknown): NetworkPermission {
+  const where = 'sk.config.json "permissions.network"';
+  if (raw === undefined) return { tcp: [] };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new ConfigError(`${where} must be { "tcp": ["host:port", …] }`);
+  }
+  const extra = Object.keys(raw).filter((key) => !NETWORK_PERMISSION_KEYS.has(key) && !key.startsWith("$"));
+  if (extra.length) {
+    throw new ConfigError(
+      `${where} has unknown key(s) ${extra.map((k) => JSON.stringify(k)).join(", ")} — known keys are ${[...NETWORK_PERMISSION_KEYS].join(", ")}`,
+    );
+  }
+  const tcp = (raw as Record<string, unknown>).tcp;
+  if (tcp === undefined) return { tcp: [] };
+  if (!Array.isArray(tcp)) throw new ConfigError(`${where}.tcp must be an array of "host:port" rules`);
+  return {
+    tcp: tcp.map((rule, i) => {
+      if (typeof rule !== "string" || !parseRule(rule)) {
+        throw new ConfigError(
+          `${where}.tcp[${i}] must be "host:port": an IP address ("192.168.1.50", "[fe80::1]"), a subnet ("10.20.0.0/16", "[fd00::/8]"), a name ("broker.example.com"), "*." and a name for every name under it, or "*"; a port, a range ("5000-5010") or "*"; not ${JSON.stringify(rule)}`,
+        );
+      }
+      return rule;
+    }),
+  };
+}
+
 /** Lookaround and backreferences: JS has them, the host's matcher does not. */
 const UNSUPPORTED_PATTERN = /\(\?<?[=!]|\\[1-9]|\\k</;
 
@@ -1084,6 +1123,7 @@ export function readPermissions(raw: unknown, platform: Platform): Permissions |
     serial: readSerial(p.serial, platform),
     hid: readHid(p.hid),
     usb: readUsb(p.usb),
+    network: readNetwork(p.network),
     media: readMedia(p.media),
   };
 }

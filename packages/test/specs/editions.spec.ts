@@ -32,8 +32,8 @@ test("the app runs on the edition its host reports", async () => {
 test.if(EDITION === "iot")(
   "the iot host leaves the desktop APIs out the way the web does, and stands in for its own",
   async () => {
-    for (const module of ["gpu", "gamepad", "network"]) expect(host.stdModules.has(module)).toBe(false);
-    for (const module of ["fs", "serial", "hid", "usb", "process", "ffi"])
+    for (const module of ["gpu", "gamepad"]) expect(host.stdModules.has(module)).toBe(false);
+    for (const module of ["fs", "serial", "hid", "usb", "process", "ffi", "network"])
       expect(host.stdModules.has(module)).toBe(true);
     for (const feature of ["webgpu", "tray", "notifications", "dialogs", "gamepad", "hotkeys", "webview", "x11"]) {
       expect(host.features.has(feature)).toBe(false);
@@ -54,7 +54,7 @@ test.if(EDITION === "iot")(
       readTexture: "NotSupportedError",
     });
     expect(p.gamepads).toBe(false);
-    expect(p.network).toBe("NotSupportedError");
+    expect(p.network).toBe("none");
   },
   T,
 );

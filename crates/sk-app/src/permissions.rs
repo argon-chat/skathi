@@ -6,6 +6,10 @@ use std::sync::OnceLock;
 
 use crate::json::{self, Json};
 
+mod network;
+#[cfg_attr(not(feature = "sockets"), allow(unused_imports))]
+pub(crate) use network::{AddressRule, Dest};
+
 #[derive(Default, Debug)]
 pub(crate) struct Permissions {
     /// A library's name in `dlopen()` and where it is.
@@ -30,6 +34,9 @@ pub(crate) struct Permissions {
     /// The USB devices `skathi:usb` may open.
     #[cfg_attr(not(feature = "usb"), allow(dead_code))]
     pub usb: Vec<UsbRule>,
+    /// Where `skathi:network` may connect over TCP; a malformed rule is left out.
+    #[cfg_attr(not(feature = "sockets"), allow(dead_code))]
+    pub tcp: Vec<AddressRule>,
     /// The capture permissions (`"microphone"`, `"camera"`) granted without asking, in a host without dialogs.
     #[cfg_attr(feature = "dialogs", allow(dead_code))]
     pub media: Vec<String>,
@@ -398,6 +405,13 @@ fn optional<T>(v: Option<&Json>, read: impl Fn(&Json) -> Option<T>) -> Option<Op
     }
 }
 
+pub(crate) fn address_rules(v: Option<&Json>) -> Vec<AddressRule> {
+    strings(v)
+        .iter()
+        .filter_map(|r| AddressRule::parse(r))
+        .collect()
+}
+
 /// The arguments a program of `"permissions.process"` may be started with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ProcessArgs {
@@ -496,6 +510,7 @@ impl Permissions {
                 .and_then(Json::as_arr)
                 .map(|list| list.iter().filter_map(usb_rule).collect())
                 .unwrap_or_default(),
+            tcp: address_rules(v.get("network").and_then(|n| n.get("tcp"))),
             media: strings(v.get("media")),
             app_dir,
         }
@@ -669,6 +684,21 @@ mod tests {
                         ProcessArg::Matches("^-".into())
                     ])
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn network_rules_come_from_tcp_and_a_malformed_one_is_left_out() {
+        let p = Permissions::parse(
+            r#"{"network":{"tcp":["10.0.0.1:502","127.1:80",7,"*.plant.local:1883"],"udp":["10.0.0.1:9"]}}"#,
+            PathBuf::new(),
+        );
+        assert_eq!(
+            p.tcp,
+            [
+                AddressRule::parse("10.0.0.1:502").unwrap(),
+                AddressRule::parse("*.plant.local:1883").unwrap()
             ]
         );
     }

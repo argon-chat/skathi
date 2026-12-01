@@ -206,6 +206,29 @@ describe("SK6xxx: permissions", () => {
     expect(lines(none, "src/usb.ts")).toEqual(["1:SK6001"]);
   });
 
+  test('socket classes of skathi:network need "permissions.network", literal destinations are checked, and the status object needs nothing', () => {
+    expect(lines(report(), "src/sockets.ts")).toEqual(["1:SK6014", "4:SK6013", "6:SK6013"]);
+    expect(lines(report(), "src/status.ts")).toEqual([]);
+    expect(lines(report(), "node_modules/socket-kit/index.js")).toEqual(["1:SK6005"]);
+    expect(only(report(), "SK6014")).toHaveLength(1);
+    const narrow = analyzeRules({
+      permissions: allowedOf({ network: { tcp: ["192.168.1.0/24:502", "*.plant.local:1883", "plant.local:1883"] } }),
+    });
+    expect(lines(narrow, "src/sockets.ts")).toEqual(["7:SK6013"]);
+    for (const wide of ["*:*", "0.0.0.0/0:502", "[::/0]:502"]) {
+      const flagged = analyzeRules({ permissions: allowedOf({ network: { tcp: ["192.168.1.50:502", wide] } }) });
+      expect(lines(flagged, "src/sockets.ts")).toContain("1:SK6014");
+    }
+    const malformed = analyzeRules({ permissions: allowedOf({ network: { tcp: ["127.1:502"] } }) });
+    expect(lines(malformed, "src/sockets.ts")).toEqual(["1:SK6001"]);
+    const none = analyzeRules({ permissions: undefined });
+    expect(lines(none, "src/sockets.ts")).toEqual(["1:SK6001"]);
+    expect(lines(none, "src/status.ts")).toEqual([]);
+    expect(lines(none, "src/lazy-sockets.ts")).toEqual(["1:SK6001"]);
+    expect(lines(report(), "src/lazy-sockets.ts")).toEqual([]);
+    expect(lines(report(), "node_modules/socket-kit/lazy.js")).toEqual(["1:SK6005"]);
+  });
+
   test("without permissions the import is the error, and check.allow cannot hide it", () => {
     const none = analyzeRules({ permissions: undefined, allow: new Map([["SK6001", ["src/**"]]]) });
     expect(lines(none, "src/native.ts")).toEqual(["1:SK6001"]);

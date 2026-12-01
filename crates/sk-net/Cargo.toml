@@ -1,0 +1,15 @@
+[package]
+name = "sk-net"
+description = "Client sockets for Skathi: TCP with system DNS, address racing, timeouts and half-close, on one tokio thread"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+tokio = { version = "1.47", default-features = false, features = ["rt", "net", "time", "sync", "macros", "io-util"] }
+socket2 = "0.6"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.189"

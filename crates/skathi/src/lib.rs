@@ -167,7 +167,9 @@ pub use sk_app::embed::{
 #[cfg(feature = "types")]
 pub use sk_app::embed::{specta, Type};
 pub use sk_app::embed::{Composition, Layer, LayerFrame, LayerHost, LayerPlacement};
-pub use sk_app::embed::{HidRule, ProcessArg, ProcessArgs, SerialUsb, UsbClass, UsbRule};
+pub use sk_app::embed::{
+    HidRule, NetworkRule, ProcessArg, ProcessArgs, SerialUsb, UsbClass, UsbRule,
+};
 pub use sk_app::embed::{MetalDevice, MetalEvent, MetalFrameSource, SurfaceDisplay, SurfaceFormat};
 #[cfg(feature = "hotkeys")]
 pub use sk_app::hotkeys;

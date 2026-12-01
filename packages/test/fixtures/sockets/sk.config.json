@@ -1,0 +1,14 @@
+{
+  "name": "sk-test-sockets",
+  "version": "1.0.0",
+
+  "permissions": {
+    "network": { "tcp": ["127.0.0.1:*"] }
+  },
+
+  "window": {
+    "title": "Skathi — TcpSocket (fixture)",
+    "width": 420,
+    "height": 300
+  }
+}

@@ -128,6 +128,7 @@ struct Config {
     serial: Vec<crate::permissions::SerialRule>,
     hid: Vec<HidRule>,
     usb: Vec<UsbRule>,
+    network: Vec<NetworkRule>,
     media: Vec<String>,
     backdrop: Option<String>,
     text_rendering: Option<TextRendering>,
@@ -310,6 +311,16 @@ pub(crate) fn permissions() -> crate::permissions::Permissions {
         serial: config.map(|c| c.serial.clone()).unwrap_or_default(),
         hid: config.map(|c| c.hid.clone()).unwrap_or_default(),
         usb: config.map(|c| c.usb.clone()).unwrap_or_default(),
+        tcp: config
+            .map(|c| {
+                c.network
+                    .iter()
+                    .filter_map(|NetworkRule::Tcp(rule)| {
+                        crate::permissions::AddressRule::parse(rule)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         media: config.map(|c| c.media.clone()).unwrap_or_default(),
         app_dir: std::env::current_exe()
             .ok()
@@ -449,6 +460,7 @@ pub struct Builder {
     serial: Vec<crate::permissions::SerialRule>,
     hid: Vec<HidRule>,
     usb: Vec<UsbRule>,
+    network: Vec<NetworkRule>,
     media: Vec<String>,
     edition: Option<String>,
     backdrop: Option<String>,
@@ -456,6 +468,30 @@ pub struct Builder {
     metal_frame_source: MetalFrameSource,
     text_rendering: Option<TextRendering>,
     open_urls: Option<OpenUrls>,
+}
+
+/// The check `TcpSocket.connect()` makes before it resolves a name: the app's `"permissions.network"`,
+/// or the [`Builder::allow_network`] rules. A native module passes it to `sk_net::connect`.
+#[cfg(feature = "sockets")]
+pub fn network_allow() -> sk_net::Allow {
+    use crate::permissions::Dest;
+    let rules = &crate::permissions::current().tcp;
+    Box::new(move |t: &sk_net::Target| {
+        let dest = match &t.host {
+            sk_net::Host::Ip(ip) => Dest::Ip(*ip),
+            sk_net::Host::Name(n) => Dest::Name(n),
+        };
+        rules.iter().any(|r| r.allows(dest, t.port))
+    })
+}
+
+/// A rule of [`Builder::allow_network`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NetworkRule {
+    /// `host:port` for `TcpSocket.connect()`: an IP address, a subnet (`10.20.0.0/16`, `[fd00::/8]`),
+    /// a name, `*.` and a name for every name under it, or `*`; a port, a range `5000-5010`, or `*`.
+    Tcp(String),
 }
 
 /// Which rasterizer draws text ([`Builder::text_rendering`]), as `"textRendering"` in sk.config.json.
@@ -517,6 +553,7 @@ impl Builder {
             serial: Vec::new(),
             hid: Vec::new(),
             usb: Vec::new(),
+            network: Vec::new(),
             media: Vec::new(),
             edition: None,
             backdrop: None,
@@ -824,6 +861,14 @@ impl Builder {
         self
     }
 
+    /// Lets the app's `skathi:network` connect where `rule` says: `NetworkRule::Tcp("192.168.1.50:502")`,
+    /// written as in `"permissions.network"` of sk.config.json. A malformed rule allows nothing.
+    /// The payload's list is not read.
+    pub fn allow_network(mut self, rule: NetworkRule) -> Self {
+        self.network.push(rule);
+        self
+    }
+
     /// Starts Skathi on a thread of its own and returns at once; events emitted before the app
     /// is ready wait for it. On macOS this returns `Error::MainThreadRequired`: use
     /// `Self::run_on_main_thread` instead.
@@ -1077,6 +1122,7 @@ impl Builder {
             serial: self.serial,
             hid: self.hid,
             usb: self.usb,
+            network: self.network,
             media: self.media,
             app_menu: self.app_menu,
             backdrop: self.backdrop,

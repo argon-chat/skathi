@@ -397,12 +397,12 @@ const CODES: CodeInfo[] = [
     code: "SK6001",
     severity: "error",
     title:
-      "`skathi:ffi`, `skathi:process`, `skathi:serial`, `skathi:hid` or `skathi:usb` is imported, but the app allows nothing for it",
+      "`skathi:ffi`, `skathi:process`, `skathi:serial`, `skathi:hid`, `skathi:usb` or a socket class of `skathi:network` is imported, but the app allows nothing for it",
     explanation:
-      'A library is loaded by a name from "permissions.ffi" in sk.config.json, a program is started by a name from "permissions.process", a serial port is opened when "permissions.serial" names it, a HID device when "permissions.hid" does, and a USB device when "permissions.usb" does. The list for the imported module is missing or empty, so every `dlopen()` or `Process.spawn()` in this file throws NotAllowedError, and every `serial.open()`, `hid.open()` or `usb.open()` rejects with EFORBIDDEN. `check.allow` cannot hide this error.',
+      'A library is loaded by a name from "permissions.ffi" in sk.config.json, a program is started by a name from "permissions.process", a serial port is opened when "permissions.serial" names it, a HID device when "permissions.hid" does, a USB device when "permissions.usb" does, and a TCP connection when a rule of "permissions.network.tcp" covers its host and port. The list for the imported module is missing or empty, so every `dlopen()` or `Process.spawn()` in this file throws NotAllowedError, and every `serial.open()`, `hid.open()`, `usb.open()` or `TcpSocket.connect()` rejects with EFORBIDDEN. Importing only `network`, the connection status, from `skathi:network` needs nothing and is not reported. `check.allow` cannot hide this error.',
     example:
       'import { dlopen } from "skathi:ffi";\n\nconst user32 = dlopen("user32", { GetSystemMetrics: { args: ["i32"], returns: "i32" } });',
-    fix: 'List what the app loads, starts or opens: "permissions": { "ffi": [{ "name": "user32", "path": "$SYSTEM/user32" }] }, "permissions": { "process": [{ "name": "ffmpeg", "path": "$APP/bin/ffmpeg", "args": true }] }, or "permissions": { "serial": ["/dev/serial/by-id/usb-FTDI_*", { "windows": "COM3" }] }, "permissions": { "hid": [{ "vendorId": "1209", "productId": "0001" }] }, or "permissions": { "usb": [{ "vendorId": "1209", "productId": "0001" }] }.',
+    fix: 'List what the app loads, starts or opens: "permissions": { "ffi": [{ "name": "user32", "path": "$SYSTEM/user32" }] }, "permissions": { "process": [{ "name": "ffmpeg", "path": "$APP/bin/ffmpeg", "args": true }] }, or "permissions": { "serial": ["/dev/serial/by-id/usb-FTDI_*", { "windows": "COM3" }] }, "permissions": { "hid": [{ "vendorId": "1209", "productId": "0001" }] }, "permissions": { "usb": [{ "vendorId": "1209", "productId": "0001" }] }, or "permissions": { "network": { "tcp": ["192.168.1.50:502"] } }.',
     firm: true,
   },
   {
@@ -438,11 +438,11 @@ const CODES: CodeInfo[] = [
     code: "SK6005",
     severity: "warning",
     title:
-      "a dependency imports `skathi:ffi`, `skathi:process`, `skathi:fs`, `skathi:serial`, `skathi:hid` or `skathi:usb`",
+      "a dependency imports `skathi:ffi`, `skathi:process`, `skathi:fs`, `skathi:serial`, `skathi:hid`, `skathi:usb` or a socket class of `skathi:network`",
     explanation:
-      "Code in node_modules loads native libraries and calls them inside the app's process, starts programs, reads and writes files, or opens serial ports, HID or USB devices, with the permissions the app's sk.config.json gives. It can use any entry in the list, not only the one the package is for, and with `skathi:fs` the app's own folders too.",
+      "Code in node_modules loads native libraries and calls them inside the app's process, starts programs, reads and writes files, opens serial ports, HID or USB devices, or connects to hosts on the network, with the permissions the app's sk.config.json gives. It can use any entry in the list, not only the one the package is for, and with `skathi:fs` the app's own folders too.",
     example: 'node_modules/some-codec/index.js: import { dlopen } from "skathi:ffi";',
-    fix: "Read what the package loads, calls, starts, touches on disk or sends to a port or device; allow SK6005 for the package once you trust it.",
+    fix: "Read what the package loads, calls, starts, touches on disk, sends to a port or device, or connects to; allow SK6005 for the package once you trust it.",
   },
   {
     code: "SK6008",
@@ -490,6 +490,25 @@ const CODES: CodeInfo[] = [
     example:
       '"permissions": { "usb": [{ "vendorId": "1209", "productId": "0001", "protectedInterfaces": ["mass-storage"] }] }',
     fix: 'Use the module meant for the class where there is one ("skathi:serial" for cdc, "skathi:hid" for hid, "skathi:fs" for a mounted disk), or drop the class from "protectedInterfaces". Allow SK6012 once the app needs the raw interface, as a firmware updater needs dfu.',
+  },
+  {
+    code: "SK6013",
+    severity: "warning",
+    title: 'a literal address given to `TcpSocket.connect()` is not covered by "permissions.network"',
+    explanation:
+      'The `host` and `port` of the options are literals (or values whose types are unions of literals), and no rule of "permissions.network.tcp" covers them, so the call rejects with EFORBIDDEN. It is a warning, not an error: a program the app is embedded in gives its own rules with `Builder::allow_network`, which the check cannot see. A name and an address are different destinations: a rule for "plc.local" does not cover the address it resolves to, nor the other way round.',
+    example:
+      'await TcpSocket.connect({ host: "192.168.1.60", port: 502 }); // "permissions.network.tcp" lists "192.168.1.50:502"',
+    fix: 'Add the destination, or a subnet or a name pattern that covers it, to "permissions.network.tcp": "192.168.1.0/24:502", "*.plant.local:1883".',
+  },
+  {
+    code: "SK6014",
+    severity: "warning",
+    title: 'a "permissions.network" rule lets the app connect to any host',
+    explanation:
+      'A rule whose host is "*", "0.0.0.0/0" or "[::/0]", or "*." over a single label ("*.com", "*.local"), lets the app\'s code, and every package in it, connect to hosts on the internet and on the local network alike: other machines\' services, routers, printers. The rules are not a sandbox for fetch or WebSocket, which no rule limits, but they are what keeps a socket from reaching where the app was never meant to. The warning is reported where a socket class of `skathi:network` is imported. A suffix of two labels or more, such as "*.co.uk", is not reported, though it may be as wide.',
+    example: '"permissions": { "network": { "tcp": ["*:443"] } }',
+    fix: 'Name the hosts or subnets the app talks to: "broker.example.com:8883", "192.168.1.0/24:502", "*.plant.local:1883". Allow SK6014 once any host is what you mean, as in a terminal app that lets the user type an address.',
   },
   {
     code: "SK7001",

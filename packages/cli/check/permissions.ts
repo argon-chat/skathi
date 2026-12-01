@@ -1,4 +1,5 @@
 import type ts from "typescript";
+import { allows, opensAnyHost, parseDest, parseRule, type AddressRule } from "../network-rules";
 import { rangeOf, type Finding } from "./finding";
 import type { TypeScript, Unit } from "./program";
 
@@ -24,6 +25,8 @@ export interface Allowed {
   hid: readonly unknown[];
   /** "permissions.usb" rules. */
   usb: readonly unknown[];
+  /** "permissions.network.tcp" rules as written. */
+  tcp: readonly string[];
 }
 
 const FFI = "skathi:ffi";
@@ -32,6 +35,9 @@ const FS = "skathi:fs";
 const SERIAL = "skathi:serial";
 const HID = "skathi:hid";
 const USB = "skathi:usb";
+const NETWORK = "skathi:network";
+/** The exports of `skathi:network` that open sockets; `network` itself needs no permission. */
+const SOCKET_CLASSES: ReadonlySet<string> = new Set(["TcpSocket"]);
 
 /** What a protected class of USB interfaces gives the app that claims one. */
 const PROTECTED_GIVES: Readonly<Record<string, string>> = {
@@ -166,6 +172,7 @@ export function allowedOf(raw: unknown): Allowed {
     if (typeof e.name === "string" && (e.args === true || onPath(e.path))) processWide.push(e.name);
   }
   const fs = p.fs && typeof p.fs === "object" ? (p.fs as Record<string, unknown>) : {};
+  const network = p.network && typeof p.network === "object" ? (p.network as Record<string, unknown>) : {};
   return {
     ffi: names(p.ffi),
     ffiAddress: p.ffiAddress === true,
@@ -176,11 +183,12 @@ export function allowedOf(raw: unknown): Allowed {
     serial: serialRules(p.serial),
     hid: Array.isArray(p.hid) ? (p.hid as unknown[]) : [],
     usb: Array.isArray(p.usb) ? (p.usb as unknown[]) : [],
+    tcp: Array.isArray(network.tcp) ? network.tcp.filter((r): r is string => typeof r === "string") : [],
   };
 }
 
 interface Module {
-  name: typeof FFI | typeof PROCESS | typeof FS | typeof SERIAL | typeof HID | typeof USB;
+  name: typeof FFI | typeof PROCESS | typeof FS | typeof SERIAL | typeof HID | typeof USB | typeof NETWORK;
   imports: ts.Expression[];
   /** Local names of the export whose calls take the checked name. */
   bindings: Set<ts.Node>;
@@ -197,6 +205,8 @@ export class PermissionRules {
   private hidVendorReported = false;
   /** SK6011 and SK6012 for "permissions.usb", at the first import of `skathi:usb`. */
   private usbRulesReported = false;
+  /** SK6014, at the first import of a socket class. */
+  private anyHostReported = false;
 
   constructor(
     private readonly typescript: TypeScript,
@@ -217,7 +227,7 @@ export class PermissionRules {
       });
 
     const modules = new Map<string, Module>(
-      [FFI, PROCESS, FS, SERIAL, HID, USB].map((name) => [
+      [FFI, PROCESS, FS, SERIAL, HID, USB, NETWORK].map((name) => [
         name,
         { name, imports: [], bindings: new Set(), namespaces: new Set(), calls: [] } as Module,
       ]),
@@ -227,14 +237,25 @@ export class PermissionRules {
       if (!t.isImportDeclaration(statement) || !t.isStringLiteral(statement.moduleSpecifier)) continue;
       const m = modules.get(statement.moduleSpecifier.text);
       if (!m || statement.importClause?.isTypeOnly) continue;
-      m.imports.push(statement.moduleSpecifier);
       const named = statement.importClause?.namedBindings;
+      if (m.name === NETWORK) {
+        if (named && t.isNamespaceImport(named)) m.namespaces.add(named);
+        else if (named)
+          for (const element of named.elements)
+            if (!element.isTypeOnly && SOCKET_CLASSES.has((element.propertyName ?? element.name).text)) {
+              m.bindings.add(element);
+              if (!m.imports.length) m.imports.push(statement.moduleSpecifier);
+            }
+        continue;
+      }
+      m.imports.push(statement.moduleSpecifier);
       if (named && t.isNamespaceImport(named)) m.namespaces.add(named);
       else if (named)
         for (const element of named.elements)
           if (!element.isTypeOnly && (element.propertyName ?? element.name).text === exported(m))
             m.bindings.add(element);
     }
+    const network = modules.get(NETWORK)!;
     const visit = (node: ts.Node): void => {
       if (t.isCallExpression(node)) {
         const spec = node.arguments[0];
@@ -247,7 +268,15 @@ export class PermissionRules {
           if (this.isDlopen(node.expression, ffi)) ffi.calls.push(node);
           else if (this.isSpawn(node.expression, process)) process.calls.push(node);
           else if (this.isFsCall(node.expression, fs)) fs.calls.push(node);
+          else if (this.isConnect(node.expression, network)) network.calls.push(node);
         }
+      } else if (
+        t.isPropertyAccessExpression(node) &&
+        SOCKET_CLASSES.has(node.name.text) &&
+        !network.imports.length &&
+        this.declared(node.expression, network.namespaces)
+      ) {
+        network.imports.push(node);
       }
       t.forEachChild(node, visit);
     };
@@ -401,6 +430,43 @@ export class PermissionRules {
       }
     }
 
+    const networkFirst = network.imports[0];
+    if (networkFirst) {
+      if (unit.owner)
+        report(
+          "SK6005",
+          `the package \`${unit.owner.name}\` imports a socket class of \`${NETWORK}\`: it connects with this app's permissions`,
+          networkFirst,
+        );
+      const rules = this.allowed.tcp.flatMap((rule) => {
+        const parsed = parseRule(rule);
+        return parsed ? [{ rule, parsed }] : [];
+      });
+      if (!rules.length) {
+        report(
+          "SK6001",
+          `a socket class of \`${NETWORK}\` is imported, but sk.config.json has no "permissions.network": every TcpSocket.connect() rejects`,
+          networkFirst,
+        );
+      } else {
+        if (!this.anyHostReported) {
+          this.anyHostReported = true;
+          for (const { rule, parsed } of rules)
+            if (opensAnyHost(parsed))
+              report(
+                "SK6014",
+                `"permissions.network" rule ${JSON.stringify(rule)} lets the app connect to ${parsed.host.kind === "under" ? `any host under ".${parsed.host.name}"` : "any host"}`,
+                networkFirst,
+              );
+        }
+        this.destinations(
+          network.calls,
+          rules.map((r) => r.parsed),
+          report,
+        );
+      }
+    }
+
     const process = modules.get(PROCESS)!;
     const processFirst = process.imports[0];
     if (processFirst) {
@@ -487,6 +553,76 @@ export class PermissionRules {
         }
       }
     }
+  }
+
+  /** Literal `host` and `port` given to `TcpSocket.connect({ … })`, against the rules. */
+  private destinations(
+    calls: ts.CallExpression[],
+    rules: AddressRule[],
+    report: (code: string, message: string, node: ts.Node, help?: string) => void,
+  ): void {
+    const t = this.typescript;
+    for (const call of calls) {
+      const bag = call.arguments[0];
+      if (!bag || !t.isObjectLiteralExpression(bag)) continue;
+      const member = (name: string) =>
+        bag.properties.find(
+          (p): p is ts.PropertyAssignment =>
+            t.isPropertyAssignment(p) && (t.isIdentifier(p.name) || t.isStringLiteral(p.name)) && p.name.text === name,
+        )?.initializer;
+      const host = member("host");
+      const port = member("port");
+      if (!host || !port) continue;
+      const hosts = this.literals(host);
+      const ports = this.numbers(port);
+      if (!hosts || !ports) continue;
+      for (const h of hosts) {
+        const dest = parseDest(h);
+        if (!dest) continue;
+        for (const p of ports) {
+          if (rules.some((r) => allows(r, dest, p))) continue;
+          const written = "ip" in dest && dest.ip.v6 ? `[${h.replace(/^\[|\]$/g, "").replace(/%.*$/, "")}]` : h;
+          report(
+            "SK6013",
+            `\`TcpSocket.connect({ host: ${JSON.stringify(h)}, port: ${p} })\`: no rule of "permissions.network.tcp" covers it, so the call rejects with EFORBIDDEN unless the program the app is embedded in allows it`,
+            host,
+            `Add "${written}:${p}", or a subnet or a name pattern that covers it, to "permissions.network.tcp".`,
+          );
+        }
+      }
+    }
+  }
+
+  /** `TcpSocket.connect(…)`, also as `ns.TcpSocket.connect(…)`. */
+  private isConnect(callee: ts.Expression, m: Module): boolean {
+    const t = this.typescript;
+    if (!t.isPropertyAccessExpression(callee) || callee.name.text !== "connect") return false;
+    const target = callee.expression;
+    if (t.isIdentifier(target)) return this.declared(target, m.bindings);
+    return (
+      t.isPropertyAccessExpression(target) &&
+      SOCKET_CLASSES.has(target.name.text) &&
+      this.declared(target.expression, m.namespaces)
+    );
+  }
+
+  /** The numbers the expression can be, when the types say exactly which. */
+  private numbers(node: ts.Expression): number[] | null {
+    const t = this.typescript;
+    if (t.isNumericLiteral(node)) return [Number(node.text)];
+    let type: ts.Type;
+    try {
+      type = this.checker.getTypeAtLocation(node);
+    } catch {
+      return null;
+    }
+    const parts = type.isUnion() ? type.types : [type];
+    const values: number[] = [];
+    for (const part of parts) {
+      if (!part.isNumberLiteral()) return null;
+      values.push(part.value);
+    }
+    return values.length ? values : null;
   }
 
   /** `fs.readText(…)` and the rest, also as `ns.fs.readText(…)`. */
