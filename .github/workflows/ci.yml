@@ -198,8 +198,8 @@ jobs:
         name: The iot host leaves the desktop services' dependencies out
         shell: bash
         run: |
-          left=$(cargo tree --locked -p sk-iot-host --target ${{ matrix.target }} -e normal |
-            grep -E '\b(ashpd|oo7|accesskit_unix|notify-rust|x11rb) v' || true)
+          tree=$(cargo tree --locked -p sk-iot-host --target ${{ matrix.target }} -e normal)
+          left=$(grep -E '\b(ashpd|oo7|accesskit_unix|notify-rust|x11rb) v' <<<"$tree" || true)
           if [ -n "$left" ]; then
             echo "::error::a desktop service dependency is still in the iot host; gate it behind its sk-app feature:"
             echo "$left"

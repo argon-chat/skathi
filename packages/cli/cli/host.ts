@@ -499,6 +499,9 @@ function cargo(): string {
 
 /** The cargo command line for `variant` of `edition`, plus `extra` features (`native-inspector` for a release host). */
 export function hostCargoArgs(variant: Variant, extra: string[] = [], edition: Edition = DESKTOP): string[] {
+  if (edition !== DESKTOP && variant.startsWith("aot-nojit")) {
+    throw new HostError(`the ${edition} host has no ${variant} variant: build standard, no-devtools or dev instead`);
+  }
   const args = variant === DEV_HOST ? [] : cargoFeatureArgs(variant);
   const at = args.indexOf("--features");
   if (extra.length) {
