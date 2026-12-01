@@ -1803,7 +1803,10 @@ declare global {
   }
   interface FilePickerOptions {
     id?: string;
-    startIn?: WellKnownDirectory | FileSystemHandle;
+    /** A Skathi extension besides the web values: an absolute path, of a folder or of a file in it. */
+    startIn?: WellKnownDirectory | FileSystemHandle | (string & {});
+    /** A Skathi extension: the dialog's title. Browsers ignore it. */
+    title?: string;
     types?: FilePickerAcceptType[];
     excludeAcceptAllOption?: boolean;
   }
@@ -1815,7 +1818,10 @@ declare global {
   }
   interface DirectoryPickerOptions {
     id?: string;
-    startIn?: WellKnownDirectory | FileSystemHandle;
+    /** A Skathi extension besides the web values: an absolute path, of a folder or of a file in it. */
+    startIn?: WellKnownDirectory | FileSystemHandle | (string & {});
+    /** A Skathi extension: the dialog's title. Browsers ignore it. */
+    title?: string;
     mode?: "read" | "readwrite";
   }
   function showOpenFilePicker(options?: OpenFilePickerOptions): Promise<FileSystemFileHandle[]>;

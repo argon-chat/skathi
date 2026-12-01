@@ -957,7 +957,10 @@ const storage = section("Storage and files", [
     OK,
     "Opens files and folders on the user's disk through pickers, and reads and writes them through handles.",
     {
-      notes: ["Restored handles are granted on a user activation without a prompt."],
+      notes: [
+        "Restored handles are granted on a user activation without a prompt.",
+        "Two Skathi extensions to the picker options: `startIn` also takes an absolute path (a folder, or a file to start in its folder), and `title` sets the dialog's title (`IFileDialog::SetTitle` on Windows, the panel's title and message on macOS, the portal's title on Linux). Browsers ignore `title` and reject a path in `startIn` with a `TypeError` before using the gesture, so retrying without it in the `catch` still opens the picker.",
+      ],
       related: ["structured-clone", "input-type-file", "navigator-user-activation"],
       aliases: [
         "showOpenFilePicker",

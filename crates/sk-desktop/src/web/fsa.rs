@@ -774,11 +774,21 @@ unsafe fn validate(
                 req.insert("startIn".into(), json!({ "h": h.id }));
             } else {
                 let s = host::string_arg(g, start).unwrap_or_default();
-                if !WELL_KNOWN.contains(&s.as_str()) {
+                if WELL_KNOWN.contains(&s.as_str()) {
+                    req.insert("startIn".into(), s.into());
+                } else if std::path::Path::new(&s).is_absolute() {
+                    req.insert("startIn".into(), json!({ "path": s }));
+                } else {
                     return Err(fail(format!("The provided value '{s}' is not a valid enum value of type WellKnownDirectory.")));
                 }
-                req.insert("startIn".into(), s.into());
             }
+        }
+        let title = member(g, o, "title");
+        if title != UNDEF {
+            req.insert(
+                "title".into(),
+                host::string_arg(g, title).unwrap_or_default().into(),
+            );
         }
         let exclude = host::truthy(g, member(g, o, "excludeAcceptAllOption"));
         let types_v = member(g, o, "types");
@@ -1382,6 +1392,15 @@ mod tests {
             out,
             "TypeError|TypeError|TypeError|TypeError|TypeError|TypeError|TypeError|TypeError|SecurityError|function|function|TypeError"
         );
+        let root = std::env::temp_dir();
+        let out = super::super::testing::run(&format!(
+            "const r = []; \
+             for (const startIn of [{root:?}, 'attic/films', './films']) {{ \
+               try {{ await showOpenFilePicker({{ startIn, title: 'Choose a subtitle file' }}); r.push('ok'); }} catch (e) {{ r.push(e.name); }} \
+             }} \
+             return r.join('|');"
+        ));
+        assert_eq!(out, "SecurityError|TypeError|TypeError");
     }
 
     #[test]

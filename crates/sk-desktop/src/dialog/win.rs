@@ -338,6 +338,9 @@ unsafe fn show(n: &Native, owner: isize) -> Result<Option<Vec<PathBuf>>, Fail> {
     if let Some(name) = &n.suggested_name {
         let _ = unsafe { dialog.SetFileName(&HSTRING::from(name.as_str())) };
     }
+    if let Some(title) = &n.title {
+        let _ = unsafe { dialog.SetTitle(&HSTRING::from(title.as_str())) };
+    }
     if let Some(ext) = &n.default_ext {
         let _ = unsafe { dialog.SetDefaultExtension(&HSTRING::from(ext.as_str())) };
     }

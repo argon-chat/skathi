@@ -121,6 +121,7 @@ mod tests {
             force_start: false,
             suggested_name: None,
             default_ext: None,
+            title: None,
         }
     }
 

@@ -29,6 +29,7 @@ pub(super) fn pick(
             Kind::Save => {
                 SelectedFiles::save_file()
                     .modal(true)
+                    .title(n.title.as_deref())
                     .current_name(n.suggested_name.as_deref())
                     .filters(filters)
                     .current_folder::<&Path>(folder.as_deref())?
@@ -38,6 +39,7 @@ pub(super) fn pick(
             Kind::Open | Kind::Folder => {
                 SelectedFiles::open_file()
                     .modal(true)
+                    .title(n.title.as_deref())
                     .multiple(n.kind == Kind::Open && n.multiple)
                     .directory(n.kind == Kind::Folder)
                     .filters(filters)
