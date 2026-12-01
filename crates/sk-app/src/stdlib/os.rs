@@ -60,6 +60,19 @@ fn directory(path: &str) -> String {
 }
 
 #[cfg(target_os = "linux")]
+const DEFAULT_DOUBLE_CLICK_MS: f64 = 400.0;
+
+/// `gsettings get` prints an int as `400` or `int32 400`.
+#[cfg(target_os = "linux")]
+fn gsettings_int(text: &str) -> Option<u32> {
+    text.split_whitespace()
+        .last()?
+        .parse()
+        .ok()
+        .filter(|&ms| ms > 0)
+}
+
+#[cfg(target_os = "linux")]
 fn parse_os_release(text: &str) -> Option<Distro> {
     let field = |key: &str| {
         text.lines()
@@ -122,6 +135,15 @@ mod platform {
 
     pub(super) fn distro() -> Option<Distro> {
         None
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetDoubleClickTime() -> u32;
+    }
+
+    pub(super) fn double_click_ms() -> f64 {
+        f64::from(unsafe { GetDoubleClickTime() })
     }
 
     pub(super) fn hostname() -> String {
@@ -203,6 +225,12 @@ mod platform {
         None
     }
 
+    pub(super) fn double_click_ms() -> f64 {
+        // SAFETY: a class property of NSEvent, the user's setting in seconds.
+        let seconds: f64 = unsafe { objc2::msg_send![objc2::class!(NSEvent), doubleClickInterval] };
+        (seconds * 1000.0).round()
+    }
+
     pub(super) fn hostname() -> String {
         super::posix_hostname()
     }
@@ -248,6 +276,21 @@ mod platform {
     pub(super) fn hostname() -> String {
         super::posix_hostname()
     }
+
+    /// GNOME's setting, which GTK follows; read once, since it means starting `gsettings`.
+    pub(super) fn double_click_ms() -> f64 {
+        static MS: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+        *MS.get_or_init(|| {
+            std::process::Command::new("gsettings")
+                .args(["get", "org.gnome.desktop.peripherals.mouse", "double-click"])
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .and_then(|out| super::gsettings_int(&String::from_utf8_lossy(&out.stdout)))
+                .map_or(super::DEFAULT_DOUBLE_CLICK_MS, f64::from)
+        })
+    }
 }
 
 host_fn!(fn platform_name(g, _args) { unsafe { js_string(g, PLATFORM) } });
@@ -257,6 +300,8 @@ host_fn!(fn release(g, _args) { unsafe { js_string(g, &info().release) } });
 host_fn!(fn hostname(g, _args) { unsafe { js_string(g, &info().hostname) } });
 host_fn!(fn homedir(g, _args) { unsafe { js_string(g, &info().homedir) } });
 host_fn!(fn tmpdir(g, _args) { unsafe { js_string(g, &info().tmpdir) } });
+// Read on every access: the user can change it while the app runs.
+host_fn!(fn double_click_interval(_g, _args) { enc_f64(platform::double_click_ms()) });
 
 host_fn!(fn distro(g, _args) {
     let Some(distro) = &info().distro else { return NULL };
@@ -288,6 +333,7 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64) {
                     ("hostname", hostname),
                     ("homedir", homedir),
                     ("tmpdir", tmpdir),
+                    ("doubleClickInterval", double_click_interval),
                 ],
                 accessors: &[],
             },
@@ -308,6 +354,33 @@ mod tests {
         assert_eq!(super::directory("/tmp/"), "/tmp");
         assert_eq!(super::directory("/"), "/");
         assert_eq!(super::directory("C:\\"), "C:\\");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_gsettings_int_is_read_with_or_without_its_type() {
+        assert_eq!(
+            super::gsettings_int(
+                "int32 250
+"
+            ),
+            Some(250)
+        );
+        assert_eq!(
+            super::gsettings_int(
+                "900
+"
+            ),
+            Some(900)
+        );
+        assert_eq!(
+            super::gsettings_int(
+                "No such key
+"
+            ),
+            None
+        );
+        assert_eq!(super::gsettings_int(""), None);
     }
 
     #[cfg(target_os = "linux")]

@@ -101,7 +101,7 @@ subscriptions while a tool, panel, or game mode is inactive.
 | `doubleClick` | Two completed activations of the same alternative within `doubleClickMs`. The pair consumes both single clicks. Local mouse clicks must use the same target and stay within four CSS pixels on each axis. |
 | `hold`        | Once after `holdMs` with the chord still held. A recognized hold consumes the click.                                                                                                                      |
 
-Both timing windows default to 500 ms. Keyboard shortcuts support the same gestures as mouse buttons.
+`holdMs` defaults to 500 ms and `doubleClickMs` to the system's double-click time ([`os.doubleClickInterval`](/std/os/)). Keyboard shortcuts support the same gestures as mouse buttons.
 A wheel step completes immediately. For a sequence, the gesture begins when its last chord matches.
 Overlapping alternatives keep the command down until the last active alternative is released.
 The handler receives the map, the event type, the zero-based `alternative` index, and the originating
