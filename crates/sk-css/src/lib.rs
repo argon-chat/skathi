@@ -4871,6 +4871,49 @@ mod tests {
     }
 
     #[test]
+    fn a_later_font_overrides_a_css_wide_family_in_the_same_rule() {
+        let button = Node {
+            tag: "button",
+            class: "",
+            attrs: &[],
+        };
+        let text = |css: &str| {
+            Engine::compile(css)
+                .compute(button, None, &Env::default())
+                .base
+                .text
+                .clone()
+        };
+        for (css, same_as) in [
+            (
+                "button { font-family: inherit; font: 15px Rubik }",
+                "button { font: 15px Rubik }",
+            ),
+            (
+                "button { font: inherit; font: 15px Rubik }",
+                "button { font: 15px Rubik }",
+            ),
+            (
+                "button { font-family: unset; font-family: Rubik }",
+                "button { font-family: Rubik }",
+            ),
+        ] {
+            let (t, want) = (text(css), text(same_as));
+            assert!(want.font_family.is_some());
+            assert_eq!(t.font_family, want.font_family, "{css}");
+            assert_eq!(t.font_size, want.font_size, "{css}");
+        }
+        let t = text("button { font: inherit; font-family: Rubik }");
+        assert_eq!(
+            t.font_family,
+            text("button { font-family: Rubik }").font_family
+        );
+        assert_eq!(t.font_size, None);
+        let t = text("button { font: 15px Rubik; font-family: inherit }");
+        assert_eq!(t.font_family, None);
+    }
+
+    #[test]
     fn focus_visible_is_its_own_rung() {
         let s = states_of(".box:focus-visible { opacity: 0.7 }");
         assert_eq!(s.focus_visible.as_ref().and_then(|f| f.opacity), Some(0.7));

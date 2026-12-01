@@ -1197,6 +1197,37 @@ fn css_wide_family(families: &[CssFontFamily]) -> Option<&'static str> {
     })
 }
 
+/// Dynamic declarations apply after the literal ones, so a keyword reset of the family that a
+/// later literal `font` or `font-family` overrides is dropped here.
+fn overridden_font_keywords(dynamic: &mut Decls, shorthand: bool) {
+    let wide = |v: &str| {
+        matches!(
+            v.to_ascii_lowercase().as_str(),
+            "inherit" | "initial" | "unset" | "revert" | "revert-layer"
+        )
+    };
+    let mut kept = Vec::with_capacity(dynamic.len());
+    for (name, value) in dynamic.drain(..) {
+        match name.as_str() {
+            "font-family" if wide(&value) => {}
+            "font" if wide(&value) && shorthand => {}
+            "font" if wide(&value) => {
+                for longhand in [
+                    "font-size",
+                    "font-weight",
+                    "font-style",
+                    "font-stretch",
+                    "line-height",
+                ] {
+                    kept.push((longhand.to_string(), value.clone()));
+                }
+            }
+            _ => kept.push((name, value)),
+        }
+    }
+    *dynamic = kept;
+}
+
 pub(crate) fn convert_block(block: &DeclarationBlock) -> Converted {
     let mut diagnostics: Vec<String> = Vec::new();
     let diagnostics = &mut diagnostics;
@@ -1236,6 +1267,11 @@ pub(crate) fn convert_block(block: &DeclarationBlock) -> Converted {
                                 id.name()
                             ),
                         );
+                    }
+                    match p {
+                        Property::Font(_) => overridden_font_keywords(&mut dynamic, true),
+                        Property::FontFamily(_) => overridden_font_keywords(&mut dynamic, false),
+                        _ => {}
                     }
                     apply_static(p, &mut r, &mut extras, &mut font, diagnostics);
                     styled = true;

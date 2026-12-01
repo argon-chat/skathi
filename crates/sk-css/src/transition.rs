@@ -525,10 +525,8 @@ impl Collector {
 
     fn take_literal(&mut self, p: &Property, diagnostics: &mut Vec<String>) -> bool {
         let id = p.property_id();
-        if let Some(keyword) = css_wide_keyword(p) {
-            if matches!(keyword.as_str(), "initial" | "unset") {
-                self.reset_to_initial(&id);
-            }
+        if is_css_wide_keyword(p) {
+            self.reset_to_initial(&id);
             return true;
         }
         if matches!(id, PropertyId::Transition(_)) {
@@ -686,13 +684,15 @@ impl Collector {
 }
 
 /// `transition-property` reads any ident as a property name, so the keywords can arrive typed.
-fn css_wide_keyword(p: &Property) -> Option<String> {
-    let value = crate::mapper::value_text(p)?.to_ascii_lowercase();
-    matches!(
-        value.as_str(),
-        "inherit" | "initial" | "unset" | "revert" | "revert-layer"
-    )
-    .then_some(value)
+/// The cascade does not hand a parent's transitions down, so `inherit` and `revert` act as
+/// `initial`, which is also what `unset` means for these properties.
+fn is_css_wide_keyword(p: &Property) -> bool {
+    crate::mapper::value_text(p).is_some_and(|value| {
+        matches!(
+            value.to_ascii_lowercase().as_str(),
+            "inherit" | "initial" | "unset" | "revert" | "revert-layer"
+        )
+    })
 }
 
 pub(crate) fn is_transition_id(id: &PropertyId) -> bool {
@@ -1065,7 +1065,7 @@ mod tests {
         let props = |body: &str| -> Vec<TransitionProperty> {
             specs(body).into_iter().map(|s| s.property).collect()
         };
-        for keyword in ["initial", "unset"] {
+        for keyword in ["initial", "unset", "inherit", "revert"] {
             assert_eq!(
                 props(&format!(
                     "transition-property: opacity; transition-duration: 1s; \
@@ -1074,14 +1074,10 @@ mod tests {
                 vec![TransitionProperty::All]
             );
         }
-        assert_eq!(
-            props("transition: opacity 1s; transition-property: inherit"),
-            vec![TransitionProperty::Opacity]
-        );
-        assert_eq!(
-            props("transition: opacity 1s; transition: inherit"),
-            vec![TransitionProperty::Opacity]
-        );
+        let reset = specs("transition: opacity 1s; transition: inherit");
+        assert_eq!(reset.len(), 1);
+        assert_eq!(reset[0].property, TransitionProperty::All);
+        assert_eq!(reset[0].duration, Duration::ZERO);
     }
 
     #[test]
