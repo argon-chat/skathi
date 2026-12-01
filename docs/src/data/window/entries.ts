@@ -1544,9 +1544,69 @@ appWindow.setContentBounds({ width, height });`,
       },
     ],
     edgeCases: ["`screen` never fires `change`."],
-    workaround:
-      'There is no list of displays. For a window on another monitor, use `<SkWindow cover="monitor" :monitor>` on Windows.',
-    related: ["screen-orientation", "set-bounds", "sk-window-monitor"],
+    related: ["get-screen-details", "screen-orientation", "set-bounds", "sk-window-monitor"],
+  },
+  {
+    slug: "get-screen-details",
+    name: "window.getScreenDetails()",
+    kind: "method",
+    summary:
+      "Lists every display with its position, size, work area, pixel ratio and name, and says which one holds the main window.",
+    platforms: all(OK),
+    since: "Unreleased",
+    mdn: `${MDN}API/Window/getScreenDetails`,
+    syntax: `window.getScreenDetails(): Promise<ScreenDetails>
+
+interface ScreenDetails extends EventTarget {
+  readonly screens: readonly ScreenDetailed[];
+  readonly currentScreen: ScreenDetailed;
+  onscreenschange; oncurrentscreenchange;
+}
+interface ScreenDetailed extends Screen {
+  readonly left, top, width, height: number;
+  readonly availLeft, availTop, availWidth, availHeight: number;
+  readonly devicePixelRatio: number;
+  readonly label: string;
+  readonly isPrimary: boolean;
+  readonly isInternal: boolean;
+  onchange;
+}`,
+    returns: "A promise for the `ScreenDetails`, the same object on every call.",
+    notes: [
+      "Every rectangle is in the coordinates of `appWindow.getBounds()` and `setBounds()`, so a display's `left`/`top` and `availLeft`/`availTop` place a window on it directly. On Windows that is physical pixels divided by the main window's scale; on macOS points from the top-left corner of the display the main window is on, so the other displays' positions change when the window moves to another one.",
+      "`currentScreen` is the display the main window is on. `devicePixelRatio` is each display's own scale.",
+      "`screenschange` fires when a display is connected or removed, `currentscreenchange` when the main window moves to another display or that display changes, and a `ScreenDetailed`'s `change` when its own values do: a new resolution, scale or work area.",
+      "`label` is the monitor's name (Windows: its EDID name, as in Display settings; macOS: `NSScreen.localizedName`). `isInternal` is `true` for a laptop's built-in panel.",
+      "There is no permission prompt: a desktop app may read its displays.",
+    ],
+    examples: [
+      {
+        title: "Restore a window only where its display still is",
+        lang: "ts",
+        code: `${IMPORT}
+
+export async function restore(saved: { x: number; y: number; width: number; height: number }): Promise<void> {
+  const { screens } = await window.getScreenDetails();
+  const fits = screens.some(
+    (s) =>
+      saved.x >= s.availLeft &&
+      saved.y >= s.availTop &&
+      saved.x + saved.width <= s.availLeft + s.availWidth &&
+      saved.y + saved.height <= s.availTop + s.availHeight,
+  );
+  if (fits) appWindow.setBounds(saved);
+}`,
+      },
+    ],
+    edgeCases: [
+      "The list is read the first time it is asked for; until then nothing watches the displays.",
+      "A removed display's `ScreenDetailed` keeps its last values.",
+    ],
+    limitations: [
+      "Linux: `label` is empty, `isInternal` is `false`, and `devicePixelRatio` is the main window's for every display. Under Wayland the displays have the compositor's positions, but the window's own position is unknown, so the two cannot be compared.",
+    ],
+    related: ["screen", "get-bounds", "set-bounds"],
+    aliases: ["Window Management API", "getScreenDetails", "monitors", "displays", "screen.getAllDisplays"],
   },
   {
     slug: "screen-orientation",

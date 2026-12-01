@@ -31,6 +31,7 @@ pub mod media_session;
 pub mod network;
 mod pool;
 pub mod power;
+pub mod screens;
 #[cfg(all(feature = "share", any(target_os = "windows", target_os = "macos")))]
 pub mod share;
 pub mod shell;

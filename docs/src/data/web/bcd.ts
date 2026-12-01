@@ -79,6 +79,7 @@ export const overrides: Readonly<Record<string, string | null>> = {
   "navigator-user-activation": "api.Navigator.userActivation",
   "navigator-window-controls-overlay": "api.Navigator.windowControlsOverlay",
   "launch-queue": "api.Window.launchQueue",
+  "get-screen-details": "api.Window.getScreenDetails",
   "navigator-set-app-badge": "api.Navigator.setAppBadge",
   "navigator-clear-app-badge": "api.Navigator.clearAppBadge",
   "navigator-wake-lock": "api.Navigator.wakeLock",

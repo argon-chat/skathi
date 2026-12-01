@@ -23,6 +23,8 @@ mod app;
 pub(crate) mod appearance;
 #[path = "window_controls.rs"]
 mod controls;
+#[path = "window_screens.rs"]
+mod screens;
 #[path = "window_web.rs"]
 mod web;
 
@@ -1920,6 +1922,7 @@ pub fn pump(window: &mut Window, cx: &mut gpui::App) {
     IN_DISPATCH.with(|f| f.set(true));
     app::dispatch(&kinds);
     web::dispatch_media_changes();
+    screens::pump(window, cx);
     IN_DISPATCH.with(|f| f.set(false));
 }
 
@@ -2635,6 +2638,7 @@ pub fn install(rt: &JsRuntime) {
         rt.register(name, *arity, *f);
     }
     web::install(rt);
+    screens::install(rt);
     app::install(rt);
 }
 

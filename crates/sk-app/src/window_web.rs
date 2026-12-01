@@ -369,7 +369,7 @@ host_fn!(fn mql_matches(g, args) {
     }
 });
 
-unsafe fn handler(
+pub(super) unsafe fn handler(
     g: *mut c_void,
     this: u64,
     slot: &'static std::thread::LocalKey<Cell<usize>>,
@@ -382,7 +382,7 @@ unsafe fn handler(
     }
 }
 
-unsafe fn set_handler(
+pub(super) unsafe fn set_handler(
     g: *mut c_void,
     this: u64,
     slot: &'static std::thread::LocalKey<Cell<usize>>,

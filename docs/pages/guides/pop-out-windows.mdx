@@ -217,7 +217,7 @@ All `<SkWindow>` numbers are CSS px. A few rules decide where a pop-out lands:
 - **`cover="monitor"`** covers the main window's monitor. `monitor` picks another by its index in the Windows display enumeration. That index is not the same as an index into `screen` or any other API. An index with no monitor behind it falls back to the main window's monitor with an advisory, and changing `monitor` moves a shown cover window live.
 - **`mapFromMain()`** maps through screen coordinates, so a tooltip overlay on one monitor can track an element of a main window on another.
 
-There is no list of displays: `window.getScreenDetails` is not defined. [`screen`](/window-api/screen/) describes the main window's display, and `screen.isExtended` tells you whether there is more than one.
+[`window.getScreenDetails()`](/window-api/get-screen-details/) lists the displays in the coordinates of `appWindow.getBounds()`, and [`screen`](/window-api/screen/) describes the main window's display.
 
 ## Platform support
 

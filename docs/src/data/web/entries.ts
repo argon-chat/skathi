@@ -1440,6 +1440,13 @@ const systemIntegration = section("System integration", [
     notes: ["Delivers the files and URLs the app was opened with."],
     aliases: ["LaunchParams", "window.launchQueue", "file handling"],
   }),
+  method("getScreenDetails", OK, "Lists the displays and says which one holds the window (Window Management API).", {
+    since: "Unreleased",
+    notes: [
+      "See [window.getScreenDetails()](/window-api/get-screen-details/) for the coordinates and each platform's values.",
+    ],
+    aliases: ["ScreenDetails", "ScreenDetailed", "Window Management API", "multi-screen"],
+  }),
   method("navigator.setAppBadge", OK, "Shows a badge on the app's icon.", {
     platforms: NOT_ON_LINUX,
     notes: [BADGE_NOTE],
