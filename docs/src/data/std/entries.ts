@@ -33,7 +33,7 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
   "skathi:os":
     "The machine: platform, architecture, OS release, host name, and the home and temp folders. Every value is read once and does not change while the app runs.",
   "skathi:network":
-    "Whether there is a connection, whether it reaches the internet, what kind it is, and whether it is metered or roaming, with an event when any of that changes.",
+    "Whether there is a connection, whether it reaches the internet, what kind it is, and whether it is metered or roaming, with an event when any of that changes. TCP connections as web streams, to the hosts and ports sk.config.json allows under `permissions.network`.",
   "skathi:numeric":
     "Fixed-width integers and floats with the arithmetic of the width: wrapping, checked and saturating operations, bit operations and exact conversions.",
   "skathi:toml": "TOML 1.1 to JS values and back, and `.toml` imports.",

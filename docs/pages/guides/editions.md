@@ -30,25 +30,26 @@ Set `edition` in sk.config.json. Without it, the app is a desktop app.
 
 The engine is the same: the renderer, CSS, text layout, the JS engine and your components behave the same in both editions. What differs is the set of system services around it.
 
-| Part                                                                      | desktop        | iot                                  |
-| ------------------------------------------------------------------------- | -------------- | ------------------------------------ |
-| Rendering, CSS, text, Canvas 2D                                           | yes            | yes                                  |
-| `fetch`, WebSocket, `localStorage`, IndexedDB, `navigator.clipboard`      | yes            | yes                                  |
-| Web Audio, `<lottie>`                                                     | yes            | yes                                  |
-| `<video>`                                                                 | yes            | yes, when GStreamer is on the system |
-| `skathi:ffi`, `skathi:fs`, `skathi:process`                               | yes            | yes                                  |
-| `skathi:serial`, `skathi:hid`, `skathi:usb`                               | yes            | yes                                  |
-| WebGPU (`navigator.gpu`) and `skathi:gpu`                                 | yes            | no                                   |
-| Spatial audio                                                             | Windows        | no                                   |
-| `appTray`, `appHotkeys`, `appNotifications`                               | yes            | no                                   |
-| File pickers, `<input type=file>`, Save As, native questions              | yes            | no                                   |
-| `navigator.share`, passkeys, `navigator.mediaSession`, app badge          | yes            | no                                   |
-| Screen capture (`appCapture`)                                             | Windows, macOS | no                                   |
-| Gamepads (`navigator.getGamepads`, `skathi:gamepad`)                      | yes            | no                                   |
-| `<iframe>` (the system webview)                                           | Windows, macOS | no                                   |
-| `navigator.connection`, `skathi:network`, Screen Wake Lock, power profile | yes            | no                                   |
-| Linux: X11, the Secret Service, desktop portals, AT-SPI                   | yes            | no; Wayland only                     |
-| Devtools                                                                  | yes            | yes                                  |
+| Part                                                                 | desktop        | iot                                  |
+| -------------------------------------------------------------------- | -------------- | ------------------------------------ |
+| Rendering, CSS, text, Canvas 2D                                      | yes            | yes                                  |
+| `fetch`, WebSocket, `localStorage`, IndexedDB, `navigator.clipboard` | yes            | yes                                  |
+| Web Audio, `<lottie>`                                                | yes            | yes                                  |
+| `<video>`                                                            | yes            | yes, when GStreamer is on the system |
+| `skathi:ffi`, `skathi:fs`, `skathi:process`                          | yes            | yes                                  |
+| `skathi:serial`, `skathi:hid`, `skathi:usb`                          | yes            | yes                                  |
+| `navigator.connection`, `skathi:network` with `TcpSocket`            | yes            | yes                                  |
+| WebGPU (`navigator.gpu`) and `skathi:gpu`                            | yes            | no                                   |
+| Spatial audio                                                        | Windows        | no                                   |
+| `appTray`, `appHotkeys`, `appNotifications`                          | yes            | no                                   |
+| File pickers, `<input type=file>`, Save As, native questions         | yes            | no                                   |
+| `navigator.share`, passkeys, `navigator.mediaSession`, app badge     | yes            | no                                   |
+| Screen capture (`appCapture`)                                        | Windows, macOS | no                                   |
+| Gamepads (`navigator.getGamepads`, `skathi:gamepad`)                 | yes            | no                                   |
+| `<iframe>` (the system webview)                                      | Windows, macOS | no                                   |
+| Screen Wake Lock, power profile                                      | yes            | no                                   |
+| Linux: X11, the Secret Service, desktop portals, AT-SPI              | yes            | no; Wayland only                     |
+| Devtools                                                             | yes            | yes                                  |
 
 Without GStreamer, a `<video>` in the iot edition fires `error` and the rest of the app runs as usual. In the API reference, entries an edition leaves out carry a label such as <span class="edition-label edition-label-flag">Desktop only</span>; entries without a label are in every edition.
 
@@ -60,7 +61,7 @@ An API the edition leaves out is missing the way it would be in a browser that l
 | ------------------ | ---------------------------------------------------- | -------------------------------------------------------------------------- |
 | A web standard     | The global is absent                                 | `navigator.gpu` is `undefined`, `getContext("webgpu")` returns `null`      |
 | A Skathi object    | It is there with `available: false`; its calls throw | `appTray.available` is `false`, `appTray.set()` throws `NotSupportedError` |
-| A `skathi:` module | It imports; its calls throw `NotSupportedError`      | `import { network } from "skathi:network"` loads, `network.online` throws  |
+| A `skathi:` module | It imports; its calls throw `NotSupportedError`      | `import { readBuffer } from "skathi:gpu"` loads, `readBuffer()` rejects    |
 
 Test the API itself, as on the web:
 

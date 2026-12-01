@@ -5747,6 +5747,7 @@ dependencies = [
  "sk-hid",
  "sk-hotkeys",
  "sk-locale",
+ "sk-net",
  "sk-payload",
  "sk-permissions",
  "sk-resample",
@@ -5926,6 +5927,15 @@ dependencies = [
  "sk-thorvg-sys",
  "skathi-gpui",
  "skathi-gpui-platform",
+]
+
+[[package]]
+name = "sk-net"
+version = "0.10.0"
+dependencies = [
+ "libc",
+ "socket2",
+ "tokio",
 ]
 
 [[package]]

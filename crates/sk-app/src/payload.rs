@@ -687,6 +687,7 @@ pub const FEATURES: &[(&str, bool)] = &[
     ("serial", cfg!(feature = "serial")),
     ("hid", cfg!(feature = "hid")),
     ("usb", cfg!(feature = "usb")),
+    ("sockets", cfg!(feature = "sockets")),
     ("tray", cfg!(feature = "tray")),
     ("notifications", cfg!(feature = "notifications")),
     ("dialogs", cfg!(feature = "dialogs")),

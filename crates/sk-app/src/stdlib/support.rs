@@ -362,7 +362,13 @@ pub(super) unsafe fn static_fn(g: *mut c_void, object: u64, name: &str, arity: u
 }
 
 /// Left out where the engine has no such symbol.
-#[cfg(any(feature = "fs", feature = "serial", feature = "hid", feature = "usb"))]
+#[cfg(any(
+    feature = "fs",
+    feature = "serial",
+    feature = "hid",
+    feature = "usb",
+    feature = "sockets"
+))]
 pub(super) unsafe fn symbol_method(
     g: *mut c_void,
     proto: u64,

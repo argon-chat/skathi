@@ -10,6 +10,7 @@ import {
   HID_RULE_KEYS,
   loadAppConfig,
   MACOS_KEYS,
+  NETWORK_PERMISSION_KEYS,
   PACK_KEYS,
   PERMISSION_KEYS,
   PROCESS_PERMISSION_KEYS,
@@ -64,6 +65,7 @@ describe("the schema and the loader know the same keys", () => {
     expect(props(permissions?.properties?.ffi?.items)).toEqual(sorted(FFI_PERMISSION_KEYS));
     expect(props(permissions?.properties?.process?.items)).toEqual(sorted(PROCESS_PERMISSION_KEYS));
     expect(props(permissions?.properties?.fs)).toEqual(sorted(FS_PERMISSION_KEYS));
+    expect(props(permissions?.properties?.network)).toEqual(sorted(NETWORK_PERMISSION_KEYS));
     const serialRule = schema.definitions?.serialRule as { oneOf?: Schema[] } | undefined;
     const usb = serialRule?.oneOf?.find((s) => s.properties?.usb)?.properties?.usb;
     expect(props(usb)).toEqual(sorted(SERIAL_USB_KEYS));

@@ -62,6 +62,8 @@ serial = ["sk-app/serial"]
 hid = ["sk-app/hid"]
 # `skathi:usb`: the USB devices `Builder::allow_usb` lists.
 usb = ["sk-app/usb"]
+# `TcpSocket` of `skathi:network`: connections to where `Builder::allow_network` allows.
+sockets = ["sk-app/sockets"]
 # `<iframe>` (WebView2).
 webview = ["sk-app/webview"]
 

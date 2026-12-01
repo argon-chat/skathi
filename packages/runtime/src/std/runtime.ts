@@ -23,6 +23,7 @@ export type Feature =
   | "serial"
   | "hid"
   | "usb"
+  | "sockets"
   | "tray"
   | "notifications"
   | "dialogs"

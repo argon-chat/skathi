@@ -46,7 +46,7 @@ export const stdModules: Readonly<Record<string, Record<string, unknown>>> = {
   image,
   /** `NativeBuffer`, `Arena`, `MemoryView` for native memory without a copy, freed on demand */
   memory,
-  /** Online, internet reachability, connection type, metered and roaming */
+  /** Online, internet reachability, connection type, metered and roaming; `TcpSocket` to the hosts the config allows */
   network,
   /** Fixed-width integers and floats from `i8` to `u64`, plus `f16` and `f32` */
   numeric,
