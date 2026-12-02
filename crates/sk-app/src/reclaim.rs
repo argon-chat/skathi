@@ -122,7 +122,7 @@ pub fn note_quiet(quiet: bool) -> Option<Instant> {
     })
 }
 
-fn enabled() -> bool {
+pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("SK_RECLAIM").map_or(true, |v| v.trim() != "0"))
 }

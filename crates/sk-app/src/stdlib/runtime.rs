@@ -1,4 +1,4 @@
-//! `skathi:runtime`: what the host knows about itself and about how the app reached it.
+//! `skathi:runtime`: what the host knows about itself, how the app reached it, and its JS heap.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,6 +7,8 @@ use sk_runtime::host_fn;
 use sk_runtime::redjs::webapi::util::*;
 
 use crate::payload::{self, Source};
+
+mod gc;
 
 static APP_NATIVE: AtomicBool = AtomicBool::new(false);
 
@@ -56,6 +58,10 @@ host_fn!(fn is_single_file(_g, _args) {
     enc_bool(single_file())
 });
 
+host_fn!(fn memory_usage(g, _args) {
+    unsafe { gc::memory_usage(g) }
+});
+
 pub(super) unsafe fn install(g: *mut c_void, std: u64) {
     unsafe {
         let class = super::support::class(
@@ -65,7 +71,7 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64) {
                 arity: 0,
                 construct: None,
                 parent_proto: 0,
-                methods: &[],
+                methods: &[("memoryUsage", 0, memory_usage)],
                 getters: &[("version", version)],
                 accessors: &[],
             },
@@ -100,5 +106,6 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64) {
         );
         define(g, std, "Runtime", class.ctor, 0);
         define(g, std, "runtime", instance, 0);
+        gc::install(g, std);
     }
 }

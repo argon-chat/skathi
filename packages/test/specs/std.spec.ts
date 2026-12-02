@@ -138,6 +138,21 @@ describe("skathi:* modules", () => {
   );
 
   test(
+    "skathi:runtime collects on demand and counts the heap and its collections",
+    async () => {
+      const app = await start();
+      const h = JSON.parse(String(await app.eval("__SK_TEST_STD__.heap()")));
+      expect([h.taken, h.grew, h.shrank]).toEqual([true, true, true]);
+      expect(h.counted).toEqual([true, true, true, true]);
+      expect(h.usage).toEqual([true, true, true]);
+      expect(h.memory).toEqual([true, true, true]);
+      expect(h.refused).toEqual(["TypeError", "TypeError", "TypeError"]);
+      expect(h.target).toBe(true);
+    },
+    T,
+  );
+
+  test(
     "skathi:toml parses into JS values and writes them back",
     async () => {
       const app = await start();
@@ -355,6 +370,7 @@ describe("skathi:* modules", () => {
       expect(t.stillPaused).toEqual([0, true, false]);
       expect(t.fired).toEqual([1, false]);
       expect(t.repeated).toBe(true);
+      expect(t.slept).toEqual([true, "AbortError", "AbortError", "RangeError", "RangeError"]);
       expect(t.queue).toEqual({
         beforeRelease: ["first", "second"],
         starts: ["first", "second", "throws", "last"],

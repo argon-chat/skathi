@@ -153,15 +153,14 @@ pub(super) fn jsc_stats() -> Jsc {
 /// `release_memory` (full collections, then pages back to the OS); with `code`,
 /// also drops compiled code not running. Returns ms taken.
 pub(super) fn collect(code: bool) -> f64 {
-    let t = std::time::Instant::now();
-    JsRuntime::with(|rt| unsafe {
-        if code {
-            sk_runtime::redjs::ffi::redjs_release_memory_and_code(rt.raw())
-        } else {
-            sk_runtime::redjs::ffi::redjs_release_memory(rt.raw())
-        }
-    });
-    ms(t)
+    let how = if code {
+        crate::gc::Collection::ReleaseCode
+    } else {
+        crate::gc::Collection::Release
+    };
+    // SAFETY: devtools commands run on the JS thread.
+    let taken = JsRuntime::with(|rt| unsafe { crate::gc::collect(rt.raw(), how) });
+    (taken * 10.0).round() / 10.0
 }
 
 pub(super) struct Renderer {

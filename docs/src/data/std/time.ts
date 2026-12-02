@@ -176,13 +176,13 @@ export async function loadProfile(id: string): Promise<{ user: unknown; avatar: 
       {
         title: "What a passed deadline reports",
         lang: "ts",
-        code: `import { Deadline } from "skathi:time";
+        code: `import { Deadline, sleep } from "skathi:time";
 
 const deadline = Deadline.after(40);
 deadline.expired(); // false
 deadline.signal.aborted; // false
 
-await new Promise((resolve) => setTimeout(resolve, 80));
+await sleep(80);
 
 deadline.expired(); // true
 deadline.remaining(); // 0
@@ -630,7 +630,7 @@ export function autoHide(notice: HTMLElement): void {
       "The constructor throws a `RangeError` when the time is negative or not a finite time.",
       "`start()` on a running timer and `pause()` on a stopped one do nothing.",
     ],
-    related: ["time-span", "stopwatch", "rate-limiter"],
+    related: ["time-span", "stopwatch", "rate-limiter", "sleep"],
     aliases: [
       "setTimeout",
       "setInterval",
@@ -645,5 +645,62 @@ export function autoHide(notice: HTMLElement): void {
       "Timer.remaining",
       "Timer.running",
     ],
+  },
+  {
+    slug: "sleep",
+    name: "sleep()",
+    kind: "function",
+    since: "0.11.0",
+    summary: "Waits for a time, and stops waiting when a signal aborts.",
+    declaration: true,
+    params: [
+      {
+        name: "time",
+        type: "number | TimeSpan",
+        description: "How long to wait, in milliseconds or as a `TimeSpan`. 0 or more.",
+      },
+      {
+        name: "options.signal",
+        type: "AbortSignal",
+        description: "Stops the wait: the promise rejects with the signal's reason.",
+        optional: true,
+      },
+    ],
+    returns: "A promise that resolves with `undefined` once the time has passed.",
+    notes: [
+      "It has the shape of `Bun.sleep()` and Node's `setTimeout` from `timers/promises`, so code written for them works as it is.",
+      "Aborting the signal rejects the promise with `signal.reason` and clears the timer. A signal that has already aborted rejects at once, and no timer is started.",
+      "`sleep()` runs on the host's event loop, not on frames, so it resolves in a hidden window, where `requestAnimationFrame()` does not.",
+      "A `Deadline`'s `signal` works as the signal: the wait ends at the deadline at the latest.",
+    ],
+    examples: [
+      {
+        title: "Poll until something is ready",
+        lang: "ts",
+        code: `import { sleep, TimeSpan } from "skathi:time";
+
+export async function waitForFile(exists: () => Promise<boolean>, signal: AbortSignal): Promise<void> {
+  while (!(await exists())) await sleep(TimeSpan.fromSeconds(1), { signal });
+}`,
+      },
+      {
+        title: "Stop waiting at a deadline",
+        lang: "ts",
+        code: `import { Deadline, sleep } from "skathi:time";
+
+const deadline = Deadline.after(5_000);
+try {
+  await sleep(60_000, { signal: deadline.signal });
+} catch (error) {
+  console.log((error as DOMException).name); // "TimeoutError"
+}`,
+      },
+    ],
+    edgeCases: [
+      "The promise rejects with a `RangeError` when the time is negative or not a finite number or a `TimeSpan`.",
+      "An abort after the time has passed changes nothing: the promise has already resolved.",
+    ],
+    related: ["timer", "deadline", "time-span", "retry-policy"],
+    aliases: ["sleep", "delay", "wait", "pause", "setTimeout", "timers/promises", "Bun.sleep", "AbortSignal"],
   },
 ]);

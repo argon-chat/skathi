@@ -29,7 +29,7 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
   "skathi:app":
     "Ending and restarting the app and reading its version, and the `app*` objects for the desktop around it: windows, tray, hotkeys, storage, the shell and the rest. Their rows open their pages in the [App API](/app-api/) and [Window API](/window-api/) references.",
   "skathi:runtime":
-    "The Skathi the app runs on: its version, the features the host was built with, and whether the code was compiled ahead of time or packed into a single file.",
+    "The Skathi the app runs on: its version, the features the host was built with, and whether the code was compiled ahead of time or packed into a single file. The JS heap: its size, collections on demand, and an event when the system runs low on memory.",
   "skathi:os":
     "The machine: platform, architecture, OS release, host name, and the home and temp folders. Every value is read once and does not change while the app runs.",
   "skathi:network":
@@ -62,7 +62,7 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
   "skathi:text":
     "Build and read strings, compute differences and three-way merges, apply git patches, search for many words at once, rank labels with fuzzy matching, and match paths with globs.",
   "skathi:time":
-    "Durations as values, measuring elapsed time, deadlines that travel with a call, retry delays, rate limiting, bounded task queues and a timer that does not drift.",
+    "Durations as values, measuring elapsed time, a pause that can be cancelled, deadlines that travel with a call, retry delays, rate limiting, bounded task queues and a timer that does not drift.",
   "skathi:units":
     "Quantities that carry their unit: sizes of data, frequencies and angles, with parsing, conversion and formatting.",
   "skathi:collections":

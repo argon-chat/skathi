@@ -242,7 +242,15 @@ declare global {
     prototype: PressureObserver;
   };
 
-  var performance: { now(): number };
+  /** Chrome's non-standard `performance.memory`, in bytes: the JS heap without ArrayBuffer stores. */
+  interface MemoryInfo {
+    readonly usedJSHeapSize: number;
+    readonly totalJSHeapSize: number;
+    /** The memory the engine sizes its heap against: the machine's RAM, or less where the OS caps the app. */
+    readonly jsHeapSizeLimit: number;
+  }
+
+  var performance: { now(): number; readonly memory: MemoryInfo };
 
   var ononline: ((ev: Event) => unknown) | null;
   var onoffline: ((ev: Event) => unknown) | null;

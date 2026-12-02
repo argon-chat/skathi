@@ -118,7 +118,7 @@ const TIMERS = ["set-timeout", "set-interval", "queue-microtask"];
 const FRAME_LOOP = "Driven by the window's frame loop.";
 const ERROR_REPORT = "Uncanceled errors reach the host's error report.";
 const ERRORS = ["report-error", "error-event", "onerror"];
-const PERFORMANCE = ["performance-now", "performance-time-origin"];
+const PERFORMANCE = ["performance-now", "performance-time-origin", "performance-memory"];
 const PERFORMANCE_TIMELINE = ["performance-mark", "performance-measure", "performance-observer"];
 const WORKERS_HOLD = "On hold: waiting for multithreading in Bun and JavaScriptCore.";
 const WORKERS = ["web-workers", "shared-worker", "message-channel"];
@@ -172,6 +172,16 @@ const languageAndScheduling = section("Language and scheduling", [
   }),
   prop("performance.timeOrigin", OK, "The high-resolution timestamp that `performance.now()` counts from.", {
     related: PERFORMANCE.filter((s) => s !== "performance-time-origin"),
+  }),
+  prop("performance.memory", OK, "Chrome's non-standard figures for the JS heap: used, total and the limit.", {
+    since: "0.11.0",
+    notes: [
+      "`usedJSHeapSize` is the bytes of the objects the last collection found alive, and `totalJSHeapSize` the bytes the heap has reserved, read from JavaScriptCore when the property is read. As in Chrome, they leave out the bytes of ArrayBuffers and other memory JS objects hold outside the heap.",
+      "`jsHeapSizeLimit` is the memory JavaScriptCore sizes its heap against: the machine's RAM, or less where the OS caps the process. JavaScriptCore has no fixed heap limit as V8 has.",
+      "Each read gives a new object. The figures are not rounded or delayed as Chrome's are.",
+    ],
+    related: PERFORMANCE.filter((s) => s !== "performance-memory"),
+    aliases: ["MemoryInfo", "usedJSHeapSize", "totalJSHeapSize", "jsHeapSizeLimit", "heap size", "gc.stats"],
   }),
   method("performance.mark", NO, "Adds a named timestamp to the performance timeline.", {
     related: PERFORMANCE_TIMELINE.filter((s) => s !== "performance-mark"),

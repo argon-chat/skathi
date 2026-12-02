@@ -289,12 +289,13 @@ for await (const text of lines) {
         lang: "ts",
         note: "The usual ESP32 sequence: EN is wired to RTS and IO0 to DTR through the adapter's transistors.",
         code: `import { serial } from "skathi:serial";
+import { sleep } from "skathi:time";
 
 await using port = await serial.open("COM5", { baudRate: 115200, dataTerminalReady: false, requestToSend: false });
 await port.setSignals({ dataTerminalReady: false, requestToSend: true });
-await new Promise((r) => setTimeout(r, 100));
+await sleep(100);
 await port.setSignals({ dataTerminalReady: true, requestToSend: false });
-await new Promise((r) => setTimeout(r, 50));
+await sleep(50);
 await port.setSignals({ dataTerminalReady: false });`,
       },
       {

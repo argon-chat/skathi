@@ -1,4 +1,4 @@
-import { Backoff, Deadline, RateLimiter, RetryPolicy, Stopwatch, TaskQueue, Timer, TimeSpan } from "skathi:time";
+import { Backoff, Deadline, RateLimiter, RetryPolicy, sleep, Stopwatch, TaskQueue, Timer, TimeSpan } from "skathi:time";
 import { Angle, DataSize, Frequency } from "skathi:units";
 
 const attempt = (run: () => unknown): string => {
@@ -16,8 +16,6 @@ const rejection = (promise: Promise<unknown>): Promise<string> =>
     () => "resolved",
     (e: unknown) => (e as Error).name,
   );
-
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 async function taskQueue() {
   const queue = new TaskQueue({ concurrency: 2 });
@@ -132,6 +130,20 @@ export async function time() {
   const afterReset = repeats;
   await sleep(40);
 
+  const napping = Stopwatch.startNew();
+  await sleep(TimeSpan.fromMilliseconds(30));
+  const napped = napping.elapsed.totalMilliseconds;
+  const wake = new AbortController();
+  const woken = rejection(sleep(60_000, { signal: wake.signal }));
+  wake.abort(new DOMException("stop", "AbortError"));
+  const slept = [
+    napped >= 25 && napped < 2_000,
+    await woken,
+    await rejection(sleep(10, { signal: AbortSignal.abort() })),
+    await rejection(sleep(-1)),
+    await rejection(sleep(Number.NaN)),
+  ];
+
   return {
     span: [span.totalMilliseconds, span.totalSeconds, String(span), +span, JSON.stringify({ span })],
     localized: span.toString("en"),
@@ -162,6 +174,7 @@ export async function time() {
     stillPaused,
     fired,
     repeated: afterReset >= 2 && repeats === afterReset,
+    slept,
     queue: await taskQueue(),
     globals: ["TimeSpan", "Stopwatch", "DataSize"].filter((name) => name in globalThis),
   };

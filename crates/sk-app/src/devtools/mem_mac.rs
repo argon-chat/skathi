@@ -13,8 +13,8 @@ use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_port::mach_port_deallocate;
 use mach2::mach_types::{thread_act_array_t, thread_act_t};
 use mach2::message::mach_msg_type_number_t;
-use mach2::task::{task_info, task_threads};
-use mach2::task_info::{task_vm_info, TASK_VM_INFO};
+use mach2::task::task_threads;
+use mach2::task_info::task_vm_info;
 use mach2::traps::mach_task_self;
 use mach2::vm::{mach_vm_deallocate, mach_vm_region_recurse};
 use mach2::vm_prot::VM_PROT_EXECUTE;
@@ -28,11 +28,10 @@ use super::mem_common::{
 use super::mem_fold::{self, classify, stack_slice, tag, thread_group, Backing, Cat, Fold, Region};
 use crate::json::Json;
 
-// mach2 declares both structs `#[repr(C, packed(4))]` like the headers; the
-// sizes are pinned so a crate update that drifts from the SDK fails the build
-// instead of reading the wrong field.
+// mach2 declares it `#[repr(C, packed(4))]` like the header; the size is
+// pinned so a crate update that drifts from the SDK fails the build instead
+// of reading the wrong field.
 const _: () = assert!(size_of::<vm_region_submap_info_64>() == 76);
-const _: () = assert!(size_of::<task_vm_info>() == 372);
 
 unsafe extern "C" {
     fn mi_option_get(option: c_int) -> c_long;
@@ -65,18 +64,8 @@ struct Vm {
 }
 
 fn vm_info() -> Vm {
-    let mut info = task_vm_info::default();
-    let mut count = (size_of::<task_vm_info>() / size_of::<natural_t>()) as mach_msg_type_number_t;
-    let kr = unsafe {
-        task_info(
-            mach_task_self(),
-            TASK_VM_INFO,
-            (&mut info as *mut task_vm_info).cast(),
-            &mut count,
-        )
-    };
     let page = (unsafe { libc::vm_page_size } as u64).max(4096);
-    if kr != KERN_SUCCESS {
+    let Some((info, count)) = crate::gc::task_vm_info() else {
         return Vm {
             footprint: 0.0,
             resident: 0.0,
@@ -85,7 +74,7 @@ fn vm_info() -> Vm {
             graphics: 0.0,
             json: Json::Null,
         };
-    }
+    };
     // A field past what the kernel filled (`count`) is not there.
     let has = |offset: usize| count as usize * size_of::<natural_t>() >= offset + 8;
     // Packed: every field is copied out before use.

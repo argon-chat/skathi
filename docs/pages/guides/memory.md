@@ -39,6 +39,11 @@ macOS.
 Press **Force GC** before you compare two readings: without it the JS heap holds garbage that the
 next collection would free anyway.
 
+From the app's own code, [`runtime.memoryUsage()`](/std/runtime-memory-usage/) reads the process's
+resident memory and the JS heap, [`gc.stats()`](/std/gc-stats/) the heap's figures and collections,
+and [`gc.collect()`](/std/gc-collect/) does what **Force GC** does. The [`gc`](/std/gc/) object's
+`pressure` event tells the app when the system runs low on memory, so it can drop its caches.
+
 This is the breakdown of a small app (one window, a few hundred elements) in a debug host on
 Windows 11 with an NVIDIA card, after a forced GC. Your numbers will differ; the proportions are
 what to look at.
