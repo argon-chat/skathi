@@ -1939,6 +1939,10 @@ pub fn pump(window: &mut Window, cx: &mut gpui::App) {
     let s = snapshot(window, cx);
     SNAPSHOT.with(|c| *c.borrow_mut() = s.clone());
     let prev = PREV.with(|p| p.borrow().clone());
+    #[cfg(target_os = "windows")]
+    if prev.as_ref().is_some_and(|p| p.scale != s.scale) {
+        crate::popout::primary_scale_changed(cx);
+    }
 
     let ctx = JsRuntime::with(|rt| rt.raw());
 
