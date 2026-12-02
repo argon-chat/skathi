@@ -118,6 +118,9 @@ function highlight(e: Event) {
   const target = element(e.target);
   const level = levelFor(target);
   if (!level || level.root !== element(e.currentTarget)) return;
+  // A new layout under a stationary pointer sends mouseover, including on a reused popup's
+  // first frame. Keep the keyboard selection until the pointer actually moves.
+  if (e.type === "mouseover" && level.active?.hasAttribute("data-keyboard")) return;
   const { clientX: x, clientY: y } = e as MouseEvent;
   level.pointer = { x, y };
   if (level.parent) menuPointer(level, null, PointerAt.Reset);

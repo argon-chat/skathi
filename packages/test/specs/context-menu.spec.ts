@@ -462,6 +462,10 @@ for (const [framework, entry] of [
       ).toBe(true);
       await app.press("Shift+F10");
       await popups(app, 1);
+      // A reopened menu may paint Rename under the stationary pointer and receive this
+      // boundary event before the next key, without receiving a mousemove.
+      await app.eval(`document.querySelector('[role="menuitem"][aria-disabled="true"]')
+        .dispatchEvent(new MouseEvent("mouseover", { bubbles: true, clientX: 13, clientY: 43 }))`);
       expect(await app.eval('document.querySelector("[data-active]").textContent')).toBe("Open");
       await app.press("Enter");
       await popups(app, 0);
