@@ -357,8 +357,8 @@ if (!MACOS && !WINDOWS) {
         await set("S.visible = true; S.controlOnTop = true; S.control = true");
         const child = () => popouts().then((items) => items.find((item) => item.title === "Control"));
         await until("attached child", async () => (await child())?.ownedByMain);
-        const childLevel = (await native("Control")).level;
         try {
+          expect((await native("Control")).level).toBe(3);
           await set("S.controlShadow = false");
           expect((await native("Control")).has_shadow).toBe(false);
           await set("S.controlShadow = true");
@@ -376,7 +376,7 @@ if (!MACOS && !WINDOWS) {
               return m?.shown && m.ownedByMain && (await native("main")).workspace_panel === on;
             });
             if (ACTIVE) expect((await native("Control")).is_key_window).toBe(true);
-            expect((await native("Control")).level).toBe(childLevel);
+            expect((await native("Control")).level).toBe(3);
             expect((await menu())?.ownedByMain).toBe(true);
             expect((await native("Menu")).level).toBe((await native("main")).level);
           }

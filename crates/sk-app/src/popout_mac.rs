@@ -6,6 +6,7 @@
 mod imp {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send, MainThreadMarker};
+    use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel};
     use objc2_foundation::{NSPoint, NSRect};
     use raw_window_handle::RawWindowHandle;
 
@@ -52,7 +53,7 @@ mod imp {
 
     /// Makes `child`'s window a child of `parent`'s, ordered above it. False when that cannot be
     /// done now: either window is hidden, the parent is minimized, or the child is in fullscreen.
-    pub fn attach(child: usize, parent_view: usize) -> bool {
+    pub fn attach(child: usize, parent_view: usize, always_on_top: bool) -> bool {
         let (Some(c), Some(p)) = (window_of(child), window_of(parent_view)) else {
             return false;
         };
@@ -68,6 +69,18 @@ mod imp {
         // SAFETY: two live windows of this app, on the main thread.
         unsafe {
             let _: () = msg_send![p, addChildWindow: c, ordered: ORDERED_ABOVE];
+            // addChildWindow resets the child's level, including when a hidden window is shown again.
+            let parent_level: isize = msg_send![p, level];
+            let requested = if always_on_top {
+                NSFloatingWindowLevel
+            } else {
+                NSNormalWindowLevel
+            };
+            let level = requested.max(parent_level);
+            let attached_level: isize = msg_send![c, level];
+            if level != attached_level {
+                let _: () = msg_send![c, setLevel: level];
+            }
         }
         true
     }

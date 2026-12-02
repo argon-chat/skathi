@@ -180,15 +180,15 @@ fn main_view() -> usize {
 /// that cannot be done now, it is tried again from a later frame of either window.
 #[cfg(target_os = "macos")]
 fn want_child(id: WindowId) {
-    let Some(view) = POPOUTS.with(|p| {
+    let Some((view, always_on_top)) = POPOUTS.with(|p| {
         p.borrow()
             .iter()
             .find(|w| w.id == id && !w.taskbar && w.visible)
-            .map(|w| w.view)
+            .map(|w| (w.view, w.always_on_top))
     }) else {
         return;
     };
-    if !crate::popout_mac::attach(view, main_view()) {
+    if !crate::popout_mac::attach(view, main_view(), always_on_top) {
         pend_child(id);
     }
 }
