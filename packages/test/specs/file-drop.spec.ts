@@ -153,12 +153,20 @@ test("Svelte receives drops in the correct native window", async () => {
     await svelte.send("drag-files", { kind: "drop", selector: "#svelte-main", paths: [folder] });
     await expectLocator(svelte.locator("#svelte-main")).toHaveText("clips");
 
+    let dragStarts = 0;
+    await svelte.eval(`{
+      const source = document.querySelector("#drag-source");
+      let starts = 0;
+      source.addEventListener("dragstart", () => { source.dataset.dragStarts = String(++starts); });
+    }`);
     async function startDocumentDrag(outside = false) {
       await svelte.send("drag-document", { kind: "arm" });
       const distance = Number(await svelte.eval("__sk_drag_threshold()[0]")) + 1;
       const down = await svelte.send("mouse", { kind: "down", selector: "#drag-source" });
       const x = outside ? -distance : Number(down.x) + distance;
       await svelte.send("mouse", { kind: "move", x, y: Number(down.y), held: true });
+      // Mouse moves are coalesced until the next frame, which starts the native drag.
+      await svelte.locator(`#drag-source[data-drag-starts="${++dragStarts}"]`).waitFor();
     }
     const target = { selector: "#svelte-child", window: child!.id };
     await startDocumentDrag(true);
