@@ -1342,14 +1342,10 @@ thread_local! {
 
 /// Runs `f` against the window that paints `node`, unless the command named a window itself.
 fn with_node_window<R>(node: u32, f: impl FnOnce(&mut Window, &mut App) -> R) -> Option<R> {
-    if TARGET_WINDOW.with(|c| c.get()).is_some() {
-        return with_target(f);
-    }
-    let painted_by = sk_tree::windows::window_of_node(node);
-    if crate::main_window_id() == Some(painted_by) {
-        return with_commit(f);
-    }
-    with_commit(|_, cx| crate::popout::with_window(painted_by, cx, f)).flatten()
+    let id = TARGET_WINDOW
+        .get()
+        .unwrap_or_else(|| sk_tree::windows::window_of_node(node));
+    with_window_id(id, f)
 }
 
 /// Scopes a `window` argument, restoring the previous one on drop (a parked command resumes a

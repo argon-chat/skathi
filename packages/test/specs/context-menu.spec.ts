@@ -267,7 +267,7 @@ for (const [framework, entry] of [
       await app.send("mouse", { window: menu!.id, x: 32, y: copy.y + copy.h / 2, kind: "move" });
       const nested = (await popups(app, 2)).find((p) => p.owner === menu!.id);
       expect(nested).toBeDefined();
-      await app.send("mouse", { window: nested!.id, x: 32, y: 16, kind: "click" });
+      await app.locator('[role="menu"][aria-label="Copy"] [role="menuitem"]').first().click({ real: true });
       await popups(app, 0);
       expect(await app.eval('document.querySelector("output").textContent')).toBe("Copied Notes.txt");
     }, 30_000);
@@ -452,8 +452,8 @@ for (const [framework, entry] of [
         try {
           await app.locator("button").first().click({ real: true });
           const [menu] = await popups(app, 1);
-          await app.send("mouse", { window: menu!.id, kind: "click", selector: '[aria-haspopup="menu"]', index: 0 });
-          await popups(app, 2);
+          await app.locator('[aria-haspopup="menu"]').first().click({ real: true });
+          expect((await popups(app, 2)).some((child) => child.owner === menu!.id)).toBe(true);
           await app.eval('setTimeout(() => __SK_WINDOW__.appWindow.minimize(), 50); "ok"');
           await popups(app, 0);
           await waitForMinimized(true);
