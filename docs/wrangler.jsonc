@@ -15,11 +15,19 @@
   "analytics_engine_datasets": [{ "binding": "VISITS", "dataset": "skathi_visits" }],
   "observability": { "enabled": true },
   "env": {
-    // master's docs, deployed by .github/workflows/docs.yml; build it with SITE_URL=https://preview.skathi.land
-    // so it is not indexed.
+    // master's docs, deployed by .github/workflows/docs.yml with SITE_URL=https://preview.skathi.land. The Worker
+    // runs first on every request to mark each response noindex.
     "preview": {
       "name": "skathi-docs-preview",
       "routes": [{ "pattern": "preview.skathi.land", "custom_domain": true }],
+      "assets": {
+        "directory": "./dist",
+        "binding": "ASSETS",
+        "html_handling": "force-trailing-slash",
+        "not_found_handling": "404-page",
+        "run_worker_first": true,
+      },
+      "vars": { "NOINDEX": "1" },
     },
   },
 }

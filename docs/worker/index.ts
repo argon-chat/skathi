@@ -4,6 +4,8 @@ interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
   GITHUB_TOKEN?: string;
   VISITS?: { writeDataPoint(point: { blobs: string[]; doubles: number[]; indexes: string[] }): void };
+  /** Set on the preview Worker, which runs before every asset so that nothing it serves is indexed. */
+  NOINDEX?: string;
 }
 
 interface Context {
@@ -48,6 +50,10 @@ export default {
     const { pathname } = new URL(request.url);
     if (pathname === "/api/stats") return stats(request, env, context);
     if (pathname === "/api/visit") return visit(request, env);
-    return env.ASSETS.fetch(request);
+    const response = await env.ASSETS.fetch(request);
+    if (!env.NOINDEX) return response;
+    const headers = new Headers(response.headers);
+    headers.set("X-Robots-Tag", "noindex");
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   },
 };
