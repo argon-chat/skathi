@@ -41,7 +41,7 @@ Object.assign(globalThis, {
   setMenuBackdrop: (value: "acrylic" | "transparent") => (menuBackdrop.value = value),
   setMenuPlacement: (value: "above" | "below") => (placement.value = value),
   showMenuAim: (value: boolean) => (debugAim.value = value),
-  resizeMenu: () => (extra.value = !extra.value),
+  setExtraMenuItem: (value: boolean) => (extra.value = value),
   showDetached: (value: boolean) => (detached.value = value),
   closeMenu: () => menu.value?.close(),
 });

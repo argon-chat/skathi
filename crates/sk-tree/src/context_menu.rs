@@ -54,6 +54,7 @@ pub(crate) struct Menu {
     bounds_in_owner: Option<Rect>,
     parent: u32,
     aim: Option<aim::Aim>,
+    layout_revision: u64,
     pub debug_aim: bool,
     pub placement: Placement,
     pub style: MenuStyle,
@@ -124,6 +125,7 @@ pub fn open_with_style(
             bounds_in_owner: None,
             parent,
             aim: None,
+            layout_revision: 0,
             debug_aim,
             placement,
             style,
@@ -176,18 +178,33 @@ pub(crate) fn placed(root: u32, bounds: Rect, cx: &mut App) {
         m.bounds_in_owner = Some(bounds);
         if m.debug_aim && m.aim.is_some() {
             aim::reposition(m.parent, root, aim::Zone::new(m.aim, Some(bounds)));
-            refresh_trace(m.owner, cx);
+            refresh_owner(m.owner, cx);
         }
     });
 }
 
-fn refresh_trace(owner: WinKey, cx: &mut App) {
+fn refresh_owner(owner: WinKey, cx: &mut App) {
     cx.defer(move |cx| {
         if let Some(handle) = popup::handle_of(owner, cx) {
             let _ = handle.update(cx, |_, window, _| {
-                // A submenu can finish opening after its idle parent has already painted.
                 window.on_next_frame(|window, _| window.refresh());
             });
+        }
+    });
+}
+
+/// The owner measures the menu at its intrinsic size, even when the changed nodes
+/// live in a different window. Wake it once per change to the menu subtree.
+pub(crate) fn refresh_layout(cx: &mut App) {
+    MENUS.with_borrow_mut(|menus| {
+        for menu in menus {
+            if let Some(revision) =
+                crate::tree::read_tree(|tree| tree.node(menu.root).map(|node| node.sub_rev))
+                && menu.layout_revision != revision
+            {
+                menu.layout_revision = revision;
+                refresh_owner(menu.owner, cx);
+            }
         }
     });
 }
@@ -237,7 +254,7 @@ pub fn pointer(root: u32, p: (f32, f32), at: PointerAt) -> bool {
                 aim::State::Tracking
             };
             aim::record(m.parent, root, zone, state, p);
-            sk_runtime::with_app(|cx| refresh_trace(m.owner, cx));
+            sk_runtime::with_app(|cx| refresh_owner(m.owner, cx));
         }
         hit.is_some()
     })

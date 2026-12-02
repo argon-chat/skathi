@@ -341,29 +341,33 @@ for (const [framework, entry] of [
     }, 30_000);
 
     test("resizes for reactive content and belongs to the window containing the anchor", async () => {
-      await app.eval("showDetached(true)");
-      await app.locator("#detached-trigger").waitFor();
-      const owner = (await windows(app)).find((win) => win.kind === "popout");
-      expect(owner).toBeDefined();
-      await app.send("mouse", { window: owner!.id, kind: "click", x: 20, y: 10 });
-      const [menu] = await popups(app, 1);
-      expect(menu!.owner).toBe(owner!.id);
-      await app.eval("resizeMenu()");
-      let resized = menu!;
-      const until = Date.now() + 3000;
-      while (resized.screen.w <= menu!.screen.w && Date.now() < until) {
-        await Bun.sleep(40);
-        resized = (await popups(app, 1))[0]!;
+      try {
+        await app.eval("setExtraMenuItem(false); showDetached(true)");
+        await app.locator("#detached-trigger").click({ real: true });
+        const owner = (await windows(app)).find((win) => win.kind === "popout");
+        expect(owner).toBeDefined();
+        const [menu] = await popups(app, 1);
+        expect(menu!.owner).toBe(owner!.id);
+        await app.eval("setExtraMenuItem(true)");
+        const prompt = app.locator('kbd[aria-label="Middle mouse button, or Cross button"]');
+        await prompt.waitFor();
+        let resized = menu!;
+        const until = Date.now() + 3000;
+        while ((resized.screen.w <= menu!.screen.w || resized.screen.h <= menu!.screen.h) && Date.now() < until) {
+          await Bun.sleep(40);
+          resized = (await popups(app, 1))[0]!;
+        }
+        expect(resized.screen.w).toBeGreaterThan(menu!.screen.w);
+        expect(resized.screen.h).toBeGreaterThan(menu!.screen.h);
+        expect(await app.locator('.sk-kbd-key[data-device="mouse"] svg').count()).toBe(1);
+        expect(await app.locator('.sk-kbd-key[data-shape="face"] svg').count()).toBe(1);
+        await app.eval("showDetached(false)");
+        await popups(app, 0);
+        expect(await app.eval('document.querySelector("[role=menu]") === null')).toBe(true);
+      } finally {
+        await app.eval("closeMenu(); showDetached(false); setExtraMenuItem(false)");
+        await popups(app, 0);
       }
-      expect(resized.screen.w).toBeGreaterThan(menu!.screen.w);
-      expect(resized.screen.h).toBeGreaterThan(menu!.screen.h);
-      const prompt = app.locator('kbd[aria-label="Middle mouse button, or Cross button"]');
-      expect(await prompt.count()).toBe(1);
-      expect(await app.locator('.sk-kbd-key[data-device="mouse"] svg').count()).toBe(1);
-      expect(await app.locator('.sk-kbd-key[data-shape="face"] svg').count()).toBe(1);
-      await app.eval("showDetached(false); resizeMenu()");
-      await popups(app, 0);
-      expect(await app.eval('document.querySelector("[role=menu]") === null')).toBe(true);
     }, 30_000);
 
     test.skipIf(!SCREENSHOTS)(
@@ -438,9 +442,7 @@ for (const [framework, entry] of [
         try {
           await app.locator("button").first().click({ real: true });
           await popups(app, 1);
-          await app.press("Home");
-          await app.press("ArrowDown");
-          await app.press("ArrowRight");
+          await app.locator('[aria-haspopup="menu"]').first().click({ real: true });
           await popups(app, 2);
           await app.eval('setTimeout(() => __SK_WINDOW__.appWindow.minimize(), 50); "ok"');
           await popups(app, 0);
@@ -466,7 +468,7 @@ for (const [framework, entry] of [
       // boundary event before the next key, without receiving a mousemove.
       await app.eval(`document.querySelector('[role="menuitem"][aria-disabled="true"]')
         .dispatchEvent(new MouseEvent("mouseover", { bubbles: true, clientX: 13, clientY: 43 }))`);
-      expect(await app.eval('document.querySelector("[data-active]").textContent')).toBe("Open");
+      expect(await app.eval('document.querySelector("[data-active]")?.textContent')).toBe("Open");
       await app.press("Enter");
       await popups(app, 0);
       expect(await app.eval('document.querySelector("output").textContent')).toBe("Opened Notes.txt");

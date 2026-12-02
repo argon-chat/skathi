@@ -40,7 +40,7 @@
     setMenuBackdrop: (value: "acrylic" | "transparent") => (menuBackdrop = value),
     setMenuPlacement: (value: "above" | "below") => (placement = value),
     showMenuAim: (value: boolean) => (debugAim = value),
-    resizeMenu: () => (extra = !extra),
+    setExtraMenuItem: (value: boolean) => (extra = value),
     showDetached: (value: boolean) => (detached = value),
     closeMenu: () => menu?.close(),
   });
