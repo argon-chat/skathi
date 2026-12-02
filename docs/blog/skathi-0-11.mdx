@@ -1,10 +1,10 @@
 ---
 title: Skathi 0.11
 metaTitle: "Skathi 0.11"
-description: Serial ports, USB HID and raw USB devices from JavaScript, with timeouts that fit request-and-reply protocols.
-date: 2026-11-30
+description: Serial ports, HID and raw USB devices and TCP sockets from JavaScript, context menus that open in a few milliseconds, progress on the taskbar, every display on the desk, and files macOS opens your app with.
+date: 2026-12-02
 draft: true
-tags: [release, serial, hid, usb, hardware]
+tags: [release, serial, hid, usb, sockets, menus, windows]
 release:
   version: "0.11.0"
   platforms: Windows, macOS and Linux
@@ -16,6 +16,43 @@ release:
     - label: Rust program
       command: cargo add skathi@0.11.0
 ---
+
+import Aside from "../src/components/blog/Aside.astro";
+import Feature from "../src/components/blog/Feature.astro";
+import FeatureGrid from "../src/components/blog/FeatureGrid.astro";
+import Point from "../src/components/blog/Point.astro";
+import Points from "../src/components/blog/Points.astro";
+
+0.10 filled in what a desktop app is expected to have. 0.11 reaches past the window: the scale on a serial cable, the foot pedal on USB, the server down the network. And the window itself got a few long-wanted tricks, like a progress bar on its taskbar button.
+
+Here is the menu:
+
+<FeatureGrid label="What is new in 0.11">
+  <Feature icon="plug" title="Serial ports" href="#serial-ports" tone="pink">
+    Reads that know when to stop, hot-plug events and RS-485.
+  </Feature>
+  <Feature icon="cpu" title="USB and HID" href="#hid-devices" tone="blue">
+    Pedals, panels, instruments and your own firmware, no driver needed.
+  </Feature>
+  <Feature icon="refresh" title="TCP sockets" href="#tcp-sockets" tone="lilac">
+    `TcpSocket.connect()`, two web streams and a list of allowed hosts.
+  </Feature>
+  <Feature icon="menu" title="Faster menus" href="#menus-in-a-blink" tone="yellow">
+    A context menu opens in about 6 ms, and you can restyle it while it is open.
+  </Feature>
+  <Feature icon="window" title="Windows and displays" href="#the-window-and-the-desk-around-it" tone="pink">
+    Taskbar progress, every monitor, and an event for "the user let go".
+  </Feature>
+  <Feature icon="monitor" title="Opened on macOS" href="#double-click-a-file-on-a-mac" tone="blue">
+    Files and links Finder hands your app now reach it.
+  </Feature>
+  <Feature icon="gauge" title="Linux on Arm" href="#linux-on-arm" tone="lilac">
+    Prebuilt arm64 hosts, and NEON for video on every Arm machine.
+  </Feature>
+  <Feature icon="sparkle" title="Small things" href="#small-things-that-add-up" tone="yellow">
+    Picker titles, images on the Mac clipboard, the double-click time.
+  </Feature>
+</FeatureGrid>
 
 ## Serial ports
 
@@ -92,3 +129,155 @@ const reply = await device.transferIn(1, 64, { timeout: 1000 });
 On Windows, an interface needs the WinUSB driver; firmware can ask for it itself with an MS OS 2.0 descriptor, so users install nothing. On Linux, one udev rule gives the user access.
 
 Start at [`usb.open()`](/std/usb-open/).
+
+## TCP sockets
+
+Some devices skip the cable and sit on the network: a label printer on port 9100, a cash drawer, a lab balance behind a serial-to-Ethernet box, or your own little server speaking its own protocol. `skathi:network` can now open a TCP connection to them:
+
+```ts
+import { TcpSocket } from "skathi:network";
+
+await using printer = await TcpSocket.connect({ host: "192.168.1.40", port: 9100, timeout: 3000 });
+
+const writer = printer.writable.getWriter();
+await writer.write(label); // ZPL or ESC/POS, straight to the printer
+await writer.close();
+```
+
+A socket is two web streams, so everything that pipes, pipes.
+
+- **Connects the way browsers do.** The system resolves the name, then IPv6 and IPv4 addresses race, and the first one to answer wins. One `timeout` and one `AbortSignal` cover the whole thing.
+- **Half-close.** `writable.close()` tells the peer "that's my whole request" while `readable` keeps reading the answer.
+- **The usual knobs.** `noDelay` is on by default, so a small request doesn't sit 40 ms waiting for Nagle. `keepAlive` notices a peer that quietly went away.
+- **Errors you can switch on.** `ECONNREFUSED`, `ETIMEDOUT`, `ENOTFOUND`, and `EAI_AGAIN` when the resolver just isn't ready yet, all with the web's error names on top.
+- **Only where you said.** A connection opens only if a rule under `"permissions.network.tcp"` covers its host and port. Rules take addresses, subnets, names, `*.` suffixes and port ranges:
+
+```json
+{
+  "permissions": {
+    "network": { "tcp": ["192.168.1.0/24:9100", "*.shop.local:8000-8099"] }
+  }
+}
+```
+
+`sk check` warns about a literal host that no rule covers, and about a rule that opens every host. The list is about sockets only: `fetch` and `WebSocket` work as before.
+
+Start at [`TcpSocket.connect()`](/std/tcp-socket-connect/).
+
+## Menus in a blink
+
+On our Windows test machine, a context menu now opens in about **6 ms**, from the click to its second frame on screen. It used to take around 23 ms. The trick: the menu window stays around for a moment after it closes, so the next right-click reuses it instead of building a new one.
+
+The menus learned some manners too:
+
+- **Restyle while open.** `backdrop`, `corner` and `shadow` apply live, and a submenu picks up whatever it doesn't set itself.
+- **Open upwards.** `placement="above"` for a menu under a toolbar at the bottom of the window. It still flips when the screen runs out.
+- **Rows that come and go.** Add or remove items while the menu is open and it resizes to fit.
+- **Your own rows on the keyboard.** A custom row joins arrow-key navigation and gets a cancelable key event before the menu acts on it. Keys the menu doesn't use reach the window behind it.
+- **No jumping highlight.** Repainting under a resting mouse no longer steals the row you picked with the keyboard.
+
+Pop-out windows got a few things they were missing: `focus()` and `getBounds()` on the component and a `move` event, in Vue and Svelte. Their bounds now survive a trip between monitors with different scales on Windows. On macOS, child windows survive their owner switching between a window and a panel, and minimizing a window closes its menus first.
+
+The [SkContextMenu page](/elements/sk-context-menu/) has every prop.
+
+## The window and the desk around it
+
+### Progress on the taskbar
+
+Exporting a video? Show it where the user is looking, even with your window in the background:
+
+```ts
+import { appWindow } from "skathi:app";
+
+appWindow.setProgressBar({ progress: done / total });
+appWindow.setProgressBar({ status: "paused", progress: done / total });
+appWindow.setProgressBar({ status: "none" });
+```
+
+The taskbar button fills on Windows, the Dock icon gets a bar on macOS, and KDE, Dash to Dock and Plank draw it on Linux. `"error"` turns it red, `"indeterminate"` just shows that something is going on. [`setProgressBar()`](/window-api/set-progress-bar/)
+
+### Every display
+
+[`window.getScreenDetails()`](/window-api/get-screen-details/) is the Window Management API from Chrome: every monitor with its position, work area, scale and name, plus events when one is plugged in or the window moves to another.
+
+```ts
+const { screens, currentScreen } = await window.getScreenDetails();
+const projector = screens.find((s) => !s.isPrimary) ?? currentScreen;
+```
+
+The coordinates are the ones `getBounds()` and `setBounds()` use, so a display's `availLeft` and `availTop` put a window right on it. On macOS those coordinates are now global, as in a browser: they no longer jump when the window crosses to another display.
+
+### "The user let go"
+
+`moveend` and `resizeend` fire on `appWindow` when the system's move or resize is over. That is the moment to save the window's bounds, and after `startDragging()` it is the only way to know the button is up. [`moveend`](/window-api/event-moveend/)
+
+## Double-click a file on a Mac
+
+On macOS a document doesn't arrive on the command line. Finder, the Dock and `myapp://` links hand it to the running app, and until now Skathi didn't pick it up.
+
+Now it does. At launch the files land in `appLaunch.paths` and the link in `appLaunch.url`. Later ones arrive as a `launch` event with `source` `"open-file"` or `"open-url"`, no `singleInstance` needed. And `sk build` writes your `fileAssociations` into the bundle, so Finder offers your app in **Open With**. The [files and links recipe](/guides/recipes/files-and-links/) shows the whole flow.
+
+## Linux on Arm
+
+The release now has prebuilt hosts for **Linux arm64**. They need ARMv8.0-A with NEON and glibc 2.35 or newer (Ubuntu 22.04 and later); the [packaging guide](/guides/packaging/) has the details.
+
+Every Arm machine also got faster video. Colour conversion, scaling and the VP9 decoder now use NEON on Linux and macOS alike. On an M-series Mac a 512×512 scale went from 557 to 75 µs, and a small VP9 clip from 38 to 17 µs a frame.
+
+## Small things that add up
+
+- **Pickers that know where to start.** `startIn` takes an absolute path (a file's path opens its folder), and a new `title` option names the dialog: "Choose a subtitle file" beats "Open".
+- **A tray click counts as a click.** File pickers and other gesture-only APIs used to refuse a call from a tray item, a global hotkey or a second launch. Those are the user's actions, so they now grant the same activation a click does.
+- **Images on the Mac clipboard.** `navigator.clipboard.write()` and `read()` handle PNG, HTML and plain text on macOS.
+- **The double-click time.** `os.doubleClickInterval` in `skathi:os` is the user's own setting, and key maps use it for their `doubleClick`.
+
+## For embedders
+
+<Points label="Changes for embedders">
+<Point icon="package" title="Desktop services you can leave out" tag="Features" tone="blue">
+
+Tray, notifications, dialogs, share, WebAuthn, media session, badge, capture, network, power, accessibility, the XDG portal and the keyring are Cargo features now, all on by default. Turn one off and its web API is simply absent, its Skathi global reports `available: false`, and a dialog call throws `NotSupportedError`. Without dialogs, camera and microphone requests are answered from `"permissions.media"` instead of a prompt. [Desktop services](/embedding/features/#desktop-services)
+
+</Point>
+<Point icon="refresh" title="Sockets" tag="Network" tone="lilac">
+
+`TcpSocket` is behind the `sockets` feature of the `skathi` crate, off by default there. `Builder::allow_network` lists the hosts your app may reach.
+
+</Point>
+<Point icon="monitor" title="macOS launches" tag="Launch" tone="pink">
+
+An exe that handles opened files and links itself takes them with `Builder::on_open_urls`, and the app then sees none.
+
+</Point>
+<Point icon="check" title="Your events are user actions" tag="Activation" tone="yellow">
+
+A native button or a hardware key of your own can let the page open a picker: call `js::grant_user_activation(cx)` right before you call into the page.
+
+</Point>
+</Points>
+
+## Fixes worth knowing
+
+- **Grid tracks in `px`** were laid out at half size on a 2x display: `220px` came out 110 px wide. They now follow the display scale like everything else.
+- **`font-family: inherit`**, `initial` and `unset` reset the family again, so a form-control reset beats the default `system-ui`. `transition-property` had the same keyword problem and is fixed too.
+- **Drags start where the system says.** Text selection and HTML drag and drop use the platform's own threshold, a drag from an inactive window on Windows no longer hides the window you drop on, and losing the mouse capture cancels the gesture instead of dropping somewhere odd.
+- **More windows, less work.** On Windows, D3D11 shaders are shared between windows on the same device, and WebGPU encodes render passes faster.
+- **Pop-out text** inherits font and colour from its DOM ancestors, as the same text in the main window does.
+
+<Aside kind="warning" title="What 0.11 does not do yet">
+
+- **TLS on sockets.** `tls` and `startTls()` reject with `ENOTSUP` for now. Sockets are clients only: there is no listening socket.
+- **Linux clipboard images.** Under Wayland the clipboard still carries text only.
+- **Displays on Linux** have no names, and every display reports the main window's scale.
+- **A pop-out's screen position** is unknown under Wayland, where the compositor places windows.
+
+</Aside>
+
+## Upgrading
+
+Run the commands at the top of this post and `bunx sk check`. The prebuilt hosts and the full changelog are in the [GitHub release](https://github.com/argon-chat/skathi/releases/tag/v0.11.0).
+
+Nothing should stop an app from building. Three things can look different:
+
+- **Window positions on macOS** are now global. If you saved a window's position while it sat on a second display under 0.10, it was relative to that display; check it against `getScreenDetails()` before restoring, as the [example](/window-api/get-screen-details/) does.
+- **Grid tracks in `px`** are now the size you wrote on HiDPI displays. A layout that doubled them to make up for the bug should stop.
+- **For Rust hosts:** the `skathi` crate's tray re-export is behind the `tray` feature. It is on by default; with `default-features = false`, turn it on yourself.
