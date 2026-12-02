@@ -358,7 +358,7 @@ pub(crate) fn layer<V: 'static>(
                 cx.defer(move |cx| dismiss(menu.root, cx));
                 return None;
             }
-            let child = build(menu.root, window, cx);
+            let child = crate::cache::measure_intrinsic(|| build(menu.root, window, cx));
             let anchor: Option<Rect> = menu.point.map(|(x, y)| (x, y, 0.0, 0.0));
             Some(popup::menu_element(menu, anchor, child))
         })

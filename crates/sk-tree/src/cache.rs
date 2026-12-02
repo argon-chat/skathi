@@ -157,6 +157,14 @@ pub(crate) fn active() -> bool {
     ACTIVE.with(|c| c.get())
 }
 
+/// A cached boundary reports the box it painted at, even when its parent asks for max-content.
+pub(crate) fn measure_intrinsic<T>(build: impl FnOnce() -> T) -> T {
+    let active = ACTIVE.replace(false);
+    let result = build();
+    ACTIVE.set(active);
+    result
+}
+
 pub(crate) fn gc(live: &dyn Fn(u32) -> bool) {
     ENTRIES.with(|m| m.borrow_mut().retain(|&id, _| live(id)));
     STATS.with(|m| m.borrow_mut().retain(|&id, _| live(id)));

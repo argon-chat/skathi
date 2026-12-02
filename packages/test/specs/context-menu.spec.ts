@@ -348,19 +348,29 @@ for (const [framework, entry] of [
         expect(owner).toBeDefined();
         const [menu] = await popups(app, 1);
         expect(menu!.owner).toBe(owner!.id);
+        const initial = menu!.screen;
+        const waitForSize = async (matches: (bounds: Bounds) => boolean) => {
+          const deadline = Date.now() + 3000;
+          let bounds: Bounds;
+          do {
+            const [current] = await popups(app, 1);
+            bounds = current!.screen;
+            if (matches(bounds)) return bounds;
+            await Bun.sleep(40);
+          } while (Date.now() < deadline);
+          return bounds;
+        };
         await app.eval("setExtraMenuItem(true)");
         const prompt = app.locator('kbd[aria-label="Middle mouse button, or Cross button"]');
         await prompt.waitFor();
-        let resized = menu!;
-        const until = Date.now() + 3000;
-        while ((resized.screen.w <= menu!.screen.w || resized.screen.h <= menu!.screen.h) && Date.now() < until) {
-          await Bun.sleep(40);
-          resized = (await popups(app, 1))[0]!;
-        }
-        expect(resized.screen.w).toBeGreaterThan(menu!.screen.w);
-        expect(resized.screen.h).toBeGreaterThan(menu!.screen.h);
+        const expanded = await waitForSize(({ w, h }) => w > initial.w && h > initial.h);
+        expect(expanded.w).toBeGreaterThan(initial.w);
+        expect(expanded.h).toBeGreaterThan(initial.h);
         expect(await app.locator('.sk-kbd-key[data-device="mouse"] svg').count()).toBe(1);
         expect(await app.locator('.sk-kbd-key[data-shape="face"] svg').count()).toBe(1);
+        await app.eval("setExtraMenuItem(false)");
+        const restored = await waitForSize(({ w, h }) => w === initial.w && h === initial.h);
+        expect([restored.w, restored.h]).toEqual([initial.w, initial.h]);
         await app.eval("showDetached(false)");
         await popups(app, 0);
         expect(await app.eval('document.querySelector("[role=menu]") === null')).toBe(true);
