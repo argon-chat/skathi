@@ -2,11 +2,12 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { SkWindow, type SkWindowTarget } from "@skathi-native/runtime";
 import { appWindow } from "skathi:app";
+import { os } from "skathi:os";
 
 type Rect = { x: number; y: number; width: number; height: number };
 type Overlay = { mapFromMain(target: SkWindowTarget | null): Rect | null };
 
-const isWindows = navigator.platform === "Win32";
+const isWindows = os.platform === "win32";
 const tracks = Array.from({ length: 40 }, (_, i) => `Track ${i + 1}`);
 const selected = ref<number | null>(null);
 const list = ref<SkWindowTarget | null>(null);

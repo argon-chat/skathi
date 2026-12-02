@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
 import { SkWindow } from "@skathi-native/runtime";
+import { os } from "skathi:os";
 
-const isWindows = navigator.platform === "Win32";
+const isWindows = os.platform === "win32";
 const total = 10;
 const left = ref(0);
 let timer = 0;

@@ -2,6 +2,7 @@
 import { ref } from "vue";
 import { SkWindow, type SkWindowBounds } from "@skathi-native/runtime";
 import { appWindow } from "skathi:app";
+import { os } from "skathi:os";
 
 const colors = ["#e5484d", "#f76b15", "#ffc53d", "#30a46c", "#0090ff", "#8e4ec6"];
 const ink = ref("#0090ff");
@@ -9,7 +10,7 @@ const open = ref(false);
 const bounds = ref<SkWindowBounds>({ width: 200, height: 260 });
 
 function showPalette() {
-  if (navigator.platform === "Win32") {
+  if (os.platform !== "linux") {
     const main = appWindow.getBounds();
     bounds.value = { x: main.x + main.width + 8, y: main.y, width: 200, height: 260 };
   }

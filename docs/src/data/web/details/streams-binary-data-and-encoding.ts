@@ -282,36 +282,40 @@ try {
   const binary = atob(b64);
   return Uint8Array.from(binary, (c) => c.charCodeAt(0));
 }`,
+        note: "[`Base64.decode()`](/std/base64/) from `skathi:encoding` returns the bytes directly, without the string in between.",
       },
       {
         title: "Read the claims of a JWT",
         lang: "ts",
-        code: `function jwtClaims(token: string) {
-  const part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-  return JSON.parse(new TextDecoder().decode(base64ToBytes(part)));
+        code: `import { Base64 } from "skathi:encoding";
+
+function jwtClaims(token: string) {
+  const [, payload = ""] = token.split(".");
+  return JSON.parse(new TextDecoder().decode(Base64.decode(payload)));
 }`,
-        note: "A JWT uses the URL-safe alphabet, which `atob` does not accept.",
+        note: "A JWT uses the URL-safe alphabet, which `atob` does not accept. `Base64.decode()` reads both alphabets.",
       },
     ],
     edgeCases: [
       "ASCII whitespace is skipped, padding is optional, and `=` is ignored wherever it appears.",
-      "`-` and `_` throw `InvalidCharacterError`: map them to `+` and `/` first.",
+      "`-` and `_` throw `InvalidCharacterError`: map them to `+` and `/` first, or decode with [`Base64`](/std/base64/).",
       "The result has one character per byte. Decode UTF-8 text by passing the bytes to `TextDecoder`.",
     ],
   },
   btoa: {
     examples: [
       {
+        title: "Encode an ASCII string",
+        lang: "ts",
+        code: `btoa("user:secret"); // "dXNlcjpzZWNyZXQ="`,
+      },
+      {
         title: "Build a Basic authorization header",
         lang: "ts",
-        code: `function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (const b of bytes) binary += String.fromCharCode(b);
-  return btoa(binary);
-}
+        code: `import { Base64 } from "skathi:encoding";
 
-const auth = "Basic " + bytesToBase64(new TextEncoder().encode(user + ":" + password));`,
-        note: "Encoding to UTF-8 first keeps names with non-Latin characters working.",
+const auth = "Basic " + Base64.encode(new TextEncoder().encode(user + ":" + password));`,
+        note: "`btoa` throws on a name with non-Latin characters. [`Base64.encode()`](/std/base64/) takes the UTF-8 bytes instead.",
       },
     ],
     edgeCases: ["A character above U+00FF throws `InvalidCharacterError`."],
@@ -567,9 +571,10 @@ function inviteCode(length = 8): string {
       {
         title: "Hash a file to find duplicates",
         lang: "ts",
-        code: `async function sha256Hex(data: BufferSource): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", data);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+        code: `import { Hex } from "skathi:encoding";
+
+async function sha256Hex(data: BufferSource): Promise<string> {
+  return Hex.encode(await crypto.subtle.digest("SHA-256", data));
 }
 
 const id = await sha256Hex(await file.arrayBuffer());`,

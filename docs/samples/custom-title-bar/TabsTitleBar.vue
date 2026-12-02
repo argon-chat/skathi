@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { appWindow } from "skathi:app";
+import { os } from "skathi:os";
 
 const tabs = ref(["Inbox", "Drafts", "Archive"]);
 const active = ref("Inbox");
 
 // #region overlay
-if (navigator.platform !== "MacIntel") appWindow.setTitleBarOverlay(true);
+if (os.platform !== "darwin") appWindow.setTitleBarOverlay(true);
 // #endregion overlay
 </script>
 

@@ -1,11 +1,12 @@
 <script lang="ts">
   import { appWindow } from "skathi:app";
+  import { os } from "skathi:os";
 
   const tabs = $state(["Inbox", "Drafts", "Archive"]);
   let active = $state("Inbox");
 
   // #region overlay
-  if (navigator.platform !== "MacIntel") appWindow.setTitleBarOverlay(true);
+  if (os.platform !== "darwin") appWindow.setTitleBarOverlay(true);
   // #endregion overlay
 </script>
 

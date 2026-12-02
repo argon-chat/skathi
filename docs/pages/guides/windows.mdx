@@ -273,13 +273,13 @@ Every number in the window API is in CSS pixels: device pixels divided by the wi
 
 Several reads describe different rectangles:
 
-| Read                                                                                                                              | What it measures                             | Windows     | macOS and Linux                                                      |
-| --------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | ----------- | -------------------------------------------------------------------- |
-| [`innerWidth`, `innerHeight`](/window-api/inner-width/)                                                                           | the box your app paints, without host chrome | yes         | yes                                                                  |
-| [`appWindow.chrome`](/window-api/chrome/)`.client`                                                                                | the client area                              | yes         | yes                                                                  |
-| [`getContentBounds()`](/window-api/get-content-bounds/)                                                                           | the client rect with its screen position     | client rect | macOS: the frame, title bar included, relative to the current screen |
-| [`getBounds()`](/window-api/get-bounds/), [`screenX`, `screenY`](/window-api/screen-x/), [`outerWidth`](/window-api/outer-width/) | the outer rect, frame included               | yes         | same as `getContentBounds()`                                         |
-| [`screen`](/window-api/screen/)                                                                                                   | the display the main window is on            | yes         | yes                                                                  |
+| Read                                                                                                                              | What it measures                             | Windows     | macOS and Linux                      |
+| --------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | ----------- | ------------------------------------ |
+| [`innerWidth`, `innerHeight`](/window-api/inner-width/)                                                                           | the box your app paints, without host chrome | yes         | yes                                  |
+| [`appWindow.chrome`](/window-api/chrome/)`.client`                                                                                | the client area                              | yes         | yes                                  |
+| [`getContentBounds()`](/window-api/get-content-bounds/)                                                                           | the client rect with its screen position     | client rect | macOS: the frame, title bar included |
+| [`getBounds()`](/window-api/get-bounds/), [`screenX`, `screenY`](/window-api/screen-x/), [`outerWidth`](/window-api/outer-width/) | the outer rect, frame included               | yes         | same as `getContentBounds()`         |
+| [`screen`](/window-api/screen/)                                                                                                   | the display the main window is on            | yes         | yes                                  |
 
 - `innerWidth` is smaller than the client area only while the host draws its fallback title bar strip. Once your app draws its own title bar, the two are equal.
 - On Windows, `outerWidth` minus `innerWidth` is the invisible resize border, not a title bar. Read the title bar height from `navigator.windowControlsOverlay.getTitlebarAreaRect()`.
@@ -333,14 +333,15 @@ The getter returns the material actually applied. Set `"blur"` and it reads `"ac
 
 ## Taskbar and dock
 
-| Feature                         | API                                                                                                              | Windows                    | macOS                 | Linux                                                               |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------- | -------------------------- | --------------------- | ------------------------------------------------------------------- |
-| Name in the taskbar and Alt-Tab | [`appWindow.title`](/window-api/title/)                                                                          | yes                        | yes                   | yes                                                                 |
-| Icon                            | [`windows.icon`](/window-api/config-windows-icon/), [`macos.icon`](/window-api/config-macos-icon/) at build time | yes                        | yes                   | from the `.desktop` entry matched by [`id`](/window-api/config-id/) |
-| Badge                           | [`navigator.setAppBadge()`](/window-api/set-app-badge/)                                                          | a red overlay icon         | the Dock badge        | not available                                                       |
-| Ask for attention               | [`window.focus()`](/window-api/window-focus/)                                                                    | flashes the taskbar button | bounces the Dock icon | X11 urgency hint; nothing on Wayland                                |
-| Tray icon                       | [`appTray`](/window-api/app-tray/)                                                                               | yes                        | menu bar              | not available                                                       |
-| Remove the taskbar button       | [`hide()`](/window-api/hide/)                                                                                    | yes                        | hides the window      | yes; minimizes instead on Wayland                                   |
+| Feature                         | API                                                                                                              | Windows                    | macOS                  | Linux                                                               |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------- | -------------------------- | ---------------------- | ------------------------------------------------------------------- |
+| Name in the taskbar and Alt-Tab | [`appWindow.title`](/window-api/title/)                                                                          | yes                        | yes                    | yes                                                                 |
+| Icon                            | [`windows.icon`](/window-api/config-windows-icon/), [`macos.icon`](/window-api/config-macos-icon/) at build time | yes                        | yes                    | from the `.desktop` entry matched by [`id`](/window-api/config-id/) |
+| Badge                           | [`navigator.setAppBadge()`](/window-api/set-app-badge/)                                                          | a red overlay icon         | the Dock badge         | not available                                                       |
+| Progress                        | [`appWindow.setProgressBar()`](/window-api/set-progress-bar/)                                                    | the taskbar button fills   | a bar on the Dock icon | KDE Plasma, Dash to Dock and Plank                                  |
+| Ask for attention               | [`window.focus()`](/window-api/window-focus/)                                                                    | flashes the taskbar button | bounces the Dock icon  | X11 urgency hint; nothing on Wayland                                |
+| Tray icon                       | [`appTray`](/window-api/app-tray/)                                                                               | yes                        | menu bar               | not available                                                       |
+| Remove the taskbar button       | [`hide()`](/window-api/hide/)                                                                                    | yes                        | hides the window       | yes; minimizes instead on Wayland                                   |
 
 `navigator.setAppBadge(n)` shows a number, `99+` above 99, or a dot with no argument; `0` or [`navigator.clearAppBadge()`](/window-api/clear-app-badge/) clears it. The runtime's typings declare both. They do not exist on Linux, so check before calling:
 
@@ -352,7 +353,9 @@ export async function showUnread(count: number): Promise<void> {
 
 By default `window.focus()` does not steal focus: it asks for attention instead. Set `"focus": "raise"` in the `window` block to make it bring the window to the front. `appWindow.show()` always raises.
 
-> **Note:** There is no way to show taskbar progress or change the icon at runtime yet. Use `navigator.setAppBadge()` for badges.
+[`appWindow.setProgressBar({ progress })`](/window-api/set-progress-bar/) fills the taskbar button on Windows and draws a bar across the Dock icon on macOS; on Linux, KDE Plasma, Dash to Dock and Plank draw it on the app's icon. `status: "none"` removes it.
+
+> **Note:** There is no way to change the icon at runtime yet.
 
 ## Pitfalls
 

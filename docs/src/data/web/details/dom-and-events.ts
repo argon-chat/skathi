@@ -410,11 +410,14 @@ const move = (e: PointerEvent) => dragging.value && (sidebarWidth.value = Math.m
   "keyboard-event": {
     examples: [
       {
-        title: "Save with Ctrl+S",
+        title: "Save with Ctrl+S, ⌘S on a Mac",
         lang: "ts",
-        code: `export function bindSaveShortcut(save: () => void) {
+        code: `import { os } from "skathi:os";
+
+export function bindSaveShortcut(save: () => void) {
   const onKey = (e: KeyboardEvent) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+    const mod = os.platform === "darwin" ? e.metaKey : e.ctrlKey;
+    if (mod && e.code === "KeyS") {
       e.preventDefault();
       save();
     }
@@ -422,6 +425,7 @@ const move = (e: PointerEvent) => dragging.value && (sidebarWidth.value = Math.m
   document.addEventListener("keydown", onKey);
   return () => document.removeEventListener("keydown", onKey);
 }`,
+        note: '`e.code` names the physical key, so the shortcut also works on a Cyrillic or AZERTY layout, where `e.key` is another letter. For app shortcuts, [`defineKeymap`](/guides/recipes/keyboard-shortcuts/) with `"Mod"` does this for you and draws the hint with `SkKbd`.',
       },
       {
         title: "Close a dialog with Escape",

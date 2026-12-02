@@ -1,8 +1,9 @@
 <script lang="ts">
   import { SkWindow, type SkWindowExports, type SkWindowRect } from "@skathi-native/runtime/svelte";
   import { appWindow } from "skathi:app";
+  import { os } from "skathi:os";
 
-  const isWindows = navigator.platform === "Win32";
+  const isWindows = os.platform === "win32";
   const tracks = Array.from({ length: 40 }, (_, i) => `Track ${i + 1}`);
   let selected = $state<number | null>(null);
   let list = $state<HTMLElement>();

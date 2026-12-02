@@ -115,6 +115,7 @@ Pixel access works as in a browser. This eyedropper draws an image, then reads o
 ```vue title="Eyedropper.vue" framework="vue"
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
+import { Hex } from "skathi:encoding";
 
 const canvas = ref<HTMLCanvasElement | null>(null);
 const picked = ref("#000000");
@@ -135,8 +136,8 @@ function pick(e: MouseEvent) {
   const box = c.getBoundingClientRect();
   const x = Math.floor(((e.clientX - box.left) / box.width) * c.width);
   const y = Math.floor(((e.clientY - box.top) / box.height) * c.height);
-  const [r = 0, g = 0, b = 0] = c.getContext("2d")!.getImageData(x, y, 1, 1).data;
-  picked.value = "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
+  const rgba = c.getContext("2d")!.getImageData(x, y, 1, 1).data;
+  picked.value = "#" + Hex.encode(rgba.subarray(0, 3));
 }
 </script>
 
@@ -155,6 +156,8 @@ function pick(e: MouseEvent) {
 
 ```svelte title="Eyedropper.svelte" framework="svelte"
 <script lang="ts">
+  import { Hex } from "skathi:encoding";
+
   let canvas = $state<HTMLCanvasElement>();
   let picked = $state("#000000");
 
@@ -175,8 +178,8 @@ function pick(e: MouseEvent) {
     const box = canvas.getBoundingClientRect();
     const x = Math.floor(((e.clientX - box.left) / box.width) * canvas.width);
     const y = Math.floor(((e.clientY - box.top) / box.height) * canvas.height);
-    const [r = 0, g = 0, b = 0] = canvas.getContext("2d")!.getImageData(x, y, 1, 1).data;
-    picked = "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
+    const rgba = canvas.getContext("2d")!.getImageData(x, y, 1, 1).data;
+    picked = "#" + Hex.encode(rgba.subarray(0, 3));
   }
 </script>
 

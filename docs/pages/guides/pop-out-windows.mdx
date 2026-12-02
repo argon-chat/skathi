@@ -114,7 +114,7 @@ A palette is a small window that edits the document in the main window. It shoul
 
 - `activate` is left at `false`, so the palette appears without taking focus, and the caret stays where it was in the main window.
 - `:taskbar="false"` makes the palette an owned window on Windows (no taskbar button, no Alt+Tab entry, always above the main window, and minimized with it) and a child window of the main window on macOS. See [Owned windows](#owned-windows).
-- On Windows the palette opens to the right of the main window. `appWindow.getBounds()` gives the main window's outer rect in CSS px of screen space, the same space as `bounds` when all monitors share one scale. On macOS `getBounds()` is relative to the current screen, so the sample passes only a size outside Windows.
+- The palette opens to the right of the main window. `appWindow.getBounds()` gives the main window's outer rect in CSS px of screen space, the same space as `bounds` when all monitors share one scale. Under Wayland the compositor places windows and the main window's position is unknown, so the sample passes only a size on Linux.
 - Use [`alwaysOnTop`](/window-api/sk-window-always-on-top/) instead when the palette must stay above other apps' windows too. It does nothing under Wayland.
 
 An inspector is the same pattern with a bigger window and `resizable` left on. Either one can use `chrome="hidden"` and draw a compact caption with `app-region: drag` and `--window-control: close`, as in [Custom title bars](/guides/custom-title-bar/). A pop-out never gets the host's caption buttons or fallback strip. With `chrome="hidden"`, its `env(titlebar-area-*)` always reports x and y 0, the window's width, and the `titleBarHeight` prop.
@@ -249,7 +249,7 @@ On Windows 11, [`corner`](/window-api/sk-window-corner/) selects the DWM frame p
 | `monitor`                                             | Supported | No-op                              | No-op                                          |
 | `mapFromMain()`                                       | Supported | Supported                          | Returns `null`                                 |
 
-For code that must run everywhere, open and close with `v-if` or `{#if}` and keep the Windows-only props behind a platform check, as the samples above do with `navigator.platform`.
+For code that must run everywhere, open and close with `v-if` or `{#if}` and keep the Windows-only props behind a platform check, as the samples above do with [`os.platform`](/std/os/) from `skathi:os`.
 
 ## Pitfalls
 

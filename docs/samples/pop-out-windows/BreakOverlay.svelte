@@ -1,7 +1,8 @@
 <script lang="ts">
   import { SkWindow } from "@skathi-native/runtime/svelte";
+  import { os } from "skathi:os";
 
-  const isWindows = navigator.platform === "Win32";
+  const isWindows = os.platform === "win32";
   const total = 10;
   let left = $state(0);
   let timer = 0;
