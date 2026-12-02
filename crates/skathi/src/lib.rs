@@ -63,7 +63,7 @@
 //! [`Builder::payload_static`] takes `include_bytes!` of the payload instead, for a single-file
 //! executable. [`Builder::setup`] runs before any app JS with a [`HostContext`]: direct
 //! JavaScriptCore access ([`js`]), cookies, OS-sealed secrets and frame, reload and shutdown hooks.
-//! [`tray`] and [`hotkeys`] are the native tray and system-wide hotkeys. [`surface`] hands frames
+//! The `tray` and `hotkeys` features expose the native tray and system-wide hotkeys. [`surface`] hands frames
 //! a native renderer draws (a D3D11 texture on Windows, CPU BGRA anywhere) to `<sk-surface>` elements.
 //!
 //! # The app payload
@@ -173,7 +173,9 @@ pub use sk_app::embed::{
 pub use sk_app::embed::{MetalDevice, MetalEvent, MetalFrameSource, SurfaceDisplay, SurfaceFormat};
 #[cfg(feature = "hotkeys")]
 pub use sk_app::hotkeys;
-pub use sk_app::{js, run_exe, tray, HostAllocator};
+#[cfg(feature = "tray")]
+pub use sk_app::tray;
+pub use sk_app::{js, run_exe, HostAllocator};
 pub use skathi_macros::{data, module};
 
 #[doc(hidden)]

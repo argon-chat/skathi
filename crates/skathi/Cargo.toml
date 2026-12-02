@@ -17,7 +17,8 @@ links = "skathi"
 [features]
 default = [
     "prod", "audio", "spatial-audio", "storages", "clipboard", "indexeddb", "webgpu", "native-dx12", "types",
-    "lottie", "video", "hotkeys", "gamepad", "webview",
+    "lottie", "video", "hotkeys", "gamepad", "webview", "tray", "notifications", "dialogs",
+    "share", "webauthn", "media-session", "capture", "network", "badge", "power",
 ]
 # Native module types: `skathi::Type` (derived by `#[skathi::data]`) and `--sk-host-types` (specta).
 types = ["sk-app/types", "skathi-macros/types"]
@@ -51,6 +52,16 @@ video = ["sk-app/video"]
 # `appHotkeys` and `skathi::hotkeys`.
 hotkeys = ["sk-app/hotkeys"]
 gamepad = ["sk-app/gamepad"]
+tray = ["sk-app/tray"]
+notifications = ["sk-app/notifications"]
+dialogs = ["sk-app/dialogs"]
+share = ["sk-app/share"]
+webauthn = ["sk-app/webauthn"]
+media-session = ["sk-app/media-session"]
+capture = ["sk-app/capture"]
+network = ["sk-app/network"]
+badge = ["sk-app/badge"]
+power = ["sk-app/power"]
 ffi = ["sk-app/ffi"]
 # `skathi:process`: starting the programs sk.config.json or `Builder::allow_process` lists.
 process = ["sk-app/process"]

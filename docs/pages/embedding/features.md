@@ -92,8 +92,12 @@ Some parts look optional and are not features, because the core needs them or th
 
 - **`--shading` effects** (sk-effects): the effect registry is part of the CSS engine, and its shaders are checked in as text (about 160 KB of source); nothing is compiled at build time.
 - **Image downscaling** (sk-resample): `<img>` uses it to keep large images small in memory.
-- **The tray, single instance, deep links, file dialogs, `appShell`** (sk-desktop) and **permissions** (sk-permissions): the embedding API is built on them, and on Windows they add no crate beyond the `windows` bindings the renderer already uses.
+- **Single instance, deep links, `appShell`** (sk-desktop) and **permissions** (sk-permissions) are part of the embedding API.
 - **The SDK's own text** (sk-locale): a few KB of strings for the consent and crash dialogs.
+
+## Desktop services
+
+The facade enables `tray`, `notifications`, `dialogs`, `share`, `webauthn`, `media-session`, `capture`, `network`, `badge` and `power` by default. Each feature enables the corresponding desktop service in the host. An embedder using `default-features = false` can select these individually. For example, enable `tray` to import `skathi::tray`, `dialogs` for native file dialogs and `power` for screen wake locks.
 
 ## Recipes
 
@@ -130,10 +134,10 @@ A background service with a tray icon, global hotkeys, and a window that opens n
 
 ```toml title="Cargo.toml"
 [dependencies]
-skathi = { version = "0.4", default-features = false, features = ["prod", "types", "storages", "hotkeys", "native-dx12"] }
+skathi = { version = "0.4", default-features = false, features = ["prod", "types", "storages", "tray", "hotkeys", "native-dx12"] }
 ```
 
-86.2 MB and 361 crates. The tray needs no feature: it is part of the embedding API. See [Window, tray and hotkeys](/embedding/desktop/).
+See [Window, tray and hotkeys](/embedding/desktop/) for the Rust API.
 
 ## Check in CI what you linked
 
