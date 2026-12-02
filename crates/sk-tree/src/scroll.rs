@@ -23,6 +23,7 @@ use gpui::{px, Pixels, Point, ScrollHandle};
 
 use crate::render;
 use crate::tree;
+use crate::windows::painted_parent;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Align {
@@ -162,7 +163,7 @@ pub(crate) fn unpainted_shift(id: u32) -> (f32, f32) {
 
 fn scrolled_since_build(id: u32) -> (f32, f32) {
     let (mut dx, mut dy) = (0.0f32, 0.0f32);
-    let mut cur = tree::read_tree(|t| t.node(id).map(|n| n.parent).unwrap_or(0));
+    let mut cur = tree::read_tree(|t| painted_parent(t, id));
     for _ in 0..4096 {
         if cur == 0 {
             break;
@@ -175,7 +176,7 @@ fn scrolled_since_build(id: u32) -> (f32, f32) {
             dx -= (-f32::from(now.x)) - at_build.0;
             dy -= (-f32::from(now.y)) - at_build.1;
         }
-        cur = tree::read_tree(|t| t.node(cur).map(|n| n.parent).unwrap_or(0));
+        cur = tree::read_tree(|t| painted_parent(t, cur));
     }
     (dx, dy)
 }
@@ -520,7 +521,7 @@ fn into_view_within(
     };
     let (chain, margin) = tree::read_tree(|t| {
         let mut out = Vec::new();
-        let mut cur = t.node(id).map(|n| n.parent).unwrap_or(0);
+        let mut cur = painted_parent(t, id);
         // A depth cap for the same reason `Tree::touch` has one: a corrupt parent link must not
         // hang the pump.
         for _ in 0..4096 {
@@ -533,7 +534,7 @@ fn into_view_within(
                 .map(|cs| cs.extras.snap.clone())
                 .unwrap_or_default();
             out.push((cur, padding));
-            cur = t.node(cur).map(|n| n.parent).unwrap_or(0);
+            cur = painted_parent(t, cur);
         }
         let margin = t
             .node(id)

@@ -456,6 +456,29 @@ for (const [framework, entry] of [
       30_000,
     );
 
+    test("scrolling a native menu row into view leaves its owner in place", async () => {
+      const ownerPosition = () =>
+        app.eval('[document.body.scrollTop, document.querySelector("button").getBoundingClientRect().y]');
+      try {
+        await app.eval('document.querySelector("main").style.minHeight = "600px"');
+        await app.locator("button").first().click({ real: true });
+        await popups(app, 1);
+        const row = app.locator('[aria-haspopup="menu"]').nth(1);
+        await row.boundingBox();
+        expect(await app.eval("document.body.scrollHeight > document.body.clientHeight")).toBe(true);
+        const before = await ownerPosition();
+        await app.press("End");
+        expect(await app.eval('document.querySelector("[data-keyboard]")?.textContent')).toBe("Move");
+        await app.eval('document.querySelector("[data-keyboard]").scrollIntoView({block: "start"})');
+        expect(await ownerPosition()).toEqual(before);
+      } finally {
+        await app.eval(
+          'closeMenu(); document.querySelector("main").style.removeProperty("min-height"); document.body.scrollTop = 0',
+        );
+        await popups(app, 0);
+      }
+    }, 30_000);
+
     test("opens at the focused element, retains focus, and dismisses on an outside press", async () => {
       expect(
         await app.eval(
@@ -473,7 +496,7 @@ for (const [framework, entry] of [
       await app.press("End");
       expect(await app.eval('document.querySelector("[data-keyboard]")?.textContent')).toBe("Move");
       const first = await app.locator('[role="menuitem"]').first().boundingBox();
-      // Scrolling the last row into view can remap an xdg_popup around its anchor.
+      // Address the current native surface after layout. Wayland can remap an xdg_popup.
       const [menu] = await popups(app, 1);
       expect(menu!.owner).toBe(opened!.owner);
       const pointer = await app.send("pick", { window: menu!.id });

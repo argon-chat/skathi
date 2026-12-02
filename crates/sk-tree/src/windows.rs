@@ -210,6 +210,14 @@ pub fn window_of_root(root: u32) -> Option<WinKey> {
     ROOTS.with(|m| m.borrow().get(&root).copied())
 }
 
+/// Parent in the same viewport. A popup or pop-out root still has a DOM parent in its owner.
+pub(crate) fn painted_parent(t: &crate::tree::Tree, id: u32) -> u32 {
+    if window_of_root(id).is_some() {
+        return 0;
+    }
+    t.node(id).map_or(0, |node| node.parent)
+}
+
 pub fn root_of(k: WinKey) -> u32 {
     peek(k, |w| w.painted_root).unwrap_or(0)
 }
