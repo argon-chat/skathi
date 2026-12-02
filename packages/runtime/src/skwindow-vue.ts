@@ -22,12 +22,14 @@ import {
   watch,
 } from "@vue/runtime-core";
 import type { PropType } from "@vue/runtime-core";
+import type { WindowCorner } from "./context-menu";
 import {
   WINDOW_ROOT,
   createSkWindowPopout,
   windowRoots,
   type SkWindowBounds,
   type SkWindowMetrics,
+  type SkWindowRect,
   type SkWindowShown,
   type SkWindowState,
   type SkWindowTarget,
@@ -45,6 +47,8 @@ export const SkWindow = /*@__PURE__*/ defineComponent({
     chrome: { type: String as PropType<"default" | "hidden">, default: undefined },
     /** `mica` | `mica-alt` | `acrylic` | `transparent` | `none`. Default: the app's startup backdrop. Live. */
     backdrop: { type: String, default: undefined },
+    corner: { type: String as PropType<WindowCorner>, default: undefined },
+    shadow: { type: Boolean, default: undefined },
     /** `HWND_TOPMOST`. Live. */
     alwaysOnTop: { type: Boolean, default: undefined },
     maxWidth: { type: Number, default: undefined },
@@ -90,6 +94,7 @@ export const SkWindow = /*@__PURE__*/ defineComponent({
     focus: () => true,
     blur: () => true,
     resize: (_metrics: SkWindowMetrics) => true,
+    move: (_bounds: SkWindowRect) => true,
     /** The window is on screen with its first frame drawn: once after it opens, and again after each hide. */
     show: (_shown: SkWindowShown) => true,
     hide: () => true,
@@ -105,13 +110,14 @@ export const SkWindow = /*@__PURE__*/ defineComponent({
         focus: () => emit("focus"),
         blur: () => emit("blur"),
         resize: (metrics) => emit("resize", metrics),
+        move: (bounds) => emit("move", bounds),
         show: (shown) => emit("show", shown),
         hide: () => emit("hide"),
       },
       state,
     );
 
-    expose({ el, ...toRefs(state), mapFromMain: popout.mapFromMain });
+    expose({ el, ...toRefs(state), mapFromMain: popout.mapFromMain, focus: popout.focus, getBounds: popout.getBounds });
 
     onMounted(() => {
       if (el.value) popout.open(el.value);

@@ -9,6 +9,8 @@
     bounds,
     chrome,
     backdrop,
+    corner,
+    shadow,
     alwaysOnTop,
     maxWidth,
     maxHeight,
@@ -35,6 +37,7 @@
     onfocus,
     onblur,
     onresize,
+    onmove,
     onshow,
     onhide,
     el = $bindable(null),
@@ -53,6 +56,8 @@
       bounds,
       chrome,
       backdrop,
+      corner,
+      shadow,
       alwaysOnTop,
       maxWidth,
       maxHeight,
@@ -81,6 +86,7 @@
       focus: () => onfocus?.(),
       blur: () => onblur?.(),
       resize: (metrics) => onresize?.(metrics),
+      move: (bounds) => onmove?.(bounds),
       show: (shown) => onshow?.(shown),
       hide: () => onhide?.(),
     },
@@ -114,6 +120,14 @@
 
   export function mapFromMain(target: Element | null | undefined) {
     return popout.mapFromMain(target as SkWindowTarget | null | undefined);
+  }
+
+  export function focus() {
+    popout.focus();
+  }
+
+  export function getBounds() {
+    return popout.getBounds();
   }
 
   $effect(() => {

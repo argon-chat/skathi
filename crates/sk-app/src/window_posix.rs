@@ -40,6 +40,8 @@ pub(super) fn init(cfg: &Config, window: &mut Window) {
 /// The ops Windows applies through the HWND; anything else goes back to the shared `apply`.
 pub(super) fn apply(op: Op, window: &mut Window, cx: &mut gpui::App) -> Option<Op> {
     match op {
+        #[cfg(target_os = "macos")]
+        Op::Minimize => sk_tree::context_menu::minimize_owner(window, cx),
         Op::Maximize => window.vn_set_maximized(true),
         Op::Unmaximize => {
             if window.vn_is_minimized() {

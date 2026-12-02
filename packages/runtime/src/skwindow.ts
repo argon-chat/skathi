@@ -1,6 +1,8 @@
 // `<SkWindow>`'s host side, shared by the Vue component (skwindow-vue.ts) and the Svelte one (svelte/SkWindow.svelte):
 // a second OS window that paints part of the app's tree.
 
+import type { WindowCorner } from "./context-menu";
+
 /** The container node `<SkWindow>` renders as the pop-out's root. Structural: importing runtime.ts's `MirrorElement` would be circular. */
 export interface SkWindowTarget {
   readonly __skId: number;
@@ -40,6 +42,8 @@ export interface SkWindowOptions {
   chrome?: "default" | "hidden" | undefined;
   /** `mica` | `mica-alt` | `acrylic` | `transparent` | `none`. Default: the app's startup backdrop. Live. */
   backdrop?: string | undefined;
+  corner?: WindowCorner | undefined;
+  shadow?: boolean | undefined;
   /** `HWND_TOPMOST`. Live. */
   alwaysOnTop?: boolean | undefined;
   maxWidth?: number | undefined;
@@ -87,6 +91,7 @@ export interface SkWindowEvents {
   focus(): void;
   blur(): void;
   resize(metrics: SkWindowMetrics): void;
+  move(bounds: SkWindowRect): void;
   /** The window is on screen with its first frame drawn: once after it opens, and again after each hide. */
   show(shown: SkWindowShown): void;
   hide(): void;
@@ -109,6 +114,8 @@ export interface SkWindowPopout {
   close(): void;
   /** Where an element of the MAIN window is, in this window's CSS px relative to its root; null if either is unpainted. */
   mapFromMain(target: SkWindowTarget | null | undefined): SkWindowRect | null;
+  focus(): void;
+  getBounds(): SkWindowRect | null;
 }
 
 /** Props fixed at window creation; changing one on a live window advises and does nothing (close and re-open via `v-if` or a `:key`). */
@@ -120,7 +127,7 @@ export const WINDOW_ROOT: unique symbol = Symbol("sk-window-root");
 /** Painted roots of the mounted `<SkWindow>`s; a node under one belongs to that window's document. Empty without a pop-out. */
 export const windowRoots = new Set<object>();
 /** @internal A pop-out stopped receiving physical input. */
-export const windowInputLoss = new Set<(root: SkWindowTarget) => void>();
+export const windowInputLoss = new Set<(root: SkWindowTarget, reason: "blur" | "hide" | "close") => void>();
 
 /** Marks `node` as a pop-out's painted root until the returned function runs. */
 export function registerWindowRoot(node: SkWindowTarget): () => void {
@@ -147,6 +154,8 @@ interface OpenOptions extends SkWindowBounds {
   title: string;
   chrome: string;
   backdrop?: string;
+  corner?: WindowCorner;
+  shadow?: boolean;
   alwaysOnTop: boolean;
   resizable: boolean;
   maxWidth?: number;
@@ -200,6 +209,8 @@ export function createSkWindowPopout(
     if (p.monitor !== undefined) o.monitor = p.monitor;
     if (p.lowLatencySurface !== undefined) o.lowLatencySurface = p.lowLatencySurface;
     if (p.backdrop !== undefined) o.backdrop = p.backdrop;
+    if (p.corner !== undefined) o.corner = p.corner;
+    if (p.shadow !== undefined) o.shadow = p.shadow;
     if (p.maxWidth !== undefined) o.maxWidth = p.maxWidth;
     if (p.maxHeight !== undefined) o.maxHeight = p.maxHeight;
     if (p.aspectRatio !== undefined) o.aspectRatio = p.aspectRatio;
@@ -221,8 +232,8 @@ export function createSkWindowPopout(
   };
 
   const metrics = (): SkWindowMetrics => ({ width: state.width, height: state.height, scale: state.scale });
-  const releaseInput = () => {
-    if (node) for (const listener of windowInputLoss) listener(node);
+  const releaseInput = (reason: "blur" | "hide" | "close") => {
+    if (node) for (const listener of windowInputLoss) listener(node, reason);
   };
 
   const onEvent = (kind: string, detailJson: string) => {
@@ -246,14 +257,14 @@ export function createSkWindowPopout(
         on.show({ firstFrameMs: detail.firstFrameMs ?? 0, ...metrics() });
         break;
       case "hide":
-        releaseInput();
+        releaseInput("hide");
         on.hide();
         break;
       case "focus":
         on.focus();
         break;
       case "blur":
-        releaseInput();
+        releaseInput("blur");
         on.blur();
         break;
       case "resize":
@@ -262,6 +273,13 @@ export function createSkWindowPopout(
         state.scale = detail.scale ?? 1;
         on.resize(metrics());
         break;
+      case "move": {
+        const { x, y, width, height } = detail;
+        if (x !== undefined && y !== undefined && width !== undefined && height !== undefined) {
+          on.move({ x, y, width, height });
+        }
+        break;
+      }
     }
   };
 
@@ -284,7 +302,7 @@ export function createSkWindowPopout(
           windowId = 0;
           state.windowId = 0;
           if (!already) {
-            releaseInput();
+            releaseInput("close");
             on.close();
           }
         },
@@ -294,9 +312,17 @@ export function createSkWindowPopout(
     close() {
       if (closed || !node) return;
       closed = true;
-      releaseInput();
+      releaseInput("close");
       __sk_window_close(node.__skId);
       if (windowId) on.close();
+    },
+    focus() {
+      if (!closed && node && windowId) __sk_window_focus(node.__skId);
+    },
+    getBounds() {
+      if (closed || !node || !windowId) return null;
+      const raw = __sk_window_bounds(node.__skId);
+      return typeof raw === "string" ? (JSON.parse(raw) as SkWindowRect) : null;
     },
     mapFromMain(target) {
       if (closed || !node || !target || typeof __sk_window_map_rect !== "function") return null;

@@ -7,6 +7,44 @@ use crate::windows::{self, Rect, WinKey};
 
 pub(crate) mod aim;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowCorner {
+    #[default]
+    System,
+    None,
+    Small,
+    Round,
+}
+
+impl WindowCorner {
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "system" => Self::System,
+            "none" => Self::None,
+            "small" => Self::Small,
+            "round" => Self::Round,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct MenuStyle {
+    pub backdrop: WindowBackgroundAppearance,
+    pub corner: WindowCorner,
+    pub shadow: bool,
+}
+
+#[cfg(windows)]
+pub fn set_window_corner(window: &Window, corner: WindowCorner) {
+    popup::set_window_corner(window, corner);
+}
+
+#[cfg(target_os = "macos")]
+pub fn set_window_shadow(window: &Window, shadow: bool) {
+    popup::set_window_shadow(window, shadow);
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Menu {
     pub root: u32,
@@ -18,7 +56,7 @@ pub(crate) struct Menu {
     aim: Option<aim::Aim>,
     pub debug_aim: bool,
     pub placement: Placement,
-    pub backdrop: WindowBackgroundAppearance,
+    pub style: MenuStyle,
     pub prepare_window: fn(&Window, &App) -> Option<gpui::Rgba>,
 }
 
@@ -37,11 +75,41 @@ pub fn open(
     backdrop: WindowBackgroundAppearance,
     prepare_window: fn(&Window, &App) -> Option<gpui::Rgba>,
 ) {
+    open_with_style(
+        root,
+        anchor,
+        point,
+        submenu,
+        parent,
+        debug_aim,
+        false,
+        MenuStyle {
+            backdrop,
+            corner: WindowCorner::Round,
+            shadow: true,
+        },
+        prepare_window,
+    );
+}
+
+pub fn open_with_style(
+    root: u32,
+    anchor: u32,
+    point: Option<(f32, f32)>,
+    submenu: bool,
+    parent: u32,
+    debug_aim: bool,
+    above: bool,
+    style: MenuStyle,
+    prepare_window: fn(&Window, &App) -> Option<gpui::Rgba>,
+) {
     let owner = windows::window_of_node(anchor);
     let placement = if submenu {
         Placement::Beside
     } else if point.is_some() {
         Placement::Point
+    } else if above {
+        Placement::Above
     } else {
         Placement::Below
     };
@@ -58,7 +126,7 @@ pub fn open(
             aim: None,
             debug_aim,
             placement,
-            backdrop,
+            style,
             prepare_window,
         });
     });
@@ -67,6 +135,34 @@ pub fn open(
         t.touch_repaint(root);
         t.touch(anchor);
     });
+}
+
+pub fn set_style(root: u32, style: MenuStyle, cx: &mut App) {
+    let owner = MENUS.with_borrow_mut(|menus| {
+        let menu = menus
+            .iter_mut()
+            .find(|menu| menu.root == root && menu.style != style)?;
+        menu.style = style;
+        Some((menu.owner, menu.anchor))
+    });
+    if let Some((owner, anchor)) = owner {
+        crate::tree::with_tree(|t| {
+            t.touch_repaint(root);
+            t.touch_repaint(anchor);
+        });
+        if let Some(handle) = popup::handle_of(owner, cx) {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    crate::render::request_repaint(window, cx)
+                });
+            });
+        }
+    }
+}
+
+/// Routes the active row's arrow key to its range while the owner keeps keyboard focus.
+pub fn step_range(id: u32, forward: bool, cx: &mut App) -> bool {
+    crate::range::menu_step(id, forward, cx)
 }
 
 pub(crate) fn placed(root: u32, bounds: Rect, cx: &mut App) {
@@ -190,17 +286,37 @@ pub(crate) fn dismiss(root: u32, cx: &mut App) {
 }
 
 pub(crate) fn deactivate(window: &Window, cx: &mut App) {
+    if let Some(root) = root_menu(window) {
+        cx.defer(move |cx| dismiss(root, cx));
+    }
+}
+
+fn root_menu(window: &Window) -> Option<u32> {
     let owner = windows::key(window);
-    let root = MENUS.with(|menus| {
+    MENUS.with(|menus| {
         menus
             .borrow()
             .iter()
             .find(|m| m.owner == owner)
             .map(|m| m.root)
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub fn minimize_owner(window: &Window, cx: &mut App) {
+    let Some(root) = root_menu(window) else {
+        window.minimize_window();
+        return;
+    };
+    let owner = window.window_handle();
+    cx.defer(move |cx| {
+        dismiss(root, cx);
+        // Dismissal queues removal of the AppKit child panels. Miniaturize their owner
+        // after those updates have detached them and the JS menu stack has closed.
+        cx.defer(move |cx| {
+            let _ = owner.update(cx, |_, window, _| window.minimize_window());
+        });
     });
-    if let Some(root) = root {
-        cx.defer(move |cx| dismiss(root, cx));
-    }
 }
 
 pub(crate) fn layer<V: 'static>(

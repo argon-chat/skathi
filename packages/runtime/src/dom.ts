@@ -87,7 +87,14 @@ export type {
   SkKbdProps,
   SkKbdSequence,
 } from "./kbd";
-export type { SkContextMenuHandle, SkMenuAnchor, SkMenuBackdrop } from "./context-menu";
+export type {
+  SkContextMenuHandle,
+  SkMenuAnchor,
+  SkMenuAppearance,
+  SkMenuBackdrop,
+  SkMenuPlacement,
+  WindowCorner,
+} from "./context-menu";
 export type {
   SkWindowBounds,
   SkWindowEvents,

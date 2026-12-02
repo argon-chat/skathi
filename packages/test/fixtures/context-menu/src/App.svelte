@@ -27,7 +27,15 @@
   let extra = $state(false);
   let debugAim = $state(false);
   let detached = $state(false);
+  let controls = $state(false);
+  let speed = $state(2);
+  let menuBackdrop = $state<"acrylic" | "transparent">("acrylic");
+  let placement = $state<"above" | "below">("below");
   Object.assign(globalThis, {
+    openMenuAt: (x: number, y: number) => menu?.open({ x, y }, "Point"),
+    setMenuControls: (value: boolean) => (controls = value),
+    setMenuBackdrop: (value: "acrylic" | "transparent") => (menuBackdrop = value),
+    setMenuPlacement: (value: "above" | "below") => (placement = value),
     showMenuAim: (value: boolean) => (debugAim = value),
     resizeMenu: () => (extra = !extra),
     showDetached: (value: boolean) => (detached = value),
@@ -48,9 +56,14 @@
     <button id="detached-trigger" onclick={(e) => menu?.open(e.currentTarget, "Detached.txt")}>Detached.txt</button>
   </SkWindow>
 {/if}
-<SkContextMenu bind:this={menu} aria-label="File actions" backdrop="acrylic" {debugAim}>
+<SkContextMenu bind:this={menu} aria-label="File actions" backdrop={menuBackdrop} {placement} {debugAim}>
   {#snippet children({ context: file })}
     <SkMenuItem onselect={() => (last = "Opened " + file)}>Open</SkMenuItem>
+    {#if controls}
+      <div id="speed-row" data-sk-menu-row>
+        <input id="menu-speed" type="range" min="1" max="4" bind:value={speed} />
+      </div>
+    {/if}
     <SkMenuItem disabled>Rename <SkKbd keys="F2" variant="plain" /></SkMenuItem>
     {#if extra}
       <SkMenuItem>

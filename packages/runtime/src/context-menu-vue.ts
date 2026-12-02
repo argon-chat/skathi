@@ -1,29 +1,43 @@
 import { defineComponent, h, mergeProps, onBeforeUnmount, ref, shallowRef, watch } from "@vue/runtime-core";
 import type { PropType, VNodeRef } from "@vue/runtime-core";
-import { bindSubmenu, createContextMenu, selectMenuItem, type SkMenuBackdrop } from "./context-menu";
+import {
+  bindSubmenu,
+  createContextMenu,
+  selectMenuItem,
+  type SkMenuBackdrop,
+  type SkMenuPlacement,
+  type WindowCorner,
+} from "./context-menu";
 
 const backdropProp = { type: String as PropType<SkMenuBackdrop>, default: undefined };
+const appearanceProps = {
+  backdrop: backdropProp,
+  corner: { type: String as PropType<WindowCorner>, default: undefined },
+  shadow: { type: Boolean, default: undefined },
+};
 const preventFocus = (event: MouseEvent) => event.preventDefault();
 
 export const SkContextMenu = /*@__PURE__*/ defineComponent({
   name: "SkContextMenu",
   inheritAttrs: false,
-  props: { backdrop: backdropProp, debugAim: Boolean },
+  props: { ...appearanceProps, placement: String as PropType<SkMenuPlacement>, debugAim: Boolean },
   emits: ["close"],
   setup(props, { attrs, slots, expose, emit }) {
     const visible = ref(false);
     const context = shallowRef<unknown>();
     const menu = createContextMenu<unknown>(
-      () => props.backdrop,
+      () => ({ backdrop: props.backdrop, corner: props.corner, shadow: props.shadow }),
       (open, value) => {
         visible.value = open;
         context.value = value;
         if (!open) emit("close");
       },
       () => props.debugAim,
+      () => props.placement,
     );
     const attach: VNodeRef = (el) => menu.attach(el as HTMLElement | null);
     expose({ open: menu.open, close: menu.close });
+    watch(() => [props.backdrop, props.corner, props.shadow], menu.refreshAppearance);
     onBeforeUnmount(menu.close);
     return () =>
       visible.value
@@ -68,12 +82,12 @@ export const SkMenuSeparator = /*@__PURE__*/ defineComponent({
 export const SkSubmenu = /*@__PURE__*/ defineComponent({
   name: "SkSubmenu",
   inheritAttrs: false,
-  props: { label: { type: String, required: true }, disabled: Boolean, backdrop: backdropProp },
+  props: { label: { type: String, required: true }, disabled: Boolean, ...appearanceProps },
   setup(props, { slots, attrs }) {
     const trigger = shallowRef<HTMLElement | null>(null);
     const visible = ref(false);
     const menu = createContextMenu(
-      () => props.backdrop,
+      () => ({ backdrop: props.backdrop, corner: props.corner, shadow: props.shadow }),
       (open) => {
         visible.value = open;
       },
@@ -89,6 +103,7 @@ export const SkSubmenu = /*@__PURE__*/ defineComponent({
       },
       { flush: "sync" },
     );
+    watch(() => [props.backdrop, props.corner, props.shadow], menu.refreshAppearance);
     onBeforeUnmount(menu.close);
     return () => [
       h(

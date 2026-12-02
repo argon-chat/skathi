@@ -7,7 +7,7 @@ use gpui::{px, App, Bounds, Pixels, Window};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -16,10 +16,10 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, GetWindow, GetWindowLongPtrW, GetWindowRect, IsWindow,
     SendMessageW, SetWindowLongPtrW, SetWindowPos, GWLP_HWNDPARENT, GWLP_WNDPROC, GWL_EXSTYLE,
-    GWL_STYLE, GW_HWNDPREV, HTTRANSPARENT, HWND_NOTOPMOST, MA_NOACTIVATE, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SWP_SHOWWINDOW, WM_MOUSEACTIVATE,
-    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WNDPROC, WS_CLIPSIBLINGS,
-    WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_POPUP,
+    GWL_STYLE, GW_HWNDPREV, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOPMOST, MA_NOACTIVATE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SWP_SHOWWINDOW,
+    WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WNDPROC,
+    WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::windows::Rect;
@@ -103,14 +103,73 @@ pub(super) fn attach(
 ) -> Result<Native, &'static str> {
     let hwnd = hwnd(popup).ok_or("the popup window has no HWND")?;
     let owner = HWND(place.owner as *mut core::ffi::c_void);
-    configure(hwnd, owner, menu);
+    configure(hwnd, owner);
+    if !menu {
+        set_window_corner(popup, crate::context_menu::WindowCorner::None);
+    }
     position(hwnd, place.spot, place.inset, Some(owner));
     Ok(Native(hwnd))
+}
+
+pub(super) fn same_display(from: &Place, to: &Place) -> bool {
+    from.owner == to.owner && from.monitor == to.monitor && from.scale == to.scale
+}
+
+pub(super) fn hide(native: &Native) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture};
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    unsafe {
+        if GetCapture() == native.0 {
+            let _ = ReleaseCapture();
+        }
+        let _ = ShowWindow(native.0, SW_HIDE);
+    }
+}
+
+pub(super) fn prepare(native: &Native, place: &Place) {
+    use windows::Win32::UI::WindowsAndMessaging::WM_PAINT;
+    position(native.0, place.spot, place.inset, None);
+    unsafe {
+        SendMessageW(native.0, WM_PAINT, None, None);
+    }
+}
+
+pub(super) fn reveal(native: &Native, place: &Place) {
+    position(
+        native.0,
+        place.spot,
+        place.inset,
+        Some(HWND(place.owner as *mut _)),
+    );
 }
 
 pub(super) fn alive(native: &Native) -> bool {
     // SAFETY: only reads whether the handle names a window.
     unsafe { IsWindow(Some(native.0)) }.as_bool()
+}
+
+pub(crate) fn set_window_corner(window: &Window, corner: crate::context_menu::WindowCorner) {
+    use crate::context_menu::WindowCorner;
+    let Some(hwnd) = hwnd(window) else { return };
+    let value = match corner {
+        WindowCorner::System => DWMWCP_DEFAULT,
+        WindowCorner::None => DWMWCP_DONOTROUND,
+        WindowCorner::Small => DWMWCP_ROUNDSMALL,
+        WindowCorner::Round => DWMWCP_ROUND,
+    };
+    // SAFETY: hwnd belongs to this live window and value has the DWM attribute's type.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const value).cast(),
+            std::mem::size_of_val(&value) as u32,
+        );
+    }
+}
+
+pub(super) fn style(window: &Window, style: crate::context_menu::MenuStyle) {
+    set_window_corner(window, style.corner);
 }
 
 pub(super) fn update(
@@ -190,8 +249,8 @@ thread_local! {
 }
 
 /// Owned by `owner` (above it, gone with it) and never activated, so `owner` keeps the
-/// keyboard and looks active; square, borderless corners: the content draws its own.
-fn configure(popup: HWND, owner: HWND, menu: bool) {
+/// keyboard and looks active.
+fn configure(popup: HWND, owner: HWND) {
     // SAFETY: both are live windows of this thread; the replaced procedure is kept and called.
     unsafe {
         SetWindowLongPtrW(popup, GWL_STYLE, (WS_POPUP | WS_CLIPSIBLINGS).0 as isize);
@@ -200,17 +259,6 @@ fn configure(popup: HWND, owner: HWND, menu: bool) {
         SetWindowLongPtrW(popup, GWLP_HWNDPARENT, owner.0 as isize);
         let previous = SetWindowLongPtrW(popup, GWLP_WNDPROC, procedure as *const () as isize);
         PROCS.with(|p| p.borrow_mut().insert(popup.0 as isize, (previous, 0)));
-        let corners = if menu {
-            DWMWCP_ROUND
-        } else {
-            DWMWCP_DONOTROUND
-        };
-        let _ = DwmSetWindowAttribute(
-            popup,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            (&raw const corners).cast(),
-            std::mem::size_of_val(&corners) as u32,
-        );
         let border = DWMWA_COLOR_NONE;
         let _ = DwmSetWindowAttribute(
             popup,
@@ -231,17 +279,24 @@ fn position(popup: HWND, [x, y, w, h]: [i32; 4], inset: i32, owner: Option<HWND>
     });
     let (after, flags) = match owner {
         Some(owner) => {
-            // Behind the window over the owner, which also drops gpui's topmost; at the top of
-            // the ordinary windows when only topmost ones are over it.
-            // SAFETY: reads the z-order.
-            let over = unsafe { GetWindow(owner, GW_HWNDPREV) }.ok().filter(|&w| {
-                w != popup
-                    && unsafe { GetWindowLongPtrW(w, GWL_EXSTYLE) } & WS_EX_TOPMOST.0 as isize == 0
-            });
-            (
-                Some(over.unwrap_or(HWND_NOTOPMOST)),
-                SWP_SHOWWINDOW | SWP_FRAMECHANGED,
-            )
+            let topmost =
+                |w| unsafe { GetWindowLongPtrW(w, GWL_EXSTYLE) } & WS_EX_TOPMOST.0 as isize != 0;
+            let owner_topmost = topmost(owner);
+            let over = unsafe { GetWindow(owner, GW_HWNDPREV) }.ok();
+            if over == Some(popup) && topmost(popup) == owner_topmost {
+                (None, SWP_NOZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED)
+            } else {
+                let band = if owner_topmost {
+                    HWND_TOPMOST
+                } else {
+                    HWND_NOTOPMOST
+                };
+                let after = over.filter(|&w| w != popup && topmost(w) == owner_topmost);
+                (
+                    Some(after.unwrap_or(band)),
+                    SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+                )
+            }
         }
         None => (None, SWP_NOZORDER),
     };

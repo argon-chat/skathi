@@ -1,32 +1,42 @@
 <script lang="ts" generics="T = unknown">
   import { onDestroy, type Snippet } from "svelte";
   import type { HTMLAttributes } from "svelte/elements";
-  import { contextMenuRenderer, type SkMenuAnchor, type SkMenuBackdrop } from "@skathi-native/runtime";
+  import {
+    contextMenuRenderer,
+    type SkMenuAnchor,
+    type SkMenuAppearance,
+    type SkMenuPlacement,
+  } from "@skathi-native/runtime";
   const { createContextMenu } = contextMenuRenderer;
 
   let {
     backdrop,
+    corner,
+    shadow,
+    placement,
     debugAim = false,
     onclose,
     children,
     class: className,
     ...attrs
-  }: Omit<HTMLAttributes<HTMLDivElement>, "children" | "onclose"> & {
-    backdrop?: SkMenuBackdrop;
-    debugAim?: boolean;
-    onclose?: () => void;
-    children?: Snippet<[{ context: T | undefined }]>;
-  } = $props();
+  }: Omit<HTMLAttributes<HTMLDivElement>, "children" | "onclose"> &
+    SkMenuAppearance & {
+      placement?: SkMenuPlacement;
+      debugAim?: boolean;
+      onclose?: () => void;
+      children?: Snippet<[{ context: T | undefined }]>;
+    } = $props();
   let visible = $state(false);
   let context = $state.raw<T | undefined>();
   const menu = createContextMenu<T>(
-    () => backdrop,
+    () => ({ backdrop, corner, shadow }),
     (value, data) => {
       visible = value;
       context = data;
       if (!value) onclose?.();
     },
     () => debugAim,
+    () => placement,
   );
 
   export function open(anchor: SkMenuAnchor, context?: T) {
@@ -35,6 +45,7 @@
   export function close() {
     menu.close();
   }
+  $effect(menu.refreshAppearance);
   onDestroy(close);
   function attach(el: HTMLElement) {
     menu.attach(el);

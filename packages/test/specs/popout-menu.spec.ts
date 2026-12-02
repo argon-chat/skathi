@@ -299,6 +299,79 @@ if (!MACOS && !WINDOWS) {
       T,
     );
 
+    test(
+      "initial and live bounds describe the same client rectangle",
+      async () => {
+        await set("S.control = true");
+        try {
+          const bounds = () => state<Rect | null>("M.controlBounds()");
+          const rect = await until("control client rectangle", bounds);
+          for (const [actual, expected] of [
+            [rect.x, 420],
+            [rect.y, 160],
+            [rect.width, 160],
+            [rect.height, 100],
+          ] as const) {
+            expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1);
+          }
+          await set("S.controlBounds = { ...S.controlBounds, y: 200 }");
+          await until("the client move event", async () => {
+            const event = await state<Rect | null>("M.S.moved");
+            return event && Math.abs(event.y - 200) <= 1;
+          });
+          const moved = (await bounds())!;
+          expect(Math.abs(moved.y - 200)).toBeLessThanOrEqual(1);
+          await set("S.control = false");
+          await set("S.controlBounds = { ...S.moved }; S.control = true");
+          const reopened = await until("reopened client rectangle", bounds);
+          expect(Math.abs(reopened.x - moved.x)).toBeLessThanOrEqual(1);
+          expect(Math.abs(reopened.y - moved.y)).toBeLessThanOrEqual(1);
+        } finally {
+          await set("S.control = false");
+        }
+      },
+      T,
+    );
+
+    test.skipIf(!MACOS)(
+      "a shown child follows the main window into and out of its workspace panel",
+      async () => {
+        await set("S.visible = true; S.controlOnTop = true; S.control = true");
+        const child = () => popouts().then((items) => items.find((item) => item.title === "Control"));
+        await until("attached child", async () => (await child())?.ownedByMain);
+        const childLevel = (await native("Control")).level;
+        try {
+          await set("S.controlShadow = false");
+          expect((await native("Control")).has_shadow).toBe(false);
+          await set("S.controlShadow = true");
+          expect((await native("Control")).has_shadow).toBe(true);
+          if (ACTIVE) {
+            await state("M.focusControl()");
+            await until("the child to take key", async () => (await native("Control")).is_key_window);
+          }
+          for (const on of [true, false]) {
+            await app.eval(
+              `{ const w = __SK_WINDOW__.appWindow; w.visibleOnAllWorkspaces = ${on}; w.alwaysOnTop = ${on}; }`,
+            );
+            await until("the child attached to the active native window", async () => {
+              const m = await child();
+              return m?.shown && m.ownedByMain && (await native("main")).workspace_panel === on;
+            });
+            if (ACTIVE) expect((await native("Control")).is_key_window).toBe(true);
+            expect((await native("Control")).level).toBe(childLevel);
+            expect((await menu())?.ownedByMain).toBe(true);
+            expect((await native("Menu")).level).toBe((await native("main")).level);
+          }
+        } finally {
+          await app.eval(
+            "__SK_WINDOW__.appWindow.alwaysOnTop = false; __SK_WINDOW__.appWindow.visibleOnAllWorkspaces = false",
+          );
+          await set("S.control = false; S.controlOnTop = false; S.controlShadow = true");
+        }
+      },
+      T,
+    );
+
     // A posted click does not move key on the hosted runner, so there the test above proves only that
     // the click lands. SK_TEST_REAL_INPUT=1 runs this control where clicks are real.
     test.skipIf(!ACTIVE || !process.env.SK_TEST_REAL_INPUT)(

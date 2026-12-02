@@ -56,12 +56,18 @@ pub(super) fn show(
     id: WindowId,
     handle: WindowHandle<PopoutShell>,
     cover: bool,
+    first_position: Option<(f32, f32)>,
     activate: bool,
     on_top: bool,
     after: impl FnOnce() + 'static,
     cx: &mut App,
 ) {
     let _ = AnyWindowHandle::from(handle).update(cx, |_, window, cx| {
+        if cfg!(target_os = "macos") {
+            if let Some((x, y)) = first_position {
+                set_client_bounds(window, [Some(x), Some(y), None, None]);
+            }
+        }
         if cover {
             if let Some(display) = window.display(cx) {
                 let b = display.bounds();

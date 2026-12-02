@@ -3,6 +3,7 @@ import { I } from "./event-names";
 import { optionsChangedIn } from "./select";
 import { notifyMutation } from "./mutation-observer";
 import { holdForTouches, releaseCapturesIn } from "./pointer-capture";
+import { forgetNodeFocus } from "./focus";
 import type { HandlerMap, MirrorElement, MirrorNode } from "./types";
 
 export const nodesById = new Map<SkNodeId, MirrorNode>();
@@ -24,6 +25,7 @@ __sk_set_node_lookup(nodeById);
 export const isLoose = (n: MirrorNode): boolean => looseById.size !== 0 && looseById.get(n.__skId)?.deref() === n;
 export function loosen(n: MirrorNode): void {
   forEachDeep(n, (d) => {
+    forgetNodeFocus(d);
     if (nodesById.get(d.__skId) === d) nodesById.delete(d.__skId);
     looseById.set(d.__skId, new WeakRef(d));
   });
@@ -96,6 +98,7 @@ export function forgetDeep(n: MirrorNode): void {
   releaseCapturesIn(n);
   const held = holdForTouches(n);
   forEachDeep(n, (d) => {
+    forgetNodeFocus(d);
     if (!held.has(d)) handlers.delete(d);
     if (d.kind === 1 && d.tag === "img") pendingImages.delete(d);
     if (nodesById.get(d.__skId) === d) nodesById.delete(d.__skId);

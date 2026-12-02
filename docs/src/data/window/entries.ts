@@ -209,7 +209,7 @@ const mainWindow = section("Main window", [
       "It is imported from `skathi:app`. Importing it from `@skathi-native/runtime` still works but is deprecated.",
       "Its getters and its `is*()` and `get*()` methods are reactive: read inside a template, `computed` or `watch`, they update when the window changes. In Svelte, they are reactive in markup, `$derived` and `$effect` once the app imports `@skathi-native/runtime/svelte`.",
       "Every verb is synchronous and returns `undefined`. Inside an input handler it applies in the same frame; elsewhere, at the top of the next frame.",
-      "It always addresses the main window, also when the code runs from a pop-out's handler. A pop-out has no handle object; it is controlled through the props of `<SkWindow>`.",
+      "It always addresses the main window, also when the code runs from a pop-out's handler. Use the pop-out's component ref for `focus()` and `getBounds()`.",
       "It is an `EventTarget` for the host events: `close-requested`, `resize`, `focus`, `blur`, `maximize`, `unmaximize`, `minimize`, `restore`, `move`, `moveend`, `resizeend`, `fullscreenchange` and `backdropchange`. `resize`, `focus` and `blur` also fire on the global `window`.",
       "Like Tauri's `getCurrentWindow()` or Electron's `BrowserWindow`, with the verbs named the same way.",
     ],
@@ -3979,6 +3979,55 @@ const POPOUT_HWND_ONLY = "On macOS and Linux, it does nothing.";
 
 const popouts = section("Pop-out windows", [
   {
+    slug: "sk-window-get-bounds",
+    name: "<SkWindow> getBounds()",
+    kind: "exposed",
+    summary: "Reads the last native client rectangle in the coordinates accepted by the bounds prop.",
+    platforms: os(OK, OK, PART),
+    syntax: "getBounds(): SkWindowRect | null",
+    notes: ["Returns null before opening, after closing, and on Wayland where global placement is unavailable."],
+  },
+  {
+    slug: "sk-window-focus",
+    name: "<SkWindow> focus()",
+    kind: "exposed",
+    summary: "Asks the OS to activate an already visible, focusable pop-out.",
+    platforms: os(OK, OK, PART),
+    syntax: "focus(): void",
+    notes: ["The compositor may decline activation. The pop-out keeps its current visibility."],
+  },
+  {
+    slug: "sk-window-event-move",
+    name: "<SkWindow @move>",
+    kind: "event",
+    summary: "Reports the new client rectangle when a visible pop-out changes screen position.",
+    platforms: os(OK, OK, PART),
+    syntax: '<SkWindow @move="saveBounds" />',
+    notes: [
+      "The callback receives a SkWindowRect in the same CSS px as bounds. Use onmove in Svelte. Wayland keeps window positions private.",
+    ],
+  },
+  {
+    slug: "sk-window-corner",
+    name: "<SkWindow corner>",
+    kind: "prop",
+    summary: "Sets the Windows 11 corner preference for the window frame.",
+    platforms: os(PART, NO, NO),
+    syntax: '<SkWindow corner="small" />',
+    notes: [
+      "Use system (default), none, small or round. DWM selects the radius. Monitor-cover windows keep square corners.",
+    ],
+  },
+  {
+    slug: "sk-window-shadow",
+    name: "<SkWindow shadow>",
+    kind: "prop",
+    summary: "Shows or hides the native drop shadow on macOS.",
+    platforms: os(NO, OK, NO),
+    syntax: '<SkWindow :shadow="false" />',
+    notes: ["Live. The default is true. Windows and Linux use the compositor's window shadow."],
+  },
+  {
     slug: "sk-window-max-width",
     name: "<SkWindow maxWidth>",
     kind: "prop",
@@ -4053,7 +4102,7 @@ const popouts = section("Pop-out windows", [
       "Focus is per window: an `<input>` in the pop-out keeps its focus while the main window keeps its own.",
       "All pop-outs close when the main window closes. A pop-out cannot cancel its own close.",
       "It follows `appWindow.theme`.",
-      "In Svelte, import it from `@skathi-native/runtime/svelte`. The props keep their camelCase names, the events are the callback props `onopen`, `onclose`, `onfocus`, `onblur`, `onresize`, `onshow` and `onhide`, and the exposed values are read with `bind:el`, `bind:windowId`, `bind:width`, `bind:height` and `bind:scale`. `bind:this` gives `mapFromMain()`.",
+      "In Svelte, import it from `@skathi-native/runtime/svelte`. The props keep their camelCase names, the events are the callback props `onopen`, `onclose`, `onfocus`, `onblur`, `onresize`, `onmove`, `onshow` and `onhide`, and the exposed values are read with `bind:el`, `bind:windowId`, `bind:width`, `bind:height` and `bind:scale`. `bind:this` gives `focus()`, `getBounds()` and `mapFromMain()`.",
     ],
     examples: [
       {

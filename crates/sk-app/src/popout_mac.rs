@@ -215,6 +215,15 @@ mod imp {
             ])
         }
     }
+
+    pub fn client_bounds(view: usize) -> Option<Rect> {
+        let [x, y, width, height] = view_on_screen(view)?;
+        let window = window_of(view)?;
+        let frame: NSRect = unsafe { msg_send![window, frame] };
+        let [_, top, _, _] = frame_top_left(view)?;
+        let inset = frame.origin.y + frame.size.height - (y + height);
+        Some([x, top + inset, width, height])
+    }
 }
 
 #[cfg(target_os = "macos")]

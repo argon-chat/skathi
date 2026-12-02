@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { artifactPath, launch, readPng, SCREENSHOTS, WINDOWS, type Bounds, type SkApp } from "../src/index";
+import { dlopen, FFIType } from "bun:ffi";
+import { artifactPath, launch, MACOS, readPng, SCREENSHOTS, WINDOWS, type Bounds, type SkApp } from "../src/index";
 
 type MenuWindow = { id: number; kind: string; owner?: number; screen: Bounds };
 async function windows(app: SkApp) {
@@ -34,6 +35,48 @@ for (const [framework, entry] of [
       await app?.close();
     });
 
+    test.if(WINDOWS)(
+      "each popup stays above its owner in the owner's z-order band",
+      async () => {
+        const user32 = dlopen("user32.dll", {
+          GetWindow: { args: [FFIType.u64, FFIType.u32], returns: FFIType.u64 },
+          GetWindowLongPtrW: { args: [FFIType.u64, FFIType.i32], returns: FFIType.i64 },
+        });
+        const { GetWindow, GetWindowLongPtrW } = user32.symbols;
+        const topmost = (hwnd: bigint) => (Number(GetWindowLongPtrW(hwnd, -20)) & 8) !== 0;
+        const ownedAbove = (owner: bigint) => {
+          for (let hwnd = BigInt(GetWindow(owner, 3)); hwnd; hwnd = BigInt(GetWindow(hwnd, 3))) {
+            if (BigInt(GetWindow(hwnd, 4)) === owner) return hwnd;
+          }
+          throw new Error("No owned popup above " + owner);
+        };
+        try {
+          const owner = await app.hwnd();
+          for (const pinned of [true, false]) {
+            await app.eval(`__SK_WINDOW__.appWindow.alwaysOnTop = ${pinned}`);
+            const deadline = Date.now() + 3000;
+            while (topmost(owner) !== pinned && Date.now() < deadline) await Bun.sleep(20);
+            expect(topmost(owner)).toBe(pinned);
+            await app.locator("button").first().click({ real: true });
+            await popups(app, 1);
+            const menu = ownedAbove(owner);
+            expect(topmost(menu)).toBe(pinned);
+            await app.press("Home");
+            await app.press("ArrowDown");
+            await app.press("ArrowRight");
+            await popups(app, 2);
+            expect(topmost(ownedAbove(menu))).toBe(pinned);
+            await app.eval("closeMenu()");
+            await popups(app, 0);
+          }
+        } finally {
+          user32.close();
+          await app.eval("closeMenu(); __SK_WINDOW__.appWindow.alwaysOnTop = false");
+        }
+      },
+      30_000,
+    );
+
     test("a mounted keymap relabels its physical key and handles the same position", async () => {
       expect(await app.eval("__sk_keyScans.KeyQ")).toBe(0x10);
       await app.eval("globalThis.savedKeyLegends = __sk_keyLegends");
@@ -58,6 +101,23 @@ for (const [framework, entry] of [
       }
     });
 
+    test("closing a focused SkWindow releases the shared document focus", async () => {
+      await app.eval("showDetached(true)");
+      try {
+        await app.locator("#detached-trigger").waitFor();
+        await app.eval('document.querySelector("#detached-trigger").focus()');
+        const deadline = Date.now() + 3000;
+        while (!(await app.eval('document.activeElement?.id === "detached-trigger"'))) {
+          if (Date.now() >= deadline) throw new Error("The detached button did not receive focus");
+          await Bun.sleep(20);
+        }
+      } finally {
+        await app.eval("showDetached(false)");
+      }
+      expect(await app.eval('document.querySelector("#detached-trigger") === null')).toBe(true);
+      expect(await app.eval("document.activeElement === document.body")).toBe(true);
+    });
+
     test("closing a detached window balances its held shortcut", async () => {
       await app.eval("showDetached(true)");
       try {
@@ -71,6 +131,84 @@ for (const [framework, entry] of [
       }
       expect(await app.eval('document.querySelector("output").textContent')).toBe("Shortcut cancelled");
     });
+
+    test("opens a saved point and routes the custom row's arrows to its native slider", async () => {
+      try {
+        await app.eval("setMenuControls(true); openMenuAt(18, 30)");
+        const [menu] = await popups(app, 1);
+        const main = (await windows(app)).find((w) => w.kind === "main")!;
+        if (WINDOWS) {
+          expect(Math.abs(menu!.screen.x - main.screen.x - 18)).toBeLessThanOrEqual(2);
+          expect(Math.abs(menu!.screen.y - main.screen.y - 30)).toBeLessThanOrEqual(2);
+        }
+        await app.press("Home");
+        await app.press("ArrowDown");
+        await app.locator("#speed-row[data-active]").waitFor();
+        await app.eval(`document.querySelector("#menu-speed").addEventListener("change", e => {
+          e.target.dataset.changed = e.target.value;
+        })`);
+        await app.press("ArrowRight");
+        await app.locator('#menu-speed[data-changed="3"]').waitFor();
+        await app.eval(`document.querySelector("#speed-row").addEventListener("menukeydown", e => {
+          e.preventDefault();
+        }, {once: true})`);
+        await app.press("ArrowRight");
+        await app.press("ArrowLeft");
+        await app.locator('#menu-speed[data-changed="2"]').waitFor();
+      } finally {
+        await app.eval("closeMenu(); setMenuControls(false)");
+        await popups(app, 0);
+      }
+    }, 30_000);
+
+    test("updates the material of two open levels without replacing either native window", async () => {
+      await app.eval(`globalThis.savedMenuStyle = __sk_context_menu_style;
+        globalThis.menuMaterials = [];
+        globalThis.__sk_context_menu_style = (id, material, corner, shadow) => {
+          menuMaterials.push(material);
+          return savedMenuStyle(id, material, corner, shadow);
+        }`);
+      try {
+        await app.locator("button").first().click({ real: true });
+        await popups(app, 1);
+        await app.press("Home");
+        await app.press("ArrowDown");
+        await app.press("ArrowRight");
+        const before = (await popups(app, 2)).map((w) => w.id);
+        await app.eval('setMenuBackdrop("transparent")');
+        expect(await app.eval("menuMaterials.slice(-2).join()")).toBe("transparent,transparent");
+        expect((await popups(app, 2)).map((w) => w.id)).toEqual(before);
+        await app.eval('setMenuBackdrop("acrylic")');
+        expect(await app.eval("menuMaterials.slice(-2).join()")).toBe("acrylic,acrylic");
+      } finally {
+        await app.eval('closeMenu(); setMenuBackdrop("acrylic"); globalThis.__sk_context_menu_style = savedMenuStyle');
+        await popups(app, 0);
+      }
+    }, 30_000);
+
+    test.if(WINDOWS)(
+      "prefers above an element even when below also fits",
+      async () => {
+        await app.eval(`globalThis.savedMenuBounds = __SK_WINDOW__.appWindow.getBounds();
+        moveTo(screen.availLeft + 48, screen.availTop + Math.round(screen.availHeight / 2))`);
+        try {
+          const button = app.locator("button").first();
+          const height = (await button.boundingBox()).h;
+          await button.click({ real: true });
+          const [below] = await popups(app, 1);
+          await app.eval('closeMenu(); setMenuPlacement("above")');
+          await popups(app, 0);
+          await button.click({ real: true });
+          const [above] = await popups(app, 1);
+          const gap = below!.screen.y - above!.screen.y - above!.screen.h;
+          expect(Math.abs(gap - height)).toBeLessThanOrEqual(2);
+        } finally {
+          await app.eval('closeMenu(); setMenuPlacement("below"); __SK_WINDOW__.appWindow.setBounds(savedMenuBounds)');
+          await popups(app, 0);
+        }
+      },
+      30_000,
+    );
 
     test("opens at the pointer, handles disabled items, and selects from a native submenu", async () => {
       await app.eval('__SK_WINDOW__.appWindow.theme = "light"');
@@ -280,6 +418,29 @@ for (const [framework, entry] of [
             await app.eval("closeMenu(); showMenuAim(false)");
             await popups(app, 0);
           }
+        }
+      },
+      30_000,
+    );
+
+    test.skipIf(!MACOS)(
+      "minimizes the owner with a native menu and submenu open",
+      async () => {
+        await app.locator("button").first().click({ real: true });
+        await popups(app, 1);
+        await app.press("Home");
+        await app.press("ArrowDown");
+        await app.press("ArrowRight");
+        await popups(app, 2);
+        try {
+          await app.eval('setTimeout(() => __SK_WINDOW__.appWindow.minimize(), 50); "ok"');
+          await popups(app, 0);
+          const deadline = Date.now() + 5000;
+          const minimized = () => app.eval("__SK_WINDOW__.appWindow.isMinimized()");
+          while (!(await minimized()) && Date.now() < deadline) await Bun.sleep(50);
+          expect(await minimized()).toBe(true);
+        } finally {
+          await app.eval('__SK_WINDOW__.appWindow.restore(); "ok"');
         }
       },
       30_000,

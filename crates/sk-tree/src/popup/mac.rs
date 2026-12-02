@@ -80,13 +80,8 @@ pub(super) fn attach(
     unsafe {
         // A press in the panel leaves the opener key: it keeps the keyboard and stays active.
         let _: () = msg_send![panel, setBecomesKeyOnlyIfNeeded: true];
-        let _: () = msg_send![panel, setHasShadow: menu];
-        if menu {
-            let content: *mut AnyObject = msg_send![panel, contentView];
-            let _: () = msg_send![content, setWantsLayer: true];
-            let layer: *mut AnyObject = msg_send![content, layer];
-            let _: () = msg_send![layer, setCornerRadius: 8.0_f64];
-            let _: () = msg_send![layer, setMasksToBounds: true];
+        if !menu {
+            let _: () = msg_send![panel, setHasShadow: false];
         }
         let level: isize = msg_send![owner, level];
         let _: () = msg_send![panel, setLevel: level];
@@ -102,6 +97,36 @@ pub(super) fn attach(
 
 pub(super) fn alive(_: &Native) -> bool {
     true
+}
+
+pub(crate) fn set_window_shadow(window: &Window, shadow: bool) {
+    if let Some(panel) = ns_window(window) {
+        // SAFETY: the live NSWindow is used on its main thread.
+        unsafe {
+            let _: () = msg_send![panel, setHasShadow: shadow];
+        }
+    }
+}
+
+pub(super) fn style(window: &Window, style: crate::context_menu::MenuStyle) {
+    use crate::context_menu::WindowCorner;
+    let Some(panel) = ns_window(window) else {
+        return;
+    };
+    set_window_shadow(window, style.shadow);
+    // SAFETY: the window owns its content view and layer throughout this call.
+    unsafe {
+        let content: *mut AnyObject = msg_send![panel, contentView];
+        let _: () = msg_send![content, setWantsLayer: true];
+        let layer: *mut AnyObject = msg_send![content, layer];
+        let radius: f64 = match style.corner {
+            WindowCorner::System | WindowCorner::None => 0.0,
+            WindowCorner::Small => 4.0,
+            WindowCorner::Round => 8.0,
+        };
+        let _: () = msg_send![layer, setCornerRadius: radius];
+        let _: () = msg_send![layer, setMasksToBounds: radius > 0.0];
+    }
 }
 
 pub(super) fn update(

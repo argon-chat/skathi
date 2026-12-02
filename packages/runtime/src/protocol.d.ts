@@ -331,6 +331,8 @@ declare function __sk_window_control_click(nodeId: SkNodeId): boolean;
 
 /** Where `nodeId`, as the PRIMARY window painted it, falls in the pop-out `popoutNodeId`: `[x, y, width, height]` JSON in the pop-out's CSS px; `undefined` when either was not painted. */
 declare function __sk_window_map_rect(popoutNodeId: SkNodeId, nodeId: SkNodeId): SkJson | undefined;
+declare function __sk_window_focus(popoutNodeId: SkNodeId): void;
+declare function __sk_window_bounds(popoutNodeId: SkNodeId): SkJson | undefined;
 
 declare function __sk_window_close(nodeId: SkNodeId): void;
 
@@ -343,7 +345,12 @@ declare function __sk_context_menu_open(
   backdrop: string,
   parent: number,
   debugAim: boolean,
+  above: boolean,
+  corner: string,
+  shadow: boolean,
 ): void;
+declare function __sk_context_menu_style(root: number, backdrop: string, corner: string, shadow: boolean): void;
+declare function __sk_context_menu_range(node: number, forward: boolean): boolean;
 declare function __sk_context_menu_close(root: number): void;
 declare function __sk_context_menu_pointer(root: number, x: number, y: number, at: 0 | 1 | 2 | 3): boolean;
 declare function __sk_window_popouts(): SkJson;

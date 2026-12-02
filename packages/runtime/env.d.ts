@@ -44,6 +44,7 @@ declare global {
     keydown: KeyboardEvent;
     keypress: KeyboardEvent;
     keyup: KeyboardEvent;
+    menukeydown: KeyboardEvent;
     load: Event;
     lostpointercapture: PointerEvent;
     mousedown: MouseEvent;

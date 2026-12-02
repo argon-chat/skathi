@@ -1,7 +1,17 @@
 import type { MirrorElement } from "./runtime/types";
 
 export type SkMenuBackdrop = "acrylic" | "mica" | "mica-alt" | "transparent" | "none";
-export type SkMenuAnchor = Element | MouseEvent;
+export type WindowCorner = "system" | "none" | "small" | "round";
+export type SkMenuPlacement = "below" | "above";
+export type SkMenuAnchor = Element | MouseEvent | { x: number; y: number; owner?: Element };
+
+export interface SkMenuAppearance {
+  backdrop?: SkMenuBackdrop | undefined;
+  corner?: WindowCorner | undefined;
+  shadow?: boolean | undefined;
+}
+
+type Appearance = { backdrop: SkMenuBackdrop; corner: WindowCorner; shadow: boolean };
 
 export interface SkContextMenuHandle<T = unknown> {
   open(anchor: SkMenuAnchor, context?: T): void;
@@ -20,7 +30,8 @@ type Level = {
   root: MirrorElement | null;
   nativeId: number;
   at: Location;
-  backdrop: SkMenuBackdrop;
+  style: Appearance;
+  appearance: () => SkMenuAppearance;
   active: MirrorElement | null;
   pointer: Point | null;
   parent: Level | undefined;
@@ -30,6 +41,8 @@ type Level = {
 };
 const levels: Level[] = [];
 const submenus = new WeakMap<MirrorElement, (keyboard: boolean) => void>();
+const itemSelector = '[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]';
+const rowSelector = itemSelector + ", [data-sk-menu-row]";
 let pendingHover: { level: Level; item: MirrorElement; timer: ReturnType<typeof setTimeout> } | undefined;
 
 function cancelHover(level?: Level) {
@@ -62,10 +75,11 @@ function setActive(level: Level, item: MirrorElement | null, keyboard = false) {
 function items(level: Level): MirrorElement[] {
   const root = level.root;
   if (!root) return [];
-  return Array.from(root.querySelectorAll('[role="menuitem"]')).filter(
+  return Array.from(root.querySelectorAll(rowSelector)).filter(
     (item) =>
       item.closest('[role="menu"]') === root &&
       item.getAttribute("aria-disabled") !== "true" &&
+      !item.hasAttribute("disabled") &&
       !item.hasAttribute("hidden"),
   );
 }
@@ -109,7 +123,7 @@ function highlight(e: Event) {
   if (level.parent) menuPointer(level, null, PointerAt.Reset);
   const i = levels.indexOf(level);
   const child = levels[i + 1];
-  const item = target?.closest('[role="menuitem"]');
+  const item = target?.closest(rowSelector);
   if (child) {
     if (item === child.at.anchor) {
       menuPointer(child, level.pointer, PointerAt.Trigger);
@@ -122,7 +136,7 @@ function highlight(e: Event) {
     cancelHover(level);
     return;
   }
-  const enabled = item.getAttribute("aria-disabled") !== "true";
+  const enabled = item.getAttribute("aria-disabled") !== "true" && !item.hasAttribute("disabled");
   const open = enabled ? submenus.get(item) : undefined;
   setActive(level, enabled ? item : null);
   if (child) {
@@ -160,13 +174,40 @@ function pointerDown(e: Event) {
 function keydown(event: Event) {
   const e = event as KeyboardEvent;
   const level = levels[levels.length - 1];
-  if (!level || e.altKey || e.metaKey || e.ctrlKey) return;
+  if (!level || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey) return;
   if (e.key === "Tab") {
     closeFrom(0);
     return;
   }
   const choices = items(level);
   const index = level.active ? choices.indexOf(level.active) : -1;
+  if (
+    index >= 0 &&
+    level.active?.hasAttribute("data-sk-menu-row") &&
+    (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Enter" || e.key === " ")
+  ) {
+    // The owner retains native focus. Give the highlighted control its own cancelable key event.
+    const row = level.active;
+    let handled = !row.dispatchEvent(
+      new KeyboardEvent("menukeydown", {
+        key: e.key,
+        code: e.code,
+        shiftKey: e.shiftKey,
+        repeat: e.repeat,
+        cancelable: true,
+      }),
+    );
+    if (!handled && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      const selector = 'input[type="range"]';
+      const slider = row.matches(selector) ? row : row.querySelector(selector);
+      if (slider) handled = __sk_context_menu_range(slider.__skId, e.key === "ArrowRight");
+    }
+    if (handled) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+  }
   let next: MirrorElement | undefined;
   switch (e.key) {
     case "ArrowDown":
@@ -185,18 +226,22 @@ function keydown(event: Event) {
       closeFrom(levels.length - 1);
       break;
     case "ArrowLeft":
-      if (levels.length > 1) closeFrom(levels.length - 1);
+      if (levels.length === 1) return;
+      closeFrom(levels.length - 1);
       break;
-    case "ArrowRight":
-      if (level.active) submenus.get(level.active)?.(true);
+    case "ArrowRight": {
+      const open = level.active && submenus.get(level.active);
+      if (!open) return;
+      open(true);
       break;
+    }
     case "Enter":
     case " ": {
-      if (index >= 0 && level.active) {
-        const submenu = submenus.get(level.active);
-        if (submenu) submenu(true);
-        else level.active.click();
-      }
+      if (index < 0 || !level.active) return;
+      if (level.active.hasAttribute("data-sk-menu-row") && !level.active.matches(itemSelector)) return;
+      const submenu = submenus.get(level.active);
+      if (submenu) submenu(true);
+      else level.active.click();
       break;
     }
     default:
@@ -226,7 +271,10 @@ function listen(on: boolean) {
 function location(from: SkMenuAnchor): Location | null {
   if (!("button" in from)) {
     const anchor = element(from);
-    return anchor ? { anchor } : null;
+    if (anchor) return { anchor };
+    if (!("x" in from && "y" in from) || !Number.isFinite(from.x) || !Number.isFinite(from.y)) return null;
+    const owner = element(from.owner ?? document.documentElement);
+    return owner ? { anchor: owner, point: { x: from.x, y: from.y } } : null;
   }
   const anchor = element(from.button === 2 ? from.currentTarget : from.target) ?? element(from.target);
   if (!anchor) return null;
@@ -234,10 +282,19 @@ function location(from: SkMenuAnchor): Location | null {
   return from.button === 2 ? { anchor, point: { x: from.clientX, y: from.clientY } } : { anchor };
 }
 
+function resolveStyle(props: SkMenuAppearance, parent?: Level): Appearance {
+  return {
+    backdrop: props.backdrop ?? parent?.style.backdrop ?? "acrylic",
+    corner: props.corner ?? parent?.style.corner ?? "round",
+    shadow: props.shadow ?? parent?.style.shadow ?? true,
+  };
+}
+
 export function createContextMenu<T>(
-  backdrop: () => SkMenuBackdrop | undefined,
+  appearance: () => SkMenuAppearance,
   show: (open: boolean, context?: T) => void,
   debugAim?: () => boolean,
+  placement?: () => SkMenuPlacement | undefined,
 ) {
   let root: MirrorElement | null = null;
   let level: Level | null = null;
@@ -253,9 +310,12 @@ export function createContextMenu<T>(
       point?.x,
       point?.y,
       !!level.parent,
-      level.backdrop,
+      level.style.backdrop,
       level.parent?.nativeId ?? 0,
       level.debugAim,
+      placement?.() === "above",
+      level.style.corner,
+      level.style.shadow,
     );
     if (level.parent?.pointer && !level.keyboard) menuPointer(level, level.parent.pointer, PointerAt.Trigger);
     if (level.keyboard) setActive(level, items(level)[0] ?? null, true);
@@ -278,7 +338,8 @@ export function createContextMenu<T>(
       parent,
       debugAim: parent?.debugAim ?? debugAim?.() ?? false,
       keyboard,
-      backdrop: backdrop() ?? parent?.backdrop ?? "acrylic",
+      style: resolveStyle(appearance(), parent),
+      appearance,
       hide() {
         level = null;
         show(false);
@@ -290,6 +351,21 @@ export function createContextMenu<T>(
   }
 
   return {
+    refreshAppearance() {
+      const props = appearance();
+      if (!level) return;
+      for (const entry of levels.slice(levels.indexOf(level))) {
+        const style = resolveStyle(entry === level ? props : entry.appearance(), entry.parent);
+        const previous = entry.style;
+        entry.style = style;
+        if (
+          entry.nativeId &&
+          (style.backdrop !== previous.backdrop || style.corner !== previous.corner || style.shadow !== previous.shadow)
+        ) {
+          __sk_context_menu_style(entry.nativeId, style.backdrop, style.corner, style.shadow);
+        }
+      }
+    },
     open(from: SkMenuAnchor, context?: T) {
       const at = location(from);
       if (at) start(at, context, undefined, !at.point);
