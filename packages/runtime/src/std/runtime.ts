@@ -53,6 +53,8 @@ export interface MemoryUsage {
   heapUsed: number;
   /** Held outside the JS heap by JS objects: ArrayBuffers, big strings. */
   external: number;
+  /** The part of `external` that is ArrayBuffer and SharedArrayBuffer bytes. */
+  arrayBuffers: number;
 }
 
 export interface Runtime {
@@ -80,6 +82,7 @@ export interface HeapStats {
   heapCapacity: number;
   /** Bytes held outside the heap by JS objects: ArrayBuffers, big strings. */
   extraMemory: number;
+  /** Objects the last collection found alive. */
   objects: number;
   /** Objects the host keeps alive. */
   protectedObjects: number;
@@ -107,6 +110,7 @@ export interface GarbageCollector extends EventTarget {
   /** Collects now, blocking the JS thread. Returns the milliseconds taken. */
   collect(options?: CollectOptions): number;
   stats(): HeapStats;
+  onpressure: ((event: GcPressureEvent) => void) | null;
   addEventListener<K extends keyof GarbageCollectorEvents>(
     type: K,
     listener: (event: GarbageCollectorEvents[K]) => void,

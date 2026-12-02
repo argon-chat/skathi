@@ -20,7 +20,33 @@ use crate::stdlib::support::{self, *};
 thread_local! {
     /// The `gc` object and the context it lives in.
     static GC: Cell<(usize, u64)> = const { Cell::new((0, 0)) };
+    /// `Reflect.ownKeys` and `Reflect.deleteProperty`, taken before the page can replace them.
+    static REFLECT: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    /// One release after `code: true` frees what every such call let go of.
+    static CODE_RELEASE_QUEUED: Cell<bool> = const { Cell::new(false) };
 }
+
+fn is_gc(this: u64) -> bool {
+    this != 0 && this == GC.get().1
+}
+
+std_fn!(fn get_onpressure(g, args) {
+    if !is_gc(args.this().0) {
+        return type_error(g, "Illegal invocation");
+    }
+    let v = support::slot_get(g, args.this().0, "onpressure");
+    Ok(if events::is_callable(g, v) { v } else { NULL })
+});
+
+std_fn!(fn set_onpressure(g, args) {
+    if !is_gc(args.this().0) {
+        return type_error(g, "Illegal invocation");
+    }
+    let v = args.arg(0).0;
+    let v = if events::is_callable(g, v) { v } else { NULL };
+    support::slot_set(g, args.this().0, "onpressure", v);
+    Ok(UNDEF)
+});
 
 unsafe fn flag(g: *mut c_void, bag: u64, name: &str) -> Option<bool> {
     unsafe {
@@ -47,9 +73,10 @@ std_fn!(fn collect(g, args) {
         (false, _, false) => Collection::Release,
     };
     let taken = engine::collect(g, how);
-    if how == Collection::ReleaseCode {
-        // JSC drops code only once JS has left the stack, after the collections above; this frees it.
+    // JSC drops code only once JS has left the stack, after the collections above; this frees it.
+    if how == Collection::ReleaseCode && !CODE_RELEASE_QUEUED.replace(true) {
         tasks::finish(Box::new(|| {
+            CODE_RELEASE_QUEUED.set(false);
             // SAFETY: the pump runs on the JS thread.
             JsRuntime::with(|rt| unsafe { engine::collect(rt.raw(), Collection::Release) });
         }));
@@ -67,14 +94,14 @@ unsafe fn counted(g: *mut c_void, count: u64, ms: f64) -> u64 {
 }
 
 std_fn!(fn stats(g, _args) {
-    let mut heap = sk_runtime::redjs::ffi::RjsHeapStats::default();
+    let mut heap = sk_runtime::redjs::ffi::RjsHeapUsage::default();
     let mut gc = sk_runtime::redjs::ffi::RjsGcStats::default();
-    glue::rjs_heap_stats(g, &mut heap);
+    glue::rjs_heap_usage(g, &mut heap);
     glue::rjs_gc_stats(g, &mut gc);
     let o = new_object(g, UNDEF);
     for (name, v) in [
-        ("heapSize", heap.heap_size),
-        ("heapCapacity", heap.heap_capacity),
+        ("heapSize", heap.size),
+        ("heapCapacity", heap.capacity),
         ("extraMemory", heap.extra_memory),
         ("objects", heap.object_count),
         ("protectedObjects", heap.protected_object_count),
@@ -95,16 +122,17 @@ std_fn!(fn stats(g, _args) {
 /// Node does not.
 pub(super) unsafe fn memory_usage(g: *mut c_void) -> u64 {
     unsafe {
-        let mut heap = sk_runtime::redjs::ffi::RjsHeapStats::default();
-        glue::rjs_heap_stats(g, &mut heap);
+        let mut heap = sk_runtime::redjs::ffi::RjsHeapUsage::default();
+        glue::rjs_heap_usage(g, &mut heap);
         let o = new_object(g, UNDEF);
         let rss = engine::resident().unwrap_or(0);
         let external = heap.extra_memory;
         for (name, v) in [
             ("rss", rss),
-            ("heapTotal", heap.heap_capacity.saturating_sub(external)),
-            ("heapUsed", heap.heap_size.saturating_sub(external)),
+            ("heapTotal", heap.capacity.saturating_sub(external)),
+            ("heapUsed", heap.size.saturating_sub(external)),
             ("external", external),
+            ("arrayBuffers", heap.array_buffers),
         ] {
             define(g, o, name, enc_f64(v as f64), 0);
         }
@@ -139,23 +167,39 @@ fn deliver(level: Level) {
     }
 }
 
-/// A reload: what the old page listened with goes.
+/// A reload: what the old page listened with goes, and what it put on `gc`.
 fn reset() {
     let (g, gc) = GC.get();
     if gc == 0 {
         return;
     }
     let g = g as *mut c_void;
-    // SAFETY: on the JS thread; `gc` is protected.
+    // SAFETY: on the JS thread; `gc` and the Reflect functions are protected.
     unsafe {
         glue::rjs_define(g, gc, state(g).s_listeners, UNDEF, 0);
         glue::rjs_define(g, gc, state(g).s_handler_entries, UNDEF, 0);
+        support::slot_set(g, gc, "onpressure", NULL);
+        let (own_keys, delete_property) = REFLECT.get();
+        if let Ok(keys) = call(g, own_keys, UNDEF, &[gc]) {
+            for i in 0..array_len(g, keys) {
+                let _ = call(g, delete_property, UNDEF, &[gc, get_i(g, keys, i)]);
+            }
+        }
     }
 }
 
 pub(super) unsafe fn install(g: *mut c_void, std: u64) {
     unsafe {
-        let event_target = get(g, get(g, glue::rjs_global(g), "EventTarget"), "prototype");
+        let global = glue::rjs_global(g);
+        let event_target = get(g, get(g, global, "EventTarget"), "prototype");
+        let reflect = get(g, global, "Reflect");
+        let fns = (
+            get(g, reflect, "ownKeys"),
+            get(g, reflect, "deleteProperty"),
+        );
+        redjs_protect(g, fns.0);
+        redjs_protect(g, fns.1);
+        REFLECT.set(fns);
         let class = support::class(
             g,
             &ClassSpec {
@@ -165,7 +209,7 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64) {
                 parent_proto: event_target,
                 methods: &[("collect", 0, collect), ("stats", 0, stats)],
                 getters: &[],
-                accessors: &[],
+                accessors: &[("onpressure", get_onpressure, set_onpressure)],
             },
         );
         let gc = new_object(g, class.proto);

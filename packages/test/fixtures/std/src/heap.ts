@@ -25,6 +25,7 @@ export function heap() {
   const after = gc.stats();
   const youngMs = gc.collect({ mode: "young" });
   const afterYoung = gc.stats();
+  const buffer = new ArrayBuffer(8 << 20);
   const usage = runtime.memoryUsage();
   const memory = performance.memory;
   return {
@@ -37,7 +38,11 @@ export function heap() {
       afterYoung.collections.count === afterYoung.collections.young.count + afterYoung.collections.full.count,
       afterYoung.collections.totalMs > before.collections.totalMs,
     ],
-    usage: [usage.rss > usage.heapUsed, usage.heapUsed > 0 && usage.heapTotal >= usage.heapUsed, usage.external >= 0],
+    usage: [
+      usage.rss > usage.heapUsed,
+      usage.heapUsed > 0 && usage.heapTotal >= usage.heapUsed,
+      usage.arrayBuffers >= buffer.byteLength && usage.external >= usage.arrayBuffers,
+    ],
     memory: [
       memory.usedJSHeapSize > 0,
       memory.totalJSHeapSize >= memory.usedJSHeapSize,

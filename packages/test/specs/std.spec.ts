@@ -370,7 +370,7 @@ describe("skathi:* modules", () => {
       expect(t.stillPaused).toEqual([0, true, false]);
       expect(t.fired).toEqual([1, false]);
       expect(t.repeated).toBe(true);
-      expect(t.slept).toEqual([true, "AbortError", "AbortError", "RangeError", "RangeError"]);
+      expect(t.slept).toEqual([true, true, "AbortError", "AbortError", "RangeError", "RangeError", "RangeError"]);
       expect(t.queue).toEqual({
         beforeRelease: ["first", "second"],
         starts: ["first", "second", "throws", "last"],

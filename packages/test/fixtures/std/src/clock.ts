@@ -133,15 +133,20 @@ export async function time() {
   const napping = Stopwatch.startNew();
   await sleep(TimeSpan.fromMilliseconds(30));
   const napped = napping.elapsed.totalMilliseconds;
+  const dating = Stopwatch.startNew();
+  await sleep(new Date(Date.now() + 30));
+  const dated = dating.elapsed.totalMilliseconds;
   const wake = new AbortController();
   const woken = rejection(sleep(60_000, { signal: wake.signal }));
   wake.abort(new DOMException("stop", "AbortError"));
   const slept = [
     napped >= 25 && napped < 2_000,
+    dated >= 20 && dated < 2_000,
     await woken,
     await rejection(sleep(10, { signal: AbortSignal.abort() })),
     await rejection(sleep(-1)),
     await rejection(sleep(Number.NaN)),
+    await rejection(sleep(new Date(Number.NaN))),
   ];
 
   return {

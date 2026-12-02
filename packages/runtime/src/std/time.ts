@@ -133,12 +133,20 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /**
- * Resolves after `time`, on the host's event loop, so in a hidden window too. Aborting `signal`
- * rejects with its reason and clears the timer.
+ * Resolves after `time`, or at a `Date`, on the host's event loop, so in a hidden window too.
+ * Aborting `signal` rejects with its reason and clears the timer.
  */
-export function sleep(time: number | TimeSpan, options?: { signal?: AbortSignal }): Promise<void> {
+export function sleep(time: number | TimeSpan | Date, options?: { signal?: AbortSignal }): Promise<void> {
   try {
-    return wait(milliseconds(time, "sleep: the time"), options?.signal);
+    let ms: number;
+    if (time instanceof Date) {
+      const at = time.getTime();
+      if (!Number.isFinite(at)) throw new RangeError("sleep: the date is not valid");
+      ms = Math.max(0, at - Date.now());
+    } else {
+      ms = milliseconds(time, "sleep: the time");
+    }
+    return wait(ms, options?.signal);
   } catch (error) {
     return Promise.reject(error);
   }

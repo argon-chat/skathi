@@ -121,13 +121,14 @@ interface MemoryUsage {
   heapTotal: number  // the JS heap, reserved
   heapUsed: number   // the JS heap, in use
   external: number   // held outside the JS heap by JS objects
+  arrayBuffers: number  // the ArrayBuffer part of external
 }`,
-    returns: "A new object with the four numbers, read when it is called.",
+    returns: "A new object with the five numbers, read when it is called.",
     notes: [
       "`rss` is the process's resident memory as the OS counts it: the working set on Windows, the resident size of the task on macOS, and the resident pages in `/proc/self/statm` on Linux. It covers everything in the process: the JS heap, the renderer, decoded images, fonts and native libraries.",
-      "`heapTotal` and `heapUsed` are the JS heap, `external` the memory JS objects hold outside it: the bytes of ArrayBuffers and of large strings. As in Node, `heapTotal` and `heapUsed` leave `external` out.",
+      "`heapTotal` and `heapUsed` are the JS heap, `external` the memory JS objects hold outside it: the bytes of ArrayBuffers and of large strings. As in Node, `heapTotal` and `heapUsed` leave `external` out. `arrayBuffers` is the part of `external` held by ArrayBuffers and SharedArrayBuffers.",
       "The figures come from the same counts as [`gc.stats()`](/std/gc-stats/), which counts `extraMemory` in `heapSize` and `heapCapacity`.",
-      "Reading it costs a system call and does not collect.",
+      "Reading it is cheap enough to poll and does not collect. `heapUsed` is what the last collection found alive, so it moves when the engine collects, not with each allocation.",
     ],
     examples: [
       {
@@ -152,6 +153,7 @@ export function memoryText(): string {
       "working set",
       "heapUsed",
       "heapTotal",
+      "arrayBuffers",
       "memory used",
     ],
   },
@@ -165,11 +167,11 @@ export function memoryText(): string {
     declaration: ["gc"],
     notes: [
       "[`gc.collect()`](/std/gc-collect/) runs a collection now and, by default, hands the freed memory back to the OS. [`gc.stats()`](/std/gc-stats/) reads the heap's size and how many collections have run.",
-      '`gc` is an `EventTarget`. Its `pressure` event fires when the OS says memory is running low. `event.level` is `"moderate"` or `"critical"`.',
+      '`gc` is an `EventTarget`. Its `pressure` event fires when the OS says memory is running low. `event.level` is `"moderate"` or `"critical"`. `gc.onpressure` sets one handler, as `on` properties do on other event targets.',
       'Where the signal comes from: on Windows, the system\'s low-memory notification, which only has `"critical"`; on macOS, the memory pressure warning (`"moderate"`) and critical level (`"critical"`); on Linux, memory pressure stall information (PSI) in `/proc/pressure/memory`: some tasks stalled on memory for 150 ms in 2 s is `"moderate"`, all of them for 100 ms in 2 s is `"critical"`. A kernel without PSI, or one that refuses the watch to an unprivileged process, sends no events.',
       'A level is not sent again within 10 seconds, unless it rises from `"moderate"` to `"critical"`. While Windows stays low on memory, `"critical"` comes again every 10 seconds.',
-      'On `"critical"`, the host itself runs a full collection and hands the freed memory back to the OS, as browsers do, after the listeners have run, so what they let go of is freed too. It does so whether or not anything listens.',
-      "Events come on the app's event loop, in a hidden window too. A reload removes the page's listeners.",
+      'On `"critical"`, the host itself runs a full collection and hands the freed memory back to the OS, as browsers do, after the listeners have run, so what they let go of is freed too. The app does not need to listen for that to happen.',
+      "Events come on the app's event loop, in a hidden window too. A reload removes the page's listeners, its `onpressure` handler and the properties it put on `gc`.",
       "No permission is needed.",
     ],
     examples: [
@@ -324,7 +326,7 @@ interface HeapStats {
   heapSize: number          // bytes the last collection found alive, extraMemory included
   heapCapacity: number      // bytes the heap has reserved, extraMemory included
   extraMemory: number       // bytes held outside the heap by JS objects
-  objects: number
+  objects: number           // objects the last collection found alive
   protectedObjects: number  // objects the host keeps alive
   collections: {
     count: number
@@ -334,10 +336,10 @@ interface HeapStats {
     full: { count: number; totalMs: number }
   }
 }`,
-    returns: "A new object, read when it is called. Reading does not collect.",
+    returns: "A new object, read when it is called. Reading is cheap enough to poll and does not collect.",
     notes: [
       "`extraMemory` is memory JS objects hold outside the heap: the bytes of ArrayBuffers and typed arrays, and of large strings. JavaScriptCore counts it in `heapSize` and `heapCapacity`, so a 64 MB `ArrayBuffer` adds 64 MB to all three.",
-      "`heapSize` is what the last collection found alive, so objects made since then count only from the next collection on, and it can be close to `extraMemory` before the first. To find a leak, compare the figures after [`gc.collect()`](/std/gc-collect/).",
+      "`heapSize` and `objects` are what the last collection found alive, so objects made since then count only from the next collection on, and it can be close to `extraMemory` before the first. To find a leak, compare the figures after [`gc.collect()`](/std/gc-collect/).",
       "`collections` counts every collection since the app started: the engine's own, the host's and those of `gc.collect()`. `young` are the collections of new objects only, `full` those of the whole heap. `lastMs` is the time the last one took, 0 before the first; `totalMs` adds them up.",
       "A collection's time runs from its start to its end. Some of it runs on the engine's own threads while JS goes on.",
       "`performance.memory` gives Chrome's three figures from the same counts, without `extraMemory`.",
