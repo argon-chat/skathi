@@ -48,18 +48,18 @@ std_fn!(fn set_onpressure(g, args) {
     Ok(UNDEF)
 });
 
-unsafe fn flag(g: *mut c_void, bag: u64, name: &str) -> Option<bool> {
+unsafe fn flag(g: *mut c_void, bag: u64, name: &str) -> Js<Option<bool>> {
     unsafe {
-        let v = option(g, bag, name);
-        (v != UNDEF).then(|| glue::rjs_to_boolean(g, v) != 0)
+        let v = try_option(g, bag, name)?;
+        Ok((v != UNDEF).then(|| glue::rjs_to_boolean(g, v) != 0))
     }
 }
 
 std_fn!(fn collect(g, args) {
     let bag = args.arg(0).0;
-    let young = choice(g, option(g, bag, "mode"), &["full", "young"], 0, "gc.collect: mode")? == 1;
-    let release = flag(g, bag, "release");
-    let code = flag(g, bag, "code").unwrap_or(false);
+    let young = choice(g, try_option(g, bag, "mode")?, &["full", "young"], 0, "gc.collect: mode")? == 1;
+    let release = flag(g, bag, "release")?;
+    let code = flag(g, bag, "code")?.unwrap_or(false);
     let how = match (young, release, code) {
         (true, None | Some(false), false) => Collection::Young,
         (true, ..) => {

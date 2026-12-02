@@ -103,6 +103,17 @@ pub(super) unsafe fn option(g: *mut c_void, bag: u64, name: &str) -> u64 {
     }
 }
 
+/// [`option`], rethrowing what a getter on the bag throws.
+pub(super) unsafe fn try_option(g: *mut c_void, bag: u64, name: &str) -> Js<u64> {
+    unsafe {
+        if is_cell(bag) {
+            try_get(g, bag, name).map_err(|()| Thrown)
+        } else {
+            Ok(UNDEF)
+        }
+    }
+}
+
 /// One of `names` by its position, or `default` for `undefined`.
 pub(super) unsafe fn choice(
     g: *mut c_void,

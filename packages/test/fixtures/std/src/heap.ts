@@ -52,6 +52,13 @@ export function heap() {
       attempt(() => gc.collect({ mode: "young", release: true })),
       attempt(() => gc.collect({ release: false, code: true })),
       attempt(() => gc.collect({ mode: "old" as "full" })),
+      attempt(() =>
+        gc.collect({
+          get release(): boolean {
+            throw new SyntaxError("from a getter");
+          },
+        }),
+      ),
     ],
     target: gc instanceof EventTarget,
   };

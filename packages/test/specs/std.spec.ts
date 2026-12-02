@@ -146,7 +146,7 @@ describe("skathi:* modules", () => {
       expect(h.counted).toEqual([true, true, true, true]);
       expect(h.usage).toEqual([true, true, true]);
       expect(h.memory).toEqual([true, true, true]);
-      expect(h.refused).toEqual(["TypeError", "TypeError", "TypeError"]);
+      expect(h.refused).toEqual(["TypeError", "TypeError", "TypeError", "SyntaxError"]);
       expect(h.target).toBe(true);
     },
     T,
