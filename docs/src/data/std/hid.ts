@@ -24,7 +24,7 @@ export const hid = section("skathi:hid", [
     slug: "hid-open",
     name: "hid.open()",
     kind: "function",
-    since: "Unreleased",
+    since: "0.11.0",
     summary:
       "Opens a USB HID interface sk.config.json allows, with the collections its rules name: reports in and out, and feature reports.",
     syntax: `${importLine("skathi:hid", "hid")}
@@ -99,7 +99,7 @@ await device.sendReport(1, Uint8Array.of(0x01, 0x80));`,
     slug: "hid-list",
     name: "hid.list()",
     kind: "function",
-    since: "Unreleased",
+    since: "0.11.0",
     summary: "The USB HID interfaces there are that sk.config.json allows, with their collections and reports.",
     syntax: `${importLine("skathi:hid", "hid")}
 
@@ -131,7 +131,7 @@ await using device = await hid.open(found);`,
     slug: "hid-events",
     name: "hid.onconnect",
     kind: "object",
-    since: "Unreleased",
+    since: "0.11.0",
     summary: "`connect` and `disconnect` on the `hid` object, as a device sk.config.json allows comes and goes.",
     syntax: `${importLine("skathi:hid", "hid")}
 
@@ -173,7 +173,7 @@ if (present) await attach(present);`,
     slug: "hid-device-info",
     name: "HidDeviceInfo",
     kind: "type",
-    since: "Unreleased",
+    since: "0.11.0",
     summary:
       "A USB HID interface as `hid.list()` and the `connect` and `disconnect` events give it: its USB ids and the collections the rules open.",
     syntax: `interface HidDeviceInfo {
@@ -206,7 +206,7 @@ interface HidCollection {
     slug: "hid-device",
     name: "HidDevice",
     kind: "class",
-    since: "Unreleased",
+    since: "0.11.0",
     summary: "An open HID interface: input reports as events, output and feature reports with timeouts.",
     syntax: `${importLine("skathi:hid", "hid")}
 

@@ -1553,7 +1553,7 @@ appWindow.setContentBounds({ width, height });`,
     summary:
       "Lists every display with its position, size, work area, pixel ratio and name, and says which one holds the main window.",
     platforms: { windows: OK, macos: OK, linux: PART },
-    since: "Unreleased",
+    since: "0.11.0",
     mdn: `${MDN}API/Window/getScreenDetails`,
     syntax: `window.getScreenDetails(): Promise<ScreenDetails>
 
@@ -2197,7 +2197,7 @@ appWindow.addEventListener("move", () => {
     summary:
       "Fires on `appWindow` when the system's move or resize of the main window ends: the user let go of the title bar, an edge or a `startDragging()` grip.",
     platforms: all(PART),
-    since: "Unreleased",
+    since: "0.11.0",
     syntax: 'appWindow.addEventListener("moveend" | "resizeend", (event: Event) => void)',
     notes: [
       HOST_EVENT,
@@ -3590,7 +3590,7 @@ ${IMPORT}
     kind: "method",
     summary: "Shows progress on the app's taskbar button or Dock icon: a download, an export, a film's position.",
     platforms: all(OK),
-    since: "Unreleased",
+    since: "0.11.0",
     syntax:
       'appWindow.setProgressBar(options: { status?: "none" | "normal" | "paused" | "error" | "indeterminate"; progress?: number }): void',
     params: [
@@ -3984,7 +3984,7 @@ const popouts = section("Pop-out windows", [
     kind: "exposed",
     summary: "Reads the last native client rectangle in the coordinates accepted by the bounds prop.",
     platforms: os(OK, OK, PART),
-    since: "Unreleased",
+    since: "0.11.0",
     syntax: "getBounds(): SkWindowRect | null",
     notes: ["Returns null before opening, after closing, and on Wayland where global placement is unavailable."],
   },
@@ -3994,7 +3994,7 @@ const popouts = section("Pop-out windows", [
     kind: "exposed",
     summary: "Asks the OS to activate an already visible, focusable pop-out.",
     platforms: os(OK, OK, PART),
-    since: "Unreleased",
+    since: "0.11.0",
     syntax: "focus(): void",
     notes: ["The compositor may decline activation. The pop-out keeps its current visibility."],
   },
@@ -4004,7 +4004,7 @@ const popouts = section("Pop-out windows", [
     kind: "event",
     summary: "Reports the new client rectangle when a visible pop-out changes screen position.",
     platforms: os(OK, OK, PART),
-    since: "Unreleased",
+    since: "0.11.0",
     syntax: '<SkWindow @move="saveBounds" />',
     notes: [
       "The callback receives a SkWindowRect in the same CSS px as bounds. Use onmove in Svelte. Wayland keeps window positions private.",
@@ -4016,7 +4016,7 @@ const popouts = section("Pop-out windows", [
     kind: "prop",
     summary: "Sets the Windows 11 corner preference for the window frame.",
     platforms: os(PART, NO, NO),
-    since: "Unreleased",
+    since: "0.11.0",
     syntax: '<SkWindow corner="small" />',
     notes: [
       "Use system (default), none, small or round. DWM selects the radius. Monitor-cover windows keep square corners.",
@@ -4028,7 +4028,7 @@ const popouts = section("Pop-out windows", [
     kind: "prop",
     summary: "Shows or hides the native drop shadow on macOS.",
     platforms: os(NO, OK, NO),
-    since: "Unreleased",
+    since: "0.11.0",
     syntax: '<SkWindow :shadow="false" />',
     notes: ["Live. The default is true. Windows and Linux use the compositor's window shadow."],
   },

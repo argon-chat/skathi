@@ -24,7 +24,7 @@ export const serial = section("skathi:serial", [
     slug: "serial-open",
     name: "serial.open()",
     kind: "function",
-    since: "Unreleased",
+    since: "0.11.0",
     summary: "Opens a serial port sk.config.json allows, for this app alone, with the speed and framing given.",
     syntax: `${importLine("skathi:serial", "serial")}
 
@@ -116,7 +116,7 @@ const reply = new TextDecoder().decode(await port.read(256, { timeout: 500, idle
     slug: "serial-list",
     name: "serial.list()",
     kind: "function",
-    since: "Unreleased",
+    since: "0.11.0",
     summary: "The serial ports there are that sk.config.json allows, with what USB says of their devices.",
     syntax: `${importLine("skathi:serial", "serial")}
 
@@ -153,7 +153,7 @@ await using port = await serial.open(choice.port, { baudRate: 115200 });`,
     slug: "serial-events",
     name: "serial.onconnect",
     kind: "object",
-    since: "Unreleased",
+    since: "0.11.0",
     summary: "`connect` and `disconnect` on the `serial` object, as a port sk.config.json allows comes and goes.",
     syntax: `${importLine("skathi:serial", "serial")}
 
@@ -198,7 +198,7 @@ if (present) await attach(present);`,
     slug: "serial-port-info",
     name: "SerialPortInfo",
     kind: "type",
-    since: "Unreleased",
+    since: "0.11.0",
     summary:
       "A serial port as `serial.list()` and the `connect` and `disconnect` events give it: its path, its name and its USB device.",
     syntax: `interface SerialPortInfo {
@@ -231,7 +231,7 @@ if (present) await attach(present);`,
     slug: "serial-port",
     name: "SerialPort",
     kind: "class",
-    since: "Unreleased",
+    since: "0.11.0",
     summary: "An open serial port: reads with timeouts, writes, web streams, the settings and the modem lines.",
     syntax: `${importLine("skathi:serial", "serial")}
 
@@ -328,7 +328,7 @@ await port.setSignals({ dataTerminalReady: false });`,
     slug: "serial-port-read",
     name: "port.read()",
     kind: "function",
-    since: "Unreleased",
+    since: "0.11.0",
     summary: "Waits for bytes and answers what came: with a timeout, until the line goes quiet, or an exact count.",
     syntax: `${importLine("skathi:serial", "serial")}
 

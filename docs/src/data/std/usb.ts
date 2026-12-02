@@ -24,7 +24,7 @@ export const usb = section("skathi:usb", [
     slug: "usb-open",
     name: "usb.open()",
     kind: "function",
-    since: "Unreleased",
+    since: "0.11.0",
     summary:
       "Opens a USB device sk.config.json allows, for control, bulk and interrupt transfers through the interfaces the app claims.",
     syntax: `${importLine("skathi:usb", "usb")}
@@ -96,7 +96,7 @@ const answer = await device.transferIn(1, 64, { timeout: 1000 });`,
     slug: "usb-list",
     name: "usb.list()",
     kind: "function",
-    since: "Unreleased",
+    since: "0.11.0",
     summary: "The USB devices there are that sk.config.json allows, with their interfaces and drivers.",
     syntax: `${importLine("skathi:usb", "usb")}
 
@@ -128,7 +128,7 @@ await using device = await usb.open(found);`,
     slug: "usb-events",
     name: "usb.onconnect",
     kind: "object",
-    since: "Unreleased",
+    since: "0.11.0",
     summary: "`connect` and `disconnect` on the `usb` object, as a device sk.config.json allows comes and goes.",
     syntax: `${importLine("skathi:usb", "usb")}
 
@@ -182,7 +182,7 @@ if (present) await attach(present);`,
     slug: "usb-device-info",
     name: "UsbDeviceInfo",
     kind: "type",
-    since: "Unreleased",
+    since: "0.11.0",
     summary:
       "A USB device as `usb.list()` and the `connect` and `disconnect` events give it: its ids, strings and the interfaces of its active configuration.",
     syntax: `interface UsbDeviceInfo {
@@ -220,7 +220,7 @@ interface UsbInterfaceInfo {
     slug: "usb-device",
     name: "UsbDevice",
     kind: "class",
-    since: "Unreleased",
+    since: "0.11.0",
     summary:
       "An open USB device: claim an interface, then control, bulk and interrupt transfers with a timeout and an `AbortSignal`.",
     syntax: `${importLine("skathi:usb", "usb")}

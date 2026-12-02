@@ -1444,7 +1444,7 @@ const systemIntegration = section("System integration", [
     aliases: ["LaunchParams", "window.launchQueue", "file handling"],
   }),
   method("getScreenDetails", OK, "Lists the displays and says which one holds the window (Window Management API).", {
-    since: "Unreleased",
+    since: "0.11.0",
     platforms: { windows: OK, macos: OK, linux: PART },
     limitations: [
       "Linux: `label` is empty, `isInternal` is `false`, and `devicePixelRatio` is the main window's for every display.",
