@@ -1979,19 +1979,25 @@ fn ancestor_text(
         cursor = node.parent;
     }
     let mut inherited = Inherited::default();
-    let mut text = document_text();
+    let mut style = gpui::StyleRefinement {
+        text: document_text(),
+        ..Default::default()
+    };
     for ancestor in ancestors.into_iter().rev() {
         if let Some(node) = t.node(ancestor) {
             let extras = tree::animated_extras(ancestor, now).unwrap_or_else(|| extras_of(node));
             inherited.case = extras.text_transform.or(inherited.case);
             inherited.ws = extras.white_space.or(inherited.ws);
             if let Some(computed) = &node.computed {
-                inherited.align = computed.base.text.text_align.or(inherited.align);
-                text.refine(&computed.base.text);
+                style.text.refine(&computed.base.text);
+                refine_drawn_states(&mut style, computed, ancestor, now, |key, state| {
+                    crate::live_state::focus_holds(t, key, state)
+                });
             }
         }
     }
-    (inherited, text)
+    inherited.align = style.text.text_align;
+    (inherited, style.text)
 }
 
 fn build_fullscreen<V: 'static>(
@@ -3976,7 +3982,6 @@ fn apply_computed_style<E>(
 where
     E: gpui::Styled + gpui::StatefulInteractiveElement + 'static,
 {
-    use gpui::Refineable as _;
     *e.style() = (*cs.base).clone();
     crate::vertical_align::apply(e.style(), id);
     if let Some(capture) = crate::view_transition::capture_of(id) {
@@ -3985,44 +3990,9 @@ where
     if let Some(url) = &cs.extras.filter_url {
         e.style().vn_color_matrix = tree::read_tree(|tree| crate::filter::resolve(tree, url, id));
     }
-    if let Some(overlay) = tree::animation_overlay(id, &cs.base, now) {
-        e.style().refine(&overlay);
-    }
-    // Not gpui's `in_focus`: that holds when the element is INSIDE the focused one.
-    if let Some(f) = &cs.focus_within {
-        if tree::read_tree(|t| {
-            crate::live_state::drawn_focus_holds(t, id, sk_css::Interaction::FocusWithin)
-        }) {
-            e.style().refine(f);
-        }
-    }
-    // Properties named in `transition` come out of the hover rungs: a rung has no clock and would
-    // refine them whole the instant of hover, leaving the animator nothing to interpolate.
-    let split = |rung: &std::rc::Rc<gpui::StyleRefinement>| {
-        sk_css::strip_transitioned(rung, &cs.transitions)
-            .map(std::rc::Rc::new)
-            .unwrap_or_else(|| rung.clone())
-    };
-    // `:hover` and `.group:hover .this` match the hover path (topmost element under the pointer and
-    // its ancestors, resolved once a frame by `crate::pointer::resolve_hover`), in gpui's order:
-    // the group's rung, then the element's own.
-    if let Some((anchor, style)) = &cs.group_hover {
-        if tree::is_hovered(*anchor as u32) {
-            e.style().refine(&split(style));
-        }
-    }
-    if let Some(h) = &cs.hover {
-        if tree::is_hovered(id) {
-            e.style().refine(&split(h));
-        }
-    }
-    if let Some(group) = &cs.group_focus {
-        tree::read_tree(|t| {
-            group.fold(e.style(), |key, state| {
-                crate::live_state::drawn_focus_holds(t, key as u32, state)
-            })
-        });
-    }
+    refine_drawn_states(e.style(), cs, id, now, |key, state| {
+        tree::read_tree(|t| crate::live_state::drawn_focus_holds(t, key, state))
+    });
     // `pointer-events: none` means not interactive at all, so no gpui active rungs, which would
     // make gpui insert a hitbox.
     if cs.extras.pointer_events_none != Some(true) {
@@ -4041,6 +4011,45 @@ where
         e.style().inset = Default::default();
     }
     e
+}
+
+fn refine_drawn_states(
+    style: &mut gpui::StyleRefinement,
+    cs: &sk_css::ComputedStates,
+    id: u32,
+    now: std::time::Instant,
+    focus_holds: impl Fn(u32, sk_css::Interaction) -> bool,
+) {
+    use gpui::Refineable as _;
+    if let Some(overlay) = tree::animation_overlay(id, &cs.base, now) {
+        style.refine(&overlay);
+    }
+    if let Some(focus) = &cs.focus_within {
+        if focus_holds(id, sk_css::Interaction::FocusWithin) {
+            style.refine(focus);
+        }
+    }
+    // Transitions come from the animator. Applying them again here would snap to their targets.
+    let mut hover = |rung: &gpui::StyleRefinement| {
+        if let Some(stripped) = sk_css::strip_transitioned(rung, &cs.transitions) {
+            style.refine(&stripped);
+        } else {
+            style.refine(rung);
+        }
+    };
+    if let Some((anchor, rung)) = &cs.group_hover {
+        if tree::is_hovered(*anchor as u32) {
+            hover(rung);
+        }
+    }
+    if let Some(rung) = &cs.hover {
+        if tree::is_hovered(id) {
+            hover(rung);
+        }
+    }
+    if let Some(group) = &cs.group_focus {
+        group.fold(style, |key, state| focus_holds(key as u32, state));
+    }
 }
 
 /// Focus this node on a press and claim the press so no ancestor re-focuses over it. gpui gives
@@ -6488,6 +6497,29 @@ pub(crate) fn input_configuration(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_detached_subtree_inherits_its_hovered_ancestors_color() {
+        let (parent, menu) = with_tree(|t| {
+            let parent = t.create_root();
+            let div = t.intern("div");
+            let menu = t.create_element(div);
+            t.insert(menu, parent, 0);
+            let mut base = gpui::StyleRefinement::default();
+            base.text.color = Some(gpui::black());
+            let mut hover = gpui::StyleRefinement::default();
+            hover.text.color = Some(gpui::white());
+            let mut states = computed(base, Default::default());
+            states.hover = Some(std::rc::Rc::new(hover));
+            t.node_mut(parent).unwrap().computed = Some(states);
+            (parent, menu)
+        });
+        for (hovered, expected) in [(true, gpui::white()), (false, gpui::black())] {
+            tree::note_hover(parent, hovered);
+            let (_, text) = tree::read_tree(|t| ancestor_text(t, menu, std::time::Instant::now()));
+            assert_eq!(text.color, Some(expected));
+        }
+    }
+
     #[test]
     fn a_detached_subtree_inherits_the_nearest_text_declarations() {
         with_tree(|t| {
