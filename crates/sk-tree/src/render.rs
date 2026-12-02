@@ -1895,13 +1895,13 @@ pub fn build_root<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> AnyEl
         }
     });
     crate::perf::note_build(span.ms(), BUILT.with(|c| c.get()));
-    DocumentText(el).into_any()
+    DocumentText(el, document_text()).into_any()
 }
 
 /// The document's initial text style: CSS's initial `line-height` is `normal`, where a gpui view's
 /// is φ. Pushed around the document rather than set on its root element, so the root's own
 /// declarations (and a fullscreen element's ancestors') still win.
-struct DocumentText(AnyElement);
+struct DocumentText(AnyElement, gpui::TextStyleRefinement);
 
 impl gpui::Element for DocumentText {
     type RequestLayoutState = ();
@@ -1924,7 +1924,9 @@ impl gpui::Element for DocumentText {
     ) -> (gpui::LayoutId, ()) {
         let child = &mut self.0;
         (
-            window.with_text_style(document_text(), |window| child.request_layout(window, cx)),
+            window.with_text_style(Some(self.1.clone()), |window| {
+                child.request_layout(window, cx)
+            }),
             (),
         )
     }
@@ -1939,7 +1941,7 @@ impl gpui::Element for DocumentText {
         cx: &mut App,
     ) {
         let child = &mut self.0;
-        window.with_text_style(document_text(), |window| child.prepaint(window, cx));
+        window.with_text_style(Some(self.1.clone()), |window| child.prepaint(window, cx));
     }
 
     fn paint(
@@ -1953,41 +1955,31 @@ impl gpui::Element for DocumentText {
         cx: &mut App,
     ) {
         let child = &mut self.0;
-        window.with_text_style(document_text(), |window| child.paint(window, cx));
+        window.with_text_style(Some(self.1.clone()), |window| child.paint(window, cx));
     }
 }
 
-fn document_text() -> Option<gpui::TextStyleRefinement> {
-    Some(gpui::TextStyleRefinement {
+fn document_text() -> gpui::TextStyleRefinement {
+    gpui::TextStyleRefinement {
         line_height: Some(gpui::line_height_normal()),
         ..Default::default()
-    })
+    }
 }
 
-fn build_fullscreen<V: 'static>(
+fn ancestor_text(
     t: &Tree,
     id: u32,
-    document_root: u32,
-    window: &mut Window,
-    cx: &mut Context<V>,
     now: std::time::Instant,
-) -> AnyElement {
+) -> (Inherited, gpui::TextStyleRefinement) {
     use gpui::Refineable as _;
     let mut ancestors = Vec::new();
-    let mut cursor = if id == document_root {
-        0
-    } else {
-        t.node(id).map_or(0, |node| node.parent)
-    };
+    let mut cursor = t.node(id).map_or(0, |node| node.parent);
     while let Some(node) = t.node(cursor) {
         ancestors.push(cursor);
-        if cursor == document_root {
-            break;
-        }
         cursor = node.parent;
     }
     let mut inherited = Inherited::default();
-    let mut text = gpui::TextStyleRefinement::default();
+    let mut text = document_text();
     for ancestor in ancestors.into_iter().rev() {
         if let Some(node) = t.node(ancestor) {
             let extras = tree::animated_extras(ancestor, now).unwrap_or_else(|| extras_of(node));
@@ -1999,6 +1991,18 @@ fn build_fullscreen<V: 'static>(
             }
         }
     }
+    (inherited, text)
+}
+
+fn build_fullscreen<V: 'static>(
+    t: &Tree,
+    id: u32,
+    document_root: u32,
+    window: &mut Window,
+    cx: &mut Context<V>,
+    now: std::time::Instant,
+) -> AnyElement {
+    let (inherited, text) = ancestor_text(t, id, now);
     let handle = focus_handle_for(document_root, None, cx);
     let mut document = div()
         .id("sk-fullscreen-document")
@@ -2036,6 +2040,31 @@ fn build_fullscreen<V: 'static>(
         ))
         .into_any_element();
     probe_at(document_root, true, element)
+}
+
+fn build_detached_subtree<V: 'static>(
+    t: &Tree,
+    id: u32,
+    root: u32,
+    window: &mut Window,
+    cx: &mut Context<V>,
+    now: std::time::Instant,
+) -> AnyElement {
+    let (inherited, text) = ancestor_text(t, id, now);
+    let child = build_node(
+        t,
+        id,
+        root,
+        window,
+        cx,
+        now,
+        None,
+        inherited.case,
+        inherited.ws,
+        inherited.align,
+        Stacking::default(),
+    );
+    DocumentText(child, text).into_any()
 }
 
 /// Builds one node's subtree as the root of a second window's element tree, with the same
@@ -2076,19 +2105,7 @@ pub fn build_subtree<V: 'static>(id: u32, window: &mut Window, cx: &mut Context<
         {
             build_fullscreen(t, fullscreen, id, window, cx, now)
         } else {
-            build_node(
-                t,
-                id,
-                id,
-                window,
-                cx,
-                now,
-                None,
-                None,
-                None,
-                None,
-                Stacking::default(),
-            )
+            build_detached_subtree(t, id, id, window, cx, now)
         };
         let mut ancestor = t.node(id).map_or(0, |node| node.parent);
         while let Some(node) = t.node(ancestor) {
@@ -2104,7 +2121,7 @@ pub fn build_subtree<V: 'static>(id: u32, window: &mut Window, cx: &mut Context<
             }
             ancestor = node.parent;
         }
-        DocumentText(element).into_any()
+        element
     })
 }
 
@@ -2838,19 +2855,7 @@ fn build_node<V: 'static>(
                             window,
                             cx,
                             |menu, window, cx| {
-                                build_node(
-                                    t,
-                                    menu,
-                                    root,
-                                    window,
-                                    cx,
-                                    now,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    Stacking::default(),
-                                )
+                                build_detached_subtree(t, menu, root, window, cx, now)
                             },
                         ));
                     }
@@ -6483,6 +6488,35 @@ pub(crate) fn input_configuration(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_detached_subtree_inherits_the_nearest_text_declarations() {
+        with_tree(|t| {
+            let root = t.create_root();
+            let tag = t.intern("div");
+            let parent = t.create_element(tag);
+            let menu = t.create_element(tag);
+            t.insert(parent, root, 0);
+            t.insert(menu, parent, 0);
+            let mut document = gpui::StyleRefinement::default();
+            document.text.font_family = Some("Georgia".into());
+            document.text.color = Some(gpui::black());
+            t.node_mut(root).unwrap().computed = Some(computed(document, Default::default()));
+            let mut style = gpui::StyleRefinement::default();
+            style.text.color = Some(gpui::white());
+            t.node_mut(parent).unwrap().computed = Some(computed(
+                style,
+                sk_css::Extras {
+                    text_transform: Some(sk_css::TextTransform::Uppercase),
+                    ..Default::default()
+                },
+            ));
+            let (inherited, text) = ancestor_text(t, menu, std::time::Instant::now());
+            assert_eq!(text.font_family.as_deref(), Some("Georgia"));
+            assert_eq!(text.color, Some(gpui::white()));
+            assert_eq!(inherited.case, Some(sk_css::TextTransform::Uppercase));
+        });
+    }
+
     #[test]
     fn a_focused_node_that_stopped_being_focusable_does_not_keep_the_focus() {
         crate::tree::with_tree(|t| {
