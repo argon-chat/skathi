@@ -257,7 +257,7 @@
   }
   .nav-tabs {
     display: grid;
-    grid-template-columns: repeat(3, auto);
+    grid-template-columns: repeat(3, 1fr);
     gap: 2px;
     margin-top: 10px;
     padding: 3px;
@@ -265,11 +265,18 @@
     border-radius: 8px;
   }
   .nav-tabs a {
-    padding: 5px 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: 6px 4px 5px;
     border-radius: 5px;
-    text-align: center;
     font-size: var(--fs-sm);
+    line-height: 1.2;
     color: var(--muted);
+  }
+  .nav-tabs svg {
+    flex: none;
   }
   .nav-tabs a:hover {
     background: var(--surface);
@@ -283,14 +290,29 @@
   .nav-section .nav-group {
     margin-top: 14px;
   }
+  /* The group's icon sits in the links' left gutter; a guide runs down from it along the group's links. */
   .nav-group-label {
-    display: block;
-    padding: 2px 12px 2px 35px;
-    font-size: var(--fs-xs);
-    font-weight: 600;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    color: var(--muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px 4px;
+    font-size: var(--fs-sm);
+    font-weight: 650;
+    color: var(--text);
+  }
+  .nav-group-label svg {
+    flex: none;
+    color: var(--accent);
+  }
+  .nav-group > ul {
+    position: relative;
+  }
+  .nav-group > ul::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 4px 19px;
+    width: 1px;
+    background: var(--border);
   }
   .sidebar-nav {
     flex: 1;
@@ -318,7 +340,7 @@
     color: var(--muted);
     transition: transform 160ms;
   }
-  .nav-section[open] .section-chevron {
+  .nav-section[open]:not([data-closing]) .section-chevron {
     transform: rotate(90deg);
   }
   .nav-section ul {
@@ -1741,6 +1763,9 @@
     .nav-tabs a {
       padding-inline: 4px;
       font-size: var(--fs-xs);
+    }
+    .nav-tabs svg {
+      display: none;
     }
     .docs-shell {
       padding: 36px 32px 0 44px;

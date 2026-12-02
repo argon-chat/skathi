@@ -23,6 +23,7 @@ import {
   pageUrl,
   repository,
   statusLabels,
+  sectionGroup,
   tabOf,
   tabs,
   version,
@@ -88,7 +89,8 @@ const navSections = tab.sections.map((name) => {
     if (last && last.label === entry.data.group) last.entries.push(entry);
     else groups.push({ label: entry.data.group, entries: [entry] });
   }
-  return { name, groups, current: entries.some((entry) => entry.id === navId) };
+  const groupIcon = (label: string) => sectionGroup(name, label)?.icon ?? "layers";
+  return { name, groups, groupIcon, current: entries.some((entry) => entry.id === navId) };
 });
 const currentOf = (entry: CollectionEntry<"docs">) =>
   page?.id === entry.id ? "page" : navId === entry.id ? "true" : undefined;
@@ -195,6 +197,7 @@ const structuredData = [
           {
             tabs.map((entry) => (
               <a href={entry.href} aria-current={entry.id === tab.id ? "true" : undefined}>
+                <Icon name={entry.icon} size={16} />
                 {entry.label}
               </a>
             ))
@@ -221,6 +224,7 @@ const structuredData = [
                   group.label ? (
                     <li class="nav-group">
                       <span class="nav-group-label" id={`nav-group-${slug(group.label)}`}>
+                        <Icon name={navSection.groupIcon(group.label)} size={15} />
                         {group.label}
                       </span>
                       <ul aria-labelledby={`nav-group-${slug(group.label)}`}>

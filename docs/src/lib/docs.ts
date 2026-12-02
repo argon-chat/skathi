@@ -1,6 +1,7 @@
 import { getCollection, type CollectionEntry } from "astro:content";
 import type { MarkdownHeading } from "astro";
 import { checkMarkdown, checkPage } from "./check";
+import type { IconName } from "./icons";
 import { configMarkdown, configPage } from "./config";
 import { catalogMarkdown, categoryId } from "./reference";
 import { moduleOverview } from "./std";
@@ -31,17 +32,50 @@ export type Section = (typeof sections)[number];
 
 /** The sidebar shows one tab at a time; `href` is where its switch leads. */
 export const tabs = [
-  { id: "apps", label: "Apps", href: docsHome, sections: ["Getting started", "Guides", "Elements", "Devtools"] },
-  { id: "reference", label: "Reference", href: "/css/", sections: ["Reference", "Contributing"] },
-  { id: "embedding", label: "Embedding", href: "/embedding/overview/", sections: ["Embedding"] },
-] as const satisfies readonly { id: string; label: string; href: string; sections: readonly Section[] }[];
+  {
+    id: "apps",
+    label: "Apps",
+    icon: "grid",
+    href: docsHome,
+    sections: ["Getting started", "Guides", "Elements", "Devtools"],
+  },
+  { id: "reference", label: "Reference", icon: "layers", href: "/css/", sections: ["Reference", "Contributing"] },
+  { id: "embedding", label: "Embedding", icon: "package", href: "/embedding/overview/", sections: ["Embedding"] },
+] as const satisfies readonly {
+  id: string;
+  label: string;
+  icon: IconName;
+  href: string;
+  sections: readonly Section[];
+}[];
 export type Tab = (typeof tabs)[number];
 
+export interface SectionGroup {
+  name: string;
+  icon: IconName;
+}
+
 /** Subheadings inside a section, in order; a page names one with `group`, and ungrouped pages come first. */
-export const sectionGroups: Partial<Record<Section, readonly string[]>> = {
-  Guides: ["Windows", "Rendering and effects", "Input and media", "Performance", "Frameworks", "Testing and shipping"],
-  Elements: ["Skathi elements", "Components", "HTML elements"],
+export const sectionGroups: Partial<Record<Section, readonly SectionGroup[]>> = {
+  Guides: [
+    { name: "Recipes", icon: "book-open" },
+    { name: "Windows", icon: "window" },
+    { name: "Rendering and effects", icon: "sparkle" },
+    { name: "Input and media", icon: "pen" },
+    { name: "Performance", icon: "gauge" },
+    { name: "Frameworks", icon: "braces" },
+    { name: "Testing and shipping", icon: "check-circle" },
+  ],
+  Elements: [
+    { name: "Skathi elements", icon: "wand" },
+    { name: "Components", icon: "component" },
+    { name: "HTML elements", icon: "code" },
+  ],
 };
+
+export function sectionGroup(section: Section, name: string): SectionGroup | undefined {
+  return sectionGroups[section]?.find((group) => group.name === name);
+}
 
 export function tabOf(section: Section | undefined): Tab {
   return tabs.find((tab) => (tab.sections as readonly Section[]).includes(section ?? "Getting started")) ?? tabs[0];
@@ -50,7 +84,7 @@ export function tabOf(section: Section | undefined): Tab {
 function groupIndex(page: CollectionEntry<"docs">): number {
   const { section, group } = page.data;
   if (group === undefined) return -1;
-  const index = sectionGroups[section]?.indexOf(group) ?? -1;
+  const index = sectionGroups[section]?.findIndex((entry) => entry.name === group) ?? -1;
   if (index < 0) throw new Error(`${page.id}: "${group}" is not a group of ${section}; see sectionGroups.`);
   return index;
 }

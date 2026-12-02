@@ -1,0 +1,51 @@
+---
+title: App and system
+label: App and system
+description: "Recipes for the app's place in the system: badge the icon with an unread count, remember the theme, react to going offline, fill an About box."
+section: Guides
+group: Recipes
+order: 3
+---
+
+import Sample from "../../../src/components/Sample.astro";
+
+Small things the app tells the system, or asks it. The TypeScript recipes work in both Vue and Svelte apps. Call them where the app starts and keep
+template state in a `ref` or `$state`. Component examples have a tab for each framework.
+
+## Show an unread count
+
+[`navigator.setAppBadge()`](/web-platform/navigator-set-app-badge/) puts a number on the taskbar
+button or the Dock icon, on Windows and macOS. The tray tooltip says the same in words.
+
+<Sample src="recipes/unreadBadge.ts" />
+
+[`appTray.set()`](/app-api/tray-set/) replaces the whole tray: an app with a tray menu passes the
+menu in the same call.
+
+## Remember the theme
+
+[`appWindow.theme`](/window-api/theme/) forces light or dark, or follows the system. It starts at
+`system` on every launch, so the choice is the app's to keep.
+
+<Sample src="recipes/themeChoice.ts" />
+
+Call `restoreTheme()` before the app mounts, so the first frame is already in the right scheme.
+Stylesheets need nothing special: `@media (prefers-color-scheme: dark)` follows the property.
+
+## React to going offline
+
+[`network`](/std/network/) knows more than `navigator.onLine`: a Wi-Fi network without internet and
+a hotel's sign-in page are both "online" to the browser API.
+
+<Sample src="recipes/offline.ts" />
+
+This is the operating system's opinion. An app that needs its own server still finds out by asking
+its server.
+
+## Fill an About box
+
+<Sample src="recipes/about.ts" />
+
+[`app.getVersion()`](/std/app-get-version/) is the app's version from sk.config.json or
+package.json, [`runtime.version`](/std/runtime/) is Skathi's, and [`os`](/std/os/) describes the
+machine. The same three lines belong in a bug report.

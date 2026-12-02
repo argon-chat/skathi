@@ -1,250 +1,59 @@
 ---
 title: Recipes
-label: Recipes
+label: Overview
 description: "Short, complete answers to things a desktop app does: open the files it was started with, handle a deep link, show the window on a global shortcut, badge the icon, remember the theme, open and save a file, react to going offline, fill an About box, open a link in the browser."
 section: Guides
-order: 19
+group: Recipes
+order: 0
 ---
 
-import Sample from "../../src/components/Sample.astro";
+Short, complete answers to things a desktop app does, each a few lines to paste where the app starts. They are grouped in three pages by what they touch.
 
-The TypeScript recipes work in both Vue and Svelte apps. Call them where the app starts and keep
-template state in a `ref` or `$state`. Component examples have a tab for each framework.
+## Files and links
 
-## Open the files the app was started with
+### Open the files the app was started with
 
-A file dropped on the app's icon, or passed on the command line, arrives in
-[`appLaunch.paths`](/app-api/launch-argv/). With [`"singleInstance": true`](/window-api/config-single-instance/)
-in sk.config.json a later launch does not start a second copy: its files arrive in the
-[`launch`](/app-api/launch-event/) event of the one that is running.
+Files dropped on the app's icon or passed on the command line, and those of a later launch when the app is single-instance. [Read the recipe](/guides/recipes/files-and-links/#open-the-files-the-app-was-started-with)
 
-<Sample src="recipes/openFiles.ts" />
+### Handle a deep link
 
-The paths come from whoever started the app, so treat them as input: check the extension and that
-the file opens before trusting its contents.
+Claim a scheme such as `notes://` and route the link that starts the app or reaches the running one. [Read the recipe](/guides/recipes/files-and-links/#handle-a-deep-link)
 
-## Handle a deep link
+### Open and save a text file
 
-A link such as `notes://open/42` in a browser or a chat starts the app, or reaches the running one.
-[`registerProtocol()`](/app-api/launch-register-protocol/) claims the scheme for the current user;
-the link is [`appLaunch.url`](/app-api/launch-url/) at start and `url` of the `launch` event later.
-
-<Sample src="recipes/deepLink.ts" />
+The system's open and save dialogs, with a handle that saves to the same file again. [Read the recipe](/guides/recipes/files-and-links/#open-and-save-a-text-file)
 
-Custom schemes work on Windows. On macOS and Linux `registerProtocol()` throws, which the recipe
-ignores, and no link arrives. A link is input too: route only the paths the app knows.
-
-## Show the window on a global shortcut
-
-[`appHotkeys`](/app-api/app-hotkeys/) fires while another app has the focus. Keys are Windows
-virtual-key codes on every platform, so the same binding works on macOS.
-
-<Sample src="recipes/showHotkey.ts" />
-
-Call the function it returns to stop listening. On macOS the user has to grant Accessibility access
-first: [`appHotkeys.status()`](/app-api/hotkeys-status/) says whether they have. Let the user choose
-the chord with [`captureOnce()`](/app-api/hotkeys-capture-once/) when the default can collide with
-another app's.
+### Open a link in the browser
 
-## Display a keyboard shortcut
-
-`SkKbd` draws a shortcut with a single accessible name. `Mod` shows Command on macOS and Control on Windows and Linux.
-Explicit `Ctrl` always means Control. Use `variant="plain"` for a compact menu hint. The component is presentational.
-Attach the keyboard handler and any `aria-keyshortcuts` attribute to the control that performs the action.
-
-<Sample src="recipes/ShortcutKeys" />
-
-`defineKeymap({ keys: ["Mod", { code: "KeyQ" }], scope: "app" })` returns a `SkKeyMap`. Pass it to
-`<SkKbd :map="command" />` in Vue or `<SkKbd map={command} />` in Svelte. One command can have several hints.
-Call `command.bind(handler)` once where the action lives and keep its returned disposer. The default `app` scope
-uses events in the app's focused window. It ignores key repeats, composition, and bare shortcuts in text fields
-unless you set `allowInEditable: true` for text fields. Set `suppress: true` to consume a match.
-
-A physical code follows the current input source. The same `KeyQ` position displays **Q** on US QWERTY,
-**Й** on Russian ЙЦУКЕН and **A** on French AZERTY. Switching the OS keyboard layout refreshes mounted hints.
-The string `"Mod+KeyQ"` is equivalent. Use `"Mod+Q"` for a literal character binding. The `platform` prop
-controls modifier conventions independently of the active keyboard layout.
-
-Choose `scope: "global"` to activate a physical keyboard or mouse chord even when another app has focus
-on Windows or macOS. Global maps share the native hotkey service with `appHotkeys.setBindings()` and have
-independent lifetimes. They accept simultaneous chords, alternatives and recorded `HotkeyChord` values.
-Use app scope for successive chords, wheel gestures and controller buttons. For example,
-`defineKeymap({ keys: { alternatives: ["Enter", { gamepad: "south" }] } })` runs the same action
-on Enter or the lower face button. Buttons in one gamepad chord or sequence belong to the same controller.
-Unplugging the controller cancels a held command.
-Set `mousePrimary: "right"` on the map when the right button acts as primary. Its handler and hints then use the same convention.
-
-In a chord, an array lists simultaneous keys literally, including `+`, a space, or a character from another alphabet.
-Use `sequence` for successive chords and `alternatives` for different ways to perform a command. Each alternative
-can itself be a sequence. Passing a captured `HotkeyChord` preserves modifier sides, mouse buttons, and keypad keys.
-Passing `null` leaves the label empty.
-
-The default platform follows the device. Set `platform` to `windows`, `macos`, or `linux` to preview another platform.
-For a captured key the component uses its current layout legend when available and falls back to its stable identity,
-such as `VK 0xBA` or `Scan 0xE012`. Override a captured key's legend through `labels.keys`, for example
-`{ keys: { "VK 0xBA": "Ж" } }`.
-
-### Handle presses, clicks, and holds
-
-Use `map.on(event, handler)` to subscribe to a gesture. Each call returns its own unsubscribe function.
-`bind(handler)` is shorthand for `on("down", handler)`. Enable or disable the whole map to keep its
-subscriptions while a tool, panel, or game mode is inactive.
-
-<Sample src="recipes/shortcutGestures.ts" />
-
-| Event         | When the handler runs                                                                                                                                                                                     |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `down`        | As soon as the final chord matches. Holding a key through auto-repeat gives one down.                                                                                                                     |
-| `up`          | When a required button is released. An interrupted hold also receives an up with `event.cancelled` set to `true`. Use this for push-to-talk cleanup.                                                      |
-| `press`       | Immediately after each completed release, including a hold or either press in a double click.                                                                                                             |
-| `click`       | Once for a single activation. Delivery is immediate unless the map also has a `doubleClick` listener.                                                                                                     |
-| `doubleClick` | Two completed activations of the same alternative within `doubleClickMs`. The pair consumes both single clicks. Local mouse clicks must use the same target and stay within four CSS pixels on each axis. |
-| `hold`        | Once after `holdMs` with the chord still held. A recognized hold consumes the click.                                                                                                                      |
+Hand a web or mail link to the system, and check it first when it comes from outside. [Read the recipe](/guides/recipes/files-and-links/#open-a-link-in-the-browser)
 
-`holdMs` defaults to 500 ms and `doubleClickMs` to the system's double-click time ([`os.doubleClickInterval`](/std/os/)). Keyboard shortcuts support the same gestures as mouse buttons.
-A wheel step completes immediately. For a sequence, the gesture begins when its last chord matches.
-Overlapping alternatives keep the command down until the last active alternative is released.
-The handler receives the map, the event type, the zero-based `alternative` index, and the originating
-DOM event in `originalEvent` when available. Pass `{ once: true }` as the third argument to `on` for a one-shot listener.
-Give one listener its own condition with `map.on("press", handler, { when: () => selection.length > 0 })`.
-You can combine `when` with `once` to run on the first qualifying event. A conditional double-click listener
-delays a single click only when its predicate passes.
+## Keyboard shortcuts
 
-`disable()` cancels pending clicks and holds. It releases a global registration back to the OS.
-`enable()` resumes with a fresh gesture. Use the `when` predicate for live application state such as an
-active tool. App shortcuts check it before consuming input. For global shortcuts the native hook applies
-`suppress` before JavaScript receives the event. Disable the map to let other apps receive that chord.
+### Show the window on a global shortcut
 
-### Mouse and gamepad buttons
+A shortcut that works while another app has the focus. [Read the recipe](/guides/recipes/keyboard-shortcuts/#show-the-window-on-a-global-shortcut)
 
-A mouse keycap highlights the button or wheel direction on a mouse outline. Use `{ mouse: event.button }` with a
-DOM mouse event, or name the input: `primary`, `secondary`, `middle`, `back`, `forward`, `left`, `right`, or
-`wheel-up`, `wheel-down`, `wheel-left`, `wheel-right`. Set `mousePrimary="right"` to put the logical primary button
-on the right in the diagram. Physical left and right and captured `HotkeyChord` buttons keep their identity.
-A DOM middle click has `button === 1`. Its `appHotkeys` mouse code is `3`. Pass each API's value in its own shape.
+### Display a keyboard shortcut
 
-For a controller, use a physical position such as `{ gamepad: "south" }`, `"left-trigger"`, `"left-stick"` (a press),
-or `"dpad-up"`. The default generic layout marks the position. Pass a `skathi:gamepad` controller
-as `<SkKbd :controller="pad" :keys="keys" />` in Vue or `<SkKbd controller={pad} {keys} />` in
-Svelte to display its Xbox, PlayStation, Nintendo or Steam legends. An identified DualShock 4 shows
-Share and a DualSense shows Create. Set `gamepadLayout` to preview a layout explicitly, or override
-individual legends through `labels.keys`.
+Bind an action with a keymap and show its keys with `SkKbd`: presses, holds and double clicks, mouse and gamepad buttons, your own legends and styles. [Read the recipe](/guides/recipes/keyboard-shortcuts/#display-a-keyboard-shortcut)
 
-The numeric form accepts a zero-based button index and its mapping. Use `{ gamepad: index, mapping: pad.mapping }`
-when iterating a native controller's `buttonValues` or a web `Gamepad`'s `buttons`. With `"standard"`, indices 0–16 select
-the standard positions. An omitted or unrecognized mapping, or an extra button, gives a raw label such as `Pad 17`.
-Customize that label with `labels.keys.GamepadButton17`. These prompts can be rendered from saved bindings.
-The position numbers follow the [W3C standard gamepad mapping](https://www.w3.org/TR/gamepad/#remapping).
-Read controller state with [`navigator.getGamepads()`](/web-platform/gamepad/).
+## App and system
 
-### Customize shortcut styles, symbols, and fonts
+### Show an unread count
 
-This hint shows **↵** for Enter and **✕** for the controller's south face button. On Windows its accessible
-name is “Control plus Enter, or Cross button”. The same keymap can appear elsewhere with the default styling.
+A number on the taskbar button or the Dock icon, and the same in the tray tooltip. [Read the recipe](/guides/recipes/app-and-system/#show-an-unread-count)
 
-<Sample src="recipes/StyledShortcut" />
+### Remember the theme
 
-Set an entry in `labels.keys` to a string to use the same text on screen and in the accessible name. Use
-`{ text, label }` when the keycap shows a symbol. Each entry uses the key's canonical name, such as `Enter`,
-`MouseBack`, or `Gamepad:south`. For `Mod`, override `Meta` on macOS and `Control` on Windows and Linux.
-An override for a physical code such as `KeyQ` fixes its legend across keyboard layouts. Leave that entry out
-to follow the active layout.
+Keep the user's light, dark or system choice across launches. [Read the recipe](/guides/recipes/app-and-system/#remember-the-theme)
 
-To translate connectors, set `labels.then` and `labels.or` for both display and speech. `labels.plus`
-supplies the spoken word between simultaneous keys. The visible chord uses the platform's punctuation.
-Set `aria-label` on `SkKbd` to supply the complete accessible name yourself.
+### React to going offline
 
-In a shared stylesheet, give `SkKbd` a class to style one hint, or target `.sk-kbd` to theme every hint.
-The examples use a wrapper and Vue's `:deep()` or Svelte's `:global()` so their scoped styles reach the
-elements inside the component.
+Tell a network without internet from one that works, which `navigator.onLine` cannot. [Read the recipe](/guides/recipes/app-and-system/#react-to-going-offline)
 
-| Selector                          | What it styles                                                                                                                                                   |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.sk-kbd`                         | The whole hint. Set `font-family`, `font-size`, and `line-height` here. Its `gap` separates chords and alternatives.                                             |
-| `.sk-kbd-step`                    | One simultaneous chord. Its `gap` controls the spacing inside the chord.                                                                                         |
-| `.sk-kbd-key`                     | Each keycap's background, border, padding, and font weight. Use `[data-device="mouse"]` or `[data-device="gamepad"]` on this element for device-specific styles. |
-| `.sk-kbd-glyph`                   | The built-in mouse or controller diagram. It uses `currentColor`. Hide it when a custom symbol supplies the whole icon.                                          |
-| `.sk-kbd-join`, `.sk-kbd-between` | The visible join inside a chord and the words between chords or alternatives, respectively.                                                                      |
+### Fill an About box
 
-With `variant="plain"`, style the root, steps, and between-chord words. Each step draws its keys as text.
-Use `.sk-kbd[data-scope="global"]` to give hints for global keymaps their own styling.
-
-To use an icon font, put `pad-icons.ttf` in a `fonts` directory next to the stylesheet and import the stylesheet in the app.
-If the font maps its cross icon to `U+E001`, change the example's `Gamepad:south` entry to
-`{ text: "\uE001", label: "Cross button" }`. The range lets the other characters use the text font.
-
-```css
-@font-face {
-  font-family: "Pad Icons";
-  src: url("./fonts/pad-icons.ttf") format("truetype");
-  unicode-range: U+E001;
-}
-
-.command-hints .sk-kbd-key[data-device="gamepad"] {
-  font-family: "Pad Icons", monospace;
-}
-```
-
-You can bundle a text font the same way. Set its family first in the `.sk-kbd` font stack.
-See the [`@font-face` reference](/css/at-font-face/) for supported sources and formats.
-
-## Show an unread count
-
-[`navigator.setAppBadge()`](/web-platform/navigator-set-app-badge/) puts a number on the taskbar
-button or the Dock icon, on Windows and macOS. The tray tooltip says the same in words.
-
-<Sample src="recipes/unreadBadge.ts" />
-
-[`appTray.set()`](/app-api/tray-set/) replaces the whole tray: an app with a tray menu passes the
-menu in the same call.
-
-## Remember the theme
-
-[`appWindow.theme`](/window-api/theme/) forces light or dark, or follows the system. It starts at
-`system` on every launch, so the choice is the app's to keep.
-
-<Sample src="recipes/themeChoice.ts" />
-
-Call `restoreTheme()` before the app mounts, so the first frame is already in the right scheme.
-Stylesheets need nothing special: `@media (prefers-color-scheme: dark)` follows the property.
-
-## Open and save a text file
-
-The [File System Access](/web-platform/file-system-access/) pickers are the system's dialogs. A
-handle keeps the access, so the second save writes to the same file without asking again.
-
-<Sample src="recipes/textFile.ts" />
-
-A picker rejects when the user cancels it, which is why both calls are in a `try`. Open one from a
-click or a key press: it needs a user activation, as in a browser.
-
-## React to going offline
-
-[`network`](/std/network/) knows more than `navigator.onLine`: a Wi-Fi network without internet and
-a hotel's sign-in page are both "online" to the browser API.
-
-<Sample src="recipes/offline.ts" />
-
-This is the operating system's opinion. An app that needs its own server still finds out by asking
-its server.
-
-## Fill an About box
-
-<Sample src="recipes/about.ts" />
-
-[`app.getVersion()`](/std/app-get-version/) is the app's version from sk.config.json or
-package.json, [`runtime.version`](/std/runtime/) is Skathi's, and [`os`](/std/os/) describes the
-machine. The same three lines belong in a bug report.
-
-## Open a link in the browser
-
-`window.open()` never opens a window in a Skathi app: an `http:`, `https:` or `mailto:` URL goes to
-the system browser or mail client. A plain [`<a href>`](/elements/links/) does the same without code.
-
-<Sample src="recipes/openLink.ts" />
-
-The check matters when the address comes from a message or a server. For other schemes, and for
-opening a file or showing it in its folder, there is [`appShell`](/app-api/app-shell/).
+The app's version, Skathi's and the machine's, the same three lines a bug report needs. [Read the recipe](/guides/recipes/app-and-system/#fill-an-about-box)
 
 ## More
 

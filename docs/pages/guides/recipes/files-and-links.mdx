@@ -1,0 +1,56 @@
+---
+title: Files and links
+label: Files and links
+description: "Recipes for files and links: open the files the app was started with, handle a deep link, open and save a text file, open a link in the browser."
+section: Guides
+group: Recipes
+order: 1
+---
+
+import Sample from "../../../src/components/Sample.astro";
+
+What arrives from outside the app, and what it hands back to the system. The TypeScript recipes work in both Vue and Svelte apps. Call them where the app starts and keep
+template state in a `ref` or `$state`. Component examples have a tab for each framework.
+
+## Open the files the app was started with
+
+A file dropped on the app's icon, or passed on the command line, arrives in
+[`appLaunch.paths`](/app-api/launch-argv/). With [`"singleInstance": true`](/window-api/config-single-instance/)
+in sk.config.json a later launch does not start a second copy: its files arrive in the
+[`launch`](/app-api/launch-event/) event of the one that is running.
+
+<Sample src="recipes/openFiles.ts" />
+
+The paths come from whoever started the app, so treat them as input: check the extension and that
+the file opens before trusting its contents.
+
+## Handle a deep link
+
+A link such as `notes://open/42` in a browser or a chat starts the app, or reaches the running one.
+[`registerProtocol()`](/app-api/launch-register-protocol/) claims the scheme for the current user;
+the link is [`appLaunch.url`](/app-api/launch-url/) at start and `url` of the `launch` event later.
+
+<Sample src="recipes/deepLink.ts" />
+
+Custom schemes work on Windows. On macOS and Linux `registerProtocol()` throws, which the recipe
+ignores, and no link arrives. A link is input too: route only the paths the app knows.
+
+## Open and save a text file
+
+The [File System Access](/web-platform/file-system-access/) pickers are the system's dialogs. A
+handle keeps the access, so the second save writes to the same file without asking again.
+
+<Sample src="recipes/textFile.ts" />
+
+A picker rejects when the user cancels it, which is why both calls are in a `try`. Open one from a
+click or a key press: it needs a user activation, as in a browser.
+
+## Open a link in the browser
+
+`window.open()` never opens a window in a Skathi app: an `http:`, `https:` or `mailto:` URL goes to
+the system browser or mail client. A plain [`<a href>`](/elements/links/) does the same without code.
+
+<Sample src="recipes/openLink.ts" />
+
+The check matters when the address comes from a message or a server. For other schemes, and for
+opening a file or showing it in its folder, there is [`appShell`](/app-api/app-shell/).

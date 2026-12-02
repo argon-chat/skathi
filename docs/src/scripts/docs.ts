@@ -587,9 +587,42 @@ const sectionChoices = new Map<string, boolean>();
 document.addEventListener("click", (event) => {
   const summary = event.target instanceof Element ? event.target.closest(".sidebar-nav summary") : null;
   const details = summary?.parentElement;
-  if (details instanceof HTMLDetailsElement && details.dataset["section"])
-    sectionChoices.set(details.dataset["section"], !details.open);
+  if (!(details instanceof HTMLDetailsElement)) return;
+  event.preventDefault();
+  const open = !details.open || details.dataset["closing"] !== undefined;
+  if (details.dataset["section"]) sectionChoices.set(details.dataset["section"], open);
+  toggleSection(details, open);
 });
+
+// <details> opens and closes in one frame; the list's height is animated instead, and `open` drops after it.
+function toggleSection(details: HTMLDetailsElement, open: boolean): void {
+  const list = details.querySelector<HTMLElement>(":scope > ul");
+  list?.getAnimations().forEach((animation) => animation.cancel());
+  delete details.dataset["closing"];
+  if (!list || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    details.open = open;
+    return;
+  }
+  details.open = true;
+  const height = `${list.offsetHeight}px`;
+  const frames = [
+    { height: "0px", opacity: 0 },
+    { height, opacity: 1 },
+  ];
+  if (!open) details.dataset["closing"] = "";
+  const animation = list.animate(open ? frames : frames.reverse(), {
+    duration: open ? 240 : 180,
+    easing: "cubic-bezier(0.16, 1, 0.3, 1)",
+  });
+  list.style.overflow = "clip";
+  animation.oncancel = () => (list.style.overflow = "");
+  animation.onfinish = () => {
+    list.style.overflow = "";
+    if (open) return;
+    details.open = false;
+    delete details.dataset["closing"];
+  };
+}
 document.addEventListener("astro:after-swap", () => revealCurrentPage(navScroll));
 document.addEventListener("astro:page-load", initializePage);
 initializePage();

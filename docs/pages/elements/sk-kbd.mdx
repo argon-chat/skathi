@@ -20,7 +20,7 @@ A shortcut beside a menu item, a "press Ctrl+K" hint in an empty state, a toolti
 
 `SkKbd` is a component, not a custom element. It is presentational: it does not listen for the keys. Bind the action with a keymap from `defineKeymap()`, and pass the same keymap to `SkKbd` so the hint and the handler cannot drift apart.
 
-[Display a keyboard shortcut](/guides/recipes/#display-a-keyboard-shortcut) is the full guide: keymaps and their scopes, gestures (press, hold, double click), mouse and gamepad buttons, custom legends and translations. This page is the summary.
+[Display a keyboard shortcut](/guides/recipes/keyboard-shortcuts/#display-a-keyboard-shortcut) is the full guide: keymaps and their scopes, gestures (press, hold, double click), mouse and gamepad buttons, custom legends and translations. This page is the summary.
 
 ## Show a shortcut
 
@@ -32,7 +32,7 @@ A shortcut beside a menu item, a "press Ctrl+K" hint in an empty state, a toolti
 
 `SkKbd` renders a `kbd.sk-kbd` with `role="group"` and an `aria-label` that reads the whole shortcut, such as “Control plus Shift plus P”. Each chord is a `span.sk-kbd-step`, each key a `span.sk-kbd-key`; mouse and gamepad keys carry `data-device` and draw a small diagram in `svg.sk-kbd-glyph`. With nothing to show, it renders nothing.
 
-Attributes and classes you put on `SkKbd` land on the `kbd`. Target `.sk-kbd` to theme every hint; [the selector table](/guides/recipes/#customize-shortcut-styles-symbols-and-fonts) lists the rest.
+Attributes and classes you put on `SkKbd` land on the `kbd`. Target `.sk-kbd` to theme every hint; [the selector table](/guides/recipes/keyboard-shortcuts/#customize-shortcut-styles-symbols-and-fonts) lists the rest.
 
 ## Props
 
@@ -51,6 +51,6 @@ Set `aria-label` to give the complete accessible name yourself.
 
 ## See also
 
-- [Display a keyboard shortcut](/guides/recipes/#display-a-keyboard-shortcut): the guide, with keymaps and gestures.
+- [Display a keyboard shortcut](/guides/recipes/keyboard-shortcuts/#display-a-keyboard-shortcut): the guide, with keymaps and gestures.
 - [`SkContextMenu`](/elements/sk-context-menu/): menus whose rows show a plain hint.
 - [`skathi:gamepad`](/std/gamepads/): controllers and their button names.
