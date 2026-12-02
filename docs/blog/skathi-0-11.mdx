@@ -1,10 +1,9 @@
 ---
 title: Skathi 0.11
 metaTitle: "Skathi 0.11"
-description: Serial ports, HID and raw USB devices and TCP sockets from JavaScript, context menus that open in a few milliseconds, progress on the taskbar, every display on the desk, and files macOS opens your app with.
+description: Serial ports, HID and raw USB devices and TCP sockets from JavaScript, context menus that open in a few milliseconds, progress on the taskbar, every display on the desk, files macOS opens your app with, and the JS heap in plain sight.
 date: 2026-12-02
-draft: true
-tags: [release, serial, hid, usb, sockets, menus, windows]
+tags: [release, serial, hid, usb, sockets, menus, windows, memory]
 release:
   version: "0.11.0"
   platforms: Windows, macOS and Linux
@@ -49,8 +48,8 @@ Here is the menu:
   <Feature icon="gauge" title="Linux on Arm" href="#linux-on-arm" tone="lilac">
     Prebuilt arm64 hosts, and NEON for video on every Arm machine.
   </Feature>
-  <Feature icon="sparkle" title="Small things" href="#small-things-that-add-up" tone="yellow">
-    Picker titles, images on the Mac clipboard, the double-click time.
+  <Feature icon="sparkle" title="The JS heap" href="#the-heap-in-plain-sight" tone="yellow">
+    Collect on demand, read the numbers, hear when memory runs low.
   </Feature>
 </FeatureGrid>
 
@@ -217,6 +216,27 @@ On macOS a document doesn't arrive on the command line. Finder, the Dock and `my
 
 Now it does. At launch the files land in `appLaunch.paths` and the link in `appLaunch.url`. Later ones arrive as a `launch` event with `source` `"open-file"` or `"open-url"`, no `singleInstance` needed. And `sk build` writes your `fileAssociations` into the bundle, so Finder offers your app in **Open With**. The [files and links recipe](/guides/recipes/files-and-links/) shows the whole flow.
 
+## The heap, in plain sight
+
+An app that stays open all day wants to know what it is holding on to. `skathi:runtime` now tells it, and lets it do something about it:
+
+```ts
+import { gc, runtime } from "skathi:runtime";
+
+closeDocument();
+gc.collect(); // a full collection, with the freed memory handed back to the OS
+
+const { rss, heapUsed, arrayBuffers } = runtime.memoryUsage();
+
+gc.addEventListener("pressure", (e) => {
+  if (e.level === "critical") thumbnails.clear();
+});
+```
+
+- **Collect when it suits you.** [`gc.collect()`](/std/gc-collect/) runs a full collection and gives the freed pages back to the system. `{ mode: "young" }` sweeps only what was allocated since the last one, and `{ code: true }` also drops compiled code nobody is running. It blocks while it works, so pick a quiet moment, like right after a big document closes.
+- **Numbers cheap enough to poll.** [`gc.stats()`](/std/gc-stats/) has the heap's size, its object count and how many collections ran and for how long. [`runtime.memoryUsage()`](/std/runtime-memory-usage/) is shaped like Node's, `rss` included, and `performance.memory` is there for libraries written for Chrome. A read takes microseconds, so a memory meter in the status bar is fine.
+- **When the system runs low.** The `pressure` event fires with `"moderate"` or `"critical"` when Windows, macOS or Linux says memory is getting tight. That is the moment to drop caches. On `"critical"` Skathi also collects by itself once your listeners have run, so whatever they let go of really goes back to the system.
+
 ## Linux on Arm
 
 The release now has prebuilt hosts for **Linux arm64**. They need ARMv8.0-A with NEON and glibc 2.35 or newer (Ubuntu 22.04 and later); the [packaging guide](/guides/packaging/) has the details.
@@ -229,6 +249,7 @@ Every Arm machine also got faster video. Colour conversion, scaling and the VP9 
 - **A tray click counts as a click.** File pickers and other gesture-only APIs used to refuse a call from a tray item, a global hotkey or a second launch. Those are the user's actions, so they now grant the same activation a click does.
 - **Images on the Mac clipboard.** `navigator.clipboard.write()` and `read()` handle PNG, HTML and plain text on macOS.
 - **The double-click time.** `os.doubleClickInterval` in `skathi:os` is the user's own setting, and key maps use it for their `doubleClick`.
+- **A real `sleep()`.** [`sleep()`](/std/sleep/) in `skathi:time` waits for milliseconds, a `TimeSpan` or until a `Date`, and an `AbortSignal` cuts it short. Goodbye, `new Promise((r) => setTimeout(r, 100))`.
 
 ## For embedders
 
@@ -269,6 +290,7 @@ A native button or a hardware key of your own can let the page open a picker: ca
 - **Linux clipboard images.** Under Wayland the clipboard still carries text only.
 - **Displays on Linux** have no names, and every display reports the main window's scale.
 - **A pop-out's screen position** is unknown under Wayland, where the compositor places windows.
+- **Memory pressure on Linux** comes from PSI. A kernel without it, or one that won't let an ordinary user watch it, sends no `pressure` events.
 
 </Aside>
 
