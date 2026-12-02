@@ -3,6 +3,7 @@ import { Font } from "astro:assets";
 import { ClientRouter } from "astro:transitions";
 import favicon from "../../../logos/logo_single.svg?url";
 import { blogFeed, blogTitle } from "../lib/blog";
+import { isPreview } from "../lib/docs";
 import { siteGraph, type Thing } from "../lib/schema";
 
 interface Props {
@@ -32,7 +33,10 @@ const graph = {
 <title>{title}</title>
 <meta name="description" content={description} />
 <meta name="theme-color" content="#17161e" />
-<meta name="robots" content={noindex ? "noindex" : "max-image-preview:large, max-snippet:-1"} />
+<meta
+  name="robots"
+  content={noindex || isPreview(Astro.site) ? "noindex" : "max-image-preview:large, max-snippet:-1"}
+/>
 <link rel="icon" type="image/svg+xml" href={favicon} />
 <Font cssVariable="--font-body" preload />
 <Font cssVariable="--font-heading" preload />

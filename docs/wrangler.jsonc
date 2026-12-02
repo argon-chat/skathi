@@ -14,4 +14,12 @@
   "build": { "command": "bun run build" },
   "analytics_engine_datasets": [{ "binding": "VISITS", "dataset": "skathi_visits" }],
   "observability": { "enabled": true },
+  "env": {
+    // master's docs, deployed by .github/workflows/docs.yml; build it with SITE_URL=https://preview.skathi.land
+    // so it is not indexed.
+    "preview": {
+      "name": "skathi-docs-preview",
+      "routes": [{ "pattern": "preview.skathi.land", "custom_domain": true }],
+    },
+  },
 }

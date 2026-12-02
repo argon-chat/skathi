@@ -13,6 +13,11 @@ export { isNew, newLabel, version } from "./release";
 export const repository = "https://github.com/argon-chat/skathi";
 export const docsHome = "/introduction/";
 
+/** A build for preview.* (SITE_URL), which search engines must not index. */
+export function isPreview(site: URL | undefined): boolean {
+  return site?.hostname.startsWith("preview.") ?? false;
+}
+
 export const sections = [
   "Getting started",
   "Guides",
