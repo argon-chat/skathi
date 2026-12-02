@@ -1,4 +1,4 @@
-// Capture with gdigrab and encode the docs' clip formats: 1280 wide, 30 fps, AV1 in .webm, H.264
+// Capture with gdigrab and encode the docs' clip formats: 1280 wide (a cropped clip keeps its own width), 30 fps, AV1 in .webm, H.264
 // High in .mp4, and a .webp poster.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdirSync, statSync } from "node:fs";
@@ -95,9 +95,18 @@ const mb = (file: string) => `${(statSync(file).size / 1e6).toFixed(2)} MB`;
 
 /**
  * `<raw>.mkv` trimmed to [startMs, endMs) -> `<base>.webm`, `<base>.mp4`, `<base>-poster.webp`.
- * The CRF goes up until each file is at most 1.5 MB.
+ * The CRF goes up until each file is at most 1.5 MB. `fine` starts the AV1 one lower, for texture such as
+ * grain that it would smooth away.
  */
-export function encode(raw: string, base: string, startMs: number, endMs: number, posterAt: number): string {
+export function encode(
+  raw: string,
+  base: string,
+  startMs: number,
+  endMs: number,
+  posterAt: number,
+  width = 1280,
+  fine = false,
+): string {
   const comp = raw.replace(/\.mkv$/, ".comp.mkv");
   const len = (endMs - startMs) / 1000;
   ff([
@@ -108,7 +117,7 @@ export function encode(raw: string, base: string, startMs: number, endMs: number
     "-t",
     len.toFixed(3),
     "-vf",
-    "scale=1280:-2:flags=lanczos",
+    `scale=${width}:-2:flags=lanczos`,
     "-c:v",
     "libx264rgb",
     "-preset",
@@ -120,6 +129,7 @@ export function encode(raw: string, base: string, startMs: number, endMs: number
   mkdirSync(dirname(base), { recursive: true });
   const common = ["-an", "-r", "30", "-pix_fmt", "yuv420p"];
   const av1 = av1Encoder();
+  const ease = fine ? 12 : 0;
   for (const bump of [0, 6, 12]) {
     ff(
       av1 === "libsvtav1"
@@ -132,7 +142,7 @@ export function encode(raw: string, base: string, startMs: number, endMs: number
             "-preset",
             "6",
             "-crf",
-            String(38 + bump),
+            String(38 - ease + bump),
             "-g",
             "300",
             `${base}.webm`,
@@ -144,7 +154,7 @@ export function encode(raw: string, base: string, startMs: number, endMs: number
             "-c:v",
             "libaom-av1",
             "-crf",
-            String(34 + bump),
+            String(34 - ease + bump),
             "-b:v",
             "0",
             "-cpu-used",

@@ -36,6 +36,10 @@ export type Clip = {
   host?: "surface";
   /** Readies the page instead of `__demo.show(id)`. */
   show?: (app: SkApp) => Promise<void>;
+  /** A selector: capture only that element's box instead of the window, at its own pixel size. */
+  crop?: string;
+  /** Fine texture (grain) the usual AV1 quality smooths away: encode it at a higher one. */
+  fine?: boolean;
 };
 export type Prepared = { app: string; env?: Record<string, string>; dispose(): void };
 export type AppPlans = {
@@ -84,8 +88,22 @@ for (const id of clips) {
 }
 
 function encodeClip(id: string) {
-  const meta = JSON.parse(readFileSync(join(OUT, `${id}.json`), "utf8")) as Loop;
-  log(`${id}: ${encode(join(OUT, `${id}.mkv`), join(MEDIA, id), meta.start, meta.end, plans.clips[id]!.poster)}`);
+  const meta = JSON.parse(readFileSync(join(OUT, `${id}.json`), "utf8")) as Loop & { region: Rect };
+  const clip = plans.clips[id]!;
+  const width = clip.crop ? meta.region.width : 1280;
+  log(`${id}: ${encode(join(OUT, `${id}.mkv`), join(MEDIA, id), meta.start, meta.end, clip.poster, width, clip.fine)}`);
+}
+
+async function cropRegion(app: SkApp, selector: string, client: Rect, scale: number): Promise<Rect> {
+  const raw = await app.eval(`__demo.rect(${JSON.stringify(selector)})`);
+  if (!raw) throw new Error(`no element ${selector} to crop to`);
+  const box = JSON.parse(String(raw)) as { x: number; y: number; w: number; h: number };
+  return {
+    left: client.left + Math.round(box.x * scale),
+    top: client.top + Math.round(box.y * scale),
+    width: Math.round(box.w * scale) & ~1,
+    height: Math.round(box.h * scale) & ~1,
+  };
 }
 
 function cargo(args: string[]) {
@@ -115,7 +133,7 @@ function preflight(): Monitor {
   return mon;
 }
 
-async function place(app: SkApp, hwnd: bigint, mon: Monitor): Promise<Rect> {
+async function place(app: SkApp, hwnd: bigint, mon: Monitor): Promise<{ region: Rect; client: Rect; scale: number }> {
   const [w, h] = plans.window;
   await app.eval(`(() => {
     const win = __SK_WINDOW__.appWindow;
@@ -142,7 +160,7 @@ async function place(app: SkApp, hwnd: bigint, mon: Monitor): Promise<Rect> {
   const top = Math.max(mon.top, client.top - m);
   const right = Math.min(mon.left + mon.width, client.left + client.width + m);
   const bottom = Math.min(mon.top + mon.height, client.top + client.height + m);
-  return { left, top, width: (right - left) & ~1, height: (bottom - top) & ~1 };
+  return { region: { left, top, width: (right - left) & ~1, height: (bottom - top) & ~1 }, client, scale };
 }
 
 async function withHost(mon: Monitor, host: "main" | "surface", ids: string[]) {
@@ -178,8 +196,8 @@ async function withHost(mon: Monitor, host: "main" | "surface", ids: string[]) {
     const shotPath = join(tmpdir(), `sk-record-${process.pid}.png`);
     const shot = await app.send("screenshot", { path: shotPath, backend: "render_to_image" });
     rmSync(shot.path ?? shotPath, { force: true });
-    const region = await place(app, BigInt(shot.hwnd), mon);
-    log(`region ${region.width}x${region.height} at ${region.left},${region.top}`);
+    const placed = await place(app, BigInt(shot.hwnd), mon);
+    log(`region ${placed.region.width}x${placed.region.height} at ${placed.region.left},${placed.region.top}`);
     for (const id of ids) {
       const clip = plans.clips[id]!;
       // The synthetic pointer stays where the last clip left it; parked in a corner, it hovers nothing.
@@ -187,6 +205,7 @@ async function withHost(mon: Monitor, host: "main" | "surface", ids: string[]) {
       if (clip.show) await clip.show(app);
       else await app.eval(`__demo.show(${JSON.stringify(id)})`);
       await sleep(clip.settle ?? 1500);
+      const region = clip.crop ? await cropRegion(app, clip.crop, placed.client, placed.scale) : placed.region;
       if (option("--hold")) {
         log(`holding ${option("--hold")} s on ${id}; devtools slot ${app.slotDir}`);
         await sleep(Number(option("--hold")) * 1000);
