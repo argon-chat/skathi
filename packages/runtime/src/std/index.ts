@@ -54,13 +54,13 @@ export const stdModules: Readonly<Record<string, Record<string, unknown>>> = {
   os,
   /** `Process.spawn()` and `Process.exec()` for the programs the config allows, without a shell */
   process,
-  /** The Skathi version, the host's features, AOT and single-file */
+  /** The Skathi version, the host's features, AOT and single-file, `gc` and `runtime.memoryUsage()` */
   runtime,
   /** The serial ports the config allows: `serial.list()`, `connect` and `disconnect`, and `serial.open()` with reads with timeouts, writes, streams, modem lines */
   serial,
   /** `StringBuilder`, `StringReader`, `StringWriter`, `TextDiff`, `TextSearch`, `FuzzyMatcher`, `Glob` */
   text,
-  /** `TimeSpan`, `Stopwatch`, `Deadline`, `Backoff`, `RetryPolicy`, `RateLimiter`, `TaskQueue`, `Timer` */
+  /** `TimeSpan`, `Stopwatch`, `Deadline`, `Backoff`, `RetryPolicy`, `RateLimiter`, `TaskQueue`, `Timer`, `sleep()` */
   time,
   /** `TOML.parse()`, `TOML.stringify()`, and `import config from "./config.toml"` */
   toml,

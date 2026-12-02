@@ -132,6 +132,26 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/**
+ * Resolves after `time`, or at a `Date`, on the host's event loop, so in a hidden window too.
+ * Aborting `signal` rejects with its reason and clears the timer.
+ */
+export function sleep(time: number | TimeSpan | Date, options?: { signal?: AbortSignal }): Promise<void> {
+  try {
+    let ms: number;
+    if (time instanceof Date) {
+      const at = time.getTime();
+      if (!Number.isFinite(at)) throw new RangeError("sleep: the date is not valid");
+      ms = Math.max(0, at - Date.now());
+    } else {
+      ms = milliseconds(time, "sleep: the time");
+    }
+    return wait(ms, options?.signal);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
+
 /** A token bucket: `tokens` are added every `per`, up to `burst` of them saved for later. */
 export class RateLimiter {
   #capacity: number;

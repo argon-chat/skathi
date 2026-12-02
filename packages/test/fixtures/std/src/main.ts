@@ -9,6 +9,7 @@ import { binary, encoding } from "./bytes";
 import { time, units } from "./clock";
 import { fileStreams, fileWatch, files } from "./files";
 import { EXPECTED, gpu } from "./gpu";
+import { heap } from "./heap";
 import { image } from "./image";
 import { memory, memoryWorkers } from "./memory";
 import { connection, connectionChange } from "./network";
@@ -170,6 +171,7 @@ Object.assign(globalThis, {
       );
     },
     lingering: () => lingering(),
+    heap: () => JSON.stringify(heap()),
     timeResult: null as string | null,
     startTime() {
       void time().then(

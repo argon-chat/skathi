@@ -395,11 +395,12 @@ export function hotkeyProblem(): string | null {
         title: "Grant, then restart",
         lang: "ts",
         code: `import { appHotkeys } from "skathi:app";
+import { sleep } from "skathi:time";
 
 export async function enableGlobalShortcuts(): Promise<boolean> {
   if (appHotkeys.requestAccessibility()) return appHotkeys.restart();
   for (let i = 0; i < 60; i++) {
-    await new Promise<void>((r) => setTimeout(r, 1000));
+    await sleep(1000);
     if (appHotkeys.status().accessibilityGranted) return appHotkeys.restart();
   }
   return false;

@@ -7,6 +7,7 @@ export const overrides: Readonly<Record<string, string | null>> = {
   onerror: "api.Window.error_event",
   "performance-now": "api.Performance.now",
   "performance-time-origin": "api.Performance.timeOrigin",
+  "performance-memory": "api.Performance.memory",
   "performance-mark": "api.Performance.mark",
   "performance-measure": "api.Performance.measure",
   "web-workers": "api.Worker",

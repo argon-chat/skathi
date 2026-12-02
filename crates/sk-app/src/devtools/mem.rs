@@ -22,24 +22,6 @@ use crate::json::Json;
 // does not otherwise compile.
 
 #[repr(C)]
-#[derive(Default)]
-struct ProcessMemoryCountersEx2 {
-    cb: u32,
-    page_fault_count: u32,
-    peak_working_set_size: usize,
-    working_set_size: usize,
-    quota_peak_paged_pool_usage: usize,
-    quota_paged_pool_usage: usize,
-    quota_peak_non_paged_pool_usage: usize,
-    quota_non_paged_pool_usage: usize,
-    pagefile_usage: usize,
-    peak_pagefile_usage: usize,
-    private_usage: usize,
-    private_working_set_size: usize,
-    shared_commit_usage: u64,
-}
-
-#[repr(C)]
 struct MemoryBasicInformation {
     base_address: *mut c_void,
     allocation_base: *mut c_void,
@@ -125,11 +107,6 @@ unsafe extern "system" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
-    fn K32GetProcessMemoryInfo(
-        process: isize,
-        counters: *mut ProcessMemoryCountersEx2,
-        cb: u32,
-    ) -> i32;
     fn K32GetMappedFileNameW(
         process: isize,
         address: *const c_void,
@@ -168,19 +145,14 @@ struct Counters {
 }
 
 fn process() -> Counters {
-    let mut c = ProcessMemoryCountersEx2 {
-        cb: std::mem::size_of::<ProcessMemoryCountersEx2>() as u32,
-        ..Default::default()
-    };
-    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } != 0;
-    if !ok {
+    let Some(c) = crate::gc::process_counters() else {
         return Counters {
             working_set: 0.0,
             private_working_set: 0.0,
             private_bytes: 0.0,
             json: Json::Null,
         };
-    }
+    };
     let private = c.private_usage as f64;
     Counters {
         working_set: c.working_set_size as f64,

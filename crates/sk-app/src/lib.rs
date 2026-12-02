@@ -57,6 +57,7 @@ pub mod embed;
 mod fault;
 #[cfg(feature = "gamepad")]
 mod gamepad;
+mod gc;
 /// Audio processors written in Rust: DSP that runs in the audio callback, behind a node the
 /// app makes with `audioContext.loadNativeAudioWorklet(name)`.
 #[cfg(feature = "audio")]
