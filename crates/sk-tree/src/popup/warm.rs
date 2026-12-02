@@ -102,6 +102,7 @@ pub(super) fn show(mut host: Host, cx: &mut App) {
             plat::prepare(&native, &place);
             if let Some(latest) = current() {
                 plat::reveal(&native, &latest);
+                plat::begin_menu_hover(handle.window_id().as_u64(), &latest);
             }
         }
     })

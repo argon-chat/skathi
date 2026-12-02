@@ -108,7 +108,21 @@ pub(super) fn attach(
         set_window_corner(popup, crate::context_menu::WindowCorner::None);
     }
     position(hwnd, place.spot, place.inset, Some(owner));
+    if menu {
+        begin_menu_hover(crate::windows::key(popup), place);
+    }
     Ok(Native(hwnd))
+}
+
+pub(super) fn begin_menu_hover(key: crate::windows::WinKey, place: &Place) {
+    let mut cursor = POINT::default();
+    // The popup has no non-client frame. Sample the desktop pointer after placement:
+    // reusing an HWND changes the meaning of its cached client coordinates.
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor) }.is_ok() {
+        let x = (cursor.x - place.spot[0]) as f32 / place.scale;
+        let y = (cursor.y - place.spot[1]) as f32 / place.scale;
+        crate::pointer::begin_menu_hover(key, gpui::point(px(x), px(y)));
+    }
 }
 
 pub(super) fn same_display(from: &Place, to: &Place) -> bool {

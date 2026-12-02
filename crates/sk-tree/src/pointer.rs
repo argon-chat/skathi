@@ -231,7 +231,14 @@ pub(crate) fn capture_listeners(window: &mut Window) {
         }
         crate::touch::note_mouse_event(window, cx);
         let moved = window.vn_mouse_movement();
-        windows::here(window, |w| w.mouse_movement = w.mouse_movement + moved);
+        windows::here(window, |w| {
+            let moved = w
+                .hover
+                .menu_pointer_at_open
+                .take()
+                .map_or(moved, |p| ev.position - p);
+            w.mouse_movement = w.mouse_movement + moved;
+        });
         crate::pen::note_move(window, ev.pressed_button);
         let Some(id) = routed_target(window).or_else(|| {
             // A draggable can cross the viewport on its first move, before a hovered element
@@ -572,8 +579,15 @@ fn note_covered(t: &Tree, r: &Resolved, p: Point<Pixels>) {
 pub struct Hover {
     path: Vec<u32>,
     from: Option<(Point<Pixels>, bool, u64)>,
+    menu_pointer_at_open: Option<Point<Pixels>>,
     when: Option<std::time::Instant>,
     ticking: bool,
+}
+
+/// GPUI reports no motion on a window's first mousemove. The menu already knows where
+/// the pointer was before that event, even if it was outside the new window.
+pub(crate) fn begin_menu_hover(window: windows::WinKey, position: Point<Pixels>) {
+    windows::of(window, |w| w.hover.menu_pointer_at_open = Some(position));
 }
 
 /// How often a page that keeps building frames under a still pointer has its hover resolved again.

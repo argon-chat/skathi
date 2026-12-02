@@ -597,6 +597,10 @@ impl Render for Root {
             Body::Hidden => root,
             Body::Widget(build) => root.child(build()),
             Body::Menu(menu) => {
+                #[cfg(not(windows))]
+                if windows::root_of(windows::key(window)) != menu.root {
+                    crate::pointer::begin_menu_hover(windows::key(window), window.mouse_position());
+                }
                 windows::set_painted_root(windows::key(window), menu.root);
                 if let Some(bounds) = window.popup_bounds_in_parent() {
                     crate::context_menu::placed(menu.root, crate::render::rect_of(bounds), cx);

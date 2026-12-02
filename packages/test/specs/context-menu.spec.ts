@@ -441,8 +441,8 @@ for (const [framework, entry] of [
         };
         try {
           await app.locator("button").first().click({ real: true });
-          await popups(app, 1);
-          await app.locator('[aria-haspopup="menu"]').first().click({ real: true });
+          const [menu] = await popups(app, 1);
+          await app.send("mouse", { window: menu!.id, kind: "click", selector: '[aria-haspopup="menu"]', index: 0 });
           await popups(app, 2);
           await app.eval('setTimeout(() => __SK_WINDOW__.appWindow.minimize(), 50); "ok"');
           await popups(app, 0);
@@ -463,11 +463,23 @@ for (const [framework, entry] of [
         ),
       ).toBe(true);
       await app.press("Shift+F10");
-      await popups(app, 1);
-      // A reopened menu may paint Rename under the stationary pointer and receive this
-      // boundary event before the next key, without receiving a mousemove.
-      await app.eval(`document.querySelector('[role="menuitem"][aria-disabled="true"]')
-        .dispatchEvent(new MouseEvent("mouseover", { bubbles: true, clientX: 13, clientY: 43 }))`);
+      const [opened] = await popups(app, 1);
+      // A reopened native window reports its first pointer position even when the mouse hasn't moved.
+      await app.eval(`{ const disabled = document.querySelector('[role="menuitem"][aria-disabled="true"]');
+        for (const type of ["mouseover", "mousemove"]) {
+          disabled.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: 13, clientY: 43, movementX: 0, movementY: 0 }));
+        } }`);
+      expect(await app.eval('document.querySelector("[data-active]")?.textContent')).toBe("Open");
+      await app.press("End");
+      expect(await app.eval('document.querySelector("[data-keyboard]")?.textContent')).toBe("Move");
+      const first = await app.locator('[role="menuitem"]').first().boundingBox();
+      // Scrolling the last row into view can remap an xdg_popup around its anchor.
+      const [menu] = await popups(app, 1);
+      expect(menu!.owner).toBe(opened!.owner);
+      const pointer = await app.send("pick", { window: menu!.id });
+      const x = first.x + first.w * (Number(pointer.x) < first.x + first.w / 2 ? 0.75 : 0.25);
+      await app.send("mouse", { window: menu!.id, kind: "move", x, y: first.y + first.h / 2 });
+      await app.locator('[role="menuitem"][data-active]:not([data-keyboard])').waitFor();
       expect(await app.eval('document.querySelector("[data-active]")?.textContent')).toBe("Open");
       await app.press("Enter");
       await popups(app, 0);
