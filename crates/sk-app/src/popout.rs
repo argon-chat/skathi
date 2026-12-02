@@ -1304,6 +1304,10 @@ host_fn!(fn sk_window_focus(_g, args) {
             .find(|w| w.node == node && w.visible && w.focusable).map(|w| w.handle));
         if let Some(handle) = handle {
             if !crate::quiet::never_focus() {
+                // AppKit orders the key window within its application. An explicit focus request
+                // also brings the application forward, just like appWindow.show().
+                #[cfg(target_os = "macos")]
+                cx.activate(true);
                 let _ = gpui::AnyWindowHandle::from(handle).update(cx, |_, window, _| window.activate_window());
             }
         }

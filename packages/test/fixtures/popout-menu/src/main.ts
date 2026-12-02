@@ -13,6 +13,7 @@ const S = reactive({
   hovered: "",
   blurs: 0,
   control: false,
+  controlVisible: true,
   controlOnTop: false,
   controlShadow: true,
   controlBounds: { x: 420, y: 160, width: 160, height: 100 },
@@ -85,6 +86,7 @@ createApp({
               {
                 title: "Control",
                 taskbar: false,
+                visible: S.controlVisible,
                 bounds: S.controlBounds,
                 alwaysOnTop: S.controlOnTop,
                 shadow: S.controlShadow,
