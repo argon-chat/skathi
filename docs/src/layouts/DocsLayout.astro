@@ -193,12 +193,13 @@ const structuredData = [
             >Desktop · IoT</a
           >
         </div>
-        <nav class="nav-tabs" aria-label="Documentation area">
+        <nav class="nav-tabs" aria-label="Documentation area" data-tab={tab.id}>
+          <span class="nav-tabs-pill" aria-hidden="true"></span>
           {
             tabs.map((entry) => (
-              <a href={entry.href} aria-current={entry.id === tab.id ? "true" : undefined}>
+              <a href={entry.href} title={entry.label} aria-current={entry.id === tab.id ? "true" : undefined}>
                 <Icon name={entry.icon} size={16} />
-                {entry.label}
+                <span class="nav-tab-label">{entry.label}</span>
               </a>
             ))
           }

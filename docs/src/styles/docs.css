@@ -255,37 +255,86 @@
     text-decoration: underline;
     text-underline-offset: 3px;
   }
+  /* Only the current tab shows its label. The pill under it is placed by script (--pill-x, --pill-w) and slides to
+     the next tab; without script the current link draws its own background. */
   .nav-tabs {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    --tab-ease: cubic-bezier(0.16, 1, 0.3, 1);
+    position: relative;
+    display: flex;
     gap: 2px;
     margin-top: 10px;
     padding: 3px;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 999px;
   }
   .nav-tabs a {
+    position: relative;
+    z-index: 1;
     display: flex;
-    flex-direction: column;
+    flex: 0 0 auto;
     align-items: center;
-    gap: 3px;
-    padding: 6px 4px 5px;
-    border-radius: 5px;
+    justify-content: center;
+    min-width: 36px;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 999px;
     font-size: var(--fs-sm);
-    line-height: 1.2;
+    white-space: nowrap;
     color: var(--muted);
+    transition:
+      flex-grow 300ms var(--tab-ease),
+      color 200ms;
   }
   .nav-tabs svg {
     flex: none;
   }
-  .nav-tabs a:hover {
+  .nav-tab-label {
+    max-width: 0;
+    margin-left: 0;
+    overflow: hidden;
+    opacity: 0;
+    transition:
+      max-width 300ms var(--tab-ease),
+      margin-left 300ms var(--tab-ease),
+      opacity 200ms;
+  }
+  .nav-tabs a:not([aria-current]):hover {
     background: var(--surface);
     color: var(--text);
   }
   .nav-tabs a[aria-current] {
-    background: var(--accent-bg);
+    flex-grow: 1;
     color: var(--accent);
     font-weight: 550;
+  }
+  .nav-tabs a[aria-current] .nav-tab-label {
+    max-width: 8em;
+    margin-left: 7px;
+    opacity: 1;
+  }
+  .nav-tabs:not(.has-pill) a[aria-current] {
+    background: var(--accent-bg);
+  }
+  .nav-tabs-pill {
+    position: absolute;
+    top: 3px;
+    left: 0;
+    width: var(--pill-w, 0);
+    height: 32px;
+    border-radius: 999px;
+    background: var(--accent-bg);
+    opacity: 0;
+    transform: translateX(var(--pill-x, 0));
+    transition:
+      transform 300ms var(--tab-ease),
+      width 300ms var(--tab-ease);
+  }
+  .nav-tabs.has-pill .nav-tabs-pill {
+    opacity: 1;
+  }
+  .nav-tabs.is-measuring,
+  .nav-tabs.is-measuring * {
+    transition: none !important;
   }
   .nav-section .nav-group {
     margin-top: 14px;
@@ -324,6 +373,7 @@
     margin-bottom: 22px;
   }
   .nav-section summary {
+    user-select: none;
     display: flex;
     align-items: center;
     gap: 10px;
@@ -1758,13 +1808,6 @@
       padding-inline: 16px;
     }
     .sidebar-meta > span {
-      display: none;
-    }
-    .nav-tabs a {
-      padding-inline: 4px;
-      font-size: var(--fs-xs);
-    }
-    .nav-tabs svg {
       display: none;
     }
     .docs-shell {

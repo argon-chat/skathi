@@ -1,4 +1,4 @@
-import type { TransitionBeforeSwapEvent } from "astro:transitions/client";
+import { navigate, type TransitionBeforeSwapEvent } from "astro:transitions/client";
 
 let initializedBody: HTMLElement | undefined;
 let pageEvents: AbortController | undefined;
@@ -126,6 +126,58 @@ function initializePage(): void {
   }
   collapse?.addEventListener("click", () => setCollapsed(true), { signal });
   expand?.addEventListener("click", () => setCollapsed(false), { signal });
+
+  const tabBar = document.querySelector<HTMLElement>(".nav-tabs");
+  if (tabBar) {
+    const current = () => tabBar.querySelector<HTMLAnchorElement>("a[aria-current]");
+    const select = (link: HTMLAnchorElement) => {
+      current()?.removeAttribute("aria-current");
+      link.setAttribute("aria-current", "true");
+    };
+    const pillTo = (x: number, width: number) => {
+      tabBar.style.setProperty("--pill-x", `${x}px`);
+      tabBar.style.setProperty("--pill-w", `${width}px`);
+    };
+    // Runs `fn` with transitions off, so layout read inside it is where things settle.
+    const settled = <T>(fn: () => T): T => {
+      tabBar.classList.add("is-measuring");
+      const result = fn();
+      void tabBar.offsetWidth;
+      tabBar.classList.remove("is-measuring");
+      return result;
+    };
+    const place = () => {
+      const link = current();
+      if (link) settled(() => pillTo(link.offsetLeft, link.offsetWidth));
+    };
+    place();
+    tabBar.classList.add("has-pill");
+    const resize = new ResizeObserver(place);
+    resize.observe(tabBar);
+    signal.addEventListener("abort", () => resize.disconnect());
+    tabBar.addEventListener(
+      "click",
+      (event) => {
+        const link = event.target instanceof Element ? event.target.closest("a") : null;
+        const from = current();
+        if (!link || !from || link === from || event.button !== 0) return;
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        // The label opening moves the link while the pill travels, so the pill aims at where the link settles.
+        const target = settled(() => {
+          select(link);
+          const rect = { x: link.offsetLeft, width: link.offsetWidth };
+          select(from);
+          return rect;
+        });
+        select(link);
+        pillTo(target.x, target.width);
+        const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        window.setTimeout(() => void navigate(link.href), reduce ? 0 : 240);
+      },
+      { signal },
+    );
+  }
 
   document
     .getElementById("mobile-search")
@@ -574,7 +626,7 @@ document.addEventListener("astro:before-swap", (event: TransitionBeforeSwapEvent
   event.newDocument.documentElement.dataset["theme"] = document.documentElement.dataset["theme"] ?? "dark";
   const collapsed = document.documentElement.dataset["nav"];
   if (collapsed) event.newDocument.documentElement.dataset["nav"] = collapsed;
-  const tabOf = (doc: Document) => doc.querySelector(".nav-tabs [aria-current]")?.getAttribute("href");
+  const tabOf = (doc: Document) => doc.querySelector<HTMLElement>(".nav-tabs")?.dataset["tab"];
   navScroll =
     tabOf(document) === tabOf(event.newDocument) ? document.querySelector(".sidebar-nav")?.scrollTop : undefined;
   event.newDocument.querySelectorAll<HTMLDetailsElement>(".sidebar-nav details[data-section]").forEach((d) => {
@@ -592,6 +644,11 @@ document.addEventListener("click", (event) => {
   const open = !details.open || details.dataset["closing"] !== undefined;
   if (details.dataset["section"]) sectionChoices.set(details.dataset["section"], open);
   toggleSection(details, open);
+});
+// A double click on a section heading would select the links below it.
+document.addEventListener("mousedown", (event) => {
+  if (event.detail > 1 && event.target instanceof Element && event.target.closest(".sidebar-nav summary"))
+    event.preventDefault();
 });
 
 // <details> opens and closes in one frame; the list's height is animated instead, and `open` drops after it.
