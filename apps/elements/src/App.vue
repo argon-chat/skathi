@@ -13,6 +13,7 @@ import KbdPage from "./pages/KbdPage.vue";
 import LayerPage from "./pages/LayerPage.vue";
 import LottiePage from "./pages/LottiePage.vue";
 import StickersPage from "./pages/StickersPage.vue";
+import ShaderPage from "./pages/ShaderPage.vue";
 import SurfacePage from "./pages/SurfacePage.vue";
 import TextFieldsPage from "./pages/TextFieldsPage.vue";
 import VideoPage from "./pages/VideoPage.vue";
@@ -31,6 +32,19 @@ const pages: Record<string, Component> = {
   "sk-layer": LayerPage,
   "sk-context-menu": ContextMenuPage,
   "sk-kbd": KbdPage,
+  ...Object.fromEntries(
+    [
+      "tinted-glass",
+      "aurora",
+      "contrast-check",
+      "overlay-tint",
+      "sdf-badge",
+      "click-ripple",
+      "film-grain",
+      "frosted-panel",
+      "glass-button",
+    ].map((id) => [id, ShaderPage]),
+  ),
 };
 const page = computed(() => pages[nav.id]);
 const solid = computed(() => appWindow.effectiveBackdrop === "none");

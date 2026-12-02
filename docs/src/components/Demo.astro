@@ -12,11 +12,15 @@ interface Props {
   caption: string;
   /** What the clip shows, for screen readers; defaults to the caption. */
   label?: string;
+  /** A shading effect cropped to its scene, shown like the landing gallery; the caption follows its name. */
+  effect?: string;
   width?: number;
   height?: number;
 }
 
-const { id, caption, label = caption, width = 1280, height = 800 } = Astro.props;
+const { id, caption, effect, label = effect ? `${effect}: ${caption}` : caption } = Astro.props;
+const { width = effect ? 960 : 1280, height = effect ? 240 : 800 } = Astro.props;
+const variant = effect ? "demo demo-scene" : "demo";
 const base = `/media/${id}`;
 const ready = existsSync(join(process.cwd(), "public", `${base}.webm`));
 const asset = assetPosters[`../assets/media/${id}-poster.webp`]?.default;
@@ -25,7 +29,7 @@ const poster = asset ? (await getImage({ src: asset, width: Math.min(asset.width
 
 {
   ready ? (
-    <figure class="demo">
+    <figure class={variant}>
       <div class="demo-frame" data-rail-bend>
         <video
           muted
@@ -42,10 +46,12 @@ const poster = asset ? (await getImage({ src: asset, width: Math.min(asset.width
           <source data-src={`${base}.mp4`} type="video/mp4" />
         </video>
       </div>
-      <figcaption>{caption}</figcaption>
+      <figcaption>
+        {effect && <code>{effect}</code>} {caption}
+      </figcaption>
     </figure>
   ) : import.meta.env.DEV ? (
-    <figure class="demo demo-pending">
+    <figure class={`${variant} demo-pending`}>
       <div class="demo-frame" data-rail-bend>
         <span>Recording pending: {id}</span>
       </div>

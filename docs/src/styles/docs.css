@@ -1345,6 +1345,18 @@
     line-height: 1.6;
     color: var(--muted);
   }
+  .demo-scene .demo-frame {
+    border-color: var(--border-strong);
+    background: none;
+    box-shadow: 0 24px 60px -24px color-mix(in srgb, var(--candy-lilac) 45%, transparent);
+  }
+  .demo-scene.demo-pending .demo-frame {
+    aspect-ratio: 4 / 1;
+  }
+  .prose .demo-scene figcaption {
+    margin-top: 8px;
+    font-size: var(--fs-sm);
+  }
   .prose img {
     max-width: 100%;
     height: auto;

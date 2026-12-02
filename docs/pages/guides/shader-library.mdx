@@ -7,6 +7,8 @@ group: Rendering and effects
 order: 17.5
 ---
 
+import Demo from "../../src/components/Demo.astro";
+
 An effect is a Slang struct in the app's `shaders/` folder, used from CSS as `--shading: name(args)`.
 Besides `sk`, the module every effect imports, Skathi ships a standard library of shader modules.
 The first is `sk.color`: colours, the CSS colour spaces, mixing, contrast and harmonies. This guide
@@ -105,6 +107,12 @@ struct TintedGlass : IEffect
 }
 ```
 
+<Demo
+  id="shaders/tinted-glass"
+  effect="tinted-glass"
+  caption="mixes the accent into the backdrop, then darkens it until white text reaches 4.5:1"
+/>
+
 The mix is in OKLCH, so the tint keeps its hue at any strength; in sRGB a blue tint over a yellow
 backdrop goes through grey first. `darken` steps HSL lightness the way colord and Sass do; for
 steps of even perceived size, lower L in OKLCH instead.
@@ -137,6 +145,8 @@ struct Aurora : IEffect
 };
 ```
 
+<Demo id="shaders/aurora" effect="aurora" caption="two stops mixed the long way round, the hue turning with time" />
+
 Turning the hue in OKLCH keeps lightness and chroma, so the band does not pulse brighter at yellow
 and darker at blue as it would with `rotate`, which turns the HSL hue. A hue turned outside the
 sRGB gamut gives linear values below 0 or above 1; the engine clips them when it draws.
@@ -151,6 +161,7 @@ import sk;
 import sk.color;
 
 [SkEffect("contrast-check")]
+[SkBackdrop]
 struct ContrastCheck : IEffect
 {
     [SkColor] [SkDefault("#ffffff")] float4 ink;
@@ -167,6 +178,12 @@ struct ContrastCheck : IEffect
     }
 };
 ```
+
+<Demo
+  id="shaders/contrast-check"
+  effect="contrast-check"
+  caption="stripes the backdrop wherever white text would fall below 4.5:1"
+/>
 
 `contrast` is the WCAG ratio of the two relative luminances, 1 to 21. It ignores alpha, so give it
 an opaque colour: the backdrop sample here is what is on screen, already composited.
@@ -268,6 +285,12 @@ struct OverlayTint : IEffect
 };
 ```
 
+<Demo
+  id="shaders/overlay-tint"
+  effect="overlay-tint"
+  caption="an orange layer blended into the backdrop the way mix-blend-mode: overlay does"
+/>
+
 `--shading: overlay-tint(#ff7a1a, 0.8)` on an element gives the same pixels as a `#ff7a1a` layer
 with `mix-blend-mode: overlay; opacity: 0.8` over the same backdrop. Values above 1 in an HDR
 window pass through the separable modes except where a formula is bounded: `color-dodge` and
@@ -333,6 +356,12 @@ struct SdfBadge : IEffect
 };
 ```
 
+<Demo
+  id="shaders/sdf-badge"
+  effect="sdf-badge"
+  caption="a body, a dot welded to its corner and a soft shadow, all from distances"
+/>
+
 The shadow is the same shape moved 3 px down, and `glow` falls to exactly zero at `shadow` pixels,
 so the `[SkBleed]` of the same length holds all of it.
 
@@ -382,6 +411,8 @@ struct ClickRipple : IEffect
     }
 };
 ```
+
+<Demo id="shaders/click-ripple" effect="click-ripple" caption="a ripple from where each click lands, timed from JS" />
 
 Set `clickedAt` to `performance.now() / 1000` and `origin` to the click's position in the element
 on each click; `[SkAnimatedFor(0.6)]` keeps the window repainting for the 0.6 s the ripple lasts and
@@ -439,6 +470,12 @@ struct FilmGrain : IEffect
     }
 };
 ```
+
+<Demo
+  id="shaders/film-grain"
+  effect="film-grain"
+  caption="new grain every frame on the right; the left half is the plain gradient"
+/>
 
 `--shading: film-grain(0.06, 24)` over a dark gradient adds visible grain and removes the bands
 an 8-bit target would show. `triangular` turns the uniform hash into noise with a mean of 0, so the
@@ -502,6 +539,12 @@ struct FrostedPanel : IEffect
 };
 ```
 
+<Demo
+  id="shaders/frosted-panel"
+  effect="frosted-panel"
+  caption="frost whose rim bends the backdrop inwards and splits its colours"
+/>
+
 The engine blurs the backdrop to 18 px. Near the edge the panel reads it from up to 10 px further
 in, red further than blue, as thick glass splits light at its rim. Because `bend` is derived from
 `reach`, the declared reach always covers the furthest read.
@@ -561,6 +604,12 @@ struct GlassButton : IEffect
     }
 };
 ```
+
+<Demo
+  id="shaders/glass-button"
+  effect="glass-button"
+  caption="bends what is behind it at the bevel and catches light on the rim"
+/>
 
 The rim bends the backdrop inwards, as a real lens shows what lies further in. A light from the top
 left puts a glint on the upper rim, and Fresnel brightens the edge where the glass turns away.
