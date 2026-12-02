@@ -3,6 +3,7 @@ title: Vue support
 label: Vue support
 description: Which Vue 3 features work in a Skathi app, which work with limits and which do not, what to use instead, and the sk check code that reports each one.
 section: Guides
+group: Frameworks
 order: 8
 since: "0.4"
 ---

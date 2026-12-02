@@ -3,6 +3,7 @@ title: Windows
 label: Windows
 description: The main window from launch to quit, how to configure it, change its state, react to it and remember it, on Windows, macOS and Linux.
 section: Guides
+group: Windows
 order: 1
 ---
 
@@ -101,7 +102,7 @@ defineWindow({ title: "Notes", backdrop: "acrylic", alwaysOnTop: false });
 createApp(App).mount();
 ```
 
-A Svelte app imports `defineWindow` and `mount` from `@skathi-native/runtime/svelte` and calls `mount(App)` instead of `createApp(App).mount()`.
+A Svelte app calls `defineWindow` the same way, and `mount(App)` instead of `createApp(App).mount()`.
 
 `defineWindow` accepts `title`, `backdrop`, `theme`, `alwaysOnTop`, `visibleOnAllWorkspaces`, `opacity`, `titleBarHeight` and `titleBarOverlay`. Set creation-time options such as `width` and `resizable` in `sk.config.json`. Passing one to `defineWindow` prints an advisory. An unknown key prints the list of accepted keys.
 
@@ -202,7 +203,7 @@ Both `setBounds()` and `setContentBounds()` take a partial rect in CSS pixels: `
 
 ### Reads
 
-Every `appWindow` getter and every `is*()` and `get*()` method is reactive: [`isMaximized()`](/window-api/is-maximized/), [`isFocused()`](/window-api/is-focused/), [`getBounds()`](/window-api/get-bounds/), [`scaleFactor`](/window-api/scale-factor/), `title`, `theme`, `backdrop`, `chrome` and the rest. Read them in a template or a `computed` and Vue updates the UI when the window changes. In Svelte they are reactive in markup, `$derived` and `$effect`, once the app imports from `@skathi-native/runtime/svelte`.
+Every `appWindow` getter and every `is*()` and `get*()` method is reactive: [`isMaximized()`](/window-api/is-maximized/), [`isFocused()`](/window-api/is-focused/), [`getBounds()`](/window-api/get-bounds/), [`scaleFactor`](/window-api/scale-factor/), `title`, `theme`, `backdrop`, `chrome` and the rest. Read them in a template or a `computed` and Vue updates the UI when the window changes. In Svelte they are reactive in markup, `$derived` and `$effect`.
 
 The web globals are not reactive. `innerWidth`, `innerHeight`, `screenX` and `devicePixelRatio` are plain numbers; copy them into a `ref`, or a `$state` in Svelte, from a `resize` handler.
 

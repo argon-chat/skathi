@@ -3,6 +3,7 @@ title: Porting from Electron or Tauri
 label: Porting from Electron or Tauri
 description: "What to expect when an Electron or Tauri app moves to Skathi: what replaces the main process and IPC, where each Electron and Tauri API goes, what has no counterpart yet, and an order to do the work in."
 section: Guides
+group: Frameworks
 order: 18
 ---
 

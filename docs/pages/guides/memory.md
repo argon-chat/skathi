@@ -2,6 +2,7 @@
 title: Memory use
 description: 'Where a Skathi app''s memory goes, how to read the numbers, and the settings that lower them: "memory": "low", the AOT memory profile and what the GPU driver holds.'
 section: Guides
+group: Performance
 order: 6.5
 since: "0.7"
 ---

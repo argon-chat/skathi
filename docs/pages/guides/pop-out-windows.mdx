@@ -3,6 +3,7 @@ title: Pop-out windows
 label: Pop-out windows
 description: Open part of your component tree in its own OS window with SkWindow, for palettes, inspectors, tooltips and click-through overlays.
 section: Guides
+group: Windows
 order: 3
 ---
 
@@ -46,9 +47,9 @@ Mount `<SkWindow>` to open the window, and unmount it to close it. Drive both wi
 
 ### In Svelte
 
-A Svelte app imports `SkWindow` from `@skathi-native/runtime/svelte`, as the Svelte tab of each sample does. The props keep their camelCase names (`alwaysOnTop`, `taskbar={false}`). Events use callback props such as `onresize`, `onmove` and `onclose`. `bind:el`, `bind:windowId`, `bind:width`, `bind:height` and `bind:scale` read the exposed values. `bind:this` gives the component methods `focus()`, `getBounds()` and `mapFromMain()`.
+The props keep their camelCase names (`alwaysOnTop`, `taskbar={false}`). Events use callback props such as `onresize`, `onmove` and `onclose`. `bind:el`, `bind:windowId`, `bind:width`, `bind:height` and `bind:scale` read the exposed values. `bind:this` gives the component methods `focus()`, `getBounds()` and `mapFromMain()`.
 
-Svelte has no `<Teleport>`. Put the pop-out's content in its children, or mount a component into the root with `mount(Panel, { target: el })` from `@skathi-native/runtime/svelte` once `bind:el` has set `el`, and `unmount` it in `onclose`. That `mount` also unmounts it when the app reloads. A `class` you pass to `<SkWindow>` is not scoped to your component, so style it with `:global()` or wrap the content in an element of your own, as the samples do.
+Svelte has no `<Teleport>`. Put the pop-out's content in its children, or mount a component into the root with `mount(Panel, { target: el })` once `bind:el` has set `el`, and `unmount` it in `onclose`. That `mount` also unmounts it when the app reloads. A `class` you pass to `<SkWindow>` is not scoped to your component, so style it with `:global()` or wrap the content in an element of your own, as the samples do.
 
 ### The @close contract
 

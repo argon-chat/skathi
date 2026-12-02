@@ -3,6 +3,7 @@ title: Performance advisories
 label: Performance advisories
 description: The warnings a development build prints when a component does work that changes nothing, and how to fix each one.
 section: Guides
+group: Performance
 order: 5
 ---
 

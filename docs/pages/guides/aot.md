@@ -3,6 +3,7 @@ title: Ahead-of-time compilation
 label: AOT compilation
 description: Compile JavaScript to a native image with sk publish --aot on Windows x64 or Apple Silicon. How it works, what it changes, and how to diagnose it.
 section: Guides
+group: Performance
 order: 10
 status: experimental
 ---

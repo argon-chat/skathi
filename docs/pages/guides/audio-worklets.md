@@ -3,6 +3,7 @@ title: Audio worklets
 label: Audio worklets
 description: Run your own DSP inside a Web Audio graph. AudioWorkletProcessor in JavaScript on the worklet's own thread, or a processor written in Rust that runs in the audio callback.
 section: Guides
+group: Input and media
 order: 12
 since: "0.7"
 status: experimental

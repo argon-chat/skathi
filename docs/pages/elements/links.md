@@ -4,6 +4,7 @@ label: "<a>"
 metaTitle: "<a href> and <a download> in Skathi"
 description: What a link does in an app without a browser. <a href> opens web and mail links in the system, relative links do nothing, and <a download> saves blob and data URLs through a Save As dialog.
 section: Elements
+group: HTML elements
 order: 13
 ---
 

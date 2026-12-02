@@ -3,6 +3,7 @@ title: Editions
 label: Editions
 description: 'What a Skathi edition is, how an app picks one with "edition" in sk.config.json, what the desktop and iot editions carry, how code tells which APIs it has, the hosts of each edition and the licence of iot.'
 section: Guides
+group: Testing and shipping
 order: 8.2
 ---
 

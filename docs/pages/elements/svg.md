@@ -4,6 +4,7 @@ label: "<svg>"
 metaTitle: "Inline <svg>: how Skathi draws SVG in a template"
 description: Inline <svg> is one leaf element whose subtree is serialized and drawn by resvg. Its two paint paths, what CSS reaches the shapes, what a reactive change costs, sizing, events and the limits against a browser.
 section: Elements
+group: HTML elements
 order: 8
 ---
 

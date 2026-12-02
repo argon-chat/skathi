@@ -10,17 +10,46 @@ import { expandSamples } from "./samples";
 
 export { isNew, newLabel, version } from "./release";
 
+export const repository = "https://github.com/argon-chat/skathi";
+export const docsHome = "/introduction/";
+
 export const sections = [
   "Getting started",
   "Guides",
   "Elements",
-  "Embedding",
   "Devtools",
   "Reference",
   "Contributing",
+  "Embedding",
 ] as const;
-export const repository = "https://github.com/argon-chat/skathi";
-export const docsHome = "/introduction/";
+export type Section = (typeof sections)[number];
+
+/** The sidebar shows one tab at a time; `href` is where its switch leads. */
+export const tabs = [
+  { id: "apps", label: "Apps", href: docsHome, sections: ["Getting started", "Guides", "Elements", "Devtools"] },
+  { id: "reference", label: "Reference", href: "/css/", sections: ["Reference", "Contributing"] },
+  { id: "embedding", label: "Embedding", href: "/embedding/overview/", sections: ["Embedding"] },
+] as const satisfies readonly { id: string; label: string; href: string; sections: readonly Section[] }[];
+export type Tab = (typeof tabs)[number];
+
+/** Subheadings inside a section, in order; a page names one with `group`, and ungrouped pages come first. */
+export const sectionGroups: Partial<Record<Section, readonly string[]>> = {
+  Guides: ["Windows", "Rendering and effects", "Input and media", "Performance", "Frameworks", "Testing and shipping"],
+  Elements: ["Skathi elements", "Components", "HTML elements"],
+};
+
+export function tabOf(section: Section | undefined): Tab {
+  return tabs.find((tab) => (tab.sections as readonly Section[]).includes(section ?? "Getting started")) ?? tabs[0];
+}
+
+function groupIndex(page: CollectionEntry<"docs">): number {
+  const { section, group } = page.data;
+  if (group === undefined) return -1;
+  const index = sectionGroups[section]?.indexOf(group) ?? -1;
+  if (index < 0) throw new Error(`${page.id}: "${group}" is not a group of ${section}; see sectionGroups.`);
+  return index;
+}
+
 /** The IoT landing is not public yet: `astro dev` serves it, a build leaves it and its links out. */
 export const iotLanding = import.meta.env.DEV;
 
@@ -45,6 +74,7 @@ export async function getDocs(): Promise<CollectionEntry<"docs">[]> {
   return (await getCollection("docs")).sort(
     (a, b) =>
       sections.indexOf(a.data.section) - sections.indexOf(b.data.section) ||
+      groupIndex(a) - groupIndex(b) ||
       a.data.order - b.data.order ||
       a.data.title.localeCompare(b.data.title),
   );

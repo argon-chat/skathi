@@ -71,6 +71,7 @@ const graph = {
           ? "light"
           : "dark";
     if (localStorage.getItem("skathi-framework") === "svelte") document.documentElement.dataset.framework = "svelte";
+    if (localStorage.getItem("skathi-nav") === "collapsed") document.documentElement.dataset.nav = "collapsed";
     const os = localStorage.getItem("skathi-os");
     document.documentElement.dataset.os =
       os === "windows" || os === "unix" ? os : /win/i.test(navigator.platform) ? "windows" : "unix";

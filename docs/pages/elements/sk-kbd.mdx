@@ -1,0 +1,56 @@
+---
+title: "SkKbd"
+label: "SkKbd"
+metaTitle: "SkKbd: keyboard, mouse and gamepad shortcut hints"
+description: The component that draws a keyboard shortcut, mouse button or gamepad button as keycaps, following the platform and the active keyboard layout, with one accessible name. What it renders, its props, and where the full guide is.
+section: Elements
+group: Components
+order: 5.2
+---
+
+import Demo from "../../src/components/Demo.astro";
+import Sample from "../../src/components/Sample.astro";
+
+A shortcut beside a menu item, a "press Ctrl+K" hint in an empty state, a tooltip that says which controller button jumps: each is an `SkKbd`. It draws keycaps that follow the platform's conventions and the user's keyboard layout, and gives the whole hint one accessible name.
+
+<Demo
+  id="elements/sk-kbd"
+  caption="Keyboard, mouse and gamepad hints beside the actions their keymaps run, then the same hints with the macOS conventions."
+/>
+
+`SkKbd` is a component, not a custom element. It is presentational: it does not listen for the keys. Bind the action with a keymap from `defineKeymap()`, and pass the same keymap to `SkKbd` so the hint and the handler cannot drift apart.
+
+[Display a keyboard shortcut](/guides/recipes/#display-a-keyboard-shortcut) is the full guide: keymaps and their scopes, gestures (press, hold, double click), mouse and gamepad buttons, custom legends and translations. This page is the summary.
+
+## Show a shortcut
+
+<Sample src="recipes/ShortcutKeys" />
+
+`Mod` shows Command on macOS and Control on Windows and Linux; an explicit `Ctrl` always means Control. A physical code such as `{ code: "KeyQ" }` shows the legend of the current layout: **Q** on QWERTY, **Й** on ЙЦУКЕН, **A** on AZERTY, and mounted hints refresh when the user switches layouts.
+
+## What it renders
+
+`SkKbd` renders a `kbd.sk-kbd` with `role="group"` and an `aria-label` that reads the whole shortcut, such as “Control plus Shift plus P”. Each chord is a `span.sk-kbd-step`, each key a `span.sk-kbd-key`; mouse and gamepad keys carry `data-device` and draw a small diagram in `svg.sk-kbd-glyph`. With nothing to show, it renders nothing.
+
+Attributes and classes you put on `SkKbd` land on the `kbd`. Target `.sk-kbd` to theme every hint; [the selector table](/guides/recipes/#customize-shortcut-styles-symbols-and-fonts) lists the rest.
+
+## Props
+
+| Prop            | What it sets                                                                                                      |
+| --------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `keys`          | the shortcut: `"Mod+Shift+P"`, an array of simultaneous keys, `{ sequence }`, `{ alternatives }`, a `HotkeyChord` |
+| `map`           | a keymap from `defineKeymap()`, shown instead of `keys`                                                           |
+| `variant`       | `"keycaps"` (the default) or `"plain"`, compact text for a menu row                                               |
+| `platform`      | `"auto"` (the default), `"windows"`, `"macos"` or `"linux"`: whose modifier conventions to use                    |
+| `labels`        | your own legends and spoken names for keys, and the words between chords and alternatives                         |
+| `controller`    | a `skathi:gamepad` controller, for its Xbox, PlayStation, Nintendo or Steam legends                               |
+| `gamepadLayout` | a gamepad layout to show without a controller                                                                     |
+| `mousePrimary`  | `"left"` or `"right"`: which side the primary button is drawn on                                                  |
+
+Set `aria-label` to give the complete accessible name yourself.
+
+## See also
+
+- [Display a keyboard shortcut](/guides/recipes/#display-a-keyboard-shortcut): the guide, with keymaps and gestures.
+- [`SkContextMenu`](/elements/sk-context-menu/): menus whose rows show a plain hint.
+- [`skathi:gamepad`](/std/gamepads/): controllers and their button names.

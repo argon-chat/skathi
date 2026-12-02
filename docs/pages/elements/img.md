@@ -4,6 +4,7 @@ label: "<img>"
 metaTitle: "<img>: how Skathi loads, decodes and scales images"
 description: How <img> resolves its source, which formats it decodes and on which thread, when load fires, how decodes are shared and shrunk to the size shown, and which attributes and CSS apply.
 section: Elements
+group: HTML elements
 order: 7
 ---
 

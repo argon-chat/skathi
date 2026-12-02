@@ -104,7 +104,7 @@
   }
   /* Beside the drawer the pup leaves the sidebar and stands on the viewport floor by its wall. pup.ts
      hides it where it would reach the content column. */
-  @media (min-width: 701px) {
+  @media (width > 700px) {
     .sidebar-pup {
       position: fixed;
       left: calc(var(--sidebar-width) + 4px);

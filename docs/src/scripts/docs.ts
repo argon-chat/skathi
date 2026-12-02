@@ -101,13 +101,32 @@ function initializePage(): void {
     },
     { signal },
   );
-  window.matchMedia("(min-width: 701px)").addEventListener(
+  window.matchMedia("(width > 700px)").addEventListener(
     "change",
     (event) => {
       if (event.matches) closeNav();
     },
     { signal },
   );
+  const collapse = document.getElementById("nav-collapse");
+  const expand = document.getElementById("nav-expand");
+  function setCollapsed(collapsed: boolean): void {
+    if (collapsed) root.dataset["nav"] = "collapsed";
+    else delete root.dataset["nav"];
+    collapse?.setAttribute("aria-expanded", String(!collapsed));
+    expand?.setAttribute("aria-expanded", String(!collapsed));
+    try {
+      localStorage.setItem("skathi-nav", collapsed ? "collapsed" : "open");
+    } catch {}
+    (collapsed ? expand : collapse)?.focus();
+  }
+  if (root.dataset["nav"] === "collapsed") {
+    collapse?.setAttribute("aria-expanded", "false");
+    expand?.setAttribute("aria-expanded", "false");
+  }
+  collapse?.addEventListener("click", () => setCollapsed(true), { signal });
+  expand?.addEventListener("click", () => setCollapsed(false), { signal });
+
   document
     .getElementById("mobile-search")
     ?.addEventListener("click", () => window.dispatchEvent(new Event("skathi:search")), { signal });
@@ -553,13 +572,25 @@ function revealCurrentPage(previousScroll?: number): void {
 let navScroll: number | undefined;
 document.addEventListener("astro:before-swap", (event: TransitionBeforeSwapEvent) => {
   event.newDocument.documentElement.dataset["theme"] = document.documentElement.dataset["theme"] ?? "dark";
-  navScroll = document.querySelector(".sidebar-nav")?.scrollTop;
-  const open = [...document.querySelectorAll<HTMLDetailsElement>(".sidebar-nav details")].map((d) => d.open);
-  event.newDocument.querySelectorAll<HTMLDetailsElement>(".sidebar-nav details").forEach((d, i) => {
-    if (open[i] === false) d.open = false;
+  const collapsed = document.documentElement.dataset["nav"];
+  if (collapsed) event.newDocument.documentElement.dataset["nav"] = collapsed;
+  const tabOf = (doc: Document) => doc.querySelector(".nav-tabs [aria-current]")?.getAttribute("href");
+  navScroll =
+    tabOf(document) === tabOf(event.newDocument) ? document.querySelector(".sidebar-nav")?.scrollTop : undefined;
+  event.newDocument.querySelectorAll<HTMLDetailsElement>(".sidebar-nav details[data-section]").forEach((d) => {
+    const open = sectionChoices.get(d.dataset["section"] ?? "");
+    if (open !== undefined && !d.querySelector("a[aria-current]")) d.open = open;
   });
 });
-document.addEventListener("astro:after-swap", () => revealCurrentPage(navScroll ?? 0));
+// Sections the reader opened or closed by hand; the rest follow the page, with only its own section open.
+const sectionChoices = new Map<string, boolean>();
+document.addEventListener("click", (event) => {
+  const summary = event.target instanceof Element ? event.target.closest(".sidebar-nav summary") : null;
+  const details = summary?.parentElement;
+  if (details instanceof HTMLDetailsElement && details.dataset["section"])
+    sectionChoices.set(details.dataset["section"], !details.open);
+});
+document.addEventListener("astro:after-swap", () => revealCurrentPage(navScroll));
 document.addEventListener("astro:page-load", initializePage);
 initializePage();
 revealCurrentPage();

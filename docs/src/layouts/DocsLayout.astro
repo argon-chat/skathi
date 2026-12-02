@@ -13,6 +13,7 @@ import ThemeSwitch from "../components/ThemeSwitch.astro";
 import { pageEditions } from "../data/editions";
 import { blogHome } from "../lib/blog";
 import { organizationId, websiteId } from "../lib/schema";
+import NavLink from "../components/NavLink.astro";
 import {
   docsHome,
   getDocs,
@@ -21,8 +22,9 @@ import {
   newLabel,
   pageUrl,
   repository,
-  sections,
   statusLabels,
+  tabOf,
+  tabs,
   version,
   type TocHeading,
 } from "../lib/docs";
@@ -77,6 +79,20 @@ const trail: Link[] = sub
     ? [{ label: page.data.label ?? title, href: pageUrl(page.id) }]
     : [{ label: title, href: "/404/" }];
 const section = page?.data.section ?? parent?.data.section ?? "Navigation";
+const tab = tabOf(page?.data.section ?? parent?.data.section);
+const navSections = tab.sections.map((name) => {
+  const entries = pages.filter((entry) => entry.data.section === name);
+  const groups: { label: string | undefined; entries: CollectionEntry<"docs">[] }[] = [];
+  for (const entry of entries) {
+    const last = groups.at(-1);
+    if (last && last.label === entry.data.group) last.entries.push(entry);
+    else groups.push({ label: entry.data.group, entries: [entry] });
+  }
+  return { name, groups, current: entries.some((entry) => entry.id === navId) };
+});
+const currentOf = (entry: CollectionEntry<"docs">) =>
+  page?.id === entry.id ? "page" : navId === entry.id ? "true" : undefined;
+const slug = (text: string) => text.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-");
 const indexable = Boolean(page || sub);
 const toc = headings.filter((heading) => heading.depth === 2 || heading.depth === 3);
 const canonical = new URL(sub?.path ?? (page ? pageUrl(page.id) : "/404/"), Astro.site);
@@ -150,7 +166,23 @@ const structuredData = [
       </div>
     </header>
     <div id="nav-backdrop" class="nav-backdrop" hidden></div>
+    <button
+      id="nav-expand"
+      class="icon-button nav-expand"
+      aria-label="Show navigation"
+      title="Show navigation"
+      aria-controls="sidebar"
+      aria-expanded="false"><Icon name="sidebar" /></button
+    >
     <aside id="sidebar" class="sidebar" aria-label="Documentation navigation">
+      <button
+        id="nav-collapse"
+        class="icon-button nav-collapse"
+        aria-label="Hide navigation"
+        title="Hide navigation"
+        aria-controls="sidebar"
+        aria-expanded="true"><Icon name="sidebar" size={17} /></button
+      >
       <div class="sidebar-top">
         <Brand docs />
         <Search client:load />
@@ -159,44 +191,48 @@ const structuredData = [
             >Desktop · IoT</a
           >
         </div>
+        <nav class="nav-tabs" aria-label="Documentation area">
+          {
+            tabs.map((entry) => (
+              <a href={entry.href} aria-current={entry.id === tab.id ? "true" : undefined}>
+                {entry.label}
+              </a>
+            ))
+          }
+        </nav>
       </div>
       <nav class="sidebar-nav">
         {
-          sections.map((section) => (
-            <details open class="nav-section">
+          navSections.map((navSection, index) => (
+            <details
+              open={navSection.current || (!navSections.some((s) => s.current) && index === 0)}
+              class="nav-section"
+              data-section={navSection.name}
+            >
               <summary>
                 <>
-                  <Icon name={sectionIcons[section]} size={17} />
-                  <span>{section}</span>
+                  <Icon name={sectionIcons[navSection.name]} size={17} />
+                  <span>{navSection.name}</span>
                   <Icon name="chevron" size={12} class="section-chevron" />
                 </>
               </summary>
               <ul>
-                {pages
-                  .filter((entry) => entry.data.section === section)
-                  .map((entry) => (
-                    <li>
-                      <a
-                        href={pageUrl(entry.id)}
-                        aria-current={page?.id === entry.id ? "page" : navId === entry.id ? "true" : undefined}
-                      >
-                        <span class="nav-label">
-                          {entry.data.label ?? entry.data.title}
-                          {entry.data.status && (
-                            <span class="nav-status" title={statusLabels[entry.data.status]}>
-                              <Icon name="flask" size={12} />
-                              <span class="sr-only">{statusLabels[entry.data.status]}</span>
-                            </span>
-                          )}
-                        </span>
-                        {isNew(entry.data.since) && (
-                          <span class="new-badge" title={newLabel}>
-                            New
-                          </span>
-                        )}
-                      </a>
+                {navSection.groups.map((group) =>
+                  group.label ? (
+                    <li class="nav-group">
+                      <span class="nav-group-label" id={`nav-group-${slug(group.label)}`}>
+                        {group.label}
+                      </span>
+                      <ul aria-labelledby={`nav-group-${slug(group.label)}`}>
+                        {group.entries.map((entry) => (
+                          <NavLink entry={entry} current={currentOf(entry)} />
+                        ))}
+                      </ul>
                     </li>
-                  ))}
+                  ) : (
+                    group.entries.map((entry) => <NavLink entry={entry} current={currentOf(entry)} />)
+                  ),
+                )}
               </ul>
             </details>
           ))

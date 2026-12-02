@@ -13,6 +13,8 @@ const docs = defineCollection({
     description: z.string(),
     section: z.enum(["Getting started", "Guides", "Elements", "Embedding", "Devtools", "Reference", "Contributing"]),
     order: z.number().default(0),
+    /** A subheading of the section, from `sectionGroups` in src/lib/docs.ts. */
+    group: z.string().optional(),
     label: z.string().optional(),
     /** The <title> for search results when the heading alone says little, without the " · Skathi" suffix. */
     metaTitle: z.string().optional(),

@@ -24,7 +24,7 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
   "Title bar and chrome":
     'With the default `titleBarStyle: "hidden"`, the app draws its own title bar under the Window Controls Overlay model: `app-region` marks where the window drags, `--window-control` turns elements into caption buttons, and `env(titlebar-area-*)` and `navigator.windowControlsOverlay` describe the strip. On macOS, the traffic lights stay at the left of the strip, and the title bar area starts past them. See [Custom title bar](/guides/custom-title-bar/).',
   "Pop-out windows":
-    "`<SkWindow>` paints part of the same component tree in a second OS window: one JS realm, one Vue or Svelte app, the same reactive state. Mounting the component opens the window and unmounting it closes it. CSS inside it is evaluated against the pop-out's own viewport, while `window.*` and `appWindow` still mean the main window. `taskbar`, `focusable` and `mapFromMain()` work on Windows and macOS, and `monitor` only on Windows. A Svelte app imports it from `@skathi-native/runtime/svelte`, where the events are callback props such as `onclose` and the exposed values are `bind:` props. See [Pop-out windows](/guides/pop-out-windows/).",
+    "`<SkWindow>` paints part of the same component tree in a second OS window: one JS realm, one Vue or Svelte app, the same reactive state. Mounting the component opens the window and unmounting it closes it. CSS inside it is evaluated against the pop-out's own viewport, while `window.*` and `appWindow` still mean the main window. `taskbar`, `focusable` and `mapFromMain()` work on Windows and macOS, and `monitor` only on Windows. In Svelte the events are callback props such as `onclose` and the exposed values are `bind:` props. See [Pop-out windows](/guides/pop-out-windows/).",
   "Taskbar and dock":
     "The badge on the app icon is `navigator.setAppBadge()`, and the progress bar on it is [`appWindow.setProgressBar()`](/window-api/set-progress-bar/). `appWindow` has no overlay icon or skip-taskbar call; on Windows, `appWindow.hide()` removes the taskbar button with the window. The window and taskbar icon comes from `sk.config.json` at build time and cannot change at run time.",
 };
@@ -207,7 +207,7 @@ const mainWindow = section("Main window", [
     syntax: `${IMPORT}\n\nconst appWindow: SkAppWindow; // extends EventTarget`,
     notes: [
       "It is imported from `skathi:app`. Importing it from `@skathi-native/runtime` still works but is deprecated.",
-      "Its getters and its `is*()` and `get*()` methods are reactive: read inside a template, `computed` or `watch`, they update when the window changes. In Svelte, they are reactive in markup, `$derived` and `$effect` once the app imports `@skathi-native/runtime/svelte`.",
+      "Its getters and its `is*()` and `get*()` methods are reactive: read inside a template, `computed` or `watch`, they update when the window changes. In Svelte, they are reactive in markup, `$derived` and `$effect`.",
       "Every verb is synchronous and returns `undefined`. Inside an input handler it applies in the same frame; elsewhere, at the top of the next frame.",
       "It always addresses the main window, also when the code runs from a pop-out's handler. Use the pop-out's component ref for `focus()` and `getBounds()`.",
       "It is an `EventTarget` for the host events: `close-requested`, `resize`, `focus`, `blur`, `maximize`, `unmaximize`, `minimize`, `restore`, `move`, `moveend`, `resizeend`, `fullscreenchange` and `backdropchange`. `resize`, `focus` and `blur` also fire on the global `window`.",
@@ -4107,7 +4107,7 @@ const popouts = section("Pop-out windows", [
       "Focus is per window: an `<input>` in the pop-out keeps its focus while the main window keeps its own.",
       "All pop-outs close when the main window closes. A pop-out cannot cancel its own close.",
       "It follows `appWindow.theme`.",
-      "In Svelte, import it from `@skathi-native/runtime/svelte`. The props keep their camelCase names, the events are the callback props `onopen`, `onclose`, `onfocus`, `onblur`, `onresize`, `onmove`, `onshow` and `onhide`, and the exposed values are read with `bind:el`, `bind:windowId`, `bind:width`, `bind:height` and `bind:scale`. `bind:this` gives `focus()`, `getBounds()` and `mapFromMain()`.",
+      "In Svelte, the props keep their camelCase names, the events are the callback props `onopen`, `onclose`, `onfocus`, `onblur`, `onresize`, `onmove`, `onshow` and `onhide`, and the exposed values are read with `bind:el`, `bind:windowId`, `bind:width`, `bind:height` and `bind:scale`. `bind:this` gives `focus()`, `getBounds()` and `mapFromMain()`.",
     ],
     examples: [
       {

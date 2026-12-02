@@ -2,6 +2,7 @@
 title: Drop files into a window
 description: Accept files from a desktop file manager, preview large videos, read dropped directories and pass paths to native code.
 section: Guides
+group: Input and media
 order: 13
 ---
 

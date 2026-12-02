@@ -4,10 +4,12 @@ import { appWindow } from "skathi:app";
 import CursorLayer from "./CursorLayer.vue";
 import { nav } from "./demo";
 import CanvasPage from "./pages/CanvasPage.vue";
+import ContextMenuPage from "./pages/ContextMenuPage.vue";
 import FormControlsPage from "./pages/FormControlsPage.vue";
 import EditorCodePage from "./pages/EditorCodePage.vue";
 import EditorPage from "./pages/EditorPage.vue";
 import IframePage from "./pages/IframePage.vue";
+import KbdPage from "./pages/KbdPage.vue";
 import LayerPage from "./pages/LayerPage.vue";
 import LottiePage from "./pages/LottiePage.vue";
 import StickersPage from "./pages/StickersPage.vue";
@@ -27,6 +29,8 @@ const pages: Record<string, Component> = {
   "sk-editor": EditorPage,
   "sk-editor-code": EditorCodePage,
   "sk-layer": LayerPage,
+  "sk-context-menu": ContextMenuPage,
+  "sk-kbd": KbdPage,
 };
 const page = computed(() => pages[nav.id]);
 const solid = computed(() => appWindow.effectiveBackdrop === "none");

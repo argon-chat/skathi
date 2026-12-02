@@ -1,0 +1,35 @@
+---
+import type { CollectionEntry } from "astro:content";
+import Icon from "./Icon.astro";
+import { isNew, newLabel, pageUrl, statusLabels } from "../lib/docs";
+
+interface Props {
+  entry: CollectionEntry<"docs">;
+  current: "page" | "true" | undefined;
+}
+
+const { entry, current } = Astro.props;
+---
+
+<li>
+  <a href={pageUrl(entry.id)} aria-current={current}>
+    <span class="nav-label">
+      {entry.data.label ?? entry.data.title}
+      {
+        entry.data.status && (
+          <span class="nav-status" title={statusLabels[entry.data.status]}>
+            <Icon name="flask" size={12} />
+            <span class="sr-only">{statusLabels[entry.data.status]}</span>
+          </span>
+        )
+      }
+    </span>
+    {
+      isNew(entry.data.since) && (
+        <span class="new-badge" title={newLabel}>
+          New
+        </span>
+      )
+    }
+  </a>
+</li>

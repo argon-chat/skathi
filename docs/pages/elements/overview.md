@@ -42,11 +42,13 @@ Each page opens with what you would build with the element and short recipes in 
 
 ## Components
 
-| Component                          | What it does                                            |
-| ---------------------------------- | ------------------------------------------------------- |
-| [`SkWindow`](/elements/sk-window/) | Paints part of the component tree in its own OS window. |
+| Component                                     | What it does                                                                                    |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| [`SkWindow`](/elements/sk-window/)            | Paints part of the component tree in its own OS window.                                         |
+| [`SkContextMenu`](/elements/sk-context-menu/) | Opens a context menu or dropdown in native popups past the window's edge, with submenus.        |
+| [`SkKbd`](/elements/sk-kbd/)                  | Draws a keyboard, mouse or gamepad shortcut as keycaps that follow the platform and the layout. |
 
-`SkWindow` is a component, not a tag: you import it from `@skathi-native/runtime` (or `@skathi-native/runtime/svelte`). There is no new element behind it. It renders an ordinary `div`, and its props and events open, configure and close the window that paints that `div` and its subtree.
+These are components, not tags, and there is no new element behind them. Each renders ordinary elements (`SkWindow` a `div` whose window its props open, configure and close; `SkContextMenu` a `div` per menu level; `SkKbd` a `kbd`), so CSS styles them as usual.
 
 ## What is not here
 

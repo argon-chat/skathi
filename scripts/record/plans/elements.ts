@@ -349,5 +349,74 @@ export const plans: AppPlans = {
         return { start, end };
       },
     },
+
+    "sk-context-menu": {
+      poster: 0.4,
+      async plan(d) {
+        const row = await d.box("[data-demo=row-1]");
+        const rest = { x: Math.round(row.x + row.w + 90), y: Math.round(row.y + 190) };
+        const at = { x: Math.round(row.x + row.w * 0.42), y: Math.round(row.y + row.h / 2) };
+        // A synthetic key reaches the menu only once the window has had pointer input.
+        for (const kind of ["move", "down", "up"] as const) await d.mouse(kind, rest);
+        const start = Date.now();
+        await until(start, 600);
+        await d.show(rest);
+        await d.click(at);
+        await d.js(`__menu.openAt(${at.x}, ${at.y}, 1)`);
+        await sleep(500);
+        // Clear of the menu, so the pointer and its key badges stay in view.
+        await d.move({ x: at.x - 70, y: at.y + 14 }, 450);
+        for (const [key, label] of [
+          ["ArrowDown", "↓"],
+          ["ArrowDown", "↓"],
+          ["ArrowRight", "→"],
+          ["ArrowDown", "↓"],
+        ] as const)
+          await d.key(key, label, 380);
+        await sleep(200);
+        await d.key("Enter", "Enter", 300);
+        await sleep(900);
+        await d.click(await d.center("[data-demo=more-2]"));
+        await sleep(1300);
+        await d.key("Escape", "Esc", 400);
+        await d.move(rest, 700);
+        await sleep(150);
+        await d.hide();
+        const end = Date.now() + 700;
+        await until(end, 300);
+        return { start, end };
+      },
+    },
+
+    "sk-kbd": {
+      poster: 0.62,
+      async plan(d) {
+        const palette = await d.box("[data-demo=palette]");
+        const rest = { x: Math.round(palette.x + palette.w + 70), y: Math.round(palette.y + palette.h / 2) };
+        for (const kind of ["move", "down", "up"] as const) await d.mouse(kind, rest);
+        const start = Date.now();
+        await until(start, 500);
+        await d.show(rest);
+        await d.key("Ctrl+Shift+P", "Ctrl+Shift+P", 700);
+        await sleep(300);
+        await d.move({ x: rest.x, y: rest.y + palette.h }, 400);
+        await d.key("Ctrl+F", "Ctrl+F", 700);
+        await sleep(300);
+        await d.move({ x: rest.x, y: rest.y + palette.h * 2 }, 400);
+        await d.key("Ctrl+K", "Ctrl+K", 350);
+        await d.key("Ctrl+C", "Ctrl+C", 700);
+        await sleep(400);
+        await d.click(await d.center("[data-demo=platform-macos]"));
+        await sleep(2000);
+        await d.click(await d.center("[data-demo=platform-windows]"));
+        await sleep(700);
+        await d.move(rest, 700);
+        await sleep(150);
+        await d.hide();
+        const end = Date.now() + 500;
+        await until(end, 300);
+        return { start, end };
+      },
+    },
   },
 };

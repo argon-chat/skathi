@@ -3,6 +3,7 @@ title: Svelte support
 label: Svelte support
 description: Which Svelte 5 features work in a Skathi app, which work with limits and which do not, what to use instead, and the sk check code that reports each one.
 section: Guides
+group: Frameworks
 order: 9
 since: "0.4"
 ---
@@ -63,7 +64,7 @@ export default { compilerOptions: { experimental: { customRenderer: true } } };
 | [`<svelte:element>`, `<svelte:boundary>`](#special-elements)                                  | Works                   |          |
 | [Errors in event handlers](#errors-in-event-handlers)                                         | Works                   |          |
 | [`<svelte:options customElement>`, `$host()`](#custom-elements)                               | Not supported           | `SK5002` |
-| `mount`, `unmount` from `@skathi-native/runtime/svelte`                                       | Works                   |          |
+| Skathi's `mount`, `unmount`                                                                   | Works                   |          |
 | [`hydrate`](#hydrate)                                                                         | Limits: no hydration    | `SK5009` |
 | Stores (`svelte/store`, `$store`)                                                             | Works                   |          |
 | [Svelte 4 syntax: `export let`, `$:`, `on:`, slots](#svelte-4-syntax)                         | Works                   |          |
@@ -188,7 +189,7 @@ Not supported; may be revisited around 1.0, with no commitment. Skathi has no cu
 
 ## hydrate
 
-There is no server-rendered markup in a window. `hydrate()` from `svelte` renders the component from scratch, as `mount()` does (`SK5009`). Mount with `mount()` from `@skathi-native/runtime/svelte`: it mounts on the window's document root and unmounts with the app when the dev host reloads it.
+There is no server-rendered markup in a window. `hydrate()` from `svelte` renders the component from scratch, as `mount()` does (`SK5009`). Mount with Skathi's `mount()`, as the app's entry does: it mounts on the window's document root and unmounts with the app when the dev host reloads it.
 
 ## Svelte 4 syntax
 
