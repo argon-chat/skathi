@@ -23,6 +23,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { asciiOnly, checkAscii, nonAsciiCount } from "./ascii";
 import { preserveLiteralText } from "./ascii-literals";
 import { AotInputs, aotEngineIdentity } from "./aot-inputs";
+import { opaqueGlobals } from "./aot/transform";
 import type { BuildStyles, ModuleGraph } from "./check/graph";
 import { pruneVendorPrefixes } from "./css-prefixes";
 import { SVELTE_SOURCE, compileSvelte, SvelteRendererError } from "./svelte";
@@ -646,6 +647,10 @@ const vuePlugin = {
 };
 
 const ENTRY_ID = "sk-entry:main";
+// The native image's wrapper declares each host global around the bundle, and a minified `var` of the
+// same name there is a redeclaration. An unbound reference makes the minifier leave the name alone;
+// the statement itself is dropped as dead code. Bun rewrites `typeof require` and friends, so not those.
+const RESERVED_NAMES = opaqueGlobals().filter((name) => !["require", "module", "exports"].includes(name));
 const entryPlugin = {
   name: "sk-html-entry",
   setup(build: Bun.PluginBuilder) {
@@ -656,7 +661,7 @@ const entryPlugin = {
     build.onLoad({ filter: /.*/, namespace: "sk-html" }, (args: Bun.OnLoadArgs) => {
       if (args.path === ENTRY_ID) {
         return {
-          contents: `import "sk-html:prelude";\nimport ${J(ENTRY_ABS.split(sep).join("/"))};\n`,
+          contents: `import "sk-html:prelude";\nimport ${J(ENTRY_ABS.split(sep).join("/"))};\ntypeof ${RESERVED_NAMES.join(", typeof ")};\n`,
           loader: "js",
         };
       }
