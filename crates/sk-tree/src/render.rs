@@ -4791,12 +4791,18 @@ pub(crate) fn js_focus(id: u32, window: &mut Window, cx: &mut App) -> FocusAnswe
     if !in_document || !could {
         return FocusAnswer::Refused;
     }
-    if windows::window_of_node(id) != k {
+    let owner = windows::window_of_node(id);
+    if owner != k {
         queue_focus(id);
+        // A focus request from another window does not dirty this pop-out's tree.
+        crate::popup::in_window(owner, window, cx, |owner, _| {
+            owner.on_next_frame(|window, _| window.refresh());
+        });
         return FocusAnswer::Pending;
     }
     let Some(handle) = focus_target_of(id, cx) else {
         queue_focus(id);
+        window.on_next_frame(|window, _| window.refresh());
         return FocusAnswer::Pending;
     };
     PENDING_FOCUS.with(|p| p.set((0, 0)));
@@ -4867,6 +4873,8 @@ pub(crate) fn apply_pending_focus(window: &mut Window, cx: &mut App) {
         );
     } else {
         PENDING_FOCUS.with(|p| p.set((id, left - 1)));
+        // A secondary window runs this tick only when it renders; its first build may still owe the handle.
+        window.on_next_frame(|window, _| window.refresh());
     }
 }
 
