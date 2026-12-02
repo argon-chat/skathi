@@ -1993,6 +1993,17 @@ fn ancestor_text(
                 refine_drawn_states(&mut style, computed, ancestor, now, |key, state| {
                     crate::live_state::focus_holds(t, key, state)
                 });
+                // In the owner's tree GPUI applies the tracked element's own focus rungs at paint.
+                for (state, rung) in [
+                    (sk_css::Interaction::Focus, &computed.focus),
+                    (sk_css::Interaction::FocusVisible, &computed.focus_visible),
+                ] {
+                    if let Some(rung) = rung {
+                        if crate::live_state::focus_holds(t, ancestor, state) {
+                            style.text.refine(&rung.text);
+                        }
+                    }
+                }
             }
         }
     }
@@ -6497,6 +6508,37 @@ pub(crate) fn input_configuration(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_detached_subtree_inherits_focus_and_keyboard_focus_colors_from_its_owner() {
+        let (parent, menu) = with_tree(|t| {
+            let parent = t.create_root();
+            let div = t.intern("div");
+            let menu = t.create_element(div);
+            t.insert(menu, parent, 0);
+            let color = |value| {
+                let mut style = gpui::StyleRefinement::default();
+                style.text.color = Some(value);
+                style
+            };
+            let mut states = computed(color(gpui::black()), Default::default());
+            states.focus = Some(color(gpui::white()).into());
+            states.focus_visible = Some(color(gpui::red()).into());
+            t.node_mut(parent).unwrap().computed = Some(states);
+            (parent, menu)
+        });
+        for (focus, keyboard, expected) in [
+            (parent, false, gpui::white()),
+            (parent, true, gpui::red()),
+            (0, false, gpui::black()),
+        ] {
+            windows::of(1, |w| {
+                (w.focused_node, w.keyboard_input) = (focus, keyboard)
+            });
+            let (_, text) = tree::read_tree(|t| ancestor_text(t, menu, std::time::Instant::now()));
+            assert_eq!(text.color, Some(expected));
+        }
+    }
+
     #[test]
     fn a_detached_subtree_inherits_its_hovered_ancestors_color() {
         let (parent, menu) = with_tree(|t| {

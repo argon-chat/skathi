@@ -426,21 +426,29 @@ for (const [framework, entry] of [
     test.skipIf(!MACOS)(
       "minimizes the owner with a native menu and submenu open",
       async () => {
-        await app.locator("button").first().click({ real: true });
-        await popups(app, 1);
-        await app.press("Home");
-        await app.press("ArrowDown");
-        await app.press("ArrowRight");
-        await popups(app, 2);
+        const waitForMinimized = async (want: boolean) => {
+          const deadline = Date.now() + 5000;
+          let minimized = await app.eval("__SK_WINDOW__.appWindow.isMinimized()");
+          while (minimized !== want && Date.now() < deadline) {
+            await Bun.sleep(50);
+            minimized = await app.eval("__SK_WINDOW__.appWindow.isMinimized()");
+          }
+          expect(minimized).toBe(want);
+        };
         try {
+          await app.locator("button").first().click({ real: true });
+          await popups(app, 1);
+          await app.press("Home");
+          await app.press("ArrowDown");
+          await app.press("ArrowRight");
+          await popups(app, 2);
           await app.eval('setTimeout(() => __SK_WINDOW__.appWindow.minimize(), 50); "ok"');
           await popups(app, 0);
-          const deadline = Date.now() + 5000;
-          const minimized = () => app.eval("__SK_WINDOW__.appWindow.isMinimized()");
-          while (!(await minimized()) && Date.now() < deadline) await Bun.sleep(50);
-          expect(await minimized()).toBe(true);
+          await waitForMinimized(true);
         } finally {
-          await app.eval('__SK_WINDOW__.appWindow.restore(); "ok"');
+          await app.eval('closeMenu(); __SK_WINDOW__.appWindow.restore(); "ok"');
+          await waitForMinimized(false);
+          await popups(app, 0);
         }
       },
       30_000,

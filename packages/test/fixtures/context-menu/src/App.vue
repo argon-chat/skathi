@@ -34,7 +34,10 @@ const menuBackdrop = ref<"acrylic" | "transparent">("acrylic");
 const placement = ref<"above" | "below">("below");
 Object.assign(globalThis, {
   openMenuAt: (x: number, y: number) => menu.value?.open({ x, y }, "Point"),
-  setMenuControls: (value: boolean) => (controls.value = value),
+  setMenuControls: (value: boolean) => {
+    if (value) speed.value = 2;
+    controls.value = value;
+  },
   setMenuBackdrop: (value: "acrylic" | "transparent") => (menuBackdrop.value = value),
   setMenuPlacement: (value: "above" | "below") => (placement.value = value),
   showMenuAim: (value: boolean) => (debugAim.value = value),

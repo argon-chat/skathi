@@ -87,6 +87,8 @@ pub(super) fn attach(
         let _: () = msg_send![panel, setLevel: level];
         let _: () = msg_send![panel, setFrame: frame(place), display: false];
         let _: () = msg_send![owner, addChildWindow: panel, ordered: NS_WINDOW_ABOVE];
+        // Popups attached by Skathi follow the owner's level when its workspace panel changes.
+        popup.vn_set_always_on_top(false);
         let number: isize = msg_send![owner, windowNumber];
         let _: () = msg_send![panel, orderWindow: NS_WINDOW_ABOVE, relativeTo: number];
     }

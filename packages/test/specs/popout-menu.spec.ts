@@ -372,6 +372,43 @@ if (!MACOS && !WINDOWS) {
       T,
     );
 
+    test.skipIf(!MACOS)(
+      "a hidden owner and its child stay hidden across both workspace mode changes and reappear together",
+      async () => {
+        await set("S.visible = true");
+        await until("the menu attached to the main window", async () => (await menu())?.ownedByMain);
+        const w = "__SK_WINDOW__.appWindow";
+        try {
+          for (const on of [true, false]) {
+            await app.eval(`${w}.hide(); "ok"`);
+            await until(
+              "both AppKit windows hidden",
+              async () => (await native("main")).is_visible === false && (await native("Menu")).is_visible === false,
+            );
+            await app.eval(`${w}.visibleOnAllWorkspaces = ${on}; ${w}.alwaysOnTop = ${on}; "ok"`);
+            await until("the hidden owner level changed", async () => (await native("main")).level === (on ? 3 : 0));
+            expect((await native("main")).is_visible).toBe(false);
+            expect((await native("Menu")).is_visible).toBe(false);
+            expect((await menu())?.ownedByMain).toBe(true);
+            await app.eval(`${w}.show(); "ok"`);
+            await until("the shown child attached to the requested native owner", async () => {
+              const parent = await native("main");
+              return (
+                parent.is_visible &&
+                parent.workspace_panel === on &&
+                (await native("Menu")).is_visible &&
+                (await menu())?.ownedByMain
+              );
+            });
+            expect((await native("Menu")).level).toBe((await native("main")).level);
+          }
+        } finally {
+          await app.eval(`${w}.show(); ${w}.alwaysOnTop = false; ${w}.visibleOnAllWorkspaces = false; "ok"`);
+        }
+      },
+      T,
+    );
+
     // A posted click does not move key on the hosted runner, so there the test above proves only that
     // the click lands. SK_TEST_REAL_INPUT=1 runs this control where clicks are real.
     test.skipIf(!ACTIVE || !process.env.SK_TEST_REAL_INPUT)(

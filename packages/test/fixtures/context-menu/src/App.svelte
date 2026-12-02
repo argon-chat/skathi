@@ -33,7 +33,10 @@
   let placement = $state<"above" | "below">("below");
   Object.assign(globalThis, {
     openMenuAt: (x: number, y: number) => menu?.open({ x, y }, "Point"),
-    setMenuControls: (value: boolean) => (controls = value),
+    setMenuControls: (value: boolean) => {
+      if (value) speed = 2;
+      controls = value;
+    },
     setMenuBackdrop: (value: "acrylic" | "transparent") => (menuBackdrop = value),
     setMenuPlacement: (value: "above" | "below") => (placement = value),
     showMenuAim: (value: boolean) => (debugAim = value),
