@@ -250,7 +250,7 @@ pub(crate) fn unpainted(id: u32, moved: impl Fn(u32) -> (f32, f32)) -> (f32, f32
                 dy += now.1 - shift.1;
             }
         }
-        cur = crate::tree::read_tree(|t| t.node(cur).map_or(0, |n| n.parent));
+        cur = crate::tree::read_tree(|t| windows::painted_parent(t, cur));
     }
     (dx, dy)
 }

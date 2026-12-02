@@ -10,7 +10,7 @@ import {
   type SvelteComponent,
   unmount as svelteUnmount,
 } from "svelte";
-import type { HTMLAttributes } from "svelte/elements";
+import type { HTMLAttributes, KeyboardEventHandler } from "svelte/elements";
 import { createSubscriber } from "svelte/reactivity";
 import type nativeRenderer from "./svelte-renderer";
 import {
@@ -51,7 +51,14 @@ export type {
 export { default as SkMenuItem } from "./svelte/SkMenuItem.svelte";
 export { default as SkMenuSeparator } from "./svelte/SkMenuSeparator.svelte";
 export { default as SkSubmenu } from "./svelte/SkSubmenu.svelte";
-export type { SkContextMenuHandle, SkMenuAnchor, SkMenuBackdrop } from "./context-menu";
+export type {
+  SkContextMenuHandle,
+  SkMenuAnchor,
+  SkMenuAppearance,
+  SkMenuBackdrop,
+  SkMenuPlacement,
+  WindowCorner,
+} from "./context-menu";
 export {
   appCapture,
   appDevtools,
@@ -140,6 +147,9 @@ type Numberish = number | `${number}`;
 type SizeHints = { width?: Numberish | undefined; height?: Numberish | undefined };
 
 declare module "svelte/elements" {
+  interface DOMAttributes<T extends EventTarget> {
+    onmenukeydown?: KeyboardEventHandler<T> | undefined | null;
+  }
   interface HTMLInputAttributes {
     /** `type="color"`: the value carries alpha, and the picker shows an alpha slider. */
     alpha?: boolean | undefined | null;
@@ -230,6 +240,8 @@ export interface SkWindowProps
 
 /** What `bind:this` on a `<SkWindow>` gives. */
 export interface SkWindowExports {
+  focus(): void;
+  getBounds(): SkWindowRect | null;
   /** Where an element of the MAIN window is, in this window's CSS px relative to its root; null if either is unpainted. */
   mapFromMain(target: Element | null | undefined): SkWindowRect | null;
 }

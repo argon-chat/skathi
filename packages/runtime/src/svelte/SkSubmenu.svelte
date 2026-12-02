@@ -1,28 +1,32 @@
 <script lang="ts">
   import { onDestroy, type Snippet } from "svelte";
   import type { HTMLAttributes } from "svelte/elements";
-  import { contextMenuRenderer, type SkMenuBackdrop } from "@skathi-native/runtime";
+  import { contextMenuRenderer, type SkMenuAppearance } from "@skathi-native/runtime";
   const { createContextMenu, bindSubmenu } = contextMenuRenderer;
   let {
     label,
     disabled = false,
     backdrop,
+    corner,
+    shadow,
     children,
     class: className,
     ...attrs
-  }: HTMLAttributes<HTMLDivElement> & {
-    label: string;
-    disabled?: boolean;
-    backdrop?: SkMenuBackdrop;
-    children?: Snippet;
-  } = $props();
+  }: HTMLAttributes<HTMLDivElement> &
+    SkMenuAppearance & {
+      label: string;
+      disabled?: boolean;
+
+      children?: Snippet;
+    } = $props();
   let visible = $state(false);
   const menu = createContextMenu(
-    () => backdrop,
+    () => ({ backdrop, corner, shadow }),
     (value) => {
       visible = value;
     },
   );
+  $effect(menu.refreshAppearance);
   onDestroy(menu.close);
   function trigger(el: HTMLElement) {
     return bindSubmenu(el, (keyboard) => {

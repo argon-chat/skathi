@@ -186,6 +186,10 @@ jobs:
         run: cargo test --locked -p sk-tree --lib --no-default-features --features webgpu,lottie --target ${{ matrix.target }}
       - name: Release host builds
         run: cargo check --locked -p sk-app --features prod --target ${{ matrix.target }}
+      - name: Embedding facade with default desktop services
+        run: cargo check --locked -p skathi --target ${{ matrix.target }}
+      - name: Embedding facade with minimal desktop services
+        run: cargo check --locked -p skathi --no-default-features --features prod,storages,clipboard --target ${{ matrix.target }}
       - if: runner.os == 'Linux' || runner.os == 'Windows'
         name: Host builds without the desktop services
         run: >-

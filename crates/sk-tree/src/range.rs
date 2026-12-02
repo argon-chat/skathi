@@ -287,24 +287,47 @@ pub(crate) fn bind_root<E: InteractiveElement>(e: E) -> E {
             return;
         }
         let id = windows::focused_node(windows::key(window));
-        let next = tree::read_tree(|t| {
-            if !usable(t, id) {
-                return None;
-            }
-            let spec = Spec::read(t, id);
-            spec.key(spec.value(t, id), ev.keystroke.key.as_str())
-        });
-        if let Some(next) = next {
+        if let Some(value) = key_value(id, ev.keystroke.key.as_str()) {
             window.prevent_default();
-            if update(id, next, false, window, cx) {
-                let current =
-                    tree::read_tree(|t| usable(t, id).then(|| Spec::read(t, id).value(t, id)));
-                if let Some(value) = current {
-                    update(id, value, true, window, cx);
-                }
-            }
+            commit_key(id, value, window, cx);
         }
     })
+}
+
+fn key_value(id: u32, key: &str) -> Option<f64> {
+    tree::read_tree(|t| {
+        if !usable(t, id) {
+            return None;
+        }
+        let spec = Spec::read(t, id);
+        spec.key(spec.value(t, id), key)
+    })
+}
+
+fn commit_key(id: u32, value: f64, window: &mut Window, cx: &mut App) {
+    if update(id, value, false, window, cx) {
+        let current = tree::read_tree(|t| usable(t, id).then(|| Spec::read(t, id).value(t, id)));
+        if let Some(value) = current {
+            update(id, value, true, window, cx);
+        }
+    }
+}
+
+pub(crate) fn menu_step(id: u32, forward: bool, cx: &mut App) -> bool {
+    if !tree::read_tree(|t| usable(t, id)) {
+        return false;
+    }
+    let Some(handle) = crate::popup::handle_of(windows::window_of_node(id), cx) else {
+        return false;
+    };
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, cx| {
+            if let Some(value) = key_value(id, if forward { "right" } else { "left" }) {
+                commit_key(id, value, window, cx);
+            }
+        });
+    });
+    true
 }
 
 fn part_style(t: &Tree, id: u32, thumb: bool, window: &Window) -> Option<StyleRefinement> {

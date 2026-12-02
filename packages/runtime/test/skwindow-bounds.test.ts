@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { createRenderer, h, nextTick, ref } from "@vue/runtime-core";
 import { SkWindow } from "../src/skwindow-vue";
+import type { SkWindowRect } from "../src/skwindow";
 
 const globals = globalThis as Record<string, unknown>;
 const original = new Map<string, unknown>();
@@ -41,17 +42,43 @@ test("SkWindow applies live and pre-open bounds without remounting or activating
     nextSibling: () => null,
   });
   const bounds = ref({ x: 10, y: 20, width: 300, height: 180 });
+  const component = ref<{ focus(): void; getBounds(): SkWindowRect | null } | null>(null);
+  const moves: SkWindowRect[] = [];
+  const focuses: number[] = [];
+  set("__sk_window_focus", (node: number) => focuses.push(node));
+  set("__sk_window_bounds", () => JSON.stringify(bounds.value));
   const app = renderer.createApp({
     render: () =>
-      h(SkWindow, { bounds: bounds.value, activate: false, contentProtection: true, lowLatencySurface: true }),
+      h(SkWindow, {
+        ref: component,
+        bounds: bounds.value,
+        activate: false,
+        contentProtection: true,
+        lowLatencySurface: true,
+        corner: "small",
+        shadow: false,
+        onMove: (rect) => moves.push(rect),
+      }),
   });
   app.mount({ children: [] });
   expect(opened).toHaveLength(1);
-  expect(opened[0]).toEqual([expect.any(Number), expect.objectContaining({ lowLatencySurface: true })]);
+  expect(opened[0]).toEqual([
+    expect.any(Number),
+    expect.objectContaining({ lowLatencySurface: true, corner: "small", shadow: false }),
+  ]);
+  const handle = component.value!;
+  expect(handle.getBounds()).toBeNull();
+  handle.focus();
+  expect(focuses).toHaveLength(0);
   bounds.value.x = 30;
   await nextTick();
   expect(changed).toHaveLength(0);
   event("open", '{"windowId":7}');
+  handle.focus();
+  expect(focuses).toHaveLength(1);
+  expect(handle.getBounds()).toEqual(bounds.value);
+  event("move", JSON.stringify(bounds.value));
+  expect(moves).toEqual([bounds.value]);
   expect(changed.at(-1)?.x).toBe(30);
   bounds.value = { x: 80, y: 50, width: 420, height: 250 };
   await nextTick();
@@ -66,5 +93,8 @@ test("SkWindow applies live and pre-open bounds without remounting or activating
   expect(opened).toHaveLength(1);
   expect(closed).toHaveLength(0);
   app.unmount();
+  handle.focus();
+  expect(handle.getBounds()).toBeNull();
+  expect(focuses).toHaveLength(1);
   expect(closed).toHaveLength(1);
 });

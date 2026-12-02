@@ -84,7 +84,7 @@ const STAR_REEXPORT = /^\s*export\s+\*\s+from\s+["'][^"']+["'];?[^\S\n]*$/gm;
 const NAMED_REEXPORT = /^\s*export\s+\{[^}]*\}\s+from\s+["'][^"']+["'];?[^\S\n]*$/gm;
 const LOCAL_EXPORT = /^\s*export\s+\{[^}]*\};?[^\S\n]*$/gm;
 
-const SKWINDOW_STANDINS = (): unknown[] => [Symbol("sk-window-root"), new Set<object>()];
+const SKWINDOW_STANDINS = (): unknown[] => [Symbol("sk-window-root"), new Set<object>(), new Set()];
 
 export class FakeFileList {
   [i: number]: unknown;
@@ -723,6 +723,7 @@ export function createRuntime(
     "Teleport",
     "WINDOW_ROOT",
     "windowRoots",
+    "windowInputLoss",
     "shellHost",
     "hasWarned",
     "warnCompat",

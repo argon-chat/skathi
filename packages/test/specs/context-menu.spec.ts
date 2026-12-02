@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { artifactPath, launch, readPng, SCREENSHOTS, WINDOWS, type Bounds, type SkApp } from "../src/index";
+import { dlopen, FFIType } from "bun:ffi";
+import { artifactPath, launch, MACOS, readPng, SCREENSHOTS, WINDOWS, type Bounds, type SkApp } from "../src/index";
 
 type MenuWindow = { id: number; kind: string; owner?: number; screen: Bounds };
 async function windows(app: SkApp) {
@@ -34,6 +35,48 @@ for (const [framework, entry] of [
       await app?.close();
     });
 
+    test.if(WINDOWS)(
+      "each popup stays above its owner in the owner's z-order band",
+      async () => {
+        const user32 = dlopen("user32.dll", {
+          GetWindow: { args: [FFIType.u64, FFIType.u32], returns: FFIType.u64 },
+          GetWindowLongPtrW: { args: [FFIType.u64, FFIType.i32], returns: FFIType.i64 },
+        });
+        const { GetWindow, GetWindowLongPtrW } = user32.symbols;
+        const topmost = (hwnd: bigint) => (Number(GetWindowLongPtrW(hwnd, -20)) & 8) !== 0;
+        const ownedAbove = (owner: bigint) => {
+          for (let hwnd = BigInt(GetWindow(owner, 3)); hwnd; hwnd = BigInt(GetWindow(hwnd, 3))) {
+            if (BigInt(GetWindow(hwnd, 4)) === owner) return hwnd;
+          }
+          throw new Error("No owned popup above " + owner);
+        };
+        try {
+          const owner = await app.hwnd();
+          for (const pinned of [true, false]) {
+            await app.eval(`__SK_WINDOW__.appWindow.alwaysOnTop = ${pinned}`);
+            const deadline = Date.now() + 3000;
+            while (topmost(owner) !== pinned && Date.now() < deadline) await Bun.sleep(20);
+            expect(topmost(owner)).toBe(pinned);
+            await app.locator("button").first().click({ real: true });
+            await popups(app, 1);
+            const menu = ownedAbove(owner);
+            expect(topmost(menu)).toBe(pinned);
+            await app.press("Home");
+            await app.press("ArrowDown");
+            await app.press("ArrowRight");
+            await popups(app, 2);
+            expect(topmost(ownedAbove(menu))).toBe(pinned);
+            await app.eval("closeMenu()");
+            await popups(app, 0);
+          }
+        } finally {
+          user32.close();
+          await app.eval("closeMenu(); __SK_WINDOW__.appWindow.alwaysOnTop = false");
+        }
+      },
+      30_000,
+    );
+
     test("a mounted keymap relabels its physical key and handles the same position", async () => {
       expect(await app.eval("__sk_keyScans.KeyQ")).toBe(0x10);
       await app.eval("globalThis.savedKeyLegends = __sk_keyLegends");
@@ -58,6 +101,23 @@ for (const [framework, entry] of [
       }
     });
 
+    test("closing a focused SkWindow releases the shared document focus", async () => {
+      await app.eval("showDetached(true)");
+      try {
+        await app.locator("#detached-trigger").waitFor();
+        await app.eval('document.querySelector("#detached-trigger").focus()');
+        const deadline = Date.now() + 3000;
+        while (!(await app.eval('document.activeElement?.id === "detached-trigger"'))) {
+          if (Date.now() >= deadline) throw new Error("The detached button did not receive focus");
+          await Bun.sleep(20);
+        }
+      } finally {
+        await app.eval("showDetached(false)");
+      }
+      expect(await app.eval('document.querySelector("#detached-trigger") === null')).toBe(true);
+      expect(await app.eval("document.activeElement === document.body")).toBe(true);
+    });
+
     test("closing a detached window balances its held shortcut", async () => {
       await app.eval("showDetached(true)");
       try {
@@ -71,6 +131,84 @@ for (const [framework, entry] of [
       }
       expect(await app.eval('document.querySelector("output").textContent')).toBe("Shortcut cancelled");
     });
+
+    test("opens a saved point and routes the custom row's arrows to its native slider", async () => {
+      try {
+        await app.eval("setMenuControls(true); openMenuAt(18, 30)");
+        const [menu] = await popups(app, 1);
+        const main = (await windows(app)).find((w) => w.kind === "main")!;
+        if (WINDOWS) {
+          expect(Math.abs(menu!.screen.x - main.screen.x - 18)).toBeLessThanOrEqual(2);
+          expect(Math.abs(menu!.screen.y - main.screen.y - 30)).toBeLessThanOrEqual(2);
+        }
+        await app.press("Home");
+        await app.press("ArrowDown");
+        await app.locator("#speed-row[data-active]").waitFor();
+        await app.eval(`document.querySelector("#menu-speed").addEventListener("change", e => {
+          e.target.dataset.changed = e.target.value;
+        })`);
+        await app.press("ArrowRight");
+        await app.locator('#menu-speed[data-changed="3"]').waitFor();
+        await app.eval(`document.querySelector("#speed-row").addEventListener("menukeydown", e => {
+          e.preventDefault();
+        }, {once: true})`);
+        await app.press("ArrowRight");
+        await app.press("ArrowLeft");
+        await app.locator('#menu-speed[data-changed="2"]').waitFor();
+      } finally {
+        await app.eval("closeMenu(); setMenuControls(false)");
+        await popups(app, 0);
+      }
+    }, 30_000);
+
+    test("updates the material of two open levels without replacing either native window", async () => {
+      await app.eval(`globalThis.savedMenuStyle = __sk_context_menu_style;
+        globalThis.menuMaterials = [];
+        globalThis.__sk_context_menu_style = (id, material, corner, shadow) => {
+          menuMaterials.push(material);
+          return savedMenuStyle(id, material, corner, shadow);
+        }`);
+      try {
+        await app.locator("button").first().click({ real: true });
+        await popups(app, 1);
+        await app.press("Home");
+        await app.press("ArrowDown");
+        await app.press("ArrowRight");
+        const before = (await popups(app, 2)).map((w) => w.id);
+        await app.eval('setMenuBackdrop("transparent")');
+        expect(await app.eval("menuMaterials.slice(-2).join()")).toBe("transparent,transparent");
+        expect((await popups(app, 2)).map((w) => w.id)).toEqual(before);
+        await app.eval('setMenuBackdrop("acrylic")');
+        expect(await app.eval("menuMaterials.slice(-2).join()")).toBe("acrylic,acrylic");
+      } finally {
+        await app.eval('closeMenu(); setMenuBackdrop("acrylic"); globalThis.__sk_context_menu_style = savedMenuStyle');
+        await popups(app, 0);
+      }
+    }, 30_000);
+
+    test.if(WINDOWS)(
+      "prefers above an element even when below also fits",
+      async () => {
+        await app.eval(`globalThis.savedMenuBounds = __SK_WINDOW__.appWindow.getBounds();
+        moveTo(screen.availLeft + 48, screen.availTop + Math.round(screen.availHeight / 2))`);
+        try {
+          const button = app.locator("button").first();
+          const height = (await button.boundingBox()).h;
+          await button.click({ real: true });
+          const [below] = await popups(app, 1);
+          await app.eval('closeMenu(); setMenuPlacement("above")');
+          await popups(app, 0);
+          await button.click({ real: true });
+          const [above] = await popups(app, 1);
+          const gap = below!.screen.y - above!.screen.y - above!.screen.h;
+          expect(Math.abs(gap - height)).toBeLessThanOrEqual(2);
+        } finally {
+          await app.eval('closeMenu(); setMenuPlacement("below"); __SK_WINDOW__.appWindow.setBounds(savedMenuBounds)');
+          await popups(app, 0);
+        }
+      },
+      30_000,
+    );
 
     test("opens at the pointer, handles disabled items, and selects from a native submenu", async () => {
       await app.eval('__SK_WINDOW__.appWindow.theme = "light"');
@@ -129,7 +267,7 @@ for (const [framework, entry] of [
       await app.send("mouse", { window: menu!.id, x: 32, y: copy.y + copy.h / 2, kind: "move" });
       const nested = (await popups(app, 2)).find((p) => p.owner === menu!.id);
       expect(nested).toBeDefined();
-      await app.send("mouse", { window: nested!.id, x: 32, y: 16, kind: "click" });
+      await app.locator('[role="menu"][aria-label="Copy"] [role="menuitem"]').first().click({ real: true });
       await popups(app, 0);
       expect(await app.eval('document.querySelector("output").textContent')).toBe("Copied Notes.txt");
     }, 30_000);
@@ -203,29 +341,43 @@ for (const [framework, entry] of [
     }, 30_000);
 
     test("resizes for reactive content and belongs to the window containing the anchor", async () => {
-      await app.eval("showDetached(true)");
-      await app.locator("#detached-trigger").waitFor();
-      const owner = (await windows(app)).find((win) => win.kind === "popout");
-      expect(owner).toBeDefined();
-      await app.send("mouse", { window: owner!.id, kind: "click", x: 20, y: 10 });
-      const [menu] = await popups(app, 1);
-      expect(menu!.owner).toBe(owner!.id);
-      await app.eval("resizeMenu()");
-      let resized = menu!;
-      const until = Date.now() + 3000;
-      while (resized.screen.w <= menu!.screen.w && Date.now() < until) {
-        await Bun.sleep(40);
-        resized = (await popups(app, 1))[0]!;
+      try {
+        await app.eval("setExtraMenuItem(false); showDetached(true)");
+        await app.locator("#detached-trigger").click({ real: true });
+        const owner = (await windows(app)).find((win) => win.kind === "popout");
+        expect(owner).toBeDefined();
+        const [menu] = await popups(app, 1);
+        expect(menu!.owner).toBe(owner!.id);
+        const initial = menu!.screen;
+        const waitForSize = async (matches: (bounds: Bounds) => boolean) => {
+          const deadline = Date.now() + 3000;
+          let bounds: Bounds;
+          do {
+            const [current] = await popups(app, 1);
+            bounds = current!.screen;
+            if (matches(bounds)) return bounds;
+            await Bun.sleep(40);
+          } while (Date.now() < deadline);
+          return bounds;
+        };
+        await app.eval("setExtraMenuItem(true)");
+        const prompt = app.locator('kbd[aria-label="Middle mouse button, or Cross button"]');
+        await prompt.waitFor();
+        const expanded = await waitForSize(({ w, h }) => w > initial.w && h > initial.h);
+        expect(expanded.w).toBeGreaterThan(initial.w);
+        expect(expanded.h).toBeGreaterThan(initial.h);
+        expect(await app.locator('.sk-kbd-key[data-device="mouse"] svg').count()).toBe(1);
+        expect(await app.locator('.sk-kbd-key[data-shape="face"] svg').count()).toBe(1);
+        await app.eval("setExtraMenuItem(false)");
+        const restored = await waitForSize(({ w, h }) => w === initial.w && h === initial.h);
+        expect([restored.w, restored.h]).toEqual([initial.w, initial.h]);
+        await app.eval("showDetached(false)");
+        await popups(app, 0);
+        expect(await app.eval('document.querySelector("[role=menu]") === null')).toBe(true);
+      } finally {
+        await app.eval("closeMenu(); showDetached(false); setExtraMenuItem(false)");
+        await popups(app, 0);
       }
-      expect(resized.screen.w).toBeGreaterThan(menu!.screen.w);
-      expect(resized.screen.h).toBeGreaterThan(menu!.screen.h);
-      const prompt = app.locator('kbd[aria-label="Middle mouse button, or Cross button"]');
-      expect(await prompt.count()).toBe(1);
-      expect(await app.locator('.sk-kbd-key[data-device="mouse"] svg').count()).toBe(1);
-      expect(await app.locator('.sk-kbd-key[data-shape="face"] svg').count()).toBe(1);
-      await app.eval("showDetached(false); resizeMenu()");
-      await popups(app, 0);
-      expect(await app.eval('document.querySelector("[role=menu]") === null')).toBe(true);
     }, 30_000);
 
     test.skipIf(!SCREENSHOTS)(
@@ -285,6 +437,58 @@ for (const [framework, entry] of [
       30_000,
     );
 
+    test.skipIf(!MACOS)(
+      "minimizes the owner with a native menu and submenu open",
+      async () => {
+        const waitForMinimized = async (want: boolean) => {
+          const deadline = Date.now() + 5000;
+          let minimized = await app.eval("__SK_WINDOW__.appWindow.isMinimized()");
+          while (minimized !== want && Date.now() < deadline) {
+            await Bun.sleep(50);
+            minimized = await app.eval("__SK_WINDOW__.appWindow.isMinimized()");
+          }
+          expect(minimized).toBe(want);
+        };
+        try {
+          await app.locator("button").first().click({ real: true });
+          const [menu] = await popups(app, 1);
+          await app.locator('[aria-haspopup="menu"]').first().click({ real: true });
+          expect((await popups(app, 2)).some((child) => child.owner === menu!.id)).toBe(true);
+          await app.eval('setTimeout(() => __SK_WINDOW__.appWindow.minimize(), 50); "ok"');
+          await popups(app, 0);
+          await waitForMinimized(true);
+        } finally {
+          await app.eval('closeMenu(); __SK_WINDOW__.appWindow.restore(); "ok"');
+          await waitForMinimized(false);
+          await popups(app, 0);
+        }
+      },
+      30_000,
+    );
+
+    test("scrolling a native menu row into view leaves its owner in place", async () => {
+      const ownerPosition = () =>
+        app.eval('[document.body.scrollTop, document.querySelector("button").getBoundingClientRect().y]');
+      try {
+        await app.eval('document.querySelector("main").style.minHeight = "600px"');
+        await app.locator("button").first().click({ real: true });
+        await popups(app, 1);
+        const row = app.locator('[aria-haspopup="menu"]').nth(1);
+        await row.boundingBox();
+        expect(await app.eval("document.body.scrollHeight > document.body.clientHeight")).toBe(true);
+        const before = await ownerPosition();
+        await app.press("End");
+        expect(await app.eval('document.querySelector("[data-keyboard]")?.textContent')).toBe("Move");
+        await app.eval('document.querySelector("[data-keyboard]").scrollIntoView({block: "start"})');
+        expect(await ownerPosition()).toEqual(before);
+      } finally {
+        await app.eval(
+          'closeMenu(); document.querySelector("main").style.removeProperty("min-height"); document.body.scrollTop = 0',
+        );
+        await popups(app, 0);
+      }
+    }, 30_000);
+
     test("opens at the focused element, retains focus, and dismisses on an outside press", async () => {
       expect(
         await app.eval(
@@ -292,8 +496,24 @@ for (const [framework, entry] of [
         ),
       ).toBe(true);
       await app.press("Shift+F10");
-      await popups(app, 1);
-      expect(await app.eval('document.querySelector("[data-active]").textContent')).toBe("Open");
+      const [opened] = await popups(app, 1);
+      // A reopened native window reports its first pointer position even when the mouse hasn't moved.
+      await app.eval(`{ const disabled = document.querySelector('[role="menuitem"][aria-disabled="true"]');
+        for (const type of ["mouseover", "mousemove"]) {
+          disabled.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: 13, clientY: 43, movementX: 0, movementY: 0 }));
+        } }`);
+      expect(await app.eval('document.querySelector("[data-active]")?.textContent')).toBe("Open");
+      await app.press("End");
+      expect(await app.eval('document.querySelector("[data-keyboard]")?.textContent')).toBe("Move");
+      const first = await app.locator('[role="menuitem"]').first().boundingBox();
+      // Address the current native surface after layout. Wayland can remap an xdg_popup.
+      const [menu] = await popups(app, 1);
+      expect(menu!.owner).toBe(opened!.owner);
+      const pointer = await app.send("pick", { window: menu!.id });
+      const x = first.x + first.w * (Number(pointer.x) < first.x + first.w / 2 ? 0.75 : 0.25);
+      await app.send("mouse", { window: menu!.id, kind: "move", x, y: first.y + first.h / 2 });
+      await app.locator('[role="menuitem"][data-active]:not([data-keyboard])').waitFor();
+      expect(await app.eval('document.querySelector("[data-active]")?.textContent')).toBe("Open");
       await app.press("Enter");
       await popups(app, 0);
       expect(await app.eval('document.querySelector("output").textContent')).toBe("Opened Notes.txt");

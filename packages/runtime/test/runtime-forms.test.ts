@@ -321,6 +321,18 @@ describe("focus: el.focus(), el.blur(), document.activeElement", () => {
     expect(rt.global.document.activeElement).toBe(rt.global.document.body);
   });
 
+  test("removing the focused subtree clears focus even if the subtree is reinserted", () => {
+    const { rt, root, a, b } = focusWorld();
+    rt.nodeOps.insert(root, rt.global.document.body);
+    rt.host.focus.answer = () => "moved:0";
+    focus(a);
+    b.remove();
+    expect(rt.global.document.activeElement).toBe(a);
+    root.remove();
+    rt.nodeOps.insert(root, rt.global.document.body);
+    expect(rt.global.document.activeElement).toBe(rt.global.document.body);
+  });
+
   test("a disabled control and a detached node never reach the host", () => {
     const { rt, a } = focusWorld();
     rt.patchProp(a, "disabled", null, "");

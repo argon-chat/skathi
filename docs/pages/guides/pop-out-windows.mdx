@@ -46,7 +46,7 @@ Mount `<SkWindow>` to open the window, and unmount it to close it. Drive both wi
 
 ### In Svelte
 
-A Svelte app imports `SkWindow` from `@skathi-native/runtime/svelte`, as the Svelte tab of each sample does. The props keep their camelCase names (`alwaysOnTop`, `taskbar={false}`), and the events are callback props: `onopen`, `onclose`, `onfocus`, `onblur`, `onresize`, `onshow` and `onhide`. `bind:el`, `bind:windowId`, `bind:width`, `bind:height` and `bind:scale` read the exposed values, and `bind:this` gives an object with `mapFromMain()`.
+A Svelte app imports `SkWindow` from `@skathi-native/runtime/svelte`, as the Svelte tab of each sample does. The props keep their camelCase names (`alwaysOnTop`, `taskbar={false}`). Events use callback props such as `onresize`, `onmove` and `onclose`. `bind:el`, `bind:windowId`, `bind:width`, `bind:height` and `bind:scale` read the exposed values. `bind:this` gives the component methods `focus()`, `getBounds()` and `mapFromMain()`.
 
 Svelte has no `<Teleport>`. Put the pop-out's content in its children, or mount a component into the root with `mount(Panel, { target: el })` from `@skathi-native/runtime/svelte` once `bind:el` has set `el`, and `unmount` it in `onclose`. That `mount` also unmounts it when the app reloads. A `class` you pass to `<SkWindow>` is not scoped to your component, so style it with `:global()` or wrap the content in an element of your own, as the samples do.
 
@@ -144,13 +144,19 @@ Use `SkContextMenu` for a menu that can extend past its owner's edges. Pass the 
 
 <Sample src="pop-out-windows/ContextMenu" />
 
+To open at a saved point, call `open({ x, y }, context)` with client coordinates in CSS pixels. They belong to the main window by default. Pass `{ x, y, owner: element }` to use the coordinates of the window containing that element. For an element anchor, `placement="above"` opens the menu above the element when there is room. The default is `"below"`.
+
 Use `SkMenuItem` for an action, `SkMenuSeparator` to group commands and `SkSubmenu` for another level. Items accept ordinary component content. Selecting an enabled item runs its `select` handler and closes the menu. Up and Down move between enabled items, Right opens a submenu, and Left or Escape returns to its parent. Escape at the top level, an outside press, or `close()` dismisses the menu.
 
 The trigger stays highlighted as you move diagonally across neighboring rows into its open submenu, even if you pause or make a small correction along the way. Turn away to highlight another row, or click it to act immediately.
 
+The arrow keys also visit enabled `menuitemcheckbox` and `menuitemradio` rows. Mark a custom control's row with `data-sk-menu-row` to include it. Left and Right step an enabled range input on that row. For custom handling, listen on the row for the cancelable `menukeydown` keyboard event and call `preventDefault()` for the keys you handle. It carries Left, Right, Space and Enter. The owner window keeps keyboard focus and receives keys the menu leaves unhandled, including Space and Enter before a row is active.
+
 To inspect that movement, enable `debugAim` on the root `SkContextMenu` (Vue `<SkContextMenu debug-aim>`, Svelte `<SkContextMenu debugAim>`). The parent menu draws the hit-tested region in blue and traces the pointer. Green means a neighboring row yielded to the submenu. A red × marks the most recent sample that released it and stays visible even if another submenu opens. Closing the parent clears the trace. This overlay is off by default.
 
 Each level uses an owned popup that keeps the opening window active. The native host positions it in the monitor's work area and flips submenus sideways at the edge. Wayland delegates placement to the compositor. If the host cannot open or place a native popup, Skathi draws subsequent menus inside the opening window for the rest of the session. The default `backdrop="acrylic"` uses the Windows system material, behind-window blur on macOS, and an opaque background on Linux. Use the `.sk-context-menu`, `.sk-menu-item` and `.sk-menu-separator` classes to style the menu.
+
+An open menu updates its `backdrop`, `corner` and `shadow` props live. Submenus inherit each setting unless they supply their own value. The default `corner="round"` preserves the usual menu shape. Windows accepts the DWM preferences `"system"`, `"none"`, `"small"` and `"round"` and controls its own shadow. On macOS, `shadow={false}` removes the panel shadow. The small and round corner settings clip its content to 4 and 8 points respectively. AppKit controls the outer window contour. Linux leaves native window decorations to the compositor.
 
 ## Click-through overlays
 
@@ -188,6 +194,8 @@ That suits palettes, inspectors, find bars and menus. It is the only owner relat
 
 ## Focus
 
+Call [`focus()`](/window-api/sk-window-focus/) on the component ref to raise a visible, focusable pop-out without hiding and showing it.
+
 Focus is per window. An `<input>` in a pop-out holds the focus in that window while the main window keeps its own focused element.
 
 - [`activate`](/window-api/sk-window-activate/) (default `false`) decides whether the window takes the keyboard when it is shown. Leave it off for palettes and turn it on for windows the user types into first.
@@ -213,13 +221,15 @@ All `<SkWindow>` numbers are CSS px. A few rules decide where a pop-out lands:
 
 - **With `x` and `y` in `bounds`**, the window opens there. `bounds` is the client area, and both `x` and `y` must be given. They are CSS px at the main window's scale; on Windows the pop-out opens on the monitor they fall on, also one other than the primary.
 - **Without them**, the pop-out opens centered on the main window's monitor, whether it opens visible or hidden. To open next to the main window, compute `x` and `y` from `appWindow.getBounds()`, as the palette sample does.
-- **Live `bounds` changes** convert the position and the size with the main window's scale. On Windows, with the pop-out on a monitor at another scale, a live `width` or `height` is off by the ratio of the two scales.
+- **Live `bounds` changes** use the main window's scale for position and size. On Windows this lets you save the client rectangle and reopen it on a display with a different scale. The pop-out's own viewport dimensions use its display's scale.
 - **`cover="monitor"`** covers the main window's monitor. `monitor` picks another by its index in the Windows display enumeration. That index is not the same as an index into `screen` or any other API. An index with no monitor behind it falls back to the main window's monitor with an advisory, and changing `monitor` moves a shown cover window live.
 - **`mapFromMain()`** maps through screen coordinates, so a tooltip overlay on one monitor can track an element of a main window on another.
 
 [`window.getScreenDetails()`](/window-api/get-screen-details/) lists the displays in the coordinates of `appWindow.getBounds()`, and [`screen`](/window-api/screen/) describes the main window's display.
 
 ## Platform support
+
+On Windows 11, [`corner`](/window-api/sk-window-corner/) selects the DWM frame preference (`system`, `none`, `small`, or `round`). Monitor-cover windows stay square. On macOS, [`shadow`](/window-api/sk-window-shadow/) controls the AppKit window shadow. Both properties apply live where supported.
 
 | Feature                                               | Windows   | macOS                              | Linux                                          |
 | ----------------------------------------------------- | --------- | ---------------------------------- | ---------------------------------------------- |
@@ -246,7 +256,7 @@ For code that must run everywhere, open and close with `v-if` or `{#if}` and kee
 - **Changing a creation-time prop.** `chrome`, `resizable`, `cover`, `taskbar`, `focusable` and `lowLatencySurface` print an advisory and keep their first value. Remount with a new `:key` (`{#key}` in Svelte).
 - **Calling `matchMedia()` for the pop-out.** It answers for the main window. Use CSS `@media`, or the pop-out's `@resize` and exposed `width`.
 - **Popping out the same node twice.** A second `<SkWindow>` on a node that is already popped out is refused.
-- **No position getter.** You can set `bounds`, but nothing reports where the user moved the pop-out. Only its size comes back, through `@resize`.
+- **Saving a window's position.** Read [`getBounds()`](/window-api/sk-window-get-bounds/) or listen to [`@move`](/window-api/sk-window-event-move/) (`onmove` in Svelte). Both return the client rectangle in the CSS px that `bounds` accepts. Wayland keeps screen positions private, so the getter returns `null` there and no move event fires.
 - **Unit tests.** In the unit-test harness the host functions are missing and mounting `<SkWindow>` throws. Stub the component in tests.
 
 ## See also

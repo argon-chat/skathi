@@ -44,7 +44,25 @@ if (!MACOS && !WINDOWS) {
     for (;;) {
       const v = await probe();
       if (v) return v;
-      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what} (last: ${JSON.stringify(v)})`);
+      if (Date.now() > deadline) {
+        const { windows } = await app.send("windows", { native: true });
+        const states = (windows as { kind: string; title: string; native?: Native }[]).map(
+          ({ kind, title, native: n }) => ({
+            kind,
+            title,
+            window: n?.window_number,
+            content: n?.content_window_number,
+            key: n?.is_key_window,
+            canBecomeKey: n?.can_become_key,
+            visible: n?.is_visible,
+            panel: n?.workspace_panel,
+            level: n?.level,
+          }),
+        );
+        throw new Error(
+          `timed out waiting for ${what} (last: ${JSON.stringify(v)}; windows: ${JSON.stringify(states)}; popouts: ${JSON.stringify(await popouts())})`,
+        );
+      }
       await sleep(50);
     }
   }
@@ -295,6 +313,129 @@ if (!MACOS && !WINDOWS) {
         }
         await set("S.menuOpen = true");
         await until("the menu to exist again", async () => (await menu()) !== undefined);
+      },
+      T,
+    );
+
+    test(
+      "initial and live bounds describe the same client rectangle",
+      async () => {
+        await set("S.control = true");
+        try {
+          const bounds = () => state<Rect | null>("M.controlBounds()");
+          const rect = await until("control client rectangle", bounds);
+          for (const [actual, expected] of [
+            [rect.x, 420],
+            [rect.y, 160],
+            [rect.width, 160],
+            [rect.height, 100],
+          ] as const) {
+            expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1);
+          }
+          await set("S.controlBounds = { ...S.controlBounds, y: 200 }");
+          await until("the client move event", async () => {
+            const event = await state<Rect | null>("M.S.moved");
+            return event && Math.abs(event.y - 200) <= 1;
+          });
+          const moved = (await bounds())!;
+          expect(Math.abs(moved.y - 200)).toBeLessThanOrEqual(1);
+          await set("S.control = false");
+          await set("S.controlBounds = { ...S.moved }; S.control = true");
+          const reopened = await until("reopened client rectangle", bounds);
+          expect(Math.abs(reopened.x - moved.x)).toBeLessThanOrEqual(1);
+          expect(Math.abs(reopened.y - moved.y)).toBeLessThanOrEqual(1);
+        } finally {
+          await set("S.control = false");
+        }
+      },
+      T,
+    );
+
+    test.skipIf(!MACOS)(
+      "a shown child follows the main window into and out of its workspace panel",
+      async () => {
+        await set("S.visible = true; S.controlOnTop = true; S.control = true");
+        const child = () => popouts().then((items) => items.find((item) => item.title === "Control"));
+        await until("attached child", async () => (await child())?.ownedByMain);
+        try {
+          expect((await native("Control")).level).toBe(3);
+          await set("S.controlShadow = false");
+          expect((await native("Control")).has_shadow).toBe(false);
+          await set("S.controlShadow = true");
+          expect((await native("Control")).has_shadow).toBe(true);
+          if (ACTIVE) {
+            await state("M.focusControl()");
+            await until("the child to take key", async () => (await native("Control")).is_key_window);
+          }
+          for (const on of [true, false]) {
+            await app.eval(
+              `{ const w = __SK_WINDOW__.appWindow; w.visibleOnAllWorkspaces = ${on}; w.alwaysOnTop = ${on}; }`,
+            );
+            await until(`the child attached after switching workspace panel ${on ? "on" : "off"}`, async () => {
+              const m = await child();
+              return m?.shown && m.ownedByMain && (await native("main")).workspace_panel === on;
+            });
+            if (ACTIVE) expect((await native("Control")).is_key_window).toBe(true);
+            expect((await native("Control")).level).toBe(3);
+            expect((await menu())?.ownedByMain).toBe(true);
+            expect((await native("Menu")).level).toBe((await native("main")).level);
+          }
+        } finally {
+          await app.eval(
+            "__SK_WINDOW__.appWindow.alwaysOnTop = false; __SK_WINDOW__.appWindow.visibleOnAllWorkspaces = false",
+          );
+          await set("S.control = false; S.controlOnTop = false; S.controlShadow = true");
+        }
+      },
+      T,
+    );
+
+    test.skipIf(!MACOS)(
+      "a hidden owner and its child stay hidden across both workspace mode changes and reappear together",
+      async () => {
+        await set("S.visible = true; S.control = true; S.controlVisible = true");
+        await until("the menu attached to the main window", async () => (await menu())?.ownedByMain);
+        const w = "__SK_WINDOW__.appWindow";
+        try {
+          for (const on of [true, false]) {
+            await until(
+              "the control attached before hiding the group",
+              async () => (await popouts()).find((p) => p.title === "Control")?.ownedByMain,
+            );
+            await app.eval(`${w}.hide(); "ok"`);
+            await until(
+              `both AppKit windows hidden before switching workspace panel ${on ? "on" : "off"}`,
+              async () => (await native("main")).is_visible === false && (await native("Menu")).is_visible === false,
+            );
+            await app.eval(`${w}.visibleOnAllWorkspaces = ${on}; ${w}.alwaysOnTop = ${on}; "ok"`);
+            await until(
+              `the hidden owner level to become ${on ? 3 : 0}`,
+              async () => (await native("main")).level === (on ? 3 : 0),
+            );
+            expect((await native("main")).is_visible).toBe(false);
+            expect((await native("Menu")).is_visible).toBe(false);
+            expect((await menu())?.ownedByMain).toBe(true);
+            // Both children went away with the owner, but an explicit hide cancels the control's return.
+            await set("S.controlVisible = false");
+            expect((await popouts()).find((p) => p.title === "Control")?.ownedByMain).toBe(false);
+            await app.eval(`${w}.show(); "ok"`);
+            await until(`the shown child attached after switching workspace panel ${on ? "on" : "off"}`, async () => {
+              const parent = await native("main");
+              return (
+                parent.is_visible &&
+                parent.workspace_panel === on &&
+                (await native("Menu")).is_visible &&
+                (await menu())?.ownedByMain
+              );
+            });
+            expect((await native("Menu")).level).toBe((await native("main")).level);
+            expect((await native("Control")).is_visible).toBe(false);
+            await set("S.controlVisible = true");
+          }
+        } finally {
+          await app.eval(`${w}.show(); ${w}.alwaysOnTop = false; ${w}.visibleOnAllWorkspaces = false; "ok"`);
+          await set("S.control = false; S.controlVisible = true");
+        }
       },
       T,
     );

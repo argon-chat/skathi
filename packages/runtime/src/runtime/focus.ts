@@ -6,6 +6,7 @@ import { defineDom } from "./dom-members";
 import { warnCompat } from "../compat";
 import { appRoot } from "./root";
 import { hasListener, propagate, synthesize } from "./events";
+import { windowInputLoss } from "../skwindow";
 
 // Focus: the host moves focus (`__sk_focus`); the four events fire here in browser order. A node not yet built is
 // queued and its events arrive a frame later (advised). `focus()` never scrolls.
@@ -19,6 +20,25 @@ let focusChanges = 0;
 
 /** The node a `focus()` is moving to while the old node hears `blur`/`focusout`: the host has focused it, a browser has not yet. */
 let arriving: MirrorElement | null = null;
+
+export function forgetNodeFocus(node: MirrorNode): void {
+  if (node !== focusedNode && node !== arriving) return;
+  focusedNode = null;
+  arriving = null;
+  focusChanges++;
+}
+
+windowInputLoss.add((root, reason) => {
+  if (reason !== "close") return;
+  const active = focusedNode ?? arriving;
+  if (!active) return;
+  for (let n: MirrorNode | null = active; n; n = n.parentNode) {
+    if (n === root) {
+      forgetNodeFocus(active);
+      return;
+    }
+  }
+});
 
 /** The host moved the focus to (`focus`) or off (`blur`) `target`; returns the move's number for {@link focusOvertaken}. */
 export function noteHostFocus(name: "focus" | "blur", target: MirrorElement): number {

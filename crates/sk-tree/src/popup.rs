@@ -22,6 +22,14 @@ mod plat;
 #[cfg(windows)]
 #[path = "popup/win.rs"]
 mod plat;
+#[cfg(windows)]
+#[path = "popup/warm.rs"]
+mod warm;
+
+#[cfg(windows)]
+pub(crate) use plat::set_window_corner;
+#[cfg(target_os = "macos")]
+pub(crate) use plat::set_window_shadow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Slot {
@@ -33,6 +41,7 @@ pub(crate) enum Slot {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Placement {
     Below,
+    Above,
     Point,
     Beside,
 }
@@ -429,7 +438,12 @@ fn place_at(
     let (ax, ay, aw, ah) = area;
     let below = ay + ah - (y + h + gap);
     let above = y - gap - ay;
-    let top = if ph <= below || below >= above {
+    let prefer_below = if placement == Placement::Above {
+        ph > above && below > above
+    } else {
+        ph <= below || below >= above
+    };
+    let top = if prefer_below {
         y + h + gap
     } else {
         (y - gap - ph).max(ay)
@@ -491,6 +505,8 @@ struct Text {
 }
 
 enum Body {
+    #[cfg(windows)]
+    Hidden,
     Widget(Build),
     Menu(crate::context_menu::Menu),
 }
@@ -512,6 +528,8 @@ struct Request {
 }
 
 struct Host {
+    #[cfg(windows)]
+    generation: u64,
     slot: Slot,
     anchor: u32,
     handle: gpui::AnyWindowHandle,
@@ -545,6 +563,7 @@ fn set_wanted(slot: Slot, anchor: Option<u32>) {
 struct Root {
     content: Rc<RefCell<Content>>,
     owner: WinKey,
+    applied: Option<crate::context_menu::MenuStyle>,
 }
 
 impl Render for Root {
@@ -574,15 +593,29 @@ impl Render for Root {
             });
         }
         match &c.body {
+            #[cfg(windows)]
+            Body::Hidden => root,
             Body::Widget(build) => root.child(build()),
             Body::Menu(menu) => {
+                #[cfg(not(windows))]
+                if windows::root_of(windows::key(window)) != menu.root {
+                    crate::pointer::begin_menu_hover(windows::key(window), window.mouse_position());
+                }
                 windows::set_painted_root(windows::key(window), menu.root);
                 if let Some(bounds) = window.popup_bounds_in_parent() {
                     crate::context_menu::placed(menu.root, crate::render::rect_of(bounds), cx);
                 }
                 let fill = (menu.prepare_window)(window, cx);
+                if let Some(previous) = self.applied.replace(menu.style) {
+                    if previous.backdrop != menu.style.backdrop {
+                        window.set_background_appearance(menu.style.backdrop);
+                    }
+                    if previous != menu.style {
+                        plat::style(window, menu.style);
+                    }
+                }
                 if let Some(fill) =
-                    fill.filter(|_| menu.backdrop == gpui::WindowBackgroundAppearance::Opaque)
+                    fill.filter(|_| menu.style.backdrop == gpui::WindowBackgroundAppearance::Opaque)
                 {
                     root = root.bg(fill);
                 }
@@ -632,9 +665,14 @@ pub(crate) fn close(slot: Slot, anchor: u32, cx: &mut App) {
         let at = h
             .iter()
             .position(|h| h.slot == slot && h.anchor == anchor)?;
-        Some(h.remove(at).handle)
+        Some(h.remove(at))
     });
-    if let Some(handle) = gone {
+    if let Some(host) = gone {
+        #[cfg(windows)]
+        if matches!(slot, Slot::Menu(_)) {
+            return warm::hide(host, cx);
+        }
+        let handle = host.handle;
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         });
@@ -661,6 +699,8 @@ fn show(req: Request, window: &mut Window, cx: &mut App) {
     set_wanted(req.slot, Some(req.anchor));
     let k = windows::key(window);
     let placement = match &req.content.body {
+        #[cfg(windows)]
+        Body::Hidden => return,
         Body::Menu(menu) => menu.placement,
         Body::Widget(_) => Placement::Below,
     };
@@ -737,6 +777,18 @@ fn apply(
             host.content.clone(),
         )))
     });
+    #[cfg(windows)]
+    if current.is_none() && matches!(slot, Slot::Menu(_)) {
+        if let Some(mut host) = warm::take(owner, &place) {
+            host.slot = slot;
+            host.anchor = anchor;
+            host.owner_bounds = owner_bounds;
+            host.place = place;
+            *host.content.borrow_mut() = content.take().unwrap();
+            warm::show(host, cx);
+            return;
+        }
+    }
     let content = match current {
         Some(Ok((handle, native, from, kept))) => {
             if from == place || plat::update(&native, &from, &place, handle, cx) {
@@ -772,8 +824,10 @@ fn apply(
         low_power_frame_interval: None,
         display_id,
         window_background: match &content.borrow().body {
+            #[cfg(windows)]
+            Body::Hidden => return,
             Body::Widget(_) => gpui::WindowBackgroundAppearance::Transparent,
-            Body::Menu(menu) => menu.backdrop,
+            Body::Menu(menu) => menu.style.backdrop,
         },
         ..Default::default()
     };
@@ -788,6 +842,7 @@ fn apply(
             Root {
                 content: root,
                 owner,
+                applied: None,
             }
         })
     });
@@ -797,7 +852,11 @@ fn apply(
     };
     let attached = handle
         .update(cx, |_, window, _| {
-            plat::attach(window, &place, matches!(slot, Slot::Menu(_)))
+            let native = plat::attach(window, &place, matches!(slot, Slot::Menu(_)))?;
+            if let Body::Menu(menu) = &content.borrow().body {
+                plat::style(window, menu.style);
+            }
+            Ok(native)
         })
         .unwrap_or(Err("the popup window closed as it opened"));
     let native = match attached {
@@ -810,6 +869,8 @@ fn apply(
     watch_closes(cx);
     HOSTS.with(|h| {
         h.borrow_mut().push(Host {
+            #[cfg(windows)]
+            generation: 0,
             slot,
             anchor,
             handle,
@@ -831,6 +892,8 @@ fn watch_closes(cx: &mut App) {
     }
     cx.on_window_closed(|cx, id| {
         let id = id.as_u64();
+        #[cfg(windows)]
+        warm::closed(id, cx);
         let mut orphan_menus = Vec::new();
         let mut orphans = Vec::new();
         let mut lost = None;
@@ -908,6 +971,23 @@ mod tests {
             (10., 196.),
             "the gap is kept above too"
         );
+    }
+
+    #[test]
+    fn preferred_above_flips_only_when_room_below_is_better() {
+        let area = (0., 0., 500., 600.);
+        let locate = |y, height| {
+            place_at(
+                Placement::Above,
+                (20., y, 80., 30.),
+                4.,
+                (120., height),
+                area,
+            )
+        };
+        assert_eq!(locate(250., 100.), (20., 146.));
+        assert_eq!(locate(20., 100.), (20., 54.));
+        assert_eq!(locate(400., 440.), (20., 0.));
     }
 
     #[test]

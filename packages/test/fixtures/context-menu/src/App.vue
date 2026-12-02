@@ -28,9 +28,20 @@ onScopeDispose(
 const extra = ref(false);
 const debugAim = ref(false);
 const detached = ref(false);
+const controls = ref(false);
+const speed = ref(2);
+const menuBackdrop = ref<"acrylic" | "transparent">("acrylic");
+const placement = ref<"above" | "below">("below");
 Object.assign(globalThis, {
+  openMenuAt: (x: number, y: number) => menu.value?.open({ x, y }, "Point"),
+  setMenuControls: (value: boolean) => {
+    if (value) speed.value = 2;
+    controls.value = value;
+  },
+  setMenuBackdrop: (value: "acrylic" | "transparent") => (menuBackdrop.value = value),
+  setMenuPlacement: (value: "above" | "below") => (placement.value = value),
   showMenuAim: (value: boolean) => (debugAim.value = value),
-  resizeMenu: () => (extra.value = !extra.value),
+  setExtraMenuItem: (value: boolean) => (extra.value = value),
   showDetached: (value: boolean) => (detached.value = value),
   closeMenu: () => menu.value?.close(),
 });
@@ -58,10 +69,14 @@ Object.assign(globalThis, {
     ref="menu"
     v-slot="{ context: file }"
     aria-label="File actions"
-    backdrop="acrylic"
+    :backdrop="menuBackdrop"
+    :placement="placement"
     :debug-aim="debugAim"
   >
     <SkMenuItem @select="last = 'Opened ' + file">Open</SkMenuItem>
+    <div v-if="controls" id="speed-row" data-sk-menu-row>
+      <input id="menu-speed" v-model="speed" type="range" min="1" max="4" />
+    </div>
     <SkMenuItem disabled>Rename <SkKbd keys="F2" variant="plain" /></SkMenuItem>
     <SkMenuItem v-if="extra">
       Open in a separate application window

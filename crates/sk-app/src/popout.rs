@@ -14,6 +14,7 @@ use gpui::{
 use sk_runtime::redjs::api::Value;
 use sk_runtime::redjs::webapi::util::read_string;
 use sk_runtime::{host_fn, with_app, JsRuntime};
+use sk_tree::context_menu::WindowCorner;
 
 use crate::json::{self, Json};
 use crate::popout_win;
@@ -121,8 +122,12 @@ struct Popout {
     resizable: bool,
     low_latency_surface: bool,
     controls: Controls,
+    /// Limits last passed to gpui, in this window's logical pixels.
+    applied_limits: gpui::WindowSizeConstraints,
     /// Last `(width, height)` reported to JS, so `resize` fires on change.
     last_metrics: (f32, f32),
+    /// Physical screen pixels on Windows, desktop logical units on macOS and X11.
+    native_client_bounds: Option<[f32; 4]>,
     last_focused: bool,
     fullscreen: bool,
     /// 0 = none.
@@ -175,15 +180,15 @@ fn main_view() -> usize {
 /// that cannot be done now, it is tried again from a later frame of either window.
 #[cfg(target_os = "macos")]
 fn want_child(id: WindowId) {
-    let Some(view) = POPOUTS.with(|p| {
+    let Some((view, always_on_top)) = POPOUTS.with(|p| {
         p.borrow()
             .iter()
             .find(|w| w.id == id && !w.taskbar && w.visible)
-            .map(|w| w.view)
+            .map(|w| (w.view, w.always_on_top))
     }) else {
         return;
     };
-    if !crate::popout_mac::attach(view, main_view()) {
+    if !crate::popout_mac::attach(view, main_view(), always_on_top) {
         pend_child(id);
     }
 }
@@ -302,6 +307,8 @@ pub fn ids() -> Vec<sk_tree::WinKey> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Controls {
     limits: gpui::WindowSizeConstraints,
+    corner: WindowCorner,
+    shadow: bool,
     opacity: f32,
     all_workspaces: bool,
     traffic: Option<gpui::Point<gpui::Pixels>>,
@@ -311,6 +318,8 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             limits: Default::default(),
+            corner: WindowCorner::System,
+            shadow: true,
             opacity: 1.,
             all_workspaces: false,
             traffic: None,
@@ -319,6 +328,23 @@ impl Default for Controls {
 }
 
 impl Controls {
+    fn native_limits(self, css_to_window: f32) -> gpui::WindowSizeConstraints {
+        let convert = |size: gpui::Size<gpui::Pixels>| {
+            size.map(|n| {
+                if n == px(f32::MAX) {
+                    n
+                } else {
+                    px((n.as_f32() * css_to_window).min(f32::MAX))
+                }
+            })
+        };
+        gpui::WindowSizeConstraints {
+            min: self.limits.min.map(convert),
+            max: self.limits.max.map(convert),
+            aspect: self.limits.aspect,
+        }
+    }
+
     fn apply(
         self,
         old: Self,
@@ -326,14 +352,17 @@ impl Controls {
         custom: bool,
         height: f32,
         height_changed: bool,
+        cover: bool,
     ) {
-        if self.limits != old.limits {
-            window.vn_set_size_constraints(self.limits);
-            let current = window.viewport_size();
-            let fitted = self.limits.fit(current, true);
-            if !window.is_fullscreen() && !window.is_maximized() && fitted != current {
-                window.resize(fitted);
-            }
+        #[cfg(target_os = "windows")]
+        if !cover && self.corner != old.corner {
+            sk_tree::context_menu::set_window_corner(window, self.corner);
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = cover;
+        #[cfg(target_os = "macos")]
+        if self.shadow != old.shadow {
+            sk_tree::context_menu::set_window_shadow(window, self.shadow);
         }
         if self.opacity != old.opacity {
             window.vn_set_opacity(self.opacity);
@@ -360,6 +389,7 @@ impl Controls {
         self,
         bounds: [Option<f32>; 4],
         current: gpui::Size<gpui::Pixels>,
+        css_to_window: f32,
     ) -> [Option<f32>; 4] {
         let [x, y, w, h] = bounds;
         if self.limits == Default::default() || w.is_none() && h.is_none() {
@@ -367,8 +397,8 @@ impl Controls {
         }
         let fitted = self.limits.fit(
             gpui::size(
-                w.map_or(current.width, gpui::px),
-                h.map_or(current.height, gpui::px),
+                w.map_or(current.width / css_to_window, gpui::px),
+                h.map_or(current.height / css_to_window, gpui::px),
             ),
             w.is_some(),
         );
@@ -394,8 +424,6 @@ struct Options {
     backdrop: Option<Backdrop>,
     always_on_top: bool,
     resizable: bool,
-    min_width: Option<f32>,
-    min_height: Option<f32>,
     title_bar_height: f32,
     /// Defaults to false, unlike gpui's `focus: true`: a palette that grabs focus costs the user
     /// their caret. False maps to `SW_SHOWNOACTIVATE`.
@@ -464,6 +492,10 @@ fn parse_options(raw: &str) -> Options {
         });
     Options {
         controls: Controls {
+            corner: text("corner")
+                .and_then(|s| WindowCorner::parse(&s))
+                .unwrap_or_default(),
+            shadow: flag("shadow").unwrap_or(true),
             limits: gpui::WindowSizeConstraints {
                 min: limit(dim("minWidth"), dim("minHeight"), 0.),
                 max: limit(dim("maxWidth"), dim("maxHeight"), f32::MAX),
@@ -484,8 +516,6 @@ fn parse_options(raw: &str) -> Options {
         always_on_top: flag("alwaysOnTop").unwrap_or(false),
         low_latency_surface: flag("lowLatencySurface").unwrap_or(false),
         resizable: flag("resizable").unwrap_or(true),
-        min_width: num("minWidth").map(|n| n as f32),
-        min_height: num("minHeight").map(|n| n as f32),
         title_bar_height: num("titleBarHeight").unwrap_or(32.0) as f32,
         activate: flag("activate").unwrap_or(false),
         visible: flag("visible").unwrap_or(true),
@@ -522,8 +552,26 @@ fn cover_rect(main: Option<isize>, monitor: Option<usize>) -> Option<popout_win:
     main.and_then(popout_win::monitor_rect)
 }
 
-// Deferred: `App::open_window` draws the window before returning, and this runs inside the primary
-// window's update. Hence JS learns the window id through the `open` event, not a return value.
+fn menu_style(
+    backdrop: Option<String>,
+    corner: Option<String>,
+    shadow: Option<bool>,
+) -> sk_tree::context_menu::MenuStyle {
+    use sk_tree::context_menu::{MenuStyle, WindowCorner};
+    MenuStyle {
+        backdrop: backdrop
+            .as_deref()
+            .and_then(Backdrop::parse)
+            .unwrap_or(Backdrop::Acrylic)
+            .to_gpui(),
+        corner: corner
+            .as_deref()
+            .and_then(WindowCorner::parse)
+            .unwrap_or(WindowCorner::Round),
+        shadow: shadow.unwrap_or(true),
+    }
+}
+
 host_fn!(fn sk_context_menu_open(g, args) {
     let root = args.arg(0).as_number().unwrap_or_default() as u32;
     let anchor = args.arg(1).as_number().unwrap_or_default() as u32;
@@ -532,10 +580,10 @@ host_fn!(fn sk_context_menu_open(g, args) {
     let submenu = args.arg(4).as_bool().unwrap_or(false);
     let parent = args.arg(6).as_number().unwrap_or_default() as u32;
     let debug_aim = args.arg(7).as_bool().unwrap_or(false);
-    let backdrop = unsafe { read_string(g, args.arg(5).0) }
-        .and_then(|name| Backdrop::parse(&name)).unwrap_or(Backdrop::Acrylic);
+    let above = args.arg(8).as_bool().unwrap_or(false);
+    let style = menu_style(unsafe { read_string(g, args.arg(5).0) }, unsafe { read_string(g, args.arg(9).0) }, args.arg(10).as_bool());
     if root != anchor && sk_tree::with_tree(|t| t.node(root).is_some() && t.node(anchor).is_some()) {
-        sk_tree::context_menu::open(root, anchor, point, submenu, parent, debug_aim, backdrop.to_gpui(), |window, cx| {
+        sk_tree::context_menu::open_with_style(root, anchor, point, submenu, parent, debug_aim, above, style, |window, cx| {
             let size = window.viewport_size();
             let env = crate::window::popout_env(window, cx, (size.width.into(), size.height.into()), false, 0.0);
             sk_tree::set_env_for(sk_tree::windows::key(window), env);
@@ -545,10 +593,23 @@ host_fn!(fn sk_context_menu_open(g, args) {
     UNDEF
 });
 
+host_fn!(fn sk_context_menu_style(g, args) {
+    let root = args.arg(0).as_number().unwrap_or_default() as u32;
+    let style = menu_style(unsafe { read_string(g, args.arg(1).0) }, unsafe { read_string(g, args.arg(2).0) }, args.arg(3).as_bool());
+    with_app(|cx| sk_tree::context_menu::set_style(root, style, cx));
+    UNDEF
+});
+
 host_fn!(fn sk_context_menu_close(_g, args) {
     let root = args.arg(0).as_number().unwrap_or_default() as u32;
     with_app(|cx| sk_tree::context_menu::close(root, cx));
     UNDEF
+});
+
+host_fn!(fn sk_context_menu_range(_g, args) {
+    let id = args.arg(0).as_number().unwrap_or_default() as u32;
+    let forward = args.arg(1).as_bool().unwrap_or(false);
+    Value::boolean(with_app(|cx| sk_tree::context_menu::step_range(id, forward, cx)).unwrap_or(false)).0
 });
 
 host_fn!(fn sk_context_menu_pointer(_g, args) {
@@ -732,8 +793,9 @@ host_fn!(fn sk_window_set_options(g, args) {
     with_app(|cx| {
         cx.defer(move |cx| {
             let _ = gpui::AnyWindowHandle::from(handle).update(cx, |_, window, _| {
-                opts.controls.apply(old_controls, window, !old_chrome, opts.title_bar_height, opts.title_bar_height != old_title_bar_height);
-                bounds_request = bounds_request.map(|r| opts.controls.fit_bounds(r, window.viewport_size()));
+                opts.controls.apply(old_controls, window, !old_chrome, opts.title_bar_height, opts.title_bar_height != old_title_bar_height, old_cover);
+                sync_native_limits(node, window);
+                bounds_request = bounds_request.map(|r| opts.controls.fit_bounds(r, window.viewport_size(), css_to_window_scale(window)));
                 if title_moved {
                     window.set_window_title(&opts.title);
                 }
@@ -1112,6 +1174,147 @@ fn popout_of_node(node: u32) -> Option<usize> {
     POPOUTS.with(|p| p.borrow().iter().position(|w| w.node == node))
 }
 
+fn bounds_json(rect: [f32; 4], native_units_per_css_pixel: f32) -> Json {
+    let [x, y, width, height] = rect.map(|n| n / native_units_per_css_pixel);
+    Json::obj(vec![
+        ("x", Json::n(x)),
+        ("y", Json::n(y)),
+        ("width", Json::n(width)),
+        ("height", Json::n(height)),
+    ])
+}
+
+fn native_units_per_css_pixel() -> f32 {
+    if cfg!(target_os = "windows") {
+        crate::window::primary_scale()
+    } else {
+        1.0
+    }
+}
+
+fn css_to_window_scale(window: &Window) -> f32 {
+    if cfg!(target_os = "windows") {
+        crate::window::primary_scale() / window.scale_factor()
+    } else {
+        1.0
+    }
+}
+
+fn apply_native_limits(window: &mut Window, limits: gpui::WindowSizeConstraints) {
+    window.vn_set_size_constraints(limits);
+    let current = window.viewport_size();
+    let fitted = limits.fit(current, true);
+    if !window.is_fullscreen() && !window.is_maximized() && fitted != current {
+        window.resize(fitted);
+    }
+}
+
+fn sync_native_limits(node: u32, window: &mut Window) {
+    let limits = POPOUTS.with(|popouts| {
+        let mut popouts = popouts.borrow_mut();
+        let w = popouts.iter_mut().find(|w| w.node == node)?;
+        let limits = w.controls.native_limits(css_to_window_scale(window));
+        (std::mem::replace(&mut w.applied_limits, limits) != limits).then_some(limits)
+    });
+    if let Some(limits) = limits {
+        apply_native_limits(window, limits);
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn primary_scale_changed(cx: &mut App) {
+    let windows = POPOUTS.with(|p| {
+        p.borrow()
+            .iter()
+            .filter(|w| w.controls.limits.min.is_some() || w.controls.limits.max.is_some())
+            .map(|w| (w.node, w.handle))
+            .collect::<Vec<_>>()
+    });
+    for (node, handle) in windows {
+        cx.defer(move |cx| {
+            let _ = gpui::AnyWindowHandle::from(handle)
+                .update(cx, |_, window, _| sync_native_limits(node, window));
+        });
+    }
+}
+
+fn native_client_bounds(window: &Window, _cx: &App) -> Option<[f32; 4]> {
+    #[cfg(target_os = "windows")]
+    {
+        let [l, t, r, b] = popout_win::client_rect_on_screen(crate::window::capture_hwnd(window)?)?;
+        Some([l, t, r - l, b - t].map(|n| n as f32))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let view = crate::popout_mac::view_of(crate::window::native_window(Some(
+            sk_tree::windows::key(window),
+        )));
+        crate::popout_mac::client_bounds(view).map(|rect| rect.map(|n| n as f32))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if !_cx.compositor_name().eq_ignore_ascii_case("x11") {
+            return None;
+        }
+        let origin = window.bounds().origin;
+        let client = window.viewport_size();
+        Some([origin.x, origin.y, client.width, client.height].map(f32::from))
+    }
+}
+
+fn bounds_changed(node: u32, window: &mut Window, cx: &mut App) {
+    #[cfg(target_os = "windows")]
+    sync_native_limits(node, window);
+    let Some(rect) = native_client_bounds(window, cx) else {
+        return;
+    };
+    let moved = POPOUTS.with(|popouts| {
+        let mut popouts = popouts.borrow_mut();
+        let w = popouts.iter_mut().find(|w| w.node == node)?;
+        let old = w.native_client_bounds.replace(rect)?;
+        (w.visible && old[..2] != rect[..2]).then_some(w.id)
+    });
+    if let Some(id) = moved {
+        cx.defer(move |cx| {
+            let event =
+                POPOUTS.with(|p| p.borrow().iter().find(|w| w.id == id).map(|w| w.on_event));
+            if let Some(on_event) = event {
+                emit_in(
+                    cx,
+                    on_event,
+                    "move",
+                    bounds_json(rect, native_units_per_css_pixel()),
+                );
+            }
+        });
+    }
+}
+
+host_fn!(fn sk_window_bounds(_g, args) {
+    let node = args.arg(0).as_number().unwrap_or(0.0) as u32;
+    let bounds = POPOUTS.with(|p| p.borrow().iter().find(|w| w.node == node)?.native_client_bounds);
+    let Some(rect) = bounds else { return UNDEF };
+    JsRuntime::with(|rt| rt.ctx().string(&bounds_json(rect, native_units_per_css_pixel()).to_json())).0
+});
+
+host_fn!(fn sk_window_focus(_g, args) {
+    let node = args.arg(0).as_number().unwrap_or(0.0) as u32;
+    with_app(|cx| cx.defer(move |cx| {
+        let handle = POPOUTS.with(|p| p.borrow().iter()
+            .find(|w| w.node == node && w.visible && w.focusable).map(|w| w.handle));
+        if let Some(handle) = handle {
+            if !crate::quiet::never_focus() {
+                // AppKit orders the key window within its application. An explicit focus request
+                // also brings the application forward, just like appWindow.show().
+                #[cfg(target_os = "macos")]
+                cx.activate(true);
+                let _ = gpui::AnyWindowHandle::from(handle).update(cx, |_, window, _| window.activate_window());
+            }
+        }
+    }));
+    UNDEF
+});
+
 fn enclosing_popout(node: u32) -> Option<u32> {
     sk_tree::with_tree(|t| {
         let mut cursor = t.node(node)?.parent;
@@ -1240,7 +1443,7 @@ fn open_now(node: u32, mut opts: Options, on_close: u64, on_event: u64, cx: &mut
     opts.width = fitted.width.as_f32();
     opts.height = fitted.height.as_f32();
     let opened_at = Instant::now();
-    let (bounds, display_id) = match (opts.x, opts.y) {
+    let (bounds, display_id, css_to_window) = match (opts.x, opts.y) {
         (Some(x), Some(y)) => placed_bounds(x, y, opts.width, opts.height, cx),
         // Centred on the main window's monitor, as a window created hidden is.
         _ => {
@@ -1248,6 +1451,7 @@ fn open_now(node: u32, mut opts: Options, on_close: u64, on_event: u64, cx: &mut
             (
                 Bounds::centered(main, size(px(opts.width), px(opts.height)), cx),
                 main,
+                1.0,
             )
         }
     };
@@ -1259,7 +1463,8 @@ fn open_now(node: u32, mut opts: Options, on_close: u64, on_event: u64, cx: &mut
     }
     let activate = opts.activate && opts.focusable;
     // Created hidden: its styles change before the first show, and the shell reads them then.
-    let hidden_first = opts.cover || !opts.focusable;
+    let placed_mac = cfg!(target_os = "macos") && opts.x.is_some() && opts.y.is_some();
+    let hidden_first = opts.cover || !opts.focusable || placed_mac;
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -1280,10 +1485,7 @@ fn open_now(node: u32, mut opts: Options, on_close: u64, on_event: u64, cx: &mut
             is_resizable: opts.resizable,
             low_latency_surface: opts.low_latency_surface,
             focus: activate && !crate::quiet::never_focus(),
-            window_min_size: match (opts.min_width, opts.min_height) {
-                (None, None) => None,
-                (w, h) => Some(size(px(w.unwrap_or(0.0)), px(h.unwrap_or(0.0)))),
-            },
+            window_min_size: opts.controls.native_limits(css_to_window).min,
             inactive_frame_interval: None,
             show: opts.visible && !hidden_first,
             is_minimizable: !opts.cover,
@@ -1298,7 +1500,13 @@ fn open_now(node: u32, mut opts: Options, on_close: u64, on_event: u64, cx: &mut
                 window.vn_enable_retained_layout();
             }
             crate::quiet::send_to_back(window);
-            cx.new(|_| PopoutShell { node })
+            cx.new(|cx| {
+                cx.observe_window_bounds(window, move |_, window, cx| {
+                    bounds_changed(node, window, cx)
+                })
+                .detach();
+                PopoutShell { node }
+            })
         },
     );
     let Ok(handle) = opened else {
@@ -1314,15 +1522,23 @@ fn open_now(node: u32, mut opts: Options, on_close: u64, on_event: u64, cx: &mut
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut view = 0;
     let mut first_frame = (1.0, (0.0, 0.0));
+    let mut first_bounds = None;
+    let mut applied_limits = gpui::WindowSizeConstraints::default();
     let _ = gpui::AnyWindowHandle::from(handle).update(cx, |_, window, cx| {
+        applied_limits = opts.controls.native_limits(css_to_window_scale(window));
+        if applied_limits != Default::default() {
+            apply_native_limits(window, applied_limits);
+        }
         opts.controls.apply(
             Controls::default(),
             window,
             !opts.os_chrome,
             opts.title_bar_height,
             false,
+            opts.cover,
         );
         crate::window::remember_native_window(window);
+        first_bounds = native_client_bounds(window, cx);
         hwnd = crate::window::capture_hwnd(window).unwrap_or(0);
         #[cfg(target_os = "macos")]
         {
@@ -1399,7 +1615,9 @@ fn open_now(node: u32, mut opts: Options, on_close: u64, on_event: u64, cx: &mut
             resizable: opts.resizable,
             low_latency_surface: opts.low_latency_surface,
             controls: opts.controls,
+            applied_limits,
             last_metrics: (0.0, 0.0),
+            native_client_bounds: first_bounds,
             last_focused: false,
             fullscreen: false,
             hwnd,
@@ -1467,8 +1685,8 @@ fn open_now(node: u32, mut opts: Options, on_close: u64, on_event: u64, cx: &mut
     }
 }
 
-/// `x`/`y` are CSS px at the main window's scale, as live `bounds` and a hidden window's first show
-/// read them. gpui takes the origin in its target display's own logical px, so the display is the
+/// Client bounds are CSS px at the main window's scale, as live `bounds` and a hidden window's first show
+/// read them. gpui takes the rectangle in its target display's own logical px, so the display is the
 /// one under the window's centre, named explicitly.
 fn placed_bounds(
     x: f32,
@@ -1476,7 +1694,7 @@ fn placed_bounds(
     width: f32,
     height: f32,
     cx: &App,
-) -> (Bounds<gpui::Pixels>, Option<gpui::DisplayId>) {
+) -> (Bounds<gpui::Pixels>, Option<gpui::DisplayId>, f32) {
     let size = size(px(width), px(height));
     let as_given = (
         Bounds {
@@ -1484,6 +1702,7 @@ fn placed_bounds(
             size,
         },
         None,
+        1.0,
     );
     let scale = crate::window::primary_scale();
     let centre = ((x + width / 2.0) * scale, (y + height / 2.0) * scale);
@@ -1501,13 +1720,18 @@ fn placed_bounds(
         return as_given;
     }
     let display_scale = (monitor[2] - monitor[0]) as f32 / logical_width;
-    (
-        Bounds {
-            origin: point(px(x * scale / display_scale), px(y * scale / display_scale)),
-            size,
-        },
-        Some(id),
-    )
+    let (bounds, css_to_window) = display_bounds(as_given.0, scale, display_scale);
+    (bounds, Some(id), css_to_window)
+}
+
+fn display_bounds(
+    mut client: Bounds<gpui::Pixels>,
+    primary_scale: f32,
+    display_scale: f32,
+) -> (Bounds<gpui::Pixels>, f32) {
+    let css_to_window = primary_scale / display_scale;
+    client *= css_to_window;
+    (client, css_to_window)
 }
 
 /// Edge, physical px, of the hidden window a cover window waits as.
@@ -1545,6 +1769,7 @@ fn show_now(id: WindowId, cx: &mut App) {
             id,
             handle,
             cover,
+            first.and_then(|(x, y, _, _)| x.zip(y)),
             activate && !crate::quiet::never_focus(),
             on_top,
             move || {
@@ -1868,8 +2093,18 @@ pub fn install(rt: &JsRuntime) {
     );
     rt.register(
         "__sk_context_menu_open",
-        8,
+        11,
         sk_context_menu_open as *const _,
+    );
+    rt.register(
+        "__sk_context_menu_style",
+        4,
+        sk_context_menu_style as *const _,
+    );
+    rt.register(
+        "__sk_context_menu_range",
+        2,
+        sk_context_menu_range as *const _,
     );
     rt.register(
         "__sk_context_menu_close",
@@ -1897,6 +2132,8 @@ pub fn install(rt: &JsRuntime) {
         sk_window_set_options as *const _,
     );
     rt.register("__sk_window_map_rect", 2, sk_window_map_rect as *const _);
+    rt.register("__sk_window_focus", 1, sk_window_focus as *const _);
+    rt.register("__sk_window_bounds", 1, sk_window_bounds as *const _);
 }
 
 #[cfg(test)]
@@ -1918,6 +2155,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stationary_client_bounds_follow_the_main_windows_dpi_without_a_new_sample() {
+        let native_rect = [-300.0, 200.0, 600.0, 400.0];
+        let read = |primary_scale| {
+            let json = bounds_json(native_rect, primary_scale);
+            ["x", "y", "width", "height"].map(|key| json.get(key).unwrap().as_f64().unwrap())
+        };
+        assert_eq!(read(1.0), [-300.0, 200.0, 600.0, 400.0]);
+        assert_eq!(read(2.0), [-150.0, 100.0, 300.0, 200.0]);
+    }
+
+    #[test]
+    fn reopening_a_constrained_client_rect_at_another_dpi_preserves_its_physical_bounds() {
+        let client = Bounds::new(point(px(-200.0), px(100.0)), size(px(400.0), px(210.0)));
+        let controls = parse_options(r#"{"minWidth":400,"maxHeight":210}"#).controls;
+        let (placement, css_to_window) = display_bounds(client, 1.5, 2.0);
+        let native = controls.native_limits(css_to_window);
+        assert_eq!(native.min, Some(size(px(300.0), px(0.0))));
+        assert_eq!(native.max, Some(size(px(f32::MAX), px(157.5))));
+        assert_eq!(native.fit(placement.size, true), placement.size);
+        assert_eq!(
+            placement.to_device_pixels(2.0),
+            client.to_device_pixels(1.5)
+        );
+        let (_, reverse_scale) = display_bounds(client, 2.0, 1.5);
+        let reverse = controls.native_limits(reverse_scale);
+        assert_eq!(reverse.max.unwrap().width, px(f32::MAX));
+        assert_eq!(reverse.max.unwrap().height, px(280.0));
+    }
+
+    #[test]
+    fn a_partial_live_size_keeps_the_other_axis_in_main_window_css_pixels() {
+        let controls = parse_options(r#"{"maxWidth":500}"#).controls;
+        let request = [None, None, Some(460.0), None];
+        let native = size(px(300.0), px(180.0));
+        assert_eq!(
+            controls.fit_bounds(request, native, 0.75),
+            [None, None, Some(460.0), Some(240.0)]
+        );
+
+        let controls = parse_options(r#"{"minWidth":400,"aspectRatio":2}"#).controls;
+        let native = controls.native_limits(0.75);
+        assert_eq!(native.aspect, Some(2.0));
+        assert_eq!(
+            native.fit(size(px(100.0), px(80.0)), true),
+            size(px(300.0), px(150.0))
+        );
+    }
+
+    #[test]
     fn options_are_read_off_the_json() {
         assert!(!parse_options("{}").low_latency_surface);
         let o = parse_options(
@@ -1933,8 +2219,7 @@ mod tests {
         assert!(o.always_on_top);
         assert!(o.low_latency_surface);
         assert!(!o.resizable);
-        assert_eq!(o.min_width, Some(120.0));
-        assert_eq!(o.min_height, Some(90.0));
+        assert_eq!(o.controls.limits.min, Some(size(px(120.0), px(90.0))));
         assert_eq!(o.backdrop, Some(Backdrop::Acrylic));
     }
 }

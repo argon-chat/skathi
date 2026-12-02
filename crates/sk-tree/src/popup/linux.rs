@@ -136,14 +136,18 @@ pub(super) fn options(
             gpui::WindowKind::AnchoredPopup(PopupOptions {
                 parent: owner,
                 anchor_rect: *anchor,
-                anchor: if *placement == super::Placement::Beside {
-                    PopupAnchor::TopRight
-                } else {
-                    PopupAnchor::BottomLeft
+                anchor: match placement {
+                    super::Placement::Beside => PopupAnchor::TopRight,
+                    super::Placement::Above => PopupAnchor::TopLeft,
+                    _ => PopupAnchor::BottomLeft,
                 },
-                gravity: PopupGravity::BottomRight,
+                gravity: if *placement == super::Placement::Above {
+                    PopupGravity::TopRight
+                } else {
+                    PopupGravity::BottomRight
+                },
                 constraint_adjustment: match placement {
-                    super::Placement::Below => {
+                    super::Placement::Below | super::Placement::Above => {
                         PopupConstraintAdjustment::FLIP_Y
                             | PopupConstraintAdjustment::SLIDE_X
                             | PopupConstraintAdjustment::SLIDE_Y
@@ -173,6 +177,8 @@ pub(super) fn options(
         ),
     }
 }
+
+pub(super) fn style(_: &Window, _: crate::context_menu::MenuStyle) {}
 
 pub(super) fn attach(
     popup: &mut Window,

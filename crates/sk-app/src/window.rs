@@ -1939,6 +1939,10 @@ pub fn pump(window: &mut Window, cx: &mut gpui::App) {
     let s = snapshot(window, cx);
     SNAPSHOT.with(|c| *c.borrow_mut() = s.clone());
     let prev = PREV.with(|p| p.borrow().clone());
+    #[cfg(target_os = "windows")]
+    if prev.as_ref().is_some_and(|p| p.scale != s.scale) {
+        crate::popout::primary_scale_changed(cx);
+    }
 
     let ctx = JsRuntime::with(|rt| rt.raw());
 
@@ -2296,10 +2300,14 @@ fn apply(op: Op, window: &mut Window, cx: &mut gpui::App) {
             if raise && APP_HIDDEN.swap(false, std::sync::atomic::Ordering::AcqRel) =>
         {
             let focus = !crate::quiet::never_focus();
-            window.show_window(focus, || true, |_| {});
+            let showing = window.show_window(focus, || true, |_| {});
             if focus {
                 REVEALED.store(true, std::sync::atomic::Ordering::Release);
-                window.activate_window();
+                // AppKit's show already makes the window key. Another queued activation can
+                // target the NSWindow that the show just replaced with its workspace panel.
+                if !cfg!(target_os = "macos") || !showing {
+                    window.activate_window();
+                }
             }
         }
         // A test host neither raises nor flashes the taskbar.

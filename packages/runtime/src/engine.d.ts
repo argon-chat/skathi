@@ -346,6 +346,7 @@ declare var HTMLElement: { new (): HTMLElement; prototype: HTMLElement };
 
 /** Its tree entry points are installed by `runtime.ts`; env.d.ts types them. */
 interface Document extends Node {
+  readonly documentElement: HTMLElement;
   title: string;
 }
 declare var document: Document;
