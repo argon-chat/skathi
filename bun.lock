@@ -106,6 +106,30 @@
         "vue",
       ],
     },
+    "packages/sentry": {
+      "name": "@skathi-native/sentry",
+      "version": "0.11.0",
+      "bin": {
+        "skathi-sentry": "./bin/skathi-sentry.ts",
+      },
+      "dependencies": {
+        "@sentry/core": "11.23.0",
+      },
+      "devDependencies": {
+        "@skathi-native/runtime": "workspace:*",
+      },
+      "peerDependencies": {
+        "@sentry/cli": "^3",
+        "@skathi-native/runtime": "*",
+        "svelte": "^5.59.0",
+        "vue": "^3.5",
+      },
+      "optionalPeers": [
+        "@sentry/cli",
+        "svelte",
+        "vue",
+      ],
+    },
     "packages/test": {
       "name": "@skathi-native/test",
       "version": "0.11.0",
@@ -502,6 +526,10 @@
 
     "@rolldown/pluginutils": ["@rolldown/pluginutils@1.1.1", "", {}, "sha512-glFIJDvLNDtJhT9qrMFWLPbvS+skxgt4L0K8Ei2YtnhPysAJnsI7nyxSJxKj4ADeKX0OLjC4ntRkwpLOoS3rwA=="],
 
+    "@sentry/conventions": ["@sentry/conventions@0.37.0", "", {}, "sha512-5bJK79u1g3ATUn9pbv7v5DrBSBjc30Ae9NkjSj6YhR6PlZO80gHyppXnl7O6hsujwuRHhb9hVWIUA1dlkD1YFQ=="],
+
+    "@sentry/core": ["@sentry/core@11.23.0", "", { "dependencies": { "@sentry/conventions": "^0.37.0" } }, "sha512-P3n6gGJXkTWvymroIVaQjk5O9yMngLONxHT8kn9B2ehgLytgCi1R0wgy2EVVfVnrCSFI9OPkaxX4ZwZYGMrz0w=="],
+
     "@shikijs/core": ["@shikijs/core@4.6.0", "", { "dependencies": { "@shikijs/primitive": "4.6.0", "@shikijs/types": "4.6.0", "@shikijs/vscode-textmate": "^10.1.0", "@types/hast": "^3.0.5", "hast-util-to-html": "^9.0.6" } }, "sha512-bfd4OKgvoyXYiYmMRuleA656P4V7M/Du9lcTl38Ngm6KszMj7bq4J1IGZwSYR4c95Tv5UQALtYNWUwaI9UT3xw=="],
 
     "@shikijs/engine-javascript": ["@shikijs/engine-javascript@4.6.0", "", { "dependencies": { "@shikijs/types": "4.6.0", "@shikijs/vscode-textmate": "^10.1.0", "oniguruma-to-es": "^4.3.6" } }, "sha512-K0oqxFoL+kEMdz89mHLFO15Tsbv3kFZ6WR1cXZKMvLSc+oqaM00A6pyga1qSeXB22dP0tTiSApRcGBaKWsEccg=="],
@@ -529,6 +557,8 @@
     "@skathi-native/docs": ["@skathi-native/docs@workspace:docs"],
 
     "@skathi-native/runtime": ["@skathi-native/runtime@workspace:packages/runtime"],
+
+    "@skathi-native/sentry": ["@skathi-native/sentry@workspace:packages/sentry"],
 
     "@skathi-native/test": ["@skathi-native/test@workspace:packages/test"],
 

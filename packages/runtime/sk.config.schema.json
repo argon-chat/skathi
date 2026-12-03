@@ -531,6 +531,16 @@
       "patternProperties": { "^\\$": {} },
       "additionalProperties": false
     },
+    "sentry": {
+      "description": "Where skathi-sentry upload sends the release and the source maps sk publish writes to .sk/symbols in the release folder. The token comes from SENTRY_AUTH_TOKEN.",
+      "type": "object",
+      "properties": {
+        "url": { "description": "The Sentry server. Default: https://sentry.io/.", "type": "string" },
+        "org": { "description": "The organization slug.", "type": "string" },
+        "project": { "description": "The project slug.", "type": "string" }
+      },
+      "additionalProperties": false
+    },
     "package": {
       "description": "Installable packages written by sk package: who ships the app, its icon, file types and URL schemes, and the formats per OS. Unknown keys are errors.",
       "type": "object",
