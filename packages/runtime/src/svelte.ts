@@ -54,6 +54,7 @@ export { default as SkSubmenu } from "./svelte/SkSubmenu.svelte";
 export type {
   SkContextMenuHandle,
   SkMenuAnchor,
+  SkMenuAim,
   SkMenuAppearance,
   SkMenuBackdrop,
   SkMenuPlacement,

@@ -4,6 +4,7 @@ import {
   bindSubmenu,
   createContextMenu,
   selectMenuItem,
+  type SkMenuAim,
   type SkMenuBackdrop,
   type SkMenuPlacement,
   type WindowCorner,
@@ -20,7 +21,12 @@ const preventFocus = (event: MouseEvent) => event.preventDefault();
 export const SkContextMenu = /*@__PURE__*/ defineComponent({
   name: "SkContextMenu",
   inheritAttrs: false,
-  props: { ...appearanceProps, placement: String as PropType<SkMenuPlacement>, debugAim: Boolean },
+  props: {
+    ...appearanceProps,
+    placement: String as PropType<SkMenuPlacement>,
+    debugAim: Boolean,
+    aim: String as PropType<SkMenuAim>,
+  },
   emits: ["close"],
   setup(props, { attrs, slots, expose, emit }) {
     const visible = ref(false);
@@ -34,6 +40,7 @@ export const SkContextMenu = /*@__PURE__*/ defineComponent({
       },
       () => props.debugAim,
       () => props.placement,
+      () => props.aim,
     );
     const attach: VNodeRef = (el) => menu.attach(el as HTMLElement | null);
     expose({ open: menu.open, close: menu.close });

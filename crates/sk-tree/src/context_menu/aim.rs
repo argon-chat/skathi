@@ -140,6 +140,193 @@ impl Zone {
     }
 }
 
+/// The submenu as a level's pointer sees it: its near edge, its top and bottom, its side.
+#[derive(Clone, Copy)]
+pub(super) struct Target {
+    edge: f32,
+    top: f32,
+    bottom: f32,
+    side: f32,
+}
+
+impl Target {
+    pub(super) fn new((left, top, w, h): Rect, (x, _): Pt) -> Self {
+        let right = left + w / 2. >= x;
+        Self {
+            edge: if right { left } else { left + w },
+            top,
+            bottom: top + h,
+            side: if right { 1. } else { -1. },
+        }
+    }
+}
+
+/// Motion is taken over this span of moves, ms.
+const SPAN: f64 = 40.;
+/// A gap longer than this between moves starts a new gesture, ms.
+const STALE: f64 = 100.;
+/// Slower than this is a pointer that has stopped, px/ms.
+const STILL: f32 = 0.12;
+/// How far above and below the submenu the motion may point, px.
+const SLACK: f32 = 6.;
+/// Faster than this, mostly vertical, is a pass over the rows, px/ms.
+const SWEEP: f32 = 0.9;
+/// A held pointer that rests this long on another row gives it the submenu, ms.
+pub(super) const REST: f64 = 75.;
+/// A pass over the rows has stopped after this long without a move, ms.
+pub(super) const IDLE: f64 = 24.;
+/// A pass that lingers this long on one row gives it the submenu, ms.
+pub(super) const CROSS: f64 = 60.;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Judgement {
+    Hold,
+    Cross,
+    Switch,
+}
+
+/// What a crossed row does about an open submenu.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Verdict {
+    /// The row takes over now.
+    Row,
+    /// The submenu stays until the next move.
+    Hold,
+    /// The submenu stays; ask again (`PointerAt::Settle`) after this many ms without a move.
+    Wait(f64),
+}
+
+/// The `aim: "motion"` policy: holds the submenu only while the pointer moves toward it.
+#[derive(Default)]
+pub(super) struct Motion {
+    samples: VecDeque<(f32, f32, f64)>,
+    row: u32,
+    since: f64,
+    due: Option<f64>,
+}
+
+impl Motion {
+    pub(super) fn add(&mut self, (x, y): Pt, t: f64) {
+        if let Some(&(lx, ly, lt)) = self.samples.back() {
+            if t - lt > STALE {
+                self.samples.clear();
+            } else if (lx, ly, lt) == (x, y, t) {
+                return;
+            }
+        }
+        self.samples.push_back((x, y, t));
+        while self.samples.len() > 2 && t - self.samples[1].2 > SPAN {
+            self.samples.pop_front();
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn motion(&self) -> Option<(f32, f32, f32)> {
+        let (&(ax, ay, at), &(bx, by, bt)) = (self.samples.front()?, self.samples.back()?);
+        (self.samples.len() > 1).then(|| (bx - ax, by - ay, ((bt - at) as f32).max(1.)))
+    }
+
+    fn toward(&self, target: Target) -> bool {
+        let (Some((dx, dy, dt)), Some(&(x, y, _))) = (self.motion(), self.samples.back()) else {
+            return false;
+        };
+        let ahead = (target.edge - x) * target.side;
+        let forward = dx * target.side;
+        if ahead <= 0. || forward <= 0. || dx.hypot(dy) / dt < STILL {
+            return false;
+        }
+        // The motion's slope against the slopes from the pointer to the near edge's two ends.
+        let slope = dy / forward;
+        let up = (target.top - SLACK - y) / ahead;
+        let down = (target.bottom + SLACK - y) / ahead;
+        (up..=down).contains(&slope)
+    }
+
+    fn sweeping(&self) -> bool {
+        self.motion()
+            .is_some_and(|(dx, dy, dt)| dy.abs() >= dx.abs() && dy.abs() / dt >= SWEEP)
+    }
+
+    fn judge(&self, target: Option<Target>) -> Judgement {
+        if target.is_some_and(|t| self.toward(t)) {
+            Judgement::Hold
+        } else if self.sweeping() {
+            Judgement::Cross
+        } else {
+            Judgement::Switch
+        }
+    }
+
+    /// A move onto `row` (0 between rows) while the submenu is out.
+    pub(super) fn on_move(&mut self, p: Pt, t: f64, row: u32, target: Option<Target>) -> Verdict {
+        self.add(p, t);
+        let judgement = self.judge(target);
+        if judgement == Judgement::Switch {
+            self.release();
+            return Verdict::Row;
+        }
+        if row == 0 {
+            self.release();
+            return Verdict::Hold;
+        }
+        if self.row != row {
+            self.row = row;
+            self.since = t;
+        }
+        if judgement == Judgement::Cross && t - self.since >= CROSS {
+            self.release();
+            return Verdict::Row;
+        }
+        let wait = if judgement == Judgement::Hold {
+            REST
+        } else {
+            IDLE
+        };
+        self.due = Some(t + wait);
+        Verdict::Wait(wait)
+    }
+
+    /// The pointer has not moved since the last `Wait`.
+    pub(super) fn settle(&mut self, t: f64) -> Verdict {
+        match self.due {
+            // A timer may fire a fraction of a millisecond early.
+            Some(due) if t + 1. < due => Verdict::Wait(due - t),
+            _ => {
+                self.release();
+                Verdict::Row
+            }
+        }
+    }
+
+    fn release(&mut self) {
+        self.row = 0;
+        self.due = None;
+    }
+}
+
+thread_local! {
+    static MOTIONS: RefCell<HashMap<u32, Motion>> = RefCell::new(HashMap::new());
+}
+
+pub(super) fn with_motion<R>(root: u32, f: impl FnOnce(&mut Motion) -> R) -> R {
+    MOTIONS.with_borrow_mut(|m| f(m.entry(root).or_default()))
+}
+
+pub(super) fn retain_motions(roots: &[u32]) {
+    MOTIONS.with_borrow_mut(|m| m.retain(|root, _| roots.contains(root)));
+}
+
+/// Milliseconds on a monotonic clock.
+pub(super) fn now() -> f64 {
+    thread_local! {
+        static START: std::time::Instant = std::time::Instant::now();
+    }
+    START.with(|s| s.elapsed().as_secs_f64() * 1000.)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum State {
     Tracking,
@@ -293,4 +480,169 @@ pub(crate) fn paint(owner: u32, window: &mut Window) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Rows 33 px high from y 5 (row 1 is 38..71), 5..251 px wide; the submenu of row 1 out to the right.
+    const SUB: Rect = (251., 33., 200., 245.);
+
+    fn row_at(y: f32) -> u32 {
+        ((y - 5.) / 33.).floor() as u32 + 10
+    }
+
+    fn rows(y: f32) -> (u32, Option<u32>) {
+        (row_at(y), Some(row_at(50.)))
+    }
+
+    /// Moves from `a` to `b` in 8 ms steps (a 120 Hz mouse) as the menu reports them: a trigger sample
+    /// on the trigger row, a row move elsewhere. Returns the row verdicts and the time of the last move.
+    fn drive(
+        m: &mut Motion,
+        a: Pt,
+        b: Pt,
+        ms: f64,
+        t0: f64,
+        row: fn(f32) -> (u32, Option<u32>),
+    ) -> (Vec<Verdict>, f64) {
+        let steps = (ms / 8.).round().max(1.) as usize;
+        let mut out = Vec::new();
+        for i in 0..=steps {
+            let k = i as f32 / steps as f32;
+            let p = (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k);
+            let t = t0 + ms * i as f64 / steps as f64;
+            let (r, trigger) = row(p.1);
+            if trigger == Some(r) {
+                m.add(p, t);
+            } else {
+                out.push(m.on_move(p, t, r, Some(Target::new(SUB, p))));
+            }
+        }
+        (out, t0 + ms)
+    }
+
+    fn onto_row(from: Pt, to: Pt) -> Vec<Verdict> {
+        let mut m = Motion::default();
+        drive(&mut m, (150., from.1), from, 48., 0., rows);
+        drive(&mut m, from, to, 96., 48., rows).0
+    }
+
+    #[test]
+    fn a_step_onto_a_neighbour_takes_it_at_once_at_its_edge_and_its_middle() {
+        for (from, to) in [
+            ((200., 40.), (201., 73.)),
+            ((200., 55.), (201., 88.)),
+            ((200., 69.), (201., 36.)),
+            ((200., 55.), (201., 22.)),
+        ] {
+            let v = onto_row(from, to);
+            assert_eq!(v.first(), Some(&Verdict::Row), "{from:?} -> {to:?}");
+        }
+    }
+
+    #[test]
+    fn a_diagonal_toward_the_submenu_holds_it() {
+        let v = onto_row((200., 55.), (236., 90.));
+        assert!(!v.is_empty());
+        assert!(v.iter().all(|v| *v == Verdict::Wait(REST)), "{v:?}");
+    }
+
+    #[test]
+    fn a_held_pointer_that_stops_gives_the_row_its_submenu_after_the_rest() {
+        let mut m = Motion::default();
+        let (v, t) = drive(&mut m, (200., 55.), (236., 90.), 48., 0., rows);
+        assert_eq!(v.last(), Some(&Verdict::Wait(REST)));
+        assert_eq!(m.settle(t + 30.), Verdict::Wait(REST - 30.));
+        // A move re-arms the rest.
+        assert_eq!(
+            m.on_move(
+                (240., 94.),
+                t + 40.,
+                row_at(94.),
+                Some(Target::new(SUB, (240., 94.)))
+            ),
+            Verdict::Wait(REST)
+        );
+        assert_eq!(m.settle(t + 40. + REST - 0.5), Verdict::Row);
+        assert_eq!(m.settle(t + 200.), Verdict::Row);
+    }
+
+    #[test]
+    fn a_pointer_heading_past_the_submenu_lets_the_row_win() {
+        let mut m = Motion::default();
+        let (v, _) = drive(&mut m, (200., 55.), (230., 20.), 48., 0., rows);
+        assert_eq!(v.first(), Some(&Verdict::Row));
+    }
+
+    #[test]
+    fn a_submenu_on_the_left_holds_for_a_motion_to_the_left_only() {
+        let left: Rect = (-195., 33., 200., 245.);
+        let judge = |b: Pt| {
+            let mut m = Motion::default();
+            for i in 0..=6 {
+                let k = i as f32 / 6.;
+                m.add(
+                    (60. + (b.0 - 60.) * k, 55. + (b.1 - 55.) * k),
+                    f64::from(i) * 8.,
+                );
+            }
+            m.judge(Some(Target::new(left, b)))
+        };
+        assert_eq!(judge((24., 90.)), Judgement::Hold);
+        assert_eq!(judge((96., 90.)), Judgement::Switch);
+    }
+
+    #[test]
+    fn a_fast_vertical_pass_opens_nothing_until_it_stops() {
+        let mut m = Motion::default();
+        let (v, t) = drive(&mut m, (214., 40.), (214., 180.), 80., 0., rows);
+        assert!(v.len() > 3);
+        assert!(v.iter().all(|v| *v == Verdict::Wait(IDLE)), "{v:?}");
+        assert_eq!(m.settle(t + IDLE), Verdict::Row);
+    }
+
+    #[test]
+    fn a_fast_pass_that_lingers_on_one_row_gives_it_the_submenu() {
+        let mut m = Motion::default();
+        // One tall row below the trigger row.
+        let tall = |y: f32| if y < 71. { (11, Some(11)) } else { (7, None) };
+        let (v, _) = drive(&mut m, (214., 40.), (214., 300.), 150., 0., tall);
+        let row = v
+            .iter()
+            .position(|v| *v == Verdict::Row)
+            .expect("the row wins");
+        assert!(v[..row].iter().all(|v| *v == Verdict::Wait(IDLE)), "{v:?}");
+        assert!(row * 8 >= CROSS as usize, "{v:?}");
+    }
+
+    #[test]
+    fn a_pause_starts_a_new_gesture() {
+        let mut m = Motion::default();
+        let (_, t) = drive(&mut m, (200., 55.), (236., 90.), 48., 0., rows);
+        m.add((236., 120.), t + STALE + 1.);
+        assert!(m.motion().is_none());
+        assert_eq!(
+            m.judge(Some(Target::new(SUB, (236., 120.)))),
+            Judgement::Switch
+        );
+    }
+
+    #[test]
+    fn nothing_to_aim_at_is_never_held() {
+        let mut m = Motion::default();
+        drive(&mut m, (200., 55.), (236., 90.), 48., 0., rows);
+        assert_eq!(m.judge(None), Judgement::Switch);
+    }
+
+    #[test]
+    fn a_move_between_rows_holds_without_a_timer() {
+        let mut m = Motion::default();
+        drive(&mut m, (200., 55.), (230., 80.), 40., 0., rows);
+        assert_eq!(
+            m.on_move((236., 90.), 48., 0, Some(Target::new(SUB, (236., 90.)))),
+            Verdict::Hold
+        );
+    }
 }

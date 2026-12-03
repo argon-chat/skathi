@@ -589,6 +589,9 @@ host_fn!(fn sk_context_menu_open(g, args) {
             sk_tree::set_env_for(sk_tree::windows::key(window), env);
             crate::window::opaque_fill(Backdrop::None, crate::window::effective_dark(window))
         });
+        let aim = unsafe { read_string(g, args.arg(11).0) };
+        let policy = aim.as_deref().and_then(sk_tree::context_menu::AimPolicy::parse).unwrap_or_default();
+        sk_tree::context_menu::set_aim(root, policy);
     }
     UNDEF
 });
@@ -612,16 +615,26 @@ host_fn!(fn sk_context_menu_range(_g, args) {
     Value::boolean(with_app(|cx| sk_tree::context_menu::step_range(id, forward, cx)).unwrap_or(false)).0
 });
 
+// 0: the crossed row takes over; Infinity: held until the next move; otherwise held, ask again
+// with `Settle` after that many ms without a move.
 host_fn!(fn sk_context_menu_pointer(_g, args) {
-    use sk_tree::context_menu::PointerAt;
+    use sk_tree::context_menu::{PointerAt, Verdict};
     let root = args.arg(0).as_number().unwrap_or_default() as u32;
     let at = match args.arg(3).as_number() {
         Some(0.) => PointerAt::Trigger, Some(1.) => PointerAt::Row,
         Some(2.) => PointerAt::Gap, Some(3.) => PointerAt::Reset,
-        _ => return Value::boolean(false).0,
+        Some(4.) => PointerAt::Settle,
+        _ => return Value::number(0.).0,
     };
-    let point = args.arg(1).as_number().zip(args.arg(2).as_number());
-    Value::boolean(point.is_some_and(|(x,y)| sk_tree::context_menu::pointer(root, (x as f32, y as f32), at))).0
+    let row = args.arg(4).as_number().unwrap_or_default() as u32;
+    let Some((x, y)) = args.arg(1).as_number().zip(args.arg(2).as_number()) else {
+        return Value::number(0.).0;
+    };
+    Value::number(match sk_tree::context_menu::aim_pointer(root, (x as f32, y as f32), at, row) {
+        Verdict::Row => 0.,
+        Verdict::Hold => f64::INFINITY,
+        Verdict::Wait(ms) => ms,
+    }).0
 });
 
 host_fn!(fn sk_window_open(g, args) {
@@ -2093,7 +2106,7 @@ pub fn install(rt: &JsRuntime) {
     );
     rt.register(
         "__sk_context_menu_open",
-        11,
+        12,
         sk_context_menu_open as *const _,
     );
     rt.register(
@@ -2113,7 +2126,7 @@ pub fn install(rt: &JsRuntime) {
     );
     rt.register(
         "__sk_context_menu_pointer",
-        4,
+        5,
         sk_context_menu_pointer as *const _,
     );
     rt.register("__sk_window_open", 4, sk_window_open as *const _);

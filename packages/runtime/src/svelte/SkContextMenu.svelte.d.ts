@@ -1,11 +1,12 @@
 import type { Component, Snippet } from "svelte";
 import type { HTMLAttributes } from "svelte/elements";
-import type { SkContextMenuHandle, SkMenuAppearance, SkMenuPlacement } from "../context-menu";
+import type { SkContextMenuHandle, SkMenuAim, SkMenuAppearance, SkMenuPlacement } from "../context-menu";
 
 type Props<T> = Omit<HTMLAttributes<HTMLDivElement>, "children" | "onclose"> &
   SkMenuAppearance & {
     placement?: SkMenuPlacement;
     debugAim?: boolean;
+    aim?: SkMenuAim;
     onclose?: () => void;
     children?: Snippet<[{ context: T | undefined }]>;
   };

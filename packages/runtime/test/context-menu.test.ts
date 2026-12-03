@@ -158,3 +158,93 @@ test("the active custom row can handle its own arrow before the native range get
   ]);
   menu.close();
 });
+
+test("the aim policy reaches the host, defaults to the wedge, and a submenu inherits it", () => {
+  const { create, active, item, opened } = menuHost();
+  const top = create(
+    () => ({}),
+    () => {},
+    undefined,
+    undefined,
+    () => "motion",
+  );
+  const sub = create(
+    () => ({}),
+    () => {},
+  );
+  top.attach(active as unknown as HTMLElement);
+  sub.attach(new Row(4) as unknown as HTMLElement);
+  top.open({ x: 2, y: 2 });
+  sub.openSubmenu(item as unknown as Element, false);
+  expect(opened.map((args) => [args[0], args[11]])).toEqual([
+    [2, "motion"],
+    [4, "motion"],
+  ]);
+  top.close();
+  const plain = create(
+    () => ({}),
+    () => {},
+  );
+  plain.open({ x: 2, y: 2 });
+  plain.attach(new Row(5) as unknown as HTMLElement);
+  expect(opened.at(-1)?.[11]).toBe("wedge");
+  plain.close();
+});
+
+test("a held submenu is asked again once the pointer rests, and a move re-arms the wait", async () => {
+  const { create, active, item } = menuHost();
+  const calls: number[] = [];
+  let answer = 60;
+  const host = globalThis as { __sk_context_menu_pointer?: (...args: number[]) => number };
+  host.__sk_context_menu_pointer = (_root, _x, _y, at) => {
+    calls.push(at ?? -1);
+    return at === 4 ? 0 : answer;
+  };
+  let subOpen = false;
+  const top = create(
+    () => ({}),
+    () => {},
+  );
+  const sub = create(
+    () => ({}),
+    (open) => {
+      subOpen = open;
+    },
+  );
+  const other = new Row(6, active);
+  const move = (x: number) => {
+    const event = new Event("mousemove");
+    Object.defineProperties(event, {
+      target: { value: other },
+      clientX: { value: x },
+      clientY: { value: 40 },
+      movementX: { value: 1 },
+      movementY: { value: 1 },
+    });
+    active.dispatchEvent(event);
+  };
+  try {
+    top.attach(active as unknown as HTMLElement);
+    sub.attach(new Row(4) as unknown as HTMLElement);
+    top.open({ x: 2, y: 2 });
+    sub.openSubmenu(item as unknown as Element, false);
+    move(10);
+    await Bun.sleep(30);
+    move(11);
+    await Bun.sleep(40);
+    expect(calls).toEqual([1, 1]);
+    expect(subOpen).toBe(true);
+    await Bun.sleep(60);
+    expect(calls).toEqual([1, 1, 4]);
+    expect(subOpen).toBe(false);
+    answer = Infinity;
+    sub.openSubmenu(item as unknown as Element, false);
+    move(12);
+    await Bun.sleep(40);
+    expect(calls).toEqual([1, 1, 4, 0, 1]);
+    expect(subOpen).toBe(true);
+  } finally {
+    delete host.__sk_context_menu_pointer;
+    top.close();
+  }
+});

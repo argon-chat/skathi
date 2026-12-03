@@ -3,6 +3,12 @@ import type { MirrorElement } from "./runtime/types";
 export type SkMenuBackdrop = "acrylic" | "mica" | "mica-alt" | "transparent" | "none";
 export type WindowCorner = "system" | "none" | "small" | "round";
 export type SkMenuPlacement = "below" | "above";
+/**
+ * How a row crossed on the way to an open submenu decides whether the submenu stays. `"wedge"` (the default):
+ * while the pointer is inside the region between the approach and the submenu. `"motion"`: while it moves
+ * toward the submenu, and a fast vertical pass opens nothing until it stops. `"none"`: never.
+ */
+export type SkMenuAim = "wedge" | "motion" | "none";
 export type SkMenuAnchor = Element | MouseEvent | { x: number; y: number; owner?: Element };
 
 export interface SkMenuAppearance {
@@ -25,6 +31,7 @@ const enum PointerAt {
   Row,
   Gap,
   Reset,
+  Settle,
 }
 type Level = {
   root: MirrorElement | null;
@@ -36,6 +43,7 @@ type Level = {
   pointer: Point | null;
   parent: Level | undefined;
   debugAim: boolean;
+  aim: SkMenuAim;
   keyboard: boolean;
   hide(): void;
 };
@@ -44,6 +52,7 @@ const submenus = new WeakMap<MirrorElement, (keyboard: boolean) => void>();
 const itemSelector = '[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]';
 const rowSelector = itemSelector + ", [data-sk-menu-row]";
 let pendingHover: { level: Level; item: MirrorElement; timer: ReturnType<typeof setTimeout> } | undefined;
+let settleTimer: ReturnType<typeof setTimeout> | undefined;
 
 function cancelHover(level?: Level) {
   if (!pendingHover || (level && pendingHover.level !== level)) return;
@@ -106,12 +115,11 @@ function levelFor(el: MirrorElement | null): Level | undefined {
   return root ? levels.find((level) => level.root === root) : undefined;
 }
 
-function menuPointer(child: Level, p: Point | null, at: PointerAt): boolean {
-  return (
-    !!child.nativeId &&
-    typeof __sk_context_menu_pointer === "function" &&
-    __sk_context_menu_pointer(child.nativeId, p?.x ?? 0, p?.y ?? 0, at)
-  );
+/** How long the open submenu stays for this move: 0 not at all, Infinity until the next move, else ms. */
+function menuPointer(child: Level, p: Point | null, at: PointerAt, row?: MirrorElement | null): number {
+  if (!child.nativeId || typeof __sk_context_menu_pointer !== "function") return 0;
+  const held: unknown = __sk_context_menu_pointer(child.nativeId, p?.x ?? 0, p?.y ?? 0, at, row?.__skId ?? 0);
+  return typeof held === "number" ? held : held ? Infinity : 0;
 }
 
 function highlight(e: Event) {
@@ -123,6 +131,12 @@ function highlight(e: Event) {
   if (level.active?.hasAttribute("data-keyboard") && (e.type === "mouseover" || (!movementX && !movementY))) return;
   level.pointer = { x, y };
   if (level.parent) menuPointer(level, null, PointerAt.Reset);
+  hover(level, target, false);
+}
+
+function hover(level: Level, target: MirrorElement | null, settle: boolean) {
+  clearTimeout(settleTimer);
+  settleTimer = undefined;
   const i = levels.indexOf(level);
   const child = levels[i + 1];
   const item = target?.closest(rowSelector);
@@ -132,7 +146,17 @@ function highlight(e: Event) {
       setActive(level, item);
       return;
     }
-    if (menuPointer(child, level.pointer, item ? PointerAt.Row : PointerAt.Gap)) return;
+    const at = settle ? PointerAt.Settle : item ? PointerAt.Row : PointerAt.Gap;
+    const held = menuPointer(child, level.pointer, at, item);
+    if (held > 0) {
+      const p = level.pointer;
+      if (held !== Infinity)
+        settleTimer = setTimeout(() => {
+          settleTimer = undefined;
+          if (p && level.pointer === p && levels[levels.indexOf(level) + 1] === child) hover(level, target, true);
+        }, held);
+      return;
+    }
   }
   if (!item) {
     cancelHover(level);
@@ -297,6 +321,7 @@ export function createContextMenu<T>(
   show: (open: boolean, context?: T) => void,
   debugAim?: () => boolean,
   placement?: () => SkMenuPlacement | undefined,
+  aim?: () => SkMenuAim | undefined,
 ) {
   let root: MirrorElement | null = null;
   let level: Level | null = null;
@@ -318,6 +343,7 @@ export function createContextMenu<T>(
       placement?.() === "above",
       level.style.corner,
       level.style.shadow,
+      level.aim,
     );
     if (level.parent?.pointer && !level.keyboard) menuPointer(level, level.parent.pointer, PointerAt.Trigger);
     if (level.keyboard) setActive(level, items(level)[0] ?? null, true);
@@ -339,6 +365,7 @@ export function createContextMenu<T>(
       pointer: null,
       parent,
       debugAim: parent?.debugAim ?? debugAim?.() ?? false,
+      aim: parent?.aim ?? aim?.() ?? "wedge",
       keyboard,
       style: resolveStyle(appearance(), parent),
       appearance,

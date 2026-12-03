@@ -348,11 +348,19 @@ declare function __sk_context_menu_open(
   above: boolean,
   corner: string,
   shadow: boolean,
+  aim: string,
 ): void;
 declare function __sk_context_menu_style(root: number, backdrop: string, corner: string, shadow: boolean): void;
 declare function __sk_context_menu_range(node: number, forward: boolean): boolean;
 declare function __sk_context_menu_close(root: number): void;
-declare function __sk_context_menu_pointer(root: number, x: number, y: number, at: 0 | 1 | 2 | 3): boolean;
+/** 0: the crossed row takes over; Infinity: held until the next move; else held, ask again with 4 after that many ms. */
+declare function __sk_context_menu_pointer(
+  root: number,
+  x: number,
+  y: number,
+  at: 0 | 1 | 2 | 3 | 4,
+  row: number,
+): number;
 declare function __sk_window_popouts(): SkJson;
 
 /** TEST SURFACE. Dispatches a real platform click at the window's own client coordinates; `true` if it landed. */
