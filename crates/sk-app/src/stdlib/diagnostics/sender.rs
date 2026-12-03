@@ -213,7 +213,7 @@ fn send_one(sender: &Sender, name: &str, category: &str) -> bool {
         Outcome::Retry(after) => {
             claimed.release();
             state.failures = state.failures.saturating_add(1);
-            let delay = after.unwrap_or_else(|| outbox::backoff(state.failures));
+            let delay = outbox::backoff(state.failures).max(after.unwrap_or_default());
             state.retry_at = Instant::now().checked_add(delay);
         }
     }

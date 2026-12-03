@@ -265,7 +265,10 @@ jobs:
               continue
             fi
             if ! npm publish "./npm-tarballs/$file-$version.tgz" --access public --provenance --tag "$dist_tag"; then
-              if npm view "$name" name >/dev/null 2>&1; then exit 1; fi
+              if lookup="$(npm view "$name" name 2>&1)" || ! grep -q E404 <<<"$lookup"; then
+                echo "$lookup"
+                exit 1
+              fi
               echo "::warning::$name is not on npm yet, and trusted publishing cannot create a package. Publish $file-$version.tgz once by hand, register this workflow as its trusted publisher, then re-run this job."
             fi
           done

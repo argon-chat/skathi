@@ -51,6 +51,8 @@ struct Setup {
 
 static SETUP: OnceLock<Setup> = OnceLock::new();
 static CONSENT: AtomicBool = AtomicBool::new(true);
+/// An opt-out this run could not save: the file would still say yes.
+static UNSAVED_OPT_OUT: AtomicBool = AtomicBool::new(false);
 static SESSIONS: Mutex<Option<session::Sessions>> = Mutex::new(None);
 
 fn setup() -> &'static Setup {
@@ -72,8 +74,15 @@ fn setup() -> &'static Setup {
 
 /// The kept consent, read again each time: another instance of the app may have changed it.
 fn consent() -> bool {
+    if UNSAVED_OPT_OUT.load(Ordering::Relaxed) {
+        return false;
+    }
     if let Some(dir) = &setup().dir {
-        let kept = std::fs::read(dir.join("consent")).map_or(true, |b| b.trim_ascii() != b"0");
+        let kept = match std::fs::read(dir.join("consent")) {
+            Ok(b) => b.trim_ascii() != b"0",
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => CONSENT.load(Ordering::Relaxed),
+            Err(_) => false,
+        };
         CONSENT.store(kept, Ordering::Relaxed);
     }
     CONSENT.load(Ordering::Relaxed)
@@ -421,9 +430,11 @@ std_fn!(fn set_consent(g, args) {
     }
     let consent = v == TRUE;
     CONSENT.store(consent, Ordering::Relaxed);
+    UNSAVED_OPT_OUT.store(false, Ordering::Relaxed);
     if let Some(dir) = &setup().dir {
         let bit: &[u8] = if consent { b"1" } else { b"0" };
         if let Err(e) = session::write_atomic(&dir.join("consent"), bit) {
+            UNSAVED_OPT_OUT.store(!consent, Ordering::Relaxed);
             eprintln!("[diagnostics] the consent could not be kept for the next launch: {e}");
         }
     }
