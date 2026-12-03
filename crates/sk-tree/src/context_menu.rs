@@ -262,16 +262,25 @@ pub fn pointer(root: u32, p: (f32, f32), at: PointerAt) -> bool {
 
 /// Closes a menu and cancels a pending native open for the same subtree.
 pub fn close(root: u32, cx: &mut App) -> bool {
-    let menu = MENUS.with(|menus| {
+    close_replaced(root, false, cx)
+}
+
+/// [`close`]; `replaced` when a sibling submenu opens in its place.
+pub fn close_replaced(root: u32, replaced: bool, cx: &mut App) -> bool {
+    let (menu, parent_open) = MENUS.with(|menus| {
         let mut menus = menus.borrow_mut();
-        let i = menus.iter().position(|m| m.root == root)?;
-        Some(menus.remove(i))
+        let Some(i) = menus.iter().position(|m| m.root == root) else {
+            return (None, false);
+        };
+        let menu = menus.remove(i);
+        let parent_open = menu.parent != 0 && menus.iter().any(|m| m.root == menu.parent);
+        (Some(menu), parent_open)
     });
     if let Some(menu) = menu {
         if menu.debug_aim {
             aim::clear(root);
         }
-        popup::close(Slot::Menu(root), menu.anchor, cx);
+        popup::close_level(Slot::Menu(root), menu.anchor, replaced && parent_open, cx);
         crate::set_popped_out(root, false);
         crate::tree::with_tree(|t| {
             t.touch_repaint(root);

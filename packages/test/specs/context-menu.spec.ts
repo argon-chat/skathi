@@ -342,7 +342,8 @@ for (const [framework, entry] of [
           );
           if (MACOS) {
             const replacement = (await popups(app, 2)).find((p) => p.owner === parent!.id)!;
-            expect(replacement.id).toBe(child.id);
+            // The replaced submenu keeps its panel on screen until the sibling has drawn in another.
+            expect(replacement.id).not.toBe(child.id);
             expect(replacement.screen.h).toBeLessThan(child.screen.h);
             await app.locator('[aria-label="Move"] [role="menuitem"]').first().click({ real: true });
             expect(await app.locator("output").textContent()).toBe("Archived Notes.txt");
