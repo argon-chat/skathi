@@ -52,7 +52,7 @@ pub(crate) struct Menu {
     owner: WinKey,
     point: Option<(f32, f32)>,
     bounds_in_owner: Option<Rect>,
-    parent: u32,
+    pub parent: u32,
     aim: Option<aim::Aim>,
     layout_revision: u64,
     pub debug_aim: bool,
