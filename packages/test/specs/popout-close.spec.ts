@@ -2,19 +2,8 @@
 // returning panel its room does. The move runs inside the frame, with gpui's App borrowed, and
 // Win32 delivers its WM_MOVE/WM_SIZE synchronously: gpui must report them later, not drop them.
 
-import { afterAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { launch, WAYLAND } from "../src/index";
-
-const app = await launch({
-  app: "popout",
-  window: [620, 460],
-  label: "popout-close",
-  // gpui's own errors reach the log only with SK_LOG.
-  env: { SK_LOG: "error" },
-});
-afterAll(() => app.close());
-
-const popouts = async (): Promise<{ title: string }[]> => app.eval("JSON.parse(__sk_window_popouts())");
 
 async function until(what: string, probe: () => Promise<boolean>, ms = 8000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -27,25 +16,48 @@ async function until(what: string, probe: () => Promise<boolean>, ms = 8000): Pr
 test.skipIf(WAYLAND)(
   "closing a pop-out while the main window moves drops no move or resize",
   async () => {
-    for (const width of [660, 700, 640]) {
-      await app.locator(".pop").click();
-      await until("the palette to open", async () => (await popouts()).some((w) => w.title.startsWith("Palette")));
+    const app = await launch({
+      app: "popout",
+      window: [620, 460],
+      label: "popout-close",
+      // gpui's own errors reach the log only with SK_LOG.
+      env: { SK_LOG: "error" },
+    });
+    try {
+      const popouts = (): Promise<{ title: string }[]> => app.eval("JSON.parse(__sk_window_popouts())");
       await app.eval(`(() => {
-      document.querySelector(".back").click();
-      const b = __SK_WINDOW__.appWindow.getContentBounds();
-      __SK_WINDOW__.appWindow.setContentBounds({ x: b.x + 10, width: ${width} });
-      return "ok";
-    })()`);
-      await until("the palette to close", async () => (await popouts()).length === 0);
-      await until("the main window to take its new width", async () => {
-        const b = JSON.parse(
-          await app.eval(`JSON.stringify((__SK_WINDOW__.refresh(), __SK_WINDOW__.appWindow.getContentBounds()))`),
+        const w = __SK_WINDOW__.appWindow;
+        const seen = globalThis.__popoutCloseEvents = { moved: false, widths: [] };
+        w.addEventListener("move", () => { seen.moved = true; });
+        w.addEventListener("resize", () => { seen.widths.push(Math.round(w.getContentBounds().width)); });
+        return "ok";
+      })()`);
+      for (const width of [660, 700, 640]) {
+        await app.locator(".pop").click();
+        await until("the palette to open", async () => (await popouts()).some((w) => w.title.startsWith("Palette")));
+        await app.eval(`(() => {
+          const w = __SK_WINDOW__.appWindow;
+          __popoutCloseEvents.moved = false;
+          __popoutCloseEvents.widths.length = 0;
+          document.querySelector(".back").click();
+          w.setContentBounds({ x: w.getContentBounds().x + 10, width: ${width} });
+          return "ok";
+        })()`);
+        await until("the palette to close", async () => (await popouts()).length === 0);
+        // X11 lets the window manager choose the final position.
+        await until(`the main window to move and resize to ${width}`, () =>
+          app.eval(`(() => {
+            __SK_WINDOW__.refresh();
+            return Math.round(__SK_WINDOW__.appWindow.getContentBounds().width) === ${width}
+              && __popoutCloseEvents.moved && __popoutCloseEvents.widths.includes(${width});
+          })()`),
         );
-        return Math.round(b.width) === width;
-      });
+      }
+      const { entries } = await app.logs(0);
+      expect(entries.filter((e) => e.text.includes("RefCell already borrowed")).map((e) => e.text)).toEqual([]);
+    } finally {
+      await app.close();
     }
-    const { entries } = await app.logs(0);
-    expect(entries.filter((e) => e.text.includes("RefCell already borrowed")).map((e) => e.text)).toEqual([]);
   },
-  60_000,
+  { timeout: 60_000, retry: 0 },
 );
