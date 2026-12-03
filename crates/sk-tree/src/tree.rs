@@ -206,6 +206,8 @@ pub struct Node {
     /// Vue `<style scoped>` hashes; a child component's root carries its own and its parent's.
     pub scopes: Vec<String>,
     pub listeners: Listeners,
+    /// Menu components mark their root before the framework's attachment hook opens it.
+    pub(crate) menu_popup: bool,
     pub(crate) inline_dirty: bool,
     /// Whether the element has a `style` attribute: set by any inline write, cleared only by removing it.
     pub style_present: bool,
@@ -646,6 +648,7 @@ impl Tree {
             props: Vec::new(),
             scopes: Vec::new(),
             listeners: 0,
+            menu_popup: false,
             inline_dirty: false,
             style_present: false,
             style_raw: None,
@@ -990,10 +993,15 @@ impl Tree {
     }
 
     pub fn set_prop(&mut self, id: u32, key: u32, value: Option<String>) {
-        let reach = reach_of([(self.name(key), NameKind::Attr)]);
+        let name = self.name(key);
+        let menu_popup = name == "data-sk-menu-popup";
+        let reach = reach_of([(name, NameKind::Attr)]);
         self.prop_writes = self.prop_writes.wrapping_add(1);
         let write = self.prop_writes;
         if let Some(n) = self.node_mut(id) {
+            if menu_popup {
+                n.menu_popup = value.is_some();
+            }
             match value {
                 None => n.props.retain(|(k, _, _)| *k != key),
                 Some(v) => {

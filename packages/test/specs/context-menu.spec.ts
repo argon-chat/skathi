@@ -333,6 +333,13 @@ for (const [framework, entry] of [
           expect(await app.locator('[aria-haspopup="menu"][aria-expanded="true"][data-active]').textContent()).toBe(
             "Move",
           );
+          if (MACOS) {
+            const replacement = (await popups(app, 2)).find((p) => p.owner === parent!.id)!;
+            expect(replacement.id).toBe(child.id);
+            expect(replacement.screen.h).toBeLessThan(child.screen.h);
+            await app.locator('[aria-label="Move"] [role="menuitem"]').first().click({ real: true });
+            expect(await app.locator("output").textContent()).toBe("Archived Notes.txt");
+          }
         } finally {
           await app.eval("closeMenu()");
           await popups(app, 0);

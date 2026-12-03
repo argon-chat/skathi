@@ -620,7 +620,7 @@ fn arrow() -> AnyElement {
     c.into_any_element()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Palette {
     background: Hsla,
     border: Hsla,
@@ -711,25 +711,21 @@ pub(crate) fn popup_child(
         .to_pixels(window.rem_size());
     let row_height = f32::from(font) * 1.2 + 2.0 * PAD_BLOCK;
     let max_height = (MAX_ROWS as f32 * row_height + 2.0).min(room.unwrap_or(f32::INFINITY));
-    let reveal = Rc::new(Cell::new(reveal));
-    let build = move || {
-        list(
-            &rows,
-            Shown {
-                select: id,
-                owner: k,
-                current,
-                scroll: &scroll,
-                reveal: reveal.take(),
-                max_height,
-                row_height,
-                case,
-                pal,
-            },
-        )
-        .min_w(px(width))
-        .bg(background)
-        .into_any_element()
+    let view = PopupView {
+        list: ListView {
+            rows,
+            select: id,
+            owner: k,
+            current,
+            max_height,
+            row_height,
+            case,
+            pal,
+            width,
+            background,
+        },
+        scroll,
+        reveal: Cell::new(reveal),
     };
     Some(
         crate::popup::Popup {
@@ -739,7 +735,7 @@ pub(crate) fn popup_child(
             gap: 0.0,
             margin: 0.0,
             inherit_text: true,
-            build: Rc::new(build),
+            widget: crate::popup::Widget::Select(Rc::new(view)),
             placed: note_placed,
             dismiss: close,
         }
@@ -747,31 +743,52 @@ pub(crate) fn popup_child(
     )
 }
 
-struct Shown<'a> {
+#[derive(PartialEq)]
+struct ListView {
+    rows: Vec<Row>,
     select: u32,
     owner: WinKey,
     current: Option<usize>,
-    scroll: &'a ScrollHandle,
-    /// Scroll the highlighted row into view.
-    reveal: bool,
     max_height: f32,
     row_height: f32,
     case: Option<sk_css::TextTransform>,
     pal: Palette,
+    width: f32,
+    background: Hsla,
 }
 
-fn list(rows: &[Row], s: Shown) -> gpui::Stateful<gpui::Div> {
-    let Shown {
+pub(super) struct PopupView {
+    list: ListView,
+    scroll: ScrollHandle,
+    reveal: Cell<bool>,
+}
+
+impl PopupView {
+    pub(super) fn changed(&self, previous: &Self) -> bool {
+        self.list != previous.list || self.reveal.get()
+    }
+
+    pub(super) fn build(&self, measure: bool) -> AnyElement {
+        let v = &self.list;
+        list(v, &self.scroll, !measure && self.reveal.take())
+            .min_w(px(v.width))
+            .bg(v.background)
+            .into_any_element()
+    }
+}
+
+fn list(v: &ListView, scroll: &ScrollHandle, reveal: bool) -> gpui::Stateful<gpui::Div> {
+    let ListView {
         select: id,
         owner,
         current,
-        scroll,
-        reveal,
         max_height,
         row_height,
         case,
         pal,
-    } = s;
+        ref rows,
+        ..
+    } = *v;
     let mut list = div()
         .id(("sk-select-list", id as usize))
         .flex()

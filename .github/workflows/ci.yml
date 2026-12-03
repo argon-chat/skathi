@@ -210,13 +210,17 @@ jobs:
             exit 1
           fi
       - if: runner.os == 'macOS'
-        name: Metal HDR preserves signed surface colors
+        name: macOS platform regressions
         working-directory: vendor/gpui
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           cargo test --locked -p skathi-gpui-apple --lib --target ${{ matrix.target }} \
             metal_renderer::tests::hdr_output_preserves_signed_surfaces -- --exact --nocapture
+          cargo test --locked -p skathi-gpui-apple --lib --target ${{ matrix.target }} \
+            metal_renderer::tests::drawable_readiness_requires_a_completed_frame_of_the_requested_size -- --exact
+          cargo test --locked -p skathi-gpui-macos --lib --target ${{ matrix.target }} \
+            events::mouse_tests::appkit_drag_release_uses_its_buttons_press_count -- --exact
 
   e2e:
     name: E2E (${{ matrix.name }})
