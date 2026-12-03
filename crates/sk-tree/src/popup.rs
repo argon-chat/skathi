@@ -737,7 +737,14 @@ pub(crate) fn close_level(slot: Slot, anchor: u32, replaced: bool, cx: &mut App)
             if replaced && host.revealed {
                 return warm::leave(host, cx);
             }
-            warm::left(&[host.owner, host.handle.window_id().as_u64()], cx);
+            // A replacement that never drew leaves the sibling still on screen in place until the
+            // next one is revealed; only an ordinary close takes its owner's leaving levels too.
+            let key = host.handle.window_id().as_u64();
+            if replaced {
+                warm::left(&[key], cx);
+            } else {
+                warm::left(&[host.owner, key], cx);
+            }
             return warm::hide(host, cx);
         }
         #[cfg(windows)]
