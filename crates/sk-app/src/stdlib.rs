@@ -9,6 +9,7 @@ use sk_runtime::{host, JsRuntime};
 mod app;
 mod binary;
 mod collections;
+mod diagnostics;
 mod encoding;
 mod ffi;
 mod fs;
@@ -30,12 +31,18 @@ mod usb;
 #[cfg(feature = "native-aot")]
 pub(crate) use runtime::set_app_native;
 
+pub(crate) use diagnostics::{
+    end_session as end_diagnostics_session, flush_at_exit as flush_diagnostics, lifecycle, set_gpu,
+    start as start_diagnostics, Gpu,
+};
+
 /// Every `skathi:*` module of Skathi's own library, as `STD_MODULES` in packages/cli/runtime-path.ts.
 /// Each is importable in every host; one whose part was left out throws NotSupportedError when used.
 pub(crate) const MODULES: &[&str] = &[
     "app",
     "binary",
     "collections",
+    "diagnostics",
     "encoding",
     "ffi",
     "fs",
@@ -106,6 +113,7 @@ pub(crate) fn install(rt: &JsRuntime) {
         runtime::install(g, std);
         binary::install(g, std);
         collections::install(g, std);
+        diagnostics::install(g, std);
         encoding::install(g, std);
         ffi::install(g, std);
         fs::install(g, std);

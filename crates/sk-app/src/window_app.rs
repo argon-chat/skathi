@@ -81,6 +81,17 @@ pub(super) fn dispatch(kinds: &[&str]) {
         let g = rt.raw();
         let global = glue::rjs_global(g);
         for &kind in kinds {
+            let action = match kind {
+                "boot" => Some("open"),
+                "focus" => Some("focus"),
+                "blur" => Some("blur"),
+                "minimize" => Some("minimize"),
+                "restore" => Some("restore"),
+                _ => None,
+            };
+            if let Some(action) = action {
+                crate::stdlib::lifecycle(action, "main".into());
+            }
             match kind {
                 "boot" => {}
                 "focus" | "blur" => {

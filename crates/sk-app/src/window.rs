@@ -1228,6 +1228,14 @@ pub fn init(cfg: &Config, window: &mut Window, cx: &mut gpui::App) {
     cx.observe_displays(|_, _| invalidate_display()).detach();
     let s = snapshot(window, cx);
     SNAPSHOT.with(|c| *c.borrow_mut() = s);
+    if let Some(gpu) = window.gpu_specs() {
+        crate::stdlib::set_gpu(crate::stdlib::Gpu {
+            name: gpu.device_name,
+            vendor: gpu.driver_name,
+            driver: gpu.driver_info,
+            software: gpu.is_software_emulated,
+        });
+    }
     // So the first restyle knows the real viewport, DPI and chrome mode.
     let dark = effective_dark(window);
     let s = SNAPSHOT.with(|c| c.borrow().clone());
@@ -1477,6 +1485,14 @@ fn display_part(window: &Window, cx: &gpui::App) -> DisplayPart {
         });
     }
     part
+}
+
+/// The primary window's display in CSS px, and its scale; zeros before the first snapshot.
+pub(crate) fn screen() -> (f32, f32, f32) {
+    SNAPSHOT.with(|c| {
+        let s = c.borrow();
+        (s.screen.0, s.screen.1, s.scale)
+    })
 }
 
 /// The primary window's display refresh interval in ms, one frame's budget; `None` before the first snapshot.

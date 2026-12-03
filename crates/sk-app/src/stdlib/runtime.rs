@@ -18,6 +18,10 @@ pub(crate) fn set_app_native(native: bool) {
     APP_NATIVE.store(native, Ordering::Relaxed);
 }
 
+pub(super) fn app_native() -> bool {
+    APP_NATIVE.load(Ordering::Relaxed)
+}
+
 const BUILD: &[(&str, bool)] = &[
     ("devtools", cfg!(sk_devtools)),
     ("native-aot", cfg!(feature = "native-aot")),
@@ -51,7 +55,7 @@ host_fn!(fn version(g, _args) {
 });
 
 host_fn!(fn is_aot(_g, _args) {
-    enc_bool(APP_NATIVE.load(Ordering::Relaxed))
+    enc_bool(app_native())
 });
 
 host_fn!(fn is_single_file(_g, _args) {

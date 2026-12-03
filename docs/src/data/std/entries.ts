@@ -1,6 +1,7 @@
 import { app } from "./app";
 import { binary } from "./binary";
 import { collections } from "./collections";
+import { diagnostics } from "./diagnostics";
 import { encoding } from "./encoding";
 import { ffi } from "./ffi";
 import { fs } from "./fs";
@@ -30,6 +31,8 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
     "Ending and restarting the app and reading its version, and the `app*` objects for the desktop around it: windows, tray, hotkeys, storage, the shell and the rest. Their rows open their pages in the [App API](/app-api/) and [Window API](/window-api/) references.",
   "skathi:runtime":
     "The Skathi the app runs on: its version, the features the host was built with, and whether the code was compiled ahead of time or packed into a single file. The JS heap: its size, collections on demand, and an event when the system runs low on memory.",
+  "skathi:diagnostics":
+    "What an error reporter needs from the host, with no vendor in it: an outbox on disk that sends from a host thread and survives going offline and closing, events for console lines, requests, windows and the outbox's answers, the device and app context, how the last launch ended, and the debug IDs that match stack frames to the source maps `sk publish` writes. [`@skathi-native/sentry`](/guides/sentry/) is built on it.",
   "skathi:os":
     "The machine: platform, architecture, OS release, host name, and the home and temp folders. Every value is read once and does not change while the app runs.",
   "skathi:network":
@@ -73,6 +76,7 @@ export const entries: readonly StdEntry[] = [
   ...app,
   ...gamepad,
   ...runtime,
+  ...diagnostics,
   ...os,
   ...network,
   ...numeric,

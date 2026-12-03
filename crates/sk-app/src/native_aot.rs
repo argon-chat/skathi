@@ -633,7 +633,18 @@ fn prepare_image(manifest: &Json, script: &str, beside: Option<&Path>) -> Result
         )));
     }
     let hashed = verify(&mut image, manifest, &description).map_err(damaged)?;
-    select(image, hashed, plan, id, profile, &description).map_err(cannot_run)
+    select(image, hashed, plan, id, profile, &description).map_err(cannot_run)?;
+    if let Some(offset) = positive_integer(manifest, "sourceLineOffset", u32::MAX as f64) {
+        let _ = SOURCE_LINE_OFFSET.set(offset as u32);
+    }
+    Ok(())
+}
+
+static SOURCE_LINE_OFFSET: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+
+/// Lines of the image's input script before app.prod.js, from a manifest that records them.
+pub(crate) fn source_line_offset() -> Option<u32> {
+    SOURCE_LINE_OFFSET.get().copied()
 }
 
 /// Whether [`prepare`] selected an image of `kind` in this process.

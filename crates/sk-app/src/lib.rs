@@ -1181,6 +1181,7 @@ pub(crate) fn run_embedded() {
 fn run_app() {
     // Before anything gpui does, so the renderer's boot messages are visible.
     install_logger();
+    stdlib::start_diagnostics();
     if !sk_desktop::args::process().host.devtools {
         notifications::initialize();
     }
@@ -1234,6 +1235,7 @@ fn run_app() {
             window::cancel_startup_reveal();
             shutdown::begin("quit");
             window::page_hide();
+            stdlib::end_diagnostics_session();
             std::future::ready(())
         }));
         std::mem::forget(cx.on_app_quit(|_| {
@@ -1285,6 +1287,11 @@ fn run_app() {
             std::future::ready(())
         }));
         shutdown::install_test_delay(cx);
+        // Last: it takes only what the hooks before it left of the deadline.
+        std::mem::forget(cx.on_app_quit(|_| {
+            shutdown::step("diagnostics", stdlib::flush_diagnostics);
+            std::future::ready(())
+        }));
         // Before the runtime exists so the log ring records the first advisory.
         #[cfg(sk_devtools)]
         if devtools_available {
