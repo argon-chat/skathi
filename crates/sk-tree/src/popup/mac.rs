@@ -166,10 +166,11 @@ fn wait_for_drawable(
     ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
     window.on_next_frame(move |window, cx| {
+        let handle = Window::window_handle(window);
         let current = super::HOSTS.with_borrow(|hosts| {
             let host = hosts
                 .iter()
-                .find(|h| h.handle == window.window_handle() && h.generation == generation)?;
+                .find(|h| h.handle == handle && h.generation == generation)?;
             let super::Slot::Menu(root) = host.slot else {
                 return None;
             };

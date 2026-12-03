@@ -154,7 +154,7 @@ fn is_face_family(name: &str) -> bool {
 
 /// The bytes face `id` is handed to the text system as, and the family it is registered under when
 /// that is its own.
-fn registration(bytes: Vec<u8>, desc: &Descriptors, id: u32) -> (Vec<u8>, Option<String>) {
+fn registration(bytes: Vec<u8>, id: u32) -> (Vec<u8>, Option<String>) {
     let own = face_family(id);
     match rename_family(&bytes, &own, &own) {
         Some(renamed) => (renamed, Some(own)),
@@ -1073,7 +1073,7 @@ fn register_finished(cx: &mut App) {
                     );
                 }
             });
-            let (bytes, registered_as) = registration(bytes, &x.desc, x.id);
+            let (bytes, registered_as) = registration(bytes, x.id);
             x.registered_as = registered_as;
             fresh.push(Cow::Owned(bytes));
             names.push(x.desc.family.clone());
@@ -2462,7 +2462,7 @@ mod tests {
         let mut registered: Vec<(Descriptors, Option<String>)> = Vec::new();
         let mut files = Vec::new();
         for ((bytes, desc), id) in faces.into_iter().zip(1..) {
-            let (bytes, registered_as) = registration(bytes, &desc, id);
+            let (bytes, registered_as) = registration(bytes, id);
             files.push(Cow::Owned(bytes));
             registered.push((desc, registered_as));
         }
@@ -2538,7 +2538,7 @@ mod tests {
         let mut registered = Vec::new();
         let mut files = Vec::new();
         for ((bytes, desc), id) in faces.into_iter().zip(1..) {
-            let (bytes, registered_as) = registration(bytes, &desc, id);
+            let (bytes, registered_as) = registration(bytes, id);
             files.push(Cow::Owned(bytes));
             registered.push((desc, registered_as));
         }
