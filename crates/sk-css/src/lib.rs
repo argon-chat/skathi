@@ -1393,6 +1393,8 @@ fn parse_author_sheet(src: &str) -> ParsedSheet<'_> {
 
 impl Engine {
     /// Whether a window resize leaves the computed sheet and its active media conditions unchanged.
+    /// Container queries are left to the host: it restyles what a moved container answered, and
+    /// the styles [`container::noting_viewport_fallback`] saw read the viewport.
     pub fn resize_preserves_styles(&self, before: &Env, after: &Env) -> bool {
         let resized = Env {
             viewport_width: after.viewport_width,
@@ -1405,7 +1407,6 @@ impl Engine {
             && !uses_viewport_units()
             && !self.viewport_unkept
             && self.viewport_blocks.is_empty()
-            && !self.uses_containers
             && self.functions.is_empty()
             && self
                 .conditions

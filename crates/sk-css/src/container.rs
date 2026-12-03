@@ -85,6 +85,7 @@ thread_local! {
     static UNITS_SEEN: Cell<bool> = const { Cell::new(false) };
     static SIZING_ELEMENT: Cell<Option<u32>> = const { Cell::new(None) };
     static PERCENT_READ: Cell<bool> = const { Cell::new(false) };
+    static VIEWPORT_FALLBACK: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(crate) struct PercentBasis(Option<u32>, bool);
@@ -120,7 +121,10 @@ pub(crate) fn percentage_basis(axis: u8) -> f32 {
     let size = SIZING_ELEMENT
         .with(Cell::get)
         .and_then(|id| size_of(id, axis | PERCENT_BASIS))
-        .unwrap_or_else(crate::mapper::viewport_basis);
+        .unwrap_or_else(|| {
+            VIEWPORT_FALLBACK.with(|c| c.set(true));
+            crate::mapper::viewport_basis()
+        });
     if axis == INLINE {
         size.0
     } else {
@@ -147,6 +151,16 @@ pub fn with_chain<R>(chain: &Chain, f: impl FnOnce() -> R) -> R {
 
 fn size_of(id: u32, axes: u8) -> Option<(f32, f32)> {
     SOURCE.with(Cell::get).and_then(|source| source(id, axes))
+}
+
+/// Runs `f` and reports whether a container unit or percentage basis in it found no laid-out
+/// container and read the viewport instead: such a style follows the window size.
+pub fn noting_viewport_fallback<R>(f: impl FnOnce() -> R) -> (R, bool) {
+    let before = VIEWPORT_FALLBACK.with(|c| c.replace(false));
+    let out = f();
+    let seen = VIEWPORT_FALLBACK.with(|c| c.replace(before));
+    VIEWPORT_FALLBACK.with(|c| c.set(before || seen));
+    (out, seen)
 }
 
 pub fn noting_units<R>(f: impl FnOnce() -> R) -> (R, bool) {
@@ -178,8 +192,14 @@ pub(crate) fn unit_px(v: &LengthValue) -> Option<f32> {
         match (size, axis) {
             (Some((w, _)), INLINE) => w,
             (Some((_, h)), _) => h,
-            (None, INLINE) => vw,
-            (None, _) => vh,
+            (None, axis) => {
+                VIEWPORT_FALLBACK.with(|c| c.set(true));
+                if axis == INLINE {
+                    vw
+                } else {
+                    vh
+                }
+            }
         }
     };
     let basis = match (v, axes) {
