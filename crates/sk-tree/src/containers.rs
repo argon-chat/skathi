@@ -43,6 +43,9 @@ thread_local! {
     static WATCHED: RefCell<HashMap<u32, Watch>> = RefCell::new(HashMap::new());
     static PERCENTAGES: RefCell<HashMap<u32, PercentWatch>> = RefCell::new(HashMap::new());
     static INSETS: RefCell<HashMap<u32, Insets>> = RefCell::new(HashMap::new());
+    /// Elements whose last cascade sized a container unit or percentage by the viewport, for want
+    /// of a laid-out container: the only styles a size-only window change can move.
+    static VIEWPORT_READERS: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
     /// Elements first cascaded since the frame began: a later pass in the same frame is still
     /// their first style, so it starts no transition from the pass before.
     static BORN: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
@@ -125,6 +128,30 @@ pub(crate) fn note_percentage_style(t: &tree::Tree, id: u32, reads_basis: bool) 
             watch.svg_viewport = crate::svg::sizing_viewport(t, id);
         }
     });
+}
+
+pub(crate) fn note_viewport_reader(id: u32, reads: bool) {
+    VIEWPORT_READERS.with(|r| {
+        let mut r = r.borrow_mut();
+        if reads {
+            r.insert(id);
+        } else {
+            r.remove(&id);
+        }
+    });
+}
+
+/// Marks the subtrees whose styles read the viewport through a container fallback, after a
+/// size-only window change; `false` when there are none.
+pub(crate) fn restyle_viewport_readers(t: &mut tree::Tree) -> bool {
+    VIEWPORT_READERS.with(|r| {
+        let mut r = r.borrow_mut();
+        r.retain(|&id| t.node(id).is_some());
+        for &id in r.iter() {
+            t.mark_restyle_subtree(id);
+        }
+        !r.is_empty()
+    })
 }
 
 pub(crate) fn forget_all() {
@@ -299,6 +326,7 @@ pub fn counts() -> (u64, u64) {
 
 pub(crate) fn gc(live: &dyn Fn(u32) -> bool) {
     INSETS.with(|i| i.borrow_mut().retain(|&id, _| live(id)));
+    VIEWPORT_READERS.with(|r| r.borrow_mut().retain(|&id| live(id)));
     WATCHED.with(|w| w.borrow_mut().retain(|&id, _| live(id)));
     PERCENTAGES.with(|w| w.borrow_mut().retain(|&id, _| live(id)));
 }
@@ -557,5 +585,145 @@ mod tests {
             lay_out(c, width, 100.0);
         });
         assert_eq!(draws, MAX_PASSES);
+    }
+
+    fn resize(w: f32) -> bool {
+        crate::set_env(sk_css::Env {
+            viewport_width: w,
+            viewport_height: 600.0,
+            ..sk_css::Env::default()
+        });
+        read_tree(|t| t.is_dirty())
+    }
+
+    #[test]
+    fn container_rules_nothing_is_sized_by_leave_a_resize_to_layout() {
+        set_stylesheet(SHEET.into());
+        let leaf = with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let plain = t.create_element(div);
+            let leaf = t.create_element(div);
+            t.set_class(leaf, "leaf-less");
+            t.insert(plain, root, 0);
+            t.insert(leaf, root, 0);
+            leaf
+        });
+        resize(800.0);
+        crate::flush_changes();
+        assert!(!resize(900.0), "no style reads a container or the viewport");
+        assert!(crate::layout_owed());
+
+        set_stylesheet(
+            ".c { container-type: inline-size } @container (min-width: 300px) { .leaf { opacity: 0.5 } }"
+                .into(),
+        );
+        with_tree(|t| t.set_class(leaf, "leaf"));
+        crate::flush_changes();
+        assert_eq!(style(leaf).0, None, "no container: the query is unknown");
+        assert!(
+            !resize(1000.0),
+            "an unknown query does not read the viewport"
+        );
+    }
+
+    #[test]
+    fn a_live_container_is_restyled_by_its_layout_after_a_resize() {
+        let (c, leaf, _) = card();
+        resize(800.0);
+        crate::flush_changes();
+        lay_out(c, 420.0, 100.0);
+        assert!(invalidate_moved());
+        crate::flush_changes();
+        assert_eq!(style(leaf), (Some(0.5), Some(200.0)));
+
+        assert!(
+            !resize(600.0),
+            "the leaf answers from its container, not the window"
+        );
+        lay_out(c, 250.0, 100.0);
+        assert!(invalidate_moved());
+        crate::flush_changes();
+        assert_eq!(style(leaf), (None, Some(115.0)));
+    }
+
+    #[test]
+    fn container_units_without_a_container_follow_the_window_until_one_is_added() {
+        set_stylesheet(".c { container-type: inline-size } .leaf { width: 50cqw }".into());
+        let (wrap, leaf, other) = with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let wrap = t.create_element(div);
+            let leaf = t.create_element(div);
+            let other = t.create_element(div);
+            t.set_class(leaf, "leaf");
+            t.set_class(other, "leaf");
+            t.insert(wrap, root, 0);
+            t.insert(leaf, wrap, 0);
+            t.insert(other, root, 0);
+            (wrap, leaf, other)
+        });
+        resize(800.0);
+        crate::flush_changes();
+        assert_eq!(style(leaf).1, Some(400.0));
+        assert!(resize(1000.0), "a fallback to the viewport restyles");
+        crate::flush_changes();
+        assert_eq!(style(leaf).1, Some(500.0));
+        assert_eq!(style(other).1, Some(500.0));
+
+        with_tree(|t| t.remove(other));
+        crate::flush_changes();
+
+        with_tree(|t| t.set_class(wrap, "c"));
+        lay_out(wrap, 300.0, 100.0);
+        crate::flush_changes();
+        assert_eq!(style(leaf).1, Some(150.0));
+        assert!(!resize(1200.0), "the container answers now");
+
+        with_tree(|t| t.set_class(wrap, ""));
+        crate::flush_changes();
+        assert_eq!(style(leaf).1, Some(600.0));
+        assert!(resize(1300.0), "the container is gone");
+        crate::flush_changes();
+        assert_eq!(style(leaf).1, Some(650.0));
+    }
+
+    /// Two `.leaf` siblings with no container, whose `cq*` unit reaches them through `var()`.
+    fn leaves_sized_through_var(sheet: &str) {
+        set_stylesheet(sheet.into());
+        let leaves = with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let p = t.create_element(div);
+            t.set_class(p, "p");
+            t.insert(p, root, 0);
+            [0, 1].map(|_| {
+                let leaf = t.create_element(div);
+                t.set_class(leaf, "leaf");
+                t.insert(leaf, p, 0);
+                leaf
+            })
+        });
+        resize(800.0);
+        crate::flush_changes();
+        assert_eq!(leaves.map(|l| style(l).1), [Some(400.0); 2], "{sheet}");
+        assert!(resize(1000.0), "{sheet}");
+        crate::flush_changes();
+        assert_eq!(leaves.map(|l| style(l).1), [Some(500.0); 2], "{sheet}");
+    }
+
+    #[test]
+    fn an_inherited_container_unit_follows_the_window_in_every_sibling() {
+        leaves_sized_through_var(".p { --w: 50cqw } .leaf { width: var(--w) }");
+    }
+
+    #[test]
+    fn a_root_container_unit_follows_the_window_in_every_sibling() {
+        leaves_sized_through_var(":root { --w: 50cqw } .leaf { width: var(--w) }");
+    }
+
+    #[test]
+    fn a_container_unit_in_calc_over_a_variable_follows_the_window_in_every_sibling() {
+        leaves_sized_through_var(".leaf { --k: 10; width: calc(var(--k) * 5cqw) }");
     }
 }
