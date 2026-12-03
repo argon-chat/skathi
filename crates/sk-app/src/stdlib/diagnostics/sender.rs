@@ -151,7 +151,8 @@ fn run() {
             let held = pending
                 .iter()
                 .filter_map(|p| holds.get(&p.category))
-                .map(|&until| Duration::from_millis(until.saturating_sub(now)))
+                .filter(|&&until| until > now)
+                .map(|&until| Duration::from_millis(until - now))
                 .min();
             if let Some(held) = held {
                 wait = held.clamp(Duration::from_millis(10), IDLE_RECHECK);
