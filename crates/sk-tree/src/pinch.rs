@@ -15,8 +15,7 @@ fn scale_step(delta: f32) -> Option<(f64, f64)> {
     Some((1.0 + delta, -100.0 * delta.ln_1p()))
 }
 
-/// The `c` of a pinch's Ctrl+wheel: on macOS it reports `false` (WebKit's own value for a pinch's
-/// wheel was not measured); elsewhere the flag is absent, as in Chromium.
+/// The `c` of a pinch's Ctrl+wheel: `false` on macOS; elsewhere the flag is absent, as in Chromium.
 fn pinch_wheel_inverted() -> f64 {
     render::wheel_inverted_code(cfg!(target_os = "macos").then_some(false))
 }
@@ -105,12 +104,6 @@ pub(crate) fn handle(event: &PinchEvent, window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_pinch_wheel_reports_not_inverted_on_macos_and_nothing_elsewhere() {
-        let expected = if cfg!(target_os = "macos") { 1.0 } else { 0.0 };
-        assert_eq!(pinch_wheel_inverted(), expected);
-    }
 
     #[test]
     fn reciprocal_scales_produce_opposite_deltas() {

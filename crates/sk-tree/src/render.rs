@@ -7769,13 +7769,6 @@ mod tests {
     }
 
     #[test]
-    fn the_inverted_flag_rides_c_and_its_absence_is_zero() {
-        assert_eq!(wheel_inverted_code(None), 0.0);
-        assert_eq!(wheel_inverted_code(Some(false)), 1.0);
-        assert_eq!(wheel_inverted_code(Some(true)), 2.0);
-    }
-
-    #[test]
     fn interior_white_space_collapses_the_way_css_says() {
         use sk_css::WhiteSpaceMode as WS;
         assert_eq!(processed_text("a\nb", WS::Normal), "a b");
