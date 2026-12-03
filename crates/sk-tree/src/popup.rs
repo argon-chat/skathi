@@ -157,7 +157,7 @@ pub(super) fn handle_of(k: WinKey, cx: &App) -> Option<gpui::AnyWindowHandle> {
 }
 
 struct Placed {
-    menu: Option<(u32, bool)>,
+    menu: Option<crate::context_menu::Menu>,
     anchor: u32,
     fallback: Rect,
     fixed: Option<Rect>,
@@ -167,18 +167,19 @@ struct Placed {
     placed: fn(WinKey, u32, Bounds<Pixels>),
 }
 
-/// How far `rect` moves up so a submenu's first row lines up with its trigger: the menu's top
-/// padding and border.
-fn beside_rect(placement: Placement, root: u32, (x, y, w, h): Rect) -> Rect {
-    if placement != Placement::Beside {
-        return (x, y, w, h);
+/// A submenu's anchor: the parent level's outer box across, so it clears the parent's padding and
+/// border, and the trigger row moved up by the submenu's own top padding and border, so its first
+/// row lines up with the trigger.
+fn beside_rect(k: WinKey, menu: &crate::context_menu::Menu, rect: Rect) -> Rect {
+    if menu.placement != Placement::Beside {
+        return rect;
     }
     let px = |l: gpui::AbsoluteLength| match l {
         gpui::AbsoluteLength::Pixels(p) => f32::from(p),
         gpui::AbsoluteLength::Rems(r) => r.0 * sk_css::rem_basis(),
     };
     let inset = crate::tree::read_tree(|t| {
-        let base = &t.node(root)?.computed.as_ref()?.base;
+        let base = &t.node(menu.root)?.computed.as_ref()?.base;
         let padding = match base.padding.top {
             Some(gpui::DefiniteLength::Absolute(l)) => px(l),
             _ => 0.,
@@ -186,6 +187,20 @@ fn beside_rect(placement: Placement, root: u32, (x, y, w, h): Rect) -> Rect {
         Some(padding + base.border_widths.top.map_or(0., px))
     })
     .unwrap_or(0.);
+    let panel = (menu.parent != 0)
+        .then(|| anchor_box(k, menu.parent, (0., 0., 0., 0.)))
+        .filter(|p| p.2 > 0.);
+    beside(rect, panel, inset)
+}
+
+/// The panel's edges stand in for the row's only around a row that lies across it, within a pixel
+/// of rounding; a row of a custom horizontal menu keeps its own.
+fn beside((x, y, w, h): Rect, panel: Option<Rect>, inset: f32) -> Rect {
+    const SLACK: f32 = 1.;
+    let (x, w) = match panel {
+        Some((px, _, pw, _)) if x >= px - SLACK && x + w <= px + pw + SLACK => (px, pw),
+        _ => (x, w),
+    };
     (x, y - inset, w, h)
 }
 
@@ -242,8 +257,8 @@ impl gpui::Element for Placed {
         let rect = self
             .fixed
             .unwrap_or_else(|| anchor_box(k, self.anchor, self.fallback));
-        let rect = match self.menu {
-            Some((root, _)) => beside_rect(self.placement, root, rect),
+        let rect = match &self.menu {
+            Some(menu) => beside_rect(k, menu, rect),
             None => rect,
         };
         let viewport = window.viewport_size();
@@ -263,7 +278,7 @@ impl gpui::Element for Placed {
         let offset = origin - laid.origin;
         let offset = gpui::point(offset.x.round(), offset.y.round());
         window.with_element_offset(offset, |window| self.child.prepaint(window, cx));
-        if let Some((root, _)) = self.menu {
+        if let Some(root) = self.menu.map(|m| m.root) {
             let painted = Bounds::new(laid.origin + offset, laid.size);
             crate::context_menu::placed(root, crate::render::rect_of(painted), cx);
         }
@@ -288,7 +303,7 @@ impl gpui::Element for Placed {
         cx: &mut App,
     ) {
         self.child.paint(window, cx);
-        if let Some((root, true)) = self.menu {
+        if let Some(root) = self.menu.filter(|m| m.debug_aim).map(|m| m.root) {
             crate::context_menu::aim::paint(root, window);
         }
     }
@@ -389,7 +404,7 @@ pub(crate) fn menu_element(
 ) -> AnyElement {
     if !native() {
         return gpui::deferred(Placed {
-            menu: Some((menu.root, menu.debug_aim)),
+            menu: Some(menu),
             anchor: menu.anchor,
             fallback: (0., 0., 0., 0.),
             fixed,
@@ -406,9 +421,9 @@ pub(crate) fn menu_element(
         move |_, window, cx| {
             let max = gpui::AvailableSpace::MaxContent;
             let size = child.layout_as_root(gpui::size(max, max), window, cx);
-            let rect = fixed
-                .unwrap_or_else(|| anchor_box(windows::key(window), menu.anchor, (0., 0., 0., 0.)));
-            let rect = beside_rect(menu.placement, menu.root, rect);
+            let k = windows::key(window);
+            let rect = fixed.unwrap_or_else(|| anchor_box(k, menu.anchor, (0., 0., 0., 0.)));
+            let rect = beside_rect(k, &menu, rect);
             show(
                 Request {
                     slot: Slot::Menu(menu.root),
@@ -1070,6 +1085,78 @@ mod tests {
         assert_eq!(locate(250., 100.), (20., 146.));
         assert_eq!(locate(20., 100.), (20., 54.));
         assert_eq!(locate(400., 440.), (20., 0.));
+    }
+
+    #[test]
+    fn a_submenu_meets_the_parent_panel_edge_with_its_first_row_level_with_the_trigger() {
+        let submenu = (180., 150.);
+        let place = |panel: Rect, area: Rect| {
+            let row = (panel.0 + 5., panel.1 + 85., panel.2 - 10., 28.);
+            place_at(
+                Placement::Beside,
+                beside(row, Some(panel), 5.),
+                0.,
+                submenu,
+                area,
+            )
+        };
+        assert_eq!(
+            place((100., 40., 200., 300.), (0., 0., 800., 600.)),
+            (300., 120.)
+        );
+        assert_eq!(
+            place((400., 40., 200., 300.), (0., 0., 700., 600.)),
+            (220., 120.),
+            "flipped, it ends at the parent's left edge"
+        );
+        assert_eq!(
+            beside((105., 125., 190., 28.), None, 5.),
+            (105., 120., 190., 28.)
+        );
+    }
+
+    #[test]
+    fn a_row_outside_the_panel_keeps_its_own_edges() {
+        let panel = (100., 40., 200., 300.);
+        assert_eq!(
+            beside((300.5, 125., 80., 28.), Some(panel), 5.),
+            (300.5, 120., 80., 28.),
+            "a row of a horizontal menu past the panel"
+        );
+        assert_eq!(
+            beside((99.5, 125., 201., 28.), Some(panel), 5.),
+            (100., 120., 200., 28.),
+            "rounding at either edge is still across the panel"
+        );
+    }
+
+    #[test]
+    fn a_submenu_anchor_reads_the_parent_level_box_in_its_window() {
+        let k = windows::primary();
+        let (parent, row, root) = (900_001, 900_002, 900_003);
+        let panel = (100., 40., 200., 300.);
+        let trigger = (105., 125., 190., 28.);
+        windows::of(k, |w| {
+            w.bounds.insert(parent, panel);
+            w.bounds.insert(row, trigger);
+            w.bounds.insert(root, (0., 0., 40., 40.));
+        });
+        let anchor = |parent| {
+            let menu = crate::context_menu::Menu::beside_for_test(root, row, parent);
+            beside_rect(k, &menu, anchor_box(k, row, (0., 0., 0., 0.)))
+        };
+        assert_eq!(anchor(parent), (100., 125., 200., 28.));
+        assert_eq!(anchor(0), trigger, "no parent level");
+        assert_eq!(anchor(900_004), trigger, "a parent that painted nothing");
+        windows::of(k, |w| {
+            w.bounds.insert(parent, (100., 40., 0., 300.));
+        });
+        assert_eq!(anchor(parent), trigger, "a parent of no width");
+        windows::of(k, |w| {
+            for id in [parent, row, root] {
+                w.bounds.remove(&id);
+            }
+        });
     }
 
     #[test]

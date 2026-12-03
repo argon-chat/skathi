@@ -52,13 +52,37 @@ pub(crate) struct Menu {
     owner: WinKey,
     point: Option<(f32, f32)>,
     bounds_in_owner: Option<Rect>,
-    parent: u32,
+    pub parent: u32,
     aim: Option<aim::Aim>,
     layout_revision: u64,
     pub debug_aim: bool,
     pub placement: Placement,
     pub style: MenuStyle,
     pub prepare_window: fn(&Window, &App) -> Option<gpui::Rgba>,
+}
+
+#[cfg(test)]
+impl Menu {
+    pub(crate) fn beside_for_test(root: u32, anchor: u32, parent: u32) -> Self {
+        Self {
+            root,
+            anchor,
+            owner: windows::primary(),
+            point: None,
+            bounds_in_owner: None,
+            parent,
+            aim: None,
+            layout_revision: 0,
+            debug_aim: false,
+            placement: Placement::Beside,
+            style: MenuStyle {
+                backdrop: WindowBackgroundAppearance::Opaque,
+                corner: WindowCorner::Round,
+                shadow: true,
+            },
+            prepare_window: |_, _| None,
+        }
+    }
 }
 
 thread_local! {
