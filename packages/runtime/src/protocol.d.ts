@@ -351,7 +351,7 @@ declare function __sk_context_menu_open(
 ): void;
 declare function __sk_context_menu_style(root: number, backdrop: string, corner: string, shadow: boolean): void;
 declare function __sk_context_menu_range(node: number, forward: boolean): boolean;
-declare function __sk_context_menu_close(root: number): void;
+declare function __sk_context_menu_close(root: number, replaced?: boolean): void;
 declare function __sk_context_menu_pointer(root: number, x: number, y: number, at: 0 | 1 | 2 | 3): boolean;
 declare function __sk_window_popouts(): SkJson;
 

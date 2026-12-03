@@ -84,11 +84,13 @@ function items(level: Level): MirrorElement[] {
   );
 }
 
-function closeFrom(i: number) {
+/** `replaced`: a sibling opens in place of the level at `i`, so its window may stay until the new one draws. */
+function closeFrom(i: number, replaced = false) {
   if (i < 0 || i >= levels.length) return;
   cancelHover();
+  const first = levels[i];
   for (const level of levels.splice(i).reverse()) {
-    if (level.nativeId) __sk_context_menu_close(level.nativeId);
+    if (level.nativeId) __sk_context_menu_close(level.nativeId, replaced && level === first);
     setActive(level, null);
     level.hide();
   }
@@ -142,7 +144,7 @@ function highlight(e: Event) {
   const open = enabled ? submenus.get(item) : undefined;
   setActive(level, enabled ? item : null);
   if (child) {
-    closeFrom(i + 1);
+    closeFrom(i + 1, !!open);
     open?.(false);
   } else if (!open) {
     cancelHover(level);
@@ -328,7 +330,7 @@ export function createContextMenu<T>(
   }
 
   function start(at: Location, context: T | undefined, parent: Level | undefined, keyboard: boolean) {
-    closeFrom(parent ? levels.indexOf(parent) + 1 : 0);
+    closeFrom(parent ? levels.indexOf(parent) + 1 : 0, !!parent);
     if (!levels.length) listen(true);
     if (parent) setActive(parent, at.anchor, keyboard);
     level = {

@@ -599,6 +599,9 @@ struct Request {
 struct Host {
     #[cfg(any(windows, target_os = "macos"))]
     generation: u64,
+    /// Its menu has drawn at its place and is on screen.
+    #[cfg(target_os = "macos")]
+    revealed: bool,
     slot: Slot,
     anchor: u32,
     handle: gpui::AnyWindowHandle,
@@ -726,6 +729,13 @@ pub fn popup_windows() -> Vec<(WinKey, WinKey, f32)> {
 
 /// Closes `slot`'s popup window if it hangs from `anchor`.
 pub(crate) fn close(slot: Slot, anchor: u32, cx: &mut App) {
+    close_level(slot, anchor, false, cx);
+}
+
+/// Closes a menu level; one a sibling replaces may stay on screen until the sibling has drawn.
+pub(crate) fn close_level(slot: Slot, anchor: u32, replaced: bool, cx: &mut App) {
+    #[cfg(not(target_os = "macos"))]
+    let _ = replaced;
     if wanted(slot) == Some(anchor) {
         set_wanted(slot, None);
     }
@@ -737,7 +747,22 @@ pub(crate) fn close(slot: Slot, anchor: u32, cx: &mut App) {
         Some(h.remove(at))
     });
     if let Some(host) = gone {
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(target_os = "macos")]
+        if matches!(slot, Slot::Menu(_)) {
+            if replaced && host.revealed {
+                return warm::leave(host, cx);
+            }
+            // A replacement that never drew leaves the sibling still on screen in place until the
+            // next one is revealed; only an ordinary close takes its owner's leaving levels too.
+            let key = host.handle.window_id().as_u64();
+            if replaced {
+                warm::left(&[key], cx);
+            } else {
+                warm::left(&[host.owner, key], cx);
+            }
+            return warm::hide(host, cx);
+        }
+        #[cfg(windows)]
         if matches!(slot, Slot::Menu(_)) {
             return warm::hide(host, cx);
         }
@@ -858,8 +883,9 @@ fn apply(
             host.anchor = anchor;
             host.owner_bounds = owner_bounds;
             host.place = place;
-            *host.content.borrow_mut() = content.take().unwrap();
-            warm::show(host, cx);
+            if let Some(content) = content.take() {
+                warm::show(host, content, cx);
+            }
             return;
         }
     }
@@ -948,6 +974,8 @@ fn apply(
         h.borrow_mut().push(Host {
             #[cfg(any(windows, target_os = "macos"))]
             generation: 0,
+            #[cfg(target_os = "macos")]
+            revealed: !matches!(slot, Slot::Menu(_)),
             slot,
             anchor,
             handle,
@@ -956,9 +984,15 @@ fn apply(
             owner_bounds,
             content,
             native,
-            place,
+            place: place.clone(),
         })
     });
+    #[cfg(target_os = "macos")]
+    if matches!(slot, Slot::Menu(_)) {
+        let _ = handle.update(cx, |_, window, cx| {
+            plat::reveal_after_present(window, cx, 0, place)
+        });
+    }
 }
 
 /// Popup windows go with the window that opened them; one closed from outside (a Wayland
