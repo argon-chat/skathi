@@ -415,6 +415,20 @@ const TITLEBAR_AREA: [&str; 4] = [
     "titlebar-area-height",
 ];
 
+thread_local! {
+    static TITLEBAR_FIELDS_READ: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn titlebar_values_changed(before: &crate::Env, after: &crate::Env) -> bool {
+    let fields = TITLEBAR_FIELDS_READ.get();
+    before.titlebar_area != after.titlebar_area
+        && (0..4).any(|i| {
+            fields & (1 << i) != 0
+                && before.titlebar_area.map(|area| area[i])
+                    != after.titlebar_area.map(|area| area[i])
+        })
+}
+
 /// `env()` names are ASCII case-sensitive identifiers; the indexed form has no members here, so a
 /// name with an index is unknown.
 fn env_value(name: &str, env: &crate::Env) -> Option<String> {
@@ -427,6 +441,7 @@ fn env_value(name: &str, env: &crate::Env) -> Option<String> {
     };
     let s = env.safe_area_insets;
     if let Some(i) = TITLEBAR_AREA.iter().position(|n| *n == name) {
+        TITLEBAR_FIELDS_READ.set(TITLEBAR_FIELDS_READ.get() | (1 << i));
         return env.titlebar_area.map(|t| px(t[i]));
     }
     Some(match name {
@@ -999,6 +1014,35 @@ mod tests {
             substitute_with("VAR(--a)", &v, &crate::Env::default()).unwrap(),
             "X"
         );
+    }
+
+    #[test]
+    fn resizing_the_titlebar_only_invalidates_fields_used_by_styles() {
+        let before = crate::Env {
+            titlebar_area: Some([0., 0., 800., 32.]),
+            ..Default::default()
+        };
+        let after = crate::Env {
+            titlebar_area: Some([0., 0., 850., 32.]),
+            ..before
+        };
+        assert_eq!(
+            env_value("titlebar-area-height", &before).as_deref(),
+            Some("32px")
+        );
+        assert!(!titlebar_values_changed(&before, &after));
+        assert!(titlebar_values_changed(
+            &before,
+            &crate::Env {
+                titlebar_area: None,
+                ..before
+            }
+        ));
+        assert_eq!(
+            env_value("titlebar-area-width", &before).as_deref(),
+            Some("800px")
+        );
+        assert!(titlebar_values_changed(&before, &after));
     }
 
     #[test]

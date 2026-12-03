@@ -1071,10 +1071,16 @@ fn next_generation() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Kept as printed text: an owned `DeclarationBlock` added 248 KB to the exe, and re-parsing a few
-/// dozen short blocks is negligible.
+self_cell::self_cell! {
+    struct ViewportDeclarations {
+        owner: String,
+        #[not_covariant]
+        dependent: DeclarationBlock,
+    }
+}
+
 struct ViewportBlock {
-    css: Box<str>,
+    declarations: ViewportDeclarations,
     rules: std::ops::Range<u32>,
 }
 
@@ -1386,6 +1392,27 @@ fn parse_author_sheet(src: &str) -> ParsedSheet<'_> {
 }
 
 impl Engine {
+    /// Whether a window resize leaves the computed sheet and its active media conditions unchanged.
+    pub fn resize_preserves_styles(&self, before: &Env, after: &Env) -> bool {
+        let resized = Env {
+            viewport_width: after.viewport_width,
+            viewport_height: after.viewport_height,
+            titlebar_area: after.titlebar_area,
+            ..*before
+        };
+        resized == *after
+            && !vars::titlebar_values_changed(before, after)
+            && !uses_viewport_units()
+            && !self.viewport_unkept
+            && self.viewport_blocks.is_empty()
+            && !self.uses_containers
+            && self.functions.is_empty()
+            && self
+                .conditions
+                .iter()
+                .all(|cond| cond.eval(before) == cond.eval(after))
+    }
+
     pub fn uses_compute_pressure(&self) -> bool {
         self.pressure_conditions || self.functions.uses_compute_pressure()
     }
@@ -2033,15 +2060,30 @@ impl Engine {
             let rules = first_rule..self.rules.len() as u32;
             if viewport && !rules.is_empty() {
                 use lightningcss::traits::ToCss as _;
-                match style
+                let declarations = style
                     .declarations
                     .to_css_string(lightningcss::printer::PrinterOptions::default())
-                {
-                    Ok(css) => self.viewport_blocks.push(ViewportBlock {
-                        css: css.into(),
+                    .ok()
+                    .and_then(|css| {
+                        ViewportDeclarations::try_new(css, |css| {
+                            DeclarationBlock::parse_string(
+                                css,
+                                ParserOptions {
+                                    error_recovery: true,
+                                    ..Default::default()
+                                },
+                            )
+                            .map_err(|_| ())
+                        })
+                        .ok()
+                    });
+                if let Some(declarations) = declarations {
+                    self.viewport_blocks.push(ViewportBlock {
+                        declarations,
                         rules,
-                    }),
-                    Err(_) => self.viewport_unkept = true,
+                    });
+                } else {
+                    self.viewport_unkept = true;
                 }
             }
             for nested in &style.rules.0 {
@@ -2131,15 +2173,10 @@ impl Engine {
             return false;
         }
         self.generation = next_generation();
-        let options = || ParserOptions {
-            error_recovery: true,
-            ..ParserOptions::default()
-        };
         for block in &self.viewport_blocks {
-            let Ok(declarations) = DeclarationBlock::parse_string(&block.css, options()) else {
-                return false;
-            };
-            let converted = mapper::convert_block(&declarations);
+            let converted = block
+                .declarations
+                .with_dependent(|_, declarations| mapper::convert_block(declarations));
             for i in block.rules.clone() {
                 self.rules[i as usize].set_declarations(&converted);
             }
@@ -5294,7 +5331,11 @@ mod tests {
             }
         }
         for b in &engine.viewport_blocks {
-            out.push(format!("viewport {:?} {}", b.rules, b.css));
+            out.push(format!(
+                "viewport {:?} {}",
+                b.rules,
+                b.declarations.borrow_owner()
+            ));
         }
         out.push(format!(
             "flags {} {} {}",

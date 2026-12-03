@@ -586,6 +586,7 @@ thread_local! {
     static OFF_INPUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// [`render::build_count`] at the last flush that took changes; while equal, nothing has laid it out.
     static FLUSHED_AT_BUILD: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    static VIEWPORT_LAYOUT_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FLUSHED_BY_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -634,7 +635,8 @@ pub(crate) fn off_input<R>(f: impl FnOnce() -> R) -> R {
 }
 
 pub(crate) fn layout_owed() -> bool {
-    tree::read_tree(|t| t.is_dirty())
+    VIEWPORT_LAYOUT_PENDING.get()
+        || tree::read_tree(|t| t.is_dirty())
         || FLUSHED_AT_BUILD.with(|c| c.get()) == Some(render::build_count())
 }
 
@@ -714,8 +716,8 @@ pub fn tree_revision() -> u64 {
 
 pub fn flush_changes_kind() -> Flush {
     let dirty = tree::with_tree(|t| t.take_dirty());
+    let resized = VIEWPORT_LAYOUT_PENDING.replace(false);
     if dirty {
-        TREE_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tree::restyle_all();
         render::gc_node_state();
         #[cfg(feature = "video")]
@@ -725,10 +727,13 @@ pub fn flush_changes_kind() -> Flush {
         tree::animator_gc();
         touch::gc(&|id| tree::read_tree(|t| t.node(id).is_some()));
         tree::with_tree(|t| t.release_freed());
+    }
+    if dirty || resized {
+        TREE_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         FLUSHED_AT_BUILD.with(|c| c.set(Some(render::build_count())));
     }
     let forced = !IN_SYNC_LAYOUT.with(|c| c.get()) && FLUSHED_BY_SYNC.with(|c| c.replace(false));
-    if dirty {
+    if dirty || resized {
         Flush::Changed
     } else if !forced {
         Flush::Unchanged
@@ -919,14 +924,21 @@ pub fn set_reduce_motion(on: bool) {
 }
 
 /// Publishes the window environment `@media` is evaluated against (viewport, colour scheme,
-/// reduced motion, DPI, display mode). Call every frame; a change dirties the tree and returns `true`.
+/// reduced motion, DPI, display mode). Returns whether observers need the new environment.
 pub fn set_env(env: sk_css::Env) -> bool {
-    let changed = tree::set_env(env);
-    if changed {
+    let previous = tree::env();
+    if !tree::set_env(env) {
+        return false;
+    }
+    let current = tree::env();
+    if tree::resize_preserves_styles(&previous, &current) {
+        sk_css::set_viewport_basis(current.viewport_width, current.viewport_height);
+        VIEWPORT_LAYOUT_PENDING.set(true);
+    } else {
         perf::note_full(perf::FullReason::Env);
         tree::with_tree(|t| t.mark_dirty());
     }
-    changed
+    true
 }
 
 pub fn set_env_for(key: windows::WinKey, env: sk_css::Env) -> bool {
@@ -970,16 +982,21 @@ mod tests {
     }
 
     #[test]
-    fn env_changes_mark_the_whole_tree_dirty_exactly_once() {
-        tree::with_tree(|t| t.take_dirty());
-        assert!(set_env(env(800.0, 600.0, false, false)));
-        assert!(tree::with_tree(|t| t.take_dirty()));
+    fn resize_without_a_style_change_only_owes_layout() {
+        tree::set_stylesheet("@media (min-width: 640px) { .box { width: 50% } }".into());
+        set_env(env(800.0, 600.0, false, false));
+        flush_changes();
         assert!(!set_env(env(800.0, 600.0, false, false)));
-        assert!(!tree::with_tree(|t| t.take_dirty()));
+        assert!(set_env(env(801.0, 600.0, false, false)));
+        assert!(layout_owed());
+        assert!(!tree::read_tree(|t| t.is_dirty()));
+        let revision = tree_revision();
+        assert_eq!(flush_changes_kind(), Flush::Changed);
+        assert!(tree_revision() > revision);
+        assert_eq!(flush_changes_kind(), Flush::Unchanged);
+        assert_eq!(sk_css::viewport_basis(), (801.0, 600.0));
         assert!(set_env(env(800.0, 600.0, true, false)));
-        assert!(tree::with_tree(|t| t.take_dirty()));
-        assert!(set_env(env(801.0, 600.0, true, false)));
-        assert!(tree::with_tree(|t| t.take_dirty()));
+        assert!(tree::read_tree(|t| t.is_dirty()));
     }
 
     #[test]

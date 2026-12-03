@@ -17,6 +17,7 @@ cssparser = "0.38"
 # The transition shorthand feeds a shared parser to lightningcss::traits::Parse.
 lightningcss-parser = { package = "cssparser", version = "0.37" }
 parcel_selectors = "0.28.3"
+self_cell = "1"
 serde = { version = "1", features = ["derive"] }
 sk-effects = { path = "../sk-effects", version = "0.11.0" }
 
