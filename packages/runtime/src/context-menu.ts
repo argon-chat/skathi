@@ -96,6 +96,7 @@ function items(level: Level): MirrorElement[] {
 function closeFrom(i: number) {
   if (i < 0 || i >= levels.length) return;
   cancelHover();
+  clearTimeout(settleTimer);
   for (const level of levels.splice(i).reverse()) {
     if (level.nativeId) __sk_context_menu_close(level.nativeId);
     setActive(level, null);
@@ -153,7 +154,8 @@ function hover(level: Level, target: MirrorElement | null, settle: boolean) {
       if (held !== Infinity)
         settleTimer = setTimeout(() => {
           settleTimer = undefined;
-          if (p && level.pointer === p && levels[levels.indexOf(level) + 1] === child) hover(level, target, true);
+          if (p && level.pointer === p && target?.isConnected && levels[levels.indexOf(level) + 1] === child)
+            hover(level, target, true);
         }, held);
       return;
     }

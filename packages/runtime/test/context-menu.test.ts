@@ -211,7 +211,7 @@ test("a held submenu is asked again once the pointer rests, and a move re-arms t
       subOpen = open;
     },
   );
-  const other = new Row(6, active);
+  const other = Object.assign(new Row(6, active), { isConnected: true });
   const move = (x: number) => {
     const event = new Event("mousemove");
     Object.defineProperties(event, {

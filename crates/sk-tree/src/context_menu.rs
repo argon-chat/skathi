@@ -581,7 +581,11 @@ mod tests {
         submenu(AimPolicy::Motion);
         let [moving, paused] = diagonal_and_pause();
         assert_eq!(moving, Verdict::Wait(aim::REST));
-        assert_eq!(paused, Verdict::Row);
+        assert_eq!(paused, Verdict::Wait(aim::REST));
+        assert_eq!(
+            aim_pointer_at(ROOT, (215., 75.), PointerAt::Settle, 902, 266. + aim::REST),
+            Verdict::Row
+        );
     }
 
     #[test]

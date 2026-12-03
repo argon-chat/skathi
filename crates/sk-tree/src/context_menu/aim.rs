@@ -263,7 +263,12 @@ impl Motion {
     /// A move onto `row` (0 between rows) while the submenu is out.
     pub(super) fn on_move(&mut self, p: Pt, t: f64, row: u32, target: Option<Target>) -> Verdict {
         self.add(p, t);
-        let judgement = self.judge(target);
+        // The first move after a rest has no motion yet; the next one, or the rest, decides.
+        let judgement = if self.motion().is_none() && target.is_some() {
+            Judgement::Hold
+        } else {
+            self.judge(target)
+        };
         if judgement == Judgement::Switch {
             self.release();
             return Verdict::Row;
@@ -567,6 +572,39 @@ mod tests {
         );
         assert_eq!(m.settle(t + 40. + REST - 0.5), Verdict::Row);
         assert_eq!(m.settle(t + 200.), Verdict::Row);
+    }
+
+    #[test]
+    fn a_flick_off_a_resting_trigger_is_not_judged_on_one_move() {
+        let mut m = Motion::default();
+        let (_, t) = drive(&mut m, (150., 66.), (200., 66.), 48., 0., rows);
+        let sub = |p| Some(Target::new(SUB, p));
+        let t = t + STALE + 50.;
+        assert_eq!(
+            m.on_move((205., 72.), t, row_at(72.), sub((205., 72.))),
+            Verdict::Wait(REST)
+        );
+        assert_eq!(
+            m.on_move((210., 77.), t + 8., row_at(77.), sub((210., 77.))),
+            Verdict::Wait(REST)
+        );
+        let mut m = Motion::default();
+        drive(&mut m, (150., 66.), (200., 66.), 48., 0., rows);
+        assert_eq!(
+            m.on_move((201., 72.), t, row_at(72.), sub((201., 72.))),
+            Verdict::Wait(REST)
+        );
+        assert_eq!(
+            m.on_move((201., 76.), t + 8., row_at(76.), sub((201., 76.))),
+            Verdict::Row
+        );
+        let mut m = Motion::default();
+        drive(&mut m, (150., 66.), (200., 66.), 48., 0., rows);
+        assert_eq!(
+            m.on_move((205., 72.), t, row_at(72.), sub((205., 72.))),
+            Verdict::Wait(REST)
+        );
+        assert_eq!(m.settle(t + REST), Verdict::Row);
     }
 
     #[test]

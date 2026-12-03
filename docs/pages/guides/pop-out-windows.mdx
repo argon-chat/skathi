@@ -149,7 +149,7 @@ To open at a saved point, call `open({ x, y }, context)` with client coordinates
 
 Use `SkMenuItem` for an action, `SkMenuSeparator` to group commands and `SkSubmenu` for another level. Items accept ordinary component content. Selecting an enabled item runs its `select` handler and closes the menu. Up and Down move between enabled items, Right opens a submenu, and Left or Escape returns to its parent. Escape at the top level, an outside press, or `close()` dismisses the menu.
 
-The trigger stays highlighted as you move diagonally across neighboring rows into its open submenu, even if you pause or make a small correction along the way. Turn away to highlight another row, or click it to act immediately.
+By default (`aim="wedge"`), the trigger stays highlighted as you move diagonally across neighboring rows into its open submenu, even if you pause or make a small correction along the way. Turn away to highlight another row, or click it to act immediately.
 
 The `aim` prop on the root `SkContextMenu` chooses that behavior, and submenus inherit it:
 
