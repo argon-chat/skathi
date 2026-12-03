@@ -290,7 +290,16 @@ jobs:
       - if: runner.os == 'macOS'
         name: Specs
         working-directory: packages/test
+        env:
+          RUST_BACKTRACE: "1"
         run: bun test specs --timeout 30000 --retry 2
+      - if: failure() && runner.os == 'macOS'
+        name: Collect native test host crash reports
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-test-host-crashes
+          path: ~/Library/Logs/DiagnosticReports/sk-app-sktest-*.ips
+          if-no-files-found: ignore
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
