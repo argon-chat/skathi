@@ -5808,6 +5808,7 @@ dependencies = [
  "cssparser 0.38.0",
  "lightningcss",
  "parcel_selectors",
+ "self_cell",
  "serde",
  "serde_json",
  "sk-effects",

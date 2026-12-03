@@ -58,6 +58,7 @@
   <div
     {...attrs}
     class={["sk-context-menu", className]}
+    data-sk-menu-popup=""
     role="menu"
     {@attach attach}
     onmousedown={(event) => event.preventDefault()}

@@ -340,7 +340,14 @@ pub(crate) fn layer<V: 'static>(
     tree: &crate::tree::Tree,
     window: &mut Window,
     cx: &mut Context<V>,
-    mut build: impl FnMut(u32, &mut Window, &mut Context<V>) -> AnyElement,
+    mut build: impl FnMut(
+        u32,
+        &mut Window,
+        &mut Context<V>,
+    ) -> (
+        AnyElement,
+        (crate::render::Inherited, gpui::TextStyleRefinement),
+    ),
 ) -> Vec<AnyElement> {
     let owner = windows::key(window);
     let menus: Vec<_> = MENUS.with(|menus| {
@@ -358,9 +365,15 @@ pub(crate) fn layer<V: 'static>(
                 cx.defer(move |cx| dismiss(menu.root, cx));
                 return None;
             }
-            let child = crate::cache::measure_intrinsic(|| build(menu.root, window, cx));
+            let (child, text) = crate::cache::measure_intrinsic(|| build(menu.root, window, cx));
+            let paint = popup::MenuPaint {
+                revision: tree.sub_rev(menu.root),
+                environment: crate::env(),
+                text,
+                live: crate::cache::popup_live(tree, menu.root),
+            };
             let anchor: Option<Rect> = menu.point.map(|(x, y)| (x, y, 0.0, 0.0));
-            Some(popup::menu_element(menu, anchor, child))
+            Some(popup::menu_element(menu, anchor, child, paint))
         })
         .collect()
 }

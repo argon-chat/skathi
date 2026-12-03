@@ -201,11 +201,13 @@ describe("text that no installed face covers", () => {
         document.body.appendChild(el);
         return 1;
       })()`);
-      const height = (await app.query("#uncovered")).nodes[0]?.bounds?.h ?? 0;
-      const elapsed = Date.now() - started;
-      await app.eval(`document.getElementById("uncovered").remove(), 1`);
-      expect(height).toBeGreaterThan(0);
-      expect(elapsed).toBeLessThan(3_000);
+      try {
+        const { h } = await app.locator("#uncovered").boundingBox({ timeout: 3_000 });
+        expect(h).toBeGreaterThan(0);
+        expect(Date.now() - started).toBeLessThan(3_000);
+      } finally {
+        await app.eval(`document.getElementById("uncovered").remove(), 1`);
+      }
     },
     T,
   );

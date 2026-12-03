@@ -2066,8 +2066,9 @@ fn build_detached_subtree<V: 'static>(
     window: &mut Window,
     cx: &mut Context<V>,
     now: std::time::Instant,
+    inherited_text: &(Inherited, gpui::TextStyleRefinement),
 ) -> AnyElement {
-    let (inherited, text) = ancestor_text(t, id, now);
+    let (inherited, text) = inherited_text;
     let child = build_node(
         t,
         id,
@@ -2081,7 +2082,7 @@ fn build_detached_subtree<V: 'static>(
         inherited.align,
         Stacking::default(),
     );
-    DocumentText(child, text).into_any()
+    DocumentText(child, text.clone()).into_any()
 }
 
 /// Builds one node's subtree as the root of a second window's element tree, with the same
@@ -2122,7 +2123,7 @@ pub fn build_subtree<V: 'static>(id: u32, window: &mut Window, cx: &mut Context<
         {
             build_fullscreen(t, fullscreen, id, window, cx, now)
         } else {
-            build_detached_subtree(t, id, id, window, cx, now)
+            build_detached_subtree(t, id, id, window, cx, now, &ancestor_text(t, id, now))
         };
         let mut ancestor = t.node(id).map_or(0, |node| node.parent);
         while let Some(node) = t.node(ancestor) {
@@ -2872,7 +2873,10 @@ fn build_node<V: 'static>(
                             window,
                             cx,
                             |menu, window, cx| {
-                                build_detached_subtree(t, menu, root, window, cx, now)
+                                let text = ancestor_text(t, menu, now);
+                                let child =
+                                    build_detached_subtree(t, menu, root, window, cx, now, &text);
+                                (child, text)
                             },
                         ));
                     }
@@ -3755,6 +3759,7 @@ fn generates_a_box(t: &Tree, id: u32) -> bool {
     }
     match t.node(id) {
         None => false,
+        Some(n) if n.menu_popup => false,
         Some(n) => match n.kind {
             Kind::Anchor => false,
             Kind::Text => !n.text.is_empty() && !blank_collapses_away(t, id, n),
@@ -7330,6 +7335,20 @@ mod tests {
                 vec![first, later],
                 "the anchor still orders the boxes without being one"
             );
+        });
+    }
+
+    #[test]
+    fn a_menu_root_stays_out_of_the_owner_before_its_attachment_hook() {
+        with_tree(|t| {
+            let div = t.intern("div");
+            let menu = t.create_element(div);
+            let marker = t.intern("data-sk-menu-popup");
+            t.set_prop(menu, marker, Some(String::new()));
+            assert!(!popped_out(menu));
+            assert!(!generates_a_box(t, menu));
+            t.set_prop(menu, marker, None);
+            assert!(generates_a_box(t, menu));
         });
     }
 

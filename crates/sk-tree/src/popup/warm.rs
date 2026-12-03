@@ -1,4 +1,4 @@
-//! One idle menu HWND. Its owner, display and scale must still match when it is borrowed again.
+//! One idle menu window, reusable on the same owner and display.
 use super::{plat, windows, App, Body, Host, RefCell, WinKey, HOSTS};
 use std::time::Duration;
 
@@ -88,8 +88,8 @@ pub(super) fn show(mut host: Host, cx: &mut App) {
     let native = host.native.clone();
     let _ = handle.update(cx, |_, window, _| window.refresh());
     HOSTS.with_borrow_mut(|hosts| hosts.push(host));
-    // WM_SIZE and WM_PAINT take the app. Draw the new menu while hidden before revealing it.
-    cx.spawn(async move |_| {
+    // Native resize and paint callbacks take the app.
+    cx.spawn(async move |_cx| {
         let current = || {
             HOSTS.with_borrow(|hosts| {
                 hosts
@@ -100,10 +100,19 @@ pub(super) fn show(mut host: Host, cx: &mut App) {
         };
         if let Some(place) = current() {
             plat::prepare(&native, &place);
+            #[cfg(windows)]
             if let Some(latest) = current() {
                 plat::reveal(&native, &latest);
                 plat::begin_menu_hover(handle.window_id().as_u64(), &latest);
             }
+            #[cfg(target_os = "macos")]
+            _cx.update(|cx| {
+                if let Some(place) = current() {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        plat::reveal_after_present(window, cx, generation, place);
+                    });
+                }
+            });
         }
     })
     .detach();

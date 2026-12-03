@@ -58,6 +58,7 @@
   <!-- svelte-ignore a11y_interactive_supports_focus -->
   <div
     class="sk-context-menu"
+    data-sk-menu-popup=""
     role="menu"
     aria-label={label}
     {@attach panel}

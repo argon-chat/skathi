@@ -315,7 +315,7 @@ enum Part {
     Recent,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Edit {
     field: usize,
     text: String,
@@ -616,7 +616,11 @@ pub(crate) fn layer(t: &Tree, window: &mut Window, cx: &mut App) -> Option<AnyEl
             gap: ANCHOR_GAP,
             margin: SHADOW_ROOM,
             inherit_text: false,
-            build: Rc::new(move || view(&state, &recents, pal)),
+            widget: crate::popup::Widget::Picker(Rc::new(PopupView {
+                state,
+                recents,
+                pal,
+            })),
             placed: note_placed,
             dismiss: |window, cx| finish(true, window, cx),
         }
@@ -1344,7 +1348,7 @@ fn sv_at(t: [(f32, f32); 3], p: (f32, f32), s: f32) -> (f32, f32) {
     (if v > 1e-4 { (u / v).clamp(0.0, 1.0) } else { s }, v)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Palette {
     dark: bool,
     surface: Hsla,
@@ -1420,6 +1424,7 @@ fn on(fill: Hsla) -> Hsla {
     }
 }
 
+#[derive(PartialEq)]
 struct View {
     color: Hsva,
     stops: i32,
@@ -1431,6 +1436,19 @@ struct View {
     mode: Mode,
     shape: Shape,
     format: Format,
+}
+
+#[derive(PartialEq)]
+pub(super) struct PopupView {
+    state: View,
+    recents: Vec<Recent>,
+    pal: Palette,
+}
+
+impl PopupView {
+    pub(super) fn build(&self) -> AnyElement {
+        view(&self.state, &self.recents, self.pal)
+    }
 }
 
 impl View {

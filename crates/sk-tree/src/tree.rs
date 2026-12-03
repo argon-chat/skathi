@@ -206,6 +206,8 @@ pub struct Node {
     /// Vue `<style scoped>` hashes; a child component's root carries its own and its parent's.
     pub scopes: Vec<String>,
     pub listeners: Listeners,
+    /// Menu components mark their root before the framework's attachment hook opens it.
+    pub(crate) menu_popup: bool,
     pub(crate) inline_dirty: bool,
     /// Whether the element has a `style` attribute: set by any inline write, cleared only by removing it.
     pub style_present: bool,
@@ -394,6 +396,8 @@ pub struct Tree {
     /// An inline `style` has used a `cq*` unit (sticky): the cascade then tracks query containers
     /// whatever the sheet says.
     inline_container_units: bool,
+    /// Inline units still depend on the viewport after a later sheet compile resets sk-css's tracker.
+    inline_viewport_units: bool,
     /// A set because `sync_runtime_sheets` runs on every dirtying flush and a slab scan is too
     /// costly.
     style_nodes: std::collections::BTreeSet<u32>,
@@ -644,6 +648,7 @@ impl Tree {
             props: Vec::new(),
             scopes: Vec::new(),
             listeners: 0,
+            menu_popup: false,
             inline_dirty: false,
             style_present: false,
             style_raw: None,
@@ -988,10 +993,15 @@ impl Tree {
     }
 
     pub fn set_prop(&mut self, id: u32, key: u32, value: Option<String>) {
-        let reach = reach_of([(self.name(key), NameKind::Attr)]);
+        let name = self.name(key);
+        let menu_popup = name == "data-sk-menu-popup";
+        let reach = reach_of([(name, NameKind::Attr)]);
         self.prop_writes = self.prop_writes.wrapping_add(1);
         let write = self.prop_writes;
         if let Some(n) = self.node_mut(id) {
+            if menu_popup {
+                n.menu_popup = value.is_some();
+            }
             match value {
                 None => n.props.retain(|(k, _, _)| *k != key),
                 Some(v) => {
@@ -1832,6 +1842,9 @@ impl Tree {
             let parsed = if body.is_empty() {
                 None
             } else {
+                if !self.inline_viewport_units {
+                    self.inline_viewport_units = has_viewport_unit(&body);
+                }
                 let (style, reads_layout) = sk_css::container::noting_units(|| {
                     sk_css::parse_inline_style(&body, &mut diags)
                 });
@@ -2373,8 +2386,12 @@ thread_local! {
     static ENV: Cell<sk_css::Env> = Cell::new(sk_css::Env::default());
 }
 
-/// Publishes the window environment. `true` when it changed: the caller must mark the tree dirty (a
-/// resize or theme flip can toggle any `@media` rule).
+pub(crate) fn resize_preserves_styles(before: &sk_css::Env, after: &sk_css::Env) -> bool {
+    with_engine(|engine| engine.is_some_and(|e| e.resize_preserves_styles(before, after)))
+        && read_tree(|t| !t.inline_container_units && !t.inline_viewport_units)
+}
+
+/// Publishes the primary window environment and returns whether it changed.
 pub fn set_env(env: sk_css::Env) -> bool {
     set_reduce_motion(env.reduce_motion);
     let primary = crate::windows::primary();
@@ -3840,13 +3857,11 @@ mod tests {
             })
         };
         let resize = |w: f32, h: f32| {
-            if set_env(sk_css::Env {
+            crate::set_env(sk_css::Env {
                 viewport_width: w,
                 viewport_height: h,
                 ..sk_css::Env::default()
-            }) {
-                with_tree(|t| t.mark_dirty());
-            }
+            });
             restyle_all();
         };
         resize(1652.0, 633.0);
@@ -3873,6 +3888,8 @@ mod tests {
         assert_eq!(size(shell), Some((Some(1652.0), Some(633.0))));
         assert_eq!(size(child).and_then(|s| s.0), Some(826.0));
 
+        // A newly compiled sheet resets the CSS tracker, but inline styles still use the viewport.
+        set_stylesheet(".plain { opacity: 0.9 }".into());
         resize(1700.0, 800.0);
         assert_eq!(
             size(shell),
@@ -3909,13 +3926,11 @@ mod tests {
             })
         };
         let resize = |w: f32, h: f32| {
-            if set_env(sk_css::Env {
+            crate::set_env(sk_css::Env {
                 viewport_width: w,
                 viewport_height: h,
                 ..sk_css::Env::default()
-            }) {
-                with_tree(|t| t.mark_dirty());
-            }
+            });
             restyle_all();
         };
         resize(1000.0, 800.0);

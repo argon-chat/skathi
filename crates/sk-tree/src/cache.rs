@@ -174,6 +174,7 @@ pub(crate) fn gc(live: &dyn Fn(u32) -> bool) {
 struct Stats {
     nodes: u32,
     blocked: bool,
+    external_frames: bool,
 }
 
 fn node_blocks(t: &Tree, id: u32, node: &Node) -> bool {
@@ -335,6 +336,11 @@ fn stats(t: &Tree, id: u32) -> Stats {
     let mut out = Stats {
         nodes: 1,
         blocked: node_blocks(t, id, node),
+        external_frames: node.kind == Kind::Element
+            && matches!(
+                t.name(node.tag),
+                "video" | "canvas" | "iframe" | "sk-surface" | "sk-layer"
+            ),
     };
     // SVG serializes its children into one leaf; counting shape nodes would offer a cache wrapper
     // for a single native element with a large XML tree.
@@ -343,10 +349,21 @@ fn stats(t: &Tree, id: u32) -> Stats {
             let s = stats(t, c);
             out.nodes = out.nodes.saturating_add(s.nodes);
             out.blocked |= s.blocked;
+            out.external_frames |= s.external_frames;
         }
     }
     STATS.with(|m| m.borrow_mut().insert(id, (rev, out)));
     out
+}
+
+/// A decoder or surface can change its pixels without a DOM mutation.
+pub(crate) fn popup_live(t: &Tree, root: u32) -> bool {
+    stats(t, root).external_frames
+        || if active() {
+            hot(root)
+        } else {
+            crate::tree::animating()
+        }
 }
 
 /// The OUTER box a cached subtree presents to its parent: everything deciding its used size, nothing

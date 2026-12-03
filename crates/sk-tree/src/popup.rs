@@ -22,7 +22,7 @@ mod plat;
 #[cfg(windows)]
 #[path = "popup/win.rs"]
 mod plat;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[path = "popup/warm.rs"]
 mod warm;
 
@@ -46,7 +46,28 @@ pub(crate) enum Placement {
     Beside,
 }
 
-pub(crate) type Build = Rc<dyn Fn() -> AnyElement>;
+#[derive(Clone)]
+pub(crate) enum Widget {
+    Picker(Rc<crate::color_picker::PopupView>),
+    Select(Rc<crate::select::PopupView>),
+}
+
+impl Widget {
+    fn build(&self, measure: bool) -> AnyElement {
+        match self {
+            Self::Picker(v) => v.build(),
+            Self::Select(v) => v.build(measure),
+        }
+    }
+
+    fn changed(&self, previous: &Self) -> bool {
+        match (self, previous) {
+            (Self::Picker(v), Self::Picker(old)) => v != old,
+            (Self::Select(v), Self::Select(old)) => v.changed(old),
+            _ => true,
+        }
+    }
+}
 
 pub(crate) struct Popup {
     pub slot: Slot,
@@ -59,7 +80,7 @@ pub(crate) struct Popup {
     pub margin: f32,
     /// The popup window takes the anchor's font and color.
     pub inherit_text: bool,
-    pub build: Build,
+    pub widget: Widget,
     /// Told where an in-window popup went, for hit testing.
     pub placed: fn(WinKey, u32, Bounds<Pixels>),
     /// Closes it as a press outside it does, in the window that opened it.
@@ -69,7 +90,7 @@ pub(crate) struct Popup {
 impl Popup {
     pub fn into_element(self) -> AnyElement {
         if native() {
-            let child = (self.build)();
+            let child = self.widget.build(true);
             return Native { popup: self, child }.into_any_element();
         }
         gpui::deferred(Placed {
@@ -78,7 +99,7 @@ impl Popup {
             fixed: None,
             placement: Placement::Below,
             gap: self.gap,
-            child: (self.build)(),
+            child: self.widget.build(false),
             placed: self.placed,
             menu: None,
         })
@@ -336,7 +357,7 @@ impl gpui::Element for Native {
                 gap: p.gap,
                 size: (f32::from(size.width), f32::from(size.height)),
                 content: Content {
-                    body: Body::Widget(p.build.clone()),
+                    body: Body::Widget(p.widget.clone()),
                     margin: p.margin,
                     text,
                     dismiss: p.dismiss,
@@ -364,6 +385,7 @@ pub(crate) fn menu_element(
     menu: crate::context_menu::Menu,
     fixed: Option<Rect>,
     mut child: AnyElement,
+    paint: MenuPaint,
 ) -> AnyElement {
     if !native() {
         return gpui::deferred(Placed {
@@ -398,7 +420,7 @@ pub(crate) fn menu_element(
                         f32::from(size.height).max(1.),
                     ),
                     content: Content {
-                        body: Body::Menu(menu),
+                        body: Body::Menu(menu, Box::new(paint)),
                         margin: 0.,
                         text: None,
                         dismiss: |_, _| {},
@@ -498,6 +520,7 @@ fn in_owner(frame: [i32; 4], local: Rect, screen: Rect, owner_scale: f32) -> Rec
     )
 }
 
+#[derive(PartialEq)]
 struct Text {
     font: gpui::Font,
     size: Pixels,
@@ -505,10 +528,24 @@ struct Text {
 }
 
 enum Body {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Hidden,
-    Widget(Build),
-    Menu(crate::context_menu::Menu),
+    Widget(Widget),
+    Menu(crate::context_menu::Menu, Box<MenuPaint>),
+}
+
+#[derive(PartialEq)]
+pub(super) struct MenuPaint {
+    pub revision: u64,
+    pub environment: sk_css::Env,
+    pub text: (crate::render::Inherited, gpui::TextStyleRefinement),
+    pub live: bool,
+}
+
+impl MenuPaint {
+    fn changed(&self, previous: &Self) -> bool {
+        self.live || self != previous
+    }
 }
 
 struct Content {
@@ -516,6 +553,23 @@ struct Content {
     margin: f32,
     text: Option<Text>,
     dismiss: fn(&mut Window, &mut App),
+}
+
+impl Content {
+    fn changed(&self, previous: &Self) -> bool {
+        self.margin != previous.margin
+            || self.text != previous.text
+            || match (&self.body, &previous.body) {
+                (Body::Widget(v), Body::Widget(old)) => v.changed(old),
+                (Body::Menu(menu, paint), Body::Menu(old, previous)) => {
+                    paint.changed(previous)
+                        || menu.root != old.root
+                        || menu.style != old.style
+                        || menu.debug_aim != old.debug_aim
+                }
+                _ => true,
+            }
+    }
 }
 
 struct Request {
@@ -528,7 +582,7 @@ struct Request {
 }
 
 struct Host {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     generation: u64,
     slot: Slot,
     anchor: u32,
@@ -593,10 +647,10 @@ impl Render for Root {
             });
         }
         match &c.body {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Body::Hidden => root,
-            Body::Widget(build) => root.child(build()),
-            Body::Menu(menu) => {
+            Body::Widget(widget) => root.child(widget.build(false)),
+            Body::Menu(menu, _) => {
                 #[cfg(not(windows))]
                 if windows::root_of(windows::key(window)) != menu.root {
                     crate::pointer::begin_menu_hover(windows::key(window), window.mouse_position());
@@ -668,7 +722,7 @@ pub(crate) fn close(slot: Slot, anchor: u32, cx: &mut App) {
         Some(h.remove(at))
     });
     if let Some(host) = gone {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if matches!(slot, Slot::Menu(_)) {
             return warm::hide(host, cx);
         }
@@ -699,9 +753,9 @@ fn show(req: Request, window: &mut Window, cx: &mut App) {
     set_wanted(req.slot, Some(req.anchor));
     let k = windows::key(window);
     let placement = match &req.content.body {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         Body::Hidden => return,
-        Body::Menu(menu) => menu.placement,
+        Body::Menu(menu, _) => menu.placement,
         Body::Widget(_) => Placement::Below,
     };
     let (place, in_owner) = match plat::locate(
@@ -715,7 +769,7 @@ fn show(req: Request, window: &mut Window, cx: &mut App) {
         Ok(place) => place,
         Err(why) => return give_up(why, k, cx),
     };
-    if let (Body::Menu(menu), Some(bounds)) = (&req.content.body, in_owner) {
+    if let (Body::Menu(menu, _), Some(bounds)) = (&req.content.body, in_owner) {
         crate::context_menu::placed(menu.root, bounds, cx);
     }
     let owner_bounds = window.bounds();
@@ -767,17 +821,22 @@ fn apply(
             return None;
         }
         let host = &mut h[at];
+        let next = content.take()?;
+        let changed = host.anchor != anchor || next.changed(&host.content.borrow());
         host.anchor = anchor;
-        *host.content.borrow_mut() = content.take()?;
+        if changed {
+            *host.content.borrow_mut() = next;
+        }
         let from = std::mem::replace(&mut host.place, place.clone());
         Some(Ok((
             host.handle,
             host.native.clone(),
             from,
             host.content.clone(),
+            changed,
         )))
     });
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if current.is_none() && matches!(slot, Slot::Menu(_)) {
         if let Some(mut host) = warm::take(owner, &place) {
             host.slot = slot;
@@ -790,7 +849,10 @@ fn apply(
         }
     }
     let content = match current {
-        Some(Ok((handle, native, from, kept))) => {
+        Some(Ok((handle, native, from, kept, changed))) => {
+            if from == place && !changed {
+                return;
+            }
             if from == place || plat::update(&native, &from, &place, handle, cx) {
                 // Fails only while a devtools command drives it, which refreshes it after.
                 let _ = handle.update(cx, |_, window, _| window.refresh());
@@ -824,10 +886,10 @@ fn apply(
         low_power_frame_interval: None,
         display_id,
         window_background: match &content.borrow().body {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Body::Hidden => return,
             Body::Widget(_) => gpui::WindowBackgroundAppearance::Transparent,
-            Body::Menu(menu) => menu.style.backdrop,
+            Body::Menu(menu, _) => menu.style.backdrop,
         },
         ..Default::default()
     };
@@ -853,7 +915,7 @@ fn apply(
     let attached = handle
         .update(cx, |_, window, _| {
             let native = plat::attach(window, &place, matches!(slot, Slot::Menu(_)))?;
-            if let Body::Menu(menu) = &content.borrow().body {
+            if let Body::Menu(menu, _) = &content.borrow().body {
                 plat::style(window, menu.style);
             }
             Ok(native)
@@ -869,7 +931,7 @@ fn apply(
     watch_closes(cx);
     HOSTS.with(|h| {
         h.borrow_mut().push(Host {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             generation: 0,
             slot,
             anchor,
@@ -892,7 +954,7 @@ fn watch_closes(cx: &mut App) {
     }
     cx.on_window_closed(|cx, id| {
         let id = id.as_u64();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         warm::closed(id, cx);
         let mut orphan_menus = Vec::new();
         let mut orphans = Vec::new();
@@ -942,6 +1004,26 @@ fn watch_closes(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_menu_skips_owner_frames_and_paints_the_end_of_an_animation() {
+        let frame = |revision, live| MenuPaint {
+            revision,
+            live,
+            environment: sk_css::Env::default(),
+            text: Default::default(),
+        };
+        assert!(!frame(7, false).changed(&frame(7, false)));
+        assert!(frame(8, false).changed(&frame(7, false)));
+        assert!(frame(7, true).changed(&frame(7, true)));
+        assert!(frame(7, false).changed(&frame(7, true)));
+        let mut inherited = frame(7, false);
+        inherited.text.1.color = Some(gpui::black());
+        assert!(inherited.changed(&frame(7, false)));
+        let mut theme = frame(7, false);
+        theme.environment.dark = !theme.environment.dark;
+        assert!(theme.changed(&frame(7, false)));
+    }
 
     fn place(rect: Rect, gap: f32, size: (f32, f32), area: Rect) -> (f32, f32) {
         place_at(Placement::Below, rect, gap, size, area)

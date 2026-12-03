@@ -45,6 +45,7 @@ export const SkContextMenu = /*@__PURE__*/ defineComponent({
             "div",
             mergeProps(attrs, {
               class: "sk-context-menu",
+              "data-sk-menu-popup": "",
               role: "menu",
               ref: attach,
               onMousedown: preventFocus,
@@ -124,6 +125,7 @@ export const SkSubmenu = /*@__PURE__*/ defineComponent({
             "div",
             {
               class: "sk-context-menu",
+              "data-sk-menu-popup": "",
               role: "menu",
               "aria-label": props.label,
               ref: attach,
