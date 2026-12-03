@@ -163,6 +163,11 @@ pub fn noting_viewport_fallback<R>(f: impl FnOnce() -> R) -> (R, bool) {
     (out, seen)
 }
 
+/// Whether a cascade inside the innermost [`noting_viewport_fallback`] has read the viewport so far.
+pub(crate) fn viewport_fallback_read() -> bool {
+    VIEWPORT_FALLBACK.with(Cell::get)
+}
+
 pub fn noting_units<R>(f: impl FnOnce() -> R) -> (R, bool) {
     let before = UNITS_SEEN.with(|c| c.replace(false));
     let out = f();

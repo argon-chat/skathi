@@ -687,4 +687,43 @@ mod tests {
         crate::flush_changes();
         assert_eq!(style(leaf).1, Some(650.0));
     }
+
+    /// Two `.leaf` siblings with no container, whose `cq*` unit reaches them through `var()`.
+    fn leaves_sized_through_var(sheet: &str) {
+        set_stylesheet(sheet.into());
+        let leaves = with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let p = t.create_element(div);
+            t.set_class(p, "p");
+            t.insert(p, root, 0);
+            [0, 1].map(|_| {
+                let leaf = t.create_element(div);
+                t.set_class(leaf, "leaf");
+                t.insert(leaf, p, 0);
+                leaf
+            })
+        });
+        resize(800.0);
+        crate::flush_changes();
+        assert_eq!(leaves.map(|l| style(l).1), [Some(400.0); 2], "{sheet}");
+        assert!(resize(1000.0), "{sheet}");
+        crate::flush_changes();
+        assert_eq!(leaves.map(|l| style(l).1), [Some(500.0); 2], "{sheet}");
+    }
+
+    #[test]
+    fn an_inherited_container_unit_follows_the_window_in_every_sibling() {
+        leaves_sized_through_var(".p { --w: 50cqw } .leaf { width: var(--w) }");
+    }
+
+    #[test]
+    fn a_root_container_unit_follows_the_window_in_every_sibling() {
+        leaves_sized_through_var(":root { --w: 50cqw } .leaf { width: var(--w) }");
+    }
+
+    #[test]
+    fn a_container_unit_in_calc_over_a_variable_follows_the_window_in_every_sibling() {
+        leaves_sized_through_var(".leaf { --k: 10; width: calc(var(--k) * 5cqw) }");
+    }
 }

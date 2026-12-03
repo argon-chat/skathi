@@ -3422,7 +3422,11 @@ impl Engine {
                 parent_font,
             )));
         }
-        if let Some(key) = share_key.filter(|_| !states.percentage_sizing && !live_fold) {
+        // A `cq*` unit can arrive through `var()`, past the `r.cq` refusal of the key: a style that
+        // read the viewport for want of a container must cascade per element, so each is noted.
+        if let Some(key) = share_key.filter(|_| {
+            !states.percentage_sizing && !live_fold && !container::viewport_fallback_read()
+        }) {
             share::insert(key, &states);
         }
         states
