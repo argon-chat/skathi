@@ -253,7 +253,14 @@ for (const [framework, entry] of [
       await app.press("ArrowRight");
       const nested = (await popups(app, 2)).find((p) => p.id !== popup!.id)!;
       expect(nested.owner).toBe(popup!.id);
-      await app.send("mouse", { window: nested.id, x: 45, y: 16, kind: "click", button: 0 });
+      const item = await app.locator('[role="menu"][aria-label="Copy"] [role="menuitem"]').first().boundingBox();
+      await app.send("mouse", {
+        window: nested.id,
+        x: item.x + item.w / 2,
+        y: item.y + item.h / 2,
+        kind: "click",
+        button: 0,
+      });
       await popups(app, 0);
       expect(await app.eval('document.querySelector("output").textContent')).toBe("Copied Draft.txt");
     }, 30_000);
