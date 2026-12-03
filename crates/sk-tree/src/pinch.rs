@@ -15,6 +15,12 @@ fn scale_step(delta: f32) -> Option<(f64, f64)> {
     Some((1.0 + delta, -100.0 * delta.ln_1p()))
 }
 
+/// The `c` of a pinch's Ctrl+wheel: on macOS it reports `false` (WebKit's own value for a pinch's
+/// wheel was not measured); elsewhere the flag is absent, as in Chromium.
+fn pinch_wheel_inverted() -> f64 {
+    render::wheel_inverted_code(cfg!(target_os = "macos").then_some(false))
+}
+
 pub(crate) fn handle(event: &PinchEvent, window: &mut Window, cx: &mut App) {
     let hit = pointer::target_at(window, event.position);
     let ending = matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled);
@@ -48,7 +54,7 @@ pub(crate) fn handle(event: &PinchEvent, window: &mut Window, cx: &mut App) {
     let mods = render::mods_bits(&event.modifiers);
     let point = (f64::from(event.position.x), f64::from(event.position.y));
     let proceed = render::js_wave_app(window, cx, || {
-        let send = |target, kind, a, b, d| {
+        let send = |target, kind, a, b, c, d| {
             crate::pointer_at_next_dispatch(point.0, point.1);
             crate::dispatch_event(
                 target,
@@ -56,6 +62,7 @@ pub(crate) fn handle(event: &PinchEvent, window: &mut Window, cx: &mut App) {
                 &EventPayload {
                     a,
                     b,
+                    c,
                     d,
                     ..Default::default()
                 },
@@ -63,7 +70,7 @@ pub(crate) fn handle(event: &PinchEvent, window: &mut Window, cx: &mut App) {
         };
         let mut proceed = true;
         if started {
-            proceed &= send(gesture.target, tree::EV_GESTURESTART, 1.0, 0.0, mods);
+            proceed &= send(gesture.target, tree::EV_GESTURESTART, 1.0, 0.0, 0.0, mods);
         }
         if ending || wheel.is_some() {
             let kind = if ending {
@@ -71,14 +78,21 @@ pub(crate) fn handle(event: &PinchEvent, window: &mut Window, cx: &mut App) {
             } else {
                 tree::EV_GESTURECHANGE
             };
-            proceed &= send(gesture.target, kind, gesture.scale, 0.0, mods);
+            proceed &= send(gesture.target, kind, gesture.scale, 0.0, 0.0, mods);
         }
         if let Some(dy) = wheel.filter(|_| proceed) {
             let wheel_mods = gpui::Modifiers {
                 control: true,
                 ..event.modifiers
             };
-            proceed = send(hit, tree::EV_WHEEL, 0.0, dy, render::mods_bits(&wheel_mods));
+            proceed = send(
+                hit,
+                tree::EV_WHEEL,
+                0.0,
+                dy,
+                pinch_wheel_inverted(),
+                render::mods_bits(&wheel_mods),
+            );
         }
         proceed
     });
@@ -91,6 +105,12 @@ pub(crate) fn handle(event: &PinchEvent, window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pinch_wheel_reports_not_inverted_on_macos_and_nothing_elsewhere() {
+        let expected = if cfg!(target_os = "macos") { 1.0 } else { 0.0 };
+        assert_eq!(pinch_wheel_inverted(), expected);
+    }
 
     #[test]
     fn reciprocal_scales_produce_opposite_deltas() {

@@ -355,7 +355,7 @@ pub struct Scrollbar {
     axes: (bool, bool),
     style: ScrollbarStyle,
     overscroll: Overscroll,
-    on_wheel: Option<Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App) -> bool>>,
+    on_wheel: Option<Rc<dyn Fn(Point<Pixels>, Option<bool>, &mut Window, &mut App) -> bool>>,
     on_scrolled: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     on_gesture: Option<Rc<dyn Fn(Gesture)>>,
 }
@@ -379,10 +379,11 @@ impl Scrollbar {
         self
     }
 
-    /// Dispatches the DOM `wheel` event for a gesture this element takes over; `true` is `preventDefault()`.
+    /// Dispatches the DOM `wheel` event for a gesture this element takes over, with its DOM deltas and
+    /// [`ScrollEvent::direction_inverted_from_device`]; `true` is `preventDefault()`.
     pub fn on_wheel(
         mut self,
-        f: impl Fn(Point<Pixels>, &mut Window, &mut App) -> bool + 'static,
+        f: impl Fn(Point<Pixels>, Option<bool>, &mut Window, &mut App) -> bool + 'static,
     ) -> Self {
         self.on_wheel = Some(Rc::new(f));
         self
@@ -785,7 +786,14 @@ impl Element for Scrollbar {
                 // DOM `wheel` first: it is cancelable and fires before scrolling.
                 let prevented = on_wheel
                     .as_ref()
-                    .map(|f| f(dom_delta(event.delta.vn_event_pixels()), window, cx))
+                    .map(|f| {
+                        f(
+                            dom_delta(event.delta.vn_event_pixels()),
+                            event.direction_inverted_from_device,
+                            window,
+                            cx,
+                        )
+                    })
                     .unwrap_or(false);
 
                 let mut moved = false;
