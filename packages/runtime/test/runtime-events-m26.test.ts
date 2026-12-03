@@ -463,6 +463,59 @@ describe("passive listeners (a cancelled wheel scrolls nothing)", () => {
   });
 });
 
+describe("wheel webkitDirectionInvertedFromDevice (c: 0 none, 1 false, 2 true)", () => {
+  class FakeWheelEvent extends FakeMouseEvent {
+    deltaX: number;
+    deltaY: number;
+    constructor(type: string, init: Record<string, unknown> = {}) {
+      super(type, init);
+      this.deltaX = (init.deltaX as number) ?? 0;
+      this.deltaY = (init.deltaY as number) ?? 0;
+    }
+  }
+  type Wheel = Ev & { deltaY: number; webkitDirectionInvertedFromDevice?: boolean };
+
+  // The runtime reads `WheelEvent` off the real global, as it would off the engine's.
+  const read = (Wheel: unknown, c: number) => {
+    const real = Object.getOwnPropertyDescriptor(globalThis, "WheelEvent");
+    if (Wheel) Object.defineProperty(globalThis, "WheelEvent", { value: Wheel, configurable: true });
+    else delete (globalThis as { WheelEvent?: unknown }).WheelEvent;
+    try {
+      return fireWheel(c);
+    } finally {
+      if (real) Object.defineProperty(globalThis, "WheelEvent", real);
+      else delete (globalThis as { WheelEvent?: unknown }).WheelEvent;
+    }
+  };
+  const fireWheel = (c: number) => {
+    const rt = createRuntime({ MouseEvent: FakeMouseEvent });
+    const { inner } = tree(rt);
+    const seen: { has: boolean; value: unknown; deltaY: number; wheel: boolean }[] = [];
+    inner.addEventListener("wheel", (e) => {
+      const w = e as Wheel;
+      seen.push({
+        has: "webkitDirectionInvertedFromDevice" in w,
+        value: w.webkitDirectionInvertedFromDevice,
+        deltaY: w.deltaY,
+        wheel: w instanceof FakeWheelEvent,
+      });
+    });
+    fire(rt, inner, "wheel", 0, 40, c);
+    return seen;
+  };
+
+  test("a WheelEvent carries the platform's flag, and lacks the property when none was reported", () => {
+    expect(read(FakeWheelEvent, 2)).toEqual([{ has: true, value: true, deltaY: 40, wheel: true }]);
+    expect(read(FakeWheelEvent, 1)).toEqual([{ has: true, value: false, deltaY: 40, wheel: true }]);
+    expect(read(FakeWheelEvent, 0)).toEqual([{ has: false, value: undefined, deltaY: 40, wheel: true }]);
+  });
+
+  test("the fallback event without a WheelEvent class does the same", () => {
+    expect(read(undefined, 2)).toEqual([{ has: true, value: true, deltaY: 40, wheel: false }]);
+    expect(read(undefined, 0)).toEqual([{ has: false, value: undefined, deltaY: 40, wheel: false }]);
+  });
+});
+
 describe("pointercancel", () => {
   test("its own code; a PointerEvent that bubbles to the window and cannot be cancelled", () => {
     const rt = createRuntime({ MouseEvent: FakeMouseEvent });

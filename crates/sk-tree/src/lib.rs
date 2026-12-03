@@ -128,7 +128,8 @@ pub fn take_proxy_redraws() -> Vec<WinKey> {
 }
 
 /// The numeric payload a native input event carries into JS. Mouse: a=x b=y c=button, d=modifier
-/// bits | click count << 4. Wheel: a=deltaX b=deltaY. Input: `key` = the new value. Scroll:
+/// bits | click count << 4. Wheel: a=deltaX b=deltaY c=`webkitDirectionInvertedFromDevice` (0 none,
+/// 1 false, 2 true). Input: `key` = the new value. Scroll:
 /// a=scrollLeft b=scrollTop. Modifier bits: 1 ctrl, 2 shift, 4 alt, 8 meta.
 #[derive(Default)]
 pub struct EventPayload<'a> {

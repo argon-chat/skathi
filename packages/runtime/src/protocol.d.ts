@@ -117,7 +117,7 @@ type SkDispatcher = (
  * | pointercancel             | clientX      | clientY     | -1          | —          | —               |
  * | `<img>` load              | naturalWidth | naturalHeight | —         | —          | the src         |
  * | `<img>` error             | —            | —           | —           | —          | the src         |
- * | wheel                     | deltaX       | deltaY      | —           | mods       | —               |
+ * | wheel                     | deltaX       | deltaY      | inverted    | mods       | —               |
  * | keydown/keyup             | location     | repeat (1/0) | —          | mods       | `key` (`data` is the physical `code`) |
  * | input                     | —            | —           | —           | —          | the new value   |
  * | scroll                    | scrollLeft   | scrollTop   | —           | —          | —               |
@@ -134,6 +134,8 @@ type SkDispatcher = (
  * | transitionend             | elapsedTime  | —           | —           | —          | property name   |
  * | animation{start,end,cancel} | elapsedTime | —          | —           | —          | @keyframes name |
  * | copy / cut / paste        | —            | —           | —           | —          | —  (`data` is the DataTransfer) |
+ *
+ * A wheel's `inverted` is `webkitDirectionInvertedFromDevice`: 0 absent, 1 false, 2 true.
  *
  * `mods` is a bitfield: 1 ctrl, 2 shift, 4 alt, 8 meta. `mousedown` / `mouseup` /
  * `click` carry the click count (`MouseEvent.detail`) above it. A keyboard `click`
