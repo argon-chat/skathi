@@ -73,6 +73,8 @@ export interface NativeImage {
   imageSha256: string;
   sourceBundleSha256: string;
   nativeInputSha256: string;
+  /** Lines of native-input.js before app.prod.js: the engine names an image frame by its line there. */
+  sourceLineOffset?: number;
   irSha256: string;
   diagnostics: string;
   /** What sk-aot found the image to use; null from an sk-aot that does not record it. */
@@ -136,6 +138,7 @@ export async function compileNative(options: CompileOptions): Promise<NativeImag
     imageSha256: sha256(bytes),
     sourceBundleSha256: sha256(source),
     nativeInputSha256: sha256(wrapped.code),
+    sourceLineOffset: wrapped.sections.find((s) => s.file === "app.prod.js")?.lineOffset ?? 0,
     irSha256: sha256(readFileSync(ir)),
     diagnostics: compiled.stdout.trim(),
     uses: strict && recorded && openUses ? strict.closedUses(recorded, openUses, wrapped) : recorded,
@@ -223,6 +226,7 @@ export function nativeManifest(
     sourceBundleSha256: native.sourceBundleSha256,
     preludeSha256: options.preludeSha256,
     nativeInputSha256: native.nativeInputSha256,
+    ...(native.sourceLineOffset === undefined ? {} : { sourceLineOffset: native.sourceLineOffset }),
     irSha256: native.irSha256,
     sourceStage: "production-javascript",
   };

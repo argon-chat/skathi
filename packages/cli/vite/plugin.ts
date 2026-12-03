@@ -426,12 +426,17 @@ function nativeSveltePlugin(options: NativeVitePluginOptions, configured?: Plugi
         dev: false,
         native: options.nativeSvelte ?? false,
         filename: relative(options.appRoot, id).split(sep).join("/"),
+        sourceMap: !!this.environment.config.build.sourcemap,
       });
       for (const message of output.warnings) this.warn(message);
-      if (!output.css) return { code: output.js, moduleType: "js" };
+      if (!output.css) return { code: output.js, ...(output.map && { map: output.map }), moduleType: "js" };
       const styleId = id + SVELTE_CSS;
       sheets.set(styleId, output.css);
-      return { code: `import ${JSON.stringify(styleId)};\n${output.js}`, moduleType: "js" };
+      return {
+        code: `import ${JSON.stringify(styleId)};\n${output.js}`,
+        ...(output.map && { map: { ...output.map, mappings: ";" + output.map.mappings } }),
+        moduleType: "js",
+      };
     },
   };
 }

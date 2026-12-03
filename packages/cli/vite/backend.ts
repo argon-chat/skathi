@@ -17,6 +17,7 @@ import {
   needsTailwindPass,
   tailwindProblem,
 } from "../tailwind";
+import { composeBundleMap, withDebugId, type Edit } from "../sourcemap";
 import { htmlPreludeModule, liftIndexHtml, readPackageJson, type CssPiece } from "../vitecompat";
 import { nativeVitePlugins, sourceFile, type HostStdModules } from "./plugin";
 
@@ -31,10 +32,13 @@ export interface NativeViteBuildOptions {
   windowJson: string;
   minify: boolean;
   graphOut?: string | undefined;
+  /** Also write the script's source map here. */
+  sourceMapOut?: string | undefined;
   aotInputs?: AotInputs | undefined;
   /** `skathi:*` names beyond Skathi's own that the host serves; "any" when it may serve any. */
   hostStdModules?: HostStdModules | undefined;
-  finishScript: (code: string) => string;
+  /** `steps`, when given, receives the edit lists the rewrite applied, in order. */
+  finishScript: (code: string, steps?: Edit[][]) => string;
   signingGuard?: SigningSourceGuard | undefined;
   finishAot?: (code: string, defines: Record<string, string>) => void;
 }
@@ -85,7 +89,7 @@ function nativeBuildOptions(
     cssCodeSplit: false,
     cssMinify: false,
     minify: options.minify ? (user.minify ?? true) : false,
-    sourcemap: options.graphOut ? "hidden" : false,
+    sourcemap: options.graphOut || options.sourceMapOut ? "hidden" : false,
     rolldownOptions: {
       ...bundler,
       platform: "browser",
@@ -323,9 +327,25 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
     atomicWrite(options.graphOut, JSON.stringify(graph) + "\n");
     return;
   }
-  const code = options.finishScript(
-    (css ? `(globalThis.__SK_CSS__ ??= []).push(${JSON.stringify(css)});\n` : "") + chunk.code,
-  );
+  const head = css ? `(globalThis.__SK_CSS__ ??= []).push(${JSON.stringify(css)});\n` : "";
+  const steps: Edit[][] | undefined = options.sourceMapOut ? [] : undefined;
+  const code = options.finishScript(head + chunk.code, steps);
+  if (options.sourceMapOut && steps) {
+    if (!chunk.map) throw new Error("Vite wrote no source map for the application script");
+    const mapDir = dirname(options.sourceMapOut);
+    const map = composeBundleMap({
+      map: { ...chunk.map, version: 3 },
+      code: chunk.code,
+      prefix: head.length,
+      steps,
+      output: code,
+      file: basename(outFile),
+      sourcePath: (id) => sourceFile(resolve(outDir, dirname(chunk.fileName), id)) ?? null,
+      sourceName: (path) => normalizePath(relative(mapDir, path)),
+      readSource: (path) => (existsSync(path) ? readFileSync(path, "utf8").replace(/^\uFEFF/, "") : null),
+    });
+    atomicWrite(options.sourceMapOut, JSON.stringify(withDebugId(map, code)));
+  }
   const packed = new Map<string, string>();
   if (publicDir) {
     const root = dirname(publicDir);

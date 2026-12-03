@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync
 import type { SFCTemplateBlock } from "vue/compiler-sfc";
 import { VUE_RANGE, sfcCompiler } from "./runtime-path";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "path";
+import type { Edit } from "./sourcemap";
 
 const J = (v: unknown) => JSON.stringify(v);
 const posix = (p: string) => p.split(sep).join("/");
@@ -985,15 +986,19 @@ const BUN_EXPORT_SIGNATURE =
   /get\s*:\s*([\w$]+)\[([\w$]+)\]\s*,\s*enumerable\s*:\s*(?:!0|true)\s*,\s*configurable\s*:\s*(?:!0|true)\s*,\s*set\s*:\s*[\w$]+\.bind\(\s*\1\s*,\s*\2\s*\)/;
 
 /** Makes every namespace object a bundle builds look like a module namespace. Throws on an unrecognised `__export` helper shape, so a Bun upgrade fails the build. */
-export function tagModuleNamespaces(bundle: string): { code: string; count: number } {
+export function tagModuleNamespaces(bundle: string, edits?: Edit[]): { code: string; count: number } {
   let count = 0;
-  const code = bundle.replace(BUN_EXPORT_HELPER, (_m, head: string, target: string, _all: string, loop: string) => {
-    count++;
-    return (
-      `${head}Object.setPrototypeOf(${target},null),` +
-      `Object.defineProperty(${target},Symbol.toStringTag,{value:"Module"});${loop}`
-    );
-  });
+  const code = bundle.replace(
+    BUN_EXPORT_HELPER,
+    (_m, head: string, target: string, _all: string, loop: string, _key: string, offset: number) => {
+      count++;
+      const tag =
+        `Object.setPrototypeOf(${target},null),` +
+        `Object.defineProperty(${target},Symbol.toStringTag,{value:"Module"});`;
+      edits?.push({ start: offset + head.length, end: offset + head.length, text: tag });
+      return head + tag + loop;
+    },
+  );
   if (count === 0 && BUN_EXPORT_SIGNATURE.test(bundle)) {
     throw new Error(
       "the bundle's __export helper is not in the shape vitecompat.ts tagModuleNamespaces knows: " +

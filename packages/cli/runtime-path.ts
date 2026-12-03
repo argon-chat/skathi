@@ -39,6 +39,7 @@ export const STD_MODULES: readonly string[] = [
   "app",
   "binary",
   "collections",
+  "diagnostics",
   "encoding",
   "ffi",
   "fs",

@@ -2,6 +2,7 @@
 // Usage: bun prod.ts [app-entry.js] [out-file] [--config <path>] [--app-root <path>] [--define=KEY=VALUE ...]
 //        [--graph <path>]: write the bundle's module graph as JSON (for `sk check`) instead of the bundle
 //        [--std-modules=<name,...>]: the `skathi:*` modules the target host serves; another one is an advisory
+//        [--source-map <path>]: also write the bundle's source map there, back to the .vue/.svelte/.ts sources
 //
 //   dist/app.prod.js   IIFE: runtime + every app module + every SFC <style>, minified, __DEV__ = false.
 //                      `sk build` (cli/build-app.ts) packs it into the SKPK payload.
@@ -17,7 +18,7 @@
 
 import { browserImportEntry, checkAppModules } from "./esm";
 import { createRequire } from "module";
-import { resolve, dirname, join, relative, sep } from "path";
+import { basename, resolve, dirname, join, relative, sep } from "path";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
 
 import { asciiOnly, checkAscii, nonAsciiCount } from "./ascii";
@@ -26,6 +27,15 @@ import { AotInputs, aotEngineIdentity } from "./aot-inputs";
 import { opaqueGlobals } from "./aot/transform";
 import type { BuildStyles, ModuleGraph } from "./check/graph";
 import { pruneVendorPrefixes } from "./css-prefixes";
+import {
+  alignment,
+  composeBundleMap,
+  mapperOf,
+  withDebugId,
+  type Edit,
+  type Mapper,
+  type RawSourceMap,
+} from "./sourcemap";
 import { SVELTE_SOURCE, compileSvelte, SvelteRendererError } from "./svelte";
 import { nativeSvelteRenderer, viteConfigFile } from "./cli/config";
 import { signingSourceGuard } from "./cli/signing-files";
@@ -76,6 +86,7 @@ let configOverride: string | undefined;
 let appRootOverride: string | undefined;
 let aotInputsDir: string | undefined;
 let graphOut: string | undefined;
+let sourceMapOut: string | undefined;
 /** The `skathi:*` names the target host serves (its `--sk-host-info` "stdModules"); null when no host was asked. */
 let hostStdModules: Set<string> | null = null;
 let minify = true;
@@ -88,12 +99,19 @@ for (let i = 0; i < argv.length; i++) {
   else if (arg.startsWith("--std-modules="))
     hostStdModules = new Set(arg.slice("--std-modules=".length).split(",").filter(Boolean));
   else if (arg.startsWith("--exclude-signing-file=")) signingFiles.push(resolve(arg.slice(arg.indexOf("=") + 1)));
-  else if (flag === "--config" || flag === "--app-root" || flag === "--aot-inputs" || flag === "--graph") {
+  else if (
+    flag === "--config" ||
+    flag === "--app-root" ||
+    flag === "--aot-inputs" ||
+    flag === "--graph" ||
+    flag === "--source-map"
+  ) {
     const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : argv[++i];
     if (!value?.trim() || value.startsWith("--")) throw new Error(`${flag} needs a path`);
     if (flag === "--config") configOverride = resolve(value);
     else if (flag === "--aot-inputs") aotInputsDir = resolve(value);
     else if (flag === "--graph") graphOut = resolve(value);
+    else if (flag === "--source-map") sourceMapOut = resolve(value);
     else appRootOverride = resolve(value);
   } else if (!arg.startsWith("--")) positional.push(arg);
 }
@@ -345,6 +363,7 @@ async function compileVue(absPath: string, source: string): Promise<{ contents: 
   const isTS = /^tsx?$/.test(descriptor.scriptSetup?.lang ?? descriptor.script?.lang ?? "");
 
   const chunks: string[] = [];
+  let sfcMap: { map: RawSourceMap; line: number } | undefined;
 
   if (descriptor.scriptSetup || descriptor.script) {
     const compiled = compileScript(descriptor, {
@@ -364,12 +383,14 @@ async function compileVue(absPath: string, source: string): Promise<{ contents: 
       },
     });
     chunks.push(compiled.content);
+    if (compiled.map) sfcMap = { map: { ...compiled.map, version: 3 }, line: 0 };
   } else {
     chunks.push("const _sfc_main = {};");
     if (descriptor.template) {
       const t = compileTemplate({
         source: descriptor.template.content,
         filename: absPath,
+        ...(sourceMapOut && descriptor.template.map && { inMap: descriptor.template.map }),
         id: shortId,
         isProd: true,
         scoped: hasScoped,
@@ -385,6 +406,7 @@ async function compileVue(absPath: string, source: string): Promise<{ contents: 
       if (t.errors.length) {
         throw new Error(`${id} <template>: ${t.errors.map(String).join("; ")}`);
       }
+      if (t.map) sfcMap = { map: { ...t.map, version: 3 }, line: chunks.join("\n").split("\n").length };
       chunks.push(t.code);
       chunks.push("_sfc_main.render = render;");
     }
@@ -396,12 +418,21 @@ async function compileVue(absPath: string, source: string): Promise<{ contents: 
 
   // hoistStatic tripwire: createStaticVNode needs insertStaticContent, which the host lacks.
   // Checked on the SFC, not the bundle, which holds runtime-core's own definition of it.
-  let code = chunks.join("\n");
-  if (/\bcreateStaticVNode\b/.test(code)) {
+  const joined = chunks.join("\n");
+  if (/\bcreateStaticVNode\b/.test(joined)) {
     throw new Error(`${id}: emitted createStaticVNode — hoistStatic leaked back on (F7)`);
   }
-  code = templateJsonUrls(code);
+  let code = templateJsonUrls(joined);
   code = transformSource(code, absPath, SHAPES) ?? code;
+  if (sourceMapOut && sfcMap) {
+    const back = alignment(joined, code);
+    const sfc = mapperOf(sfcMap.map, () => resolve(absPath));
+    const line = sfcMap.line;
+    MODULE_MAPS.set(resolve(absPath), (l, c) => {
+      const at = back(l, c);
+      return at && sfc(at.line - line, at.column);
+    });
+  }
 
   STYLED_COMPONENTS.add(absPath);
   const cssChunks: string[] = [];
@@ -499,15 +530,24 @@ const AOT_INPUTS = aotInputsDir
 
 /** `--graph`: every .js/.ts/.vue/.svelte file the build loaded, by absolute path. */
 const GRAPH_LOADED = new Set<string>();
+/** `--source-map`: how each module a plugin rewrote maps back to its file, by absolute path. */
+const MODULE_MAPS = new Map<string, Mapper>();
 const RENDERER_ERRORS: ModuleGraph["errors"] = [];
 const SHAPE_NOTES = new Map<string, number>();
 const SHAPES = {
   inlined: checkSource,
   sourceLoaded:
-    AOT_INPUTS || graphOut
+    AOT_INPUTS || graphOut || sourceMapOut
       ? (file: string, source: string, transformed: string) => {
           GRAPH_LOADED.add(file);
           AOT_INPUTS?.source(file, source, transformed);
+          if (sourceMapOut && transformed !== source) {
+            const back = alignment(source, transformed);
+            MODULE_MAPS.set(resolve(file), (line, column) => {
+              const at = back(line, column);
+              return at && { source: resolve(file), ...at };
+            });
+          }
         }
       : undefined,
   docRoot: SK_CONFIG_DIR,
@@ -613,17 +653,18 @@ const vuePlugin = {
     });
     build.onLoad({ filter: /\.vue$/ }, async (args: Bun.OnLoadArgs) => {
       const source = await Bun.file(args.path).text();
-      if (graphOut) GRAPH_LOADED.add(args.path);
+      if (graphOut || sourceMapOut) GRAPH_LOADED.add(args.path);
       return compileVue(args.path, source);
     });
     build.onLoad({ filter: SVELTE_SOURCE }, async (args: Bun.OnLoadArgs) => {
       const id = toId(args.path);
-      if (graphOut) GRAPH_LOADED.add(args.path);
+      if (graphOut || sourceMapOut) GRAPH_LOADED.add(args.path);
       const source = await Bun.file(args.path).text();
       const out = await compileSvelte(APP_ROOT, args.path, source, {
         dev: false,
         filename: id,
         native: NATIVE_SVELTE,
+        ...(sourceMapOut && { sourceMap: true }),
       }).catch((e: unknown) => {
         if (!graphOut || !(e instanceof SvelteRendererError)) throw e;
         RENDERER_ERRORS.push({
@@ -641,7 +682,16 @@ const vuePlugin = {
       for (const w of out.warnings) advise(w);
       STYLED_COMPONENTS.add(args.path);
       if (out.css) cssById.set(id, await viteCss(out.css, args.path, `${id} <style>`));
-      return { contents: transformSource(out.js, args.path, SHAPES) ?? out.js, loader: "js" as const };
+      const contents = transformSource(out.js, args.path, SHAPES) ?? out.js;
+      if (out.map) {
+        const back = alignment(out.js, contents);
+        const svelte = mapperOf(out.map, () => resolve(args.path));
+        MODULE_MAPS.set(resolve(args.path), (line, column) => {
+          const at = back(line, column);
+          return at && svelte(at.line, at.column);
+        });
+      }
+      return { contents, loader: "js" as const };
     });
   },
 };
@@ -673,11 +723,14 @@ const entryPlugin = {
 /**
  * JavaScriptCore uses UTF-16 for the whole source if even one character needs it.
  */
-function asciiBundle(code: string): string {
+function asciiBundle(code: string, steps?: Edit[][]): string {
   const before = nonAsciiCount(code);
   if (!before || process.env.SK_BUNDLE_UTF8 === "1") return code;
-  const prepared = preserveLiteralText(code);
-  const r = asciiOnly(prepared);
+  const literals: Edit[] | undefined = steps && [];
+  const escapes: Edit[] | undefined = steps && [];
+  const prepared = preserveLiteralText(code, literals);
+  const r = asciiOnly(prepared, escapes);
+  if (literals && escapes) steps?.push(literals, escapes);
   const problem =
     r.failed ?? (nonAsciiCount(r.code) ? "some characters could not be escaped" : checkAscii(prepared, r.code));
   if (problem) {
@@ -686,6 +739,47 @@ function asciiBundle(code: string): string {
     );
   }
   return r.code;
+}
+
+/**
+ * Metafile keys and sourcemap sources are relative, to a base that varies between runs ("node_modules/…",
+ * "../../C:/…"): the absolute paths among `loaded` that a key can name.
+ */
+function loadedPathsOf(loaded: Iterable<string>): (key: string) => { key: string; path: string }[] {
+  const byName = new Map<string, { key: string; path: string }[]>();
+  for (const path of loaded) {
+    const key = resolve(path).split(sep).join("/").toLowerCase();
+    const name = key.slice(key.lastIndexOf("/") + 1);
+    byName.set(name, [...(byName.get(name) ?? []), { key, path: resolve(path) }]);
+  }
+  return (key) => {
+    const tail = `/${key.replace(/^(?:\.\.\/)+/, "").replace(/^[A-Za-z]:\//, "")}`.toLowerCase();
+    return (byName.get(tail.slice(tail.lastIndexOf("/") + 1)) ?? []).filter((l) => l.key.endsWith(tail));
+  };
+}
+
+/** The bundle's source map, through every rewrite after Bun, with the debug ID of the script it describes. */
+function writeBundleMap(o: { map: RawSourceMap; code: string; prefix: number; steps: Edit[][]; output: string }) {
+  const out = sourceMapOut!;
+  const loadedPaths = loadedPathsOf(GRAPH_LOADED);
+  const sourcePath = (key: string): string | null => {
+    const [loaded, ...others] = loadedPaths(key);
+    if (loaded && !others.length) return loaded.path;
+    const stripped = key.replace(/^(?:\.\.\/)+(?=[A-Za-z]:\/)/, "");
+    if (/^[A-Za-z]:\//.test(stripped)) return resolve(stripped);
+    const near = resolve(key);
+    return existsSync(near) ? near : null;
+  };
+  const map = composeBundleMap({
+    ...o,
+    file: basename(OUT_FILE),
+    sourcePath,
+    modules: MODULE_MAPS,
+    sourceName: (path) => relative(dirname(out), path).split(sep).join("/"),
+    readSource: (path) => (existsSync(path) ? readFileSync(path, "utf8").replace(/^\uFEFF/, "") : null),
+  });
+  mkdirSync(dirname(out), { recursive: true });
+  writeAtomic(out, JSON.stringify(withDebugId(map, o.output)));
 }
 
 async function writeGraph(out: string) {
@@ -701,18 +795,7 @@ async function writeGraph(out: string) {
     metafile: true,
     throw: false,
   });
-  // Metafile keys and sourcemap sources are relative, to a base that varies between runs
-  // ("node_modules/…", "../../C:/…"): match them against the absolute paths the plugins loaded.
-  const byName = new Map<string, { key: string; path: string }[]>();
-  for (const path of GRAPH_LOADED) {
-    const key = resolve(path).split(sep).join("/").toLowerCase();
-    const name = key.slice(key.lastIndexOf("/") + 1);
-    byName.set(name, [...(byName.get(name) ?? []), { key, path: resolve(path) }]);
-  }
-  const loadedPaths = (key: string) => {
-    const tail = `/${key.replace(/^(?:\.\.\/)+/, "").replace(/^[A-Za-z]:\//, "")}`.toLowerCase();
-    return (byName.get(tail.slice(tail.lastIndexOf("/") + 1)) ?? []).filter((l) => l.key.endsWith(tail));
-  };
+  const loadedPaths = loadedPathsOf(GRAPH_LOADED);
   const modules = new Set<string>();
   for (const output of Object.values(result.metafile?.outputs ?? {})) {
     for (const [key, input] of Object.entries(output.inputs)) {
@@ -784,7 +867,7 @@ async function build() {
     plugins: [...sourceGuard, numericPlugin, viteShapesPlugin(SHAPES), vuePlugin, entryPlugin],
     conditions: PROD_CONDITIONS,
     minify: minify ? { whitespace: true, identifiers: true, syntax: true } : false,
-    sourcemap: "none",
+    sourcemap: sourceMapOut ? "external" : "none",
   });
   if (!result.success) {
     for (const log of result.logs) console.error(log);
@@ -792,7 +875,12 @@ async function build() {
   }
   checkAppModules(result.metafile!.inputs);
   await bundleWorklets(SHAPES, checkSource);
-  const body = tagModuleNamespaces(await result.outputs[0]!.text()).code;
+  const entry = result.outputs.find((o) => o.kind === "entry-point")!;
+  const mapOutput = result.outputs.find((o) => o.kind === "sourcemap");
+  // With a map, Bun appends its own debug ID comment; the shipped bytes stay those of a build without one.
+  const bundled = (await entry.text()).replace(/\n\/\/# debugId=[0-9A-Fa-f]+\n$/, "");
+  const tagged: Edit[] | undefined = sourceMapOut ? [] : undefined;
+  const body = tagModuleNamespaces(bundled, tagged).code;
 
   if (/\b__DEV__\b/.test(body)) {
     throw new Error("__DEV__ survived minification — the define block did not apply");
@@ -832,15 +920,26 @@ async function build() {
   ].map(pruneVendorPrefixes);
   const css = sheets.map((text) => `(globalThis.__SK_CSS__ ??= []).push(${J(text)});`).join("\n");
 
-  const out = asciiBundle(
-    [
-      `// Skathi production bundle - entry ${toId(ENTRY_ABS)}`,
-      `// generated by packages/cli/prod.ts; do not edit`,
-      css,
-      body,
-    ].join("\n"),
-  );
+  const head = [
+    `// Skathi production bundle - entry ${toId(ENTRY_ABS)}`,
+    `// generated by packages/cli/prod.ts; do not edit`,
+    css,
+    "",
+  ].join("\n");
+  const steps: Edit[][] | undefined = sourceMapOut ? [] : undefined;
+  const out = asciiBundle(head + body, steps);
   writeAtomic(OUT_FILE, out);
+  if (steps && tagged) {
+    if (!mapOutput) throw new Error("Bun wrote no source map for the bundle");
+    const prefix = head.length;
+    writeBundleMap({
+      map: JSON.parse(await mapOutput.text()) as RawSourceMap,
+      code: bundled,
+      prefix,
+      steps: [tagged.map((e) => ({ ...e, start: e.start + prefix, end: e.end + prefix })), ...steps],
+      output: out,
+    });
+  }
   writeAtomic(WINDOW_JSON, windowConfig() + "\n");
   const assets = Array.from(ASSETS.entries())
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -910,6 +1009,7 @@ async function run(): Promise<void> {
     windowJson: windowConfig(),
     minify,
     graphOut,
+    sourceMapOut,
     aotInputs: AOT_INPUTS ?? undefined,
     hostStdModules: {
       edition: EDITION,

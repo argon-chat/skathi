@@ -1,7 +1,11 @@
 import type ts from "typescript";
+import type { Edit } from "./sourcemap";
 
-/** Preserve the observable spelling of RegExp.source and tagged template strings before escaping a bundle. */
-export function preserveLiteralText(code: string): string {
+/**
+ * Preserve the observable spelling of RegExp.source and tagged template strings before escaping a bundle.
+ * `applied`, when given, receives the edits made, in input order.
+ */
+export function preserveLiteralText(code: string, applied?: Edit[]): string {
   const t: typeof ts = require("typescript");
   const file = t.createSourceFile("bundle.js", code, t.ScriptTarget.Latest, true, t.ScriptKind.JS);
   const edits: { start: number; end: number; text: string }[] = [];
@@ -96,6 +100,7 @@ export function preserveLiteralText(code: string): string {
   const output: string[] = [];
   let from = 0;
   for (const edit of edits.sort((a, b) => a.start - b.start || a.end - b.end)) {
+    applied?.push(edit);
     output.push(code.slice(from, edit.start), edit.text);
     from = edit.end;
   }

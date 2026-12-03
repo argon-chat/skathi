@@ -1,0 +1,79 @@
+// The source map `prod.ts --source-map` writes beside the shipped bundle, and the debug ID that names both.
+
+import { afterAll, describe, expect, test } from "bun:test";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { debugIdOf } from "../debug-id";
+import { packageDir } from "../runtime-path";
+import { LineIndex, mapperOf, type RawSourceMap } from "../sourcemap";
+
+const PKG_DIR = resolve(import.meta.dir, "..");
+const FIXTURE = join(import.meta.dir, "fixtures", "sourcemap-app");
+const out = mkdtempSync(join(tmpdir(), "sk-sourcemap-"));
+afterAll(() => rmSync(out, { recursive: true, force: true }));
+
+test("the debug ID is the UUID the host derives from the script's SHA-256", () => {
+  expect(debugIdOf("console.log(1);\n")).toBe("b603d946-eb2b-496c-a4ec-f65c223daff6");
+  expect(debugIdOf(new TextEncoder().encode("console.log(1);\n"))).toBe("b603d946-eb2b-496c-a4ec-f65c223daff6");
+});
+
+/** The fixture as a Vite app: its own config and the packages Vite resolves from the app. */
+function viteApp(): string {
+  const app = join(out, "vite-app");
+  cpSync(FIXTURE, app, { recursive: true });
+  writeFileSync(join(app, "vite.config.mjs"), "export default {};");
+  for (const name of ["vue", "vite", "svelte", "@vitejs/plugin-vue"]) {
+    const link = join(app, "node_modules", name);
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(packageDir(name, import.meta.dir)!, link, "junction");
+  }
+  return app;
+}
+
+describe.each([
+  ["Bun", () => FIXTURE],
+  ["Vite", viteApp],
+])("prod.ts --source-map, %s backend", (backend, appDir) => {
+  const app = appDir();
+  const prod = (name: string, ...args: string[]) => {
+    const file = join(out, backend, name, "app.prod.js");
+    const r = Bun.spawnSync(["bun", "prod.ts", join(app, "src", "main.ts"), file, ...args], { cwd: PKG_DIR });
+    if (r.exitCode !== 0) throw new Error(r.stdout.toString() + r.stderr.toString());
+    return readFileSync(file, "utf8");
+  };
+  const mapPath = join(out, backend, "symbols", "app.prod.js.map");
+  const plain = prod("plain");
+  const script = prod("mapped", "--source-map", mapPath);
+  const map = JSON.parse(readFileSync(mapPath, "utf8")) as RawSourceMap;
+  const lookup = mapperOf(map, (source) => resolve(dirname(mapPath), source!));
+  const lines = new LineIndex(script);
+
+  test("leaves the shipped script byte for byte as a build without a map", () => {
+    expect(script).toBe(plain);
+  });
+
+  test("carries the debug ID of the script it describes", () => {
+    expect(map.debugId).toBe(debugIdOf(script));
+    expect(map.debug_id).toBe(debugIdOf(script));
+  });
+
+  test.each([
+    ["App.vue", "sk-map-vue-token"],
+    ["Widget.svelte", "sk-map-svelte-token"],
+    ["counter.svelte.ts", "sk-map-rune-token"],
+    ["plain.ts", "sk-map-plain-token"],
+  ])("a throw in %s maps back to its line", (file, token) => {
+    const at = script.indexOf(token);
+    expect(at).toBeGreaterThan(0);
+    const generated = lines.position(at);
+    // The escaped non-ASCII text ahead of the throw is what shifts its column.
+    expect(script.slice(lines.starts[generated.line], at)).toContain("\\u");
+    const origin = lookup(generated.line, generated.column);
+    const source = join(app, "src", file);
+    const expected = readFileSync(source, "utf8")
+      .split("\n")
+      .findIndex((line) => line.includes(token));
+    expect(origin && { source: resolve(origin.source), line: origin.line }).toEqual({ source, line: expected });
+  });
+});

@@ -1,0 +1,5 @@
+{
+  "name": "sk-fixture-sourcemap-app",
+  "private": true,
+  "description": "test/sourcemap.test.ts: a .vue, a .svelte and a .ts file that throw at known lines, behind non-ASCII text."
+}
