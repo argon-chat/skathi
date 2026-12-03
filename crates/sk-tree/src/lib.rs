@@ -934,6 +934,8 @@ pub fn set_env(env: sk_css::Env) -> bool {
     if tree::resize_preserves_styles(&previous, &current) {
         sk_css::set_viewport_basis(current.viewport_width, current.viewport_height);
         VIEWPORT_LAYOUT_PENDING.set(true);
+        // A container that moves is restyled after the layout ([`containers::settle`]).
+        tree::with_tree(containers::restyle_viewport_readers);
     } else {
         perf::note_full(perf::FullReason::Env);
         tree::with_tree(|t| t.mark_dirty());

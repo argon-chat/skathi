@@ -1393,6 +1393,8 @@ fn parse_author_sheet(src: &str) -> ParsedSheet<'_> {
 
 impl Engine {
     /// Whether a window resize leaves the computed sheet and its active media conditions unchanged.
+    /// Container queries are left to the host: it restyles what a moved container answered, and
+    /// the styles [`container::noting_viewport_fallback`] saw read the viewport.
     pub fn resize_preserves_styles(&self, before: &Env, after: &Env) -> bool {
         let resized = Env {
             viewport_width: after.viewport_width,
@@ -1405,7 +1407,6 @@ impl Engine {
             && !uses_viewport_units()
             && !self.viewport_unkept
             && self.viewport_blocks.is_empty()
-            && !self.uses_containers
             && self.functions.is_empty()
             && self
                 .conditions
@@ -3421,7 +3422,11 @@ impl Engine {
                 parent_font,
             )));
         }
-        if let Some(key) = share_key.filter(|_| !states.percentage_sizing && !live_fold) {
+        // A `cq*` unit can arrive through `var()`, past the `r.cq` refusal of the key: a style that
+        // read the viewport for want of a container must cascade per element, so each is noted.
+        if let Some(key) = share_key.filter(|_| {
+            !states.percentage_sizing && !live_fold && !container::viewport_fallback_read()
+        }) {
             share::insert(key, &states);
         }
         states

@@ -352,7 +352,7 @@ declare function __sk_context_menu_open(
 ): void;
 declare function __sk_context_menu_style(root: number, backdrop: string, corner: string, shadow: boolean): void;
 declare function __sk_context_menu_range(node: number, forward: boolean): boolean;
-declare function __sk_context_menu_close(root: number): void;
+declare function __sk_context_menu_close(root: number, replaced?: boolean): void;
 /** 0: the crossed row takes over; Infinity: held until the next move; else held, ask again with 4 after that many ms. */
 declare function __sk_context_menu_pointer(
   root: number,
