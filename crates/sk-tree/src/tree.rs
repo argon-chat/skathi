@@ -1691,20 +1691,23 @@ impl Tree {
     ) -> (sk_css::ComputedStates, sk_css::InheritedRadii) {
         let n = self.node(id).expect("cascade_one on a live node");
         CASCADE_SUBJECT.with(|c| c.set(id));
-        let mut states = sk_css::container::with_chain(chain, || {
-            engine.compute_node_with_font(
-                NodeRef { tree: self, id },
-                n.inline.as_deref(),
-                parent_vars,
-                parent_text.color,
-                parent_text.font_size,
-                &parent_text.font,
-                env,
-                diagnostics,
-            )
+        let (mut states, reads_viewport) = sk_css::container::noting_viewport_fallback(|| {
+            sk_css::container::with_chain(chain, || {
+                engine.compute_node_with_font(
+                    NodeRef { tree: self, id },
+                    n.inline.as_deref(),
+                    parent_vars,
+                    parent_text.color,
+                    parent_text.font_size,
+                    &parent_text.font,
+                    env,
+                    diagnostics,
+                )
+            })
         });
         CASCADE_SUBJECT.with(|c| c.set(0));
         crate::containers::note_percentage_style(self, id, states.percentage_sizing);
+        crate::containers::note_viewport_reader(id, reads_viewport);
         // `None` = nothing declared, so inherit; an explicit `pointer-events: auto` opts a
         // descendant back in (reka's `data-[state=open]:pointer-events-auto` overlay).
         let inert = states.extras.pointer_events_none.unwrap_or(parent_inert);

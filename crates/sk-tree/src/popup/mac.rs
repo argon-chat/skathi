@@ -91,6 +91,10 @@ pub(super) fn attach(
         let _: () = msg_send![panel, setBecomesKeyOnlyIfNeeded: true];
         if !menu {
             let _: () = msg_send![panel, setHasShadow: false];
+        } else {
+            // Shown once it has drawn at its place (`reveal_after_present`).
+            let _: () = msg_send![panel, setAlphaValue: 0.0f64];
+            let _: () = msg_send![panel, setIgnoresMouseEvents: true];
         }
         position(panel, owner, place);
         // Popups attached by Skathi follow the owner's level when its workspace panel changes.
@@ -114,6 +118,13 @@ unsafe fn position(panel: *mut AnyObject, owner: *mut AnyObject, place: &Place) 
 
 pub(super) fn same_display(from: &Place, to: &Place) -> bool {
     from.owner == to.owner && from.screen == to.screen && from.scale == to.scale
+}
+
+pub(super) fn ignore_input(native: &Native) {
+    // SAFETY: the live Host owns the panel and all AppKit calls run on the main thread.
+    unsafe {
+        let _: () = msg_send![native.0 as *mut AnyObject, setIgnoresMouseEvents: true];
+    }
 }
 
 pub(super) fn hide(native: &Native) {
@@ -174,9 +185,9 @@ fn wait_for_drawable(
             let super::Slot::Menu(root) = host.slot else {
                 return None;
             };
-            Some((host.place.clone(), host.native.clone(), root))
+            Some((host.place.clone(), host.native.clone(), root, host.owner))
         });
-        let Some((place, native, root)) = current else {
+        let Some((place, native, root, owner)) = current else {
             return;
         };
         if place != target || place.drawable_size(window.scale_factor()) != size {
@@ -194,6 +205,16 @@ fn wait_for_drawable(
                 let _: () = msg_send![panel, setAlphaValue: 1.0f64];
                 let _: () = msg_send![panel, setIgnoresMouseEvents: false];
             }
+            super::HOSTS.with_borrow_mut(|hosts| {
+                if let Some(host) = hosts
+                    .iter_mut()
+                    .find(|h| h.handle == handle && h.generation == generation)
+                {
+                    host.revealed = true;
+                }
+            });
+            // In the same turn, so AppKit shows the swap in one frame.
+            super::warm::left(&[owner], cx);
         } else {
             window.refresh();
             wait_for_drawable(window, generation, target, size, ready);
