@@ -47,6 +47,7 @@ class Row extends EventTarget {
 function menuHost() {
   const document = Object.assign(new EventTarget(), { documentElement: new Row(1) });
   const opened: unknown[][] = [];
+  const closed: unknown[][] = [];
   const styled: unknown[][] = [];
   const steps: unknown[][] = [];
   const active = new Row(2);
@@ -68,7 +69,7 @@ function menuHost() {
     {},
     () => {},
     (...args: unknown[]) => opened.push(args),
-    () => {},
+    (...args: unknown[]) => closed.push(args),
     (...args: unknown[]) => styled.push(args),
     (...args: unknown[]) => {
       steps.push(args);
@@ -86,7 +87,7 @@ function menuHost() {
     document.dispatchEvent(event);
     return event.defaultPrevented;
   };
-  return { create, active, item, opened, styled, steps, key };
+  return { create, active, item, opened, closed, styled, steps, key };
 }
 
 test("saved points retain their owner and context, and material changes reach an open host", () => {
@@ -110,6 +111,36 @@ test("saved points retain their owner and context, and material changes reach an
   menu.open({ x: -1, y: 8, owner: new Row(9) as unknown as Element });
   expect(opened[1]?.slice(0, 4)).toEqual([2, 9, -1, 8]);
   menu.close();
+});
+
+test("a submenu that a sibling replaces is closed as replaced, and a plain close is not", () => {
+  const { create, active, item, closed } = menuHost();
+  const sibling = new Row(6, active);
+  const top = create(
+    () => ({}),
+    () => {},
+  );
+  const first = create(
+    () => ({}),
+    () => {},
+  );
+  const second = create(
+    () => ({}),
+    () => {},
+  );
+  top.attach(active as unknown as HTMLElement);
+  first.attach(new Row(4) as unknown as HTMLElement);
+  second.attach(new Row(5) as unknown as HTMLElement);
+  top.open({ x: 2, y: 2 });
+  first.openSubmenu(item as unknown as Element, false);
+  second.openSubmenu(sibling as unknown as Element, false);
+  expect(closed).toEqual([[4, true]]);
+  top.close();
+  expect(closed).toEqual([
+    [4, true],
+    [5, false],
+    [2, false],
+  ]);
 });
 
 test("a point menu leaves idle activation keys to the owner and consumes navigation and selection", () => {

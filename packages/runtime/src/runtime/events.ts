@@ -373,6 +373,11 @@ function wheelAt(data: unknown): { clientX: number; clientY: number } {
   };
 }
 
+/** A wheel's `webkitDirectionInvertedFromDevice` from `c`: 0 none (only macOS reports it, as in WebKit), 1 `false`, 2 `true`. */
+function wheelInverted(c: number): { webkitDirectionInvertedFromDevice?: boolean } {
+  return c ? { webkitDirectionInvertedFromDevice: c === 2 } : {};
+}
+
 function keyboardFields(location: number, repeat: number, key: string | undefined, code: unknown) {
   return { key: key ?? "", code: typeof code === "string" ? code : "", location, repeat: !!repeat };
 }
@@ -446,7 +451,10 @@ export function synthesize(
         break;
       case "wheel":
         if (typeof WheelEvent === "function")
-          return new WheelEvent(name, { ...common, composed: true, ...M, ...wheelAt(data), deltaX: a, deltaY: b });
+          return withProps(
+            new WheelEvent(name, { ...common, composed: true, ...M, ...wheelAt(data), deltaX: a, deltaY: b }),
+            wheelInverted(c),
+          );
         break;
       case "gesturestart":
       case "gesturechange":
@@ -525,7 +533,7 @@ export function synthesize(
     return withProps(ev, { scale: a, rotation: b, ...M, ...wheelAt(data) });
   const extra =
     name === "wheel"
-      ? { deltaX: a, deltaY: b, ...wheelAt(data), ...M }
+      ? { deltaX: a, deltaY: b, ...wheelAt(data), ...M, ...wheelInverted(c) }
       : name === "keydown" || name === "keyup"
         ? { ...M, ...keyboardFields(a, b, key, data) }
         : name === "input" || name === "beforeinput"

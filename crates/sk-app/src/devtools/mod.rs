@@ -2793,6 +2793,7 @@ fn cmd_wheel(
                 touch_phase: gpui::TouchPhase::Moved,
                 // A wheel as `gpui_windows` reports one, not a touch pan (which goes through the gesture recognizer).
                 source: gpui::ScrollSource::Pointer,
+                direction_inverted_from_device: None,
             }),
             app,
         );

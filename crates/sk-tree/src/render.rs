@@ -678,6 +678,16 @@ fn dom_wheel_delta(delta: Point<gpui::Pixels>) -> (f64, f64) {
     (-f64::from(delta.x), -f64::from(delta.y))
 }
 
+/// A wheel payload's `c`: `WheelEvent.webkitDirectionInvertedFromDevice`, which only macOS reports.
+/// 0 absent (as in Chromium), 1 `false`, 2 `true`.
+pub(crate) fn wheel_inverted_code(inverted: Option<bool>) -> f64 {
+    match inverted {
+        None => 0.0,
+        Some(false) => 1.0,
+        Some(true) => 2.0,
+    }
+}
+
 pub(crate) fn mouse_payload(
     position: Point<gpui::Pixels>,
     button: f64,
@@ -1370,14 +1380,14 @@ fn scrollbar_for<V: 'static>(
         .overscroll(overscroll);
     let _ = cx;
     let sb = if wheel_listener_above(t, id) {
-        sb.on_wheel(move |delta, window, cx| {
+        sb.on_wheel(move |delta, inverted, window, cx| {
             if !claim_wheel(cx) {
                 return false;
             }
             let payload = EventPayload {
                 a: f32::from(delta.x) as f64,
                 b: f32::from(delta.y) as f64,
-                c: 0.0,
+                c: wheel_inverted_code(inverted),
                 d: mods_bits(&window.modifiers()),
                 key: None,
             };
@@ -4617,7 +4627,7 @@ where
             let payload = EventPayload {
                 a: dx,
                 b: dy,
-                c: 0.0,
+                c: wheel_inverted_code(ev.direction_inverted_from_device),
                 d: mods_bits(&ev.modifiers),
                 key: None,
             };

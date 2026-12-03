@@ -249,6 +249,8 @@ interface WheelEvent extends MouseEvent {
   readonly deltaY: number;
   readonly deltaZ: number;
   readonly deltaMode: number;
+  /** macOS only (WebKit's name): the deltas are inverted from the device's movement, as with natural scrolling. Absent elsewhere. An own, read-only property of dispatched events, not a prototype getter as in WebKit, so `new WheelEvent(...)` lacks it. */
+  readonly webkitDirectionInvertedFromDevice?: boolean;
 }
 declare var WheelEvent: { new (type: string, eventInitDict?: WheelEventInit): WheelEvent; prototype: WheelEvent };
 

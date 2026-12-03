@@ -602,7 +602,8 @@ host_fn!(fn sk_context_menu_style(g, args) {
 
 host_fn!(fn sk_context_menu_close(_g, args) {
     let root = args.arg(0).as_number().unwrap_or_default() as u32;
-    with_app(|cx| sk_tree::context_menu::close(root, cx));
+    let replaced = args.arg(1).as_bool().unwrap_or(false);
+    with_app(|cx| sk_tree::context_menu::close_replaced(root, replaced, cx));
     UNDEF
 });
 
@@ -2111,7 +2112,7 @@ pub fn install(rt: &JsRuntime) {
     );
     rt.register(
         "__sk_context_menu_close",
-        1,
+        2,
         sk_context_menu_close as *const _,
     );
     rt.register(
