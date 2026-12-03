@@ -61,6 +61,30 @@ pub(crate) struct Menu {
     pub prepare_window: fn(&Window, &App) -> Option<gpui::Rgba>,
 }
 
+#[cfg(test)]
+impl Menu {
+    pub(crate) fn beside_for_test(root: u32, anchor: u32, parent: u32) -> Self {
+        Self {
+            root,
+            anchor,
+            owner: windows::primary(),
+            point: None,
+            bounds_in_owner: None,
+            parent,
+            aim: None,
+            layout_revision: 0,
+            debug_aim: false,
+            placement: Placement::Beside,
+            style: MenuStyle {
+                backdrop: WindowBackgroundAppearance::Opaque,
+                corner: WindowCorner::Round,
+                shadow: true,
+            },
+            prepare_window: |_, _| None,
+        }
+    }
+}
+
 thread_local! {
     static MENUS: RefCell<Vec<Menu>> = const { RefCell::new(Vec::new()) };
 }

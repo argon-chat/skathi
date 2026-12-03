@@ -193,8 +193,14 @@ fn beside_rect(k: WinKey, menu: &crate::context_menu::Menu, rect: Rect) -> Rect 
     beside(rect, panel, inset)
 }
 
+/// The panel's edges stand in for the row's only around a row that lies across it, within a pixel
+/// of rounding; a row of a custom horizontal menu keeps its own.
 fn beside((x, y, w, h): Rect, panel: Option<Rect>, inset: f32) -> Rect {
-    let (x, w) = panel.map_or((x, w), |p| (p.0, p.2));
+    const SLACK: f32 = 1.;
+    let (x, w) = match panel {
+        Some((px, _, pw, _)) if x >= px - SLACK && x + w <= px + pw + SLACK => (px, pw),
+        _ => (x, w),
+    };
     (x, y - inset, w, h)
 }
 
@@ -1107,6 +1113,50 @@ mod tests {
             beside((105., 125., 190., 28.), None, 5.),
             (105., 120., 190., 28.)
         );
+    }
+
+    #[test]
+    fn a_row_outside_the_panel_keeps_its_own_edges() {
+        let panel = (100., 40., 200., 300.);
+        assert_eq!(
+            beside((300.5, 125., 80., 28.), Some(panel), 5.),
+            (300.5, 120., 80., 28.),
+            "a row of a horizontal menu past the panel"
+        );
+        assert_eq!(
+            beside((99.5, 125., 201., 28.), Some(panel), 5.),
+            (100., 120., 200., 28.),
+            "rounding at either edge is still across the panel"
+        );
+    }
+
+    #[test]
+    fn a_submenu_anchor_reads_the_parent_level_box_in_its_window() {
+        let k = windows::primary();
+        let (parent, row, root) = (900_001, 900_002, 900_003);
+        let panel = (100., 40., 200., 300.);
+        let trigger = (105., 125., 190., 28.);
+        windows::of(k, |w| {
+            w.bounds.insert(parent, panel);
+            w.bounds.insert(row, trigger);
+            w.bounds.insert(root, (0., 0., 40., 40.));
+        });
+        let anchor = |parent| {
+            let menu = crate::context_menu::Menu::beside_for_test(root, row, parent);
+            beside_rect(k, &menu, anchor_box(k, row, (0., 0., 0., 0.)))
+        };
+        assert_eq!(anchor(parent), (100., 125., 200., 28.));
+        assert_eq!(anchor(0), trigger, "no parent level");
+        assert_eq!(anchor(900_004), trigger, "a parent that painted nothing");
+        windows::of(k, |w| {
+            w.bounds.insert(parent, (100., 40., 0., 300.));
+        });
+        assert_eq!(anchor(parent), trigger, "a parent of no width");
+        windows::of(k, |w| {
+            for id in [parent, row, root] {
+                w.bounds.remove(&id);
+            }
+        });
     }
 
     #[test]
