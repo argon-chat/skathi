@@ -103,6 +103,7 @@ export {
   addEventProcessor,
   captureEvent,
   captureException,
+  captureFeedback,
   captureMessage,
   close,
   dedupeIntegration,
