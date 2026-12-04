@@ -25,8 +25,11 @@ export const RULES_MODULES = [
   "src/loops.ts",
   "src/legacy/timers.ts",
   "src/typing.ts",
+  "src/assertions.ts",
   "src/plain.js",
   "src/App.vue",
+  "src/Checks.vue",
+  "src/Checks.svelte",
   "src/native.ts",
   "src/process.ts",
   "src/numeric.ts",
@@ -77,6 +80,18 @@ export function analyzeUnit(files: string[]): CheckReport {
     root: UNIT,
     entry: join(UNIT, "fine.ts"),
     modules: files.map((f) => join(UNIT, f)),
+    toolVersion: "test",
+  });
+}
+
+export const LOOSE = join(FIXTURES, "check-loose");
+
+export function analyzeLoose(): CheckReport {
+  return analyze({
+    typescript: ts,
+    root: LOOSE,
+    entry: join(LOOSE, "src/main.ts"),
+    modules: [join(LOOSE, "src/main.ts")],
     toolVersion: "test",
   });
 }

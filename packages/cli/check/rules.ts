@@ -13,6 +13,31 @@ const DEFINE_CALLS = new Set([
 ]);
 const PROTOTYPE_CALLS = new Set(["Object.setPrototypeOf", "Reflect.setPrototypeOf"]);
 const TIMERS = new Set(["setTimeout", "setInterval", "setImmediate"]);
+const WEBASSEMBLY = new Set([
+  "WebAssembly.compile",
+  "WebAssembly.compileStreaming",
+  "WebAssembly.instantiate",
+  "WebAssembly.instantiateStreaming",
+  "WebAssembly.Module",
+]);
+const RELOADS = new Set(["location.reload", "document.location.reload"]);
+const ARRAY_CALLBACKS = new Set([
+  "forEach",
+  "map",
+  "filter",
+  "flatMap",
+  "reduce",
+  "reduceRight",
+  "some",
+  "every",
+  "find",
+  "findIndex",
+  "findLast",
+  "findLastIndex",
+]);
+const ARRAYS = new Set(["Array", "ReadonlyArray"]);
+const COLLECTIONS = new Set(["Map", "ReadonlyMap", "Set", "ReadonlySet"]);
+const PROTOTYPE_OF = new Set(["Object.getPrototypeOf", "Reflect.getPrototypeOf"]);
 
 /** What changing `path` on its holder does under AOT: null when it is allowed. */
 function change(holder: string, path: string): "locked" | "locked-object" | null {
@@ -43,6 +68,7 @@ export class Rules {
         this.deletion(node, (code, message) => report(code, message, ...at(node.expression)));
       } else if (t.isCallExpression(node) || t.isNewExpression(node)) {
         this.call(node, file, report);
+        if (unit.typed && t.isCallExpression(node)) this.callback(node, file, report);
       } else if (t.isIdentifier(node) && node.text === "eval") {
         this.evalReference(node, (message) => report("SK2001", message, ...at(node)));
       } else if (t.isPropertyAccessExpression(node) && node.name.text === "eval") {
@@ -50,15 +76,22 @@ export class Rules {
           report("SK2001", "`eval` (through the global object) runs interpreted under AOT, without a JIT", ...at(node));
         return visit(node.expression);
       }
+      if (t.isPropertyAccessExpression(node) && node.name.text === "constructor" && this.functionConstructor(node))
+        report(
+          "SK2002",
+          "this is the `Function` constructor (or its async or generator form): what it compiles runs interpreted under AOT, without a JIT",
+          ...at(node),
+        );
       t.forEachChild(node, visit);
     };
     visit(file);
   }
 
-  /** A loop body that is all arithmetic and element access: no calls but `Math`'s, no closures. */
+  /** A loop body that is all arithmetic and element access: no calls but `Math`'s, no closures. A `catch` block does not count. */
   private tight(body: ts.Node): boolean {
     const t = this.typescript;
     const plain = (node: ts.Node): boolean => {
+      if (t.isCatchClause(node)) return true;
       if (t.isFunctionLike(node) || t.isAwaitExpression(node) || t.isYieldExpression(node)) return false;
       if (t.isNewExpression(node) || t.isTaggedTemplateExpression(node)) return false;
       if (t.isCallExpression(node) && !(this.builtins.path(node.expression) ?? "").startsWith("Math.")) return false;
@@ -85,8 +118,11 @@ export class Rules {
       condition.operatorToken.kind >= k.LessThanToken &&
       condition.operatorToken.kind <= k.GreaterThanEqualsToken
     ) {
-      for (const side of [condition.left, condition.right]) {
-        if (t.isIdentifier(side) && this.numberParameter(side))
+      for (const [side, other] of [
+        [condition.left, condition.right],
+        [condition.right, condition.left],
+      ] as const) {
+        if (t.isIdentifier(side) && this.numberParameter(side) && this.countsValue(loop.statement, other))
           report(
             "SK2005",
             `\`${side.text}\` bounds a tight loop as a \`number\`; an AOT image cannot assume it is an integer, and the loop runs about three times slower than with an integer bound`,
@@ -95,8 +131,8 @@ export class Rules {
           );
       }
     }
-    const stores = (node: ts.Node): void => {
-      if (node !== loop.statement && t.isIterationStatement(node, false)) return;
+    const body = (node: ts.Node): void => {
+      if (t.isIterationStatement(node, false)) return;
       if (
         t.isBinaryExpression(node) &&
         this.isAssignment(node.operatorToken.kind) &&
@@ -110,9 +146,106 @@ export class Rules {
           node.left.getStart(file),
           node.left.getEnd(),
         );
-      t.forEachChild(node, stores);
+      if (t.isTryStatement(node) && !this.hasLoop(node.tryBlock)) {
+        const start = node.getStart(file);
+        report(
+          "SK2008",
+          "a `try` statement inside a tight loop; an AOT image runs such a loop about twice as slowly as with the `try` around it",
+          start,
+          start + 3,
+        );
+      }
+      t.forEachChild(node, body);
     };
-    stores(loop.statement);
+    body(loop.statement);
+  }
+
+  /** The counter compared with the bound is read as a value in the body, not only as an index: `total + i`, `i & 3`. */
+  private countsValue(body: ts.Statement, counter: ts.Expression): boolean {
+    const t = this.typescript;
+    if (!t.isIdentifier(counter)) return false;
+    const symbol = this.checker.getSymbolAtLocation(counter);
+    if (!symbol) return false;
+    const k = t.SyntaxKind;
+    const look = (node: ts.Node): boolean => {
+      if (t.isElementAccessExpression(node)) return look(node.expression);
+      if (t.isIdentifier(node) && this.checker.getSymbolAtLocation(node) === symbol) {
+        const parent = node.parent;
+        if (
+          t.isPostfixUnaryExpression(parent) ||
+          (t.isPrefixUnaryExpression(parent) &&
+            (parent.operator === k.PlusPlusToken || parent.operator === k.MinusMinusToken))
+        )
+          return false;
+        return !(t.isBinaryExpression(parent) && parent.left === node && this.isAssignment(parent.operatorToken.kind));
+      }
+      return t.forEachChild(node, (child) => look(child) || undefined) === true;
+    };
+    return look(body);
+  }
+
+  private hasLoop(node: ts.Node): boolean {
+    const t = this.typescript;
+    return (
+      t.isIterationStatement(node, false) || t.forEachChild(node, (child) => this.hasLoop(child) || undefined) === true
+    );
+  }
+
+  /** `values.forEach((v) => …)` with a callback that would make a tight loop body. */
+  private callback(
+    node: ts.CallExpression,
+    file: ts.SourceFile,
+    report: (code: string, message: string, start: number, end: number) => void,
+  ): void {
+    const t = this.typescript;
+    const callee = node.expression;
+    const fn = node.arguments[0];
+    if (!t.isPropertyAccessExpression(callee) || !fn || !(t.isArrowFunction(fn) || t.isFunctionExpression(fn))) return;
+    const method = callee.name.text;
+    if (!this.collectionMethod(callee) || !this.tight(fn.body)) return;
+    if (t.isArrayLiteralExpression(this.unwrap(callee.expression)) || !this.repeated(node)) return;
+    report(
+      "SK2007",
+      `\`${method}\` calls this callback from a built-in that an AOT image runs in the interpreter; a \`for\` loop runs in the image`,
+      callee.name.getStart(file),
+      callee.name.getEnd(),
+    );
+  }
+
+  /** `forEach`, `map` and the rest on an array, or `forEach` on a Map or Set. */
+  private collectionMethod(callee: ts.PropertyAccessExpression): boolean {
+    const method = callee.name.text;
+    if (!ARRAY_CALLBACKS.has(method)) return false;
+    try {
+      const holder = this.checker.getTypeAtLocation(callee.expression).getSymbol()?.name;
+      return !!holder && (ARRAYS.has(holder) || (method === "forEach" && COLLECTIONS.has(holder)));
+    } catch {
+      return false;
+    }
+  }
+
+  /** The call runs once per pass of a loop, or once per element of an outer array method, in the same function. */
+  private repeated(call: ts.CallExpression): boolean {
+    const t = this.typescript;
+    let child: ts.Node = call;
+    for (let node: ts.Node = call.parent; node; child = node, node = node.parent) {
+      if (t.isIterationStatement(node, false)) {
+        if (child === node.statement) return true;
+        if (t.isForStatement(node) && (child === node.condition || child === node.incrementor)) return true;
+        if ((t.isWhileStatement(node) || t.isDoStatement(node)) && child === node.expression) return true;
+        continue;
+      }
+      if (t.isFunctionLike(node)) {
+        const outer = node.parent;
+        return (
+          t.isCallExpression(outer) &&
+          outer.arguments[0] === node &&
+          t.isPropertyAccessExpression(outer.expression) &&
+          this.collectionMethod(outer.expression)
+        );
+      }
+    }
+    return false;
   }
 
   private numberParameter(name: ts.Identifier): boolean {
@@ -146,6 +279,13 @@ export class Rules {
     const holder = this.builtins.path(node.expression);
     if (holder === null) return [];
     return names.map((name) => ({ holder, name, path: memberPath(holder, name) }));
+  }
+
+  /** The member names an argument can be: a literal, or a variable whose type is a union of string literals. */
+  private named(argument: ts.Expression): string[] {
+    if (this.typescript.isIdentifier(argument)) return this.keys(argument);
+    const name = this.builtins.memberName(argument);
+    return name === null ? [] : [name];
   }
 
   private keys(key: ts.Node): string[] {
@@ -236,9 +376,51 @@ export class Rules {
         );
       return;
     }
+    const span = (n: ts.Node) => [n.getStart(file), n.getEnd()] as const;
+    const method = t.isPropertyAccessExpression(node.expression) ? node.expression : null;
+    if (
+      t.isCallExpression(node) &&
+      method?.name.text === "addModule" &&
+      t.isPropertyAccessExpression(method.expression) &&
+      method.expression.name.text === "audioWorklet"
+    ) {
+      report(
+        "SK2011",
+        "an audio worklet module is not part of the AOT image: its code runs in the interpreter, without a JIT",
+        ...span(node.expression),
+      );
+      return;
+    }
     const callee = this.builtins.path(node.expression);
     if (callee === null) return;
-    const span = (n: ts.Node) => [n.getStart(file), n.getEnd()] as const;
+    if (WEBASSEMBLY.has(callee)) {
+      report(
+        "SK2009",
+        `\`${callee}\` compiles WebAssembly at run time; in a process that runs an AOT image it runs in the WebAssembly interpreter`,
+        ...span(node.expression),
+      );
+      return;
+    }
+    if (RELOADS.has(callee) && t.isCallExpression(node)) {
+      report(
+        "SK2010",
+        "after `location.reload()` an AOT build runs the app from its JavaScript, in the interpreter, until it is restarted",
+        ...span(node.expression),
+      );
+      return;
+    }
+    if (
+      (callee === "Reflect.construct" || callee === "Reflect.apply") &&
+      args[0] &&
+      this.builtins.path(args[0]) === "Function"
+    ) {
+      report(
+        "SK2002",
+        `\`${callee}(Function, …)\` compiles a string at run time; under AOT it runs interpreted, without a JIT`,
+        ...span(node),
+      );
+      return;
+    }
     if (callee === "Function") {
       const what = t.isNewExpression(node) ? "`new Function(…)`" : "`Function(…)`";
       report(
@@ -269,6 +451,24 @@ export class Rules {
         );
       return;
     }
+    if (method && /^__define[GS]etter__$/.test(method.name.text)) {
+      const holder = this.builtins.path(method.expression);
+      if (!holder || !args[0] || !(OBJECTS.has(holder) || holder === "globalThis")) return;
+      for (const name of this.named(args[0])) {
+        const path = memberPath(holder, name);
+        const kind = change(holder, path);
+        if (!kind || this.guarded(node, path, name)) continue;
+        const shown = holder === "globalThis" ? `globalThis.${name}` : path;
+        report(
+          "SK1002",
+          kind === "locked-object"
+            ? `\`${method.name.text}\` adds \`${shown}\`; ${holder} takes no new members under AOT`
+            : `\`${method.name.text}\` redefines \`${shown}\`; built-ins are read-only under AOT`,
+          ...span(args[0]),
+        );
+      }
+      return;
+    }
     if (!DEFINE_CALLS.has(callee)) return;
     const holder = args[0] && this.builtins.path(args[0]);
     if (!holder || !(OBJECTS.has(holder) || holder === "globalThis")) return;
@@ -283,10 +483,7 @@ export class Rules {
     };
     if (callee === "Object.defineProperties") fromObject(args[1]);
     else if (callee === "Object.assign") for (const arg of args.slice(1)) fromObject(arg);
-    else if (args[1]) {
-      const name = this.builtins.memberName(args[1]);
-      if (name !== null) members.push({ name, node: args[1] });
-    }
+    else if (args[1]) for (const name of this.named(args[1])) members.push({ name, node: args[1] });
     for (const member of members) {
       const path = memberPath(holder, member.name);
       const kind = change(holder, path);
@@ -299,6 +496,38 @@ export class Rules {
           : `\`${callee}\` redefines \`${shown}\`; built-ins are read-only under AOT`;
       report("SK1002", message, ...span(member.node));
     }
+  }
+
+  /** `(() => {}).constructor`, `Object.getPrototypeOf(async function () {}).constructor`, `Function.prototype.constructor`. */
+  private functionConstructor(node: ts.PropertyAccessExpression): boolean {
+    const t = this.typescript;
+    if (t.isTypeOfExpression(node.parent)) return false;
+    if (
+      t.isBinaryExpression(node.parent) &&
+      node.parent.left === node &&
+      this.isAssignment(node.parent.operatorToken.kind)
+    )
+      return false;
+    const literal = (n: ts.Expression) => {
+      const inner = this.unwrap(n);
+      return t.isArrowFunction(inner) || t.isFunctionExpression(inner);
+    };
+    const target = this.unwrap(node.expression);
+    if (literal(target)) return true;
+    if (
+      t.isCallExpression(target) &&
+      PROTOTYPE_OF.has(this.builtins.path(target.expression) ?? "") &&
+      target.arguments[0] &&
+      literal(target.arguments[0])
+    )
+      return true;
+    return this.builtins.path(node) === "Function.prototype.constructor";
+  }
+
+  private unwrap(node: ts.Expression): ts.Expression {
+    let n = node;
+    while (this.typescript.isParenthesizedExpression(n)) n = n.expression;
+    return n;
   }
 
   private evalReference(node: ts.Identifier, report: (message: string) => void): void {

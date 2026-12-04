@@ -2,13 +2,13 @@ import { describe, expect, test } from "bun:test";
 import type { CheckReport } from "../check/schema";
 import { parseCheckConfig } from "../check/config";
 import { allowedOf } from "../check/permissions";
-import { analyzeRules, analyzeUnit, lines, only } from "./check-fixtures";
+import { analyzeLoose, analyzeRules, analyzeUnit, lines, only } from "./check-fixtures";
 
 let cached: CheckReport | undefined;
 const report = () => (cached ??= analyzeRules());
 
 describe("SK1xxx: what breaks under AOT", () => {
-  test("built-in members replaced, deleted or added to a locked object (SK1001)", () => {
+  test("built-in members replaced, deleted or added to a locked object, also through a destructured alias or a symbol key (SK1001)", () => {
     const sk1001 = lines(report(), "src/builtins.ts").filter((l) => l.endsWith("SK1001"));
     expect(sk1001).toEqual([
       "1:SK1001",
@@ -22,15 +22,18 @@ describe("SK1xxx: what breaks under AOT", () => {
       "23:SK1001",
       "25:SK1001",
       "25:SK1001",
+      "29:SK1001",
+      "32:SK1001",
     ]);
   });
 
-  test("redefinition through defineProperty, defineProperties, assign and Reflect (SK1002)", () => {
+  test("redefinition through defineProperty, defineProperties, assign, Reflect and __defineGetter__ (SK1002)", () => {
     expect(lines(report(), "src/builtins.ts").filter((l) => l.endsWith("SK1002"))).toEqual([
       "11:SK1002",
       "12:SK1002",
       "13:SK1002",
       "14:SK1002",
+      "30:SK1002",
     ]);
   });
 
@@ -47,8 +50,9 @@ describe("SK1xxx: what breaks under AOT", () => {
   });
 
   test("user classes, shadowed names, new members, polyfill guards, restores and replaceable built-ins are not reported", () => {
-    expect(lines(report(), "src/clean.ts")).toEqual([]);
-    expect(lines(report(), "src/lazy.ts")).toEqual([]);
+    const aot = (file: string) => lines(report(), file).filter((l) => /:SK[12]/.test(l));
+    expect(aot("src/clean.ts")).toEqual([]);
+    expect(aot("src/lazy.ts")).toEqual([]);
   });
 
   test("JavaScript in node_modules is checked and attributed to its package", () => {
@@ -59,7 +63,7 @@ describe("SK1xxx: what breaks under AOT", () => {
 });
 
 describe("SK2xxx: what runs slower under AOT", () => {
-  test("eval, the Function constructor, string timers and computed import()", () => {
+  test("eval, the Function constructor in its forms, string timers, computed import(), WebAssembly, reload and worklets", () => {
     expect(lines(report(), "src/dynamic.ts")).toEqual([
       "1:SK2001",
       "2:SK2001",
@@ -68,11 +72,30 @@ describe("SK2xxx: what runs slower under AOT", () => {
       "5:SK2002",
       "6:SK2003",
       "7:SK2004",
+      "8:SK2002",
+      "9:SK2002",
+      "10:SK2002",
+      "11:SK2002",
+      "12:SK2009",
+      "13:SK2009",
+      "14:SK2010",
+      "15:SK2011",
+      "17:SK2002",
     ]);
   });
 
-  test("tight loops: a number parameter as the bound (SK2005), indexed stores into a number[] (SK2006)", () => {
-    expect(lines(report(), "src/loops.ts")).toEqual(["3:SK2005", "9:SK2005", "15:SK2006", "16:SK2006"]);
+  test("tight loops: a number parameter bounds a counter read as a value (SK2005), indexed stores into a number[] (SK2006), small array callbacks (SK2007), try inside (SK2008)", () => {
+    expect(lines(report(), "src/loops.ts")).toEqual([
+      "3:SK2005",
+      "9:SK2005",
+      "15:SK2006",
+      "16:SK2006",
+      "22:SK2007",
+      "23:SK2007",
+      "24:SK2007",
+      "33:SK2008",
+      "76:SK2008",
+    ]);
   });
 
   test("positions inside a .vue file point at the SFC itself", () => {
@@ -81,7 +104,7 @@ describe("SK2xxx: what runs slower under AOT", () => {
   });
 
   test("a .svelte file is checked through its component script, not the scripts in its markup", () => {
-    const [d, ...rest] = analyzeUnit(["Widget.svelte"]).diagnostics;
+    const [d, ...rest] = analyzeUnit(["Widget.svelte"]).diagnostics.filter((x) => x.code.startsWith("SK2"));
     expect(rest).toEqual([]);
     expect(d!.code).toBe("SK2001");
     expect(d!.range).toEqual({ start: { line: 2, character: 16 }, end: { line: 2, character: 20 } });
@@ -112,6 +135,30 @@ describe("SK3xxx: typing quality", () => {
     ]);
     const vue = only(report(), "SK3003").find((d) => d.file === "src/App.vue")!;
     expect(vue.related.map((r) => r.message)).toEqual(["an implicitly `any` parameter"]);
+  });
+
+  test("catch-all annotations and variables inferred as any count as untyped places (SK3003)", () => {
+    const d = only(report(), "SK3003").find((x) => x.file === "src/assertions.ts")!;
+    expect(d.related.map((r) => r.range.start.line + 1)).toEqual([20, 20, 20, 23, 25, 26, 27, 30]);
+  });
+
+  test("double, unverifiable and non-null assertions, one diagnostic per file and code (SK3005-SK3007)", () => {
+    const at = (code: string, file: string) =>
+      only(report(), code)
+        .filter((d) => d.file === file)
+        .flatMap((d) => d.related.map((r) => r.range.start.line + 1));
+    expect(at("SK3005", "src/assertions.ts")).toEqual([8, 9, 10]);
+    expect(at("SK3006", "src/assertions.ts")).toEqual([11, 12, 13, 49]);
+    expect(at("SK3007", "src/assertions.ts")).toEqual([15, 16, 18]);
+    expect(lines(report(), "src/Checks.vue")).toEqual(["7:SK3005", "7:SK3007"]);
+    expect(lines(report(), "src/Checks.svelte")).toEqual(["2:SK3006"]);
+  });
+
+  test("a tsconfig with strict checks off (SK3008), and a catch binding typed any under it (SK3003)", () => {
+    const loose = analyzeLoose();
+    expect(lines(loose, "tsconfig.json")).toEqual(["6:SK3008"]);
+    expect(only(loose, "SK3003").flatMap((d) => d.related.map((r) => r.range.start.line + 1))).toEqual([4]);
+    expect(lines(report(), "tsconfig.json")).toEqual([]);
   });
 
   test("shorthand ambient modules and untyped app JavaScript (SK3004)", () => {
