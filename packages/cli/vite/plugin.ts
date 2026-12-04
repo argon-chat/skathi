@@ -27,15 +27,20 @@ import {
   stdModuleFile,
 } from "../runtime-path";
 import {
+  moduleWorkerScript,
+  rewriteWorkerUrls,
   rewriteWorkletUrls,
-  stubWorkerUrls,
+  SCRIPT_LABEL,
+  scriptAsset,
+  sharedWorkerStubModule,
+  stubSharedWorkerUrls,
   TEMPLATE_ASSET_URLS,
   templateJsonUrls,
   tomlError,
   tomlModule,
   wasmStubModule,
-  workerStubModule,
-  workletAsset,
+  workerConstructorModule,
+  type ScriptKind,
 } from "../vitecompat";
 
 import type { NativeVitePluginOptions } from "./public";
@@ -51,10 +56,18 @@ export interface HostStdModules {
 }
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const WORKLET = "\0skathi:worklet:";
+const SCRIPT_ENTRY = "\0skathi:script-entry:";
 const SVELTE_CSS = "?skathi-svelte.css";
 const DEFAULT_VUE = Symbol.for("@skathi-native/cli/default-vue-plugin");
 const OWN_PLUGINS = new Set(["skathi:modules", "skathi:svelte", "skathi:template-assets"]);
+
+/** A worker or worklet bundle a Vite build emitted under `key`, and the modules in it. */
+export interface ViteBuiltScript {
+  kind: ScriptKind;
+  key: string;
+  file: string;
+  inputs: string[];
+}
 
 export function sourceFile(id: string): string | null {
   const file = id.split("?", 1)[0]!;
@@ -187,6 +200,7 @@ function nativeModules(
   options: NativeVitePluginOptions,
   guard?: SigningSourceGuard,
   hostStd: HostStdModules = { edition: "desktop", served: [] },
+  built?: ViteBuiltScript[],
 ): Plugin {
   const installedVue = appVue(options.appRoot);
   const stubs = new Map<string, string>();
@@ -208,55 +222,130 @@ function nativeModules(
     for (const name of hostStd.served)
       alias.push({ find: new RegExp("^skathi:" + escapeRegExp(name) + "$"), replacement: `${HOST_STD}${name}.cjs` });
   }
-  const worklets = new Map<string, Promise<string>>();
-  let workletBuild: Pick<UserConfig, "define" | "resolve"> & { minify: BuildOptions["minify"] } = { minify: true };
-  // A worklet scope evaluates one classic script, so the module is built on its own and emitted as an asset.
-  const bundleWorklet = async (file: string): Promise<{ key: string; code: string }> => {
+  const jobs = new Map<string, { file: string; kind: ScriptKind; job: Promise<{ code: string; inputs: string[] }> }>();
+  let scriptBuild: Pick<UserConfig, "define" | "resolve"> & { minify: BuildOptions["minify"] } = { minify: true };
+  // A worker or worklet scope evaluates one classic script, so each is built on its own and emitted as an asset.
+  const bundleScript = async (file: string, kind: ScriptKind): Promise<{ code: string; inputs: string[] }> => {
     const name = normalizePath(relative(options.appRoot, file));
-    const { minify, ...shared } = workletBuild;
-    let chunks: string[];
+    const { minify, define, ...shared } = scriptBuild;
+    const module = kind === "module-worker";
+    let chunk: { code: string; modules: Record<string, unknown> };
     try {
       const result = await viteBuild({
         ...shared,
+        define: kind === "worklet" ? (define ?? {}) : { ...define, "import.meta.url": "self.location.href" },
         configFile: false,
         root: options.appRoot,
-        plugins: guard ? [signingSources(options.appRoot, guard)] : [],
+        plugins: [...(guard ? [signingSources(options.appRoot, guard)] : []), scriptPlugin(module ? file : null)],
         logLevel: "silent",
         build: {
           write: false,
           minify: minify ?? true,
           copyPublicDir: false,
           rolldownOptions: {
-            input: file,
-            output: { format: "iife", entryFileNames: "worklet.js", codeSplitting: false },
+            input: module ? SCRIPT_ENTRY : file,
+            output: { format: module ? "es" : "iife", entryFileNames: "script.js", codeSplitting: false },
           },
         },
       });
       if (Array.isArray(result) || !("output" in result)) throw new Error("the build produced no script");
-      if (result.output.some((out) => out.type !== "chunk"))
-        throw new Error("it imports a file that is not script or JSON, and a worklet has nowhere to load one from");
-      chunks = result.output.flatMap((out) => (out.type === "chunk" ? [out.code] : []));
+      const assets = result.output.filter((out) => out.type !== "chunk");
+      if (assets.length)
+        throw new Error(
+          `it imports a file that is not script or JSON (${assets.map((out) => out.fileName).join(", ")}), ` +
+            `and a script built apart from the app has nowhere to load one from`,
+        );
+      const chunks = result.output.flatMap((out) => (out.type === "chunk" ? [out] : []));
       if (chunks.length !== 1) throw new Error("it did not build into one script");
+      chunk = chunks[0]!;
     } catch (error) {
       throw new Error(
-        `${name}: the audio worklet module did not bundle: ${error instanceof Error ? error.message : String(error)}\n` +
-          `A worklet module is built into one self-contained script, so everything it imports must be inlinable.`,
+        `${name}: the ${SCRIPT_LABEL[kind]} did not bundle: ${error instanceof Error ? error.message : String(error)}\n` +
+          `A ${SCRIPT_LABEL[kind]} is built into one self-contained script, so everything it imports must be inlinable.`,
       );
     }
-    return { key: workletAsset(file, options.appRoot).key, code: chunks[0]! };
+    const code = module ? moduleWorkerScript(chunk.code) : chunk.code;
+    if (module) {
+      try {
+        new Function(code);
+      } catch (error) {
+        throw new Error(
+          `${name}: the module worker's bundle is not a script a worker can evaluate: ${(error as Error).message}`,
+        );
+      }
+    }
+    const inputs = Object.keys(chunk.modules).flatMap((id) => {
+      const source = sourceFile(id);
+      return source ? [source] : [];
+    });
+    return { code, inputs };
   };
-  const workletUrl = (emit: (file: { type: "asset"; fileName: string; source: string }) => string, file: string) => {
+  /** The URL of a script's bundle; the bundle is built in the background and emitted with the app's. */
+  const scriptUrl = (file: string, kind: ScriptKind): string => {
     const path = resolve(file);
-    let url = worklets.get(path);
-    if (!url) {
-      url = bundleWorklet(path).then(({ key, code }) => {
-        emit({ type: "asset", fileName: key, source: code });
-        return workletAsset(path, options.appRoot).url;
-      });
-      worklets.set(path, url);
+    const { key, url } = scriptAsset(path, options.appRoot, kind);
+    if (!jobs.has(key)) {
+      const job = bundleScript(path, kind);
+      // Awaited in generateBundle; until then a failure must not count as unhandled.
+      job.catch(() => {});
+      jobs.set(key, { file: path, kind, job });
     }
     return url;
   };
+  const resolveScript = async (
+    resolveFile: (path: string, importer: string | undefined) => Promise<{ id: string; external?: unknown } | null>,
+    id: string,
+    importer: string | undefined,
+  ): Promise<string | null | undefined> => {
+    if (!/[?&](?:sharedworker|worker|worklet)(?:[=&]|$)/i.test(id)) return undefined;
+    const [path, query] = id.split("?", 2);
+    if (!path) return null;
+    const params = new Set(new URLSearchParams(query).keys());
+    if (!params.has("worker") && !params.has("sharedworker") && !params.has("worklet")) return undefined;
+    const file = await resolveFile(path, importer);
+    if (!file || file.external) return null;
+    const virtual = "\0skathi:stub:" + encodeURIComponent(file.id + "?" + (query ?? "")) + ".js";
+    const name = normalizePath(relative(options.appRoot, file.id));
+    if (params.has("sharedworker")) stubs.set(virtual, sharedWorkerStubModule(name, params.has("url")));
+    else if (params.has("worker")) {
+      const url = scriptUrl(file.id, "module-worker");
+      stubs.set(virtual, params.has("url") ? `export default ${JSON.stringify(url)};\n` : workerConstructorModule(url));
+    } else stubs.set(virtual, `export default ${JSON.stringify(scriptUrl(file.id, "worklet"))};\n`);
+    return virtual;
+  };
+  const transformScripts = (code: string, id: string): string | null => {
+    if (!/\.(?:[cm]?[jt]sx?|vue|svelte)(?:\?|$)/.test(id)) return null;
+    const file = id.split("?", 1)[0]!;
+    const name = normalizePath(relative(options.appRoot, file));
+    const from = dirname(file);
+    let out = code;
+    // A Vite asset URL would read import.meta.url before the constructor can report the unsupported worker.
+    if (out.includes("SharedWorker")) out = stubSharedWorkerUrls(out, name, false)?.code ?? out;
+    // Vite's own asset URL would emit the script's source as written, not a script its scope can run.
+    if (out.includes("Worker")) {
+      out =
+        rewriteWorkerUrls(out, name, ({ spec, module }) => {
+          const abs = resolve(from, spec);
+          return existsSync(abs) ? JSON.stringify(scriptUrl(abs, module ? "module-worker" : "worker")) : null;
+        })?.code ?? out;
+    }
+    out = rewriteWorkletUrls(out, (spec) => JSON.stringify(scriptUrl(resolve(from, spec), "worklet")))?.code ?? out;
+    return out === code ? null : out;
+  };
+  /** The plugin of a script's own build: its nested workers, and a module worker's entry, which exports nothing. */
+  const scriptPlugin = (entry: string | null): Plugin => ({
+    name: "skathi:scripts",
+    enforce: "pre",
+    async resolveId(id, importer) {
+      if (entry && id === SCRIPT_ENTRY) return id;
+      return (await resolveScript((path, from) => this.resolve(path, from, { skipSelf: true }), id, importer)) ?? null;
+    },
+    load(id) {
+      if (entry && id === SCRIPT_ENTRY) return `import ${JSON.stringify(normalizePath(entry))};\n`;
+      return stubs.get(id) ?? null;
+    },
+    transform: transformScripts,
+  });
   return {
     name: "skathi:modules",
     enforce: "pre",
@@ -276,7 +365,7 @@ function nativeModules(
     configResolved: {
       order: "pre",
       handler(config) {
-        workletBuild = {
+        scriptBuild = {
           minify: config.build.minify,
           define: config.define ?? {},
           resolve: { alias: [...config.resolve.alias] },
@@ -286,9 +375,21 @@ function nativeModules(
         }
       },
     },
-    generateBundle(output) {
+    async generateBundle(output) {
       if (output.format !== "es")
         this.error("Skathi supports only ES modules (ESM). Set the Vite output format to es.");
+      // A script's build can start more (a nested worker), so this runs until every one is in.
+      const emitted = new Set<string>();
+      for (;;) {
+        const open = [...jobs].filter(([key]) => !emitted.has(key));
+        if (!open.length) break;
+        for (const [key, { file, kind, job }] of open) {
+          const { code, inputs } = await job;
+          emitted.add(key);
+          this.emitFile({ type: "asset", fileName: key, source: code });
+          built?.push({ kind, key, file, inputs });
+        }
+      }
     },
     moduleParsed(info) {
       const error = appModuleError(info.id, info.inputFormat);
@@ -296,26 +397,20 @@ function nativeModules(
     },
     async resolveId(id, importer) {
       if (id.startsWith(NATIVE) || id.startsWith(HOST_STD)) return id;
-      if (!/[?&](?:sharedworker|worker|worklet)(?:[=&]|$)|\.wasm(?:\?|$)/i.test(id)) return null;
+      const script = await resolveScript((path, from) => this.resolve(path, from, { skipSelf: true }), id, importer);
+      if (script !== undefined) return script;
       const [path, query] = id.split("?", 2);
-      if (!path) return null;
-      const params = new Set(new URLSearchParams(query).keys());
-      const worker = params.has("worker") || params.has("sharedworker");
-      const worklet = !worker && params.has("worklet");
-      if (!worker && !worklet && !path.toLowerCase().endsWith(".wasm")) return null;
+      if (!path?.toLowerCase().endsWith(".wasm")) return null;
       const file = await this.resolve(path, importer, { skipSelf: true });
       if (!file || file.external) return null;
-      if (worklet) return WORKLET + encodeURIComponent(file.id) + ".js";
-      const name = normalizePath(relative(options.appRoot, file.id));
       const virtual = "\0skathi:stub:" + encodeURIComponent(file.id + "?" + (query ?? "")) + ".js";
-      stubs.set(virtual, worker ? workerStubModule(name, params.has("url")) : wasmStubModule(name, params));
+      stubs.set(
+        virtual,
+        wasmStubModule(normalizePath(relative(options.appRoot, file.id)), new Set(new URLSearchParams(query).keys())),
+      );
       return virtual;
     },
     async load(id) {
-      if (id.startsWith(WORKLET)) {
-        const file = decodeURIComponent(id.slice(WORKLET.length, -".js".length));
-        return `export default ${JSON.stringify(await workletUrl((asset) => this.emitFile(asset), file))};\n`;
-      }
       if (/\.toml$/i.test(id) && !id.startsWith("\0")) {
         const text = await readFile(id, "utf8");
         const module = tomlModule(text);
@@ -336,24 +431,7 @@ function nativeModules(
       const name = id.slice(NATIVE.length, -".cjs".length);
       return `module.exports = require(${entry}).nativeModule(${JSON.stringify(name)});`;
     },
-    async transform(code, id) {
-      if (!/\.(?:[cm]?[jt]sx?|vue|svelte)(?:\?|$)/.test(id)) return null;
-      let out = code;
-      // A Vite asset URL would read import.meta.url before the constructor can report the unsupported worker.
-      if (out.includes("Worker"))
-        out = stubWorkerUrls(out, normalizePath(relative(options.appRoot, id)), false)?.code ?? out;
-      // Vite's own asset URL would emit the module's source as written, not a script a worklet scope can run.
-      const specs = new Set<string>();
-      rewriteWorkletUrls(out, (spec) => (specs.add(spec), ""));
-      if (specs.size) {
-        const from = dirname(id.split("?", 1)[0]!);
-        const urls = new Map<string, string>();
-        for (const spec of specs)
-          urls.set(spec, await workletUrl((asset) => this.emitFile(asset), resolve(from, spec)));
-        out = rewriteWorkletUrls(out, (spec) => JSON.stringify(urls.get(spec)))!.code;
-      }
-      return out === code ? null : out;
-    },
+    transform: transformScripts,
   };
 }
 
@@ -447,6 +525,7 @@ export async function nativeVitePlugins(
   userPlugins: PluginOption[] = [],
   guard?: SigningSourceGuard,
   hostStd?: HostStdModules,
+  scripts?: ViteBuiltScript[],
 ): Promise<Plugin[]> {
   const plugins: Plugin[] = [];
   await collectPlugins(userPlugins, plugins);
@@ -468,7 +547,7 @@ export async function nativeVitePlugins(
   });
   return [
     ...(guard ? [signingSources(options.appRoot, guard)] : []),
-    nativeModules(options, guard, hostStd),
+    nativeModules(options, guard, hostStd, scripts),
     ...plugins,
     ...svelte,
     {

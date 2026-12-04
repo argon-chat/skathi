@@ -20,13 +20,18 @@ import {
   htmlPreludeModule,
   rebaseCssUrls,
   liftIndexHtml,
-  stubWorkerUrls,
+  rewriteWorkerUrls,
+  scriptAsset,
+  stubSharedWorkerUrls,
   svgAsSfc,
   svgDefaultOf,
   tagModuleNamespaces,
   takeDefineArgs,
   transformSource,
+  workerConstructorModule,
+  type ScriptKind,
 } from "../vitecompat";
+import { createContext, runInContext } from "node:vm";
 import { collectAssets } from "../cli/assets";
 import { buildApp } from "../cli/build-app";
 import { readPayload } from "../cli/payload";
@@ -148,16 +153,46 @@ describe("import.meta.glob", () => {
 });
 
 describe("workers and svg", () => {
-  test("new Worker(new URL(…, import.meta.url)) constructs a class that throws a named error", () => {
-    const r = stubWorkerUrls(
-      `const w = new Worker(new URL("./w.ts", import.meta.url), { type: "module" });`,
+  test("new Worker(new URL(…)): the URL becomes the bundle's, the options stay, a literal type picks the kind", () => {
+    const seen: { spec: string; module: boolean }[] = [];
+    const url = (w: { spec: string; module: boolean }) => (seen.push(w), JSON.stringify(`/${w.spec}`));
+    const r = rewriteWorkerUrls(
+      [
+        `const a = new Worker(new URL("./a.ts", import.meta.url));`,
+        `const b = new Worker(new URL("./b.ts", import.meta.url).href, { type: "module", name: "b" });`,
+        `const c = new Worker(new URL('./c.js', import.meta.url), { name: \`c\`, type: 'classic' });`,
+        `const d = new Worker(new URL("./d.ts", import.meta.url), { type: "module", name });`,
+        `const e = new Worker("/e.js");`,
+      ].join("\n"),
       "src/a.ts",
+      url,
     )!;
+    expect(r.count).toBe(4);
+    expect(seen).toEqual([
+      { spec: "./a.ts", module: false },
+      { spec: "./b.ts", module: true },
+      { spec: "./c.js", module: false },
+      { spec: "./d.ts", module: true },
+    ]);
+    expect(r.code).toContain(`new Worker("/./b.ts", { type: "module", name: "b" })`);
+    expect(r.code).toContain(`new Worker("/e.js")`);
+    expect(rewriteWorkerUrls(`new Worker(new URL("./a.ts", import.meta.url))`, "src/a.ts", () => null)).toBeNull();
+  });
+
+  test("options the build cannot read fail with the file and line, as Vite's do", () => {
+    const opts = (o: string) => () =>
+      rewriteWorkerUrls(`\nnew Worker(new URL("./w.ts", import.meta.url), ${o});`, "src/a.ts", () => '"/w.js"');
+    expect(opts("options")).toThrow(/src\/a\.ts:2:/);
+    expect(opts("{ ...options }")).toThrow(/src\/a\.ts:2:/);
+    expect(opts("{ type: kind }")).toThrow(/src\/a\.ts:2:/);
+    expect(opts('{ type: "shared" }')).toThrow(/src\/a\.ts:2:/);
+  });
+
+  test("new SharedWorker(new URL(…)) constructs a class that throws a named error", () => {
+    const r = stubSharedWorkerUrls(`const w = new SharedWorker(new URL("./w.ts", import.meta.url));`, "src/a.ts")!;
     expect(r.count).toBe(1);
-    expect(r.code).toContain("new (class SkWorkerUnavailable");
     expect(r.code).toContain("NotSupportedError");
-    expect(r.code).toContain(`new URL("./w.ts", import.meta.url), { type: "module" })`);
-    expect(stubWorkerUrls(`new Worker("/w.js")`, "src/a.ts")).toBeNull();
+    expect(stubSharedWorkerUrls(`new Worker(new URL("./w.ts", import.meta.url))`, "src/a.ts")).toBeNull();
   });
 
   test("a bare .svg is a component exactly when the app uses vite-svg-loader", () => {
@@ -425,7 +460,9 @@ describe("prod.ts over test/fixtures/vite-app", () => {
     expect(has(`"/src/assets/logo.png"`)).toBe(true);
     expect(has(`"/src/assets/icon.svg"`)).toBe(true);
     expect(log).toContain(".svg as a component: 1");
-    const assets = JSON.parse(readFileSync(join(out, "assets.json"), "utf8")) as { key: string; path: string }[];
+    const assets = (
+      JSON.parse(readFileSync(join(out, "assets.json"), "utf8")) as { key: string; path: string }[]
+    ).filter((a) => !a.key.startsWith("_vn/fs/"));
     expect(assets.map((a) => a.key)).toEqual(["src/assets/icon.svg", "src/assets/logo.png"]);
     expect(resolve(assets[1]!.path)).toBe(join(FIXTURE, "src/assets/logo.png"));
   });
@@ -436,10 +473,11 @@ describe("prod.ts over test/fixtures/vite-app", () => {
     expect(has(GLOB_TRIPWIRE)).toBe(false);
   });
 
-  test("workers and wasm are named failures, with the file in the message", () => {
-    expect(
-      has(`new Worker(new URL("./work.ts", import.meta.url)) in packages/cli/test/fixtures/vite-app/src/main.ts`),
-    ).toBe(true);
+  test('?worker and new Worker(new URL(…), { type: "module" }) start one module worker bundle; wasm is a named failure', () => {
+    const { key, url } = scriptAsset(join(FIXTURE, "src/work.ts"), FIXTURE, "module-worker");
+    expect(has(JSON.stringify(url))).toBe(true);
+    const scripts = JSON.parse(readFileSync(join(out, "scripts.json"), "utf8")) as { key: string }[];
+    expect(scripts.map((s) => s.key)).toEqual([key]);
     expect(has("sk-unsupported:wasm/packages/cli/test/fixtures/vite-app/src/mod.wasm")).toBe(true);
   });
 
@@ -560,10 +598,12 @@ describe("build.ts (dev) over test/fixtures/vite-app", () => {
     expect(/__SK__\.setCss\([^)]*\.mark \{/.test(app)).toBe(true);
   });
 
-  test("workers and wasm are the named failures prod gives", () => {
-    expect(
-      has(`new Worker(new URL("./work.ts", import.meta.url)) in packages/cli/test/fixtures/vite-app/src/main.ts`),
-    ).toBe(true);
+  test("workers are bundled and served as prod packs them; wasm is the named failure prod gives", () => {
+    const { key } = scriptAsset(join(FIXTURE, "src/work.ts"), FIXTURE, "module-worker");
+    const manifest = JSON.parse(readFileSync(join(dist, "manifest.json"), "utf8")) as {
+      assetFiles: Record<string, string>;
+    };
+    expect(readFileSync(manifest.assetFiles[key]!, "utf8")).toContain("self.onmessage");
     expect(has("sk-unsupported:wasm/packages/cli/test/fixtures/vite-app/src/mod.wasm")).toBe(true);
   });
 });
@@ -673,4 +713,170 @@ describe("audio worklet modules", () => {
     expect(inputs.files.some((file) => file.path === "src/main.ts")).toBe(true);
     expect(inputs.files.some((file) => /worklet|dsp/.test(file.path))).toBe(false);
   }, 60_000);
+});
+
+describe("workers", () => {
+  const WORKER_APP = {
+    "sk.config.json": "{}",
+    "src/main.ts": [
+      'import Imported from "./imported.worker.ts?worker";',
+      'import importedUrl from "./imported.worker.ts?worker&url";',
+      "const g = globalThis as unknown as Record<string, unknown>;",
+      'g.classic = () => new Worker(new URL("./shared.worker.ts", import.meta.url));',
+      'g.module = () => new Worker(new URL("./shared.worker.ts", import.meta.url), { type: "module", name: "m" });',
+      'g.outer = () => new Worker(new URL("./outer.worker.ts", import.meta.url).href, { type: "module" });',
+      'g.failing = () => new Worker(new URL("./failing.worker.ts", import.meta.url), { type: "module" });',
+      "g.Imported = Imported;",
+      "g.importedUrl = importedUrl;",
+      "",
+    ].join("\n"),
+    "src/math.ts": "export const add = (values: number[]): number => values.reduce((a, b) => a + b, 0);\n",
+    "src/note.txt": "a note\n",
+    "src/shared.worker.ts": [
+      'import { add } from "./math";',
+      'import note from "./note.txt?raw";',
+      'var leaked = "top-level";',
+      "const strict = (function (this: unknown) { return this === undefined; })();",
+      "self.onmessage = (e: { data: number[] }) => self.postMessage({ sum: add(e.data), note, url: import.meta.url, strict, leaked });",
+      "",
+    ].join("\n"),
+    "src/outer.worker.ts": [
+      "const offset = await Promise.resolve(40);",
+      'const inner = new Worker(new URL("./inner.worker.ts", import.meta.url));',
+      "export const outer = true;",
+      "self.onmessage = () => self.postMessage({ offset, inner: inner.url, self: this });",
+      "",
+    ].join("\n"),
+    "src/inner.worker.ts": 'self.onmessage = () => self.postMessage("inner");\n',
+    "src/imported.worker.ts":
+      "self.onmessage = (e: { data: unknown }) => self.postMessage({ name: self.name, echo: e.data });\n",
+    "src/failing.worker.ts": 'await Promise.resolve();\nthrow new Error("boom");\n',
+  };
+
+  /** Evaluates a bundle as a worker does: one classic script in a global scope of its own. */
+  async function runWorker(code: string, url: string, name = "") {
+    const posted: unknown[] = [];
+    const errors: unknown[] = [];
+    const self: Record<string, unknown> = {
+      location: { href: url },
+      name,
+      onmessage: null,
+      postMessage: (m: unknown) => posted.push(m),
+    };
+    const context = createContext({
+      self,
+      reportError: (e: unknown) => errors.push(e),
+      Worker: class {
+        constructor(readonly url: string) {}
+      },
+    });
+    runInContext(code, context);
+    await Bun.sleep(10);
+    const send = async (data: unknown) => {
+      (self.onmessage as (e: { data: unknown }) => void)({ data });
+      await Bun.sleep(0);
+    };
+    return { posted, errors, send, context };
+  }
+
+  const key = (root: string, file: string, kind: ScriptKind) => scriptAsset(join(root, "src", file), root, kind);
+
+  test("prod.ts bundles each worker into a script with module semantics or a classic one, nested workers too", async () => {
+    const root = scratch(WORKER_APP);
+    const out = join(root, "out");
+    const proc = Bun.spawnSync(["bun", "prod.ts", join(root, "src/main.ts"), join(out, "app.prod.js"), "--no-minify"], {
+      cwd: PKG_DIR,
+    });
+    if (proc.exitCode !== 0) throw new Error(proc.stdout.toString() + proc.stderr.toString());
+    const body = readFileSync(join(out, "app.prod.js"), "utf8");
+    const assets = new Map(
+      (JSON.parse(readFileSync(join(out, "assets.json"), "utf8")) as { key: string; path: string }[]).map((a) => [
+        a.key,
+        a.path,
+      ]),
+    );
+    const scripts = JSON.parse(readFileSync(join(out, "scripts.json"), "utf8")) as { kind: string; key: string }[];
+    const bundle = (file: string, kind: ScriptKind) => {
+      const { key: k, url } = key(root, file, kind);
+      expect(scripts).toContainEqual(expect.objectContaining({ kind, key: k }));
+      return { code: readFileSync(assets.get(k)!, "utf8"), url };
+    };
+
+    const classic = bundle("shared.worker.ts", "worker");
+    const module = bundle("shared.worker.ts", "module-worker");
+    expect(classic.url).not.toBe(module.url);
+    for (const url of [classic.url, module.url, key(root, "outer.worker.ts", "module-worker").url])
+      expect(body).toContain(JSON.stringify(url));
+    expect(body).toContain(`{ type: "module", name: "m" }`);
+
+    const asModule = await runWorker(module.code, module.url);
+    await asModule.send([1, 2, 3]);
+    expect(asModule.posted).toEqual([{ sum: 6, note: "a note\n", url: module.url, strict: true, leaked: "top-level" }]);
+    expect(asModule.context.leaked).toBeUndefined();
+    const asClassic = await runWorker(classic.code, classic.url);
+    await asClassic.send([4, 5]);
+    expect(asClassic.posted).toEqual([
+      { sum: 9, note: "a note\n", url: classic.url, strict: false, leaked: "top-level" },
+    ]);
+
+    const outer = bundle("outer.worker.ts", "module-worker");
+    expect(outer.code).not.toMatch(/^export\b/m);
+    const nested = await runWorker(outer.code, outer.url);
+    await nested.send(null);
+    const inner = bundle("inner.worker.ts", "worker");
+    expect(nested.posted).toEqual([{ offset: 40, inner: inner.url, self: undefined }]);
+    expect(nested.errors).toEqual([]);
+
+    const imported = bundle("imported.worker.ts", "module-worker");
+    expect(body).toContain(JSON.stringify(imported.url));
+    const named = await runWorker(imported.code, imported.url, "w");
+    await named.send({ deep: [1] });
+    expect(named.posted).toEqual([{ name: "w", echo: { deep: [1] } }]);
+
+    const failing = await runWorker(bundle("failing.worker.ts", "module-worker").code, "/failing.js");
+    expect(failing.errors.map((e) => (e as Error).message)).toEqual(["boom"]);
+  });
+
+  test("?worker is Vite's constructor: new W({ name }) starts a module worker from the bundle's URL", () => {
+    const started: unknown[][] = [];
+    const W = new Function("Worker", workerConstructorModule("/w.js").replace("export default ", "return "))(
+      class {
+        constructor(...args: unknown[]) {
+          started.push(args);
+        }
+      },
+    ) as new (options?: { name?: string }) => unknown;
+    new W({ name: "n" });
+    new W();
+    expect(started).toEqual([
+      ["/w.js", { type: "module", name: "n" }],
+      ["/w.js", { type: "module", name: undefined }],
+    ]);
+  });
+
+  test("build.ts (dev) serves every bundle under the URL the app has", () => {
+    const root = scratch(WORKER_APP);
+    const dist = join(root, "dist");
+    const proc = Bun.spawnSync(["bun", "build.ts", join(root, "src/main.ts"), dist], { cwd: PKG_DIR });
+    if (proc.exitCode !== 0) throw new Error(proc.stdout.toString() + proc.stderr.toString());
+    const manifest = JSON.parse(readFileSync(join(dist, "manifest.json"), "utf8")) as {
+      assetFiles: Record<string, string>;
+    };
+    const served = (file: string, kind: ScriptKind) => manifest.assetFiles[key(root, file, kind).key];
+    expect(readFileSync(served("shared.worker.ts", "module-worker")!, "utf8")).toContain('"use strict"');
+    expect(served("shared.worker.ts", "worker")).toBeDefined();
+    expect(served("inner.worker.ts", "worker")).toBeDefined();
+    expect(served("imported.worker.ts", "module-worker")).toBeDefined();
+  });
+
+  test("a worker that cannot be bundled fails the build and is named", () => {
+    const root = scratch({ ...WORKER_APP, "src/inner.worker.ts": 'import { x } from "./missing";\nconsole.log(x);\n' });
+    for (const builder of ["prod.ts", "build.ts"]) {
+      const proc = Bun.spawnSync(["bun", builder, join(root, "src/main.ts"), join(root, builder, "app.prod.js")], {
+        cwd: PKG_DIR,
+      });
+      expect(proc.exitCode).not.toBe(0);
+      expect(proc.stdout.toString() + proc.stderr.toString()).toContain("inner.worker.ts");
+    }
+  });
 });

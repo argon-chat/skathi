@@ -217,11 +217,11 @@ const CODES: CodeInfo[] = [
   {
     code: "SK2011",
     severity: "warning",
-    title: "an audio worklet runs interpreted in an AOT build",
+    title: "a worker or worklet the build cannot see runs interpreted in an AOT build",
     explanation:
-      "`audioWorklet.addModule()` loads a module the build bundles on its own, apart from the app. It is not compiled into the image, and in a process that runs an image its `process()` runs in the interpreter, without a JIT. A filter or a meter keeps up; heavy DSP may not.",
+      'An AOT build compiles every worker and audio worklet module it bundles into an image of its own: the scripts named by `new URL("./w.ts", import.meta.url)` in `new Worker()` or `audioWorklet.addModule()`, and `?worker` and `?worklet` imports. A script named by a URL the build cannot read, such as a string or a file in `public/`, is not bundled or compiled: in a process that runs images it runs in the interpreter, without a JIT. A filter or a meter keeps up; heavy work may not.',
     example: 'const context = new AudioContext();\nawait context.audioWorklet.addModule("/crush.worklet.js");',
-    fix: "Keep the worklet's work light, or write the processor in Rust and create it with `loadNativeAudioWorklet`: it runs in the audio callback.",
+    fix: 'Name the script where the build can see it: `new URL("./crush.worklet.ts", import.meta.url)`, or a `?worklet` (`?worker`) import. A processor written in Rust and created with `loadNativeAudioWorklet` runs in the audio callback.',
   },
   {
     code: "SK3001",

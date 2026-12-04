@@ -10,11 +10,15 @@ import {
   nativeManifest,
   repoSkAot,
   removedFeatureProblem,
+  scriptsManifest,
   type NativeImage,
 } from "../aot/native";
 import { loadPin, pinnedCompilerInfo } from "../aot/pin";
 import { closedUses } from "../aot/closed";
-import { nativeInput, opaqueGlobals, opaqueHost, TABLE_ID, TRANSFORM } from "../aot/transform";
+import { nativeInput, opaqueGlobals, opaqueHost, SCRIPT_TRANSFORM, TABLE_ID, TRANSFORM } from "../aot/transform";
+import { scriptContainerName } from "../cli/image-sections";
+import { moduleWorkerScript } from "../vitecompat";
+import { createContext, runInContext } from "node:vm";
 import { removedFeatures, type FeatureUse, type Uses } from "../aot/uses";
 import { aotCheck, aotFlags, aotPlatformProblem, hostAot, resolveAotCompiler } from "../cli/aot-build";
 import { buildApp, PROD_TS } from "../cli/build-app";
@@ -353,6 +357,122 @@ describe("the opaque-host transform", () => {
     expect(names).toContain("document");
     expect([...names].sort()).toEqual(names);
   });
+});
+
+describe("worker and worklet images", () => {
+  const key = "_vn/fs/0123abcd/w.js";
+  const fake = (source: string): NativeImage => ({
+    image: new Uint8Array(7),
+    entry: 1,
+    identity: "00".repeat(16),
+    imageSha256: "i".repeat(64),
+    sourceBundleSha256: createHash("sha256").update(source).digest("hex"),
+    nativeInputSha256: "n".repeat(64),
+    sourceLineOffset: nativeInput(source, undefined, false, key).sections[0]!.lineOffset,
+    irSha256: "r".repeat(64),
+    diagnostics: "",
+    uses: null,
+  });
+
+  test("a module worker keeps module semantics inside the host scope its image is compiled from", async () => {
+    const body = [
+      "var hidden = 1;",
+      "const offset = await Promise.resolve(40);",
+      "self.onmessage = (e) => self.postMessage({ sum: e.data + offset, self: this, strict: (function () { return this; })() });",
+      "await Promise.resolve();",
+      'throw new Error("late");',
+    ].join("\n");
+    const posted: unknown[] = [];
+    const errors: unknown[] = [];
+    const host: Record<string, unknown> = {
+      Object,
+      Promise,
+      Error,
+      self: { postMessage: (m: unknown) => posted.push(m) },
+      reportError: (e: unknown) => errors.push(e),
+    };
+    host.__SK_AOT_HOST__ = host;
+    runInContext(nativeInput(moduleWorkerScript(body), undefined, false, key).code, createContext(host));
+    await Bun.sleep(10);
+    (host.self as { onmessage: (e: { data: number }) => void }).onmessage({ data: 2 });
+    expect(posted).toEqual([{ sum: 42, self: undefined, strict: undefined }]);
+    expect(errors.map((e) => (e as Error).message)).toEqual(["late"]);
+    expect(host.hidden).toBeUndefined();
+  });
+
+  test("the manifest names each image's container and the bundle it was compiled from", () => {
+    const source = moduleWorkerScript("self.onmessage = null;");
+    const image = scriptContainerName("worker", key, "windows");
+    const manifest = scriptsManifest(pinnedCompilerInfo(pin), [
+      { kind: "worker", script: key, image, native: fake(source) },
+    ]);
+    expect(image).toBe("worker.0123abcd.image.dll");
+    expect(manifest).toEqual({
+      schema: "skathi.native-aot.scripts",
+      version: 1,
+      ...pinnedCompilerInfo(pin),
+      scripts: [
+        {
+          kind: "worker",
+          script: key,
+          image,
+          imageSha256: "i".repeat(64),
+          imageBytes: 7,
+          entry: 1,
+          identity: "00".repeat(16),
+          transform: SCRIPT_TRANSFORM,
+          sourceBundleSha256: createHash("sha256").update(source).digest("hex"),
+          nativeInputSha256: "n".repeat(64),
+          sourceLineOffset: fake(source).sourceLineOffset,
+          irSha256: "r".repeat(64),
+        },
+      ],
+    });
+    expect(() => scriptContainerName("worklet", "src/w.js", "windows")).toThrow();
+  });
+
+  test("a feature the workload leaves out is placed in the script, not the app", () => {
+    const source = "const { Module } = globalThis.WebAssembly;\n";
+    const native = fake(source);
+    const at = nativeInput(source, undefined, false, key).code.indexOf("WebAssembly;");
+    native.uses = {
+      entryModules: [1],
+      unseen: [],
+      statistics: {},
+      features: [
+        { feature: "WebAssembly", id: 4, kind: "FoundByName", builtin: "WebAssembly", module: 0, position: at },
+      ],
+    };
+    const problem = removedFeatureProblem(native, source, ["WebAssembly"], "aot-nojit", undefined, {
+      file: key,
+      label: "the worker src/w.ts",
+    });
+    expect(problem).toContain(`${key} 1:${source.indexOf("WebAssembly;") + 1}`);
+    expect(problem).toContain("src/w.ts");
+  });
+
+  const built = repoSkAot(resolve(import.meta.dir, "../../.."));
+  test.skipIf(!existsSync(built))(
+    "the checkout's sk-aot compiles a module worker's bundle into an image of its own",
+    async () => {
+      const work = mkdtempSync(join(tmpdir(), "sk-aot-script-"));
+      dirs.push(work);
+      const source = moduleWorkerScript(
+        "const n = await Promise.resolve(6);\nself.onmessage = () => self.postMessage(n * 7);",
+      );
+      const native = await compileNative({
+        compiler: built,
+        source,
+        work,
+        script: { file: key, label: "the worker w.ts" },
+      });
+      expect(native.entry).toBe(1);
+      expect(native.image.length).toBeGreaterThan(0);
+      expect(native.sourceBundleSha256).toBe(createHash("sha256").update(source).digest("hex"));
+      expect(native.sourceLineOffset).toBe(nativeInput(source, undefined, false, key).sections[0]!.lineOffset);
+    },
+    60_000,
+  );
 });
 
 describe("sk check gates an AOT build", () => {

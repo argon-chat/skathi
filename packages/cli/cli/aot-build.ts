@@ -8,7 +8,8 @@
 // The host checks the manifest against itself before it loads the image (crates/sk-app/src/native_aot.rs).
 
 import { createHash } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join, resolve } from "node:path";
 import {
   AotError,
@@ -18,7 +19,10 @@ import {
   nativeManifest,
   removedFeatureProblem,
   repoSkAot,
+  scriptsManifest,
+  type ScriptImage,
 } from "../aot/native";
+import { scriptContainerName } from "./image-sections";
 import type { CompilerInfo } from "../aot/pin";
 import { CLOSED_PRELUDES_TRANSFORM, TRANSFORM } from "../aot/transform";
 import { diagnosticLine } from "../check/finding";
@@ -216,5 +220,88 @@ export async function buildNative(options: {
     imageBytes: native.image.length,
     entry: native.entry,
     compiler,
+  };
+}
+
+/** A worker's or worklet module's bundle, as the payload stores it. */
+export interface ScriptSource {
+  kind: "worker" | "worklet";
+  /** Its asset key in the payload. */
+  key: string;
+  bytes: Uint8Array;
+  /** Its entry file, for messages. */
+  name: string;
+}
+
+export interface ScriptImages {
+  /** The payload entry `sk/scripts.native.json`. */
+  inputs: SkpkInput[];
+  /** Each image and the container file it goes into beside the app's. */
+  images: { file: string; image: Uint8Array }[];
+  manifestPath: string;
+  imageBytes: number;
+}
+
+const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
+
+/** One image per worker and worklet module, compiled side by side (each compile is an sk-aot process of its own). */
+export async function buildScriptImages(options: {
+  scripts: readonly ScriptSource[];
+  compiler: CompilerChoice;
+  work: string;
+  removed: readonly string[];
+  workload: string;
+  platform: Platform;
+  progress: Progress;
+}): Promise<ScriptImages> {
+  const { scripts, compiler, work, progress } = options;
+  progress.step("script images");
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  const built: ScriptImage[] = [];
+  const names = new Map<string, string>();
+  for (const script of scripts) {
+    const file = scriptContainerName(script.kind, script.key, options.platform);
+    const other = names.get(file);
+    if (other) throw new AotError(`${other} and ${script.key} would share the image container ${file}`);
+    names.set(file, script.key);
+  }
+  let next = 0;
+  const compileNext = async (): Promise<void> => {
+    for (let i = next++; i < scripts.length; i = next++) {
+      const { kind, key, bytes, name } = scripts[i]!;
+      const label = `the ${kind === "worker" ? "worker" : "audio worklet module"} ${name}`;
+      const image = scriptContainerName(kind, key, options.platform);
+      const source = decoder.decode(bytes);
+      const native = await compileNative({
+        compiler: compiler.path,
+        source,
+        work: join(work, "scripts", `${kind}-${key.split("/")[2]}`),
+        script: { file: key, label },
+      });
+      if (native.sourceBundleSha256 !== sha256(bytes))
+        throw new AotError(`${label}: the image was compiled from other text than the payload stores under ${key}`);
+      const problem = removedFeatureProblem(native, source, options.removed, options.workload, undefined, {
+        file: key,
+        label,
+      });
+      if (problem) throw new AotError(problem);
+      built.push({ kind, script: key, image, native });
+    }
+  };
+  const lanes = Math.max(1, Math.min(scripts.length, Math.floor(availableParallelism() / 2)));
+  await Promise.all(Array.from({ length: lanes }, compileNext));
+  const imageBytes = built.reduce((n, s) => n + s.native.image.length, 0);
+  progress.detail(`${built.length} · ${(imageBytes / 2 ** 20).toFixed(1)} MiB`);
+  const text = JSON.stringify(scriptsManifest(compiler.info, built), null, 2);
+  mkdirSync(work, { recursive: true });
+  const manifestPath = join(work, "scripts.native.json");
+  writeFileSync(manifestPath, text);
+  return {
+    inputs: [{ name: NAMES.SCRIPTS_NATIVE_MANIFEST, kind: KIND.NATIVE_MANIFEST, data: new TextEncoder().encode(text) }],
+    images: built
+      .map((s) => ({ file: s.image, image: s.native.image }))
+      .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0)),
+    manifestPath,
+    imageBytes,
   };
 }

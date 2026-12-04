@@ -9,6 +9,8 @@
 //   dist/window.json   the `window` block of sk.config.json
 //   dist/assets.json   [{ key, path }]: every file imported by URL, packed into the payload under key
 //   dist/worklets/     audio worklet modules, each bundled into one script and listed in assets.json
+//   dist/workers/      workers, likewise
+//   dist/scripts.json  [{ kind, key, source }]: which assets are worker and worklet bundles
 //   dist/styles.json   { files, tailwind }: the files whose CSS the bundle includes, for sk build's CSS warnings
 //
 // Unlike build.ts: "vue" and "@skathi-native/runtime" alias to src/runtime.ts (src/dom.ts without vue),
@@ -75,8 +77,11 @@ import {
   takeDefineArgs,
   templateJsonUrls,
   transformSource,
-  bundleWorklets,
+  bundleScripts,
+  scriptRecords,
   viteShapesPlugin,
+  type BuiltScript,
+  type ScriptKind,
   type CssPiece,
   type LiftedHtml,
 } from "./vitecompat";
@@ -130,6 +135,7 @@ const SK_CONFIG_PATH = configOverride ?? join(SK_CONFIG_DIR, "sk.config.json");
 const WINDOW_JSON = join(dirname(OUT_FILE), "window.json");
 const ASSETS_JSON = join(dirname(OUT_FILE), "assets.json");
 const STYLES_JSON = join(dirname(OUT_FILE), "styles.json");
+const SCRIPTS_JSON = join(dirname(OUT_FILE), "scripts.json");
 
 function readSkConfig(): Record<string, unknown> {
   const path = SK_CONFIG_PATH;
@@ -556,8 +562,14 @@ const SHAPES = {
   compileSfc: (absPath: string, source: string) => compileVue(absPath, source),
   assets: ASSETS,
   notes: SHAPE_NOTES,
-  worklets: { outDir: join(dirname(OUT_FILE), "worklets"), minify, define: DEFINES, pending: new Set<string>() },
+  scripts: {
+    outDir: dirname(OUT_FILE),
+    minify,
+    define: DEFINES,
+    pending: new Map<string, { file: string; kind: ScriptKind }>(),
+  },
 };
+const scriptLoaded = (file: string) => checkSource?.(file);
 
 let numeric: NumericLowering | null = null;
 /** `skathi:numeric` calls inlined into the bundle; the module graph for `sk check` keeps the source as written. */
@@ -803,6 +815,19 @@ async function writeGraph(out: string) {
       for (const loaded of loadedPaths(key)) modules.add(loaded.path);
     }
   }
+  // Workers and worklet modules are bundled apart from the app, and checked as its code.
+  let scripts: BuiltScript[] = [];
+  let scriptError: string | null = null;
+  if (result.success) {
+    try {
+      scripts = await bundleScripts(SHAPES, scriptLoaded);
+    } catch (e) {
+      scriptError = e instanceof Error ? e.message : String(e);
+    }
+  }
+  for (const script of scripts) {
+    for (const input of script.inputs) if (/\.(?:[cm]?[jt]sx?|vue|svelte)$/i.test(input)) modules.add(input);
+  }
   let bundle: ModuleGraph["bundle"];
   const code = result.outputs.find((o) => o.kind === "entry-point");
   const map = result.outputs.find((o) => o.kind === "sourcemap");
@@ -836,6 +861,7 @@ async function writeGraph(out: string) {
     ...(bundle ? { bundle } : {}),
     errors: [
       ...RENDERER_ERRORS,
+      ...(scriptError ? [{ message: scriptError, file: null, line: null, column: null, specifier: null }] : []),
       ...result.logs
         .filter((log) => log.level === "error")
         .map((log) => ({
@@ -874,7 +900,7 @@ async function build() {
     throw new Error("prod build failed");
   }
   checkAppModules(result.metafile!.inputs);
-  await bundleWorklets(SHAPES, checkSource);
+  const scripts = await bundleScripts(SHAPES, scriptLoaded);
   const entry = result.outputs.find((o) => o.kind === "entry-point")!;
   const mapOutput = result.outputs.find((o) => o.kind === "sourcemap");
   // With a map, Bun appends its own debug ID comment; the shipped bytes stay those of a build without one.
@@ -950,6 +976,7 @@ async function build() {
     tailwind: TW_CONFIG !== null,
   };
   writeAtomic(STYLES_JSON, JSON.stringify(styles, null, 2) + "\n");
+  writeAtomic(SCRIPTS_JSON, JSON.stringify(scriptRecords(scripts), null, 2) + "\n");
   writeAotInputs(out, DEFINES);
 
   for (const [what, n] of SHAPE_NOTES) console.log(`[prod] ${what}: ${n}`);

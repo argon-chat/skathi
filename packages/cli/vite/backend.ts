@@ -18,8 +18,8 @@ import {
   tailwindProblem,
 } from "../tailwind";
 import { composeBundleMap, withDebugId, type Edit } from "../sourcemap";
-import { htmlPreludeModule, liftIndexHtml, readPackageJson, type CssPiece } from "../vitecompat";
-import { nativeVitePlugins, sourceFile, type HostStdModules } from "./plugin";
+import { htmlPreludeModule, liftIndexHtml, readPackageJson, scriptRecords, type CssPiece } from "../vitecompat";
+import { nativeVitePlugins, sourceFile, type HostStdModules, type ViteBuiltScript } from "./plugin";
 
 export interface NativeViteBuildOptions {
   appRoot: string;
@@ -135,11 +135,13 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
     ? (await loadConfigFromFile({ command: "build", mode: "production" }, options.configFile, appRoot))?.config
     : {};
   if (!user) throw new Error(`Could not load ${options.configFile}`);
+  const scripts: ViteBuiltScript[] = [];
   const plugins = await nativeVitePlugins(
     { appRoot, aliases: options.aliases, nativeSvelte: nativeSvelteRenderer(options.skConfig.svelte) },
     user.plugins,
     options.signingGuard,
     options.hostStdModules,
+    scripts,
   );
   const htmlPath = join(appRoot, "index.html");
   const page = existsSync(htmlPath) ? liftIndexHtml(htmlPath, appRoot, options.signingGuard?.checkSource) : undefined;
@@ -295,6 +297,8 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
     if (STYLE.test(file) || COMPONENT.test(file)) styles.add(file);
     if (info.renderedLength && FRAMEWORK_FILE.test(file) && !/[?&](?:raw|url)(?:&|$)/.test(id)) modules.add(file);
   }
+  // Workers and worklet modules are bundled apart from the app, and checked as its code.
+  for (const script of scripts) for (const file of script.inputs) if (FRAMEWORK_FILE.test(file)) modules.add(file);
   if (options.graphOut) {
     const map = chunk.map;
     const graph: ModuleGraph = {
@@ -376,6 +380,7 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
     join(outDir, "assets.json"),
     JSON.stringify([...packed].sort(([a], [b]) => a.localeCompare(b)).map(([key, path]) => ({ key, path }))) + "\n",
   );
+  atomicWrite(join(outDir, "scripts.json"), JSON.stringify(scriptRecords(scripts), null, 2) + "\n");
   atomicWrite(join(outDir, "window.json"), options.windowJson + "\n");
   atomicWrite(outFile, code);
   options.finishAot?.(code, finalDefines);

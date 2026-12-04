@@ -1,8 +1,9 @@
 // Vite parity for the builders (prod.ts and build.ts), so an import means the same in both:
 // ?raw (text), ?url / assets (URL; `sk build` packs the file), .svg (a component with
-// vite-svg-loader, else a URL), import.meta.glob (expanded at load time), ?worker (a constructor
-// throwing a named NotSupportedError), ?worklet (the URL of the module bundled into one classic script),
-// .wasm (a stub with an advisory), .toml (`TOML.parse` of the text). Unsupported shapes fail by name.
+// vite-svg-loader, else a URL), import.meta.glob (expanded at load time), ?worker and
+// `new Worker(new URL(…))` (the worker bundled into one script), ?worklet (the URL of the module bundled
+// into one classic script), ?sharedworker (a constructor throwing a named NotSupportedError), .wasm (a stub
+// with an advisory), .toml (`TOML.parse` of the text). Unsupported shapes fail by name.
 
 import { normalizeModuleThis, preserveDevHot } from "./esm";
 import { createHash } from "crypto";
@@ -564,46 +565,157 @@ function notSupportedError(what: string, why: string): string {
   );
 }
 
-const WORKERS_WHY = "Skathi has no Web Workers yet — run the work on the main thread for now";
+const SHARED_WORKER_WHY = "SharedWorker is not available in Skathi — use a Worker";
 
-export function workerStubModule(id: string, url = false): string {
+export function sharedWorkerStubModule(id: string, url = false): string {
   if (url) {
-    return `console.warn(${J(`${ADVISE} ${id}?worker&url: ${WORKERS_WHY}`)});\nexport default ${J(`sk-unsupported:worker/${id}`)};\n`;
+    return `console.warn(${J(`${ADVISE} ${id}?sharedworker&url: ${SHARED_WORKER_WHY}`)});\nexport default ${J(`sk-unsupported:sharedworker/${id}`)};\n`;
   }
   return (
-    `export default class SkWorkerUnavailable {\n` +
-    `  constructor() { throw ${notSupportedError(`new Worker(${id}?worker)`, WORKERS_WHY)}; }\n` +
+    `export default class SkSharedWorkerUnavailable {\n` +
+    `  constructor() { throw ${notSupportedError(`new SharedWorker(${id}?sharedworker)`, SHARED_WORKER_WHY)}; }\n` +
     `}\n`
   );
 }
 
-/** `new Worker(new URL("./w.ts", import.meta.url))` becomes the same named-error class as `?worker`. */
-export function stubWorkerUrls(src: string, file: string, keepUrl = true): { code: string; count: number } | null {
-  if (!/\bnew\s+(?:Shared)?Worker\s*\(\s*new\s+URL\s*\(/.test(src)) return null;
+/** `new SharedWorker(new URL("./w.ts", import.meta.url))` becomes the same named-error class as `?sharedworker`. */
+export function stubSharedWorkerUrls(
+  src: string,
+  file: string,
+  keepUrl = true,
+): { code: string; count: number } | null {
+  if (!/\bnew\s+SharedWorker\s*\(\s*new\s+URL\s*\(/.test(src)) return null;
   let count = 0;
   const code = src.replace(
-    /\bnew\s+(Shared)?Worker\s*\(\s*(new\s+URL\s*\(\s*(['"`])([^'"`]+)\3\s*,\s*import\.meta\.url\s*\))/g,
-    (_m, shared: string | undefined, urlExpr: string, _q: string, spec: string) => {
+    /\bnew\s+SharedWorker\s*\(\s*(new\s+URL\s*\(\s*(['"`])([^'"`]+)\2\s*,\s*import\.meta\.url\s*\))/g,
+    (_m, urlExpr: string, _q: string, spec: string) => {
       count++;
-      const what = `new ${shared ? "Shared" : ""}Worker(new URL(${J(spec)}, import.meta.url)) in ${file}`;
-      return `new (class SkWorkerUnavailable { constructor() { throw ${notSupportedError(what, WORKERS_WHY)}; } })(${keepUrl ? urlExpr : J(spec)}`;
+      const what = `new SharedWorker(new URL(${J(spec)}, import.meta.url)) in ${file}`;
+      return `new (class SkSharedWorkerUnavailable { constructor() { throw ${notSupportedError(what, SHARED_WORKER_WHY)}; } })(${keepUrl ? urlExpr : J(spec)}`;
     },
   );
   return count ? { code, count } : null;
 }
 
+/** A worker or audio worklet module bundled apart from the app; a worker is a module worker or a classic one. */
+export type ScriptKind = "worklet" | "worker" | "module-worker";
+
 /**
- * The payload key and URL of an audio worklet module's bundle. The source never ships, so the key
- * is addressed by the source's place in the app, under the prefix dev maps to files outside the
- * document root.
+ * The payload key and URL of a worker's or worklet module's bundle. The source never ships, so the key
+ * is addressed by the source's place in the app (and, for a worker, by its kind: one file can be both a
+ * classic and a module worker), under the prefix dev maps to files outside the document root.
  */
-export function workletAsset(absPath: string, docRoot: string): { key: string; url: string } {
+export function scriptAsset(absPath: string, docRoot: string, kind: ScriptKind): { key: string; url: string } {
+  const place = posix(relative(docRoot, absPath));
   const h = createHash("sha256")
-    .update(posix(relative(docRoot, absPath)))
+    .update(kind === "worklet" ? place : `${kind}:${place}`)
     .digest("hex")
     .slice(0, 8);
   const key = `_vn/fs/${h}/${basename(absPath).replace(/\.[cm]?[jt]sx?$/i, "")}.js`;
   return { key, url: "/" + key.split("/").map(encodeURIComponent).join("/") };
+}
+
+export const SCRIPT_LABEL: Record<ScriptKind, string> = {
+  worklet: "audio worklet module",
+  worker: "worker",
+  "module-worker": "module worker",
+};
+
+/** `?worker`: Vite's constructor, which makes a module worker (`new W({ name })`). */
+export function workerConstructorModule(url: string): string {
+  return (
+    `const url = ${J(url)};\n` +
+    `export default function WorkerWrapper(options) {\n` +
+    `  return new Worker(url, { type: "module", name: options?.name });\n` +
+    `}\n`
+  );
+}
+
+/**
+ * A module worker's bundle as the one classic script a worker evaluates, with module semantics: strict,
+ * `this` undefined, its declarations local, top-level await, and a failure reported as the worker's error.
+ */
+export function moduleWorkerScript(body: string): string {
+  return `(async function () {\n"use strict";\n${body}\n}).call(undefined).catch((e) => reportError(e));\n`;
+}
+
+/** A worker's `import.meta.url` is its own URL; the rest of `import.meta` stays the app's. */
+export function workerDefines(define: Record<string, string> | undefined): Record<string, string> {
+  const out: Record<string, string> = { ...define, "import.meta.url": "self.location.href" };
+  const meta = out["import.meta"];
+  if (meta !== undefined) {
+    try {
+      const value = JSON.parse(meta) as unknown;
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        const { url: _url, ...rest } = value as Record<string, unknown>;
+        out["import.meta"] = J(rest);
+      }
+    } catch {}
+  }
+  return out;
+}
+
+const WORKER_URL =
+  /\bnew\s+Worker\s*\(\s*(new\s+URL\s*\(\s*(['"`])([^'"`$\n]+\.[cm]?[jt]sx?)\2\s*,\s*import\.meta\.url\s*\)(?:\s*\.\s*(?:href|toString\s*\(\s*\)))?)/g;
+
+/** Whether the options argument of `new Worker(…)` asks for a module worker. */
+function workerOptionsModule(text: string, where: string): boolean {
+  const options = text.trim().replace(/,$/, "").trim();
+  if (!options) return false;
+  const unclear = () =>
+    new Error(
+      `${where}: the options of new Worker(…) are not an object literal with "type" written out, so the build ` +
+        `cannot tell a module worker from a classic one — write { type: "module", … } in the call ` +
+        `(or leave "type" out for a classic worker)`,
+    );
+  let type: Lit | undefined;
+  try {
+    const p = new LitParser(options);
+    const value = p.value();
+    p.ws();
+    if (p.i < p.s.length || !value || typeof value !== "object" || Array.isArray(value)) throw unclear();
+    type = value.type;
+  } catch {
+    if (!options.startsWith("{") || options.includes("...")) throw unclear();
+    const named = /(?:^|[{,\s])(?:type|"type"|'type')\s*:\s*(['"`])(\w+)\1/.exec(options);
+    if (named) type = named[2];
+    else if (/\btype\b/.test(options)) throw unclear();
+  }
+  if (type === undefined || type === "classic") return false;
+  if (type === "module") return true;
+  throw new Error(`${where}: new Worker(…): "type" must be "module" or "classic"`);
+}
+
+/**
+ * `new Worker(new URL("./w.ts", import.meta.url), options)`: the URL argument, with a trailing `.href`,
+ * becomes `expr(…)`, an expression for the URL of the worker's bundle (null leaves it as written). The
+ * options stay as written; a literal `type: "module"` makes it a module worker.
+ */
+export function rewriteWorkerUrls(
+  code: string,
+  file: string,
+  expr: (worker: { spec: string; module: boolean }) => string | null,
+): { code: string; count: number } | null {
+  if (!/\bnew\s+Worker\s*\(\s*new\s+URL\s*\(/.test(code)) return null;
+  let out = "";
+  let last = 0;
+  let count = 0;
+  for (const m of code.matchAll(WORKER_URL)) {
+    const start = m.index;
+    const urlAt = start + m[0].length - m[1]!.length;
+    const urlEnd = start + m[0].length;
+    const close = closingParen(code, code.indexOf("(", start));
+    const after = close < 0 ? "" : code.slice(urlEnd, close - 1);
+    const comma = /^\s*,/.exec(after);
+    const where = `${file}:${code.slice(0, start).split("\n").length}`;
+    const module = comma ? workerOptionsModule(after.slice(comma[0].length), where) : false;
+    const replacement = expr({ spec: m[3]!, module });
+    if (replacement === null) continue;
+    out += code.slice(last, urlAt) + replacement;
+    last = urlEnd;
+    count++;
+  }
+  return count ? { code: out + code.slice(last), count } : null;
 }
 
 const ADD_MODULE_URL =
@@ -627,63 +739,142 @@ export function rewriteWorkletUrls(
   return count ? { code: out, count } : null;
 }
 
-export interface WorkletOptions {
+export interface ScriptOptions {
+  /** The build's output directory: worklet bundles go to `worklets/` in it, worker bundles to `workers/`. */
   outDir: string;
   minify: boolean;
   define?: Record<string, string> | undefined;
-  /** The modules a build imported and `bundleWorklets` has yet to build. */
-  pending: Set<string>;
+  /** By asset key: the scripts a build imported and `bundleScripts` has yet to build. */
+  pending: Map<string, { file: string; kind: ScriptKind }>;
+}
+
+/** What `bundleScripts` built: the bundle at `path` is packed under `key`; `inputs` are the modules in it. */
+export interface BuiltScript {
+  kind: ScriptKind;
+  key: string;
+  /** The entry's source file. */
+  file: string;
+  path: string;
+  inputs: string[];
+}
+
+/** What a builder lists beside assets.json (`scripts.json`): the worker and worklet bundles among the assets. */
+export interface ScriptRecord {
+  kind: ScriptKind;
+  key: string;
+  source: string;
+}
+
+export const scriptRecords = (built: Iterable<{ kind: ScriptKind; key: string; file: string }>): ScriptRecord[] =>
+  [...built]
+    .map(({ kind, key, file }) => ({ kind, key, source: file }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+
+const SCRIPT_ENTRY = "sk-script-entry";
+
+async function bundleScript(
+  o: ShapesOptions,
+  file: string,
+  kind: ScriptKind,
+  loaded: ((absPath: string, kind: ScriptKind) => void) | undefined,
+): Promise<{ code: string; inputs: string[] }> {
+  const label = SCRIPT_LABEL[kind];
+  const inputs = new Set<string>();
+  const shapes: ShapesOptions = {
+    ...o,
+    dev: false,
+    sourceLoaded: undefined,
+    svgDefault: "url",
+    compileSfc: () => {
+      throw new Error(`a ${label} cannot import a component`);
+    },
+    inlined: (abs) => loaded?.(abs, kind),
+  };
+  const module = kind === "module-worker";
+  const result = await Bun.build({
+    entrypoints: [module ? SCRIPT_ENTRY : file],
+    format: module ? "esm" : "iife",
+    target: "browser",
+    minify: o.scripts.minify ? { whitespace: true, identifiers: true, syntax: true } : false,
+    define: kind === "worklet" ? (o.scripts.define ?? {}) : workerDefines(o.scripts.define),
+    plugins: [
+      {
+        name: "sk-script-inputs",
+        setup(build: Bun.PluginBuilder) {
+          // The entry only imports the module, so the bundle exports nothing.
+          build.onResolve({ filter: /^sk-script-entry$/ }, (args: Bun.OnResolveArgs) => ({
+            path: args.path,
+            namespace: "sk-script",
+          }));
+          build.onLoad({ filter: /.*/, namespace: "sk-script" }, () => ({
+            contents: `import ${J(posix(file))};\n`,
+            loader: "js",
+          }));
+          build.onLoad({ filter: /.*/ }, (args: Bun.OnLoadArgs) => {
+            inputs.add(resolve(args.path));
+            loaded?.(args.path, kind);
+            return undefined;
+          });
+        },
+      },
+      viteShapesPlugin(shapes),
+    ],
+    throw: false,
+  });
+  const fail = (why: string) =>
+    new Error(
+      `${posix(relative(o.wsRoot, file))}: the ${label} did not bundle: ${why}\n` +
+        `A ${label} is built into one self-contained script, so everything it imports must be inlinable.`,
+    );
+  if (!result.success) throw fail(result.logs.map(String).join("\n"));
+  const extra = result.outputs.filter((out) => out.kind !== "entry-point");
+  if (extra.length || result.outputs.length !== 1) {
+    throw fail(
+      `it imports a file that is not script, JSON or a packed asset (${extra.map((out) => basename(out.path)).join(", ")}), ` +
+        `and a script built apart from the app has nowhere to load one from`,
+    );
+  }
+  const text = await result.outputs[0]!.text();
+  const code = module ? moduleWorkerScript(text) : text;
+  if (module) {
+    try {
+      new Function(code);
+    } catch (e) {
+      throw fail(`its bundle is not a script a worker can evaluate: ${(e as Error).message}`);
+    }
+  }
+  return { code, inputs: [...inputs] };
 }
 
 /**
- * Builds each worklet module the last build imported into the one classic script its scope
- * evaluates (imports inlined, TypeScript transpiled, wrapped in a function) and lists it as an
- * asset. A build inside a plugin's hook never settles in Bun, so the builders call this once
- * theirs has returned.
+ * Builds each worker and worklet module the last build imported, and the ones they import in turn,
+ * into the one script its scope evaluates (imports inlined, TypeScript transpiled), and lists it as
+ * an asset. A build inside a plugin's hook never settles in Bun, so the builders call this once
+ * theirs has returned. `loaded` sees every file a bundle reads.
  */
-export async function bundleWorklets(
-  o: Pick<ShapesOptions, "assets" | "worklets" | "wsRoot" | "docRoot">,
-  loaded?: (absPath: string) => void,
-): Promise<void> {
-  const files = [...o.worklets.pending];
-  o.worklets.pending.clear();
-  for (const absPath of files) {
-    const result = await Bun.build({
-      entrypoints: [absPath],
-      format: "iife",
-      target: "browser",
-      minify: o.worklets.minify ? { whitespace: true, identifiers: true, syntax: true } : false,
-      ...(o.worklets.define && { define: o.worklets.define }),
-      plugins: [
-        {
-          name: "sk-worklet-inputs",
-          setup(build: Bun.PluginBuilder) {
-            build.onLoad({ filter: /.*/ }, (args: Bun.OnLoadArgs) => {
-              loaded?.(args.path);
-              return undefined;
-            });
-          },
-        },
-      ],
-      throw: false,
-    });
-    if (!result.success || result.outputs.length !== 1) {
-      const why = result.success
-        ? "it imports a file that is not script or JSON, and a worklet has nowhere to load one from"
-        : result.logs.map(String).join("\n");
-      throw new Error(
-        `${posix(relative(o.wsRoot, absPath))}: the audio worklet module did not bundle: ${why}\n` +
-          `A worklet module is built into one self-contained script, so everything it imports must be inlinable.`,
-      );
+export async function bundleScripts(
+  o: ShapesOptions,
+  loaded?: (absPath: string, kind: ScriptKind) => void,
+): Promise<BuiltScript[]> {
+  const built: BuiltScript[] = [];
+  const done = new Set<string>();
+  while (o.scripts.pending.size) {
+    const batch = [...o.scripts.pending];
+    o.scripts.pending.clear();
+    for (const [key, { file, kind }] of batch) {
+      if (done.has(key)) continue;
+      done.add(key);
+      const { code, inputs } = await bundleScript(o, file, kind, loaded);
+      const path = join(o.scripts.outDir, kind === "worklet" ? "worklets" : "workers", ...key.split("/").slice(2));
+      mkdirSync(dirname(path), { recursive: true });
+      const tmp = `${path}.${process.pid}.tmp`;
+      writeFileSync(tmp, code);
+      renameSync(tmp, path);
+      o.assets.set(key, path);
+      built.push({ kind, key, file, path, inputs });
     }
-    const { key } = workletAsset(absPath, o.docRoot);
-    const file = join(o.worklets.outDir, ...key.split("/").slice(2));
-    mkdirSync(dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, await result.outputs[0]!.text());
-    renameSync(tmp, file);
-    o.assets.set(key, file);
   }
+  return built;
 }
 
 const WASM_WHY = "WebAssembly is out of scope for Skathi; " + "the native replacement is a host binding";
@@ -727,7 +918,7 @@ export interface ShapesOptions {
   ) => { contents: string; loader: "js" | "ts" } | Promise<{ contents: string; loader: "js" | "ts" }>;
   assets: Map<string, string>;
   notes: Map<string, number>;
-  worklets: WorkletOptions;
+  scripts: ScriptOptions;
   /** The dev builder: one module per file, imports left to its registry. */
   dev?: boolean | undefined;
   /** Called with each file a `?query` import builds into its importer, so a watcher can rebuild the importer. */
@@ -750,7 +941,7 @@ export const importerDir = (args: { resolveDir?: string; importer?: string }, fa
   args.resolveDir || (args.importer ? dirname(args.importer) : fallback);
 
 const NS = "sk-vite";
-const KINDS = ["raw", "url", "inline", "worker", "sharedworker", "worklet", "component", "init"];
+const KINDS = ["raw", "url", "inline", "worker", "sharedworker", "worklet", "component", "init", "sk-worker"];
 
 function note(o: ShapesOptions, what: string) {
   o.notes.set(what, (o.notes.get(what) ?? 0) + 1);
@@ -785,24 +976,38 @@ export function transformSource(
     add("import.meta.glob calls expanded", g.count);
     add("import.meta.glob files matched", g.files);
   }
-  const w = stubWorkerUrls(code, posix(relative(o.wsRoot, file)));
-  if (w) {
-    code = w.code;
+  const s = stubSharedWorkerUrls(code, posix(relative(o.wsRoot, file)));
+  if (s) {
+    code = s.code;
     changed = true;
-    add("new Worker(new URL(…)) stubbed (no Workers yet)", w.count);
+    add("new SharedWorker(new URL(…)) stubbed (SharedWorker is not available)", s.count);
   }
   const imports: string[] = [];
+  const w = rewriteWorkerUrls(code, posix(relative(o.wsRoot, file)), ({ spec, module }) => {
+    const abs = resolve(dirname(file), spec);
+    if (!existsSync(abs) || !statSync(abs).isFile()) return null;
+    const name = `__sk_worker_${imports.length}`;
+    imports.push(`import ${name} from ${J(`${posix(abs)}?sk-worker=${module ? "module" : "classic"}`)};`);
+    return name;
+  });
+  if (w) {
+    code = w.code;
+    add("new Worker(new URL(…)) (bundled as a worker asset)", w.count);
+  }
   const a = rewriteWorkletUrls(code, (spec) => {
     const name = `__sk_worklet_${imports.length}`;
     imports.push(`import ${name} from ${J(posix(resolve(dirname(file), spec)) + "?worklet")};`);
     return name;
   });
   if (a) {
-    // A shebang has to stay on line 1.
-    const bang = a.code.startsWith("#!") ? a.code.indexOf("\n") + 1 : 0;
-    code = a.code.slice(0, bang) + imports.join("\n") + "\n" + a.code.slice(bang);
-    changed = true;
+    code = a.code;
     add("addModule(new URL(…)) (bundled as a worklet asset)", a.count);
+  }
+  if (imports.length) {
+    // A shebang has to stay on line 1.
+    const bang = code.startsWith("#!") ? code.indexOf("\n") + 1 : 0;
+    code = code.slice(0, bang) + imports.join("\n") + "\n" + code.slice(bang);
+    changed = true;
   }
   const u = rewriteAssetUrls(code, file, o.docRoot, o.assets);
   if (u) {
@@ -852,18 +1057,33 @@ export function viteShapesPlugin(o: ShapesOptions) {
         );
         const id = idOf(file);
         const isWasm = /\.wasm$/i.test(file);
-        if (params.has("worker") || params.has("sharedworker")) {
-          note(o, `?worker stubbed (no Workers yet)`);
-          return { contents: workerStubModule(id, params.has("url")), loader: "js" };
+        if (params.has("sharedworker")) {
+          note(o, `?sharedworker stubbed (SharedWorker is not available)`);
+          return { contents: sharedWorkerStubModule(id, params.has("url")), loader: "js" };
+        }
+        const queued = params.has("worker")
+          ? "module-worker"
+          : params.has("worklet")
+            ? "worklet"
+            : params.has("sk-worker")
+              ? new URLSearchParams(args.path.slice(q + 1)).get("sk-worker") === "module"
+                ? "module-worker"
+                : "worker"
+              : null;
+        if (queued) {
+          const { key, url } = scriptAsset(file, o.docRoot, queued);
+          o.scripts.pending.set(key, { file, kind: queued });
+          if (params.has("worker") && !params.has("url")) {
+            note(o, `?worker (bundled as a module worker)`);
+            return { contents: workerConstructorModule(url), loader: "js" };
+          }
+          if (params.has("worker")) note(o, `?worker&url (bundled as a module worker)`);
+          else if (queued === "worklet") note(o, `?worklet (bundled and packed as an asset)`);
+          return { contents: `export default ${J(url)};\n`, loader: "js" };
         }
         if (isWasm) {
           note(o, `.wasm stubbed (WebAssembly out of scope)`);
           return { contents: wasmStubModule(id, params), loader: "js" };
-        }
-        if (params.has("worklet")) {
-          note(o, `?worklet (bundled and packed as an asset)`);
-          o.worklets.pending.add(file);
-          return { contents: `export default ${J(workletAsset(file, o.docRoot).url)};\n`, loader: "js" };
         }
         if (params.has("raw")) {
           note(o, `?raw`);

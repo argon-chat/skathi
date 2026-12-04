@@ -21,6 +21,7 @@ interface Manifest {
   entry: string;
   modules: string[];
   deps: Record<string, string[]>;
+  assetFiles: Record<string, string>;
 }
 interface Changes {
   changed: { id: string; kind: string }[];
@@ -424,11 +425,22 @@ describe('a "type": "module" app, in dev', () => {
     expect(out.stderr).not.toContain("resolves to no built module");
   });
 
-  test("?raw and a query glob give the text; ?worker is the stub prod gives", async () => {
-    const main = (await world().SK.importModule(MAIN)) as unknown as EsmMain;
+  test("?raw and a query glob give the text; ?worker starts a module worker from its bundle, as prod's", async () => {
+    const w = world();
+    const started: unknown[][] = [];
+    (w.sandbox as Record<string, unknown>).Worker = class {
+      constructor(...args: unknown[]) {
+        started.push(args);
+      }
+    };
+    const main = (await w.SK.importModule(MAIN)) as unknown as EsmMain;
     expect(main.raw).toBe("a note, read with ?raw\n");
     expect(main.texts).toEqual({ "./data/note.txt": "a note, read with ?raw\n" });
-    expect(() => new main.worker()).toThrow();
+    new main.worker();
+    const url = started[0]?.[0] as string;
+    expect(url).toMatch(/^\/_vn\/fs\/[0-9a-f]{8}\/work\.js$/);
+    expect(started[0]?.[1]).toEqual({ type: "module", name: undefined });
+    expect(readFileSync(out.manifest.assetFiles[url.slice(1)]!, "utf8")).toContain('"use strict"');
     const ns = await main.lazyWorker();
     expect(ns[Symbol.toStringTag]).toBe("Module");
     expect(ns.default).toBe(main.worker);
@@ -693,6 +705,46 @@ describe("build.ts (dev): an edit to an inlined file rebuilds its importer", () 
       expect(await until(() => read("changes.json").includes(rel))).toBe(true);
       const changes = JSON.parse(read("changes.json")) as Changes;
       expect(changes.changed).toContainEqual({ id: rel, kind: "reload" });
+    } finally {
+      proc.kill();
+      await proc.exited;
+    }
+  }, 60_000);
+
+  test("a file of a worker it starts restarts the app, with the worker rebuilt", async () => {
+    const app = mkdtempSync(join(FIXTURES, "worker-app-"));
+    tmpDirs.push(app);
+    const main = "packages/cli/test/fixtures/" + app.split(/[\\/]/).pop() + "/src/main.ts";
+    mkdirSync(join(app, "src"), { recursive: true });
+    writeFileSync(join(app, "src/helper.ts"), 'export const answer = "first";\n');
+    writeFileSync(join(app, "src/w.ts"), 'import { answer } from "./helper";\nself.postMessage(answer);\n');
+    writeFileSync(
+      join(app, "src/main.ts"),
+      'export const start = () => new Worker(new URL("./w.ts", import.meta.url), { type: "module" });\n',
+    );
+    const dist = mkdtempSync(join(tmpdir(), "sk-build-worker-"));
+    tmpDirs.push(dist);
+    const proc = await watchBuild(join(app, "src/main.ts"), dist);
+    const read = (f: string) => {
+      try {
+        return readFileSync(f, "utf8");
+      } catch {
+        return "";
+      }
+    };
+    const until = async (ok: () => boolean) => {
+      for (let i = 0; i < 300 && !ok(); i++) await Bun.sleep(100);
+      return ok();
+    };
+    try {
+      const manifest = JSON.parse(read(join(dist, "manifest.json"))) as Manifest;
+      const bundle = Object.values(manifest.assetFiles).find((path) => /w\.js$/.test(path))!;
+      expect(read(bundle)).toContain('"first"');
+      writeFileSync(join(app, "src/helper.ts"), 'export const answer = "second";\n');
+      expect(await until(() => read(join(dist, "changes.json")).includes(main))).toBe(true);
+      const changes = JSON.parse(read(join(dist, "changes.json"))) as Changes;
+      expect(changes.changed).toContainEqual({ id: main, kind: "restart" });
+      expect(read(bundle)).toContain('"second"');
     } finally {
       proc.kill();
       await proc.exited;

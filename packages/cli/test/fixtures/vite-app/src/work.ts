@@ -1,2 +1,2 @@
-// Never bundled: `?worker` and `new Worker(new URL(...))` become named NotSupportedError stubs.
+// A module worker: main.ts starts it through `?worker` and through `new Worker(new URL(...))`.
 self.onmessage = () => {};

@@ -26,11 +26,24 @@ export const INSPECTOR_SECTIONS: ImageSectionNames = { header: ".skins", code: "
 /** The empty container a workload carries beside its host. */
 export const TEMPLATE_NAME = "skimage.dll";
 
+const libraryExtension = (platform: Platform) =>
+  platform === "windows" ? "dll" : platform === "macos" ? "dylib" : "so";
+
 /** A container's file name beside the app: the platform's shared-library form. */
 export function containerName(kind: "app" | "inspector", platform: Platform): string {
-  const extension = platform === "windows" ? "dll" : platform === "macos" ? "dylib" : "so";
-  return `${kind}.image.${extension}`;
+  return `${kind}.image.${libraryExtension(platform)}`;
 }
+
+/** The container of a worker's or worklet module's image: named by the hash directory of the bundle's asset key. */
+export function scriptContainerName(kind: "worker" | "worklet", key: string, platform: Platform): string {
+  const hash = key.split("/")[2];
+  if (!key.startsWith("_vn/fs/") || !hash || !/^[0-9a-f]{8}$/.test(hash))
+    throw new Error(`${key} is not the asset key of a bundled worker or worklet module`);
+  return `${kind}.${hash}.image.${libraryExtension(platform)}`;
+}
+
+/** A script container any build may have left beside the app. */
+export const SCRIPT_CONTAINER = /^(?:worker|worklet)\.[0-9a-f]{8}\.image\.(?:dll|dylib|so)$/;
 
 export interface ImageLayout {
   size: number;
