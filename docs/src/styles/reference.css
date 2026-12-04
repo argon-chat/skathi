@@ -217,7 +217,7 @@
   }
   .prose a.catalog-row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(118px, auto) 46px;
+    grid-template-columns: minmax(0, 1fr) minmax(118px, auto) 7ch;
     align-items: center;
     gap: 16px;
     position: relative;
@@ -387,6 +387,7 @@
     font-size: var(--fs-sm);
     color: var(--muted);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
   .row-since.is-new {
     color: var(--accent);
@@ -460,10 +461,6 @@
   .flag-experimental {
     color: var(--planned);
     border-color: color-mix(in srgb, var(--planned) 40%, transparent);
-  }
-  .flag-link {
-    color: var(--muted);
-    border-color: var(--border-strong);
   }
   .flag-new,
   .sheet-badge-new {

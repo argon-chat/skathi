@@ -106,6 +106,9 @@ const terms = computed(() =>
     .filter((term) => term.length > 0),
 );
 
+// The flag sets Skathi's own entries apart; where they are most of the reference it would be on most rows.
+const flagSkathi = computed(() => props.entries.filter((entry) => entry.skathiOnly).length * 2 < props.entries.length);
+
 const filtered = computed(() => {
   const statusMatch = statusFilters.find((f) => f.id === status.value)?.match ?? (() => true);
   return props.entries.filter(
@@ -386,10 +389,9 @@ onUnmounted(() => window.removeEventListener("keydown", onGlobalKey));
                       ><template v-else>{{ part.text }}</template></template
                     ></code
                   >
-                  <span v-if="entry.skathiOnly" class="flag flag-skathi">Skathi</span>
+                  <span v-if="flagSkathi && entry.skathiOnly" class="flag flag-skathi">Skathi</span>
                   <EditionLabel v-if="entry.editions" :editions="entry.editions" />
                   <span v-if="entry.experimental" class="flag flag-experimental">Experimental</span>
-                  <span v-if="entry.link" class="flag flag-link">{{ entry.link.title }}</span>
                   <span v-if="entry.fresh" class="flag flag-new" :title="entry.fresh">{{ newLabel }}</span>
                 </span>
                 <span class="row-summary"
@@ -423,10 +425,9 @@ onUnmounted(() => window.removeEventListener("keydown", onGlobalKey));
                   <span class="row-name">
                     <code v-if="!isProseName(entry.name)">{{ entry.name }}</code
                     ><span v-else class="row-name-text" v-html="inline(entry.name)"></span>
-                    <span v-if="entry.skathiOnly" class="flag flag-skathi">Skathi</span>
+                    <span v-if="flagSkathi && entry.skathiOnly" class="flag flag-skathi">Skathi</span>
                     <EditionLabel v-if="entry.editions" :editions="entry.editions" />
                     <span v-if="entry.experimental" class="flag flag-experimental">Experimental</span>
-                    <span v-if="entry.link" class="flag flag-link">{{ entry.link.title }}</span>
                     <span v-if="entry.fresh" class="flag flag-new" :title="entry.fresh">{{ newLabel }}</span>
                   </span>
                   <span class="row-summary" v-html="inline(entry.summary)"></span>
