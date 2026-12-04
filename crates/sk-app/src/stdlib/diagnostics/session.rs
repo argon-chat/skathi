@@ -1,6 +1,7 @@
-//! One `session-<id>.json` per run, written `running` at launch and `exited` at a clean close, beside a
-//! `session-<id>.lock` the run holds locked until its process ends. A launch reads the files whose lock
-//! it can take: their runs are over, and one still `running` ended some other way.
+//! One `session-<id>.json` per run, written `running` on the app's first use of `skathi:diagnostics`
+//! and `exited` at a clean close, beside a `session-<id>.lock` the run holds locked until its process
+//! ends. A run reads the files whose lock it can take: their runs are over, and one still `running`
+//! ended some other way.
 
 use std::fs;
 use std::io::Write;

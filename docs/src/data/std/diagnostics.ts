@@ -14,6 +14,7 @@ const drafts: Draft[] = [
     notes: [
       "The module names no vendor. [`@skathi-native/sentry`](/guides/sentry/) is built on it; a reporter for another backend, or your own collector, uses the same calls.",
       OFF,
+      "The host starts on the app's first call into the module: the session, the outbox's sender and the host events begin there. An app that never uses `diagnostics` gets no session files, sender thread or hooks.",
       "`consent` is the user's answer, kept across launches and shared with other instances of the app running at the same time. It is `true` until [`setConsent(false)`](/std/diagnostics-set-consent/).",
       "[`outbox`](/std/diagnostics-outbox-enqueue/) sends what you give it from a host thread, so a report survives being offline and the app closing. [`onHostEvent()`](/std/diagnostics-on-host-event/) reports console lines, requests, window changes and the outbox's answers. [`context()`](/std/diagnostics-context/) describes the machine and the app. [`session()`](/std/diagnostics-session/) says how the last launch ended.",
       "[`debugIds()`](/std/diagnostics-debug-ids/) and [`sourceSections()`](/std/diagnostics-source-sections/) let a reporter match stack frames to the source maps `sk publish` writes to `.sk/symbols` in the release folder.",

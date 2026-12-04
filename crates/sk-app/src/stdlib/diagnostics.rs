@@ -92,8 +92,16 @@ fn sending() -> bool {
     setup().enabled && consent()
 }
 
-/// At launch, before any JS: the session, the consent, and the sender for what the last run left.
-pub(crate) fn start() {
+static BEGUN: std::sync::Once = std::sync::Once::new();
+
+/// On the app's first use of the module: an app that never touches it gets no session files,
+/// sender thread or hooks.
+fn begin() {
+    BEGUN.call_once(start);
+}
+
+/// The session, the consent, and the sender for what the last run left.
+fn start() {
     let setup = setup();
     sk_runtime::redjs::webapi::set_console_hook(on_console);
     sk_runtime::redjs::webapi::http::set_exchange_hook(on_exchange);
@@ -116,7 +124,7 @@ pub(crate) fn end_session() {
 
 /// The last quit hook: the outbox gets what is left of the close's deadline, at most [`FLUSH_AT_EXIT`].
 pub(crate) fn flush_at_exit() {
-    if sending() {
+    if BEGUN.is_completed() && sending() {
         sender::flush(FLUSH_AT_EXIT.min(crate::shutdown::time_left(Duration::from_millis(500))));
     }
 }
@@ -389,6 +397,7 @@ fn forget_listeners() {
 }
 
 std_fn!(fn on_host_event(g, args) {
+    begin();
     let listener = args.arg(0).0;
     if kind(g, listener) != KIND_FUNCTION {
         return type_error(g, "diagnostics.onHostEvent: the listener must be a function");
@@ -419,11 +428,18 @@ std_fn!(fn off_host_event(g, args) {
     Ok(UNDEF)
 });
 
-std_fn!(fn get_enabled(_g, _args) { Ok(enc_bool(setup().enabled)) });
+std_fn!(fn get_enabled(_g, _args) {
+    begin();
+    Ok(enc_bool(setup().enabled))
+});
 
-std_fn!(fn get_consent(_g, _args) { Ok(enc_bool(consent())) });
+std_fn!(fn get_consent(_g, _args) {
+    begin();
+    Ok(enc_bool(consent()))
+});
 
 std_fn!(fn set_consent(g, args) {
+    begin();
     let v = args.arg(0).0;
     if v != TRUE && v != FALSE {
         return type_error(g, "diagnostics.setConsent: pass true or false");
@@ -445,6 +461,7 @@ std_fn!(fn set_consent(g, args) {
 });
 
 std_fn!(fn debug_ids(g, _args) {
+    begin();
     let o = new_object(g, UNDEF);
     if let Some(id) = context::app_debug_id() {
         define(g, o, APP_URL, js_string(g, id), 0);
@@ -453,6 +470,7 @@ std_fn!(fn debug_ids(g, _args) {
 });
 
 std_fn!(fn source_sections(g, _args) {
+    begin();
     let list = new_array(g);
     if let Some((offset, lines)) = context::aot_app_lines() {
         let s = new_object(g, UNDEF);
@@ -480,6 +498,7 @@ unsafe fn culture(g: *mut c_void) -> (String, String) {
 }
 
 std_fn!(fn context_of(g, _args) {
+    begin();
     let mut value = context::context(setup().start_ms);
     let (locale, time_zone) = culture(g);
     value["culture"] = serde_json::json!({ "locale": locale, "timeZone": time_zone });
@@ -497,6 +516,7 @@ unsafe fn session_object(g: *mut c_void, s: &session::Session) -> u64 {
 }
 
 std_fn!(fn session_of(g, _args) {
+    begin();
     let guard = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
     let fallback;
     let sessions = match guard.as_ref() {
@@ -522,6 +542,7 @@ std_fn!(fn session_of(g, _args) {
 });
 
 std_fn!(fn update_session(g, args) {
+    begin();
     let text = host::stringify(g, args.arg(0).0).unwrap_or_else(|| "null".into());
     if text.len() > MAX_SESSION_DATA {
         return range_error(g, "diagnostics.updateSession: the data is over 64 KiB as JSON; keep less with the session");
@@ -594,6 +615,7 @@ unsafe fn entry_of(g: *mut c_void, bag: u64) -> Js<outbox::Entry> {
 }
 
 std_fn!(fn enqueue(g, args) {
+    begin();
     let entry = entry_of(g, args.arg(0).0)?;
     if !sending() {
         return Ok(FALSE);
@@ -608,6 +630,7 @@ std_fn!(fn enqueue(g, args) {
 });
 
 std_fn!(fn hold(g, args) {
+    begin();
     let category = string(g, args.arg(0).0, "outbox.hold: category")?;
     let until = number(g, args.arg(1).0)?;
     if !until.is_finite() {
@@ -618,6 +641,7 @@ std_fn!(fn hold(g, args) {
 });
 
 std_fn!(fn flush(g, args) {
+    begin();
     let timeout = match args.arg(0).0 {
         UNDEF => FLUSH_AT_EXIT,
         v => {

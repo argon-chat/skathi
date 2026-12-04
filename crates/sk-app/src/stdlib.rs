@@ -33,7 +33,7 @@ pub(crate) use runtime::set_app_native;
 
 pub(crate) use diagnostics::{
     end_session as end_diagnostics_session, flush_at_exit as flush_diagnostics, lifecycle, set_gpu,
-    start as start_diagnostics, Gpu,
+    Gpu,
 };
 
 /// Every `skathi:*` module of Skathi's own library, as `STD_MODULES` in packages/cli/runtime-path.ts.
