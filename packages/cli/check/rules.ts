@@ -132,7 +132,7 @@ export class Rules {
       }
     }
     const body = (node: ts.Node): void => {
-      if (node !== loop.statement && t.isIterationStatement(node, false)) return;
+      if (t.isIterationStatement(node, false)) return;
       if (
         t.isBinaryExpression(node) &&
         this.isAssignment(node.operatorToken.kind) &&
@@ -202,15 +202,7 @@ export class Rules {
     const fn = node.arguments[0];
     if (!t.isPropertyAccessExpression(callee) || !fn || !(t.isArrowFunction(fn) || t.isFunctionExpression(fn))) return;
     const method = callee.name.text;
-    if (!ARRAY_CALLBACKS.has(method) || !this.tight(fn.body)) return;
-    let type: ts.Type;
-    try {
-      type = this.checker.getTypeAtLocation(callee.expression);
-    } catch {
-      return;
-    }
-    const holder = type.getSymbol()?.name;
-    if (!holder || !(ARRAYS.has(holder) || (method === "forEach" && COLLECTIONS.has(holder)))) return;
+    if (!this.collectionMethod(callee) || !this.tight(fn.body)) return;
     if (t.isArrayLiteralExpression(this.unwrap(callee.expression)) || !this.repeated(node)) return;
     report(
       "SK2007",
@@ -218,6 +210,18 @@ export class Rules {
       callee.name.getStart(file),
       callee.name.getEnd(),
     );
+  }
+
+  /** `forEach`, `map` and the rest on an array, or `forEach` on a Map or Set. */
+  private collectionMethod(callee: ts.PropertyAccessExpression): boolean {
+    const method = callee.name.text;
+    if (!ARRAY_CALLBACKS.has(method)) return false;
+    try {
+      const holder = this.checker.getTypeAtLocation(callee.expression).getSymbol()?.name;
+      return !!holder && (ARRAYS.has(holder) || (method === "forEach" && COLLECTIONS.has(holder)));
+    } catch {
+      return false;
+    }
   }
 
   /** The call runs once per pass of a loop, or once per element of an outer array method, in the same function. */
@@ -237,7 +241,7 @@ export class Rules {
           t.isCallExpression(outer) &&
           outer.arguments[0] === node &&
           t.isPropertyAccessExpression(outer.expression) &&
-          ARRAY_CALLBACKS.has(outer.expression.name.text)
+          this.collectionMethod(outer.expression)
         );
       }
     }
@@ -275,6 +279,13 @@ export class Rules {
     const holder = this.builtins.path(node.expression);
     if (holder === null) return [];
     return names.map((name) => ({ holder, name, path: memberPath(holder, name) }));
+  }
+
+  /** The member names an argument can be: a literal, or a variable whose type is a union of string literals. */
+  private named(argument: ts.Expression): string[] {
+    if (this.typescript.isIdentifier(argument)) return this.keys(argument);
+    const name = this.builtins.memberName(argument);
+    return name === null ? [] : [name];
   }
 
   private keys(key: ts.Node): string[] {
@@ -442,19 +453,20 @@ export class Rules {
     }
     if (method && /^__define[GS]etter__$/.test(method.name.text)) {
       const holder = this.builtins.path(method.expression);
-      const name = args[0] ? this.builtins.memberName(args[0]) : null;
-      if (!holder || name === null || !(OBJECTS.has(holder) || holder === "globalThis")) return;
-      const path = memberPath(holder, name);
-      const kind = change(holder, path);
-      if (!kind || this.guarded(node, path, name)) return;
-      const shown = holder === "globalThis" ? `globalThis.${name}` : path;
-      report(
-        "SK1002",
-        kind === "locked-object"
-          ? `\`${method.name.text}\` adds \`${shown}\`; ${holder} takes no new members under AOT`
-          : `\`${method.name.text}\` redefines \`${shown}\`; built-ins are read-only under AOT`,
-        ...span(args[0]!),
-      );
+      if (!holder || !args[0] || !(OBJECTS.has(holder) || holder === "globalThis")) return;
+      for (const name of this.named(args[0])) {
+        const path = memberPath(holder, name);
+        const kind = change(holder, path);
+        if (!kind || this.guarded(node, path, name)) continue;
+        const shown = holder === "globalThis" ? `globalThis.${name}` : path;
+        report(
+          "SK1002",
+          kind === "locked-object"
+            ? `\`${method.name.text}\` adds \`${shown}\`; ${holder} takes no new members under AOT`
+            : `\`${method.name.text}\` redefines \`${shown}\`; built-ins are read-only under AOT`,
+          ...span(args[0]),
+        );
+      }
       return;
     }
     if (!DEFINE_CALLS.has(callee)) return;
@@ -471,10 +483,7 @@ export class Rules {
     };
     if (callee === "Object.defineProperties") fromObject(args[1]);
     else if (callee === "Object.assign") for (const arg of args.slice(1)) fromObject(arg);
-    else if (args[1]) {
-      const name = this.builtins.memberName(args[1]);
-      if (name !== null) members.push({ name, node: args[1] });
-    }
+    else if (args[1]) for (const name of this.named(args[1])) members.push({ name, node: args[1] });
     for (const member of members) {
       const path = memberPath(holder, member.name);
       const kind = change(holder, path);
@@ -493,7 +502,12 @@ export class Rules {
   private functionConstructor(node: ts.PropertyAccessExpression): boolean {
     const t = this.typescript;
     if (t.isTypeOfExpression(node.parent)) return false;
-    if (t.isBinaryExpression(node.parent) && node.parent.left === node) return false;
+    if (
+      t.isBinaryExpression(node.parent) &&
+      node.parent.left === node &&
+      this.isAssignment(node.parent.operatorToken.kind)
+    )
+      return false;
     const literal = (n: ts.Expression) => {
       const inner = this.unwrap(n);
       return t.isArrowFunction(inner) || t.isFunctionExpression(inner);

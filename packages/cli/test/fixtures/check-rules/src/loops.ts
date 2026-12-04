@@ -68,3 +68,16 @@ export function typed(out: Int32Array, names: string[], count?: number): void {
   const fixed: number[] = [0, 0];
   for (let i = 0; i < 4; i++) fixed[0] = i;
 }
+
+export function nested(values: number[], rows: number): number {
+  let total = 0;
+  for (let r = 0; r < rows; r++)
+    for (let i = 0; i < values.length; i++) {
+      try {
+        total = (total + values[i]!) | 0;
+      } catch {
+        total = 0;
+      }
+    }
+  return total;
+}

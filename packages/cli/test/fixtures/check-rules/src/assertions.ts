@@ -45,3 +45,5 @@ export function caught(): string {
   }
 }
 export const typedParse: User = JSON.parse("{}");
+const point = { id: 1 };
+export const chained = (point as { id: number }) as { id: number; name: string };

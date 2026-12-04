@@ -118,6 +118,7 @@ export class Builtins {
     while (t.isBindingElement(node)) {
       if (node.dotDotDotToken || !t.isObjectBindingPattern(node.parent)) return null;
       const key = node.propertyName ?? node.name;
+      if (t.isComputedPropertyName(key) && t.isIdentifier(key.expression)) return null;
       const name =
         t.isIdentifier(key) || t.isComputedPropertyName(key) || t.isStringLiteral(key) ? this.memberName(key) : null;
       if (name === null) return null;

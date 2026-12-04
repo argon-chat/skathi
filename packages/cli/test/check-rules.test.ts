@@ -80,6 +80,7 @@ describe("SK2xxx: what runs slower under AOT", () => {
       "13:SK2009",
       "14:SK2010",
       "15:SK2011",
+      "17:SK2002",
     ]);
   });
 
@@ -93,6 +94,7 @@ describe("SK2xxx: what runs slower under AOT", () => {
       "23:SK2007",
       "24:SK2007",
       "33:SK2008",
+      "76:SK2008",
     ]);
   });
 
@@ -146,7 +148,7 @@ describe("SK3xxx: typing quality", () => {
         .filter((d) => d.file === file)
         .flatMap((d) => d.related.map((r) => r.range.start.line + 1));
     expect(at("SK3005", "src/assertions.ts")).toEqual([8, 9, 10]);
-    expect(at("SK3006", "src/assertions.ts")).toEqual([11, 12, 13]);
+    expect(at("SK3006", "src/assertions.ts")).toEqual([11, 12, 13, 49]);
     expect(at("SK3007", "src/assertions.ts")).toEqual([15, 16, 18]);
     expect(lines(report(), "src/Checks.vue")).toEqual(["7:SK3005", "7:SK3007"]);
     expect(lines(report(), "src/Checks.svelte")).toEqual(["2:SK3006"]);

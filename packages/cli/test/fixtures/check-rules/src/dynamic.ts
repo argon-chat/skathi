@@ -14,3 +14,4 @@ export const wasmModule = (bytes: Uint8Array) => new WebAssembly.Module(bytes);
 export const reload = () => location.reload();
 export const worklet = (context: AudioContext) => context.audioWorklet.addModule("/tone.js");
 export const describe = (f: () => void) => [f.constructor.name, typeof (() => {}).constructor];
+export const fallback = () => ((() => {}).constructor || Function)("return 4");

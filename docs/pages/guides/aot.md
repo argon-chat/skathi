@@ -300,10 +300,10 @@ Code that is not in the image runs in the interpreter too. Three more warnings p
 
 A JIT compiles a loop after watching it run, so it knows which numbers were always integers and which arrays stayed dense. An image is compiled before the app starts and assumes less. In most code that does not show. It shows in a loop whose body is only arithmetic and element access, such as an emulator's or a codec's inner loop, where these warnings point at the shapes that cost the most:
 
-- **SK2005:** a `number` parameter bounds the loop, and the counter is read as a value in the body (`total + i`, `i & 3`). Take an integer copy first, `const end = n | 0`, and compare with that. The copy is only right for a bound that is always an integer below 2^31. A counter used only as an index is not reported.
+- **SK2005:** a `number` parameter bounds the loop, and the counter is read as a value in the body (`total + i`, `i & 3`). Take an integer copy first, `const end = n | 0`, and compare with that. The copy is only right for a bound that is always an integer from -2^31 to 2^31 - 1. A counter used only as an index is not reported.
 - **SK2006:** the loop writes into a `number[]` through a computed index. Keep those numbers in an `Int32Array`, `Uint8Array` or `Float64Array`.
 - **SK2007:** `forEach`, `map`, `filter`, `reduce` and the other array methods that take a callback, with a callback that would make such a loop body, called from inside a loop or from another array method's callback. The engine writes these methods in JavaScript and the image does not hold them, so they run in the interpreter and call the callback from there. Write the loop out.
-- **SK2008:** a `try` statement inside the loop. Put it around the loop.
+- **SK2008:** a `try` statement inside the loop. When an error should stop the loop, put the `try` around it; a loop that has to go on after a failed pass keeps its `try`.
 
 SK2005, SK2006 and SK2007 are reported in TypeScript only. All four look only at a loop (or a callback) with no calls in its body other than `Math`'s; a `catch` block does not count. A loop that runs a few times is not worth changing: list the file under the code in `check.allow`.
 

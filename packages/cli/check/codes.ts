@@ -163,7 +163,7 @@ const CODES: CodeInfo[] = [
       "A JIT watches a loop run, sees that its bound is always a small integer and compiles the counter as an integer. An AOT image is compiled before the app runs and has nothing to watch: a parameter declared `number` may hold a fraction, so the counter compared with it may not stay an integer, and arithmetic on it takes the slower path. In the measured loop, `total = (total + i) | 0` up to a `number` parameter, the image took 0.64 ns per pass against 0.21 under the JIT, and 0.19 with an integer copy of the bound. A counter used only as an index (`values[i]`, `values[i + 1]`) ran as fast either way, so it is not reported. Reported for a `number` parameter that bounds a loop with no calls in its body, when the counter is read as a value in the body, in TypeScript only.",
     example:
       "function checksum(n: number): number {\n  let total = 0;\n  for (let i = 0; i < n; i++) total = (total + i) | 0;\n  return total;\n}\nchecksum(1000);",
-    fix: "When the bound is always an integer below 2^31, take an integer copy before the loop and compare with that: `const end = n | 0; for (let i = 0; i < end; i++)`. A loop that runs a few times is not worth changing: allow the finding in check.allow.",
+    fix: "When the bound is always an integer from -2^31 to 2^31 - 1, take an integer copy before the loop and compare with that: `const end = n | 0; for (let i = 0; i < end; i++)`. A loop that runs a few times is not worth changing: allow the finding in check.allow.",
   },
   {
     code: "SK2006",
@@ -193,7 +193,7 @@ const CODES: CodeInfo[] = [
       "Entering a `try` block on every pass costs an AOT image more than it costs the JIT. In the measured loop, a sum over a `number[]` with the addition inside `try`, the image took 0.51 ns per pass against 0.25 under the JIT, and 0.18 with the `try` around the loop. Reported for a `try` in a loop with no calls in its body other than `Math`'s (a `catch` block may call anything), unless the `try` holds a loop itself.",
     example:
       "function sum(values: number[]): number {\n  let total = 0;\n  for (let i = 0; i < values.length; i++) {\n    try {\n      total = (total + values[i]!) | 0;\n    } catch {\n      total = 0;\n    }\n  }\n  return total;\n}\nsum([1, 2, 3]);",
-    fix: "Put the `try` around the loop, or check the input before the loop so that nothing in it throws.",
+    fix: "When an error should stop the loop, put the `try` around the loop, or check the input before the loop so that nothing in it throws. A loop that has to go on after a failed pass keeps its `try`: allow the finding in check.allow.",
   },
   {
     code: "SK2009",

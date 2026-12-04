@@ -721,9 +721,8 @@ export class Typing {
     const open = (type: ts.TypeNode) => type.kind === k.AnyKeyword || type.kind === k.UnknownKeyword;
     if (t.isConstTypeReference(node.type) || open(node.type)) return;
     const inner = this.unwrap(node.expression);
-    if (this.isAssertion(inner)) {
-      if (open(inner.type))
-        doubles.push({ node, what: `\`as ${inner.type.kind === k.AnyKeyword ? "any" : "unknown"} as\`` });
+    if (this.isAssertion(inner) && open(inner.type)) {
+      doubles.push({ node, what: `\`as ${inner.type.kind === k.AnyKeyword ? "any" : "unknown"} as\`` });
       return;
     }
     try {
