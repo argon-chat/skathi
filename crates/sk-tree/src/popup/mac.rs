@@ -222,7 +222,10 @@ fn wait_for_drawable(
             window.on_next_frame(move |window, _| {
                 let handle = Window::window_handle(window);
                 let current = super::HOSTS.with_borrow(|hosts| {
-                    hosts.iter().find(|h| h.handle == handle).map(|h| h.generation)
+                    hosts
+                        .iter()
+                        .find(|h| h.handle == handle)
+                        .map(|h| h.generation)
                 });
                 if super::redraw_after_reveal(current, generation) {
                     window.refresh();
