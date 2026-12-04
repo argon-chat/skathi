@@ -57,7 +57,7 @@ Either way the build bundles the file, with everything it imports, into one scri
 - **Types.** Messages are `unknown` until you say what they are. `DedicatedWorkerGlobalScope<Receive, Send>` at the top of a worker file types `self`, and `Worker<Send, Receive>` types the page's side, so `event.data` and `postMessage` are checked on both. `MessagePort`, `MessageChannel` and `BroadcastChannel` take message types the same way. The app's own globals, such as `window` and `document`, still type-check in a worker file; the [table below](#what-a-worker-has) lists what exists at run time.
 - **Development.** Under `sk dev`, editing a worker file, or a file it imports, restarts the app.
 
-A worker also starts from a `blob:` or a `data:` URL, which runs as written, without the build. A URL on the network is refused with a `SecurityError`.
+A worker also starts from a `blob:` or a `data:` URL, which runs as written, without the build: its text cannot use `import` or `export` statements, and a worker that does fails to load. A URL on the network is refused with a `SecurityError`.
 
 ## Messages
 
@@ -71,11 +71,11 @@ worker.postMessage({ pixels: pixels.buffer, width, height }, [pixels.buffer]);
 // pixels.buffer is detached now: its byteLength is 0
 ```
 
-| Transferable  | What moves                                              |
-| ------------- | ------------------------------------------------------- |
-| `ArrayBuffer` | The memory itself, without a copy                       |
-| `MessagePort` | The port, with the messages already queued for it       |
-| `ImageBitmap` | The bitmap; the original can no longer be drawn or sent |
+| Transferable  | What moves                                                                             |
+| ------------- | -------------------------------------------------------------------------------------- |
+| `ArrayBuffer` | The memory itself, without a copy. A WebAssembly memory's buffer cannot be transferred |
+| `MessagePort` | The port, with the messages already queued for it                                      |
+| `ImageBitmap` | The bitmap; the original can no longer be drawn or sent                                |
 
 `postMessage(message, { transfer })` and `structuredClone(value, { transfer })` take the same list.
 
@@ -129,7 +129,7 @@ A worker's `console` lines appear in the app's log, with `[worker primes]` (its 
 - **Workers a worker started** end with it, and a reload of the app ends every worker.
 - **At most 32 worker threads** run at once. A further `new Worker()` returns at once, and its worker starts when another one ends.
 
-An error the worker does not handle goes first to the worker's own global: an exception to `self.onerror` and `error` listeners, a rejected promise to `unhandledrejection` listeners. Returning `true` from `onerror`, or `preventDefault()` in a listener, stops it there. Otherwise the `Worker` object gets an `ErrorEvent` with `message`, `filename`, `lineno` and `colno`, and if no listener cancels it there either, it is reported as one of the app's own uncaught errors.
+An error the worker does not handle goes first to the worker's own global: an exception to `self.onerror` and `error` listeners, a rejected promise to `unhandledrejection` listeners. Returning `true` from `onerror`, or `preventDefault()` in a listener, stops it there. Otherwise an exception reaches the `Worker` object as an `ErrorEvent` with `message`, `filename`, `lineno` and `colno`, and if no listener cancels it there either, it is reported as one of the app's own uncaught errors. A rejected promise does not fire `error` on the `Worker`: it is reported with the app's own unhandled rejections, with `[worker primes]` in front of its message.
 
 A worker whose script does not load gets a plain `error` event, with no message.
 
