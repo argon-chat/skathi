@@ -755,6 +755,13 @@ fn closing(replaced: bool, revealed: bool) -> Closing {
     }
 }
 
+/// Whether a panel revealed for `revealed` draws one more frame: only while that generation is
+/// still its menu (a panel closed or reused since has nothing of it to draw).
+#[cfg(target_os = "macos")]
+fn redraw_after_reveal(current: Option<u64>, revealed: u64) -> bool {
+    current == Some(revealed)
+}
+
 /// Closes a menu level; one a sibling replaces may stay on screen until the sibling has drawn.
 pub(crate) fn close_level(slot: Slot, anchor: u32, replaced: bool, cx: &mut App) {
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -1086,6 +1093,15 @@ mod tests {
         // Escape, a plain row, a selection, a press outside: everything goes at once.
         assert_eq!(closing(false, true), Closing::Hide { siblings: true });
         assert_eq!(closing(false, false), Closing::Hide { siblings: true });
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_revealed_panel_redraws_once_only_for_the_menu_it_was_revealed_for() {
+        assert!(redraw_after_reveal(Some(4), 4));
+        // Reused for the next menu, or closed, before the frame after the reveal.
+        assert!(!redraw_after_reveal(Some(5), 4));
+        assert!(!redraw_after_reveal(None, 4));
     }
 
     #[test]
