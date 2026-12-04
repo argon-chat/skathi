@@ -147,7 +147,13 @@ export function programConfig(typescript: TypeScript, appRoot: string, entry: st
       visited.add(resolve(path));
       const config = typescript.readConfigFile(path, typescript.sys.readFile);
       if (config.error) throw new Error(typescript.flattenDiagnosticMessageText(config.error.messageText, "\n"));
-      const parsed = typescript.parseJsonConfigFileContent(config.config, typescript.sys, dirname(path));
+      const parsed = typescript.parseJsonConfigFileContent(
+        config.config,
+        typescript.sys,
+        dirname(path),
+        undefined,
+        path,
+      );
       projects.push(parsed);
       for (const reference of parsed.projectReferences ?? []) visit(typescript.resolveProjectReferencePath(reference));
     };

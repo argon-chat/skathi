@@ -17,7 +17,7 @@ export const RANGES = [
   { from: 0, to: 999, what: "the check itself" },
   { from: 1000, to: 1999, what: "breaks under AOT" },
   { from: 2000, to: 2999, what: "works under AOT, but slower" },
-  { from: 3000, to: 3999, what: "typing quality: compiles, but AOT gets no type information" },
+  { from: 3000, to: 3999, what: "typing quality: code the type checker cannot vouch for" },
   { from: 4000, to: 4999, what: "CSS support and rendering compatibility" },
   { from: 5000, to: 5999, what: "Vue and Svelte features that do not work, or work differently, in Skathi" },
   { from: 6000, to: 6999, what: "permissions and modules that reach outside the app" },
@@ -88,7 +88,7 @@ const CODES: CodeInfo[] = [
     severity: "error",
     title: "a built-in method or property is replaced or deleted",
     explanation:
-      "In an AOT image the engine's built-in objects are read-only: replacing or deleting a member they already have throws a TypeError at run time (the build rejects it outright when the assignment is unconditional), even though the property descriptor still reports it as writable. Adding a new member works, except on Object.prototype, Promise.prototype and RegExp.prototype, which take no new members. The methods of `console` are read-only too: a logger that wraps `console.error` throws at its first line. A key that is one of a few literals (`console[level] = …` over a list of names) is checked for each of them. Assignments guarded by a check for the member (polyfills such as `if (!Array.prototype.at) …`), assignments under `if (!Runtime.isAot())` and assignments that put back the value read from the same property are not reported.",
+      "In an AOT image the engine's built-in objects are read-only: replacing or deleting a member they already have throws a TypeError at run time (the build rejects it outright when the assignment is unconditional), even though the property descriptor still reports it as writable. Adding a new member works, except on Object.prototype, Promise.prototype and RegExp.prototype, which take no new members. The methods of `console` are read-only too: a logger that wraps `console.error` throws at its first line. A key that is one of a few literals (`console[level] = …` over a list of names) is checked for each of them, and so are a constant alias (`const AP = Array.prototype`, `const { prototype } = Array`) and a well-known symbol key (`Array.prototype[Symbol.iterator]`). Assignments guarded by a check for the member (polyfills such as `if (!Array.prototype.at) …`), assignments under `if (!Runtime.isAot())` and assignments that put back the value read from the same property are not reported.",
     example: "Array.prototype.push = function (...items) {\n  return items.length;\n};",
     fix: "Leave the built-in alone: call a helper function, or wrap or subclass the object instead of patching it.",
   },
@@ -97,7 +97,7 @@ const CODES: CodeInfo[] = [
     severity: "error",
     title: "a built-in is redefined through Object.defineProperty, Object.assign or Reflect",
     explanation:
-      "Redefining an existing member of a built-in prototype or constructor through Object.defineProperty, Object.defineProperties or Object.assign throws a TypeError in an AOT image, as a plain assignment does. Reflect.set and Reflect.defineProperty do not throw: they return false and leave the built-in unchanged, so code that relies on the patch silently misbehaves.",
+      "Redefining an existing member of a built-in prototype or constructor through Object.defineProperty, Object.defineProperties, Object.assign, `__defineGetter__` or `__defineSetter__` throws a TypeError in an AOT image, as a plain assignment does. Reflect.set and Reflect.defineProperty do not throw: they return false and leave the built-in unchanged, so code that relies on the patch silently misbehaves.",
     example: 'Object.defineProperty(Array.prototype, "includes", { value: () => false });',
     fix: "Do not redefine built-ins; use a helper function or your own subclass.",
   },
@@ -133,7 +133,7 @@ const CODES: CodeInfo[] = [
     severity: "warning",
     title: "the Function constructor runs interpreted",
     explanation:
-      "`new Function(…)` and `Function(…)` still work in an AOT image, but the generated function runs in the interpreter, without a JIT. Libraries that generate their hot code this way (validators, template engines, serialisers) lose most of their speed.",
+      "`new Function(…)` and `Function(…)` still work in an AOT image, but the generated function runs in the interpreter, without a JIT. The same holds for the constructor reached another way: `Function.prototype.constructor`, `(() => {}).constructor`, the async and generator forms from `Object.getPrototypeOf(async function () {}).constructor`, and `Reflect.construct(Function, …)`. Libraries that generate their hot code this way (validators, template engines, serialisers) lose most of their speed.",
     example: 'const add = new Function("a", "b", "return a + b");',
     fix: "Write the function in source, or switch the library to its non-generating mode (often called jitless or CSP-safe).",
   },
@@ -160,9 +160,9 @@ const CODES: CodeInfo[] = [
     severity: "warning",
     title: "a tight loop is bounded by a number that may not be an integer",
     explanation:
-      "A JIT watches a loop run, sees that its bound is always a small integer and compiles the comparison for integers. An AOT image is compiled before the app runs and has nothing to watch: a parameter declared `number` may hold a fraction, so the image cannot compile the comparison for integers only. In a loop whose body is only arithmetic and element access, that comparison is much of the work: the measured loop ran three times slower than under the JIT, and as fast as the JIT with an integer bound. Reported for a `number` parameter that bounds a loop with no calls in its body, in TypeScript only.",
+      "A JIT watches a loop run, sees that its bound is always a small integer and compiles the counter as an integer. An AOT image is compiled before the app runs and has nothing to watch: a parameter declared `number` may hold a fraction, so the counter compared with it may not stay an integer, and arithmetic on it takes the slower path. In the measured loop, `total = (total + i) | 0` up to a `number` parameter, the image took 0.64 ns per pass against 0.21 under the JIT, and 0.19 with an integer copy of the bound. A counter used only as an index (`values[i]`, `values[i + 1]`) ran as fast either way, so it is not reported. Reported for a `number` parameter that bounds a loop with no calls in its body, when the counter is read as a value in the body, in TypeScript only.",
     example:
-      "function sum(values: Int32Array, n: number): number {\n  let total = 0;\n  for (let i = 0; i < n; i++) total = (total + values[i]!) | 0;\n  return total;\n}",
+      "function checksum(n: number): number {\n  let total = 0;\n  for (let i = 0; i < n; i++) total = (total + i) | 0;\n  return total;\n}\nchecksum(1000);",
     fix: "When the bound is always an integer below 2^31, take an integer copy before the loop and compare with that: `const end = n | 0; for (let i = 0; i < end; i++)`. A loop that runs a few times is not worth changing: allow the finding in check.allow.",
   },
   {
@@ -176,11 +176,59 @@ const CODES: CodeInfo[] = [
     fix: "Keep numbers a hot loop writes in a typed array of a fixed length: Int32Array, Uint8Array, Float64Array. A loop that runs a few times is not worth changing: allow the finding in check.allow.",
   },
   {
+    code: "SK2007",
+    severity: "warning",
+    title: "an array method with a small callback runs over and over",
+    explanation:
+      "`forEach`, `map`, `filter`, `reduce`, `some`, `find` and the other array methods that take a callback are built-ins written in JavaScript inside the engine. The app's image does not hold them, so in a process that runs an image they run in the interpreter and call the callback from there, once per element. Over 1,024 numbers, `forEach` with a sum took 9.9 ns per element in the image against 0.49 under the JIT, `reduce` 11.1 against 0.42, `filter` 16.2 against 2.3, `items.map((x) => x.id)` 12.5 against 1.4, and a Map's `forEach` 47 against 5.5; `every`, `find`, `findLast`, `reduceRight`, `flatMap` and a Set's `forEach` were 6 to 30 times slower than under the JIT as well. Written as loops, the sum, the filter, the map and the Map's iteration ran at 0.19, 1.1, 0.9 and 0.7 ns in the image. Reported in TypeScript for such a call on an array (and `forEach` on a Map or Set) whose callback is written in place and would make a tight loop body (no calls but `Math`'s), when the call itself runs once per pass of a loop or per element of an outer array method. A callback that does real work, and a single pass over an array, are not reported: the cost per element adds up when the method runs over and over and the callback costs little.",
+    example:
+      "function total(rows: number[][]): number {\n  let sum = 0;\n  for (const row of rows) sum += row.reduce((a, b) => a + b, 0);\n  return sum;\n}\ntotal([[1, 2], [3]]);",
+    fix: "Where it is hot, write the iteration as a loop: `for (let i = 0; i < values.length; i++)` or `for (const v of values)`. For a short array or code that runs rarely the method is fine: allow the finding in check.allow.",
+  },
+  {
+    code: "SK2008",
+    severity: "warning",
+    title: "a `try` statement inside a tight loop",
+    explanation:
+      "Entering a `try` block on every pass costs an AOT image more than it costs the JIT. In the measured loop, a sum over a `number[]` with the addition inside `try`, the image took 0.51 ns per pass against 0.25 under the JIT, and 0.18 with the `try` around the loop. Reported for a `try` in a loop with no calls in its body other than `Math`'s (a `catch` block may call anything), unless the `try` holds a loop itself.",
+    example:
+      "function sum(values: number[]): number {\n  let total = 0;\n  for (let i = 0; i < values.length; i++) {\n    try {\n      total = (total + values[i]!) | 0;\n    } catch {\n      total = 0;\n    }\n  }\n  return total;\n}\nsum([1, 2, 3]);",
+    fix: "Put the `try` around the loop, or check the input before the loop so that nothing in it throws.",
+  },
+  {
+    code: "SK2009",
+    severity: "warning",
+    title: "WebAssembly runs in its interpreter in an AOT build",
+    explanation:
+      "A process that runs an AOT image has no JIT, for WebAssembly either: a module made with `WebAssembly.compile`, `instantiate`, their streaming forms or `new WebAssembly.Module` runs in the WebAssembly interpreter. A WebAssembly loop that sums integers took 12.9 ns per pass in a process running an image against 0.23 under the JIT; the same loop in JavaScript, compiled into the image, took 0.19. The `aot-nojit` workload has no WebAssembly at all, and `sk publish` refuses an app whose image names it.",
+    example:
+      "const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);\nconst module = new WebAssembly.Module(bytes);",
+    fix: "When the app's hot path is WebAssembly, build it without AOT (`--no-aot`), or move the work into a native module written in Rust.",
+  },
+  {
+    code: "SK2010",
+    severity: "warning",
+    title: "`location.reload()` in an AOT build runs the app interpreted",
+    explanation:
+      "An image's entry runs once per process. After `location.reload()` the host runs the app again from `app.prod.js`, and since the process has no JIT, all of the app's code runs in the interpreter until the app is restarted; in the emulator loop the AOT guide measures, the interpreter was 30 times slower than the image. A host built without the interpreter does not reload at all.",
+    example: 'document.addEventListener("keydown", (event) => {\n  if (event.key === "F5") location.reload();\n});',
+    fix: "Reset the app's state in place (unmount and mount the root component again, clear stores) instead of reloading, or ask the user to restart the app.",
+  },
+  {
+    code: "SK2011",
+    severity: "warning",
+    title: "an audio worklet runs interpreted in an AOT build",
+    explanation:
+      "`audioWorklet.addModule()` loads a module the build bundles on its own, apart from the app. It is not compiled into the image, and in a process that runs an image its `process()` runs in the interpreter, without a JIT. A filter or a meter keeps up; heavy DSP may not.",
+    example: 'const context = new AudioContext();\nawait context.audioWorklet.addModule("/crush.worklet.js");',
+    fix: "Keep the worklet's work light, or write the processor in Rust and create it with `loadNativeAudioWorklet`: it runs in the audio callback.",
+  },
+  {
     code: "SK3001",
     severity: "warning",
     title: "a dependency ships no type declarations",
     explanation:
-      "The AOT compiler uses types to lay out objects and specialise code. This package has no `types`/`typings` entry, no .d.ts beside its modules and no @types package installed, so all of it is compiled untyped, through the generic guarded paths.",
+      "This package has no `types`/`typings` entry, no .d.ts beside its modules and no @types package installed, so everything the app imports from it is `any`: the type checker cannot vouch that what the app passes in or gets back is what the code says it is.",
     example: "a JavaScript-only package such as an older jQuery plugin",
     fix: "Install its @types package, prefer a typed alternative, or add a .d.ts for the parts you use.",
   },
@@ -189,7 +237,7 @@ const CODES: CodeInfo[] = [
     severity: "warning",
     title: "a dependency's declarations use `any` in what the app imports",
     explanation:
-      "The declarations of what the app imports from this package type parameters, results or members as `any` (or as the catch-alls `Function`, `Object`, `{}` and `[key: string]: any`). Values that cross these declarations reach the AOT compiler without a type, so code using them takes the generic path. One diagnostic per package, from 15% of the declarations the app reaches (the typing summary lists every package); the worst are listed as related locations. `any` in type-level machinery (constraints, conditional checks, `keyof`, results of callbacks the app passes in, the plumbing of vue-tsc component declarations) is not counted.",
+      "The declarations of what the app imports from this package type parameters, results or members as `any` (or as the catch-alls `Function`, `Object`, `{}` and `[key: string]: any`). The type checker cannot vouch for values that cross these declarations: the app's code may treat them as anything. One diagnostic per package, from 15% of the declarations the app reaches (the typing summary lists every package); the worst are listed as related locations. `any` in type-level machinery (constraints, conditional checks, `keyof`, results of callbacks the app passes in, the plumbing of vue-tsc component declarations) is not counted.",
     example: "export declare function parse(input: any): any;",
     fix: "Upgrade to a better-typed version or alternative, or wrap the import in a typed module of your own.",
   },
@@ -198,7 +246,7 @@ const CODES: CodeInfo[] = [
     severity: "warning",
     title: "the app's code uses `any` or suppresses type checking",
     explanation:
-      "Explicit `any` (annotations, `as any`, `<any>`), parameters that are implicitly `any`, and `// @ts-nocheck`, `@ts-ignore` or `@ts-expect-error` give the AOT compiler no type information for the code involved. One diagnostic per file; the places are listed as related locations.",
+      "Explicit `any` (annotations, `as any`, `<any>`), parameters that are implicitly `any`, variables inferred as `any` (`const data = JSON.parse(text)`, a `catch` binding when `useUnknownInCatchVariables` is off), the catch-alls `Function`, `Object` and `{}` as the type of a value, and `// @ts-nocheck`, `@ts-ignore` or `@ts-expect-error` turn the type checker off for the code involved: a value there can be anything at run time. One diagnostic per file; the places are listed as related locations.",
     example: "export function total(items: any) { return items.reduce((n, i) => n + i.price, 0); }",
     fix: "Give the values real types; `unknown` plus narrowing where the type is genuinely open.",
   },
@@ -210,6 +258,43 @@ const CODES: CodeInfo[] = [
       'A shorthand ambient module (`declare module "x";`), a `declare module "*"`, a package whose "exports" lead TypeScript to its JavaScript instead of the declarations it ships, or an app JavaScript file without JSDoc types gives everything imported through it the type `any`.',
     example: 'declare module "some-package";',
     fix: "Remove the shorthand declaration (or give it a body with real types), and convert the JavaScript file to TypeScript or annotate it with JSDoc.",
+  },
+  {
+    code: "SK3005",
+    severity: "warning",
+    title: "a double assertion: `as unknown as T`",
+    explanation:
+      "`x as unknown as T`, `x as any as T` and `<T>(<unknown>x)` make the type checker take `x` as a `T` whatever it was, so it checks nothing about the value; if it is not a `T` at run time, the error shows where it is used, not here. One diagnostic per file; the places are listed as related locations.",
+    example:
+      'interface User {\n  id: number;\n  name: string;\n}\nconst row: string[] = ["7", "Ada"];\nconst user = row as unknown as User;',
+    fix: "Build the `T` from the value (parse it, copy and check its fields), or fix the types so that one plain assertion, or none, is enough.",
+  },
+  {
+    code: "SK3006",
+    severity: "warning",
+    title: "a type assertion the checker cannot verify",
+    explanation:
+      "`expr as T` where `expr` is `any` or `unknown` (`JSON.parse(text) as Config`, `(await res.json()) as User`), or where its type is not assignable to `T` (a downcast, a union narrowed by assertion), states something the type checker takes on trust. If the value is not a `T` at run time, the error shows where it is used. `as const`, an assertion to a type the value already has and `as unknown` are not reported. One diagnostic per file; the places are listed as related locations.",
+    example: "interface Config {\n  port: number;\n}\nconst config = JSON.parse('{\"port\": 8080}') as Config;",
+    fix: "Check the value where it enters the program (`typeof`, `in`, `instanceof`, a type guard or a schema validator) and let the checker narrow it.",
+  },
+  {
+    code: "SK3007",
+    severity: "warning",
+    title: "a non-null or definite-assignment assertion",
+    explanation:
+      "`x!` tells the type checker that `x` is neither null nor undefined, and `let x!: T` or a class field `x!: T` that it is assigned before it is read. The checker takes both on trust; when they are wrong, the code reads undefined at run time. `a[i]!` on an element access is not reported: with `noUncheckedIndexedAccess` it is the usual way to read an array whose bounds the code has checked. One diagnostic per file; the places are listed as related locations.",
+    example: 'const counts = new Map<string, number>();\nconst total = counts.get("a")! + 1;',
+    fix: "Handle the missing value (`if (x === undefined) return;`, `??`, `?.`), and initialise fields in the constructor.",
+  },
+  {
+    code: "SK3008",
+    severity: "warning",
+    title: "the app's tsconfig turns strict checks off",
+    explanation:
+      "With `strict` off, or `noImplicitAny`, `strictNullChecks` or `useUnknownInCatchVariables` set to false, the type checker lets implicit `any`, null and undefined, and caught errors of any type through without a word, and the other SK3 codes see less of what it lets through. Reported on the app's tsconfig, naming each of these options that is off, whether set to false or left off by `strict`.",
+    example: '{\n  "compilerOptions": {\n    "strict": false\n  }\n}',
+    fix: 'Set "strict": true, remove the options that turn its checks off, and fix what the checker then reports.',
   },
   {
     code: "SK4001",

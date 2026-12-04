@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type ts from "typescript";
 import { nodeRange, ZERO_RANGE, type Finding, type FindingRelated } from "./finding";
 import type { PackageInfo, Packages } from "./packages";
@@ -90,7 +90,7 @@ export class Typing {
       this.untyped.add(id);
       out.push({
         code: "SK3001",
-        message: `\`${owner.name}@${owner.version}\` ships no type declarations; its ${units.length} module${units.length === 1 ? "" : "s"} in the bundle ${units.length === 1 ? "is" : "are"} compiled untyped`,
+        message: `\`${owner.name}@${owner.version}\` ships no type declarations, so the type checker cannot check what the app does with its ${units.length} module${units.length === 1 ? "" : "s"} in the bundle`,
         file: join(owner.dir, "package.json"),
         range: ZERO_RANGE,
         help: `Install @types/${typesPackageName(owner.name)} if it exists, or prefer a typed alternative.`,
@@ -465,32 +465,7 @@ export class Typing {
       for (let n: ts.Node = node.parent; n !== root && n.parent; n = n.parent) if (t.isParameter(n)) return true;
       return t.isParameter(root.parent);
     };
-    /** The type of a value as a whole (or a union member of it), not a piece of type-level machinery. */
-    const direct = (node: ts.Node) => {
-      let n = node;
-      while (
-        t.isUnionTypeNode(n.parent) ||
-        t.isParenthesizedTypeNode(n.parent) ||
-        t.isArrayTypeNode(n.parent) ||
-        (t.isTypeOperatorNode(n.parent) && n.parent.operator === t.SyntaxKind.ReadonlyKeyword)
-      )
-        n = n.parent;
-      const p = n.parent;
-      return (
-        (t.isParameter(p) ||
-          t.isPropertySignature(p) ||
-          t.isPropertyDeclaration(p) ||
-          t.isVariableDeclaration(p) ||
-          t.isIndexSignatureDeclaration(p) ||
-          t.isFunctionTypeNode(p) ||
-          t.isMethodSignature(p) ||
-          t.isMethodDeclaration(p) ||
-          t.isFunctionDeclaration(p) ||
-          t.isCallSignatureDeclaration(p)) &&
-        "type" in p &&
-        p.type === n
-      );
-    };
+    const direct = (node: ts.Node) => this.valueType(node);
     const visit = (node: ts.Node): void => {
       if (node.kind === t.SyntaxKind.AnyKeyword) {
         if (!callbackResult(node)) hits.push({ node, what: "`any`" });
@@ -587,7 +562,7 @@ export class Typing {
     };
   }
 
-  /** SK3003 and the app's own score. */
+  /** SK3003, SK3005, SK3006, SK3007 and the app's own score. */
   appCode(out: Finding[]): void {
     const t = this.typescript;
     const score = this.score(null);
@@ -595,6 +570,9 @@ export class Typing {
       if (unit.owner || !unit.sourceFile) continue;
       const file = unit.sourceFile;
       const hits: Hit[] = [];
+      const doubles: Hit[] = [];
+      const claims: Hit[] = [];
+      const nonNull: Hit[] = [];
       const comments = new Set<number>();
       const directives = (pos: number) => {
         for (const range of [
@@ -614,8 +592,18 @@ export class Typing {
       const visit = (node: ts.Node, typeLevel: boolean): void => {
         directives(node.pos);
         if (unit.typed && node.kind === t.SyntaxKind.AnyKeyword && !typeLevel) {
-          const assertion = t.isAsExpression(node.parent) || t.isTypeAssertionExpression(node.parent);
-          hits.push({ node, what: assertion ? "`as any`" : "`any`" });
+          const assertion = this.isAssertion(node.parent);
+          if (!(assertion && this.outerAssertion(node.parent)))
+            hits.push({ node, what: assertion ? "`as any`" : "`any`" });
+        }
+        if (unit.typed && !typeLevel) {
+          if (this.isAssertion(node)) this.assertion(node, doubles, claims);
+          else if (t.isNonNullExpression(node) && !t.isElementAccessExpression(this.unwrap(node.expression)))
+            nonNull.push({ node, what: "`!`" });
+          else if ((t.isVariableDeclaration(node) || t.isPropertyDeclaration(node)) && node.exclamationToken)
+            nonNull.push({ node: node.name, what: "definite assignment `!`" });
+          this.catchAll(node, hits);
+          this.inferredAny(node, hits);
         }
         if (t.isParameter(node) && !(t.isIdentifier(node.name) && node.name.text === "this")) {
           score.declarations++;
@@ -646,8 +634,6 @@ export class Typing {
       };
       visit(file, false);
       directives(file.endOfFileToken.pos);
-      if (!hits.length) continue;
-      hits.sort((a, b) => a.node.pos - b.node.pos);
       const range = (hit: Hit) =>
         hit.node.parent === undefined && !("kind" in hit.node && hit.node.kind)
           ? {
@@ -655,17 +641,206 @@ export class Typing {
               end: file.getLineAndCharacterOfPosition(hit.node.end),
             }
           : nodeRange(file, hit.node);
-      const counts = new Map<string, number>();
-      for (const hit of hits) counts.set(hit.what, (counts.get(hit.what) ?? 0) + 1);
-      const summary = [...counts].map(([what, n]) => `${n} × ${what}`).join(", ");
-      out.push({
-        code: "SK3003",
-        message: `${hits.length} untyped place${hits.length === 1 ? "" : "s"} in this file: ${summary}`,
-        file: unit.path,
-        range: range(hits[0]!),
-        related: hits.map((hit) => ({ file: unit.path, range: range(hit), message: hit.what })),
-      });
+      const perFile = (code: string, list: Hit[], what: (n: number) => string) => {
+        if (!list.length) return;
+        list.sort((a, b) => a.node.pos - b.node.pos);
+        const counts = new Map<string, number>();
+        for (const hit of list) counts.set(hit.what, (counts.get(hit.what) ?? 0) + 1);
+        const summary = [...counts].map(([kind, n]) => `${n} × ${kind}`).join(", ");
+        out.push({
+          code,
+          message: `${what(list.length)} in this file: ${summary}`,
+          file: unit.path,
+          range: range(list[0]!),
+          related: list.map((hit) => ({ file: unit.path, range: range(hit), message: hit.what })),
+        });
+      };
+      const s = (n: number) => (n === 1 ? "" : "s");
+      perFile("SK3003", hits, (n) => `${n} untyped place${s(n)}`);
+      perFile("SK3005", doubles, (n) => `${n} double assertion${s(n)}`);
+      perFile("SK3006", claims, (n) => `${n} type assertion${s(n)} the checker cannot verify`);
+      perFile("SK3007", nonNull, (n) => `${n} non-null assertion${s(n)}`);
     }
+  }
+
+  /** SK3008: the app's tsconfig leaves checks off that the other SK3 codes rely on. */
+  compilerOptions(out: Finding[]): void {
+    const options = this.program.getCompilerOptions();
+    const path = typeof options.configFilePath === "string" ? resolve(options.configFilePath) : null;
+    if (!path || this.packages.ownerOf(path)) return;
+    const rel = relative(this.packages.appRoot, path);
+    if (rel.startsWith("..") || isAbsolute(rel)) return;
+    // TypeScript 6 is strict unless the tsconfig says otherwise.
+    const strict = options.strict ?? Number.parseInt(this.typescript.version) >= 6;
+    const off = (["noImplicitAny", "strictNullChecks", "useUnknownInCatchVariables"] as const).filter(
+      (flag) => !(options[flag] ?? strict),
+    );
+    if (!off.length) return;
+    let text = "";
+    try {
+      text = this.typescript.sys.readFile(path) ?? "";
+    } catch {}
+    const at = (key: string) => {
+      const index = text.indexOf(`"${key}"`);
+      if (index < 0) return null;
+      const before = text.slice(0, index).split("\n");
+      const line = before.length - 1;
+      const character = before[line]!.length;
+      return { start: { line, character }, end: { line, character: character + key.length + 2 } };
+    };
+    const first = off.map(at).find((r) => r !== null) ?? at("strict") ?? ZERO_RANGE;
+    out.push({
+      code: "SK3008",
+      message: `the app's tsconfig turns off ${off.map((flag) => `\`${flag}\``).join(", ")}`,
+      file: path,
+      range: first,
+      related: [],
+    });
+  }
+
+  private isAssertion(node: ts.Node): node is ts.AsExpression | ts.TypeAssertion {
+    return this.typescript.isAsExpression(node) || this.typescript.isTypeAssertionExpression(node);
+  }
+
+  private unwrap(node: ts.Expression): ts.Expression {
+    let n = node;
+    while (this.typescript.isParenthesizedExpression(n)) n = n.expression;
+    return n;
+  }
+
+  /** The assertion is the inner one of `x as unknown as T`: the outer one is what is reported. */
+  private outerAssertion(node: ts.Node): boolean {
+    let parent = node.parent;
+    while (parent && this.typescript.isParenthesizedExpression(parent)) parent = parent.parent;
+    return !!parent && this.isAssertion(parent);
+  }
+
+  private assertion(node: ts.AsExpression | ts.TypeAssertion, doubles: Hit[], claims: Hit[]): void {
+    const t = this.typescript;
+    const k = t.SyntaxKind;
+    const open = (type: ts.TypeNode) => type.kind === k.AnyKeyword || type.kind === k.UnknownKeyword;
+    if (t.isConstTypeReference(node.type) || open(node.type)) return;
+    const inner = this.unwrap(node.expression);
+    if (this.isAssertion(inner)) {
+      if (open(inner.type))
+        doubles.push({ node, what: `\`as ${inner.type.kind === k.AnyKeyword ? "any" : "unknown"} as\`` });
+      return;
+    }
+    try {
+      const source = this.checker.getTypeAtLocation(node.expression);
+      if (this.unresolved(source)) return;
+      if (source.flags & t.TypeFlags.Any) claims.push({ node, what: "from `any`" });
+      else if (source.flags & t.TypeFlags.Unknown) claims.push({ node, what: "from `unknown`" });
+      else if (
+        typeof this.checker.isTypeAssignableTo === "function" &&
+        !this.checker.isTypeAssignableTo(source, this.checker.getTypeFromTypeNode(node.type))
+      )
+        claims.push({ node, what: "narrowing" });
+    } catch {}
+  }
+
+  /** `Function`, `Object` and `{}` as the type of a value. */
+  private catchAll(node: ts.Node, hits: Hit[]): void {
+    const t = this.typescript;
+    if (t.isTypeLiteralNode(node) && node.members.length === 0 && this.valueType(node)) {
+      hits.push({ node, what: "`{}`" });
+      return;
+    }
+    if (!t.isTypeReferenceNode(node) || !t.isIdentifier(node.typeName) || node.typeArguments) return;
+    const name = node.typeName.text;
+    if (name !== "Function" && name !== "Object") return;
+    const symbol = this.symbolOf(node.typeName);
+    if (!symbol?.declarations?.some((d) => this.program.isSourceFileDefaultLibrary(d.getSourceFile()))) return;
+    if (this.valueType(node)) hits.push({ node, what: `\`${name}\`` });
+  }
+
+  /** A declaration with no `any` written anywhere whose type is `any`: `const data = JSON.parse(text)`. */
+  private inferredAny(node: ts.Node, hits: Hit[]): void {
+    const t = this.typescript;
+    if (t.isVariableDeclaration(node) && !node.type && t.isIdentifier(node.name)) {
+      const list = node.parent;
+      if (t.isCatchClause(list)) {
+        if (this.isAny(node.name)) hits.push({ node: node.name, what: "a `catch` binding typed `any`" });
+        return;
+      }
+      const loop = t.isVariableDeclarationList(list) && t.isForOfStatement(list.parent) ? list.parent : null;
+      const source = node.initializer ?? loop?.expression;
+      if (source && this.introducesAny(source) && this.isAny(node.name))
+        hits.push({ node: node.name, what: "a variable inferred as `any`" });
+      return;
+    }
+    if (t.isBindingElement(node) && t.isIdentifier(node.name)) {
+      let root: ts.Node = node.parent;
+      while (t.isBindingElement(root) || t.isObjectBindingPattern(root) || t.isArrayBindingPattern(root))
+        root = root.parent;
+      if (!t.isVariableDeclaration(root) || root.type || !root.initializer || !this.introducesAny(root.initializer))
+        return;
+      if (this.isAny(node.name)) hits.push({ node: node.name, what: "a variable inferred as `any`" });
+    }
+  }
+
+  /**
+   * The expression makes an `any` out of something typed (`JSON.parse(text)`, `await res.json()`), rather than
+   * passing on one that is `any` already (an unresolved import, another such variable) or spelling `any` out.
+   */
+  private introducesAny(expression: ts.Expression): boolean {
+    const t = this.typescript;
+    if (this.writesAny(expression)) return false;
+    let node = expression;
+    while (t.isParenthesizedExpression(node) || t.isAwaitExpression(node) || t.isNonNullExpression(node))
+      node = node.expression;
+    if (
+      !(t.isCallExpression(node) || t.isNewExpression(node)) &&
+      !(t.isPropertyAccessExpression(node) || t.isElementAccessExpression(node))
+    )
+      return false;
+    if (this.isAny(node.expression)) return false;
+    try {
+      return !this.unresolved(this.checker.getTypeAtLocation(node));
+    } catch {
+      return false;
+    }
+  }
+
+  /** The checker's stand-in for a type it could not resolve (a missing import or declaration), which is `any` too. */
+  private unresolved(type: ts.Type): boolean {
+    return (type as { intrinsicName?: string }).intrinsicName === "error";
+  }
+
+  private writesAny(node: ts.Node): boolean {
+    if (node.kind === this.typescript.SyntaxKind.AnyKeyword) return true;
+    return this.typescript.forEachChild(node, (child) => this.writesAny(child) || undefined) === true;
+  }
+
+  /** The type of a value as a whole (or a union member of it), not a piece of type-level machinery. */
+  private valueType(node: ts.Node): boolean {
+    const t = this.typescript;
+    let n = node;
+    while (
+      t.isUnionTypeNode(n.parent) ||
+      t.isParenthesizedTypeNode(n.parent) ||
+      t.isArrayTypeNode(n.parent) ||
+      (t.isTypeOperatorNode(n.parent) && n.parent.operator === t.SyntaxKind.ReadonlyKeyword)
+    )
+      n = n.parent;
+    const p = n.parent;
+    return (
+      (t.isParameter(p) ||
+        t.isPropertySignature(p) ||
+        t.isPropertyDeclaration(p) ||
+        t.isVariableDeclaration(p) ||
+        t.isIndexSignatureDeclaration(p) ||
+        t.isFunctionTypeNode(p) ||
+        t.isMethodSignature(p) ||
+        t.isMethodDeclaration(p) ||
+        t.isFunctionDeclaration(p) ||
+        t.isFunctionExpression(p) ||
+        t.isArrowFunction(p) ||
+        t.isGetAccessorDeclaration(p) ||
+        t.isCallSignatureDeclaration(p)) &&
+      "type" in p &&
+      p.type === n
+    );
   }
 
   /** The parameter's function gets its type from where it is passed (`.catch((e) => …)`): any `any` comes from there. */

@@ -95,10 +95,11 @@ export class Builtins {
     return null;
   }
 
-  /** `const AP = Array.prototype`: the built-in a constant names. */
+  /** `const AP = Array.prototype`, `const { prototype } = Array`: the built-in a constant names. */
   private alias(id: ts.Identifier, depth: number): string | null {
     const t = this.typescript;
     const declaration = this.checker.getSymbolAtLocation(id)?.valueDeclaration;
+    if (declaration && t.isBindingElement(declaration)) return this.destructured(declaration, depth);
     if (
       !declaration ||
       !t.isVariableDeclaration(declaration) ||
@@ -108,5 +109,28 @@ export class Builtins {
     )
       return null;
     return this.path(declaration.initializer, depth + 1);
+  }
+
+  private destructured(element: ts.BindingElement, depth: number): string | null {
+    const t = this.typescript;
+    const names: string[] = [];
+    let node: ts.Node = element;
+    while (t.isBindingElement(node)) {
+      if (node.dotDotDotToken || !t.isObjectBindingPattern(node.parent)) return null;
+      const key = node.propertyName ?? node.name;
+      const name =
+        t.isIdentifier(key) || t.isComputedPropertyName(key) || t.isStringLiteral(key) ? this.memberName(key) : null;
+      if (name === null) return null;
+      names.unshift(name);
+      node = node.parent.parent;
+    }
+    if (!t.isVariableDeclaration(node) || !node.initializer || !(t.getCombinedNodeFlags(node) & t.NodeFlags.Const))
+      return null;
+    let path = this.path(node.initializer, depth + 1);
+    for (const name of names) {
+      if (path === null) return null;
+      path = path === "globalThis" && GLOBAL_OBJECTS.has(name) ? "globalThis" : memberPath(path, name);
+    }
+    return path;
   }
 }

@@ -25,5 +25,14 @@ declare const which: "keys" | "values";
 Array.prototype[which] = () => [][Symbol.iterator]();
 declare const Runtime: { isAot(): boolean };
 if (!Runtime.isAot()) console.warn = () => {};
+const { prototype: arrays } = Array;
+arrays.reverse = () => [];
+(Array.prototype as unknown as Legacy).__defineGetter__("concat", () => () => []);
+(Array.prototype as unknown as Legacy).__defineSetter__("lastItem", () => {});
+(Array.prototype as unknown as Record<symbol, unknown>)[Symbol.iterator] = function* () {};
+interface Legacy {
+  __defineGetter__(key: string, get: () => unknown): void;
+  __defineSetter__(key: string, set: (value: unknown) => void): void;
+}
 
 export const done = true;

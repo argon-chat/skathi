@@ -216,7 +216,7 @@ Run `sk check` on the app before you turn AOT on. An AOT build runs the same che
 | -------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `SK1xxx` | Error: the AOT build stops | Breaks under AOT. See [Built-ins are read-only](#built-ins-are-read-only).                                                                                                  |
 | `SK2xxx` | Warning                    | Works under AOT, but runs slower. See [Code made at run time](#code-made-at-run-time) and [Tight loops](#tight-loops).                                                      |
-| `SK3xxx` | Warning                    | Typing quality: values the code passes around without a type.                                                                                                               |
+| `SK3xxx` | Warning                    | Typing quality: code the type checker cannot vouch for. See [Typing warnings](#typing-warnings).                                                                            |
 | `SK4xxx` | Warning                    | CSS the renderer does not apply, in the app's stylesheets, `<style>` blocks and `style` attributes; one summary per package.                                                |
 | `SK5xxx` | Error or warning           | Vue and Svelte features that do not work or work differently. See [Vue support](/guides/vue-support/) and [Svelte support](/guides/svelte-support/).                        |
 | `SK6xxx` | Error or warning           | Permissions: a [`dlopen()`](/std/dlopen/) of a library that sk.config.json does not allow, or a dependency that imports `skathi:ffi`. `check.allow` cannot hide the errors. |
@@ -285,19 +285,27 @@ When the finding is in a dependency, look for a version or an option that does n
 An image has no JIT, so code created while the app runs is interpreted:
 
 - **SK2001:** `eval`, direct or indirect.
-- **SK2002:** `new Function(…)`. Libraries that generate their hot code this way (validators, template engines, serialisers) lose most of their speed. Many have a mode that does not generate code, often called CSP-safe or jitless.
+- **SK2002:** `new Function(…)`, and the same constructor reached another way: `Function.prototype.constructor`, `(() => {}).constructor`, the async and generator forms from `Object.getPrototypeOf(async function () {}).constructor`, `Reflect.construct(Function, …)`. Libraries that generate their hot code this way (validators, template engines, serialisers) lose most of their speed. Many have a mode that does not generate code, often called CSP-safe or jitless.
 - **SK2004:** `import()` with a computed specifier. A path the build did not compile fails to load at run time. Use string literals, for example a map of `() => import("./pages/home.ts")` loaders.
 
 SK2003 reports a string passed to `setTimeout` or `setInterval`. Skathi's timers never run a string, with or without AOT, so that code is broken on every host.
 
+Code that is not in the image runs in the interpreter too. Three more warnings point at it; see [What still runs without the image](#what-still-runs-without-the-image):
+
+- **SK2009:** `WebAssembly.compile`, `instantiate`, their streaming forms and `new WebAssembly.Module`.
+- **SK2010:** `location.reload()`.
+- **SK2011:** `audioWorklet.addModule()`.
+
 ### Tight loops
 
-A JIT compiles a loop after watching it run, so it knows which numbers were always integers and which arrays stayed dense. An image is compiled before the app starts and assumes less. In most code that does not show. It shows in a loop whose body is only arithmetic and element access, such as an emulator's or a codec's inner loop, where two warnings point at the shapes that cost the most:
+A JIT compiles a loop after watching it run, so it knows which numbers were always integers and which arrays stayed dense. An image is compiled before the app starts and assumes less. In most code that does not show. It shows in a loop whose body is only arithmetic and element access, such as an emulator's or a codec's inner loop, where these warnings point at the shapes that cost the most:
 
-- **SK2005:** a `number` parameter bounds the loop. Take an integer copy first, `const end = n | 0`, and compare with that. The copy is only right for a bound that is always an integer below 2^31.
+- **SK2005:** a `number` parameter bounds the loop, and the counter is read as a value in the body (`total + i`, `i & 3`). Take an integer copy first, `const end = n | 0`, and compare with that. The copy is only right for a bound that is always an integer below 2^31. A counter used only as an index is not reported.
 - **SK2006:** the loop writes into a `number[]` through a computed index. Keep those numbers in an `Int32Array`, `Uint8Array` or `Float64Array`.
+- **SK2007:** `forEach`, `map`, `filter`, `reduce` and the other array methods that take a callback, with a callback that would make such a loop body, called from inside a loop or from another array method's callback. The engine writes these methods in JavaScript and the image does not hold them, so they run in the interpreter and call the callback from there. Write the loop out.
+- **SK2008:** a `try` statement inside the loop. Put it around the loop.
 
-Both are reported in TypeScript only, and only for a loop with no calls in its body other than `Math`'s. A loop that runs a few times is not worth changing: list the file under the code in `check.allow`.
+SK2005, SK2006 and SK2007 are reported in TypeScript only. All four look only at a loop (or a callback) with no calls in its body other than `Math`'s; a `catch` block does not count. A loop that runs a few times is not worth changing: list the file under the code in `check.allow`.
 
 The warnings come from a measurement of a RISC-V interpreter written in TypeScript, on Windows x64 hosts of Skathi 0.6.1. Its instruction loop, in millions of emulated instructions a second, by what ran it:
 
@@ -318,21 +326,46 @@ So an image runs such a loop at the speed of the JIT's top tier, from the first 
 | Interpreter registers in a `number[]`, read and written by index | 1.1           | 2.93      | 1.25 in an `Int32Array`                     |
 | A call to a small function                                       | 0.20          | 0.46      |                                             |
 
-`sk check` reports the first three. A small function called from a hot loop costs about twice what it does under the JIT; when a profile shows such a call, write its body in the loop.
+`sk check` reports the first three. A call to a small function is not reported; see the microbenchmarks below.
 
 One more result has no explanation yet and no warning: in a small interpreter loop, declaring the countdown as `let left = n | 0` instead of `let left = n` made the image 2.3 times slower (2.94 against 1.25 ns), while the same change did nothing in the full emulator. Measure before and after when you rewrite a loop for the image.
 
+SK2007 and SK2008, and the narrower SK2005, come from microbenchmarks with the toolchain current Skathi pins (Bun `237bba51e`, JavaScriptCore `autobuild-3bc94211`) on one Windows x64 machine: each shape compiled by `sk-aot` from the minified bundle in the wrapper `sk build --aot` uses, and run as an image, against the same bundle under the JIT after a warm-up. Each cell is the median of 3 processes, each the median of 7 timed rounds, in nanoseconds per pass or per element:
+
+| Shape                                                  | JIT  | AOT image | AOT image, rewritten                     |
+| ------------------------------------------------------ | ---- | --------- | ---------------------------------------- |
+| `total = (total + i) \| 0` up to `n: number`           | 0.21 | 0.64      | 0.19 with `const end = n \| 0`           |
+| `total + values[i]` up to `n: number` (not reported)   | 0.24 | 0.09      | 0.09 with `const end = n \| 0`           |
+| `values.forEach((v) => (sum += v))` over 1,024 numbers | 0.49 | 9.9       | 0.19 as a `for` loop                     |
+| `values.reduce((s, v) => s + v, 0)`                    | 0.42 | 11.1      | 0.19 as a `for` loop                     |
+| `values.filter((v) => v > 3)`                          | 2.3  | 16.2      | 1.1 as a `for` loop with `push`          |
+| `items.map((x) => x.id)`                               | 1.4  | 12.5      | 0.9 as a `for` loop                      |
+| A Map's `forEach`                                      | 5.5  | 46.9      | 0.7 with `for (const v of map.values())` |
+| A sum with the addition inside `try`                   | 0.25 | 0.51      | 0.18 with the `try` around the loop      |
+
+Two candidates were measured and are not reported. A call to a small function from such a loop cost the image nothing over the same body written in the loop. Objects of several shapes, objects after `delete`, and properties added after construction were as fast in the image as under the JIT, or faster.
+
 ### Typing warnings
 
-The SK3 warnings measure how much of the code is typed: dependencies without declarations, `any` in what the app imports, `any` and `@ts-ignore` in the app's own code. They do not stop a build. The compiler does not use types: `sk build --aot` compiles the minified JavaScript bundle.
+The SK3 warnings measure how much of the code the type checker can vouch for, so that a value at run time is what the code says it is:
+
+- **SK3001, SK3002, SK3004:** dependencies without declarations, `any` in what the app imports, and ambient catch-alls that make imports `any`.
+- **SK3003:** `any`, `@ts-ignore` and the catch-alls `Function`, `Object` and `{}` in the app's own code, and variables that are `any` without the word in sight, such as `const data = JSON.parse(text)`.
+- **SK3005, SK3006:** assertions the checker takes on trust: `x as unknown as T`, `JSON.parse(text) as Config`, a union narrowed with `as`.
+- **SK3007:** non-null assertions `x!` and fields declared with `!`. An element access such as `values[i]!` is not reported.
+- **SK3008:** a tsconfig that turns `strict`, or one of its checks, off.
+
+They do not stop a build. The compiler does not use types: `sk build --aot` compiles the minified JavaScript bundle.
 
 ## What still runs without the image
 
 The bundle runs from the image, and nothing falls back to the JIT. Once a process has loaded an image, it has no JIT:
 
-- **Run-time code.** `eval`, `new Function` and expressions evaluated from devtools run in the interpreter.
-- **WebAssembly.** Modules compile and run in the WebAssembly interpreter, many times slower than under the JIT. The [`aot-nojit` workload](#ship-without-the-jit) has no WebAssembly at all.
-- **Reload.** The image's entry runs once per process. `location.reload()` evaluates `app.prod.js` from the payload instead.
+- **Run-time code.** `eval`, `new Function` and expressions evaluated from devtools run in the interpreter (SK2001, SK2002).
+- **WebAssembly.** Modules compile and run in the WebAssembly interpreter, many times slower than under the JIT (SK2009): a WebAssembly loop that sums integers took 12.9 ns per pass against 0.23 under the JIT, where the same loop in JavaScript took 0.19 in the image. The [`aot-nojit` workload](#ship-without-the-jit) has no WebAssembly at all.
+- **Reload.** The image's entry runs once per process. `location.reload()` evaluates `app.prod.js` from the payload instead, and the whole app then runs in the interpreter until it is restarted (SK2010). A host built without the interpreter does not reload.
+- **Audio worklets.** A worklet module is bundled apart from the app and is not in the image; its `process()` runs in the interpreter of the worklet's own VM (SK2011). See [Audio worklets](/guides/audio-worklets/#how-it-runs).
+- **Built-ins written in JavaScript.** The engine implements some built-in methods in JavaScript, among them the array methods that take a callback (`forEach`, `map`, `filter`, `reduce`, …). The image does not hold them, so they run in the interpreter (SK2007).
 - **A host that cannot load the image.** See the warning below.
 
 > **Warning:** There is no fallback. When the manifest does not match the host, or the image is missing or changed, the app shows the reason in a message box and exits with code 3.

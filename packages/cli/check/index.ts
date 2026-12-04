@@ -314,6 +314,7 @@ export function analyze(input: AnalyzeInput): CheckReport {
     if (deps) typing.untypedPackages(typingFindings);
     typing.imports(typingFindings);
     typing.appCode(typingFindings);
+    typing.compilerOptions(typingFindings);
     findings.push(...(deps ? typingFindings : typingFindings.filter((f) => !packages.ownerOf(f.file))));
     return report(
       input,

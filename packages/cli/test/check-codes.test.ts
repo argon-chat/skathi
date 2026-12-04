@@ -10,7 +10,7 @@ import { loadAppConfig } from "../cli/config";
 import { parsePackageConfig } from "../cli/package/config";
 import { validateDmg } from "../cli/package/dmg";
 import { explain } from "../check/report";
-import { analyzeCss, analyzeFrameworks, analyzeRules, analyzeUnit, FIXTURES } from "./check-fixtures";
+import { analyzeCss, analyzeFrameworks, analyzeLoose, analyzeRules, analyzeUnit, FIXTURES } from "./check-fixtures";
 
 const CHECK_DIR = join(import.meta.dir, "..", "check");
 
@@ -44,6 +44,7 @@ describe("the code registry", () => {
     add(analyzeCss().diagnostics);
     add(analyzeFrameworks().diagnostics);
     add(analyzeUnit(["broken.ts", "missing.ts"]).diagnostics);
+    add(analyzeLoose().diagnostics);
     for (const app of ["check-badconfig", "check-unresolved"]) {
       add((await runCheck({ target: join(FIXTURES, app), toolVersion: "test" })).diagnostics);
     }
