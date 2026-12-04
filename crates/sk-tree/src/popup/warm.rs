@@ -2,8 +2,8 @@
 use super::{plat, windows, App, Body, Content, Host, RefCell, WinKey, HOSTS};
 use std::time::Duration;
 
-/// macOS swaps sibling submenus between two panels: one stays on screen until the other has drawn.
-const POOL: usize = if cfg!(target_os = "macos") { 2 } else { 1 };
+/// Sibling submenus swap between two windows: one stays on screen until the other has drawn.
+const POOL: usize = 2;
 
 thread_local! {
     static IDLE: RefCell<Vec<(Host, gpui::Task<()>)>> = const { RefCell::new(Vec::new()) };
@@ -92,7 +92,6 @@ pub(super) fn closed(key: WinKey, cx: &mut App) {
         *idle = kept;
         gone
     });
-    #[cfg(target_os = "macos")]
     let leaving = LEAVING.with_borrow_mut(|leaving| {
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(leaving)
             .into_iter()
@@ -100,8 +99,6 @@ pub(super) fn closed(key: WinKey, cx: &mut App) {
         *leaving = kept;
         gone
     });
-    #[cfg(not(target_os = "macos"))]
-    let leaving: Vec<Host> = Vec::new();
     for host in orphans.into_iter().map(|(host, _)| host).chain(leaving) {
         if host.owner == key {
             remove(host, cx);
@@ -123,6 +120,10 @@ pub(super) fn take(owner: WinKey, place: &plat::Place) -> Option<Host> {
 pub(super) fn show(mut host: Host, content: Content, cx: &mut App) {
     let handle = host.handle;
     host.generation += 1;
+    #[cfg(windows)]
+    {
+        host.revealed = false;
+    }
     // On macOS the content goes in once the panel has its new frame: a frame drawn before would
     // hold the new menu at the old size, and AppKit can show that drawable, stretched, after the
     // reveal.
@@ -150,6 +151,12 @@ pub(super) fn show(mut host: Host, content: Content, cx: &mut App) {
             })
         };
         if let Some(place) = current() {
+            // Frames it had submitted before its paint at the new place.
+            #[cfg(windows)]
+            let since = _cx
+                .update(|cx| handle.update(cx, |_, window, _| window.vn_frames_submitted()))
+                .ok()
+                .unwrap_or(0);
             plat::prepare(&native, &place);
             #[cfg(target_os = "macos")]
             {
@@ -163,6 +170,12 @@ pub(super) fn show(mut host: Host, content: Content, cx: &mut App) {
             if let Some(latest) = current() {
                 plat::reveal(&native, &latest);
                 plat::begin_menu_hover(handle.window_id().as_u64(), &latest);
+                // In the same turn as the reveal when `prepare`'s paint presented the new menu.
+                _cx.update(|cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        plat::reveal_after_present(window, cx, generation, since);
+                    });
+                });
             }
             #[cfg(target_os = "macos")]
             _cx.update(|cx| {
@@ -178,7 +191,6 @@ pub(super) fn show(mut host: Host, content: Content, cx: &mut App) {
     .detach();
 }
 
-#[cfg(target_os = "macos")]
 thread_local! {
     /// Replaced submenus still on screen, each until a menu of its owner is revealed.
     static LEAVING: RefCell<Vec<Host>> = const { RefCell::new(Vec::new()) };
@@ -186,7 +198,6 @@ thread_local! {
 
 /// Keeps a replaced submenu on screen, without input, until its sibling is revealed (both change
 /// in one frame) or the stack closes; hidden anyway if no sibling has drawn in a quarter second.
-#[cfg(target_os = "macos")]
 pub(super) fn leave(host: Host, cx: &mut App) {
     plat::ignore_input(&host.native);
     let key = host.handle.window_id().as_u64();
@@ -214,7 +225,6 @@ pub(super) fn leave(host: Host, cx: &mut App) {
 }
 
 /// Hides the replaced submenus still on screen whose owner is one of `owners`.
-#[cfg(target_os = "macos")]
 pub(super) fn left(owners: &[WinKey], cx: &mut App) {
     let gone = LEAVING.with_borrow_mut(|leaving| {
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(leaving)

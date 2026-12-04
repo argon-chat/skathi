@@ -600,7 +600,7 @@ struct Host {
     #[cfg(any(windows, target_os = "macos"))]
     generation: u64,
     /// Its menu has drawn at its place and is on screen.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     revealed: bool,
     slot: Slot,
     anchor: u32,
@@ -732,9 +732,32 @@ pub(crate) fn close(slot: Slot, anchor: u32, cx: &mut App) {
     close_level(slot, anchor, false, cx);
 }
 
+/// What closing a menu level does with its window.
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Debug, PartialEq, Eq)]
+enum Closing {
+    /// Stays on screen, without input, until its sibling is revealed (`warm::leave`).
+    Leave,
+    /// Hidden now with the levels leaving under it; with `siblings`, also the replaced siblings
+    /// still on screen beside it.
+    Hide { siblings: bool },
+}
+
+/// A level a sibling replaces stays only if it is on screen. A replacement that never drew leaves
+/// the sibling still on screen in place until the next one is revealed; only an ordinary close
+/// takes its owner's leaving levels too.
+#[cfg(any(windows, target_os = "macos"))]
+fn closing(replaced: bool, revealed: bool) -> Closing {
+    match (replaced, revealed) {
+        (true, true) => Closing::Leave,
+        (true, false) => Closing::Hide { siblings: false },
+        (false, _) => Closing::Hide { siblings: true },
+    }
+}
+
 /// Closes a menu level; one a sibling replaces may stay on screen until the sibling has drawn.
 pub(crate) fn close_level(slot: Slot, anchor: u32, replaced: bool, cx: &mut App) {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = replaced;
     if wanted(slot) == Some(anchor) {
         set_wanted(slot, None);
@@ -747,23 +770,14 @@ pub(crate) fn close_level(slot: Slot, anchor: u32, replaced: bool, cx: &mut App)
         Some(h.remove(at))
     });
     if let Some(host) = gone {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         if matches!(slot, Slot::Menu(_)) {
-            if replaced && host.revealed {
-                return warm::leave(host, cx);
-            }
-            // A replacement that never drew leaves the sibling still on screen in place until the
-            // next one is revealed; only an ordinary close takes its owner's leaving levels too.
             let key = host.handle.window_id().as_u64();
-            if replaced {
-                warm::left(&[key], cx);
-            } else {
-                warm::left(&[host.owner, key], cx);
+            match closing(replaced, host.revealed) {
+                Closing::Leave => return warm::leave(host, cx),
+                Closing::Hide { siblings: false } => warm::left(&[key], cx),
+                Closing::Hide { siblings: true } => warm::left(&[host.owner, key], cx),
             }
-            return warm::hide(host, cx);
-        }
-        #[cfg(windows)]
-        if matches!(slot, Slot::Menu(_)) {
             return warm::hide(host, cx);
         }
         let handle = host.handle;
@@ -974,7 +988,7 @@ fn apply(
         h.borrow_mut().push(Host {
             #[cfg(any(windows, target_os = "macos"))]
             generation: 0,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             revealed: !matches!(slot, Slot::Menu(_)),
             slot,
             anchor,
@@ -991,6 +1005,13 @@ fn apply(
     if matches!(slot, Slot::Menu(_)) {
         let _ = handle.update(cx, |_, window, cx| {
             plat::reveal_after_present(window, cx, 0, place)
+        });
+    }
+    // `attach` has shown it; it counts as revealed once it has presented a frame at its size.
+    #[cfg(windows)]
+    if matches!(slot, Slot::Menu(_)) {
+        let _ = handle.update(cx, |_, window, cx| {
+            plat::reveal_after_present(window, cx, 0, 0)
         });
     }
 }
@@ -1053,6 +1074,19 @@ fn watch_closes(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn a_replaced_level_stays_only_while_it_is_on_screen_and_a_plain_close_takes_its_siblings() {
+        // Hovering a neighbouring row: the drawn submenu waits for its sibling's first frame.
+        assert_eq!(closing(true, true), Closing::Leave);
+        // Replaced before it drew: nothing of it is on screen, and the sibling it replaced keeps
+        // waiting for the next one.
+        assert_eq!(closing(true, false), Closing::Hide { siblings: false });
+        // Escape, a plain row, a selection, a press outside: everything goes at once.
+        assert_eq!(closing(false, true), Closing::Hide { siblings: true });
+        assert_eq!(closing(false, false), Closing::Hide { siblings: true });
+    }
 
     #[test]
     fn static_menu_skips_owner_frames_and_paints_the_end_of_an_animation() {
