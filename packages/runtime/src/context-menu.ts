@@ -52,7 +52,17 @@ const submenus = new WeakMap<MirrorElement, (keyboard: boolean) => void>();
 const itemSelector = '[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]';
 const rowSelector = itemSelector + ", [data-sk-menu-row]";
 let pendingHover: { level: Level; item: MirrorElement; timer: ReturnType<typeof setTimeout> } | undefined;
-let settleTimer: ReturnType<typeof setTimeout> | undefined;
+/** The wait for the pointer to rest over `level` while `child`, the submenu beside it, is held. */
+let resting: { level: Level; child: Level; timer: ReturnType<typeof setTimeout> } | undefined;
+
+/** Cancels the settle wait; with `from`, only when the levels from `from` on include its submenu. */
+function cancelSettle(from?: number) {
+  if (!resting) return;
+  const child = levels.indexOf(resting.child);
+  if (from !== undefined && child >= 0 && child < from) return;
+  clearTimeout(resting.timer);
+  resting = undefined;
+}
 
 function cancelHover(level?: Level) {
   if (!pendingHover || (level && pendingHover.level !== level)) return;
@@ -97,7 +107,7 @@ function items(level: Level): MirrorElement[] {
 function closeFrom(i: number, replaced = false) {
   if (i < 0 || i >= levels.length) return;
   cancelHover();
-  clearTimeout(settleTimer);
+  cancelSettle(i);
   const first = levels[i];
   for (const level of levels.splice(i).reverse()) {
     if (level.nativeId) __sk_context_menu_close(level.nativeId, replaced && level === first);
@@ -138,8 +148,7 @@ function highlight(e: Event) {
 }
 
 function hover(level: Level, target: MirrorElement | null, settle: boolean) {
-  clearTimeout(settleTimer);
-  settleTimer = undefined;
+  cancelSettle();
   const i = levels.indexOf(level);
   const child = levels[i + 1];
   const item = target?.closest(rowSelector);
@@ -154,11 +163,15 @@ function hover(level: Level, target: MirrorElement | null, settle: boolean) {
     if (held > 0) {
       const p = level.pointer;
       if (held !== Infinity)
-        settleTimer = setTimeout(() => {
-          settleTimer = undefined;
-          if (p && level.pointer === p && target?.isConnected && levels[levels.indexOf(level) + 1] === child)
-            hover(level, target, true);
-        }, held);
+        resting = {
+          level,
+          child,
+          timer: setTimeout(() => {
+            resting = undefined;
+            if (p && level.pointer === p && target?.isConnected && levels[levels.indexOf(level) + 1] === child)
+              hover(level, target, true);
+          }, held),
+        };
       return;
     }
   }

@@ -306,7 +306,7 @@ impl Motion {
         }
     }
 
-    fn release(&mut self) {
+    pub(super) fn release(&mut self) {
         self.row = 0;
         self.due = None;
     }

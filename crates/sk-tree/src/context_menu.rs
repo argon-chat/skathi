@@ -317,7 +317,9 @@ fn aim_pointer_at(root: u32, p: (f32, f32), at: PointerAt, row: u32, t: f64) -> 
             Verdict::Row
         }
         PointerAt::Trigger => {
+            // Back on the trigger: the time on a row starts again with the next visit, the motion goes on.
             motion.add(p, t);
+            motion.release();
             Verdict::Row
         }
         _ if policy == AimPolicy::None => Verdict::Row,
@@ -638,6 +640,27 @@ mod tests {
             Verdict::Row
         );
         aim_pointer_at(ROOT, (0., 0.), PointerAt::Reset, 0, 200.);
+    }
+
+    #[test]
+    fn motion_counts_a_row_visit_from_its_start_after_the_trigger() {
+        submenu(AimPolicy::Motion);
+        aim_pointer_at(ROOT, (214., 40.), PointerAt::Trigger, 0, 0.);
+        assert_eq!(
+            aim_pointer_at(ROOT, (214., 100.), PointerAt::Row, 902, 8.),
+            Verdict::Wait(aim::IDLE)
+        );
+        aim_pointer_at(ROOT, (214., 40.), PointerAt::Trigger, 0, 16.);
+        // A second fast pass: its time on the row starts now, not at the first pass.
+        assert_eq!(
+            aim_pointer_at(ROOT, (214., 100.), PointerAt::Row, 902, 72.),
+            Verdict::Wait(aim::IDLE)
+        );
+        // A visit that goes on still yields after CROSS.
+        assert_eq!(
+            aim_pointer_at(ROOT, (214., 160.), PointerAt::Row, 902, 72. + aim::CROSS),
+            Verdict::Row
+        );
     }
 
     #[test]
