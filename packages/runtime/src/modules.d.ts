@@ -16,13 +16,17 @@ declare module "*?worklet" {
 
 /** A module worker of the file, built into one script with what it imports: `new MyWorker({ name })`. */
 declare module "*?worker" {
-  const WorkerConstructor: new (options?: { name?: string }) => Worker;
+  const WorkerConstructor: new <Send = unknown, Receive = unknown>(options?: {
+    name?: string;
+  }) => Worker<Send, Receive>;
   export default WorkerConstructor;
 }
 
 /** The same as `?worker`: the bundle ships with the app rather than inside the importing module. */
 declare module "*?worker&inline" {
-  const WorkerConstructor: new (options?: { name?: string }) => Worker;
+  const WorkerConstructor: new <Send = unknown, Receive = unknown>(options?: {
+    name?: string;
+  }) => Worker<Send, Receive>;
   export default WorkerConstructor;
 }
 

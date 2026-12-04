@@ -20,10 +20,10 @@ A worker is a file of its own:
 
 ```ts
 // src/primes.worker.ts
-declare const self: DedicatedWorkerGlobalScope;
+declare const self: DedicatedWorkerGlobalScope<number, number>;
 
 self.onmessage = (event) => {
-  const limit = event.data as number;
+  const limit = event.data;
   const composite = new Uint8Array(limit + 1);
   let count = 0;
   for (let i = 2; i <= limit; i++) {
@@ -38,7 +38,7 @@ self.onmessage = (event) => {
 The page starts it and talks to it:
 
 ```ts
-const worker = new Worker(new URL("./primes.worker.ts", import.meta.url), { type: "module" });
+const worker = new Worker<number, number>(new URL("./primes.worker.ts", import.meta.url), { type: "module" });
 worker.onmessage = (event) => console.log(`${event.data} primes`);
 worker.postMessage(50_000_000);
 ```
@@ -48,13 +48,13 @@ A `?worker` import, as in Vite, does the same:
 ```ts
 import PrimesWorker from "./primes.worker.ts?worker";
 
-const worker = new PrimesWorker({ name: "primes" });
+const worker = new PrimesWorker<number, number>({ name: "primes" });
 ```
 
 Either way the build bundles the file, with everything it imports, into one script, and TypeScript is compiled as in the rest of the app. `?worker&url` gives the bundle's URL for `new Worker(url, { type: "module" })`; `?worker&inline` is the same as `?worker`.
 
 - **Module or classic.** `type: "module"`, and every `?worker` import, makes a module worker: top-level `await` works and `import.meta.url` is the worker's own URL. Without `type`, the worker is classic, and it can call `importScripts()`. Write `type` out in the `new Worker()` call: the build reads it there to tell the two apart.
-- **Types.** `declare const self: DedicatedWorkerGlobalScope;` at the top of a worker file types `self`. The app's own globals, such as `window` and `document`, still type-check in a worker file; the [table below](#what-a-worker-has) lists what exists at run time.
+- **Types.** Messages are `unknown` until you say what they are. `DedicatedWorkerGlobalScope<Receive, Send>` at the top of a worker file types `self`, and `Worker<Send, Receive>` types the page's side, so `event.data` and `postMessage` are checked on both. `MessagePort`, `MessageChannel` and `BroadcastChannel` take message types the same way. The app's own globals, such as `window` and `document`, still type-check in a worker file; the [table below](#what-a-worker-has) lists what exists at run time.
 - **Development.** Under `sk dev`, editing a worker file, or a file it imports, restarts the app.
 
 A worker also starts from a `blob:` or a `data:` URL, which runs as written, without the build. A URL on the network is refused with a `SecurityError`.

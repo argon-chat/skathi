@@ -1,18 +1,17 @@
 import { createApp, h } from "@skathi-native/runtime";
 import ImportedWorker from "./imported.worker.ts?worker";
-import type { Question } from "./sum";
+import type { Answer, Question } from "./sum";
 
-function ask(worker: Worker, values: number[]): Promise<unknown> {
+function ask(worker: Worker<Question, Answer>, values: number[]): Promise<Answer> {
   return new Promise((resolve, reject) => {
     worker.onmessage = (event) => resolve(event.data);
     worker.onerror = (event) =>
       reject(new Error(event instanceof ErrorEvent ? event.message : "the worker did not load"));
-    const question: Question = { values, tag: "structured", nested: { list: values } };
-    worker.postMessage(question);
+    worker.postMessage({ values, tag: "structured", nested: { list: values } });
   });
 }
 
-const fixture: { results: Record<string, unknown>; error: string | null; done: boolean } = {
+const fixture: { results: Record<string, Answer>; error: string | null; done: boolean } = {
   results: {},
   error: null,
   done: false,
@@ -20,7 +19,7 @@ const fixture: { results: Record<string, unknown>; error: string | null; done: b
 (globalThis as unknown as { __SK_TEST_WORKERS__: typeof fixture }).__SK_TEST_WORKERS__ = fixture;
 
 async function run(): Promise<void> {
-  const workers: [string, Worker][] = [
+  const workers: [string, Worker<Question, Answer>][] = [
     ["classic", new Worker(new URL("./classic.worker.ts", import.meta.url))],
     ["module", new Worker(new URL("./module.worker.ts", import.meta.url), { type: "module" })],
     ["imported", new ImportedWorker({ name: "imported" })],

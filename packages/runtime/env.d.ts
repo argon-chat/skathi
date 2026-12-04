@@ -1761,21 +1761,21 @@ declare global {
   }
   function structuredClone<T>(value: T, options?: StructuredSerializeOptions): T;
 
-  interface MessagePortEventMap {
-    message: MessageEvent;
+  interface MessagePortEventMap<Receive = unknown> {
+    message: MessageEvent<Receive>;
     messageerror: MessageEvent;
   }
   /** One end of a `MessageChannel`. Messages wait until `start()`, or until `onmessage` is set. */
-  interface MessagePort extends EventTarget {
-    onmessage: ((ev: MessageEvent) => unknown) | null;
+  interface MessagePort<Send = unknown, Receive = unknown> extends EventTarget {
+    onmessage: ((ev: MessageEvent<Receive>) => unknown) | null;
     onmessageerror: ((ev: MessageEvent) => unknown) | null;
-    postMessage(message: unknown, transfer: Transferable[]): void;
-    postMessage(message: unknown, options?: StructuredSerializeOptions): void;
+    postMessage(message: Send, transfer: Transferable[]): void;
+    postMessage(message: Send, options?: StructuredSerializeOptions): void;
     start(): void;
     close(): void;
-    addEventListener<K extends keyof MessagePortEventMap>(
+    addEventListener<K extends keyof MessagePortEventMap<Receive>>(
       type: K,
-      listener: (ev: MessagePortEventMap[K]) => unknown,
+      listener: (ev: MessagePortEventMap<Receive>[K]) => unknown,
       options?: boolean | AddEventListenerOptions,
     ): void;
     addEventListener(
@@ -1783,9 +1783,9 @@ declare global {
       listener: ((ev: Event) => unknown) | null,
       options?: boolean | AddEventListenerOptions,
     ): void;
-    removeEventListener<K extends keyof MessagePortEventMap>(
+    removeEventListener<K extends keyof MessagePortEventMap<Receive>>(
       type: K,
-      listener: (ev: MessagePortEventMap[K]) => unknown,
+      listener: (ev: MessagePortEventMap<Receive>[K]) => unknown,
       options?: boolean | EventListenerOptions,
     ): void;
     removeEventListener(
@@ -1796,22 +1796,26 @@ declare global {
   }
   var MessagePort: { prototype: MessagePort };
 
-  interface MessageChannel {
-    readonly port1: MessagePort;
-    readonly port2: MessagePort;
+  interface MessageChannel<First = unknown, Second = unknown> {
+    readonly port1: MessagePort<First, Second>;
+    readonly port2: MessagePort<Second, First>;
   }
-  var MessageChannel: { new (): MessageChannel; prototype: MessageChannel };
+  var MessageChannel: {
+    /** `First` is what `port1` sends and `port2` receives; `Second` goes the other way. */
+    new <First = unknown, Second = unknown>(): MessageChannel<First, Second>;
+    prototype: MessageChannel;
+  };
 
   /** Reaches every other open channel of the same name: in the app, and in its workers of the same origin. */
-  interface BroadcastChannel extends EventTarget {
+  interface BroadcastChannel<Message = unknown> extends EventTarget {
     readonly name: string;
-    onmessage: ((ev: MessageEvent) => unknown) | null;
+    onmessage: ((ev: MessageEvent<Message>) => unknown) | null;
     onmessageerror: ((ev: MessageEvent) => unknown) | null;
-    postMessage(message: unknown): void;
+    postMessage(message: Message): void;
     close(): void;
-    addEventListener<K extends keyof MessagePortEventMap>(
+    addEventListener<K extends keyof MessagePortEventMap<Message>>(
       type: K,
-      listener: (ev: MessagePortEventMap[K]) => unknown,
+      listener: (ev: MessagePortEventMap<Message>[K]) => unknown,
       options?: boolean | AddEventListenerOptions,
     ): void;
     addEventListener(
@@ -1819,9 +1823,9 @@ declare global {
       listener: ((ev: Event) => unknown) | null,
       options?: boolean | AddEventListenerOptions,
     ): void;
-    removeEventListener<K extends keyof MessagePortEventMap>(
+    removeEventListener<K extends keyof MessagePortEventMap<Message>>(
       type: K,
-      listener: (ev: MessagePortEventMap[K]) => unknown,
+      listener: (ev: MessagePortEventMap<Message>[K]) => unknown,
       options?: boolean | EventListenerOptions,
     ): void;
     removeEventListener(
@@ -1830,7 +1834,10 @@ declare global {
       options?: boolean | EventListenerOptions,
     ): void;
   }
-  var BroadcastChannel: { new (name: string): BroadcastChannel; prototype: BroadcastChannel };
+  var BroadcastChannel: {
+    new <Message = unknown>(name: string): BroadcastChannel<Message>;
+    prototype: BroadcastChannel;
+  };
 
   type WorkerType = "classic" | "module";
   interface WorkerOptions {
@@ -1839,24 +1846,24 @@ declare global {
     /** The worker's `self.name`, also shown in front of its console lines. */
     name?: string;
   }
-  interface WorkerEventMap {
-    message: MessageEvent;
+  interface WorkerEventMap<Receive = unknown> {
+    message: MessageEvent<Receive>;
     messageerror: MessageEvent;
     /** An `ErrorEvent` for an error the worker did not handle; a plain `Event` when its script did not load. */
     error: ErrorEvent | Event;
   }
   /** A script on a thread of its own, with a JavaScript VM of its own. */
-  interface Worker extends EventTarget {
-    onmessage: ((ev: MessageEvent) => unknown) | null;
+  interface Worker<Send = unknown, Receive = unknown> extends EventTarget {
+    onmessage: ((ev: MessageEvent<Receive>) => unknown) | null;
     onmessageerror: ((ev: MessageEvent) => unknown) | null;
     onerror: ((ev: ErrorEvent | Event) => unknown) | null;
-    postMessage(message: unknown, transfer: Transferable[]): void;
-    postMessage(message: unknown, options?: StructuredSerializeOptions): void;
+    postMessage(message: Send, transfer: Transferable[]): void;
+    postMessage(message: Send, options?: StructuredSerializeOptions): void;
     /** Stops the worker at once, even in a loop that never yields, and the workers it started. */
     terminate(): void;
-    addEventListener<K extends keyof WorkerEventMap>(
+    addEventListener<K extends keyof WorkerEventMap<Receive>>(
       type: K,
-      listener: (ev: WorkerEventMap[K]) => unknown,
+      listener: (ev: WorkerEventMap<Receive>[K]) => unknown,
       options?: boolean | AddEventListenerOptions,
     ): void;
     addEventListener(
@@ -1864,9 +1871,9 @@ declare global {
       listener: ((ev: Event) => unknown) | null,
       options?: boolean | AddEventListenerOptions,
     ): void;
-    removeEventListener<K extends keyof WorkerEventMap>(
+    removeEventListener<K extends keyof WorkerEventMap<Receive>>(
       type: K,
-      listener: (ev: WorkerEventMap[K]) => unknown,
+      listener: (ev: WorkerEventMap<Receive>[K]) => unknown,
       options?: boolean | EventListenerOptions,
     ): void;
     removeEventListener(
@@ -1876,7 +1883,11 @@ declare global {
     ): void;
   }
   /** `scriptURL` is a file of the app, a `blob:` URL or a `data:` URL. */
-  var Worker: { new (scriptURL: string | URL, options?: WorkerOptions): Worker; prototype: Worker };
+  var Worker: {
+    /** `Send` is what the page posts to the worker, `Receive` what the worker posts back. */
+    new <Send = unknown, Receive = unknown>(scriptURL: string | URL, options?: WorkerOptions): Worker<Send, Receive>;
+    prototype: Worker;
+  };
 
   interface PromiseRejectionEvent extends Event {
     readonly promise: Promise<unknown>;
@@ -1950,23 +1961,23 @@ declare global {
       options?: boolean | EventListenerOptions,
     ): void;
   }
-  interface DedicatedWorkerGlobalScopeEventMap extends WorkerGlobalScopeEventMap {
-    message: MessageEvent;
+  interface DedicatedWorkerGlobalScopeEventMap<Receive = unknown> extends WorkerGlobalScopeEventMap {
+    message: MessageEvent<Receive>;
     messageerror: MessageEvent;
   }
-  interface DedicatedWorkerGlobalScope extends WorkerGlobalScope {
-    readonly self: DedicatedWorkerGlobalScope;
+  interface DedicatedWorkerGlobalScope<Receive = unknown, Send = unknown> extends WorkerGlobalScope {
+    readonly self: DedicatedWorkerGlobalScope<Receive, Send>;
     /** `name` from the `Worker`'s options, or `""`. */
     readonly name: string;
-    onmessage: ((ev: MessageEvent) => unknown) | null;
+    onmessage: ((ev: MessageEvent<Receive>) => unknown) | null;
     onmessageerror: ((ev: MessageEvent) => unknown) | null;
-    postMessage(message: unknown, transfer: Transferable[]): void;
-    postMessage(message: unknown, options?: StructuredSerializeOptions): void;
+    postMessage(message: Send, transfer: Transferable[]): void;
+    postMessage(message: Send, options?: StructuredSerializeOptions): void;
     /** Ends the worker once the current task returns: its timers and queued messages are dropped. */
     close(): void;
-    addEventListener<K extends keyof DedicatedWorkerGlobalScopeEventMap>(
+    addEventListener<K extends keyof DedicatedWorkerGlobalScopeEventMap<Receive>>(
       type: K,
-      listener: (ev: DedicatedWorkerGlobalScopeEventMap[K]) => unknown,
+      listener: (ev: DedicatedWorkerGlobalScopeEventMap<Receive>[K]) => unknown,
       options?: boolean | AddEventListenerOptions,
     ): void;
     addEventListener(
@@ -1974,9 +1985,9 @@ declare global {
       listener: ((ev: Event) => unknown) | null,
       options?: boolean | AddEventListenerOptions,
     ): void;
-    removeEventListener<K extends keyof DedicatedWorkerGlobalScopeEventMap>(
+    removeEventListener<K extends keyof DedicatedWorkerGlobalScopeEventMap<Receive>>(
       type: K,
-      listener: (ev: DedicatedWorkerGlobalScopeEventMap[K]) => unknown,
+      listener: (ev: DedicatedWorkerGlobalScopeEventMap<Receive>[K]) => unknown,
       options?: boolean | EventListenerOptions,
     ): void;
     removeEventListener(
