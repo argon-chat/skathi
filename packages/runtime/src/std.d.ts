@@ -12,6 +12,10 @@ declare module "skathi:collections" {
   export * from "@skathi-native/runtime/std/collections";
 }
 
+declare module "skathi:diagnostics" {
+  export * from "@skathi-native/runtime/std/diagnostics";
+}
+
 declare module "skathi:encoding" {
   export * from "@skathi-native/runtime/std/encoding";
 }

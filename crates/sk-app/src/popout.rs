@@ -1394,6 +1394,7 @@ fn report_metrics(id: u64, node: u32, window: &Window) {
         );
     }
     if focus_moved {
+        crate::stdlib::lifecycle(if focused { "focus" } else { "blur" }, id.to_string());
         emit(
             on_event,
             if focused { "focus" } else { "blur" },
@@ -1658,6 +1659,7 @@ fn open_now(node: u32, mut opts: Options, on_close: u64, on_event: u64, cx: &mut
     );
     eprintln!("{msg}");
     sk_tree::log::record("window", msg);
+    crate::stdlib::lifecycle("open", key.to_string());
     emit_in(
         cx,
         on_event,
@@ -2034,6 +2036,7 @@ fn on_window_closed(id: WindowId, cx: &mut App) {
         return;
     };
     let popout = POPOUTS.with(|p| p.borrow_mut().remove(i));
+    crate::stdlib::lifecycle("close", id.as_u64().to_string());
     #[cfg(target_os = "macos")]
     drop_child(id, popout.view);
     crate::power::forget_popout(id.as_u64());

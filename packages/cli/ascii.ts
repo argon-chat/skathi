@@ -10,6 +10,8 @@
 // ends in an impossible state the bundle is returned unchanged. prod.ts also checks the result with
 // Bun's parser (`checkAscii`).
 
+import type { Edit } from "./sourcemap";
+
 export interface AsciiResult {
   code: string;
   escaped: number;
@@ -55,7 +57,8 @@ const PAREN_STATEMENT = new Set(["if", "while", "for", "with"]);
 const isIdentPart = (c: number) =>
   (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 36 || c === 95 || c === 92;
 
-export function asciiOnly(src: string): AsciiResult {
+/** `edits`, when given, receives each replacement in input order, for a source map through this pass. */
+export function asciiOnly(src: string, edits?: Edit[]): AsciiResult {
   const out: string[] = [];
   let copied = 0; // src[copied, i) is still to be copied verbatim
   let escaped = 0;
@@ -66,6 +69,7 @@ export function asciiOnly(src: string): AsciiResult {
   const put = (from: number, to: number, text: string) => {
     if (from > copied) out.push(src.slice(copied, from));
     out.push(text);
+    edits?.push({ start: from, end: to, text });
     copied = to;
     escaped++;
   };

@@ -13,7 +13,7 @@ use super::support::{self, *};
 
 #[cfg(feature = "fs")]
 mod access;
-mod dirs;
+pub(super) mod dirs;
 #[cfg(feature = "fs")]
 mod handle;
 #[cfg(feature = "fs")]

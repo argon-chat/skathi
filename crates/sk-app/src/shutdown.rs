@@ -23,8 +23,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How long the teardown may take after a close before the process is ended anyway: above the quit
-/// hooks' budgets run back to back (IndexedDB 2 s, voice rooms 2 s), below a second launch's
-/// patience with a closing instance (sk-desktop's `CLOSING_PATIENCE`).
+/// hooks' budgets run back to back (IndexedDB 2 s, voice rooms 2 s; the diagnostics outbox takes only
+/// what [`time_left`] gives it), below a second launch's patience with a closing instance
+/// (sk-desktop's `CLOSING_PATIENCE`).
 pub const DEADLINE: Duration = Duration::from_secs(4);
 
 static BEGAN: OnceLock<(Instant, &'static str)> = OnceLock::new();
@@ -102,6 +103,12 @@ pub fn begin(why: &'static str) {
             );
             terminate();
         });
+}
+
+/// What is left of [`DEADLINE`] less `margin`; all of it before a close began.
+pub(crate) fn time_left(margin: Duration) -> Duration {
+    let spent = BEGAN.get().map_or(Duration::ZERO, |(t0, _)| t0.elapsed());
+    DEADLINE.saturating_sub(spent).saturating_sub(margin)
 }
 
 pub fn step<T>(name: &'static str, f: impl FnOnce() -> T) -> T {

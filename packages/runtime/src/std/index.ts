@@ -3,6 +3,7 @@
 import * as app from "./app";
 import * as binary from "./binary";
 import * as collections from "./collections";
+import * as diagnostics from "./diagnostics";
 import * as encoding from "./encoding";
 import * as ffi from "./ffi";
 import * as fs from "./fs";
@@ -30,6 +31,8 @@ export const stdModules: Readonly<Record<string, Record<string, unknown>>> = {
   binary,
   /** `BitSet`, `BloomFilter`, `RingBuffer`, `DisjointSet`, `Trie`, `IntervalTree` */
   collections,
+  /** Error reporting without a vendor: a durable outbox, host events, the device context, sessions and debug IDs */
+  diagnostics,
   /** Hex, Base32, Base64, legacy text encodings and MIME types */
   encoding,
   /** `dlopen()` for C functions of the libraries the config allows, `struct()` and callbacks */

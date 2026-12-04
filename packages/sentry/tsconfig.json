@@ -1,0 +1,23 @@
+{
+  // src/ runs in the app, in JavaScriptCore: the runtime's ambient declarations, not lib.dom or @types/bun.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ESNext"],
+    "useDefineForClassFields": false,
+    "types": [],
+    "paths": {
+      "vue": ["../runtime/src/runtime.ts"],
+      "@skathi-native/runtime": ["../runtime/src/runtime.ts"],
+      "@skathi-native/runtime/std/*": ["../runtime/src/std/*.ts"]
+    }
+  },
+  "include": [
+    "../runtime/src/engine.d.ts",
+    "../runtime/src/protocol.d.ts",
+    "../runtime/src/indexeddb.d.ts",
+    "../runtime/src/modules.d.ts",
+    "../runtime/src/std.d.ts",
+    "../runtime/env.d.ts",
+    "src/**/*.ts"
+  ]
+}

@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as SvelteCompiler from "svelte/compiler";
 import { protectHapticPatterns } from "./haptic-patterns";
+import { alignment, remap, type RawSourceMap } from "./sourcemap";
 
 type Compiler = typeof SvelteCompiler;
 
@@ -53,6 +54,23 @@ export interface SvelteOutput {
   js: string;
   css: string | null;
   warnings: string[];
+  /** With `sourceMap`: `js` mapped back to the file at `absPath` as given. */
+  map?: RawSourceMap;
+}
+
+type CompilerMap = SvelteCompiler.CompileResult["js"]["map"];
+
+/** Svelte's map of `js`, re-pointed from the text the compiler was given to the source as written. */
+function originalMap(map: CompilerMap, absPath: string, source: string, compiled: string): RawSourceMap {
+  const back = alignment(source, compiled);
+  return remap(
+    { version: 3, sources: map.sources, names: map.names, mappings: map.mappings },
+    (line, column) => {
+      const at = back(line, column);
+      return at && { source: absPath, ...at };
+    },
+    () => source,
+  );
 }
 
 const bunTranspiler =
@@ -75,8 +93,9 @@ export async function compileSvelte(
   appRoot: string,
   absPath: string,
   source: string,
-  o: { dev: boolean; filename: string; native?: boolean },
+  o: { dev: boolean; filename: string; native?: boolean; sourceMap?: boolean },
 ): Promise<SvelteOutput> {
+  const written = source;
   const svelte = await svelteCompiler(appRoot);
   const stableMinor = /^5\.(\d+)\.\d+(?:\+[\w.-]+)?$/.exec(svelte.VERSION)?.[1];
   if (o.native && (stableMinor === undefined || Number(stableMinor) < 59)) {
@@ -94,7 +113,12 @@ export async function compileSvelte(
   if (RUNE_MODULE.test(absPath)) {
     const js = absPath.endsWith(".ts") ? await stripTypes(source, o.filename) : source;
     const out = svelte.compileModule(js, { filename: o.filename, generate: "client", dev: o.dev });
-    return { js: out.js.code, css: null, warnings: out.warnings.map(describe) };
+    return {
+      js: out.js.code,
+      css: null,
+      warnings: out.warnings.map(describe),
+      ...(o.sourceMap && { map: originalMap(out.js.map, absPath, written, js) }),
+    };
   }
   let restore = (css: string) => css;
   if (/@haptic-pattern\b/i.test(source)) {
@@ -134,5 +158,10 @@ export async function compileSvelte(
       err.start?.column,
     );
   }
-  return { js: out.js.code, css: out.css ? restore(out.css.code) : null, warnings: out.warnings.map(describe) };
+  return {
+    js: out.js.code,
+    css: out.css ? restore(out.css.code) : null,
+    warnings: out.warnings.map(describe),
+    ...(o.sourceMap && { map: originalMap(out.js.map, absPath, written, source) }),
+  };
 }

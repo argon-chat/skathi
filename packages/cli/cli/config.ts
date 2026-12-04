@@ -342,6 +342,7 @@ export const TOP_LEVEL: ReadonlySet<string> = new Set([
   "raiseOnSecondInstance",
   "protocols",
   "package",
+  "sentry",
 ]);
 
 export const SCHEME = /^[a-z][a-z0-9+.-]{0,62}$/;

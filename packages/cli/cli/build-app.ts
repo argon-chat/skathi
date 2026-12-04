@@ -99,6 +99,7 @@ import { readPayload } from "./payload";
 import { fileAssociationsOf } from "./package/config";
 import type { WindowsSigner } from "./package/types";
 import { stamp, type StampResult } from "./stamp";
+import { SYMBOL_FILES, writeSymbols } from "./symbols";
 import { lineProgress, logTo, paint, progressFor, seconds, type Progress } from "./term";
 import { buildVersionInfo, numericVersion } from "./versioninfo";
 import { SKBANK_FORMAT, writeSkBank } from "./skbank";
@@ -214,6 +215,8 @@ export interface BuildResult {
   /** The full ICU data shipped beside the app (`"intl": "full"` on a host that links only the root locale). */
   icu: { path: string; bytes: number } | null;
   aotInputs: string | null;
+  /** `sk publish`: the manifest of the symbols folder in the output's `.sk/`, which never ships. */
+  symbols: string | null;
   /** The app's own --shading effects, compiled into the payload. */
   effects: { names: string[]; dir: string; compiler: string } | null;
   native: {
@@ -697,9 +700,12 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   const jsOut = join(work, "app.prod.js");
   const assetsJson = join(work, "assets.json");
   const stylesJson = join(work, "styles.json");
+  const symbolsDir = options.mode === "release" ? join(work, "symbols") : null;
+  const sourceMap = symbolsDir && join(symbolsDir, "app.prod.js.map");
   // A stale list from an older build must not survive a builder that wrote none.
   rmSync(assetsJson, { force: true });
   rmSync(stylesJson, { force: true });
+  if (symbolsDir) for (const file of SYMBOL_FILES) rmSync(join(symbolsDir, file), { force: true });
   const tb = performance.now();
   const defineArgs = (options.defines ?? []).map((d) => `--define=${d}`);
   const signingFiles = signingKeyPaths(config, signingOptions);
@@ -709,6 +715,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     ...(config.configPath ? [`--config=${config.configPath}`] : []),
     ...(options.aotInputs ? [`--aot-inputs=${join(work, "aot-inputs")}`] : []),
     ...(options.mode === "debug" ? ["--no-minify"] : []),
+    ...(sourceMap ? [`--source-map=${sourceMap}`] : []),
     ...(host?.info.stdModules ? [`--std-modules=${host.info.stdModules.join(",")}`] : []),
   ];
   progress.step("bundle");
@@ -949,6 +956,19 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     }
   }
   writeFileSync(skpk, workPayload);
+  let symbols: string | null = null;
+  if (symbolsDir) {
+    const build = createHash("sha256")
+      .update(readPayload(packaged?.payload ?? workPayload).index)
+      .digest("hex");
+    symbols = writeSymbols(symbolsDir, script, {
+      app: { name: config.name, version: config.version, build },
+      host: { skathi: host?.info.skathi ?? CLI_VERSION, variant },
+      platform,
+      arch: process.arch,
+      engine: native ? "aot" : "jit",
+    });
+  }
   const msStamp = performance.now() - ts;
   progress.detail(mib(workPayload.length));
   if (packaged?.bundle) progress.detail(mib(packaged.bundle.bytes));
@@ -970,6 +990,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     assets: collected.files,
     bundleBytes: script.length,
     aotInputs: options.aotInputs ? join(work, "aot-inputs", "manifest.json") : null,
+    symbols,
     effects: effects && {
       names: effects.effects.compiled.map((c) => c.effect.name),
       dir: join(work, "effects"),
@@ -1073,6 +1094,7 @@ export function summary(r: BuildResult, color = false): string {
   }
   for (const pk of r.packs)
     lines.push(row("pack", `${pk.name}: ${pk.assets} asset(s), ${kib(pk.bytes)} ${p.dim(pk.path)}`));
+  if (r.symbols) lines.push(row("symbols", `source map and debug ID, not shipped ${p.dim(dirname(r.symbols))}`));
   if (r.icu) lines.push(row("icu", `every locale, ${mib(r.icu.bytes)} ${p.dim(r.icu.path)}`));
   lines.push(`${p.green("done")} in ${seconds(r.ms.total)}`);
   return lines.join("\n");

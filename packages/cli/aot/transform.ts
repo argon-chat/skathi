@@ -113,8 +113,10 @@ export function nativeInput(source: string, preludes?: PreludeScripts, closed = 
   const sections = scripts.map((script) => {
     const [prefix, suffix] = hostScope(names, script.file !== "app.prod.js");
     byteOffset += Buffer.byteLength(prefix);
-    const section = { ...script, byteOffset };
-    code += prefix + script.source + suffix;
+    code += prefix;
+    // The engine names a frame in this script by its line in `code`; `lineOffset` turns that into the script's own.
+    const section = { ...script, byteOffset, lineOffset: code.split("\n").length - 1 };
+    code += script.source + suffix;
     byteOffset += Buffer.byteLength(script.source) + Buffer.byteLength(suffix);
     return section;
   });

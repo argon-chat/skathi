@@ -1,0 +1,9 @@
+{
+  // The tests and the upload tool run under bun; the tests import only the parts of src/ that use no host globals.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "useDefineForClassFields": false,
+    "types": ["bun"]
+  },
+  "include": ["test/**/*.ts", "bin/**/*.ts"]
+}

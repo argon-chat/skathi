@@ -1,0 +1,146 @@
+---
+title: Reporting errors to Sentry
+label: Sentry
+description: Send your app's errors, breadcrumbs and release health to Sentry with @skathi-native/sentry. Install it, call init, report Vue and Svelte component errors, upload source maps after sk publish, and ask the user for consent.
+section: Guides
+group: Testing and shipping
+order: 8.5
+since: "0.12"
+---
+
+`@skathi-native/sentry` reports your app's errors to [Sentry](https://sentry.io). It is a Sentry SDK built on `@sentry/core` for Skathi: events go through the host's outbox, stacks from JavaScriptCore are read as they are, and the host fills in the device, GPU and runtime.
+
+Use it instead of `@sentry/browser` or `@sentry/vue`. The browser SDKs wrap `fetch`, `console` and `addEventListener`, which an app compiled ahead of time cannot change. This package wraps nothing: it reads what the host reports through [`skathi:diagnostics`](/std/diagnostics/).
+
+## Install
+
+```sh
+bun add @skathi-native/sentry
+bun add -d @sentry/cli
+```
+
+`@sentry/cli` is only needed to upload source maps, on the machine that builds the release.
+
+## Start it
+
+Call `init()` once, before the app mounts:
+
+```ts title="src/main.ts"
+import * as Sentry from "@skathi-native/sentry";
+
+Sentry.init({
+  dsn: "https://<key>@o0.ingest.sentry.io/<project>",
+  environment: "production",
+});
+```
+
+`release` defaults to the app's version from sk.config.json, and `dist` to the hash of the app's package, so events match the source maps you upload for that build. The usual Sentry options work: `dsn`, `tunnel`, `environment`, `sampleRate`, `beforeSend`, `beforeBreadcrumb`, `integrations`, `sendDefaultPii` and `debug`.
+
+`Sentry.captureException()`, `captureMessage()`, `setUser()`, `setTag()`, `addBreadcrumb()`, `withScope()` and the rest are exported from the package, as in other Sentry SDKs.
+
+Reports are off under `sk dev` and in debug hosts, so development errors stay out of your project. Set `SK_DIAGNOSTICS=1` to send them anyway.
+
+## Vue
+
+Add `vueIntegration` with your app, and the router if you use one:
+
+```ts title="src/main.ts"
+import { createApp } from "vue";
+import * as Sentry from "@skathi-native/sentry";
+import { vueIntegration } from "@skathi-native/sentry/vue";
+import App from "./App.vue";
+import { router } from "./router";
+
+const app = createApp(App);
+
+Sentry.init({
+  dsn: "https://<key>@o0.ingest.sentry.io/<project>",
+  integrations: [vueIntegration({ app, router })],
+});
+
+app.use(router).mount("#app");
+```
+
+It sets `app.config.errorHandler` and reports each component error with the component's name and the lifecycle hook it came from. A handler the app set before is still called. Without one, the error is also logged to the console, as Vue does. Each route change leaves a navigation breadcrumb with the path it came from and the path it went to.
+
+## Svelte
+
+Report errors from an error boundary with `reportBoundaryError`:
+
+```svelte title="src/Editor.svelte"
+<script lang="ts">
+  import { reportBoundaryError } from "@skathi-native/sentry/svelte";
+  import EditorView from "./EditorView.svelte";
+</script>
+
+<svelte:boundary onerror={reportBoundaryError("Editor")}>
+  <EditorView />
+  {#snippet failed(error, reset)}
+    <button onclick={reset}>Try again</button>
+  {/snippet}
+</svelte:boundary>
+```
+
+`captureSvelteError(error, componentName)` reports one error you caught yourself.
+
+## Readable stacks
+
+`sk publish` writes a `symbols` folder into the release folder's `.sk` folder of build files: `dist/release/.sk/symbols`. It holds `app.prod.js`, its source map and `manifest.json`. None of it ships. The source map carries a debug ID, and the running app reports the same ID, so Sentry finds the map for each event without a release name or a file path to match.
+
+Upload the folder after each `sk publish`. Put the Sentry project in sk.config.json:
+
+```json title="sk.config.json"
+{
+  "name": "notes",
+  "version": "1.4.0",
+  "sentry": { "url": "https://sentry.io/", "org": "my-org", "project": "notes" }
+}
+```
+
+Then, with an auth token from Sentry:
+
+```sh
+sk publish
+SENTRY_AUTH_TOKEN=<token> bunx skathi-sentry upload
+```
+
+`skathi-sentry upload` creates the release (the app's version), uploads `app.prod.js` and its map by debug ID, and finalizes the release. It reads `dist/release/.sk/symbols` beside sk.config.json; pass another folder as an argument, for example `<out>/.sk/symbols` when `sk publish --out <out>` wrote the release elsewhere. The distribution is the build the app reports, as `init()` sets `dist`. `--release` and `--dist` change the release and distribution it uploads to. `SENTRY_ORG`, `SENTRY_PROJECT` and `SENTRY_URL` override the config.
+
+Frames point at your `.vue`, `.svelte` and `.ts` files. In an app compiled ahead of time, frames are moved back to the bundle's lines before they are sent, so the same map serves both. Their columns can be a few characters off there, which can point a frame at a neighbouring call on the same line.
+
+## What is captured
+
+| What                         | How                                                                                                                                                  |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Uncaught errors              | The global `error` event: throws from timers, `requestAnimationFrame` and event listeners. Marked unhandled.                                         |
+| Unhandled promise rejections | The global `unhandledrejection` event. Marked unhandled.                                                                                             |
+| Component errors             | `vueIntegration` and `reportBoundaryError`.                                                                                                          |
+| Context                      | OS, device (CPU, cores, memory, screen), GPU, app (version, start time, build), runtime (Skathi version, edition, JIT or AOT), locale and time zone. |
+| Breadcrumbs                  | Console lines, `fetch` and XHR requests (method, URL without the query, status), window open, focus and minimize, a pop-out's close, route changes.  |
+| Release health               | A session per launch. It ends as exited when the app closes. A launch that ended any other way is reported as abnormal on the next one.              |
+
+The host reports these events itself, so nothing is wrapped. The package does not cancel the global events: the host still logs them. Pass `globalHandlersIntegration({ preventDefault: true })` in `integrations` to keep them out of the host's log.
+
+The user's home folder reads as `~` in messages, exception values, frames and breadcrumbs, so paths do not name the user. Request URLs lose their query, fragment and any `user:password@`.
+
+An unhandled error marks the session unhandled, not crashed: the app keeps running.
+
+The same error in a loop would flood your project, so each fingerprint sends at most 5 events a minute. `eventBudget: 20` raises the limit; `eventBudget: false` turns it off.
+
+## Consent
+
+Ask the user before you send reports, and pass the answer to `setConsent`:
+
+```ts
+import { setConsent } from "@skathi-native/sentry";
+
+setConsent(userAgreed);
+```
+
+The host keeps the answer across launches. With `false`, it drops what is waiting to be sent and takes nothing more until `setConsent(true)`. `beforeSend` and `beforeBreadcrumb` still work for finer filtering.
+
+## Offline and at exit
+
+Events are not sent from JS. Each one is written to an outbox in the app's data folder, and a host thread sends it, oldest first, with retries. An event captured offline goes out when the network comes back, and one captured while the app closes goes out as it closes or on the next launch. The time an event was sent is set when it actually leaves.
+
+When Sentry answers with a rate limit, the host stops sending that kind of event until the limit ends, and the SDK drops new ones of that kind instead of queueing them. `Sentry.flush()` waits until the outbox has sent what it can.

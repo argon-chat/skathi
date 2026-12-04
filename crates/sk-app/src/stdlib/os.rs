@@ -288,6 +288,40 @@ mod platform {
     }
 }
 
+pub(super) struct Summary {
+    pub name: String,
+    pub version: String,
+    pub kernel: Option<String>,
+    pub arch: &'static str,
+}
+
+/// The system as a crash report names it.
+pub(super) fn summary() -> Summary {
+    let info = info();
+    let (name, version, kernel) = match PLATFORM {
+        "win32" => ("Windows".to_string(), info.release.clone(), None),
+        "darwin" => ("macOS".to_string(), info.release.clone(), None),
+        _ => match &info.distro {
+            Some(d) if !d.name.is_empty() => (
+                d.name.clone(),
+                d.version.clone(),
+                Some(info.release.clone()),
+            ),
+            _ => (
+                "Linux".to_string(),
+                String::new(),
+                Some(info.release.clone()),
+            ),
+        },
+    };
+    Summary {
+        name,
+        version,
+        kernel,
+        arch: info.machine_arch,
+    }
+}
+
 host_fn!(fn platform_name(g, _args) { unsafe { js_string(g, PLATFORM) } });
 host_fn!(fn arch(g, _args) { unsafe { js_string(g, ARCH) } });
 host_fn!(fn machine_arch(g, _args) { unsafe { js_string(g, info().machine_arch) } });

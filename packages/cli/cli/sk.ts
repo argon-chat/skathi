@@ -353,6 +353,7 @@ export function cli(run: Run): Command {
             exe: result.exe,
             skpk: result.skpk,
             aotInputs: result.aotInputs,
+            symbols: result.symbols,
             effects: result.effects,
             native: result.native,
             name: result.config.name,
