@@ -173,7 +173,9 @@ function hover(level: Level, target: MirrorElement | null, settle: boolean) {
           child,
           timer: setTimeout(() => {
             resting = undefined;
-            if (p && level.pointer === p && target?.isConnected && levels[levels.indexOf(level) + 1] === child)
+            // By its point: a mousedown replaces the object, and the mousemove after it at that point is not passed on.
+            const q = level.pointer;
+            if (p && q?.x === p.x && q.y === p.y && target?.isConnected && levels[levels.indexOf(level) + 1] === child)
               hover(level, target, true);
           }, held),
         };

@@ -87,7 +87,7 @@ function menuHost() {
     document.dispatchEvent(event);
     return event.defaultPrevented;
   };
-  return { create, active, item, opened, closed, styled, steps, key };
+  return { create, active, item, opened, closed, styled, steps, key, document };
 }
 
 test("saved points retain their owner and context, and material changes reach an open host", () => {
@@ -386,6 +386,59 @@ test("a mouseover and the mousemove after it at the same point reach the aim as 
     expect(calls).toEqual([1]);
     // The wait runs from the crossing, not from the mousemove.
     jest.advanceTimersByTime(74);
+    expect(calls).toEqual([1, 4]);
+    expect(subOpen).toBe(false);
+  } finally {
+    jest.useRealTimers();
+    delete host.__sk_context_menu_pointer;
+    top.close();
+  }
+});
+
+test("a mousedown at the resting point does not stop the wait for the rest", () => {
+  const { create, active, item, document } = menuHost();
+  const calls: number[] = [];
+  const host = globalThis as { __sk_context_menu_pointer?: (...args: number[]) => number };
+  host.__sk_context_menu_pointer = (_root, _x, _y, at) => {
+    calls.push(at ?? -1);
+    return at === 4 ? 0 : 75;
+  };
+  let subOpen = false;
+  const top = create(
+    () => ({}),
+    () => {},
+  );
+  const sub = create(
+    () => ({}),
+    (open) => {
+      subOpen = open;
+    },
+  );
+  const other = Object.assign(new Row(6, active), { isConnected: true });
+  const pointer = (on: EventTarget, type: string, x: number, y: number) => {
+    const event = new Event(type);
+    Object.defineProperties(event, {
+      target: { value: other },
+      clientX: { value: x },
+      clientY: { value: y },
+      movementX: { value: 1 },
+      movementY: { value: 1 },
+    });
+    on.dispatchEvent(event);
+  };
+  jest.useFakeTimers();
+  try {
+    top.attach(active as unknown as HTMLElement);
+    sub.attach(new Row(4) as unknown as HTMLElement);
+    top.open({ x: 2, y: 2 });
+    sub.openSubmenu(item as unknown as Element, false);
+    pointer(active, "mouseover", 10, 40);
+    jest.advanceTimersByTime(10);
+    // A press where the pointer rests, then the engine's mousemove at that point.
+    pointer(document, "mousedown", 10, 40);
+    pointer(active, "mousemove", 10, 40);
+    expect(calls).toEqual([1]);
+    jest.advanceTimersByTime(65);
     expect(calls).toEqual([1, 4]);
     expect(subOpen).toBe(false);
   } finally {
