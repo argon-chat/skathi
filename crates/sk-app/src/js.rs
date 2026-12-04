@@ -263,6 +263,7 @@ fn discard_queued_tasks(state: &DispatchState) {
 
 pub(crate) fn reload(context: &Context) {
     sk_tree::pointer_lock_navigated();
+    sk_runtime::redjs::webapi::worker::terminate_all(context.raw());
     // A queued old-page event must not enter a new subscription after reload.
     if let Some(state) = DISPATCH.get() {
         discard_queued_tasks(state);
@@ -270,6 +271,7 @@ pub(crate) fn reload(context: &Context) {
     run_hooks(RELOAD_HOOKS.with(|hooks| hooks.borrow().clone()), context);
 }
 pub(crate) fn shutdown(context: &Context) {
+    sk_runtime::redjs::webapi::worker::terminate_all(context.raw());
     if let Some(state) = DISPATCH.get() {
         state.closed.store(true, Ordering::Release);
         discard_queued_tasks(state);

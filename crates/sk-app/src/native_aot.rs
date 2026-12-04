@@ -15,6 +15,7 @@ use std::{io::Read, path::PathBuf};
 
 pub(crate) mod cache;
 mod container;
+pub(crate) mod scripts;
 #[cfg(sk_devtools)]
 include!(concat!(env!("OUT_DIR"), "/devtools/native_inspector.rs"));
 
@@ -569,7 +570,9 @@ fn prepare_application() -> Result<(), String> {
         );
         return Ok(());
     }
-    prepare_image(&manifest, script, loaded.dir.as_deref())
+    prepare_image(&manifest, script, loaded.dir.as_deref())?;
+    scripts::prepare(&loaded.payload, loaded.dir.as_deref());
+    Ok(())
 }
 
 fn cannot_run(error: String) -> String {

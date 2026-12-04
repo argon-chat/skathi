@@ -63,6 +63,8 @@ pub mod name {
     pub const SCRIPT: &str = "sk/app.js";
     pub const BYTECODE: &str = "sk/app.bc";
     pub const NATIVE_MANIFEST: &str = "sk/app.native.json";
+    /// Kind [`super::kind::NATIVE_MANIFEST`]: the images of the app's workers and worklet modules.
+    pub const SCRIPTS_NATIVE_MANIFEST: &str = "sk/scripts.native.json";
     pub const NATIVE_IMAGE: &str = "sk/app.image";
     /// The prefix of every [`super::kind::EFFECT`] entry.
     pub const EFFECTS_DIR: &str = "sk/effects/";
@@ -209,6 +211,10 @@ impl<'a> Payload<'a> {
 
     pub fn native_manifest(&self) -> Option<&'a str> {
         self.text(kind::NATIVE_MANIFEST, name::NATIVE_MANIFEST)
+    }
+
+    pub fn scripts_native_manifest(&self) -> Option<&'a str> {
+        self.text(kind::NATIVE_MANIFEST, name::SCRIPTS_NATIVE_MANIFEST)
     }
 
     /// The compressed native image; only meaningful beside [`Self::native_manifest`].

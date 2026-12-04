@@ -202,7 +202,7 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
   );
 
   test(
-    "an audio worklet runs beside the image, in a VM of its own",
+    "an audio worklet's first module runs from an image of its own, in a VM of its own",
     async () => {
       const { buildApp } = await import("../../cli/cli/build-app");
       const built = await buildApp({
@@ -247,6 +247,50 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
       for (const until = Date.now() + 20_000; !raw && Date.now() < until; await Bun.sleep(50))
         raw = String(await app.eval("globalThis.__awl"));
       bunExpect(JSON.parse(raw)).toEqual({ answers: ["tone:ping", "echo:pong"], heard: true });
+      bunExpect(lines(app, /\.js runs from its image in worklet\.[0-9a-f]{8}\.image\.dll/)).toHaveLength(1);
+      await app.close();
+    },
+    BUILD_T,
+  );
+
+  test(
+    "each worker runs from an image of its own, on a thread of its own",
+    async () => {
+      const { buildApp } = await import("../../cli/cli/build-app");
+      const built = await buildApp({
+        target: join(REPO, "packages", "test", "fixtures", "workers"),
+        out: join(WORK_DIR, "packaged", `aot-workers-${process.pid}`),
+        host: "host" in ready ? ready.host : undefined,
+        variant: "standard",
+        aot: true,
+        log: (l) => console.log(`[aot.spec] ${l}`),
+      });
+      const app = await launch({
+        app: "aot-workers",
+        exe: built.exe!,
+        packaged: built.config.name,
+        label: "aot-workers",
+        window: [360, 200],
+        env: { SK_AOT_CACHE_DIR: join(caches, "native") },
+      });
+      opened.push(app);
+      await expect(app.locator("#root")).toHaveText("workers");
+      let raw = "";
+      for (const until = Date.now() + 20_000; !raw && Date.now() < until; await Bun.sleep(50))
+        raw = String(
+          await app.eval(
+            `(() => { const f = globalThis.__SK_TEST_WORKERS__; return f.done || f.error ? JSON.stringify(f) : ""; })()`,
+          ),
+        );
+      const fixture = JSON.parse(raw) as { error: string | null; results: Record<string, { sum: number }> };
+      bunExpect(fixture.error).toBeNull();
+      bunExpect(Object.entries(fixture.results).map(([name, answer]) => [name, answer.sum])).toEqual([
+        ["classic", 6],
+        ["module", 106],
+        ["imported", 12],
+      ]);
+      bunExpect(lines(app, /\.js runs from its image in worker\.[0-9a-f]{8}\.image\.dll/)).toHaveLength(3);
+      bunExpect(lines(app, /runs from its source/)).toEqual([]);
       await app.close();
     },
     BUILD_T,
