@@ -1,8 +1,9 @@
-import { sum, type Answer, type WorkerScope } from "./sum";
+import { sum, type Answer, type Question } from "./sum";
 
-declare const self: WorkerScope;
+declare const self: DedicatedWorkerGlobalScope;
 
 self.onmessage = (event) => {
-  const answer: Answer = { from: "classic", echo: event.data, sum: sum(event.data.values) };
+  const question = event.data as Question;
+  const answer: Answer = { from: "classic", echo: question, sum: sum(question.values) };
   self.postMessage(answer);
 };

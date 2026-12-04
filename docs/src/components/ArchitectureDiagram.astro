@@ -74,7 +74,7 @@ const helpers = [
   { y: 172, icon: "layers", title: "Decoders", line: "Images, Lottie, stickers" },
   { y: 266, icon: "play", title: "Video", line: "The operating system's player" },
   { y: 360, icon: "volume", title: "Audio", line: "The audio graph and worklets" },
-  { y: 454, icon: "cpu", title: "Workers", line: "Tasks, FFI calls, network" },
+  { y: 454, icon: "cpu", title: "Workers", line: "Web Workers, tasks, FFI calls" },
 ] as const;
 
 const backends = [
@@ -90,7 +90,7 @@ const chipWidth = (label: string) => Math.round(label.length * 7.4 + 22);
   <svg
     viewBox="0 0 1200 882"
     role="img"
-    aria-label="Skathi's architecture. An app's components, styles and configuration are built into a payload, with a native image under AOT. In the host process, one UI thread runs JavaScriptCore, the element tree, style and layout, and paint, which goes to the GPU and the window. Rust platform services sit beside it and are called from JavaScript. Other threads decode images, play video, render audio and run tasks, and hand over finished work."
+    aria-label="Skathi's architecture. An app's components, styles and configuration are built into a payload, with a native image under AOT. In the host process, one UI thread runs JavaScriptCore, the element tree, style and layout, and paint, which goes to the GPU and the window. Rust platform services sit beside it and are called from JavaScript. Other threads decode images, play video, render audio, and run tasks and Web Workers, and hand over finished work or messages."
   >
     <defs>
       <marker id="arch-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
@@ -241,9 +241,9 @@ const chipWidth = (label: string) => Math.round(label.length * 7.4 + 22);
           </>
         ))
       }
-      <text x="900" y="570" class="arch-small">They never run your JavaScript.</text>
-      <text x="900" y="590" class="arch-small">They hand over finished work:</text>
-      <text x="900" y="610" class="arch-small">pixels, frames, results.</text>
+      <text x="900" y="570" class="arch-small">Only Web Workers and worklets run</text>
+      <text x="900" y="590" class="arch-small">JavaScript, each in a VM of its own.</text>
+      <text x="900" y="610" class="arch-small">All hand over messages or results.</text>
     </g>
 
     <path d="M580 656 V720" class="arch-line arch-flow" marker-end="url(#arch-arrow)"></path>

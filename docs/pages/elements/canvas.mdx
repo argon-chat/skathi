@@ -212,7 +212,7 @@ A read-back such as `getImageData` rasterizes every command queued so far, on th
 | `getContext(id)`          | `"2d"` or `"webgpu"`. A canvas keeps the first kind it was given: asking for the other returns `null`. Any other id returns `null` and prints an advisory once. |
 | `toDataURL()`, `toBlob()` | Encode the bitmap as an image.                                                                                                                                  |
 
-That is the element's whole API. `transferControlToOffscreen()` and `captureStream()` do not exist. An `OffscreenCanvas` works, on the JavaScript thread: there are no workers to send it to. `getContext("webgl")` and `getContext("webgl2")` return `null` with an advisory.
+That is the element's whole API. `transferControlToOffscreen()` and `captureStream()` do not exist. An `OffscreenCanvas` works on the app's thread; a [worker](/guides/workers/) has none, and one cannot be transferred to it. `getContext("webgl")` and `getContext("webgl2")` return `null` with an advisory.
 
 The element's children, the fallback content a browser shows when canvas is unsupported, are never drawn. The canvas takes events, `pointer-events`, `tabindex` and `:focus` styles like any element.
 
@@ -267,7 +267,7 @@ A canvas is never skipped when it is off screen, and a subtree that contains one
 ## Compared with the browser
 
 - No WebGL; use WebGPU.
-- No `transferControlToOffscreen()`, `captureStream()` or workers.
+- No `transferControlToOffscreen()` or `captureStream()`, and no drawing from a worker.
 - `drawImage(video)` draws nothing yet.
 - A canvas is never tainted: pixels from cross-origin images can be read back.
 - 2D `filter` supports `blur()` only.

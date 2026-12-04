@@ -13,10 +13,3 @@ export interface Answer {
   echo: Question;
   sum: number;
 }
-
-/** What a worker script sees as `self`. */
-export interface WorkerScope {
-  name: string;
-  onmessage: ((event: MessageEvent<Question>) => void) | null;
-  postMessage(message: unknown): void;
-}

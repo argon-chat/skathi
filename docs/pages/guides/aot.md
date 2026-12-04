@@ -68,6 +68,8 @@ Without AOT, the exe carries the production bundle, `app.prod.js`, and JavaScrip
 
    The image ships uncompressed in page-aligned sections. On Windows, the container is a DLL beside the exe. With [`"publishSingleFile": true`](#one-file-publishsinglefile) the sections go into the exe. On macOS, the container is a Mach-O dylib in `Contents/Frameworks`. The payload holds the image manifest and `app.prod.js`. The host checks the image against the bundle and uses the bundle on reload.
 
+   On Windows, each [worker](/guides/workers/) and each [audio worklet](/guides/audio-worklets/) module the build bundles is compiled the same way, into an image of its own in a DLL of its own beside the app's: `worker.<hash>.image.dll` and `worklet.<hash>.image.dll`.
+
 <p class="pipeline-phase" data-tone="run">On every machine that runs the app, at each start</p>
 
 7. **Host maps the image where it lies**
@@ -154,11 +156,13 @@ On Windows, `sk publish --aot` writes the exe and its companion files.
 | File                  | What it is                                                                                             |
 | --------------------- | ------------------------------------------------------------------------------------------------------ |
 | `app.image.dll`       | The native image, uncompressed, in a DLL with no entry point and no imports. The exe loads it at start |
+| `worker.*.image.dll`  | One for each worker the build bundled                                                                  |
+| `worklet.*.image.dll` | One for each audio worklet module the build bundled                                                    |
 | `inspector.image.dll` | The devtools inspector's image, when `"publishDevtools": true` and the workload has one                |
 | `icu.skpk`            | The ICU data, as without AOT                                                                           |
 | `*.skpk`              | The asset packs set in `"packs"`, as without AOT                                                       |
 
-Keep these files together: the exe looks for them in its own folder, so the folder can be moved or installed anywhere as a whole. A missing or changed `app.image.dll` stops the app with a message that names the file. Sign `app.image.dll` with the exe; it is a valid PE file, and signing it does not change the image. The container is rebuilt from the same template on each build, so an unchanged image gives a byte-identical `app.image.dll` and its signature can be reused.
+Keep these files together: the exe looks for them in its own folder, so the folder can be moved or installed anywhere as a whole. A missing or changed `app.image.dll` stops the app with a message that names the file. A missing or changed worker or worklet image does not: that script runs from its source, in the interpreter, and the host log says why. Sign the image DLLs with the exe; each is a valid PE file, and signing it does not change the image. A container is rebuilt from the same template on each build, so an unchanged image gives a byte-identical DLL and its signature can be reused.
 
 Each part of the image lands in its own section, protected as the engine needs it: `.skapp` (header, read-only), `.skappx` (code, read and execute) and `.skappd` (data, read-only); the inspector's are `.skins`, `.skinsx` and `.skinsd`. `dumpbin /headers app.image.dll` lists them. The container also has an exception table over the code, so debuggers and crash dumps walk the stack through the image; its frames show as `app.image.dll+offset`.
 
@@ -192,7 +196,7 @@ For distribution outside the Mac App Store, pass your `Developer ID Application`
 }
 ```
 
-With `"publishSingleFile": true`, `sk publish` writes the exe alone. The image's sections, and the inspector's when there is one, are added to the exe, and the ICU data and the packs go into its payload. Windows maps the image as part of the exe, and the engine runs the code where it lies. One signature then covers everything. `sk build` ignores the option.
+With `"publishSingleFile": true`, `sk publish` writes the exe alone. The image's sections, and the inspector's when there is one, are added to the exe, and the ICU data and the packs go into its payload. Windows maps the image as part of the exe, and the engine runs the code where it lies. One signature then covers everything. `sk build` ignores the option. Only the app is compiled in such a build: its workers and audio worklet modules run from their source, in the interpreter.
 
 Remove `"publishSingleFile": true` when publishing for macOS. `sk publish` requires the `.app` layout there so `codesign` can sign the image libraries as nested code and seal the resources with the bundle.
 
@@ -294,7 +298,7 @@ Code that is not in the image runs in the interpreter too. Three more warnings p
 
 - **SK2009:** `WebAssembly.compile`, `instantiate`, their streaming forms and `new WebAssembly.Module`.
 - **SK2010:** `location.reload()`.
-- **SK2011:** `audioWorklet.addModule()`.
+- **SK2011:** `new Worker()` or `audioWorklet.addModule()` with a URL the build cannot see, such as a string. Only a script named by `new URL("./file.ts", import.meta.url)` in the call, or by a `?worker` or `?worklet` import, is bundled and compiled into an image of its own.
 
 ### Tight loops
 
@@ -364,7 +368,7 @@ The bundle runs from the image, and nothing falls back to the JIT. Once a proces
 - **Run-time code.** `eval`, `new Function` and expressions evaluated from devtools run in the interpreter (SK2001, SK2002).
 - **WebAssembly.** Modules compile and run in the WebAssembly interpreter, many times slower than under the JIT (SK2009): a WebAssembly loop that sums integers took 12.9 ns per pass against 0.23 under the JIT, where the same loop in JavaScript took 0.19 in the image. The [`aot-nojit` workload](#ship-without-the-jit) has no WebAssembly at all.
 - **Reload.** The image's entry runs once per process. `location.reload()` evaluates `app.prod.js` from the payload instead, and the whole app then runs in the interpreter until it is restarted (SK2010). A host built without the interpreter does not reload.
-- **Audio worklets.** A worklet module is bundled apart from the app and is not in the image; its `process()` runs in the interpreter of the worklet's own VM (SK2011). See [Audio worklets](/guides/audio-worklets/#how-it-runs).
+- **Workers and audio worklets, in some cases.** Each worker and worklet module the build bundles runs from an image of its own. These run in the interpreter instead: a worker from a `blob:` or `data:` URL, the scripts `importScripts()` loads, a worker or worklet module whose URL the build cannot see (SK2011), the second and later modules loaded into one audio context, and every worker and worklet of a `"publishSingleFile"` build or a macOS build. See [Workers](/guides/workers/#in-an-aot-build) and [Audio worklets](/guides/audio-worklets/#how-it-runs).
 - **Built-ins written in JavaScript.** The engine implements some built-in methods in JavaScript, among them the array methods that take a callback (`forEach`, `map`, `filter`, `reduce`, …). The image does not hold them, so they run in the interpreter (SK2007).
 - **A host that cannot load the image.** See the warning below.
 
