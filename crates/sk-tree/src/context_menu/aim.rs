@@ -206,18 +206,20 @@ pub(super) struct Motion {
 }
 
 impl Motion {
-    pub(super) fn add(&mut self, (x, y): Pt, t: f64) {
+    /// Returns false for a sample at the last one's point, which is not a move.
+    pub(super) fn add(&mut self, (x, y): Pt, t: f64) -> bool {
         if let Some(&(lx, ly, lt)) = self.samples.back() {
             if t - lt > STALE {
                 self.samples.clear();
-            } else if (lx, ly, lt) == (x, y, t) {
-                return;
+            } else if (lx, ly) == (x, y) {
+                return false;
             }
         }
         self.samples.push_back((x, y, t));
         while self.samples.len() > 2 && t - self.samples[1].2 > SPAN {
             self.samples.pop_front();
         }
+        true
     }
 
     pub(super) fn clear(&mut self) {
@@ -262,7 +264,10 @@ impl Motion {
 
     /// A move onto `row` (0 between rows) while the submenu is out.
     pub(super) fn on_move(&mut self, p: Pt, t: f64, row: u32, target: Option<Target>) -> Verdict {
-        self.add(p, t);
+        // The same point again (a mouseover and its mousemove): the pending wait goes on.
+        if !self.add(p, t) && self.row == row && self.due.is_some() {
+            return self.settle(t);
+        }
         // The first move after a rest has no motion yet; the next one, or the rest, decides.
         let judgement = if self.motion().is_none() && target.is_some() {
             Judgement::Hold
@@ -604,6 +609,42 @@ mod tests {
             m.on_move((205., 72.), t, row_at(72.), sub((205., 72.))),
             Verdict::Wait(REST)
         );
+        assert_eq!(m.settle(t + REST), Verdict::Row);
+    }
+
+    fn waits(v: Verdict, ms: f64) -> bool {
+        matches!(v, Verdict::Wait(w) if (w - ms).abs() < 1e-6)
+    }
+
+    #[test]
+    fn a_mouseover_and_its_mousemove_at_one_point_are_one_move() {
+        let sub = |p| Some(Target::new(SUB, p));
+        let mut m = Motion::default();
+        let (_, t) = drive(&mut m, (150., 66.), (200., 66.), 48., 0., rows);
+        let t = t + STALE + 50.;
+        // A flick off the resting trigger: the row's mouseover, then its mousemove at the same point.
+        assert_eq!(
+            m.on_move((205., 72.), t, row_at(72.), sub((205., 72.))),
+            Verdict::Wait(REST)
+        );
+        let v = m.on_move((205., 72.), t + 0.7, row_at(72.), sub((205., 72.)));
+        assert!(waits(v, REST - 0.7), "{v:?}");
+        assert_eq!(
+            m.on_move((210., 77.), t + 8., row_at(77.), sub((210., 77.))),
+            Verdict::Wait(REST)
+        );
+        // The pair again while held does not re-arm the rest.
+        let v = m.on_move((210., 77.), t + 9., row_at(77.), sub((210., 77.)));
+        assert!(waits(v, REST - 1.), "{v:?}");
+        assert_eq!(m.settle(t + 8. + REST), Verdict::Row);
+
+        // The same pair on a neighbour where the pointer then rests: the row takes over after the rest.
+        let mut m = Motion::default();
+        let (_, t) = drive(&mut m, (150., 66.), (200., 66.), 48., 0., rows);
+        let t = t + STALE + 50.;
+        m.on_move((205., 80.), t, row_at(80.), sub((205., 80.)));
+        let v = m.on_move((205., 80.), t + 0.7, row_at(80.), sub((205., 80.)));
+        assert!(waits(v, REST - 0.7), "{v:?}");
         assert_eq!(m.settle(t + REST), Verdict::Row);
     }
 

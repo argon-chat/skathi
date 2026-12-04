@@ -41,6 +41,8 @@ type Level = {
   appearance: () => SkMenuAppearance;
   active: MirrorElement | null;
   pointer: Point | null;
+  /** The element under `pointer` when a move last reached the level. */
+  over: MirrorElement | null;
   parent: Level | undefined;
   debugAim: boolean;
   aim: SkMenuAim;
@@ -142,7 +144,10 @@ function highlight(e: Event) {
   const { clientX: x, clientY: y, movementX, movementY } = e as MouseEvent;
   // Showing or moving a native popup beneath a stationary pointer can send both events.
   if (level.active?.hasAttribute("data-keyboard") && (e.type === "mouseover" || (!movementX && !movementY))) return;
+  // The mousemove after a mouseover comes at its point: not a second sample of the pointer's motion.
+  if (level.pointer?.x === x && level.pointer.y === y && level.over === target) return;
   level.pointer = { x, y };
+  level.over = target;
   if (level.parent) menuPointer(level, null, PointerAt.Reset);
   hover(level, target, false);
 }
@@ -168,7 +173,9 @@ function hover(level: Level, target: MirrorElement | null, settle: boolean) {
           child,
           timer: setTimeout(() => {
             resting = undefined;
-            if (p && level.pointer === p && target?.isConnected && levels[levels.indexOf(level) + 1] === child)
+            // By its point: a mousedown replaces the object, and the mousemove after it at that point is not passed on.
+            const q = level.pointer;
+            if (p && q?.x === p.x && q.y === p.y && target?.isConnected && levels[levels.indexOf(level) + 1] === child)
               hover(level, target, true);
           }, held),
         };
@@ -380,6 +387,7 @@ export function createContextMenu<T>(
       at,
       active: null,
       pointer: null,
+      over: null,
       parent,
       debugAim: parent?.debugAim ?? debugAim?.() ?? false,
       aim: parent?.aim ?? aim?.() ?? "wedge",
