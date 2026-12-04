@@ -341,3 +341,56 @@ test("closing a deeper submenu keeps the wait of the level above", () => {
     top.close();
   }
 });
+
+test("a mouseover and the mousemove after it at the same point reach the aim as one move", () => {
+  const { create, active, item } = menuHost();
+  const calls: number[] = [];
+  const host = globalThis as { __sk_context_menu_pointer?: (...args: number[]) => number };
+  host.__sk_context_menu_pointer = (_root, _x, _y, at) => {
+    calls.push(at ?? -1);
+    return at === 4 ? 0 : 75;
+  };
+  let subOpen = false;
+  const top = create(
+    () => ({}),
+    () => {},
+  );
+  const sub = create(
+    () => ({}),
+    (open) => {
+      subOpen = open;
+    },
+  );
+  const other = Object.assign(new Row(6, active), { isConnected: true });
+  const pointer = (type: string, x: number, y: number) => {
+    const event = new Event(type);
+    Object.defineProperties(event, {
+      target: { value: other },
+      clientX: { value: x },
+      clientY: { value: y },
+      movementX: { value: 1 },
+      movementY: { value: 1 },
+    });
+    active.dispatchEvent(event);
+  };
+  jest.useFakeTimers();
+  try {
+    top.attach(active as unknown as HTMLElement);
+    sub.attach(new Row(4) as unknown as HTMLElement);
+    top.open({ x: 2, y: 2 });
+    sub.openSubmenu(item as unknown as Element, false);
+    // The pointer crosses onto another row: the engine sends its mouseover, then a mousemove at that point.
+    pointer("mouseover", 10, 40);
+    jest.advanceTimersByTime(1);
+    pointer("mousemove", 10, 40);
+    expect(calls).toEqual([1]);
+    // The wait runs from the crossing, not from the mousemove.
+    jest.advanceTimersByTime(74);
+    expect(calls).toEqual([1, 4]);
+    expect(subOpen).toBe(false);
+  } finally {
+    jest.useRealTimers();
+    delete host.__sk_context_menu_pointer;
+    top.close();
+  }
+});
