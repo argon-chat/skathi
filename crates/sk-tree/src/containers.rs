@@ -143,10 +143,14 @@ pub(crate) fn note_viewport_reader(id: u32, reads: bool) {
 
 /// Marks the subtrees whose styles read the viewport through a container fallback, after a
 /// size-only window change; `false` when there are none.
+///
+/// An element that has left the document is dropped, not restyled: `removeChild` parks a subtree
+/// in a parentless box and keeps it alive while a script holds it, and inserting it again
+/// cascades the whole subtree, which records it again if it still reads the viewport.
 pub(crate) fn restyle_viewport_readers(t: &mut tree::Tree) -> bool {
     VIEWPORT_READERS.with(|r| {
         let mut r = r.borrow_mut();
-        r.retain(|&id| t.node(id).is_some());
+        r.retain(|&id| t.connected(id));
         for &id in r.iter() {
             t.mark_restyle_subtree(id);
         }
@@ -686,6 +690,45 @@ mod tests {
         assert!(resize(1300.0), "the container is gone");
         crate::flush_changes();
         assert_eq!(style(leaf).1, Some(650.0));
+    }
+
+    #[test]
+    fn a_reader_taken_out_of_the_document_is_not_restyled_by_a_resize() {
+        set_stylesheet(".leaf { width: 50cqw }".into());
+        let (root, wrap, leaf) = with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let wrap = t.create_element(div);
+            let leaf = t.create_element(div);
+            t.set_class(leaf, "leaf");
+            t.insert(wrap, root, 0);
+            t.insert(leaf, wrap, 0);
+            (root, wrap, leaf)
+        });
+        resize(800.0);
+        crate::flush_changes();
+        assert_eq!(style(leaf).1, Some(400.0));
+
+        // `removeChild`: the subtree moves into a parentless box and stays alive.
+        with_tree(|t| {
+            let box_tag = t.intern("sk-detached");
+            let parked = t.create_element(box_tag);
+            t.insert(wrap, parked, 0);
+        });
+        crate::flush_changes();
+        assert!(
+            !resize(1000.0),
+            "a reader outside the document is not restyled"
+        );
+        assert!(!resize(1100.0), "and stays off the list while it is out");
+        assert_eq!(style(leaf).1, Some(400.0));
+
+        with_tree(|t| t.insert(wrap, root, 0));
+        crate::flush_changes();
+        assert_eq!(style(leaf).1, Some(550.0), "inserted again, it is cascaded");
+        assert!(resize(1200.0), "and follows the window again");
+        crate::flush_changes();
+        assert_eq!(style(leaf).1, Some(600.0));
     }
 
     /// Two `.leaf` siblings with no container, whose `cq*` unit reaches them through `var()`.
