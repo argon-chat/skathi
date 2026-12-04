@@ -157,6 +157,79 @@ pub(super) fn reveal(native: &Native, place: &Place) {
     );
 }
 
+/// Marks the menu `generation` of `window` revealed, and hides the submenus it replaces, once the
+/// window has presented a frame of it at its place's size since `since` frames: now if it has
+/// (`prepare` paints synchronously, so the hide joins its reveal), else at a later frame.
+pub(super) fn reveal_after_present(window: &mut Window, cx: &mut App, generation: u64, since: u64) {
+    let handle = Window::window_handle(window);
+    let current = super::HOSTS.with_borrow(|hosts| {
+        let host = hosts
+            .iter()
+            .find(|h| h.handle == handle && h.generation == generation)?;
+        let super::Slot::Menu(root) = host.slot else {
+            return None;
+        };
+        Some((host.place.spot, root, host.owner))
+    });
+    let Some(([.., w, h], root, owner)) = current else {
+        return;
+    };
+    let size = window
+        .viewport_size()
+        .to_device_pixels(window.scale_factor());
+    let drawn = Drawn {
+        submitted: window.vn_frames_submitted(),
+        client: (size.width.0, size.height.0),
+        root: crate::windows::root_of(crate::windows::key(window)),
+    };
+    if !drawn.shows(since, (w, h), root) {
+        window.refresh();
+        window.on_next_frame(move |window, cx| {
+            reveal_after_present(window, cx, generation, since);
+        });
+        return;
+    }
+    super::HOSTS.with_borrow_mut(|hosts| {
+        if let Some(host) = hosts
+            .iter_mut()
+            .find(|h| h.handle == handle && h.generation == generation)
+        {
+            host.revealed = true;
+        }
+    });
+    super::warm::left(&[owner], cx);
+}
+
+/// What a popup window has drawn so far.
+struct Drawn {
+    /// Frames presented, counting from its creation.
+    submitted: u64,
+    /// Its client size, device px.
+    client: (i32, i32),
+    /// The element its frames paint.
+    root: u32,
+}
+
+impl Drawn {
+    /// A frame of menu `root` at `size` (device px) presented after the first `since` frames. gpui
+    /// keeps the client size in logical px, so the round trip may be a pixel off.
+    fn shows(&self, since: u64, (w, h): (i32, i32), root: u32) -> bool {
+        self.submitted > since
+            && (self.client.0 - w).abs() <= 1
+            && (self.client.1 - h).abs() <= 1
+            && self.root == root
+    }
+}
+
+/// A replaced submenu still on screen: presses and hovers go to the window under it.
+pub(super) fn ignore_input(native: &Native) {
+    PROCS.with(|p| {
+        if let Some(e) = p.borrow_mut().get_mut(&(native.0 .0 as isize)) {
+            e.2 = true;
+        }
+    });
+}
+
 pub(super) fn alive(native: &Native) -> bool {
     // SAFETY: only reads whether the handle names a window.
     unsafe { IsWindow(Some(native.0)) }.as_bool()
@@ -258,8 +331,9 @@ fn anchor(owner: HWND, scale: f32, r: Rect) -> Option<(Rect, Monitor)> {
 }
 
 thread_local! {
-    /// A popup window's own procedure, and how far in its content starts, device px.
-    static PROCS: RefCell<HashMap<isize, (isize, i32)>> = RefCell::new(HashMap::new());
+    /// A popup window's own procedure, how far in its content starts, device px, and whether it
+    /// lets input through (`ignore_input`).
+    static PROCS: RefCell<HashMap<isize, (isize, i32, bool)>> = RefCell::new(HashMap::new());
 }
 
 /// Owned by `owner` (above it, gone with it) and never activated, so `owner` keeps the
@@ -272,7 +346,10 @@ fn configure(popup: HWND, owner: HWND) {
         SetWindowLongPtrW(popup, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE.0 as isize);
         SetWindowLongPtrW(popup, GWLP_HWNDPARENT, owner.0 as isize);
         let previous = SetWindowLongPtrW(popup, GWLP_WNDPROC, procedure as *const () as isize);
-        PROCS.with(|p| p.borrow_mut().insert(popup.0 as isize, (previous, 0)));
+        PROCS.with(|p| {
+            p.borrow_mut()
+                .insert(popup.0 as isize, (previous, 0, false))
+        });
         let border = DWMWA_COLOR_NONE;
         let _ = DwmSetWindowAttribute(
             popup,
@@ -289,6 +366,10 @@ fn position(popup: HWND, [x, y, w, h]: [i32; 4], inset: i32, owner: Option<HWND>
     PROCS.with(|p| {
         if let Some(e) = p.borrow_mut().get_mut(&(popup.0 as isize)) {
             e.1 = inset;
+            // Shown for a menu of its own again.
+            if owner.is_some() {
+                e.2 = false;
+            }
         }
     });
     let (after, flags) = match owner {
@@ -334,11 +415,13 @@ unsafe extern "system" fn procedure(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let Some((previous, inset)) = PROCS.with(|p| p.borrow().get(&(hwnd.0 as isize)).copied())
+    let Some((previous, inset, ignore)) =
+        PROCS.with(|p| p.borrow().get(&(hwnd.0 as isize)).copied())
     else {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     };
     match msg {
+        WM_NCHITTEST if ignore => return LRESULT(HTTRANSPARENT as isize),
         // gpui activates a window on any press.
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         // DWM draws a system backdrop's solid fallback while a window is inactive, and this one never activates.
@@ -366,4 +449,28 @@ unsafe extern "system" fn procedure(
     // SAFETY: `previous` is the procedure `SetWindowLongPtrW` replaced.
     let previous: WNDPROC = unsafe { std::mem::transmute::<isize, WNDPROC>(previous) };
     unsafe { CallWindowProcW(previous, hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Drawn;
+
+    #[test]
+    fn a_replacement_shows_after_a_new_frame_of_its_menu_at_its_size() {
+        let drawn = |submitted, client, root| Drawn {
+            submitted,
+            client,
+            root,
+        };
+        // `prepare` painted the reused window at the new place: the swap can happen now.
+        assert!(drawn(8, (450, 268), 7).shows(7, (450, 268), 7));
+        // Its last frame is the one from before the paint, of the old menu.
+        assert!(!drawn(7, (450, 268), 7).shows(7, (450, 268), 7));
+        // A frame at the previous submenu's height.
+        assert!(!drawn(8, (450, 114), 7).shows(7, (450, 268), 7));
+        // A frame of the previous submenu's subtree.
+        assert!(!drawn(8, (450, 268), 3).shows(7, (450, 268), 7));
+        // Logical px rounded back to device px.
+        assert!(drawn(1, (451, 267), 7).shows(0, (450, 268), 7));
+    }
 }
