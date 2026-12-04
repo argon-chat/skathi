@@ -88,6 +88,54 @@ function hostScope(names: readonly string[], classic = false): [string, string] 
   return [prefix, classic ? "\n}\n})(__SK_AOT_HOST__);\n" : "\n}\n}\n"];
 }
 
+const OWN_VAR_SCOPE = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression", "StaticBlock"]);
+
+function patternNames(node: unknown, out: Set<string>): void {
+  if (!node || typeof node !== "object") return;
+  const n = node as { type?: string; name?: string; [key: string]: unknown };
+  switch (n.type) {
+    case "Identifier":
+      if (n.name) out.add(n.name);
+      return;
+    case "ObjectPattern":
+      for (const p of n.properties as unknown[]) {
+        const prop = p as { type: string; value?: unknown; argument?: unknown };
+        patternNames(prop.type === "RestElement" ? prop.argument : prop.value, out);
+      }
+      return;
+    case "ArrayPattern":
+      for (const e of n.elements as unknown[]) patternNames(e, out);
+      return;
+    case "RestElement":
+      patternNames(n.argument, out);
+      return;
+    case "AssignmentPattern":
+      patternNames(n.left, out);
+      return;
+  }
+}
+
+/** The names a script's `var`s bind in the scope it is wrapped in: they hoist out of blocks, not functions. */
+export function hoistedVarNames(source: string): Set<string> {
+  const out = new Set<string>();
+  const visit = (node: unknown): void => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child);
+      return;
+    }
+    const n = node as { type?: string; kind?: string; declarations?: { id: unknown }[] };
+    if (n.type && OWN_VAR_SCOPE.has(n.type)) return;
+    if (n.type === "VariableDeclaration" && n.kind === "var")
+      for (const d of n.declarations ?? []) patternNames(d.id, out);
+    for (const value of Object.values(node)) if (value && typeof value === "object") visit(value);
+  };
+  // Loaded here, not at the top: the bundler imports this module for `opaqueGlobals` alone.
+  const { parseAst } = require("vite") as typeof import("vite");
+  visit(parseAst(source).body);
+  return out;
+}
+
 export function opaqueHost(source: string, names: readonly string[] = opaqueGlobals()): string {
   const [prefix, suffix] = hostScope(names);
   return prefix + source + suffix;
@@ -111,7 +159,12 @@ export function nativeInput(source: string, preludes?: PreludeScripts, closed = 
   let code = closed ? "" : admitHostCode;
   let byteOffset = Buffer.byteLength(code);
   const sections = scripts.map((script) => {
-    const [prefix, suffix] = hostScope(names, script.file !== "app.prod.js");
+    // A script's own `var` shadows the global anyway; a host binding of that name would be a redeclaration.
+    const own = hoistedVarNames(script.source);
+    const [prefix, suffix] = hostScope(
+      names.filter((name) => !own.has(name)),
+      script.file !== "app.prod.js",
+    );
     byteOffset += Buffer.byteLength(prefix);
     code += prefix;
     // The engine names a frame in this script by its line in `code`; `lineOffset` turns that into the script's own.

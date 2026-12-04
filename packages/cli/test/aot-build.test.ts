@@ -275,6 +275,13 @@ describe("the opaque-host transform", () => {
     expect(browser.readOwn?.()).toEqual(["own"]);
   });
 
+  test("a var the bundle keeps under a host global's name shadows it", () => {
+    const app = `var gc = "own", Loader; { var Bun = "block"; } globalThis.readOwn = () => [gc, Bun, Loader];`;
+    const browser = { Object, gc: "host", readOwn: undefined as (() => unknown[]) | undefined };
+    new Function("__SK_AOT_HOST__", nativeInput(app).code)(browser);
+    expect(browser.readOwn?.()).toEqual(["own", "block", undefined]);
+  });
+
   test("browser bundles resolve CommonJS from their embedding realm", async () => {
     const root = app(
       {},
