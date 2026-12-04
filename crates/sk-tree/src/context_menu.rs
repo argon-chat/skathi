@@ -7,6 +7,31 @@ use crate::windows::{self, Rect, WinKey};
 
 pub(crate) mod aim;
 
+pub use aim::Verdict;
+
+/// How a crossed row decides whether an open submenu stays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AimPolicy {
+    /// A fixed wedge from the approach to the submenu holds it, with no time limit.
+    #[default]
+    Wedge,
+    /// Held only while the pointer moves toward the submenu; a fast vertical pass opens nothing.
+    Motion,
+    /// The row under the pointer always wins.
+    None,
+}
+
+impl AimPolicy {
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "wedge" => Self::Wedge,
+            "motion" => Self::Motion,
+            "none" => Self::None,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WindowCorner {
     #[default]
@@ -54,6 +79,7 @@ pub(crate) struct Menu {
     bounds_in_owner: Option<Rect>,
     pub parent: u32,
     aim: Option<aim::Aim>,
+    policy: AimPolicy,
     layout_revision: u64,
     pub debug_aim: bool,
     pub placement: Placement,
@@ -72,6 +98,7 @@ impl Menu {
             bounds_in_owner: None,
             parent,
             aim: None,
+            policy: AimPolicy::Wedge,
             layout_revision: 0,
             debug_aim: false,
             placement: Placement::Beside,
@@ -149,6 +176,7 @@ pub fn open_with_style(
             bounds_in_owner: None,
             parent,
             aim: None,
+            policy: AimPolicy::Wedge,
             layout_revision: 0,
             debug_aim,
             placement,
@@ -239,6 +267,78 @@ pub enum PointerAt {
     Row,
     Gap,
     Reset,
+    /// The pointer has not moved since a [`Verdict::Wait`].
+    Settle,
+}
+
+/// Sets how the submenu opened at `root` answers its parent's pointer.
+pub fn set_aim(root: u32, policy: AimPolicy) {
+    let open: Vec<u32> = MENUS.with_borrow_mut(|menus| {
+        if let Some(m) = menus.iter_mut().find(|m| m.root == root) {
+            m.policy = policy;
+        }
+        menus
+            .iter()
+            .map(|m| m.root)
+            .filter(|&r| r != root)
+            .collect()
+    });
+    aim::retain_motions(&open);
+}
+
+/// [`pointer`] under the submenu's [`AimPolicy`]; `row` is the crossed row's node, 0 between rows.
+pub fn aim_pointer(root: u32, p: (f32, f32), at: PointerAt, row: u32) -> Verdict {
+    aim_pointer_at(root, p, at, row, aim::now())
+}
+
+fn aim_pointer_at(root: u32, p: (f32, f32), at: PointerAt, row: u32, t: f64) -> Verdict {
+    let found = MENUS.with_borrow(|menus| {
+        menus
+            .iter()
+            .find(|m| m.root == root && m.placement == Placement::Beside)
+            .map(|m| (m.policy, m.bounds_in_owner, m.debug_aim, m.parent, m.owner))
+    });
+    let Some((policy, bounds, debug_aim, parent, owner)) = found else {
+        return Verdict::Row;
+    };
+    if policy == AimPolicy::Wedge {
+        if at == PointerAt::Settle {
+            return Verdict::Row;
+        }
+        return if pointer(root, p, at) {
+            Verdict::Hold
+        } else {
+            Verdict::Row
+        };
+    }
+    let verdict = aim::with_motion(root, |motion| match at {
+        PointerAt::Reset => {
+            motion.clear();
+            Verdict::Row
+        }
+        PointerAt::Trigger => {
+            // Back on the trigger: the time on a row starts again with the next visit, the motion goes on.
+            motion.add(p, t);
+            motion.release();
+            Verdict::Row
+        }
+        _ if policy == AimPolicy::None => Verdict::Row,
+        PointerAt::Settle => motion.settle(t),
+        PointerAt::Row | PointerAt::Gap => {
+            let row = if at == PointerAt::Row { row } else { 0 };
+            motion.on_move(p, t, row, bounds.map(|b| aim::Target::new(b, p)))
+        }
+    });
+    if debug_aim && at != PointerAt::Reset {
+        let state = match (&at, verdict) {
+            (PointerAt::Trigger, _) => aim::State::Tracking,
+            (_, Verdict::Row) => aim::State::Released,
+            _ => aim::State::Held,
+        };
+        aim::record(parent, root, aim::Zone::default(), state, p);
+        sk_runtime::with_app(|cx| refresh_owner(owner, cx));
+    }
+    verdict
 }
 
 /// Updates the submenu approach and returns whether the crossed row should yield.
@@ -409,4 +509,174 @@ pub(crate) fn layer<V: 'static>(
             Some(popup::menu_element(menu, anchor, child, paint))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROOT: u32 = 900;
+
+    fn submenu(policy: AimPolicy) {
+        MENUS.with_borrow_mut(|menus| {
+            menus.retain(|m| m.root != ROOT);
+            menus.push(Menu {
+                root: ROOT,
+                anchor: 901,
+                owner: windows::UNBOUND,
+                point: None,
+                bounds_in_owner: Some((251., 33., 200., 245.)),
+                parent: 1,
+                aim: None,
+                policy,
+                layout_revision: 0,
+                debug_aim: false,
+                placement: Placement::Beside,
+                style: MenuStyle {
+                    backdrop: WindowBackgroundAppearance::Opaque,
+                    corner: WindowCorner::Round,
+                    shadow: true,
+                },
+                prepare_window: |_, _| None,
+            });
+        });
+        aim::retain_motions(&[]);
+    }
+
+    /// Along the trigger row (38..71) to x 200, then a step of 33 px in 96 ms onto the next row's middle,
+    /// then a sample at the same point 250 ms later. Returns the verdicts off the trigger row.
+    fn step_and_rest() -> Vec<Verdict> {
+        let mut out = Vec::new();
+        let mut at = |p: (f32, f32), t: f64| {
+            if p.1 < 71. {
+                aim_pointer_at(ROOT, p, PointerAt::Trigger, 0, t);
+            } else {
+                out.push(aim_pointer_at(ROOT, p, PointerAt::Row, 902, t));
+            }
+        };
+        for i in 0..=6 {
+            at((150. + 50. * i as f32 / 6., 55.), 8. * f64::from(i));
+        }
+        for i in 1..=12 {
+            at(
+                (200. + i as f32 / 12., 55. + 33. * i as f32 / 12.),
+                48. + 8. * f64::from(i),
+            );
+        }
+        at((201., 88.), 48. + 96. + 250.);
+        out
+    }
+
+    /// Diagonally off the trigger row toward the submenu, then a pause of 250 ms on the row below.
+    fn diagonal_and_pause() -> [Verdict; 2] {
+        aim_pointer_at(ROOT, (180., 55.), PointerAt::Trigger, 0, 0.);
+        aim_pointer_at(ROOT, (200., 55.), PointerAt::Trigger, 0, 8.);
+        [
+            aim_pointer_at(ROOT, (215., 75.), PointerAt::Row, 902, 16.),
+            aim_pointer_at(ROOT, (215., 75.), PointerAt::Row, 902, 266.),
+        ]
+    }
+
+    #[test]
+    fn the_default_policy_is_the_wedge_and_keeps_its_hold_through_a_pause() {
+        assert_eq!(AimPolicy::default(), AimPolicy::Wedge);
+        assert_eq!(AimPolicy::parse("wedge"), Some(AimPolicy::Wedge));
+        assert_eq!(AimPolicy::parse("Motion"), None);
+        submenu(AimPolicy::Wedge);
+        assert_eq!(diagonal_and_pause(), [Verdict::Hold, Verdict::Hold]);
+        submenu(AimPolicy::Wedge);
+        let step = step_and_rest();
+        assert!(step.iter().all(|v| *v == Verdict::Hold), "{step:?}");
+    }
+
+    #[test]
+    fn the_wedge_answers_as_pointer_does() {
+        submenu(AimPolicy::Wedge);
+        pointer(ROOT, (180., 55.), PointerAt::Trigger);
+        pointer(ROOT, (200., 55.), PointerAt::Trigger);
+        let samples = [(215., 75.), (230., 120.), (200., 20.), (240., 90.)];
+        let wedge: Vec<_> = samples
+            .iter()
+            .map(|&p| aim_pointer_at(ROOT, p, PointerAt::Row, 902, 0.) == Verdict::Hold)
+            .collect();
+        submenu(AimPolicy::Wedge);
+        pointer(ROOT, (180., 55.), PointerAt::Trigger);
+        pointer(ROOT, (200., 55.), PointerAt::Trigger);
+        let direct: Vec<_> = samples
+            .iter()
+            .map(|&p| pointer(ROOT, p, PointerAt::Row))
+            .collect();
+        assert_eq!(wedge, direct);
+        assert!(wedge[0]);
+    }
+
+    #[test]
+    fn motion_lets_the_step_take_the_row_at_once() {
+        submenu(AimPolicy::Motion);
+        assert_eq!(step_and_rest().first(), Some(&Verdict::Row));
+        submenu(AimPolicy::Motion);
+        let [moving, paused] = diagonal_and_pause();
+        assert_eq!(moving, Verdict::Wait(aim::REST));
+        assert_eq!(paused, Verdict::Wait(aim::REST));
+        assert_eq!(
+            aim_pointer_at(ROOT, (215., 75.), PointerAt::Settle, 902, 266. + aim::REST),
+            Verdict::Row
+        );
+    }
+
+    #[test]
+    fn motion_holds_a_diagonal_then_lets_go_after_the_rest() {
+        submenu(AimPolicy::Motion);
+        for i in 0..=3 {
+            let p = (200. + 6. * i as f32, 55. + 4. * i as f32);
+            aim_pointer_at(ROOT, p, PointerAt::Trigger, 0, 8. * f64::from(i));
+        }
+        assert_eq!(
+            aim_pointer_at(ROOT, (230., 75.), PointerAt::Row, 902, 40.),
+            Verdict::Wait(aim::REST)
+        );
+        assert_eq!(
+            aim_pointer_at(ROOT, (230., 75.), PointerAt::Settle, 902, 40. + aim::REST),
+            Verdict::Row
+        );
+        aim_pointer_at(ROOT, (0., 0.), PointerAt::Reset, 0, 200.);
+    }
+
+    #[test]
+    fn motion_counts_a_row_visit_from_its_start_after_the_trigger() {
+        submenu(AimPolicy::Motion);
+        aim_pointer_at(ROOT, (214., 40.), PointerAt::Trigger, 0, 0.);
+        assert_eq!(
+            aim_pointer_at(ROOT, (214., 100.), PointerAt::Row, 902, 8.),
+            Verdict::Wait(aim::IDLE)
+        );
+        aim_pointer_at(ROOT, (214., 40.), PointerAt::Trigger, 0, 16.);
+        // A second fast pass: its time on the row starts now, not at the first pass.
+        assert_eq!(
+            aim_pointer_at(ROOT, (214., 100.), PointerAt::Row, 902, 72.),
+            Verdict::Wait(aim::IDLE)
+        );
+        // A visit that goes on still yields after CROSS.
+        assert_eq!(
+            aim_pointer_at(ROOT, (214., 160.), PointerAt::Row, 902, 72. + aim::CROSS),
+            Verdict::Row
+        );
+    }
+
+    #[test]
+    fn none_never_holds() {
+        submenu(AimPolicy::None);
+        for i in 0..=3 {
+            let p = (200. + 6. * i as f32, 55. + 4. * i as f32);
+            aim_pointer_at(ROOT, p, PointerAt::Trigger, 0, 8. * f64::from(i));
+        }
+        assert_eq!(
+            aim_pointer_at(ROOT, (230., 75.), PointerAt::Row, 902, 40.),
+            Verdict::Row
+        );
+        assert_eq!(
+            aim_pointer_at(ROOT, (230., 75.), PointerAt::Gap, 0, 48.),
+            Verdict::Row
+        );
+    }
 }

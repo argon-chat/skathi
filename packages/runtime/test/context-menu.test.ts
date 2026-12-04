@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { join } from "node:path";
 import type { createContextMenu } from "../src/context-menu";
 import { readTsSource } from "./ts-source";
@@ -188,4 +188,156 @@ test("the active custom row can handle its own arrow before the native range get
     [4, false],
   ]);
   menu.close();
+});
+
+test("the aim policy reaches the host, defaults to the wedge, and a submenu inherits it", () => {
+  const { create, active, item, opened } = menuHost();
+  const top = create(
+    () => ({}),
+    () => {},
+    undefined,
+    undefined,
+    () => "motion",
+  );
+  const sub = create(
+    () => ({}),
+    () => {},
+  );
+  top.attach(active as unknown as HTMLElement);
+  sub.attach(new Row(4) as unknown as HTMLElement);
+  top.open({ x: 2, y: 2 });
+  sub.openSubmenu(item as unknown as Element, false);
+  expect(opened.map((args) => [args[0], args[11]])).toEqual([
+    [2, "motion"],
+    [4, "motion"],
+  ]);
+  top.close();
+  const plain = create(
+    () => ({}),
+    () => {},
+  );
+  plain.open({ x: 2, y: 2 });
+  plain.attach(new Row(5) as unknown as HTMLElement);
+  expect(opened.at(-1)?.[11]).toBe("wedge");
+  plain.close();
+});
+
+test("a held submenu is asked again once the pointer rests, and a move re-arms the wait", () => {
+  const { create, active, item } = menuHost();
+  const calls: number[] = [];
+  let answer = 60;
+  const host = globalThis as { __sk_context_menu_pointer?: (...args: number[]) => number };
+  host.__sk_context_menu_pointer = (_root, _x, _y, at) => {
+    calls.push(at ?? -1);
+    return at === 4 ? 0 : answer;
+  };
+  let subOpen = false;
+  const top = create(
+    () => ({}),
+    () => {},
+  );
+  const sub = create(
+    () => ({}),
+    (open) => {
+      subOpen = open;
+    },
+  );
+  const other = Object.assign(new Row(6, active), { isConnected: true });
+  const move = (x: number) => {
+    const event = new Event("mousemove");
+    Object.defineProperties(event, {
+      target: { value: other },
+      clientX: { value: x },
+      clientY: { value: 40 },
+      movementX: { value: 1 },
+      movementY: { value: 1 },
+    });
+    active.dispatchEvent(event);
+  };
+  jest.useFakeTimers();
+  try {
+    top.attach(active as unknown as HTMLElement);
+    sub.attach(new Row(4) as unknown as HTMLElement);
+    top.open({ x: 2, y: 2 });
+    sub.openSubmenu(item as unknown as Element, false);
+    move(10);
+    jest.advanceTimersByTime(30);
+    move(11);
+    // The second move re-armed the wait: just before its deadline nothing is asked.
+    jest.advanceTimersByTime(59);
+    expect(calls).toEqual([1, 1]);
+    expect(subOpen).toBe(true);
+    jest.advanceTimersByTime(1);
+    expect(calls).toEqual([1, 1, 4]);
+    expect(subOpen).toBe(false);
+    answer = Infinity;
+    sub.openSubmenu(item as unknown as Element, false);
+    move(12);
+    // Held until the next move: long past any finite wait, nothing is asked.
+    jest.advanceTimersByTime(1000);
+    expect(calls).toEqual([1, 1, 4, 0, 1]);
+    expect(subOpen).toBe(true);
+  } finally {
+    jest.useRealTimers();
+    delete host.__sk_context_menu_pointer;
+    top.close();
+  }
+});
+
+test("closing a deeper submenu keeps the wait of the level above", () => {
+  const { create, active, item } = menuHost();
+  const calls: number[] = [];
+  const host = globalThis as { __sk_context_menu_pointer?: (...args: number[]) => number };
+  host.__sk_context_menu_pointer = (_root, _x, _y, at) => {
+    calls.push(at ?? -1);
+    return at === 4 ? 0 : 60;
+  };
+  let subOpen = false;
+  const top = create(
+    () => ({}),
+    () => {},
+  );
+  const sub = create(
+    () => ({}),
+    (open) => {
+      subOpen = open;
+    },
+  );
+  const deeper = create(
+    () => ({}),
+    () => {},
+  );
+  const subRoot = new Row(4);
+  const subItem = new Row(8, subRoot);
+  subRoot.choices.push(subItem);
+  const other = Object.assign(new Row(6, active), { isConnected: true });
+  const event = new Event("mousemove");
+  Object.defineProperties(event, {
+    target: { value: other },
+    clientX: { value: 10 },
+    clientY: { value: 40 },
+    movementX: { value: 1 },
+    movementY: { value: 1 },
+  });
+  jest.useFakeTimers();
+  try {
+    top.attach(active as unknown as HTMLElement);
+    sub.attach(subRoot as unknown as HTMLElement);
+    deeper.attach(new Row(9) as unknown as HTMLElement);
+    top.open({ x: 2, y: 2 });
+    sub.openSubmenu(item as unknown as Element, false);
+    deeper.openSubmenu(subItem as unknown as Element, false);
+    active.dispatchEvent(event);
+    expect(calls).toEqual([1]);
+    deeper.close();
+    expect(subOpen).toBe(true);
+    // The pointer rests over the first level: its wait ends and the row takes over from the submenu.
+    jest.advanceTimersByTime(60);
+    expect(calls).toEqual([1, 4]);
+    expect(subOpen).toBe(false);
+  } finally {
+    jest.useRealTimers();
+    delete host.__sk_context_menu_pointer;
+    top.close();
+  }
 });

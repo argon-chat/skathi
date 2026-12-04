@@ -90,6 +90,7 @@ export type {
 export type {
   SkContextMenuHandle,
   SkMenuAnchor,
+  SkMenuAim,
   SkMenuAppearance,
   SkMenuBackdrop,
   SkMenuPlacement,

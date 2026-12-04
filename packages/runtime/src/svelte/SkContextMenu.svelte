@@ -3,6 +3,7 @@
   import type { HTMLAttributes } from "svelte/elements";
   import {
     contextMenuRenderer,
+    type SkMenuAim,
     type SkMenuAnchor,
     type SkMenuAppearance,
     type SkMenuPlacement,
@@ -15,6 +16,7 @@
     shadow,
     placement,
     debugAim = false,
+    aim,
     onclose,
     children,
     class: className,
@@ -23,6 +25,7 @@
     SkMenuAppearance & {
       placement?: SkMenuPlacement;
       debugAim?: boolean;
+      aim?: SkMenuAim;
       onclose?: () => void;
       children?: Snippet<[{ context: T | undefined }]>;
     } = $props();
@@ -37,6 +40,7 @@
     },
     () => debugAim,
     () => placement,
+    () => aim,
   );
 
   export function open(anchor: SkMenuAnchor, context?: T) {
