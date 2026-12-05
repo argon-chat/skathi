@@ -1142,6 +1142,10 @@
         "prewarm": {
           "description": "Which of the app's effects are built on a background thread before the frame that first draws them: true for all, a list of names (as --shading names them) for those only. Default false: an effect is compiled in the first frame that draws it, which can drop that frame.",
           "oneOf": [{ "type": "boolean" }, { "type": "array", "items": { "type": "string", "minLength": 1 } }]
+        },
+        "cache": {
+          "description": "Whether the compiled form of the app's effects is kept in the app's data folder (cache/shaders/dxbc, beside cache/http) between launches, so an unchanged effect is not compiled again. Default true; false compiles them at every launch. Used on Windows, where an effect's HLSL goes through fxc.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false
