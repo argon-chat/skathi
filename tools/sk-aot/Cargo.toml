@@ -21,6 +21,8 @@ bun_core = { path = ".cache/bun/src/bun_core" }
 bun_dotenv = { path = ".cache/bun/src/dotenv" }
 bun_event_loop = { path = ".cache/bun/src/event_loop" }
 bun_resolver = { path = ".cache/bun/src/resolver" }
+bun_sema = { path = ".cache/bun/src/sema" }
+bun_threading = { path = ".cache/bun/src/threading" }
 bun_zstd = { path = ".cache/bun/src/zstd" }
 const_format = "0.2"
 redjs = { path = "../../vendor/redjs/redjs", version = "0.11.0", default-features = false, features = ["aot-compiler"] }

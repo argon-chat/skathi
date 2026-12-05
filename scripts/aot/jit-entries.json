@@ -1,14 +1,14 @@
 {
   "schema": "skathi.no-jit-inventory",
   "version": 1,
-  "engine": "3bc94211496460feda299ef85eef710eb67fafb3",
-  "archiveSha256": "184a2aed6f833823f19e71885be3ad97924e9d158ff6eaefd5aef9433c1d01ab",
+  "engine": "21a350edab3cbc4a789d6515e14213a408af6868",
+  "archiveSha256": "ce15dd4f1eec3935b657d8242878951fef8b615355e054fd01c85d3edae7b5c1",
   "feature": {
     "name": "JIT",
     "id": 0
   },
   "references": {
-    "definition": 112,
+    "definition": 115,
     "callSite": 25
   },
   "entries": {
@@ -21,7 +21,7 @@
       "callSite": 1
     },
     "??3AccessCase@JSC@@SAXPEAV01@Udestroying_delete_t@std@@@Z": {
-      "definition": 39,
+      "definition": 40,
       "callSite": 0
     },
     "?compileSync@JIT@JSC@@SA?AW4CompilationResult@2@AEAVVM@2@PEAVCodeBlock@2@W4JITCompilationEffort@2@@Z": {
@@ -45,7 +45,7 @@
       "callSite": 1
     },
     "?ensureGlobalWorklist@JITWorklist@JSC@@SAAEAV12@XZ": {
-      "definition": 26,
+      "definition": 27,
       "callSite": 0
     },
     "?generateSharedCommonThunks@JSC@@YAXAEAV?$array@V?$MacroAssemblerCodeRef@$0GGBB@@JSC@@$0DP@@std@@@Z": {
@@ -73,7 +73,7 @@
       "callSite": 1
     },
     "?reset@PropertyInlineCache@JSC@@QEAAXAEBVConcurrentJSLockerBase@2@PEAVCodeBlock@2@@Z": {
-      "definition": 14,
+      "definition": 15,
       "callSite": 0
     },
     "?resumeAllThreads@JITWorklist@JSC@@QEAAXXZ": {
@@ -104,7 +104,7 @@
       "definition": 0,
       "callSite": 1
     },
-    "?run@?$RemovableBody@$0A@$0A@XV<lambda_1>@?0???$forEachPropertyInlineCache@V<lambda_52>@?0??getICStatusMap@CodeBlock@JSC@@QEAAXAEBVConcurrentJSLocker@4@AEAV?$HashMap@VCodeOrigin@JSC@@UICStatus@2@UCodeOriginApproximateHash@2@U?$HashTraits@VCodeOrigin@JSC@@@WTF@@U?$HashTraits@UICStatus@JSC@@@6@UHashTableTraits@6@$0A@UFastMalloc@6@@WTF@@@Z@@CodeBlock@JSC@@AEAAXV<lambda_52>@?0??getICStatusMap@23@QEAAXAEBVConcurrentJSLocker@3@AEAV?$HashMap@VCodeOrigin@JSC@@UICStatus@2@UCodeOriginApproximateHash@2@U?$HashTraits@VCodeOrigin@JSC@@@WTF@@U?$HashTraits@UICStatus@JSC@@@6@UHashTableTraits@6@$0A@UFastMalloc@6@@WTF@@@Z@@Z@@JSC@@SAXAEAV<lambda_1>@?0???$forEachPropertyInlineCache@V<lambda_52>@?0??getICStatusMap@CodeBlock@JSC@@QEAAXAEBVConcurrentJSLocker@4@AEAV?$HashMap@VCodeOrigin@JSC@@UICStatus@2@UCodeOriginApproximateHash@2@U?$HashTraits@VCodeOrigin@JSC@@@WTF@@U?$HashTraits@UICStatus@JSC@@@6@UHashTableTraits@6@$0A@UFastMalloc@6@@WTF@@@Z@@CodeBlock@2@AEAAXV<lambda_52>@?0??getICStatusMap@42@QEAAXAEBVConcurrentJSLocker@2@AEAV?$HashMap@VCodeOrigin@JSC@@UICStatus@2@UCodeOriginApproximateHash@2@U?$HashTraits@VCodeOrigin@JSC@@@WTF@@U?$HashTraits@UICStatus@JSC@@@6@UHashTableTraits@6@$0A@UFastMalloc@6@@WTF@@@Z@@Z@@Z": {
+    "?run@?$RemovableBody@$0A@$0A@XV<lambda_1>@?0???$forEachPropertyInlineCache@V<lambda_52>@?0??getICStatusMap@CodeBlock@JSC@@QEAAXAEBVConcurrentJSLocker@4@AEAV?$HashMap@VCodeOrigin@JSC@@UICStatus@2@UCodeOriginApproximateHash@2@U?$HashTraits@VCodeOrigin@JSC@@@WTF@@U?$HashTraits@UICStatus@JSC@@@6@UHashTableTraits@6@UFastMalloc@6@@WTF@@@Z@@CodeBlock@JSC@@AEAAXV<lambda_52>@?0??getICStatusMap@23@QEAAXAEBVConcurrentJSLocker@3@AEAV?$HashMap@VCodeOrigin@JSC@@UICStatus@2@UCodeOriginApproximateHash@2@U?$HashTraits@VCodeOrigin@JSC@@@WTF@@U?$HashTraits@UICStatus@JSC@@@6@UHashTableTraits@6@UFastMalloc@6@@WTF@@@Z@@Z@@JSC@@SAXAEAV<lambda_1>@?0???$forEachPropertyInlineCache@V<lambda_52>@?0??getICStatusMap@CodeBlock@JSC@@QEAAXAEBVConcurrentJSLocker@4@AEAV?$HashMap@VCodeOrigin@JSC@@UICStatus@2@UCodeOriginApproximateHash@2@U?$HashTraits@VCodeOrigin@JSC@@@WTF@@U?$HashTraits@UICStatus@JSC@@@6@UHashTableTraits@6@UFastMalloc@6@@WTF@@@Z@@CodeBlock@2@AEAAXV<lambda_52>@?0??getICStatusMap@42@QEAAXAEBVConcurrentJSLocker@2@AEAV?$HashMap@VCodeOrigin@JSC@@UICStatus@2@UCodeOriginApproximateHash@2@U?$HashTraits@VCodeOrigin@JSC@@@WTF@@U?$HashTraits@UICStatus@JSC@@@6@UHashTableTraits@6@UFastMalloc@6@@WTF@@@Z@@Z@@Z": {
       "definition": 0,
       "callSite": 1
     },
@@ -140,7 +140,7 @@
       "definition": 0,
       "callSite": 1
     },
-    "?run@?$RemovableBody@$0A@$0A@XV<lambda_2>@?0???$forEachPropertyInlineCache@V<lambda_52>@?0??getICStatusMap@CodeBlock@JSC@@QEAAXAEBVConcurrentJSLocker@4@AEAV?$HashMap@VCodeOrigin@JSC@@UICStatus@2@UCodeOriginApproximateHash@2@U?$HashTraits@VCodeOrigin@JSC@@@WTF@@U?$HashTraits@UICStatus@JSC@@@6@UHashTableTraits@6@$0A@UFastMalloc@6@@WTF@@@Z@@CodeBlock@JSC@@AEAAXV<lambda_52>@?0??getICStatusMap@23@QEAAXAEBVConcurrentJSLocker@3@AEAV?$HashMap@VCodeOrigin@JSC@@UICStatus@2@UCodeOriginApproximateHash@2@U?$HashTraits@VCodeOrigin@JSC@@@WTF@@U?$HashTraits@UICStatus@JSC@@@6@UHashTableTraits@6@$0A@UFastMalloc@6@@WTF@@@Z@@Z@@JSC@@SAXAEAV<lambda_2>@?0???$forEachPropertyInlineCache@V<lambda_52>@?0??getICStatusMap@CodeBlock@JSC@@QEAAXAEBVConcurrentJSLocker@4@AEAV?$HashMap@VCodeOrigin@JSC@@UICStatus@2@UCodeOriginApproximateHash@2@U?$HashTraits@VCodeOrigin@JSC@@@WTF@@U?$HashTraits@UICStatus@JSC@@@6@UHashTableTraits@6@$0A@UFastMalloc@6@@WTF@@@Z@@CodeBlock@2@AEAAXV<lambda_52>@?0??getICStatusMap@42@QEAAXAEBVConcurrentJSLocker@2@AEAV?$HashMap@VCodeOrigin@JSC@@UICStatus@2@UCodeOriginApproximateHash@2@U?$HashTraits@VCodeOrigin@JSC@@@WTF@@U?$HashTraits@UICStatus@JSC@@@6@UHashTableTraits@6@$0A@UFastMalloc@6@@WTF@@@Z@@Z@@Z": {
+    "?run@?$RemovableBody@$0A@$0A@XV<lambda_2>@?0???$forEachPropertyInlineCache@V<lambda_52>@?0??getICStatusMap@CodeBlock@JSC@@QEAAXAEBVConcurrentJSLocker@4@AEAV?$HashMap@VCodeOrigin@JSC@@UICStatus@2@UCodeOriginApproximateHash@2@U?$HashTraits@VCodeOrigin@JSC@@@WTF@@U?$HashTraits@UICStatus@JSC@@@6@UHashTableTraits@6@UFastMalloc@6@@WTF@@@Z@@CodeBlock@JSC@@AEAAXV<lambda_52>@?0??getICStatusMap@23@QEAAXAEBVConcurrentJSLocker@3@AEAV?$HashMap@VCodeOrigin@JSC@@UICStatus@2@UCodeOriginApproximateHash@2@U?$HashTraits@VCodeOrigin@JSC@@@WTF@@U?$HashTraits@UICStatus@JSC@@@6@UHashTableTraits@6@UFastMalloc@6@@WTF@@@Z@@Z@@JSC@@SAXAEAV<lambda_2>@?0???$forEachPropertyInlineCache@V<lambda_52>@?0??getICStatusMap@CodeBlock@JSC@@QEAAXAEBVConcurrentJSLocker@4@AEAV?$HashMap@VCodeOrigin@JSC@@UICStatus@2@UCodeOriginApproximateHash@2@U?$HashTraits@VCodeOrigin@JSC@@@WTF@@U?$HashTraits@UICStatus@JSC@@@6@UHashTableTraits@6@UFastMalloc@6@@WTF@@@Z@@CodeBlock@2@AEAAXV<lambda_52>@?0??getICStatusMap@42@QEAAXAEBVConcurrentJSLocker@2@AEAV?$HashMap@VCodeOrigin@JSC@@UICStatus@2@UCodeOriginApproximateHash@2@U?$HashTraits@VCodeOrigin@JSC@@@WTF@@U?$HashTraits@UICStatus@JSC@@@6@UHashTableTraits@6@UFastMalloc@6@@WTF@@@Z@@Z@@Z": {
       "definition": 0,
       "callSite": 1
     },

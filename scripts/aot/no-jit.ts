@@ -83,7 +83,7 @@ const HOST_FUNCTION = /^\?\w+@JSC@@YA_JPEAVJSGlobalObject@1@PEAVCallFrame@1@@Z$/
 const VOID_FUNCTION = /^\?\w+(@\w+)*@@YAX/;
 // MSVC spells the static void RemovableBody::run for VM::createBytecodeIntrinsicRegistry with its lambda type.
 const VOID_REGISTRY_BODY =
-  "?run@?$RemovableBody@$00$02XV<lambda_19>@?0??createBytecodeIntrinsicRegistry@VM@JSC@@AEAAXXZ@@JSC@@SAXAEAV<lambda_19>@?0??createBytecodeIntrinsicRegistry@VM@2@AEAAXXZ@@Z";
+  /^\?run@\?\$RemovableBody@\$00\$02XV<lambda_(\d+)>@\?0\?\?createBytecodeIntrinsicRegistry@VM@JSC@@AEAAXXZ@@JSC@@SAXAEAV<lambda_\1>@\?0\?\?createBytecodeIntrinsicRegistry@VM@2@AEAAXXZ@@Z$/;
 const REL_ADDR64 = 1;
 const REL_REL32 = 4;
 const SCN_LNK_NRELOC_OVFL = 0x01000000;
@@ -282,7 +282,7 @@ function removableEntries(object: CoffObject, removed: ReadonlyMap<number, Remov
           stub === STUB_RETURN_DEFAULT &&
           origin === ORIGIN_NATIVE_CODE &&
           feature.skips !== undefined &&
-          (VOID_FUNCTION.test(symbol) || (feature.name === "Interpreter" && symbol === VOID_REGISTRY_BODY));
+          (VOID_FUNCTION.test(symbol) || (feature.name === "Interpreter" && VOID_REGISTRY_BODY.test(symbol)));
         const throws =
           stub === STUB_THROW &&
           origin === ORIGIN_BUILTIN_NAMED_BY_ENGINE &&

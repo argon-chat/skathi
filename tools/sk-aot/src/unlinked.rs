@@ -5,18 +5,20 @@
 static bun_is_stdio_null: [i32; 3] = [0; 3];
 
 macro_rules! unlinked {
-    ($($name:ident)*) => {$(
-        #[unsafe(no_mangle)]
+    ($($name:ident $(@ $krate:ident)?)*) => {$(
+        #[unsafe(export_name = concat!($(stringify!($krate), ".",)? stringify!($name)))]
         extern "C" fn $name() -> ! {
             crate::unlinked(stringify!($name))
         }
     )*};
 }
 
+// bun_sema_standalone defines these weak, and ld64 does not pull them from its archive.
 #[cfg(target_os = "macos")]
 unlinked! {
-    us_loop_run_bun_tick
-    uws_get_loop
+    highway_deflate_count
+    highway_deflate_parse
+    highway_deflate_sum
 }
 
 unlinked! {
@@ -37,16 +39,19 @@ unlinked! {
     BunString__createStaticExternal
     BunString__createStaticExternalLatin1WithHash
     BunString__createStaticExternalUTF16WithHash
+    BunString__createSubstringSharingImpl
     BunString__fromLatin1Unitialized
     BunString__fromUTF16Unitialized
     BunString__makeThreadShareable
     BunString__threadIsolatedCopy
     BunString__tryCreateAtom
     Bun__ANSI__next
+    Bun__NodeHTTPServerSocket__write
     Bun__WTFStringImpl__ensureHash
     Bun__idnaToASCII
     Bun__lockThreadSuspensionForExit
     Bun__normalizeUTF16
+    Bun__onPosixSignal
     Bun__parseDateTimeString
     Bun__visibleWidthExcludeANSI_latin1
     Bun__visibleWidthExcludeANSI_utf16
@@ -83,26 +88,38 @@ unlinked! {
     OBJ_find_sigid_algs
     OBJ_obj2nid
     OPENSSL_free
+    OPENSSL_sk_value
     PEM_read_bio_PrivateKey
     PEM_read_bio_X509
     PEM_read_bio_X509_AUX
     PEM_read_bio_X509_CRL
     RSA_PSS_PARAMS_free
+    SHA1_Final
+    SHA1_Init
+    SHA1_Update
     SSL_CTX_free
     SSL_CTX_set0_buffer_pool
+    SSL_CTX_set_session_id_context
     SSL_CTX_up_ref
     SSL_SESSION_free
+    SSL_SESSION_get0_id_context
     SSL_SESSION_up_ref
+    SSL_free
+    SSL_get0_alpn_selected
     SSL_get_peer_cert_chain
     SSL_get_peer_certificate
     SSL_get_servername
     SSL_get_verify_result
+    SSL_set_alpn_protos
     SSL_set_tlsext_host_name
     URL__deinit
+    URL__encodedPassword
+    URL__encodedUsername
     URL__fragmentIdentifier
     URL__fromString
     URL__getHref
     URL__getHrefJoin
+    URL__hasOpaquePath
     URL__host
     URL__hostname
     URL__href
@@ -111,6 +128,13 @@ unlinked! {
     URL__pathname
     URL__port
     URL__protocol
+    URL__query
+    URL__setFragmentIdentifier
+    URL__setHost
+    URL__setPassword
+    URL__setPathname
+    URL__setQuery
+    URL__setUsername
     URL__username
     WTF__numberToExponential
     WTF__numberToFixed
@@ -148,7 +172,9 @@ unlinked! {
     __bun_dispatch__DevServerHandle__Bake__register_barrel_export
     __bun_dispatch__DevServerHandle__Bake__register_barrel_with_deferrals
     __bun_dispatch__DevServerHandle__Bake__track_resolution_failure
+    __bun_dispatch__EventLoopCtx__Js__increment_pending_unref_counter
     __bun_dispatch__EventLoopCtx__Js__loop_
+    __bun_dispatch__EventLoopCtx__SpawnSync__increment_pending_unref_counter
     __bun_dispatch__EventLoopCtx__SpawnSync__loop_
     __bun_dispatch__JsEventLoop__Jsc__auto_tick
     __bun_dispatch__JsEventLoop__Jsc__auto_tick_active
@@ -174,26 +200,8 @@ unlinked! {
     __bun_dispatch__VmLoaderCtx__Runtime__origin_path
     __bun_dispatch__VmLoaderCtx__Runtime__read_dir_info_package_json
     __bun_dispatch__VmLoaderCtx__Runtime__resolve_blob
-    __bun_get_vm_ctx
-    __bun_js_event_loop_current
-    __bun_jsc_bytecode_link_encoder_add_internal_module
-    __bun_jsc_bytecode_link_encoder_add_internal_module_from_source
-    __bun_jsc_bytecode_link_encoder_add_module
-    __bun_jsc_bytecode_link_encoder_destroy
-    __bun_jsc_bytecode_link_encoder_finish
-    __bun_jsc_bytecode_link_encoder_new
-    __bun_jsc_encoder_string_table_new
-    __bun_jsc_encoder_string_table_slot
-    __bun_jsc_encoder_string_table_take
-    __bun_jsc_generate_cached_bytecode
-    __bun_jsc_generate_internal_module_bytecode
-    __bun_jsc_generate_internal_module_bytecode_from_source
-    __bun_jsc_host_builtins
-    __bun_jsc_wtf_string_hash
     __bun_macro_collect_vm_garbage
     __bun_macro_drop_source_code_printer
-    __bun_resolver_init_package_manager
-    __bun_resolver_parse_dependency
     ares_inet_ntop
     bun_free_loop_at_thread_exit
     clock_gettime_monotonic
@@ -208,11 +216,34 @@ unlinked! {
     deflateParams
     deflateReset
     deflateSetDictionary
+    highway_byte_set_prefix_length
     highway_copy_ascii_prefix
     highway_count_mapping_delims
     highway_encode_hex_lower
+    highway_inflate_build
+    highway_inflate_guess
+    highway_inflate_is_supported
+    highway_inflate_literals
+    highway_inflate_look_up
+    highway_inflate_precode
+    highway_inflate_seek
+    highway_inflate_write
     highway_parse_mappings
+    highway_repeat
     highway_xml_index16_chunk
+    highway_zstd_assign_codes
+    highway_zstd_build_table
+    highway_zstd_count_bytes
+    highway_zstd_estimate_cost
+    highway_zstd_estimate_counts
+    highway_zstd_ladder_fill
+    highway_zstd_ladder_search
+    highway_zstd_ladder_work_len
+    highway_zstd_stages_index
+    highway_zstd_stages_search
+    highway_zstd_write_codes
+    highway_zstd_write_literals
+    highway_zstd_write_sequences
     i2d_SSL_SESSION
     i2d_X509
     inflate
@@ -223,6 +254,7 @@ unlinked! {
     inflateValidate
     rescle__setWindowsMetadata
     simdutf__base64_decode_from_binary_lenient
+    simdutf__convert_utf8_to_latin1_with_errors
     simdutf__validate_utf16le
     sk_num
     sk_pop_free_ex
@@ -240,33 +272,66 @@ unlinked! {
     us_connecting_socket_shutdown_read
     us_connecting_socket_timeout
     us_get_default_ciphers
+    us_get_local_address_info
+    us_get_remote_address_info
+    us_internal_dispatch_ready_poll
     us_internal_free_closed_sockets
+    us_internal_loop_data_free
+    us_internal_loop_data_init
+    us_internal_socket_reject_send
+    us_listen_socket_add_server_name
+    us_listen_socket_close
+    us_listen_socket_set_default_ssl_ctx
+    us_listen_socket_set_shared
     us_loop_close_all_groups
     us_loop_free
     us_loop_pump
     us_loop_run
+    us_loop_run_bun_tick
     us_nq_loop_drain
+    us_quic_driver_close
+    us_quic_driver_create
+    us_quic_driver_free
+    us_quic_driver_is_pending
+    us_quic_driver_next_tick_us
+    us_quic_driver_owner
+    us_quic_driver_process
+    us_quic_driver_remove_engine
+    us_quic_driver_set_pending
+    us_quic_driver_set_ssl_ctx
     us_quic_loop_flush_if_pending
     us_quic_pending_connect_addrinfo
     us_quic_pending_connect_cancel
     us_quic_pending_connect_resolved
+    us_quic_prepare_client_ssl_ctx
     us_quic_socket_context_connect
     us_quic_stream_close
+    us_quic_stream_connection_failed
+    us_quic_stream_ext
     us_quic_stream_header
     us_quic_stream_header_count
     us_quic_stream_headers_too_large
+    us_quic_stream_hold_window
     us_quic_stream_refused_by_goaway
     us_quic_stream_reset
     us_quic_stream_reset_code
+    us_quic_stream_reset_received
     us_quic_stream_send_headers
     us_quic_stream_shutdown
     us_quic_stream_socket
     us_quic_stream_want_read
     us_quic_stream_want_write
     us_quic_stream_write
+    us_quic_udp_connect
+    us_quic_udp_count_sent
+    us_quic_udp_local
+    us_quic_udp_owner
+    us_quic_udp_socket
+    us_socket_adopt
     us_socket_adopt_tls
     us_socket_buffer_size
     us_socket_close
+    us_socket_close_lingering
     us_socket_close_now
     us_socket_ext
     us_socket_flush
@@ -277,6 +342,7 @@ unlinked! {
     us_socket_get_tos
     us_socket_group
     us_socket_group_close_all
+    us_socket_group_close_all_ex
     us_socket_group_connect
     us_socket_group_connect_unix
     us_socket_group_deinit
@@ -298,20 +364,24 @@ unlinked! {
     us_socket_queued_input
     us_socket_raw_write
     us_socket_raw_writev
+    us_socket_rejected_send_error
     us_socket_release_held_flight
     us_socket_remote_address
     us_socket_remote_port
+    us_socket_request_writable
     us_socket_resume
     us_socket_sendfile_needs_more
     us_socket_set_first_flight_before_fin
     us_socket_set_inline_reject
     us_socket_set_kind
+    us_socket_set_owner_holds_tail
     us_socket_set_ssl_raw_tap
     us_socket_set_tos
     us_socket_shutdown
     us_socket_shutdown_read
     us_socket_sni_resolve
     us_socket_ssl_send_rejected
+    us_socket_ssl_spill_pending
     us_socket_start_tls_handshake
     us_socket_timeout
     us_socket_tls_feed
@@ -319,10 +389,73 @@ unlinked! {
     us_socket_write
     us_socket_write2
     us_socket_write_check_error
+    us_ssl_ctx_from_options
     us_ssl_identity_checked
     us_ssl_wrapper_from_verify
+    us_udp_packet_buffer_payload
+    us_udp_packet_buffer_payload_length
+    us_udp_packet_buffer_peer
+    us_udp_packet_buffer_truncated
+    us_udp_socket_bound_ip
+    us_udp_socket_bound_port
+    us_udp_socket_buffer_size
+    us_udp_socket_close
+    us_udp_socket_connect
+    us_udp_socket_disconnect
+    us_udp_socket_fd
+    us_udp_socket_remote_ip
+    us_udp_socket_send
+    us_udp_socket_set_broadcast
+    us_udp_socket_set_membership
+    us_udp_socket_set_multicast_interface
+    us_udp_socket_set_multicast_loopback
+    us_udp_socket_set_source_specific_membership
+    us_udp_socket_set_ttl_multicast
+    us_udp_socket_set_ttl_unicast
     us_wakeup_loop
+    uws_get_loop
     uws_get_loop_with_native
+    uws_h2_app_any
+    uws_h2_app_clear_routes
+    uws_h2_app_connect
+    uws_h2_app_delete
+    uws_h2_app_destroy
+    uws_h2_app_drain
+    uws_h2_app_get
+    uws_h2_app_head
+    uws_h2_app_on_schedule_drain
+    uws_h2_app_options
+    uws_h2_app_patch
+    uws_h2_app_post
+    uws_h2_app_put
+    uws_h2_app_trace
+    uws_h2_res_accept_request_body
+    uws_h2_res_clear_on_writable
+    uws_h2_res_end
+    uws_h2_res_end_sendfile
+    uws_h2_res_end_stream
+    uws_h2_res_end_without_body
+    uws_h2_res_flush_headers
+    uws_h2_res_force_close
+    uws_h2_res_get_buffered_amount
+    uws_h2_res_get_remote_address_info
+    uws_h2_res_grow_request_window
+    uws_h2_res_has_responded
+    uws_h2_res_is_closed
+    uws_h2_res_on_aborted
+    uws_h2_res_on_data
+    uws_h2_res_on_timeout
+    uws_h2_res_pause
+    uws_h2_res_request_body_ended
+    uws_h2_res_reset_timeout
+    uws_h2_res_resume
+    uws_h2_res_state
+    uws_h2_res_timeout
+    uws_h2_res_try_end
+    uws_h2_res_write
+    uws_h2_res_write_header
+    uws_h2_res_write_header_int
+    uws_h2_res_write_status
     uws_h3_app_add_server_name
     uws_h3_app_any
     uws_h3_app_clear_routes
@@ -331,6 +464,8 @@ unlinked! {
     uws_h3_app_delete
     uws_h3_app_get
     uws_h3_app_head
+    uws_h3_app_is_released
+    uws_h3_app_on_released
     uws_h3_app_options
     uws_h3_app_patch
     uws_h3_app_post
@@ -339,10 +474,12 @@ unlinked! {
     uws_h3_listen_socket_close
     uws_h3_listen_socket_local_address
     uws_h3_listen_socket_port
+    uws_h3_req_get_content_length
     uws_h3_req_get_header
     uws_h3_req_get_method
     uws_h3_req_get_url
     uws_h3_req_set_yield
+    uws_h3_res_accept_request_body
     uws_h3_res_clear_on_writable
     uws_h3_res_end
     uws_h3_res_end_sendfile
@@ -370,14 +507,94 @@ unlinked! {
     uws_h3_res_write_header_int
     uws_h3_res_write_mark
     uws_h3_res_write_status
+    uws_loop_add_tick_handler
     uws_loop_date_header_timer_update
     uws_loop_flush_pending_writes
+    uws_loop_remove_tick_handler
+    uws_loop_shared_deflate
     uws_req_get_header
     uws_req_get_method
     uws_req_get_parameter
+    uws_req_get_parsed
     uws_req_get_url
     uws_req_has_transfer_encoding
     uws_req_set_yield
+    uws_res_abandon
+    uws_res_accept_request_body
+    uws_res_clear_on_writable
+    uws_res_close_after_message_if_parsing
+    uws_res_close_if_done_and_marked
+    uws_res_cork
+    uws_res_end
+    uws_res_end_head_of_stream
+    uws_res_end_sendfile
+    uws_res_end_stream
+    uws_res_end_without_body
+    uws_res_flush_headers
+    uws_res_get_buffered_amount
+    uws_res_get_native_handle
+    uws_res_get_parser
+    uws_res_get_remote_address_info
+    uws_res_has_fully_drained
+    uws_res_has_responded
+    uws_res_is_connect_request
+    uws_res_is_corked
+    uws_res_is_paused
+    uws_res_mark_fixed_length_file_body
+    uws_res_on_aborted
+    uws_res_on_data
+    uws_res_on_timeout
+    uws_res_pause
+    uws_res_prepare_for_sendfile
+    uws_res_request_writable
+    uws_res_reset_timeout
+    uws_res_resume
+    uws_res_send_corked
+    uws_res_send_when_complete
+    uws_res_spill_body
+    uws_res_state
+    uws_res_timeout
+    uws_res_try_end
+    uws_res_try_write_body
+    uws_res_uncork
+    uws_res_write
+    uws_res_write_header
+    uws_res_write_header_int
+    uws_res_write_informational
+    uws_res_write_status
+    uws_socket_buffer
+    uws_socket_buffer_capacity
+    uws_socket_buffered_amount
+    uws_socket_clear_buffer
+    uws_socket_cork
+    uws_socket_has_corked_bytes
+    uws_socket_is_corked
+    uws_socket_is_paused
+    uws_socket_next
+    uws_socket_on_upgraded_close
+    uws_socket_send_buffer
+    uws_socket_uncork
+    uws_socket_uncork_without_sending
+    uws_socket_write
     windows_enable_stdio_inheritance
     zlibVersion
+    __bun_get_vm_ctx @ bun_io
+    __bun_js_event_loop_current @ bun_event_loop
+    __bun_jsc_bytecode_link_encoder_add_internal_module @ bun_bundler
+    __bun_jsc_bytecode_link_encoder_add_internal_module_from_source @ bun_bundler
+    __bun_jsc_bytecode_link_encoder_add_module @ bun_bundler
+    __bun_jsc_bytecode_link_encoder_destroy @ bun_bundler
+    __bun_jsc_bytecode_link_encoder_finish @ bun_bundler
+    __bun_jsc_bytecode_link_encoder_new @ bun_bundler
+    __bun_jsc_encoder_string_table_new @ bun_bundler
+    __bun_jsc_encoder_string_table_slot @ bun_bundler
+    __bun_jsc_encoder_string_table_take @ bun_bundler
+    __bun_jsc_generate_cached_bytecode @ bun_bundler
+    __bun_jsc_generate_internal_module_bytecode @ bun_bundler
+    __bun_jsc_generate_internal_module_bytecode_from_source @ bun_bundler
+    __bun_jsc_host_builtins @ bun_bundler
+    __bun_jsc_wtf_string_hash @ bun_bundler
+    __bun_resolver_init_package_manager @ bun_resolver
+    __bun_resolver_parse_dependency @ bun_resolver
+    __bun_run_io @ bun_io
 }

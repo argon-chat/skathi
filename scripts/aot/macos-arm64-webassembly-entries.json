@@ -1,8 +1,8 @@
 {
   "schema": "skathi.no-jit-inventory",
   "version": 1,
-  "engine": "3bc94211496460feda299ef85eef710eb67fafb3",
-  "archiveSha256": "c12049343d703dd344b108506695d29d9b0eb7da83732a2a01f267e32d40dae8",
+  "engine": "21a350edab3cbc4a789d6515e14213a408af6868",
+  "archiveSha256": "29bdab42b7786653078c6654a25e231ed713f6b8cb2be7c9bad93c253370d0b9",
   "feature": {
     "name": "WebAssembly",
     "id": 4
