@@ -3,6 +3,7 @@ import { X509Certificate } from "node:crypto";
 import { extname, join, resolve } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import type { WindowsSignJob } from "./authenticode";
+import { readPe } from "./pe";
 import { allowsCodeSigning, currentlyValid } from "./signing-certificate";
 
 const { path, key, timestampUrl } = workerData as WindowsSignJob;
@@ -31,6 +32,7 @@ const signing = dlopen(join(system, "mssign32.dll"), {
 const CALG_SHA_256 = 0x800c;
 const SPC_DIGEST_SIGN_FLAG = 0x400;
 const SPC_EXC_PE_PAGE_HASHES_FLAG = 0x10;
+const SIG_APPEND = 0x1000;
 const E_FAIL = -2147467259;
 function remoteCallback(response: SharedArrayBuffer) {
   const status = new Int32Array(response, 0, 1);
@@ -173,7 +175,10 @@ try {
   const url = timestampUrl ? wide(timestampUrl) : 0n;
   const context = Buffer.alloc(8);
   const packageFile = [".msix", ".appx", ".msixbundle", ".appxbundle"].includes(extname(path).toLowerCase());
-  const flags = (callback ? SPC_DIGEST_SIGN_FLAG : 0) | (packageFile ? SPC_EXC_PE_PAGE_HASHES_FLAG : 0);
+  // A file that carries a signature keeps it: this one is added beside it.
+  const append = !packageFile && readPe(path).security.size > 0;
+  const flags =
+    (callback ? SPC_DIGEST_SIGN_FLAG : 0) | (packageFile ? SPC_EXC_PE_PAGE_HASHES_FLAG : 0) | (append ? SIG_APPEND : 0);
   const params = Buffer.alloc(104);
   const sip = Buffer.alloc(16);
   if (packageFile) {
