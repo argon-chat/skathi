@@ -358,6 +358,39 @@ export class Rules {
     }
   }
 
+  /** `expr` names a script the build bundles and compiles: `new URL("./w.ts", import.meta.url)` or a `?worklet` / `?worker&url` import. */
+  private bundledScript(expr: ts.Expression): boolean {
+    const t = this.typescript;
+    let e = expr;
+    while (t.isParenthesizedExpression(e) || t.isAsExpression(e) || t.isNonNullExpression(e)) e = e.expression;
+    if (t.isPropertyAccessExpression(e) && e.name.text === "href") e = e.expression;
+    else if (
+      t.isCallExpression(e) &&
+      !e.arguments.length &&
+      t.isPropertyAccessExpression(e.expression) &&
+      e.expression.name.text === "toString"
+    )
+      e = e.expression.expression;
+    if (t.isNewExpression(e) && t.isIdentifier(e.expression) && e.expression.text === "URL") {
+      const [spec, base] = e.arguments ?? [];
+      return (
+        !!spec &&
+        (t.isStringLiteral(spec) || t.isNoSubstitutionTemplateLiteral(spec)) &&
+        /\.[cm]?[jt]sx?$/.test(spec.text) &&
+        !!base &&
+        t.isPropertyAccessExpression(base) &&
+        base.name.text === "url" &&
+        t.isMetaProperty(base.expression)
+      );
+    }
+    if (!t.isIdentifier(e)) return false;
+    const declaration = this.checker.getSymbolAtLocation(e)?.declarations?.[0];
+    if (!declaration || !t.isImportClause(declaration) || !t.isStringLiteral(declaration.parent.moduleSpecifier))
+      return false;
+    const query = new URLSearchParams(declaration.parent.moduleSpecifier.text.split("?")[1] ?? "");
+    return query.has("worklet") || (query.has("worker") && query.has("url"));
+  }
+
   private call(
     node: ts.CallExpression | ts.NewExpression,
     file: ts.SourceFile,
@@ -384,15 +417,25 @@ export class Rules {
       t.isPropertyAccessExpression(method.expression) &&
       method.expression.name.text === "audioWorklet"
     ) {
-      report(
-        "SK2011",
-        "an audio worklet module is not part of the AOT image: its code runs in the interpreter, without a JIT",
-        ...span(node.expression),
-      );
+      if (args[0] && !this.bundledScript(args[0]))
+        report(
+          "SK2011",
+          "the build cannot see which worklet module this loads, so it is not compiled: its code runs in the interpreter, without a JIT",
+          ...span(args[0]),
+        );
       return;
     }
     const callee = this.builtins.path(node.expression);
     if (callee === null) return;
+    if (callee === "Worker" && t.isNewExpression(node)) {
+      if (args[0] && !this.bundledScript(args[0]))
+        report(
+          "SK2011",
+          "the build cannot see which script this worker runs, so it is not compiled: its code runs in the interpreter, without a JIT",
+          ...span(args[0]),
+        );
+      return;
+    }
     if (WEBASSEMBLY.has(callee)) {
       report(
         "SK2009",

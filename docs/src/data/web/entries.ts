@@ -120,8 +120,7 @@ const ERROR_REPORT = "Uncanceled errors reach the host's error report.";
 const ERRORS = ["report-error", "error-event", "onerror"];
 const PERFORMANCE = ["performance-now", "performance-time-origin", "performance-memory"];
 const PERFORMANCE_TIMELINE = ["performance-mark", "performance-measure", "performance-observer"];
-const WORKERS_HOLD = "On hold: waiting for multithreading in Bun and JavaScriptCore.";
-const WORKERS = ["web-workers", "shared-worker", "message-channel"];
+const WORKERS = ["web-workers", "shared-worker", "message-channel", "broadcast-channel"];
 
 const languageAndScheduling = section("Language and scheduling", [
   fn("setTimeout", OK, "Runs a function once after a delay.", {
@@ -147,7 +146,10 @@ const languageAndScheduling = section("Language and scheduling", [
     aliases: ["cancelIdleCallback"],
   }),
   fn("structuredClone", OK, "Deep-copies a value with the structured clone algorithm.", {
-    notes: ["`FileSystemHandle` objects can be cloned too."],
+    notes: [
+      "`FileSystemHandle` objects can be cloned too.",
+      "`{ transfer }` moves `ArrayBuffer`s, `MessagePort`s and `ImageBitmap`s instead of copying them.",
+    ],
     related: ["file-system-access"],
   }),
   fn("reportError", OK, "Reports an error to the global error handlers as if it were uncaught.", {
@@ -192,22 +194,46 @@ const languageAndScheduling = section("Language and scheduling", [
   iface("PerformanceObserver", NO, "Observes new entries in the performance timeline.", {
     related: PERFORMANCE_TIMELINE.filter((s) => s !== "performance-observer"),
   }),
-  api("web-workers", "Web Workers", HOLD, "Runs a script in a background thread (`Worker`).", {
-    limitations: [WORKERS_HOLD],
+  api("web-workers", "Web Workers", OK, "Runs a script in a background thread (`Worker`).", {
+    since: "0.12.0",
+    notes: [
+      '`new Worker(new URL("./w.ts", import.meta.url), { type: "module" })` and Vite\'s `?worker`, `?worker&url` and `?worker&inline` imports. The build bundles each worker, with what it imports, into one script; a module worker keeps top-level `await` and `import.meta.url`. See [Workers](/guides/workers/).',
+      "Each worker is a thread with a JavaScript VM of its own. A message is a structured clone; `ArrayBuffer`, `MessagePort` and `ImageBitmap` can be transferred instead.",
+      "A worker has the web APIs that need no window: `fetch`, `WebSocket`, `XMLHttpRequest`, `indexedDB`, streams, `crypto`, `ImageBitmap`, timers and the rest. A worker can start workers of its own.",
+      "`terminate()` stops a worker even inside a loop that never yields. An error the worker does not handle reaches its `Worker` as an `ErrorEvent`, then the app's error report.",
+      "In an AOT build on Windows, each worker the build bundles runs from a native image of its own.",
+    ],
+    limitations: [
+      "A worker has no DOM, `localStorage`, clipboard, Web Audio, canvas, `OffscreenCanvas`, `skathi:` modules or native modules.",
+      "A worker's script is a file of the app, a `blob:` URL or a `data:` URL. A network URL throws a `SecurityError`.",
+      "Starting a worker takes about 50 to 60 ms, and an idle worker holds about 18 MB. At most 32 run at once; further ones start as others end.",
+      "No `SharedArrayBuffer` shared between workers, no `Atomics.wait`, and streams cannot be transferred.",
+    ],
     related: WORKERS.filter((s) => s !== "web-workers"),
-    aliases: ["Worker", "new Worker", "dedicated worker"],
+    aliases: ["Worker", "new Worker", "dedicated worker", "DedicatedWorkerGlobalScope", "?worker", "importScripts"],
   }),
   iface("SharedWorker", HOLD, "A worker shared by several browsing contexts.", {
-    limitations: [WORKERS_HOLD],
+    limitations: [
+      "On hold: an app's windows share one realm, so one `Worker` already serves all of them.",
+      "A `?sharedworker` import or `new SharedWorker(new URL(…))` builds, and constructing it throws a `NotSupportedError`.",
+    ],
+    workaround: "Start a `Worker` and share it between the app's windows.",
     related: WORKERS.filter((s) => s !== "shared-worker"),
   }),
-  iface("MessageChannel", HOLD, "A pair of connected ports for passing messages between contexts.", {
-    limitations: [WORKERS_HOLD],
+  iface("MessageChannel", OK, "A pair of connected ports for passing messages between contexts.", {
+    since: "0.12.0",
+    notes: [
+      "Works on the page and in workers. A port transferred to a worker or from one keeps the messages already queued for it.",
+      "A port holds its messages until `start()` is called or `onmessage` is set.",
+    ],
     related: WORKERS.filter((s) => s !== "message-channel"),
     aliases: ["MessagePort"],
   }),
   iface("BroadcastChannel", OK, "Sends messages to every listener on a named channel.", {
-    notes: ["Messages are delivered within the app."],
+    notes: [
+      "Messages reach every other open channel of the same name, in the app and in its workers of the same origin.",
+    ],
+    related: WORKERS.filter((s) => s !== "broadcast-channel"),
   }),
 ]);
 
@@ -1225,7 +1251,7 @@ const graphics = section("Graphics and media", [
         "A node's output reaches the graph at least 256 frames later than in a browser, and later still after its processor has fallen behind.",
         "A parameter has one value for each block: `parameters.name` always has length 1.",
         "Messages and `processorOptions` are copied and never transferred: numbers, strings, booleans, `null`, `undefined`, arrays, plain objects, `ArrayBuffer`s and typed arrays. Anything else throws `DataCloneError`. A processor's port has `postMessage` and `onmessage` only; the node's port is an `EventTarget` named `AudioWorkletPort`.",
-        "A worklet file has no `fetch`, timers or `import()`, and in an app built with `--aot` it is interpreted.",
+        "A worklet file has no `fetch`, timers or `import()`. In an app built with `--aot` on Windows, the first module a context loads runs from a native image of its own; later modules of that context are interpreted.",
         "`OfflineAudioContext` has no worklet: `addModule()` rejects with `NotSupportedError`.",
       ],
       related: ["web-audio"],
@@ -1430,7 +1456,7 @@ const systemIntegration = section("System integration", [
       'Construct with a callback, then call `observe("cpu", { sampleInterval })`. Records contain `source`, `state` and a monotonic `time` in milliseconds. `takeRecords()` drains queued records. `unobserve("cpu")` and `disconnect()` stop observation.',
     ],
     limitations: [
-      "Observers run in the application window. Worker observers and cross-origin permissions policies are outside this native window implementation.",
+      "Observers run in the application window; a worker has no `PressureObserver`. Cross-origin permissions policies are outside this native window implementation.",
       "The only supported source is `cpu`. See [adaptive effects](/guides/adaptive-effects/) for the platform signals and examples.",
     ],
     related: ["navigator-get-battery"],

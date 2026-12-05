@@ -6,6 +6,9 @@ import HOST_TABLE from "./host-globals.json";
 export const TRANSFORM = "opaque-host-v1";
 export const PRELUDES_TRANSFORM = "opaque-host-preludes-v2";
 export const CLOSED_PRELUDES_TRANSFORM = "opaque-host-closed-preludes-v3";
+/** A worker's or worklet module's own image: `nativeInput` of its bundle alone, without preludes. */
+export const SCRIPT_TRANSFORM = "opaque-host-script-v1";
+export const APP_FILE = "app.prod.js";
 export type PreludeScripts = readonly [string, string];
 
 export interface BuiltinEntry {
@@ -82,9 +85,14 @@ function openHostGlobals(names: readonly string[]): string {
   return `if (__SK_AOT_HOST__ === undefined) {\n${opened.map((name) => `globalThis.${name} = undefined;`).join("\n")}\n}\n`;
 }
 
-function hostScope(names: readonly string[], classic = false): [string, string] {
+/** A worker assigns its handlers as bare globals (`onmessage = …`), so its image reads and writes them on the
+ * global itself instead of a binding captured before the script ran. */
+const eventHandler = (name: string) => /^on[a-z]+$/.test(name);
+
+function hostScope(names: readonly string[], classic = false, liveHandlers = false): [string, string] {
   const start = classic ? "(function(__sk_host) {" : "{\nconst __sk_host = __SK_AOT_HOST__;";
-  const prefix = `// ${TRANSFORM}: stable host API references are opaque inputs.\n${openHostGlobals(names)}${start}\nconst globalThis = __sk_host;\nconst {${names.join(",")}} = __sk_host;\n{\n`;
+  const bound = liveHandlers ? names.filter((name) => !eventHandler(name)) : names;
+  const prefix = `// ${TRANSFORM}: stable host API references are opaque inputs.\n${openHostGlobals(names)}${start}\nconst globalThis = __sk_host;\nconst {${bound.join(",")}} = __sk_host;\n{\n`;
   return [prefix, classic ? "\n}\n})(__SK_AOT_HOST__);\n" : "\n}\n}\n"];
 }
 
@@ -146,24 +154,28 @@ export function opaqueHost(source: string, names: readonly string[] = opaqueGlob
  * does, as every app that imports the runtime already does. */
 const admitHostCode = "if (__SK_AOT_HOST__ === undefined) Function();\n";
 
-/** Each script captures its host globals after the preceding script has installed them. */
-export function nativeInput(source: string, preludes?: PreludeScripts, closed = false) {
+/**
+ * Each script captures its host globals after the preceding script has installed them. `file` names the
+ * main script's section: the app bundle, or a worker's or worklet module's bundle (its asset key).
+ */
+export function nativeInput(source: string, preludes?: PreludeScripts, closed = false, file = APP_FILE) {
   const scripts = preludes
     ? [
-        { file: "sk://prelude.js", source: preludes[0] },
-        { file: "sk://window.js", source: preludes[1] },
+        { file: "sk://prelude.js", source: preludes[0], classic: true },
+        { file: "sk://window.js", source: preludes[1], classic: true },
       ]
     : [];
-  scripts.push({ file: "app.prod.js", source });
+  scripts.push({ file, source, classic: false });
   const names = opaqueGlobals();
   let code = closed ? "" : admitHostCode;
   let byteOffset = Buffer.byteLength(code);
-  const sections = scripts.map((script) => {
+  const sections = scripts.map(({ classic, ...script }) => {
     // A script's own `var` shadows the global anyway; a host binding of that name would be a redeclaration.
     const own = hoistedVarNames(script.source);
     const [prefix, suffix] = hostScope(
       names.filter((name) => !own.has(name)),
-      script.file !== "app.prod.js",
+      classic,
+      file !== APP_FILE,
     );
     byteOffset += Buffer.byteLength(prefix);
     code += prefix;

@@ -1181,7 +1181,7 @@ declare global {
   interface OffscreenCanvasRenderingContext2D extends CanvasRenderingContext2D {
     readonly canvas: OffscreenCanvas;
   }
-  /** On the JavaScript thread only: there are no workers to transfer it to. */
+  /** On the app's thread only: a worker has no `OffscreenCanvas`, and one cannot be transferred. */
   interface OffscreenCanvas extends EventTarget {
     width: number;
     height: number;
@@ -1712,6 +1712,8 @@ declare global {
     readonly data: T;
     readonly origin: string;
     readonly lastEventId: string;
+    /** The ports the message transferred, in the order of its transfer list. */
+    readonly ports: readonly MessagePort[];
   }
   var CloseEvent: {
     new (type: string, eventInitDict?: EventInit & { code?: number; reason?: string; wasClean?: boolean }): CloseEvent;
@@ -1747,6 +1749,253 @@ declare global {
     readonly CLOSING: 2;
     readonly CLOSED: 3;
   };
+}
+
+// Messages between the app and its workers. A message is a structured clone; what is in the
+// transfer list moves instead of being copied.
+
+declare global {
+  type Transferable = ArrayBuffer | MessagePort | ImageBitmap;
+  interface StructuredSerializeOptions {
+    transfer?: Transferable[];
+  }
+  function structuredClone<T>(value: T, options?: StructuredSerializeOptions): T;
+
+  interface MessagePortEventMap<Receive = unknown> {
+    message: MessageEvent<Receive>;
+    messageerror: MessageEvent;
+  }
+  /** One end of a `MessageChannel`. Messages wait until `start()`, or until `onmessage` is set. */
+  interface MessagePort<Send = unknown, Receive = unknown> extends EventTarget {
+    onmessage: ((ev: MessageEvent<Receive>) => unknown) | null;
+    onmessageerror: ((ev: MessageEvent) => unknown) | null;
+    postMessage(message: Send, transfer: Transferable[]): void;
+    postMessage(message: Send, options?: StructuredSerializeOptions): void;
+    start(): void;
+    close(): void;
+    addEventListener<K extends keyof MessagePortEventMap<Receive>>(
+      type: K,
+      listener: (ev: MessagePortEventMap<Receive>[K]) => unknown,
+      options?: boolean | AddEventListenerOptions,
+    ): void;
+    addEventListener(
+      type: string,
+      listener: ((ev: Event) => unknown) | null,
+      options?: boolean | AddEventListenerOptions,
+    ): void;
+    removeEventListener<K extends keyof MessagePortEventMap<Receive>>(
+      type: K,
+      listener: (ev: MessagePortEventMap<Receive>[K]) => unknown,
+      options?: boolean | EventListenerOptions,
+    ): void;
+    removeEventListener(
+      type: string,
+      listener: ((ev: Event) => unknown) | null,
+      options?: boolean | EventListenerOptions,
+    ): void;
+  }
+  var MessagePort: { prototype: MessagePort };
+
+  interface MessageChannel<First = unknown, Second = unknown> {
+    readonly port1: MessagePort<First, Second>;
+    readonly port2: MessagePort<Second, First>;
+  }
+  var MessageChannel: {
+    /** `First` is what `port1` sends and `port2` receives; `Second` goes the other way. */
+    new <First = unknown, Second = unknown>(): MessageChannel<First, Second>;
+    prototype: MessageChannel;
+  };
+
+  /** Reaches every other open channel of the same name: in the app, and in its workers of the same origin. */
+  interface BroadcastChannel<Message = unknown> extends EventTarget {
+    readonly name: string;
+    onmessage: ((ev: MessageEvent<Message>) => unknown) | null;
+    onmessageerror: ((ev: MessageEvent) => unknown) | null;
+    postMessage(message: Message): void;
+    close(): void;
+    addEventListener<K extends keyof MessagePortEventMap<Message>>(
+      type: K,
+      listener: (ev: MessagePortEventMap<Message>[K]) => unknown,
+      options?: boolean | AddEventListenerOptions,
+    ): void;
+    addEventListener(
+      type: string,
+      listener: ((ev: Event) => unknown) | null,
+      options?: boolean | AddEventListenerOptions,
+    ): void;
+    removeEventListener<K extends keyof MessagePortEventMap<Message>>(
+      type: K,
+      listener: (ev: MessagePortEventMap<Message>[K]) => unknown,
+      options?: boolean | EventListenerOptions,
+    ): void;
+    removeEventListener(
+      type: string,
+      listener: ((ev: Event) => unknown) | null,
+      options?: boolean | EventListenerOptions,
+    ): void;
+  }
+  var BroadcastChannel: {
+    new <Message = unknown>(name: string): BroadcastChannel<Message>;
+    prototype: BroadcastChannel;
+  };
+
+  type WorkerType = "classic" | "module";
+  interface WorkerOptions {
+    /** `"module"` keeps module semantics: top-level `await` and `import.meta.url`, and no `importScripts()`. */
+    type?: WorkerType;
+    /** The worker's `self.name`, also shown in front of its console lines. */
+    name?: string;
+  }
+  interface WorkerEventMap<Receive = unknown> {
+    message: MessageEvent<Receive>;
+    messageerror: MessageEvent;
+    /** An `ErrorEvent` for an error the worker did not handle; a plain `Event` when its script did not load. */
+    error: ErrorEvent | Event;
+  }
+  /** A script on a thread of its own, with a JavaScript VM of its own. */
+  interface Worker<Send = unknown, Receive = unknown> extends EventTarget {
+    onmessage: ((ev: MessageEvent<Receive>) => unknown) | null;
+    onmessageerror: ((ev: MessageEvent) => unknown) | null;
+    onerror: ((ev: ErrorEvent | Event) => unknown) | null;
+    postMessage(message: Send, transfer: Transferable[]): void;
+    postMessage(message: Send, options?: StructuredSerializeOptions): void;
+    /** Stops the worker at once, even in a loop that never yields, and the workers it started. */
+    terminate(): void;
+    addEventListener<K extends keyof WorkerEventMap<Receive>>(
+      type: K,
+      listener: (ev: WorkerEventMap<Receive>[K]) => unknown,
+      options?: boolean | AddEventListenerOptions,
+    ): void;
+    addEventListener(
+      type: string,
+      listener: ((ev: Event) => unknown) | null,
+      options?: boolean | AddEventListenerOptions,
+    ): void;
+    removeEventListener<K extends keyof WorkerEventMap<Receive>>(
+      type: K,
+      listener: (ev: WorkerEventMap<Receive>[K]) => unknown,
+      options?: boolean | EventListenerOptions,
+    ): void;
+    removeEventListener(
+      type: string,
+      listener: ((ev: Event) => unknown) | null,
+      options?: boolean | EventListenerOptions,
+    ): void;
+  }
+  /** `scriptURL` is a file of the app, a `blob:` URL or a `data:` URL. */
+  var Worker: {
+    /** `Send` is what the page posts to the worker, `Receive` what the worker posts back. */
+    new <Send = unknown, Receive = unknown>(scriptURL: string | URL, options?: WorkerOptions): Worker<Send, Receive>;
+    prototype: Worker;
+  };
+
+  interface PromiseRejectionEvent extends Event {
+    readonly promise: Promise<unknown>;
+    readonly reason: unknown;
+  }
+  var PromiseRejectionEvent: {
+    new (
+      type: string,
+      eventInitDict?: EventInit & { promise?: Promise<unknown>; reason?: unknown },
+    ): PromiseRejectionEvent;
+    prototype: PromiseRejectionEvent;
+  };
+
+  // A worker's global. Nothing here is a global of the app's window: a worker file types its `self`
+  // with `declare const self: DedicatedWorkerGlobalScope;`.
+
+  interface WorkerLocation {
+    readonly href: string;
+    readonly origin: string;
+    readonly protocol: string;
+    readonly host: string;
+    readonly hostname: string;
+    readonly port: string;
+    readonly pathname: string;
+    readonly search: string;
+    readonly hash: string;
+    toString(): string;
+  }
+  interface WorkerNavigator {
+    readonly userAgent: string;
+    readonly platform: string;
+    readonly language: string;
+    readonly languages: readonly string[];
+    readonly hardwareConcurrency: number;
+    readonly onLine: boolean;
+  }
+  interface WorkerGlobalScopeEventMap {
+    error: ErrorEvent;
+    unhandledrejection: PromiseRejectionEvent;
+    rejectionhandled: PromiseRejectionEvent;
+  }
+  interface WorkerGlobalScope extends EventTarget {
+    readonly self: WorkerGlobalScope;
+    /** The worker's own URL: what relative URLs, `fetch()` and `importScripts()` resolve against. */
+    readonly location: WorkerLocation;
+    readonly navigator: WorkerNavigator;
+    /** Returning `true` keeps the error from reaching the `Worker` object. */
+    onerror: ((message: string, filename: string, lineno: number, colno: number, error: unknown) => unknown) | null;
+    onunhandledrejection: ((ev: PromiseRejectionEvent) => unknown) | null;
+    onrejectionhandled: ((ev: PromiseRejectionEvent) => unknown) | null;
+    /** Runs classic scripts in order, synchronously. A module worker throws a `TypeError`. */
+    importScripts(...urls: (string | URL)[]): void;
+    addEventListener<K extends keyof WorkerGlobalScopeEventMap>(
+      type: K,
+      listener: (ev: WorkerGlobalScopeEventMap[K]) => unknown,
+      options?: boolean | AddEventListenerOptions,
+    ): void;
+    addEventListener(
+      type: string,
+      listener: ((ev: Event) => unknown) | null,
+      options?: boolean | AddEventListenerOptions,
+    ): void;
+    removeEventListener<K extends keyof WorkerGlobalScopeEventMap>(
+      type: K,
+      listener: (ev: WorkerGlobalScopeEventMap[K]) => unknown,
+      options?: boolean | EventListenerOptions,
+    ): void;
+    removeEventListener(
+      type: string,
+      listener: ((ev: Event) => unknown) | null,
+      options?: boolean | EventListenerOptions,
+    ): void;
+  }
+  interface DedicatedWorkerGlobalScopeEventMap<Receive = unknown> extends WorkerGlobalScopeEventMap {
+    message: MessageEvent<Receive>;
+    messageerror: MessageEvent;
+  }
+  interface DedicatedWorkerGlobalScope<Receive = unknown, Send = unknown> extends WorkerGlobalScope {
+    readonly self: DedicatedWorkerGlobalScope<Receive, Send>;
+    /** `name` from the `Worker`'s options, or `""`. */
+    readonly name: string;
+    onmessage: ((ev: MessageEvent<Receive>) => unknown) | null;
+    onmessageerror: ((ev: MessageEvent) => unknown) | null;
+    postMessage(message: Send, transfer: Transferable[]): void;
+    postMessage(message: Send, options?: StructuredSerializeOptions): void;
+    /** Ends the worker once the current task returns: its timers and queued messages are dropped. */
+    close(): void;
+    addEventListener<K extends keyof DedicatedWorkerGlobalScopeEventMap<Receive>>(
+      type: K,
+      listener: (ev: DedicatedWorkerGlobalScopeEventMap<Receive>[K]) => unknown,
+      options?: boolean | AddEventListenerOptions,
+    ): void;
+    addEventListener(
+      type: string,
+      listener: ((ev: Event) => unknown) | null,
+      options?: boolean | AddEventListenerOptions,
+    ): void;
+    removeEventListener<K extends keyof DedicatedWorkerGlobalScopeEventMap<Receive>>(
+      type: K,
+      listener: (ev: DedicatedWorkerGlobalScopeEventMap<Receive>[K]) => unknown,
+      options?: boolean | EventListenerOptions,
+    ): void;
+    removeEventListener(
+      type: string,
+      listener: ((ev: Event) => unknown) | null,
+      options?: boolean | EventListenerOptions,
+    ): void;
+  }
 }
 
 // Every picker needs a user activation, else SecurityError.

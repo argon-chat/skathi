@@ -51,8 +51,8 @@ export function defineModule(id: string, body: string, refs = moduleReferences(b
   );
 }
 
-/** Bun 1.4 emits null for module-scope this. Preserve the ESM value before Bun folds expressions. */
-export function normalizeModuleThis(source: string, filename: string): string | null {
+/** Bun 1.4 emits null for module-scope this. Preserve the ESM value, or a classic script's `value`, before Bun folds expressions. */
+export function normalizeModuleThis(source: string, filename: string, value = "(void 0)"): string | null {
   if (!/\bthis\b/.test(source) || /(?:^|[/\\])node_modules[/\\]|\.c[jt]s$/.test(filename)) return null;
   const file = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, false);
   const positions: number[] = [];
@@ -80,7 +80,7 @@ export function normalizeModuleThis(source: string, filename: string): string | 
   const parts = positions
     .sort((a, b) => a - b)
     .map((start) => {
-      const part = source.slice(end, start) + "(void 0)";
+      const part = source.slice(end, start) + value;
       end = start + 4;
       return part;
     });

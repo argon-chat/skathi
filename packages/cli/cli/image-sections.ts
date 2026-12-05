@@ -26,11 +26,29 @@ export const INSPECTOR_SECTIONS: ImageSectionNames = { header: ".skins", code: "
 /** The empty container a workload carries beside its host. */
 export const TEMPLATE_NAME = "skimage.dll";
 
+const libraryExtension = (platform: Platform) =>
+  platform === "windows" ? "dll" : platform === "macos" ? "dylib" : "so";
+
 /** A container's file name beside the app: the platform's shared-library form. */
 export function containerName(kind: "app" | "inspector", platform: Platform): string {
-  const extension = platform === "windows" ? "dll" : platform === "macos" ? "dylib" : "so";
-  return `${kind}.image.${extension}`;
+  return `${kind}.image.${libraryExtension(platform)}`;
 }
+
+/**
+ * The container of a worker's or worklet module's image, named after its file: `primes.worker.ts` and
+ * `primes.ts` both give `primes.worker.image.dll`.
+ */
+export function scriptContainerName(kind: "worker" | "worklet", key: string, platform: Platform): string {
+  const [, , hash, file, ...rest] = key.split("/");
+  if (!key.startsWith("_vn/fs/") || !hash || !file?.endsWith(".js") || rest.length)
+    throw new Error(`${key} is not the asset key of a bundled worker or worklet module`);
+  const stem = file.slice(0, -".js".length);
+  const name = stem.toLowerCase().endsWith(`.${kind}`) ? stem.slice(0, -kind.length - 1) : stem;
+  return `${name}.${kind}.image.${libraryExtension(platform)}`;
+}
+
+/** A script container any build may have left beside the app. */
+export const SCRIPT_CONTAINER = /^.+\.(?:worker|worklet)\.image\.(?:dll|dylib|so)$/;
 
 export interface ImageLayout {
   size: number;

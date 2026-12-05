@@ -15,3 +15,6 @@ export const reload = () => location.reload();
 export const worklet = (context: AudioContext) => context.audioWorklet.addModule("/tone.js");
 export const describe = (f: () => void) => [f.constructor.name, typeof (() => {}).constructor];
 export const fallback = () => ((() => {}).constructor || Function)("return 4");
+export const bundledWorklet = (context: AudioContext) => context.audioWorklet.addModule(new URL("./clean.ts", import.meta.url));
+export const runtimeWorker = (url: string) => new Worker(url);
+export const bundledWorker = () => new Worker(new URL("./clean.ts", import.meta.url).href, { type: "module" });

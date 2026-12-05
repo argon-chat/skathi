@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { createContext, runInContext } from "node:vm";
 import { readPayload } from "../cli/payload";
 import { KIND, NAMES } from "../cli/skpk";
 import type { CheckReport } from "../check/schema";
@@ -589,6 +590,105 @@ test("audio worklet modules are built into classic scripts and packed under the 
   }
   expect(levels).toEqual({ meter: 42, gate: 63 });
 }, 120_000);
+
+test("workers are built into scripts, module workers with module semantics, nested ones too", async () => {
+  const app = appWith({
+    "vite.config.mjs": "export default {};",
+    "src/main.ts": `import Imported from "./imported.worker.ts?worker";
+      import importedUrl from "./imported.worker.ts?worker&url";
+      new Worker(new URL("./classic.worker.ts", import.meta.url));
+      new Worker(new URL("./module.worker.ts", import.meta.url), { type: "module", name: "m" });
+      new Imported({ name: "i" });
+      globalThis.importedUrl = importedUrl;`,
+    "src/math.ts": "export const add = (values: number[]): number => values.reduce((a, b) => a + b, 0);\n",
+    "src/classic.worker.ts":
+      'import { add } from "./math";\nconst scope = this;\nself.onmessage = (e) => self.postMessage(scope && add(e.data));\n',
+    "src/module.worker.ts":
+      'import { add } from "./math";\nconst offset = await Promise.resolve(10);\n' +
+      'const inner = new Worker(new URL("./inner.worker.ts", import.meta.url));\nexport const unused = 1;\n' +
+      "self.onmessage = (e) => self.postMessage({ sum: add(e.data) + offset, url: import.meta.url, inner: inner.url, self: this });\n",
+    "src/inner.worker.ts": 'self.onmessage = () => self.postMessage("inner");\n',
+    "src/imported.worker.ts": "self.onmessage = () => self.postMessage(self.name);\n",
+  });
+  const out = join(scratch, "native-workers");
+  const result = run("build", app, "--out", out, "--payload-only");
+  expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
+  const payload = readPayload(readFileSync(join(out, ".sk", "app.skpk")));
+  const text = (url: string) => {
+    const asset = payload.find(KIND.ASSET, url.slice(1));
+    expect(asset).toBeDefined();
+    return new TextDecoder().decode(payload.bytes(asset!));
+  };
+  const main = new TextDecoder().decode(payload.bytes(payload.find(KIND.SCRIPT, NAMES.SCRIPT)!));
+  const started: { url: string; options?: unknown }[] = [];
+  const globals: Record<string, unknown> = {};
+  new Function("globalThis", "Worker", main)(
+    globals,
+    class {
+      constructor(url: string, options?: unknown) {
+        started.push({ url, ...(options === undefined ? {} : { options }) });
+      }
+    },
+  );
+  expect(started.map((s) => s.options)).toEqual([
+    undefined,
+    { type: "module", name: "m" },
+    { type: "module", name: "i" },
+  ]);
+  expect(globals.importedUrl).toBe(started[2]!.url);
+  expect(new Set(started.map((s) => s.url)).size).toBe(3);
+
+  const runWorker = async (url: string, name = "") => {
+    const posted: unknown[] = [];
+    const self: Record<string, unknown> = {
+      location: { href: url },
+      name,
+      postMessage: (m: unknown) => posted.push(m),
+    };
+    const context = createContext({
+      self,
+      reportError: (e: unknown) => posted.push(e),
+      Worker: class {
+        constructor(readonly url: string) {}
+      },
+    });
+    runInContext(text(url), context);
+    await Bun.sleep(10);
+    (self.onmessage as (e: { data: unknown }) => void)({ data: [1, 2, 3] });
+    return { posted, context };
+  };
+  expect((await runWorker(started[0]!.url)).posted).toEqual([6]);
+  const module = await runWorker(started[1]!.url);
+  const inner = (module.posted[0] as { inner: string }).inner;
+  expect(module.posted).toEqual([{ sum: 16, url: started[1]!.url, inner, self: undefined }]);
+  expect(text(inner)).toContain("inner");
+  expect((await runWorker(started[2]!.url, "i")).posted).toEqual(["i"]);
+}, 120_000);
+
+test.each([
+  ["Bun", false],
+  ["Vite", true],
+] as const)(
+  "sk check (%s) checks worker and worklet modules and what they import as app code",
+  (_, vite) => {
+    const app = appWith({
+      "sk.config.json": JSON.stringify({ name: "worker-check-test", version: "1.0.0" }),
+      "src/main.ts": `declare const ctx: { audioWorklet: { addModule(url: URL): Promise<void> } };
+        new Worker(new URL("./w.worker.ts", import.meta.url), { type: "module" });
+        void ctx.audioWorklet.addModule(new URL("./tone.worklet.ts", import.meta.url));`,
+      "src/w.worker.ts": 'import "./helper";\nsetTimeout("tick()", 1);\n',
+      "src/helper.ts": 'setTimeout("helper()", 1);\n',
+      "src/tone.worklet.ts": 'setTimeout("tone()", 1);\n',
+      ...(vite ? { "vite.config.mjs": "export default {};" } : {}),
+    });
+    const checked = run("check", app, "--format", "json", "--no-deps");
+    const report = JSON.parse(checked.stdout.toString()) as CheckReport;
+    for (const file of ["src/w.worker.ts", "src/helper.ts", "src/tone.worklet.ts"])
+      expect(report.diagnostics).toContainEqual(expect.objectContaining({ code: "SK2003", file }));
+    expect(report.diagnostics.some((d) => d.code === "SK2011")).toBe(false);
+  },
+  120_000,
+);
 
 test("a .toml import in a Vite build is TOML.parse of its text, and invalid TOML fails at its line and column", () => {
   const settings = 'big = 9007199254740993\n[window]\ntitle = "x"\n';

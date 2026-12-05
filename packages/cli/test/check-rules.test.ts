@@ -81,6 +81,7 @@ describe("SK2xxx: what runs slower under AOT", () => {
       "14:SK2010",
       "15:SK2011",
       "17:SK2002",
+      "19:SK2011",
     ]);
   });
 

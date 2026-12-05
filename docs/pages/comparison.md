@@ -151,7 +151,7 @@ The Skathi column uses a native module with a borrowed `&[u8]` argument. Copying
 4. WebView2 updates itself, WebKit comes with macOS and WebKitGTK with the distribution.
 5. One renderer, CSS engine, JavaScriptCore revision and sRGB colour pipeline on every OS. OS services vary; each [reference](/web-platform/) page lists its platforms.
 6. CSS and API support, GPU paths, colour handling and rendering bugs are each engine's own, and WebKitGTK has documented GPU problems on Linux.
-7. Flexbox, grid, Canvas 2D, WebGPU, `fetch`, WebSocket and IndexedDB. CSS can select lighter effects from the system power profile or CPU pressure. [Web platform](/web-platform/), [CSS](/css/), [adaptive effects](/guides/adaptive-effects/). No Web Workers, WebGL, WebRTC or Shadow DOM.
+7. Flexbox, grid, Canvas 2D, WebGPU, `fetch`, WebSocket, IndexedDB and [Web Workers](/guides/workers/). CSS can select lighter effects from the system power profile or CPU pressure. [Web platform](/web-platform/), [CSS](/css/), [adaptive effects](/guides/adaptive-effects/). No WebGL, WebRTC or Shadow DOM.
 8. Each WebView's own: WebGPU, for one, is partial in Safari.
 9. D3D11, D3D12 and shared Vulkan textures on Windows, Metal on macOS, CPU frames on Linux; composited like any element, with the UI on top.
 10. The experimental `sharedTexture` module (Electron 40 and later) turns a shared texture into a `VideoFrame` for a canvas or WebGPU.

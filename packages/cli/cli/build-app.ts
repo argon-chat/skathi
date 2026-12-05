@@ -11,8 +11,9 @@
 // is signed (ad hoc unless an identity is given). On Linux the payload is appended to a
 // copy of the host ELF (elf.ts). `PACKAGERS` holds the three. With `--aot` (Windows x64), aot-build.ts compiles
 // the app's native image: its manifest goes in the payload, the image into `app.image.dll` beside the payload (a copy
-// of the workload's empty skimage.dll, image-sections.ts); a workload whose inspector is a container of its own
-// puts `inspector.image.dll` there too. The app's shaders/*.slang go in as `sk/effects/*` (effects.ts), every
+// of the workload's empty skimage.dll, image-sections.ts), and each worker's and worklet module's image into a
+// container of its own (`<name>.worker.image.dll`, `<name>.worklet.image.dll`, listed in sk/scripts.native.json); a
+// workload whose inspector is a container of its own puts `inspector.image.dll` there too. The app's shaders/*.slang go in as `sk/effects/*` (effects.ts), every
 // renderer's target whatever the OS. A host that links only the root ICU locale gets the rest as `icu.skpk`
 // beside the payload, unless sk.config.json says "intl": "invariant". `sk publish` with "publishSingleFile"
 // writes nothing beside the exe: the ICU data and every asset go in the payload, the images into its own sections.
@@ -23,6 +24,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -37,7 +39,16 @@ import { frameworkBuildLines } from "../check/frameworks";
 import type { BuildStyles } from "../check/graph";
 import { removedFeatures } from "../aot/uses";
 import { requireAppDependencies } from "./app-deps";
-import { aotCheck, aotPlatformProblem, buildNative, hostAot, type NativeBuild } from "./aot-build";
+import {
+  aotCheck,
+  aotPlatformProblem,
+  buildNative,
+  buildScriptImages,
+  hostAot,
+  type NativeBuild,
+  type ScriptImages,
+  type ScriptSource,
+} from "./aot-build";
 import { collectAssets, type AssetFile } from "./assets";
 import { signingFileFilter, signingKeyPaths } from "./signing-files";
 import { windowsSigningHook, type AzureSigningOptions, type WindowsSigningOptions } from "./windows-signing";
@@ -77,6 +88,7 @@ import {
   containerName,
   INSPECTOR_SECTIONS,
   readImageSections,
+  SCRIPT_CONTAINER,
   type ImageSectionNames,
   withUnwindTable,
 } from "./image-sections";
@@ -168,6 +180,26 @@ interface BuilderAsset {
   path: string;
 }
 
+interface BuilderScript {
+  kind: "worklet" | "worker" | "module-worker";
+  key: string;
+  source: string;
+}
+
+/** The worker and worklet bundles among the builder's assets (`scripts.json`). */
+function readBuilderScripts(path: string): BuilderScript[] {
+  if (!existsSync(path)) return [];
+  const list = JSON.parse(readFileSync(path, "utf8")) as unknown;
+  if (!Array.isArray(list)) throw new Error(`${path}: not a list`);
+  return list.filter(
+    (s): s is BuilderScript =>
+      !!s &&
+      ["worklet", "worker", "module-worker"].includes((s as BuilderScript).kind) &&
+      typeof (s as BuilderScript).key === "string" &&
+      typeof (s as BuilderScript).source === "string",
+  );
+}
+
 function readBuilderAssets(path: string): BuilderAsset[] {
   if (!existsSync(path)) return [];
   const list = JSON.parse(readFileSync(path, "utf8")) as unknown;
@@ -227,6 +259,8 @@ export interface BuildResult {
     entry: number;
     compiler: string;
     ms: number;
+    /** The images of the app's workers and worklet modules, each in a container of its own beside the app's. */
+    scripts: { manifest: string; imageBytes: number; containers: string[] } | null;
   } | null;
   warnings: string[];
   ms: { bundle: number; assets: number; stamp: number; total: number };
@@ -700,11 +734,13 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   const jsOut = join(work, "app.prod.js");
   const assetsJson = join(work, "assets.json");
   const stylesJson = join(work, "styles.json");
+  const scriptsJson = join(work, "scripts.json");
   const symbolsDir = options.mode === "release" ? join(work, "symbols") : null;
   const sourceMap = symbolsDir && join(symbolsDir, "app.prod.js.map");
   // A stale list from an older build must not survive a builder that wrote none.
   rmSync(assetsJson, { force: true });
   rmSync(stylesJson, { force: true });
+  rmSync(scriptsJson, { force: true });
   if (symbolsDir) for (const file of SYMBOL_FILES) rmSync(join(symbolsDir, file), { force: true });
   const tb = performance.now();
   const defineArgs = (options.defines ?? []).map((d) => `--define=${d}`);
@@ -855,8 +891,13 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     [appContainer, null],
     [inspectorContainer, null],
   ]);
+  for (const dir of [outDir, work]) {
+    for (const file of existsSync(dir) ? readdirSync(dir) : [])
+      if (SCRIPT_CONTAINER.test(file)) containers.set(file, null);
+  }
   const images: PackageInput["images"] = [];
   let native: NativeBuild | null = null;
+  let scriptImages: ScriptImages | null = null;
   const tn = performance.now();
   if (hostNative) {
     native = await buildNative({
@@ -877,6 +918,40 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     } else {
       const container = appendImageSections(readTemplate(host!, platform), native.image, APP_SECTIONS);
       containers.set(appContainer, withUnwindTable(container, [APP_SECTIONS]));
+    }
+    const scripts = readBuilderScripts(scriptsJson);
+    if (scripts.length && (singleFile || platform !== "windows")) {
+      progress.info(
+        `the app's ${scripts.length} worker and worklet script(s) run from their JavaScript: ` +
+          (singleFile
+            ? `"publishSingleFile" builds compile only the app into an image`
+            : "macOS builds do not compile them into images yet"),
+      );
+    } else if (scripts.length) {
+      const sources = scripts.map((s): ScriptSource => {
+        const asset = known.get(s.key);
+        if (!asset) throw new Error(`${s.key}: the bundle of ${s.source} is not among the app's assets`);
+        return {
+          kind: s.kind === "worklet" ? "worklet" : "worker",
+          key: s.key,
+          bytes: new Uint8Array(readFileSync(asset.path)),
+          name: relative(config.appRoot, s.source).split(sep).join("/"),
+        };
+      });
+      scriptImages = await buildScriptImages({
+        scripts: sources,
+        compiler: native.compiler,
+        work: join(work, "aot"),
+        removed: removedFeatures(host?.info.features ?? []),
+        workload: host?.info.variant ?? variant,
+        platform,
+        progress,
+      });
+      inputs.push(...scriptImages.inputs);
+      const template = readTemplate(host!, platform);
+      for (const { file, image } of scriptImages.images) {
+        containers.set(file, withUnwindTable(appendImageSections(template, image, APP_SECTIONS), [APP_SECTIONS]));
+      }
     }
   }
   if (inspector && host?.info.devtools && (!noJit || config.publishDevtools)) {
@@ -1008,6 +1083,13 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
       entry: native.entry,
       compiler: native.compiler.path,
       ms: Math.round(msNative),
+      scripts: scriptImages && {
+        manifest: scriptImages.manifestPath,
+        imageBytes: scriptImages.imageBytes,
+        containers: scriptImages.images.map(({ file }) =>
+          join(packaged?.bundle ? join(packaged.bundle.app, "Contents", "Frameworks") : packaged ? outDir : work, file),
+        ),
+      },
     },
     payloadBytes: workPayload.length,
     packs: packs.map((p) => ({
@@ -1091,6 +1173,16 @@ export function summary(r: BuildResult, color = false): string {
           p.dim(r.native.manifest),
       ),
     );
+    const scripts = r.native.scripts;
+    if (scripts?.containers.length) {
+      lines.push(
+        row(
+          "",
+          `${mib(scripts.imageBytes)} in ${scripts.containers.length} worker/worklet image(s), each in its own container beside the exe ` +
+            p.dim(scripts.manifest),
+        ),
+      );
+    }
   }
   for (const pk of r.packs)
     lines.push(row("pack", `${pk.name}: ${pk.assets} asset(s), ${kib(pk.bytes)} ${p.dim(pk.path)}`));

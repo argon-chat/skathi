@@ -38,6 +38,8 @@ export const NAMES = {
   SCRIPT: "sk/app.js",
   BYTECODE: "sk/app.bc",
   NATIVE_MANIFEST: "sk/app.native.json",
+  /** Kind NATIVE_MANIFEST: the images of the app's workers and worklet modules, each in a container of its own. */
+  SCRIPTS_NATIVE_MANIFEST: "sk/scripts.native.json",
   NATIVE_IMAGE: "sk/app.image",
   EFFECTS_DIR: "sk/effects/",
   ICU_DIR: "sk/icu/",

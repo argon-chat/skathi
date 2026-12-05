@@ -1,2 +1,2 @@
-// Never run: `?worker` becomes a class that throws a named NotSupportedError.
+// A module worker: `?worker` is a constructor that starts it from its bundle's URL.
 export const role = "worker";

@@ -122,6 +122,10 @@ impl AppPayload {
     pub fn native_manifest(&self) -> Option<&str> {
         self.0.borrow_dependent().native_manifest()
     }
+    #[cfg(feature = "native-aot")]
+    pub fn scripts_native_manifest(&self) -> Option<&str> {
+        self.0.borrow_dependent().scripts_native_manifest()
+    }
     pub fn effects(&self) -> Vec<(&str, &[u8])> {
         self.0.borrow_dependent().effects().collect()
     }

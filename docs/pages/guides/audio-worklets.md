@@ -89,14 +89,12 @@ There is no `fetch`, no timers, no DOM and no `import()`. An `import` at the top
 
 ### How it runs
 
-Each `AudioContext` that loads a module gets one worklet thread, and that thread has a JavaScript VM of its own, apart from the app's. The engine cannot yet run one VM on two threads, so the worklet's code and data live in a second VM, and everything that crosses between the page and a processor is copied.
+Each `AudioContext` that loads a module gets one worklet thread, and that thread has a JavaScript VM of its own, apart from the app's. The engine cannot run one VM on two threads, so the worklet's code and data live in a second VM, and everything that crosses between the page and a processor is copied. [Workers](/guides/workers/) run the same way.
 
-This is a stopgap. When the engine can run several threads in one VM, a worklet will be a thread of the app's VM, without the second copy of the engine's state, and the API on this page stays as it is. Web Workers are a different matter and are not planned alongside: a worklet's scope is small and fixed, which is what makes it possible to host it this way.
-
-What follows from the design today:
+What follows from the design:
 
 - **Delay.** The audio callback does not wait for JavaScript. A processor renders slightly ahead of the callback, and a node's output reaches the graph at least 256 frames (5 ms at 48 kHz) later than in a browser. If the processor cannot keep up, its node plays silence for the missing frames and the delay grows by that much; the rest of the graph is not held up.
-- **No JIT in an AOT build.** An app built with [`--aot`](/guides/aot/) has no JIT, and a worklet is not part of the app's image, so its `process()` is interpreted. A filter or a meter is fine; a heavy synth is a case for a processor in Rust.
+- **An image of its own in an AOT build.** With [`--aot`](/guides/aot/), each worklet module the build bundles is compiled into an image of its own (`gain.worklet.image.dll` for `gain.ts`, beside the app's), and the first module a context loads runs from it. A process that runs an image has no JIT, so the rest is interpreted: the second and later modules loaded into the same context, a module whose URL the build cannot see ([SK2011](/sk-check/sk2011/)), and every module of a `"publishSingleFile"` build or a macOS build. A filter or a meter keeps up in the interpreter; a heavy synth is a case for an image, or for a processor in Rust.
 - **Memory.** A worklet's VM has a heap of its own. Closing the context stops the thread, and the VM's memory is returned when the app exits.
 - **A hidden window.** The worklet thread is not throttled when the window is hidden or minimised. Messages to the page are delivered when the page next runs.
 

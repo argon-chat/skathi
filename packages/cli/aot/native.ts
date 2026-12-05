@@ -6,9 +6,11 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { COMPILER_FIELDS, type CompilerInfo } from "./pin";
 import {
+  APP_FILE,
   CLOSED_PRELUDES_TRANSFORM,
   nativeInput,
   PRELUDES_TRANSFORM,
+  SCRIPT_TRANSFORM,
   TRANSFORM,
   type PreludeScripts,
 } from "./transform";
@@ -88,12 +90,15 @@ export interface CompileOptions {
   source: string;
   preludes?: PreludeScripts | undefined;
   closed?: boolean;
-  /** Holds the transformed input, the IR and the image. */
+  /** Holds the transformed input, the IR and the image; one per image. */
   work: string;
+  /** A worker's or worklet module's bundle instead of the app's: its section name and what to call it in errors.
+   * Its scope has no preludes, so a closed one needs none. */
+  script?: { file: string; label: string } | undefined;
 }
 
 export async function compileNative(options: CompileOptions): Promise<NativeImage> {
-  const { compiler, source, work } = options;
+  const { compiler, source, work, script } = options;
   mkdirSync(work, { recursive: true });
   const input = join(work, "native-input.js");
   const ir = join(work, "app.ir");
@@ -102,13 +107,14 @@ export async function compileNative(options: CompileOptions): Promise<NativeImag
   const openIr = join(work, "audit.ir");
   for (const stale of [ir, uses, openIr, `${openIr}.uses.json`, image, `${image}.entries`, `${image}.identity`])
     rmSync(stale, { force: true });
-  const wrapped = nativeInput(source, options.preludes, options.closed);
+  const file = script?.file ?? APP_FILE;
+  const wrapped = nativeInput(source, options.preludes, options.closed, file);
   writeFileSync(input, wrapped.code);
 
   const strict = options.closed ? await import("./closed") : null;
   let openUses: Uses | null = null;
   if (strict) {
-    if (!options.preludes) throw new AotError("the strict workload requires a host with in-image preludes");
+    if (!options.preludes && !script) throw new AotError("the strict workload requires a host with in-image preludes");
     const audit = await run([compiler, "ir", input, openIr, "--include-builtins"], work);
     if (audit.code !== 0 || !(openUses = readUses(`${openIr}.uses.json`)))
       throw new AotError(
@@ -119,7 +125,7 @@ export async function compileNative(options: CompileOptions): Promise<NativeImag
   const compiled = await run([compiler, "compile", input, ir, image, ...flags], work);
   if (compiled.code !== 0 || !existsSync(ir) || !existsSync(image)) {
     throw new AotError(
-      `sk-aot could not compile the app bundle (exit ${compiled.code}); its input is ${input}\n` +
+      `sk-aot could not compile ${script ? script.label : "the app bundle"} (exit ${compiled.code}); its input is ${input}\n` +
         tail(compiled.stderr + compiled.stdout),
     );
   }
@@ -138,7 +144,7 @@ export async function compileNative(options: CompileOptions): Promise<NativeImag
     imageSha256: sha256(bytes),
     sourceBundleSha256: sha256(source),
     nativeInputSha256: sha256(wrapped.code),
-    sourceLineOffset: wrapped.sections.find((s) => s.file === "app.prod.js")?.lineOffset ?? 0,
+    sourceLineOffset: wrapped.sections.find((s) => s.file === file)?.lineOffset ?? 0,
     irSha256: sha256(readFileSync(ir)),
     diagnostics: compiled.stdout.trim(),
     uses: strict && recorded && openUses ? strict.closedUses(recorded, openUses, wrapped) : recorded,
@@ -153,6 +159,7 @@ export function removedFeatureProblem(
   removed: readonly string[],
   workload: string,
   preludes?: PreludeScripts,
+  script?: { file: string; label: string },
 ): string | null {
   if (!removed.length) return null;
   const list = removed.join(" and ");
@@ -166,7 +173,7 @@ export function removedFeatureProblem(
   const unseen = removed.includes("Interpreter") ? native.uses.unseen : [];
   if (!found.length && !unseen.length) return null;
   // sk-aot reports byte offsets in its UTF-8 input. Editor columns count UTF-16 code units.
-  const sections = nativeInput(source, preludes, native.closed).sections.map((s) => ({
+  const sections = nativeInput(source, preludes, native.closed, script?.file).sections.map((s) => ({
     ...s,
     bytes: Buffer.from(s.source),
   }));
@@ -195,7 +202,7 @@ export function removedFeatureProblem(
     " and ",
   );
   return (
-    `this app's native image ${removed.includes("Interpreter") ? "can reach" : "uses"} ${features}, which the ${workload} workload leaves out:\n${shown.join("\n")}\n` +
+    `${script ? `the native image of ${script.label}` : "this app's native image"} ${removed.includes("Interpreter") ? "can reach" : "uses"} ${features}, which the ${workload} workload leaves out:\n${shown.join("\n")}\n` +
     (removed.includes("Interpreter")
       ? "Use a workload that includes the interpreter, or compile an image with no interpreter dependencies."
       : `Drop that use, or publish on the workload with the JIT: remove "publishJit": false from sk.config.json.`)
@@ -229,5 +236,41 @@ export function nativeManifest(
     ...(native.sourceLineOffset === undefined ? {} : { sourceLineOffset: native.sourceLineOffset }),
     irSha256: native.irSha256,
     sourceStage: "production-javascript",
+  };
+}
+
+export const SCRIPTS_MANIFEST_SCHEMA = "skathi.native-aot.scripts";
+
+/** A worker's or worklet module's image, in the container `image` beside the app's. */
+export interface ScriptImage {
+  kind: "worker" | "worklet";
+  /** The bundle's asset key in the payload. */
+  script: string;
+  image: string;
+  native: NativeImage;
+}
+
+/** The manifest of every worker and worklet image (`sk/scripts.native.json`), checked by the host like the app's. */
+export function scriptsManifest(info: CompilerInfo, images: readonly ScriptImage[]): Record<string, unknown> {
+  return {
+    schema: SCRIPTS_MANIFEST_SCHEMA,
+    version: 1,
+    ...Object.fromEntries(COMPILER_FIELDS.map((name) => [name, info[name]])),
+    scripts: [...images]
+      .sort((a, b) => (a.script < b.script ? -1 : a.script > b.script ? 1 : 0))
+      .map(({ kind, script, image, native }) => ({
+        kind,
+        script,
+        image,
+        imageSha256: native.imageSha256,
+        imageBytes: native.image.length,
+        entry: native.entry,
+        identity: native.identity,
+        transform: SCRIPT_TRANSFORM,
+        sourceBundleSha256: native.sourceBundleSha256,
+        nativeInputSha256: native.nativeInputSha256,
+        sourceLineOffset: native.sourceLineOffset ?? 0,
+        irSha256: native.irSha256,
+      })),
   };
 }

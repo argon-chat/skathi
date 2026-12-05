@@ -29,7 +29,7 @@ Before any work, three questions decide whether the port is worth starting:
   `contenteditable`, or a page that renders HTML it downloads, has to live in an
   [`<iframe>`](/elements/iframe/), which is the system webview.
 - **Its libraries do not need one either.** A library that measures and draws with the DOM it is
-  given usually works. One that needs Web Workers, WebRTC, service workers or WebGL does not.
+  given usually works. One that needs WebRTC, service workers, `SharedWorker` or WebGL does not.
 
 `sk check` answers the third question for you, and much of the second. Add Skathi to the app as it
 is and run it:
@@ -168,9 +168,10 @@ Things a web page takes for granted that a Skathi app does not have. `sk check` 
   Render data with components.
 - **Inline formatting.** Text wraps inside its own box. Boxes do not flow inside a line of text, and
   there is no `float`.
-- **Web Workers.** Long work goes to a `#[task]` of a native module, or a `nonblocking` call of
-  `skathi:ffi`. An [audio worklet](/guides/audio-worklets/) is the one script that runs on another
-  thread.
+- **Shared state with workers.** [Web Workers](/guides/workers/) work, written as for Vite, but
+  each has a VM of its own: there is no `SharedWorker`, no `SharedArrayBuffer` between threads, and
+  a worker has no DOM, no `skathi:` modules and no native modules. Long work in Rust goes to a
+  `#[task]` of a native module, or a `nonblocking` call of `skathi:ffi`.
 - **WebRTC and WebGL.** Neither exists. WebGPU and Canvas 2D do.
 - **`alert()`, `confirm()`, `prompt()`, context menus.** Draw them in the app.
 - **CSS.** Flexbox, grid, transitions, animations and most of what a modern stylesheet uses work.
