@@ -201,6 +201,7 @@ impl Presenter {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
         let input = source.texture.create_view(&Default::default());
         let view = output.create_view(&Default::default());
