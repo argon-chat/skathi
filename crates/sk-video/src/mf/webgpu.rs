@@ -99,6 +99,7 @@ impl Image {
             format: wgpu::TextureFormat::Bgra8Unorm,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         }
     }
     unsafe fn wrap(
@@ -116,12 +117,14 @@ impl Image {
                 desc.size,
                 1,
                 1,
+                None,
             );
             // In D3D12 PRESENT is COMMON. The decoder has already initialized all texels.
             device.create_texture_from_hal::<wgpu::hal::api::Dx12>(
                 hal,
                 &desc,
                 wgpu::TextureUses::PRESENT,
+                true,
             )
         }
     }
