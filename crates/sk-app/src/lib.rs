@@ -1310,6 +1310,8 @@ fn run_app() {
         sk_tree::color_picker::use_system_dialog(system_color_picker(window_json.as_deref()));
         wheel_scroll::apply(window_json.as_deref());
         effects_prewarm::apply(window_json.as_deref());
+        #[cfg(feature = "storages")]
+        let effects_cache = effects_prewarm::cache_configured(window_json.as_deref());
         let cfg = window::load_config(window_json);
 
         // Before `JsRuntime::init` so the bundle's first line sees the settled state.
@@ -1424,6 +1426,8 @@ fn run_app() {
                 } else {
                     sk_storage::http_cache::install(http_cache_mb);
                 }
+                // Beside the HTTP cache, under the same app name; before `open_window` builds a renderer.
+                effects_prewarm::apply_cache(effects_cache, embed::data_dir(), boot_mode::app_name().as_deref());
             }
             // Without storage the answers last for the run; without dialogs the config answers every run.
             #[cfg(all(feature = "storages", feature = "dialogs"))]

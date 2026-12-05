@@ -212,7 +212,7 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
     example: 1.5,
   },
   effects: {
-    default: '`{ "prewarm": false }`',
+    default: '`{ "prewarm": false, "cache": true }`',
     example: { prewarm: ["glass"] },
   },
   "effects.prewarm": {
@@ -223,6 +223,15 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
       "A list builds only the effects it names, as `--shading` names them: the right choice for an app with many effects of which few are on screen early, or with a start-up CPU or memory budget. An empty list is `false`. A name that is not one of the app's effects is reported by `sk build` and ignored.",
     ],
     example: ["glass", "ripples"],
+  },
+  "effects.cache": {
+    default: "`true`",
+    notes: [
+      "With `true` an app effect's compiled form is kept in the app's data folder, in `cache/shaders/dxbc` beside `cache/http`, and an unchanged effect is read from there at the next launch instead of compiled again. It follows `Builder::data_dir` and `SK_DATA_DIR`, and removing the app's data removes it.",
+      "It is used on Windows, where an effect's HLSL goes through fxc, which can take a second for a large effect. The entries are keyed by everything that decides fxc's output, so an edited effect or a new compiler gets a new entry; the folder is kept under 32 MB.",
+      "`false` compiles every effect at every launch and leaves the folder alone. `SK_SHADER_CACHE=0` does the same for one launch.",
+    ],
+    example: false,
   },
   textRendering: {
     default: '`"skathi-mode"` on Windows and Linux, `"optimized"` on macOS',
