@@ -58,12 +58,12 @@ interface NpmMain {
 }
 /** Every `bun build.ts --watch` this file starts, killed at the end and on runner exit (a test's `finally` does not run on timeout). */
 const watchers: Bun.Subprocess[] = [];
-async function watchBuild(entry: string, dist: string) {
+async function watchBuild(entry: string, dist: string, errors?: string) {
   const log = Bun.file(join(dist, "watch.log"));
   const proc = Bun.spawn(["bun", "build.ts", entry, dist, "--watch"], {
     cwd: PKG_DIR,
     stdout: log,
-    stderr: "inherit",
+    stderr: errors ? Bun.file(errors) : "inherit",
     env: { ...process.env, SK_OWNER_PID: String(process.pid) },
   });
   watchers.push(proc);
@@ -750,6 +750,114 @@ describe("build.ts (dev): an edit to an inlined file rebuilds its importer", () 
       await proc.exited;
     }
   }, 60_000);
+});
+
+describe("build.ts (dev): what a failed pass built is published once the build is whole again", () => {
+  const read = (f: string) => {
+    try {
+      return readFileSync(f, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  const until = async (ok: () => boolean) => {
+    for (let i = 0; i < 300 && !ok(); i++) await Bun.sleep(100);
+    return ok();
+  };
+  const fixture = (files: Record<string, string>) => {
+    const app = mkdtempSync(join(FIXTURES, "failed-pass-"));
+    const dist = mkdtempSync(join(tmpdir(), "sk-build-failed-"));
+    tmpDirs.push(app, dist);
+    const put = (path: string, text: string) => {
+      mkdirSync(dirname(join(app, path)), { recursive: true });
+      writeFileSync(join(app, path), text);
+    };
+    for (const [path, text] of Object.entries(files)) put(path, text);
+    const id = (path: string) => "packages/cli/test/fixtures/" + app.split(/[\\/]/).pop() + "/" + path;
+    const errors = join(dist, "errors.log");
+    const changes = () => (JSON.parse(read(join(dist, "changes.json")) || '{"changed":[]}') as Changes).changed;
+    const bundle = (name: RegExp) => {
+      const manifest = JSON.parse(read(join(dist, "manifest.json")) || '{"assetFiles":{}}') as Manifest;
+      return Object.values(manifest.assetFiles).find((path) => name.test(path));
+    };
+    /** Waits for an error that names `file`, printed after this call. */
+    const failure = () => {
+      const before = read(errors).length;
+      return (file: string) => until(() => read(errors).slice(before).includes(file));
+    };
+    return { app, dist, put, id, errors, changes, bundle, failure };
+  };
+
+  test("a module whose first worker did not bundle starts it once the worker does", async () => {
+    const f = fixture({
+      "src/main.ts": "export const start = () => null;\n",
+      "src/w.ts": 'import { answer } from "./missing";\nself.postMessage(answer);\n',
+    });
+    const proc = await watchBuild(join(f.app, "src/main.ts"), f.dist, f.errors);
+    try {
+      const failed = f.failure();
+      f.put("src/main.ts", 'export const start = () => new Worker(new URL("./w.ts", import.meta.url));\n');
+      expect(await failed("w.ts")).toBe(true);
+      f.put("src/w.ts", 'self.postMessage("fixed");\n');
+      expect(await until(() => f.changes().some((c) => c.id === f.id("src/main.ts")))).toBe(true);
+      expect(read(f.bundle(/w\.js$/) ?? "")).toContain('"fixed"');
+    } finally {
+      proc.kill();
+      await proc.exited;
+    }
+  }, 90_000);
+
+  test("a restart owed by a pass another module failed is asked for with that module's fix", async () => {
+    const f = fixture({
+      "src/a.ts": 'export const start = () => new Worker(new URL("./w.ts", import.meta.url));\n',
+      "src/helper.ts": 'export const answer = "first";\n',
+      "src/main.ts": 'export { start } from "./a";\nexport { z } from "./z";\n',
+      "src/w.ts": 'import { answer } from "./helper";\nself.postMessage(answer);\n',
+      "src/z.ts": "export const z = 1;\n",
+    });
+    const proc = await watchBuild(join(f.app, "src/main.ts"), f.dist, f.errors);
+    try {
+      const bundle = f.bundle(/w\.js$/)!;
+      f.put("src/z.ts", "export const z = ;\n");
+      f.put("src/helper.ts", 'export const answer = "second";\n');
+      expect(await until(() => read(bundle).includes('"second"'))).toBe(true);
+      f.put("src/z.ts", "export const z = 2;\n");
+      expect(await until(() => f.changes().some((c) => c.id === f.id("src/z.ts")))).toBe(true);
+      expect(f.changes()).toContainEqual({ id: f.id("src/a.ts"), kind: "restart" });
+    } finally {
+      proc.kill();
+      await proc.exited;
+    }
+  }, 90_000);
+
+  test("an npm module whose worker did not bundle is built again, with the worker", async () => {
+    const f = fixture({
+      "package.json": JSON.stringify({ name: "npm-worker-fixture", private: true }),
+      "node_modules/with-worker/package.json": JSON.stringify({
+        name: "with-worker",
+        version: "1.0.0",
+        type: "module",
+        exports: "./index.js",
+      }),
+      "node_modules/with-worker/index.js":
+        'export const start = () => new Worker(new URL("./w.js", import.meta.url));\n',
+      "node_modules/with-worker/w.js": 'import { answer } from "./answer.js";\nself.postMessage(answer);\n',
+      "src/main.ts": "export const start = null;\n",
+    });
+    const proc = await watchBuild(join(f.app, "src/main.ts"), f.dist, f.errors);
+    try {
+      const failed = f.failure();
+      f.put("src/main.ts", 'export { start } from "with-worker";\n');
+      expect(await failed("w.js")).toBe(true);
+      f.put("node_modules/with-worker/answer.js", 'export const answer = "fixed";\n');
+      f.put("src/main.ts", 'export { start } from "with-worker";\nexport const again = 1;\n');
+      expect(await until(() => f.bundle(/w\.js$/) !== undefined)).toBe(true);
+      expect(read(f.bundle(/w\.js$/)!)).toContain('"fixed"');
+    } finally {
+      proc.kill();
+      await proc.exited;
+    }
+  }, 90_000);
 });
 
 describe("module namespaces in a prod bundle", () => {

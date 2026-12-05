@@ -155,7 +155,10 @@ describe("import.meta.glob", () => {
 describe("workers and svg", () => {
   test("new Worker(new URL(…)): the URL becomes the bundle's, the options stay, a literal type picks the kind", () => {
     const seen: { spec: string; module: boolean }[] = [];
-    const url = (w: { spec: string; module: boolean }) => (seen.push(w), JSON.stringify(`/${w.spec}`));
+    const url = (spec: string, module: () => boolean) => (
+      seen.push({ spec, module: module() }),
+      JSON.stringify(`/${spec}`)
+    );
     const r = rewriteWorkerUrls(
       [
         `const a = new Worker(new URL("./a.ts", import.meta.url));`,
@@ -163,16 +166,24 @@ describe("workers and svg", () => {
         `const c = new Worker(new URL('./c.js', import.meta.url), { name: \`c\`, type: 'classic' });`,
         `const d = new Worker(new URL("./d.ts", import.meta.url), { type: "module", name });`,
         `const e = new Worker("/e.js");`,
+        `const f = new Worker(new URL("./f.ts", import.meta.url) /* the worker, */, { type: "module" });`,
+        `const g = new Worker(new URL("./g.ts", import.meta.url), // options`,
+        `  { name: kind === "module" ? "a" : "b", "type": \`module\` } as WorkerOptions,`,
+        `);`,
+        `const h = new Worker(new URL("./h.ts", import.meta.url), { name: 'type: "module"' });`,
       ].join("\n"),
       "src/a.ts",
       url,
     )!;
-    expect(r.count).toBe(4);
+    expect(r.count).toBe(7);
     expect(seen).toEqual([
       { spec: "./a.ts", module: false },
       { spec: "./b.ts", module: true },
       { spec: "./c.js", module: false },
       { spec: "./d.ts", module: true },
+      { spec: "./f.ts", module: true },
+      { spec: "./g.ts", module: true },
+      { spec: "./h.ts", module: false },
     ]);
     expect(r.code).toContain(`new Worker("/./b.ts", { type: "module", name: "b" })`);
     expect(r.code).toContain(`new Worker("/e.js")`);
@@ -181,11 +192,20 @@ describe("workers and svg", () => {
 
   test("options the build cannot read fail with the file and line, as Vite's do", () => {
     const opts = (o: string) => () =>
-      rewriteWorkerUrls(`\nnew Worker(new URL("./w.ts", import.meta.url), ${o});`, "src/a.ts", () => '"/w.js"');
+      rewriteWorkerUrls(`\nnew Worker(new URL("./w.ts", import.meta.url), ${o});`, "src/a.ts", (_spec, module) =>
+        module() ? '"/m.js"' : '"/w.js"',
+      );
     expect(opts("options")).toThrow(/src\/a\.ts:2:/);
     expect(opts("{ ...options }")).toThrow(/src\/a\.ts:2:/);
     expect(opts("{ type: kind }")).toThrow(/src\/a\.ts:2:/);
+    expect(opts('{ type: "classic" === kind ? "module" : "classic" }')).toThrow(/src\/a\.ts:2:/);
+    expect(opts('{ [key]: "module" }')).toThrow(/src\/a\.ts:2:/);
     expect(opts('{ type: "shared" }')).toThrow(/src\/a\.ts:2:/);
+  });
+
+  test("a worker the build leaves to its URL keeps options the build cannot read", () => {
+    const code = `new Worker(new URL("/w.js", import.meta.url), options);`;
+    expect(rewriteWorkerUrls(code, "src/a.ts", () => null)).toBeNull();
   });
 
   test("new SharedWorker(new URL(…)) constructs a class that throws a named error", () => {
@@ -835,6 +855,28 @@ describe("workers", () => {
 
     const failing = await runWorker(bundle("failing.worker.ts", "module-worker").code, "/failing.js");
     expect(failing.errors.map((e) => (e as Error).message)).toEqual(["boom"]);
+  });
+
+  test("a classic worker's top-level this is its global, and a worker imports through the app's aliases", () => {
+    const root = scratch({
+      "sk.config.json": JSON.stringify({ aliases: { "worker-math": "./src/math.ts" } }),
+      "src/main.ts": 'new Worker(new URL("./this.worker.ts", import.meta.url));\n',
+      "src/math.ts": WORKER_APP["src/math.ts"],
+      "src/this.worker.ts":
+        'import { add } from "worker-math";\nthis.onmessage = (e: { data: number[] }) => this.postMessage(add(e.data));\n',
+    });
+    const out = join(root, "out");
+    const proc = Bun.spawnSync(["bun", "prod.ts", join(root, "src/main.ts"), join(out, "app.prod.js")], {
+      cwd: PKG_DIR,
+    });
+    if (proc.exitCode !== 0) throw new Error(proc.stdout.toString() + proc.stderr.toString());
+    const assets = JSON.parse(readFileSync(join(out, "assets.json"), "utf8")) as { key: string; path: string }[];
+    const bundle = assets.find((a) => a.key === key(root, "this.worker.ts", "worker").key)!;
+    const posted: unknown[] = [];
+    const scope = createContext({ onmessage: null, postMessage: (m: unknown) => posted.push(m) });
+    runInContext(readFileSync(bundle.path, "utf8"), scope);
+    (scope.onmessage as (e: { data: number[] }) => void)({ data: [2, 3] });
+    expect(posted).toEqual([5]);
   });
 
   test("?worker is Vite's constructor: new W({ name }) starts a module worker from the bundle's URL", () => {

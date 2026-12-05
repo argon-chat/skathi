@@ -400,6 +400,19 @@ describe("worker and worklet images", () => {
     expect(host.hidden).toBeUndefined();
   });
 
+  test("a handler a worker assigns as a bare global is the one its global holds", () => {
+    const posted: unknown[] = [];
+    const host: Record<string, unknown> = { Object, onmessage: null, onerror: null };
+    host.self = host;
+    host.postMessage = (m: unknown) => posted.push(m);
+    host.__SK_AOT_HOST__ = host;
+    const source = "onmessage = (e) => postMessage(e.data);\nself.onerror = () => 7;\nself.read = () => onerror();\n";
+    runInContext(nativeInput(source, undefined, false, key).code, createContext(host));
+    (host.onmessage as (e: { data: number }) => void)({ data: 42 });
+    expect(posted).toEqual([42]);
+    expect((host.read as () => number)()).toBe(7);
+  });
+
   test("the manifest names each image's container and the bundle it was compiled from", () => {
     const source = moduleWorkerScript("self.onmessage = null;");
     const image = scriptContainerName("worker", key, "windows");
@@ -473,6 +486,25 @@ describe("worker and worklet images", () => {
       expect(native.image.length).toBeGreaterThan(0);
       expect(native.sourceBundleSha256).toBe(createHash("sha256").update(source).digest("hex"));
       expect(native.sourceLineOffset).toBe(nativeInput(source, undefined, false, key).sections[0]!.lineOffset);
+    },
+    60_000,
+  );
+
+  test.skipIf(!existsSync(built))(
+    "a worker's image for a workload without the interpreter reaches it from nothing in its input",
+    async () => {
+      const work = mkdtempSync(join(tmpdir(), "sk-aot-script-"));
+      dirs.push(work);
+      const native = await compileNative({
+        compiler: built,
+        source: "self.onmessage = () => self.postMessage(42);\n",
+        work,
+        script: { file: key, label: "the worker w.ts" },
+        closed: true,
+      });
+      const uses = native.uses!;
+      const reached = [...uses.features.filter((use) => use.feature === "Interpreter"), ...uses.unseen];
+      expect(reached.filter((use) => use.module === 0)).toEqual([]);
     },
     60_000,
   );

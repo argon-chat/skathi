@@ -53,11 +53,11 @@ const worker = new PrimesWorker<number, number>({ name: "primes" });
 
 Either way the build bundles the file, with everything it imports, into one script, and TypeScript is compiled as in the rest of the app. `?worker&url` gives the bundle's URL for `new Worker(url, { type: "module" })`; `?worker&inline` is the same as `?worker`.
 
-- **Module or classic.** `type: "module"`, and every `?worker` import, makes a module worker: top-level `await` works and `import.meta.url` is the worker's own URL. Without `type`, the worker is classic, and it can call `importScripts()`. Write `type` out in the `new Worker()` call: the build reads it there to tell the two apart.
+- **Module or classic.** `type: "module"`, and every `?worker` import, makes a module worker: top-level `await` works and `import.meta.url` is the worker's own URL. Without `type`, the worker is classic, and it can call `importScripts()`. Write `type` out in the `new Worker()` call, as a string in an object literal: the build reads it there to tell the two apart, and stops with the file and line when it cannot.
 - **Types.** Messages are `unknown` until you say what they are. `DedicatedWorkerGlobalScope<Receive, Send>` at the top of a worker file types `self`, and `Worker<Send, Receive>` types the page's side, so `event.data` and `postMessage` are checked on both. `MessagePort`, `MessageChannel` and `BroadcastChannel` take message types the same way. The app's own globals, such as `window` and `document`, still type-check in a worker file; the [table below](#what-a-worker-has) lists what exists at run time.
 - **Development.** Under `sk dev`, editing a worker file, or a file it imports, restarts the app.
 
-A worker also starts from a `blob:` or a `data:` URL, which runs as written, without the build: its text cannot use `import` or `export` statements, and a worker that does fails to load. A URL on the network is refused with a `SecurityError`.
+A worker also starts from a `blob:` or a `data:` URL, which runs as written, without the build. With `type: "module"` its text is strict and can use top-level `await`, but not `import` or `export` statements: a worker that has one fails to load. A URL on the network is refused with a `SecurityError`.
 
 ## Messages
 

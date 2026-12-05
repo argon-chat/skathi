@@ -566,6 +566,7 @@ const SHAPES = {
     outDir: dirname(OUT_FILE),
     minify,
     define: DEFINES,
+    alias: (spec: string) => APP_ALIASES.get(spec),
     pending: new Map<string, { file: string; kind: ScriptKind }>(),
   },
 };

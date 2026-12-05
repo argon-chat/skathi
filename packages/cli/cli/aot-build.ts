@@ -280,6 +280,7 @@ export async function buildScriptImages(options: {
         source,
         work: join(work, "scripts", `${kind}-${key.split("/")[2]}`),
         script: { file: key, label },
+        closed: options.removed.includes("Interpreter"),
       });
       if (native.sourceBundleSha256 !== sha256(bytes))
         throw new AotError(`${label}: the image was compiled from other text than the payload stores under ${key}`);

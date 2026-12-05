@@ -834,6 +834,8 @@ async function buildModule(absPath: string, ids: Set<string>) {
   } finally {
     inlinedNow = null;
     workerInputsNow = null;
+    // A failed build is run again, and queues its scripts again.
+    DEV_SCRIPTS.pending.clear();
   }
   if (!result.success) {
     for (const log of result.logs) console.error(log);
@@ -1145,49 +1147,66 @@ async function syncNpmModules(): Promise<{ added: string[]; regrouped: string[] 
   const previous = new Set(npmBuilt.keys());
   const regrouped: string[] = [];
   const tried = new Set<string>();
-  for (let progress = true; progress;) {
-    progress = false;
-    const wanted = wantedNpm();
-    const byRoot = new Map<string, string[]>();
-    for (const id of wanted) {
-      const root = npmEntries.get(id)?.root;
-      if (root) byRoot.set(root, [...(byRoot.get(root) ?? []), id]);
-    }
-    for (const [root, ids] of byRoot) {
-      const known = npmGroups.get(root) ?? [];
-      // A member that went away leaves the group as it is; a new one rebuilds it.
-      if (ids.length < 2 && !known.length) continue;
-      if (ids.every((id) => known.includes(id) && npmBuilt.has(id))) continue;
-      const members = Array.from(new Set([...known, ...ids])).sort();
-      const key = members.join("\n");
-      if (tried.has(key)) continue;
-      tried.add(key);
-      progress = true;
-      const before = new Set(members.filter((id) => npmBuilt.has(id)));
-      const shapeBefore = new Map(members.map((id) => [id, npmShape.get(id)]));
-      const t0 = Date.now();
-      const { built, changed } = await buildNpmGroup(root, members);
-      for (const id of built) {
-        if (before.has(id) && (changed || shapeBefore.get(id) !== npmShape.get(id))) regrouped.push(id);
+  /** The modules whose builds queued a worker or worklet: built again when those scripts do not get built. */
+  const owners = new Set<string>();
+  const queued = () => new Set(DEV_SCRIPTS.pending.values());
+  const own = (before: Set<unknown>, ids: readonly string[]) => {
+    if ([...DEV_SCRIPTS.pending.values()].some((job) => !before.has(job))) for (const id of ids) owners.add(id);
+  };
+  try {
+    for (let progress = true; progress;) {
+      progress = false;
+      const wanted = wantedNpm();
+      const byRoot = new Map<string, string[]>();
+      for (const id of wanted) {
+        const root = npmEntries.get(id)?.root;
+        if (root) byRoot.set(root, [...(byRoot.get(root) ?? []), id]);
       }
-      if (built.length) say(`${stamp()} npm ${built.join(", ")}: bundled together in ${Date.now() - t0} ms`);
+      for (const [root, ids] of byRoot) {
+        const known = npmGroups.get(root) ?? [];
+        // A member that went away leaves the group as it is; a new one rebuilds it.
+        if (ids.length < 2 && !known.length) continue;
+        if (ids.every((id) => known.includes(id) && npmBuilt.has(id))) continue;
+        const members = Array.from(new Set([...known, ...ids])).sort();
+        const key = members.join("\n");
+        if (tried.has(key)) continue;
+        tried.add(key);
+        progress = true;
+        const before = new Set(members.filter((id) => npmBuilt.has(id)));
+        const shapeBefore = new Map(members.map((id) => [id, npmShape.get(id)]));
+        const t0 = Date.now();
+        const pending = queued();
+        const { built, changed } = await buildNpmGroup(root, members);
+        own(pending, built);
+        for (const id of built) {
+          if (before.has(id) && (changed || shapeBefore.get(id) !== npmShape.get(id))) regrouped.push(id);
+        }
+        if (built.length) say(`${stamp()} npm ${built.join(", ")}: bundled together in ${Date.now() - t0} ms`);
+      }
+      const grouped = (id: string) => {
+        const root = npmEntries.get(id)?.root;
+        return !!root && npmGroups.has(root);
+      };
+      const todo = Array.from(wanted)
+        .filter((id) => !npmBuilt.has(id) && !tried.has(id) && !grouped(id))
+        .sort();
+      for (const id of todo) {
+        tried.add(id);
+        progress = true;
+        const t0 = Date.now();
+        const pending = queued();
+        if (!(await buildNpmModule(id))) continue;
+        own(pending, [id]);
+        say(`${stamp()} npm ${id}: ${((npmBuilt.get(id) ?? 0) / 1024) | 0} KB in ${Date.now() - t0} ms`);
+      }
     }
-    const grouped = (id: string) => {
-      const root = npmEntries.get(id)?.root;
-      return !!root && npmGroups.has(root);
-    };
-    const todo = Array.from(wanted)
-      .filter((id) => !npmBuilt.has(id) && !tried.has(id) && !grouped(id))
-      .sort();
-    for (const id of todo) {
-      tried.add(id);
-      progress = true;
-      const t0 = Date.now();
-      if (!(await buildNpmModule(id))) continue;
-      say(`${stamp()} npm ${id}: ${((npmBuilt.get(id) ?? 0) / 1024) | 0} KB in ${Date.now() - t0} ms`);
-    }
+    await bundleScripts(DEV_SHAPES);
+  } catch (e) {
+    DEV_SCRIPTS.pending.clear();
+    for (const id of owners) npmBuilt.delete(id);
+    for (const id of regrouped) markChanged(id, "restart");
+    throw e;
   }
-  await bundleScripts(DEV_SHAPES);
 
   const wanted = wantedNpm();
   for (const id of Array.from(npmBuilt.keys())) {
@@ -1332,6 +1351,14 @@ function writeChanges(changed: { id: string; kind: Kind }[]) {
   writeAtomic(join(DIST, "changes.json"), JSON.stringify({ rev, vendorRev, changed }) + "\n");
 }
 
+const KIND_ORDER: readonly Kind[] = ["css-only", "rerender", "reload", "restart"];
+/** What was rebuilt since the last revision the host was told of: a pass that fails later publishes none of it. */
+const unpublished = new Map<string, Kind>();
+function markChanged(id: string, kind: Kind) {
+  const before = unpublished.get(id);
+  if (!before || KIND_ORDER.indexOf(kind) > KIND_ORDER.indexOf(before)) unpublished.set(id, kind);
+}
+
 const stamp = () => `[${new Date().toLocaleTimeString()}]`;
 
 async function fullBuild(reason: string) {
@@ -1369,6 +1396,7 @@ async function fullBuild(reason: string) {
   rev++;
   writeManifest(files);
   writeChanges([]);
+  unpublished.clear();
   const npmBytes = Array.from(npmBuilt.values()).reduce((a, b) => a + b, 0);
   say(
     `${stamp()} full build (${reason}): vendor ${(bytes / 1024) | 0} KB + ${files.length} modules` +
@@ -1386,7 +1414,6 @@ async function incrementalBuild() {
   ensureDirs();
   const files = scanSources(APP_SRC_DIR);
   const ids = new Set(files.map(toId));
-  const changed: { id: string; kind: Kind }[] = [];
   let structural = false;
 
   for (const abs of files) {
@@ -1396,16 +1423,19 @@ async function incrementalBuild() {
     const kind = workerInputsMoved(abs)
       ? "restart"
       : (classify(prevBlocks.get(abs), next) ?? (inlinedMoved(abs) ? "reload" : null));
-    prevBlocks.set(abs, next);
-    if (!kind) continue;
+    if (!kind) {
+      prevBlocks.set(abs, next);
+      continue;
+    }
     if (isNew) structural = true;
     try {
       await buildModule(abs, ids);
     } catch (e) {
       fail(`${stamp()} ${String(e)}`);
-      return; // leave dist untouched; the app keeps running the last good build
+      return; // nothing is published; the app keeps running the last good build
     }
-    changed.push({ id: toId(abs), kind });
+    prevBlocks.set(abs, next);
+    markChanged(toId(abs), kind);
   }
 
   const alive = new Set(files);
@@ -1416,6 +1446,7 @@ async function incrementalBuild() {
     moduleBare.delete(toId(abs));
     moduleInlined.delete(abs);
     moduleWorkerInputs.delete(abs);
+    unpublished.delete(toId(abs));
     try {
       rmSync(join(MODULES_DIR, encId(toId(abs))));
     } catch {}
@@ -1423,18 +1454,20 @@ async function incrementalBuild() {
   }
 
   const npm = await syncNpmModules();
-  for (const id of npm.added) changed.push({ id, kind: "reload" });
-  for (const id of npm.regrouped) changed.push({ id, kind: "restart" });
+  for (const id of npm.added) markChanged(id, "reload");
+  for (const id of npm.regrouped) markChanged(id, "restart");
   if (npm.added.length || npm.regrouped.length) structural = true;
 
   // Always re-run Tailwind: any content file can add a utility, and a stylesheet that went
   // through Tailwind is re-emitted on the same signal.
-  for (const id of await syncCssModules()) changed.push({ id, kind: "css-only" });
+  for (const id of await syncCssModules()) markChanged(id, "css-only");
 
-  if (!changed.length && !structural) return;
+  if (!unpublished.size && !structural) return;
+  const changed = Array.from(unpublished, ([id, kind]) => ({ id, kind }));
   rev++;
   writeManifest(files);
   writeChanges(changed);
+  unpublished.clear();
   say(
     `${stamp()} ${C.green(`rev ${rev}`)}: ` +
       (changed.map((c) => `${c.kind} ${c.id}`).join(", ") || "module set changed"),

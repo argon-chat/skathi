@@ -1,4 +1,4 @@
-import { appModuleError } from "../esm";
+import { appModuleError, normalizeModuleThis } from "../esm";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -236,7 +236,10 @@ function nativeModules(
         define: kind === "worklet" ? (define ?? {}) : { ...define, "import.meta.url": "self.location.href" },
         configFile: false,
         root: options.appRoot,
-        plugins: [...(guard ? [signingSources(options.appRoot, guard)] : []), scriptPlugin(module ? file : null)],
+        plugins: [
+          ...(guard ? [signingSources(options.appRoot, guard)] : []),
+          scriptPlugin(module ? file : null, kind === "worker" ? file : null),
+        ],
         logLevel: "silent",
         build: {
           write: false,
@@ -324,16 +327,19 @@ function nativeModules(
     // Vite's own asset URL would emit the script's source as written, not a script its scope can run.
     if (out.includes("Worker")) {
       out =
-        rewriteWorkerUrls(out, name, ({ spec, module }) => {
+        rewriteWorkerUrls(out, name, (spec, module) => {
           const abs = resolve(from, spec);
-          return existsSync(abs) ? JSON.stringify(scriptUrl(abs, module ? "module-worker" : "worker")) : null;
+          return existsSync(abs) ? JSON.stringify(scriptUrl(abs, module() ? "module-worker" : "worker")) : null;
         })?.code ?? out;
     }
     out = rewriteWorkletUrls(out, (spec) => JSON.stringify(scriptUrl(resolve(from, spec), "worklet")))?.code ?? out;
     return out === code ? null : out;
   };
-  /** The plugin of a script's own build: its nested workers, and a module worker's entry, which exports nothing. */
-  const scriptPlugin = (entry: string | null): Plugin => ({
+  /**
+   * The plugin of a script's own build: its nested workers, a module worker's entry, which exports nothing,
+   * and a classic worker's, whose top-level `this` is the worker's global.
+   */
+  const scriptPlugin = (entry: string | null, classic: string | null): Plugin => ({
     name: "skathi:scripts",
     enforce: "pre",
     async resolveId(id, importer) {
@@ -344,7 +350,12 @@ function nativeModules(
       if (entry && id === SCRIPT_ENTRY) return `import ${JSON.stringify(normalizePath(entry))};\n`;
       return stubs.get(id) ?? null;
     },
-    transform: transformScripts,
+    transform(code, id) {
+      const file = id.split("?", 1)[0]!;
+      const own = classic && resolve(file) === resolve(classic) ? normalizeModuleThis(code, file, "globalThis") : null;
+      const out = transformScripts(own ?? code, id);
+      return out ?? own;
+    },
   });
   return {
     name: "skathi:modules",

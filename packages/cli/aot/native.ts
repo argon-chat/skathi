@@ -92,7 +92,8 @@ export interface CompileOptions {
   closed?: boolean;
   /** Holds the transformed input, the IR and the image; one per image. */
   work: string;
-  /** A worker's or worklet module's bundle instead of the app's: its section name and what to call it in errors. */
+  /** A worker's or worklet module's bundle instead of the app's: its section name and what to call it in errors.
+   * Its scope has no preludes, so a closed one needs none. */
   script?: { file: string; label: string } | undefined;
 }
 
@@ -113,7 +114,7 @@ export async function compileNative(options: CompileOptions): Promise<NativeImag
   const strict = options.closed ? await import("./closed") : null;
   let openUses: Uses | null = null;
   if (strict) {
-    if (!options.preludes) throw new AotError("the strict workload requires a host with in-image preludes");
+    if (!options.preludes && !script) throw new AotError("the strict workload requires a host with in-image preludes");
     const audit = await run([compiler, "ir", input, openIr, "--include-builtins"], work);
     if (audit.code !== 0 || !(openUses = readUses(`${openIr}.uses.json`)))
       throw new AotError(

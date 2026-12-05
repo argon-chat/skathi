@@ -601,7 +601,8 @@ test("workers are built into scripts, module workers with module semantics, nest
       new Imported({ name: "i" });
       globalThis.importedUrl = importedUrl;`,
     "src/math.ts": "export const add = (values: number[]): number => values.reduce((a, b) => a + b, 0);\n",
-    "src/classic.worker.ts": 'import { add } from "./math";\nself.onmessage = (e) => self.postMessage(add(e.data));\n',
+    "src/classic.worker.ts":
+      'import { add } from "./math";\nconst scope = this;\nself.onmessage = (e) => self.postMessage(scope && add(e.data));\n',
     "src/module.worker.ts":
       'import { add } from "./math";\nconst offset = await Promise.resolve(10);\n' +
       'const inner = new Worker(new URL("./inner.worker.ts", import.meta.url));\nexport const unused = 1;\n' +

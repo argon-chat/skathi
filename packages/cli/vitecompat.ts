@@ -5,6 +5,7 @@
 // into one classic script), ?sharedworker (a constructor throwing a named NotSupportedError), .wasm (a stub
 // with an advisory), .toml (`TOML.parse` of the text). Unsupported shapes fail by name.
 
+import ts from "typescript";
 import { normalizeModuleThis, preserveDevHot } from "./esm";
 import { createHash } from "crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "fs";
@@ -658,43 +659,60 @@ export function workerDefines(define: Record<string, string> | undefined): Recor
 const WORKER_URL =
   /\bnew\s+Worker\s*\(\s*(new\s+URL\s*\(\s*(['"`])([^'"`$\n]+\.[cm]?[jt]sx?)\2\s*,\s*import\.meta\.url\s*\)(?:\s*\.\s*(?:href|toString\s*\(\s*\)))?)/g;
 
-/** Whether the options argument of `new Worker(…)` asks for a module worker. */
+/** Whether the arguments of `new Worker(…)` after its URL ask for a module worker. */
 function workerOptionsModule(text: string, where: string): boolean {
-  const options = text.trim().replace(/,$/, "").trim();
-  if (!options) return false;
   const unclear = () =>
     new Error(
       `${where}: the options of new Worker(…) are not an object literal with "type" written out, so the build ` +
         `cannot tell a module worker from a classic one — write { type: "module", … } in the call ` +
         `(or leave "type" out for a classic worker)`,
     );
-  let type: Lit | undefined;
-  try {
-    const p = new LitParser(options);
-    const value = p.value();
-    p.ws();
-    if (p.i < p.s.length || !value || typeof value !== "object" || Array.isArray(value)) throw unclear();
-    type = value.type;
-  } catch {
-    if (!options.startsWith("{") || options.includes("...")) throw unclear();
-    const named = /(?:^|[{,\s])(?:type|"type"|'type')\s*:\s*(['"`])(\w+)\1/.exec(options);
-    if (named) type = named[2];
-    else if (/\btype\b/.test(options)) throw unclear();
+  const file = ts.createSourceFile("options.ts", `[${text}\n]`, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
+  const statement = file.statements[0];
+  if (file.statements.length !== 1 || !statement || !ts.isExpressionStatement(statement)) throw unclear();
+  if (!ts.isArrayLiteralExpression(statement.expression)) throw unclear();
+  let options: ts.Expression | undefined = statement.expression.elements[0];
+  if (!options) return false;
+  while (ts.isParenthesizedExpression(options) || ts.isAsExpression(options) || ts.isSatisfiesExpression(options))
+    options = options.expression;
+  if (!ts.isObjectLiteralExpression(options)) throw unclear();
+  let type: string | undefined;
+  for (const property of options.properties) {
+    const name = property.name;
+    if (!name || ts.isComputedPropertyName(name)) throw unclear();
+    if (name.text !== "type") continue;
+    if (!ts.isPropertyAssignment(property) || !ts.isStringLiteralLike(property.initializer)) throw unclear();
+    type = property.initializer.text;
   }
   if (type === undefined || type === "classic") return false;
   if (type === "module") return true;
   throw new Error(`${where}: new Worker(…): "type" must be "module" or "classic"`);
 }
 
+/** The offset after the whitespace and comments at `i`. */
+function skipTrivia(s: string, i: number): number {
+  for (;;) {
+    while (i < s.length && /\s/.test(s[i]!)) i++;
+    if (s.startsWith("//", i)) {
+      const nl = s.indexOf("\n", i);
+      i = nl < 0 ? s.length : nl + 1;
+    } else if (s.startsWith("/*", i)) {
+      const end = s.indexOf("*/", i + 2);
+      i = end < 0 ? s.length : end + 2;
+    } else return i;
+  }
+}
+
 /**
  * `new Worker(new URL("./w.ts", import.meta.url), options)`: the URL argument, with a trailing `.href`,
  * becomes `expr(…)`, an expression for the URL of the worker's bundle (null leaves it as written). The
- * options stay as written; a literal `type: "module"` makes it a module worker.
+ * options stay as written; a literal `type: "module"` makes it a module worker. `module()` reads them,
+ * and throws when they do not say: only a worker that gets a bundle needs to ask.
  */
 export function rewriteWorkerUrls(
   code: string,
   file: string,
-  expr: (worker: { spec: string; module: boolean }) => string | null,
+  expr: (spec: string, module: () => boolean) => string | null,
 ): { code: string; count: number } | null {
   if (!/\bnew\s+Worker\s*\(\s*new\s+URL\s*\(/.test(code)) return null;
   let out = "";
@@ -706,10 +724,9 @@ export function rewriteWorkerUrls(
     const urlEnd = start + m[0].length;
     const close = closingParen(code, code.indexOf("(", start));
     const after = close < 0 ? "" : code.slice(urlEnd, close - 1);
-    const comma = /^\s*,/.exec(after);
+    const comma = skipTrivia(after, 0);
     const where = `${file}:${code.slice(0, start).split("\n").length}`;
-    const module = comma ? workerOptionsModule(after.slice(comma[0].length), where) : false;
-    const replacement = expr({ spec: m[3]!, module });
+    const replacement = expr(m[3]!, () => after[comma] === "," && workerOptionsModule(after.slice(comma + 1), where));
     if (replacement === null) continue;
     out += code.slice(last, urlAt) + replacement;
     last = urlEnd;
@@ -744,6 +761,8 @@ export interface ScriptOptions {
   outDir: string;
   minify: boolean;
   define?: Record<string, string> | undefined;
+  /** The file the app's build maps a bare module name to, for every importer; a script's bundle resolves it the same way. */
+  alias?: ((spec: string) => string | undefined) | undefined;
   /** By asset key: the scripts a build imported and `bundleScripts` has yet to build. */
   pending: Map<string, { file: string; kind: ScriptKind }>;
 }
@@ -789,8 +808,10 @@ async function bundleScript(
       throw new Error(`a ${label} cannot import a component`);
     },
     inlined: (abs) => loaded?.(abs, kind),
+    classicScript: kind === "worker" ? file : undefined,
   };
   const module = kind === "module-worker";
+  const alias = o.scripts.alias;
   const result = await Bun.build({
     entrypoints: [module ? SCRIPT_ENTRY : file],
     format: module ? "esm" : "iife",
@@ -810,6 +831,12 @@ async function bundleScript(
             contents: `import ${J(posix(file))};\n`,
             loader: "js",
           }));
+          if (alias) {
+            build.onResolve({ filter: /^[^./]/ }, (args: Bun.OnResolveArgs) => {
+              const path = alias(args.path);
+              return path === undefined ? undefined : { path };
+            });
+          }
           build.onLoad({ filter: /.*/ }, (args: Bun.OnLoadArgs) => {
             inputs.add(resolve(args.path));
             loaded?.(args.path, kind);
@@ -923,6 +950,8 @@ export interface ShapesOptions {
   dev?: boolean | undefined;
   /** Called with each file a `?query` import builds into its importer, so a watcher can rebuild the importer. */
   inlined?: ((absPath: string) => void) | undefined;
+  /** The entry of a classic worker's bundle: its top-level `this` is the worker's global, not a module's `undefined`. */
+  classicScript?: string | undefined;
 }
 
 /**
@@ -958,9 +987,12 @@ export function loaderOf(path: string): "ts" | "tsx" | "js" | "jsx" {
 export function transformSource(
   code: string,
   file: string,
-  o: Pick<ShapesOptions, "docRoot" | "wsRoot" | "notes" | "dev"> & { assets?: Map<string, string> | undefined },
+  o: Pick<ShapesOptions, "docRoot" | "wsRoot" | "notes" | "dev" | "classicScript"> & {
+    assets?: Map<string, string> | undefined;
+  },
 ): string | null {
-  const esm = normalizeModuleThis(code, file);
+  const classic = o.classicScript !== undefined && resolve(file) === resolve(o.classicScript);
+  const esm = normalizeModuleThis(code, file, classic ? "globalThis" : undefined);
   let changed = esm !== null;
   if (esm !== null) code = esm;
   const hot = o.dev ? preserveDevHot(code, file) : null;
@@ -983,11 +1015,11 @@ export function transformSource(
     add("new SharedWorker(new URL(…)) stubbed (SharedWorker is not available)", s.count);
   }
   const imports: string[] = [];
-  const w = rewriteWorkerUrls(code, posix(relative(o.wsRoot, file)), ({ spec, module }) => {
+  const w = rewriteWorkerUrls(code, posix(relative(o.wsRoot, file)), (spec, module) => {
     const abs = resolve(dirname(file), spec);
     if (!existsSync(abs) || !statSync(abs).isFile()) return null;
     const name = `__sk_worker_${imports.length}`;
-    imports.push(`import ${name} from ${J(`${posix(abs)}?sk-worker=${module ? "module" : "classic"}`)};`);
+    imports.push(`import ${name} from ${J(`${posix(abs)}?sk-worker=${module() ? "module" : "classic"}`)};`);
     return name;
   });
   if (w) {

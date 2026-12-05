@@ -85,9 +85,14 @@ function openHostGlobals(names: readonly string[]): string {
   return `if (__SK_AOT_HOST__ === undefined) {\n${opened.map((name) => `globalThis.${name} = undefined;`).join("\n")}\n}\n`;
 }
 
-function hostScope(names: readonly string[], classic = false): [string, string] {
+/** A worker assigns its handlers as bare globals (`onmessage = …`), so its image reads and writes them on the
+ * global itself instead of a binding captured before the script ran. */
+const eventHandler = (name: string) => /^on[a-z]+$/.test(name);
+
+function hostScope(names: readonly string[], classic = false, liveHandlers = false): [string, string] {
   const start = classic ? "(function(__sk_host) {" : "{\nconst __sk_host = __SK_AOT_HOST__;";
-  const prefix = `// ${TRANSFORM}: stable host API references are opaque inputs.\n${openHostGlobals(names)}${start}\nconst globalThis = __sk_host;\nconst {${names.join(",")}} = __sk_host;\n{\n`;
+  const bound = liveHandlers ? names.filter((name) => !eventHandler(name)) : names;
+  const prefix = `// ${TRANSFORM}: stable host API references are opaque inputs.\n${openHostGlobals(names)}${start}\nconst globalThis = __sk_host;\nconst {${bound.join(",")}} = __sk_host;\n{\n`;
   return [prefix, classic ? "\n}\n})(__SK_AOT_HOST__);\n" : "\n}\n}\n"];
 }
 
@@ -170,6 +175,7 @@ export function nativeInput(source: string, preludes?: PreludeScripts, closed = 
     const [prefix, suffix] = hostScope(
       names.filter((name) => !own.has(name)),
       classic,
+      file !== APP_FILE,
     );
     byteOffset += Buffer.byteLength(prefix);
     code += prefix;
