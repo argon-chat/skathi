@@ -99,7 +99,7 @@ self.onmessage = (event) => {
 
 A port holds its messages until `start()` is called or `onmessage` is set. `close()` disentangles it from its peer.
 
-A [`BroadcastChannel`](/web-platform/broadcast-channel/) reaches the app's workers too: every open channel of the same name, on the page and in workers, gets the message. A worker from a `data:` URL has an opaque origin, so it does not hear the app's channels.
+A [`BroadcastChannel`](/web-platform/broadcast-channel/) reaches the app's workers too: every open channel of the same name, on the page and in workers, gets the message. A worker from a `data:` URL has an opaque origin, so it does not hear the app's channels and cannot read the app's `blob:` URLs.
 
 ## What a worker has
 
