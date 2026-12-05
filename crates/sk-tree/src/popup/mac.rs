@@ -215,6 +215,22 @@ fn wait_for_drawable(
             });
             // In the same turn, so AppKit shows the swap in one frame.
             super::warm::left(&[owner], cx);
+            // The frame waited for went out with a Core Animation transaction, and on an app
+            // drawing nothing else that frame can miss the screen: the panel showed its material
+            // and no menu, and nothing repaints a static menu. One ordinary frame after the reveal
+            // puts the menu there either way.
+            window.on_next_frame(move |window, _| {
+                let handle = Window::window_handle(window);
+                let current = super::HOSTS.with_borrow(|hosts| {
+                    hosts
+                        .iter()
+                        .find(|h| h.handle == handle)
+                        .map(|h| h.generation)
+                });
+                if super::redraw_after_reveal(current, generation) {
+                    window.refresh();
+                }
+            });
         } else {
             window.refresh();
             wait_for_drawable(window, generation, target, size, ready);
