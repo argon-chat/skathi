@@ -155,7 +155,7 @@ A worker's loop is its own, and it is not throttled when the window is hidden or
 
 ## In an AOT build
 
-With [`--aot`](/guides/aot/), each worker the build bundles is compiled into an image of its own, shipped in a file of its own beside the app's image (`worker.<hash>.image.dll`), and runs from it on its thread.
+With [`--aot`](/guides/aot/), each worker the build bundles is compiled into an image of its own, shipped in a file of its own beside the app's image, and runs from it on its thread. The file is named after the worker's: `primes.worker.ts` gives `primes.worker.image.dll`. Two workers whose files have the same name, in different folders, stop the build until one is renamed.
 
 A process that runs an image has no JIT, so a worker that is not in an image runs in the interpreter. That is the case for:
 

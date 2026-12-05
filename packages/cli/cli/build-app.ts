@@ -12,7 +12,7 @@
 // copy of the host ELF (elf.ts). `PACKAGERS` holds the three. With `--aot` (Windows x64), aot-build.ts compiles
 // the app's native image: its manifest goes in the payload, the image into `app.image.dll` beside the payload (a copy
 // of the workload's empty skimage.dll, image-sections.ts), and each worker's and worklet module's image into a
-// container of its own (`worker.<hash>.image.dll`, `worklet.<hash>.image.dll`, listed in sk/scripts.native.json); a
+// container of its own (`<name>.worker.image.dll`, `<name>.worklet.image.dll`, listed in sk/scripts.native.json); a
 // workload whose inspector is a container of its own puts `inspector.image.dll` there too. The app's shaders/*.slang go in as `sk/effects/*` (effects.ts), every
 // renderer's target whatever the OS. A host that links only the root ICU locale gets the rest as `icu.skpk`
 // beside the payload, unless sk.config.json says "intl": "invariant". `sk publish` with "publishSingleFile"

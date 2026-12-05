@@ -68,7 +68,7 @@ Without AOT, the exe carries the production bundle, `app.prod.js`, and JavaScrip
 
    The image ships uncompressed in page-aligned sections. On Windows, the container is a DLL beside the exe. With [`"publishSingleFile": true`](#one-file-publishsinglefile) the sections go into the exe. On macOS, the container is a Mach-O dylib in `Contents/Frameworks`. The payload holds the image manifest and `app.prod.js`. The host checks the image against the bundle and uses the bundle on reload.
 
-   On Windows, each [worker](/guides/workers/) and each [audio worklet](/guides/audio-worklets/) module the build bundles is compiled the same way, into an image of its own in a DLL of its own beside the app's: `worker.<hash>.image.dll` and `worklet.<hash>.image.dll`.
+   On Windows, each [worker](/guides/workers/) and each [audio worklet](/guides/audio-worklets/) module the build bundles is compiled the same way, into an image of its own in a DLL of its own beside the app's, named after its file: `primes.worker.image.dll`, `gain.worklet.image.dll`.
 
 <p class="pipeline-phase" data-tone="run">On every machine that runs the app, at each start</p>
 
@@ -156,8 +156,8 @@ On Windows, `sk publish --aot` writes the exe and its companion files.
 | File                  | What it is                                                                                             |
 | --------------------- | ------------------------------------------------------------------------------------------------------ |
 | `app.image.dll`       | The native image, uncompressed, in a DLL with no entry point and no imports. The exe loads it at start |
-| `worker.*.image.dll`  | One for each worker the build bundled                                                                  |
-| `worklet.*.image.dll` | One for each audio worklet module the build bundled                                                    |
+| `*.worker.image.dll`  | One for each worker the build bundled                                                                  |
+| `*.worklet.image.dll` | One for each audio worklet module the build bundled                                                    |
 | `inspector.image.dll` | The devtools inspector's image, when `"publishDevtools": true` and the workload has one                |
 | `icu.skpk`            | The ICU data, as without AOT                                                                           |
 | `*.skpk`              | The asset packs set in `"packs"`, as without AOT                                                       |

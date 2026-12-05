@@ -34,16 +34,21 @@ export function containerName(kind: "app" | "inspector", platform: Platform): st
   return `${kind}.image.${libraryExtension(platform)}`;
 }
 
-/** The container of a worker's or worklet module's image: named by the hash directory of the bundle's asset key. */
+/**
+ * The container of a worker's or worklet module's image, named after its file: `primes.worker.ts` and
+ * `primes.ts` both give `primes.worker.image.dll`.
+ */
 export function scriptContainerName(kind: "worker" | "worklet", key: string, platform: Platform): string {
-  const hash = key.split("/")[2];
-  if (!key.startsWith("_vn/fs/") || !hash || !/^[0-9a-f]{8}$/.test(hash))
+  const [, , hash, file, ...rest] = key.split("/");
+  if (!key.startsWith("_vn/fs/") || !hash || !file?.endsWith(".js") || rest.length)
     throw new Error(`${key} is not the asset key of a bundled worker or worklet module`);
-  return `${kind}.${hash}.image.${libraryExtension(platform)}`;
+  const stem = file.slice(0, -".js".length);
+  const name = stem.toLowerCase().endsWith(`.${kind}`) ? stem.slice(0, -kind.length - 1) : stem;
+  return `${name}.${kind}.image.${libraryExtension(platform)}`;
 }
 
 /** A script container any build may have left beside the app. */
-export const SCRIPT_CONTAINER = /^(?:worker|worklet)\.[0-9a-f]{8}\.image\.(?:dll|dylib|so)$/;
+export const SCRIPT_CONTAINER = /^.+\.(?:worker|worklet)\.image\.(?:dll|dylib|so)$/;
 
 export interface ImageLayout {
   size: number;

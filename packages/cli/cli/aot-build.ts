@@ -261,9 +261,12 @@ export async function buildScriptImages(options: {
   const names = new Map<string, string>();
   for (const script of scripts) {
     const file = scriptContainerName(script.kind, script.key, options.platform);
-    const other = names.get(file);
-    if (other) throw new AotError(`${other} and ${script.key} would share the image container ${file}`);
-    names.set(file, script.key);
+    const other = names.get(file.toLowerCase());
+    if (other)
+      throw new AotError(
+        `${other} and ${script.name} would both be compiled into ${file}: an image is named after its file. Rename one of them.`,
+      );
+    names.set(file.toLowerCase(), script.name);
   }
   let next = 0;
   const compileNext = async (): Promise<void> => {

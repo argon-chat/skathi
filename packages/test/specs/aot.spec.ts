@@ -247,7 +247,7 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
       for (const until = Date.now() + 20_000; !raw && Date.now() < until; await Bun.sleep(50))
         raw = String(await app.eval("globalThis.__awl"));
       bunExpect(JSON.parse(raw)).toEqual({ answers: ["tone:ping", "echo:pong"], heard: true });
-      bunExpect(lines(app, /\.js runs from its image in worklet\.[0-9a-f]{8}\.image\.dll/)).toHaveLength(1);
+      bunExpect(lines(app, /\.js runs from its image in \S+\.worklet\.image\.dll/)).toHaveLength(1);
       await app.close();
     },
     BUILD_T,
@@ -289,7 +289,7 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
         ["module", 106],
         ["imported", 12],
       ]);
-      bunExpect(lines(app, /\.js runs from its image in worker\.[0-9a-f]{8}\.image\.dll/)).toHaveLength(3);
+      bunExpect(lines(app, /\.js runs from its image in \S+\.worker\.image\.dll/)).toHaveLength(3);
       bunExpect(lines(app, /runs from its source/)).toEqual([]);
       await app.close();
     },

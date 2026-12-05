@@ -406,7 +406,10 @@ describe("worker and worklet images", () => {
     const manifest = scriptsManifest(pinnedCompilerInfo(pin), [
       { kind: "worker", script: key, image, native: fake(source) },
     ]);
-    expect(image).toBe("worker.0123abcd.image.dll");
+    expect(image).toBe("w.worker.image.dll");
+    expect(scriptContainerName("worker", "_vn/fs/0123abcd/primes.worker.js", "windows")).toBe(
+      "primes.worker.image.dll",
+    );
     expect(manifest).toEqual({
       schema: "skathi.native-aot.scripts",
       version: 1,

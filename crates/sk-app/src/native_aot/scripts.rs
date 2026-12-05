@@ -234,7 +234,7 @@ mod tests {
         Json::obj(vec![
             ("kind", Json::s("worker")),
             ("script", Json::s("_vn/fs/0a1b2c3d/echo.js")),
-            ("image", Json::s("worker.0a1b2c3d.image.dll")),
+            ("image", Json::s("primes.worker.image.dll")),
             ("imageSha256", Json::s(aot::digest_hex(b"image"))),
             ("imageBytes", Json::n(5.0)),
             ("entry", Json::n(1.0)),
