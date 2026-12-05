@@ -6,8 +6,8 @@
 //   "colorPicker": "system"      <input type=color> opens the OS dialog instead of the in-window picker
 //   "input": { "wheelScrollScale": 2 }  a wheel notch scrolls the app twice as far (WheelEvent unchanged)
 //   "effects": { "prewarm": true }  the app's --shading effects are built before the frame that first draws them
-//   "effects": { "cache": false }   their compiled form is not kept between launches (default: kept)
 //                                (a list of names builds only those; default false: built in that frame)
+//   "effects": { "cache": false }   their compiled form is not kept between launches (default: kept)
 //   "id", "singleInstance", "raiseOnSecondInstance", "protocols"  launch identity and URL schemes
 //   "assets", "publicDir"        what is packaged (relative to the app root); Vite's public/, keyed relative to it
 //   "packs": [{ "name": "fonts", "match": ["**/*.woff2"] }, { "name": "assets" }]
