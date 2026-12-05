@@ -188,7 +188,6 @@ async function runJsign(path: string, key: JsignKey, timestampUrl: string) {
       timestampUrl,
       "--tsmode",
       "RFC3161",
-      "--replace",
       file,
     ];
     const child = Bun.spawn([jsign, ...args], {

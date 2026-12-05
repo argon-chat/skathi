@@ -55,7 +55,7 @@ const expected = [
   ...(pfx ? ["--storetype", "PKCS12", "--keystore", store, "--alias", wrapped ? "signer" : "release", "--storepass", "env:SK_JSIGN_STORE_PASSWORD"] :
     ["--storetype", "AZUREKEYVAULT", "--keystore", "https://example.vault.azure.net", "--alias", "certificate", "--certfile", "signing-certificate.cer", "--storepass", "env:SK_JSIGN_ACCESS_TOKEN"]),
   "--alg", "SHA-256",
-  "--tsaurl", "https://tsa.example", "--tsmode", "RFC3161", "--replace", "artifact.exe"
+  "--tsaurl", "https://tsa.example", "--tsmode", "RFC3161", "artifact.exe"
 ];
 if (JSON.stringify(args) !== JSON.stringify(expected) || (pfx ? !fs.existsSync(store) || require("node:path").dirname(store) === process.cwd() || !!process.env.RELEASE_PASSWORD :
     process.env.SK_JSIGN_ACCESS_TOKEN !== "test-token" || fs.readFileSync("signing-certificate.cer", "utf8") !== "selected Azure DER")

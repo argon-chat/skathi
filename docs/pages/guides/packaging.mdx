@@ -115,6 +115,8 @@ The value is written as Windows prints it: attributes joined by a comma and one 
 
 `sk build` and `sk publish` sign Windows executables and DLLs after writing their resources. `sk package` packs the signed binaries, then signs the finished MSIX. Use `sk sign` to sign existing files in place. All three providers use SHA-256 and an RFC 3161 timestamp. To change the default DigiCert timestamp service, set `--timestamp-url`, `windows.sign.timestampUrl` or `SIGN_TR`, in descending order of precedence. Pass `--no-sign` to skip configured signing for one build or package.
 
+A file that already carries a signature, such as a vendor's library among the app's `$APP` libraries, keeps it: yours is added beside it as a second signature. So `sk sign` run twice on one file leaves two of yours.
+
 Windows uses the system Authenticode APIs. To sign Windows files with Azure or a PFX on macOS or Linux, install Jsign on `PATH`. On a Mac, `brew install jsign` installs it. For a native macOS app, use the Developer ID identity in `macos.sign`. [Jsign installation](https://ebourg.github.io/jsign/)
 
 #### PFX file
