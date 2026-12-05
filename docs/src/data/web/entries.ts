@@ -1069,7 +1069,7 @@ const graphics = section("Graphics and media", [
   api("webgpu", "WebGPU", PART, "Renders and computes on the GPU.", {
     notes: [
       "The runtime includes the official `@webgpu/types` declarations. Read `adapter.features` to discover this GPU's capabilities and pass the features your shader needs in `requiredFeatures`.",
-      "Windows (DirectX 12), macOS (Metal) and Linux (Vulkan) can report `depth-clip-control`, `depth32float-stencil8`, `texture-compression-bc`, `texture-compression-bc-sliced-3d`, `timestamp-query`, `indirect-first-instance`, `shader-f16`, `rg11b10ufloat-renderable`, `bgra8unorm-storage`, `float32-filterable`, `float32-blendable`, `dual-source-blending`, `primitive-index` and `subgroups`. Availability depends on the GPU and driver.",
+      "Windows (DirectX 12), macOS (Metal) and Linux (Vulkan) can report `depth-clip-control`, `depth32float-stencil8`, `texture-compression-bc`, `texture-compression-bc-sliced-3d`, `timestamp-query`, `indirect-first-instance`, `shader-f16`, `rg11b10ufloat-renderable`, `bgra8unorm-storage`, `float32-filterable`, `float32-blendable`, `dual-source-blending`, `primitive-index`, `subgroups` and `texture-component-swizzle`. Availability depends on the GPU and driver.",
       "Metal and Vulkan can additionally report `texture-compression-etc2`, `texture-compression-astc`, `texture-compression-astc-sliced-3d` and `clip-distances`. Either sliced-3D feature also enables its base compression feature.",
     ],
     values: [
@@ -1161,13 +1161,19 @@ const graphics = section("Graphics and media", [
         value: "navigator.gpu.wgslLanguageFeatures",
         status: OK,
         since: "0.5.0",
-        note: "The WGSL language extensions the shader compiler implements: `readonly_and_readwrite_storage_textures`, `packed_4x8_integer_dot_product` and `pointer_composite_access`.",
+        note: "The WGSL language extensions the shader compiler implements: `readonly_and_readwrite_storage_textures`, `packed_4x8_integer_dot_product`, `pointer_composite_access`, `immediate_address_space` and `texture_and_sampler_let`.",
       },
       {
         value: "textureBindingViewDimension",
         status: OK,
         since: "0.5.0",
-        note: "`undefined`: every device is a `core-features-and-limits` device.",
+        note: "`createTexture()` accepts it. A texture reads `undefined` on a `core-features-and-limits` device, which Windows, macOS and Linux provide on GPUs that meet WebGPU's defaults.",
+      },
+      {
+        value: "texture-component-swizzle",
+        status: OK,
+        since: "0.12.0",
+        note: "An optional feature: request it in `requiredFeatures`, then pass `swizzle` (four of `r`, `g`, `b`, `a`, `0`, `1`) to `createView()`. A swizzled view cannot be a storage binding or a render attachment.",
       },
       {
         value: "GPUTextureUsage.TRANSIENT_ATTACHMENT",
@@ -1178,11 +1184,11 @@ const graphics = section("Graphics and media", [
         value: "maxBindGroupsPlusVertexBuffers",
         status: OK,
         since: "0.5.0",
-        note: "With `maxImmediateSize` and the per-stage `maxStorageBuffersInVertexStage`, `maxStorageBuffersInFragmentStage`, `maxStorageTexturesInVertexStage` and `maxStorageTexturesInFragmentStage`, which equal the per-shader-stage limits.",
+        note: "With `maxImmediateSize` and the per-stage `maxStorageBuffersInVertexStage`, `maxStorageBuffersInFragmentStage`, `maxStorageTexturesInVertexStage` and `maxStorageTexturesInFragmentStage`. A device raises the per-shader-stage limits to the largest requested per-stage value, and the per-stage limits to match.",
       },
     ],
     limitations: [
-      "On Vulkan, use `copyExternalImageToTexture` with a regular sampled texture. The Vulkan backend in wgpu 30 rejects external texture imports with `NotSupportedError`.",
+      "On Vulkan, use `copyExternalImageToTexture` with a regular sampled texture. The Vulkan backend in wgpu 31 rejects external texture imports with `NotSupportedError`.",
       "Video imports and external copies support sRGB. The system player supplies no CORS metadata for remote HTTP media, so reading those video frames raises `SecurityError`. Local assets, data URLs and local media streams can supply frames.",
     ],
     related: ["offscreen-canvas", "webgl", "webgl-2"],
