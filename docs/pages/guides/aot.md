@@ -334,7 +334,7 @@ So an image runs such a loop at the speed of the JIT's top tier, from the first 
 
 One more result has no explanation yet and no warning: in a small interpreter loop, declaring the countdown as `let left = n | 0` instead of `let left = n` made the image 2.3 times slower (2.94 against 1.25 ns), while the same change did nothing in the full emulator. Measure before and after when you rewrite a loop for the image.
 
-SK2007 and SK2008, and the narrower SK2005, come from microbenchmarks with the toolchain current Skathi pins (Bun `237bba51e`, JavaScriptCore `autobuild-3bc94211`) on one Windows x64 machine: each shape compiled by `sk-aot` from the minified bundle in the wrapper `sk build --aot` uses, and run as an image, against the same bundle under the JIT after a warm-up. Each cell is the median of 3 processes, each the median of 7 timed rounds, in nanoseconds per pass or per element:
+SK2007 and SK2008, and the narrower SK2005, come from microbenchmarks with Bun `237bba51e` and JavaScriptCore `autobuild-3bc94211` on one Windows x64 machine: each shape compiled by `sk-aot` from the minified bundle in the wrapper `sk build --aot` uses, and run as an image, against the same bundle under the JIT after a warm-up. Each cell is the median of 3 processes, each the median of 7 timed rounds, in nanoseconds per pass or per element:
 
 | Shape                                                  | JIT  | AOT image | AOT image, rewritten                     |
 | ------------------------------------------------------ | ---- | --------- | ---------------------------------------- |

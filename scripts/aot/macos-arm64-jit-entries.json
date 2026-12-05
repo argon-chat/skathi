@@ -1,19 +1,19 @@
 {
   "schema": "skathi.no-jit-inventory",
   "version": 1,
-  "engine": "3bc94211496460feda299ef85eef710eb67fafb3",
-  "archiveSha256": "c12049343d703dd344b108506695d29d9b0eb7da83732a2a01f267e32d40dae8",
+  "engine": "21a350edab3cbc4a789d6515e14213a408af6868",
+  "archiveSha256": "29bdab42b7786653078c6654a25e231ed713f6b8cb2be7c9bad93c253370d0b9",
   "feature": {
     "name": "JIT",
     "id": 0
   },
   "references": {
-    "definition": 124,
+    "definition": 128,
     "callSite": 25
   },
   "entries": {
     "__ZN3JSC10AccessCasedlEPS0_St19destroying_delete_t": {
-      "definition": 51,
+      "definition": 53,
       "callSite": 0
     },
     "__ZN3JSC11JITWorklist16resumeAllThreadsEv": {
@@ -21,18 +21,18 @@
       "callSite": 0
     },
     "__ZN3JSC11JITWorklist20ensureGlobalWorklistEv": {
-      "definition": 26,
+      "definition": 27,
       "callSite": 0
     },
     "__ZN3JSC11JITWorklist21completeAllPlansForVMERNS_2VME": {
       "definition": 6,
       "callSite": 0
     },
-    "__ZN3JSC13RemovableBodyILNS_16RemovableFeatureE0ELNS_18RemovedFeatureStubE0EvZNS_9CodeBlock26forEachPropertyInlineCacheIZNS3_14getICStatusMapERKNS_18ConcurrentJSLockerERN3WTF7HashMapINS_10CodeOriginENS_8ICStatusENS_25CodeOriginApproximateHashENS8_10HashTraitsISA_EENSD_ISB_EENS8_15HashTableTraitsELNS8_17ShouldValidateKeyE0ENS8_10FastMallocEEEE3$_1EEvT_EUlvE0_E3runERSN_": {
+    "__ZN3JSC13RemovableBodyILNS_16RemovableFeatureE0ELNS_18RemovedFeatureStubE0EvZNS_9CodeBlock26forEachPropertyInlineCacheIZNS3_14getICStatusMapERKNS_18ConcurrentJSLockerERN3WTF7HashMapINS_10CodeOriginENS_8ICStatusENS_25CodeOriginApproximateHashENS8_10HashTraitsISA_EENSD_ISB_EENS8_15HashTableTraitsENS8_10FastMallocEEEE3$_1EEvT_EUlvE0_E3runERSM_": {
       "definition": 0,
       "callSite": 1
     },
-    "__ZN3JSC13RemovableBodyILNS_16RemovableFeatureE0ELNS_18RemovedFeatureStubE0EvZNS_9CodeBlock26forEachPropertyInlineCacheIZNS3_14getICStatusMapERKNS_18ConcurrentJSLockerERN3WTF7HashMapINS_10CodeOriginENS_8ICStatusENS_25CodeOriginApproximateHashENS8_10HashTraitsISA_EENSD_ISB_EENS8_15HashTableTraitsELNS8_17ShouldValidateKeyE0ENS8_10FastMallocEEEE3$_1EEvT_EUlvE_E3runERSN_": {
+    "__ZN3JSC13RemovableBodyILNS_16RemovableFeatureE0ELNS_18RemovedFeatureStubE0EvZNS_9CodeBlock26forEachPropertyInlineCacheIZNS3_14getICStatusMapERKNS_18ConcurrentJSLockerERN3WTF7HashMapINS_10CodeOriginENS_8ICStatusENS_25CodeOriginApproximateHashENS8_10HashTraitsISA_EENSD_ISB_EENS8_15HashTableTraitsENS8_10FastMallocEEEE3$_1EEvT_EUlvE_E3runERSM_": {
       "definition": 0,
       "callSite": 1
     },
@@ -105,7 +105,7 @@
       "callSite": 1
     },
     "__ZN3JSC19PropertyInlineCache5resetERKNS_22ConcurrentJSLockerBaseEPNS_9CodeBlockE": {
-      "definition": 14,
+      "definition": 15,
       "callSite": 0
     },
     "__ZN3JSC31PolymorphicAccessJITStubRoutine11computeHashENSt3__14spanIKN3WTF3RefINS_10AccessCaseENS3_12RawPtrTraitsIS5_EENS3_21DefaultRefDerefTraitsIS5_EEEELm18446744073709551615EEE": {

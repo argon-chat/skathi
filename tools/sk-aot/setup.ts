@@ -74,7 +74,7 @@ function dependencyCommit(name: string, constant: string): string {
   return found[1]!;
 }
 
-function vendor(name: string, repo: string, commit: string, patches: string[] = []) {
+function vendor(name: string, repo: string, commit: string) {
   const folder = join(bun, "vendor", name);
   const stamp = join(folder, ".sk-aot-commit");
   if (existsSync(stamp) && readFileSync(stamp, "utf8") === commit) return;
@@ -83,16 +83,10 @@ function vendor(name: string, repo: string, commit: string, patches: string[] = 
   const archive = `${name}.tgz`;
   const vendored = join(bun, "vendor");
   run(["curl", "-sSfL", "-o", archive, `https://github.com/${repo}/archive/${commit}.tar.gz`], { cwd: vendored });
-  // Relative paths: GNU tar takes `G:` for a remote host. zstd's tests hold links that it cannot make on Windows.
+  // Relative paths: GNU tar takes `G:` for a remote host.
   run(["tar", "-xzf", archive, "-C", name, "--strip-components=1", "--exclude=tests"], { cwd: vendored });
   rmSync(join(vendored, archive));
-  for (const patch of patches) run(["git", "apply", "--whitespace=nowarn", join(bun, patch)], { cwd: folder });
   writeFileSync(stamp, commit);
-}
-
-function libuvPatches(): string[] {
-  const text = readFileSync(join(bun, "scripts/build/deps/libuv.ts"), "utf8");
-  return [...text.matchAll(/"(patches\/libuv\/[^"]+\.patch)"/g)].map((found) => found[1]!);
 }
 
 // A free drive letter for the cache: Bun's codegen command lines are too long under the real path.
@@ -171,9 +165,6 @@ function codegen() {
 verifyEngine(sdk, pin);
 checkout();
 vendor("lolhtml", "oven-sh/lol-html", dependencyCommit("lolhtml", "LOLHTML_COMMIT"));
-vendor("zstd", "facebook/zstd", dependencyCommit("zstd", "ZSTD_COMMIT"));
-if (process.platform === "win32")
-  vendor("libuv", "oven-sh/libuv", dependencyCommit("libuv", "LIBUV_COMMIT"), libuvPatches());
 run([process.execPath, join(sdk, "scripts/aot/generate-table.ts"), "--bun-source", bun, "--out", table], { cwd: sdk });
 await verifyTable(table, sdk, pin);
 codegen();

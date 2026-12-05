@@ -76,9 +76,8 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 name = "bun_alloc"
 version = "0.0.0"
 dependencies = [
- "allocator-api2",
+ "bun_dispatch",
  "bun_mimalloc_sys",
- "bun_opaque",
  "bun_wyhash",
  "libc",
 ]
@@ -165,7 +164,6 @@ dependencies = [
  "bun_alloc",
  "bun_collections",
  "bun_core",
- "bun_dispatch",
  "bun_paths",
  "bun_perf",
  "bun_ptr",
@@ -196,9 +194,7 @@ version = "0.0.0"
 dependencies = [
  "bun_alloc",
  "bun_boringssl_sys",
- "bun_cares_sys",
  "bun_core",
- "bun_sys",
 ]
 
 [[package]]
@@ -271,18 +267,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bun_cares_sys"
-version = "0.0.0"
-dependencies = [
- "bun_alloc",
- "bun_core",
- "bun_libuv_sys",
- "bun_opaque",
- "libc",
- "strum",
-]
-
-[[package]]
 name = "bun_collections"
 version = "0.0.0"
 dependencies = [
@@ -345,11 +329,9 @@ dependencies = [
  "bun_errno",
  "bun_io",
  "bun_paths",
- "bun_ptr",
  "bun_removable_features",
  "bun_sys",
  "bun_threading",
- "bun_which",
  "bun_zlib",
  "const_format",
  "libc",
@@ -386,6 +368,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bun_deflate"
+version = "0.0.0"
+dependencies = [
+ "bun_alloc",
+ "bun_highway",
+ "thiserror",
+]
+
+[[package]]
 name = "bun_dispatch"
 version = "0.0.0"
 dependencies = [
@@ -416,7 +407,6 @@ name = "bun_errno"
 version = "0.0.0"
 dependencies = [
  "bun_core",
- "bun_libuv_sys",
  "bun_windows_sys",
  "enum-map",
  "strum",
@@ -475,6 +465,25 @@ name = "bun_highway"
 version = "0.0.0"
 dependencies = [
  "bstr",
+ "bun_pod",
+]
+
+[[package]]
+name = "bun_hpack"
+version = "0.0.0"
+dependencies = [
+ "bun_wyhash",
+ "thiserror",
+]
+
+[[package]]
+name = "bun_http1"
+version = "0.0.0"
+dependencies = [
+ "bitflags",
+ "bun_core",
+ "bun_http_types",
+ "thiserror",
 ]
 
 [[package]]
@@ -499,8 +508,10 @@ dependencies = [
  "bun_alloc",
  "bun_ast",
  "bun_core",
+ "bun_paths",
  "bun_semver",
  "bun_wyhash",
+ "bun_yarr",
  "strum",
 ]
 
@@ -514,6 +525,7 @@ dependencies = [
  "bun_core",
  "bun_dispatch",
  "bun_errno",
+ "bun_iocp",
  "bun_ptr",
  "bun_spawn_sys",
  "bun_sys",
@@ -521,8 +533,21 @@ dependencies = [
  "bun_uws_sys",
  "enumset",
  "libc",
+ "rustc-hash",
  "strum",
  "thiserror",
+]
+
+[[package]]
+name = "bun_iocp"
+version = "0.0.0"
+dependencies = [
+ "bitflags",
+ "bun_core",
+ "bun_ptr",
+ "bun_sys",
+ "bun_threading",
+ "bun_windows_sys",
 ]
 
 [[package]]
@@ -539,7 +564,6 @@ dependencies = [
  "bun_crash_handler",
  "bun_glob",
  "bun_highway",
- "bun_node_path",
  "bun_options_types",
  "bun_paths",
  "bun_ptr",
@@ -581,16 +605,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
-]
-
-[[package]]
-name = "bun_libuv_sys"
-version = "0.0.0"
-dependencies = [
- "bun_core",
- "bun_windows_sys",
- "bun_wyhash",
- "strum",
 ]
 
 [[package]]
@@ -645,6 +659,7 @@ dependencies = [
  "bun_sys",
  "bun_url",
  "bun_wyhash",
+ "bun_yarr",
  "const_format",
  "enum-map",
  "strum",
@@ -665,6 +680,7 @@ dependencies = [
  "bun_collections",
  "bun_core",
  "bun_highway",
+ "bun_ptr",
  "bun_simdutf_sys",
  "bun_wyhash",
  "strum",
@@ -679,10 +695,8 @@ dependencies = [
  "bun_alloc",
  "bun_core",
  "bun_errno",
+ "bun_highway",
  "const_format",
- "libc",
- "strum",
- "thiserror",
 ]
 
 [[package]]
@@ -759,6 +773,7 @@ dependencies = [
  "bun_http_types",
  "bun_install_types",
  "bun_js_parser",
+ "bun_node_path",
  "bun_options_types",
  "bun_parsers",
  "bun_paths",
@@ -813,7 +828,6 @@ version = "0.0.0"
 dependencies = [
  "bstr",
  "bun_core",
- "bun_paths",
  "bun_sema",
  "bun_sema_driver",
  "bun_sys",
@@ -864,7 +878,6 @@ dependencies = [
  "bun_sys",
  "bun_threading",
  "bun_zstd",
- "cc",
  "libc",
 ]
 
@@ -926,9 +939,7 @@ dependencies = [
  "bstr",
  "bun_analytics",
  "bun_core",
- "bun_libuv_sys",
  "bun_sys",
- "bun_windows_sys",
  "enumset",
  "libc",
  "strum",
@@ -944,7 +955,6 @@ dependencies = [
  "bun_alloc",
  "bun_core",
  "bun_errno",
- "bun_libuv_sys",
  "bun_opaque",
  "bun_paths",
  "bun_windows_sys",
@@ -952,7 +962,6 @@ dependencies = [
  "enum-map",
  "libc",
  "rustix 0.38.44",
- "scopeguard",
  "strum",
  "thiserror",
 ]
@@ -991,7 +1000,6 @@ dependencies = [
  "bun_alloc",
  "bun_collections",
  "bun_core",
- "bun_opaque",
  "bun_paths",
  "bun_wyhash",
  "thiserror",
@@ -1005,6 +1013,7 @@ dependencies = [
  "bun_boringssl",
  "bun_core",
  "bun_jsc_macros",
+ "bun_ptr",
  "bun_uws_sys",
  "strum",
 ]
@@ -1019,11 +1028,14 @@ dependencies = [
  "bun_boringssl_sys",
  "bun_core",
  "bun_errno",
+ "bun_hpack",
+ "bun_http1",
  "bun_http_types",
- "bun_libuv_sys",
+ "bun_iocp",
  "bun_opaque",
  "bun_paths",
  "bun_ptr",
+ "bun_websocket",
  "bun_windows_sys",
  "libc",
  "strum",
@@ -1050,6 +1062,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bun_websocket"
+version = "0.0.0"
+dependencies = [
+ "bun_base64",
+ "bun_collections",
+ "bun_core",
+ "bun_sha_hmac",
+ "bun_wyhash",
+ "bun_zlib",
+]
+
+[[package]]
 name = "bun_which"
 version = "0.0.0"
 dependencies = [
@@ -1068,20 +1092,23 @@ name = "bun_wyhash"
 version = "0.0.0"
 
 [[package]]
+name = "bun_yarr"
+version = "0.0.0"
+dependencies = [
+ "bun_core",
+ "bun_opaque",
+]
+
+[[package]]
 name = "bun_zlib"
 version = "0.0.0"
 dependencies = [
  "bun_alloc",
  "bun_core",
- "bun_zlib_sys",
- "strum",
-]
-
-[[package]]
-name = "bun_zlib_sys"
-version = "0.0.0"
-dependencies = [
- "bun_core",
+ "bun_deflate",
+ "bun_highway",
+ "bun_removable_features",
+ "thiserror",
 ]
 
 [[package]]
@@ -1089,8 +1116,28 @@ name = "bun_zstd"
 version = "0.0.0"
 dependencies = [
  "bun_core",
- "bun_opaque",
+ "bun_zstd_decoder",
+ "bun_zstd_encoder",
  "strum",
+]
+
+[[package]]
+name = "bun_zstd_decoder"
+version = "0.0.0"
+dependencies = [
+ "bun_highway",
+]
+
+[[package]]
+name = "bun_zstd_encoder"
+version = "0.0.0"
+dependencies = [
+ "bun_core",
+ "bun_highway",
+ "bun_pod",
+ "bun_removable_features",
+ "bun_threading",
+ "bun_zstd_decoder",
 ]
 
 [[package]]
@@ -2363,8 +2410,10 @@ dependencies = [
  "bun_event_loop",
  "bun_options_types",
  "bun_resolver",
+ "bun_sema",
  "bun_sema_driver",
  "bun_sema_standalone",
+ "bun_threading",
  "bun_zstd",
  "cc",
  "const_format",

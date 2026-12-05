@@ -5,8 +5,8 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, resolve, basename } from "node:path";
 import { canonicalTableReceipt, webkitDirectory } from "./toolchain";
-const FRONTEND = "237bba51e98a8b3d5b62d2d6c33853c2e83820a7";
-const WEBKIT = "3bc94211496460feda299ef85eef710eb67fafb3";
+const FRONTEND = "87cb532dc8681437cdbbf19d612f9cccabdd0037";
+const WEBKIT = "21a350edab3cbc4a789d6515e14213a408af6868";
 function argument(name: string): string {
   const index = process.argv.indexOf(name);
   const value = process.argv[index + 1];

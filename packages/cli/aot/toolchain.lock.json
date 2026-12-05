@@ -3,16 +3,16 @@
   "version": 1,
   "target": "x86_64-windows",
   "frontend": {
-    "revision": "237bba51e98a8b3d5b62d2d6c33853c2e83820a7",
+    "revision": "87cb532dc8681437cdbbf19d612f9cccabdd0037",
     "sourceRepository": "https://github.com/oven-sh/bun.git"
   },
   "engine": {
-    "revision": "3bc94211496460feda299ef85eef710eb67fafb3",
-    "archiveSha256": "837f06ecd569791d4497ea7e8703f636fac5a1869ca5ee7c5f49b4c4eaa40e3d",
-    "macosArm64ArchiveSha256": "e98ec1a90c0594f607c3aaadc1da599c9da1488e208f7d391e00de7c090b0be4"
+    "revision": "21a350edab3cbc4a789d6515e14213a408af6868",
+    "archiveSha256": "7a9c37929a71558d76844e9f617287766a2192c38fa422c6c64b640ed64b0410",
+    "macosArm64ArchiveSha256": "cc6969b6373db9e82eb1c4577efc4aff6410410be0fe89fce2c597c7706e22f8"
   },
   "table": {
-    "id": "a9db25bde548594d86b2439e8dfd11335a87004ee374a31e2d1a557c40543886",
-    "dumpSha256": "b379cd1e35c090880b6b4ae4fdbdab9b1566a06c829e3e9d6824ac7aaa11cdc7"
+    "id": "545d33548611d19c6e917af29b3f60362d75b54712dd5c73135691e7c5261110",
+    "dumpSha256": "b89803b77e13f61d335a21f8ef5de5bec0f27222caafce427938ae6f7aac05ed"
   }
 }
