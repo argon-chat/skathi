@@ -13,6 +13,14 @@ macro_rules! unlinked {
     )*};
 }
 
+// bun_sema_standalone defines these weak, and ld64 does not pull them from its archive.
+#[cfg(target_os = "macos")]
+unlinked! {
+    highway_deflate_count
+    highway_deflate_parse
+    highway_deflate_sum
+}
+
 unlinked! {
     ASN1_STRING_to_UTF8
     BIO_clear_retry_flags
