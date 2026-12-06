@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildsBlobs } from "../../cli/effects/gpu-shader";
 import { resolveCompiler } from "../../cli/effects/redslangc";
@@ -167,6 +167,109 @@ test.skipIf(!WEBGPU || process.platform !== "win32" || !DXIL)(
     expect(wgsl.stats).toEqual(FROM_WGSL);
   },
   T,
+);
+
+interface PipelineCacheStats {
+  supported: number;
+  devices: number;
+  loadedBytes: number;
+  savedBytes: number;
+  rejected: number;
+}
+
+/** The host's header before a cache file's data. */
+const CACHE_FILE_HEADER = 36;
+/** Longer than the host waits after the last pipeline before it saves. */
+const SAVE_SETTLED_MS = 2_500;
+
+/**
+ * The fixture's results on a standalone Vulkan device keeping its data in `data`, and its pipeline cache.
+ * `quit` closes the app the way a user does, right after; `settled` waits until the cache was written and
+ * no write followed for a while, then kills the host; `kill` kills it at once. Returns after the host ended.
+ */
+async function cachedRun(data: string, label: string, end: "quit" | "settled" | "kill") {
+  const app = await launch({
+    app: ENTRY,
+    window: [320, 240],
+    label,
+    env: { ...VULKAN, SK_DATA_DIR: data },
+  });
+  apps.push(app);
+  const got = await check(app);
+  const stats = async () =>
+    ((await app.send("mem", {})) as { webgpuPipelineCache: PipelineCacheStats }).webgpuPipelineCache;
+  let cache = await stats();
+  if (end === "settled") {
+    let since = Date.now();
+    for (const until = Date.now() + 30_000; Date.now() < until;) {
+      await Bun.sleep(100);
+      const now = await stats();
+      if (now.savedBytes !== cache.savedBytes) since = Date.now();
+      cache = now;
+      if (cache.savedBytes > 0 && Date.now() - since > SAVE_SETTLED_MS) break;
+    }
+  }
+  if (end === "quit") {
+    // The reply may never come: the host is gone by then.
+    void app.eval("close(); 1").catch(() => {});
+  } else {
+    await app.close();
+  }
+  for (const until = Date.now() + 15_000; app.child.exitCode === null && app.child.signalCode === null;) {
+    if (Date.now() > until) throw new Error(`${label}: the host did not end`);
+    await Bun.sleep(25);
+  }
+  await app.close();
+  return { got, cache };
+}
+
+test.skipIf(!WEBGPU || process.platform === "darwin")(
+  "a Vulkan device keeps its pipeline cache between launches, and a damaged cache is dropped and written again",
+  async () => {
+    const data = join(WORK_DIR, "gpu-shader", `pipeline-cache-${process.pid}`);
+    rmSync(data, { recursive: true, force: true });
+    mkdirSync(data, { recursive: true });
+    dirs.push(data);
+    const folder = join(data, "cache", "shaders", "pipelines");
+    // One file per adapter; a write a kill cut short may leave a temporary file beside it.
+    const caches = () => readdirSync(folder).filter((f) => f.endsWith(".bin"));
+    const dataBytes = (file: string) => statSync(file).size - CACHE_FILE_HEADER;
+
+    const cold = await cachedRun(data, "gpu-shader-cache-cold", "quit");
+    if (cold.cache.supported === 0) {
+      console.warn("[gpu-shader] this Vulkan device has no pipeline cache support; its checks are skipped");
+      return;
+    }
+    expect(cold.cache.devices).toBeGreaterThan(0);
+    expect(cold.cache.loadedBytes).toBe(0);
+    const files = caches();
+    expect(files).toHaveLength(1);
+    const file = join(folder, files[0]!);
+    const coldBytes = dataBytes(file);
+    expect(coldBytes).toBeGreaterThan(0);
+
+    const warm = await cachedRun(data, "gpu-shader-cache-warm", "kill");
+    expect(warm.got).toEqual(cold.got);
+    expect(warm.cache.loadedBytes).toBe(coldBytes);
+    expect(warm.cache.rejected).toBe(0);
+
+    const bytes = readFileSync(file);
+    const middle = bytes.length >> 1;
+    bytes[middle] = (bytes[middle] ?? 0) ^ 0xff;
+    writeFileSync(file, bytes);
+    const damaged = await cachedRun(data, "gpu-shader-cache-damaged", "settled");
+    expect(damaged.got).toEqual(cold.got);
+    expect(damaged.cache.rejected).toBeGreaterThan(0);
+    expect(damaged.cache.loadedBytes).toBe(0);
+    expect(damaged.cache.savedBytes).toBeGreaterThan(0);
+    const rewritten = dataBytes(file);
+
+    const healed = await cachedRun(data, "gpu-shader-cache-healed", "kill");
+    expect(healed.got).toEqual(cold.got);
+    expect(healed.cache.loadedBytes).toBe(rewritten);
+    expect(caches()).toEqual(files);
+  },
+  4 * T,
 );
 
 test.skipIf(!WEBGPU)(

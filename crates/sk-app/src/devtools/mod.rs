@@ -1262,6 +1262,17 @@ fn run(req: &Json, reply: &Sender<String>) -> Outcome {
                             ("fallbacks", Json::n(sets.fallbacks as f64)),
                         ]),
                     ));
+                    let cache = sk_runtime::redjs_webgpu::pipeline_cache::stats();
+                    data.push((
+                        "webgpuPipelineCache".to_string(),
+                        Json::obj(vec![
+                            ("supported", Json::n(cache.supported as f64)),
+                            ("devices", Json::n(cache.devices as f64)),
+                            ("loadedBytes", Json::n(cache.loaded_bytes as f64)),
+                            ("savedBytes", Json::n(cache.saved_bytes as f64)),
+                            ("rejected", Json::n(cache.rejected as f64)),
+                        ]),
+                    ));
                     ok(Json::Obj(data))
                 }
                 Some(data) => ok(data),
