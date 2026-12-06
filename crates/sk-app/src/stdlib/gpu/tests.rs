@@ -346,6 +346,20 @@ fn a_reflection_file_becomes_the_layouts_wgpu_takes() {
 }
 
 #[test]
+fn a_reflection_tells_its_own_wgsl_from_another_build() {
+    for (name, wgsl, json) in SETS {
+        assert_eq!(set::describes(json, wgsl), Some(true), "{name}");
+        let other = wgsl.replacen("Do not edit.", "Do not edit!", 1);
+        assert_eq!(set::describes(json, &other), Some(false), "{name}");
+        assert_eq!(
+            set::describes(&json[..json.len() / 2], wgsl),
+            None,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn a_set_of_another_format_is_refused_and_blobs_are_left_alone() {
     let (_, _, json) = SETS[1];
     let mut reflection: Value = serde_json::from_str(json).unwrap();

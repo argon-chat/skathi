@@ -337,14 +337,14 @@ export class Struct<F extends Fields = Fields> {
 
   /** The declaration of this struct and of the structs it holds, innermost first. Only for structs made by `struct()`. */
   toWGSL(): string {
-    if (this.#fromShader) {
-      throw new TypeError(
-        `${this.name} comes from a .slang import, whose WGSL is compiled with it; toWGSL() writes structs made by struct()`,
-      );
-    }
     const order: Struct[] = [];
     const visit = (s: Struct) => {
       if (order.includes(s)) return;
+      if (s.#fromShader) {
+        throw new TypeError(
+          `${s.name} comes from a .slang import, whose WGSL is compiled with it; toWGSL() writes structs made by struct()`,
+        );
+      }
       for (const member of s.members) {
         const node = WgslType.node(member.type);
         const inner = member.type instanceof Struct ? member.type : node?.kind === "array" ? node.element : null;
@@ -437,9 +437,8 @@ function place(struct: string, field: string, type: FieldType, layout: StructLay
     if (!node || (node.kind !== "scalar" && node.kind !== "vector" && node.kind !== "normalized")) {
       throw new TypeError(`${struct}.${field}: a vertex struct holds scalars and vectors, not ${describe(type)}`);
     }
-    // WebGPU wants an attribute at a multiple of its component size, 4 at most.
-    const unit = node.kind === "normalized" ? node.bytes : scalarSize(node.scalar);
-    return { name: field, type, offset: roundUp(unit, from), alignAttribute: 0, sizeAttribute: 0 };
+    // WebGPU wants an attribute at a multiple of its size, 4 at most.
+    return { name: field, type, offset: roundUp(Math.min(4, type.size), from), alignAttribute: 0, sizeAttribute: 0 };
   }
   if (node?.kind === "normalized") {
     throw new TypeError(

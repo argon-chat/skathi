@@ -4,8 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCheck, shaderFindings } from "../check";
 import { EffectsError } from "../effects/compile";
-import { appSlangFiles, classify, compileGpuShader, shaderKey, slangImport } from "../effects/gpu-shader";
-import { resolveCompiler } from "../effects/redslangc";
+import {
+  appSlangFiles,
+  classify,
+  compileGpuShader,
+  shaderKey,
+  shaderModules,
+  slangImport,
+} from "../effects/gpu-shader";
+import { resolveCompiler, ShaderCompilerError } from "../effects/redslangc";
 
 const FIXTURES = join(import.meta.dir, "fixtures", "gpu-shader");
 const compiler = (await resolveCompiler().catch(() => null))?.path ?? null;
@@ -43,6 +50,16 @@ describe("classifying an app's .slang", () => {
     expect(classify("a.slang", 'import sk.gpu;\n[SkShader("compute")] void f() {}').kind).toBe("shader");
     expect(classify("a.slang", "float twice(float x) { return x * 2; }").kind).toBe("module");
     expect(classify("a.slang", '// [SkShader("compute")]\nfloat twice(float x) { return x * 2; }').kind).toBe("module");
+    expect(classify("a.slang", '[SkDoc("https://x.y")] [SkShader("compute")] void f() {}').kind).toBe("shader");
+  });
+
+  test("an imported module is found where Slang finds it: each spelling through every folder", () => {
+    const dir = join(scratch, "lookup");
+    const src = write(join(dir, "lib", "mid.slang"), "import pal_x;\n");
+    write(join(dir, "lib", "pal-x.slang"), "");
+    const root = write(join(dir, "pal_x.slang"), "");
+    const shader = write(join(dir, "s.slang"), "import lib.mid;\n");
+    expect([...shaderModules(shader, readFileSync(shader, "utf8")).helpers.keys()]).toEqual([src, root]);
   });
 
   test("the rules every file keeps, each at the line that breaks it", () => {
@@ -134,6 +151,52 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
     expect(layouts.nearest).toEqual({ sampler: { type: "non-filtering" } });
     expect(layouts.unused).toEqual({ texture: { sampleType: "float", viewDimension: "2d", multisampled: false } });
     expect(layouts.depth).toEqual({ texture: { sampleType: "depth", viewDimension: "2d", multisampled: false } });
+  });
+
+  test("a field declared through an alias binds as the type it names, used or not", async () => {
+    const shader = (body: string) =>
+      "import sk.gpu;\ntypedef SamplerComparisonState Compare;\ntypealias Shadow = DepthTexture2D;\n" +
+      "struct M { Compare c; Shadow d; RWStructuredBuffer<float> out; };\nParameterBlock<M> m;\n" +
+      `[SkShader("fragment")] float4 f(float4 p : SV_Position) : SV_Target { ${body} }\n`;
+    const used = await compile(
+      write(join(scratch, "alias-used.slang"), shader("return m.d.SampleCmp(m.c, p.xy, 0.5);")),
+    );
+    const unused = await compile(write(join(scratch, "alias-unused.slang"), shader("m.out[0] = 1; return 0;")));
+    expect(unused.reflection.groups).toEqual(used.reflection.groups);
+    expect(used.reflection.groups[0]!.entries[0]!.layout).toEqual({ sampler: { type: "comparison" } });
+  });
+
+  test("an entry point the preprocessor leaves out is not compiled", async () => {
+    const c = await compile(
+      write(
+        join(scratch, "disabled.slang"),
+        "import sk.gpu;\nstruct S { RWStructuredBuffer<float> out; };\nParameterBlock<S> s;\n" +
+          '[SkShader("compute")] [SkWorkgroup(1)] void a() { s.out[0] = 1; }\n#if 0\n' +
+          '[SkShader("compute")] [SkWorkgroup(1)] void b() { s.out[0] = 2; }\n#else\n' +
+          '[SkShader("compute")] [SkWorkgroup(2)] void b() { s.out[0] = 3; }\n#endif\n',
+      ),
+    );
+    expect(c.reflection.entryPoints.map((e) => [e.name, e.workgroupSize])).toEqual([
+      ["a", [1, 1, 1]],
+      ["b", [2, 1, 1]],
+    ]);
+  });
+
+  test("a vertex struct puts each field at an offset WebGPU takes", async () => {
+    const c = await compile(
+      write(
+        join(scratch, "vertex.slang"),
+        "import sk.gpu;\n[SkVertex] struct V { [SkNormalized] float2 uv; [SkNormalized] float4 color; half2 h; };\n" +
+          '[SkShader("vertex")] float4 v(V i) : SV_Position { return i.color * i.uv.x * float(i.h.x); }\n',
+      ),
+    );
+    const v = c.reflection.structs.V!;
+    expect(v.fields.map(([name, , offset]) => [name, offset])).toEqual([
+      ["uv", 0],
+      ["color", 4],
+      ["h", 8],
+    ]);
+    expect(v.size).toBe(12);
   });
 
   test("a binding used against its declaration is refused at the field", async () => {
@@ -280,10 +343,40 @@ describe.skipIf(!compiler)("importing a .slang file", () => {
     const set = () => JSON.parse(readFileSync(join(dir, "out", "fill.json"), "utf8")).header.sourceSha256 as string;
     const before = set();
     expect(depends).toContain(helper);
+    expect(depends).toContain(file);
     write(helper, "float4 tint() { return 2; }\n");
     await slangImport(options, file);
     expect(set()).not.toBe(before);
     expect(readFileSync(join(dir, "out", "fill.wgsl"), "utf8")).toContain("i32(2)");
+  });
+
+  test("the same file under another app root is compiled to that root's key", async () => {
+    const dir = join(scratch, "rooted");
+    const file = write(join(dir, "app", "fill.slang"), readFileSync(join(FIXTURES, "layout.slang"), "utf8"));
+    const outDir = join(dir, "out");
+    await slangImport({ appRoot: join(dir, "app"), outDir, compiler: compiler! }, file);
+    const module = await slangImport({ appRoot: dir, outDir, compiler: compiler! }, file);
+    expect(module).toContain('"key":"app/fill"');
+    expect(existsSync(join(outDir, "app", "fill.json"))).toBe(true);
+  });
+});
+
+describe("a lenient import (the module graph of sk check)", () => {
+  const dir = join(scratch, "lenient");
+  const shader = (path: string) => write(join(dir, path), 'import sk.gpu;\n[SkShader("compute")] void f() {}\n');
+  // Bun is no redslangc: what it prints is no compiler's JSON.
+  const options = { appRoot: join(dir, "app"), outDir: join(dir, "out"), compiler: process.execPath, lenient: true };
+
+  test("is empty when the compiler fails on a shader sk check compiles itself", async () => {
+    expect(await slangImport(options, shader("app/src/a.slang"))).toBe("export default {};\n");
+  });
+
+  test("fails for a shader outside what sk check compiles", async () => {
+    for (const path of ["shared/b.slang", "app/node_modules/x/c.slang"]) {
+      await expect(slangImport(options, shader(path))).rejects.toBeInstanceOf(ShaderCompilerError);
+    }
+    const ruled = write(join(dir, "shared", "d.slang"), 'import sk.gpu;\n[shader("compute")]\nvoid f() {}\n');
+    await expect(slangImport(options, ruled)).rejects.toThrow();
   });
 });
 
@@ -304,21 +397,28 @@ describe.skipIf(!compiler)("sk check", () => {
 
 test("without a shader compiler, sk check says so once and the app's import of a shader still bundles", async () => {
   const app = mkdtempSync(join(import.meta.dir, "fixtures", "check-gpu-"));
-  const saved = process.env.SK_REDSLANGC;
   try {
     write(join(app, "sk.config.json"), '{ "name": "check-gpu", "version": "1.0.0" }');
     write(join(app, "src", "main.ts"), 'import fill from "./fill.slang";\nconsole.log(fill);\n');
     write(join(app, "src", "fill.slang"), readFileSync(join(FIXTURES, "layout.slang"), "utf8"));
     write(join(app, "src", "fill.slang.d.ts"), "declare const shader: object;\nexport default shader;\n");
     write(join(app, "shaders", "glow.slang"), 'import sk;\n[SkEffect("glow")] struct Glow : IEffect {};\n');
-    process.env.SK_REDSLANGC = join(app, "no-redslangc");
-    const report = await runCheck({ target: app, toolVersion: "test" });
+    const report = await runCheck({ target: app, toolVersion: "test", shaderCompiler: join(app, "no-redslangc") });
     const codes = report.diagnostics.map((d) => d.code);
     expect(codes.filter((c) => c === "SK0006")).toHaveLength(1);
     expect(codes).not.toContain("SK0004");
   } finally {
-    if (saved === undefined) delete process.env.SK_REDSLANGC;
-    else process.env.SK_REDSLANGC = saved;
     rmSync(app, { recursive: true, force: true });
   }
 }, 120_000);
+
+test("without a shader compiler, sk check still reports the rules every .slang keeps", async () => {
+  const app = join(scratch, "rules");
+  write(join(app, "src", "good.slang"), readFileSync(join(FIXTURES, "layout.slang"), "utf8"));
+  write(join(app, "src", "bad.slang"), 'import sk.gpu;\n[shader("compute")]\nvoid f() {}\n');
+  const findings = await shaderFindings(app, undefined, join(app, "no-redslangc"));
+  expect(findings.map((f) => [f.code, f.file])).toEqual([
+    ["SK0006", app],
+    ["SK0007", join(app, "src", "bad.slang")],
+  ]);
+});

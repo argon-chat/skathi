@@ -604,11 +604,14 @@ const DEV_SCRIPTS = {
 /** The folders of the app's `.slang` imports; a watch covers those outside the source root. */
 const SHADER_DIRS = new Set<string>();
 let watchShaderDir: ((dir: string) => void) | null = null;
+/** The `.slang` files the npm module being built compiles. */
+let npmShadersNow: Set<string> | null = null;
 const DEV_SHADERS = shaderImports({
   appRoot: SK_CONFIG_DIR,
   outDir: join(DIST, SHADERS_DIR),
   depends: (abs: string) => {
     noteInlined(abs);
+    npmShadersNow?.add(abs);
     const dir = dirname(abs);
     if (SHADER_DIRS.has(dir)) return;
     SHADER_DIRS.add(dir);
@@ -902,6 +905,24 @@ const npmBare = new Map<string, string[]>();
 const npmGroups = new Map<string, string[]>();
 /** npm id -> the group module it was last built as a member of, "" when built alone. */
 const npmShape = new Map<string, string>();
+/** npm id -> the `.slang` files its build compiled, by mtime: an edit to one builds the module again. */
+const npmShaders = new Map<string, Map<string, number>>();
+
+/** Runs an npm module build and records the shaders it compiled against the modules `ids` says it built. */
+async function withNpmShaders<T>(build: () => Promise<T>, ids: (result: T) => readonly string[]): Promise<T> {
+  const shaders = (npmShadersNow = new Set());
+  try {
+    const result = await build();
+    const seen = new Map(Array.from(shaders, (f) => [f, mtimeOf(f)] as const));
+    for (const id of ids(result)) {
+      if (seen.size) npmShaders.set(id, seen);
+      else npmShaders.delete(id);
+    }
+    return result;
+  } finally {
+    npmShadersNow = null;
+  }
+}
 
 function splitSpec(spec: string): [string, string] {
   const parts = spec.split("/");
@@ -1192,7 +1213,10 @@ async function syncNpmModules(): Promise<{ added: string[]; regrouped: string[] 
         const shapeBefore = new Map(members.map((id) => [id, npmShape.get(id)]));
         const t0 = Date.now();
         const pending = queued();
-        const { built, changed } = await buildNpmGroup(root, members);
+        const { built, changed } = await withNpmShaders(
+          () => buildNpmGroup(root, members),
+          (r) => r.built,
+        );
         own(pending, built);
         for (const id of built) {
           if (before.has(id) && (changed || shapeBefore.get(id) !== npmShape.get(id))) regrouped.push(id);
@@ -1211,7 +1235,13 @@ async function syncNpmModules(): Promise<{ added: string[]; regrouped: string[] 
         progress = true;
         const t0 = Date.now();
         const pending = queued();
-        if (!(await buildNpmModule(id))) continue;
+        if (
+          !(await withNpmShaders(
+            () => buildNpmModule(id),
+            (ok) => (ok ? [id] : []),
+          ))
+        )
+          continue;
         own(pending, [id]);
         say(`${stamp()} npm ${id}: ${((npmBuilt.get(id) ?? 0) / 1024) | 0} KB in ${Date.now() - t0} ms`);
       }
@@ -1392,6 +1422,7 @@ async function fullBuild(reason: string) {
   npmEntries.clear();
   npmGroups.clear();
   npmShape.clear();
+  npmShaders.clear();
   npmHash.clear();
   appKeys.clear();
   pkgNameAt.clear();
@@ -1469,6 +1500,11 @@ async function incrementalBuild() {
     structural = true;
   }
 
+  for (const id of Array.from(npmShaders.keys())) {
+    if (!moved(npmShaders, id)) continue;
+    npmShaders.delete(id);
+    npmBuilt.delete(id);
+  }
   const npm = await syncNpmModules();
   for (const id of npm.added) markChanged(id, "reload");
   for (const id of npm.regrouped) markChanged(id, "restart");

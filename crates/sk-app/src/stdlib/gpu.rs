@@ -155,6 +155,22 @@ mod set {
         invalid("layout")
     }
 
+    /// Whether `wgsl` is the WGSL the reflection was written with; None when the reflection is not JSON.
+    pub(super) fn describes(reflection: &str, wgsl: &str) -> Option<bool> {
+        use sha2::{Digest, Sha256};
+        let root = crate::json::parse(reflection)?;
+        Some(
+            match root
+                .get("header")
+                .and_then(|h| h.get("wgslSha256"))
+                .and_then(Json::as_str)
+            {
+                Some(hash) => hash == hex::encode(Sha256::digest(wgsl.as_bytes())),
+                None => true,
+            },
+        )
+    }
+
     /// The bind groups of a set's reflection file. Blobs are for other paths and are not read here.
     pub(super) fn groups(reflection: &str) -> Result<Vec<SetGroup>, SetError> {
         let Some(root) = crate::json::parse(reflection) else {
@@ -210,24 +226,54 @@ fn is_set_key(key: &str) -> bool {
             .all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
-/// The text of `<key>.<ext>`: from the payload when the app has one, else from the dev build's output.
+/// The WGSL and the reflection of a set: from the payload when the app has one, else from the dev build's
+/// output. An error is the DOMException's name and message.
 #[cfg(feature = "webgpu")]
-fn read_set_file(key: &str, ext: &str) -> Result<String, String> {
-    let file = format!("{key}.{ext}");
+fn read_set(key: &str) -> Result<(String, String), (&'static str, String)> {
+    let not_found = |message: String| ("NotFoundError", message);
     if let Some(loaded) = crate::payload::get() {
-        let bytes = loaded.payload.shader(&file).ok_or_else(|| {
-            format!("the app has no compiled shader {file}: rebuild it with sk build")
-        })?;
-        return String::from_utf8(bytes.to_vec())
-            .map_err(|_| format!("the shader {file} is not UTF-8"));
+        let read = |ext: &str| {
+            let file = format!("{key}.{ext}");
+            let bytes = loaded.payload.shader(&file).ok_or_else(|| {
+                not_found(format!(
+                    "the app has no compiled shader {file}: rebuild it with sk build"
+                ))
+            })?;
+            String::from_utf8(bytes.to_vec())
+                .map_err(|_| not_found(format!("the shader {file} is not UTF-8")))
+        };
+        return Ok((read("wgsl")?, read("json")?));
     }
-    let path = crate::slot::path("shaders").join(&file);
-    std::fs::read_to_string(&path).map_err(|e| {
-        format!(
-            "the compiled shader {} cannot be read ({e}): import the .slang file so sk compiles it",
-            path.display()
-        )
-    })
+    let read = |ext: &str| {
+        let path = crate::slot::path("shaders").join(format!("{key}.{ext}"));
+        std::fs::read_to_string(&path).map_err(|e| {
+            not_found(format!(
+                "the compiled shader {} cannot be read ({e}): import the .slang file so sk compiles it",
+                path.display()
+            ))
+        })
+    };
+    // sk dev rewrites both files when the shader changes, and may be doing so now.
+    let mut attempt = 0;
+    loop {
+        let json = read("json")?;
+        let wgsl = read("wgsl")?;
+        attempt += 1;
+        match set::describes(&json, &wgsl) {
+            Some(true) => return Ok((wgsl, json)),
+            None if attempt == 20 => return Ok((wgsl, json)),
+            Some(false) if attempt == 20 => {
+                return Err((
+                    "InvalidStateError",
+                    format!(
+                        "the compiled shader {key} is not the WGSL its reflection describes: save the .slang file \
+                         so sk dev compiles it again"
+                    ),
+                ));
+            }
+            _ => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    }
 }
 
 #[cfg(feature = "webgpu")]
@@ -243,10 +289,9 @@ std_fn!(fn load_shader(g, args) {
     if !is_set_key(&key) {
         return type_error(g, "loadShader(device, shader) takes the default import of a .slang file");
     }
-    let files = read_set_file(&key, "json").and_then(|json| Ok((read_set_file(&key, "wgsl")?, json)));
-    let (wgsl, json) = match files {
+    let (wgsl, json) = match read_set(&key) {
         Ok(files) => files,
-        Err(message) => return Ok(domexception::throw(g, "NotFoundError", &message)),
+        Err((name, message)) => return Ok(domexception::throw(g, name, &message)),
     };
     let groups = match set::groups(&json) {
         Ok(groups) => groups,

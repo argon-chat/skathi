@@ -121,13 +121,16 @@ interface ScannedEntry {
   name: string;
   stage: Stage;
   index: number;
+  /** Where the `[SkShader(...)]` attribute ends. */
+  markerEnd: number;
   /** Where the function's name is. */
   nameIndex: number;
 }
 
 const ENTRY = /\[\s*SkShader\s*\(\s*"([^"]*)"\s*\)\s*\]((?:\s*\[[^\]]*\])*)\s*[^;{}()=]*?\b([A-Za-z_]\w*)\s*\(/g;
+const MARKER = /^\[\s*SkShader\s*\(\s*"[^"]*"\s*\)\s*\]/;
 
-/** Entry points are named before compiling, so the compiler is told which functions they are. */
+/** The `[SkShader]` functions as written, before the preprocessor: a name may be marked in each branch of an `#if`. */
 function scanEntries(file: string, source: string): { entries: ScannedEntry[]; problems: Problem[] } {
   const entries: ScannedEntry[] = [];
   const problems: Problem[] = [];
@@ -140,13 +143,14 @@ function scanEntries(file: string, source: string): { entries: ScannedEntry[]; p
       continue;
     }
     const name = m[3]!;
-    if (entries.some((e) => e.name === name)) {
+    if (entries.some((e) => e.name === name && e.stage !== stage)) {
       problems.push(
         problemAt(file, source, m.index, `\`${name}\` is marked [SkShader] twice; an entry point has one stage`),
       );
       continue;
     }
-    entries.push({ name, stage, index: m.index, nameIndex: m.index + m[0].lastIndexOf(name) });
+    const markerEnd = m.index + MARKER.exec(m[0])![0].length;
+    entries.push({ name, stage, index: m.index, markerEnd, nameIndex: m.index + m[0].lastIndexOf(name) });
   }
   return { entries, problems };
 }
@@ -186,9 +190,10 @@ const SLANG_FORMAT: Record<string, string> = {
 };
 
 /**
- * The source Slang compiles: `[numthreads]` after the `[SkWorkgroup]` of each compute entry point and
- * `[format]` after each `[SkFormat]`, so Slang itself knows the workgroup size and the texel format.
- * Each goes on the line of the attribute it follows; `insertions` maps diagnostics back.
+ * The source Slang compiles: `[shader]` after each `[SkShader]`, `[numthreads]` after the `[SkWorkgroup]` of
+ * each compute entry point and `[format]` after each `[SkFormat]`, so Slang itself knows the entry points,
+ * the workgroup size and the texel format. Each goes on the line of the attribute it follows; `insertions`
+ * maps diagnostics back.
  */
 function lower(
   file: string,
@@ -198,7 +203,10 @@ function lower(
   const code = codeOf(source);
   const problems: Problem[] = [];
   const workgroups: Span[] = [];
-  const adds: Array<{ at: number; text: string }> = [];
+  const adds: Array<{ at: number; text: string }> = entries.map((e) => ({
+    at: e.markerEnd,
+    text: `[shader("${e.stage}")]`,
+  }));
   for (const m of code.matchAll(/\[\s*SkWorkgroup\s*\(((?:[^()]|\([^()]*\))*)\)\s*\]/g)) {
     const end = m.index + m[0].length;
     const entry = entries
@@ -351,9 +359,10 @@ export function shaderModules(file: string, source: string): { helpers: Map<stri
       if (name && Object.hasOwn(known, name)) continue;
       const literal = m[1] ?? m[3];
       const stems = name ? [...new Set([name.replace(/\./g, "/"), name.replace(/\./g, "/").replace(/_/g, "-")])] : [];
+      // As Slang searches: each spelling through every folder before the next spelling.
       const candidates = literal
         ? dirs.map((d) => join(d, literal))
-        : dirs.flatMap((d) => stems.map((s) => join(d, `${s}.slang`)));
+        : stems.flatMap((s) => dirs.map((d) => join(d, `${s}.slang`)));
       const found = candidates.find((c) => existsSync(c));
       if (!found) {
         missing.push(candidates[0]!);
@@ -522,6 +531,8 @@ export interface SetReflection {
   version: number;
   header: {
     sourceSha256: string;
+    /** Of the set's `.wgsl` as written: a reader can tell it has the pair from one build. */
+    wgslSha256: string;
     /** The naga the blobs were translated with; null while a set has none. */
     naga: string | null;
     bindingScheme: number;
@@ -858,11 +869,19 @@ export async function compileGpuShader(compiler: string, s: ShaderSource): Promi
     const body = structBody(struct);
     return body ? problemAt(body.file, body.source, body.declared, message) : declaredAt(struct, message);
   };
-  /** The type a field is declared with, by its name without generic arguments: `SamplerComparisonState`. */
+  const aliases = new Map<string, string>();
+  for (const [, source] of sources) {
+    const code = codeOf(source);
+    for (const m of code.matchAll(/\btypedef\s+(\w+)\b[^;{}]*?\s(\w+)\s*;/g)) aliases.set(m[2]!, m[1]!);
+    for (const m of code.matchAll(/\btypealias\s+(\w+)\s*=\s*(\w+)/g)) aliases.set(m[1]!, m[2]!);
+  }
+  /** The type a field is declared with, through aliases, by its name without generic arguments: `SamplerComparisonState`. */
   const declaredType = (struct: string | undefined, field: string): string | null => {
     const body = struct ? structBody(struct) : null;
     const m = body ? new RegExp(`(\\w+)\\s*(?:<[^;{}]*>)?\\s+${escape(field)}\\s*[;:\\[]`).exec(body.body) : null;
-    return m?.[1] ?? null;
+    let name = m?.[1] ?? null;
+    for (let seen = 0; name !== null && aliases.has(name) && seen < aliases.size; seen++) name = aliases.get(name)!;
+    return name;
   };
 
   const request = {
@@ -875,11 +894,7 @@ export async function compileGpuShader(compiler: string, s: ShaderSource): Promi
     target: ["wgsl"],
     "matrix-layout": "column-major",
   };
-  const all = await redslangc(compiler, {
-    ...request,
-    source: lowered.text,
-    entry: scanned.entries.map((e) => `${e.name}:${e.stage}`),
-  });
+  const all = await redslangc(compiler, { ...request, source: lowered.text });
   if (!all.ok) fail(problemsOf(all, s, insertions, workgroups));
   const warnings = problemsOf(all, s, insertions, workgroups).filter((p) => p.severity !== "error");
   const reflection = all.reflection ?? {};
@@ -906,11 +921,16 @@ export async function compileGpuShader(compiler: string, s: ShaderSource): Promi
   const problems: Problem[] = [];
 
   const entryPoints: SetEntryPoint[] = [];
-  for (const e of scanned.entries) {
-    const r = reflection.entryPoints?.find((p) => p.name === e.name);
-    const shader = attr(r?.userAttribs, "SkShader");
-    if (!r || shader?.arguments[0] !== e.stage) {
-      problems.push(at(e.index, `[SkShader("${e.stage}")] is not on the function \`${e.name}\` that follows it`));
+  for (const r of reflection.entryPoints ?? []) {
+    const e = scanned.entries.find((s) => s.name === r.name);
+    if (!e) {
+      problems.push(
+        at(
+          -1,
+          `Slang compiles \`${r.name}\` as an entry point, and no [SkShader] is written on a function of that name: ` +
+            "write the marker on the function itself, not through a macro",
+        ),
+      );
       continue;
     }
     for (const p of r.parameters ?? []) {
@@ -1224,10 +1244,12 @@ export async function compileGpuShader(compiler: string, s: ShaderSource): Promi
   if (problems.length) fail(problems);
 
   const sortedStructs = Object.fromEntries([...structs].sort(([a], [b]) => byText(a, b)));
+  const output = `// Generated by sk from ${s.sourceName}. Do not edit.\n${wgsl}`;
   const setReflection: SetReflection = {
     version: SET_VERSION,
     header: {
       sourceSha256: sourceHash(compiler, s.file, lowered.text, helpers),
+      wgslSha256: sha256(output),
       naga: null,
       bindingScheme: BINDING_SCHEME,
       targets: [],
@@ -1252,7 +1274,7 @@ export async function compileGpuShader(compiler: string, s: ShaderSource): Promi
   return {
     file: s.file,
     key: s.key,
-    wgsl: `// Generated by sk from ${s.sourceName}. Do not edit.\n${wgsl}`,
+    wgsl: output,
     reflection: setReflection,
     descriptor,
     dts: declarations(s.sourceName, descriptor),
@@ -1383,7 +1405,7 @@ function varyings(fields: RField[], kind: "varyingInput" | "varyingOutput"): Var
 
 const VERTEX_SCALARS = new Set(["f32", "i32", "u32"]);
 
-/** A vertex struct packs its fields one after another, each at a multiple of its component size; the stride is a multiple of 4. */
+/** A vertex struct packs its fields one after another, each at a multiple of its size up to 4 as WebGPU wants; the stride is a multiple of 4. */
 function vertexStruct(
   struct: RType,
   locations: Record<string, number>,
@@ -1426,7 +1448,7 @@ function vertexStruct(
       unit = f16 ? 2 : 4;
       size = unit * length;
     }
-    const offset = roundUp(unit, end);
+    const offset = roundUp(Math.min(4, size), end);
     fields.push([f.name, type, offset]);
     end = offset + size;
   }
@@ -1510,9 +1532,9 @@ export interface ShaderOptions {
   compiler?: string | undefined;
   /** Called with each shader compiled, and the set files written for it. */
   built?: ((c: CompiledShader, files: { wgsl: string; json: string }) => void) | undefined;
-  /** Each of the app's modules the shader imports, and each it names that does not exist yet: a watcher rebuilds the importer when one changes. */
+  /** The shader, each of the app's modules it imports, and each it names that does not exist yet: a watcher rebuilds the importer when one changes. */
   depends?: ((file: string) => void) | undefined;
-  /** A broken shader, or one with no compiler to build it, becomes an empty module: sk check reports it on its own. */
+  /** A broken shader that sk check compiles on its own, or one with no compiler to build it, becomes an empty module. */
   lenient?: boolean | undefined;
 }
 
@@ -1525,43 +1547,61 @@ export const shaderImports = (o: ShaderOptions): ShaderImports => ({ load: (file
 
 let compilerPath: Promise<string> | null = null;
 const compiled = new Map<string, Promise<CompiledShader>>();
+/** The newest compile of each set: an older one that ends after it does not write over its files. */
+const newest = new Map<string, number>();
+let compiles = 0;
 
 /** Compiles an imported `.slang` file, writes its set and `.d.ts`, and returns the module the import evaluates to. */
 export async function slangImport(o: ShaderOptions, file: string): Promise<string> {
   const source = readText(file);
   const { helpers, missing } = shaderModules(file, source);
-  for (const dependency of [...helpers.keys(), ...missing]) o.depends?.(dependency);
+  for (const dependency of [file, ...helpers.keys(), ...missing]) o.depends?.(dependency);
+  const lenient = o.lenient === true && checkedByApp(o.appRoot, file);
   let compiler: string;
   try {
     compiler = o.compiler ?? (await (compilerPath ??= resolveCompiler().then((c) => c.path)));
   } catch (e) {
     compilerPath = null;
-    if (o.lenient) return "export default {};\n";
+    if (lenient) return "export default {};\n";
     throw e;
   }
-  const id = [file, sha256(source), ...[...helpers].map(([f, t]) => `${f}\0${sha256(t)}`), o.outDir].join("\0");
+  const key = shaderKey(o.appRoot, file);
+  const set = join(o.outDir, key);
+  const helperIds = [...helpers].map(([f, t]) => `${f}\0${sha256(t)}`);
+  const id = [file, key, compiler, sha256(source), ...helperIds, o.outDir].join("\0");
   let pending = compiled.get(id);
   if (!pending) {
-    const sourceName = shaderKey(o.appRoot, file) + ".slang";
-    pending = compileGpuShader(compiler, { file, source, sourceName, key: shaderKey(o.appRoot, file) });
+    pending = compileGpuShader(compiler, { file, source, sourceName: `${key}.slang`, key });
     compiled.set(id, pending);
   }
+  const mine = ++compiles;
+  newest.set(set, mine);
   let c: CompiledShader;
   try {
     c = await pending;
   } catch (e) {
     compiled.delete(id);
-    if (!(e instanceof EffectsError)) throw e;
-    if (o.lenient) return "export default {};\n";
+    if (!(e instanceof EffectsError) && !(e instanceof ShaderCompilerError)) throw e;
+    if (lenient) return "export default {};\n";
+    if (e instanceof ShaderCompilerError) throw e;
     throw new Error(`the shader does not compile:\n${formatProblems(e.problems)}`);
   }
-  const files = writeShaderSet(o.outDir, c);
-  writeShaderTypes(c);
-  o.built?.(c, files);
+  if (newest.get(set) === mine) {
+    const files = writeShaderSet(o.outDir, c);
+    writeShaderTypes(c);
+    o.built?.(c, files);
+  }
   return shaderModule(c);
 }
 
 const SKIPPED_DIRS = new Set(["node_modules", "dist", "target"]);
+
+/** Whether `appSlangFiles` lists the file, so sk check compiles it. */
+function checkedByApp(appRoot: string, file: string): boolean {
+  const rel = relative(appRoot, file);
+  if (!rel || isAbsolute(rel)) return false;
+  return rel.split(sep).every((part) => part !== ".." && !part.startsWith(".") && !SKIPPED_DIRS.has(part));
+}
 
 /** Every `.slang` of the app, outside node_modules, dist and hidden folders. */
 export function appSlangFiles(appRoot: string): string[] {
@@ -1584,8 +1624,14 @@ export function appSlangFiles(appRoot: string): string[] {
   return out.sort();
 }
 
-/** Checks every `.slang` of the app as sk build would treat it: the rules for all, a compile for each window.gpu shader. */
-export async function checkAppShaders(appRoot: string, compiler: () => Promise<string>): Promise<Problem[]> {
+/**
+ * Checks every `.slang` of the app as sk build would treat it: the rules for all, a compile for each window.gpu
+ * shader. `unavailable` is why some shaders were not compiled: the compiler could not be found, or it failed.
+ */
+export async function checkAppShaders(
+  appRoot: string,
+  compiler: () => Promise<string>,
+): Promise<{ problems: Problem[]; unavailable: ShaderCompilerError | null }> {
   const problems: Problem[] = [];
   const shaders: string[] = [];
   for (const file of appSlangFiles(appRoot)) {
@@ -1594,17 +1640,25 @@ export async function checkAppShaders(appRoot: string, compiler: () => Promise<s
     problems.push(...c.problems);
     if (c.kind === "shader" && !c.problems.length) shaders.push(file);
   }
-  if (!shaders.length) return problems;
-  const path = await compiler();
+  if (!shaders.length) return { problems, unavailable: null };
+  let path: string;
+  try {
+    path = await compiler();
+  } catch (e) {
+    if (!(e instanceof ShaderCompilerError)) throw e;
+    return { problems, unavailable: e };
+  }
+  let unavailable: ShaderCompilerError | null = null;
   for (const file of shaders) {
     try {
       const source = readText(file);
       const key = shaderKey(appRoot, file);
       writeShaderTypes(await compileGpuShader(path, { file, source, sourceName: `${key}.slang`, key }));
     } catch (e) {
-      if (!(e instanceof EffectsError)) throw e;
-      problems.push(...e.problems.filter((p) => p.severity === "error"));
+      if (e instanceof ShaderCompilerError) unavailable ??= e;
+      else if (e instanceof EffectsError) problems.push(...e.problems.filter((p) => p.severity === "error"));
+      else throw e;
     }
   }
-  return problems;
+  return { problems, unavailable };
 }

@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 /** What `bun prod.ts --graph <file>` writes: the files whose code reaches the bundle. */
 export interface ModuleGraph {
@@ -53,6 +53,7 @@ export async function buildGraph(options: {
   configPath: string | null;
   /** The `skathi:*` modules the target host serves; unknown without a host. */
   stdModules?: readonly string[] | undefined;
+  shaderCompiler?: string | undefined;
 }): Promise<ModuleGraph> {
   const work = mkdtempSync(join(tmpdir(), "sk-check-"));
   try {
@@ -68,7 +69,12 @@ export async function buildGraph(options: {
         ...(options.stdModules ? [`--std-modules=${options.stdModules.join(",")}`] : []),
         `--graph=${out}`,
       ],
-      { cwd: join(options.prodTs, ".."), stdout: "pipe", stderr: "pipe" },
+      {
+        cwd: join(options.prodTs, ".."),
+        stdout: "pipe",
+        stderr: "pipe",
+        ...(options.shaderCompiler ? { env: { ...process.env, SK_REDSLANGC: resolve(options.shaderCompiler) } } : {}),
+      },
     );
     const [stdout, stderr, status] = await Promise.all([
       new Response(child.stdout).text(),

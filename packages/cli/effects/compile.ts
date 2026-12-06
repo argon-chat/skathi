@@ -862,7 +862,9 @@ const DECLARES_EFFECT = /\[\s*SkEffect\s*\(/;
 
 /** `source` with its comments blanked out, every line and column where it was. */
 export function codeOf(source: string): string {
-  return source.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "));
+  return source.replace(/"(?:[^"\\\n]|\\.)*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m) =>
+    m.startsWith('"') ? m : m.replace(/[^\n]/g, " "),
+  );
 }
 
 /** An `[SkEffect(...)]` outside comments: the file is a CSS effect. */
