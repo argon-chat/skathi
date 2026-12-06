@@ -18,6 +18,9 @@ const IDLE: Duration = Duration::from_millis(250);
 /// How long a window stays in HDR after nothing it shows needs it, so content that comes and goes
 /// does not switch the swap chain back and forth.
 const HDR_LINGER: Duration = Duration::from_secs(2);
+/// How long another window's tick keeps drawing for a window that has not followed a request. A
+/// window that cannot draw (minimized, say) never follows; it does at its own next frame.
+const AWAITED: Duration = Duration::from_secs(3);
 
 /// While a level keeps moving, as macOS's headroom does for a second or two after a window enters
 /// or leaves EDR, it is reported at most this often.
@@ -37,6 +40,9 @@ struct Probe {
     output: Output,
     /// A request put this window in HDR, and no surface has taken that over since.
     by_request: bool,
+    /// Since when another window's tick has been waiting for this one to follow a request, and
+    /// which round of requests ([`ASK_ROUND`]) that wait belongs to.
+    awaited: Option<(u64, Instant)>,
 }
 
 /// The window's HDR output: the SDR white it draws at while on, and the headroom it asks for.
@@ -159,6 +165,8 @@ struct Watch {
 }
 
 static WATCH: OnceLock<Watch> = OnceLock::new();
+/// Counts requests: a new one gives every waiting window its time again.
+static ASK_ROUND: AtomicU64 = AtomicU64::new(0);
 static TOLD: Mutex<Option<HashMap<WinKey, SurfaceDisplay>>> = Mutex::new(None);
 static TOLD_PRIMARY: AtomicU64 = AtomicU64::new(0);
 static SHOWN: AtomicU64 = AtomicU64::new(0);
@@ -278,6 +286,7 @@ pub(super) fn ask_output(key: Option<WinKey>, on: bool) {
         }
         ASKED_ANY.store(!asked.is_empty(), Ordering::Relaxed);
     }
+    ASK_ROUND.fetch_add(1, Ordering::Relaxed);
     sk_runtime::frames::wake();
 }
 
@@ -297,20 +306,35 @@ pub(super) fn output_asked(key: WinKey) -> bool {
 
 /// Whether a window other than `here` waits for a draw to follow its request: asked and still
 /// standard, or withdrawn and still HDR. A clean window draws nothing, so the pump's window says so.
-pub(super) fn output_pending_elsewhere(here: WinKey) -> bool {
+pub(super) fn output_pending_elsewhere(here: WinKey, now: Instant) -> bool {
     if !ASKED_ANY.load(Ordering::Relaxed) && !BY_REQUEST.load(Ordering::Relaxed) {
         return false;
     }
+    let round = ASK_ROUND.load(Ordering::Relaxed);
     PROBES.with(|p| {
-        p.borrow().iter().any(|(&key, probe)| {
+        let mut pending = false;
+        for (&key, probe) in p.borrow_mut().iter_mut() {
             let hdr = probe.output.sdr_white.is_some();
-            key != here
-                && if output_asked(key) {
-                    probe.capable() && !hdr
-                } else {
-                    probe.by_request && hdr
-                }
-        })
+            let waits = if output_asked(key) {
+                probe.capable() && !hdr
+            } else {
+                probe.by_request && hdr
+            };
+            if !waits {
+                probe.awaited = None;
+                continue;
+            }
+            if key == here {
+                continue;
+            }
+            let since = match probe.awaited {
+                Some((r, since)) if r == round => since,
+                _ => now,
+            };
+            probe.awaited = Some((round, since));
+            pending |= now.duration_since(since) < AWAITED;
+        }
+        pending
     })
 }
 
