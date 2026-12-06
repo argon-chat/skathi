@@ -517,6 +517,13 @@ pub(crate) fn sample_display(window: &Window) {
     display::sample(window, windows::key(window));
 }
 
+/// Whether the page of `window` must be painted again because the light its colours may reach
+/// moved since it was painted ([`super::paint_light`]): the window switched output, or its
+/// display's reach changed.
+pub(crate) fn page_light_moved(window: &Window) -> bool {
+    display::page_light_moved(windows::key(window)).is_some()
+}
+
 /// Moves a node to the headroom it may be painted with now, from the display's live reading.
 fn follow_headroom(id: u32, node: &mut Node, touch: &mut Vec<u32>) {
     let limit = crate::inherit::dynamic_range_limit(id);
@@ -538,7 +545,10 @@ fn note_headroom(id: u32, node: &mut Node, headroom: f32, touch: &mut Vec<u32>) 
 /// asking for the most headroom such a surface's `dynamic-range-limit` allows on its display.
 fn update_output(window: &Window, here: WinKey) -> bool {
     let headroom = wanted_headroom(here, display::reach(here));
-    display::update_output(window, here, headroom)
+    let hdr = display::update_output(window, here, headroom);
+    // Page colours are bounded at the display's reach when painted; this is its headroom now.
+    window.vn_set_live_headroom(hdr.then(|| display::live(here).output_headroom));
+    hdr
 }
 
 /// A surface that holds no frame asks for nothing: an idle window stays 8-bit.
