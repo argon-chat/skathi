@@ -554,6 +554,7 @@ fn update_output(window: &Window, here: WinKey) -> bool {
     if hdr != was {
         display::tell_now(here);
     }
+    display::drew(here, std::time::Instant::now());
     hdr
 }
 
@@ -1129,6 +1130,18 @@ mod tests {
         assert!(
             display::output_pending_elsewhere(main, late),
             "asked again, waited for again"
+        );
+        let later = late + std::time::Duration::from_secs(4);
+        assert!(!display::output_pending_elsewhere(main, later), "given up");
+        display::drew(popout, later);
+        assert!(
+            display::output_pending_elsewhere(main, later),
+            "it drew a frame, so it can: waited for again"
+        );
+        display::drew(popout, later);
+        assert!(
+            display::output_pending_elsewhere(main, later + std::time::Duration::from_secs(1)),
+            "a frame inside the wait does not start it over"
         );
         display::ask_output(Some(popout), false);
         assert!(

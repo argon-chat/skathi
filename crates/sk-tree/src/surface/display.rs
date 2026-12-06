@@ -304,6 +304,28 @@ pub(super) fn output_asked(key: WinKey) -> bool {
     output_requested(Some(key))
 }
 
+/// `key` drew a frame. A window another one stopped waiting for could not draw then (minimized,
+/// say) and can now: it is waited for again, so a switch its frame only began is finished, as
+/// the way back is, [`HDR_LINGER`] after the frame that starts it.
+pub(super) fn drew(key: WinKey, now: Instant) {
+    let again = PROBES.with(|p| {
+        let mut probes = p.borrow_mut();
+        let Some(probe) = probes.get_mut(&key) else {
+            return false;
+        };
+        let given_up = probe
+            .awaited
+            .is_some_and(|(_, since)| now.duration_since(since) >= AWAITED);
+        if given_up {
+            probe.awaited = None;
+        }
+        given_up
+    });
+    if again {
+        sk_runtime::frames::wake();
+    }
+}
+
 /// Whether a window other than `here` waits for a draw to follow its request: asked and still
 /// standard, or withdrawn and still HDR. A clean window draws nothing, so the pump's window says so.
 pub(super) fn output_pending_elsewhere(here: WinKey, now: Instant) -> bool {
