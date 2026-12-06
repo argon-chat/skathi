@@ -60,6 +60,14 @@ impl Probe {
         self.display.known && self.display.hdr && !self.output.refused
     }
 
+    fn page_light(&self) -> f32 {
+        if self.capable() && self.output.sdr_white.is_some() {
+            self.display.potential_headroom
+        } else {
+            1.0
+        }
+    }
+
     fn take(&mut self, read: Option<SurfaceDisplay>, now: Instant) {
         if let Some(display) = read {
             self.display = display;
@@ -156,6 +164,8 @@ static ANY_CAPABLE: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static PROBES: RefCell<HashMap<WinKey, Probe>> = RefCell::new(HashMap::new());
+    /// [`page_light`] as each window's page was last painted with it ([`paint_light`]).
+    static PAINTED: RefCell<HashMap<WinKey, f32>> = RefCell::new(HashMap::new());
 }
 
 struct Watch {
@@ -259,6 +269,27 @@ pub(super) fn reach(key: WinKey) -> f32 {
             .filter(|probe| probe.capable())
             .map_or(1.0, |probe| probe.display.potential_headroom)
     })
+}
+
+/// The brightest a page colour may be painted in `key`'s window, in units of SDR white: the most
+/// its display can show while the window draws HDR, else SDR white.
+pub(super) fn page_light(key: WinKey) -> f32 {
+    PROBES.with(|p| p.borrow().get(&key).map_or(1.0, Probe::page_light))
+}
+
+/// [`page_light`] for `key`'s page as it is painted now, noted for [`page_light_moved`].
+pub(super) fn paint_light(key: WinKey) -> f32 {
+    let light = page_light(key);
+    PAINTED.with(|p| p.borrow_mut().insert(key, light));
+    light
+}
+
+/// [`page_light`] for `key`, when it is not what the page was last painted with. A window not
+/// painted yet has nothing to move.
+pub(super) fn page_light_moved(key: WinKey) -> Option<f32> {
+    let painted = PAINTED.with(|p| p.borrow().get(&key).copied())?;
+    let light = page_light(key);
+    (light != painted).then_some(light)
 }
 
 /// Whether any window can draw HDR, so a half-float CPU frame keeps its values for one.
@@ -436,6 +467,7 @@ pub(super) fn live(key: WinKey) -> SurfaceDisplay {
 
 pub(super) fn forget(key: WinKey) {
     PROBES.with(|p| p.borrow_mut().remove(&key));
+    PAINTED.with(|p| p.borrow_mut().remove(&key));
     if let Ok(mut asked) = ASKED.lock() {
         asked.retain(|k| *k != Some(key));
         ASKED_ANY.store(!asked.is_empty(), Ordering::Relaxed);
@@ -897,6 +929,58 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_colours_reach_the_display_only_while_the_window_draws_hdr() {
+        let key: WinKey = 0x47_0002;
+        assert_eq!(page_light(key), 1.0, "unknown");
+        let now = Instant::now();
+        sample_edr(key, 1.0, now);
+        assert_eq!(page_light(key), 1.0, "an 8-bit window clips at white");
+        assert_eq!(page_light_moved(key), None, "nothing painted yet");
+        assert_eq!(paint_light(key), 1.0);
+        assert_eq!(page_light_moved(key), None);
+        PROBES.with(|p| {
+            let mut probes = p.borrow_mut();
+            let output = &mut probes.get_mut(&key).unwrap().output;
+            output.answered(
+                Some(gpui::HdrOutput {
+                    sdr_white: 1.0,
+                    content_headroom: 16.0,
+                }),
+                true,
+            );
+        });
+        sample_edr(key, 5.3, now);
+        assert_eq!(
+            page_light(key),
+            16.0,
+            "the display's reach, not its headroom now"
+        );
+        assert_eq!(page_light_moved(key), Some(16.0));
+        assert_eq!(
+            page_light_moved(key),
+            Some(16.0),
+            "until the page is painted with it"
+        );
+        assert_eq!(paint_light(key), 16.0);
+        sample_edr(key, 8.8, now);
+        assert_eq!(
+            page_light_moved(key),
+            None,
+            "the headroom moving repaints nothing"
+        );
+        PROBES.with(|p| {
+            p.borrow_mut()
+                .get_mut(&key)
+                .unwrap()
+                .output
+                .answered(None, true)
+        });
+        assert_eq!(page_light_moved(key), Some(1.0));
+        forget(key);
+        assert_eq!(page_light_moved(key), None, "a closed window is forgotten");
+    }
 
     #[test]
     fn a_watched_display_is_told_when_known_and_again_only_when_it_changes() {

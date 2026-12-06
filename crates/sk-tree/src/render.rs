@@ -1083,6 +1083,29 @@ pub(crate) fn js_wave_app(window: &mut Window, cx: &mut App, wave: impl FnOnce()
 
 thread_local! {
     static REPAINT_ALL: Cell<Option<fn(&mut App)>> = const { Cell::new(None) };
+    /// [`crate::surface::paint_light`] of the window being built.
+    static PAGE_LIGHT: Cell<f32> = const { Cell::new(1.0) };
+}
+
+/// Page colours in `window` are painted no brighter than its display allows now; an element's
+/// `dynamic-range-limit` bounds them further ([`apply_computed_style`]).
+fn begin_light(window: &mut Window) {
+    let light = crate::surface::paint_light(windows::key(window));
+    PAGE_LIGHT.with(|c| c.set(light));
+    window.vn_set_light_base(Some(light));
+}
+
+/// The light limit `id` inherits from its DOM ancestors, for an element painted apart from them (a
+/// pop-out, a popup, a context menu, a fullscreen element): what its parent's
+/// `dynamic-range-limit` allows on this window.
+fn inherited_light(t: &Tree, id: u32) -> f32 {
+    let parent = t.node(id).map_or(0, |node| node.parent);
+    let limit = if parent == 0 {
+        sk_css::DynamicRangeLimit::default()
+    } else {
+        crate::inherit::dynamic_range_limit_in(t, parent)
+    };
+    limit.headroom(PAGE_LIGHT.with(Cell::get))
 }
 
 pub fn set_repaint_all(f: fn(&mut App)) {
@@ -1873,6 +1896,7 @@ pub fn build_root<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> AnyEl
         w.control_hitboxes.clear();
     });
     arm_pick_hitboxes(window);
+    begin_light(window);
     crate::cache::begin_frame(window, now);
     crate::cull::begin_frame(window, now);
     crate::live_state::begin_draw(focused_node(window, cx), window);
@@ -1905,13 +1929,15 @@ pub fn build_root<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> AnyEl
         }
     });
     crate::perf::note_build(span.ms(), BUILT.with(|c| c.get()));
-    DocumentText(el, document_text()).into_any()
+    DocumentText(el, document_text(), None).into_any()
 }
 
 /// The document's initial text style: CSS's initial `line-height` is `normal`, where a gpui view's
 /// is φ. Pushed around the document rather than set on its root element, so the root's own
 /// declarations (and a fullscreen element's ancestors') still win.
-struct DocumentText(AnyElement, gpui::TextStyleRefinement);
+/// A subtree with the document's text style, and, for one painted apart from its ancestors, the
+/// light limit they give it ([`inherited_light`]).
+struct DocumentText(AnyElement, gpui::TextStyleRefinement, Option<f32>);
 
 impl gpui::Element for DocumentText {
     type RequestLayoutState = ();
@@ -1951,7 +1977,9 @@ impl gpui::Element for DocumentText {
         cx: &mut App,
     ) {
         let child = &mut self.0;
-        window.with_text_style(Some(self.1.clone()), |window| child.prepaint(window, cx));
+        window.vn_with_light_limit(self.2, |window| {
+            window.with_text_style(Some(self.1.clone()), |window| child.prepaint(window, cx))
+        });
     }
 
     fn paint(
@@ -1965,7 +1993,9 @@ impl gpui::Element for DocumentText {
         cx: &mut App,
     ) {
         let child = &mut self.0;
-        window.with_text_style(Some(self.1.clone()), |window| child.paint(window, cx));
+        window.vn_with_light_limit(self.2, |window| {
+            window.with_text_style(Some(self.1.clone()), |window| child.paint(window, cx))
+        });
     }
 }
 
@@ -2038,6 +2068,7 @@ fn build_fullscreen<V: 'static>(
         .bg(gpui::black())
         .track_focus(&handle);
     document.style().text = text;
+    document.style().vn_light_limit = Some(inherited_light(t, id));
     if id != document_root {
         if let Some(url) = t
             .node(document_root)
@@ -2092,7 +2123,7 @@ fn build_detached_subtree<V: 'static>(
         inherited.align,
         Stacking::default(),
     );
-    DocumentText(child, text.clone()).into_any()
+    DocumentText(child, text.clone(), Some(inherited_light(t, id))).into_any()
 }
 
 /// Builds one node's subtree as the root of a second window's element tree, with the same
@@ -2119,6 +2150,7 @@ pub fn build_subtree<V: 'static>(id: u32, window: &mut Window, cx: &mut Context<
         w.any_drag_region = false;
         w.control_hitboxes.clear();
     });
+    begin_light(window);
     crate::cache::begin_frame(window, now);
     crate::cull::begin_frame(window, now);
     crate::live_state::begin_draw(focused_node(window, cx), window);
@@ -4009,6 +4041,9 @@ where
     E: gpui::Styled + gpui::StatefulInteractiveElement + 'static,
 {
     *e.style() = (*cs.base).clone();
+    if let Some(limit) = cs.extras.dynamic_range_limit {
+        e.style().vn_light_limit = Some(limit.headroom(PAGE_LIGHT.with(Cell::get)));
+    }
     crate::vertical_align::apply(e.style(), id);
     if let Some(capture) = crate::view_transition::capture_of(id) {
         e.style().vn_capture = Some(capture);
@@ -6583,6 +6618,47 @@ mod tests {
             let (_, text) = tree::read_tree(|t| ancestor_text(t, menu, std::time::Instant::now()));
             assert_eq!(text.color, Some(expected));
         }
+    }
+
+    /// A pop-out, a popup, a context menu or a fullscreen element is painted apart from its
+    /// ancestors, and takes the light limit they give it from the DOM.
+    #[test]
+    fn an_element_painted_apart_inherits_its_ancestors_light_limit() {
+        with_tree(|t| {
+            let root = t.create_root();
+            let tag = t.intern("div");
+            let parent = t.create_element(tag);
+            let menu = t.create_element(tag);
+            t.insert(parent, root, 0);
+            t.insert(menu, parent, 0);
+            let limited = |limit| {
+                computed(
+                    Default::default(),
+                    sk_css::Extras {
+                        dynamic_range_limit: Some(limit),
+                        ..Default::default()
+                    },
+                )
+            };
+            PAGE_LIGHT.with(|c| c.set(16.));
+            assert_eq!(
+                inherited_light(t, menu),
+                16.,
+                "nothing declared: the page's light"
+            );
+            assert_eq!(inherited_light(t, root), 16.);
+            t.node_mut(root).unwrap().computed = Some(limited(sk_css::DynamicRangeLimit::STANDARD));
+            assert_eq!(inherited_light(t, menu), 1., "the document's `standard`");
+            t.node_mut(parent).unwrap().computed =
+                Some(limited(sk_css::DynamicRangeLimit::CONSTRAINED));
+            assert_eq!(inherited_light(t, menu), 2., "the nearest declaration");
+            assert_eq!(
+                inherited_light(t, parent),
+                1.,
+                "its own declaration is not inherited"
+            );
+            PAGE_LIGHT.with(|c| c.set(1.));
+        });
     }
 
     #[test]
