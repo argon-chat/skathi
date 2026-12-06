@@ -34,3 +34,6 @@
 .smooth {
   -webkit-font-smoothing: antialiased;
 }
+.bright {
+  color: color(display-p3 2 2 2);
+}

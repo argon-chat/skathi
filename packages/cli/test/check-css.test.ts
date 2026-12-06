@@ -165,7 +165,7 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
     ]);
   }, 60_000);
 
-  test("all eleven reported patterns point to their source declaration or selector", () => {
+  test("all twelve reported patterns point to their source declaration or selector", () => {
     expect(css(report(), "src/compat.css")).toEqual([
       "1:1:SK4004",
       "7:3:SK4007",
@@ -178,6 +178,7 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
       "29:3:SK4006",
       "32:3:SK4007",
       "35:3:SK4008",
+      "38:3:SK4009",
     ]);
   });
 
