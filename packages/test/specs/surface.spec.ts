@@ -1034,6 +1034,29 @@ test.skipIf(!WINDOWS && !MACOS)(
   T,
 );
 
+test.skipIf(!WINDOWS && !MACOS)(
+  "appWindow.hdrOutput puts a window with no half-float frame in HDR, and takes it back out",
+  async () => {
+    const asked = await open("surface-hdr-request");
+    try {
+      const display = () => (callOn(asked, "stats", "contain") as Promise<Stats>).then((s) => s.display);
+      const wanted = (d: Stats["display"]) => d.hdr && d.potentialHeadroom > 1;
+      const known = await until(display, (d) => d.known);
+      expect(known.outputHdr).toBe(false);
+      expect(await asked.eval("__SK_WINDOW__.appWindow.hdrOutput")).toBe(false);
+      await asked.eval("__SK_WINDOW__.appWindow.hdrOutput = true; 0");
+      expect(await asked.eval("__SK_WINDOW__.appWindow.hdrOutput")).toBe(true);
+      const on = await until(display, (d) => d.outputHdr === wanted(d));
+      expect(on.outputHdr).toBe(wanted(on));
+      await asked.eval("__SK_WINDOW__.appWindow.hdrOutput = false; 0");
+      expect((await until(display, (d) => !d.outputHdr, 8_000)).outputHdr).toBe(false);
+    } finally {
+      await asked.close();
+    }
+  },
+  T,
+);
+
 test(
   "a native layer hears where its sk-layer element is, in the frame that paints it",
   async () => {

@@ -280,6 +280,7 @@ pub struct Config {
     pub all_workspaces: bool,
     pub initial_opacity: f32,
     pub low_latency_surface: bool,
+    pub hdr_output: bool,
     /// `window.focus()`: `false` = `request_attention` (never steals focus), `true` = `activate_window`.
     pub focus_raise: bool,
     /// `false` means no listener, handshake file or F12, since the port carries `eval`. `SK_DEVTOOLS=1` overrides it.
@@ -313,6 +314,7 @@ impl Default for Config {
             all_workspaces: false,
             initial_opacity: 1.,
             low_latency_surface: false,
+            hdr_output: false,
             focus_raise: false,
             devtools: true,
             devtools_key: true,
@@ -456,6 +458,7 @@ pub fn load_config(raw: Option<String>) -> Config {
             ("alwaysOnTop", &mut cfg.always_on_top),
             ("visibleOnAllWorkspaces", &mut cfg.all_workspaces),
             ("lowLatencySurface", &mut cfg.low_latency_surface),
+            ("hdrOutput", &mut cfg.hdr_output),
         ] {
             if let Some(b) = bool_of(&v, key) {
                 *slot = b;
@@ -1059,6 +1062,8 @@ pub struct Snapshot {
     pub effective_backdrop: Backdrop,
     pub theme: Theme,
     pub always_on_top: bool,
+    /// Asked for, not what the window draws now.
+    pub hdr_output: bool,
     pub opacity: f32,
     pub traffic_light: Option<(f32, f32)>,
     pub native_buttons: Option<[f32; 4]>,
@@ -1095,6 +1100,7 @@ impl Default for Snapshot {
             effective_backdrop: Backdrop::Mica,
             theme: Theme::System,
             always_on_top: false,
+            hdr_output: false,
             opacity: 1.,
             traffic_light: None,
             native_buttons: None,
@@ -1135,6 +1141,7 @@ struct Live {
     /// App-wide; pop-outs follow.
     theme: Theme,
     always_on_top: bool,
+    hdr_output: bool,
     title_bar_height: f32,
     overlay: Option<Overlay>,
     /// `false` once the app paints its own `window-drag: move` region.
@@ -1148,6 +1155,7 @@ impl Default for Live {
             backdrop: Backdrop::Mica,
             theme: Theme::System,
             always_on_top: false,
+            hdr_output: false,
             title_bar_height: 32.0,
             overlay: None,
             fallback_titlebar: true,
@@ -1164,6 +1172,7 @@ pub fn init(cfg: &Config, window: &mut Window, cx: &mut gpui::App) {
             backdrop: cfg.backdrop,
             theme: cfg.theme,
             always_on_top: cfg.always_on_top,
+            hdr_output: cfg.hdr_output,
             title_bar_height: cfg.title_bar_height,
             // OS chrome draws the real buttons; on macOS the traffic lights are always the window's.
             overlay: (cfg.title_bar_style == TitleBarStyle::Hidden && !cfg!(target_os = "macos"))
@@ -1208,6 +1217,9 @@ pub fn init(cfg: &Config, window: &mut Window, cx: &mut gpui::App) {
     sk_tree::set_os_chrome(cfg.title_bar_style == TitleBarStyle::Default);
     if cfg.always_on_top {
         win::set_always_on_top(true);
+    }
+    if cfg.hdr_output {
+        sk_tree::surface::request_hdr_output(None, true);
     }
     #[cfg(target_os = "windows")]
     if !cfg.maximizable {
@@ -1589,6 +1601,7 @@ pub fn snapshot(window: &Window, cx: &gpui::App) -> Snapshot {
         ),
         theme: live.theme,
         always_on_top: live.always_on_top,
+        hdr_output: live.hdr_output,
         opacity: controls::window_alpha(),
         traffic_light: window
             .vn_traffic_light_position()
@@ -1885,6 +1898,7 @@ fn snapshot_json(s: &Snapshot) -> String {
             },
         ),
         ("alwaysOnTop", Json::Bool(s.always_on_top)),
+        ("hdrOutput", Json::Bool(s.hdr_output)),
         ("displayMode", Json::s(mode.as_str())),
         (
             "titleBarStyle",
@@ -2161,6 +2175,7 @@ enum Op {
     },
     Center,
     AlwaysOnTop(bool),
+    HdrOutput(bool),
     SetBackdrop(Backdrop),
     SetTheme(Theme),
     StartDragging,
@@ -2359,6 +2374,10 @@ fn apply(op: Op, window: &mut Window, cx: &mut gpui::App) {
         Op::AlwaysOnTop(on) => {
             win::set_always_on_top(on);
             LIVE.with(|l| l.borrow_mut().always_on_top = on);
+        }
+        Op::HdrOutput(on) => {
+            sk_tree::surface::request_hdr_output(None, on);
+            LIVE.with(|l| l.borrow_mut().hdr_output = on);
         }
         // Kept while fullscreen suspends it: leaving draws the last backdrop asked for.
         Op::SetBackdrop(b) => {
@@ -3064,6 +3083,12 @@ mod tests {
     fn low_latency_surface_is_opt_in_for_the_main_window() {
         assert!(!load_config(None).low_latency_surface);
         assert!(load_config(Some(r#"{"lowLatencySurface":true}"#.into())).low_latency_surface);
+    }
+
+    #[test]
+    fn hdr_output_is_opt_in_for_the_main_window() {
+        assert!(!load_config(None).hdr_output);
+        assert!(load_config(Some(r#"{"hdrOutput":true}"#.into())).hdr_output);
     }
 
     #[test]

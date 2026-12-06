@@ -122,6 +122,10 @@
         "minimizable": { "description": "Whether the window has a minimize button.", "type": "boolean" },
         "maximizable": { "description": "Whether the window can be maximized.", "type": "boolean" },
         "alwaysOnTop": { "description": "Keep the window above other windows.", "type": "boolean" },
+        "hdrOutput": {
+          "description": "Draw the window into an HDR target on a display in HDR mode, whatever the page shows. A window with a half-float <sk-surface> switches by itself.",
+          "type": "boolean"
+        },
         "focus": {
           "description": "\"raise\": window.focus() brings the window to the front and takes the keyboard. Without it, focus() only requests attention (a taskbar flash or Dock bounce). It does not change how the window opens.",
           "type": "string",

@@ -44,6 +44,12 @@ pub fn watched_display(key: Option<crate::windows::WinKey>) -> Option<SurfaceDis
     display::told(key)
 }
 
+/// Asks a window, or the main one, to draw HDR on a display that can, whatever it shows; `false`
+/// withdraws it. A visible half-float surface that holds a frame asks by itself. Any thread.
+pub fn request_hdr_output(key: Option<crate::windows::WinKey>, on: bool) {
+    display::ask_output(key, on);
+}
+
 /// Under the D3D12 renderer, how surfaces reach its device and queue. Set once by the host.
 #[cfg(windows)]
 pub fn install_d3d12_provider(provider: D3D12Provider) {
