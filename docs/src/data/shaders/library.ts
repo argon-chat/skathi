@@ -16,10 +16,14 @@ export function libraryEntries(files: Record<string, string>, guides: readonly G
     const modulePath = file.split("packages/cli/effects/").at(-1)!;
     return { module: modulePath.replace(/\.slang$/, "").replaceAll("/", "."), path: modulePath, source };
   });
-  // A module another one re-exports is documented with the module users import.
+  // A module another one re-exports is documented with the module users import; `sk.attributes`,
+  // which both `sk` and `sk.gpu` re-export, with `sk`.
   const owner = new Map<string, string>();
   for (const { module, source } of modules) {
-    for (const m of source.matchAll(/^__exported import ([\w.]+);/gm)) if (!owner.has(m[1]!)) owner.set(m[1]!, module);
+    for (const m of source.matchAll(/^__exported import ([\w.]+);/gm)) {
+      const held = owner.get(m[1]!);
+      if (held === undefined || module.length < held.length) owner.set(m[1]!, module);
+    }
   }
   const groups = new Map<string, typeof modules>();
   for (const m of modules) {

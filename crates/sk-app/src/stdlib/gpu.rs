@@ -20,7 +20,7 @@ mod set {
 
     use sk_runtime::redjs_webgpu::shader_set::{
         vertex_format, Backend, Blob, BlobHeader, BlobKey, Blobs, EntryInterface, Fact, Io,
-        SetEntry, SetGroup, Stage, VertexBufferKey,
+        SetEntry, SetGroup, SetPass, Stage, VertexBufferKey,
     };
     use sk_runtime::redjs_webgpu::video::wgpu;
 
@@ -214,6 +214,46 @@ mod set {
             });
         }
         Ok(out)
+    }
+
+    /// The set's pass struct, by the entry points the build wrote for it.
+    pub(super) fn pass(reflection: &str) -> Result<Option<SetPass>, SetError> {
+        let Some(root) = crate::json::parse(reflection) else {
+            return invalid("JSON");
+        };
+        let Some(pass) = root.get("pass") else {
+            return Ok(None);
+        };
+        let name = |key: &'static str| identifier(pass.get(key).unwrap_or(&Json::Null)).ok_or(key);
+        let parsed = match pass.get("kind").and_then(Json::as_str) {
+            Some("fullscreen") => name("vertex").and_then(|vertex| {
+                Ok(SetPass::Fullscreen {
+                    vertex,
+                    fragment: name("fragment")?,
+                })
+            }),
+            Some("compute") => name("entryPoint").and_then(|entry_point| {
+                let size = pass
+                    .get("workgroupSize")
+                    .and_then(Json::as_arr)
+                    .filter(|s| s.len() == 3)
+                    .and_then(|s| {
+                        let dim = |v: &Json| {
+                            v.as_f64()
+                                .filter(|n| *n >= 1.0 && n.fract() == 0.0 && *n <= u32::MAX as f64)
+                                .map(|n| n as u32)
+                        };
+                        Some([dim(&s[0])?, dim(&s[1])?, dim(&s[2])?])
+                    })
+                    .ok_or("workgroupSize")?;
+                Ok(SetPass::Kernel {
+                    entry_point,
+                    workgroup_size: size,
+                })
+            }),
+            _ => Err("pass.kind"),
+        };
+        parsed.map(Some).or_else(invalid)
     }
 
     fn opt_uint(o: &Json, key: &str) -> Option<u32> {
@@ -564,8 +604,8 @@ std_fn!(fn load_shader(g, args) {
         Ok(files) => files,
         Err((name, message)) => return Ok(domexception::throw(g, name, &message)),
     };
-    let groups = match set::groups(&json) {
-        Ok(groups) => groups,
+    let (groups, pass) = match set::groups(&json).and_then(|groups| Ok((groups, set::pass(&json)?))) {
+        Ok(parsed) => parsed,
         Err(set::SetError::Version(v)) => {
             let message = format!(
                 "the shader {key} was compiled by an sk that writes shader sets of format {v}, and this host \
@@ -584,7 +624,7 @@ std_fn!(fn load_shader(g, args) {
     } else {
         None
     };
-    Ok(shader_set::load(g, device, shader_set::SetSource { label: key, wgsl, groups, blobs }))
+    Ok(shader_set::load(g, device, shader_set::SetSource { label: key, wgsl, groups, blobs, pass }))
 });
 
 #[cfg(not(feature = "webgpu"))]

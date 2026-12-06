@@ -2,6 +2,8 @@
 import { createApp, h } from "@skathi-native/runtime";
 import { loadShader, readBuffer, readTexture } from "skathi:gpu";
 import fill from "./shaders/fill.slang";
+import grade from "./shaders/grade.slang";
+import probe from "./shaders/probe.slang";
 import triangle from "./shaders/triangle.slang";
 
 createApp({ render: () => h("div", { id: "ready" }, "ready") }).mount();
@@ -157,6 +159,204 @@ async function compute(device: GPUDevice) {
   };
 }
 
+// A fullscreen pass over a 4x4 target, its parameters at the defaults the writer starts from.
+async function pass(device: GPUDevice) {
+  const shader = loadShader(device, grade);
+  const source = device.createTexture({
+    size: [4, 4],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  });
+  const texels = new Uint8Array(64);
+  for (let i = 0; i < 16; i++) texels.set([0, 16 * i, 255, 255], i * 4);
+  device.queue.writeTexture({ texture: source }, texels, { bytesPerRow: 16 }, [4, 4]);
+  const target = device.createTexture({
+    size: [4, 4],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+  });
+
+  const params = grade.structs.Grade.writer();
+  const pipeline = device.createRenderPipeline({
+    layout: shader.pipelineLayout,
+    vertex: shader.vertex,
+    fragment: { ...shader.fragment, targets: [{ format: "rgba8unorm" }] },
+  });
+  const group = shader.bindGroup("grade", {
+    grade: params,
+    source: source.createView(),
+    nearest: device.createSampler(),
+  });
+
+  const draw = async () => {
+    const encoder = device.createCommandEncoder();
+    const render = encoder.beginRenderPass({
+      colorAttachments: [{ view: target.createView(), loadOp: "clear", storeOp: "store" }],
+    });
+    render.setPipeline(pipeline);
+    render.setBindGroup(0, group);
+    render.draw(3);
+    render.end();
+    device.queue.submit([encoder.finish()]);
+    return [...(await readTexture(device, target)).data];
+  };
+  const graded = await draw();
+  // A later write reaches the bound buffer through upload(), and the writer keeps one buffer per device.
+  params.set("gain", 0.5).upload(device);
+  const regraded = await draw();
+  return { graded, regraded, sameBuffer: params.gpuBuffer(device) === params.upload(device) };
+}
+
+// A compute kernel over a 6x3 grid, which workgroups of 4x2 cover with room to spare.
+async function kernel(device: GPUDevice) {
+  const shader = loadShader(device, probe);
+  const size = [6, 3] as const;
+  const cells = size[0] * size[1];
+  const params = probe.structs.Probe.writer().set("size", size);
+  // Room for every invocation the workgroups run, so a write past the grid would show.
+  const values = device.createBuffer({ size: 64 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const misses = device.createBuffer({ size: cells * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const filtered = device.createBuffer({ size: cells * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const curves = device.createBuffer({ size: cells * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const ramp = device.createTexture({
+    size: [16, 16],
+    format: "rgba16float",
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  });
+  const texels = new Uint16Array(16 * 16 * 4);
+  for (let y = 0; y < 16; y++) {
+    for (let x = 0; x < 16; x++) texels.set([half(x), half(y), half(0.25), half(1)], (y * 16 + x) * 4);
+  }
+  device.queue.writeTexture({ texture: ramp }, texels, { bytesPerRow: 16 * 8 }, [16, 16]);
+  const impulse = device.createTexture({
+    size: [16, 16],
+    format: "rgba16float",
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  });
+  const lone = new Uint16Array(16 * 16 * 4);
+  lone[(8 * 16 + 8) * 4] = half(8);
+  device.queue.writeTexture({ texture: impulse }, lone, { bytesPerRow: 16 * 8 }, [16, 16]);
+  const impulses = device.createBuffer({ size: cells * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const linear = device.createSampler({ magFilter: "linear", minFilter: "linear" });
+
+  const pipeline = device.createComputePipeline({ layout: shader.pipelineLayout, compute: shader.compute });
+  const counts = shader.dispatchSize(...size);
+  const encoder = device.createCommandEncoder();
+  const compute = encoder.beginComputePass();
+  compute.setPipeline(pipeline);
+  compute.setBindGroup(
+    0,
+    shader.bindGroup("probe", {
+      probe: params,
+      cells: values,
+      misses,
+      filtered,
+      curves,
+      impulses,
+      ramp: ramp.createView(),
+      impulse: impulse.createView(),
+      linear,
+    }),
+  );
+  compute.dispatchWorkgroups(...counts);
+  compute.end();
+  device.queue.submit([encoder.finish()]);
+  // How many cells miss by more than float error, per check: devices differ within it.
+  const missed = new Float32Array(await readBuffer(device, misses));
+  const bounds = [1e-6, 1e-5, 0, 0];
+  const kernels = new Float32Array(await readBuffer(device, filtered));
+  const toned = new Float32Array(await readBuffer(device, curves));
+  const responses = new Float32Array(await readBuffer(device, impulses));
+  const impulseMisses = new Array<number>(8).fill(0);
+  for (let i = 0; i < cells; i++) {
+    const want = impulseResponse(6 + (i % size[0]), 7 + Math.floor(i / size[0]));
+    want.forEach((w, k) => {
+      if (!(Math.abs(responses[i * 8 + k]! - w) <= 1e-5)) impulseMisses[k]!++;
+    });
+  }
+  let refused = "";
+  try {
+    shader.dispatchSize(-1);
+  } catch (e) {
+    refused = (e as Error).name;
+  }
+  return {
+    dispatch: counts,
+    dispatchRounded: [shader.dispatchSize(6.5, 3, 2), shader.dispatchSize(9), shader.dispatchSize(0, 0.5)],
+    dispatchRefused: refused,
+    impulseMisses,
+    probed: [...new Uint32Array(await readBuffer(device, values))],
+    misses: [
+      ...bounds.map((bound, check) => {
+        let over = 0;
+        for (let i = check; i < missed.length; i += 4) if (!(missed[i]! <= bound)) over++;
+        return over;
+      }),
+      kernels.filter((miss) => !(miss <= 1e-3)).length,
+      toned.filter((miss) => !(miss <= 2e-4)).length,
+    ],
+  };
+}
+
+// What the probe's kernels give over a lone 8 at texel (8, 8), at texel corner (x, y) or the texel
+// centre past it, from each filter's published weights and the bilinear weights of a read.
+function impulseResponse(x: number, y: number): number[] {
+  const read = (px: number, py: number) =>
+    8 * Math.max(0, 1 - Math.abs(px - 8.5)) * Math.max(0, 1 - Math.abs(py - 8.5));
+  // A 4x4-texel box average whose top-left texel is (bx, by).
+  const box = (bx: number, by: number) => (bx <= 8 && 8 < bx + 4 && by <= 8 && 8 < by + 4 ? 8 / 16 : 0);
+  // Downsample: the centre box at 1/2, the four overlapping corner boxes at 1/8 each.
+  const centre = box(x - 2, y - 2);
+  const corners = [box(x - 3, y - 3), box(x - 1, y - 3), box(x - 3, y - 1), box(x - 1, y - 1)];
+  const down = centre / 2 + corners.reduce((s, b) => s + b / 8, 0);
+  const karis = (b: number, base: number) => base / (1 + 0.2126 * b);
+  const karisTotal = karis(centre, 0.5) + corners.reduce((s, b) => s + karis(b, 0.125), 0);
+  const karisDown = (centre * karis(centre, 0.5) + corners.reduce((s, b) => s + b * karis(b, 0.125), 0)) / karisTotal;
+  // Upsample: the 1 2 1 tent, its reads `r` apart.
+  const tent = (cx: number, cy: number, r: number) => {
+    let sum = 0;
+    for (const i of [-1, 0, 1])
+      for (const j of [-1, 0, 1]) sum += ((2 - Math.abs(i)) * (2 - Math.abs(j)) * read(cx + i * r, cy + j * r)) / 16;
+    return sum;
+  };
+  // The smooth upsample: 4x4 reads, Gaussian weights exp(-2 (d / 2.12)²).
+  const offsets = [-1.5, -0.5, 0.5, 1.5];
+  const gauss = (o: number) => Math.exp((-2 * o * o) / (2.12 * 2.12));
+  let smooth = 0;
+  let total = 0;
+  for (const ox of offsets) {
+    for (const oy of offsets) {
+      smooth += gauss(ox) * gauss(oy) * read(x + ox, y + oy);
+      total += gauss(ox) * gauss(oy);
+    }
+  }
+  // The dual filter: down is the centre at 4/8 and four diagonals at 1/8; up is four axis reads at
+  // 1/12 and four half-way diagonals at 2/12.
+  const diagonals = (cx: number, cy: number, d: number) =>
+    read(cx - d, cy - d) + read(cx + d, cy - d) + read(cx - d, cy + d) + read(cx + d, cy + d);
+  const axes = (cx: number, cy: number, d: number) =>
+    read(cx - d, cy) + read(cx + d, cy) + read(cx, cy - d) + read(cx, cy + d);
+  const cx = x + 0.5;
+  const cy = y + 0.5;
+  return [
+    down,
+    karisDown,
+    tent(cx, cy, 1),
+    tent(cx, cy, 1.5),
+    smooth / total,
+    (4 * read(x, y) + diagonals(x, y, 1)) / 8,
+    (axes(cx, cy, 1) + 2 * diagonals(cx, cy, 0.5)) / 12,
+    0,
+  ];
+}
+
+// The half-float bits of a value a half holds exactly: 0, or a power of two times 1 + k/1024.
+function half(value: number) {
+  if (value === 0) return 0;
+  const exponent = Math.floor(Math.log2(value));
+  return ((exponent + 15) << 10) | Math.round((value / 2 ** exponent - 1) * 1024);
+}
+
 async function run() {
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) throw new Error("no adapter");
@@ -164,6 +364,8 @@ async function run() {
   device.pushErrorScope("validation");
   const drawn = await render(device);
   const computed = await compute(device);
+  const passed = await pass(device);
+  const kernelled = await kernel(device);
   const error = await device.popErrorScope();
   let missing = "";
   try {
@@ -171,7 +373,7 @@ async function run() {
   } catch (e) {
     missing = (e as Error).name;
   }
-  return { ...drawn, ...computed, validation: error?.message ?? null, missing };
+  return { ...drawn, ...computed, ...passed, ...kernelled, validation: error?.message ?? null, missing };
 }
 
 const state: { result: string | null } = { result: null };

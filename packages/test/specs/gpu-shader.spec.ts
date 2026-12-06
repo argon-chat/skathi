@@ -60,6 +60,32 @@ async function check(app: SkApp) {
     Array.from({ length: width * height }, (_, i) => [i % width, Math.floor(i / width), 7, 255]).flat(),
   );
   expect(got.missing).toBe("NotFoundError");
+
+  // The fullscreen pass: uv across the target, the source at the same pixel, and the defaults the writer starts from.
+  const unit = (n: number) => Math.round(((n + 0.5) / 4) * 255);
+  for (let i = 0; i < 16; i++) {
+    const [x, y] = [i % 4, Math.floor(i / 4)];
+    expect(near((got.graded as number[]).slice(i * 4, i * 4 + 4), [unit(x), 16 * i, 128, unit(y)])).toBe(true);
+    // The pass bound its parameters as a writer; half the gain, uploaded, halves the blue.
+    expect(near((got.regraded as number[]).slice(i * 4, i * 4 + 4), [unit(x), 16 * i, 64, unit(y)])).toBe(true);
+  }
+  expect(got.sameBuffer).toBe(true);
+  // The kernel: every cell of the 6x3 grid once, nothing past it, and the library's conversions within float error.
+  expect(got.dispatch).toEqual([2, 2, 1]);
+  // Workgroups of 4x2x1: a fractional size rounds up first, and a missing size is 1.
+  expect(got.dispatchRounded).toEqual([
+    [2, 2, 2],
+    [3, 1, 1],
+    [0, 1, 1],
+  ]);
+  expect(got.dispatchRefused).toBe("TypeError");
+  // Per kernel, cells whose response to a lone texel misses its published weights.
+  expect(got.impulseMisses).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+  expect(got.probed).toEqual(
+    Array.from({ length: 64 }, (_, i) => (i < 18 ? (i % 6) + 100 * Math.floor(i / 6) + 1 : 0)),
+  );
+  // Cells whose depth, normal, packing, grid, filter-kernel and tone/colour/phase checks miss.
+  expect(got.misses).toEqual([0, 0, 0, 0, 0, 0]);
   return got as Record<string, unknown>;
 }
 
@@ -89,21 +115,24 @@ async function checked(options: Parameters<typeof launch>[0]) {
   return { got, stats };
 }
 
-/** Three render pipelines and two compute pipelines. */
+/** Four render pipelines (one of them the fullscreen pass) and three compute pipelines (one the kernel). */
 const FROM_BLOBS: ShaderSetStats = {
-  blobPipelines: 5,
+  blobPipelines: 7,
   wgslPipelines: 0,
   fallbacks: 0,
 };
 const FROM_WGSL: ShaderSetStats = {
   blobPipelines: 0,
-  wgslPipelines: 5,
+  wgslPipelines: 7,
   fallbacks: 0,
 };
-/** `fillCells` writes a storage buffer, whose size Metal gives no passthrough module: it has no metallib. */
+/**
+ * `fillCells` and the kernel write storage buffers, whose sizes Metal gives no passthrough module: they have no
+ * metallib. The fullscreen pass takes no vertex buffers and binds no storage buffer, so both its stages do.
+ */
 const FROM_METALLIB: ShaderSetStats = {
-  blobPipelines: 4,
-  wgslPipelines: 1,
+  blobPipelines: 5,
+  wgslPipelines: 2,
   fallbacks: 0,
 };
 

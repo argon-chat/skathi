@@ -240,4 +240,90 @@ describe("skathi:gpu", () => {
     expect(() => Outer.toWGSL()).toThrow(TypeError);
     expect(() => Many.toWGSL()).toThrow(TypeError);
   });
+
+  test("a writer of its own starts from the defaults, nested ones too, and reset() returns to them", () => {
+    const shader = defineShader({
+      key: "s",
+      entryPoints: {},
+      structs: {
+        Params: {
+          layout: "uniform",
+          size: 64,
+          align: 16,
+          fields: [
+            ["gain", "f32", 0],
+            ["steps", "vec2<i32>", 8],
+            ["tint", "vec4<f32>", 16],
+            ["lights", { array: { struct: "Light" }, count: 2, stride: 16 }, 32],
+          ],
+          hints: {
+            gain: { default: [1.5], range: [0, 4] },
+            steps: { default: [2, -3] },
+            tint: { default: [1, 0.5, 0, 1], color: true },
+          },
+        },
+        Light: {
+          layout: "uniform",
+          size: 16,
+          align: 16,
+          fields: [["radius", "f32", 4]],
+          hints: { radius: { default: [7] } },
+        },
+      },
+      bindGroups: {},
+    });
+    const Params = shader.structs.Params!;
+    expect(Params.hints.gain).toEqual({ default: [1.5], range: [0, 4] });
+    const w = Params.writer(undefined, { count: 2 });
+    const expected = [1.5, 0, 2, -3, 1, 0.5, 0, 1, 0, 7, 0, 0, 0, 7, 0, 0];
+    const read = (buffer: ArrayBufferLike) =>
+      [...new Float32Array(buffer)].map((v, i) => (i % 16 === 2 || i % 16 === 3 ? new Int32Array(buffer)[i]! : v));
+    expect(read(w.buffer)).toEqual([...expected, ...expected]);
+    w.at(1).set("gain", 3).set("tint", [0, 0, 0, 0]);
+    expect(read(w.reset().buffer)).toEqual([...expected, ...expected]);
+    expect(f32s(Params.writer(new ArrayBuffer(64)).buffer).every((v) => v === 0)).toBe(true);
+  });
+
+  test("a writer keeps one GPU buffer per device, with its layout's usage, and sends its bytes in one write", () => {
+    const made: GPUBufferDescriptor[] = [];
+    const writes: Array<[GPUBufferDescriptor, number[]]> = [];
+    const device = () =>
+      ({
+        createBuffer(d: GPUBufferDescriptor) {
+          made.push(d);
+          return d;
+        },
+        queue: {
+          writeBuffer(to: GPUBufferDescriptor, offset: number, bytes: Uint8Array) {
+            expect(offset).toBe(0);
+            writes.push([to, [...bytes]]);
+          },
+        },
+      }) as unknown as GPUDevice;
+    const [a, b] = [device(), device()];
+    const Half = struct("Half", { h: wgsl.f16 }, { layout: "storage" });
+    const w = Half.writer().set("h", 1);
+    const first = w.gpuBuffer(a);
+    expect(w.gpuBuffer(a)).toBe(first);
+    expect(w.set("h", 2).upload(a)).toBe(first);
+    expect(w.gpuBuffer(b)).not.toBe(first);
+    // f16 1 and 2, padded to the 4 bytes a buffer write takes.
+    expect(writes.map(([to, bytes]) => [made.indexOf(to), bytes])).toEqual([
+      [0, [0x00, 0x3c, 0, 0]],
+      [0, [0x00, 0x40, 0, 0]],
+      [1, [0x00, 0x40, 0, 0]],
+    ]);
+    expect(made.map((d) => [d.size, d.usage])).toEqual([
+      [4, 0x80 | 0x8 | 0x4],
+      [4, 0x80 | 0x8 | 0x4],
+    ]);
+    const usage = (layout: "uniform" | "vertex") =>
+      struct("P", { x: wgsl.f32 }, { layout }).writer().gpuBuffer(device()) as unknown as GPUBufferDescriptor;
+    expect([usage("uniform").usage, usage("vertex").usage]).toEqual([0x40 | 0x8, 0x20 | 0x8]);
+    // What bindGroup calls: the bytes as they are now, into the same buffer.
+    const key = Symbol.for("skathi.gpu.writerBuffer");
+    const bind = (w as unknown as Record<symbol, (d: GPUDevice) => unknown>)[key]!;
+    expect(bind.call(w.set("h", 1), a)).toBe(first);
+    expect(writes.at(-1)).toEqual([made[0]!, [0x00, 0x3c, 0, 0]]);
+  });
 });

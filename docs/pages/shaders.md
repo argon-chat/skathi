@@ -19,18 +19,28 @@ import sk.color; // Color and colour-space conversions
 
 The [shader library guide](/guides/shader-library/) walks through writing an effect with them.
 
+Shaders for `window.gpu` that an app imports from `.slang` files use the same modules, and the
+`sk.gpu` ones besides: a pass or compute kernel can be a single struct that implements
+`IFullscreenPass` or `IComputeKernel`.
+
 | Module                                    | What it gives                                                                                                 |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | [`sk`](#sk)                               | Effect attributes, `IEffect`, pixel coordinates and backdrop sampling through `EffectInput`, and `SkTexture`. |
-| [`sk.color`](#skcolor)                    | Colour-space conversions, mixing, contrast, colour differences and harmonies.                                 |
+| [`sk.color`](#skcolor)                    | Colour-space conversions, mixing, contrast, colour differences, harmonies, spectra, kelvin and white balance. |
 | [`sk.math`](#skmath)                      | `SK_PI`, `SK_TAU`, `floorMod`, `safeDiv`, `safeAtan2` and `remap`.                                            |
 | [`sk.blend`](#skblend)                    | CSS blend modes with `blend<M>` and Porter-Duff compositing with `composite<Op>`.                             |
 | [`sk.sdf`](#sksdf)                        | Distance fields for shapes, smooth unions, repetition, strokes and glows.                                     |
 | [`sk.ease`](#skease)                      | CSS easing curves, stepped timing, springs and time envelopes.                                                |
 | [`sk.noise`](#sknoise)                    | Hashes, Perlin, simplex and Worley noise, fractals, curl and dithering.                                       |
 | [`sk.sample`](#sksample)                  | Blur kernels, dispersion, displacement, bicubic sampling and sharpening.                                      |
-| [`sk.light`](#sklight)                    | Normals, bevels, refraction, highlights and shadows.                                                          |
-| [`sk.tone`](#sktone)                      | Tone curves, exposure, soft clipping, nits and PQ/HLG encoding.                                               |
+| [`sk.filter`](#sksample)                  | `ISampler` and the kernels themselves, which `sk.sample` and `sk.gpu.sample` re-export.                       |
+| [`sk.light`](#sklight)                    | Normals, bevels, refraction, highlights, shadows and scattering.                                              |
+| [`sk.tone`](#sktone)                      | Tone curves, ACES, AgX and PBR Neutral, bloom thresholds, exposure, soft clipping, nits and PQ/HLG encoding.  |
+| [`sk.gpu`](#skgpu)                        | `window.gpu` shaders: `[SkShader]`, `[SkWorkgroup]`, field hints, `IFullscreenPass` and `IComputeKernel`.     |
+| [`sk.gpu.fullscreen`](#skgpufullscreen)   | The fullscreen-triangle vertex stage.                                                                         |
+| [`sk.gpu.sample`](#skgpusample)           | Blur pyramids, edges, Kuwahara and the `sk.sample` kernels over a texture and sampler.                        |
+| [`sk.gpu.pack`](#skgpupack)               | Octahedral normals, linear depth, floats in RGBA8, RGBA8 and RGB9E5 in a `uint`.                              |
+| [`sk.gpu.grid`](#skgpugrid)               | Grid indices and cells for compute dispatches, bounds, wrapping and clamping.                                 |
 | [Built-in CSS effects](#built-in-effects) | Effect arguments, ranges and defaults for `--shading`.                                                        |
 
 ## Conventions

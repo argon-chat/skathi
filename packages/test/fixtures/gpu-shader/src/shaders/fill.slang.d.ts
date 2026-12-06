@@ -7,10 +7,14 @@ declare const shader: ShaderDescriptor<
     readonly "stamp": { readonly stage: "compute"; readonly workgroupSize: readonly [4, 2, 1] };
   },
   {
-    readonly "Fill": Struct<{ "base": WgslType; "width": WgslType }>;
+    readonly "Fill": Struct<{ "base": WgslType; "width": WgslType }, "Fill">;
   },
   {
     readonly "fill": "fill" | "values" | "image";
+  },
+  null,
+  {
+    readonly "fill": { readonly "fill": "Fill" };
   }
 >;
 export default shader;

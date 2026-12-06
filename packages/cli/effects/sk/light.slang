@@ -317,6 +317,16 @@ public float anisotropic(float3 normal, float3 toLight, float3 tangent, float ex
     return sk_pow(sqrt(saturate(1.0 - th * th)), exponent) * saturate(dot(normal, toLight));
 }
 
+/// The Henyey-Greenstein phase function of scattering in a medium (fog, haze, light shafts): the
+/// share of light turned by an angle whose cosine is `cosTheta`, per steradian, from `g` in (-1, 1),
+/// 0 scattering evenly, towards 1 forwards, towards -1 back. It integrates to 1 over the sphere.
+public float henyeyGreenstein(float cosTheta, float g)
+{
+    float g2 = g * g;
+    float d = 1.0 + g2 - 2.0 * g * cosTheta;
+    return (1.0 - g2) / (12.566370614359172 * pow(d, 1.5));
+}
+
 // ===========================================================================
 //  Shadows
 // ===========================================================================

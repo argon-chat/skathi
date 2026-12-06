@@ -4,7 +4,12 @@ import { libraryEntries } from "../data/shaders/library";
 import type { Reference } from "./reference";
 
 const files = import.meta.glob<string>(
-  ["../../../packages/cli/effects/sk.slang", "../../../packages/cli/effects/sk/*.slang"],
+  [
+    "../../../packages/cli/effects/sk.slang",
+    "../../../packages/cli/effects/sk/*.slang",
+    "../../../packages/cli/effects/sk.gpu.slang",
+    "../../../packages/cli/effects/sk/gpu/*.slang",
+  ],
   { eager: true, query: "?raw", import: "default" },
 );
 const entries = [...libraryEntries(files, guides), ...builtinEffects];

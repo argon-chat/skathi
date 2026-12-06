@@ -27,7 +27,25 @@
 // entry points, structs and bind groups; `loadShader(device, scene)` from
 // `skathi:gpu` gives the module, the layouts and bind groups by name.
 //
+// A pass is one struct, and the build writes its entry points:
+//
+//     struct Grade : IFullscreenPass {
+//         Texture2D<float4> source;
+//         SamplerState linear;
+//         [SkRange(0, 2)] [SkDefault("1")] float gain;
+//         float4 shade(PassInput input) { ... }
+//     }
+//
+//     [SkWorkgroup(8, 8)]
+//     struct Step : IComputeKernel {
+//         RWTexture2D<float4> cells;
+//         void run(uint3 id) { ... }
+//     }
+//
 // Rules:
+//   * A file holds at most one pass struct. Its fields are bind group 0,
+//     named after the struct (`grade`, `step`) by the rules of a
+//     ParameterBlock below; the blocks the file declares follow it.
 //   * Each bind group is one `ParameterBlock<T>`, numbered in declaration
 //     order. Its resource fields are its bindings, by field name in JS. Its
 //     plain data fields are one uniform buffer at binding 0, named after the
@@ -42,9 +60,12 @@
 //     bind groups together stay within WebGPU's default per-stage limits.
 //   * Resources and uniforms live in a `ParameterBlock`, never at global scope.
 //   * A buffer holds no `bool`: use `uint`.
+//   * `[SkDefault]`, `[SkRange]` and `[SkColor]` on a data field are what a
+//     struct's writer starts from and what tools offer; they change no layout.
 //   * `sk` and `sk.sample` are the CSS effect prelude and cannot be imported;
 //     `sk.math`, `sk.color`, `sk.blend`, `sk.ease`, `sk.light`, `sk.noise`,
-//     `sk.sdf` and `sk.tone` can.
+//     `sk.sdf`, `sk.tone` and `sk.filter` can, and `sk.gpu.fullscreen`, `sk.gpu.sample`,
+//     `sk.gpu.pack` and `sk.gpu.grid` are for these shaders alone.
 
 module "sk.gpu";
 
@@ -58,7 +79,8 @@ public struct SkShaderAttribute
     public string stage;
 };
 
-/// The workgroup size of a compute entry point; `y` and `z` default to 1.
+/// The workgroup size of a compute entry point or an `IComputeKernel`;
+/// `y` and `z` default to 1.
 [__AttributeUsage(_AttributeTargets.Function)]
 public struct SkWorkgroupAttribute
 {
@@ -116,4 +138,35 @@ public struct SkUnfilterableAttribute
 [__AttributeUsage(_AttributeTargets.Var)]
 public struct SkNonFilteringAttribute
 {
+};
+
+/// The pixel an `IFullscreenPass` shades.
+public struct PassInput
+{
+    /// 0..1 across the target, (0, 0) at its top-left corner, as texture
+    /// coordinates run.
+    public float2 uv;
+    /// The pixel's centre in the target's pixels: (0.5, 0.5) for the top-left one.
+    public float2 px;
+};
+
+/// A pass over every pixel of its target. The build writes its vertex stage
+/// (`fullscreenVertex` of `sk.gpu.fullscreen`) and a fragment stage that
+/// returns `shade`; `loadShader` gives them as `shader.vertex` and
+/// `shader.fragment`. Draw it with `draw(3)` and no vertex buffers.
+public interface IFullscreenPass
+{
+    /// The colour of the pixel, written to the first colour target.
+    float4 shade(PassInput input);
+};
+
+/// A compute kernel, with `[SkWorkgroup(x, y, z)]` on the struct. The build
+/// writes its entry point; `loadShader` gives it as `shader.compute`, and
+/// `shader.dispatchSize(width, height, depth)` the workgroups that cover a
+/// grid of that size.
+public interface IComputeKernel
+{
+    /// Runs once per invocation: `id` is its global invocation id. The last
+    /// workgroups reach past the grid; check `inGrid` of `sk.gpu.grid`.
+    void run(uint3 id);
 };

@@ -434,7 +434,7 @@ function attr(attrs: Attribute[], name: string): Attribute | undefined {
   return attrs.find((a) => a.name === name);
 }
 
-function parseDefault(text: string, components: number, where: string): [number, number, number, number] {
+export function parseDefault(text: string, components: number, where: string): [number, number, number, number] {
   const out: [number, number, number, number] = [0, 0, 0, 0];
   const raw = text.trim();
   if (raw.startsWith("#")) {

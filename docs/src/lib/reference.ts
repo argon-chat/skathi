@@ -53,7 +53,8 @@ export interface Reference {
 export function skathiOnlyNote(ref: Reference): string {
   if (ref.id === "css") return "Browsers ignore it; Skathi reads it.";
   if (ref.id === "std") return "A browser has no such module, and an import of it fails there.";
-  if (ref.id === "shaders") return "This API belongs to Skathi's --shading effects.";
+  if (ref.id === "shaders")
+    return "This API belongs to Skathi's shaders: --shading effects and window.gpu shaders imported from .slang files.";
   return "A browser does not have it, and code that uses it fails there.";
 }
 
