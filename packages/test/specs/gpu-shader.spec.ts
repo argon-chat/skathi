@@ -50,7 +50,7 @@ interface ShaderSetStats {
 }
 
 /** A standalone Vulkan device: on Windows the shared one is the renderer's D3D12 device. */
-const VULKAN = { SK_GPU_SHARED: "0", SK_GPU_BACKEND: "vulkan" };
+const VULKAN = { SK_GPU_SHARED: "0", SK_GPU_BACKEND: "vulkan", SK_GPU_PASSTHROUGH: "1" };
 
 /** The fixture's results and how its two pipelines were made. */
 async function checked(options: Parameters<typeof launch>[0]) {
