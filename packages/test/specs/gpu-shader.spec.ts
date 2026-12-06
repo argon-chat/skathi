@@ -192,10 +192,14 @@ test.skipIf(!WEBGPU || EDITION !== "desktop")(
     cpSync(FIXTURE, appDir, { recursive: true });
     // A host from this tree: an installed workload may predate loadShader.
     const host = await featureExe({ features: ["prod"] });
+    const asked = process.env.SK_SHADER_BLOBS;
+    delete process.env.SK_SHADER_BLOBS;
     const p = await packagedExe({
       app: appDir,
       host,
       label: "gpu-shader-packaged",
+    }).finally(() => {
+      if (asked !== undefined) process.env.SK_SHADER_BLOBS = asked;
     });
     const packaged = { app: "gpu-shader", exe: p.exe, packaged: p.name };
     const plain = await checked({
