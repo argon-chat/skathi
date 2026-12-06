@@ -354,6 +354,12 @@ pub(super) fn output_pending_elsewhere(here: WinKey, now: Instant) -> bool {
                 _ => now,
             };
             probe.awaited = Some((round, since));
+            // The way back ends [`HDR_LINGER`] after the frame that began it, whenever in the
+            // wait that frame came: the wait reaches to there.
+            let since = probe
+                .output
+                .unwanted_since
+                .map_or(since, |began| since.max(began));
             pending |= now.duration_since(since) < AWAITED;
         }
         pending
@@ -977,6 +983,36 @@ mod tests {
         for key in 1..=3 {
             forget(key);
         }
+    }
+
+    /// A withdrawn window's first frame may come late in the wait; the way back it begins takes
+    /// [`HDR_LINGER`] from there.
+    #[test]
+    fn the_wait_for_a_window_on_its_way_back_reaches_the_end_of_its_linger() {
+        let (main, popout) = (0x7fe1, 0x7fe2);
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let began = |since| {
+            PROBES.with(|p| {
+                let mut probes = p.borrow_mut();
+                let probe = probes.entry(popout).or_default();
+                probe.display = macos_display(1.0, 16.0, 60, 0.0, 0.0);
+                probe.output.sdr_white = Some(1.0);
+                probe.output.unwanted_since = since;
+                probe.by_request = true;
+            });
+            BY_REQUEST.store(true, Ordering::Relaxed);
+        };
+        began(None);
+        assert!(output_pending_elsewhere(main, at(0)));
+        began(Some(at(2500)));
+        assert!(
+            output_pending_elsewhere(main, at(4600)),
+            "the linger a frame at 2.5 s began ends at 4.5 s"
+        );
+        assert!(!output_pending_elsewhere(main, at(5600)));
+        forget(popout);
+        BY_REQUEST.store(false, Ordering::Relaxed);
     }
 
     /// macOS lets the headroom fall back to 1.0 some 15 s after nothing on the screen shows EDR.
