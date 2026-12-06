@@ -9,7 +9,7 @@ import { collectAssets } from "../cli/assets";
 import { nativeSvelteRenderer } from "../cli/config";
 import type { SigningSourceGuard } from "../cli/signing-files";
 import { pruneVendorPrefixes } from "../css-prefixes";
-import { SHADERS_DIR, shaderImports } from "../effects/gpu-shader";
+import { type BlobBackends, type SetFiles, SHADERS_DIR, shaderImports } from "../effects/gpu-shader";
 import { declaresDependency, packageDir, RUNTIME_SRC_DIR } from "../runtime-path";
 import {
   declaresUtilities,
@@ -33,6 +33,8 @@ export interface NativeViteBuildOptions {
   windowJson: string;
   minify: boolean;
   graphOut?: string | undefined;
+  /** The blobs window.gpu shaders get besides their WGSL. */
+  shaderBlobs?: BlobBackends | undefined;
   /** Also write the script's source map here. */
   sourceMapOut?: string | undefined;
   aotInputs?: AotInputs | undefined;
@@ -137,7 +139,7 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
     : {};
   if (!user) throw new Error(`Could not load ${options.configFile}`);
   const scripts: ViteBuiltScript[] = [];
-  const shaderSets = new Map<string, { wgsl: string; json: string }>();
+  const shaderSets = new Map<string, SetFiles>();
   const plugins = await nativeVitePlugins(
     { appRoot, aliases: options.aliases, nativeSvelte: nativeSvelteRenderer(options.skConfig.svelte) },
     user.plugins,
@@ -149,6 +151,9 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
       outDir: join(dirname(options.graphOut ?? outFile), SHADERS_DIR),
       lenient: options.graphOut !== undefined,
       built: (c, files) => shaderSets.set(c.key, files),
+      backends: options.shaderBlobs?.backends,
+      asked: options.shaderBlobs?.asked,
+      advisory: (line) => console.log(`[prod] advisory: ${line}`),
     }),
   );
   const htmlPath = join(appRoot, "index.html");

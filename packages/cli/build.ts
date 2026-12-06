@@ -78,7 +78,7 @@ import { nativeSvelteRenderer, readPermissions } from "./cli/config";
 import { currentPlatform } from "./cli/platform";
 import { runtimeStamp } from "./cli/protocol";
 import { protectHapticPatterns } from "./haptic-patterns";
-import { SHADERS_DIR, shaderImports } from "./effects/gpu-shader";
+import { SHADERS_DIR, shaderBackends, shaderImports } from "./effects/gpu-shader";
 
 const C = paint(colorEnabled(process.stdout));
 const styled = (rest: (text: string) => string) => (text: string) => {
@@ -609,6 +609,8 @@ let npmShadersNow: Set<string> | null = null;
 const DEV_SHADERS = shaderImports({
   appRoot: SK_CONFIG_DIR,
   outDir: join(DIST, SHADERS_DIR),
+  ...shaderBackends([]),
+  advisory: devAdvise,
   depends: (abs: string) => {
     noteInlined(abs);
     npmShadersNow?.add(abs);

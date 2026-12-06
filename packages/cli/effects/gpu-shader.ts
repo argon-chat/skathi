@@ -1,7 +1,8 @@
 // window.gpu shaders: a `.slang` file with `[SkShader]` functions, imported from JS. redslangc compiles it to
 // WGSL; the reflection of the WGSL target gives names and attributes, and the emitted WGSL gives the binding
-// types and, by WGSL's layout rules, every offset. The result is a shader set (the WGSL and a reflection file,
-// both keyed by the import), the module the import evaluates to and its `.d.ts`.
+// types and, by WGSL's layout rules, every offset. The result is a shader set (the WGSL, a reflection file and
+// the backend blobs redslangc translates the WGSL into, all keyed by the import), the module the import
+// evaluates to and its `.d.ts`.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -9,12 +10,58 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { codeOf, EffectsError, formatProblems, STD_MODULES, type Problem } from "./compile";
 import { resolveCompiler, ShaderCompilerError } from "./redslangc";
-import { callsOf, Layout, namesIn, parseFunctions, parseWgsl, type WGlobal, type WType } from "./wgsl-layout";
+import {
+  callsOf,
+  type IoVar,
+  Layout,
+  namesIn,
+  parseEntryPoints,
+  parseFunctions,
+  parseType,
+  parseWgsl,
+  type WGlobal,
+  type WType,
+} from "./wgsl-layout";
 
 /** The reflection file's format; a host refuses another. */
 export const SET_VERSION = 1;
-/** How Slang numbers bind groups and bindings: a ParameterBlock per group in declaration order, uniforms first. */
+/** The binding maps a set without blobs would be built with; a set with blobs carries the number redslangc reports. */
 export const BINDING_SCHEME = 1;
+
+/** A blob format: SPIR-V for Vulkan, DXIL for DX12, a metallib for Metal. */
+export type Backend = "spirv" | "dxil" | "metallib";
+export const BACKENDS: readonly Backend[] = ["spirv", "dxil", "metallib"];
+const BLOB_EXT: Record<Backend, string> = { spirv: "spv", dxil: "dxil", metallib: "metallib" };
+const BLOB_NAME: Record<Backend, string> = { spirv: "SPIR-V", dxil: "DXIL", metallib: "metallib" };
+const BLOB_API: Record<Backend, string> = { spirv: "Vulkan", dxil: "DX12", metallib: "Metal" };
+
+/** The blobs `sk build` makes for a target platform by default: those its host runs. */
+export const platformBackends = (platform: string): Backend[] => (platform === "linux" ? ["spirv"] : []);
+
+/** The blobs to build, and whether they were asked for rather than a platform's default. */
+export interface BlobBackends {
+  backends: Backend[];
+  asked: boolean;
+}
+
+/**
+ * The blobs to build: `defaults`, unless `SK_SHADER_BLOBS` (or the flag that passes it on) says otherwise:
+ * `0` for none, or a list such as `spirv,dxil`. `sk dev` builds none by default, so a save recompiles only the WGSL.
+ */
+export function shaderBackends(defaults: readonly Backend[], env = process.env.SK_SHADER_BLOBS): BlobBackends {
+  const text = env?.trim().toLowerCase();
+  if (text === undefined || text === "") return { backends: [...defaults], asked: false };
+  if (text === "0" || text === "off" || text === "none") return { backends: [], asked: true };
+  const named = text.split(",").map((s) => s.trim());
+  const unknown = named.filter((n) => !(BACKENDS as readonly string[]).includes(n));
+  if (unknown.length) {
+    throw new Error(
+      `SK_SHADER_BLOBS=${env}: ${unknown.join(", ")} ${unknown.length > 1 ? "are" : "is"} not a blob format; ` +
+        `set it to 0, or to a list of ${BACKENDS.join(", ")}`,
+    );
+  }
+  return { backends: BACKENDS.filter((b) => named.includes(b)), asked: true };
+}
 
 export const GPU_PRELUDE = join(import.meta.dir, "sk.gpu.slang");
 
@@ -25,7 +72,7 @@ const ALL_STAGES = 1 | 2 | 4;
 const NOT_VERTEX = 2 | 4;
 
 const readText = (file: string): string => readFileSync(file, "utf8").replace(/\r\n/g, "\n");
-const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
+const sha256 = (data: string | Uint8Array): string => createHash("sha256").update(data).digest("hex");
 const posix = (p: string) => p.split(sep).join("/");
 const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -323,6 +370,7 @@ interface RunResult {
   reflection: Reflection | null;
   messages: Message[];
   diagnostics: string;
+  codegen: unknown;
 }
 
 const attr = (attrs: Attribute[] | undefined, name: string) => attrs?.find((a) => a.name === name);
@@ -427,6 +475,7 @@ async function redslangc(compiler: string, request: object): Promise<RunResult> 
     reflection: (json.reflection as Reflection | null) ?? null,
     messages: Array.isArray(json.messages) ? (json.messages as Message[]) : [],
     diagnostics: typeof json.diagnostics === "string" ? json.diagnostics : "",
+    codegen: json.codegen ?? null,
   };
 }
 
@@ -524,6 +573,26 @@ export interface SetEntryPoint {
   outputs: Varying[];
   /** The bindings the entry point reads or writes. */
   bindings: Array<{ group: number; binding: number }>;
+  /** What the WGSL entry point takes and returns, and the workgroup memory it uses: what a host checks a pipeline against when it runs a blob. */
+  interface: { inputs: IoVar[]; outputs: IoVar[]; workgroupStorage?: number };
+}
+
+/** The pipelines a blob was built for: any with the set's layout, or only those with these facts. */
+export type BlobPipeline =
+  | Record<string, never>
+  | { fragmentInputs: number[] | null }
+  | { multisampled: boolean }
+  | { buffers: unknown[]; points: boolean };
+
+export interface SetBlob {
+  entryPoint: string;
+  backend: Backend;
+  pipeline: BlobPipeline;
+  /** The entry point's name in the blob. */
+  function: string;
+  /** Relative to the sets' folder, like the key. */
+  file: string;
+  sha256: string;
 }
 
 /** The reflection file of a shader set. Blobs are listed by entry point, backend and the pipeline they were built for. */
@@ -535,14 +604,22 @@ export interface SetReflection {
     wgslSha256: string;
     /** The naga the blobs were translated with; null while a set has none. */
     naga: string | null;
+    /** The version of wgpu-hal's binding maps the blobs follow. */
     bindingScheme: number;
+    /** The backends with blobs. */
     targets: string[];
+    /** Of the pipeline layout every blob is built for, as redslangc normalizes it. */
+    layoutHash?: string;
+    /** The naga capabilities the WGSL was validated with. */
+    capabilities?: string[];
+    /** Per backend in `targets`, the fixed translation targets its blobs were built for. */
+    facts?: Record<string, Record<string, unknown>>;
   };
   key: string;
   entryPoints: SetEntryPoint[];
   groups: SetGroup[];
   structs: Record<string, StructSpec>;
-  blobs: Array<{ entryPoint: string; backend: string; pipeline: Record<string, unknown>; file: string }>;
+  blobs: SetBlob[];
 }
 
 /** What `defineShader` of skathi:gpu turns into the import's frozen descriptor. */
@@ -561,6 +638,17 @@ export interface CompiledShader {
   descriptor: DescriptorSpec;
   dts: string;
   warnings: Problem[];
+  /** The blob files the reflection lists, by `file`. */
+  blobs: Array<{ file: string; code: Uint8Array }>;
+  /** Why some backends have no blobs; the shader runs from its WGSL there. */
+  advisories: string[];
+}
+
+export interface CompileOptions {
+  /** The blobs to build besides the WGSL; none by default. */
+  backends?: readonly Backend[] | undefined;
+  /** The backends were asked for, not a platform's default: one this machine cannot build for is worth an advisory. */
+  asked?: boolean | undefined;
 }
 
 const STORAGE_FORMATS = new Set([
@@ -765,20 +853,18 @@ function textureUse(wgsl: string, globals: WGlobal[]) {
   return { pairs, compared };
 }
 
-/** The bindings each entry point reaches through the functions it calls. */
-function bindingsByEntry(wgsl: string, globals: WGlobal[]): Map<string, Array<{ group: number; binding: number }>> {
+/** The names each entry point mentions, in its body and the functions it calls. */
+function namesByEntry(wgsl: string): Map<string, Set<string>> {
   const functions = new Map(parseFunctions(wgsl).map((f) => [f.name, f]));
-  const byName = new Map(globals.map((g) => [g.name, g]));
-  const out = new Map<string, Array<{ group: number; binding: number }>>();
+  const out = new Map<string, Set<string>>();
   for (const f of functions.values()) {
     if (!f.stage) continue;
-    const reached = new Set<WGlobal>();
+    const names = new Set<string>();
     const visited = new Set<string>([f.name]);
     const queue = [f];
     for (let next = queue.shift(); next; next = queue.shift()) {
       for (const name of namesIn(next.body)) {
-        const g = byName.get(name);
-        if (g) reached.add(g);
+        names.add(name);
         const callee = functions.get(name);
         if (callee && !visited.has(name)) {
           visited.add(name);
@@ -786,9 +872,22 @@ function bindingsByEntry(wgsl: string, globals: WGlobal[]): Map<string, Array<{ 
         }
       }
     }
+    out.set(f.name, names);
+  }
+  return out;
+}
+
+/** The bindings each entry point reaches through the functions it calls. */
+function bindingsByEntry(
+  reached: Map<string, Set<string>>,
+  globals: WGlobal[],
+): Map<string, Array<{ group: number; binding: number }>> {
+  const out = new Map<string, Array<{ group: number; binding: number }>>();
+  for (const [entry, names] of reached) {
     out.set(
-      f.name,
-      [...reached]
+      entry,
+      globals
+        .filter((g) => names.has(g.name))
         .map((g) => ({ group: g.group, binding: g.binding }))
         .sort((a, b) => a.group - b.group || a.binding - b.binding),
     );
@@ -796,7 +895,34 @@ function bindingsByEntry(wgsl: string, globals: WGlobal[]): Map<string, Array<{ 
   return out;
 }
 
-export async function compileGpuShader(compiler: string, s: ShaderSource): Promise<CompiledShader> {
+/**
+ * The workgroup memory each entry point uses, as wgpu counts it: each `var<workgroup>` it reaches, rounded up
+ * to 16 bytes. An entry point whose size cannot be worked out is left out.
+ */
+function workgroupStorage(wgsl: string, reached: Map<string, Set<string>>, layout: Layout): Map<string, number> {
+  const vars = [...wgsl.matchAll(/\bvar\s*<\s*workgroup\s*>\s*(\w+)\s*:\s*([^;]+);/g)].map((m) => ({
+    name: m[1]!,
+    type: m[2]!,
+  }));
+  const out = new Map<string, number>();
+  for (const [entry, names] of reached) {
+    try {
+      out.set(
+        entry,
+        vars.filter((v) => names.has(v.name)).reduce((n, v) => n + roundUp(16, layout.size(parseType(v.type))), 0),
+      );
+    } catch {
+      // An override-sized array: the size is known only to a pipeline.
+    }
+  }
+  return out;
+}
+
+export async function compileGpuShader(
+  compiler: string,
+  s: ShaderSource,
+  options: CompileOptions = {},
+): Promise<CompiledShader> {
   const fail = (problems: Problem[]): never => {
     throw new EffectsError(problems);
   };
@@ -917,7 +1043,10 @@ export async function compileGpuShader(compiler: string, s: ShaderSource): Promi
   }
   const declared = parseWgsl(declaring?.wgsl ?? "");
   const layout = new Layout(declared.structs);
-  const reached = bindingsByEntry(wgsl, parsed.globals);
+  const names = namesByEntry(wgsl);
+  const reached = bindingsByEntry(names, parsed.globals);
+  const workgroup = workgroupStorage(wgsl, names, new Layout(parsed.structs));
+  const io = new Map(parseEntryPoints(wgsl, parsed.structs).map((e) => [e.name, e]));
   const problems: Problem[] = [];
 
   const entryPoints: SetEntryPoint[] = [];
@@ -945,6 +1074,7 @@ export async function compileGpuShader(compiler: string, s: ShaderSource): Promi
       );
     }
     const group = attr(r.userAttribs, "SkWorkgroup");
+    const storage = workgroup.get(e.name);
     const point: SetEntryPoint = {
       name: e.name,
       stage: e.stage,
@@ -952,6 +1082,11 @@ export async function compileGpuShader(compiler: string, s: ShaderSource): Promi
       inputs: varyings(r.parameters ?? [], "varyingInput"),
       outputs: r.result ? varyings([r.result], "varyingOutput") : [],
       bindings: reached.get(e.name) ?? [],
+      interface: {
+        inputs: io.get(e.name)?.inputs ?? [],
+        outputs: io.get(e.name)?.outputs ?? [],
+        ...(e.stage === "compute" && storage !== undefined ? { workgroupStorage: storage } : {}),
+      },
     };
     if (e.stage === "compute") {
       const size = r.threadGroupSize ?? [];
@@ -1205,11 +1340,16 @@ export async function compileGpuShader(compiler: string, s: ShaderSource): Promi
   }
 
   const vertexIn = new Map<string, { struct: RType; locations: Record<string, number> }>();
+  /** Each vertex entry point's [SkVertex] structs, one vertex buffer each, in parameter order. */
+  const vertexBuffers = new Map<string, string[]>();
   for (const e of reflection.entryPoints ?? []) {
     if (e.stage !== "vertex") continue;
+    const buffers: string[] = [];
+    vertexBuffers.set(e.name, buffers);
     for (const p of e.parameters ?? []) {
       const t = p.type;
       if (t?.kind !== "struct" || !t.name || !attr(t.userAttribs, "SkVertex")) continue;
+      buffers.push(t.name);
       // A field's index counts from its own parameter's first location.
       const base = p.binding?.kind === "varyingInput" ? (p.binding.index ?? 0) : 0;
       const locations: Record<string, number> = {};
@@ -1271,6 +1411,10 @@ export async function compileGpuShader(compiler: string, s: ShaderSource): Promi
     structs: sortedStructs,
     bindGroups: Object.fromEntries(groups.map((g) => [g.name, g.entries.map((e) => e.name)])),
   };
+  const backends = options.backends ?? [];
+  const built = backends.length
+    ? await buildBlobs(compiler, s, output, setReflection, backends, vertexBuffers, options.asked === true)
+    : { blobs: [], advisories: [] };
   return {
     file: s.file,
     key: s.key,
@@ -1279,6 +1423,7 @@ export async function compileGpuShader(compiler: string, s: ShaderSource): Promi
     descriptor,
     dts: declarations(s.sourceName, descriptor),
     warnings,
+    ...built,
   };
 
   /**
@@ -1381,6 +1526,197 @@ export async function compileGpuShader(compiler: string, s: ShaderSource): Promi
     const sampleType = unfilterable || multisampled ? "unfilterable-float" : "float";
     return { texture: { sampleType, viewDimension, multisampled } };
   }
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+
+const VERTEX_FORMATS: Record<string, string> = {
+  f32: "float32",
+  "vec2<f32>": "float32x2",
+  "vec3<f32>": "float32x3",
+  "vec4<f32>": "float32x4",
+  i32: "sint32",
+  "vec2<i32>": "sint32x2",
+  "vec3<i32>": "sint32x3",
+  "vec4<i32>": "sint32x4",
+  u32: "uint32",
+  "vec2<u32>": "uint32x2",
+  "vec3<u32>": "uint32x3",
+  "vec4<u32>": "uint32x4",
+  "vec2<f16>": "float16x2",
+  "vec4<f16>": "float16x4",
+};
+
+/** The vertex buffer layout a `[SkVertex]` struct's `vertexLayout()` gives. */
+function vertexBufferLayout(spec: StructSpec) {
+  const attributes = spec.fields
+    .flatMap(([name, type, offset]) => {
+      const location = spec.locations?.[name];
+      const format = typeof type === "string" ? (NORMALIZED.has(type) ? type : VERTEX_FORMATS[type]) : undefined;
+      return location === undefined || !format ? [] : [{ format, offset, shaderLocation: location }];
+    })
+    .sort((a, b) => a.shaderLocation - b.shaderLocation);
+  return { arrayStride: spec.size, stepMode: spec.stepMode ?? "vertex", attributes };
+}
+
+/**
+ * Where the interface sk read from the WGSL differs from what redslangc's naga says of the entry point: a host
+ * checks pipelines against the interface before it runs a blob, so blobs of an entry point it misreads are dropped.
+ */
+export function interfaceDisagreement(point: SetEntryPoint | undefined, e: Record<string, unknown>): string | null {
+  if (!point) return "the compiler reports an entry point sk did not read";
+  if (e.stage !== point.stage) return `the compiler reports a ${String(e.stage)} stage, and sk read ${point.stage}`;
+  const size = e["workgroup-size"];
+  const want = point.workgroupSize ?? null;
+  if (JSON.stringify(Array.isArray(size) ? size.map(Number) : null) !== JSON.stringify(want)) {
+    return "the workgroup size the compiler reports is not the one sk read";
+  }
+  if ("input-locations" in e) {
+    const reported = list(e["input-locations"])
+      .map(Number)
+      .sort((a, b) => a - b);
+    const read = point.interface.inputs.flatMap((v) => ("location" in v ? [v.location] : [])).sort((a, b) => a - b);
+    if (JSON.stringify(reported) !== JSON.stringify(read)) {
+      return "the input locations the compiler reports are not the ones sk read";
+    }
+  }
+  return null;
+}
+
+function blobPipeline(b: Record<string, unknown>): BlobPipeline {
+  if ("fragment-inputs" in b) {
+    const inputs = b["fragment-inputs"];
+    return { fragmentInputs: Array.isArray(inputs) ? inputs.map(Number) : null };
+  }
+  if ("multisampled" in b) return { multisampled: b.multisampled === true };
+  if ("buffers" in b) return { buffers: list(b.buffers), points: b.points === true };
+  return {};
+}
+
+/**
+ * Has redslangc translate the set's WGSL into a blob per entry point for each of `backends`, with the binding
+ * maps of the set's own pipeline layout, and lists them in the reflection. A backend or an entry point
+ * redslangc cannot build for gets no blob and an advisory: the shader runs from its WGSL there.
+ */
+async function buildBlobs(
+  compiler: string,
+  s: ShaderSource,
+  wgsl: string,
+  reflection: SetReflection,
+  backends: readonly Backend[],
+  vertexBuffers: Map<string, string[]>,
+  asked: boolean,
+): Promise<{ blobs: CompiledShader["blobs"]; advisories: string[] }> {
+  const advisories: string[] = [];
+  const none = (why: string) => {
+    advisories.push(`${s.sourceName} has no precompiled blobs and runs from its WGSL: ${why}`);
+    return { blobs: [], advisories };
+  };
+  const count = reflection.groups.reduce((n, g) => Math.max(n, g.group + 1), 0);
+  const bindGroupLayouts = Array.from({ length: count }, (_, i) => {
+    const g = reflection.groups.find((g) => g.group === i);
+    return g
+      ? { entries: g.entries.map((e) => ({ binding: e.binding, visibility: e.visibility, ...e.layout })) }
+      : null;
+  });
+  const vertex: Record<string, unknown> = {};
+  if (backends.includes("metallib")) {
+    for (const [entry, structs] of vertexBuffers) {
+      vertex[entry] = { metal: [{ buffers: structs.map((name) => vertexBufferLayout(reflection.structs[name]!)) }] };
+    }
+  }
+  const request = {
+    codegen: {
+      wgsl,
+      backends,
+      layout: { bindGroupLayouts, immediateSize: 0 },
+      ...(Object.keys(vertex).length ? { vertex } : {}),
+    },
+  };
+  let result: RunResult;
+  try {
+    result = await redslangc(compiler, request);
+  } catch (e) {
+    if (!(e instanceof ShaderCompilerError)) throw e;
+    return none(e.message);
+  }
+  const out = result.codegen;
+  if (!isRecord(out)) return none(result.diagnostics.trim() || "the compiler returned none");
+  if (out.ok !== true) return none(String(out.error ?? "the compiler could not translate the WGSL"));
+
+  const blobs: CompiledShader["blobs"] = [];
+  const listed: SetBlob[] = [];
+  const lacking = new Map<Backend, { entries: string[]; why: Set<string> }>();
+  for (const e of list(out["entry-points"])) {
+    if (!isRecord(e) || typeof e.name !== "string") continue;
+    const name = e.name;
+    const disagreement = interfaceDisagreement(
+      reflection.entryPoints.find((p) => p.name === name),
+      e,
+    );
+    if (disagreement) {
+      advisories.push(
+        `${s.sourceName}: ${name} has no precompiled blobs and runs from its WGSL: ${disagreement}. ` +
+          "This is a Skathi bug; please report it with the shader",
+      );
+      continue;
+    }
+    for (const backend of backends) {
+      list(e[backend]).forEach((b, n) => {
+        if (!isRecord(b) || typeof b.code !== "string" || typeof b.function !== "string") return;
+        const code = new Uint8Array(Buffer.from(b.code, "base64"));
+        const file = `${s.key}.${name}${n ? `.${n}` : ""}.${BLOB_EXT[backend]}`;
+        blobs.push({ file, code });
+        listed.push({
+          entryPoint: name,
+          backend,
+          pipeline: blobPipeline(b),
+          function: b.function,
+          file,
+          sha256: sha256(code),
+        });
+      });
+    }
+    for (const n of list(e["no-blob"])) {
+      if (!isRecord(n) || !backends.includes(n.backend as Backend)) continue;
+      const backend = n.backend as Backend;
+      const missing = lacking.get(backend) ?? { entries: [], why: new Set<string>() };
+      if (!missing.entries.includes(name)) missing.entries.push(name);
+      missing.why.add(String(n.message ?? n.reason));
+      lacking.set(backend, missing);
+    }
+  }
+  const unavailable = isRecord(out.unavailable) ? out.unavailable : {};
+  for (const backend of asked ? backends : []) {
+    const why = unavailable[backend];
+    if (typeof why === "string") {
+      advisories.push(
+        `window.gpu shaders get no ${BLOB_NAME[backend]} blobs on this machine and run from their WGSL on ${BLOB_API[backend]}: ${why}`,
+      );
+    }
+  }
+  for (const [backend, missing] of lacking) {
+    const one = missing.entries.length === 1;
+    advisories.push(
+      `${s.sourceName}: ${missing.entries.join(", ")} ${one ? "has" : "have"} no ${BLOB_NAME[backend]} blob and ` +
+        `${one ? "runs" : "run"} from its WGSL on ${BLOB_API[backend]} (${[...missing.why].join("; ")})`,
+    );
+  }
+  const targets = backends.filter((b) => listed.some((x) => x.backend === b));
+  if (!targets.length) return { blobs: [], advisories };
+  const facts = isRecord(out.targets) ? out.targets : {};
+  reflection.header = {
+    ...reflection.header,
+    naga: String(out.naga),
+    bindingScheme: Number(out["binding-scheme"]),
+    targets,
+    layoutHash: String(out["layout-hash"]),
+    capabilities: list(out.capabilities).map(String),
+    facts: Object.fromEntries(targets.map((b) => [b, isRecord(facts[b]) ? facts[b] : {}])),
+  };
+  reflection.blobs = listed;
+  return { blobs, advisories };
 }
 
 function varyings(fields: RField[], kind: "varyingInput" | "varyingOutput"): Varying[] {
@@ -1505,13 +1841,26 @@ export function shaderKey(appRoot: string, file: string): string {
 
 export const SHADERS_DIR = "shaders";
 
-export function writeShaderSet(dir: string, c: CompiledShader): { wgsl: string; json: string } {
+/** A set's files on disk; `blobs` by their name relative to the sets' folder. */
+export interface SetFiles {
+  wgsl: string;
+  json: string;
+  blobs: Array<{ file: string; path: string }>;
+}
+
+/** The blobs first and the reflection last: a host that reads the reflection finds every file it lists. */
+export function writeShaderSet(dir: string, c: CompiledShader): SetFiles {
   const wgsl = join(dir, `${c.key}.wgsl`);
   const json = join(dir, `${c.key}.json`);
   mkdirSync(dirname(wgsl), { recursive: true });
+  const blobs = c.blobs.map((b) => {
+    const path = join(dir, b.file);
+    writeFileSync(path, b.code);
+    return { file: b.file, path };
+  });
   writeFileSync(wgsl, c.wgsl);
   writeFileSync(json, `${JSON.stringify(c.reflection, null, 2)}\n`);
-  return { wgsl, json };
+  return { wgsl, json, blobs };
 }
 
 export function writeShaderTypes(c: CompiledShader): void {
@@ -1531,7 +1880,13 @@ export interface ShaderOptions {
   /** The redslangc to run; the pinned release (or SK_REDSLANGC) without one. */
   compiler?: string | undefined;
   /** Called with each shader compiled, and the set files written for it. */
-  built?: ((c: CompiledShader, files: { wgsl: string; json: string }) => void) | undefined;
+  built?: ((c: CompiledShader, files: SetFiles) => void) | undefined;
+  /** The blobs to build besides the WGSL; none by default. */
+  backends?: readonly Backend[] | undefined;
+  /** See {@link CompileOptions.asked}. */
+  asked?: boolean | undefined;
+  /** Each advisory about blobs once: why a shader runs from its WGSL on some backend. */
+  advisory?: ((line: string) => void) | undefined;
   /** The shader, each of the app's modules it imports, and each it names that does not exist yet: a watcher rebuilds the importer when one changes. */
   depends?: ((file: string) => void) | undefined;
   /** A broken shader that sk check compiles on its own, or one with no compiler to build it, becomes an empty module. */
@@ -1550,6 +1905,8 @@ const compiled = new Map<string, Promise<CompiledShader>>();
 /** The newest compile of each set: an older one that ends after it does not write over its files. */
 const newest = new Map<string, number>();
 let compiles = 0;
+/** Advisories already given: the same backend is missing for every shader of a build. */
+const advised = new Set<string>();
 
 /** Compiles an imported `.slang` file, writes its set and `.d.ts`, and returns the module the import evaluates to. */
 export async function slangImport(o: ShaderOptions, file: string): Promise<string> {
@@ -1568,10 +1925,15 @@ export async function slangImport(o: ShaderOptions, file: string): Promise<strin
   const key = shaderKey(o.appRoot, file);
   const set = join(o.outDir, key);
   const helperIds = [...helpers].map(([f, t]) => `${f}\0${sha256(t)}`);
-  const id = [file, key, compiler, sha256(source), ...helperIds, o.outDir].join("\0");
+  const backends = o.backends ?? [];
+  const id = [file, key, compiler, sha256(source), ...helperIds, o.outDir, backends.join(","), o.asked].join("\0");
   let pending = compiled.get(id);
   if (!pending) {
-    pending = compileGpuShader(compiler, { file, source, sourceName: `${key}.slang`, key });
+    pending = compileGpuShader(
+      compiler,
+      { file, source, sourceName: `${key}.slang`, key },
+      { backends, asked: o.asked },
+    );
     compiled.set(id, pending);
   }
   const mine = ++compiles;
@@ -1589,6 +1951,11 @@ export async function slangImport(o: ShaderOptions, file: string): Promise<strin
   if (newest.get(set) === mine) {
     const files = writeShaderSet(o.outDir, c);
     writeShaderTypes(c);
+    for (const line of c.advisories) {
+      if (advised.has(line)) continue;
+      advised.add(line);
+      o.advisory?.(line);
+    }
     o.built?.(c, files);
   }
   return shaderModule(c);

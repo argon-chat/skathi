@@ -1251,6 +1251,19 @@ fn run(req: &Json, reply: &Sender<String>) -> Outcome {
             let regions = req.get("regions").and_then(Json::as_bool).unwrap_or(false);
             let code = req.get("code").and_then(Json::as_bool).unwrap_or(false);
             match with_target(|window, cx| mem::report(gc, code, regions, window, cx)) {
+                #[cfg(feature = "webgpu")]
+                Some(Json::Obj(mut data)) => {
+                    let sets = sk_runtime::redjs_webgpu::shader_set::stats();
+                    data.push((
+                        "webgpuShaderSets".to_string(),
+                        Json::obj(vec![
+                            ("blobPipelines", Json::n(sets.blob_pipelines as f64)),
+                            ("wgslPipelines", Json::n(sets.wgsl_pipelines as f64)),
+                            ("fallbacks", Json::n(sets.fallbacks as f64)),
+                        ]),
+                    ));
+                    ok(Json::Obj(data))
+                }
                 Some(data) => ok(data),
                 None => err("no such window"),
             }
