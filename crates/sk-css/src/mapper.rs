@@ -1395,13 +1395,18 @@ fn current_color_substituted(name: &str, value: &str) -> Option<String> {
     let (parent, own) = CURRENT_COLOR.with(std::cell::Cell::get)?;
     CURRENT_COLOR_READ.with(|r| r.set(true));
     let c = gpui::Rgba::from(if name == "color" { parent } else { own });
-    let literal = format!(
-        "rgb({} {} {} / {})",
-        c.r * 255.0,
-        c.g * 255.0,
-        c.b * 255.0,
-        c.a
-    );
+    // `rgb()` clips at SDR white; a colour above it keeps its light into the mix.
+    let literal = if c.r.max(c.g).max(c.b) > 1.0 {
+        format!("color(srgb {} {} {} / {})", c.r, c.g, c.b, c.a)
+    } else {
+        format!(
+            "rgb({} {} {} / {})",
+            c.r * 255.0,
+            c.g * 255.0,
+            c.b * 255.0,
+            c.a
+        )
+    };
     let mut out = String::with_capacity(value.len() + starts.len() * literal.len());
     let mut from = 0;
     for at in starts {
@@ -1994,9 +1999,10 @@ fn in_space(c: &CssColor, space: RgbSpace) -> Option<[f32; 4]> {
 
 /// A concrete colour in sRGB channels. `lab()`, `oklch()`, `color()` and the rest are converted
 /// and clipped per channel, which is what browsers paint on an sRGB display; `color-mix()` and
-/// relative colours arrive here already computed.
+/// relative colours arrive here already computed. `color(srgb …)` and `color(srgb-linear …)` keep
+/// light above SDR white (see [`HDR_LIGHT_MAX`]).
 pub(crate) fn srgb(c: &CssColor) -> Option<[f32; 4]> {
-    use lightningcss::values::color::{ColorSpace, SRGB};
+    use lightningcss::values::color::{ColorSpace, PredefinedColor, SRGB};
     match c {
         CssColor::RGBA(c) => Some([
             c.red as f32 / 255.0,
@@ -2004,6 +2010,21 @@ pub(crate) fn srgb(c: &CssColor) -> Option<[f32; 4]> {
             c.blue as f32 / 255.0,
             c.alpha_f32(),
         ]),
+        CssColor::Predefined(p)
+            if matches!(
+                **p,
+                PredefinedColor::SRGB(_) | PredefinedColor::SRGBLinear(_)
+            ) =>
+        {
+            let c = SRGB::try_from(c).ok()?.resolve_missing();
+            let top = gpui::vn_srgb_encode(HDR_LIGHT_MAX);
+            Some([
+                c.r.clamp(0.0, top),
+                c.g.clamp(0.0, top),
+                c.b.clamp(0.0, top),
+                c.alpha.clamp(0.0, 1.0),
+            ])
+        }
         CssColor::LAB(_) | CssColor::Predefined(_) | CssColor::Float(_) => {
             let c = SRGB::try_from(c).ok()?.resolve_missing();
             Some([c.r, c.g, c.b, c.alpha].map(|v| v.clamp(0.0, 1.0)))
@@ -2019,6 +2040,11 @@ pub(crate) fn srgb(c: &CssColor) -> Option<[f32; 4]> {
         CssColor::CurrentColor | CssColor::System(_) => None,
     }
 }
+
+/// The brightest colour a stylesheet can ask for, in units of SDR white in linear light:
+/// `color(srgb-linear 16 16 16)`, an XDR display's potential headroom. What is painted is bounded
+/// further by the element's `dynamic-range-limit` and the display.
+pub const HDR_LIGHT_MAX: f32 = 16.0;
 
 /// The name `color-scheme` is carried under among the inherited custom properties.
 pub const COLOR_SCHEME: &str = "color-scheme";
@@ -3282,8 +3308,19 @@ fn hint_stop(before: Hsla, after: Hsla, position: StopPosition) -> Stop {
 }
 
 /// The midpoint of two colours, hue averaged the short way round so amber→yellow→amber does not
-/// come back cyan.
+/// come back cyan. A colour above SDR white has no HSL of the usual range to average, so a mix
+/// with one is taken channel by channel.
 fn mix_hsla(a: Hsla, b: Hsla) -> Hsla {
+    if a.vn_above_white() || b.vn_above_white() {
+        let (a, b) = (gpui::Rgba::from(a), gpui::Rgba::from(b));
+        return gpui::Rgba {
+            r: (a.r + b.r) * 0.5,
+            g: (a.g + b.g) * 0.5,
+            b: (a.b + b.b) * 0.5,
+            a: (a.a + b.a) * 0.5,
+        }
+        .into();
+    }
     let mut hue_delta = b.h - a.h;
     if hue_delta > 0.5 {
         hue_delta -= 1.0;
@@ -4143,7 +4180,29 @@ fn text_shadows(
     Some(out)
 }
 
+/// A computed colour above SDR white as CSS serialises it, `color(srgb r g b)` with ` / a` below
+/// opacity 1; `None` for a colour within SDR, which serialises as `rgb()`.
+pub fn css_above_white(c: Hsla) -> Option<String> {
+    let c = gpui::Rgba::from(c);
+    if c.r.max(c.g).max(c.b) <= 1.0 {
+        return None;
+    }
+    let n = |v: f32| {
+        let text = format!("{v:.4}");
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    };
+    let (r, g, b) = (n(c.r), n(c.g), n(c.b));
+    Some(if c.a >= 1.0 {
+        format!("color(srgb {r} {g} {b})")
+    } else {
+        format!("color(srgb {r} {g} {b} / {})", n(c.a.max(0.0)))
+    })
+}
+
 fn css_rgb(c: Hsla) -> String {
+    if let Some(above) = css_above_white(c) {
+        return above;
+    }
     let c = gpui::Rgba::from(c);
     let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let (r, g, b) = (channel(c.r), channel(c.g), channel(c.b));
@@ -8576,6 +8635,52 @@ mod tests {
     }
 
     #[test]
+    fn srgb_and_srgb_linear_keep_light_above_sdr_white() {
+        let rgba = |decl: &str| -> gpui::Rgba { clean(decl).text.color.unwrap().into() };
+        let enc = gpui::vn_srgb_encode;
+        let c = rgba("color: color(srgb-linear 2 2 2)");
+        for v in [c.r, c.g, c.b] {
+            assert!((v - enc(2.0)).abs() < 1e-4, "{c:?}");
+        }
+        let c = rgba("color: color(srgb-linear 2.6 1.3 0.5 / 0.8)");
+        let want = [enc(2.6), enc(1.3), enc(0.5)];
+        for (v, w) in [c.r, c.g, c.b].into_iter().zip(want) {
+            assert!((v - w).abs() < 1e-3, "{c:?} against {want:?}");
+        }
+        assert!((c.a - 0.8).abs() < 1e-6);
+        // `color(srgb …)` is encoded already.
+        let c = rgba("color: color(srgb 1.5 1.5 1.5)");
+        assert!((c.r - 1.5).abs() < 1e-4, "{c:?}");
+        // Up to the cap; negative channels still clip.
+        let c = rgba("color: color(srgb-linear 100 -1 0)");
+        assert!(
+            (c.r - enc(HDR_LIGHT_MAX)).abs() < 1e-3 && c.g == 0.0,
+            "{c:?}"
+        );
+        // White and every other form are as before.
+        assert_eq!(
+            rgb8(clean("color: color(srgb-linear 1 1 1)").text.color),
+            [255, 255, 255, 255]
+        );
+        let c = rgba("color: color(display-p3 2 2 2)");
+        assert!(c.r <= 1.0 && c.g <= 1.0 && c.b <= 1.0, "{c:?}");
+        let c = rgba("background-color: color(srgb-linear 3 3 3); color: color(rec2020 2 2 2)");
+        assert!(c.r <= 1.0, "{c:?}");
+        // A mix in `srgb-linear` computes to `color(srgb-linear …)` and keeps the light; in any
+        // other space, and a relative colour in another form, it clips.
+        let c = rgba("color: color-mix(in srgb-linear, color(srgb-linear 4 4 4), black)");
+        assert!((c.r - enc(2.0)).abs() < 1e-3, "{c:?}");
+        for clipped in [
+            "color: color-mix(in srgb, color(srgb 2 2 2), black)",
+            "color: color-mix(in oklab, color(srgb 2 2 2), black)",
+            "color: rgb(from color(srgb-linear 4 4 4) r g b)",
+        ] {
+            let c = rgba(clipped);
+            assert!(c.r <= 1.0, "{clipped}: {c:?}");
+        }
+    }
+
+    #[test]
     fn every_colour_valued_property_takes_a_css_color_4_value() {
         let red = "oklch(62.8% 0.2577 29.23)";
         let solid = |r: &StyleRefinement| match &r.background {
@@ -9219,6 +9324,30 @@ mod tests {
 
         let (r, _) = transform("transform: rotateY(30deg) skewX(10deg)");
         assert_eq!(r.expect("declared").rotate, 0.0);
+    }
+
+    #[test]
+    fn a_hint_between_a_colour_above_white_and_black_is_their_midpoint() {
+        let (_, x, d) =
+            map_full("background-image: linear-gradient(color(srgb 1.5 0.5 0.5), 30%, black)");
+        assert!(d.is_empty(), "{d:?}");
+        let layers = x.resolve_background_layers();
+        let stops = layers[0].live_stops();
+        let colours: Vec<gpui::Rgba> = stops.iter().map(|s| s.color.into()).collect();
+        assert!(
+            colours.iter().all(|c| [c.r, c.g, c.b]
+                .iter()
+                .all(|v| (0.0..=1.5 + 1e-5).contains(v))),
+            "{colours:?}"
+        );
+        let hint = colours
+            .iter()
+            .find(|c| (c.r - 0.75).abs() < 1e-4)
+            .unwrap_or_else(|| panic!("no midpoint in {colours:?}"));
+        assert!(
+            (hint.g - 0.25).abs() < 1e-4 && (hint.b - 0.25).abs() < 1e-4,
+            "{hint:?}"
+        );
     }
 
     #[test]
