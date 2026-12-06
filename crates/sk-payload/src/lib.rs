@@ -54,7 +54,8 @@ pub mod kind {
     pub const EFFECT: u16 = 7;
     /// ICU common data (`sk/icu/<package>.dat`), alone in the `icu.skpk` pack.
     pub const ICU_DATA: u16 = 8;
-    /// The window.gpu shader sets: `sk/shaders/<key>.wgsl` and the reflection `sk/shaders/<key>.json`.
+    /// The window.gpu shader sets: `sk/shaders/<key>.wgsl`, the reflection `sk/shaders/<key>.json`
+    /// and the blobs it lists.
     pub const SHADER: u16 = 9;
     pub const ASSET: u16 = 16;
 }

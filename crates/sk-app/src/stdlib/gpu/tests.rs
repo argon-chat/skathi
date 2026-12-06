@@ -246,6 +246,278 @@ fn vertex_locations_are_the_entry_points_own() {
     assert!(checked > 4, "no location was checked");
 }
 
+fn wgsl_type(m: &naga::Module, ty: naga::Handle<naga::Type>) -> String {
+    let scalar = |s: naga::Scalar| match (s.kind, s.width) {
+        (naga::ScalarKind::Float, 4) => "f32",
+        (naga::ScalarKind::Float, 2) => "f16",
+        (naga::ScalarKind::Sint, 4) => "i32",
+        (naga::ScalarKind::Uint, 4) => "u32",
+        (naga::ScalarKind::Bool, _) => "bool",
+        other => panic!("scalar {other:?}"),
+    };
+    match &m.types[ty].inner {
+        naga::TypeInner::Scalar(s) => scalar(*s).to_string(),
+        naga::TypeInner::Vector { size, scalar: s } => {
+            format!("vec{}<{}>", *size as u8, scalar(*s))
+        }
+        other => panic!("io type {other:?}"),
+    }
+}
+
+fn builtin_name(b: naga::BuiltIn) -> &'static str {
+    match b {
+        naga::BuiltIn::Position { .. } => "position",
+        naga::BuiltIn::VertexIndex => "vertex_index",
+        naga::BuiltIn::InstanceIndex => "instance_index",
+        naga::BuiltIn::FrontFacing => "front_facing",
+        naga::BuiltIn::FragDepth => "frag_depth",
+        naga::BuiltIn::SampleIndex => "sample_index",
+        naga::BuiltIn::SampleMask => "sample_mask",
+        naga::BuiltIn::GlobalInvocationId => "global_invocation_id",
+        naga::BuiltIn::LocalInvocationId => "local_invocation_id",
+        naga::BuiltIn::LocalInvocationIndex => "local_invocation_index",
+        naga::BuiltIn::WorkGroupId => "workgroup_id",
+        naga::BuiltIn::NumWorkGroups => "num_workgroups",
+        other => panic!("builtin {other:?}"),
+    }
+}
+
+/// An entry point's arguments or result as naga sees them, struct members flattened, in the
+/// shape the CLI writes the interface in.
+fn naga_io(
+    m: &naga::Module,
+    binding: Option<&naga::Binding>,
+    ty: naga::Handle<naga::Type>,
+    out: &mut Vec<Value>,
+) {
+    match (binding, &m.types[ty].inner) {
+        (Some(naga::Binding::BuiltIn(b)), _) => {
+            out.push(serde_json::json!({ "builtin": builtin_name(*b), "type": wgsl_type(m, ty) }))
+        }
+        (
+            Some(naga::Binding::Location {
+                location,
+                interpolation,
+                blend_src,
+                ..
+            }),
+            _,
+        ) => out.push(serde_json::json!({
+            "location": location,
+            "type": wgsl_type(m, ty),
+            "flat": *interpolation == Some(naga::Interpolation::Flat),
+            "blendSrc": blend_src,
+        })),
+        (None, naga::TypeInner::Struct { members, .. }) => {
+            for member in members {
+                naga_io(m, member.binding.as_ref(), member.ty, out);
+            }
+        }
+        (None, other) => panic!("unbound io {other:?}"),
+    }
+}
+
+fn cli_io(list: &Value) -> Vec<Value> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| match v.get("builtin") {
+            Some(_) => v.clone(),
+            None => serde_json::json!({
+                "location": v["location"],
+                "type": v["type"],
+                "flat": v["interpolate"].as_str().is_some_and(|i| i.starts_with("flat")),
+                "blendSrc": v.get("blendSrc").cloned().unwrap_or(Value::Null),
+            }),
+        })
+        .collect()
+}
+
+#[test]
+fn the_interface_a_set_lists_is_nagas_entry_point_io() {
+    for (name, wgsl, json) in SETS {
+        let m = module(name, wgsl);
+        let reflection: Value = serde_json::from_str(json).unwrap();
+        for ep in reflection["entryPoints"].as_array().unwrap() {
+            let entry = ep["name"].as_str().unwrap();
+            let e = m.entry_points.iter().find(|e| e.name == entry).unwrap();
+            let mut inputs = Vec::new();
+            for arg in &e.function.arguments {
+                naga_io(&m, arg.binding.as_ref(), arg.ty, &mut inputs);
+            }
+            let mut outputs = Vec::new();
+            if let Some(result) = &e.function.result {
+                naga_io(&m, result.binding.as_ref(), result.ty, &mut outputs);
+            }
+            let sorted = |mut v: Vec<Value>| {
+                v.sort_by_key(|v| v.to_string());
+                v
+            };
+            assert_eq!(
+                sorted(cli_io(&ep["interface"]["inputs"])),
+                sorted(inputs),
+                "{name}: {entry} inputs"
+            );
+            assert_eq!(
+                sorted(cli_io(&ep["interface"]["outputs"])),
+                sorted(outputs),
+                "{name}: {entry} outputs"
+            );
+            if e.stage == naga::ShaderStage::Compute {
+                let size: Vec<u32> = ep["workgroupSize"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|n| n.as_u64().unwrap() as u32)
+                    .collect();
+                assert_eq!(size, e.workgroup_size, "{name}: {entry} workgroup size");
+            }
+        }
+    }
+}
+
+/// `layout.json` as `sk build` writes it with blobs, the blob files' bytes beside it.
+fn with_blobs() -> (String, Vec<(String, Vec<u8>)>) {
+    use sha2::{Digest, Sha256};
+    let mut reflection: Value = serde_json::from_str(SETS[1].2).unwrap();
+    let files = vec![
+        ("layout.simulate.spv".to_string(), vec![3, 2, 35, 7]),
+        ("layout.simulate.dxil".to_string(), b"DXBC".to_vec()),
+    ];
+    let sum = |i: usize| hex::encode(Sha256::digest(&files[i].1));
+    reflection["header"] = serde_json::json!({
+        "naga": "31.0.1",
+        "bindingScheme": 1,
+        "targets": ["spirv", "dxil"],
+        "capabilities": ["CUBE_ARRAY_TEXTURES"],
+        "facts": {
+            "spirv": { "version": "1.0", "capabilities": ["Shader"], "force-point-size": true },
+            "dxil": { "shader-model": "6.0", "arguments": ["-HV", "2018"] },
+        },
+    });
+    reflection["blobs"] = serde_json::json!([
+        { "entryPoint": "simulate", "backend": "spirv", "pipeline": {}, "function": "simulate",
+          "file": files[0].0, "sha256": sum(0) },
+        { "entryPoint": "simulate", "backend": "dxil", "pipeline": { "fragmentInputs": [3, 0] },
+          "function": "simulate", "file": files[1].0, "sha256": sum(1) },
+    ]);
+    (reflection.to_string(), files)
+}
+
+fn reader(
+    files: Vec<(String, Vec<u8>)>,
+) -> impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static {
+    move |file| {
+        files
+            .iter()
+            .find(|(f, _)| f == file)
+            .map(|(_, b)| b.clone())
+    }
+}
+
+#[test]
+fn a_reflection_with_blobs_gives_the_host_their_keys_and_reads_only_the_listed_bytes() {
+    use sk_runtime::redjs_webgpu::shader_set::{Backend, BlobKey, Fact, Stage};
+    let (json, files) = with_blobs();
+    let blobs = set::blobs(&json, reader(files.clone())).expect("the blobs parse");
+    assert_eq!(blobs.header.naga, "31.0.1");
+    let spirv = &blobs
+        .header
+        .facts
+        .iter()
+        .find(|(b, _)| *b == Backend::Spirv)
+        .unwrap()
+        .1;
+    assert!(spirv.contains(&("version".into(), Fact::Text("1.0".into()))));
+    assert!(spirv.contains(&("force-point-size".into(), Fact::Flag(true))));
+    let simulate = &blobs.entry_points[0];
+    assert_eq!(
+        (simulate.stage, simulate.workgroup_size),
+        (Stage::Compute, Some([4, 4, 1]))
+    );
+    assert_eq!(simulate.workgroup_storage, Some(64));
+    assert_eq!(blobs.blobs[0].key, BlobKey::Any);
+    assert_eq!(
+        blobs.blobs[1].key,
+        BlobKey::FragmentInputs(Some(vec![0, 3]))
+    );
+    assert_eq!((blobs.read)(&blobs.blobs[0]), Some(files[0].1.clone()));
+
+    let mut changed = files;
+    changed[0].1.push(0);
+    let blobs = set::blobs(&json, reader(changed)).unwrap();
+    assert_eq!((blobs.read)(&blobs.blobs[0]), None);
+}
+
+#[test]
+fn blobs_the_host_cannot_read_leave_the_set_on_its_wgsl() {
+    let (json, files) = with_blobs();
+    let edit = |f: &dyn Fn(&mut Value)| {
+        let mut v: Value = serde_json::from_str(&json).unwrap();
+        f(&mut v);
+        set::blobs(&v.to_string(), reader(files.clone())).is_none()
+    };
+    assert!(edit(&|v| v["blobs"] = serde_json::json!([])));
+    assert!(edit(&|v| v["blobs"][0]["file"] = "../outside.spv".into()));
+    assert!(edit(
+        &|v| v["blobs"][0]["pipeline"] = serde_json::json!({ "tessellation": true })
+    ));
+    assert!(edit(&|v| v["blobs"][0]["backend"] = "wgsl".into()));
+    assert!(edit(&|v| v["entryPoints"][0]["interface"] = Value::Null));
+    for name in ["simu\0late", "", "1simulate", "simulate()", "sïmulate"] {
+        assert!(
+            edit(&|v| v["blobs"][0]["function"] = name.into()),
+            "{name:?}"
+        );
+        assert!(
+            edit(&|v| v["blobs"][0]["entryPoint"] = name.into()),
+            "{name:?}"
+        );
+        assert!(
+            edit(&|v| v["entryPoints"][0]["name"] = name.into()),
+            "{name:?}"
+        );
+    }
+    assert!(!edit(&|_| {}));
+}
+
+#[test]
+fn workgroup_storage_is_what_wgpu_counts() {
+    let mut checked = 0;
+    for (name, wgsl, json) in SETS {
+        let m = naga::front::wgsl::parse_str(wgsl).unwrap();
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&m)
+        .unwrap();
+        let reflection: Value = serde_json::from_str(json).unwrap();
+        for ep in reflection["entryPoints"].as_array().unwrap() {
+            if ep["stage"] != "compute" {
+                continue;
+            }
+            let entry = ep["name"].as_str().unwrap();
+            let index = m.entry_points.iter().position(|e| e.name == entry).unwrap();
+            let used = info.get_entry_point(index);
+            // As wgpu-core's validation counts it.
+            let wgpu: u64 = m
+                .global_variables
+                .iter()
+                .filter(|(h, v)| v.space == naga::AddressSpace::WorkGroup && !used[*h].is_empty())
+                .map(|(_, v)| u64::from(m.types[v.ty].inner.size(m.to_ctx())).next_multiple_of(16))
+                .sum();
+            assert_eq!(
+                ep["interface"]["workgroupStorage"].as_u64(),
+                Some(wgpu),
+                "{name}: {entry}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "no compute entry point was checked");
+}
+
 #[test]
 fn a_set_key_never_leaves_the_sets_folder() {
     for key in [

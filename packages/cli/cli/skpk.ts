@@ -44,7 +44,7 @@ export const NAMES = {
   NATIVE_IMAGE: "sk/app.image",
   EFFECTS_DIR: "sk/effects/",
   ICU_DIR: "sk/icu/",
-  /** Kind SHADER: `<key>.wgsl` and `<key>.json` of each window.gpu shader set. */
+  /** Kind SHADER: `<key>.wgsl` and `<key>.json` of each window.gpu shader set, and the blobs it lists. */
   SHADERS_DIR: "sk/shaders/",
 } as const;
 

@@ -14,9 +14,14 @@ const SET_VERSION: f64 = 1.0;
 
 #[cfg(feature = "webgpu")]
 mod set {
+    use std::collections::HashMap;
     use std::num::NonZeroU64;
+    use std::sync::Arc;
 
-    use sk_runtime::redjs_webgpu::shader_set::{SetEntry, SetGroup};
+    use sk_runtime::redjs_webgpu::shader_set::{
+        vertex_format, Backend, Blob, BlobHeader, BlobKey, Blobs, EntryInterface, Fact, Io,
+        SetEntry, SetGroup, Stage, VertexBufferKey,
+    };
     use sk_runtime::redjs_webgpu::video::wgpu;
 
     use crate::json::Json;
@@ -210,6 +215,231 @@ mod set {
         }
         Ok(out)
     }
+
+    fn opt_uint(o: &Json, key: &str) -> Option<u32> {
+        uint(o, key).ok()
+    }
+
+    /// An entry point's name as WGSL and the blob formats spell one; anything else (a NUL that
+    /// would end it early in a driver, say) is not a set's.
+    fn identifier(v: &Json) -> Option<String> {
+        let name = v.as_str()?;
+        let mut chars = name.chars();
+        let first = chars.next()?;
+        ((first.is_ascii_alphabetic() || first == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .then(|| name.to_string())
+    }
+
+    fn strings(v: &Json) -> Option<Vec<String>> {
+        v.as_arr()?
+            .iter()
+            .map(|s| s.as_str().map(str::to_string))
+            .collect()
+    }
+
+    fn fact(v: &Json) -> Fact {
+        match v {
+            Json::Bool(b) => Fact::Flag(*b),
+            Json::Str(s) => Fact::Text(s.clone()),
+            Json::Arr(_) => strings(v).map_or_else(|| Fact::Text(v.to_json()), Fact::List),
+            other => Fact::Text(other.to_json()),
+        }
+    }
+
+    fn header(h: &Json) -> Option<BlobHeader> {
+        let Some(Json::Obj(by_backend)) = h.get("facts") else {
+            return None;
+        };
+        let facts = by_backend
+            .iter()
+            .map(|(name, facts)| {
+                let Json::Obj(facts) = facts else { return None };
+                let facts = facts.iter().map(|(k, v)| (k.clone(), fact(v))).collect();
+                Some((Backend::from_name(name)?, facts))
+            })
+            .collect::<Option<_>>()?;
+        Some(BlobHeader {
+            naga: h.get("naga")?.as_str()?.to_string(),
+            binding_scheme: opt_uint(h, "bindingScheme")?,
+            capabilities: strings(h.get("capabilities")?)?,
+            facts,
+        })
+    }
+
+    fn io(v: &Json) -> Option<Io> {
+        let ty = v.get("type")?.as_str()?.to_string();
+        if v.get("location").is_some() {
+            return Some(Io::Location {
+                location: opt_uint(v, "location")?,
+                ty,
+                interpolate: v
+                    .get("interpolate")
+                    .and_then(Json::as_str)
+                    .map(str::to_string),
+                blend_src: opt_uint(v, "blendSrc"),
+            });
+        }
+        Some(Io::Builtin {
+            name: v.get("builtin")?.as_str()?.to_string(),
+            ty,
+        })
+    }
+
+    fn entry_interface(e: &Json) -> Option<EntryInterface> {
+        let stage = match e.get("stage")?.as_str()? {
+            "vertex" => Stage::Vertex,
+            "fragment" => Stage::Fragment,
+            "compute" => Stage::Compute,
+            _ => return None,
+        };
+        let interface = e.get("interface")?;
+        let list = |key| {
+            interface
+                .get(key)?
+                .as_arr()?
+                .iter()
+                .map(io)
+                .collect::<Option<Vec<_>>>()
+        };
+        let workgroup_size = match e.get("workgroupSize") {
+            None => None,
+            Some(size) => {
+                let size = size.as_arr()?;
+                let dim = |i: usize| {
+                    let n = size.get(i)?.as_f64()?;
+                    (n >= 0.0 && n.fract() == 0.0 && n <= u32::MAX as f64).then_some(n as u32)
+                };
+                Some([dim(0)?, dim(1)?, dim(2)?])
+            }
+        };
+        Some(EntryInterface {
+            name: identifier(e.get("name")?)?,
+            stage,
+            inputs: list("inputs")?,
+            outputs: list("outputs")?,
+            workgroup_size,
+            workgroup_storage: opt_uint(interface, "workgroupStorage").map(u64::from),
+        })
+    }
+
+    fn vertex_buffer(b: &Json) -> Option<Option<VertexBufferKey>> {
+        if *b == Json::Null {
+            return Some(None);
+        }
+        let attributes = b
+            .get("attributes")?
+            .as_arr()?
+            .iter()
+            .map(|a| {
+                Some(wgpu::VertexAttribute {
+                    format: vertex_format(a.get("format")?.as_str()?)?,
+                    offset: u64::from(opt_uint(a, "offset")?),
+                    shader_location: opt_uint(a, "shaderLocation")?,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Some(VertexBufferKey {
+            array_stride: u64::from(opt_uint(b, "arrayStride")?),
+            step_mode: match text(b, "stepMode", "vertex") {
+                "vertex" => wgpu::VertexStepMode::Vertex,
+                "instance" => wgpu::VertexStepMode::Instance,
+                _ => return None,
+            },
+            attributes,
+        }))
+    }
+
+    fn blob_key(p: &Json) -> Option<BlobKey> {
+        if let Some(inputs) = p.get("fragmentInputs") {
+            if *inputs == Json::Null {
+                return Some(BlobKey::FragmentInputs(None));
+            }
+            let mut read = inputs
+                .as_arr()?
+                .iter()
+                .map(|l| {
+                    l.as_f64()
+                        .filter(|n| *n >= 0.0 && n.fract() == 0.0)
+                        .map(|n| n as u32)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            read.sort_unstable();
+            return Some(BlobKey::FragmentInputs(Some(read)));
+        }
+        if let Some(m) = p.get("multisampled") {
+            return Some(BlobKey::Multisampled(m.as_bool()?));
+        }
+        if let Some(buffers) = p.get("buffers") {
+            return Some(BlobKey::MetalVertex {
+                buffers: buffers
+                    .as_arr()?
+                    .iter()
+                    .map(vertex_buffer)
+                    .collect::<Option<_>>()?,
+                points: p.get("points")?.as_bool()?,
+            });
+        }
+        match p {
+            Json::Obj(fields) if fields.is_empty() => Some(BlobKey::Any),
+            _ => None,
+        }
+    }
+
+    /// A blob and the SHA-256 its bytes must have.
+    fn blob(b: &Json) -> Option<(Blob, String)> {
+        let file = b.get("file")?.as_str()?.to_string();
+        if !super::is_set_key(&file) {
+            return None;
+        }
+        let blob = Blob {
+            entry_point: identifier(b.get("entryPoint")?)?,
+            backend: Backend::from_name(b.get("backend")?.as_str()?)?,
+            key: blob_key(b.get("pipeline")?)?,
+            function: identifier(b.get("function")?)?,
+            file,
+        };
+        Some((blob, b.get("sha256")?.as_str()?.to_string()))
+    }
+
+    /// The blobs a set's reflection lists, read with `read` by file name when a pipeline first runs one.
+    /// `None` when it lists none, or describes them in a way this host does not read: the set then runs
+    /// from its WGSL.
+    pub(super) fn blobs(
+        reflection: &str,
+        read: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static,
+    ) -> Option<Blobs> {
+        use sha2::{Digest, Sha256};
+        let root = crate::json::parse(reflection)?;
+        let listed = root.get("blobs")?.as_arr()?;
+        if listed.is_empty() {
+            return None;
+        }
+        let header = header(root.get("header")?)?;
+        let entry_points = root
+            .get("entryPoints")?
+            .as_arr()?
+            .iter()
+            .map(entry_interface)
+            .collect::<Option<Vec<_>>>()?;
+        let (blobs, sums): (Vec<_>, HashMap<_, _>) = listed
+            .iter()
+            .map(|b| blob(b).map(|(blob, sum)| (blob.clone(), (blob.file, sum))))
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .unzip();
+        // sk dev may be writing a blob of a newer build: only the listed bytes run.
+        let read = Arc::new(move |b: &Blob| {
+            let bytes = read(&b.file)?;
+            (hex::encode(Sha256::digest(&bytes)) == *sums.get(&b.file)?).then_some(bytes)
+        });
+        Some(Blobs {
+            header,
+            entry_points,
+            blobs,
+            read,
+        })
+    }
 }
 
 /// A set key names a file under the sets' folder: relative, `/`-separated, no `.` or `..` segment, no drive.
@@ -276,6 +506,27 @@ fn read_set(key: &str) -> Result<(String, String), (&'static str, String)> {
     }
 }
 
+/// Reads a set's blob by its file name, from where [`read_set`] reads the set.
+#[cfg(feature = "webgpu")]
+fn blob_reader() -> Box<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync> {
+    if let Some(loaded) = crate::payload::get() {
+        return Box::new(move |file| loaded.payload.shader(file).map(<[u8]>::to_vec));
+    }
+    let dir = crate::slot::path("shaders");
+    Box::new(move |file| std::fs::read(dir.join(file)).ok())
+}
+
+/// `SK_GPU_PASSTHROUGH=0` runs every shader set from its WGSL, blobs or not.
+#[cfg(feature = "webgpu")]
+fn passthrough_enabled() -> bool {
+    std::env::var("SK_GPU_PASSTHROUGH").ok().as_deref() != Some("0")
+}
+
+#[cfg(feature = "webgpu")]
+fn log_blobs(level: &'static str, line: &str) {
+    sk_tree::log::record(level, line);
+}
+
 #[cfg(feature = "webgpu")]
 std_fn!(fn load_shader(g, args) {
     use sk_runtime::redjs_webgpu::shader_set;
@@ -307,7 +558,13 @@ std_fn!(fn load_shader(g, args) {
             return Ok(domexception::throw(g, "DataError", &message));
         }
     };
-    Ok(shader_set::load(g, device, shader_set::SetSource { label: key, wgsl, groups }))
+    let blobs = if passthrough_enabled() {
+        shader_set::set_log(log_blobs);
+        set::blobs(&json, blob_reader())
+    } else {
+        None
+    };
+    Ok(shader_set::load(g, device, shader_set::SetSource { label: key, wgsl, groups, blobs }))
 });
 
 #[cfg(not(feature = "webgpu"))]

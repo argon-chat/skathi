@@ -1170,6 +1170,15 @@ pub(crate) fn report(
                 ("explicitSnapshots", Json::n(snapshots as f64)),
             ]),
         ));
+        let sets = sk_runtime::redjs_webgpu::shader_set::stats();
+        o.push((
+            "webgpuShaderSets",
+            Json::obj(vec![
+                ("blobPipelines", Json::n(sets.blob_pipelines as f64)),
+                ("wgslPipelines", Json::n(sets.wgsl_pipelines as f64)),
+                ("fallbacks", Json::n(sets.fallbacks as f64)),
+            ]),
+        ));
     }
     Json::obj(o)
 }

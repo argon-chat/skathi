@@ -223,6 +223,8 @@ export interface PackagedExeOptions {
   /** Names the output directory and the exe. */
   label?: string;
   log?: (line: string) => void;
+  /** The blobs its window.gpu shaders get, as `SK_SHADER_BLOBS` names them. */
+  shaderBlobs?: string;
 }
 
 export interface PackagedExe {
@@ -247,7 +249,7 @@ export async function packagedExe(options: PackagedExeOptions): Promise<Packaged
   const target = existsSync(join(REPO, "apps", options.app)) ? join(REPO, "apps", options.app) : options.app;
   const out = join(WORK_DIR, "packaged", label);
   const { buildApp } = await import("@skathi-native/cli/cli/build-app");
-  const result = await buildApp({ target, out, host, variant, log });
+  const result = await buildApp({ target, out, host, variant, log, shaderBlobs: options.shaderBlobs });
   if (!result.exe) throw new Error(`sk build ${target} produced no exe`);
   // A macOS payload is Contents/Resources/app.skpk: the binary only finds it inside its bundle.
   if (process.platform === "darwin") return { exe: result.exe, built: result.exe, name: result.config.name, result };

@@ -8,6 +8,7 @@ import {
   appSlangFiles,
   classify,
   compileGpuShader,
+  interfaceDisagreement,
   shaderKey,
   shaderModules,
   slangImport,
@@ -99,6 +100,77 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
       expect(json).toBe(lf(readFileSync(jsonFile, "utf8")));
     });
   }
+
+  test("a set built for SPIR-V lists a blob per entry point, with its key, file and the header it was built to", async () => {
+    const file = join(FIXTURES, "scene.slang");
+    const key = shaderKey(join(file, ".."), file);
+    const c = await compileGpuShader(
+      compiler!,
+      { file, source: lf(readFileSync(file, "utf8")), sourceName: `${key}.slang`, key },
+      { backends: ["spirv"] },
+    );
+    expect(c.advisories).toEqual([]);
+    const { header, blobs, entryPoints } = c.reflection;
+    expect(header.targets).toEqual(["spirv"]);
+    expect(typeof header.naga).toBe("string");
+    expect(header.layoutHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(Object.keys(header.facts ?? {})).toEqual(["spirv"]);
+    expect(blobs.map((b) => [b.entryPoint, b.backend, b.pipeline, b.file])).toEqual(
+      entryPoints.map((e) => [e.name, "spirv", {}, `${key}.${e.name}.spv`]),
+    );
+    for (const b of blobs) {
+      const code = c.blobs.find((f) => f.file === b.file)!.code;
+      expect(new Bun.CryptoHasher("sha256").update(code).digest("hex")).toBe(b.sha256);
+      expect(new DataView(code.buffer, code.byteOffset).getUint32(0, true)).toBe(0x07230203);
+    }
+    const vertex = entryPoints.find((e) => e.stage === "vertex")!;
+    expect(vertex.interface.outputs).toContainEqual({ builtin: "position", type: "vec4<f32>" });
+    expect(vertex.interface.inputs.map((v) => ("location" in v ? v.location : -1))).toEqual([0, 1, 2, 3]);
+  });
+
+  test.skipIf(process.platform === "darwin")(
+    "a backend this machine cannot build for gets no blob, an advisory only when asked for, and the set still builds",
+    async () => {
+      const file = join(FIXTURES, "layout.slang");
+      const key = shaderKey(join(file, ".."), file);
+      const build = (asked: boolean) =>
+        compileGpuShader(
+          compiler!,
+          { file, source: lf(readFileSync(file, "utf8")), sourceName: `${key}.slang`, key },
+          { backends: ["metallib"], asked },
+        );
+      for (const asked of [true, false]) {
+        const c = await build(asked);
+        expect(c.blobs).toEqual([]);
+        expect(c.reflection.blobs).toEqual([]);
+        expect(c.reflection.header).toMatchObject({ naga: null, targets: [] });
+        expect(c.advisories).toHaveLength(asked ? 1 : 0);
+        expect(c.wgsl).toBe(lf(readFileSync(join(FIXTURES, "layout.wgsl"), "utf8")));
+      }
+    },
+  );
+
+  test("an entry point whose interface sk misreads against what redslangc reports gets no blobs", async () => {
+    const c = await compile(join(FIXTURES, "scene.slang"));
+    const fragment = c.reflection.entryPoints.find((e) => e.stage === "fragment")!;
+    const reported = (over: Record<string, unknown>) => ({
+      name: fragment.name,
+      stage: "fragment",
+      "workgroup-size": null,
+      "input-locations": fragment.interface.inputs.flatMap((v) => ("location" in v ? [v.location] : [])).reverse(),
+      ...over,
+    });
+    expect(interfaceDisagreement(fragment, reported({}))).toBeNull();
+    expect(interfaceDisagreement(fragment, reported({ "input-locations": [0, 7] }))).not.toBeNull();
+    expect(interfaceDisagreement(fragment, reported({ stage: "vertex" }))).not.toBeNull();
+    expect(interfaceDisagreement(fragment, reported({ "workgroup-size": [1, 1, 1] }))).not.toBeNull();
+    expect(interfaceDisagreement(undefined, reported({}))).not.toBeNull();
+    const layout = await compile(join(FIXTURES, "layout.slang"));
+    const compute = layout.reflection.entryPoints[0]!;
+    const size = { name: compute.name, stage: "compute", "workgroup-size": compute.workgroupSize };
+    expect(interfaceDisagreement(compute, size)).toBeNull();
+    expect(interfaceDisagreement(compute, { ...size, "workgroup-size": [4, 4, 2] })).not.toBeNull();
+  });
 
   test("Slang compiles the workgroup size and the texel format the attributes name", async () => {
     const c = await compile(join(FIXTURES, "layout.slang"));

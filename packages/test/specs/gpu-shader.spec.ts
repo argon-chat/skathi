@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
-import { cpSync, mkdirSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { EDITION, featureExe, launch, needs, packagedExe, REPO, type SkApp, WORK_DIR } from "../src/index";
 
@@ -39,7 +40,56 @@ async function check(app: SkApp) {
   );
   expect(got.lastTexel).toEqual([width - 1, height - 1, 255, 255]);
   expect(got.missing).toBe("NotFoundError");
+  return got as Record<string, unknown>;
 }
+
+interface ShaderSetStats {
+  blobPipelines: number;
+  wgslPipelines: number;
+  fallbacks: number;
+}
+
+/** A standalone Vulkan device: on Windows the shared one is the renderer's D3D12 device. */
+const VULKAN = { SK_GPU_SHARED: "0", SK_GPU_BACKEND: "vulkan" };
+
+/** The fixture's results and how its two pipelines were made. */
+async function checked(options: Parameters<typeof launch>[0]) {
+  const app = await launch(options);
+  apps.push(app);
+  const got = await check(app);
+  const stats = ((await app.send("mem", {})) as { webgpuShaderSets: ShaderSetStats }).webgpuShaderSets;
+  await app.close();
+  return { got, stats };
+}
+
+const FROM_BLOBS: ShaderSetStats = { blobPipelines: 2, wgslPipelines: 0, fallbacks: 0 };
+const FROM_WGSL: ShaderSetStats = { blobPipelines: 0, wgslPipelines: 2, fallbacks: 0 };
+
+test.skipIf(!WEBGPU || process.platform === "darwin")(
+  "SPIR-V blobs on Vulkan give what the WGSL gives, and SK_GPU_PASSTHROUGH=0 runs the WGSL",
+  async () => {
+    const entry = join(FIXTURE, "src", "main.ts");
+    const dist = join(WORK_DIR, "gpu-shader", `blobs-${process.pid}`);
+    dirs.push(dist);
+    const built = spawnSync("bun", ["--no-install", "build.ts", entry, dist], {
+      cwd: join(REPO, "packages", "cli"),
+      env: { ...process.env, SK_SHADER_BLOBS: "spirv" },
+      encoding: "utf8",
+    });
+    expect(built.status, `${built.stdout}${built.stderr}`).toBe(0);
+    const spv = readdirSync(join(dist, "shaders"), { recursive: true }).filter((f) => String(f).endsWith(".spv"));
+    expect(spv.length).toBeGreaterThan(0);
+
+    const run = (env: Record<string, string>, label: string) =>
+      checked({ app: entry, dist, window: [320, 240], label, env: { ...VULKAN, ...env } });
+    const blobs = await run({}, "gpu-shader-blobs");
+    const wgsl = await run({ SK_GPU_PASSTHROUGH: "0" }, "gpu-shader-wgsl");
+    expect(blobs.got).toEqual(wgsl.got);
+    expect(blobs.stats).toEqual(FROM_BLOBS);
+    expect(wgsl.stats).toEqual(FROM_WGSL);
+  },
+  T,
+);
 
 test.skipIf(!WEBGPU)(
   "in dev, a .slang import renders and computes through loadShader, its bind groups and its structs",
@@ -52,7 +102,7 @@ test.skipIf(!WEBGPU)(
 );
 
 test.skipIf(!WEBGPU || EDITION !== "desktop")(
-  "a built app loads the same shader sets from its payload",
+  "a built app loads the same shader sets, and its SPIR-V blobs, from its payload",
   async () => {
     const appDir = join(WORK_DIR, "gpu-shader", `app-${process.pid}`);
     dirs.push(appDir);
@@ -60,10 +110,15 @@ test.skipIf(!WEBGPU || EDITION !== "desktop")(
     cpSync(FIXTURE, appDir, { recursive: true });
     // A host from this tree: an installed workload may predate loadShader.
     const host = await featureExe({ features: ["prod"] });
-    const p = await packagedExe({ app: appDir, host, label: "gpu-shader-packaged" });
-    const app = await launch({ app: "gpu-shader", exe: p.exe, packaged: p.name, label: "gpu-shader-packaged" });
-    apps.push(app);
-    await check(app);
+    const p = await packagedExe({ app: appDir, host, label: "gpu-shader-packaged", shaderBlobs: "spirv" });
+    const packaged = { app: "gpu-shader", exe: p.exe, packaged: p.name };
+    const plain = await checked({ ...packaged, label: "gpu-shader-packaged" });
+    if (process.platform === "darwin") return;
+    const vulkan = await checked({ ...packaged, label: "gpu-shader-packaged-vulkan", env: VULKAN });
+    expect(vulkan.got).toEqual(plain.got);
+    expect(vulkan.stats).toEqual(FROM_BLOBS);
+    // The renderer's D3D12 device runs no SPIR-V.
+    if (process.platform === "win32") expect(plain.stats).toEqual(FROM_WGSL);
   },
   20 * 60_000,
 );

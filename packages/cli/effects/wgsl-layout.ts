@@ -17,6 +17,8 @@ export interface WMember {
   type: WType;
   align: number | null;
   size: number | null;
+  /** Its other attributes by name, with their arguments as written (`location` → `0`). */
+  attributes: Record<string, string>;
 }
 
 export interface WGlobal {
@@ -96,13 +98,79 @@ const ATTRIBUTE = /@(\w+)(?:\(([^)]*)\))?/g;
 function parseMember(text: string): WMember {
   let align: number | null = null;
   let size: number | null = null;
+  const attributes: Record<string, string> = {};
   const bare = text.replace(ATTRIBUTE, (_m, name: string, arg: string | undefined) => {
     if (name === "align") align = Number(arg);
-    if (name === "size") size = Number(arg);
+    else if (name === "size") size = Number(arg);
+    else attributes[name] = (arg ?? "").replace(/\s+/g, "");
     return "";
   });
   const colon = bare.indexOf(":");
-  return { name: bare.slice(0, colon).trim(), type: parseType(bare.slice(colon + 1)), align, size };
+  return { name: bare.slice(0, colon).trim(), type: parseType(bare.slice(colon + 1)), align, size, attributes };
+}
+
+/** A type as WGSL spells it in full: `vec4<f32>`, `array<u32, 4>`, a struct's name. */
+export function typeText(t: WType): string {
+  switch (t.kind) {
+    case "scalar":
+      return t.scalar;
+    case "vector":
+      return `vec${t.length}<${t.scalar}>`;
+    case "matrix":
+      return `mat${t.columns}x${t.rows}<${t.scalar}>`;
+    case "atomic":
+      return `atomic<${t.scalar}>`;
+    case "array":
+      return t.count === null ? `array<${typeText(t.element)}>` : `array<${typeText(t.element)}, ${t.count}>`;
+    case "struct":
+      return t.name;
+    case "opaque":
+      return t.params.length ? `${t.name}<${t.params.join(", ")}>` : t.name;
+  }
+}
+
+/** A value an entry point takes or returns: a user-defined one at a location, or a builtin. */
+export type IoVar =
+  { location: number; type: string; interpolate?: string; blendSrc?: number } | { builtin: string; type: string };
+
+export interface WEntryPoint {
+  name: string;
+  stage: "vertex" | "fragment" | "compute";
+  inputs: IoVar[];
+  outputs: IoVar[];
+}
+
+/** The entry points of a WGSL module and what they take and return, structs flattened. */
+export function parseEntryPoints(code: string, structs: Map<string, WMember[]>): WEntryPoint[] {
+  const out: WEntryPoint[] = [];
+  const io = (member: WMember, into: IoVar[]) => {
+    if (member.type.kind === "struct") {
+      for (const inner of structs.get(member.type.name) ?? []) io(inner, into);
+      return;
+    }
+    const a = member.attributes;
+    const type = typeText(member.type);
+    if (a.builtin !== undefined) into.push({ builtin: a.builtin, type });
+    else if (a.location !== undefined) {
+      into.push({
+        location: Number(a.location),
+        type,
+        ...(a.interpolate ? { interpolate: a.interpolate } : {}),
+        ...(a.blend_src !== undefined ? { blendSrc: Number(a.blend_src) } : {}),
+      });
+    }
+  };
+  for (const m of code.matchAll(/@(vertex|fragment|compute)\b[^{;]*?\bfn\s+(\w+)\s*\(/g)) {
+    const open = m.index + m[0].length - 1;
+    const close = closing(code, open);
+    const inputs: IoVar[] = [];
+    for (const param of splitTop(code.slice(open + 1, close - 1))) io(parseMember(param), inputs);
+    const outputs: IoVar[] = [];
+    const result = /^\s*->\s*([^{]*)\{/.exec(code.slice(close));
+    if (result) io(parseMember(`result: ${result[1]!}`), outputs);
+    out.push({ name: m[2]!, stage: m[1] as WEntryPoint["stage"], inputs, outputs });
+  }
+  return out;
 }
 
 export function parseWgsl(code: string): Wgsl {
