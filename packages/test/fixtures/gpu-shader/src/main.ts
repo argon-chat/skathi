@@ -51,46 +51,55 @@ async function render(device: GPUDevice) {
   device.queue.writeTexture({ texture: pattern }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, [1, 1]);
   const nearest = device.createSampler();
 
-  const target = device.createTexture({
-    size: [4, 4],
-    format: "rgba8unorm",
-    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
-  });
-  const pipeline = device.createRenderPipeline({
-    layout: shader.pipelineLayout,
-    vertex: {
-      module: shader.module,
-      entryPoint: "vertexMain",
-      buffers: [triangle.structs.Vertex.vertexLayout(), triangle.structs.Instance.vertexLayout()],
-    },
-    fragment: {
-      module: shader.module,
-      entryPoint: "fragmentMain",
-      targets: [{ format: "rgba8unorm" }],
-    },
-  });
-  const encoder = device.createCommandEncoder();
-  const pass = encoder.beginRenderPass({
-    colorAttachments: [
-      {
-        view: target.createView(),
-        loadOp: "clear",
-        storeOp: "store",
-        clearValue: { r: 0, g: 0, b: 0, a: 0 },
+  const frameGroup = shader.bindGroup("frame", { frame: { buffer: uniform, offset: 0, size: frame.byteLength } });
+  const surfaceGroup = shader.bindGroup("surface", { pattern: pattern.createView(), nearest });
+
+  // One vertex stage, and fragment stages that read all its outputs, the first and the position, or only the first.
+  const draw = async (fragment: "fragmentMain" | "fragmentShaded" | "fragmentColor") => {
+    const target = device.createTexture({
+      size: [4, 4],
+      format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const pipeline = device.createRenderPipeline({
+      layout: shader.pipelineLayout,
+      vertex: {
+        module: shader.module,
+        entryPoint: "vertexMain",
+        buffers: [triangle.structs.Vertex.vertexLayout(), triangle.structs.Instance.vertexLayout()],
       },
-    ],
-  });
-  pass.setPipeline(pipeline);
-  pass.setBindGroup(0, shader.bindGroup("frame", { frame: { buffer: uniform, offset: 0, size: frame.byteLength } }));
-  pass.setBindGroup(1, shader.bindGroup("surface", { pattern: pattern.createView(), nearest }));
-  pass.setVertexBuffer(0, vertexBuffer);
-  pass.setVertexBuffer(1, instanceBuffer);
-  pass.draw(3, 2);
-  pass.end();
-  device.queue.submit([encoder.finish()]);
-  const pixels = await readTexture(device, target);
+      fragment: {
+        module: shader.module,
+        entryPoint: fragment,
+        targets: [{ format: "rgba8unorm" }],
+      },
+    });
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: target.createView(),
+          loadOp: "clear",
+          storeOp: "store",
+          clearValue: { r: 0, g: 0, b: 0, a: 0 },
+        },
+      ],
+    });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, frameGroup);
+    pass.setBindGroup(1, surfaceGroup);
+    pass.setVertexBuffer(0, vertexBuffer);
+    pass.setVertexBuffer(1, instanceBuffer);
+    pass.draw(3, 2);
+    pass.end();
+    device.queue.submit([encoder.finish()]);
+    const pixels = await readTexture(device, target);
+    return [...pixels.data.slice(0, 16)];
+  };
   return {
-    row: [...pixels.data.slice(0, 16)],
+    row: await draw("fragmentMain"),
+    shaded: await draw("fragmentShaded"),
+    colored: await draw("fragmentColor"),
     layouts: Object.keys(shader.bindGroupLayouts),
   };
 }

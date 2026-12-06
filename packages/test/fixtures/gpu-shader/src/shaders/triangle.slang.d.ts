@@ -5,6 +5,8 @@ declare const shader: ShaderDescriptor<
   {
     readonly "vertexMain": { readonly stage: "vertex" };
     readonly "fragmentMain": { readonly stage: "fragment" };
+    readonly "fragmentShaded": { readonly stage: "fragment" };
+    readonly "fragmentColor": { readonly stage: "fragment" };
   },
   {
     readonly "Frame": Struct<{ "transform": WgslType; "tint": WgslType }>;

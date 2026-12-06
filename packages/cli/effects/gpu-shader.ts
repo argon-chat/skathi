@@ -36,7 +36,8 @@ const BLOB_NAME: Record<Backend, string> = { spirv: "SPIR-V", dxil: "DXIL", meta
 const BLOB_API: Record<Backend, string> = { spirv: "Vulkan", dxil: "DX12", metallib: "Metal" };
 
 /** The blobs `sk build` makes for a target platform by default: those its host runs. */
-export const platformBackends = (platform: string): Backend[] => (platform === "linux" ? ["spirv"] : []);
+export const platformBackends = (platform: string): Backend[] =>
+  platform === "linux" ? ["spirv"] : platform === "windows" ? ["dxil"] : [];
 
 /** The blobs to build, and whether they were asked for rather than a platform's default. */
 export interface BlobBackends {
@@ -451,6 +452,8 @@ function sourceHash(compiler: string, file: string, compiled: string, helpers: M
 async function redslangc(compiler: string, request: object): Promise<RunResult> {
   const child = Bun.spawn([compiler, "--request", "-"], {
     stdin: new TextEncoder().encode(JSON.stringify(request)),
+    // REDSLANG_DXC as this process has it now: Bun passes the environment it started with otherwise.
+    env: process.env,
     stdout: "pipe",
     stderr: "pipe",
     windowsHide: true,
@@ -1584,6 +1587,26 @@ export function interfaceDisagreement(point: SetEntryPoint | undefined, e: Recor
   return null;
 }
 
+/**
+ * Whether DXIL is a container DXC did not sign: its hash, bytes 4 to 20, left zero. D3D12 refuses to run it.
+ */
+export function unsignedDxil(code: Uint8Array): boolean {
+  return code.length >= 20 && code.subarray(4, 20).every((b) => b === 0);
+}
+
+/** Whether `compiler` builds `backend` blobs on this machine. */
+export async function buildsBlobs(compiler: string, backend: Backend): Promise<boolean> {
+  const request = {
+    codegen: {
+      wgsl: "@compute @workgroup_size(1) fn main() {}",
+      backends: [backend],
+      layout: { bindGroupLayouts: [], immediateSize: 0 },
+    },
+  };
+  const out = (await redslangc(compiler, request).catch(() => null))?.codegen;
+  return isRecord(out) && out.ok === true && !(isRecord(out.unavailable) && backend in out.unavailable);
+}
+
 function blobPipeline(b: Record<string, unknown>): BlobPipeline {
   if ("fragment-inputs" in b) {
     const inputs = b["fragment-inputs"];
@@ -1620,10 +1643,19 @@ async function buildBlobs(
       ? { entries: g.entries.map((e) => ({ binding: e.binding, visibility: e.visibility, ...e.layout })) }
       : null;
   });
-  const vertex: Record<string, unknown> = {};
+  const vertex: Record<string, Record<string, unknown>> = {};
+  if (backends.includes("dxil")) {
+    // A DX12 vertex blob is trimmed to the locations its fragment stage reads, as wgpu-hal trims the HLSL:
+    // redslangc builds one per distinct set the fragment entry points read, and one with every output.
+    const fragments = reflection.entryPoints.filter((e) => e.stage === "fragment").map((e) => e.name);
+    for (const v of reflection.entryPoints.filter((e) => e.stage === "vertex")) {
+      vertex[v.name] = { fragments, "depth-only": true };
+    }
+  }
   if (backends.includes("metallib")) {
     for (const [entry, structs] of vertexBuffers) {
-      vertex[entry] = { metal: [{ buffers: structs.map((name) => vertexBufferLayout(reflection.structs[name]!)) }] };
+      const metal = [{ buffers: structs.map((name) => vertexBufferLayout(reflection.structs[name]!)) }];
+      vertex[entry] = { ...vertex[entry], metal };
     }
   }
   const request = {
@@ -1648,6 +1680,9 @@ async function buildBlobs(
   const blobs: CompiledShader["blobs"] = [];
   const listed: SetBlob[] = [];
   const lacking = new Map<Backend, { entries: string[]; why: Set<string> }>();
+  /** Each distinct blob's file, by sha256: keys whose blobs come out byte for byte the same share one. */
+  const files = new Map<string, string>();
+  let unsigned = false;
   for (const e of list(out["entry-points"])) {
     if (!isRecord(e) || typeof e.name !== "string") continue;
     const name = e.name;
@@ -1663,20 +1698,24 @@ async function buildBlobs(
       continue;
     }
     for (const backend of backends) {
-      list(e[backend]).forEach((b, n) => {
-        if (!isRecord(b) || typeof b.code !== "string" || typeof b.function !== "string") return;
+      let n = 0;
+      for (const b of list(e[backend])) {
+        if (!isRecord(b) || typeof b.code !== "string" || typeof b.function !== "string") continue;
         const code = new Uint8Array(Buffer.from(b.code, "base64"));
-        const file = `${s.key}.${name}${n ? `.${n}` : ""}.${BLOB_EXT[backend]}`;
-        blobs.push({ file, code });
-        listed.push({
-          entryPoint: name,
-          backend,
-          pipeline: blobPipeline(b),
-          function: b.function,
-          file,
-          sha256: sha256(code),
-        });
-      });
+        if (backend === "dxil" && unsignedDxil(code)) {
+          unsigned = true;
+          continue;
+        }
+        const hash = sha256(code);
+        let file = files.get(hash);
+        if (file === undefined) {
+          file = `${s.key}.${name}${n ? `.${n}` : ""}.${BLOB_EXT[backend]}`;
+          n++;
+          files.set(hash, file);
+          blobs.push({ file, code });
+        }
+        listed.push({ entryPoint: name, backend, pipeline: blobPipeline(b), function: b.function, file, sha256: hash });
+      }
     }
     for (const n of list(e["no-blob"])) {
       if (!isRecord(n) || !backends.includes(n.backend as Backend)) continue;
@@ -1695,6 +1734,14 @@ async function buildBlobs(
         `window.gpu shaders get no ${BLOB_NAME[backend]} blobs on this machine and run from their WGSL on ${BLOB_API[backend]}: ${why}`,
       );
     }
+  }
+  const dxc = process.env.REDSLANG_DXC;
+  if (unsigned && (asked || dxc)) {
+    advisories.push(
+      `window.gpu shaders get no DXIL blobs and run from their WGSL on DX12: the DXC that ${compiler} loaded` +
+        `${dxc ? ` (REDSLANG_DXC=${dxc})` : ""} did not sign them, and D3D12 runs only signed DXIL; ` +
+        "use the dxcompiler that comes with redslangc",
+    );
   }
   for (const [backend, missing] of lacking) {
     const one = missing.entries.length === 1;
