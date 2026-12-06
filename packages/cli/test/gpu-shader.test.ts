@@ -1,0 +1,324 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runCheck, shaderFindings } from "../check";
+import { EffectsError } from "../effects/compile";
+import { appSlangFiles, classify, compileGpuShader, shaderKey, slangImport } from "../effects/gpu-shader";
+import { resolveCompiler } from "../effects/redslangc";
+
+const FIXTURES = join(import.meta.dir, "fixtures", "gpu-shader");
+const compiler = (await resolveCompiler().catch(() => null))?.path ?? null;
+const scratch = mkdtempSync(join(tmpdir(), "sk-gpu-shader-"));
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+const lf = (text: string) => text.replace(/\r\n/g, "\n");
+
+async function compile(file: string, source = readFileSync(file, "utf8")) {
+  const key = shaderKey(join(file, ".."), file);
+  return compileGpuShader(compiler!, { file, source: lf(source), sourceName: `${key}.slang`, key });
+}
+
+function write(file: string, text: string): string {
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(file, text);
+  return file;
+}
+
+/** The problems a shader that does not compile reports, as [line, column]. */
+async function refusal(source: string): Promise<Array<[number, number]>> {
+  const file = write(join(scratch, "refused.slang"), source);
+  try {
+    await compile(file);
+  } catch (e) {
+    if (!(e instanceof EffectsError)) throw e;
+    return e.problems.filter((p) => p.severity === "error").map((p) => [p.line, p.column]);
+  }
+  throw new Error("the shader compiled");
+}
+
+describe("classifying an app's .slang", () => {
+  test("by content: an effect, a window.gpu shader or a module", () => {
+    expect(classify("a.slang", 'import sk;\n[SkEffect("x")] struct X : IEffect {}').kind).toBe("effect");
+    expect(classify("a.slang", 'import sk.gpu;\n[SkShader("compute")] void f() {}').kind).toBe("shader");
+    expect(classify("a.slang", "float twice(float x) { return x * 2; }").kind).toBe("module");
+    expect(classify("a.slang", '// [SkShader("compute")]\nfloat twice(float x) { return x * 2; }').kind).toBe("module");
+  });
+
+  test("the rules every file keeps, each at the line that breaks it", () => {
+    const at = (source: string) => classify("a.slang", source).problems.map((p) => p.line);
+    expect(at('[SkEffect("x")] struct X {}\n[SkShader("vertex")] float4 f() { return 0; }')).toEqual([2]);
+    expect(at('import sk.gpu;\n[shader("compute")]\nvoid f() {}')).toEqual([2]);
+    expect(at("import sk.gpu;\n\n[numthreads(8, 1, 1)]\nvoid f() {}")).toEqual([3]);
+    expect(at('import sk.gpu;\nimport sk;\nimport sk.sample;\n[SkShader("compute")] void f() {}')).toEqual([2, 3]);
+    expect(at('import sk;\n[SkEffect("x")] struct X {}')).toEqual([]);
+  });
+
+  test("every folder of the app is searched but hidden ones, node_modules and dist", () => {
+    const app = join(scratch, "walk");
+    for (const dir of ["src/shaders.v2", ".cache", "node_modules/x", "dist"]) write(join(app, dir, "a.slang"), "");
+    expect(appSlangFiles(app)).toEqual([join(app, "src", "shaders.v2", "a.slang")]);
+  });
+
+  test("a shader outside the app is keyed by where it is from the app, not on this machine", () => {
+    const key = (root: string) => shaderKey(join(root, "app"), join(root, "shared", "fx.slang"));
+    expect(key(join(scratch, "one"))).toBe(key(join(scratch, "two")));
+    expect(key(join(scratch, "one"))).toStartWith("external/");
+  });
+});
+
+describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
+  for (const name of ["scene", "layout"]) {
+    test(`${name}.slang compiles to the WGSL and the reflection it did`, async () => {
+      const c = await compile(join(FIXTURES, `${name}.slang`));
+      const json = `${JSON.stringify(c.reflection, null, 2)}\n`;
+      const wgslFile = join(FIXTURES, `${name}.wgsl`);
+      const jsonFile = join(FIXTURES, `${name}.json`);
+      if (process.env.SK_UPDATE_GOLDEN === "1") {
+        writeFileSync(wgslFile, c.wgsl);
+        writeFileSync(jsonFile, json);
+      }
+      expect(c.wgsl).toBe(lf(readFileSync(wgslFile, "utf8")));
+      expect(json).toBe(lf(readFileSync(jsonFile, "utf8")));
+    });
+  }
+
+  test("Slang compiles the workgroup size and the texel format the attributes name", async () => {
+    const c = await compile(join(FIXTURES, "layout.slang"));
+    expect(c.reflection.entryPoints[0]!.workgroupSize).toEqual([4, 4, 1]);
+    expect(c.wgsl).toContain("@workgroup_size(4, 4, 1)");
+    const sim = c.reflection.groups.find((g) => g.name === "sim")!;
+    const formats = sim.entries.flatMap((e) => ("storageTexture" in e.layout ? [e.layout.storageTexture] : []));
+    expect(formats.map((f) => [f.format, f.access])).toEqual([
+      ["rgba8unorm", "write-only"],
+      ["r32float", "read-write"],
+    ]);
+    expect(c.wgsl).toContain("texture_storage_2d<rgba8unorm, write>");
+    expect(c.wgsl).toContain("texture_storage_2d<r32float, read_write>");
+  });
+
+  test("a vertex struct's shader locations follow the parameters before it", async () => {
+    const c = await compile(join(FIXTURES, "scene.slang"));
+    expect(c.reflection.structs.Vertex!.locations).toEqual({ position: 0, color: 1 });
+    expect(c.reflection.structs.Instance!.locations).toEqual({ offset: 2, scale: 3 });
+  });
+
+  test("a texture's sample type and a sampler's type follow the declaration", async () => {
+    const file = write(
+      join(scratch, "sampling.slang"),
+      [
+        "import sk.gpu;",
+        "struct Maps { [SkUnfilterable] Texture2D<float> heights; Texture2D<float4> albedo; SamplerState linear;",
+        "  DepthTexture2D shadow; SamplerComparisonState compare; Texture2D<uint> ids; RWStructuredBuffer<float> out;",
+        "  [SkNonFiltering] SamplerState nearest; Texture2D<float4> unused; DepthTexture2D depth; };",
+        "ParameterBlock<Maps> maps;",
+        '[SkShader("compute")] [SkWorkgroup(1)] void read(uint3 id : SV_DispatchThreadID) {',
+        "  maps.out[0] = maps.heights.Load(int3(0, 0, 0)) + float(maps.ids.Load(int3(0, 0, 0))) +",
+        "    maps.depth.Load(int3(0, 0, 0));",
+        "}",
+        '[SkShader("fragment")] float4 shade(float4 p : SV_Position) : SV_Target {',
+        "  return maps.albedo.Sample(maps.linear, p.xy) * maps.shadow.SampleCmp(maps.compare, p.xy, 0.5);",
+        "}",
+      ].join("\n"),
+    );
+    const c = await compile(file);
+    const layouts = Object.fromEntries(c.reflection.groups[0]!.entries.map((e) => [e.name, e.layout]));
+    expect(layouts.heights).toEqual({
+      texture: { sampleType: "unfilterable-float", viewDimension: "2d", multisampled: false },
+    });
+    expect(layouts.albedo).toEqual({ texture: { sampleType: "float", viewDimension: "2d", multisampled: false } });
+    expect(layouts.linear).toEqual({ sampler: { type: "filtering" } });
+    expect(layouts.shadow).toEqual({ texture: { sampleType: "depth", viewDimension: "2d", multisampled: false } });
+    expect(layouts.compare).toEqual({ sampler: { type: "comparison" } });
+    expect(layouts.ids).toEqual({ texture: { sampleType: "uint", viewDimension: "2d", multisampled: false } });
+    expect(layouts.nearest).toEqual({ sampler: { type: "non-filtering" } });
+    expect(layouts.unused).toEqual({ texture: { sampleType: "float", viewDimension: "2d", multisampled: false } });
+    expect(layouts.depth).toEqual({ texture: { sampleType: "depth", viewDimension: "2d", multisampled: false } });
+  });
+
+  test("a binding used against its declaration is refused at the field", async () => {
+    const shader = (fields: string[], body: string) =>
+      `import sk.gpu;\nstruct M {\n${fields.join("\n")}\n};\nParameterBlock<M> m;\n` +
+      `[SkShader("fragment")] float4 f(float4 p : SV_Position) : SV_Target { ${body} }\n`;
+    const lines = async (fields: string[], body: string) => (await refusal(shader(fields, body))).map(([line]) => line);
+    expect(
+      await lines(["SamplerState s;", "[SkUnfilterable] DepthTexture2D d;"], "return m.d.Load(int3(0, 0, 0));"),
+    ).toEqual([4]);
+    expect(
+      await lines(["SamplerComparisonState c;", "Texture2D<float> d;"], "return m.d.SampleCmp(m.c, p.xy, 0.5);"),
+    ).toEqual([4]);
+    expect(
+      await lines(["SamplerState s;", "[SkUnfilterable] Texture2D<float> h;"], "return m.h.Sample(m.s, p.xy);"),
+    ).toEqual([4]);
+    expect(await lines(["float4 tint;", "RWTexture2D<float4> image;"], "return m.tint;")).toEqual([4]);
+  });
+
+  test("bind groups over WebGPU's default per-stage limits are refused at the binding that goes over", async () => {
+    const textures = Array.from({ length: 17 }, (_, i) => `Texture2D<float4> t${i};`);
+    const file = `import sk.gpu;\nstruct M {\n${textures.join("\n")}\n};\nParameterBlock<M> m;\n[SkShader("fragment")] float4 f() : SV_Target { return 0; }\n`;
+    expect((await refusal(file)).map(([line]) => line)).toEqual([19]);
+    const sixteen = file.replace("Texture2D<float4> t16;\n", "");
+    expect(await compile(write(join(scratch, "sixteen.slang"), sixteen))).toBeDefined();
+  });
+
+  test("a block shared through a module gets the same layout in every shader, used or not", async () => {
+    const dir = join(scratch, "shared");
+    write(
+      join(dir, "lib", "frame.slang"),
+      [
+        "import sk.gpu;",
+        "struct Light { float3 direction; float power; };",
+        "struct Frame { float4 tint; Texture2D<float4> pattern; SamplerState linear; ConstantBuffer<Light> light;",
+        "  SamplerComparisonState compare; DepthTexture2D depth; RWStructuredBuffer<float> out; };",
+      ].join("\n"),
+    );
+    const head = "import sk.gpu;\nimport lib.frame;\nParameterBlock<Frame> frame;\n";
+    const both = write(
+      join(dir, "both.slang"),
+      head +
+        '[SkShader("vertex")] float4 v(float4 p : POSITION) : SV_Position { return p * frame.tint; }\n' +
+        '[SkShader("fragment")] float4 f(float4 p : SV_Position) : SV_Target {\n' +
+        "  frame.out[0] = frame.depth.SampleCmp(frame.compare, p.xy, 0.5);\n" +
+        "  return frame.pattern.Sample(frame.linear, p.xy) * frame.tint; }\n",
+    );
+    const one = write(
+      join(dir, "one.slang"),
+      head + '[SkShader("fragment")] float4 f(float4 p : SV_Position) : SV_Target { return frame.tint; }\n',
+    );
+    const loads = write(
+      join(dir, "loads.slang"),
+      head + '[SkShader("fragment")] float4 f() : SV_Target { return frame.pattern.Load(int3(0, 0, 0)); }\n',
+    );
+    const a = await compile(both);
+    const b = await compile(one);
+    const c = await compile(loads);
+    expect(b.reflection.groups).toEqual(a.reflection.groups);
+    expect(c.reflection.groups).toEqual(a.reflection.groups);
+    expect(b.reflection.structs).toEqual(a.reflection.structs);
+    expect(b.descriptor.bindGroups).toEqual(a.descriptor.bindGroups);
+    expect(b.reflection.entryPoints[0]!.bindings).toEqual([{ group: 0, binding: 0 }]);
+    const sizes = Object.fromEntries(
+      b.reflection.groups[0]!.entries.flatMap((e) =>
+        "buffer" in e.layout ? [[e.name, e.layout.buffer.minBindingSize]] : [],
+      ),
+    );
+    expect(sizes).toEqual({ frame: 16, light: 16, out: 4 });
+    expect(b.reflection.structs.Light!.fields.map(([name]) => name)).toEqual(["direction", "power"]);
+  });
+
+  test("the uniform data of a block binds by the block's name, however many fields it has", async () => {
+    const shader = (fields: string) =>
+      `import sk.gpu;\nstruct Frame { ${fields} };\nParameterBlock<Frame> frame;\n` +
+      '[SkShader("fragment")] float4 f() : SV_Target { return frame.tint; }\n';
+    const one = await compile(write(join(scratch, "data1.slang"), shader("float4 tint;")));
+    const two = await compile(write(join(scratch, "data2.slang"), shader("float4 tint; float scale;")));
+    expect(one.descriptor.bindGroups).toEqual({ frame: ["frame"] });
+    expect(two.descriptor.bindGroups).toEqual({ frame: ["frame"] });
+  });
+
+  test("[SkDynamic] on plain data makes the block's uniform buffer dynamic", async () => {
+    const shader = (fields: string) =>
+      `import sk.gpu;\nstruct Frame { ${fields} };\nParameterBlock<Frame> frame;\n` +
+      '[SkShader("fragment")] float4 f() : SV_Target { return frame.tint; }\n';
+    const c = await compile(write(join(scratch, "dynamic.slang"), shader("[SkDynamic] float4 tint;")));
+    expect(c.reflection.groups[0]!.entries[0]!.layout).toEqual({
+      buffer: { type: "uniform", hasDynamicOffset: true, minBindingSize: 16 },
+    });
+    expect(await refusal(shader("float4 tint;\n[SkDynamic] float scale;"))).toEqual([[3, 19]]);
+  });
+
+  test("a diagnostic after an inserted attribute points at the column as written", async () => {
+    const line = '[SkShader("compute")] [SkWorkgroup(8)] void simulate() { nothing(); }';
+    expect(await refusal(`import sk.gpu;\n${line}\n`)).toEqual([[2, line.indexOf("nothing") + 1]]);
+  });
+
+  test("what a window.gpu shader cannot declare is refused at its line", async () => {
+    const entry = '[SkShader("compute")] [SkWorkgroup(1)] void f() { g[0].x += 1; }';
+    expect((await refusal(`import sk.gpu;\nstruct G { uint x; };\nRWStructuredBuffer<G> g;\n${entry}\n`))[0]?.[0]).toBe(
+      3,
+    );
+    expect(
+      (
+        await refusal(
+          `import sk.gpu;\nuniform float4 tint;\n[SkShader("fragment")] float4 f() : SV_Target { return tint; }\n`,
+        )
+      )[0]?.[0],
+    ).toBe(2);
+    const flags =
+      "import sk.gpu;\nstruct A { uint on; };\nstruct S { float a;\n bool on; };\nParameterBlock<A> a;\nParameterBlock<S> s;\n" +
+      '[SkShader("fragment")] float4 f() : SV_Target { return s.on ? s.a + a.on : 0; }\n';
+    expect((await refusal(flags))[0]?.[0]).toBe(4);
+    expect(
+      (await refusal(`import sk.gpu;\n[SkShader("compute")]\nvoid f(uint3 id : SV_DispatchThreadID) {}\n`))[0]?.[0],
+    ).toBe(2);
+    const rowMajor =
+      "import sk.gpu;\nstruct F {\n  row_major float4x4 m; };\nParameterBlock<F> f;\n" +
+      '[SkShader("vertex")] float4 v(float4 p : POSITION) : SV_Position { return mul(f.m, p); }\n';
+    expect((await refusal(rowMajor))[0]?.[0]).toBe(3);
+    const uniformParameter =
+      'import sk.gpu;\n[SkShader("fragment")]\nfloat4 f(float4 p : SV_Position,\n  uniform float4 tint) : SV_Target { return tint; }\n';
+    expect((await refusal(uniformParameter))[0]?.[0]).toBe(4);
+  });
+});
+
+describe.skipIf(!compiler)("importing a .slang file", () => {
+  test("rebuilds when a module it imports changes, and names that module to the watcher", async () => {
+    const dir = join(scratch, "import");
+    const helper = write(join(dir, "lib", "palette.slang"), "float4 tint() { return 1; }\n");
+    const file = write(
+      join(dir, "fill.slang"),
+      'import sk.gpu;\nimport lib.palette;\nstruct S { RWStructuredBuffer<float4> out; };\nParameterBlock<S> s;\n[SkShader("compute")] [SkWorkgroup(1)] void f() { s.out[0] = tint(); }\n',
+    );
+    const depends: string[] = [];
+    const options = {
+      appRoot: dir,
+      outDir: join(dir, "out"),
+      compiler: compiler!,
+      depends: (f: string) => depends.push(f),
+    };
+    await slangImport(options, file);
+    const set = () => JSON.parse(readFileSync(join(dir, "out", "fill.json"), "utf8")).header.sourceSha256 as string;
+    const before = set();
+    expect(depends).toContain(helper);
+    write(helper, "float4 tint() { return 2; }\n");
+    await slangImport(options, file);
+    expect(set()).not.toBe(before);
+    expect(readFileSync(join(dir, "out", "fill.wgsl"), "utf8")).toContain("i32(2)");
+  });
+});
+
+describe.skipIf(!compiler)("sk check", () => {
+  test("reports a broken window.gpu shader and passes a good one", async () => {
+    const app = join(scratch, "app");
+    mkdirSync(join(app, "src", "shaders"), { recursive: true });
+    writeFileSync(join(app, "src", "shaders", "good.slang"), readFileSync(join(FIXTURES, "layout.slang")));
+    expect(await shaderFindings(app)).toEqual([]);
+    writeFileSync(join(app, "src", "shaders", "bad.slang"), 'import sk.gpu;\n[shader("compute")]\nvoid f() {}\n');
+    const findings = await shaderFindings(app);
+    expect(findings.map((f) => [f.code, f.file, f.range.start.line])).toEqual([
+      ["SK0007", join(app, "src", "shaders", "bad.slang"), 1],
+    ]);
+    expect(existsSync(join(app, "src", "shaders", "good.slang.d.ts"))).toBe(true);
+  });
+});
+
+test("without a shader compiler, sk check says so once and the app's import of a shader still bundles", async () => {
+  const app = mkdtempSync(join(import.meta.dir, "fixtures", "check-gpu-"));
+  const saved = process.env.SK_REDSLANGC;
+  try {
+    write(join(app, "sk.config.json"), '{ "name": "check-gpu", "version": "1.0.0" }');
+    write(join(app, "src", "main.ts"), 'import fill from "./fill.slang";\nconsole.log(fill);\n');
+    write(join(app, "src", "fill.slang"), readFileSync(join(FIXTURES, "layout.slang"), "utf8"));
+    write(join(app, "src", "fill.slang.d.ts"), "declare const shader: object;\nexport default shader;\n");
+    write(join(app, "shaders", "glow.slang"), 'import sk;\n[SkEffect("glow")] struct Glow : IEffect {};\n');
+    process.env.SK_REDSLANGC = join(app, "no-redslangc");
+    const report = await runCheck({ target: app, toolVersion: "test" });
+    const codes = report.diagnostics.map((d) => d.code);
+    expect(codes.filter((c) => c === "SK0006")).toHaveLength(1);
+    expect(codes).not.toContain("SK0004");
+  } finally {
+    if (saved === undefined) delete process.env.SK_REDSLANGC;
+    else process.env.SK_REDSLANGC = saved;
+    rmSync(app, { recursive: true, force: true });
+  }
+}, 120_000);

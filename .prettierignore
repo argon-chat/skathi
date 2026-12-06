@@ -12,6 +12,7 @@ crates/sk-app/src/window.prelude.js
 crates/sk-effects/generated/
 apps/shadcn/tailwind.config.ts
 packages/cli/check/css-catalog.json
+*.slang.d.ts
 
 # Third-party sources and test data.
 crates/sk-vpx-sys/libvpx/

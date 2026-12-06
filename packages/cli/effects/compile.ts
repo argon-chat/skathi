@@ -860,6 +860,14 @@ function schemaProblem(file: string, source: string | null, error: SchemaError):
 
 const DECLARES_EFFECT = /\[\s*SkEffect\s*\(/;
 
+/** `source` with its comments blanked out, every line and column where it was. */
+export function codeOf(source: string): string {
+  return source.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "));
+}
+
+/** An `[SkEffect(...)]` outside comments: the file is a CSS effect. */
+export const declaresEffect = (source: string): boolean => DECLARES_EFFECT.test(codeOf(source));
+
 function slangFiles(dir: string): string[] {
   return (readdirSync(dir, { recursive: true }) as string[])
     .filter((f) => f.endsWith(".slang"))
@@ -877,7 +885,7 @@ export function discover(
   const stems = new Map<string, string>();
   for (const file of slangFiles(dir)) {
     const source = readText(file);
-    if (!DECLARES_EFFECT.test(source)) continue;
+    if (!declaresEffect(source)) continue;
     const f = relative(dir, file);
     try {
       if (stemOf(file) === "sk") {
@@ -1060,7 +1068,7 @@ export const appShadersDir = (appRoot: string) => join(appRoot, "shaders");
 export function hasAppEffects(appRoot: string): boolean {
   const dir = appShadersDir(appRoot);
   try {
-    return statSync(dir).isDirectory() && slangFiles(dir).some((f) => DECLARES_EFFECT.test(readText(f)));
+    return statSync(dir).isDirectory() && slangFiles(dir).some((f) => declaresEffect(readText(f)));
   } catch {
     return false;
   }

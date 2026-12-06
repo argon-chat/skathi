@@ -54,6 +54,8 @@ pub mod kind {
     pub const EFFECT: u16 = 7;
     /// ICU common data (`sk/icu/<package>.dat`), alone in the `icu.skpk` pack.
     pub const ICU_DATA: u16 = 8;
+    /// The window.gpu shader sets: `sk/shaders/<key>.wgsl` and the reflection `sk/shaders/<key>.json`.
+    pub const SHADER: u16 = 9;
     pub const ASSET: u16 = 16;
 }
 
@@ -70,6 +72,8 @@ pub mod name {
     pub const EFFECTS_DIR: &str = "sk/effects/";
     /// The prefix of the [`super::kind::ICU_DATA`] entry.
     pub const ICU_DIR: &str = "sk/icu/";
+    /// The prefix of every [`super::kind::SHADER`] entry.
+    pub const SHADERS_DIR: &str = "sk/shaders/";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,6 +242,11 @@ impl<'a> Payload<'a> {
                 .flatten()
                 .map(|n| (n, e.data))
         })
+    }
+
+    /// A file of a window.gpu shader set, by its name relative to [`name::SHADERS_DIR`] (`scene.wgsl`).
+    pub fn shader(&self, file: &str) -> Option<&'a [u8]> {
+        self.data(kind::SHADER, &format!("{}{file}", name::SHADERS_DIR))
     }
 
     pub fn assets(&self) -> &[Entry<'a>] {

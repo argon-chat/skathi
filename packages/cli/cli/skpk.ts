@@ -29,6 +29,7 @@ export const KIND = {
   NATIVE_IMAGE: 6,
   EFFECT: 7,
   ICU_DATA: 8,
+  SHADER: 9,
   ASSET: 16,
 } as const;
 
@@ -43,6 +44,8 @@ export const NAMES = {
   NATIVE_IMAGE: "sk/app.image",
   EFFECTS_DIR: "sk/effects/",
   ICU_DIR: "sk/icu/",
+  /** Kind SHADER: `<key>.wgsl` and `<key>.json` of each window.gpu shader set. */
+  SHADERS_DIR: "sk/shaders/",
 } as const;
 
 export const FLAG_HAS_BYTECODE = 1;

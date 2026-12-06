@@ -3,8 +3,9 @@ import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { requireAppDependencies } from "../cli/app-deps";
 import { loadAppConfig } from "../cli/config";
-import { appShadersDir, compileAppEffects, EffectsError, hasAppEffects } from "../effects/compile";
-import { resolveCompiler } from "../effects/redslangc";
+import { appShadersDir, compileAppEffects, EffectsError, hasAppEffects, type Problem } from "../effects/compile";
+import { checkAppShaders } from "../effects/gpu-shader";
+import { resolveCompiler, ShaderCompilerError } from "../effects/redslangc";
 import { quietProgress, type Progress } from "../cli/term";
 import { Builtins } from "./builtins";
 import { REGISTRY } from "./codes";
@@ -106,7 +107,10 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
   const base = { typescript, root: config.appRoot, entry: config.entry, toolVersion: options.toolVersion, progress };
   if (findings.length) return analyze({ ...base, modules: [], findings });
   findings.push(...packageFindings(config, configFile, configText));
-  findings.push(...(await effectFindings(config.appRoot, progress)));
+  const effects = await effectFindings(config.appRoot, progress);
+  const noCompiler = effects.some((f) => f.code === "SK0006");
+  findings.push(...effects);
+  findings.push(...(await shaderFindings(config.appRoot, progress)).filter((f) => !noCompiler || f.code !== "SK0006"));
 
   progress.step("module graph");
   let graph: ModuleGraph;
@@ -202,6 +206,42 @@ export async function effectFindings(appRoot: string, progress: Progress = quiet
         };
       });
   }
+}
+
+/** Every `.slang` of the app by the rules sk build keeps, and each window.gpu shader compiled: one SK0007 per error. */
+export async function shaderFindings(appRoot: string, progress: Progress = quietProgress): Promise<Finding[]> {
+  const compiler = async () => {
+    progress.step("window.gpu shaders");
+    try {
+      const resolved = await resolveCompiler({
+        log: (line) => progress.info(line),
+        onBytes: (done, total) => progress.bytes(done, total),
+      });
+      return resolved.path;
+    } catch (e) {
+      throw e instanceof ShaderCompilerError ? e : new ShaderCompilerError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  let problems: Problem[];
+  try {
+    problems = await checkAppShaders(appRoot, compiler);
+  } catch (e) {
+    if (!(e instanceof ShaderCompilerError)) throw e;
+    const message = `the window.gpu shaders were not compiled: ${e.message}`;
+    return [{ code: "SK0006", message, file: appRoot, range: ZERO_RANGE, related: [] }];
+  }
+  return problems.map((p): Finding => {
+    const own = isAbsolute(p.file);
+    const line = own ? Math.max(0, p.line - 1) : 0;
+    const character = own ? Math.max(0, p.column - 1) : 0;
+    return {
+      code: "SK0007",
+      message: own ? p.message : `${p.file}${p.line ? `:${p.line}` : ""}: ${p.message}`,
+      file: own ? p.file : appRoot,
+      range: { start: { line, character }, end: { line, character } },
+      related: [],
+    };
+  });
 }
 
 export function analyze(input: AnalyzeInput): CheckReport {

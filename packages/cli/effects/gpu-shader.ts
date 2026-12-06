@@ -1,0 +1,1610 @@
+// window.gpu shaders: a `.slang` file with `[SkShader]` functions, imported from JS. redslangc compiles it to
+// WGSL; the reflection of the WGSL target gives names and attributes, and the emitted WGSL gives the binding
+// types and, by WGSL's layout rules, every offset. The result is a shader set (the WGSL and a reflection file,
+// both keyed by the import), the module the import evaluates to and its `.d.ts`.
+
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { codeOf, EffectsError, formatProblems, STD_MODULES, type Problem } from "./compile";
+import { resolveCompiler, ShaderCompilerError } from "./redslangc";
+import { callsOf, Layout, namesIn, parseFunctions, parseWgsl, type WGlobal, type WType } from "./wgsl-layout";
+
+/** The reflection file's format; a host refuses another. */
+export const SET_VERSION = 1;
+/** How Slang numbers bind groups and bindings: a ParameterBlock per group in declaration order, uniforms first. */
+export const BINDING_SCHEME = 1;
+
+export const GPU_PRELUDE = join(import.meta.dir, "sk.gpu.slang");
+
+export type SlangKind = "effect" | "shader" | "module";
+export type Stage = "vertex" | "fragment" | "compute";
+
+const ALL_STAGES = 1 | 2 | 4;
+const NOT_VERTEX = 2 | 4;
+
+const readText = (file: string): string => readFileSync(file, "utf8").replace(/\r\n/g, "\n");
+const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
+const posix = (p: string) => p.split(sep).join("/");
+const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Splits `a, f(b, c), d` at its top-level commas. */
+function topLevel(text: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "(") depth++;
+    else if (text[i] === ")") depth--;
+    else if (text[i] === "," && depth === 0) {
+      out.push(text.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  out.push(text.slice(start).trim());
+  return out;
+}
+
+function position(source: string, index: number): { line: number; column: number } {
+  const before = source.slice(0, Math.max(0, index));
+  const line = before.split("\n").length;
+  return { line, column: index - before.lastIndexOf("\n") };
+}
+
+const problemAt = (file: string, source: string, index: number, message: string): Problem => ({
+  severity: "error",
+  file,
+  ...(index < 0 ? { line: 0, column: 0 } : position(source, index)),
+  message,
+});
+
+const EFFECT = /\[\s*SkEffect\s*\(/;
+const SHADER = /\[\s*SkShader\s*\(/;
+const PRELUDE_IMPORT = /\bimport\s+(sk|sk\.sample)\s*;/g;
+
+/**
+ * An app's `.slang` by its content: an `[SkEffect]` struct is a CSS effect, `[SkShader]` functions a
+ * window.gpu shader, neither a module others import. The problems are the rules every app file keeps.
+ */
+export function classify(file: string, source: string): { kind: SlangKind; problems: Problem[] } {
+  const code = codeOf(source);
+  const effect = EFFECT.exec(code);
+  const shader = SHADER.exec(code);
+  const problems: Problem[] = [];
+  if (effect && shader) {
+    problems.push(
+      problemAt(
+        file,
+        source,
+        shader.index,
+        "this file declares a CSS effect ([SkEffect]) and window.gpu entry points ([SkShader]); put each in a file of its own",
+      ),
+    );
+  }
+  for (const m of code.matchAll(/\[\s*shader\s*\(/g)) {
+    problems.push(
+      problemAt(
+        file,
+        source,
+        m.index,
+        'Slang\'s [shader(...)] does not make an entry point here: mark the function [SkShader("vertex")], [SkShader("fragment")] or [SkShader("compute")] (import sk.gpu)',
+      ),
+    );
+  }
+  for (const m of code.matchAll(/\[\s*numthreads\s*\(/g)) {
+    problems.push(
+      problemAt(
+        file,
+        source,
+        m.index,
+        "Slang's [numthreads(...)] is not read here: give the compute entry point [SkWorkgroup(x, y, z)] (import sk.gpu)",
+      ),
+    );
+  }
+  const kind: SlangKind = effect ? "effect" : shader ? "shader" : "module";
+  if (kind === "shader") {
+    for (const m of code.matchAll(PRELUDE_IMPORT))
+      problems.push(problemAt(file, source, m.index, preludeMessage(m[1]!)));
+  }
+  return { kind, problems };
+}
+
+function preludeMessage(module: string): string {
+  return module === "sk"
+    ? "`sk` is the prelude of CSS effects and a window.gpu shader cannot import it: import sk.gpu, and sk.math, sk.color, sk.blend, sk.ease, sk.light, sk.noise, sk.sdf or sk.tone for their functions"
+    : "`sk.sample` reads the inputs of a CSS effect and a window.gpu shader cannot import it";
+}
+
+interface ScannedEntry {
+  name: string;
+  stage: Stage;
+  index: number;
+  /** Where the function's name is. */
+  nameIndex: number;
+}
+
+const ENTRY = /\[\s*SkShader\s*\(\s*"([^"]*)"\s*\)\s*\]((?:\s*\[[^\]]*\])*)\s*[^;{}()=]*?\b([A-Za-z_]\w*)\s*\(/g;
+
+/** Entry points are named before compiling, so the compiler is told which functions they are. */
+function scanEntries(file: string, source: string): { entries: ScannedEntry[]; problems: Problem[] } {
+  const entries: ScannedEntry[] = [];
+  const problems: Problem[] = [];
+  for (const m of codeOf(source).matchAll(ENTRY)) {
+    const stage = m[1]!;
+    if (stage !== "vertex" && stage !== "fragment" && stage !== "compute") {
+      problems.push(
+        problemAt(file, source, m.index, `[SkShader("${stage}")]: the stage is "vertex", "fragment" or "compute"`),
+      );
+      continue;
+    }
+    const name = m[3]!;
+    if (entries.some((e) => e.name === name)) {
+      problems.push(
+        problemAt(file, source, m.index, `\`${name}\` is marked [SkShader] twice; an entry point has one stage`),
+      );
+      continue;
+    }
+    entries.push({ name, stage, index: m.index, nameIndex: m.index + m[0].lastIndexOf(name) });
+  }
+  return { entries, problems };
+}
+
+interface Insertion {
+  line: number;
+  column: number;
+  length: number;
+}
+
+/** Where an attribute is written, by line and columns of the file as written. */
+interface Span {
+  line: number;
+  from: number;
+  to: number;
+}
+
+/** WebGPU's storage texture formats by the names Slang's `[format]` gives them. */
+const SLANG_FORMAT: Record<string, string> = {
+  rgba8unorm: "rgba8",
+  rgba8snorm: "rgba8_snorm",
+  rgba8uint: "rgba8ui",
+  rgba8sint: "rgba8i",
+  bgra8unorm: "bgra8",
+  rgba16uint: "rgba16ui",
+  rgba16sint: "rgba16i",
+  rgba16float: "rgba16f",
+  r32uint: "r32ui",
+  r32sint: "r32i",
+  r32float: "r32f",
+  rg32uint: "rg32ui",
+  rg32sint: "rg32i",
+  rg32float: "rg32f",
+  rgba32uint: "rgba32ui",
+  rgba32sint: "rgba32i",
+  rgba32float: "rgba32f",
+};
+
+/**
+ * The source Slang compiles: `[numthreads]` after the `[SkWorkgroup]` of each compute entry point and
+ * `[format]` after each `[SkFormat]`, so Slang itself knows the workgroup size and the texel format.
+ * Each goes on the line of the attribute it follows; `insertions` maps diagnostics back.
+ */
+function lower(
+  file: string,
+  source: string,
+  entries: ScannedEntry[],
+): { text: string; insertions: Insertion[]; workgroups: Span[]; problems: Problem[] } {
+  const code = codeOf(source);
+  const problems: Problem[] = [];
+  const workgroups: Span[] = [];
+  const adds: Array<{ at: number; text: string }> = [];
+  for (const m of code.matchAll(/\[\s*SkWorkgroup\s*\(((?:[^()]|\([^()]*\))*)\)\s*\]/g)) {
+    const end = m.index + m[0].length;
+    const entry = entries
+      .filter((e) => e.nameIndex > end && !/[;{}]/.test(code.slice(end, e.nameIndex)))
+      .sort((a, b) => a.nameIndex - b.nameIndex)[0];
+    if (entry?.stage !== "compute") continue;
+    const size = topLevel(m[1]!);
+    if (size.length > 3 || size.some((a) => !a)) {
+      problems.push(problemAt(file, source, m.index, "[SkWorkgroup(x, y, z)] takes one to three sizes"));
+      continue;
+    }
+    while (size.length < 3) size.push("1");
+    const start = position(source, m.index);
+    workgroups.push({ line: start.line, from: start.column, to: position(source, end).column });
+    adds.push({ at: end, text: `[numthreads(${size.join(", ")})]` });
+  }
+  for (const m of code.matchAll(/\[\s*SkFormat\s*\(\s*"([^"]*)"\s*\)\s*\]/g)) {
+    const slang = SLANG_FORMAT[m[1]!];
+    if (!slang) {
+      const supported = Object.keys(SLANG_FORMAT).join(", ");
+      problems.push(
+        problemAt(
+          file,
+          source,
+          m.index,
+          STORAGE_FORMATS.has(m[1]!)
+            ? `[SkFormat("${m[1]}")]: WebGPU can store to ${m[1]} where the device allows it, but Slang's WGSL output cannot declare it; use one of ${supported}`
+            : `[SkFormat("${m[1]}")] is not a storage texture format of WebGPU; use one of ${supported}`,
+        ),
+      );
+      continue;
+    }
+    adds.push({ at: m.index + m[0].length, text: `[format("${slang}")]` });
+  }
+  adds.sort((a, b) => a.at - b.at);
+  let text = "";
+  let from = 0;
+  const insertions: Insertion[] = [];
+  for (const a of adds) {
+    text += source.slice(from, a.at) + a.text;
+    from = a.at;
+    insertions.push({ ...position(source, a.at), length: a.text.length });
+  }
+  return { text: text + source.slice(from), insertions, workgroups, problems };
+}
+
+/** A column of the lowered source on `line`, as a column of the file as written. */
+function columnOf(insertions: Insertion[], line: number, column: number): number {
+  let shift = 0;
+  for (const i of insertions) {
+    if (i.line !== line || column - shift <= i.column) continue;
+    if (column - shift < i.column + i.length) return i.column;
+    shift += i.length;
+  }
+  return column - shift;
+}
+
+interface Attribute {
+  name: string;
+  arguments: unknown[];
+}
+interface RBinding {
+  kind?: string;
+  index?: number;
+  offset?: number;
+  size?: number;
+}
+interface RType {
+  kind?: string;
+  name?: string;
+  scalarType?: string;
+  elementType?: RType;
+  elementCount?: number;
+  rowCount?: number;
+  columnCount?: number;
+  fields?: RField[];
+  userAttribs?: Attribute[];
+  resultType?: RType;
+  baseShape?: string;
+  access?: string;
+  array?: boolean;
+  multisample?: boolean;
+  containerVarLayout?: { binding?: RBinding; bindings?: RBinding[] };
+}
+interface RField {
+  name: string;
+  type?: RType;
+  binding?: RBinding;
+  userAttribs?: Attribute[];
+  semanticName?: string;
+}
+interface REntry {
+  name: string;
+  stage: string;
+  parameters?: RField[];
+  result?: RField;
+  userAttribs?: Attribute[];
+  threadGroupSize?: number[];
+}
+interface Reflection {
+  parameters?: RField[];
+  entryPoints?: REntry[];
+}
+interface Message {
+  severity: Problem["severity"];
+  file: string | null;
+  line: number | null;
+  column: number | null;
+  message: string;
+}
+interface RunResult {
+  ok: boolean;
+  wgsl: string | null;
+  reflection: Reflection | null;
+  messages: Message[];
+  diagnostics: string;
+}
+
+const attr = (attrs: Attribute[] | undefined, name: string) => attrs?.find((a) => a.name === name);
+
+const STUBS: Record<string, string> = {
+  sk: '#error "sk is the CSS effect prelude"\nmodule sk;\n',
+  "sk.sample": '#error "sk.sample is part of the CSS effect prelude"\nmodule "sk.sample";\n',
+};
+
+let library: Record<string, string> | null = null;
+
+/** What `import` finds by name: sk.gpu, the shared function modules, and stand-ins that refuse the effect prelude. */
+function libraryModules(): Record<string, string> {
+  if (library) return library;
+  library = { ...STUBS, "sk.gpu": readText(GPU_PRELUDE) };
+  for (const [name, file] of STD_MODULES) if (name !== "sk.sample") library[name] = readText(file);
+  return library;
+}
+
+const IMPORT =
+  /(?:\b(?:__exported\s+)?import|\b__include)\s+(?:"([^"]+)"|([A-Za-z_][\w.]*))\s*;|#\s*include\s*"([^"]+)"/g;
+
+/** The app's own modules a shader imports, directly or through each other, and the files it names that do not exist. */
+export function shaderModules(file: string, source: string): { helpers: Map<string, string>; missing: string[] } {
+  const known = libraryModules();
+  const helpers = new Map<string, string>();
+  const missing: string[] = [];
+  const queue: Array<[string, string]> = [[file, source]];
+  for (let next = queue.shift(); next; next = queue.shift()) {
+    const [from, text] = next;
+    const dirs = [...new Set([dirname(from), dirname(file)])];
+    for (const m of codeOf(text).matchAll(IMPORT)) {
+      const name = m[2];
+      if (name && Object.hasOwn(known, name)) continue;
+      const literal = m[1] ?? m[3];
+      const stems = name ? [...new Set([name.replace(/\./g, "/"), name.replace(/\./g, "/").replace(/_/g, "-")])] : [];
+      const candidates = literal
+        ? dirs.map((d) => join(d, literal))
+        : dirs.flatMap((d) => stems.map((s) => join(d, `${s}.slang`)));
+      const found = candidates.find((c) => existsSync(c));
+      if (!found) {
+        missing.push(candidates[0]!);
+        continue;
+      }
+      if (found === file || helpers.has(found)) continue;
+      const text = readText(found);
+      helpers.set(found, text);
+      queue.push([found, text]);
+    }
+  }
+  return { helpers, missing };
+}
+
+const compilerIds = new Map<string, string>();
+
+function compilerId(compiler: string): string {
+  let id = compilerIds.get(compiler);
+  if (id === undefined) {
+    const r = spawnSync(compiler, ["--version"], { encoding: "utf8", windowsHide: true });
+    id = r.status === 0 ? r.stdout.trim() : basename(compiler);
+    compilerIds.set(compiler, id);
+  }
+  return id;
+}
+
+/** Everything the output depends on: the compiler, the source as compiled, the app's modules and the library. */
+function sourceHash(compiler: string, file: string, compiled: string, helpers: Map<string, string>): string {
+  const parts = [compilerId(compiler), compiled];
+  for (const [path, text] of [...helpers].sort(([a], [b]) => byText(a, b))) {
+    parts.push(posix(relative(dirname(file), path)), text);
+  }
+  const known = libraryModules();
+  for (const name of Object.keys(known).sort(byText)) parts.push(name, known[name]!);
+  return sha256(JSON.stringify(parts));
+}
+
+async function redslangc(compiler: string, request: object): Promise<RunResult> {
+  const child = Bun.spawn([compiler, "--request", "-"], {
+    stdin: new TextEncoder().encode(JSON.stringify(request)),
+    stdout: "pipe",
+    stderr: "pipe",
+    windowsHide: true,
+  });
+  const [stdout, stderr, status] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  if (status !== 0 && status !== 1) {
+    throw new ShaderCompilerError(`${compiler} failed (exit ${status}): ${stderr.trim() || stdout.trim()}`);
+  }
+  let json: Record<string, unknown>;
+  try {
+    json = JSON.parse(stdout) as Record<string, unknown>;
+  } catch {
+    throw new ShaderCompilerError(`${compiler} printed no JSON (exit ${status}): ${stderr.trim()}`);
+  }
+  return {
+    ok: json.ok === true,
+    wgsl: typeof json.wgsl === "string" ? json.wgsl : null,
+    reflection: (json.reflection as Reflection | null) ?? null,
+    messages: Array.isArray(json.messages) ? (json.messages as Message[]) : [],
+    diagnostics: typeof json.diagnostics === "string" ? json.diagnostics : "",
+  };
+}
+
+export interface ShaderSource {
+  file: string;
+  source: string;
+  /** Its name in diagnostics: the app-relative path. */
+  sourceName: string;
+  /** The name of its set: `<key>.wgsl` and `<key>.json`. */
+  key: string;
+}
+
+function problemsOf(r: RunResult, s: ShaderSource, insertions: Insertion[], workgroups: Span[]): Problem[] {
+  let problems: Problem[] = [];
+  for (const m of r.messages) {
+    if ((m.file === "sk.slang" || m.file === "sk/sample.slang") && m.message.startsWith("#error")) continue;
+    const ours = m.file === s.sourceName;
+    const prelude = ours ? /import of module '(sk|sk\.sample)' failed/.exec(m.message) : null;
+    const line = m.line ?? 0;
+    const column = ours ? columnOf(insertions, line, m.column ?? 0) : (m.column ?? 0);
+    const workgroup = ours && workgroups.some((w) => w.line === line && column >= w.from && column <= w.to);
+    const message = prelude
+      ? preludeMessage(prelude[1]!)
+      : workgroup && m.severity === "error"
+        ? `[SkWorkgroup] takes whole numbers known when the shader compiles, written as literals or static const ints: ${m.message}`
+        : m.message;
+    if (problems.some((p) => p.file === s.file && p.line === line && p.message === message)) continue;
+    problems.push({ severity: m.severity, file: ours ? s.file : (m.file ?? "<unknown>"), line, column, message });
+  }
+  if (problems.some((p) => p.severity === "error" && p.file === s.file)) {
+    problems = problems.filter((p) => p.file !== "<unknown>");
+  }
+  if (!problems.some((p) => p.severity === "error")) {
+    problems.push({ severity: "error", file: s.file, line: 0, column: 0, message: r.diagnostics.trim() });
+  }
+  return problems;
+}
+
+/** A field type of a JS struct: a WGSL type, a vertex format, an array with its stride, or another struct. */
+export type TypeSpec = string | { array: TypeSpec; count: number | null; stride: number } | { struct: string };
+
+export interface StructSpec {
+  layout: "uniform" | "storage" | "vertex";
+  size: number;
+  align: number;
+  fields: Array<[name: string, type: TypeSpec, offset: number]>;
+  /** A vertex struct's shader locations and step mode. */
+  locations?: Record<string, number>;
+  stepMode?: "vertex" | "instance";
+}
+
+export type BindingLayout =
+  | { buffer: { type: "uniform" | "storage" | "read-only-storage"; hasDynamicOffset: boolean; minBindingSize: number } }
+  | { sampler: { type: "filtering" | "non-filtering" | "comparison" } }
+  | {
+      texture: {
+        sampleType: "float" | "unfilterable-float" | "depth" | "sint" | "uint";
+        viewDimension: string;
+        multisampled: boolean;
+      };
+    }
+  | { storageTexture: { access: "write-only" | "read-only" | "read-write"; format: string; viewDimension: string } }
+  | { externalTexture: Record<string, never> };
+
+export interface SetEntry {
+  name: string;
+  binding: number;
+  /** GPUShaderStage bits: every stage that may see the binding, whether or not an entry point of this set does. */
+  visibility: number;
+  /** The struct a buffer holds, when it holds one. */
+  struct?: string;
+  layout: BindingLayout;
+}
+
+export interface SetGroup {
+  name: string;
+  group: number;
+  entries: SetEntry[];
+}
+
+interface Varying {
+  name: string;
+  location?: number;
+  builtin?: string;
+  type: string;
+}
+
+export interface SetEntryPoint {
+  name: string;
+  stage: Stage;
+  workgroupSize?: [number, number, number];
+  /** The entry point's name in each language its stages exist in. */
+  names: { wgsl: string };
+  inputs: Varying[];
+  outputs: Varying[];
+  /** The bindings the entry point reads or writes. */
+  bindings: Array<{ group: number; binding: number }>;
+}
+
+/** The reflection file of a shader set. Blobs are listed by entry point, backend and the pipeline they were built for. */
+export interface SetReflection {
+  version: number;
+  header: {
+    sourceSha256: string;
+    /** The naga the blobs were translated with; null while a set has none. */
+    naga: string | null;
+    bindingScheme: number;
+    targets: string[];
+  };
+  key: string;
+  entryPoints: SetEntryPoint[];
+  groups: SetGroup[];
+  structs: Record<string, StructSpec>;
+  blobs: Array<{ entryPoint: string; backend: string; pipeline: Record<string, unknown>; file: string }>;
+}
+
+/** What `defineShader` of skathi:gpu turns into the import's frozen descriptor. */
+export interface DescriptorSpec {
+  key: string;
+  entryPoints: Record<string, { stage: Stage; workgroupSize?: [number, number, number] }>;
+  structs: Record<string, StructSpec>;
+  bindGroups: Record<string, string[]>;
+}
+
+export interface CompiledShader {
+  file: string;
+  key: string;
+  wgsl: string;
+  reflection: SetReflection;
+  descriptor: DescriptorSpec;
+  dts: string;
+  warnings: Problem[];
+}
+
+const STORAGE_FORMATS = new Set([
+  "r8unorm",
+  "r8snorm",
+  "r8uint",
+  "r8sint",
+  "rg8unorm",
+  "rg8snorm",
+  "rg8uint",
+  "rg8sint",
+  "rgba8unorm",
+  "rgba8snorm",
+  "rgba8uint",
+  "rgba8sint",
+  "bgra8unorm",
+  "r16uint",
+  "r16sint",
+  "r16float",
+  "rg16uint",
+  "rg16sint",
+  "rg16float",
+  "rgba16uint",
+  "rgba16sint",
+  "rgba16float",
+  "r32uint",
+  "r32sint",
+  "r32float",
+  "rg32uint",
+  "rg32sint",
+  "rg32float",
+  "rgba32uint",
+  "rgba32sint",
+  "rgba32float",
+  "rgb10a2uint",
+  "rgb10a2unorm",
+  "rg11b10ufloat",
+]);
+
+const NORMALIZED = new Set([
+  "unorm8x2",
+  "unorm8x4",
+  "snorm8x2",
+  "snorm8x4",
+  "unorm16x2",
+  "unorm16x4",
+  "snorm16x2",
+  "snorm16x4",
+]);
+
+const SCALAR: Record<string, string> = { float32: "f32", int32: "i32", uint32: "u32", float16: "f16" };
+
+function reflectedText(t: RType | undefined): string | null {
+  if (t?.kind === "scalar") return SCALAR[t.scalarType ?? ""] ?? null;
+  if (t?.kind === "vector") {
+    const scalar = SCALAR[t.elementType?.scalarType ?? ""];
+    return scalar ? `vec${t.elementCount}<${scalar}>` : null;
+  }
+  return null;
+}
+
+const SHAPE: Record<string, string> = { texture1D: "1d", texture2D: "2d", texture3D: "3d", textureCube: "cube" };
+
+/** A read of one scalar of `e`, a value of type `t`, as a uint; null when it holds none. */
+function leaf(e: string, t: RType | undefined): string | null {
+  switch (t?.kind) {
+    case "scalar":
+      return `uint(${e})`;
+    case "vector":
+      return `uint(${e}.x)`;
+    case "matrix":
+      return `uint(${e}[0][0])`;
+    case "array":
+      return leaf(`${e}[0]`, t.elementType);
+    case "struct":
+      for (const f of t.fields ?? []) {
+        const read = leaf(`${e}.${f.name}`, f.type);
+        if (read) return read;
+      }
+      return null;
+    default:
+      return null;
+  }
+}
+
+const LAYOUT_ENTRY = "__sk_layout";
+
+/**
+ * A fragment entry point that reads from every buffer the blocks declare, so the WGSL compiled for it declares
+ * each one with its full type: buffer sizes and struct layouts then follow the declaration, not what is used.
+ */
+function layoutEntry(parameters: RField[]): string | null {
+  const reads: string[] = [];
+  for (const p of parameters) {
+    if (p.type?.kind !== "parameterBlock") continue;
+    const fields = p.type.elementType?.fields ?? [];
+    const data = fields.filter((f) => f.binding?.kind === "uniform");
+    const first = data.map((f) => leaf(`${p.name}.${f.name}`, f.type)).find((r) => r !== null);
+    if (first) reads.push(first);
+    for (const f of fields) {
+      const t = f.type;
+      const e = `${p.name}.${f.name}`;
+      const read =
+        t?.kind === "constantBuffer"
+          ? leaf(e, t.elementType)
+          : t?.baseShape === "structuredBuffer"
+            ? leaf(`${e}[0]`, t.resultType)
+            : t?.baseShape === "byteAddressBuffer"
+              ? `uint(${e}.Load(0))`
+              : null;
+      if (read) reads.push(read);
+    }
+  }
+  if (!reads.length) return null;
+  const sum = `${LAYOUT_ENTRY}_sum`;
+  const body = reads.map((r) => `    ${sum} += ${r};\n`).join("");
+  return `\nfloat4 ${LAYOUT_ENTRY}() : SV_Target\n{\n    uint ${sum} = 0;\n${body}    return float4(float(${sum}), 0.0, 0.0, 1.0);\n}\n`;
+}
+
+/** WebGPU's default per-stage limits, which a device without raised limits enforces on a pipeline layout. */
+const STAGE_LIMITS: Array<{ what: string; limit: string; max: number; count: (l: BindingLayout) => number }> = [
+  {
+    what: "sampled textures",
+    limit: "maxSampledTexturesPerShaderStage",
+    max: 16,
+    count: (l) => ("texture" in l ? 1 : "externalTexture" in l ? 4 : 0),
+  },
+  {
+    what: "samplers",
+    limit: "maxSamplersPerShaderStage",
+    max: 16,
+    count: (l) => ("sampler" in l || "externalTexture" in l ? 1 : 0),
+  },
+  {
+    what: "storage buffers",
+    limit: "maxStorageBuffersPerShaderStage",
+    max: 8,
+    count: (l) => ("buffer" in l && l.buffer.type !== "uniform" ? 1 : 0),
+  },
+  {
+    what: "storage textures",
+    limit: "maxStorageTexturesPerShaderStage",
+    max: 4,
+    count: (l) => ("storageTexture" in l ? 1 : 0),
+  },
+  {
+    what: "uniform buffers",
+    limit: "maxUniformBuffersPerShaderStage",
+    max: 12,
+    count: (l) => (("buffer" in l && l.buffer.type === "uniform") || "externalTexture" in l ? 1 : 0),
+  },
+];
+
+const STAGES: Array<[bit: number, stage: Stage]> = [
+  [1, "vertex"],
+  [2, "fragment"],
+  [4, "compute"],
+];
+
+/** The attributes that shape a binding's layout, and what each is for. */
+const LAYOUT_ATTRIBUTES: Record<string, string> = {
+  SkDynamic: "buffers",
+  SkFormat: "storage textures (RWTexture2D, WTexture2D, …)",
+  SkUnfilterable: "float textures that are not depth textures",
+  SkNonFiltering: "samplers (SamplerState)",
+};
+
+const visibilityOf = (l: BindingLayout): number =>
+  ("buffer" in l && l.buffer.type === "storage") || ("storageTexture" in l && l.storageTexture.access !== "read-only")
+    ? NOT_VERTEX
+    : ALL_STAGES;
+
+const roundUp = (to: number, n: number) => Math.ceil(n / to) * to;
+const wrapperName = /^_(?:Array|MatrixStorage)_/;
+const fieldName = (wgsl: string) => wgsl.replace(/_\d+$/, "");
+
+/**
+ * The textures and samplers the WGSL passes straight to a texture builtin: which sampler samples or gathers
+ * which texture, and which textures are compared. Uses through a function parameter are not seen.
+ */
+function textureUse(wgsl: string, globals: WGlobal[]) {
+  const opaque = new Map(globals.flatMap((g) => (g.type.kind === "opaque" ? [[g.name, g.type.name] as const] : [])));
+  const isSampler = (name: string) => opaque.get(name)!.startsWith("sampler");
+  const pairs: Array<{ texture: string; sampler: string; call: string }> = [];
+  const compared = new Set<string>();
+  const bare = (arg: string) => {
+    let t = arg.trim();
+    while (/^\((?:[^()]|\([^()]*\))*\)$/.test(t)) t = t.slice(1, -1).trim();
+    return t;
+  };
+  for (const f of parseFunctions(wgsl)) {
+    for (const call of callsOf(f.body, /texture\w+/)) {
+      const named = call.args.map(bare).filter((a) => opaque.has(a));
+      const texture = named.find((a) => !isSampler(a));
+      const sampler = named.find(isSampler);
+      if (!texture) continue;
+      if (call.name.includes("Compare")) compared.add(texture);
+      else if (sampler && /^texture(?:Sample|Gather)/.test(call.name))
+        pairs.push({ texture, sampler, call: call.name });
+    }
+  }
+  return { pairs, compared };
+}
+
+/** The bindings each entry point reaches through the functions it calls. */
+function bindingsByEntry(wgsl: string, globals: WGlobal[]): Map<string, Array<{ group: number; binding: number }>> {
+  const functions = new Map(parseFunctions(wgsl).map((f) => [f.name, f]));
+  const byName = new Map(globals.map((g) => [g.name, g]));
+  const out = new Map<string, Array<{ group: number; binding: number }>>();
+  for (const f of functions.values()) {
+    if (!f.stage) continue;
+    const reached = new Set<WGlobal>();
+    const visited = new Set<string>([f.name]);
+    const queue = [f];
+    for (let next = queue.shift(); next; next = queue.shift()) {
+      for (const name of namesIn(next.body)) {
+        const g = byName.get(name);
+        if (g) reached.add(g);
+        const callee = functions.get(name);
+        if (callee && !visited.has(name)) {
+          visited.add(name);
+          queue.push(callee);
+        }
+      }
+    }
+    out.set(
+      f.name,
+      [...reached]
+        .map((g) => ({ group: g.group, binding: g.binding }))
+        .sort((a, b) => a.group - b.group || a.binding - b.binding),
+    );
+  }
+  return out;
+}
+
+export async function compileGpuShader(compiler: string, s: ShaderSource): Promise<CompiledShader> {
+  const fail = (problems: Problem[]): never => {
+    throw new EffectsError(problems);
+  };
+  const at = (index: number, message: string): Problem => problemAt(s.file, s.source, index, message);
+
+  const { kind, problems: rules } = classify(s.file, s.source);
+  if (rules.length) fail(rules);
+  if (kind === "effect") {
+    fail([
+      at(
+        EFFECT.exec(codeOf(s.source))?.index ?? -1,
+        "this is a CSS effect ([SkEffect]): it is applied with `--shading` in CSS, not imported from JS",
+      ),
+    ]);
+  }
+  if (kind === "module") {
+    fail([
+      at(
+        -1,
+        'this file has no [SkShader("…")] function, so there is no shader to import: import it from a window.gpu shader (`import name;`), or mark the entry points',
+      ),
+    ]);
+  }
+  const scanned = scanEntries(s.file, s.source);
+  if (scanned.problems.length) fail(scanned.problems);
+  const lowered = lower(s.file, s.source, scanned.entries);
+  if (lowered.problems.length) fail(lowered.problems);
+  const { insertions, workgroups } = lowered;
+  const { helpers } = shaderModules(s.file, s.source);
+  const sources: Array<[file: string, source: string]> = [[s.file, s.source], ...helpers];
+
+  /** The first declaration of `name` in the shader or the modules it imports. */
+  const declaredAt = (name: string, message: string): Problem => {
+    const re = new RegExp(`\\b${escape(name)}\\s*[;,({:\\[]`);
+    for (const [file, source] of sources) {
+      const m = re.exec(codeOf(source));
+      if (m) return problemAt(file, source, m.index, message);
+    }
+    return at(-1, message);
+  };
+  const structBody = (name: string) => {
+    for (const [file, source] of sources) {
+      const code = codeOf(source);
+      const m = new RegExp(`\\bstruct\\s+${escape(name)}\\b[^{;]*\\{`).exec(code);
+      if (!m) continue;
+      let depth = 0;
+      let end = m.index + m[0].length - 1;
+      for (; end < code.length; end++) {
+        if (code[end] === "{") depth++;
+        else if (code[end] === "}" && --depth === 0) break;
+      }
+      return {
+        file,
+        source,
+        declared: m.index,
+        start: m.index + m[0].length,
+        body: code.slice(m.index + m[0].length, end),
+      };
+    }
+    return null;
+  };
+  /** Where `field` of struct `struct` is declared, or the struct when the field cannot be found. */
+  const fieldAt = (struct: string | undefined, field: string, message: string): Problem => {
+    const body = struct ? structBody(struct) : null;
+    if (!body) return declaredAt(field, message);
+    const m = new RegExp(`\\b${escape(field)}\\s*[;:\\[,]`).exec(body.body);
+    return problemAt(body.file, body.source, m ? body.start + m.index : body.declared, message);
+  };
+  const structAt = (struct: string, message: string): Problem => {
+    const body = structBody(struct);
+    return body ? problemAt(body.file, body.source, body.declared, message) : declaredAt(struct, message);
+  };
+  /** The type a field is declared with, by its name without generic arguments: `SamplerComparisonState`. */
+  const declaredType = (struct: string | undefined, field: string): string | null => {
+    const body = struct ? structBody(struct) : null;
+    const m = body ? new RegExp(`(\\w+)\\s*(?:<[^;{}]*>)?\\s+${escape(field)}\\s*[;:\\[]`).exec(body.body) : null;
+    return m?.[1] ?? null;
+  };
+
+  const request = {
+    "source-name": s.sourceName,
+    module: basename(s.file)
+      .replace(/\.slang$/i, "")
+      .replace(/[^A-Za-z0-9_]/g, "_"),
+    import: libraryModules(),
+    include: [dirname(s.file)],
+    target: ["wgsl"],
+    "matrix-layout": "column-major",
+  };
+  const all = await redslangc(compiler, {
+    ...request,
+    source: lowered.text,
+    entry: scanned.entries.map((e) => `${e.name}:${e.stage}`),
+  });
+  if (!all.ok) fail(problemsOf(all, s, insertions, workgroups));
+  const warnings = problemsOf(all, s, insertions, workgroups).filter((p) => p.severity !== "error");
+  const reflection = all.reflection ?? {};
+  const wgsl = all.wgsl ?? "";
+  const parsed = parseWgsl(wgsl);
+  const textures = textureUse(wgsl, parsed.globals);
+
+  const probe = layoutEntry(reflection.parameters ?? []);
+  const declaring = probe
+    ? await redslangc(compiler, { ...request, source: lowered.text + probe, entry: [`${LAYOUT_ENTRY}:fragment`] })
+    : null;
+  if (declaring && !declaring.ok) {
+    fail([
+      at(
+        -1,
+        "sk could not lay out the buffers of this shader from their declarations, though the shader compiles; " +
+          `please report it with the shader: ${declaring.diagnostics.trim()}`,
+      ),
+    ]);
+  }
+  const declared = parseWgsl(declaring?.wgsl ?? "");
+  const layout = new Layout(declared.structs);
+  const reached = bindingsByEntry(wgsl, parsed.globals);
+  const problems: Problem[] = [];
+
+  const entryPoints: SetEntryPoint[] = [];
+  for (const e of scanned.entries) {
+    const r = reflection.entryPoints?.find((p) => p.name === e.name);
+    const shader = attr(r?.userAttribs, "SkShader");
+    if (!r || shader?.arguments[0] !== e.stage) {
+      problems.push(at(e.index, `[SkShader("${e.stage}")] is not on the function \`${e.name}\` that follows it`));
+      continue;
+    }
+    for (const p of r.parameters ?? []) {
+      if (p.binding?.kind !== "uniform") continue;
+      const m = new RegExp(`\\buniform\\b[^,)]*?\\b${escape(p.name)}\\b`).exec(codeOf(s.source).slice(e.nameIndex));
+      problems.push(
+        at(
+          m ? e.nameIndex + m.index : e.nameIndex,
+          `\`${p.name}\` is a uniform parameter of \`${e.name}\`; an entry point takes its uniforms from a ParameterBlock: ` +
+            "make it a field of a struct T declared as `ParameterBlock<T> name;`",
+        ),
+      );
+    }
+    const group = attr(r.userAttribs, "SkWorkgroup");
+    const point: SetEntryPoint = {
+      name: e.name,
+      stage: e.stage,
+      names: { wgsl: e.name },
+      inputs: varyings(r.parameters ?? [], "varyingInput"),
+      outputs: r.result ? varyings([r.result], "varyingOutput") : [],
+      bindings: reached.get(e.name) ?? [],
+    };
+    if (e.stage === "compute") {
+      const size = r.threadGroupSize ?? [];
+      if (!group || size.length !== 3 || !size.every((n) => Number.isInteger(n) && n >= 1)) {
+        problems.push(
+          at(
+            e.index,
+            `the compute entry point \`${e.name}\` needs [SkWorkgroup(x, y, z)], whole numbers of 1 or more (y and z default to 1)`,
+          ),
+        );
+        continue;
+      }
+      point.workgroupSize = [size[0]!, size[1]!, size[2]!];
+    } else if (group) {
+      problems.push(at(e.index, `[SkWorkgroup] is for compute entry points; \`${e.name}\` is a ${e.stage} one`));
+    }
+    entryPoints.push(point);
+  }
+
+  const structs = new Map<string, StructSpec>();
+  const registerStruct = (r: RType, wgslName: string, tag: "uniform" | "storage"): void => {
+    const name = r.name ?? wgslName;
+    const placed = layout.struct(wgslName);
+    const byName = new Map(placed.members.map((m) => [fieldName(m.name), m]));
+    const fields: StructSpec["fields"] = [];
+    for (const f of r.fields ?? []) {
+      if (f.binding?.kind && f.binding.kind !== "uniform") continue;
+      const m = byName.get(f.name);
+      if (!m) continue;
+      const type = typeSpec(f.type, m.type, tag, name, f.name);
+      if (type !== null) fields.push([f.name, type, m.offset]);
+    }
+    const spec: StructSpec = { layout: tag, size: placed.size, align: placed.align, fields };
+    const known = structs.get(name);
+    if (known) {
+      const same = JSON.stringify({ ...known, layout: tag }) === JSON.stringify(spec);
+      if (!same) {
+        problems.push(
+          structAt(
+            name,
+            `struct ${name} is laid out one way in a uniform buffer and another in a storage buffer, so one JS struct ` +
+              "cannot write both: pad its arrays and vectors to 16 bytes (float4, uint4), or use a struct of its own for each",
+          ),
+        );
+      }
+      if (known.layout === "uniform") return;
+    }
+    structs.set(name, spec);
+  };
+  const unwrap = (t: WType): WType => {
+    if (t.kind !== "struct" || !wrapperName.test(t.name)) return t;
+    const members = declared.structs.get(t.name);
+    return members?.length === 1 ? members[0]!.type : t;
+  };
+  const typeSpec = (
+    r: RType | undefined,
+    w: WType,
+    tag: "uniform" | "storage",
+    struct: string,
+    field: string,
+  ): TypeSpec | null => {
+    const u = unwrap(w);
+    const refuse = (message: string) => {
+      problems.push(fieldAt(struct, field, message));
+      return null;
+    };
+    if (r?.kind === "scalar" && r.scalarType === "bool") {
+      return refuse(`${struct}.${field} is a bool, which a GPU buffer cannot hold: make it a uint`);
+    }
+    if (r?.kind === "scalar" || r?.kind === "vector") {
+      return reflectedText(r) ?? refuse(`${struct}.${field}: this type cannot be in a buffer`);
+    }
+    if (r?.kind === "matrix") {
+      if (w.kind === "struct" && w.name.startsWith("_MatrixStorage_") && !w.name.includes("_ColMajor")) {
+        return refuse(
+          `${struct}.${field} is a row_major matrix, and a window.gpu buffer holds column-major ones: drop row_major, ` +
+            "and write the matrix column by column from JS",
+        );
+      }
+      const rows = r.rowCount ?? 0;
+      // Element i is column i. A uniform buffer pads each column to 16 bytes, so a 2-row matrix there is
+      // an array of vec2 columns 16 bytes apart rather than a WGSL matrix.
+      if (u.kind === "array" && u.element.kind === "vector" && u.element.scalar === "f32" && u.count !== null) {
+        if (u.element.length >= rows) {
+          const stride = layout.stride(u);
+          if (stride === (rows === 2 ? 8 : 16)) return `mat${u.count}x${rows}<f32>`;
+          return { array: `vec${rows}<f32>`, count: u.count, stride };
+        }
+      }
+      return refuse(`${struct}.${field}: this matrix type cannot be in a buffer; use float matrices`);
+    }
+    if (r?.kind === "array" && u.kind === "array") {
+      const element = typeSpec(r.elementType, u.element, tag, struct, field);
+      return element === null ? null : { array: element, count: u.count, stride: layout.stride(u) };
+    }
+    if (r?.kind === "struct" && u.kind === "struct") {
+      registerStruct(r, u.name, tag);
+      return { struct: r.name ?? u.name };
+    }
+    return refuse(`${struct}.${field}: this type cannot be in a buffer`);
+  };
+
+  const groups: SetGroup[] = [];
+  const expected = new Set<string>();
+  const globalAt = (globals: WGlobal[], group: number, binding: number): WGlobal | undefined =>
+    globals.find((g) => g.group === group && g.binding === binding);
+  /** Each binding, the WGSL global the shader uses it through, if any, and a problem at its declaration. */
+  const bound: Array<{
+    path: string;
+    entry: SetEntry;
+    used: WGlobal | undefined;
+    attrs: Attribute[] | undefined;
+    problem: (message: string) => Problem;
+  }> = [];
+  for (const p of reflection.parameters ?? []) {
+    if (p.type?.kind !== "parameterBlock") {
+      problems.push(
+        declaredAt(
+          p.name,
+          `\`${p.name}\` is declared at global scope: the resources and uniforms of a window.gpu shader are fields of a ` +
+            "struct T declared as `ParameterBlock<T> name;`, one per bind group",
+        ),
+      );
+      continue;
+    }
+    const group = p.binding?.index ?? 0;
+    const element = p.type.elementType;
+    const block = element?.name;
+    const entries: SetEntry[] = [];
+    const container = [p.type.containerVarLayout?.binding, ...(p.type.containerVarLayout?.bindings ?? [])].find(
+      (b) => b?.kind === "descriptorTableSlot",
+    );
+    const data = (element?.fields ?? []).filter((f) => f.binding?.kind === "uniform");
+    const dynamicData = data.filter((f) => attr(f.userAttribs, "SkDynamic"));
+    if (dynamicData.length && dynamicData.length < data.length) {
+      const plain = data.filter((f) => !attr(f.userAttribs, "SkDynamic")).map((f) => f.name);
+      problems.push(
+        fieldAt(
+          block,
+          dynamicData[0]!.name,
+          `${block}.${dynamicData[0]!.name}: the plain-data fields of ${p.name} share one uniform buffer, so [SkDynamic] on one ` +
+            `makes all of it dynamic, and ${plain.join(", ")} ${plain.length > 1 ? "are" : "is"} not marked: mark every ` +
+            "plain-data field [SkDynamic], or move the dynamic data into a field `[SkDynamic] ConstantBuffer<T> name;`",
+        ),
+      );
+    }
+    const add = (
+      name: string,
+      binding: number,
+      field: RField | null,
+      attrs: Attribute[] | undefined,
+      held: RType | undefined,
+    ) => {
+      expected.add(`${group}:${binding}`);
+      const used = globalAt(parsed.globals, group, binding);
+      const buffer = globalAt(declared.globals, group, binding);
+      const path = `${p.name}.${name}`;
+      const problem = (message: string) => (field ? fieldAt(block, field.name, message) : declaredAt(p.name, message));
+      const refuse = (message: string) => {
+        problems.push(problem(message));
+        return null;
+      };
+      const typeName = field ? declaredType(block, field.name) : null;
+      const made = bindingLayout(field, attrs, path, refuse, typeName, used, buffer);
+      if (!made) return;
+      const entry: SetEntry = { name, binding, visibility: visibilityOf(made), layout: made };
+      if (buffer && "buffer" in made) {
+        const inner = buffer.type.kind === "array" ? buffer.type.element : buffer.type;
+        if (held?.kind === "struct" && inner.kind === "struct") {
+          registerStruct(held, inner.name, buffer.space === "uniform" ? "uniform" : "storage");
+          entry.struct = held.name ?? inner.name;
+        }
+      }
+      entries.push(entry);
+      bound.push({ path, entry, used, attrs, problem });
+    };
+    if (container && data.length) {
+      add(p.name, container.index ?? 0, null, dynamicData.length ? dynamicData[0]!.userAttribs : undefined, element);
+    }
+    for (const f of element?.fields ?? []) {
+      const kind = f.binding?.kind;
+      if (kind === "uniform") continue;
+      if (kind !== "descriptorTableSlot" || f.type?.kind === "array" || f.type?.kind === "struct") {
+        problems.push(
+          fieldAt(
+            block,
+            f.name,
+            `${p.name}.${f.name}: a bind group holds buffers, textures and samplers directly; arrays of them and ` +
+              "structs of resources are not supported",
+          ),
+        );
+        continue;
+      }
+      const held = f.type?.kind === "constantBuffer" ? f.type.elementType : f.type?.resultType;
+      add(f.name, f.binding?.index ?? 0, f, f.userAttribs, held);
+    }
+    for (const name of new Set(entries.map((e) => e.name))) {
+      if (entries.filter((e) => e.name === name).length > 1) {
+        problems.push(
+          declaredAt(
+            p.name,
+            `${p.name}: \`${name}\` names a field and the block's own uniform data, which binds as \`${p.name}\`; rename the field`,
+          ),
+        );
+      }
+    }
+    groups.push({ name: p.name, group, entries: entries.sort((a, b) => a.binding - b.binding) });
+  }
+  for (const g of problems.length ? [] : parsed.globals) {
+    if (!expected.has(`${g.group}:${g.binding}`)) {
+      problems.push(
+        at(
+          -1,
+          `the WGSL binds ${g.name} at @group(${g.group}) @binding(${g.binding}), which no ParameterBlock field explains`,
+        ),
+      );
+    }
+  }
+  const byWgsl = new Map(bound.flatMap((b) => (b.used ? [[b.used.name, b] as const] : [])));
+  const paired = new Set<string>();
+  for (const { texture, sampler, call } of textures.pairs) {
+    const t = byWgsl.get(texture);
+    const by = byWgsl.get(sampler);
+    if (!t || !by || !attr(t.attrs, "SkUnfilterable") || paired.has(`${texture} ${sampler}`)) continue;
+    if (!("sampler" in by.entry.layout) || by.entry.layout.sampler.type !== "filtering") continue;
+    paired.add(`${texture} ${sampler}`);
+    problems.push(
+      t.problem(
+        `${t.path} is [SkUnfilterable], and \`${call}\` uses it with ${by.path}, a filtering sampler, which WebGPU ` +
+          `refuses: mark ${by.path} [SkNonFiltering], or drop [SkUnfilterable] if the texture's format can be filtered`,
+      ),
+    );
+  }
+  for (const { what, limit, max, count } of STAGE_LIMITS) {
+    for (const [bit, stage] of STAGES) {
+      const seen = bound.filter((b) => b.entry.visibility & bit);
+      const total = seen.reduce((n, b) => n + count(b.entry.layout), 0);
+      if (total <= max) continue;
+      let n = 0;
+      const over = seen.find((b) => (n += count(b.entry.layout)) > max)!;
+      problems.push(
+        over.problem(
+          `${over.path} brings this shader's bind groups to ${total} ${what} in the ${stage} stage, over WebGPU's ` +
+            `default ${limit} of ${max}, so a device with default limits refuses the layout (every binding is ` +
+            "visible to the fragment and compute stages): split the bindings across shaders, or combine them " +
+            "(array textures, fewer and larger buffers)",
+        ),
+      );
+      break;
+    }
+  }
+
+  const vertexIn = new Map<string, { struct: RType; locations: Record<string, number> }>();
+  for (const e of reflection.entryPoints ?? []) {
+    if (e.stage !== "vertex") continue;
+    for (const p of e.parameters ?? []) {
+      const t = p.type;
+      if (t?.kind !== "struct" || !t.name || !attr(t.userAttribs, "SkVertex")) continue;
+      // A field's index counts from its own parameter's first location.
+      const base = p.binding?.kind === "varyingInput" ? (p.binding.index ?? 0) : 0;
+      const locations: Record<string, number> = {};
+      for (const f of t.fields ?? []) {
+        if (f.binding?.kind === "varyingInput" && f.binding.index !== undefined) {
+          locations[f.name] = base + f.binding.index;
+        }
+      }
+      const seen = vertexIn.get(t.name);
+      if (seen && JSON.stringify(seen.locations) !== JSON.stringify(locations)) {
+        problems.push(
+          structAt(
+            t.name,
+            `[SkVertex] struct ${t.name} is at other shader locations in \`${e.name}\` than in another vertex entry ` +
+              "point; take it at the same parameter position in each",
+          ),
+        );
+      }
+      vertexIn.set(t.name, { struct: t, locations });
+    }
+  }
+  for (const [name, { struct, locations }] of vertexIn) {
+    const spec = vertexStruct(struct, locations, (field, message) => problems.push(fieldAt(name, field, message)));
+    if (structs.has(name)) {
+      problems.push(
+        structAt(name, `struct ${name} is both a vertex buffer ([SkVertex]) and buffer data; use one struct for each`),
+      );
+    }
+    structs.set(name, spec);
+  }
+
+  if (problems.length) fail(problems);
+
+  const sortedStructs = Object.fromEntries([...structs].sort(([a], [b]) => byText(a, b)));
+  const setReflection: SetReflection = {
+    version: SET_VERSION,
+    header: {
+      sourceSha256: sourceHash(compiler, s.file, lowered.text, helpers),
+      naga: null,
+      bindingScheme: BINDING_SCHEME,
+      targets: [],
+    },
+    key: s.key,
+    entryPoints,
+    groups,
+    structs: sortedStructs,
+    blobs: [],
+  };
+  const descriptor: DescriptorSpec = {
+    key: s.key,
+    entryPoints: Object.fromEntries(
+      entryPoints.map((e) => [
+        e.name,
+        e.workgroupSize ? { stage: e.stage, workgroupSize: e.workgroupSize } : { stage: e.stage },
+      ]),
+    ),
+    structs: sortedStructs,
+    bindGroups: Object.fromEntries(groups.map((g) => [g.name, g.entries.map((e) => e.name)])),
+  };
+  return {
+    file: s.file,
+    key: s.key,
+    wgsl: `// Generated by sk from ${s.sourceName}. Do not edit.\n${wgsl}`,
+    reflection: setReflection,
+    descriptor,
+    dts: declarations(s.sourceName, descriptor),
+    warnings,
+  };
+
+  /**
+   * A binding's layout from its declaration: `buffer` is the binding in the WGSL compiled to declare every buffer,
+   * `used` the one in the shader's own WGSL, against which the declaration is checked.
+   */
+  function bindingLayout(
+    field: RField | null,
+    attrs: Attribute[] | undefined,
+    path: string,
+    refuse: (message: string) => null,
+    typeName: string | null,
+    used: WGlobal | undefined,
+    buffer: WGlobal | undefined,
+  ): BindingLayout | null {
+    const only = (...allowed: string[]) => {
+      const wrong = (attrs ?? []).find((a) => LAYOUT_ATTRIBUTES[a.name] && !allowed.includes(a.name));
+      return wrong ? refuse(`${path}: [${wrong.name}] is for ${LAYOUT_ATTRIBUTES[wrong.name]}`) : undefined;
+    };
+    const t = field?.type;
+    if (
+      !field ||
+      t?.kind === "constantBuffer" ||
+      t?.baseShape === "structuredBuffer" ||
+      t?.baseShape === "byteAddressBuffer"
+    ) {
+      if (only("SkDynamic") === null) return null;
+      if (!buffer) return refuse(`${path}: this buffer holds no data, so it has no size; give its type a field`);
+      const type =
+        !field || t?.kind === "constantBuffer"
+          ? "uniform"
+          : t?.access === "readWrite"
+            ? "storage"
+            : "read-only-storage";
+      const hasDynamicOffset = attr(attrs, "SkDynamic") !== undefined;
+      return { buffer: { type, hasDynamicOffset, minBindingSize: layout.size(buffer.type) } };
+    }
+    if (t?.kind === "samplerState") {
+      if (only("SkNonFiltering") === null) return null;
+      const nonFiltering = attr(attrs, "SkNonFiltering") !== undefined;
+      const comparison =
+        typeName === "SamplerComparisonState" ||
+        (used?.type.kind === "opaque" && used.type.name === "sampler_comparison");
+      if (comparison && nonFiltering) {
+        return refuse(`${path}: [SkNonFiltering] is for a SamplerState, and this is a SamplerComparisonState`);
+      }
+      return { sampler: { type: comparison ? "comparison" : nonFiltering ? "non-filtering" : "filtering" } };
+    }
+    if (used?.type.kind === "opaque" && used.type.name === "texture_external") {
+      return only() === null ? null : { externalTexture: {} };
+    }
+    const shape = t?.kind === "resource" ? SHAPE[t.baseShape ?? ""] : undefined;
+    if (!t || !shape) return refuse(`${path}: this binding has no WebGPU layout`);
+    const viewDimension = t.array ? `${shape}-array` : shape;
+    const emitted = used?.type.kind === "opaque" ? used.type : null;
+
+    if (t.access === "write" || t.access === "readWrite") {
+      if (only("SkFormat") === null) return null;
+      const named = attr(attrs, "SkFormat");
+      const wanted = named ? String(named.arguments[0] ?? "") : null;
+      const compiled = emitted?.params[0] ?? null;
+      if (wanted && compiled && wanted !== compiled) {
+        return refuse(`${path}: Slang compiled the texture as ${compiled}, not [SkFormat("${wanted}")]`);
+      }
+      const format = wanted ?? compiled;
+      if (!format) {
+        return refuse(
+          `${path}: no entry point of this shader uses the storage texture, so its texel format is not known: ` +
+            'name it with [SkFormat("rgba8unorm")] or another storage format',
+        );
+      }
+      if (!STORAGE_FORMATS.has(format)) {
+        return refuse(`${path}: ${format} is not a storage texture format of WebGPU; name one with [SkFormat]`);
+      }
+      const access = t.access === "write" ? "write-only" : "read-write";
+      return { storageTexture: { access, format, viewDimension } };
+    }
+
+    if (only("SkUnfilterable") === null) return null;
+    const unfilterable = attr(attrs, "SkUnfilterable") !== undefined;
+    const multisampled = !!t.multisample;
+    const result = t.resultType;
+    const scalar = result?.kind === "vector" ? result.elementType?.scalarType : result?.scalarType;
+    const integer = scalar === "uint32" ? "uint" : scalar === "int32" ? "sint" : null;
+    // Slang types a texture as depth in WGSL only when it is declared as a DepthTexture type.
+    const depth = (typeName?.startsWith("Depth") ?? false) || (emitted?.name.startsWith("texture_depth") ?? false);
+    if (integer || depth) {
+      if (unfilterable) {
+        const what = depth ? "a depth texture, which binds as depth" : `a texture of ${scalar}`;
+        return refuse(`${path}: [SkUnfilterable] is for float textures, and this is ${what}; drop it`);
+      }
+      return { texture: { sampleType: integer ?? "depth", viewDimension, multisampled } };
+    }
+    if (used && textures.compared.has(used.name)) {
+      return refuse(
+        `${path} is sampled with a comparison sampler, which takes a depth texture: declare it as DepthTexture2D ` +
+          "(or another DepthTexture type)",
+      );
+    }
+    const sampleType = unfilterable || multisampled ? "unfilterable-float" : "float";
+    return { texture: { sampleType, viewDimension, multisampled } };
+  }
+}
+
+function varyings(fields: RField[], kind: "varyingInput" | "varyingOutput"): Varying[] {
+  const out: Varying[] = [];
+  const one = (f: RField, name: string, base: number) => {
+    const type = reflectedText(f.type) ?? f.type?.name ?? f.type?.kind ?? "?";
+    if (f.semanticName?.startsWith("SV_") && f.semanticName !== "SV_TARGET") {
+      out.push({ name, builtin: f.semanticName.toLowerCase(), type });
+    } else if (f.binding?.kind === kind || f.semanticName === "SV_TARGET") {
+      out.push({ name, location: base + (f.binding?.index ?? 0), type });
+    }
+  };
+  for (const f of fields) {
+    if (f.type?.kind === "struct") {
+      const base = f.binding?.kind === kind ? (f.binding.index ?? 0) : 0;
+      const prefix = f.name ? `${f.name}.` : "";
+      for (const inner of f.type.fields ?? []) one(inner, `${prefix}${inner.name}`, base);
+    } else one(f, f.name ?? "", 0);
+  }
+  return out;
+}
+
+const VERTEX_SCALARS = new Set(["f32", "i32", "u32"]);
+
+/** A vertex struct packs its fields one after another, each at a multiple of its component size; the stride is a multiple of 4. */
+function vertexStruct(
+  struct: RType,
+  locations: Record<string, number>,
+  refuse: (field: string, message: string) => void,
+): StructSpec {
+  const fields: StructSpec["fields"] = [];
+  let end = 0;
+  for (const f of struct.fields ?? []) {
+    const text = reflectedText(f.type);
+    const normalized = attr(f.userAttribs, "SkNormalized");
+    const length = f.type?.kind === "vector" ? (f.type.elementCount ?? 1) : 1;
+    let type: string;
+    let unit: number;
+    let size: number;
+    if (normalized) {
+      const named = String(normalized.arguments[0] ?? "");
+      const format = named || `unorm8x${length}`;
+      if (text !== `vec${length}<f32>` || !NORMALIZED.has(format) || !format.endsWith(`x${length}`)) {
+        refuse(
+          f.name,
+          `${struct.name}.${f.name}: [SkNormalized] goes on a float2 or float4 and names unorm8, snorm8, unorm16 or snorm16 ` +
+            `formats of that width (${[...NORMALIZED].join(", ")})`,
+        );
+        continue;
+      }
+      type = format;
+      unit = format.includes("16") ? 2 : 1;
+      size = unit * length;
+    } else {
+      const scalar = text?.replace(/^vec\d<(\w+)>$/, "$1") ?? "";
+      const f16 = scalar === "f16" && (length === 2 || length === 4);
+      if (!text || (!VERTEX_SCALARS.has(scalar) && !f16)) {
+        refuse(
+          f.name,
+          `${struct.name}.${f.name}: a vertex field is a float, int or uint scalar or vector, or a half2 or half4`,
+        );
+        continue;
+      }
+      type = text;
+      unit = f16 ? 2 : 4;
+      size = unit * length;
+    }
+    const offset = roundUp(unit, end);
+    fields.push([f.name, type, offset]);
+    end = offset + size;
+  }
+  return {
+    layout: "vertex",
+    size: roundUp(4, end),
+    align: 1,
+    fields,
+    locations,
+    stepMode: attr(struct.userAttribs, "SkInstance") ? "instance" : "vertex",
+  };
+}
+
+function fieldTypeText(spec: StructSpec, type: TypeSpec): string {
+  return typeof type === "object" && "struct" in type && spec.layout !== "vertex" ? "Struct" : "WgslType";
+}
+
+const quote = (s: string) => JSON.stringify(s);
+
+/** The `.d.ts` beside the `.slang` file: entry points, structs and bind group fields for tsc. */
+function declarations(sourceName: string, d: DescriptorSpec): string {
+  const entries = Object.entries(d.entryPoints)
+    .map(
+      ([name, e]) =>
+        `    readonly ${quote(name)}: { readonly stage: ${quote(e.stage)}` +
+        (e.workgroupSize ? `; readonly workgroupSize: readonly [${e.workgroupSize.join(", ")}]` : "") +
+        " };\n",
+    )
+    .join("");
+  const structs = Object.entries(d.structs)
+    .map(
+      ([name, s]) =>
+        `    readonly ${quote(name)}: Struct<{ ${s.fields.map(([f, t]) => `${quote(f)}: ${fieldTypeText(s, t)}`).join("; ")} }>;\n`,
+    )
+    .join("");
+  const groups = Object.entries(d.bindGroups)
+    .map(
+      ([name, fields]) => `    readonly ${quote(name)}: ${fields.length ? fields.map(quote).join(" | ") : "never"};\n`,
+    )
+    .join("");
+  return (
+    `// Generated by sk from ${sourceName}. Do not edit: it is written again when the shader compiles.\n` +
+    `import type { ShaderDescriptor, Struct, WgslType } from "skathi:gpu";\n\n` +
+    `declare const shader: ShaderDescriptor<\n  {\n${entries}  },\n  {\n${structs}  },\n  {\n${groups}  }\n>;\nexport default shader;\n`
+  );
+}
+
+/** The set's name for a `.slang` file: its app-relative path without the extension. */
+export function shaderKey(appRoot: string, file: string): string {
+  const rel = posix(relative(appRoot, file)).replace(/\.slang$/i, "");
+  if (rel && !rel.startsWith("../") && rel !== ".." && !isAbsolute(rel)) return rel;
+  return `external/${sha256(rel).slice(0, 16)}/${basename(file).replace(/\.slang$/i, "")}`;
+}
+
+export const SHADERS_DIR = "shaders";
+
+export function writeShaderSet(dir: string, c: CompiledShader): { wgsl: string; json: string } {
+  const wgsl = join(dir, `${c.key}.wgsl`);
+  const json = join(dir, `${c.key}.json`);
+  mkdirSync(dirname(wgsl), { recursive: true });
+  writeFileSync(wgsl, c.wgsl);
+  writeFileSync(json, `${JSON.stringify(c.reflection, null, 2)}\n`);
+  return { wgsl, json };
+}
+
+export function writeShaderTypes(c: CompiledShader): void {
+  const path = `${c.file}.d.ts`;
+  if (existsSync(path) && readFileSync(path, "utf8") === c.dts) return;
+  writeFileSync(path, c.dts);
+}
+
+/** The module a `.slang` import evaluates to. */
+export const shaderModule = (c: CompiledShader): string =>
+  `import { defineShader } from "skathi:gpu";\nexport default defineShader(${JSON.stringify(c.descriptor)});\n`;
+
+export interface ShaderOptions {
+  appRoot: string;
+  /** Where the sets go: `<outDir>/<key>.wgsl` and `.json`. */
+  outDir: string;
+  /** The redslangc to run; the pinned release (or SK_REDSLANGC) without one. */
+  compiler?: string | undefined;
+  /** Called with each shader compiled, and the set files written for it. */
+  built?: ((c: CompiledShader, files: { wgsl: string; json: string }) => void) | undefined;
+  /** Each of the app's modules the shader imports, and each it names that does not exist yet: a watcher rebuilds the importer when one changes. */
+  depends?: ((file: string) => void) | undefined;
+  /** A broken shader, or one with no compiler to build it, becomes an empty module: sk check reports it on its own. */
+  lenient?: boolean | undefined;
+}
+
+/** What the bundler plugins call for a `.slang` import; they stay free of the compiler's Bun-only modules. */
+export interface ShaderImports {
+  load(file: string): Promise<string>;
+}
+
+export const shaderImports = (o: ShaderOptions): ShaderImports => ({ load: (file) => slangImport(o, file) });
+
+let compilerPath: Promise<string> | null = null;
+const compiled = new Map<string, Promise<CompiledShader>>();
+
+/** Compiles an imported `.slang` file, writes its set and `.d.ts`, and returns the module the import evaluates to. */
+export async function slangImport(o: ShaderOptions, file: string): Promise<string> {
+  const source = readText(file);
+  const { helpers, missing } = shaderModules(file, source);
+  for (const dependency of [...helpers.keys(), ...missing]) o.depends?.(dependency);
+  let compiler: string;
+  try {
+    compiler = o.compiler ?? (await (compilerPath ??= resolveCompiler().then((c) => c.path)));
+  } catch (e) {
+    compilerPath = null;
+    if (o.lenient) return "export default {};\n";
+    throw e;
+  }
+  const id = [file, sha256(source), ...[...helpers].map(([f, t]) => `${f}\0${sha256(t)}`), o.outDir].join("\0");
+  let pending = compiled.get(id);
+  if (!pending) {
+    const sourceName = shaderKey(o.appRoot, file) + ".slang";
+    pending = compileGpuShader(compiler, { file, source, sourceName, key: shaderKey(o.appRoot, file) });
+    compiled.set(id, pending);
+  }
+  let c: CompiledShader;
+  try {
+    c = await pending;
+  } catch (e) {
+    compiled.delete(id);
+    if (!(e instanceof EffectsError)) throw e;
+    if (o.lenient) return "export default {};\n";
+    throw new Error(`the shader does not compile:\n${formatProblems(e.problems)}`);
+  }
+  const files = writeShaderSet(o.outDir, c);
+  writeShaderTypes(c);
+  o.built?.(c, files);
+  return shaderModule(c);
+}
+
+const SKIPPED_DIRS = new Set(["node_modules", "dist", "target"]);
+
+/** Every `.slang` of the app, outside node_modules, dist and hidden folders. */
+export function appSlangFiles(appRoot: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || SKIPPED_DIRS.has(entry.name)) continue;
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.name.endsWith(".slang")) out.push(path);
+    }
+  };
+  walk(appRoot);
+  return out.sort();
+}
+
+/** Checks every `.slang` of the app as sk build would treat it: the rules for all, a compile for each window.gpu shader. */
+export async function checkAppShaders(appRoot: string, compiler: () => Promise<string>): Promise<Problem[]> {
+  const problems: Problem[] = [];
+  const shaders: string[] = [];
+  for (const file of appSlangFiles(appRoot)) {
+    const source = readText(file);
+    const c = classify(file, source);
+    problems.push(...c.problems);
+    if (c.kind === "shader" && !c.problems.length) shaders.push(file);
+  }
+  if (!shaders.length) return problems;
+  const path = await compiler();
+  for (const file of shaders) {
+    try {
+      const source = readText(file);
+      const key = shaderKey(appRoot, file);
+      writeShaderTypes(await compileGpuShader(path, { file, source, sourceName: `${key}.slang`, key }));
+    } catch (e) {
+      if (!(e instanceof EffectsError)) throw e;
+      problems.push(...e.problems.filter((p) => p.severity === "error"));
+    }
+  }
+  return problems;
+}

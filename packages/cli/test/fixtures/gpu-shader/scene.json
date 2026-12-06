@@ -1,0 +1,239 @@
+{
+  "version": 1,
+  "header": {
+    "sourceSha256": "ea2f04b8237f3e70e6c442b5e18f535dd7a21a9217a6c67f66caf9a234068675",
+    "naga": null,
+    "bindingScheme": 1,
+    "targets": []
+  },
+  "key": "scene",
+  "entryPoints": [
+    {
+      "name": "vertexMain",
+      "stage": "vertex",
+      "names": {
+        "wgsl": "vertexMain"
+      },
+      "inputs": [
+        {
+          "name": "v.position",
+          "location": 0,
+          "type": "vec2<f32>"
+        },
+        {
+          "name": "v.color",
+          "location": 1,
+          "type": "vec4<f32>"
+        },
+        {
+          "name": "i.offset",
+          "location": 2,
+          "type": "vec2<f32>"
+        },
+        {
+          "name": "i.scale",
+          "location": 3,
+          "type": "vec2<f32>"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "position",
+          "builtin": "sv_position",
+          "type": "vec4<f32>"
+        },
+        {
+          "name": "color",
+          "location": 0,
+          "type": "vec4<f32>"
+        }
+      ],
+      "bindings": [
+        {
+          "group": 0,
+          "binding": 0
+        }
+      ]
+    },
+    {
+      "name": "fragmentMain",
+      "stage": "fragment",
+      "names": {
+        "wgsl": "fragmentMain"
+      },
+      "inputs": [
+        {
+          "name": "i.position",
+          "builtin": "sv_position",
+          "type": "vec4<f32>"
+        },
+        {
+          "name": "i.color",
+          "location": 0,
+          "type": "vec4<f32>"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "location": 0,
+          "type": "vec4<f32>"
+        }
+      ],
+      "bindings": [
+        {
+          "group": 0,
+          "binding": 0
+        },
+        {
+          "group": 1,
+          "binding": 0
+        },
+        {
+          "group": 1,
+          "binding": 1
+        },
+        {
+          "group": 1,
+          "binding": 2
+        }
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "name": "scene",
+      "group": 0,
+      "entries": [
+        {
+          "name": "scene",
+          "binding": 0,
+          "visibility": 7,
+          "layout": {
+            "buffer": {
+              "type": "uniform",
+              "hasDynamicOffset": false,
+              "minBindingSize": 96
+            }
+          },
+          "struct": "Camera"
+        }
+      ]
+    },
+    {
+      "name": "material",
+      "group": 1,
+      "entries": [
+        {
+          "name": "albedo",
+          "binding": 0,
+          "visibility": 7,
+          "layout": {
+            "texture": {
+              "sampleType": "float",
+              "viewDimension": "2d",
+              "multisampled": false
+            }
+          }
+        },
+        {
+          "name": "linear",
+          "binding": 1,
+          "visibility": 7,
+          "layout": {
+            "sampler": {
+              "type": "filtering"
+            }
+          }
+        },
+        {
+          "name": "camera",
+          "binding": 2,
+          "visibility": 7,
+          "layout": {
+            "buffer": {
+              "type": "uniform",
+              "hasDynamicOffset": true,
+              "minBindingSize": 96
+            }
+          },
+          "struct": "Camera"
+        }
+      ]
+    }
+  ],
+  "structs": {
+    "Camera": {
+      "layout": "uniform",
+      "size": 96,
+      "align": 16,
+      "fields": [
+        [
+          "viewProjection",
+          "mat4x4<f32>",
+          0
+        ],
+        [
+          "tint",
+          "vec4<f32>",
+          64
+        ],
+        [
+          "fog",
+          "vec3<f32>",
+          80
+        ],
+        [
+          "exposure",
+          "f32",
+          92
+        ]
+      ]
+    },
+    "Instance": {
+      "layout": "vertex",
+      "size": 12,
+      "align": 1,
+      "fields": [
+        [
+          "offset",
+          "vec2<f32>",
+          0
+        ],
+        [
+          "scale",
+          "snorm16x2",
+          8
+        ]
+      ],
+      "locations": {
+        "offset": 2,
+        "scale": 3
+      },
+      "stepMode": "instance"
+    },
+    "Vertex": {
+      "layout": "vertex",
+      "size": 12,
+      "align": 1,
+      "fields": [
+        [
+          "position",
+          "vec2<f32>",
+          0
+        ],
+        [
+          "color",
+          "unorm8x4",
+          8
+        ]
+      ],
+      "locations": {
+        "position": 0,
+        "color": 1
+      },
+      "stepMode": "vertex"
+    }
+  },
+  "blobs": []
+}

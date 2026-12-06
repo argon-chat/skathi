@@ -78,6 +78,7 @@ import { nativeSvelteRenderer, readPermissions } from "./cli/config";
 import { currentPlatform } from "./cli/platform";
 import { runtimeStamp } from "./cli/protocol";
 import { protectHapticPatterns } from "./haptic-patterns";
+import { SHADERS_DIR, shaderImports } from "./effects/gpu-shader";
 
 const C = paint(colorEnabled(process.stdout));
 const styled = (rest: (text: string) => string) => (text: string) => {
@@ -600,7 +601,22 @@ const DEV_SCRIPTS = {
   define: DEFINES,
   pending: new Map<string, { file: string; kind: ScriptKind }>(),
 };
+/** The folders of the app's `.slang` imports; a watch covers those outside the source root. */
+const SHADER_DIRS = new Set<string>();
+let watchShaderDir: ((dir: string) => void) | null = null;
+const DEV_SHADERS = shaderImports({
+  appRoot: SK_CONFIG_DIR,
+  outDir: join(DIST, SHADERS_DIR),
+  depends: (abs: string) => {
+    noteInlined(abs);
+    const dir = dirname(abs);
+    if (SHADER_DIRS.has(dir)) return;
+    SHADER_DIRS.add(dir);
+    watchShaderDir?.(dir);
+  },
+});
 const shapesOptions = (dev: boolean) => ({
+  shaders: DEV_SHADERS,
   docRoot: SK_CONFIG_DIR,
   wsRoot: ID_ROOT,
   svgDefault: svgDefaultOf(APP_PKG),
@@ -1290,7 +1306,7 @@ function scanSources(dir: string, out: string[] = []): string[] {
     const abs = join(dir, name);
     const st = statSync(abs);
     if (st.isDirectory()) scanSources(abs, out);
-    else if (SOURCE_EXT.test(name)) out.push(abs);
+    else if (SOURCE_EXT.test(name) && !name.endsWith(".d.ts")) out.push(abs);
   }
   return out.sort();
 }
@@ -1521,6 +1537,14 @@ if (WATCH) {
   watch(APP_SRC_DIR, { recursive: true }, schedule(false));
   watch(RUNTIME_SRC_DIR, { recursive: true }, schedule(true));
   const watched = [APP_SRC_DIR, RUNTIME_SRC_DIR];
+  watchShaderDir = (dir) => {
+    const rel = relative(APP_SRC_DIR, dir);
+    if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) return;
+    watch(dir, { recursive: false }, (evt, file) => {
+      if (String(file ?? "").endsWith(".slang")) schedule(false)(evt, file);
+    });
+  };
+  for (const dir of SHADER_DIRS) watchShaderDir(dir);
   if (TW_CONFIG) {
     // The config lives outside the source tree: one non-recursive watch on its directory,
     // filtered to the config file.

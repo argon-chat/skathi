@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { struct, wgsl } from "../src/std/gpu";
+import { defineShader, struct, wgsl } from "../src/std/gpu";
 
 const f32s = (buffer: ArrayBufferLike) => [...new Float32Array(buffer)];
 
@@ -188,5 +188,52 @@ describe("skathi:gpu", () => {
     expect(() => struct("U", { color: wgsl.unorm8x4 })).toThrow(TypeError);
     expect(() => struct("S", { color: wgsl.snorm16x2 }, { layout: "storage" })).toThrow(TypeError);
     expect(() => wgsl.array(wgsl.unorm8x4, 4)).toThrow(TypeError);
+  });
+
+  test("a shader's structs write at the offsets and strides of its WGSL", () => {
+    const shader = defineShader({
+      key: "s",
+      entryPoints: { vertexMain: { stage: "vertex" } },
+      structs: {
+        Frame: {
+          layout: "uniform",
+          size: 128,
+          align: 16,
+          fields: [
+            ["m22", { array: "vec2<f32>", count: 2, stride: 16 }, 0],
+            ["m33", "mat3x3<f32>", 32],
+            ["light", { struct: "Light" }, 80],
+            ["weights", { array: "f32", count: 2, stride: 16 }, 96],
+          ],
+        },
+        Light: { layout: "uniform", size: 16, align: 16, fields: [["radius", "f32", 12]] },
+        Vertex: {
+          layout: "vertex",
+          size: 12,
+          align: 1,
+          fields: [
+            ["position", "vec2<f32>", 0],
+            ["color", "unorm8x4", 8],
+          ],
+          locations: { position: 3, color: 5 },
+          stepMode: "instance",
+        },
+      },
+      bindGroups: { frame: ["frame"] },
+    });
+    const w = shader.structs.Frame!.writer();
+    w.setAll({ m22: [1, 2, 3, 4], m33: [1, 2, 3, 4, 5, 6, 7, 8, 9], weights: [5, 6], light: { radius: 7 } });
+    const f = f32s(w.buffer);
+    expect([f[0], f[1], f[4], f[5]]).toEqual([1, 2, 3, 4]);
+    expect([f[8], f[9], f[10], f[12], f[16], f[18]]).toEqual([1, 2, 3, 4, 7, 9]);
+    expect([f[23], f[24], f[28]]).toEqual([7, 5, 6]);
+    expect(shader.structs.Vertex!.vertexLayout()).toEqual({
+      arrayStride: 12,
+      stepMode: "instance",
+      attributes: [
+        { format: "float32x2", offset: 0, shaderLocation: 3 },
+        { format: "unorm8x4", offset: 8, shaderLocation: 5 },
+      ],
+    });
   });
 });

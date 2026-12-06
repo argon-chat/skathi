@@ -91,7 +91,7 @@ const PROSE = new Set(["SK0001", "SK0006", "SK3001", "SK5013", "SK5016", "SK6005
 export function exampleLang(info: CodeInfo): string {
   if (PROSE.has(info.code) && !/^import /.test(info.example)) return "text";
   if (info.code === "SK0003" || info.code === "SK3008") return "json";
-  if (info.code === "SK0005") return "hlsl";
+  if (info.code === "SK0005" || info.code === "SK0007") return "hlsl";
   if (info.code === "SK5015") return "svelte";
   if (info.example.startsWith("<")) return "vue";
   if (number(info.code) >= 4000 && number(info.code) < 5000 && !/^import /.test(info.example)) return "css";

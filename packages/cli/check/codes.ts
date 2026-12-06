@@ -77,11 +77,21 @@ const CODES: CodeInfo[] = [
   {
     code: "SK0006",
     severity: "warning",
-    title: "the effect shaders could not be checked",
+    title: "the shaders could not be checked",
     explanation:
-      "The app has shaders/*.slang, but the shader compiler (redslangc) could not be found or downloaded, so they were not compiled. sk build needs it too.",
+      "The app has .slang files (CSS effects in shaders/, or window.gpu shaders it imports), but the shader compiler (redslangc) could not be found or downloaded, so they were not compiled. sk build needs it too.",
     example: "SK_HOST_OFFLINE=1 with no cached redslangc",
     fix: "Allow the download once, or set SK_REDSLANGC to a redslangc binary.",
+  },
+  {
+    code: "SK0007",
+    severity: "error",
+    title: "a window.gpu shader does not compile",
+    explanation:
+      "A `.slang` file with `[SkShader]` functions is a window.gpu shader: importing it from JS compiles it to WGSL and gives its entry points, structs and bind groups. One of the app's `.slang` files does not compile, mixes an effect with window.gpu entry points, or breaks a rule of `sk.gpu` (Slang's own `[shader]` or `[numthreads]`, the effect prelude imported, a resource outside a `ParameterBlock`, a `bool` in a buffer), so sk build refuses the app.",
+    example:
+      'import sk.gpu;\n\n[shader("compute")] // [SkShader("compute")] and [SkWorkgroup(64)]\n[numthreads(64, 1, 1)]\nvoid simulate(uint3 id : SV_DispatchThreadID) {}',
+    fix: 'Fix the shader at the reported line. Entry points are marked [SkShader("vertex")], [SkShader("fragment")] or [SkShader("compute")] with [SkWorkgroup(x, y, z)]; resources and uniforms are fields of a struct declared as `ParameterBlock<T> name;`; a buffer holds a uint where a bool is meant.',
   },
   {
     code: "SK1001",

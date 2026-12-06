@@ -107,6 +107,41 @@ fn effects_are_their_own_kind_and_not_assets() {
 }
 
 #[test]
+fn shader_sets_round_trip_through_a_bank_and_are_not_assets() {
+    let wgsl = b"@compute @workgroup_size(8, 8, 1) fn simulate() {}";
+    let reflection = br#"{"version":1,"key":"shaders/scene"}"#;
+    let entries = [
+        Entry {
+            kind: kind::SCRIPT,
+            name: name::SCRIPT,
+            data: b"app()",
+        },
+        Entry {
+            kind: kind::SHADER,
+            name: "sk/shaders/shaders/scene.wgsl",
+            data: wgsl,
+        },
+        Entry {
+            kind: kind::SHADER,
+            name: "sk/shaders/shaders/scene.json",
+            data: reflection,
+        },
+        Entry {
+            kind: kind::ASSET,
+            name: "shaders/scene.wgsl",
+            data: b"asset",
+        },
+    ];
+    let bank = Payload::write_bank(&entries, 0).unwrap();
+    let p = Payload::parse(&bank).unwrap();
+    assert_eq!(p.shader("shaders/scene.wgsl"), Some(&wgsl[..]));
+    assert_eq!(p.shader("shaders/scene.json"), Some(&reflection[..]));
+    assert_eq!(p.shader("shaders/other.wgsl"), None);
+    assert_eq!(p.asset("sk/shaders/shaders/scene.wgsl"), None);
+    assert_eq!(p.asset("shaders/scene.wgsl"), Some(&b"asset"[..]));
+}
+
+#[test]
 fn a_case_miss_is_found_by_the_fallback_with_its_stored_spelling() {
     let p = Payload::parse(GOLDEN).unwrap();
     assert_eq!(

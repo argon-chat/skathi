@@ -41,6 +41,7 @@ import {
 import { SVELTE_SOURCE, compileSvelte, SvelteRendererError } from "./svelte";
 import { nativeSvelteRenderer, viteConfigFile } from "./cli/config";
 import { signingSourceGuard } from "./cli/signing-files";
+import { SHADERS_DIR, shaderImports, type CompiledShader } from "./effects/gpu-shader";
 import { protectHapticPatterns } from "./haptic-patterns";
 import { importsNumeric, NumericLowering } from "./numeric";
 import {
@@ -136,6 +137,7 @@ const WINDOW_JSON = join(dirname(OUT_FILE), "window.json");
 const ASSETS_JSON = join(dirname(OUT_FILE), "assets.json");
 const STYLES_JSON = join(dirname(OUT_FILE), "styles.json");
 const SCRIPTS_JSON = join(dirname(OUT_FILE), "scripts.json");
+const SHADERS_JSON = join(dirname(OUT_FILE), "shaders.json");
 
 function readSkConfig(): Record<string, unknown> {
   const path = SK_CONFIG_PATH;
@@ -540,7 +542,15 @@ const GRAPH_LOADED = new Set<string>();
 const MODULE_MAPS = new Map<string, Mapper>();
 const RENDERER_ERRORS: ModuleGraph["errors"] = [];
 const SHAPE_NOTES = new Map<string, number>();
+const SHADER_SETS = new Map<string, { wgsl: string; json: string }>();
 const SHAPES = {
+  shaders: shaderImports({
+    appRoot: SK_CONFIG_DIR,
+    outDir: join(dirname(graphOut ?? OUT_FILE), SHADERS_DIR),
+    // `sk check` compiles every shader itself and reports them with the rest.
+    lenient: graphOut !== undefined,
+    built: (c: CompiledShader, files: { wgsl: string; json: string }) => SHADER_SETS.set(c.key, files),
+  }),
   inlined: checkSource,
   sourceLoaded:
     AOT_INPUTS || graphOut || sourceMapOut
@@ -978,6 +988,10 @@ async function build() {
   };
   writeAtomic(STYLES_JSON, JSON.stringify(styles, null, 2) + "\n");
   writeAtomic(SCRIPTS_JSON, JSON.stringify(scriptRecords(scripts), null, 2) + "\n");
+  const shaders = [...SHADER_SETS]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([key, files]) => ({ key, ...files }));
+  writeAtomic(SHADERS_JSON, JSON.stringify(shaders, null, 2) + "\n");
   writeAotInputs(out, DEFINES);
 
   for (const [what, n] of SHAPE_NOTES) console.log(`[prod] ${what}: ${n}`);
