@@ -76,6 +76,9 @@ const VULKAN = {
   SK_GPU_PASSTHROUGH: "1",
 };
 
+/** The platform's own device, whatever backend the runner's shell names. */
+const OWN: Record<string, string> = process.platform === "darwin" ? { SK_GPU_BACKEND: "metal" } : {};
+
 /** The fixture's results and how its pipelines were made. */
 async function checked(options: Parameters<typeof launch>[0]) {
   const app = await launch(options);
@@ -201,7 +204,7 @@ test.skipIf(!WEBGPU || !METAL)(
         dist,
         window: [320, 240],
         label,
-        env: { SK_GPU_PASSTHROUGH: "1", ...env },
+        env: { ...OWN, SK_GPU_PASSTHROUGH: "1", ...env },
       });
     const blobs = await run({}, "gpu-shader-metallib");
     const wgsl = await run({ SK_GPU_PASSTHROUGH: "0" }, "gpu-shader-metallib-wgsl");
@@ -351,12 +354,12 @@ test.skipIf(!WEBGPU || EDITION !== "desktop")(
     const plain = await checked({
       ...packaged,
       label: "gpu-shader-packaged",
-      env: { SK_GPU_PASSTHROUGH: "1" },
+      env: { ...OWN, SK_GPU_PASSTHROUGH: "1" },
     });
     const wgsl = await checked({
       ...packaged,
       label: "gpu-shader-packaged-wgsl",
-      env: { SK_GPU_PASSTHROUGH: "0" },
+      env: { ...OWN, SK_GPU_PASSTHROUGH: "0" },
     });
     expect(wgsl.got).toEqual(plain.got);
     expect(wgsl.stats).toEqual(FROM_WGSL);
