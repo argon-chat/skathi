@@ -1280,6 +1280,11 @@ fn run_app() {
             shutdown::step("http-cache", sk_runtime::redjs::webapi::http::cache::uninstall);
             std::future::ready(())
         }));
+        #[cfg(feature = "webgpu")]
+        std::mem::forget(cx.on_app_quit(|_| {
+            shutdown::step("gpu-pipeline-cache", sk_runtime::redjs_webgpu::pipeline_cache::flush);
+            std::future::ready(())
+        }));
         // Synchronous: gpui gives quit futures only 200 ms.
         #[cfg(feature = "indexeddb")]
         std::mem::forget(cx.on_app_quit(|_| {
@@ -1436,6 +1441,8 @@ fn run_app() {
                 }
                 // Beside the HTTP cache, under the same app name; before `open_window` builds a renderer.
                 effects_prewarm::apply_cache(effects_cache, embed::data_dir(), boot_mode::app_name().as_deref());
+                #[cfg(feature = "webgpu")]
+                stdlib::apply_pipeline_cache(embed::data_dir(), boot_mode::app_name().as_deref());
             }
             // Without storage the answers last for the run; without dialogs the config answers every run.
             #[cfg(all(feature = "storages", feature = "dialogs"))]

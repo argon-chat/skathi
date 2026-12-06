@@ -522,6 +522,19 @@ fn passthrough_enabled() -> bool {
     std::env::var("SK_GPU_PASSTHROUGH").ok().as_deref() != Some("0")
 }
 
+/// At start, before any WebGPU device: a Vulkan device keeps its pipeline cache between launches in
+/// `pipelines` beside the compiled effects. `SK_GPU_PIPELINE_CACHE=0` keeps none.
+#[cfg(all(feature = "webgpu", feature = "storages"))]
+pub(crate) fn apply_pipeline_cache(data_root: Option<&std::path::Path>, app_name: Option<&str>) {
+    use sk_runtime::redjs_webgpu::{pipeline_cache, shader_set};
+
+    shader_set::set_log(log_blobs);
+    let off = std::env::var("SK_GPU_PIPELINE_CACHE").ok().as_deref() == Some("0");
+    let dir = crate::effects_prewarm::shader_cache_root(data_root, app_name)
+        .map(|root| root.join("pipelines"));
+    pipeline_cache::set_dir(dir.filter(|_| !off));
+}
+
 #[cfg(feature = "webgpu")]
 fn log_blobs(level: &'static str, line: &str) {
     sk_tree::log::record(level, line);
