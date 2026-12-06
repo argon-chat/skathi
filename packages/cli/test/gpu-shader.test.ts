@@ -6,12 +6,14 @@ import { runCheck, shaderFindings } from "../check";
 import { EffectsError } from "../effects/compile";
 import {
   appSlangFiles,
+  buildsBlobs,
   classify,
   compileGpuShader,
   interfaceDisagreement,
   shaderKey,
   shaderModules,
   slangImport,
+  unsignedDxil,
 } from "../effects/gpu-shader";
 import { resolveCompiler, ShaderCompilerError } from "../effects/redslangc";
 
@@ -21,6 +23,7 @@ const scratch = mkdtempSync(join(tmpdir(), "sk-gpu-shader-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 const lf = (text: string) => text.replace(/\r\n/g, "\n");
+const dxilBuilds = compiler !== null && (await buildsBlobs(compiler, "dxil"));
 
 async function compile(file: string, source = readFileSync(file, "utf8")) {
   const key = shaderKey(join(file, ".."), file);
@@ -146,6 +149,77 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
         expect(c.reflection.header).toMatchObject({ naga: null, targets: [] });
         expect(c.advisories).toHaveLength(asked ? 1 : 0);
         expect(c.wgsl).toBe(lf(readFileSync(join(FIXTURES, "layout.wgsl"), "utf8")));
+      }
+    },
+  );
+
+  /** A vertex stage writing two varyings, and fragment stages that read both, the first and the position (twice), or only the first. */
+  const paired = () =>
+    write(
+      join(scratch, "paired.slang"),
+      [
+        "import sk.gpu;",
+        "struct VOut { float4 position : SV_Position; float4 color; float2 uv; };",
+        "struct Shaded { float4 position : SV_Position; float4 color; };",
+        '[SkShader("vertex")] VOut v(float4 p : POSITION) { VOut o; o.position = p; o.color = p; o.uv = p.xy; return o; }',
+        '[SkShader("fragment")] float4 full(VOut i) : SV_Target { return i.color * i.uv.x; }',
+        '[SkShader("fragment")] float4 shaded(Shaded i) : SV_Target { return i.color * i.position.x; }',
+        '[SkShader("fragment")] float4 first(float4 color) : SV_Target { return color; }',
+        '[SkShader("fragment")] float4 shadedToo(Shaded i) : SV_Target { return i.color.bgra * i.position.y; }',
+      ].join("\n"),
+    );
+  const dxil = (file: string, asked = false) => {
+    const key = shaderKey(join(file, ".."), file);
+    return compileGpuShader(
+      compiler!,
+      { file, source: lf(readFileSync(file, "utf8")), sourceName: `${key}.slang`, key },
+      { backends: ["dxil"], asked },
+    );
+  };
+
+  test.skipIf(!dxilBuilds)(
+    "a set built for DXIL has a vertex blob for each set of locations a fragment stage reads, each distinct blob stored once",
+    async () => {
+      const c = await dxil(paired());
+      expect(c.advisories).toEqual([]);
+      expect(c.reflection.header.targets).toEqual(["dxil"]);
+      const listed = c.reflection.blobs.map((b) => [b.entryPoint, b.pipeline, b.file]);
+      expect(listed).toEqual([
+        ["v", { fragmentInputs: [0, 1] }, "paired.v.dxil"],
+        ["v", { fragmentInputs: [0] }, "paired.v.1.dxil"],
+        ["v", { fragmentInputs: null }, "paired.v.dxil"],
+        ["full", {}, "paired.full.dxil"],
+        ["shaded", {}, "paired.shaded.dxil"],
+        ["first", {}, "paired.first.dxil"],
+        ["shadedToo", {}, "paired.shadedToo.dxil"],
+      ]);
+      expect(c.blobs.map((b) => b.file)).toEqual([...new Set(listed.map(([, , file]) => file as string))]);
+      for (const b of c.blobs) {
+        expect(new TextDecoder().decode(b.code.slice(0, 4))).toBe("DXBC");
+        expect(unsignedDxil(b.code)).toBe(false);
+      }
+      const zeroed = c.blobs[0]!.code.slice();
+      zeroed.fill(0, 4, 20);
+      expect(unsignedDxil(zeroed)).toBe(true);
+    },
+  );
+
+  test.skipIf(process.platform === "darwin")(
+    "without DXC a Windows build has no DXIL blobs, an advisory only when they were asked for, and still builds",
+    async () => {
+      const before = process.env.REDSLANG_DXC;
+      process.env.REDSLANG_DXC = join(scratch, "no-dxcompiler");
+      try {
+        for (const asked of [false, true]) {
+          const c = await dxil(paired(), asked);
+          expect(c.blobs).toEqual([]);
+          expect(c.reflection.blobs).toEqual([]);
+          expect(c.advisories).toHaveLength(asked ? 1 : 0);
+          expect(c.wgsl).toContain("@vertex");
+        }
+      } finally {
+        if (before === undefined) delete process.env.REDSLANG_DXC;
+        else process.env.REDSLANG_DXC = before;
       }
     },
   );
