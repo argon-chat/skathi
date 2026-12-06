@@ -880,6 +880,9 @@ fn live_outline(t: &Tree, id: u32, cs: &sk_css::ComputedStates) -> Option<gpui::
 }
 
 fn css_rgb(c: gpui::Hsla) -> String {
+    if let Some(above) = sk_css::css_above_white(c) {
+        return above;
+    }
     let c = gpui::Rgba::from(c);
     let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let (r, g, b) = (ch(c.r), ch(c.g), ch(c.b));
@@ -935,6 +938,23 @@ mod tests {
         assert!(query(":root", root, QueryMode::Descendants)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn computed_style_reports_a_colour_above_sdr_white_as_srgb() {
+        let lit = tree::with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let lit = t.create_element(div);
+            t.insert(lit, root, 0);
+            t.set_class(lit, "lit");
+            lit
+        });
+        tree::set_engine(sk_css::Engine::compile(
+            ".lit { color: color(srgb 1.5 0.5 0.25 / 0.5) }",
+        ));
+        tree::restyle_all();
+        assert_eq!(prop(lit, "color"), "color(srgb 1.5 0.5 0.25 / 0.5)");
     }
 
     #[test]

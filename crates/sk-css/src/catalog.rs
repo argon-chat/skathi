@@ -242,7 +242,7 @@ pub const CATALOG: &[Entry] = &[
     e("direction", Unsupported, &[], &["rtl"], "Left-to-right text only"),
     e("display", Partial, &["flex", "grid"], &[], "No line boxes; `contents` and the table values lay out as `block`"),
     e("dominant-baseline", Unsupported, &[], &["middle"], ""),
-    e("dynamic-range-limit", Partial, &["standard", "no-limit", "dynamic-range-limit-mix(standard 30%, no-limit 70%)"], &[], "Computed and inherited, and reported to `<sk-surface>` producers; windows draw SDR, so nothing on screen is limited yet"),
+    e("dynamic-range-limit", Partial, &["standard", "no-limit", "dynamic-range-limit-mix(standard 30%, no-limit 70%)"], &[], "Bounds page colors above SDR white and `<sk-surface>` frames; images, effects and inline SVG not painted with `currentColor` stay at SDR white"),
     e("effect-quality", Supported, &["auto", "full", "reduced", "minimal"], &[], "Local quality for a shader declaring [SkQuality]"),
     e("empty-cells", Unsupported, &[], &["hide"], "Tables lay out as blocks"),
     e("field-sizing", Partial, &["fixed", "content"], &[], "Content sizing applies to text inputs, textareas, and closed selects"),

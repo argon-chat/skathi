@@ -650,6 +650,14 @@ pub(crate) fn dynamic_range_high(key: crate::windows::WinKey) -> bool {
     display::dynamic_range_high(key)
 }
 
+/// The brightest a page colour may be painted in `key`'s window, in units of SDR white: the
+/// display's reach while the window draws HDR, else SDR white. An element's own
+/// `dynamic-range-limit` bounds it further. Called as the page is painted: a change after it
+/// repaints the window.
+pub(crate) fn paint_light(key: crate::windows::WinKey) -> f32 {
+    display::paint_light(key)
+}
+
 pub(crate) fn any() -> bool {
     ANY.load(Ordering::Relaxed)
 }

@@ -1059,7 +1059,8 @@ fn lerp_effect(a: EffectSpec, b: EffectSpec, t: f32) -> EffectSpec {
 }
 
 /// Mixes premultiplied: mixing raw HSLA swings through the hues in between and makes `transparent`
-/// -> white pass through gray. Channels are clamped because an overshooting easing can leave range.
+/// -> white pass through gray. Channels are clamped because an overshooting easing can leave range:
+/// to SDR white, or to the brighter end's brightest channel when one is above it.
 fn lerp_color(from: Hsla, to: Hsla, t: f32) -> Hsla {
     if from == to {
         return to;
@@ -1072,7 +1073,10 @@ fn lerp_color(from: Hsla, to: Hsla, t: f32) -> Hsla {
             ..if t < 0.5 { from } else { to }
         };
     }
-    let channel = |x: f32, y: f32| (f32::interpolate(x * a.a, y * b.a, t) / alpha).clamp(0.0, 1.0);
+    let top = [a.r, a.g, a.b, b.r, b.g, b.b]
+        .into_iter()
+        .fold(1.0, f32::max);
+    let channel = |x: f32, y: f32| (f32::interpolate(x * a.a, y * b.a, t) / alpha).clamp(0.0, top);
     Hsla::from(gpui::Rgba {
         r: channel(a.r, b.r),
         g: channel(a.g, b.g),
@@ -1992,6 +1996,60 @@ mod tests {
             (c.r - 0.5).abs() < 1e-3 && c.g < 1e-3 && (c.b - 0.5).abs() < 1e-3,
             "{c:?}"
         );
+    }
+
+    /// A transition from SDR white to a colour above it rises all the way, without holding at
+    /// white and jumping at the end.
+    #[test]
+    fn a_transition_to_a_colour_above_white_rises_without_a_step() {
+        let mut a = Animator::new();
+        let now = t0();
+        let enc = gpui::vn_srgb_encode;
+        let white: Hsla = Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        }
+        .into();
+        let bright: Hsla = Rgba {
+            r: enc(4.0),
+            g: enc(2.0),
+            b: enc(1.0),
+            a: 1.0,
+        }
+        .into();
+        fn mk(c: Hsla) -> StyleRefinement {
+            StyleRefinement {
+                background: Some(gpui::Fill::Color(c.into())),
+                ..Default::default()
+            }
+        }
+        let css = "transition: background-color 1s linear";
+        a.on_computed(
+            1,
+            Some(&states(mk(white), css)),
+            &states(mk(bright), css),
+            now,
+        );
+        let at = |ms: u64| {
+            let c = a
+                .overlay_test(1, now + Duration::from_millis(ms))
+                .unwrap()
+                .background
+                .unwrap()
+                .color()
+                .unwrap()
+                .as_solid()
+                .unwrap();
+            Rgba::from(c).r
+        };
+        let reds: Vec<f32> = (0..=10).map(|i| at(i * 100)).collect();
+        let step = (enc(4.0) - 1.0) / 10.0;
+        for (i, w) in reds.windows(2).enumerate() {
+            assert!((w[1] - w[0] - step).abs() < 1e-3, "step {i}: {reds:?}");
+        }
+        assert!((reds[10] - enc(4.0)).abs() < 1e-3, "{reds:?}");
     }
 
     /// Mixed unpremultiplied, a background fading in from it is gray at half alpha part way; a

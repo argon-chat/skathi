@@ -71,6 +71,7 @@ pub use keyframes::{
     AnimationPatch, AnimationSpec, Direction as AnimationDirection, FillMode, Keyframe, Keyframes,
     PlayState,
 };
+pub use mapper::css_above_white;
 pub use mapper::COLOR_SCHEME;
 
 /// The inherited sampling keyword for a native surface.
@@ -8192,6 +8193,33 @@ mod tests {
         assert_eq!(
             applies("@supports selector(::first-line) { .box { opacity: 0.5 } }"),
             None
+        );
+    }
+
+    #[test]
+    fn current_color_above_white_keeps_its_light_into_a_mix() {
+        let engine = Engine::compile(
+            ".mix { color: color(srgb 1.5 1.5 1.5); \
+                    border-color: color-mix(in srgb, currentColor 50%, #000000) }",
+        );
+        assert!(engine.diagnostics.is_empty(), "{:?}", engine.diagnostics);
+        let doc = Doc {
+            nodes: vec![("", "", 0, vec![]), ("div", "mix", 0, vec![])],
+        };
+        let mut d = Vec::new();
+        let states = engine.compute_node(
+            DocRef { doc: &doc, i: 1 },
+            None,
+            &Rc::new(Vars::default()),
+            None,
+            &Env::default(),
+            &mut d,
+        );
+        assert!(d.is_empty(), "{d:?}");
+        let border = gpui::Rgba::from(states.base.border_color.expect("resolved"));
+        assert!(
+            (border.r - 0.75).abs() < 1e-3,
+            "half of 1.5, not of 1: {border:?}"
         );
     }
 

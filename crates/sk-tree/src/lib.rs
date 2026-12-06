@@ -840,6 +840,7 @@ fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
     let canvas_moved = render::canvas::tick(window);
     surface::node::sample_display(window);
     let surfaces_moved = surface::node::tick(window, cx);
+    let light_moved = surface::node::page_light_moved(window);
     let snapped = snap::tick();
     haptics::tick(window, cx);
     let gliding = scroll::tick() | snapped;
@@ -857,6 +858,7 @@ fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
         | stickers_moved
         | canvas_moved
         | surfaces_moved
+        | light_moved
         | scrolled
         | fonts_moved
         | resampled
@@ -891,6 +893,9 @@ fn window_content_tick(window: &mut gpui::Window, cx: &mut gpui::App) {
     render::sticker::window_tick(window);
     surface::node::sample_display(window);
     surface::node::window_tick(window);
+    if surface::node::page_light_moved(window) {
+        window.refresh();
+    }
 }
 
 /// Forgets everything a window held, because it has closed. Its atlas went with it, so tiles it
