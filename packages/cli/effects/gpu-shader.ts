@@ -35,9 +35,18 @@ const BLOB_EXT: Record<Backend, string> = { spirv: "spv", dxil: "dxil", metallib
 const BLOB_NAME: Record<Backend, string> = { spirv: "SPIR-V", dxil: "DXIL", metallib: "metallib" };
 const BLOB_API: Record<Backend, string> = { spirv: "Vulkan", dxil: "DX12", metallib: "Metal" };
 
-/** The blobs `sk build` makes for a target platform by default: those its host runs. */
-export const platformBackends = (platform: string): Backend[] =>
-  platform === "linux" ? ["spirv"] : platform === "windows" ? ["dxil"] : [];
+/**
+ * The blobs `sk build` makes for a target platform by default: those its host runs. Metallibs only on a Mac, the one
+ * system with the Metal toolchain.
+ */
+export const platformBackends = (platform: string, host: string = process.platform): Backend[] =>
+  platform === "linux"
+    ? ["spirv"]
+    : platform === "windows"
+      ? ["dxil"]
+      : platform === "macos" && host === "darwin"
+        ? ["metallib"]
+        : [];
 
 /** The blobs to build, and whether they were asked for rather than a platform's default. */
 export interface BlobBackends {
@@ -1552,7 +1561,7 @@ const VERTEX_FORMATS: Record<string, string> = {
 };
 
 /** The vertex buffer layout a `[SkVertex]` struct's `vertexLayout()` gives. */
-function vertexBufferLayout(spec: StructSpec) {
+export function vertexBufferLayout(spec: StructSpec) {
   const attributes = spec.fields
     .flatMap(([name, type, offset]) => {
       const location = spec.locations?.[name];
@@ -1594,7 +1603,16 @@ export function unsignedDxil(code: Uint8Array): boolean {
   return code.length >= 20 && code.subarray(4, 20).every((b) => b === 0);
 }
 
-/** Whether `compiler` builds `backend` blobs on this machine. */
+/**
+ * Why redslangc may give an entry point no blob for what the shader does, with nothing to change about it: worth
+ * saying only when the blobs were asked for.
+ */
+const SHADER_NO_BLOB = new Set(["workgroup-memory", "runtime-sized-array", "buffer-sizes"]);
+
+/**
+ * Whether `compiler` builds `backend` blobs on this machine: it compiles one. A toolchain can be found and still
+ * fail every compile, as Xcode does without its Metal toolchain component.
+ */
 export async function buildsBlobs(compiler: string, backend: Backend): Promise<boolean> {
   const request = {
     codegen: {
@@ -1604,7 +1622,8 @@ export async function buildsBlobs(compiler: string, backend: Backend): Promise<b
     },
   };
   const out = (await redslangc(compiler, request).catch(() => null))?.codegen;
-  return isRecord(out) && out.ok === true && !(isRecord(out.unavailable) && backend in out.unavailable);
+  if (!isRecord(out) || out.ok !== true) return false;
+  return list(out["entry-points"]).some((e) => isRecord(e) && list(e[backend]).length > 0);
 }
 
 function blobPipeline(b: Record<string, unknown>): BlobPipeline {
@@ -1719,6 +1738,7 @@ async function buildBlobs(
     }
     for (const n of list(e["no-blob"])) {
       if (!isRecord(n) || !backends.includes(n.backend as Backend)) continue;
+      if (!asked && SHADER_NO_BLOB.has(String(n.reason))) continue;
       const backend = n.backend as Backend;
       const missing = lacking.get(backend) ?? { entries: [], why: new Set<string>() };
       if (!missing.entries.includes(name)) missing.entries.push(name);
@@ -1727,9 +1747,10 @@ async function buildBlobs(
     }
   }
   const unavailable = isRecord(out.unavailable) ? out.unavailable : {};
-  for (const backend of asked ? backends : []) {
+  for (const backend of backends) {
     const why = unavailable[backend];
-    if (typeof why === "string") {
+    // A Mac without the Metal toolchain is worth saying even in a default build.
+    if (typeof why === "string" && (asked || (backend === "metallib" && process.platform === "darwin"))) {
       advisories.push(
         `window.gpu shaders get no ${BLOB_NAME[backend]} blobs on this machine and run from their WGSL on ${BLOB_API[backend]}: ${why}`,
       );

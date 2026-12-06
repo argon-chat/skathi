@@ -518,6 +518,110 @@ fn workgroup_storage_is_what_wgpu_counts() {
     assert!(checked > 0, "no compute entry point was checked");
 }
 
+/// A Metal blob never runs a stage that uses a storage buffer: the bindings a set lists must be
+/// every one naga sees the entry point use.
+#[test]
+fn the_bindings_a_set_lists_are_the_ones_naga_sees_each_entry_point_use() {
+    let mut checked = 0;
+    for (name, wgsl, json) in SETS {
+        let m = naga::front::wgsl::parse_str(wgsl).unwrap();
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&m)
+        .unwrap();
+        let reflection: Value = serde_json::from_str(json).unwrap();
+        for ep in reflection["entryPoints"].as_array().unwrap() {
+            let entry = ep["name"].as_str().unwrap();
+            let index = m.entry_points.iter().position(|e| e.name == entry).unwrap();
+            let used = info.get_entry_point(index);
+            let mut naga: Vec<(u32, u32)> = m
+                .global_variables
+                .iter()
+                .filter(|(h, _)| !used[*h].is_empty())
+                .filter_map(|(_, v)| v.binding.as_ref().map(|b| (b.group, b.binding)))
+                .collect();
+            naga.sort_unstable();
+            let mut listed: Vec<(u32, u32)> = ep["bindings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| {
+                    (
+                        b["group"].as_u64().unwrap() as u32,
+                        b["binding"].as_u64().unwrap() as u32,
+                    )
+                })
+                .collect();
+            listed.sort_unstable();
+            assert_eq!(listed, naga, "{name}: {entry}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "no entry point was checked");
+}
+
+#[test]
+fn a_metal_vertex_key_and_the_bindings_of_an_entry_point_parse() {
+    use sk_runtime::redjs_webgpu::shader_set::{BlobKey, VertexBufferKey};
+    let (json, files) = with_blobs();
+    let mut v: Value = serde_json::from_str(&json).unwrap();
+    v["blobs"][1]["backend"] = "metallib".into();
+    v["blobs"][1]["function"] = "simulate_".into();
+    v["blobs"][1]["pipeline"] = serde_json::json!({
+        "buffers": [{ "arrayStride": 12, "stepMode": "instance", "attributes": [
+            { "format": "uint32", "offset": 8, "shaderLocation": 1 },
+            { "format": "float32x2", "offset": 0, "shaderLocation": 0 },
+        ] }, null],
+        "points": false,
+    });
+    let blobs = set::blobs(&v.to_string(), reader(files.clone())).expect("the blobs parse");
+    assert_eq!(blobs.blobs[1].function, "simulate_");
+    let attribute = |format, offset, shader_location| wgpu::VertexAttribute {
+        format,
+        offset,
+        shader_location,
+    };
+    assert_eq!(
+        blobs.blobs[1].key,
+        BlobKey::MetalVertex {
+            buffers: vec![
+                Some(VertexBufferKey {
+                    array_stride: 12,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: vec![
+                        attribute(wgpu::VertexFormat::Float32x2, 0, 0),
+                        attribute(wgpu::VertexFormat::Uint32, 8, 1),
+                    ],
+                }),
+                None,
+            ],
+            points: false,
+        }
+    );
+    let listed: Vec<(u32, u32)> = v["entryPoints"][0]["bindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| {
+            (
+                b["group"].as_u64().unwrap() as u32,
+                b["binding"].as_u64().unwrap() as u32,
+            )
+        })
+        .collect();
+    assert!(!listed.is_empty());
+    assert_eq!(blobs.entry_points[0].bindings, Some(listed));
+
+    v["entryPoints"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("bindings");
+    let blobs = set::blobs(&v.to_string(), reader(files)).expect("the blobs parse");
+    assert_eq!(blobs.entry_points[0].bindings, None);
+}
+
 #[test]
 fn a_set_key_never_leaves_the_sets_folder() {
     for key in [

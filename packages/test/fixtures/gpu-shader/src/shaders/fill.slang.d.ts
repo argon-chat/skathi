@@ -4,6 +4,7 @@ import type { ShaderDescriptor, Struct, WgslType } from "skathi:gpu";
 declare const shader: ShaderDescriptor<
   {
     readonly "fillCells": { readonly stage: "compute"; readonly workgroupSize: readonly [4, 2, 1] };
+    readonly "stamp": { readonly stage: "compute"; readonly workgroupSize: readonly [4, 2, 1] };
   },
   {
     readonly "Fill": Struct<{ "base": WgslType; "width": WgslType }>;
