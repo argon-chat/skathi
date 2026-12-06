@@ -125,25 +125,27 @@ async function compute(device: GPUDevice) {
     format: "rgba8unorm",
     usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
   });
-  const pipeline = device.createComputePipeline({
-    layout: shader.pipelineLayout,
-    compute: { module: shader.module, entryPoint: "fillCells" },
+  // `stamp` writes the image alone, into a texture of its own.
+  const stamped = device.createTexture({
+    size: [width, height],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
   });
-  const encoder = device.createCommandEncoder();
-  const pass = encoder.beginComputePass();
-  pass.setPipeline(pipeline);
-  pass.setBindGroup(
-    0,
-    shader.bindGroup("fill", {
-      fill: uniform,
-      values,
-      image: image.createView(),
-    }),
-    [offset],
-  );
-  pass.dispatchWorkgroups(2, 2);
-  pass.end();
-  device.queue.submit([encoder.finish()]);
+  const dispatch = (entryPoint: "fillCells" | "stamp", target: GPUTexture) => {
+    const pipeline = device.createComputePipeline({
+      layout: shader.pipelineLayout,
+      compute: { module: shader.module, entryPoint },
+    });
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, shader.bindGroup("fill", { fill: uniform, values, image: target.createView() }), [offset]);
+    pass.dispatchWorkgroups(2, 2);
+    pass.end();
+    device.queue.submit([encoder.finish()]);
+  };
+  dispatch("fillCells", image);
+  dispatch("stamp", stamped);
   const cells = [...new Uint32Array(await readBuffer(device, values))];
   const texels = await readTexture(device, image);
   const last = (width * height - 1) * 4;
@@ -151,6 +153,7 @@ async function compute(device: GPUDevice) {
     size: [width, height],
     cells,
     lastTexel: [...texels.data.slice(last, last + 4)],
+    stamped: [...(await readTexture(device, stamped)).data],
   };
 }
 

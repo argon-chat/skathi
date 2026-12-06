@@ -11,6 +11,8 @@ const WEBGPU = await needs("webgpu");
 const compiler = (await resolveCompiler().catch(() => null))?.path ?? null;
 /** Whether redslangc builds DXIL here: it does not on Windows arm64. */
 const DXIL = process.platform === "win32" && compiler !== null && (await buildsBlobs(compiler, "dxil"));
+/** Whether redslangc builds metallib here: it needs the Metal toolchain. */
+const METAL = process.platform === "darwin" && compiler !== null && (await buildsBlobs(compiler, "metallib"));
 const FIXTURE = join(REPO, "packages", "test", "fixtures", "gpu-shader");
 
 const apps: SkApp[] = [];
@@ -53,6 +55,10 @@ async function check(app: SkApp) {
     Array.from({ length: width * height }, (_, i) => 7 + (i % width) + Math.floor(i / width) * 100),
   );
   expect(got.lastTexel).toEqual([width - 1, height - 1, 255, 255]);
+  // Every workgroup of `stamp` ran, each invocation at its own texel.
+  expect(got.stamped).toEqual(
+    Array.from({ length: width * height }, (_, i) => [i % width, Math.floor(i / width), 7, 255]).flat(),
+  );
   expect(got.missing).toBe("NotFoundError");
   return got as Record<string, unknown>;
 }
@@ -70,7 +76,7 @@ const VULKAN = {
   SK_GPU_PASSTHROUGH: "1",
 };
 
-/** The fixture's results and how its two pipelines were made. */
+/** The fixture's results and how its pipelines were made. */
 async function checked(options: Parameters<typeof launch>[0]) {
   const app = await launch(options);
   apps.push(app);
@@ -80,15 +86,21 @@ async function checked(options: Parameters<typeof launch>[0]) {
   return { got, stats };
 }
 
-/** Three render pipelines and a compute pipeline. */
+/** Three render pipelines and two compute pipelines. */
 const FROM_BLOBS: ShaderSetStats = {
-  blobPipelines: 4,
+  blobPipelines: 5,
   wgslPipelines: 0,
   fallbacks: 0,
 };
 const FROM_WGSL: ShaderSetStats = {
   blobPipelines: 0,
-  wgslPipelines: 4,
+  wgslPipelines: 5,
+  fallbacks: 0,
+};
+/** `fillCells` writes a storage buffer, whose size Metal gives no passthrough module: it has no metallib. */
+const FROM_METALLIB: ShaderSetStats = {
+  blobPipelines: 4,
+  wgslPipelines: 1,
   fallbacks: 0,
 };
 
@@ -164,6 +176,37 @@ test.skipIf(!WEBGPU || process.platform !== "win32" || !DXIL)(
     const wgsl = await run({ SK_GPU_PASSTHROUGH: "0" }, "gpu-shader-dxil-wgsl");
     expect(blobs.got).toEqual(wgsl.got);
     expect(blobs.stats).toEqual(FROM_BLOBS);
+    expect(wgsl.stats).toEqual(FROM_WGSL);
+  },
+  T,
+);
+
+test.skipIf(!WEBGPU || !METAL)(
+  "metallib blobs on Metal give what the WGSL gives, and SK_GPU_PASSTHROUGH=0 runs the WGSL",
+  async () => {
+    const { dist, files } = devBuild("metallib", ".metallib");
+    expect(files.length).toBeGreaterThan(0);
+    // One vertex blob, for the buffers the [SkVertex] parameters give, as the fixture passes them.
+    const set = JSON.parse(readFileSync(join(dist, "shaders", "src", "shaders", "triangle.json"), "utf8")) as {
+      blobs: Array<{ entryPoint: string; pipeline: { buffers?: unknown[]; points?: boolean } }>;
+    };
+    const vertex = set.blobs.filter((b) => b.entryPoint === "vertexMain").map((b) => b.pipeline);
+    expect(vertex).toHaveLength(1);
+    expect(vertex[0]?.buffers).toHaveLength(2);
+    expect(vertex[0]?.points).toBe(false);
+
+    const run = (env: Record<string, string>, label: string) =>
+      checked({
+        app: ENTRY,
+        dist,
+        window: [320, 240],
+        label,
+        env: { SK_GPU_PASSTHROUGH: "1", ...env },
+      });
+    const blobs = await run({}, "gpu-shader-metallib");
+    const wgsl = await run({ SK_GPU_PASSTHROUGH: "0" }, "gpu-shader-metallib-wgsl");
+    expect(blobs.got).toEqual(wgsl.got);
+    expect(blobs.stats).toEqual(FROM_METALLIB);
     expect(wgsl.stats).toEqual(FROM_WGSL);
   },
   T,
@@ -310,7 +353,18 @@ test.skipIf(!WEBGPU || EDITION !== "desktop")(
       label: "gpu-shader-packaged",
       env: { SK_GPU_PASSTHROUGH: "1" },
     });
-    if (process.platform === "darwin") return;
+    const wgsl = await checked({
+      ...packaged,
+      label: "gpu-shader-packaged-wgsl",
+      env: { SK_GPU_PASSTHROUGH: "0" },
+    });
+    expect(wgsl.got).toEqual(plain.got);
+    expect(wgsl.stats).toEqual(FROM_WGSL);
+    if (process.platform === "darwin") {
+      // A macOS build packs metallib for Metal when this Mac has the Metal toolchain.
+      expect(plain.stats).toEqual(METAL ? FROM_METALLIB : FROM_WGSL);
+      return;
+    }
     const vulkan = await checked({
       ...packaged,
       label: "gpu-shader-packaged-vulkan",
@@ -324,13 +378,6 @@ test.skipIf(!WEBGPU || EDITION !== "desktop")(
     // A Windows build packs DXIL for the renderer's D3D12 device, and no SPIR-V.
     expect(plain.stats).toEqual(DXIL ? FROM_BLOBS : FROM_WGSL);
     expect(vulkan.stats).toEqual(FROM_WGSL);
-    const wgsl = await checked({
-      ...packaged,
-      label: "gpu-shader-packaged-wgsl",
-      env: { SK_GPU_PASSTHROUGH: "0" },
-    });
-    expect(wgsl.got).toEqual(plain.got);
-    expect(wgsl.stats).toEqual(FROM_WGSL);
   },
   20 * 60_000,
 );

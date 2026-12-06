@@ -14,8 +14,10 @@ import {
   shaderModules,
   slangImport,
   unsignedDxil,
+  vertexBufferLayout,
 } from "../effects/gpu-shader";
 import { resolveCompiler, ShaderCompilerError } from "../effects/redslangc";
+import { defineShader } from "../../runtime/src/std/gpu";
 
 const FIXTURES = join(import.meta.dir, "fixtures", "gpu-shader");
 const compiler = (await resolveCompiler().catch(() => null))?.path ?? null;
@@ -24,6 +26,7 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 const lf = (text: string) => text.replace(/\r\n/g, "\n");
 const dxilBuilds = compiler !== null && (await buildsBlobs(compiler, "dxil"));
+const metalBuilds = compiler !== null && (await buildsBlobs(compiler, "metallib"));
 
 async function compile(file: string, source = readFileSync(file, "utf8")) {
   const key = shaderKey(join(file, ".."), file);
@@ -131,25 +134,82 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
     expect(vertex.interface.inputs.map((v) => ("location" in v ? v.location : -1))).toEqual([0, 1, 2, 3]);
   });
 
-  test.skipIf(process.platform === "darwin")(
-    "a backend this machine cannot build for gets no blob, an advisory only when asked for, and the set still builds",
-    async () => {
-      const file = join(FIXTURES, "layout.slang");
-      const key = shaderKey(join(file, ".."), file);
-      const build = (asked: boolean) =>
-        compileGpuShader(
-          compiler!,
-          { file, source: lf(readFileSync(file, "utf8")), sourceName: `${key}.slang`, key },
-          { backends: ["metallib"], asked },
-        );
+  test("without the Metal toolchain a set has no metallib blobs, says so when asked or on a Mac, and still builds", async () => {
+    const file = join(FIXTURES, "scene.slang");
+    const key = shaderKey(join(file, ".."), file);
+    const build = (asked: boolean) =>
+      compileGpuShader(
+        compiler!,
+        { file, source: lf(readFileSync(file, "utf8")), sourceName: `${key}.slang`, key },
+        { backends: ["metallib"], asked },
+      );
+    const mac = process.platform === "darwin";
+    const before = process.env.DEVELOPER_DIR;
+    // A developer directory without Xcode: `xcrun` finds no metal there.
+    if (mac) process.env.DEVELOPER_DIR = join(scratch, "no-xcode");
+    try {
       for (const asked of [true, false]) {
         const c = await build(asked);
         expect(c.blobs).toEqual([]);
         expect(c.reflection.blobs).toEqual([]);
         expect(c.reflection.header).toMatchObject({ naga: null, targets: [] });
-        expect(c.advisories).toHaveLength(asked ? 1 : 0);
-        expect(c.wgsl).toBe(lf(readFileSync(join(FIXTURES, "layout.wgsl"), "utf8")));
+        expect(c.advisories).toHaveLength(asked || mac ? 1 : 0);
+        expect(c.wgsl).toBe(lf(readFileSync(join(FIXTURES, "scene.wgsl"), "utf8")));
       }
+    } finally {
+      if (before === undefined) delete process.env.DEVELOPER_DIR;
+      else process.env.DEVELOPER_DIR = before;
+    }
+  });
+
+  test("a Metal vertex blob is built for the layouts the import's [SkVertex] structs give", async () => {
+    const c = await compile(join(FIXTURES, "scene.slang"));
+    const { structs } = defineShader(c.descriptor);
+    for (const name of ["Vertex", "Instance"]) {
+      expect(vertexBufferLayout(c.reflection.structs[name]!)).toEqual(structs[name]!.vertexLayout());
+    }
+  });
+
+  test.skipIf(!metalBuilds)(
+    "a set built for Metal has a vertex blob for the buffers its [SkVertex] parameters give, and none for workgroup memory",
+    async () => {
+      const metal = (file: string, asked = false) => {
+        const key = shaderKey(join(file, ".."), file);
+        return compileGpuShader(
+          compiler!,
+          { file, source: lf(readFileSync(file, "utf8")), sourceName: `${key}.slang`, key },
+          { backends: ["metallib"], asked },
+        );
+      };
+      const c = await metal(join(FIXTURES, "scene.slang"));
+      expect(c.advisories).toEqual([]);
+      expect(c.reflection.header.targets).toEqual(["metallib"]);
+      expect(Object.keys(c.reflection.header.facts ?? {})).toEqual(["metallib"]);
+      // The layouts an app passes: what the import's structs give.
+      const { structs } = defineShader(c.descriptor);
+      const buffers = [structs.Vertex!.vertexLayout(), structs.Instance!.vertexLayout()];
+      expect(c.reflection.blobs.map((b) => [b.entryPoint, b.pipeline, b.function, b.file])).toEqual([
+        ["vertexMain", { buffers, points: false }, "vertexMain", "scene.vertexMain.metallib"],
+        ["fragmentMain", {}, "fragmentMain", "scene.fragmentMain.metallib"],
+      ]);
+      for (const b of c.blobs) expect(new TextDecoder().decode(b.code.slice(0, 4))).toBe("MTLB");
+
+      // Workgroup memory is the shader's own business: said only when metallibs were asked for.
+      for (const asked of [false, true]) {
+        const compute = await metal(join(FIXTURES, "layout.slang"), asked);
+        expect(compute.reflection.blobs).toEqual([]);
+        expect(compute.advisories).toHaveLength(asked ? 1 : 0);
+      }
+
+      const named = await metal(
+        write(
+          join(scratch, "main.slang"),
+          'import sk.gpu;\n[SkShader("fragment")] float4 main(float4 p : SV_Position) : SV_Target { return p; }\n',
+        ),
+      );
+      const [blob] = named.reflection.blobs;
+      expect(blob?.entryPoint).toBe("main");
+      expect(blob?.function).not.toBe("main");
     },
   );
 

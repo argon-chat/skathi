@@ -313,6 +313,11 @@ mod set {
                 Some([dim(0)?, dim(1)?, dim(2)?])
             }
         };
+        let bindings = e.get("bindings").and_then(Json::as_arr).and_then(|b| {
+            b.iter()
+                .map(|b| Some((opt_uint(b, "group")?, opt_uint(b, "binding")?)))
+                .collect()
+        });
         Some(EntryInterface {
             name: identifier(e.get("name")?)?,
             stage,
@@ -320,6 +325,7 @@ mod set {
             outputs: list("outputs")?,
             workgroup_size,
             workgroup_storage: opt_uint(interface, "workgroupStorage").map(u64::from),
+            bindings,
         })
     }
 
@@ -327,7 +333,7 @@ mod set {
         if *b == Json::Null {
             return Some(None);
         }
-        let attributes = b
+        let mut attributes = b
             .get("attributes")?
             .as_arr()?
             .iter()
@@ -339,6 +345,7 @@ mod set {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
+        attributes.sort_by_key(|a| a.shader_location);
         Some(Some(VertexBufferKey {
             array_stride: u64::from(opt_uint(b, "arrayStride")?),
             step_mode: match text(b, "stepMode", "vertex") {
