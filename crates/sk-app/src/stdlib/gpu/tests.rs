@@ -1,5 +1,5 @@
 use serde_json::Value;
-use wgpu::naga;
+use sk_runtime::redjs_webgpu::video::wgpu::{self, naga};
 
 use super::set;
 

@@ -17,6 +17,7 @@ mod set {
     use std::num::NonZeroU64;
 
     use sk_runtime::redjs_webgpu::shader_set::{SetEntry, SetGroup};
+    use sk_runtime::redjs_webgpu::video::wgpu;
 
     use crate::json::Json;
 
