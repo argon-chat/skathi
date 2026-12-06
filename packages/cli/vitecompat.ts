@@ -13,6 +13,7 @@ import type { SFCTemplateBlock } from "vue/compiler-sfc";
 import { VUE_RANGE, sfcCompiler } from "./runtime-path";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "path";
 import type { Edit } from "./sourcemap";
+import type { ShaderImports } from "./effects/gpu-shader";
 
 const J = (v: unknown) => JSON.stringify(v);
 const posix = (p: string) => p.split(sep).join("/");
@@ -809,6 +810,14 @@ async function bundleScript(
     },
     inlined: (abs) => loaded?.(abs, kind),
     classicScript: kind === "worker" ? file : undefined,
+    shaders: {
+      load: () =>
+        Promise.reject(
+          new Error(
+            `a ${label} cannot import a window.gpu shader: it has no WebGPU and no skathi: modules, so import the .slang file on the page and load it there`,
+          ),
+        ),
+    },
   };
   const module = kind === "module-worker";
   const alias = o.scripts.alias;
@@ -952,6 +961,8 @@ export interface ShapesOptions {
   inlined?: ((absPath: string) => void) | undefined;
   /** The entry of a classic worker's bundle: its top-level `this` is the worker's global, not a module's `undefined`. */
   classicScript?: string | undefined;
+  /** Where `.slang` imports compile to; without it a `.slang` import fails the build. */
+  shaders?: ShaderImports | undefined;
 }
 
 /**
@@ -1147,6 +1158,14 @@ export function viteShapesPlugin(o: ShapesOptions) {
         note(o, `asset URL (packed as an asset)`);
         return { contents: urlModule(args.path), loader: "js" };
       });
+      build.onLoad({ filter: /\.slang$/i }, async (args: Bun.OnLoadArgs) => {
+        if (!o.shaders)
+          throw new Error(
+            `${idOf(args.path)}: this build has no window.gpu shader compiler, so a .slang file cannot be imported here: build the app with sk dev or sk build`,
+          );
+        o.inlined?.(args.path);
+        return { contents: await o.shaders.load(args.path), loader: "js" };
+      });
       // Any other asset: its URL (Bun's file loader would emit a hashed copy nothing packs).
       build.onLoad({ filter: ASSET_EXT }, (args: Bun.OnLoadArgs) => {
         note(o, `asset URL (packed as an asset)`);
@@ -1177,7 +1196,7 @@ export function viteShapesPlugin(o: ShapesOptions) {
   };
 }
 
-export const LEAF_IMPORT = new RegExp(`\\.(?:json|toml|svg|wasm)$|${ASSET_EXT.source}`, "i");
+export const LEAF_IMPORT = new RegExp(`\\.(?:json|toml|svg|wasm|slang)$|${ASSET_EXT.source}`, "i");
 
 export interface DevImportsOptions {
   srcDir: string;

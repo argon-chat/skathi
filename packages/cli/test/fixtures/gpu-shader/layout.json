@@ -1,0 +1,249 @@
+{
+  "version": 1,
+  "header": {
+    "sourceSha256": "b19654d131d049a01edefe53bc66f8ed3f0101094333c2613d8829937759263c",
+    "wgslSha256": "bb97dafefc85aa8a22f080aa4c7d99fa30b14d20dc46ffb02219959521de04b4",
+    "naga": null,
+    "bindingScheme": 1,
+    "targets": []
+  },
+  "key": "layout",
+  "entryPoints": [
+    {
+      "name": "simulate",
+      "stage": "compute",
+      "names": {
+        "wgsl": "simulate"
+      },
+      "inputs": [
+        {
+          "name": "id",
+          "builtin": "sv_dispatchthreadid",
+          "type": "vec3<u32>"
+        },
+        {
+          "name": "index",
+          "builtin": "sv_groupindex",
+          "type": "u32"
+        }
+      ],
+      "outputs": [],
+      "bindings": [
+        {
+          "group": 0,
+          "binding": 0
+        },
+        {
+          "group": 1,
+          "binding": 0
+        },
+        {
+          "group": 1,
+          "binding": 1
+        },
+        {
+          "group": 1,
+          "binding": 2
+        },
+        {
+          "group": 1,
+          "binding": 3
+        }
+      ],
+      "workgroupSize": [
+        4,
+        4,
+        1
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "name": "frame",
+      "group": 0,
+      "entries": [
+        {
+          "name": "frame",
+          "binding": 0,
+          "visibility": 7,
+          "layout": {
+            "buffer": {
+              "type": "uniform",
+              "hasDynamicOffset": false,
+              "minBindingSize": 320
+            }
+          },
+          "struct": "Uniforms"
+        }
+      ]
+    },
+    {
+      "name": "sim",
+      "group": 1,
+      "entries": [
+        {
+          "name": "weights",
+          "binding": 0,
+          "visibility": 7,
+          "layout": {
+            "buffer": {
+              "type": "read-only-storage",
+              "hasDynamicOffset": false,
+              "minBindingSize": 4
+            }
+          }
+        },
+        {
+          "name": "particles",
+          "binding": 1,
+          "visibility": 6,
+          "layout": {
+            "buffer": {
+              "type": "storage",
+              "hasDynamicOffset": false,
+              "minBindingSize": 128
+            }
+          },
+          "struct": "Particle"
+        },
+        {
+          "name": "image",
+          "binding": 2,
+          "visibility": 6,
+          "layout": {
+            "storageTexture": {
+              "access": "write-only",
+              "format": "rgba8unorm",
+              "viewDimension": "2d"
+            }
+          }
+        },
+        {
+          "name": "heights",
+          "binding": 3,
+          "visibility": 6,
+          "layout": {
+            "storageTexture": {
+              "access": "read-write",
+              "format": "r32float",
+              "viewDimension": "2d"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "structs": {
+    "Light": {
+      "layout": "uniform",
+      "size": 48,
+      "align": 16,
+      "fields": [
+        [
+          "position",
+          "vec3<f32>",
+          0
+        ],
+        [
+          "radius",
+          "f32",
+          12
+        ],
+        [
+          "rotation",
+          {
+            "array": "vec2<f32>",
+            "count": 2,
+            "stride": 16
+          },
+          16
+        ]
+      ]
+    },
+    "Particle": {
+      "layout": "storage",
+      "size": 128,
+      "align": 16,
+      "fields": [
+        [
+          "m22",
+          "mat2x2<f32>",
+          0
+        ],
+        [
+          "m33",
+          "mat3x3<f32>",
+          16
+        ],
+        [
+          "m43",
+          "mat3x4<f32>",
+          64
+        ],
+        [
+          "velocity",
+          "vec3<f32>",
+          112
+        ],
+        [
+          "mass",
+          "f32",
+          124
+        ]
+      ]
+    },
+    "Uniforms": {
+      "layout": "uniform",
+      "size": 320,
+      "align": 16,
+      "fields": [
+        [
+          "m22",
+          {
+            "array": "vec2<f32>",
+            "count": 2,
+            "stride": 16
+          },
+          0
+        ],
+        [
+          "m33",
+          "mat3x3<f32>",
+          32
+        ],
+        [
+          "m43",
+          "mat3x4<f32>",
+          80
+        ],
+        [
+          "m44",
+          "mat4x4<f32>",
+          128
+        ],
+        [
+          "weights",
+          {
+            "array": "f32",
+            "count": 4,
+            "stride": 16
+          },
+          192
+        ],
+        [
+          "light",
+          {
+            "struct": "Light"
+          },
+          256
+        ],
+        [
+          "count",
+          "u32",
+          304
+        ]
+      ]
+    }
+  },
+  "blobs": []
+}

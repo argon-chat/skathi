@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { effectFindings, runCheck } from "../check";
+import { effectFindings, runCheck, shaderFindings } from "../check";
 import { ALL_CODES, REGISTRY, RETIRED } from "../check/codes";
 import { parseCheckConfig } from "../check/config";
 import { packageFindings } from "../check/package";
@@ -86,6 +86,13 @@ describe("the code registry", () => {
     } finally {
       if (saved === undefined) delete process.env.SK_REDSLANGC;
       else process.env.SK_REDSLANGC = saved;
+    }
+    const gpu = mkdtempSync(join(FIXTURES, "check-gpu-"));
+    try {
+      writeFileSync(join(gpu, "bad.slang"), 'import sk.gpu;\n[shader("compute")]\nvoid f() {}\n');
+      add(await shaderFindings(gpu));
+    } finally {
+      rmSync(gpu, { recursive: true, force: true });
     }
     const packaged = mkdtempSync(join(FIXTURES, "check-package-"));
     try {

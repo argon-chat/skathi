@@ -42,6 +42,7 @@ import {
   workerConstructorModule,
   type ScriptKind,
 } from "../vitecompat";
+import type { ShaderImports } from "../effects/gpu-shader";
 
 import type { NativeVitePluginOptions } from "./public";
 export type { NativeVitePluginOptions } from "./public";
@@ -201,6 +202,7 @@ function nativeModules(
   guard?: SigningSourceGuard,
   hostStd: HostStdModules = { edition: "desktop", served: [] },
   built?: ViteBuiltScript[],
+  shaders?: ShaderImports,
 ): Plugin {
   const installedVue = appVue(options.appRoot);
   const stubs = new Map<string, string>();
@@ -422,6 +424,15 @@ function nativeModules(
       return virtual;
     },
     async load(id) {
+      if (/\.slang$/i.test(id) && !id.startsWith("\0")) {
+        if (!shaders)
+          this.error({
+            id,
+            message:
+              "this Vite build cannot compile a window.gpu shader (.slang): build the app with sk dev or sk build, which compile .slang imports",
+          });
+        return shaders.load(id);
+      }
       if (/\.toml$/i.test(id) && !id.startsWith("\0")) {
         const text = await readFile(id, "utf8");
         const module = tomlModule(text);
@@ -537,6 +548,7 @@ export async function nativeVitePlugins(
   guard?: SigningSourceGuard,
   hostStd?: HostStdModules,
   scripts?: ViteBuiltScript[],
+  shaders?: ShaderImports,
 ): Promise<Plugin[]> {
   const plugins: Plugin[] = [];
   await collectPlugins(userPlugins, plugins);
@@ -558,7 +570,7 @@ export async function nativeVitePlugins(
   });
   return [
     ...(guard ? [signingSources(options.appRoot, guard)] : []),
-    nativeModules(options, guard, hostStd, scripts),
+    nativeModules(options, guard, hostStd, scripts, shaders),
     ...plugins,
     ...svelte,
     {

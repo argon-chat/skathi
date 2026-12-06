@@ -143,27 +143,8 @@ public struct SkDocAttribute
     public string text;
 };
 
-/// The parameter's default, written the way it would be written in CSS:
-/// `"1.5"`, `"0 0.5"`, `"#7fd4ff"`, `"#ffffff28"`.
-///
-/// A STRING rather than floats on purpose: Slang attribute structs have a
-/// fixed field list, so a numeric spelling would need one attribute per arity
-/// (`SkDefault`, `SkDefault2`, `SkDefault3`, `SkDefault4`). One string covers
-/// every arity AND lets a colour default be written as a hex literal.
-[__AttributeUsage(_AttributeTargets.Var)]
-public struct SkDefaultAttribute
-{
-    public string value;
-};
-
-/// Inclusive clamp for a scalar parameter. Out-of-range CSS values are
-/// clamped WITH an advisory, never dropped.
-[__AttributeUsage(_AttributeTargets.Var)]
-public struct SkRangeAttribute
-{
-    public float lo;
-    public float hi;
-};
+// [SkDefault], [SkRange] and [SkColor] are in sk.attributes, shared with window.gpu shaders.
+__exported import sk.attributes;
 
 /// The CSS argument is a `<length>` (`24px`), not a `<number>`. Lengths are
 /// authored in LOGICAL pixels and multiplied by the device scale factor before
@@ -171,13 +152,6 @@ public struct SkRangeAttribute
 /// units on every monitor.
 [__AttributeUsage(_AttributeTargets.Var)]
 public struct SkLengthAttribute
-{
-};
-
-/// The CSS argument is a `<color>`. Only legal on a `float4`; the four
-/// channels arrive as straight-alpha RGBA in 0..1.
-[__AttributeUsage(_AttributeTargets.Var)]
-public struct SkColorAttribute
 {
 };
 

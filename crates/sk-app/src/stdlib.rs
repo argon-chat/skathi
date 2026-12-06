@@ -13,6 +13,7 @@ mod diagnostics;
 mod encoding;
 mod ffi;
 mod fs;
+mod gpu;
 mod hid;
 mod image;
 pub(crate) mod memory;
@@ -117,6 +118,7 @@ pub(crate) fn install(rt: &JsRuntime) {
         encoding::install(g, std);
         ffi::install(g, std);
         fs::install(g, std);
+        gpu::install(g, std);
         hid::install(g, std);
         image::install(g, std);
         memory::install(g, std);

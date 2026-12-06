@@ -59,7 +59,7 @@ export function appDataDir(app: string): string {
 /** Everything this harness writes that is not a user-facing artifact. */
 export const WORK_DIR = CHECKOUT ? join(CHECKOUT, "packages/test/.sk-test") : join(REPO, ".sk-test");
 
-const SOURCE_EXT = /\.(vue|svelte|js|ts|mjs|css|json)$/;
+const SOURCE_EXT = /\.(vue|svelte|js|ts|mjs|css|json|slang)$/;
 
 /**
  * An app directory (its `sk.config.json` names the entry), an entry module, or in a Skathi checkout a

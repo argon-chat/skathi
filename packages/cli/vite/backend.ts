@@ -9,6 +9,7 @@ import { collectAssets } from "../cli/assets";
 import { nativeSvelteRenderer } from "../cli/config";
 import type { SigningSourceGuard } from "../cli/signing-files";
 import { pruneVendorPrefixes } from "../css-prefixes";
+import { SHADERS_DIR, shaderImports } from "../effects/gpu-shader";
 import { declaresDependency, packageDir, RUNTIME_SRC_DIR } from "../runtime-path";
 import {
   declaresUtilities,
@@ -136,12 +137,19 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
     : {};
   if (!user) throw new Error(`Could not load ${options.configFile}`);
   const scripts: ViteBuiltScript[] = [];
+  const shaderSets = new Map<string, { wgsl: string; json: string }>();
   const plugins = await nativeVitePlugins(
     { appRoot, aliases: options.aliases, nativeSvelte: nativeSvelteRenderer(options.skConfig.svelte) },
     user.plugins,
     options.signingGuard,
     options.hostStdModules,
     scripts,
+    shaderImports({
+      appRoot,
+      outDir: join(dirname(options.graphOut ?? outFile), SHADERS_DIR),
+      lenient: options.graphOut !== undefined,
+      built: (c, files) => shaderSets.set(c.key, files),
+    }),
   );
   const htmlPath = join(appRoot, "index.html");
   const page = existsSync(htmlPath) ? liftIndexHtml(htmlPath, appRoot, options.signingGuard?.checkSource) : undefined;
@@ -381,6 +389,10 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
     JSON.stringify([...packed].sort(([a], [b]) => a.localeCompare(b)).map(([key, path]) => ({ key, path }))) + "\n",
   );
   atomicWrite(join(outDir, "scripts.json"), JSON.stringify(scriptRecords(scripts), null, 2) + "\n");
+  const shaders = [...shaderSets]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([key, files]) => ({ key, ...files }));
+  atomicWrite(join(outDir, "shaders.json"), JSON.stringify(shaders, null, 2) + "\n");
   atomicWrite(join(outDir, "window.json"), options.windowJson + "\n");
   atomicWrite(outFile, code);
   options.finishAot?.(code, finalDefines);
