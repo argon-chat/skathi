@@ -534,6 +534,8 @@ interface SkAppWindow extends EventTarget {
   readonly effectiveBackdrop: string;
   theme: string;
   alwaysOnTop: boolean;
+  /** Asks for an HDR target on a display that can draw one, whatever the page shows. A visible half-float `<sk-surface>` asks by itself. */
+  hdrOutput: boolean;
   readonly scaleFactor: number;
   readonly chrome: SkWindowChrome;
 }

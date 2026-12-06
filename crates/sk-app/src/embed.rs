@@ -1276,6 +1276,19 @@ impl Handle {
         sk_tree::surface::watched_display(Some(id))
     }
 
+    /// Asks the main window to draw HDR on a display that can, whatever the page shows: for HDR
+    /// content the page does not paint, such as a native layer under it. `false` withdraws it,
+    /// and the window returns to 8-bit once no surface needs HDR either. [`Self::display`] says
+    /// what the window draws (`output_hdr`).
+    pub fn request_hdr_output(&self, on: bool) {
+        sk_tree::surface::request_hdr_output(None, on);
+    }
+
+    /// [`Self::request_hdr_output`] for an open window's Skathi ID.
+    pub fn request_hdr_output_for(&self, id: u64, on: bool) {
+        sk_tree::surface::request_hdr_output(Some(id), on);
+    }
+
     /// Delivers `data` to the `on(event)` handlers of `native:<module>` in the app's next frame.
     /// The event must be declared with [`Module::event`].
     pub fn emit_to<T: serde::Serialize + ?Sized>(

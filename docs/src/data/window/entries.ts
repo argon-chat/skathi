@@ -1096,6 +1096,35 @@ ${IMPORT}
     aliases: ["topmost", "pin"],
   },
   {
+    slug: "hdr-output",
+    name: "appWindow.hdrOutput",
+    kind: "property",
+    summary: "Reads or sets whether the main window asks for an HDR target.",
+    since: "0.11.0",
+    platforms: os(OK, OK, NO),
+    syntax: "appWindow.hdrOutput: boolean",
+    notes: [
+      "While it is `true` and the window's display is in HDR, the window draws into a half-float target, as it does while it shows a half-float `<sk-surface>`. Use it for HDR content the page does not paint itself, such as a native layer under the page.",
+      "It is a request. On an SDR display the window stays 8-bit, and it switches when the display's HDR mode is turned on. Setting `false` returns the window to 8-bit two seconds later, unless a surface still needs HDR.",
+      "The initial value is `window.hdrOutput` from `sk.config.json`. It is reactive. It reads back what was asked for, not what the window draws; `outputHdr` in `surfacedisplaychange` and `SurfaceDisplay::output_hdr` report that.",
+      "An HDR window takes about three times the memory of an 8-bit one for its target and its copy of the page.",
+    ],
+    examples: [
+      {
+        title: "Ask for HDR only while an HDR video plays",
+        lang: "ts",
+        code: `${IMPORT}
+
+function onVideoChange(video: { hdr: boolean } | null): void {
+  appWindow.hdrOutput = video?.hdr ?? false;
+}`,
+      },
+    ],
+    limitations: ["On Linux the window stays 8-bit."],
+    related: ["config-window-hdr-output"],
+    aliases: ["HDR", "EDR", "half float", "wide dynamic range"],
+  },
+  {
     slug: "scale-factor",
     name: "appWindow.scaleFactor",
     kind: "property",
@@ -2394,7 +2423,7 @@ const startup = section("Startup configuration", [
       "Sets the main window's run-time options from JS: title, backdrop, theme, always on top and the title bar overlay.",
     platforms: os(OK, PART, PART),
     syntax:
-      'import { defineWindow } from "@skathi-native/runtime";\n\ndefineWindow(options: { title?: string; backdrop?: string; theme?: string; alwaysOnTop?: boolean; visibleOnAllWorkspaces?: boolean; opacity?: number; titleBarHeight?: number; titleBarOverlay?: boolean | object }): void',
+      'import { defineWindow } from "@skathi-native/runtime";\n\ndefineWindow(options: { title?: string; backdrop?: string; theme?: string; alwaysOnTop?: boolean; hdrOutput?: boolean; visibleOnAllWorkspaces?: boolean; opacity?: number; titleBarHeight?: number; titleBarOverlay?: boolean | object }): void',
     params: [
       { name: "options.title", type: "string", description: "Sets `document.title`.", optional: true },
       { name: "options.backdrop", type: "string", description: "Sets `appWindow.backdrop`.", optional: true },
@@ -2405,6 +2434,7 @@ const startup = section("Startup configuration", [
         optional: true,
       },
       { name: "options.alwaysOnTop", type: "boolean", description: "Sets `appWindow.alwaysOnTop`.", optional: true },
+      { name: "options.hdrOutput", type: "boolean", description: "Sets `appWindow.hdrOutput`.", optional: true },
       {
         name: "options.titleBarHeight",
         type: "number",
@@ -2454,7 +2484,7 @@ createApp(App).mount("#app");`,
     summary: "The block of `sk.config.json` that describes the main window as it opens.",
     platforms: all(OK),
     syntax:
-      '{\n  "window": {\n    "title": string,\n    "width": number,\n    "height": number,\n    "minWidth": number,\n    "minHeight": number,\n    "x": number,\n    "y": number,\n    "center": boolean,\n    "monitor": "primary" | "cursor" | number,\n    "titleBarStyle": "hidden" | "default" | "hiddenInset",\n    "titleBarHeight": number,\n    "titleBarFallback": boolean,\n    "titleBarOverlay": boolean | { "height"?: number, "color"?: string, "symbolColor"?: string },\n    "backdrop": string,\n    "theme": "system" | "light" | "dark",\n    "resizable": boolean,\n    "minimizable": boolean,\n    "alwaysOnTop": boolean,\n    "visibleOnAllWorkspaces": boolean,\n    "opacity": number,\n    "focus": "raise",\n    "devtools": boolean\n  }\n}',
+      '{\n  "window": {\n    "title": string,\n    "width": number,\n    "height": number,\n    "minWidth": number,\n    "minHeight": number,\n    "x": number,\n    "y": number,\n    "center": boolean,\n    "monitor": "primary" | "cursor" | number,\n    "titleBarStyle": "hidden" | "default" | "hiddenInset",\n    "titleBarHeight": number,\n    "titleBarFallback": boolean,\n    "titleBarOverlay": boolean | { "height"?: number, "color"?: string, "symbolColor"?: string },\n    "backdrop": string,\n    "theme": "system" | "light" | "dark",\n    "resizable": boolean,\n    "minimizable": boolean,\n    "alwaysOnTop": boolean,\n    "hdrOutput": boolean,\n    "visibleOnAllWorkspaces": boolean,\n    "opacity": number,\n    "focus": "raise",\n    "devtools": boolean\n  }\n}',
     notes: [
       CREATION_ONLY,
       "The window opens centered on the primary display, unless `x`, `y` and `monitor` place it elsewhere. No key sets a maximized, fullscreen or hidden start.",
@@ -2500,6 +2530,30 @@ createApp(App).mount("#app");`,
       "Defaults to false. Isolated surface frames wake the window immediately after a pause. The display link paces continuous playback and UI animation. Display sync stays enabled.",
     ],
     related: ["sk-window-low-latency-surface"],
+  },
+  {
+    slug: "config-window-hdr-output",
+    name: "window.hdrOutput",
+    kind: "option",
+    summary: "Starts the main window asking for an HDR target.",
+    since: "0.11.0",
+    platforms: os(OK, OK, NO),
+    syntax: '{ "window": { "hdrOutput": boolean } }',
+    params: [
+      {
+        name: "hdrOutput",
+        type: "boolean",
+        description: "Whether the window draws HDR on a display in HDR mode, whatever the page shows.",
+        default: "`false`",
+        optional: true,
+      },
+    ],
+    notes: [
+      "Change it at run time with `appWindow.hdrOutput`. An embedder asks with `Handle::request_hdr_output`.",
+      "Leave it off unless the app shows HDR content outside `<sk-surface>`: a window with a half-float surface switches by itself, and an HDR window takes about three times the memory of an 8-bit one.",
+    ],
+    limitations: ["On Linux the window stays 8-bit."],
+    related: ["hdr-output"],
   },
   {
     slug: "config-window-title",

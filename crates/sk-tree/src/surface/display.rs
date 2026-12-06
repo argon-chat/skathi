@@ -35,6 +35,8 @@ struct Probe {
     reported: Reported,
     platform: platform::State,
     output: Output,
+    /// A request put this window in HDR, and no surface has taken that over since.
+    by_request: bool,
 }
 
 /// The window's HDR output: the SDR white it draws at while on, and the headroom it asks for.
@@ -199,6 +201,7 @@ pub(super) fn sample(window: &Window, key: WinKey) {
         ANY_CAPABLE.store(probes.values().any(Probe::capable), Ordering::Relaxed);
         reported
     });
+    MAIN.store(crate::windows::primary(), Ordering::Relaxed);
     let Some(watch) = WATCH.get() else {
         return;
     };
@@ -243,6 +246,76 @@ pub(super) fn any_capable() -> bool {
     ANY_CAPABLE.load(Ordering::Relaxed)
 }
 
+static ASKED: Mutex<Vec<Option<WinKey>>> = Mutex::new(Vec::new());
+static ASKED_ANY: AtomicBool = AtomicBool::new(false);
+/// The main window's key once a window was sampled, for threads that cannot ask [`crate::windows`].
+static MAIN: AtomicU64 = AtomicU64::new(crate::windows::UNBOUND);
+
+/// The main window is `None` however it was named, so one form withdraws what the other asked.
+fn asked_key(key: Option<WinKey>) -> Option<WinKey> {
+    key.filter(|k| *k != MAIN.load(Ordering::Relaxed))
+}
+
+/// Asks for HDR output in `key`'s window, or in the main one, whatever it shows; from any thread.
+pub(super) fn ask_output(key: Option<WinKey>, on: bool) {
+    let key = asked_key(key);
+    if let Ok(mut asked) = ASKED.lock() {
+        asked.retain(|k| asked_key(*k) != key);
+        if on {
+            asked.push(key);
+        }
+        ASKED_ANY.store(!asked.is_empty(), Ordering::Relaxed);
+    }
+    sk_runtime::frames::wake();
+}
+
+/// Whether [`ask_output`] holds for a window, or for the main one; from any thread.
+pub(super) fn output_requested(key: Option<WinKey>) -> bool {
+    let key = asked_key(key);
+    ASKED_ANY.load(Ordering::Relaxed)
+        && ASKED
+            .lock()
+            .is_ok_and(|asked| asked.iter().any(|k| asked_key(*k) == key))
+}
+
+/// Whether [`ask_output`] holds for `key`'s window.
+pub(super) fn output_asked(key: WinKey) -> bool {
+    output_requested(Some(key))
+}
+
+/// Whether a window other than `here` waits for a draw to follow its request: asked and still
+/// standard, or withdrawn and still HDR. A clean window draws nothing, so the pump's window says so.
+pub(super) fn output_pending_elsewhere(here: WinKey) -> bool {
+    if !ASKED_ANY.load(Ordering::Relaxed) && !BY_REQUEST.load(Ordering::Relaxed) {
+        return false;
+    }
+    PROBES.with(|p| {
+        p.borrow().iter().any(|(&key, probe)| {
+            let hdr = probe.output.sdr_white.is_some();
+            key != here
+                && if output_asked(key) {
+                    probe.capable() && !hdr
+                } else {
+                    probe.by_request && hdr
+                }
+        })
+    })
+}
+
+/// Some window is in HDR by request, so a withdrawal has something to undo.
+static BY_REQUEST: AtomicBool = AtomicBool::new(false);
+
+/// Whether `key`'s output still has to be updated with no surface in the app: asked for, or on
+/// its way back to standard.
+pub(super) fn follows_output(key: WinKey) -> bool {
+    output_asked(key)
+        || PROBES.with(|p| {
+            p.borrow()
+                .get(&key)
+                .is_some_and(|probe| probe.output.sdr_white.is_some())
+        })
+}
+
 /// Switches `window` to HDR output while it can and its content wants more than SDR white
 /// (`headroom` > 1.0), asking for that headroom, and back to standard [`HDR_LINGER`] after it no
 /// longer does. Returns whether it draws HDR.
@@ -274,8 +347,10 @@ pub(super) fn update_output(window: &Window, key: WinKey, headroom: f32) -> bool
             }
         }
         let hdr = probe.output.sdr_white.is_some();
+        probe.by_request = hdr && (output_asked(key) || (probe.by_request && headroom <= 1.0));
         probe.display.output_hdr = hdr;
         probe.reported.offer(probe.display, Instant::now());
+        BY_REQUEST.store(probes.values().any(|p| p.by_request), Ordering::Relaxed);
         hdr
     })
 }
@@ -297,6 +372,10 @@ pub(super) fn live(key: WinKey) -> SurfaceDisplay {
 
 pub(super) fn forget(key: WinKey) {
     PROBES.with(|p| p.borrow_mut().remove(&key));
+    if let Ok(mut asked) = ASKED.lock() {
+        asked.retain(|k| *k != Some(key));
+        ASKED_ANY.store(!asked.is_empty(), Ordering::Relaxed);
+    }
     if let Ok(mut told) = TOLD.lock() {
         told.as_mut().map(|told| told.remove(&key));
     }

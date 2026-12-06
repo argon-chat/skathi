@@ -402,6 +402,14 @@ host_fn!(fn always_on_top_set(g, args) {
     UNDEF
 });
 
+host_fn!(fn hdr_output_get(_g, _args) { enc_bool(read(|s| s.hdr_output)) });
+
+host_fn!(fn hdr_output_set(g, args) {
+    submit(Op::HdrOutput(unsafe { host::truthy(g, args.arg(0).0) }));
+    refresh();
+    UNDEF
+});
+
 host_fn!(fn scale_factor(_g, _args) { enc_f64(f64::from(read(|s| s.scale))) });
 
 host_fn!(fn chrome(g, _args) {
@@ -447,13 +455,14 @@ host_fn!(fn chrome(g, _args) {
 // --- defineWindow ----------------------------------------------------------------------------
 
 /// The keys applied at run time.
-const RUNTIME: [&str; 8] = [
+const RUNTIME: [&str; 9] = [
     "title",
     "backdrop",
     "theme",
     "visibleOnAllWorkspaces",
     "opacity",
     "alwaysOnTop",
+    "hdrOutput",
     "titleBarHeight",
     "titleBarOverlay",
 ];
@@ -493,7 +502,9 @@ unsafe fn apply_key(g: *mut c_void, app: u64, key: &str, v: u64) -> bool {
     unsafe {
         match key {
             "title" | "backdrop" | "theme" | "alwaysOnTop" => assign(g, app, key, v),
-            "visibleOnAllWorkspaces" if v == TRUE || v == FALSE => assign(g, app, key, v),
+            "visibleOnAllWorkspaces" | "hdrOutput" if v == TRUE || v == FALSE => {
+                assign(g, app, key, v)
+            }
             "opacity" if dec_f64(v).is_some() => assign(g, app, key, v),
             "titleBarHeight" => {
                 set_overlay(
@@ -603,6 +614,7 @@ pub(super) fn install(rt: &JsRuntime) {
         ("backdrop", backdrop_get, backdrop_set),
         ("theme", theme_get, theme_set),
         ("alwaysOnTop", always_on_top_get, always_on_top_set),
+        ("hdrOutput", hdr_output_get, hdr_output_set),
     ]
     .into_iter()
     .chain(controls::ACCESSORS)
