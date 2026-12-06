@@ -321,7 +321,10 @@ pub(crate) fn forget_window(key: WinKey) {
 /// visibility, and fires the element events. Returns `true` when the window must draw.
 pub(crate) fn tick(window: &mut Window, cx: &mut App) -> bool {
     if !super::any() {
-        return false;
+        let (following, switched) = follow_asked_output(window);
+        let elsewhere = display::output_pending_elsewhere(windows::key(window));
+        display::note_tick(following && window.is_visible() || elsewhere);
+        return switched || elsewhere;
     }
     #[cfg(target_os = "macos")]
     super::metal::watch_device();
@@ -407,7 +410,14 @@ pub(crate) fn tick(window: &mut Window, cx: &mut App) -> bool {
         }
     });
     live::note(shown);
-    display::note_tick(infos.values().any(|info| info.visible));
+    // A window asked to draw HDR, or on its way back, ticks like one with a visible surface.
+    let elsewhere = display::output_pending_elsewhere(here);
+    display::note_tick(
+        infos.values().any(|info| info.visible)
+            || display::follows_output(here) && here_shown
+            || elsewhere,
+    );
+    draw |= elsewhere;
     finish(touch, &mut draw);
     #[cfg(target_os = "macos")]
     update_pacing(window, here);
@@ -551,8 +561,25 @@ fn update_output(window: &Window, here: WinKey) -> bool {
     hdr
 }
 
-/// A surface that holds no frame asks for nothing: an idle window stays 8-bit.
+/// With no surface in the app, a window asked to draw HDR still follows its display. Returns
+/// whether its output is being followed, and whether it switched.
+fn follow_asked_output(window: &Window) -> (bool, bool) {
+    let here = windows::key(window);
+    if !display::follows_output(here) {
+        return (false, false);
+    }
+    let was = display::live(here).output_hdr;
+    (true, update_output(window, here) != was)
+}
+
+/// A surface that holds no frame asks for nothing: an idle window stays 8-bit unless it was asked
+/// to draw HDR, which asks for all its display can show.
 fn wanted_headroom(here: WinKey, reach: f32) -> f32 {
+    let asked = if display::output_asked(here) {
+        reach
+    } else {
+        1.0
+    };
     NODES.with(|m| {
         m.borrow()
             .iter()
@@ -564,13 +591,16 @@ fn wanted_headroom(here: WinKey, reach: f32) -> f32 {
                     && n.surface.lock_state().frame.is_some()
             })
             .map(|(&id, _)| crate::inherit::dynamic_range_limit(id).headroom(reach))
-            .fold(1.0, f32::max)
+            .fold(asked, f32::max)
     })
 }
 
 /// A pop-out's half of [`tick`], from its own draw: its nodes' tiles live in its atlas.
 pub(crate) fn window_tick(window: &mut Window) {
     if !super::any() {
+        if follow_asked_output(window).1 {
+            window.refresh();
+        }
         return;
     }
     let here = windows::key(window);
@@ -1060,6 +1090,46 @@ mod tests {
         surface.clear();
         assert_eq!(wanted_headroom(win, 4.0), 1.0, "cleared");
         note_build(id, win, "");
+    }
+
+    #[test]
+    fn a_window_asked_to_draw_hdr_wants_its_display_reach_without_a_surface() {
+        let (win, other) = (0x7ffb, 0x7ffa);
+        assert_eq!(wanted_headroom(win, 4.0), 1.0);
+        display::ask_output(Some(win), true);
+        assert_eq!(wanted_headroom(win, 4.0), 4.0);
+        assert_eq!(wanted_headroom(win, 1.0), 1.0, "an SDR display");
+        assert_eq!(wanted_headroom(other, 4.0), 1.0, "another window");
+        assert!(display::follows_output(win));
+        display::ask_output(Some(win), false);
+        assert_eq!(wanted_headroom(win, 4.0), 1.0, "withdrawn");
+        assert!(!display::follows_output(win));
+        display::ask_output(Some(win), true);
+        display::forget(win);
+        assert_eq!(wanted_headroom(win, 4.0), 1.0, "closed");
+    }
+
+    #[test]
+    fn an_asked_window_that_is_not_drawing_keeps_the_pump_ticking_until_it_switched() {
+        let (main, popout) = (0x7ff9, 0x7ff8);
+        let now = std::time::Instant::now();
+        display::sample_edr(popout, 1.0, now);
+        assert!(!display::output_pending_elsewhere(main));
+        display::ask_output(Some(popout), true);
+        assert!(
+            display::output_pending_elsewhere(main),
+            "asked, still standard"
+        );
+        assert!(
+            !display::output_pending_elsewhere(popout),
+            "its own tick follows it"
+        );
+        display::ask_output(Some(popout), false);
+        assert!(
+            !display::output_pending_elsewhere(main),
+            "withdrawn before it switched"
+        );
+        display::forget(popout);
     }
 
     #[test]

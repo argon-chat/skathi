@@ -165,6 +165,7 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
   "window.minimizable": { default: "`true`", example: false },
   "window.maximizable": { default: "`true`", example: false },
   "window.alwaysOnTop": { example: true },
+  "window.hdrOutput": { example: true },
   "window.focus": { example: "raise" },
   "window.devtools": { default: "the top-level `devtools`, else `true`", example: false },
   "window.httpCache": { default: "the top-level `httpCache`", example: { maxMB: 64 } },

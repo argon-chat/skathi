@@ -179,6 +179,16 @@ A switch recreates the swap chain or reconfigures the layer, once each way; on m
 
 On an SDR display, with HDR off, on Linux, and while no element needs it, a window draws exactly as before. The wgpu renderer can switch where its surface offers extended linear sRGB, but Linux windows stay SDR.
 
+### Asking for HDR without a surface
+
+A window can be asked to draw HDR whatever the page shows, for HDR content that is not a surface: a native layer under the page, for one. The request counts as a visible half-float element under `no-limit`: the window switches on a display in HDR, stays 8-bit on any other, and goes back two seconds after the request is withdrawn and no element needs HDR.
+
+```rust
+ui.request_hdr_output(true); // the main window; `request_hdr_output_for(id, true)` for another
+```
+
+The page asks with [`appWindow.hdrOutput`](/window-api/hdr-output/), and [`window.hdrOutput`](/window-api/config-window-hdr-output/) in `sk.config.json` starts the main window that way. All three set the same request for the main window, so the last one wins. The window then pays the [cost of an HDR window](#hdr-windows) for as long as it is asked, so withdraw it when the HDR content goes.
+
 ### Whether a window draws HDR
 
 [`output_headroom`](#the-display) and the `(dynamic-range: high)` media query say whether a window can show HDR; [`output_hdr`](#the-display) says whether it does now. A switch either way fires `SurfaceEvent::DisplayChanged` and `surfacedisplaychange` (`outputHdr`), and `SK_LOG=info` logs it. A player that sets `dynamic-range-limit: standard` on SDR content to keep the window out of HDR sees `output_hdr` turn false two seconds later.

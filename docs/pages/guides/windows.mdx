@@ -104,7 +104,7 @@ createApp(App).mount();
 
 A Svelte app calls `defineWindow` the same way, and `mount(App)` instead of `createApp(App).mount()`.
 
-`defineWindow` accepts `title`, `backdrop`, `theme`, `alwaysOnTop`, `visibleOnAllWorkspaces`, `opacity`, `titleBarHeight` and `titleBarOverlay`. Set creation-time options such as `width` and `resizable` in `sk.config.json`. Passing one to `defineWindow` prints an advisory. An unknown key prints the list of accepted keys.
+`defineWindow` accepts `title`, `backdrop`, `theme`, `alwaysOnTop`, `hdrOutput`, `visibleOnAllWorkspaces`, `opacity`, `titleBarHeight` and `titleBarOverlay`. Set creation-time options such as `width` and `resizable` in `sk.config.json`. Passing one to `defineWindow` prints an advisory. An unknown key prints the list of accepted keys.
 
 ### Runtime calls
 
@@ -122,6 +122,7 @@ Everything else is a property or method of `appWindow`, plus the web globals. Ch
 | Title bar height and host buttons   | `titleBarHeight`, `titleBarOverlay`       | yes            | [`setTitleBarOverlay()`](/window-api/set-title-bar-overlay/) |
 | Backdrop                            | `backdrop`                                | yes            | [`appWindow.backdrop`](/window-api/backdrop/)                |
 | Always on top                       | `alwaysOnTop`                             | yes            | [`appWindow.alwaysOnTop`](/window-api/always-on-top/)        |
+| HDR target without a surface        | `hdrOutput`                               | yes            | [`appWindow.hdrOutput`](/window-api/hdr-output/)             |
 | `window.focus()` raises             | `focus: "raise"`                          | no             | no                                                           |
 | Theme                               | `theme`                                   | yes            | [`appWindow.theme`](/window-api/theme/)                      |
 | Start position and monitor          | `x`, `y`, `center`, `monitor`             | no             | [`setBounds()`](/window-api/set-bounds/)                     |
