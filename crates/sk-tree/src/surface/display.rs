@@ -18,6 +18,9 @@ const IDLE: Duration = Duration::from_millis(250);
 /// How long a window stays in HDR after nothing it shows needs it, so content that comes and goes
 /// does not switch the swap chain back and forth.
 const HDR_LINGER: Duration = Duration::from_secs(2);
+/// How long another window's tick keeps drawing for a window that has not followed a request. A
+/// window that cannot draw (minimized, say) never follows; it does at its own next frame.
+const AWAITED: Duration = Duration::from_secs(3);
 
 /// While a level keeps moving, as macOS's headroom does for a second or two after a window enters
 /// or leaves EDR, it is reported at most this often.
@@ -37,6 +40,9 @@ struct Probe {
     output: Output,
     /// A request put this window in HDR, and no surface has taken that over since.
     by_request: bool,
+    /// Since when another window's tick has been waiting for this one to follow a request, and
+    /// which round of requests ([`ASK_ROUND`]) that wait belongs to.
+    awaited: Option<(u64, Instant)>,
 }
 
 /// The window's HDR output: the SDR white it draws at while on, and the headroom it asks for.
@@ -169,6 +175,8 @@ struct Watch {
 }
 
 static WATCH: OnceLock<Watch> = OnceLock::new();
+/// Counts requests: a new one gives every waiting window its time again.
+static ASK_ROUND: AtomicU64 = AtomicU64::new(0);
 static TOLD: Mutex<Option<HashMap<WinKey, SurfaceDisplay>>> = Mutex::new(None);
 static TOLD_PRIMARY: AtomicU64 = AtomicU64::new(0);
 static SHOWN: AtomicU64 = AtomicU64::new(0);
@@ -195,6 +203,18 @@ fn tell(key: WinKey, on: SurfaceDisplay) -> bool {
         told.insert(key, on);
     }
     news
+}
+
+/// Tells [`watch`] what is reported of `key` now. A window's output switches after its display was
+/// read for the frame, and a window that then stops drawing is not read again.
+pub(super) fn tell_now(key: WinKey) {
+    let Some(watch) = WATCH.get() else {
+        return;
+    };
+    let reported = of(key);
+    if tell(key, reported) {
+        (watch.changed)(key, reported);
+    }
 }
 
 /// Reads `window`'s display.
@@ -297,6 +317,7 @@ pub(super) fn ask_output(key: Option<WinKey>, on: bool) {
         }
         ASKED_ANY.store(!asked.is_empty(), Ordering::Relaxed);
     }
+    ASK_ROUND.fetch_add(1, Ordering::Relaxed);
     sk_runtime::frames::wake();
 }
 
@@ -314,22 +335,65 @@ pub(super) fn output_asked(key: WinKey) -> bool {
     output_requested(Some(key))
 }
 
+/// `key` drew a frame. A window another one stopped waiting for could not draw then (minimized,
+/// say) and can now: it is waited for again, so a switch its frame only began is finished, as
+/// the way back is, [`HDR_LINGER`] after the frame that starts it.
+pub(super) fn drew(key: WinKey, now: Instant) {
+    let again = PROBES.with(|p| {
+        let mut probes = p.borrow_mut();
+        let Some(probe) = probes.get_mut(&key) else {
+            return false;
+        };
+        let given_up = probe
+            .awaited
+            .is_some_and(|(_, since)| now.duration_since(since) >= AWAITED);
+        if given_up {
+            probe.awaited = None;
+        }
+        given_up
+    });
+    if again {
+        sk_runtime::frames::wake();
+    }
+}
+
 /// Whether a window other than `here` waits for a draw to follow its request: asked and still
 /// standard, or withdrawn and still HDR. A clean window draws nothing, so the pump's window says so.
-pub(super) fn output_pending_elsewhere(here: WinKey) -> bool {
+pub(super) fn output_pending_elsewhere(here: WinKey, now: Instant) -> bool {
     if !ASKED_ANY.load(Ordering::Relaxed) && !BY_REQUEST.load(Ordering::Relaxed) {
         return false;
     }
+    let round = ASK_ROUND.load(Ordering::Relaxed);
     PROBES.with(|p| {
-        p.borrow().iter().any(|(&key, probe)| {
+        let mut pending = false;
+        for (&key, probe) in p.borrow_mut().iter_mut() {
             let hdr = probe.output.sdr_white.is_some();
-            key != here
-                && if output_asked(key) {
-                    probe.capable() && !hdr
-                } else {
-                    probe.by_request && hdr
-                }
-        })
+            let waits = if output_asked(key) {
+                probe.capable() && !hdr
+            } else {
+                probe.by_request && hdr
+            };
+            if !waits {
+                probe.awaited = None;
+                continue;
+            }
+            if key == here {
+                continue;
+            }
+            let since = match probe.awaited {
+                Some((r, since)) if r == round => since,
+                _ => now,
+            };
+            probe.awaited = Some((round, since));
+            // The way back ends [`HDR_LINGER`] after the frame that began it, whenever in the
+            // wait that frame came: the wait reaches to there.
+            let since = probe
+                .output
+                .unwanted_since
+                .map_or(since, |began| since.max(began));
+            pending |= now.duration_since(since) < AWAITED;
+        }
+        pending
     })
 }
 
@@ -1003,6 +1067,36 @@ mod tests {
         for key in 1..=3 {
             forget(key);
         }
+    }
+
+    /// A withdrawn window's first frame may come late in the wait; the way back it begins takes
+    /// [`HDR_LINGER`] from there.
+    #[test]
+    fn the_wait_for_a_window_on_its_way_back_reaches_the_end_of_its_linger() {
+        let (main, popout) = (0x7fe1, 0x7fe2);
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let began = |since| {
+            PROBES.with(|p| {
+                let mut probes = p.borrow_mut();
+                let probe = probes.entry(popout).or_default();
+                probe.display = macos_display(1.0, 16.0, 60, 0.0, 0.0);
+                probe.output.sdr_white = Some(1.0);
+                probe.output.unwanted_since = since;
+                probe.by_request = true;
+            });
+            BY_REQUEST.store(true, Ordering::Relaxed);
+        };
+        began(None);
+        assert!(output_pending_elsewhere(main, at(0)));
+        began(Some(at(2500)));
+        assert!(
+            output_pending_elsewhere(main, at(4600)),
+            "the linger a frame at 2.5 s began ends at 4.5 s"
+        );
+        assert!(!output_pending_elsewhere(main, at(5600)));
+        forget(popout);
+        BY_REQUEST.store(false, Ordering::Relaxed);
     }
 
     /// macOS lets the headroom fall back to 1.0 some 15 s after nothing on the screen shows EDR.
