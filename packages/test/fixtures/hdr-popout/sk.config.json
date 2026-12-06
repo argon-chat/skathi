@@ -1,0 +1,11 @@
+{
+  "$comment": "A pop-out that draws once and then idles, in an app with no <sk-surface>: what an embedder's request_hdr_output_for(id) has to reach (crates/sk-app/examples/surface.rs).",
+
+  "name": "sk-test-hdr-popout",
+
+  "window": {
+    "title": "Skathi — HDR pop-out (fixture)",
+    "width": 480,
+    "height": 360
+  }
+}

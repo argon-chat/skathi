@@ -187,6 +187,18 @@ fn tell(key: WinKey, on: SurfaceDisplay) -> bool {
     news
 }
 
+/// Tells [`watch`] what is reported of `key` now. A window's output switches after its display was
+/// read for the frame, and a window that then stops drawing is not read again.
+pub(super) fn tell_now(key: WinKey) {
+    let Some(watch) = WATCH.get() else {
+        return;
+    };
+    let reported = of(key);
+    if tell(key, reported) {
+        (watch.changed)(key, reported);
+    }
+}
+
 /// Reads `window`'s display.
 pub(super) fn sample(window: &Window, key: WinKey) {
     if !platform::SAMPLED {

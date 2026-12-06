@@ -548,7 +548,12 @@ fn note_headroom(id: u32, node: &mut Node, headroom: f32, touch: &mut Vec<u32>) 
 /// asking for the most headroom such a surface's `dynamic-range-limit` allows on its display.
 fn update_output(window: &Window, here: WinKey) -> bool {
     let headroom = wanted_headroom(here, display::reach(here));
-    display::update_output(window, here, headroom)
+    let was = display::live(here).output_hdr;
+    let hdr = display::update_output(window, here, headroom);
+    if hdr != was {
+        display::tell_now(here);
+    }
+    hdr
 }
 
 /// With no surface in the app, a window asked to draw HDR still follows its display. Returns

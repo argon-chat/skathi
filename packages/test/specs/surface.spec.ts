@@ -1089,6 +1089,54 @@ test.skipIf(!WINDOWS && !MACOS)(
   T,
 );
 
+test.skipIf(!WINDOWS && !MACOS)(
+  "an embedder's request reaches a pop-out that has stopped drawing, and so does taking it back",
+  async () => {
+    const idle = await launch({
+      app: "packages/test/fixtures/hdr-popout/src/main.ts",
+      exe: EXE,
+      window: [480, 360],
+      label: "surface-hdr-request-popout",
+      env: { SK_LOG: "info" },
+    });
+    type Shown = { known: boolean; hdr: boolean; potentialHeadroom: number; outputHdr: boolean } | null;
+    try {
+      const id = (await until(
+        () => idle.eval("popoutId()") as Promise<number>,
+        (n) => n > 0,
+      )) as number;
+      expect(id).toBeGreaterThan(0);
+      const main = ((await idle.send("windows")) as { windows: { id: number; kind: string }[] }).windows.find(
+        (w) => w.kind !== "popout",
+      )!.id;
+      const display = (of: number) => callOn(idle, "displayFor", of) as Promise<Shown>;
+      const wanted = (d: Shown) => !!d && d.hdr && d.potentialHeadroom > 1;
+      const known = await until(
+        () => display(id),
+        (d) => !!d?.known,
+      );
+      expect(known?.known).toBe(true);
+      expect(known?.outputHdr).toBe(false);
+      // Both windows have drawn their one frame; nothing in the app moves from here on.
+      await Bun.sleep(1_500);
+      await callOn(idle, "hdrOutputFor", id, true);
+      // Read once, after the wait: asking in a loop would be the activity that draws the window.
+      await Bun.sleep(3_000);
+      const on = await display(id);
+      expect(on?.outputHdr).toBe(wanted(on));
+      // The request named one window: the main one stays as it was.
+      expect((await display(main))?.outputHdr).toBe(false);
+      await Bun.sleep(1_500);
+      await callOn(idle, "hdrOutputFor", id, false);
+      await Bun.sleep(6_000);
+      expect((await display(id))?.outputHdr).toBe(false);
+    } finally {
+      await idle.close();
+    }
+  },
+  T,
+);
+
 test(
   "a native layer hears where its sk-layer element is, in the frame that paints it",
   async () => {
