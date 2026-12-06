@@ -58,6 +58,7 @@ pub struct Diagnostic {
 }
 
 const COMPAT: &str = "SK4006";
+const ABOVE_WHITE: &str = "SK4009";
 const SINCE: &str = "SK4007";
 const VERSION_HELP: &str = "Use a Skathi 0.6 or later host for this rendering behavior.";
 pub const DROP_SHADOW: &str =
@@ -319,6 +320,33 @@ fn selectors(
     targets
 }
 
+/// A colour brighter than SDR white that the renderer clips: written in a form that clips, past the
+/// cap, or painted into inline SVG, which is rasterised in 8 bits.
+fn above_white(name: &str, value: &str, at: (usize, usize), out: &mut Vec<Diagnostic>) {
+    use mapper::AboveWhite;
+    let svg_paint = matches!(
+        name,
+        "fill" | "stroke" | "stop-color" | "flood-color" | "lighting-color"
+    );
+    let (message, help) = match mapper::above_white(value) {
+        None => return,
+        Some(AboveWhite::Clipped) => (
+            format!("`{value}` is clipped at SDR white"),
+            "Only a colour that computes to `color(srgb …)` or `color(srgb-linear …)` keeps light above SDR white: write it as `color(srgb-linear r g b)`, in multiples of SDR white, or mix it `in srgb-linear`.".to_string(),
+        ),
+        Some(AboveWhite::Capped) => (
+            format!("`{value}` is brighter than the brightest colour the renderer keeps"),
+            format!("Colours stop at `color(srgb-linear {0} {0} {0})`, {0} times SDR white.", mapper::HDR_LIGHT_MAX),
+        ),
+        Some(AboveWhite::Kept) if svg_paint => (
+            format!("`{name}: {value}` is clipped at SDR white on inline SVG"),
+            "Inline SVG is rasterised in 8 bits unless every shape in it is painted with `currentColor`. Paint the shapes with `currentColor` and set `color` on the SVG to the bright colour.".to_string(),
+        ),
+        Some(AboveWhite::Kept) => return,
+    };
+    emit(out, at, ABOVE_WHITE, message, help);
+}
+
 fn declaration(
     name: &str,
     raw: &str,
@@ -426,6 +454,7 @@ fn declaration(
         );
         return;
     }
+    above_white(base, value, at, out);
     let style = context.refinement.as_deref();
     let feature = match base {
         "mix-blend-mode" if lower == "plus-lighter" && !targets.snapshots => {
@@ -565,6 +594,82 @@ mod tests {
         });
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].code, "SK4004");
+    }
+
+    #[test]
+    fn colours_above_white_that_clip_are_reported() {
+        let codes = |name: &str, value: &str| {
+            inspect(&Block {
+                nodes: vec![decl(name, value, 0)],
+                tag: None,
+                tailwind: false,
+            })
+            .into_iter()
+            .filter(|d| d.code == ABOVE_WHITE)
+            .count()
+        };
+        assert_eq!(codes("color", "color(srgb-linear 2 2 2)"), 0);
+        assert_eq!(codes("color", "color(srgb 1.2 1 1)"), 0);
+        assert_eq!(
+            codes("color", "color(display-p3 1 0 0)"),
+            0,
+            "only out of gamut"
+        );
+        assert_eq!(codes("color", "color(display-p3 2 2 2)"), 1);
+        assert_eq!(codes("color", "color(xyz-d65 0.95 1.5 1.1)"), 1);
+        assert_eq!(codes("color", "color(srgb-linear 20 20 20)"), 1);
+        assert_eq!(codes("box-shadow", "0 0 4px color(rec2020 3 3 3)"), 1);
+        assert_eq!(
+            codes(
+                "background",
+                "linear-gradient(white, color(srgb-linear 4 4 4))"
+            ),
+            0
+        );
+        assert_eq!(codes("fill", "color(srgb-linear 2 2 2)"), 1);
+        assert_eq!(codes("fill", "currentColor"), 0);
+        assert_eq!(
+            codes("color", "light-dark(white, color(srgb-linear 2 2 2))"),
+            0
+        );
+        // Strings and `url()` are not colours.
+        assert_eq!(
+            codes("background-image", "url(\"color(display-p3 2 2 2).png\")"),
+            0
+        );
+        assert_eq!(
+            codes("background-image", "url(color(display-p3 2 2 2).png)"),
+            0
+        );
+        assert_eq!(codes("content", "\"color(display-p3 2 2 2)\""), 0);
+        // A mix or a relative colour is judged by what it computes to.
+        assert_eq!(
+            codes(
+                "color",
+                "color-mix(in srgb-linear, color(srgb-linear 4 4 4), black)"
+            ),
+            0
+        );
+        assert_eq!(
+            codes("color", "color-mix(in srgb, color(srgb 2 2 2), black)"),
+            1
+        );
+        assert_eq!(
+            codes("color", "color-mix(in oklab, color(srgb 2 2 2), black)"),
+            1
+        );
+        assert_eq!(
+            codes("color", "rgb(from color(srgb-linear 4 4 4) r g b)"),
+            1
+        );
+        assert_eq!(codes("color", "color-mix(in srgb, white, black)"), 0);
+        assert_eq!(
+            codes(
+                "color",
+                "color(from color(srgb-linear 4 4 4) srgb-linear r g b)"
+            ),
+            0
+        );
     }
 
     #[test]

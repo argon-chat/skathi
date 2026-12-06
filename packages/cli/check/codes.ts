@@ -369,6 +369,15 @@ const CODES: CodeInfo[] = [
     fix: "Write `font-smoothing` with the same value. Keep the prefixed line beside it only if the same stylesheet also targets browsers.",
   },
   {
+    code: "SK4009",
+    severity: "warning",
+    title: "color above SDR white that is clipped",
+    explanation:
+      "On a window that draws HDR, a color that computes to `color(srgb …)` or `color(srgb-linear …)` keeps light above SDR white, up to 16 times it and up to the element's `dynamic-range-limit`; a `color-mix()` in `srgb-linear` does too. Every other form of a color, including `color()` in another space, a mix in another space and a relative color in another form, is clipped at SDR white. So is inline SVG, which is rasterized in 8 bits unless every shape in it is painted with `currentColor`.",
+    example: ".glow { color: color(display-p3 2 2 2); }",
+    fix: "Write the color as `color(srgb-linear r g b)` in multiples of SDR white, at most 16, and mix it `in srgb-linear`. On inline SVG, paint the shapes with `currentColor` and set `color` on the SVG instead.",
+  },
+  {
     code: "SK5001",
     severity: "error",
     title: "Vue Vapor mode",

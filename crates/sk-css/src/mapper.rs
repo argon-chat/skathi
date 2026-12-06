@@ -2046,6 +2046,156 @@ pub(crate) fn srgb(c: &CssColor) -> Option<[f32; 4]> {
 /// further by the element's `dynamic-range-limit` and the display.
 pub const HDR_LIGHT_MAX: f32 = 16.0;
 
+/// What becomes of a colour in a declaration that asks for more light than SDR white.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AboveWhite {
+    /// `color(srgb …)` or `color(srgb-linear …)`: painted up to the element's limit.
+    Kept,
+    /// Beyond [`HDR_LIGHT_MAX`].
+    Capped,
+    /// Another `color()` space, clipped at white.
+    Clipped,
+}
+
+/// What becomes of the colours in `value` that ask for more light than SDR white, the worst of
+/// them: each outermost colour function (`color()`, `color-mix()`, a relative colour, …) is judged
+/// by what it computes to. Quoted strings and `url()` are skipped.
+pub(crate) fn above_white(value: &str) -> Option<AboveWhite> {
+    let lower = value.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut worst = None;
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            quote @ (b'"' | b'\'') => {
+                at += 1;
+                while at < bytes.len() && bytes[at] != quote {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+                at += 1;
+                continue;
+            }
+            c if c.is_ascii_alphabetic() && (at == 0 || !is_ident(bytes[at - 1])) => {}
+            _ => {
+                at += 1;
+                continue;
+            }
+        }
+        let name_end = at + bytes[at..].iter().take_while(|&&c| is_ident(c)).count();
+        if bytes.get(name_end) != Some(&b'(') {
+            at = name_end;
+            continue;
+        }
+        let Some(end) = closing_paren(bytes, name_end) else {
+            break;
+        };
+        let name = &lower[at..name_end];
+        if COLOUR_FUNCTIONS.contains(&name) {
+            let found = judge_colour(&value[at..end], &lower[at..end]);
+            if rank(found) > rank(worst) {
+                worst = found;
+            }
+            at = end;
+        } else if name == "url" {
+            at = end;
+        } else {
+            at = name_end + 1;
+        }
+    }
+    worst
+}
+
+const COLOUR_FUNCTIONS: [&str; 12] = [
+    "color",
+    "color-mix",
+    "rgb",
+    "rgba",
+    "hsl",
+    "hsla",
+    "hwb",
+    "lab",
+    "lch",
+    "oklab",
+    "oklch",
+    "light-dark",
+];
+
+fn is_ident(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'-' || c == b'_'
+}
+
+/// The index just past the `)` that closes the `(` at `open`, skipping quoted strings.
+fn closing_paren(bytes: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = open;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            quote @ (b'"' | b'\'') => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != quote {
+                    i += 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn rank(a: Option<AboveWhite>) -> u8 {
+    match a {
+        None => 0,
+        Some(AboveWhite::Kept) => 1,
+        Some(AboveWhite::Capped) => 2,
+        Some(AboveWhite::Clipped) => 3,
+    }
+}
+
+/// One outermost colour function: kept when it computes to `color(srgb …)` or
+/// `color(srgb-linear …)` above white, clipped when it or a colour inside it asks for more than
+/// white and it computes to anything else.
+fn judge_colour(text: &str, lower: &str) -> Option<AboveWhite> {
+    use lightningcss::traits::Parse;
+    use lightningcss::values::color::PredefinedColor as P;
+    if lower.starts_with("light-dark(") {
+        let inner = &text["light-dark(".len()..text.len() - 1];
+        return above_white(inner);
+    }
+    let brightest = |r: f32, g: f32, b: f32| r.max(g).max(b);
+    let computed = CssColor::parse_string(text).ok();
+    if let Some(CssColor::Predefined(color)) = &computed {
+        match **color {
+            P::SRGB(c) if brightest(c.r, c.g, c.b) > gpui::vn_srgb_encode(HDR_LIGHT_MAX) => {
+                return Some(AboveWhite::Capped);
+            }
+            P::SRGBLinear(c) if brightest(c.r, c.g, c.b) > HDR_LIGHT_MAX => {
+                return Some(AboveWhite::Capped);
+            }
+            P::SRGB(c) if brightest(c.r, c.g, c.b) > 1.0 => return Some(AboveWhite::Kept),
+            P::SRGBLinear(c) if brightest(c.r, c.g, c.b) > 1.0 => return Some(AboveWhite::Kept),
+            P::DisplayP3(c) if brightest(c.r, c.g, c.b) > 1.0 => return Some(AboveWhite::Clipped),
+            P::A98(c) if brightest(c.r, c.g, c.b) > 1.0 => return Some(AboveWhite::Clipped),
+            P::ProPhoto(c) if brightest(c.r, c.g, c.b) > 1.0 => return Some(AboveWhite::Clipped),
+            P::Rec2020(c) if brightest(c.r, c.g, c.b) > 1.0 => return Some(AboveWhite::Clipped),
+            P::XYZd50(c) if c.y > 1.0 => return Some(AboveWhite::Clipped),
+            P::XYZd65(c) if c.y > 1.0 => return Some(AboveWhite::Clipped),
+            _ => {}
+        }
+    }
+    // A colour inside that asks for more than white, which the outer function does not keep.
+    let open = lower.find('(')?;
+    let inner = &text[open + 1..text.len() - 1];
+    above_white(inner).map(|_| AboveWhite::Clipped)
+}
+
 /// The name `color-scheme` is carried under among the inherited custom properties.
 pub const COLOR_SCHEME: &str = "color-scheme";
 pub(crate) const IMAGE_RENDERING: &str = "image-rendering";
