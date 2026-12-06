@@ -1141,7 +1141,6 @@ struct Live {
     /// App-wide; pop-outs follow.
     theme: Theme,
     always_on_top: bool,
-    hdr_output: bool,
     title_bar_height: f32,
     overlay: Option<Overlay>,
     /// `false` once the app paints its own `window-drag: move` region.
@@ -1155,7 +1154,6 @@ impl Default for Live {
             backdrop: Backdrop::Mica,
             theme: Theme::System,
             always_on_top: false,
-            hdr_output: false,
             title_bar_height: 32.0,
             overlay: None,
             fallback_titlebar: true,
@@ -1172,7 +1170,6 @@ pub fn init(cfg: &Config, window: &mut Window, cx: &mut gpui::App) {
             backdrop: cfg.backdrop,
             theme: cfg.theme,
             always_on_top: cfg.always_on_top,
-            hdr_output: cfg.hdr_output,
             title_bar_height: cfg.title_bar_height,
             // OS chrome draws the real buttons; on macOS the traffic lights are always the window's.
             overlay: (cfg.title_bar_style == TitleBarStyle::Hidden && !cfg!(target_os = "macos"))
@@ -1601,7 +1598,8 @@ pub fn snapshot(window: &Window, cx: &gpui::App) -> Snapshot {
         ),
         theme: live.theme,
         always_on_top: live.always_on_top,
-        hdr_output: live.hdr_output,
+        // The request itself, so an embedder's call reads back as the page's does.
+        hdr_output: sk_tree::surface::hdr_output_requested(None),
         opacity: controls::window_alpha(),
         traffic_light: window
             .vn_traffic_light_position()
@@ -2375,10 +2373,7 @@ fn apply(op: Op, window: &mut Window, cx: &mut gpui::App) {
             win::set_always_on_top(on);
             LIVE.with(|l| l.borrow_mut().always_on_top = on);
         }
-        Op::HdrOutput(on) => {
-            sk_tree::surface::request_hdr_output(None, on);
-            LIVE.with(|l| l.borrow_mut().hdr_output = on);
-        }
+        Op::HdrOutput(on) => sk_tree::surface::request_hdr_output(None, on),
         // Kept while fullscreen suspends it: leaving draws the last backdrop asked for.
         Op::SetBackdrop(b) => {
             LIVE.with(|l| l.borrow_mut().backdrop = b);

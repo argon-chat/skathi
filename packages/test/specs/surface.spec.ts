@@ -1042,6 +1042,7 @@ test.skipIf(!WINDOWS && !MACOS)(
       const display = () => (callOn(asked, "stats", "contain") as Promise<Stats>).then((s) => s.display);
       const wanted = (d: Stats["display"]) => d.hdr && d.potentialHeadroom > 1;
       const known = await until(display, (d) => d.known);
+      expect(known.known).toBe(true);
       expect(known.outputHdr).toBe(false);
       expect(await asked.eval("__SK_WINDOW__.appWindow.hdrOutput")).toBe(false);
       await asked.eval("__SK_WINDOW__.appWindow.hdrOutput = true; 0");
@@ -1052,6 +1053,37 @@ test.skipIf(!WINDOWS && !MACOS)(
       expect((await until(display, (d) => !d.outputHdr, 8_000)).outputHdr).toBe(false);
     } finally {
       await asked.close();
+    }
+  },
+  T,
+);
+
+test.skipIf(!WINDOWS && !MACOS)(
+  "appWindow.hdrOutput switches a window in an app that never made a surface",
+  async () => {
+    // No host call here names a surface: making one would take the ordinary surface path.
+    const bare = await launch({
+      app: "packages/test/fixtures/clip/src/main.ts",
+      exe: EXE,
+      window: [480, 360],
+      label: "surface-hdr-request-bare",
+      env: { SK_LOG: "info" },
+    });
+    try {
+      const switches = async () =>
+        (await bare.logs(0)).entries.map((e) => /switched to (HDR|standard) output/.exec(e.text)?.[1]).filter(Boolean);
+      const can = (await until(
+        () => bare.eval("matchMedia('(dynamic-range: high)').matches") as Promise<boolean>,
+        (m) => m,
+        2_000,
+      )) as boolean;
+      await bare.eval("__SK_WINDOW__.appWindow.hdrOutput = true; 0");
+      const on = await until(switches, (s) => s.length > 0, can ? 5_000 : 1_500);
+      expect(on).toEqual(can ? ["HDR"] : []);
+      await bare.eval("__SK_WINDOW__.appWindow.hdrOutput = false; 0");
+      expect(await until(switches, (s) => s.length > 1, can ? 8_000 : 500)).toEqual(can ? ["HDR", "standard"] : []);
+    } finally {
+      await bare.close();
     }
   },
   T,

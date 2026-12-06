@@ -322,8 +322,9 @@ pub(crate) fn forget_window(key: WinKey) {
 pub(crate) fn tick(window: &mut Window, cx: &mut App) -> bool {
     if !super::any() {
         let (following, switched) = follow_asked_output(window);
-        display::note_tick(following && window.is_visible());
-        return switched;
+        let elsewhere = display::output_pending_elsewhere(windows::key(window));
+        display::note_tick(following && window.is_visible() || elsewhere);
+        return switched || elsewhere;
     }
     #[cfg(target_os = "macos")]
     super::metal::watch_device();
@@ -409,7 +410,14 @@ pub(crate) fn tick(window: &mut Window, cx: &mut App) -> bool {
         }
     });
     live::note(shown);
-    display::note_tick(infos.values().any(|info| info.visible));
+    // A window asked to draw HDR, or on its way back, ticks like one with a visible surface.
+    let elsewhere = display::output_pending_elsewhere(here);
+    display::note_tick(
+        infos.values().any(|info| info.visible)
+            || display::follows_output(here) && here_shown
+            || elsewhere,
+    );
+    draw |= elsewhere;
     finish(touch, &mut draw);
     #[cfg(target_os = "macos")]
     update_pacing(window, here);
@@ -1089,6 +1097,29 @@ mod tests {
         display::ask_output(Some(win), true);
         display::forget(win);
         assert_eq!(wanted_headroom(win, 4.0), 1.0, "closed");
+    }
+
+    #[test]
+    fn an_asked_window_that_is_not_drawing_keeps_the_pump_ticking_until_it_switched() {
+        let (main, popout) = (0x7ff9, 0x7ff8);
+        let now = std::time::Instant::now();
+        display::sample_edr(popout, 1.0, now);
+        assert!(!display::output_pending_elsewhere(main));
+        display::ask_output(Some(popout), true);
+        assert!(
+            display::output_pending_elsewhere(main),
+            "asked, still standard"
+        );
+        assert!(
+            !display::output_pending_elsewhere(popout),
+            "its own tick follows it"
+        );
+        display::ask_output(Some(popout), false);
+        assert!(
+            !display::output_pending_elsewhere(main),
+            "withdrawn before it switched"
+        );
+        display::forget(popout);
     }
 
     #[test]
