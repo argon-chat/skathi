@@ -182,10 +182,14 @@ fn surface_of(args: &[Value]) -> SurfaceHandle {
     sk_app::embed::surface(name)
 }
 
+/// The app's handle, for the calls that name a window by its ID.
+static HANDLE: std::sync::OnceLock<sk_app::embed::Handle> = std::sync::OnceLock::new();
+
 fn main() {
     let builder = Builder::new()
         .activate(false)
         .setup(|host| {
+            let _ = HANDLE.set(host.handle());
             host.layer("probe", || Box::new(ProbeLayer));
             host.layer("pictured", || Box::new(PicturedLayer::new()));
             #[cfg(windows)]
@@ -336,6 +340,25 @@ fn main() {
                 Ok(at) => reply.resolve(&at.to_string()),
                 Err(e) => reply.reject(e),
             });
+        })
+        .function("hdrOutputFor", |call| {
+            let args = args_of(&call);
+            let (id, on) = (args[0].as_u64().unwrap(), args[1].as_bool().unwrap());
+            HANDLE.get().unwrap().request_hdr_output_for(id, on);
+            call.resolve("true");
+        })
+        .function("displayFor", |call| {
+            let id = args_of(&call)[0].as_u64().unwrap();
+            let display = HANDLE.get().unwrap().display_for(id);
+            call.resolve(
+                json!(display.map(|d| json!({
+                    "known": d.known,
+                    "hdr": d.hdr,
+                    "potentialHeadroom": d.potential_headroom,
+                    "outputHdr": d.output_hdr,
+                })))
+                .to_string(),
+            );
         })
         .function("stats", |call| {
             let surface = surface_of(&args_of(&call));
