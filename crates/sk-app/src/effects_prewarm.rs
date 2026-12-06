@@ -68,11 +68,14 @@ pub(crate) fn cache_configured(window_json: Option<&str>) -> bool {
     })
 }
 
-/// Where the compiled effects go: `cache/shaders/dxbc` in the app's data folder, beside
-/// `cache/http`. `data_root` is that folder (`Builder::data_dir` or `SK_DATA_DIR`), or `None`
-/// for the default per-user one.
+/// The app's compiled shaders: `cache/shaders` in its data folder, beside `cache/http`.
+/// `data_root` is that folder (`Builder::data_dir` or `SK_DATA_DIR`), or `None` for the default
+/// per-user one.
 #[cfg(feature = "storages")]
-pub(crate) fn cache_dir(data_root: Option<&Path>, app_name: Option<&str>) -> Option<PathBuf> {
+pub(crate) fn shader_cache_root(
+    data_root: Option<&Path>,
+    app_name: Option<&str>,
+) -> Option<PathBuf> {
     let root = match data_root {
         Some(root) => root.to_path_buf(),
         None => {
@@ -80,7 +83,13 @@ pub(crate) fn cache_dir(data_root: Option<&Path>, app_name: Option<&str>) -> Opt
                 .ok()?
         }
     };
-    Some(root.join("cache").join("shaders").join("dxbc"))
+    Some(root.join("cache").join("shaders"))
+}
+
+/// Where the compiled effects go: `dxbc` in [`shader_cache_root`].
+#[cfg(feature = "storages")]
+pub(crate) fn cache_dir(data_root: Option<&Path>, app_name: Option<&str>) -> Option<PathBuf> {
+    Some(shader_cache_root(data_root, app_name)?.join("dxbc"))
 }
 
 /// At start, before the first window: the folder, or none when `"effects": { "cache": false }`.

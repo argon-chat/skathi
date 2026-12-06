@@ -29,6 +29,8 @@ mod toml;
 mod units;
 mod usb;
 
+#[cfg(all(feature = "webgpu", feature = "storages"))]
+pub(crate) use gpu::apply_pipeline_cache;
 #[cfg(feature = "native-aot")]
 pub(crate) use runtime::set_app_native;
 
