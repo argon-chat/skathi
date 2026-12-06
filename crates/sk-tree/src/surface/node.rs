@@ -322,7 +322,8 @@ pub(crate) fn forget_window(key: WinKey) {
 pub(crate) fn tick(window: &mut Window, cx: &mut App) -> bool {
     if !super::any() {
         let (following, switched) = follow_asked_output(window);
-        let elsewhere = display::output_pending_elsewhere(windows::key(window));
+        let elsewhere =
+            display::output_pending_elsewhere(windows::key(window), std::time::Instant::now());
         display::note_tick(following && window.is_visible() || elsewhere);
         return switched || elsewhere;
     }
@@ -411,7 +412,7 @@ pub(crate) fn tick(window: &mut Window, cx: &mut App) -> bool {
     });
     live::note(shown);
     // A window asked to draw HDR, or on its way back, ticks like one with a visible surface.
-    let elsewhere = display::output_pending_elsewhere(here);
+    let elsewhere = display::output_pending_elsewhere(here, std::time::Instant::now());
     display::note_tick(
         infos.values().any(|info| info.visible)
             || display::follows_output(here) && here_shown
@@ -548,7 +549,13 @@ fn note_headroom(id: u32, node: &mut Node, headroom: f32, touch: &mut Vec<u32>) 
 /// asking for the most headroom such a surface's `dynamic-range-limit` allows on its display.
 fn update_output(window: &Window, here: WinKey) -> bool {
     let headroom = wanted_headroom(here, display::reach(here));
-    display::update_output(window, here, headroom)
+    let was = display::live(here).output_hdr;
+    let hdr = display::update_output(window, here, headroom);
+    if hdr != was {
+        display::tell_now(here);
+    }
+    display::drew(here, std::time::Instant::now());
+    hdr
 }
 
 /// With no surface in the app, a window asked to draw HDR still follows its display. Returns
@@ -1104,19 +1111,41 @@ mod tests {
         let (main, popout) = (0x7ff9, 0x7ff8);
         let now = std::time::Instant::now();
         display::sample_edr(popout, 1.0, now);
-        assert!(!display::output_pending_elsewhere(main));
+        assert!(!display::output_pending_elsewhere(main, now));
         display::ask_output(Some(popout), true);
         assert!(
-            display::output_pending_elsewhere(main),
+            display::output_pending_elsewhere(main, now),
             "asked, still standard"
         );
         assert!(
-            !display::output_pending_elsewhere(popout),
+            !display::output_pending_elsewhere(popout, now),
             "its own tick follows it"
+        );
+        let late = now + std::time::Duration::from_secs(4);
+        assert!(
+            !display::output_pending_elsewhere(main, late),
+            "a window that does not draw is not waited for without end"
+        );
+        display::ask_output(Some(popout), true);
+        assert!(
+            display::output_pending_elsewhere(main, late),
+            "asked again, waited for again"
+        );
+        let later = late + std::time::Duration::from_secs(4);
+        assert!(!display::output_pending_elsewhere(main, later), "given up");
+        display::drew(popout, later);
+        assert!(
+            display::output_pending_elsewhere(main, later),
+            "it drew a frame, so it can: waited for again"
+        );
+        display::drew(popout, later);
+        assert!(
+            display::output_pending_elsewhere(main, later + std::time::Duration::from_secs(1)),
+            "a frame inside the wait does not start it over"
         );
         display::ask_output(Some(popout), false);
         assert!(
-            !display::output_pending_elsewhere(main),
+            !display::output_pending_elsewhere(main, late),
             "withdrawn before it switched"
         );
         display::forget(popout);
