@@ -15,6 +15,9 @@
 //! **`skathi:gpu` shader sets run their precompiled blobs** only on a wgpu device with
 //! `Features::PASSTHROUGH_SHADERS`, which Skathi requests where the adapter has it, and from their
 //! WGSL elsewhere. `SK_GPU_PASSTHROUGH=0` in the environment runs them from WGSL everywhere.
+//!
+//! **A Vulkan WebGPU device keeps a pipeline cache** in `cache/shaders/pipelines` of the data
+//! folder ([`Builder::data_dir`]), one file per GPU. `SK_GPU_PIPELINE_CACHE=0` keeps none.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
