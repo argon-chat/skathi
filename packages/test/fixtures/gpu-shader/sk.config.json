@@ -1,0 +1,11 @@
+{
+  "$comment": "window.gpu shaders imported from .slang files and loaded with loadShader.",
+
+  "name": "sk-test-gpu-shader",
+
+  "window": {
+    "title": "Skathi — window.gpu shaders (fixture)",
+    "width": 320,
+    "height": 240
+  }
+}

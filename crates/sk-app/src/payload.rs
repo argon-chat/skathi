@@ -129,6 +129,10 @@ impl AppPayload {
     pub fn effects(&self) -> Vec<(&str, &[u8])> {
         self.0.borrow_dependent().effects().collect()
     }
+    #[cfg_attr(not(feature = "webgpu"), allow(dead_code))]
+    pub fn shader(&self, file: &str) -> Option<&[u8]> {
+        self.0.borrow_dependent().shader(file)
+    }
     pub fn assets(&self) -> &[sk_payload::Entry<'_>] {
         self.0.borrow_dependent().assets()
     }

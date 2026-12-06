@@ -12,14 +12,28 @@ const wrapperSymbols = new Set([
 ]);
 
 export function libraryEntries(files: Record<string, string>, guides: readonly Guide[]): ShaderEntry[] {
-  const entries: ShaderEntry[] = [];
-  for (const [file, source] of Object.entries(files)) {
+  const modules = Object.entries(files).map(([file, source]) => {
     const modulePath = file.split("packages/cli/effects/").at(-1)!;
-    const category = modulePath.replace(/\.slang$/, "").replaceAll("/", ".") as Category;
-    const sourcePath = `packages/cli/effects/${modulePath}`;
+    return { module: modulePath.replace(/\.slang$/, "").replaceAll("/", "."), path: modulePath, source };
+  });
+  // A module another one re-exports is documented with the module users import.
+  const owner = new Map<string, string>();
+  for (const { module, source } of modules) {
+    for (const m of source.matchAll(/^__exported import ([\w.]+);/gm)) if (!owner.has(m[1]!)) owner.set(m[1]!, module);
+  }
+  const groups = new Map<string, typeof modules>();
+  for (const m of modules) {
+    const category = owner.get(m.module) ?? m.module;
+    groups.set(category, [...(groups.get(category) ?? []), m]);
+  }
+  const entries: ShaderEntry[] = [];
+  for (const [module, members] of groups) {
+    const category = module as Category;
+    const ownPath = `packages/cli/effects/${members.find((m) => m.module === module)?.path ?? members[0]!.path}`;
     const symbols = new Map<string, Declaration[]>();
+    const sources = new Map<string, string>();
     const publicNames = new Set<string>();
-    function collect(nodes: Declaration[], prefix = "", standalone = true) {
+    function collect(nodes: Declaration[], sourcePath: string, prefix = "", standalone = true) {
       for (const node of nodes) {
         if (category === "sk" && !prefix && (wrapperSymbols.has(node.name) || node.name.startsWith("SK_FLAG_")))
           continue;
@@ -27,11 +41,13 @@ export function libraryEntries(files: Record<string, string>, guides: readonly G
         const overloads = symbols.get(name) ?? [];
         overloads.push(node);
         symbols.set(name, overloads);
+        if (!sources.has(name)) sources.set(name, sourcePath);
         if (standalone && node.kind !== "namespace") publicNames.add(name);
-        collect(node.members, name + ".", node.kind === "namespace");
+        collect(node.members, sourcePath, name + ".", node.kind === "namespace");
       }
     }
-    collect(declarations(source));
+    for (const m of members) collect(declarations(m.source), `packages/cli/effects/${m.path}`);
+    const sourceOf = (name: string) => sources.get(name) ?? ownPath;
 
     const moduleGuides = guides.filter((guide) => guide.category === category);
     const documented = new Set(
@@ -59,7 +75,7 @@ export function libraryEntries(files: Record<string, string>, guides: readonly G
     const claimed = new Set<string>();
     for (const guide of moduleGuides) {
       const primary = symbols.get(guide.name)?.[0];
-      if (!primary) throw new Error(`${sourcePath}: missing declaration for /shaders/${guide.slug}/ (${guide.name})`);
+      if (!primary) throw new Error(`${ownPath}: missing declaration for /shaders/${guide.slug}/ (${guide.name})`);
       // Search aliases may also be CSS spellings.
       const names = [guide.name, ...(guide.aliases ?? [])].filter((name) => symbols.has(name));
       for (const name of names) claimed.add(name);
@@ -68,7 +84,7 @@ export function libraryEntries(files: Record<string, string>, guides: readonly G
         kind: primary.kind,
         summary: guide.summary ?? primary.summary,
         syntax: syntax(names),
-        source: sourcePath,
+        source: sourceOf(guide.name),
       });
     }
     for (const name of publicNames) {
@@ -84,7 +100,7 @@ export function libraryEntries(files: Record<string, string>, guides: readonly G
         name,
         kind: first.kind,
         category,
-        source: sourcePath,
+        source: sourceOf(name),
         summary: first.summary || `Exported ${first.kind} in \`${category}\`.`,
         syntax: syntax([name]),
       });

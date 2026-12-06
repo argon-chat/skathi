@@ -66,6 +66,7 @@ import {
   type Variant,
 } from "./config";
 import { buildAppEffects, unknownPrewarmNames, type BuiltEffects } from "./effects";
+import { SHADERS_DIR } from "../effects/gpu-shader";
 import { stampElf, type ElfStampResult } from "./elf";
 import {
   CLI_VERSION,
@@ -198,6 +199,20 @@ function readBuilderScripts(path: string): BuilderScript[] {
       typeof (s as BuilderScript).key === "string" &&
       typeof (s as BuilderScript).source === "string",
   );
+}
+
+/** The window.gpu shader sets the bundle's `.slang` imports compiled (`shaders.json`), as payload entries. */
+function shaderInputs(path: string): SkpkInput[] {
+  if (!existsSync(path)) return [];
+  const list = JSON.parse(readFileSync(path, "utf8")) as unknown;
+  if (!Array.isArray(list)) throw new Error(`${path}: not a list`);
+  return list.flatMap((s: { key?: unknown; wgsl?: unknown; json?: unknown }) => {
+    if (typeof s?.key !== "string" || typeof s.wgsl !== "string" || typeof s.json !== "string") return [];
+    return [
+      { name: `${NAMES.SHADERS_DIR}${s.key}.wgsl`, kind: KIND.SHADER, data: new Uint8Array(readFileSync(s.wgsl)) },
+      { name: `${NAMES.SHADERS_DIR}${s.key}.json`, kind: KIND.SHADER, data: new Uint8Array(readFileSync(s.json)) },
+    ];
+  });
 }
 
 function readBuilderAssets(path: string): BuilderAsset[] {
@@ -735,12 +750,15 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   const assetsJson = join(work, "assets.json");
   const stylesJson = join(work, "styles.json");
   const scriptsJson = join(work, "scripts.json");
+  const shadersJson = join(work, "shaders.json");
   const symbolsDir = options.mode === "release" ? join(work, "symbols") : null;
   const sourceMap = symbolsDir && join(symbolsDir, "app.prod.js.map");
   // A stale list from an older build must not survive a builder that wrote none.
   rmSync(assetsJson, { force: true });
   rmSync(stylesJson, { force: true });
   rmSync(scriptsJson, { force: true });
+  rmSync(shadersJson, { force: true });
+  rmSync(join(work, SHADERS_DIR), { recursive: true, force: true });
   if (symbolsDir) for (const file of SYMBOL_FILES) rmSync(join(symbolsDir, file), { force: true });
   const tb = performance.now();
   const defineArgs = (options.defines ?? []).map((d) => `--define=${d}`);
@@ -759,6 +777,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     cwd: PKG_DIR,
     stdout: "pipe",
     stderr: "pipe",
+    ...(options.shaderCompiler ? { env: { ...process.env, SK_REDSLANGC: resolve(options.shaderCompiler) } } : {}),
   });
   const [stdout, stderr, status] = await Promise.all([
     new Response(child.stdout).text(),
@@ -782,8 +801,10 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     ? JSON.parse(readFileSync(stylesJson, "utf8"))
     : undefined;
   const msBundle = performance.now() - tb;
-  if (aot) await aotCheck(options.target, options.configPath, progress, options.color ?? false, host?.info.stdModules);
-  else {
+  if (aot) {
+    const color = options.color ?? false;
+    await aotCheck(options.target, options.configPath, progress, color, host?.info.stdModules, options.shaderCompiler);
+  } else {
     const allow = parseCheckConfig(config.raw.check).allow;
     const framework = frameworkBuildLines({ appRoot: config.appRoot, entry: config.entry, styles, allow });
     for (const line of [...cssWarnings(config, styles), ...framework]) progress.warn(line);
@@ -851,6 +872,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     { name: NAMES.SCRIPT, kind: KIND.SCRIPT, data: script },
     ...split.own.map((f) => ({ name: f.key, kind: KIND.ASSET, data: new Uint8Array(readFileSync(f.path)) })),
     ...(effects?.inputs ?? []),
+    ...shaderInputs(shadersJson),
   ];
   const skpk = join(work, "app.skpk");
   const icuData = host ? icuDataPath(host) : null;

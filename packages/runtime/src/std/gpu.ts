@@ -1,3 +1,4 @@
+/// <reference types="@webgpu/types" />
 // `skathi:gpu`: WGSL struct layouts and writers for them, so the offsets in JS and in the shader agree.
 // TS on purpose: a layout is computed once, and `set` is a store or two per frame that the JIT inlines.
 
@@ -134,9 +135,17 @@ function vector(length: number): (type: WgslType) => WgslType {
   };
 }
 
+const matrices = new Map<string, WgslType>();
+
 function matrix(columns: number, rows: number): WgslType {
-  const column = (rows === 3 ? 4 : rows) * 4;
-  return new WgslType(KEY, `mat${columns}x${rows}<f32>`, columns * column, column, { kind: "matrix", columns, rows });
+  const text = `mat${columns}x${rows}<f32>`;
+  let made = matrices.get(text);
+  if (!made) {
+    const column = (rows === 3 ? 4 : rows) * 4;
+    made = new WgslType(KEY, text, columns * column, column, { kind: "matrix", columns, rows });
+    matrices.set(text, made);
+  }
+  return made;
 }
 
 function normalized(format: NormalizedFormat): WgslType {
@@ -206,17 +215,20 @@ export const wgsl = {
     if (element instanceof Struct && element.runtimeArray) {
       throw new TypeError(`${element.name} ends in a runtime-sized array, so it cannot be the element of an array`);
     }
-    const name = element instanceof Struct ? element.name : element.wgsl;
-    const stride = roundUp(element.align, element.size);
-    return new WgslType(
-      KEY,
-      count === undefined ? `array<${name}>` : `array<${name}, ${count}>`,
-      (count ?? 0) * stride,
-      element.align,
-      { kind: "array", element, count, stride },
-    );
+    return arrayOf(element, count, roundUp(element.align, element.size));
   },
 } as const;
+
+function arrayOf(element: FieldType, count: number | undefined, stride: number): WgslType {
+  const name = element instanceof Struct ? element.name : element.wgsl;
+  return new WgslType(
+    KEY,
+    count === undefined ? `array<${name}>` : `array<${name}, ${count}>`,
+    (count ?? 0) * stride,
+    element.align,
+    { kind: "array", element, count, stride },
+  );
+}
 
 interface Member {
   name: string;
@@ -253,9 +265,12 @@ export class Struct<F extends Fields = Fields> {
   readonly members: readonly Member[];
   /** @internal */
   readonly runtimeArray: Member | null;
+  /** @internal */
+  readonly vertex: VertexDefaults | null;
+  readonly #fromShader: boolean;
 
   /** @internal */
-  constructor(key: typeof KEY, name: string, fields: F, layout: StructLayout) {
+  constructor(key: typeof KEY, name: string, fields: F, layout: StructLayout, placed?: Placement) {
     if (key !== KEY) throw new TypeError("A struct comes from struct(), not from new Struct()");
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new TypeError(`${JSON.stringify(name)} is not a WGSL name`);
     const members: Member[] = [];
@@ -277,7 +292,9 @@ export class Struct<F extends Fields = Fields> {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(field)) throw new TypeError(`${JSON.stringify(field)} is not a WGSL name`);
       if (runtimeArray)
         throw new TypeError(`${name}.${runtimeArray.name} is a runtime-sized array, so it must be the last field`);
-      const member = place(name, field, type, layout, Math.max(end, floor));
+      const member = placed
+        ? { name: field, type, offset: placed.offsets[field] ?? 0, alignAttribute: 0, sizeAttribute: 0 }
+        : place(name, field, type, layout, Math.max(end, floor));
       members.push(member);
       offsets[field] = member.offset;
       end = member.offset + type.size;
@@ -292,7 +309,12 @@ export class Struct<F extends Fields = Fields> {
     this.members = members;
     this.runtimeArray = runtimeArray;
     this.offsets = offsets as { [K in keyof F]: number };
-    if (layout === "vertex") {
+    this.vertex = placed?.vertex ?? null;
+    this.#fromShader = placed !== undefined;
+    if (placed) {
+      this.align = placed.align;
+      this.size = placed.size;
+    } else if (layout === "vertex") {
       // WebGPU wants a stride that is a multiple of 4.
       this.align = 1;
       this.size = roundUp(4, end);
@@ -313,11 +335,16 @@ export class Struct<F extends Fields = Fields> {
     return roundUp(this.align, last.offset + elements * stride);
   }
 
-  /** The declaration of this struct and of the structs it holds, innermost first. */
+  /** The declaration of this struct and of the structs it holds, innermost first. Only for structs made by `struct()`. */
   toWGSL(): string {
     const order: Struct[] = [];
     const visit = (s: Struct) => {
       if (order.includes(s)) return;
+      if (s.#fromShader) {
+        throw new TypeError(
+          `${s.name} comes from a .slang import, whose WGSL is compiled with it; toWGSL() writes structs made by struct()`,
+        );
+      }
       for (const member of s.members) {
         const node = WgslType.node(member.type);
         const inner = member.type instanceof Struct ? member.type : node?.kind === "array" ? node.element : null;
@@ -339,13 +366,15 @@ export class Struct<F extends Fields = Fields> {
       .join("\n\n");
   }
 
-  /** A vertex buffer layout of the fields given a shader location. */
-  vertexLayout(
-    locations: { readonly [K in keyof F]?: number },
-    stepMode: "vertex" | "instance" = "vertex",
-  ): VertexBufferLayout {
+  /**
+   * A vertex buffer layout of the fields given a shader location. A `[SkVertex]` struct of a shader
+   * knows its locations and step mode, so it needs neither.
+   */
+  vertexLayout(locations?: { readonly [K in keyof F]?: number }, stepMode?: "vertex" | "instance"): VertexBufferLayout {
+    const given = locations ?? this.vertex?.locations;
+    if (!given) throw new TypeError(`${this.name}.vertexLayout() takes the shader location of each field`);
     const attributes: VertexBufferLayout["attributes"] = [];
-    for (const [field, location] of Object.entries(locations) as [string, number | undefined][]) {
+    for (const [field, location] of Object.entries(given) as [string, number | undefined][]) {
       if (location === undefined) continue;
       const member = this.members.find((m) => m.name === field);
       if (!member) throw new TypeError(`${this.name} has no field ${JSON.stringify(field)}`);
@@ -354,7 +383,7 @@ export class Struct<F extends Fields = Fields> {
       attributes.push({ format, offset: member.offset, shaderLocation: location });
     }
     attributes.sort((a, b) => a.shaderLocation - b.shaderLocation);
-    return { arrayStride: this.size, stepMode, attributes };
+    return { arrayStride: this.size, stepMode: stepMode ?? this.vertex?.stepMode ?? "vertex", attributes };
   }
 
   /** A writer over `target`, or over a new buffer of its own. Over a `NativeBuffer`, writes go nowhere once it is freed. */
@@ -408,9 +437,8 @@ function place(struct: string, field: string, type: FieldType, layout: StructLay
     if (!node || (node.kind !== "scalar" && node.kind !== "vector" && node.kind !== "normalized")) {
       throw new TypeError(`${struct}.${field}: a vertex struct holds scalars and vectors, not ${describe(type)}`);
     }
-    // WebGPU wants an attribute at a multiple of its component size, 4 at most.
-    const unit = node.kind === "normalized" ? node.bytes : scalarSize(node.scalar);
-    return { name: field, type, offset: roundUp(unit, from), alignAttribute: 0, sizeAttribute: 0 };
+    // WebGPU wants an attribute at a multiple of its size, 4 at most.
+    return { name: field, type, offset: roundUp(Math.min(4, type.size), from), alignAttribute: 0, sizeAttribute: 0 };
   }
   if (node?.kind === "normalized") {
     throw new TypeError(
@@ -477,6 +505,157 @@ export function struct<F extends Fields>(name: string, fields: F, options: { lay
     }
   }
   return new Struct(KEY, name, { ...fields }, layout);
+}
+
+interface VertexDefaults {
+  locations: Readonly<Record<string, number>>;
+  stepMode: "vertex" | "instance";
+}
+
+interface Placement {
+  offsets: Readonly<Record<string, number>>;
+  size: number;
+  align: number;
+  vertex?: VertexDefaults | undefined;
+}
+
+export type ShaderStage = "vertex" | "fragment" | "compute";
+
+export interface EntryPointInfo {
+  readonly stage: ShaderStage;
+  readonly workgroupSize?: readonly [number, number, number];
+}
+
+/** What a `.slang` import evaluates to: its entry points, its structs with the shader's offsets, its bind groups. */
+export interface ShaderDescriptor<
+  E extends { readonly [name: string]: EntryPointInfo } = { readonly [name: string]: EntryPointInfo },
+  S extends { readonly [name: string]: Struct } = { readonly [name: string]: Struct },
+  G extends { readonly [group: string]: string } = { readonly [group: string]: string },
+> {
+  /** The name of its compiled set. */
+  readonly key: string;
+  readonly entryPoints: E;
+  readonly structs: S;
+  /** The resources of each bind group, by field name. */
+  readonly bindGroups: { readonly [K in keyof G]: readonly G[K][] };
+}
+
+type GroupFields<D extends ShaderDescriptor, K extends keyof D["bindGroups"]> = D["bindGroups"][K][number] & string;
+
+/** A shader set on a device: `loadShader()` makes one. */
+export interface LoadedShader<D extends ShaderDescriptor = ShaderDescriptor> {
+  readonly module: GPUShaderModule;
+  readonly pipelineLayout: GPUPipelineLayout;
+  readonly bindGroupLayouts: { readonly [K in keyof D["bindGroups"]]: GPUBindGroupLayout };
+  /**
+   * A bind group of the group `name`, its resources by field name. A bare GPUBuffer binds whole, or the size of
+   * its declared type where the binding takes a dynamic offset; `{ buffer, offset, size }` binds a range.
+   */
+  bindGroup<K extends keyof D["bindGroups"] & string>(
+    name: K,
+    resources: { readonly [F in GroupFields<D, K>]: GPUBindingResource | GPUBuffer },
+    label?: string,
+  ): GPUBindGroup;
+}
+
+type FieldSpec = string | { array: FieldSpec; count: number | null; stride: number } | { struct: string };
+
+/** @internal What the `.slang` loader writes: structs with the offsets of the compiled WGSL. */
+export interface ShaderSpec {
+  key: string;
+  entryPoints: Record<string, { stage: ShaderStage; workgroupSize?: [number, number, number] }>;
+  structs: Record<
+    string,
+    {
+      layout: StructLayout;
+      size: number;
+      align: number;
+      fields: [name: string, type: FieldSpec, offset: number][];
+      locations?: Record<string, number>;
+      stepMode?: "vertex" | "instance";
+    }
+  >;
+  bindGroups: Record<string, string[]>;
+}
+
+const NORMALIZED_TYPES: Readonly<Record<NormalizedFormat, WgslType>> = {
+  unorm8x2: wgsl.unorm8x2,
+  unorm8x4: wgsl.unorm8x4,
+  snorm8x2: wgsl.snorm8x2,
+  snorm8x4: wgsl.snorm8x4,
+  unorm16x2: wgsl.unorm16x2,
+  unorm16x4: wgsl.unorm16x4,
+  snorm16x2: wgsl.snorm16x2,
+  snorm16x4: wgsl.snorm16x4,
+};
+
+function typeOf(text: string): WgslType {
+  if (text === "f32" || text === "u32" || text === "i32" || text === "f16") return wgsl[text];
+  if (text in NORMALIZED_TYPES) return NORMALIZED_TYPES[text as NormalizedFormat];
+  const vec = /^vec([234])<(f32|u32|i32|f16)>$/.exec(text);
+  if (vec) return (vec[1] === "2" ? wgsl.vec2 : vec[1] === "3" ? wgsl.vec3 : wgsl.vec4)(wgsl[vec[2] as Scalar]);
+  const mat = /^mat([234])x([234])<f32>$/.exec(text);
+  if (mat) return matrix(Number(mat[1]), Number(mat[2]));
+  const atomic = /^atomic<(u32|i32)>$/.exec(text);
+  if (atomic) return wgsl.atomic(wgsl[atomic[1] as "u32" | "i32"]);
+  throw new TypeError(`${text} is not a WGSL type of a shader struct: rebuild the app with this version of sk`);
+}
+
+/** @internal The descriptor of a `.slang` import; the loader that compiles the shader calls it. */
+export function defineShader(spec: ShaderSpec): ShaderDescriptor {
+  const made = new Map<string, Struct>();
+  const build = (name: string): Struct => {
+    const known = made.get(name);
+    if (known) return known;
+    const s = spec.structs[name];
+    if (!s) throw new TypeError(`The shader ${spec.key} has no struct ${name}: rebuild the app`);
+    const field = (type: FieldSpec): FieldType =>
+      typeof type === "string"
+        ? typeOf(type)
+        : "struct" in type
+          ? build(type.struct)
+          : arrayOf(field(type.array), type.count ?? undefined, type.stride);
+    const fields: Fields = {};
+    const offsets: Record<string, number> = {};
+    for (const [f, type, offset] of s.fields) {
+      fields[f] = field(type);
+      offsets[f] = offset;
+    }
+    const vertex = s.locations ? { locations: { ...s.locations }, stepMode: s.stepMode ?? "vertex" } : undefined;
+    const struct = new Struct(KEY, name, fields, s.layout, { offsets, size: s.size, align: s.align, vertex });
+    made.set(name, struct);
+    return struct;
+  };
+  const structs: Record<string, Struct> = {};
+  for (const name of Object.keys(spec.structs)) structs[name] = build(name);
+  const entryPoints: Record<string, EntryPointInfo> = {};
+  for (const [name, e] of Object.entries(spec.entryPoints)) {
+    entryPoints[name] = Object.freeze(
+      e.workgroupSize
+        ? { stage: e.stage, workgroupSize: Object.freeze([...e.workgroupSize]) as readonly [number, number, number] }
+        : { stage: e.stage },
+    );
+  }
+  const bindGroups: Record<string, readonly string[]> = {};
+  for (const [name, fields] of Object.entries(spec.bindGroups)) bindGroups[name] = Object.freeze([...fields]);
+  return Object.freeze({
+    key: spec.key,
+    entryPoints: Object.freeze(entryPoints),
+    structs: Object.freeze(structs),
+    bindGroups: Object.freeze(bindGroups),
+  });
+}
+
+type NativeLoadShader = (device: GPUDevice, shader: ShaderDescriptor) => LoadedShader;
+
+/**
+ * The module, bind group layouts and pipeline layout of an imported `.slang` shader on `device`, with
+ * `bindGroup(name, resources)` by field name.
+ */
+export function loadShader<D extends ShaderDescriptor>(device: GPUDevice, shader: D): LoadedShader<D> {
+  const native = (globalThis as { __sk_std?: { gpu?: { loadShader?: NativeLoadShader } } }).__sk_std?.gpu?.loadShader;
+  if (!native) throw new DOMException("loadShader needs the Skathi host", "NotSupportedError");
+  return native(device, shader) as LoadedShader<D>;
 }
 
 const U32_MAX = 0xffff_ffff;

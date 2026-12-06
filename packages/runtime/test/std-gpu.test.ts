@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { struct, wgsl } from "../src/std/gpu";
+import { defineShader, struct, wgsl } from "../src/std/gpu";
 
 const f32s = (buffer: ArrayBufferLike) => [...new Float32Array(buffer)];
 
@@ -141,7 +141,7 @@ describe("skathi:gpu", () => {
     expect(() => struct("V", { m: wgsl.mat4x4f }, { layout: "vertex" })).toThrow(/scalars and vectors/);
   });
 
-  test("a normalized vertex field packs its components, at its component size, and the stride stays a multiple of 4", () => {
+  test("a normalized vertex field packs its components, at an offset WebGPU takes, and the stride stays a multiple of 4", () => {
     const Vertex = struct(
       "Vertex",
       {
@@ -154,14 +154,14 @@ describe("skathi:gpu", () => {
       },
       { layout: "vertex" },
     );
-    expect(Vertex.offsets).toEqual({ flag: 0, normal: 2, color: 10, edge: 14, uv: 16, tail: 20 });
-    expect(Vertex.size).toBe(24);
+    expect(Vertex.offsets).toEqual({ flag: 0, normal: 4, color: 12, edge: 16, uv: 20, tail: 24 });
+    expect(Vertex.size).toBe(28);
     expect(Vertex.toWGSL()).toContain("  normal: vec4<f32>,\n  color: vec4<f32>,\n  edge: vec2<f32>,");
     expect(Vertex.vertexLayout({ color: 0, normal: 1, edge: 2, uv: 3, flag: 4 }).attributes).toEqual([
-      { format: "unorm8x4", offset: 10, shaderLocation: 0 },
-      { format: "snorm16x4", offset: 2, shaderLocation: 1 },
-      { format: "snorm8x2", offset: 14, shaderLocation: 2 },
-      { format: "unorm16x2", offset: 16, shaderLocation: 3 },
+      { format: "unorm8x4", offset: 12, shaderLocation: 0 },
+      { format: "snorm16x4", offset: 4, shaderLocation: 1 },
+      { format: "snorm8x2", offset: 16, shaderLocation: 2 },
+      { format: "unorm16x2", offset: 20, shaderLocation: 3 },
       { format: "unorm8x2", offset: 0, shaderLocation: 4 },
     ]);
 
@@ -173,13 +173,13 @@ describe("skathi:gpu", () => {
       uv: [0.5, -0.1],
       tail: [0.501 / 255, 1.5 / 255],
     });
-    const bytes = new Uint8Array(w.buffer, 24, 24);
-    expect([...bytes.slice(10, 14)]).toEqual([0, 128, 255, 255]);
-    expect([...new Int8Array(w.buffer, 24 + 14, 2)]).toEqual([-127, -127]);
-    expect([...new Int16Array(w.buffer, 24 + 2, 4)]).toEqual([-32767, -16384, 8192, 32767]);
-    expect([...new Uint16Array(w.buffer, 24 + 16, 2)]).toEqual([32768, 0]);
-    expect([...bytes.slice(20, 22)]).toEqual([1, 2]);
-    expect([...new Uint8Array(w.buffer, 0, 24)].every((b) => b === 0)).toBe(true);
+    const bytes = new Uint8Array(w.buffer, 28, 28);
+    expect([...bytes.slice(12, 16)]).toEqual([0, 128, 255, 255]);
+    expect([...new Int8Array(w.buffer, 28 + 16, 2)]).toEqual([-127, -127]);
+    expect([...new Int16Array(w.buffer, 28 + 4, 4)]).toEqual([-32767, -16384, 8192, 32767]);
+    expect([...new Uint16Array(w.buffer, 28 + 20, 2)]).toEqual([32768, 0]);
+    expect([...bytes.slice(24, 26)]).toEqual([1, 2]);
+    expect([...new Uint8Array(w.buffer, 0, 28)].every((b) => b === 0)).toBe(true);
     expect(() => w.set("color", [1, 1, 1])).toThrow(RangeError);
     expect(() => w.set("color", [Number.NaN, 0, 0, 0])).toThrow(RangeError);
   });
@@ -188,5 +188,56 @@ describe("skathi:gpu", () => {
     expect(() => struct("U", { color: wgsl.unorm8x4 })).toThrow(TypeError);
     expect(() => struct("S", { color: wgsl.snorm16x2 }, { layout: "storage" })).toThrow(TypeError);
     expect(() => wgsl.array(wgsl.unorm8x4, 4)).toThrow(TypeError);
+  });
+
+  test("a shader's structs write at the offsets and strides of its WGSL", () => {
+    const shader = defineShader({
+      key: "s",
+      entryPoints: { vertexMain: { stage: "vertex" } },
+      structs: {
+        Frame: {
+          layout: "uniform",
+          size: 128,
+          align: 16,
+          fields: [
+            ["m22", { array: "vec2<f32>", count: 2, stride: 16 }, 0],
+            ["m33", "mat3x3<f32>", 32],
+            ["light", { struct: "Light" }, 80],
+            ["weights", { array: "f32", count: 2, stride: 16 }, 96],
+          ],
+        },
+        Light: { layout: "uniform", size: 16, align: 16, fields: [["radius", "f32", 12]] },
+        Vertex: {
+          layout: "vertex",
+          size: 12,
+          align: 1,
+          fields: [
+            ["position", "vec2<f32>", 0],
+            ["color", "unorm8x4", 8],
+          ],
+          locations: { position: 3, color: 5 },
+          stepMode: "instance",
+        },
+      },
+      bindGroups: { frame: ["frame"] },
+    });
+    const w = shader.structs.Frame!.writer();
+    w.setAll({ m22: [1, 2, 3, 4], m33: [1, 2, 3, 4, 5, 6, 7, 8, 9], weights: [5, 6], light: { radius: 7 } });
+    const f = f32s(w.buffer);
+    expect([f[0], f[1], f[4], f[5]]).toEqual([1, 2, 3, 4]);
+    expect([f[8], f[9], f[10], f[12], f[16], f[18]]).toEqual([1, 2, 3, 4, 7, 9]);
+    expect([f[23], f[24], f[28]]).toEqual([7, 5, 6]);
+    expect(shader.structs.Vertex!.vertexLayout()).toEqual({
+      arrayStride: 12,
+      stepMode: "instance",
+      attributes: [
+        { format: "float32x2", offset: 0, shaderLocation: 3 },
+        { format: "unorm8x4", offset: 8, shaderLocation: 5 },
+      ],
+    });
+    const Outer = struct("Outer", { light: shader.structs.Light! });
+    const Many = struct("Many", { lights: wgsl.array(shader.structs.Light!, 2) });
+    expect(() => Outer.toWGSL()).toThrow(TypeError);
+    expect(() => Many.toWGSL()).toThrow(TypeError);
   });
 });
