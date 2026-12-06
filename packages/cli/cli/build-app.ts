@@ -148,6 +148,8 @@ export interface BuildOptions {
   aotCompiler?: string | undefined;
   /** The redslangc that compiles the app's effect shaders instead of the pinned release. */
   shaderCompiler?: string | undefined;
+  /** The blobs window.gpu shaders get, as `SK_SHADER_BLOBS` names them, instead of the platform's default. */
+  shaderBlobs?: string | undefined;
   /** Colors in a report that refuses the build. */
   color?: boolean;
   platform?: Platform | undefined;
@@ -206,9 +208,15 @@ function shaderInputs(path: string): SkpkInput[] {
   if (!existsSync(path)) return [];
   const list = JSON.parse(readFileSync(path, "utf8")) as unknown;
   if (!Array.isArray(list)) throw new Error(`${path}: not a list`);
-  return list.flatMap((s: { key?: unknown; wgsl?: unknown; json?: unknown }) => {
+  return list.flatMap((s: { key?: unknown; wgsl?: unknown; json?: unknown; blobs?: unknown }) => {
     if (typeof s?.key !== "string" || typeof s.wgsl !== "string" || typeof s.json !== "string") return [];
+    const blobs = (Array.isArray(s.blobs) ? s.blobs : []).flatMap((b: { file?: unknown; path?: unknown }) =>
+      typeof b?.file === "string" && typeof b.path === "string"
+        ? [{ name: `${NAMES.SHADERS_DIR}${b.file}`, kind: KIND.SHADER, data: new Uint8Array(readFileSync(b.path)) }]
+        : [],
+    );
     return [
+      ...blobs,
       { name: `${NAMES.SHADERS_DIR}${s.key}.wgsl`, kind: KIND.SHADER, data: new Uint8Array(readFileSync(s.wgsl)) },
       { name: `${NAMES.SHADERS_DIR}${s.key}.json`, kind: KIND.SHADER, data: new Uint8Array(readFileSync(s.json)) },
     ];
@@ -771,6 +779,8 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     ...(options.mode === "debug" ? ["--no-minify"] : []),
     ...(sourceMap ? [`--source-map=${sourceMap}`] : []),
     ...(host?.info.stdModules ? [`--std-modules=${host.info.stdModules.join(",")}`] : []),
+    `--shader-platform=${platform}`,
+    ...(options.shaderBlobs !== undefined ? [`--shader-backends=${options.shaderBlobs}`] : []),
   ];
   progress.step("bundle");
   const child = Bun.spawn([process.execPath, PROD_TS, config.entry, jsOut, ...pathArgs, ...defineArgs], {

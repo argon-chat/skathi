@@ -11,6 +11,10 @@
 //!
 //! The exe keeps the host command-line flags, `singleInstance`, protocol handling and ending the
 //! process. F12 opens the inspector only when [`Builder::inspector_exe`] names a sk-app.exe.
+//!
+//! **`skathi:gpu` shader sets run their precompiled blobs** only on a wgpu device with
+//! `Features::PASSTHROUGH_SHADERS`, which Skathi requests where the adapter has it, and from their
+//! WGSL elsewhere. `SK_GPU_PASSTHROUGH=0` in the environment runs them from WGSL everywhere.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;

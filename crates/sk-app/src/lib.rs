@@ -1188,6 +1188,14 @@ fn run_app() {
     if let Err(error) = gpui_windows::install_device_loss_observer(on_device_loss) {
         log::warn!("[gpu] {error:#}");
     }
+    // `SK_GPU_BACKEND=vulkan` (dx12, metal, gl) picks the backend of a WebGPU device the host does
+    // not share with the renderer; a user's `WGPU_BACKEND` does not.
+    #[cfg(feature = "webgpu")]
+    if let Ok(names) = std::env::var("SK_GPU_BACKEND") {
+        use sk_runtime::redjs_webgpu::{backend, video::wgpu};
+        let backends = wgpu::Backends::from_comma_list(&names);
+        backend::set_standalone_backends((!backends.is_empty()).then_some(backends));
+    }
     #[cfg(all(feature = "webgpu", target_os = "windows"))]
     shared_gpu::install().expect("installing shared graphics device provider");
     perf::boot();

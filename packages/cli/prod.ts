@@ -3,6 +3,8 @@
 //        [--graph <path>]: write the bundle's module graph as JSON (for `sk check`) instead of the bundle
 //        [--std-modules=<name,...>]: the `skathi:*` modules the target host serves; another one is an advisory
 //        [--source-map <path>]: also write the bundle's source map there, back to the .vue/.svelte/.ts sources
+//        [--shader-backends=<spirv,dxil,metallib>]: the blobs window.gpu shaders get (SK_SHADER_BLOBS without it)
+//        [--shader-platform=<platform>]: whose default blobs they get otherwise; this machine's by default
 //
 //   dist/app.prod.js   IIFE: runtime + every app module + every SFC <style>, minified, __DEV__ = false.
 //                      `sk build` (cli/build-app.ts) packs it into the SKPK payload.
@@ -41,7 +43,16 @@ import {
 import { SVELTE_SOURCE, compileSvelte, SvelteRendererError } from "./svelte";
 import { nativeSvelteRenderer, viteConfigFile } from "./cli/config";
 import { signingSourceGuard } from "./cli/signing-files";
-import { SHADERS_DIR, shaderImports, type CompiledShader } from "./effects/gpu-shader";
+import {
+  type BlobBackends,
+  platformBackends,
+  SHADERS_DIR,
+  shaderBackends,
+  shaderImports,
+  type CompiledShader,
+  type SetFiles,
+} from "./effects/gpu-shader";
+import { currentPlatform } from "./cli/platform";
 import { protectHapticPatterns } from "./haptic-patterns";
 import { importsNumeric, NumericLowering } from "./numeric";
 import {
@@ -96,12 +107,16 @@ let sourceMapOut: string | undefined;
 /** The `skathi:*` names the target host serves (its `--sk-host-info` "stdModules"); null when no host was asked. */
 let hostStdModules: Set<string> | null = null;
 let minify = true;
+let shaderPlatform: string = currentPlatform();
+let shaderBackendsFlag: string | undefined;
 const positional: string[] = [];
 const signingFiles: string[] = [];
 for (let i = 0; i < argv.length; i++) {
   const arg = argv[i]!;
   const flag = arg.split("=", 1)[0];
   if (arg === "--no-minify") minify = false;
+  else if (arg.startsWith("--shader-backends=")) shaderBackendsFlag = arg.slice("--shader-backends=".length) || "0";
+  else if (arg.startsWith("--shader-platform=")) shaderPlatform = arg.slice("--shader-platform=".length);
   else if (arg.startsWith("--std-modules="))
     hostStdModules = new Set(arg.slice("--std-modules=".length).split(",").filter(Boolean));
   else if (arg.startsWith("--exclude-signing-file=")) signingFiles.push(resolve(arg.slice(arg.indexOf("=") + 1)));
@@ -542,14 +557,22 @@ const GRAPH_LOADED = new Set<string>();
 const MODULE_MAPS = new Map<string, Mapper>();
 const RENDERER_ERRORS: ModuleGraph["errors"] = [];
 const SHAPE_NOTES = new Map<string, number>();
-const SHADER_SETS = new Map<string, { wgsl: string; json: string }>();
+const SHADER_SETS = new Map<string, SetFiles>();
+/** `sk check` builds no blobs: it only needs to know the shaders compile. */
+const SHADER_BLOBS: BlobBackends =
+  graphOut === undefined
+    ? shaderBackends(platformBackends(shaderPlatform), shaderBackendsFlag ?? process.env.SK_SHADER_BLOBS)
+    : { backends: [], asked: false };
 const SHAPES = {
   shaders: shaderImports({
     appRoot: SK_CONFIG_DIR,
     outDir: join(dirname(graphOut ?? OUT_FILE), SHADERS_DIR),
     // `sk check` compiles every shader itself and reports them with the rest.
     lenient: graphOut !== undefined,
-    built: (c: CompiledShader, files: { wgsl: string; json: string }) => SHADER_SETS.set(c.key, files),
+    built: (c: CompiledShader, files: SetFiles) => SHADER_SETS.set(c.key, files),
+    backends: SHADER_BLOBS.backends,
+    asked: SHADER_BLOBS.asked,
+    advisory: (line: string) => console.log(`[prod] advisory: ${line}`),
   }),
   inlined: checkSource,
   sourceLoaded:
@@ -1051,6 +1074,7 @@ async function run(): Promise<void> {
     windowJson: windowConfig(),
     minify,
     graphOut,
+    shaderBlobs: SHADER_BLOBS,
     sourceMapOut,
     aotInputs: AOT_INPUTS ?? undefined,
     hostStdModules: {
