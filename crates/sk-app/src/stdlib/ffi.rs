@@ -7,17 +7,18 @@ use std::collections::VecDeque;
 use std::ffi::{c_void, CStr, CString};
 use std::fmt::{self, Display};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread::ThreadId;
 
 use sk_ffi::{Argument, Returning, Signature, StructLayout, Type};
 use sk_runtime::host;
 use sk_runtime::redjs::capi::{self, JSClassRef};
+use sk_runtime::redjs::context::ContextId;
 use sk_runtime::redjs::glue;
 use sk_runtime::redjs::webapi::util::*;
 
 use super::memory::{self, Region};
-use super::support::{self, *};
+use super::support::{self, tasks, *};
 use crate::permissions::{self, Library};
 
 const KIND_BOOL: u32 = 2;
@@ -545,9 +546,11 @@ struct Job {
     _arena: Arena,
 }
 
-/// What the JS thread needs once the call has returned.
+/// What the calling context needs once the call has returned.
 struct Done {
     g: usize,
+    owner: ContextId,
+    _flight: Flight,
     settler: host::Settler,
     returns: Kind,
     returned: Packed,
@@ -558,10 +561,20 @@ struct Done {
     lent: Vec<(u64, Region)>,
 }
 
-// SAFETY: the engine's values in `Done` are touched on the JS thread only; the worker reads the
-// address, the signature and the slots, which point into memory the job owns or the caller vouched for.
+// SAFETY: the engine's values in `Done` are touched on the thread of `owner` only; the worker reads
+// the address, the signature and the slots, which point into memory the job owns or the caller
+// vouched for.
 unsafe impl Send for Job {}
 unsafe impl Send for Done {}
+
+/// One of the calls [`IN_FLIGHT`] counts, until its answer is settled or dropped.
+struct Flight;
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 const WORKERS: usize = 4;
 /// Calls waiting or running; one more is refused.
@@ -577,7 +590,6 @@ struct Pool {
 static POOL: Mutex<Option<Pool>> = Mutex::new(None);
 static WORK: Condvar = Condvar::new();
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
-static FINISHED: Mutex<Vec<(Done, sk_ffi::Outcome)>> = Mutex::new(Vec::new());
 
 fn work() {
     loop {
@@ -608,12 +620,10 @@ fn work() {
                 )
             }
         });
-        FINISHED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((job.done, outcome));
-        sk_runtime::frames::wake();
-        crate::background::prompt();
+        let done = job.done;
+        let owner = done.owner;
+        // SAFETY: run in the pump of the context that made the call, on its thread.
+        tasks::finish(owner, Box::new(move || unsafe { finish(done, outcome) }));
     }
 }
 
@@ -719,6 +729,8 @@ unsafe fn call_on_worker(
             label: function.label,
             done: Done {
                 g: g as usize,
+                owner: tasks::owner(g),
+                _flight: Flight,
                 settler,
                 returns: function.returns,
                 returned: function
@@ -1003,11 +1015,13 @@ std_fn!(fn pointer_write(g, args) {
 /// What a thunk needs to reach its JS function.
 struct Target {
     g: usize,
+    owner: ContextId,
     function: u64,
     args: Vec<Kind>,
     returns: Kind,
     thread: ThreadId,
     what: String,
+    /// Set by `close()`, and when the context ends: a call then returns 0 without running anything.
     closed: AtomicBool,
     warned: AtomicBool,
 }
@@ -1015,6 +1029,29 @@ struct Target {
 // SAFETY: `g` and `function` are used on `thread` only; another thread reads the plain fields.
 unsafe impl Send for Target {}
 unsafe impl Sync for Target {}
+
+/// The targets of every context, which a context that ends closes.
+static TARGETS: Mutex<Vec<Weak<Target>>> = Mutex::new(Vec::new());
+
+/// Calls a closed callback turned away.
+#[cfg(test)]
+static REFUSED: AtomicUsize = AtomicUsize::new(0);
+
+fn targets() -> std::sync::MutexGuard<'static, Vec<Weak<Target>>> {
+    TARGETS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Context `owner` is ending: its callbacks refuse every later call.
+pub(crate) fn forget(owner: ContextId) {
+    targets().retain(|t| match t.upgrade() {
+        Some(t) if t.owner == owner => {
+            t.closed.store(true, Ordering::Release);
+            false
+        }
+        Some(_) => true,
+        None => false,
+    });
+}
 
 /// An argument as another thread hands it over: text is copied there, since its memory may be
 /// gone by the time the JS thread looks.
@@ -1026,7 +1063,40 @@ enum Carried {
 
 const QUEUE_LIMIT: usize = 4096;
 
-static QUEUE: Mutex<Vec<(Arc<Target>, Vec<Carried>)>> = Mutex::new(Vec::new());
+/// Calls from other threads waiting for their context's pump, in every context.
+static QUEUED: AtomicUsize = AtomicUsize::new(0);
+
+/// A call from another thread on its way to its context, counted in [`QUEUED`] until it runs or
+/// its context drops it.
+struct Queued {
+    target: Arc<Target>,
+    carried: Vec<Carried>,
+}
+
+impl Drop for Queued {
+    fn drop(&mut self) {
+        QUEUED.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl Queued {
+    fn run(self) {
+        if self.target.closed.load(Ordering::Acquire) {
+            return;
+        }
+        let slots: Vec<u64> = self
+            .carried
+            .iter()
+            .map(|c| match c {
+                Carried::Slot(slot) => *slot,
+                Carried::Narrow(bytes) => bytes.as_ptr() as u64,
+                Carried::Wide(units) => units.as_ptr() as u64,
+            })
+            .collect();
+        // SAFETY: in the pump of the target's context, on its thread.
+        unsafe { invoke(&self.target, &slots) };
+    }
+}
 
 thread_local! {
     /// Calls into libraries in progress on this thread: an exception a callback throws waits
@@ -1127,7 +1197,7 @@ unsafe fn carry(slot: u64, kind_of: Kind) -> Carried {
     }
 }
 
-/// On a thread that is not the JS thread: nothing of the engine is touched here.
+/// On a thread that is not the target's: nothing of the engine is touched here.
 unsafe fn from_another_thread(target: &Arc<Target>, slots: &[u64]) -> u64 {
     unsafe {
         let refuse = |reason: &str| {
@@ -1144,40 +1214,20 @@ unsafe fn from_another_thread(target: &Arc<Target>, slots: &[u64]) -> u64 {
             .zip(&target.args)
             .map(|(slot, kind_of)| carry(*slot, *kind_of))
             .collect();
-        let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-        if queue.len() >= QUEUE_LIMIT {
-            drop(queue);
+        if QUEUED
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < QUEUE_LIMIT).then_some(n + 1)
+            })
+            .is_err()
+        {
             return refuse("more calls from another thread are waiting than the JS thread takes; calls are being dropped");
         }
-        queue.push((target.clone(), carried));
-        drop(queue);
-        sk_runtime::frames::wake();
-        crate::background::prompt();
+        let queued = Queued {
+            target: target.clone(),
+            carried,
+        };
+        tasks::finish(target.owner, Box::new(move || queued.run()));
         0
-    }
-}
-
-/// Runs the calls other threads made since the last frame.
-pub(crate) fn pump() {
-    let finished = std::mem::take(&mut *FINISHED.lock().unwrap_or_else(|e| e.into_inner()));
-    for (done, outcome) in finished {
-        IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
-        unsafe { finish(done, outcome) };
-    }
-    let waiting = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
-    for (target, carried) in waiting {
-        if target.closed.load(Ordering::Acquire) || target.thread != std::thread::current().id() {
-            continue;
-        }
-        let slots: Vec<u64> = carried
-            .iter()
-            .map(|c| match c {
-                Carried::Slot(slot) => *slot,
-                Carried::Narrow(bytes) => bytes.as_ptr() as u64,
-                Carried::Wide(units) => units.as_ptr() as u64,
-            })
-            .collect();
-        unsafe { invoke(&target, &slots) };
     }
 }
 
@@ -1231,6 +1281,7 @@ std_fn!(fn callback_construct(g, args) {
     let name = read_string(g, get(g, function, "name")).filter(|n| !n.is_empty());
     let target = Arc::new(Target {
         g: g as usize,
+        owner: tasks::owner(g),
         function,
         args: kinds.clone(),
         returns,
@@ -1244,9 +1295,16 @@ std_fn!(fn callback_construct(g, args) {
         returns: returns.c(),
         fixed: None,
     };
+    {
+        let mut all = targets();
+        all.retain(|t| t.strong_count() > 0);
+        all.push(Arc::downgrade(&target));
+    }
     let reached = target.clone();
     let handler: sk_ffi::Handler = Arc::new(move |slots: &[u64]| unsafe {
         if reached.closed.load(Ordering::Acquire) {
+            #[cfg(test)]
+            REFUSED.fetch_add(1, Ordering::AcqRel);
             0
         } else if std::thread::current().id() == reached.thread {
             invoke(&reached, slots)
@@ -1711,5 +1769,139 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64) {
         define(g, module, "NativeCallback", callback.ctor, 0);
 
         define(g, std, "ffi", module, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use sk_runtime::runtime::{PUMP_MICROTASKS, PUMP_TIMERS};
+    use sk_runtime::JsRuntime;
+
+    use super::*;
+
+    /// A worker running `body` from a `data:` URL, its messages pushed to `got`.
+    const WORKER: &str = "globalThis.__worker = (body, got) => { \
+         const w = new Worker('data:text/javascript,' + encodeURIComponent(body)); \
+         w.onmessage = (e) => got.push(e.data); return w; };";
+
+    /// A worker whose callback posts the address it is called with, and which posts its own pointer first.
+    const POSTING: &str =
+        "const cb = new __sk_std.ffi.NativeCallback((p) => postMessage(Number(p.address)), \
+         { args: ['pointer'] }); globalThis.keep = cb; postMessage(String(cb.pointer.address));";
+
+    fn pump_until(rt: &JsRuntime, done: &str) -> bool {
+        let context = rt.ctx();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            rt.pump(PUMP_TIMERS | PUMP_MICROTASKS);
+            if context.eval(done).ok().and_then(|v| v.as_bool()) == Some(true) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        false
+    }
+
+    fn address(rt: &JsRuntime, code: &str) -> usize {
+        let context = rt.ctx();
+        let text = context
+            .eval(code)
+            .and_then(|v| context.read_string(v))
+            .unwrap();
+        text.parse().unwrap()
+    }
+
+    /// Calls the thunk at `address`, of a callback that takes a pointer, `times` times from a thread of its own.
+    fn call_elsewhere(address: usize, with: usize, times: usize) {
+        std::thread::spawn(move || {
+            // SAFETY: the thunk of a callback that takes one pointer and returns nothing.
+            let thunk: extern "C" fn(usize) = unsafe { std::mem::transmute(address) };
+            for _ in 0..times {
+                thunk(with);
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn calls_from_another_thread_reach_the_context_whose_callback_it_is() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|rt| {
+                crate::stdlib::install(rt);
+                let context = rt.ctx();
+                context
+                    .eval(&format!(
+                        "{WORKER} globalThis.__got = []; globalThis.__w = __worker({POSTING:?}, __got); \
+                         globalThis.__mine = new __sk_std.ffi.NativeCallback((p) => __got.push(['window', Number(p.address)]), \
+                         {{ args: ['pointer'] }}); 0"
+                    ))
+                    .unwrap();
+                assert!(
+                    pump_until(rt, "__got.length === 1"),
+                    "the worker made its callback"
+                );
+                let theirs = address(rt, "__got.shift()");
+                let mine = address(rt, "String(__mine.pointer.address)");
+                call_elsewhere(theirs, 2, 50);
+                call_elsewhere(mine, 1, 50);
+                assert!(pump_until(rt, "__got.length === 100"), "every call arrived");
+                let tally = context
+                    .eval("JSON.stringify([__got.filter((g) => g[0] === 'window' && g[1] === 1).length, __got.filter((g) => g === 2).length])")
+                    .and_then(|v| context.read_string(v))
+                    .unwrap();
+                assert_eq!(tally, "[50,50]");
+                context.eval("__mine.close(); __w.terminate(); 0").unwrap();
+            })
+        });
+    }
+
+    #[test]
+    fn a_call_into_a_callback_of_a_worker_that_ended_is_refused() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|rt| {
+                crate::stdlib::install(rt);
+                let context = rt.ctx();
+                context
+                    .eval(&format!(
+                        "{WORKER} globalThis.__got = []; globalThis.__w = __worker({POSTING:?}, __got); 0"
+                    ))
+                    .unwrap();
+                assert!(
+                    pump_until(rt, "__got.length === 1"),
+                    "the worker made its callback"
+                );
+                let theirs = address(rt, "__got.shift()");
+                call_elsewhere(theirs, 3, 1);
+                assert!(
+                    pump_until(rt, "__got.length === 1"),
+                    "the live worker ran it"
+                );
+                context
+                    .eval("__w.terminate(); __got.length = 0; 0")
+                    .unwrap();
+                let before = REFUSED.load(Ordering::Acquire);
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while REFUSED.load(Ordering::Acquire) == before {
+                    assert!(Instant::now() < deadline, "the callback still takes calls");
+                    call_elsewhere(theirs, 4, 1);
+                    rt.pump(PUMP_TIMERS | PUMP_MICROTASKS);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                for _ in 0..20 {
+                    rt.pump(PUMP_TIMERS | PUMP_MICROTASKS);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(
+                    context
+                        .eval("__got.length")
+                        .ok()
+                        .and_then(|v| v.as_number()),
+                    Some(0.0)
+                );
+            })
+        });
     }
 }

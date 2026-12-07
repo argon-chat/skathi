@@ -1280,6 +1280,11 @@ pub(super) const FUNCTIONS: [(&str, HostFn); 3] = [
     ("walk", walk),
 ];
 
+/// The thread's waiting pulls go unanswered: no JS runs as its thread ends.
+pub(super) fn forget_thread() {
+    PULLS.with(|p| p.borrow_mut().clear());
+}
+
 pub(super) unsafe fn install(g: *mut c_void) {
     unsafe {
         for name in ["FileReadSource", "FileWriteSink"] {

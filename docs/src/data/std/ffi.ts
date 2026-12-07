@@ -1,11 +1,17 @@
-import { importLine, section } from "./shared";
+import { importLine, section, type Module } from "./shared";
 
 const CRASH =
   "The call runs inside the app's process. A fault in the library (an access violation, a wrong signature) ends the app at once: no `pagehide`, no crash dialog, unsaved data is lost. The host prints `[crash] ffi: <library>!<symbol>` to stderr first.";
 const PERMISSION =
   'A library loads only if sk.config.json lists it under [`"permissions.ffi"`](/sk-config/#permissions). The rule is the same under `sk dev`. An app embedded in another program loads what that program allows with `Builder::allow_ffi()` instead, and the `ffi` feature of the `skathi` crate must be on.';
 
-export const ffi = section("skathi:ffi", { worker: false }, [
+const IN_WORKER: Module = {
+  worker: true,
+  workerNote:
+    "There a blocking call holds only the worker, a `nonblocking` call settles in the worker, and a `NativeCallback` made there runs in the worker, also when another thread calls it. Once the worker ends, its callbacks return 0 without running anything.",
+};
+
+export const ffi = section("skathi:ffi", IN_WORKER, [
   {
     slug: "dlopen",
     name: "dlopen()",

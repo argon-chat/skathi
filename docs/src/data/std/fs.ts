@@ -1,4 +1,4 @@
-import { importLine, section } from "./shared";
+import { importLine, section, type Module } from "./shared";
 
 const REACH =
   'The app\'s own folders, [`dirs.data`, `dirs.config`, `dirs.cache`, `dirs.logs` and `dirs.temp`](/std/fs-dirs/), need no permission; the first write makes them. Any other path must be under an entry of [`"permissions.fs"`](/sk-config/#permissions) in sk.config.json: `"read"` for reading, `"write"` for both. An entry is an absolute path or starts with `$HOME`, `$DOCUMENTS`, `$DOWNLOADS` or `$DESKTOP`; an object `{ "windows": …, "macos": …, "linux": … }` gives one per platform. The folders the host writes itself (storage, the HTTP and bytecode caches, the WebView profile) are refused even when an entry covers them. An app embedded in another program reaches what that program allows with `Builder::allow_fs_read()` and `Builder::allow_fs_write()`, and the `fs` feature of the `skathi` crate must be on.';
@@ -9,7 +9,13 @@ const ERRORS =
 const WORKERS =
   "Every call runs on one of four worker threads and settles on the next frame; the JS thread never waits on the disk. Only the path check that needs no disk runs before the call returns.";
 
-export const fs = section("skathi:fs", { worker: false }, [
+const IN_WORKER: Module = {
+  worker: true,
+  workerNote:
+    "There every call settles in the worker, the events of a watch and the chunks of a stream go to the worker that opened them, and the handles, streams and watches a worker opened close when it ends.",
+};
+
+export const fs = section("skathi:fs", IN_WORKER, [
   {
     slug: "fs",
     name: "fs",

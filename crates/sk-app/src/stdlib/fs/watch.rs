@@ -1618,7 +1618,17 @@ std_fn!(fn fs_watch(g, args) {
 
 pub(super) const WATCH: (&str, HostFn) = ("watch", fs_watch);
 
-pub(super) unsafe fn install(g: *mut c_void) {
+/// The thread's watches stop; no JS runs, so nothing that waits on one is settled.
+pub(super) fn forget_thread() {
+    PAGE.with(|p| p.set(p.get() + 1));
+    LISTENED.with(|l| l.borrow_mut().clear());
+    let made = MADE.with(|m| std::mem::take(&mut *m.borrow_mut()));
+    for watch in made.iter().filter_map(Weak::upgrade) {
+        watch.close();
+    }
+}
+
+pub(super) unsafe fn install(g: *mut c_void, profile: crate::stdlib::Profile) {
     unsafe {
         let event_target = get(g, get(g, glue::rjs_global(g), "EventTarget"), "prototype");
         let class = support::class(
@@ -1651,6 +1661,8 @@ pub(super) unsafe fn install(g: *mut c_void) {
         );
         super::symbol_method(g, class.proto, "dispose", "[Symbol.dispose]", watcher_close);
     }
-    crate::js::on_reload(|_| close_all());
-    crate::js::on_shutdown(|_| close_all());
+    if profile == crate::stdlib::Profile::Main {
+        crate::js::on_reload(|_| close_all());
+        crate::js::on_shutdown(|_| close_all());
+    }
 }

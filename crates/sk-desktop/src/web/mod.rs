@@ -307,6 +307,22 @@ pub(crate) unsafe fn install(g: *mut c_void) {
     }
 }
 
+pub(crate) unsafe fn install_worker(g: *mut c_void) {
+    unsafe {
+        if INSTALLED.with(|i| i.replace(g as usize)) == g as usize {
+            return;
+        }
+        HANDLERS.with(|h| h.set(atom_priv(g, "sk#handlers") as usize));
+        #[cfg(feature = "network")]
+        network::install(g, get(g, get(g, global(g), "EventTarget"), "prototype"));
+    }
+}
+
+#[cfg(feature = "network")]
+pub(crate) unsafe fn network_event(g: *mut c_void, event: &str) {
+    unsafe { network::on_event(g, &serde_json::json!({ "event": event })) };
+}
+
 /// A getter returning one object for the context.
 #[cfg_attr(not(any(feature = "network", feature = "power")), allow(dead_code))]
 pub(crate) unsafe fn define_getter(g: *mut c_void, proto: u64, name: &str, f: HostFn) {

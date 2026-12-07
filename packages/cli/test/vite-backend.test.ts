@@ -765,6 +765,24 @@ test("a Vite worker bundles the skathi: modules a worker has and .toml files; ot
   }
 }, 180_000);
 
+test("a Vite worker bundles skathi:fs, image, process, network and ffi", () => {
+  const app = appWith({
+    "vite.config.mjs": "export default {};",
+    "src/main.ts": 'new Worker(new URL("./io.worker.ts", import.meta.url), { type: "module" });',
+    "src/io.worker.ts": [
+      'import { fs } from "skathi:fs";',
+      'import { ImageDecoder } from "skathi:image";',
+      'import { Process } from "skathi:process";',
+      'import { network, TcpSocket } from "skathi:network";',
+      'import { dlopen } from "skathi:ffi";',
+      "self.onmessage = () => self.postMessage([typeof fs, typeof ImageDecoder, typeof Process, typeof network, typeof TcpSocket, typeof dlopen]);",
+      "",
+    ].join("\n"),
+  });
+  const result = run("build", app, "--out", join(scratch, "native-io-worker"), "--payload-only");
+  expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
+}, 180_000);
+
 test("a worklet module Vite cannot bundle fails the build and is named", () => {
   const app = appWith({
     "vite.config.mjs": "export default {};",

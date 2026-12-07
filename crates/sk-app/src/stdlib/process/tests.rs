@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use sk_runtime::redjs::context::ContextId;
+use sk_runtime::runtime::{PUMP_MICROTASKS, PUMP_TIMERS};
+
 use super::child::{self, Exit, Request, Signal, Spawned, Stdio};
 use super::live::{self, Pipe, QUEUE_LIMIT, READ_SIZE};
 use super::resolve::{self, Refusal};
@@ -547,7 +550,7 @@ fn a_reader_stops_at_its_limit_until_the_bytes_are_taken() {
     let pipe = Arc::new(Pipe::default());
     let file = spawned.stdout.take().unwrap();
     let (p, c) = (pipe.clone(), spawned.child.clone());
-    std::thread::spawn(move || live::reader(0, file, p, c));
+    std::thread::spawn(move || live::reader((0, ContextId(0)), file, p, c));
     eventually("the reader filled its queue", || {
         pipe.state.lock().unwrap().bytes >= QUEUE_LIMIT
     });
@@ -643,15 +646,21 @@ fn only_stdio_reaches_the_child() {
     assert_eq!(spawned.child.wait(), Exit::Code(0));
 }
 
+/// The probe, for the tests that start it from JS.
+fn from_js() {
+    let me = me();
+    live::TEST_PERMISSIONS.get_or_init(|| {
+        Box::leak(Box::new(allow(
+            vec![entry("probe", me.to_str().unwrap(), ProcessArgs::Any)],
+            me.parent().unwrap(),
+        )))
+    });
+}
+
 #[test]
 fn from_js_streams_promises_limits_and_collection() {
-    let me = me();
-    let permissions: &'static Permissions = Box::leak(Box::new(allow(
-        vec![entry("probe", me.to_str().unwrap(), ProcessArgs::Any)],
-        me.parent().unwrap(),
-    )));
+    from_js();
     sk_runtime::testing::on_js_thread(move || {
-        live::TEST_PERMISSIONS.with(|p| *p.borrow_mut() = Some(permissions));
         sk_runtime::JsRuntime::with(|rt| {
             crate::stdlib::install(rt);
             let context = rt.ctx();
@@ -706,7 +715,7 @@ fn from_js_streams_promises_limits_and_collection() {
                     "{}",
                     eval("JSON.stringify(__out)")
                 );
-                super::pump();
+                crate::stdlib::support::tasks::pump(rt.raw());
                 context.drain_microtasks();
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -763,4 +772,98 @@ fn the_environment_given_reaches_the_child() {
         out.lines().collect::<Vec<_>>(),
         ["GIVEN=a b=c", "SK_PAYLOAD=-"]
     );
+}
+
+/// A worker running `body` from a `data:` URL, its messages pushed to `got`.
+const WORKER: &str = "globalThis.__worker = (body, got) => { \
+     const w = new Worker('data:text/javascript,' + encodeURIComponent(body)); \
+     w.onmessage = (e) => got.push(e.data); return w; };";
+
+/// Reads `sizes` bytes from as many children at once, then one child's stream, and calls `done`.
+const READ_CHILDREN: &str = "async (sizes, streamed, done) => { \
+     const { Process } = __sk_std.process; \
+     const big = (n) => ['probe', [String(n)], { env: { SK_PROCESS_PROBE: 'big' }, stdin: 'ignore' }]; \
+     const lengths = await Promise.all(sizes.map((n) => Process.exec(...big(n)).then((r) => r.stdout.length))); \
+     const p = Process.spawn(...big(streamed)); \
+     let n = 0; for await (const chunk of p.stdout) n += chunk.length; \
+     done([...lengths, n, await p.exited]); }";
+
+fn pump_until(rt: &sk_runtime::JsRuntime, done: &str) -> bool {
+    let context = rt.ctx();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        rt.pump(PUMP_TIMERS | PUMP_MICROTASKS);
+        if context.eval(done).ok().and_then(|v| v.as_bool()) == Some(true) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+#[test]
+fn a_worker_and_the_window_each_hear_their_own_children() {
+    from_js();
+    sk_runtime::testing::on_js_thread(|| {
+        sk_runtime::JsRuntime::with(|rt| {
+            crate::stdlib::install(rt);
+            let context = rt.ctx();
+            let body = format!(
+                "onmessage = () => ({READ_CHILDREN})([50000, 60000, 70000], 30000, (got) => postMessage(got));"
+            );
+            context
+                .eval(&format!(
+                    "{WORKER} globalThis.__got = []; \
+                     globalThis.__w = __worker({body:?}, __got); __w.postMessage(0); \
+                     ({READ_CHILDREN})([11000, 12000, 13000], 31000, (got) => __got.push(['window', ...got])); 0"
+                ))
+                .unwrap();
+            assert!(pump_until(rt, "__got.length === 2"), "both heard back");
+            let got = context
+                .eval("JSON.stringify(__got.map(String).sort())")
+                .and_then(|v| context.read_string(v))
+                .unwrap();
+            assert_eq!(
+                got,
+                r#"["50000,60000,70000,30000,0","window,11000,12000,13000,31000,0"]"#
+            );
+            context.eval("__w.terminate(); 0").unwrap();
+        })
+    });
+}
+
+#[test]
+fn the_children_of_a_worker_end_with_it() {
+    from_js();
+    sk_runtime::testing::on_js_thread(|| {
+        sk_runtime::JsRuntime::with(|rt| {
+            crate::stdlib::install(rt);
+            let context = rt.ctx();
+            let body = "const { Process } = __sk_std.process; \
+                 globalThis.held = Process.spawn('probe', [], { env: { SK_PROCESS_PROBE: 'sleep' }, stdout: 'ignore' }); \
+                 Process.exec('probe', [], { env: { SK_PROCESS_PROBE: 'sleep' } }); \
+                 postMessage(held.pid);";
+            context
+                .eval(&format!(
+                    "{WORKER} globalThis.__got = []; globalThis.__w = __worker({body:?}, __got); 0"
+                ))
+                .unwrap();
+            assert!(
+                pump_until(rt, "__got.length === 1"),
+                "the worker started a child"
+            );
+            let pid = context
+                .eval("__got[0]")
+                .ok()
+                .and_then(|v| v.as_number())
+                .unwrap() as u32;
+            assert!(alive(pid));
+            context.eval("__w.terminate(); 0").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while alive(pid) {
+                assert!(Instant::now() < deadline, "the child outlived its worker");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        })
+    });
 }

@@ -1,0 +1,21 @@
+{
+  "name": "sk-test-workers-io",
+
+  "permissions": {
+    "ffi": [
+      {
+        "name": "crt",
+        "path": { "windows": "$SYSTEM/msvcrt", "macos": "$SYSTEM/libSystem.B.dylib", "linux": "$SYSTEM/libc.so.6" }
+      },
+      { "name": "kernel32", "path": { "windows": "$SYSTEM/kernel32" } }
+    ],
+    "process": [{ "name": "bun", "path": "$PATH/bun", "args": true }],
+    "network": { "tcp": ["127.0.0.1:*"] }
+  },
+
+  "window": {
+    "title": "Skathi — I/O modules in workers (fixture)",
+    "width": 360,
+    "height": 200
+  }
+}

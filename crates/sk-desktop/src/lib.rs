@@ -357,6 +357,25 @@ pub fn install(rt: &JsRuntime) {
     });
 }
 
+/// What a Web Worker's context gets: `__SK_NETWORK__` and `navigator.connection`. Their events
+/// reach it through [`network_event`], which the host calls in that context's pump.
+///
+/// # Safety
+/// `g` is a live worker context of the calling thread, which holds its lock.
+pub unsafe fn install_worker(g: *mut c_void) {
+    unsafe { web::install_worker(g) };
+}
+
+/// Fires `event` of [`network::on_announce`] at the network objects of `g`, a context of the
+/// calling thread that [`install_worker`] installed.
+///
+/// # Safety
+/// `g` is live and its thread's; JS runs.
+#[cfg(feature = "network")]
+pub unsafe fn network_event(g: *mut c_void, event: &str) {
+    unsafe { web::network_event(g, event) };
+}
+
 pub fn pump() {
     launch::pump();
     let installed = RT_G.load(Ordering::Acquire) != 0;

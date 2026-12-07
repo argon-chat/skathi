@@ -1,4 +1,4 @@
-import { NO, OK, importLine, section } from "./shared";
+import { NO, OK, importLine, section, type Module } from "./shared";
 
 const SAME_EVERYWHERE =
   "The codecs are the same Rust code on every platform, so a file decodes to the same pixels on Windows, macOS and Linux.";
@@ -6,7 +6,12 @@ const SAME_EVERYWHERE =
 const LIMITS =
   "A file is untrusted input. Images up to 16384 pixels a side and 67,108,864 pixels in all are decoded; the dimensions are checked before the pixels are allocated, so a file that claims more fails with `EncodingError` instead of taking the memory. Data longer than 256 MiB is refused.";
 
-export const image = section("skathi:image", { worker: false }, [
+const IN_WORKER: Module = {
+  worker: true,
+  workerNote: "There decoding and encoding run on the same task threads as on the page and settle in the worker.",
+};
+
+export const image = section("skathi:image", IN_WORKER, [
   {
     slug: "image",
     name: "Image",

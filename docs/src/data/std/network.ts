@@ -1,4 +1,4 @@
-import { OK, PART, importLine, os, section } from "./shared";
+import { OK, PART, importLine, os, section, type Module } from "./shared";
 
 const WINDOWS_2004 =
   'Windows needs Windows 10 2004 or later. Before it `online` reads `true`, `internet` reads `"unknown"`, the three flags read `null` and no event fires.';
@@ -16,7 +16,13 @@ const ERRORS =
 const RELOAD =
   "A reload of the page closes every socket the page opened, and a `connect()` that finishes after it closes its socket and rejects with `ECANCELED`. A socket whose object is collected with no read or write waiting is closed then; `await using` closes one at the end of its block.";
 
-export const network = section("skathi:network", { worker: false }, [
+const IN_WORKER: Module = {
+  worker: true,
+  workerNote:
+    "There `network` reads the same state and fires `change`, `online` and `offline` as on the page, and `navigator.connection` is there too. Sockets connect under the same rules, and the ones a worker opened close when it ends.",
+};
+
+export const network = section("skathi:network", IN_WORKER, [
   {
     slug: "network",
     name: "network",

@@ -1,4 +1,4 @@
-import { importLine, section } from "./shared";
+import { importLine, section, type Module } from "./shared";
 
 const PERMISSION =
   "A program starts only if sk.config.json lists it under [`\"permissions.process\"`](/sk-config/#permissions), and only with the arguments its entry allows. The rule is the same under `sk dev`. An app embedded in another program starts what that program allows with `Builder::allow_process()` instead, and the `process` feature of the `skathi` crate must be on. Listing a program lets the app's code, and anything that runs in it, start that program with the user's rights: list only what the app needs, with the arguments it needs.";
@@ -11,7 +11,13 @@ const PATHS =
 const LIFETIME =
   "A child does not outlive the app: when the app quits, every child gets SIGTERM and, half a second later, SIGKILL. A `Process` whose object is collected is killed too, so keep a reference (or one of its streams) while it runs. On Windows each child runs in a job object of its own, which also ends what it started; on Linux a child that loses the app is killed by the kernel even after a crash; on macOS nothing ends it after a crash.";
 
-export const process = section("skathi:process", { worker: false }, [
+const IN_WORKER: Module = {
+  worker: true,
+  workerNote:
+    "There the output, the exit and the stdin writes of a child reach the worker that started it, and its children are killed when the worker ends.",
+};
+
+export const process = section("skathi:process", IN_WORKER, [
   {
     slug: "process-spawn",
     name: "Process.spawn()",
