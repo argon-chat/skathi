@@ -174,11 +174,15 @@ describe("workers and svg", () => {
         `  { name: kind === "module" ? "a" : "b", "type": \`module\` } as WorkerOptions,`,
         `);`,
         `const h = new Worker(new URL("./h.ts", import.meta.url), { name: 'type: "module"' });`,
+        `const i = new Worker<Map<string, Ask>, Reply>(new URL("./i.ts", import.meta.url), { type: "module" });`,
+        `const j = new Worker<({ id: number }), (r: Reply) => void>(new URL("./j.ts", import.meta.url), { type: "module" });`,
+        `const k = "new Worker<T>(new URL('./k.ts', import.meta.url))";`,
+        `// new Worker(new URL("./l.ts", import.meta.url))`,
       ].join("\n"),
       "src/a.ts",
       url,
     )!;
-    expect(r.count).toBe(7);
+    expect(r.count).toBe(9);
     expect(seen).toEqual([
       { spec: "./a.ts", module: false },
       { spec: "./b.ts", module: true },
@@ -187,7 +191,11 @@ describe("workers and svg", () => {
       { spec: "./f.ts", module: true },
       { spec: "./g.ts", module: true },
       { spec: "./h.ts", module: false },
+      { spec: "./i.ts", module: true },
+      { spec: "./j.ts", module: true },
     ]);
+    expect(r.code).toContain(`"new Worker<T>(new URL('./k.ts', import.meta.url))"`);
+    expect(r.code).toContain(`new Worker<Map<string, Ask>, Reply>("/./i.ts", { type: "module" })`);
     expect(r.code).toContain(`new Worker("/./b.ts", { type: "module", name: "b" })`);
     expect(r.code).toContain(`new Worker("/e.js")`);
     expect(rewriteWorkerUrls(`new Worker(new URL("./a.ts", import.meta.url))`, "src/a.ts", () => null)).toBeNull();
@@ -216,6 +224,10 @@ describe("workers and svg", () => {
     expect(r.count).toBe(1);
     expect(r.code).toContain("NotSupportedError");
     expect(stubSharedWorkerUrls(`new Worker(new URL("./w.ts", import.meta.url))`, "src/a.ts")).toBeNull();
+    const typed = `new SharedWorker<(a: Ask) => void>(new URL("./w.ts", import.meta.url));`;
+    expect(stubSharedWorkerUrls(typed, "src/a.ts")!.count).toBe(1);
+    const quoted = `const s = "new SharedWorker<T>(new URL('./w.ts', import.meta.url))";`;
+    expect(stubSharedWorkerUrls(quoted, "src/a.ts")).toBeNull();
   });
 
   test("a bare .svg is a component exactly when the app uses vite-svg-loader", () => {
