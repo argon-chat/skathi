@@ -64,6 +64,18 @@ pub fn path(rel: &str) -> PathBuf {
     dir().join(rel)
 }
 
+/// One slot under the temp folder for every test of the process, so none writes into the dev build's output.
+#[cfg(test)]
+pub(crate) fn for_tests() -> PathBuf {
+    HOST_SLOT
+        .get_or_init(|| {
+            std::env::temp_dir()
+                .join("sk-app-tests")
+                .join(std::process::id().to_string())
+        })
+        .clone()
+}
+
 #[cfg_attr(not(sk_devtools), allow(dead_code))]
 pub fn apps_root() -> PathBuf {
     std::env::temp_dir().join("skathi").join("apps")

@@ -810,14 +810,17 @@ async function bundleScript(
     },
     inlined: (abs) => loaded?.(abs, kind),
     classicScript: kind === "worker" ? file : undefined,
-    shaders: {
-      load: () =>
-        Promise.reject(
-          new Error(
-            `a ${label} cannot import a window.gpu shader: it has no WebGPU, so import the .slang file on the page and load it there`,
-          ),
-        ),
-    },
+    shaders:
+      kind === "worklet"
+        ? {
+            load: () =>
+              Promise.reject(
+                new Error(
+                  `an ${label} cannot import a window.gpu shader: it has no WebGPU, so import the .slang file on the page or in a worker and load it there`,
+                ),
+              ),
+          }
+        : o.shaders,
   };
   const module = kind === "module-worker";
   const alias = o.scripts.alias;

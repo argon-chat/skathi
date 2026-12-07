@@ -1,5 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
-import { launch } from "../src/index";
+import { launch, needs } from "../src/index";
+
+const WEBGPU = await needs("webgpu");
 
 const app = await launch({
   app: "packages/test/fixtures/workers/src/main.ts",
@@ -69,6 +71,7 @@ test(
         window: typeof window, document: typeof document, self: self === globalThis,
         fetch: typeof fetch, timers: typeof setTimeout, storage: typeof localStorage,
         cores: navigator.hardwareConcurrency > 0, name: self.name,
+        gpu: typeof navigator.gpu, canvasContext: typeof GPUCanvasContext,
       })\`, { name: "probe" });
       const seen = await next(worker);
       worker.terminate();
@@ -84,6 +87,8 @@ test(
         storage: "undefined",
         cores: true,
         name: "probe",
+        gpu: WEBGPU ? "object" : "undefined",
+        canvasContext: "undefined",
       },
     });
   },

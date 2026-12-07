@@ -210,6 +210,85 @@ A `.slang` file without `[SkShader]` entry points or a pass struct is a module. 
 in CSS effects. `sk.gpu.fullscreen`, `sk.gpu.sample`, `sk.gpu.pack` and `sk.gpu.grid` are for these shaders alone.
 `sk` and `sk.sample` read the inputs of a CSS effect and cannot be imported.
 
+## Compute in a worker
+
+A [worker](/guides/workers/#webgpu-in-a-worker) imports a `.slang` file and `skathi:gpu` as the page does, so a long
+compute job can run beside the UI thread. The worker gets a device of its own and loads the shader on it:
+
+```slang
+// src/shaders/series.slang
+import sk.gpu;
+
+struct Series
+{
+    uint stride;
+    uint first;
+    RWStructuredBuffer<uint> values;
+};
+
+ParameterBlock<Series> series;
+
+[SkShader("compute")]
+[SkWorkgroup(64)]
+void fillSeries(uint3 id : SV_DispatchThreadID)
+{
+    series.values[id.x] = id.x * series.stride + series.first;
+}
+```
+
+```ts
+// src/series.worker.ts
+import { loadShader, readBuffer } from "skathi:gpu";
+import series from "./shaders/series.slang";
+
+declare const self: DedicatedWorkerGlobalScope<number, ArrayBuffer>;
+
+async function start() {
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error("no GPU adapter");
+  const device = await adapter.requestDevice();
+  const shader = loadShader(device, series);
+  const pipeline = device.createComputePipeline({
+    layout: shader.pipelineLayout,
+    compute: { module: shader.module, entryPoint: "fillSeries" },
+  });
+  const params = series.structs.Series.writer().setAll({ stride: 3, first: 1 });
+  return { device, shader, pipeline, params };
+}
+const ready = start();
+
+self.onmessage = async (event) => {
+  const { device, shader, pipeline, params } = await ready;
+  const count = event.data; // a multiple of the workgroup size
+  const values = device.createBuffer({ size: count * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const encoder = device.createCommandEncoder();
+  const pass = encoder.beginComputePass();
+  pass.setPipeline(pipeline);
+  pass.setBindGroup(0, shader.bindGroup("series", { series: params, values }));
+  pass.dispatchWorkgroups(count / series.entryPoints.fillSeries.workgroupSize[0]);
+  pass.end();
+  device.queue.submit([encoder.finish()]);
+  const bytes = await readBuffer(device, values);
+  values.destroy();
+  self.postMessage(bytes, [bytes]);
+};
+```
+
+The page sends the job and gets the numbers back in the transferred buffer, without a copy:
+
+```ts
+const worker = new Worker<number, ArrayBuffer>(new URL("./series.worker.ts", import.meta.url), { type: "module" });
+worker.onmessage = (event) => {
+  const values = new Uint32Array(event.data);
+  console.log(values.length, values[values.length - 1]);
+};
+worker.postMessage(1 << 20);
+```
+
+The worker's buffers, pipelines and bind groups belong to its device: the page cannot use them, and the worker
+cannot use the page's. `sk build` packs the shader sets a worker imports, blobs included, as it packs the page's.
+Under `sk dev`, saving a shader a worker imports restarts the app.
+
 ## TypeScript
 
 Each `.slang` file the build compiles gets a `.slang.d.ts` beside it, written again when the shader changes. It types

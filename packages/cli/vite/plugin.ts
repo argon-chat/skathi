@@ -228,6 +228,16 @@ function nativeModules(
       alias.push({ find: new RegExp("^skathi:" + escapeRegExp(name) + "$"), replacement: `${HOST_STD}${name}.cjs` });
   }
   const isToml = (id: string) => /\.toml$/i.test(id) && !id.startsWith("\0");
+  const isSlang = (id: string) => /\.slang$/i.test(id) && !id.startsWith("\0");
+  const loadShader = (context: { error(e: { id: string; message: string }): never }, id: string) => {
+    if (!shaders)
+      context.error({
+        id,
+        message:
+          "this Vite build cannot compile a window.gpu shader (.slang): build the app with sk dev or sk build, which compile .slang imports",
+      });
+    return shaders.load(id);
+  };
   /** A `.toml` import: `TOML.parse` of its text, or where the text is not TOML. */
   const loadToml = async (
     id: string,
@@ -381,6 +391,15 @@ function nativeModules(
     },
     async load(id) {
       if (entry && id === SCRIPT_ENTRY) return `import ${JSON.stringify(normalizePath(entry))};\n`;
+      if (isSlang(id)) {
+        if (!worker)
+          this.error({
+            id,
+            message:
+              "an audio worklet module cannot import a window.gpu shader: it has no WebGPU, so import the .slang file on the page or in a worker and load it there",
+          });
+        return loadShader(this, id);
+      }
       if (worker && isToml(id)) {
         const toml = await loadToml(id);
         if ("error" in toml) this.error(toml.error);
@@ -460,15 +479,7 @@ function nativeModules(
       return virtual;
     },
     async load(id) {
-      if (/\.slang$/i.test(id) && !id.startsWith("\0")) {
-        if (!shaders)
-          this.error({
-            id,
-            message:
-              "this Vite build cannot compile a window.gpu shader (.slang): build the app with sk dev or sk build, which compile .slang imports",
-          });
-        return shaders.load(id);
-      }
+      if (isSlang(id)) return loadShader(this, id);
       if (isToml(id)) {
         const toml = await loadToml(id);
         if ("error" in toml) this.error(toml.error);

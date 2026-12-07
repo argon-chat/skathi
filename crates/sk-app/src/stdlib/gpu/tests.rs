@@ -799,6 +799,90 @@ fn a_pass_names_entry_points_of_its_stages_and_a_kernel_nagas_workgroup_size() {
 }
 
 #[test]
+fn a_worker_loads_a_shader_set_on_its_own_device_and_runs_it() {
+    use std::time::{Duration, Instant};
+
+    use sk_runtime::runtime::{PUMP_MICROTASKS, PUMP_TIMERS};
+    use sk_runtime::JsRuntime;
+
+    let key = format!("worker-kernel-{}", std::process::id());
+    let shaders = crate::slot::for_tests().join("shaders");
+    std::fs::create_dir_all(&shaders).unwrap();
+    let wgsl = "@group(0) @binding(0) var<storage, read_write> out: array<u32>;\n\
+                @compute @workgroup_size(4) fn main(@builtin(global_invocation_id) id: vec3u) \
+                { out[id.x] = id.x * 3u + 1u; }\n";
+    let json = serde_json::json!({
+        "version": 1,
+        "groups": [{ "name": "data", "group": 0, "entries": [{
+            "name": "out", "binding": 0, "visibility": 4,
+            "layout": { "buffer": { "type": "storage", "hasDynamicOffset": false, "minBindingSize": 0 } },
+        }] }],
+        "pass": { "kind": "compute", "entryPoint": "main", "workgroupSize": [4, 1, 1] },
+    });
+    std::fs::write(shaders.join(format!("{key}.wgsl")), wgsl).unwrap();
+    std::fs::write(shaders.join(format!("{key}.json")), json.to_string()).unwrap();
+
+    let body = format!(
+        "(async () => {{
+           const adapter = await navigator.gpu.requestAdapter();
+           if (!adapter) return postMessage('no adapter');
+           const d = await adapter.requestDevice();
+           const shader = __sk_std.gpu.loadShader(d, {{ key: {key:?} }});
+           const out = d.createBuffer({{ size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC }});
+           const read = d.createBuffer({{ size: 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }});
+           const pipeline = d.createComputePipeline({{ layout: shader.pipelineLayout, compute: shader.compute }});
+           const encoder = d.createCommandEncoder();
+           const pass = encoder.beginComputePass();
+           pass.setPipeline(pipeline);
+           pass.setBindGroup(0, shader.bindGroup('data', {{ out }}));
+           pass.dispatchWorkgroups(...shader.dispatchSize(8));
+           pass.end();
+           encoder.copyBufferToBuffer(out, 0, read, 0, 32);
+           d.queue.submit([encoder.finish()]);
+           await read.mapAsync(GPUMapMode.READ);
+           postMessage(Array.from(new Uint32Array(read.getMappedRange())).join(','));
+         }})().catch((e) => postMessage('failed: ' + e));"
+    );
+    let got = sk_runtime::testing::on_js_thread(move || {
+        JsRuntime::with(|rt| {
+            crate::stdlib::install(rt);
+            let context = rt.ctx();
+            context
+                .eval(&format!(
+                    "globalThis.__gpuGot = []; \
+                     globalThis.__gpuWorker = new Worker('data:text/javascript,' + encodeURIComponent({body:?})); \
+                     __gpuWorker.onmessage = (e) => __gpuGot.push(e.data); \
+                     __gpuWorker.onerror = (e) => __gpuGot.push('failed: ' + e.message); 0"
+                ))
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut got = None;
+            while got.is_none() && Instant::now() < deadline {
+                rt.pump(PUMP_TIMERS | PUMP_MICROTASKS);
+                got = context
+                    .eval("__gpuGot.length ? String(__gpuGot[0]) : ''")
+                    .and_then(|v| context.read_string(v))
+                    .ok()
+                    .filter(|s| !s.is_empty());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            context.eval("__gpuWorker.terminate(); 0").unwrap();
+            got
+        })
+    });
+    let _ = std::fs::remove_file(shaders.join(format!("{key}.wgsl")));
+    let _ = std::fs::remove_file(shaders.join(format!("{key}.json")));
+    let _ = std::fs::remove_dir(&shaders);
+    let _ = std::fs::remove_dir(crate::slot::for_tests());
+    let got = got.expect("the worker posted nothing");
+    if got == "no adapter" {
+        eprintln!("no WebGPU adapter on this machine: the worker's shader set was not run");
+        return;
+    }
+    assert_eq!(got, "1,4,7,10,13,16,19,22");
+}
+
+#[test]
 fn a_set_of_another_format_is_refused_and_blobs_are_left_alone() {
     let (_, _, json) = SETS[1];
     let mut reflection: Value = serde_json::from_str(json).unwrap();

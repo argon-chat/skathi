@@ -18,9 +18,11 @@ import { readPayload } from "../cli/payload";
 import { KIND, NAMES } from "../cli/skpk";
 import type { CheckReport } from "../check/schema";
 import cliPackage from "../package.json";
+import { resolveCompiler } from "../effects/redslangc";
 import { packageDir } from "../runtime-path";
 
 const scratch = mkdtempSync(join(tmpdir(), "sk-vite-backend-"));
+const shaderCompiler = (await resolveCompiler().catch(() => null))?.path ?? null;
 const cli = resolve(import.meta.dir, "../cli/sk.ts");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -782,6 +784,43 @@ test("a Vite worker bundles skathi:fs, image, process, network and ffi", () => {
   const result = run("build", app, "--out", join(scratch, "native-io-worker"), "--payload-only");
   expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
 }, 180_000);
+
+test.skipIf(!shaderCompiler).each([
+  ["Bun", false],
+  ["Vite", true],
+])(
+  "a %s-built worker imports skathi:gpu and a .slang shader, and the payload packs its set and blobs",
+  (name, vite) => {
+    const app = appWith({
+      ...(vite ? { "vite.config.mjs": "export default {};" } : {}),
+      "src/main.ts": 'new Worker(new URL("./gpu.worker.ts", import.meta.url), { type: "module" });',
+      "src/gpu.worker.ts": [
+        'import { loadShader } from "skathi:gpu";',
+        'import triple from "./triple.slang";',
+        "self.onmessage = () => self.postMessage([typeof loadShader, triple.key]);",
+        "",
+      ].join("\n"),
+      "src/triple.slang": readFileSync(join(import.meta.dir, "fixtures", "gpu-shader", "triple.slang"), "utf8"),
+    });
+    const out = join(scratch, `native-gpu-worker-${name}`);
+    const result = Bun.spawnSync([process.execPath, cli, "build", app, "--out", out, "--payload-only"], {
+      cwd: scratch,
+      env: { ...process.env, SK_SHADER_BLOBS: "spirv" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
+    const payload = readPayload(readFileSync(join(out, ".sk", "app.skpk")));
+    const shader = (file: string) => payload.find(KIND.SHADER, `${NAMES.SHADERS_DIR}${file}`);
+    expect(shader("src/triple.wgsl")).toBeDefined();
+    const set = JSON.parse(new TextDecoder().decode(payload.bytes(shader("src/triple.json")!))) as {
+      blobs: Array<{ file: string }>;
+    };
+    expect(set.blobs.length).toBeGreaterThan(0);
+    for (const blob of set.blobs) expect(shader(blob.file), blob.file).toBeDefined();
+  },
+  180_000,
+);
 
 test("a worklet module Vite cannot bundle fails the build and is named", () => {
   const app = appWith({

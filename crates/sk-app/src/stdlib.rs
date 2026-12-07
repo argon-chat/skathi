@@ -93,6 +93,7 @@ pub(crate) const WORKER_MODULES: &[&str] = &[
     "encoding",
     "ffi",
     "fs",
+    "gpu",
     "image",
     "memory",
     "network",
@@ -180,8 +181,8 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile) {
         encoding::install(g, std);
         ffi::install(g, std);
         fs::install(g, std, profile);
+        gpu::install(g, std);
         if main {
-            gpu::install(g, std);
             hid::install(g, std);
         }
         image::install(g, std);
