@@ -45,7 +45,8 @@
 // Rules:
 //   * A file holds at most one pass struct. Its fields are bind group 0,
 //     named after the struct (`grade`, `step`) by the rules of a
-//     ParameterBlock below; the blocks the file declares follow it.
+//     ParameterBlock below; the blocks the file declares follow it. A pass
+//     struct without fields takes no group, so the first block is group 0.
 //   * Each bind group is one `ParameterBlock<T>`, numbered in declaration
 //     order. Its resource fields are its bindings, by field name in JS. Its
 //     plain data fields are one uniform buffer at binding 0, named after the

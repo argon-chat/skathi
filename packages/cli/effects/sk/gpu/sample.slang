@@ -206,21 +206,22 @@ public float2 sobel<S : ISampler>(S src, float2 px, float spread = 1.0)
     return float2((tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl), (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr));
 }
 
-/// The generalized Kuwahara filter: the mean colour of the four (radius + 1)-pixel square windows
-/// that meet at `px`, each weighted by how much flatter the flattest window is, `((least variance +
-/// ε) / (its variance + ε))^sharpness`, so edges stay sharp while flat regions turn to paint. Alpha is
-/// the source's at `px`. `radius` is 1 to 8; (radius + 1)² x 4 reads, reach `radius` + 1 px.
+/// The generalized Kuwahara filter: the mean of the four (radius + 1)-pixel square windows that meet
+/// at `px`, each weighted by how much flatter the flattest window is, `((least variance + ε) / (its
+/// variance + ε))^sharpness` on luminance, so edges stay sharp while flat regions turn to paint. Like
+/// every kernel here it averages all four channels alike, alpha too. `radius` is 1 to 8;
+/// (radius + 1)² x 4 reads, reach `radius` + 1 px.
 public float4 kuwahara<S : ISampler>(S src, float2 px, int radius, float sharpness)
 {
     int r = clamp(radius, 1, 8);
-    float3 means[4];
+    float4 means[4];
     float vars[4];
     float least = 3.402823466e38;
     [ForceUnroll]
     for (int q = 0; q < 4; q++)
     {
         float2 dir = float2((q & 1) == 0 ? 1.0 : -1.0, (q & 2) == 0 ? 1.0 : -1.0);
-        float3 sum = float3(0.0, 0.0, 0.0);
+        float4 sum = float4(0.0, 0.0, 0.0, 0.0);
         float luma = 0.0;
         float luma2 = 0.0;
         for (int y = 0; y <= 8; y++)
@@ -231,8 +232,8 @@ public float4 kuwahara<S : ISampler>(S src, float2 px, int radius, float sharpne
             {
                 if (x > r)
                     break;
-                float3 c = src.at(px + float2(float(x), float(y)) * dir).rgb;
-                float l = luminance709(c);
+                float4 c = src.at(px + float2(float(x), float(y)) * dir);
+                float l = luminance709(c.rgb);
                 sum += c;
                 luma += l;
                 luma2 += l * l;
@@ -244,7 +245,7 @@ public float4 kuwahara<S : ISampler>(S src, float2 px, int radius, float sharpne
         vars[q] = max(luma2 / n - mean * mean, 0.0);
         least = min(least, vars[q]);
     }
-    float3 painted = float3(0.0, 0.0, 0.0);
+    float4 painted = float4(0.0, 0.0, 0.0, 0.0);
     float total = 0.0;
     [ForceUnroll]
     for (int q = 0; q < 4; q++)
@@ -253,5 +254,5 @@ public float4 kuwahara<S : ISampler>(S src, float2 px, int radius, float sharpne
         painted += means[q] * w;
         total += w;
     }
-    return float4(painted / total, src.at(px).a);
+    return painted / total;
 }

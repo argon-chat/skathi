@@ -19,9 +19,10 @@ import sk.color; // Color and colour-space conversions
 
 The [shader library guide](/guides/shader-library/) walks through writing an effect with them.
 
-Shaders for `window.gpu` that an app imports from `.slang` files use the same modules, and the
-`sk.gpu` ones besides: a pass or compute kernel can be a single struct that implements
-`IFullscreenPass` or `IComputeKernel`.
+Shaders for `window.gpu` that an app imports from `.slang` files use the same modules apart from
+`sk` and `sk.sample`, which read the inputs of a CSS effect: they import `sk.gpu` in place of `sk`,
+and `sk.gpu.sample` for the kernels over a texture. A pass or compute kernel can be a single struct
+that implements `IFullscreenPass` or `IComputeKernel`.
 
 | Module                                    | What it gives                                                                                                 |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------- |

@@ -9,7 +9,7 @@ declare const shader: ShaderDescriptor<
     readonly "Probe": Struct<{ "size": WgslType; "near": WgslType; "far": WgslType }, "Probe">;
   },
   {
-    readonly "probe": "probe" | "cells" | "misses" | "filtered" | "curves" | "impulses" | "ramp" | "impulse" | "linear";
+    readonly "probe": "probe" | "cells" | "misses" | "filtered" | "curves" | "impulses" | "ramp" | "impulse" | "hole" | "linear";
   },
   {
     readonly kind: "compute";

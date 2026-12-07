@@ -277,6 +277,8 @@ export class Struct<F extends Fields = Fields, N extends string = string> {
   readonly runtimeArray: Member | null;
   /** @internal */
   readonly vertex: VertexDefaults | null;
+  /** @internal The kinds of buffer a shader binds the struct as; empty for a struct made by `struct()`. */
+  readonly bound: readonly ("uniform" | "storage")[];
   readonly #fromShader: boolean;
 
   /** @internal */
@@ -320,6 +322,7 @@ export class Struct<F extends Fields = Fields, N extends string = string> {
     this.runtimeArray = runtimeArray;
     this.offsets = offsets as { [K in keyof F]: number };
     this.vertex = placed?.vertex ?? null;
+    this.bound = Object.freeze([...(placed?.bound ?? [])]);
     this.hints = Object.freeze({ ...placed?.hints }) as { readonly [K in keyof F]?: FieldHint };
     this.#fromShader = placed !== undefined;
     if (placed) {
@@ -441,12 +444,19 @@ export class Struct<F extends Fields = Fields, N extends string = string> {
         throw new RangeError(`${count} of ${this.name} need ${count * this.size} bytes, the target has ${room}`);
       }
     }
-    const writer = new StructWriter<F, N>(KEY, this as unknown as Struct, buffer, start, count, elements);
+    const writer = new StructWriter<F, N>(KEY, this as unknown as Struct, buffer, start, count, elements, room);
     return target === undefined && hasDefaults(this as unknown as Struct) ? writer.reset() : writer;
   }
 }
 
 const defaulted = new WeakMap<Struct, boolean>();
+
+/** The struct a field is, or holds through any number of array levels. */
+function structIn(type: FieldType): Struct | null {
+  if (type instanceof Struct) return type;
+  const node = WgslType.node(type);
+  return node?.kind === "array" ? structIn(node.element) : null;
+}
 
 /** Whether a struct, or one it holds, has a field with a default. */
 function hasDefaults(of: Struct): boolean {
@@ -454,9 +464,8 @@ function hasDefaults(of: Struct): boolean {
   if (known === undefined) {
     known = of.members.some((m) => {
       if (of.hints[m.name]?.default) return true;
-      const node = WgslType.node(m.type);
-      const inner = m.type instanceof Struct ? m.type : node?.kind === "array" ? node.element : null;
-      return inner instanceof Struct && hasDefaults(inner);
+      const inner = structIn(m.type);
+      return inner !== null && hasDefaults(inner);
     });
     defaulted.set(of, known);
   }
@@ -554,6 +563,7 @@ interface Placement {
   align: number;
   vertex?: VertexDefaults | undefined;
   hints?: Readonly<Record<string, FieldHint>> | undefined;
+  bound?: readonly ("uniform" | "storage")[] | undefined;
 }
 
 export type ShaderStage = "vertex" | "fragment" | "compute";
@@ -593,6 +603,8 @@ export interface ShaderDescriptor<
 > {
   /** The name of its compiled set. */
   readonly key: string;
+  /** The compiled set it was built with; in dev, `loadShader` refuses another. */
+  readonly revision?: string;
   readonly entryPoints: E;
   readonly structs: S;
   /** The resources of each bind group, by field name. */
@@ -683,8 +695,10 @@ export interface ShaderSpec {
       locations?: Record<string, number>;
       stepMode?: "vertex" | "instance";
       hints?: Record<string, { default?: number[]; range?: [number, number]; color?: true }>;
+      bound?: ("uniform" | "storage")[];
     }
   >;
+  revision?: string;
   bindGroups: Record<string, string[]>;
   bufferStructs?: Record<string, Record<string, string>>;
   pass?: SpecPass;
@@ -742,7 +756,14 @@ export function defineShader(spec: ShaderSpec): ShaderDescriptor {
         ...(h.color ? { color: true as const } : {}),
       });
     }
-    const struct = new Struct(KEY, name, fields, s.layout, { offsets, size: s.size, align: s.align, vertex, hints });
+    const struct = new Struct(KEY, name, fields, s.layout, {
+      offsets,
+      size: s.size,
+      align: s.align,
+      vertex,
+      hints,
+      bound: s.bound,
+    });
     made.set(name, struct);
     return struct;
   };
@@ -773,6 +794,7 @@ export function defineShader(spec: ShaderSpec): ShaderDescriptor {
         });
   return Object.freeze({
     key: spec.key,
+    ...(spec.revision ? { revision: spec.revision } : {}),
     entryPoints: Object.freeze(entryPoints),
     structs: Object.freeze(structs),
     bindGroups: Object.freeze(bindGroups),
@@ -813,7 +835,7 @@ export class StructWriter<F extends Fields = Fields, N extends string = string> 
   /** The struct this writer writes. */
   readonly struct: Struct<F, N>;
   readonly buffer: ArrayBufferLike;
-  /** Where the first struct starts in `buffer`, and how many bytes the structs take. */
+  /** Where the first struct starts in `buffer`, and how many of its bytes the structs take: never past the target. */
   readonly byteOffset: number;
   readonly byteLength: number;
   readonly count: number;
@@ -832,16 +854,28 @@ export class StructWriter<F extends Fields = Fields, N extends string = string> 
   #base: number;
   /** Its buffer on each device it was used with; a lost or destroyed device takes its buffer along. */
   readonly #gpu = new WeakMap<GPUDevice, GPUBuffer>();
+  /** The size the structs take in a GPU buffer: past `byteLength` when the target ends inside the last struct's padding. */
+  readonly #gpuSize: number;
 
   /** @internal */
-  constructor(key: typeof KEY, of: Struct, buffer: ArrayBufferLike, start: number, count: number, elements: number) {
+  constructor(
+    key: typeof KEY,
+    of: Struct,
+    buffer: ArrayBufferLike,
+    start: number,
+    count: number,
+    elements: number,
+    room: number,
+  ) {
     if (key !== KEY) throw new TypeError("A writer comes from a struct's writer(), not from new StructWriter()");
     this.struct = of as unknown as Struct<F, N>;
     this.#struct = of;
     this.#members = new Map(of.members.map((m) => [m.name, m]));
     this.buffer = buffer;
     this.byteOffset = start;
-    this.byteLength = of.runtimeArray ? of.sizeOf(elements) : count * of.size;
+    const span = of.runtimeArray ? of.sizeOf(elements) : count * of.size;
+    this.byteLength = Math.min(span, room);
+    this.#gpuSize = roundUp(4, span);
     this.count = count;
     this.elements = elements;
     const words = buffer.byteLength >> 2;
@@ -892,7 +926,8 @@ export class StructWriter<F extends Fields = Fields, N extends string = string> 
     }
     if (!(inner instanceof Struct))
       throw new TypeError(`${this.#struct.name}.${field} is ${describe(inner)}, not a struct`);
-    return new StructWriter(KEY, inner, this.buffer, offset, 1, 0);
+    const room = Math.min(inner.size, this.byteOffset + this.byteLength - offset);
+    return new StructWriter(KEY, inner, this.buffer, offset, 1, 0, room);
   }
 
   /** Zeroes every struct of the writer. */
@@ -910,17 +945,19 @@ export class StructWriter<F extends Fields = Fields, N extends string = string> 
   }
 
   /**
-   * The writer's own buffer on `device`, made on the first call with the writer's bytes in it: `byteLength`
-   * rounded up to 4, usage by the struct's layout (`UNIFORM`, `STORAGE | COPY_SRC` or `VERTEX`, each with
-   * `COPY_DST`). Later writes reach it through `upload(device)`.
+   * The writer's own buffer on `device`, made on the first call with the writer's bytes in it: the size the
+   * structs take, rounded up to 4, and the usage of every buffer the shader binds the struct as (`UNIFORM`,
+   * `STORAGE | COPY_SRC`), or of its layout for a struct made by `struct()`, each with `COPY_DST`. Later writes
+   * reach it through `upload(device)`.
    */
   gpuBuffer(device: GPUDevice): GPUBuffer {
     const known = this.#gpu.get(device);
     if (known) return known;
+    const of = this.#struct;
     const made = device.createBuffer({
-      label: this.#struct.name,
-      size: roundUp(4, this.byteLength),
-      usage: BUFFER_USAGE[this.#struct.layout],
+      label: of.name,
+      size: this.#gpuSize,
+      usage: of.bound.length ? of.bound.reduce((u, k) => u | BUFFER_USAGE[k], 0) : BUFFER_USAGE[of.layout],
     });
     this.#gpu.set(device, made);
     this.#send(device, made);
@@ -940,11 +977,11 @@ export class StructWriter<F extends Fields = Fields, N extends string = string> 
     return this.upload(device);
   }
 
+  /** Only the bytes inside the writer's target go; the padding of a GPU buffer larger than it is zeros. */
   #send(device: GPUDevice, to: GPUBuffer): void {
-    const size = roundUp(4, this.byteLength);
     let bytes = new Uint8Array(this.buffer, this.byteOffset, this.byteLength);
-    if (size !== this.byteLength) {
-      const padded = new Uint8Array(size);
+    if (this.#gpuSize !== this.byteLength) {
+      const padded = new Uint8Array(this.#gpuSize);
       padded.set(bytes);
       bytes = padded;
     }
@@ -957,13 +994,19 @@ export class StructWriter<F extends Fields = Fields, N extends string = string> 
       const node = WgslType.node(m.type);
       if (given) {
         this.#write(m.type, at + m.offset, node?.kind === "scalar" ? given[0] : given, `${of.name}.${m.name}`);
-      } else if (m.type instanceof Struct) {
-        this.#defaults(m.type, at + m.offset);
-      } else if (node?.kind === "array" && node.element instanceof Struct) {
-        const length = node.count ?? this.elements;
-        for (let i = 0; i < length; i++) this.#defaults(node.element, at + m.offset + i * node.stride);
+      } else if (structIn(m.type)) {
+        this.#defaultsIn(m.type, at + m.offset, true);
       }
     }
+  }
+
+  /** The defaults of the structs in `type`, a struct or arrays of them; only the outermost array may be runtime-sized. */
+  #defaultsIn(type: FieldType, at: number, outer: boolean): void {
+    if (type instanceof Struct) return this.#defaults(type, at);
+    const node = WgslType.node(type);
+    if (node?.kind !== "array") return;
+    const length = node.count ?? (outer ? this.elements : 0);
+    for (let i = 0; i < length; i++) this.#defaultsIn(node.element, at + i * node.stride, false);
   }
 
   #put(kind: Scalar, at: number, value: number, path: string): void {

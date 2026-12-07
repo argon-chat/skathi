@@ -568,6 +568,17 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
     });
     // The buffers that hold a struct, where bindGroup takes a writer of it; arrays of numbers take none.
     expect(kernel.descriptor.bufferStructs).toEqual({ life: { life: "Life", rule: "Rule" } });
+    // A struct bound as uniform and as storage data: its writer's buffer needs both usages.
+    const twice = await compile(
+      write(
+        join(scratch, "twice.slang"),
+        "import sk.gpu;\nstruct Data { float4 v; };\nstruct S { ConstantBuffer<Data> u; StructuredBuffer<Data> s; };\n" +
+          'ParameterBlock<S> b;\n[SkShader("fragment")] float4 f() : SV_Target { return b.u.v + b.s[0].v; }\n',
+      ),
+    );
+    expect(twice.descriptor.structs.Data?.bound).toEqual(["storage", "uniform"]);
+    // What a dev host compares with the set it reads, so an older import does not load a newer set.
+    expect(kernel.descriptor.revision).toBe(kernel.reflection.header.sourceSha256);
     expect(kernel.dts).toContain('readonly "life": { readonly "life": "Life"; readonly "rule": "Rule" };');
     // A struct without fields binds nothing: no group, and no index taken from the blocks after it, even a block
     // named like the group it would have had.
@@ -580,6 +591,15 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
     );
     expect(bare.reflection.groups.map((g) => [g.name, g.group])).toEqual([["bare", 0]]);
     expect(bare.descriptor.pass).toMatchObject({ group: null });
+    // A field or a local named like a generated entry point is not at module scope, so nothing clashes.
+    const fields = await compile(
+      write(
+        join(scratch, "fields.slang"),
+        "import sk.gpu;\nstruct P : IFullscreenPass\n{\n  float4 pFragment;\n" +
+          "  float4 shade(PassInput i) { float4 pVertex = pFragment; return pVertex; }\n};\n",
+      ),
+    );
+    expect(fields.descriptor.pass).toMatchObject({ vertex: "pVertex", fragment: "pFragment" });
   });
 
   test("the hints of a field become the defaults its struct's writer starts from", async () => {
@@ -625,6 +645,15 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
     expect(
       await lines(
         "struct F { float4 x; };\nParameterBlock<F> p;\nstruct P : IFullscreenPass\n{\n  float4 tint;\n  float4 shade(PassInput i) { return tint * p.x; }\n};\n",
+      ),
+    ).toEqual([4]);
+    // Past WebGPU's default workgroup limits, on a kernel struct and on a compute function.
+    expect(
+      await lines("[SkWorkgroup(64, 64)]\nstruct K : IComputeKernel\n{\n  uint w;\n  void run(uint3 id) {}\n};\n"),
+    ).toEqual([2]);
+    expect(
+      await lines(
+        'struct F { uint w; };\nParameterBlock<F> f;\n[SkShader("compute")] [SkWorkgroup(1, 1, 65)]\nvoid g(uint3 id : SV_DispatchThreadID) {}\n',
       ),
     ).toEqual([4]);
     // A name the build declares for the pass, and the file's own errors at their lines, the block above it all.

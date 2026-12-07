@@ -176,6 +176,17 @@ mod set {
         )
     }
 
+    /// The revision of a set: the `sourceSha256` its reflection was written with.
+    pub(super) fn revision(reflection: &str) -> Option<String> {
+        let root = crate::json::parse(reflection)?;
+        Some(
+            root.get("header")?
+                .get("sourceSha256")?
+                .as_str()?
+                .to_string(),
+        )
+    }
+
     /// The bind groups of a set's reflection file. Blobs are for other paths and are not read here.
     pub(super) fn groups(reflection: &str) -> Result<Vec<SetGroup>, SetError> {
         let Some(root) = crate::json::parse(reflection) else {
@@ -504,9 +515,9 @@ fn is_set_key(key: &str) -> bool {
 }
 
 /// The WGSL and the reflection of a set: from the payload when the app has one, else from the dev build's
-/// output. An error is the DOMException's name and message.
+/// output, which must be of `revision` when the import names one. An error is the DOMException's name and message.
 #[cfg(feature = "webgpu")]
-fn read_set(key: &str) -> Result<(String, String), (&'static str, String)> {
+fn read_set(key: &str, revision: Option<&str>) -> Result<(String, String), (&'static str, String)> {
     let not_found = |message: String| ("NotFoundError", message);
     if let Some(loaded) = crate::payload::get() {
         let read = |ext: &str| {
@@ -530,14 +541,16 @@ fn read_set(key: &str) -> Result<(String, String), (&'static str, String)> {
             ))
         })
     };
-    // sk dev rewrites both files when the shader changes, and may be doing so now.
+    // sk dev rewrites both files when the shader changes, and may be doing so now; the JS that imported it
+    // reloads after the files are written, so until then it may be older than they are.
     let mut attempt = 0;
     loop {
         let json = read("json")?;
         let wgsl = read("wgsl")?;
         attempt += 1;
+        let current = revision.is_none_or(|r| set::revision(&json).as_deref() == Some(r));
         match set::describes(&json, &wgsl) {
-            Some(true) => return Ok((wgsl, json)),
+            Some(true) if current => return Ok((wgsl, json)),
             None if attempt == 20 => return Ok((wgsl, json)),
             Some(false) if attempt == 20 => {
                 return Err((
@@ -545,6 +558,15 @@ fn read_set(key: &str) -> Result<(String, String), (&'static str, String)> {
                     format!(
                         "the compiled shader {key} is not the WGSL its reflection describes: save the .slang file \
                          so sk dev compiles it again"
+                    ),
+                ));
+            }
+            Some(true) if attempt == 20 => {
+                return Err((
+                    "InvalidStateError",
+                    format!(
+                        "the JS that imported {key} is older than its compiled shader: it runs again with the \
+                         new import once sk dev reloads it"
                     ),
                 ));
             }
@@ -600,7 +622,9 @@ std_fn!(fn load_shader(g, args) {
     if !is_set_key(&key) {
         return type_error(g, "loadShader(device, shader) takes the default import of a .slang file");
     }
-    let (wgsl, json) = match read_set(&key) {
+    let revision = get(g, shader, "revision");
+    let revision = if kind(g, revision) == 5 { Some(string(g, revision, "shader.revision")?) } else { None };
+    let (wgsl, json) = match read_set(&key, revision.as_deref()) {
         Ok(files) => files,
         Err((name, message)) => return Ok(domexception::throw(g, name, &message)),
     };

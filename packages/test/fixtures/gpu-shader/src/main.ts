@@ -204,7 +204,12 @@ async function pass(device: GPUDevice) {
   // A later write reaches the bound buffer through upload(), and the writer keeps one buffer per device.
   params.set("gain", 0.5).upload(device);
   const regraded = await draw();
-  return { graded, regraded, sameBuffer: params.gpuBuffer(device) === params.upload(device) };
+  return {
+    graded,
+    regraded,
+    sameBuffer: params.gpuBuffer(device) === params.upload(device),
+    passHas: ["dispatchSize", "compute", "vertex", "fragment"].filter((k) => k in shader),
+  };
 }
 
 // A compute kernel over a 6x3 grid, which workgroups of 4x2 cover with room to spare.
@@ -236,6 +241,14 @@ async function kernel(device: GPUDevice) {
   const lone = new Uint16Array(16 * 16 * 4);
   lone[(8 * 16 + 8) * 4] = half(8);
   device.queue.writeTexture({ texture: impulse }, lone, { bytesPerRow: 16 * 8 }, [16, 16]);
+  const hole = device.createTexture({
+    size: [4, 4],
+    format: "rgba16float",
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  });
+  const white = new Uint16Array(4 * 4 * 4).fill(half(1));
+  white.fill(0, (1 * 4 + 1) * 4, (1 * 4 + 2) * 4);
+  device.queue.writeTexture({ texture: hole }, white, { bytesPerRow: 4 * 8 }, [4, 4]);
   const impulses = device.createBuffer({ size: cells * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
   const linear = device.createSampler({ magFilter: "linear", minFilter: "linear" });
 
@@ -255,6 +268,7 @@ async function kernel(device: GPUDevice) {
       impulses,
       ramp: ramp.createView(),
       impulse: impulse.createView(),
+      hole: hole.createView(),
       linear,
     }),
   );
@@ -284,6 +298,7 @@ async function kernel(device: GPUDevice) {
     dispatch: counts,
     dispatchRounded: [shader.dispatchSize(6.5, 3, 2), shader.dispatchSize(9), shader.dispatchSize(0, 0.5)],
     dispatchRefused: refused,
+    kernelHas: ["dispatchSize", "compute", "vertex", "fragment"].filter((k) => k in shader),
     impulseMisses,
     probed: [...new Uint32Array(await readBuffer(device, values))],
     misses: [

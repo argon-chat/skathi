@@ -320,10 +320,73 @@ describe("skathi:gpu", () => {
     const usage = (layout: "uniform" | "vertex") =>
       struct("P", { x: wgsl.f32 }, { layout }).writer().gpuBuffer(device()) as unknown as GPUBufferDescriptor;
     expect([usage("uniform").usage, usage("vertex").usage]).toEqual([0x40 | 0x8, 0x20 | 0x8]);
+    // A shader struct bound both as uniform and as storage data gets both usages.
+    const both = defineShader({
+      key: "b",
+      entryPoints: {},
+      structs: {
+        Data: {
+          layout: "uniform",
+          size: 16,
+          align: 16,
+          fields: [["v", "vec4<f32>", 0]],
+          bound: ["storage", "uniform"],
+        },
+      },
+      bindGroups: {},
+    }).structs.Data!;
+    expect((both.writer().gpuBuffer(device()) as unknown as GPUBufferDescriptor).usage).toBe(0x40 | 0x80 | 0x8 | 0x4);
     // What bindGroup calls: the bytes as they are now, into the same buffer.
     const key = Symbol.for("skathi.gpu.writerBuffer");
     const bind = (w as unknown as Record<symbol, (d: GPUDevice) => unknown>)[key]!;
     expect(bind.call(w.set("h", 1), a)).toBe(first);
     expect(writes.at(-1)).toEqual([made[0]!, [0x00, 0x3c, 0, 0]]);
+  });
+
+  test("a target that ends inside the last struct's padding: nothing past it is written or sent", () => {
+    const Tail = struct("Tail", { v: wgsl.vec3(wgsl.f32), tail: wgsl.array(wgsl.u32) }, { layout: "storage" });
+    const backing = new Uint8Array(32).fill(0xff);
+    const w = Tail.writer(backing.subarray(0, 20));
+    expect([w.elements, w.byteLength]).toEqual([2, 20]);
+    w.clear().set("tail", [1, 2]);
+    expect([...backing.subarray(20)]).toEqual(new Array(12).fill(0xff));
+    let sent: number[] = [];
+    const device = {
+      createBuffer: (d: GPUBufferDescriptor) => d,
+      queue: { writeBuffer: (_to: unknown, _at: number, bytes: Uint8Array) => (sent = [...bytes]) },
+    } as unknown as GPUDevice;
+    expect((w.gpuBuffer(device) as unknown as GPUBufferDescriptor).size).toBe(32);
+    expect(sent).toEqual([...new Array(12).fill(0), 1, 0, 0, 0, 2, 0, 0, 0, ...new Array(12).fill(0)]);
+    // A backing buffer of exactly the target's size.
+    expect(() => Tail.writer(new ArrayBuffer(20)).clear().upload(device)).not.toThrow();
+  });
+
+  test("defaults reach structs inside arrays of arrays, in a new writer and after reset()", () => {
+    const shader = defineShader({
+      key: "g",
+      entryPoints: {},
+      structs: {
+        Grid: {
+          layout: "uniform",
+          size: 64,
+          align: 16,
+          fields: [["cells", { array: { array: { struct: "Cell" }, count: 2, stride: 16 }, count: 2, stride: 32 }, 0]],
+        },
+        Cell: {
+          layout: "uniform",
+          size: 16,
+          align: 16,
+          fields: [["value", "f32", 0]],
+          hints: { value: { default: [7] } },
+        },
+      },
+      bindGroups: {},
+    });
+    const w = shader.structs.Grid!.writer();
+    const values = () => [0, 4, 8, 12].map((i) => new Float32Array(w.buffer)[i]);
+    expect(values()).toEqual([7, 7, 7, 7]);
+    new Float32Array(w.buffer).fill(0);
+    w.reset();
+    expect(values()).toEqual([7, 7, 7, 7]);
   });
 });

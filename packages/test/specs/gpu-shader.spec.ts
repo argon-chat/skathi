@@ -79,6 +79,9 @@ async function check(app: SkApp) {
     [0, 1, 1],
   ]);
   expect(got.dispatchRefused).toBe("TypeError");
+  // Each loaded shader has the stages of its own kind of pass, and only a kernel has dispatchSize.
+  expect(got.kernelHas).toEqual(["dispatchSize", "compute"]);
+  expect(got.passHas).toEqual(["vertex", "fragment"]);
   // Per kernel, cells whose response to a lone texel misses its published weights.
   expect(got.impulseMisses).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
   expect(got.probed).toEqual(

@@ -309,19 +309,29 @@ function scanPass(file: string, source: string): { pass: ScannedPass | null; pro
 const injectedNames = (pass: ScannedPass): string[] =>
   pass.kind === "fullscreen" ? [PASS_BLOCK, "FullscreenVarying", "fullscreenVertex"] : [PASS_BLOCK];
 
-/** Where `code` declares `name` (a type, a function or a variable), or -1; any use of a reserved `sk_` name counts. */
+/**
+ * Where `code` declares `name` at module scope (a type, a function or a variable), or -1: a field or a local
+ * of that name cannot clash with what the build declares. Any use of a reserved `sk_` name counts.
+ */
 function declarationOf(code: string, name: string): number {
   const n = escape(name);
-  const patterns = name.startsWith("sk_")
-    ? [new RegExp(`\\b${n}\\b`)]
-    : [
-        new RegExp(`\\b(?:struct|class|interface|enum|typealias|typedef|namespace)\\s+${n}\\b`),
-        new RegExp(`(?<![\\w.])(?!(?:return|else|case)\\b)[A-Za-z_]\\w*(?:<[^<>;{}()]*>)?\\s+${n}\\s*[(;=\\[,:]`),
-      ];
-  const found = patterns.map((re) => re.exec(code)).filter((m) => m !== null);
-  if (!found.length) return -1;
-  const m = found.sort((a, b) => a.index - b.index)[0]!;
-  return m.index + m[0].lastIndexOf(name);
+  if (name.startsWith("sk_")) return new RegExp(`\\b${n}\\b`).exec(code)?.index ?? -1;
+  const bare = withoutStrings(code);
+  const patterns = [
+    new RegExp(`\\b(?:struct|class|interface|enum|typealias|typedef|namespace)\\s+${n}\\b`, "g"),
+    new RegExp(`(?<![\\w.])(?!(?:return|else|case)\\b)[A-Za-z_]\\w*(?:<[^<>;{}()]*>)?\\s+${n}\\s*[(;=\\[,:]`, "g"),
+  ];
+  // Braces and parentheses both: a parameter is no more module scope than a field.
+  const depthAt = (index: number) => {
+    let depth = 0;
+    for (let i = 0; i < index; i++) depth += "{(".includes(bare[i]!) ? 1 : "})".includes(bare[i]!) ? -1 : 0;
+    return depth;
+  };
+  const found = patterns
+    .flatMap((re) => [...bare.matchAll(re)])
+    .filter((m) => depthAt(m.index) === 0)
+    .sort((a, b) => a.index - b.index)[0];
+  return found ? found.index + found[0].lastIndexOf(name) : -1;
 }
 
 /** The stages the build writes for a pass, appended to the file after its last line. */
@@ -747,6 +757,8 @@ export interface StructSpec {
   stepMode?: "vertex" | "instance";
   /** What `[SkDefault]`, `[SkRange]` and `[SkColor]` say of a field, by its name. */
   hints?: Record<string, FieldHint>;
+  /** In the descriptor only: the kinds of buffer the shader binds the struct as, for its writer's buffer usage. */
+  bound?: Array<"uniform" | "storage">;
 }
 
 export interface FieldHint {
@@ -948,6 +960,8 @@ export interface SetReflection {
 /** What `defineShader` of skathi:gpu turns into the import's frozen descriptor. */
 export interface DescriptorSpec {
   key: string;
+  /** The `sourceSha256` of the set compiled with it: in dev, the host refuses a set of another revision. */
+  revision: string;
   entryPoints: Record<string, { stage: Stage; workgroupSize?: [number, number, number] }>;
   structs: Record<string, StructSpec>;
   bindGroups: Record<string, string[]>;
@@ -1283,9 +1297,7 @@ export async function compileGpuShader(
   const entries: ScannedEntry[] = [...scanned.entries];
   let wrapper: Wrapper | null = null;
   if (pass) {
-    const taken = pass.entries.find((e) =>
-      sources.some(([, source]) => new RegExp(`\\b${e.name}\\b`).test(codeOf(source))),
-    );
+    const taken = pass.entries.find((e) => sources.some(([, source]) => declarationOf(codeOf(source), e.name) >= 0));
     if (taken) {
       fail([
         at(
@@ -1472,7 +1484,19 @@ export async function compileGpuShader(
         );
         continue;
       }
-      point.workgroupSize = [size[0]!, size[1]!, size[2]!];
+      const [x, y, z] = [size[0]!, size[1]!, size[2]!];
+      if (x > 256 || y > 256 || z > 64 || x * y * z > 256) {
+        problems.push(
+          at(
+            e.generated && pass ? (pass.workgroup?.index ?? pass.index) : e.index,
+            `[SkWorkgroup(${x}, ${y}, ${z})] is ${x * y * z} invocations, past WebGPU's default limits of 256 a ` +
+              "workgroup and 256, 256 and 64 along x, y and z, which a device need not raise: use a smaller " +
+              "workgroup and more of them",
+          ),
+        );
+        continue;
+      }
+      point.workgroupSize = [x, y, z];
     } else if (group) {
       problems.push(at(e.index, `[SkWorkgroup] is for compute entry points; \`${e.name}\` is a ${e.stage} one`));
     }
@@ -1817,15 +1841,28 @@ export async function compileGpuShader(
     ...(passInfo ? { pass: passInfo } : {}),
     blobs: [],
   };
+  const boundAs = new Map<string, Set<"uniform" | "storage">>();
+  for (const e of groups.flatMap((g) => g.entries)) {
+    if (!e.struct || !("buffer" in e.layout)) continue;
+    const kinds = boundAs.get(e.struct) ?? new Set();
+    kinds.add(e.layout.buffer.type === "uniform" ? "uniform" : "storage");
+    boundAs.set(e.struct, kinds);
+  }
   const descriptor: DescriptorSpec = {
     key: s.key,
+    revision: setReflection.header.sourceSha256,
     entryPoints: Object.fromEntries(
       entryPoints.map((e) => [
         e.name,
         e.workgroupSize ? { stage: e.stage, workgroupSize: e.workgroupSize } : { stage: e.stage },
       ]),
     ),
-    structs: sortedStructs,
+    structs: Object.fromEntries(
+      Object.entries(sortedStructs).map(([name, spec]) => {
+        const kinds = boundAs.get(name);
+        return [name, kinds ? { ...spec, bound: [...kinds].sort() } : spec];
+      }),
+    ),
     bindGroups: Object.fromEntries(groups.map((g) => [g.name, g.entries.map((e) => e.name)])),
     bufferStructs: Object.fromEntries(
       groups.flatMap((g) => {

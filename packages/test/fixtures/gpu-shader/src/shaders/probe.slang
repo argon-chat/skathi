@@ -20,6 +20,8 @@ struct Probe : IComputeKernel
     Texture2D<float4> ramp;
     // 16x16 texels, all 0 but red 8 at texel (8, 8).
     Texture2D<float4> impulse;
+    // 4x4 opaque white texels around a transparent black one at (1, 1).
+    Texture2D<float4> hole;
     SamplerState linear;
     uint2 size;
     [SkDefault("0.1")] float near;
@@ -79,6 +81,9 @@ struct Probe : IComputeKernel
         miss = max(miss, max(abs(karis.b - 0.25), abs(karis.a - 1.0)));
         float2 edge = sobel(src, centre) - 8.0 * float2(0.2126, 0.7152);
         miss = max(miss, max(abs(edge.x), abs(edge.y)));
+        // Each window holds the hole and three whites: premultiplied, alpha filtered with the colour.
+        float4 painted = kuwahara(TextureSource(hole, linear), float2(1.5, 1.5), 1, 1.0);
+        miss = max(miss, gap(painted.rgb, float3(0.75, 0.75, 0.75)) + abs(painted.a - 0.75));
         filtered[index] = miss;
         curves[index] = curveMiss(1.0 + 0.001 * float(index));
 
@@ -101,6 +106,13 @@ struct Probe : IComputeKernel
     {
         float4 d = abs(got - float4(px - 0.5, 0.25, 1.0));
         return max(max(d.x, d.y), max(d.z, d.w));
+    }
+
+    // 1 for an infinite or NaN result, which max() could otherwise drop.
+    static float relative(float got, float want)
+    {
+        float r = abs(got / want - 1.0);
+        return r <= 1.0 ? r : 1.0;
     }
 
     static float gap(float3 got, float3 want)
@@ -142,6 +154,12 @@ struct Probe : IComputeKernel
         m = max(m, gap(scaleSaturation(float3(1.0, 0.0, 0.0) * one, 2.0), float3(1.7874, -0.2126, -0.2126)));
         m = max(m, gap(heatRamp(0.5 * one), float3(0.563636364, 0.874242424, 0.221212121)));
         m = max(m, abs(henyeyGreenstein(one, 0.5) - 0.477464829));
+        // g within 2^-13 of ±1, along and against it, where 1 + g² - 2gc cancels.
+        const float g = 0.9998779296875;
+        m = max(m, relative(henyeyGreenstein(one, g * one), 10680055.53));
+        m = max(m, relative(henyeyGreenstein(-one, -g * one), 10680055.53));
+        m = max(m, relative(henyeyGreenstein(-one, g * one), 0.000002428808181));
+        m = max(m, relative(henyeyGreenstein(one, -g * one), 0.000002428808181));
         float2 total = float2(0.0, 0.0);
         for (int i = 0; i < 1024; i++)
         {
