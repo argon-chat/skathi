@@ -199,6 +199,12 @@ declare global {
   /** The Window Management API; no permission prompt in a desktop app. */
   function getScreenDetails(): Promise<ScreenDetails>;
 
+  /**
+   * Crashes the app, as a native panic does: no JavaScript runs after it, and the host shows its crash
+   * dialog with `reason` in the details. There is no way back but a new process.
+   */
+  function performCrash(reason?: string): never;
+
   /** A query the evaluator cannot run advises rather than answering false forever. */
   function matchMedia(query: string): MediaQueryList;
 

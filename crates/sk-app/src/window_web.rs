@@ -337,6 +337,18 @@ unsafe fn refresh_query(g: *mut c_void, data: &mut Mql) -> bool {
     std::mem::replace(&mut data.matches, matches) != matches
 }
 
+host_fn!(fn perform_crash(g, args) {
+    let reason = unsafe {
+        let given = args.arg(0).0;
+        if given == UNDEF {
+            None
+        } else {
+            to_js_string(g, given).ok().and_then(|text| read_string(g, text))
+        }
+    };
+    panic!("{}", reason.unwrap_or_else(|| "performCrash() was called".to_string()));
+});
+
 host_fn!(fn match_media(g, args) {
     unsafe {
         let Ok(text) = to_js_string(g, args.arg(0).0) else { return UNDEF };
@@ -628,6 +640,7 @@ pub(crate) fn install(rt: &JsRuntime) {
             ("blur", 0, blur),
             ("open", 0, open),
             ("matchMedia", 1, match_media),
+            ("performCrash", 0, perform_crash),
         ] {
             define(g, global, name, make_fn(g, name, arity, f), 2);
         }

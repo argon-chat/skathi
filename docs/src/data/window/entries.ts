@@ -1577,6 +1577,41 @@ appWindow.setContentBounds({ width, height });`,
     related: ["get-screen-details", "screen-orientation", "set-bounds", "sk-window-monitor"],
   },
   {
+    slug: "perform-crash",
+    name: "performCrash()",
+    kind: "method",
+    summary: "Crashes the app: its JavaScript stops for good and the host opens its crash dialog.",
+    platforms: all(OK),
+    since: "0.12.0",
+    syntax: "performCrash(reason?: string): never",
+    params: [
+      {
+        name: "reason",
+        type: "string",
+        description: "The text the dialog shows under Details.",
+        optional: true,
+        default: '`"performCrash() was called"`',
+      },
+    ],
+    notes: [
+      "It is a real crash, the same as a panic in native code: the call does not return, and no JavaScript runs after it. Timers, events and promises stop, and nothing the app drew can be clicked.",
+      "The host then shows its crash dialog, with Restart, Copy report and Close. It is drawn without JavaScript, so it works whatever state the app was in.",
+      "Call it when the app cannot go on and its own error screen cannot be trusted: corrupted state, a failed migration, an invariant that no longer holds. There is no way back from it but a new process.",
+    ],
+    examples: [
+      {
+        title: "Stop on state the app cannot recover from",
+        lang: "ts",
+        code: `try {
+  await migrateDatabase();
+} catch (error) {
+  performCrash(\`the database migration failed: \${String(error)}\`);
+}`,
+      },
+    ],
+    aliases: ["crash", "panic", "crash dialog", "fatal error", "abort"],
+  },
+  {
     slug: "get-screen-details",
     name: "window.getScreenDetails()",
     kind: "method",
