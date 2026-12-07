@@ -170,7 +170,8 @@ Things a web page takes for granted that a Skathi app does not have. `sk check` 
   there is no `float`.
 - **Shared state with workers.** [Web Workers](/guides/workers/) work, written as for Vite, but
   each has a VM of its own: there is no `SharedWorker`, no `SharedArrayBuffer` between threads, and
-  a worker has no DOM, no `skathi:` modules and no native modules. Long work in Rust goes to a
+  a worker has no DOM, no native modules and only
+  [some `skathi:` modules](/guides/workers/#skathi-modules-in-a-worker). Long work in Rust goes to a
   `#[task]` of a native module, or a `nonblocking` call of `skathi:ffi`.
 - **WebRTC and WebGL.** Neither exists. WebGPU and Canvas 2D do.
 - **`alert()`, `confirm()`, `prompt()`, context menus.** Draw them in the app.

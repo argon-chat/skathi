@@ -9,7 +9,7 @@ const ERRORS =
 const WORKERS =
   "Every call runs on one of four worker threads and settles on the next frame; the JS thread never waits on the disk. Only the path check that needs no disk runs before the call returns.";
 
-export const fs = section("skathi:fs", [
+export const fs = section("skathi:fs", { worker: false }, [
   {
     slug: "fs",
     name: "fs",

@@ -712,6 +712,59 @@ test("a .toml import in a Vite build is TOML.parse of its text, and invalid TOML
   expect(broken.stdout.toString() + broken.stderr.toString()).toContain("settings.toml:3:9");
 }, 120_000);
 
+test("a Vite worker bundles the skathi: modules a worker has and .toml files; other modules fail the build by name", async () => {
+  const files = {
+    "vite.config.mjs": "export default {};",
+    "src/main.ts": 'new Worker(new URL("./std.worker.ts", import.meta.url), { type: "module" });',
+    "src/settings.toml": 'title = "x"\n',
+    "src/std.worker.ts":
+      'import { Base64 } from "skathi:encoding";\nimport settings from "./settings.toml";\n' +
+      'self.onmessage = () => self.postMessage([Base64.encode("a"), settings]);\n',
+  };
+  const app = appWith(files);
+  const out = join(scratch, "native-std-worker");
+  const result = run("build", app, "--out", out, "--payload-only");
+  expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
+  const payload = readPayload(readFileSync(join(out, ".sk", "app.skpk")));
+  const main = new TextDecoder().decode(payload.bytes(payload.find(KIND.SCRIPT, NAMES.SCRIPT)!));
+  const started: string[] = [];
+  new Function("globalThis", "Worker", main)(
+    {},
+    class {
+      constructor(url: string) {
+        started.push(url);
+      }
+    },
+  );
+  const posted: unknown[] = [];
+  const self: Record<string, unknown> = { location: { href: started[0] }, postMessage: (m: unknown) => posted.push(m) };
+  runInContext(
+    new TextDecoder().decode(payload.bytes(payload.find(KIND.ASSET, started[0]!.slice(1))!)),
+    createContext({
+      self,
+      __sk_std: {
+        encoding: { Base64: { encode: (text: string) => `base64 of ${text}` } },
+        TOML: { parse: (text: string) => ({ parsed: text }) },
+      },
+    }),
+  );
+  await Bun.sleep(10);
+  (self.onmessage as (e: unknown) => void)({});
+  expect(posted).toEqual([["base64 of a", { parsed: 'title = "x"\n' }]]);
+
+  for (const [source, spec] of [
+    ['import { app } from "skathi:app";\nconsole.log(app);\n', "skathi:app"],
+    ['import { open } from "native:vault";\nconsole.log(open);\n', "native:vault"],
+  ] as const) {
+    const refused = appWith({ ...files, "src/std.worker.ts": source });
+    const failed = run("build", refused, "--out", join(refused, "out"), "--payload-only");
+    expect(failed.exitCode).not.toBe(0);
+    const output = failed.stdout.toString() + failed.stderr.toString();
+    expect(output).toContain(spec);
+    expect(output).toContain("std.worker.ts");
+  }
+}, 180_000);
+
 test("a worklet module Vite cannot bundle fails the build and is named", () => {
   const app = appWith({
     "vite.config.mjs": "export default {};",

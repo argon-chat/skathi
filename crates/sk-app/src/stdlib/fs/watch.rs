@@ -15,6 +15,7 @@ use notify::event::{ModifyKind, RenameMode};
 use notify::{EventKind, RecursiveMode, WatchPathConfig, Watcher};
 use sk_desktop::fs::writable::is_swap_of;
 use sk_runtime::host::{self, Settler};
+use sk_runtime::redjs::context::ContextId;
 use sk_runtime::redjs::ffi::{redjs_protect, redjs_unprotect};
 use sk_runtime::redjs::glue;
 use sk_runtime::redjs::webapi::events;
@@ -76,6 +77,7 @@ pub(crate) enum Batch {
 
 pub(crate) struct Watch {
     id: u64,
+    owner: ContextId,
     /// The folder the system watches: the path itself, or the folder of a watched file.
     dir: PathBuf,
     /// A watched file's name: a file is watched through its folder, so a save that replaces it
@@ -186,10 +188,7 @@ impl Watch {
         lock(&self.ready).clear();
         if first {
             let watch = self.clone();
-            live::submit(Box::new(move |_| {
-                unroot(&watch);
-                Box::new(|| {})
-            }));
+            live::submit(Box::new(move |_| unroot(&watch)));
         }
     }
 
@@ -225,7 +224,7 @@ impl Watch {
     fn post(self: &Arc<Self>) {
         if !self.posted.swap(true, Ordering::AcqRel) {
             let watch = self.clone();
-            live::finish(Box::new(move || deliver(&watch)));
+            live::finish(self.owner, Box::new(move || deliver(&watch)));
         }
     }
 
@@ -613,7 +612,13 @@ fn verify(watch: &Watch, check: &Check) -> Verdict {
 /// lost.
 #[cfg(test)]
 pub(crate) fn arm(check: &Check, given: &Path, recursive: bool) -> Result<Arc<Watch>, Failure> {
-    arm_with(check, given, recursive, Some(check.grants.clone()))
+    arm_with(
+        check,
+        given,
+        recursive,
+        Some(check.grants.clone()),
+        ContextId(0),
+    )
 }
 
 fn arm_with(
@@ -621,6 +626,7 @@ fn arm_with(
     given: &Path,
     recursive: bool,
     grants: Option<Grants>,
+    owner: ContextId,
 ) -> Result<Arc<Watch>, Failure> {
     let what = check.what;
     ops::land(check, given)?;
@@ -657,6 +663,7 @@ fn arm_with(
     }
     let watch = Arc::new(Watch {
         id: NEXT.fetch_add(1, Ordering::Relaxed),
+        owner,
         recursive: recursive && name.is_none(),
         dir,
         name,
@@ -1582,7 +1589,8 @@ std_fn!(fn fs_watch(g, args) {
         let given = live::path_arg(g, v, what, "the path")?;
         let recursive = live::flag(g, bag, "recursive")?;
         let page = PAGE.with(|p| p.get());
-        Ok(live::run(g, what, None, move |c| arm_with(c, &given, recursive, None), move |g, watch| unsafe {
+        let owner = live::owner(g);
+        Ok(live::run(g, what, None, move |c| arm_with(c, &given, recursive, None, owner), move |g, watch| unsafe {
             if PAGE.with(|p| p.get()) != page {
                 watch.close();
                 let f = Failure::new(

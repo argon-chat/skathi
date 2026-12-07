@@ -3,7 +3,7 @@ import { importLine, section } from "./shared";
 const LAYOUTS =
   '`"uniform"`, the default, follows the rules of a uniform buffer, and a struct declared with it is valid in a storage buffer too. `"storage"` allows what only a storage buffer does. `"vertex"` packs the fields for a vertex buffer.';
 
-export const gpu = section("skathi:gpu", [
+export const gpu = section("skathi:gpu", { worker: false }, [
   {
     slug: "wgsl",
     name: "wgsl",

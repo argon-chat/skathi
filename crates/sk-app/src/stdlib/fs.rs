@@ -177,8 +177,8 @@ mod live {
     use crate::stdlib::support::*;
 
     pub(super) use crate::stdlib::support::tasks::{
-        finish, flag, guarded, opt, pending_exception, promised, resolved_undefined, task, thrown,
-        uint8_array, Bad, Done, Job,
+        finish, flag, guarded, opt, owner, pending_exception, promised, resolved_undefined, task,
+        thrown, uint8_array, Bad, Done, Job,
     };
 
     const WORKERS: usize = 4;
@@ -209,7 +209,7 @@ mod live {
                     }
                 }
             };
-            finish(job(true));
+            job(true);
         }
     }
 
@@ -228,7 +228,7 @@ mod live {
                 let unserved = std::mem::take(&mut pool.waiting);
                 drop(guard);
                 for job in unserved {
-                    finish(job(false));
+                    job(false);
                 }
                 return;
             }
@@ -269,7 +269,7 @@ mod live {
         fn dispatch(&self, job: Job, own: Option<mpsc::Sender<Job>>) {
             let lane = self.clone();
             let job: Job = Box::new(move |runs| {
-                finish(job(runs));
+                job(runs);
                 let next = {
                     let mut s = lane.lock();
                     match s.waiting.pop_front() {
@@ -283,14 +283,13 @@ mod live {
                 if let Some((next, own)) = next {
                     lane.dispatch(next, own);
                 }
-                Box::new(|| {})
             });
             match own {
                 Some(own) => {
                     // The thread is gone only if a job panicked through it; the rest fail rather
                     // than block a worker of the pool.
                     if let Err(mpsc::SendError(job)) = own.send(job) {
-                        job(false)();
+                        job(false);
                     }
                 }
                 None => submit(job),
@@ -305,7 +304,7 @@ mod live {
                 .name("skathi-fs-device".into())
                 .spawn(move || {
                     for job in receive {
-                        job(true)();
+                        job(true);
                     }
                 });
             spawned?;

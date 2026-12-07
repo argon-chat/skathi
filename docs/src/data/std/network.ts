@@ -16,7 +16,7 @@ const ERRORS =
 const RELOAD =
   "A reload of the page closes every socket the page opened, and a `connect()` that finishes after it closes its socket and rejects with `ECANCELED`. A socket whose object is collected with no read or write waiting is closed then; `await using` closes one at the end of its block.";
 
-export const network = section("skathi:network", [
+export const network = section("skathi:network", { worker: false }, [
   {
     slug: "network",
     name: "network",

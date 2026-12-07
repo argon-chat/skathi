@@ -2,7 +2,7 @@ import { OK, section } from "./shared";
 
 const TIME_ARG = "Wherever a time is taken, it is a number of milliseconds or a [TimeSpan](/std/time-span/).";
 
-export const time = section("skathi:time", [
+export const time = section("skathi:time", { worker: true }, [
   {
     slug: "time-span",
     name: "TimeSpan",

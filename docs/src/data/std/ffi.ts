@@ -5,7 +5,7 @@ const CRASH =
 const PERMISSION =
   'A library loads only if sk.config.json lists it under [`"permissions.ffi"`](/sk-config/#permissions). The rule is the same under `sk dev`. An app embedded in another program loads what that program allows with `Builder::allow_ffi()` instead, and the `ffi` feature of the `skathi` crate must be on.';
 
-export const ffi = section("skathi:ffi", [
+export const ffi = section("skathi:ffi", { worker: false }, [
   {
     slug: "dlopen",
     name: "dlopen()",

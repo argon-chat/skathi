@@ -118,13 +118,17 @@ unsafe fn promise_of<R: Send + 'static>(
 ) -> (u64, Reply<R>) {
     unsafe {
         let (promise, settler) = host::deferred(g);
+        let owner = tasks::owner(g);
         let g = g as usize;
         let reply: Reply<R> = Box::new(move |r| {
-            tasks::finish(Box::new(move || {
-                let g = g as *mut c_void;
-                let outcome = then(g, r);
-                settler.settle(g, outcome);
-            }));
+            tasks::finish(
+                owner,
+                Box::new(move || {
+                    let g = g as *mut c_void;
+                    let outcome = then(g, r);
+                    settler.settle(g, outcome);
+                }),
+            );
         });
         (promise, reply)
     }
@@ -1000,9 +1004,10 @@ std_fn!(fn usb_open(g, args) {
             support::slot_set(g, this, "configurations", configurations);
             Ok(this)
         });
+        let owner = tasks::owner(g);
         let gone: Box<dyn FnOnce() + Send> = Box::new(move || {
             drop(place);
-            tasks::finish(Box::new(move || on_gone(id)));
+            tasks::finish(owner, Box::new(move || on_gone(id)));
         });
         if let Err(e) = sk_usb::open(choose(wanted, rules), gone, reply) {
             return Err(failure(what, &e).into());

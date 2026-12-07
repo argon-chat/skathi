@@ -11,7 +11,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use aho_corasick::{AhoCorasick, MatchKind};
 use sk_runtime::host;
@@ -475,35 +475,18 @@ std_fn!(fn diff_changes(g, args) {
     Ok(changes_out(g, &changes))
 });
 
-type Finish = Box<dyn FnOnce() + Send>;
-
-static FINISHED: Mutex<Vec<Finish>> = Mutex::new(Vec::new());
-
-/// Runs `work` on the native-module task pool; `done` runs on the JS thread at the next pump,
+/// Runs `work` on the native-module task pool; `done` runs in `g`'s context at its next pump,
 /// with `None` if the work panicked.
 fn on_worker<R: Send + 'static>(
     g: *mut c_void,
     work: impl FnOnce() -> R + Send + 'static,
     done: impl FnOnce(*mut c_void, Option<R>) + Send + 'static,
 ) {
-    let g = g as usize;
+    let (owner, g) = (support::tasks::owner(g), g as usize);
     crate::embed::pool_run(Box::new(move || {
         let result = std::panic::catch_unwind(AssertUnwindSafe(work)).ok();
-        FINISHED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(Box::new(move || done(g as *mut c_void, result)));
-        sk_runtime::frames::wake();
-        crate::background::prompt();
+        support::tasks::finish(owner, Box::new(move || done(g as *mut c_void, result)));
     }));
-}
-
-/// Settles the promises of the differences that finished since the last frame.
-pub(crate) fn pump() {
-    let finished = std::mem::take(&mut *FINISHED.lock().unwrap_or_else(|e| e.into_inner()));
-    for finish in finished {
-        finish();
-    }
 }
 
 /// The promise `run` returns, or one rejected with what it threw.
@@ -1527,7 +1510,7 @@ mod tests {
                 );
                 // Nothing runs on this thread while it waits, so the work finishing proves a worker did it.
                 let deadline = Instant::now() + Duration::from_secs(20);
-                while FINISHED.lock().unwrap().is_empty() {
+                while crate::stdlib::support::tasks::queued_for(rt.ctx().id()) == 0 {
                     assert!(
                         Instant::now() < deadline,
                         "the difference did not finish on a worker"
@@ -1537,7 +1520,7 @@ mod tests {
                 assert_eq!(eval("String('changes' in __out)"), "false");
                 while eval("String('changes' in __out || 'failed' in __out)") != "true" {
                     assert!(Instant::now() < deadline, "the promise did not settle");
-                    pump();
+                    crate::stdlib::support::tasks::pump(rt.raw());
                     context.drain_microtasks();
                     std::thread::sleep(Duration::from_millis(5));
                 }

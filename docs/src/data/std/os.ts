@@ -1,6 +1,6 @@
 import { section } from "./shared";
 
-export const os = section("skathi:os", [
+export const os = section("skathi:os", { worker: true }, [
   {
     slug: "os",
     name: "os",

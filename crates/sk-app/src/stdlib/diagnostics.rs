@@ -184,7 +184,7 @@ pub(super) fn push(event: HostEvent) {
         queue.push_back(event);
     }
     if !SCHEDULED.swap(true, Ordering::AcqRel) {
-        tasks::finish(Box::new(deliver));
+        tasks::finish(tasks::main(), Box::new(deliver));
     }
 }
 
@@ -657,12 +657,12 @@ std_fn!(fn flush(g, args) {
         settler.resolve(g, TRUE);
         return Ok(promise);
     }
-    let owner = g as usize;
+    let (owner, context) = (g as usize, tasks::owner(g));
     let waiter = std::thread::Builder::new()
         .name("sk-diagnostics-flush".into())
         .spawn(move || {
             let done = sender::flush(timeout);
-            tasks::finish(Box::new(move || {
+            tasks::finish(context, Box::new(move || {
                 JsRuntime::with(|rt| unsafe {
                     if rt.raw() as usize == owner {
                         settler.resolve(rt.raw(), enc_bool(done));

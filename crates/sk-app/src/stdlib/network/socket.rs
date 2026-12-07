@@ -111,13 +111,17 @@ unsafe fn promise_of<R: Send + 'static>(
 ) -> (u64, Reply<R>) {
     unsafe {
         let (promise, settler) = host::deferred(g);
+        let owner = tasks::owner(g);
         let g = g as usize;
         let reply: Reply<R> = Box::new(move |r| {
-            tasks::finish(Box::new(move || {
-                let g = g as *mut c_void;
-                let outcome = then(g, r);
-                settler.settle(g, outcome);
-            }));
+            tasks::finish(
+                owner,
+                Box::new(move || {
+                    let g = g as *mut c_void;
+                    let outcome = then(g, r);
+                    settler.settle(g, outcome);
+                }),
+            );
         });
         (promise, reply)
     }
@@ -655,11 +659,11 @@ std_fn!(fn tcp_connect(g, args) {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let page = PAGE.with(|p| p.get());
         let allow = crate::embed::network_allow();
-        let gu = g as usize;
+        let (gu, owner) = (g as usize, tasks::owner(g));
         let ended_shown = shown.clone();
         let ended: sk_net::Ended = Box::new(move |r| {
             drop(place);
-            tasks::finish(Box::new(move || on_ended(gu, id, ended_shown, r)));
+            tasks::finish(owner, Box::new(move || on_ended(gu, id, ended_shown, r)));
         });
         let message_shown = shown.clone();
         let (promise, reply) = promise_of(g, move |g, r: sk_net::Result<sk_net::Opened>| unsafe {

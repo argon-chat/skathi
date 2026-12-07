@@ -62,6 +62,48 @@ export const STD_MODULES: readonly string[] = [
 ];
 export const isStdModule = (spec: string) => spec.startsWith("skathi:");
 
+/** The `skathi:<name>` modules a worker has, as `WORKER_MODULES` in crates/sk-app/src/stdlib.rs. */
+export const WORKER_STD_MODULES: readonly string[] = [
+  "binary",
+  "collections",
+  "encoding",
+  "memory",
+  "numeric",
+  "os",
+  "runtime",
+  "text",
+  "time",
+  "toml",
+  "units",
+];
+
+/**
+ * The file a worker script's import of `spec`, a `skathi:` or `native:` module, bundles; throws why a
+ * worker cannot have it, naming `importer` (as the message shows it).
+ */
+export function workerModuleFile(spec: string, importer: string): string {
+  const name = spec.slice(spec.indexOf(":") + 1);
+  if (isStdModule(spec) && WORKER_STD_MODULES.includes(name)) return stdModuleFile(spec);
+  const from = importer ? ` (imported by ${importer})` : "";
+  const known = WORKER_STD_MODULES.map((module) => `skathi:${module}`).join(", ");
+  if (isStdModule(spec) && STD_MODULES.includes(name)) {
+    throw new Error(
+      `${spec} is not available in a worker${from}; use it on the page and send the worker what it needs with postMessage. ` +
+        `A worker has ${known}`,
+    );
+  }
+  if (isStdModule(spec)) {
+    throw new Error(
+      `"${spec}" is not a Skathi module${from}; a worker has ${known}. ` +
+        `If the program this app is embedded in provides it, only the page can use it`,
+    );
+  }
+  throw new Error(
+    `${spec} is not available in a worker${from}: native: modules come from the program this app is embedded in, ` +
+      `and only the page has them; call it on the page and send the worker what it needs with postMessage`,
+  );
+}
+
 /** The runtime file behind `skathi:<name>`; throws for a name Skathi has no module for. */
 export function stdModuleFile(spec: string): string {
   const name = spec.slice("skathi:".length);

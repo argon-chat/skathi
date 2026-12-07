@@ -8,7 +8,7 @@ const BIT_ORDER =
 const NOT_BYTES =
   "A `bytes` argument that is not an `ArrayBuffer`, a typed array, a `DataView` or a `NativeBuffer` throws a `TypeError`; a freed `NativeBuffer` throws `InvalidStateError`.";
 
-export const binary = section("skathi:binary", [
+export const binary = section("skathi:binary", { worker: true }, [
   {
     slug: "binary-reader",
     name: "BinaryReader",

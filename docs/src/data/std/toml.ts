@@ -1,6 +1,6 @@
 import { OK, section } from "./shared";
 
-export const toml = section("skathi:toml", [
+export const toml = section("skathi:toml", { worker: true }, [
   {
     slug: "toml",
     name: "TOML",

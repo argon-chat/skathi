@@ -237,7 +237,6 @@ impl Shared {
         let shared = self.clone();
         self.lane.push(Box::new(move |_| {
             shared.inner().file = None;
-            Box::new(|| {})
         }));
     }
 }

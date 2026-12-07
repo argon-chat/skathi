@@ -7,7 +7,7 @@
 use std::ffi::c_void;
 use std::io::Cursor;
 use std::panic::AssertUnwindSafe;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 
 use image::codecs::gif::GifDecoder;
 use image::codecs::png::PngDecoder;
@@ -492,35 +492,18 @@ fn encode_still(
     Ok(out)
 }
 
-type Finish = Box<dyn FnOnce() + Send>;
-
-static FINISHED: Mutex<Vec<Finish>> = Mutex::new(Vec::new());
-
-/// Runs `work` on the native-module task pool; `done` runs on the JS thread at the next pump.
+/// Runs `work` on the native-module task pool; `done` runs in `g`'s context at its next pump.
 fn on_worker<R: Send + 'static>(
     g: *mut c_void,
     work: impl FnOnce() -> Result<R, Failure> + Send + 'static,
     done: impl FnOnce(*mut c_void, Result<R, Failure>) + Send + 'static,
 ) {
-    let g = g as usize;
+    let (owner, g) = (super::support::tasks::owner(g), g as usize);
     crate::embed::pool_run(Box::new(move || {
         let result = std::panic::catch_unwind(AssertUnwindSafe(work))
             .unwrap_or_else(|_| Err(Failure::Encoding("the image could not be processed".into())));
-        FINISHED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(Box::new(move || done(g as *mut c_void, result)));
-        sk_runtime::frames::wake();
-        crate::background::prompt();
+        super::support::tasks::finish(owner, Box::new(move || done(g as *mut c_void, result)));
     }));
-}
-
-/// Settles the promises of the work that finished since the last frame.
-pub(crate) fn pump() {
-    let finished = std::mem::take(&mut *FINISHED.lock().unwrap_or_else(|e| e.into_inner()));
-    for finish in finished {
-        finish();
-    }
 }
 
 unsafe fn failure(g: *mut c_void, f: &Failure) -> u64 {
@@ -1807,7 +1790,7 @@ mod tests {
                 assert_eq!(eval("typeof Image === 'function' && Image !== __sk_std.image.Image ? 'html' : 'lost'"), "html");
                 // Nothing runs on this thread while it waits, so the decode finishing proves a worker did it.
                 let deadline = Instant::now() + Duration::from_secs(10);
-                while FINISHED.lock().unwrap().is_empty() {
+                while crate::stdlib::support::tasks::queued_for(rt.ctx().id()) == 0 {
                     assert!(
                         Instant::now() < deadline,
                         "the decode did not finish on a worker"
@@ -1824,7 +1807,7 @@ mod tests {
                         "the promises did not settle: {}",
                         eval("JSON.stringify(__out)")
                     );
-                    pump();
+                    crate::stdlib::support::tasks::pump(rt.raw());
                     context.drain_microtasks();
                     std::thread::sleep(Duration::from_millis(5));
                 }

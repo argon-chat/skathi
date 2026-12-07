@@ -34,5 +34,7 @@ program registers is a different thing: that is [`native:<name>`](/embedding/nat
 - **Bytes.** Where bytes are taken, any `ArrayBuffer`, typed array or `DataView` works, and in
   `skathi:binary`, `skathi:ffi` and `skathi:image` a [`NativeBuffer`](/std/native-buffer/) too.
 - **Time.** Where a time is taken, it is milliseconds or a [`TimeSpan`](/std/time-span/).
+- **Workers.** A [worker](/guides/workers/#skathi-modules-in-a-worker) imports the modules marked so
+  in the table above. Importing another one in a worker file stops the build.
 - **The `app*` objects.** `skathi:app` also exports `appTray`, `appShell`, `appWindow` and the rest.
   They have their own references: [App APIs](/app-api/) and the [Window API](/window-api/).

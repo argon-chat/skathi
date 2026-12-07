@@ -1,6 +1,11 @@
-import { importLine, section } from "./shared";
+import { importLine, section, type Module } from "./shared";
 
-export const runtime = section("skathi:runtime", [
+const inWorker: Module = {
+  worker: true,
+  workerNote: "There `gc` collects and measures the worker's own heap, and its `pressure` event fires as on the page.",
+};
+
+export const runtime = section("skathi:runtime", inWorker, [
   {
     slug: "runtime",
     name: "runtime",

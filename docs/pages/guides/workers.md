@@ -12,7 +12,7 @@ Your app's JavaScript, layout and paint take turns on [one thread](/architecture
 
 Workers are experimental: what is described here works, and the limits listed below may move.
 
-Before you reach for one, check whether the work is JavaScript at all. A lot already runs beside the UI thread without a worker: `fetch()` and WebSockets, image decoding, every [`skathi:fs`](/std/fs/) call, [`skathi:image`](/std/image/) decoding and encoding, `nonblocking` calls of [`skathi:ffi`](/std/dlopen/) and `#[task]` methods of [native modules](/embedding/native-modules/). A worker pays off when the slow part is your own code.
+Before you reach for one, check whether the work is JavaScript at all. A lot already runs beside the UI thread without a worker: `fetch()` and WebSockets, image decoding, every [`skathi:fs`](/std/fs/) call, [`skathi:image`](/std/image/) decoding and encoding, the `…Async` functions of [`skathi:text`](/std/#skathitext), `nonblocking` calls of [`skathi:ffi`](/std/dlopen/) and `#[task]` methods of [native modules](/embedding/native-modules/). A worker pays off when the slow part is your own code.
 
 ## Create one
 
@@ -117,9 +117,35 @@ A worker's global is a `DedicatedWorkerGlobalScope`, not a window:
 | Images and geometry | `ImageData`, `ImageBitmap`, `createImageBitmap`, `DOMMatrix`, `DOMPoint`, `DOMRect`                           |
 | Output              | `console`                                                                                                     |
 
-Not in a worker: `window`, `document` and the rest of the DOM, `requestAnimationFrame`, `localStorage` and `sessionStorage`, the clipboard, Web Audio, media devices, canvas, `OffscreenCanvas` and WebGPU, and the `app*` objects. Nor are the [`skathi:` modules](/std/) or native modules: a worker has the web APIs above and nothing of the host's own. Work that needs them stays on the page, which can send the worker what it read.
+Not in a worker: `window`, `document` and the rest of the DOM, `requestAnimationFrame`, `localStorage` and `sessionStorage`, the clipboard, Web Audio, media devices, canvas, `OffscreenCanvas` and WebGPU, the `app*` objects, and native modules.
 
 A worker's `console` lines appear in the app's log, with `[worker primes]` (its `name`, or a number) in front.
+
+### Skathi modules in a worker
+
+A worker file imports [`skathi:` modules](/std/) as the page does, and `.toml` files too. The [module list](/std/) says which modules a worker has:
+
+| In a worker                                                                                                       | Only on the page                                                                                                  |
+| ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `skathi:binary`, `collections`, `encoding`, `memory`, `numeric`, `os`, `runtime`, `text`, `time`, `toml`, `units` | `skathi:app`, `diagnostics`, `ffi`, `fs`, `gamepad`, `gpu`, `hid`, `image`, `network`, `process`, `serial`, `usb` |
+
+In a worker, the `…Async` functions of `skathi:text` settle in the worker that called them, and the `gc` of `skathi:runtime` collects and measures the worker's own heap and hears `pressure` as the page does.
+
+Importing a module of the second column, or a `native:` module, in a worker file stops the build with the module's name and the file that imports it. Work that needs them stays on the page, which can send the worker what it read.
+
+```ts
+// src/settings.worker.ts
+import { TOML } from "skathi:toml";
+import { TextDiff } from "skathi:text";
+
+declare const self: DedicatedWorkerGlobalScope<{ before: string; after: string }, number>;
+
+self.onmessage = async (event) => {
+  const { before, after } = event.data;
+  const changes = await TextDiff.changesAsync(TOML.stringify(TOML.parse(before)), after);
+  self.postMessage(changes.length);
+};
+```
 
 ## Lifecycle and errors
 
@@ -173,3 +199,4 @@ A worker's image that is missing or changed does not stop the app, as a missing 
 - Streams cannot be transferred: read the chunks and send those.
 - No `OffscreenCanvas` in a worker, and none can be transferred to one.
 - A worker's script is a file of the app, a `blob:` URL or a `data:` URL.
+- A worker has only the [`skathi:` modules listed above](#skathi-modules-in-a-worker), and no `native:` modules.

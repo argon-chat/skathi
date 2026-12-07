@@ -47,6 +47,20 @@ export interface Reference {
   source: string;
   /** The language of the entries' Syntax blocks; TypeScript unless set. */
   syntax?: "slang";
+  /** Whether a Web Worker can import a category's module, for references of modules. */
+  worker?: (category: string) => WorkerSupport | undefined;
+}
+
+export interface WorkerSupport {
+  worker: boolean;
+  /** What differs in a worker, when it can. */
+  workerNote?: string;
+}
+
+export function workerText(support: WorkerSupport): string {
+  if (!support.worker)
+    return "Not in a worker: importing it there stops the build. Use it on the page and send the worker what it needs.";
+  return support.workerNote ? `A worker can import it. ${support.workerNote}` : "A worker can import it.";
 }
 
 /** What a browser does with an entry only Skathi has: CSS is skipped there, a script fails. */
@@ -349,6 +363,8 @@ export function entryMarkdown(ref: Reference, entry: RefEntry, site: URL): strin
   const fresh = freshNote(entry);
   if (fresh) lines.push(`- ${newLabel}: ${fresh}.`);
   if (entry.skathiOnly) lines.push(`- Skathi only: not part of the web platform. ${skathiOnlyNote(ref)}`);
+  const worker = ref.worker?.(entry.category);
+  if (worker) lines.push(`- In workers: ${workerText(worker)} [Workers](${new URL("/guides/workers/", site).href})`);
   const editions = entryEditions(ref.id, entry);
   if (editions)
     lines.push(`- Editions: ${editionText(editions)}. [Editions](${new URL("/guides/editions/", site).href})`);

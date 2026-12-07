@@ -6,7 +6,7 @@ const SAME_EVERYWHERE =
 const LIMITS =
   "A file is untrusted input. Images up to 16384 pixels a side and 67,108,864 pixels in all are decoded; the dimensions are checked before the pixels are allocated, so a file that claims more fails with `EncodingError` instead of taking the memory. Data longer than 256 MiB is refused.";
 
-export const image = section("skathi:image", [
+export const image = section("skathi:image", { worker: false }, [
   {
     slug: "image",
     name: "Image",

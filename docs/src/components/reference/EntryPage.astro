@@ -31,6 +31,7 @@ import {
   skathiOnlyNote,
   statuses,
   typeAnchor,
+  workerText,
   type RefEntry,
   type Reference,
 } from "../../lib/reference";
@@ -78,6 +79,7 @@ const exampleId = (title: string, index: number) =>
     .replace(/^-|-$/g, "")}`;
 const groupHref = `/${reference.id}/#${categoryId(entry.category)}`;
 const editions = entryEditions(reference.id, entry);
+const worker = reference.worker?.(entry.category);
 ---
 
 <DocsLayout
@@ -183,6 +185,13 @@ const editions = entryEditions(reference.id, entry);
       )
     }
     {editions && <EditionLabel editions={editions} size="badge" />}
+    {
+      worker && (
+        <span class:list={["sheet-badge", { "sheet-badge-no": !worker.worker }]} title={workerText(worker)}>
+          {worker.worker ? "In workers" : "Not in workers"}
+        </span>
+      )
+    }
     {entry.experimental && <span class="sheet-badge sheet-badge-planned">Experimental on the web</span>}
     {entry.webDeprecated && <span class="sheet-badge sheet-badge-no">Deprecated on the web</span>}
   </div>

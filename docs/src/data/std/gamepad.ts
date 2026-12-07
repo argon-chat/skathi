@@ -1,6 +1,6 @@
 import { section } from "./shared";
 
-export const gamepad = section("skathi:gamepad", [
+export const gamepad = section("skathi:gamepad", { worker: false }, [
   {
     slug: "gamepads",
     name: "gamepads",

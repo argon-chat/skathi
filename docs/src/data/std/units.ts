@@ -1,6 +1,6 @@
 import { OK, section } from "./shared";
 
-export const units = section("skathi:units", [
+export const units = section("skathi:units", { worker: true }, [
   {
     slug: "data-size",
     name: "DataSize",
