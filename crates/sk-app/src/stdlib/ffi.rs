@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{c_void, CStr, CString};
 use std::fmt::{self, Display};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread::ThreadId;
 
@@ -567,13 +567,12 @@ struct Done {
 unsafe impl Send for Job {}
 unsafe impl Send for Done {}
 
-/// One of the calls [`IN_FLIGHT`] counts, until its answer is settled or dropped; the native code
+/// One of the calls [`OWED`] counts for its context, until its answer is settled or dropped; the native code
 /// it ran has returned by then.
 struct Flight(ContextId);
 
 impl Flight {
     fn new(owner: ContextId) -> Flight {
-        IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
         owed().entry(owner).or_default().calls += 1;
         Flight(owner)
     }
@@ -581,7 +580,6 @@ impl Flight {
 
 impl Drop for Flight {
     fn drop(&mut self) {
-        IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
         let freed = {
             let mut owed = owed();
             let Some(o) = owed.get_mut(&self.0) else {
@@ -626,7 +624,7 @@ fn release(ended: Vec<Arc<Target>>) {
 }
 
 const WORKERS: usize = 4;
-/// Calls waiting or running; one more is refused.
+/// Calls of one context waiting or running; one more is refused.
 const IN_FLIGHT_LIMIT: usize = 256;
 
 #[derive(Default)]
@@ -638,7 +636,6 @@ struct Pool {
 
 static POOL: Mutex<Option<Pool>> = Mutex::new(None);
 static WORK: Condvar = Condvar::new();
-static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 
 fn work() {
     loop {
@@ -734,7 +731,11 @@ unsafe fn call_on_worker(
             let copy = bytes_arg(g, v, &what)?.to_vec();
             buffers.push((i, v, copy));
         }
-        if IN_FLIGHT.load(Ordering::Acquire) >= IN_FLIGHT_LIMIT {
+        let owner = tasks::owner(g);
+        if owed()
+            .get(&owner)
+            .is_some_and(|o| o.calls >= IN_FLIGHT_LIMIT)
+        {
             return dom(
                 g,
                 "QuotaExceededError",
@@ -769,7 +770,6 @@ unsafe fn call_on_worker(
             capi::JSValueProtect(g as _, *v as usize as _);
         }
         let (promise, settler) = host::deferred(g);
-        let owner = tasks::owner(g);
         submit(Job {
             address: function.address,
             signature: function.signature.clone(),
