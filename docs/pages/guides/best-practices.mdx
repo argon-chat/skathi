@@ -271,6 +271,12 @@ Dates come out ISO-like, numbers use `,` and `.` the English way, sorting follow
 
 A [worker](/guides/workers/) pays off for JavaScript that runs long enough to hold frames: a parse of a large file, a search over many records, an emulator's loop. It does not pay off for short jobs. A worker is a thread with a VM of its own: starting one takes about 50 to 60 ms and an idle one holds about 18 MB, and every message is copied on both sides. Start a worker once and send it job after job, transfer large `ArrayBuffer`s instead of copying them, and send back results rather than the state they came from. Work that is already off the UI thread, such as `fetch()`, image decoding and [`skathi:fs`](/std/fs/) calls, needs no worker.
 
+## Pass changing shader values through uniforms
+
+In a [shader set](/guides/gpu-shaders/), a value that changes while the app runs (a colour, a size, a time, a mode) belongs in a uniform: a data field of a `ParameterBlock`, written with its struct's writer and sent with `upload(device)` before the frame that reads it. Do not reach for a pipeline constant. A set declares none (`sk` refuses a `[SpecializationConstant]`, as it does any global outside a `ParameterBlock`), a pipeline whose descriptor passes `constants` never runs from the set's precompiled blobs, and a pipeline per value costs a compile for each new value.
+
+A handful of fixed variants that differ in code rather than in a number are separate entry points of one file, such as one fragment entry point per brush, each made into its pipeline once at start. A value that differs per draw goes in a buffer bound with `[SkDynamic]`, or in a bind group per value made once.
+
 ## Trade allocation speed for memory
 
 An app that sits in the tray or stays open all day can run with `"memory": "low"` in [sk.config.json](/sk-config/#memory): the allocators keep nothing in reserve, which took a small app from 119 MB to 79 MB of RAM and makes bursts of allocation about 1.3 times slower. [Memory use](/guides/memory/) has the numbers, where the memory goes and how to measure your own app.

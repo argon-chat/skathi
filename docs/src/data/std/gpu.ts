@@ -136,13 +136,14 @@ readonly struct.hints: { [field: string]: { default?: number[]; range?: [number,
 
 struct.sizeOf(elements: number): number
 struct.toWGSL(): string
-struct.vertexLayout(locations: { [field: string]: number }, stepMode?: "vertex" | "instance"): GPUVertexBufferLayout
+struct.vertexLayout(locations?: { [field: string]: number }, stepMode?: "vertex" | "instance"): GPUVertexBufferLayout
 struct.writer(target?: ArrayBuffer | ArrayBufferView | NativeBuffer, options?: { count?: number; byteOffset?: number; elements?: number }): StructWriter`,
     notes: [
       "A struct is made by [`struct()`](/std/struct/) and is immutable.",
       "`size` is in bytes with the padding at the end, so it is also the distance between two structs in an array. `offsets` gives each field's first byte.",
       "`toWGSL()` gives the declaration to paste into a shader, with the structs it holds declared first. The layout in JS and in the shader come from the same description, so they cannot drift apart.",
       "`vertexLayout()` gives a `GPUVertexBufferLayout` for a render pipeline: `arrayStride` is the struct's size, and each field named in `locations` becomes an attribute at that shader location. A field that cannot be an attribute throws a `TypeError`.",
+      "A `[SkVertex]` struct imported from a `.slang` file knows the locations of the entry point that takes it, and `[SkInstance]` its step mode, so its `vertexLayout()` needs neither. Arguments given still win. A struct from `struct()` without `locations` throws a `TypeError`.",
       "`writer()` with no target makes a buffer for one struct, or for `count` of them. With a target it writes into that buffer, from `byteOffset`, which must be a multiple of 4; `count` defaults to as many structs as fit. A [`NativeBuffer`](/std/native-buffer/) target that is freed throws `InvalidStateError`; once it is freed later, the writer's writes go nowhere.",
       "For a struct that ends in a runtime-sized array, `size` counts no elements and `sizeOf(n)` gives the size with `n`. A writer over a target takes the array's length from the room there is; a writer with a buffer of its own takes it from `elements`.",
       "`hints` holds what a struct imported from a `.slang` file says of its fields with `[SkDefault]`, `[SkRange]` and `[SkColor]`: `default` has one number per component, `range` the low and high ends, `color` is `true` for a straight-alpha RGB or RGBA colour. A struct from `struct()` has none.",
@@ -300,6 +301,7 @@ import shader from "./shaders/blur.slang";
 loadShader(device: GPUDevice, shader: ShaderDescriptor): LoadedShader
 
 readonly shader.key: string
+readonly shader.revision?: string
 readonly shader.entryPoints: { [name: string]: { stage: "vertex" | "fragment" | "compute"; workgroupSize?: [number, number, number] } }
 readonly shader.structs: { [name: string]: Struct }
 readonly shader.bindGroups: { [group: string]: string[] }
@@ -320,6 +322,10 @@ readonly loaded.compute: { module: GPUShaderModule; entryPoint: string }  // ICo
 loaded.dispatchSize(width: number, height?: number, depth?: number): [number, number, number] // IComputeKernel`,
     notes: [
       "Importing a `.slang` file that declares `[SkShader]` entry points or a pass struct gives its descriptor: the entry points, the structs with the offsets the compiled shader uses (each with a `writer()`), and the fields of each bind group. `loadShader()` makes the module and layouts on a device; the build has compiled the shader already.",
+      "The descriptor is the import's default export, and its only one. The build writes a `.slang.d.ts` beside the file that types it, so entry point names, group and field names and the writer each buffer takes are checked by TypeScript. `key` names the compiled set; `revision` is the hash of the source it was compiled from.",
+      'Make pipelines with `layout: loaded.pipelineLayout`. A pipeline with that layout and both stages from `loaded.module` can run from the precompiled blobs of a built app; one with `layout: "auto"`, a stage from another module or pipeline `constants` runs from the WGSL. The [GPU shaders guide](/guides/gpu-shaders/#when-a-pipeline-runs-from-wgsl) lists every case.',
+      "A block of the same struct has the same layout in every shader, so a bind group made by one loaded shader can be set in the pipelines of another.",
+      "`loadShader()` throws a `TypeError` for an argument that is not the import of a `.slang` file or for a shader that binds more groups than the device's `maxBindGroups`, `NotFoundError` when the app has no compiled set for it, `NotSupportedError` for a set compiled by an sk of another format or on a host built without WebGPU, and `DataError` for a damaged reflection. Under `sk dev`, `InvalidStateError` means the compiled set and the JS that imported it do not match, as when a save lands while the app loads; the app reloads with the new import, or the message says what to save.",
       "`bindGroup()` takes a group by its name in the shader and its resources by field name. A bare `GPUBuffer` binds whole, or the size of its type where the binding takes a dynamic offset; `{ buffer, offset, size }` binds a range.",
       "Where a buffer holds a struct (a block's plain data, a `ConstantBuffer<T>` or a structured buffer of structs, as `bufferStructs` lists them), `bindGroup()` also takes a writer of that struct: it binds the writer's `gpuBuffer(device)` and sends the writer's bytes first. Later writes go to the GPU with `writer.upload(device)`; the bind group stays as it is. TypeScript accepts a writer only of the struct the field holds.",
       "`pass` is the file's `IFullscreenPass` or `IComputeKernel` struct, or `null`. Its `group` is the bind group of the struct's fields, named after the struct in lower camel case (`Bloom` is `bloom`), and `null` for a struct without fields. The build writes the entry points it names.",
@@ -382,7 +388,17 @@ function frame(gain: number) {
       },
     ],
     related: ["struct-class", "struct-writer"],
-    aliases: ["LoadedShader", "ShaderDescriptor", "dispatchSize", "IFullscreenPass", "IComputeKernel", ".slang import"],
+    aliases: [
+      "LoadedShader",
+      "ShaderDescriptor",
+      "dispatchSize",
+      "IFullscreenPass",
+      "IComputeKernel",
+      ".slang import",
+      ".slang.d.ts",
+      "shader set",
+      "pipelineLayout",
+    ],
   },
   {
     slug: "gpu-timer",

@@ -1,0 +1,280 @@
+---
+title: Writing window.gpu shaders in Slang
+label: GPU shaders
+description: Write WebGPU shaders in Slang, import them from TypeScript, bind groups and buffers by name, and ship them as precompiled blobs that run without a WGSL compile.
+section: Guides
+group: Rendering and effects
+order: 17.6
+---
+
+A WebGPU shader can be a [Slang](https://shader-slang.org/) file that the app imports like a module. The build
+compiles it to WGSL, works out its bind groups and the layout of every struct it reads, and for a published app
+compiles each entry point ahead of time for the GPU API of the platform. In TypeScript the import is a descriptor;
+[`loadShader()`](/std/load-shader/) of `skathi:gpu` puts it on a device and binds its resources by the names the
+shader gives them.
+
+```ts
+import { loadShader } from "skathi:gpu";
+import tint from "./shaders/tint.slang";
+
+const shader = loadShader(device, tint);
+```
+
+Every attribute and module is in the [shader library reference](/shaders/#skgpu); this guide shows how they fit
+together.
+
+## A first shader
+
+```slang
+// src/shaders/tint.slang
+import sk.gpu;
+
+struct Tint : IFullscreenPass
+{
+    Texture2D<float4> source;
+    [SkColor] [SkDefault("1, 0.8, 0.6, 1")] float4 color;
+
+    float4 shade(PassInput input)
+    {
+        return source.Load(int3(int2(input.px), 0)) * color;
+    }
+}
+```
+
+A struct that implements `IFullscreenPass` is a whole pass: the build writes its vertex and fragment stages, and its
+fields are bind group 0, named `tint` after the struct. The texture is a binding of its own; the plain data fields,
+here `color`, share one uniform buffer.
+
+```ts
+import { loadShader } from "skathi:gpu";
+import tint from "./shaders/tint.slang";
+
+const shader = loadShader(device, tint);
+const params = tint.structs.Tint.writer(); // starts from the [SkDefault]s
+const pipeline = device.createRenderPipeline({
+  layout: shader.pipelineLayout,
+  vertex: shader.vertex,
+  fragment: { ...shader.fragment, targets: [{ format: "rgba8unorm" }] },
+});
+const group = shader.bindGroup("tint", { source: photo.createView(), tint: params });
+
+params.set("color", [1, 0.5, 0.5, 1]).upload(device);
+pass.setPipeline(pipeline);
+pass.setBindGroup(0, group);
+pass.draw(3);
+```
+
+A compute kernel is the same with `IComputeKernel`, `[SkWorkgroup(x, y)]` on the struct and `shader.dispatchSize()`
+for the workgroup counts.
+
+## Entry points
+
+A shader with several stages, or with vertex buffers, declares its entry points itself:
+
+```slang
+[SkShader("vertex")]
+Varying vs(Vertex v) { ... }
+
+[SkShader("fragment")]
+float4 fsSolid(Varying v) : SV_Target { ... }
+
+[SkShader("compute")]
+[SkWorkgroup(64)]
+void simulate(uint3 id : SV_DispatchThreadID) { ... }
+```
+
+The function's name is the `entryPoint` of the pipeline stage. A file can hold many entry points of each stage; they
+all share one module and one pipeline layout. `sk.gpu.fullscreen` has `fullscreenVertex`, the vertex half of a
+fullscreen pass for a file whose fragment stages you write yourself.
+
+## Bind groups by name
+
+The resources and uniforms of a shader live in parameter blocks, never at global scope:
+
+```slang
+struct Scene
+{
+    float4x4 viewProjection;
+    float4 light;
+};
+
+struct Material
+{
+    Texture2D<float4> albedo;
+    SamplerState linear;
+    ConstantBuffer<Surface> surface;
+};
+
+ParameterBlock<Scene> scene;       // group 0, "scene"
+ParameterBlock<Material> material; // group 1, "material"
+```
+
+- **Each `ParameterBlock<T>` is one bind group**, numbered in the order the file declares them, after the pass struct
+  if there is one. `bindGroup()` takes the block's name.
+- **A resource field is a binding**, named after the field: `material.albedo`, `material.linear`.
+- **The plain data fields of a block are one uniform buffer** at binding 0, named after the block: `scene` in group
+  `scene`. A `ConstantBuffer<T>` field is a uniform buffer of its own, named after the field: `surface`.
+- **The layout follows the declaration.** A `DepthTexture` is a depth binding; another float texture is `float`, or
+  `unfilterable-float` with `[SkUnfilterable]`; a `SamplerState` is `filtering`, or `non-filtering` with
+  `[SkNonFiltering]`. A writable storage texture that no entry point uses names its format with
+  `[SkFormat("rgba8unorm")]`. `[SkDynamic]` binds a buffer with a dynamic offset.
+- **Every field is in the layout**, whether an entry point uses it or not, and every binding is visible to every
+  stage but read-write storage buffers and writable storage textures, which the vertex stage does not see.
+
+That last rule makes blocks portable: two files that declare `ParameterBlock<Scene>` get the same layout for it, so one
+bind group serves the pipelines of both. Put the shared struct in a module and import it from each shader.
+
+```ts
+import meshes from "./shaders/meshes.slang";
+import outlines from "./shaders/outlines.slang";
+
+const meshShader = loadShader(device, meshes);
+const outlineShader = loadShader(device, outlines);
+const sceneGroup = meshShader.bindGroup("scene", { scene: sceneBuffer });
+// sceneGroup goes into the pipelines of both, each made with its own shader's pipelineLayout.
+```
+
+## Buffers and structs
+
+`structs` of the descriptor holds every struct the shader reads from a buffer, with the offsets the compiled shader
+uses. Its [`writer()`](/std/struct-class/) writes fields by name into the right bytes, padding and matrix columns
+included, and `bindGroup()` takes the writer in place of a buffer where the binding holds that struct:
+
+```ts
+const sceneData = meshes.structs.Scene.writer();
+const sceneGroup = meshShader.bindGroup("scene", { scene: sceneData });
+
+function frame(camera: Float32Array) {
+  sceneData.set("viewProjection", camera).upload(device);
+}
+```
+
+The bind group binds the writer's own `GPUBuffer` on that device; `upload(device)` sends the writer's bytes to it. A
+plain `GPUBuffer` works too, and `{ buffer, offset, size }` binds a range. `bufferStructs` of the descriptor says
+which struct each buffer holds.
+
+`[SkDefault]`, `[SkRange]` and `[SkColor]` on a data field change no layout: a writer starts from the defaults, and
+tools read the ranges and colours from `struct.hints`.
+
+## Vertex buffers
+
+A struct marked `[SkVertex]` is a vertex buffer. Its fields are packed one after another, and `vertexLayout()` gives
+the buffer layout with the shader locations of the entry point that takes it, so it needs no arguments:
+
+```slang
+[SkVertex]
+struct Vertex
+{
+    float2 position;
+    [SkNormalized] float4 color;            // unorm8x4: 4 bytes, a float4 in the shader
+    [SkNormalized("snorm8x4")] float4 tilt; // -1..1
+};
+
+[SkVertex] [SkInstance]
+struct Sprite
+{
+    float2 center;
+    float size;
+};
+
+[SkShader("vertex")]
+Varying vs(Vertex v, Sprite s) { ... }
+```
+
+```ts
+const shader = loadShader(device, sprites);
+const pipeline = device.createRenderPipeline({
+  layout: shader.pipelineLayout,
+  vertex: {
+    module: shader.module,
+    entryPoint: "vs",
+    buffers: [sprites.structs.Vertex.vertexLayout(), sprites.structs.Sprite.vertexLayout()],
+  },
+  // ...
+});
+```
+
+Each `[SkVertex]` parameter is one buffer, in parameter order. `[SkInstance]` steps a buffer once per instance.
+`[SkNormalized]` goes on a `float2` or `float4` and stores it as `unorm8x2` or `unorm8x4` by default, or in the
+format it names in full, of the field's width: `[SkNormalized("snorm8x4")]`, `[SkNormalized("unorm16x2")]`. A vertex field is otherwise a float, int or uint scalar or vector, or a
+`half2` or `half4`. Take a vertex struct at the same parameter position in every entry point, so its locations are
+the same everywhere. `size` is the stride, and a writer of the struct fills a vertex buffer as it fills a uniform.
+
+## Your own modules
+
+A `.slang` file without `[SkShader]` entry points or a pass struct is a module. `import viewport;` finds
+`viewport.slang` beside the shader that imports it, and a dotted name a subfolder: `import math.curves;` is
+`math/curves.slang`. Put the structs that several shaders bind in a module, along with the functions they share.
+
+`sk.math`, `sk.color`, `sk.blend`, `sk.ease`, `sk.light`, `sk.noise`, `sk.sdf`, `sk.tone` and `sk.filter` work here as
+in CSS effects. `sk.gpu.fullscreen`, `sk.gpu.sample`, `sk.gpu.pack` and `sk.gpu.grid` are for these shaders alone.
+`sk` and `sk.sample` read the inputs of a CSS effect and cannot be imported.
+
+## TypeScript
+
+Each `.slang` file the build compiles gets a `.slang.d.ts` beside it, written again when the shader changes. It types
+the descriptor: the entry point names, the struct fields a writer takes, the groups and fields `bindGroup()` takes, and
+the writer that fits each buffer. A typo in a field name is a type error, and so is a writer of the wrong struct. Keep
+the file in the repository, so the app type-checks before its first build. `sk check` writes it as well.
+
+## What sk dev and sk build do
+
+`sk dev` compiles a shader when the app imports it and again on every save, and the app reloads with the new import.
+It makes WGSL only, so a save costs one compile. A shader that does not compile reports the compiler's errors with
+file and line.
+
+`sk build` and `sk publish` also compile every entry point ahead of time for the platform's GPU API: DXIL for
+Direct3D 12 on Windows, SPIR-V for Vulkan on Linux, and a metallib for Metal when the macOS build runs on a Mac with
+Xcode's Metal toolchain. A pipeline made from these blobs skips the WGSL compile when the app creates it.
+`SK_SHADER_BLOBS` overrides the choice for either command: `SK_SHADER_BLOBS=0` builds none, and a list such as
+`SK_SHADER_BLOBS=spirv,dxil` builds those. Set it for `sk dev` to try the blobs while developing.
+
+When an entry point gets no blob, the build prints an advisory with the reason. A reason in the shader itself, such
+as workgroup memory or a runtime-sized array on Metal, is printed only when `SK_SHADER_BLOBS` names the format.
+
+## When a pipeline runs from WGSL
+
+The WGSL of a shader is always in the app, and a pipeline runs from it whenever the blobs cannot be used. The image is
+the same either way; what changes is the time it takes to create the pipeline. A pipeline runs from WGSL when:
+
+- **The app has no blobs for this GPU API**: a dev build, `SK_SHADER_BLOBS=0`, a macOS build made on another system,
+  a backend other than Direct3D 12, Vulkan or Metal, or an entry point the build reported without a blob.
+- **The adapter cannot run precompiled shaders**: its wgpu backend does not offer passthrough shaders.
+- **The pipeline's layout has other groups than the shader's**: `layout: "auto"`, or a layout whose groups differ.
+  `shader.pipelineLayout` qualifies, and so does a layout made from `shader.bindGroupLayouts` in the same order.
+- **A stage comes from another module**, such as one made with `createShaderModule()`, or the descriptor sets
+  `constants`. A pipeline may mix a set's module with another; it then runs from WGSL.
+- **The device lacks something the blobs use**: a feature such as `shader-f16` or `subgroups` that the app did not
+  request, a Direct3D 12 shader model below the blobs', a shader with 16-bit values on Direct3D 12, or a macOS older
+  than the one the metallib was built for.
+- **The pipeline is outside what the blobs cover**: vertex buffers that do not give exactly the shader's vertex inputs,
+  alpha to coverage, dual-source blending, a colour target with no fragment output, more varyings or a larger
+  workgroup than the device allows. On Metal, a vertex stage runs from a blob only with the buffers `vertexLayout()`
+  gives, in parameter order; another stride, format or order runs from WGSL, as do a compute entry point that uses
+  workgroup memory and an entry point that reads a storage buffer.
+- **The blobs were translated by another naga version or binding scheme than the host's**: the host logs a warning.
+  Build the app with the sk that matches the host it ships with.
+- **The device refused a blob.** The pipeline runs from WGSL and the host logs a warning; the loaded shader remembers
+  the refusal and does not try that blob again.
+
+`SK_GPU_PASSTHROUGH=0` in the environment of the app runs every pipeline from WGSL, to compare the two.
+
+To see what a running app does, ask it over the [devtools protocol](/devtools/scripting/), in a build with devtools:
+
+```sh
+bunx sk ctl mem
+```
+
+`webgpuShaderSets` in the reply counts the pipelines of shader sets that run from blobs (`blobPipelines`) and from
+WGSL (`wgslPipelines`), and the pipelines that fell back after the device refused their blobs (`fallbacks`). A dev
+build counts every pipeline as WGSL; a built app should count none there unless one of the reasons above applies.
+
+## createShaderModule or a shader set
+
+`device.createShaderModule({ code })` stays the way to run WGSL the app has as a string: shaders generated at run
+time, code ported from the web, a quick experiment. Such a pipeline compiles its WGSL when the app creates it, its
+layout is `"auto"` or written by hand, and so are the struct offsets of its buffers.
+
+A `.slang` shader set is for the shaders an app ships. The build checks it, the bind groups and struct layouts come
+from the shader, TypeScript knows them, and a published app can create its pipelines from precompiled blobs. A
+pipeline can also mix a stage from a set with one from `createShaderModule()`; it then runs from WGSL.
