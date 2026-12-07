@@ -125,13 +125,47 @@ A worker's `console` lines appear in the app's log, with `[worker primes]` (its 
 
 A worker file imports [`skathi:` modules](/std/) as the page does, and `.toml` files too. The [module list](/std/) says which modules a worker has:
 
-| In a worker                                                                                                       | Only on the page                                                                                                  |
-| ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `skathi:binary`, `collections`, `encoding`, `memory`, `numeric`, `os`, `runtime`, `text`, `time`, `toml`, `units` | `skathi:app`, `diagnostics`, `ffi`, `fs`, `gamepad`, `gpu`, `hid`, `image`, `network`, `process`, `serial`, `usb` |
+| In a worker                                                                                                                                                   | Only on the page                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `skathi:binary`, `collections`, `encoding`, `ffi`, `fs`, `image`, `memory`, `network`, `numeric`, `os`, `process`, `runtime`, `text`, `time`, `toml`, `units` | `skathi:app`, `diagnostics`, `gamepad`, `gpu`, `hid`, `serial`, `usb` |
 
-In a worker, the `…Async` functions of `skathi:text` settle in the worker that called them, and the `gc` of `skathi:runtime` collects and measures the worker's own heap and hears `pressure` as the page does.
+In a worker, a promise settles in the worker that made the call, and an event goes to the worker that opened what fires it:
+
+- `skathi:fs`: every call, the chunks of a stream and the changes a watch reports.
+- `skathi:image`: decoding and encoding, which run on the same task threads as on the page.
+- `skathi:process`: the output, the exit and the stdin writes of a child the worker started.
+- `skathi:network`: `TcpSocket`, and the `change`, `online` and `offline` events of `network`, which every worker that imports it hears as the page does. `navigator.connection` is there too.
+- `skathi:ffi`: a blocking call holds only the worker, and a `nonblocking` call settles there. A `NativeCallback` made in a worker runs in it, also when a library calls it from a thread of its own.
+- `skathi:text` and `skathi:runtime`: the `…Async` functions of `text` settle in the worker, and `gc` collects and measures the worker's own heap and hears `pressure` as the page does.
+
+The `"permissions"` of sk.config.json apply in a worker as on the page: a worker reaches the same files, programs, libraries and hosts, and no more.
 
 Importing a module of the second column, or a `native:` module, in a worker file stops the build with the module's name and the file that imports it. Work that needs them stays on the page, which can send the worker what it read.
+
+A worker that reads a file and sends back what it found:
+
+```ts
+// src/log.worker.ts
+import { fs } from "skathi:fs";
+
+declare const self: DedicatedWorkerGlobalScope<string, { lines: number; errors: string[] }>;
+
+self.onmessage = async (event) => {
+  const text = await fs.readText(event.data);
+  const lines = text.split("\n");
+  self.postMessage({ lines: lines.length, errors: lines.filter((line) => line.includes("ERROR")) });
+};
+```
+
+```ts
+const worker = new Worker<string, { lines: number; errors: string[] }>(new URL("./log.worker.ts", import.meta.url), {
+  type: "module",
+});
+worker.onmessage = (event) => console.log(`${event.data.errors.length} errors in ${event.data.lines} lines`);
+worker.postMessage(logPath);
+```
+
+A worker can also use modules together:
 
 ```ts
 // src/settings.worker.ts
@@ -153,6 +187,7 @@ self.onmessage = async (event) => {
 - **`worker.terminate()`** stops it at once, even inside a loop that never yields. Nothing it sends afterwards arrives.
 - **`self.close()`** ends it from inside, after the current task: its timers and the messages still queued are dropped.
 - **Workers a worker started** end with it, and a reload of the app ends every worker.
+- **What a worker opened closes with it.** Its file handles, streams, watches and sockets close, the programs it started are killed, and a call into one of its `NativeCallback`s returns 0 without running anything. A promise it was waiting for is not settled.
 - **At most 32 worker threads** run at once. A further `new Worker()` returns at once, and its worker starts when another one ends.
 
 An error the worker does not handle goes first to the worker's own global: an exception to `self.onerror` and `error` listeners, a rejected promise to `unhandledrejection` listeners. Returning `true` from `onerror`, or `preventDefault()` in a listener, stops it there. Otherwise an exception reaches the `Worker` object as an `ErrorEvent` with `message`, `filename`, `lineno` and `colno`, and if no listener cancels it there either, it is reported as one of the app's own uncaught errors. A rejected promise does not fire `error` on the `Worker`: it is reported with the app's own unhandled rejections, with `[worker primes]` in front of its message.
@@ -200,3 +235,4 @@ A worker's image that is missing or changed does not stop the app, as a missing 
 - No `OffscreenCanvas` in a worker, and none can be transferred to one.
 - A worker's script is a file of the app, a `blob:` URL or a `data:` URL.
 - A worker has only the [`skathi:` modules listed above](#skathi-modules-in-a-worker), and no `native:` modules.
+- A `FileHandle`, a `TcpSocket`, a `Process`, a `NativeCallback` or a `NativeBuffer` stays in the thread that made it: send the bytes, in an `ArrayBuffer` you transfer.

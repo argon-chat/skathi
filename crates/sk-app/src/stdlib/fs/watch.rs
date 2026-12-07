@@ -692,6 +692,23 @@ fn arm_with(
     Ok(watch)
 }
 
+/// A watch on its way to the context that asked for it, closed if that context ends first.
+struct Armed(Option<Arc<Watch>>);
+
+impl Armed {
+    fn take(mut self) -> Arc<Watch> {
+        self.0.take().expect("taken once")
+    }
+}
+
+impl Drop for Armed {
+    fn drop(&mut self) {
+        if let Some(watch) = self.0.take() {
+            watch.close();
+        }
+    }
+}
+
 /// What the system said, before it is matched to a watch.
 #[derive(Clone)]
 enum Raw {
@@ -1590,7 +1607,8 @@ std_fn!(fn fs_watch(g, args) {
         let recursive = live::flag(g, bag, "recursive")?;
         let page = PAGE.with(|p| p.get());
         let owner = live::owner(g);
-        Ok(live::run(g, what, None, move |c| arm_with(c, &given, recursive, None, owner), move |g, watch| unsafe {
+        Ok(live::run(g, what, None, move |c| arm_with(c, &given, recursive, None, owner).map(|w| Armed(Some(w))), move |g, armed| unsafe {
+            let watch = armed.take();
             if PAGE.with(|p| p.get()) != page {
                 watch.close();
                 let f = Failure::new(
@@ -1618,7 +1636,17 @@ std_fn!(fn fs_watch(g, args) {
 
 pub(super) const WATCH: (&str, HostFn) = ("watch", fs_watch);
 
-pub(super) unsafe fn install(g: *mut c_void) {
+/// The thread's watches stop; no JS runs, so nothing that waits on one is settled.
+pub(super) fn forget_thread() {
+    PAGE.with(|p| p.set(p.get() + 1));
+    LISTENED.with(|l| l.borrow_mut().clear());
+    let made = MADE.with(|m| std::mem::take(&mut *m.borrow_mut()));
+    for watch in made.iter().filter_map(Weak::upgrade) {
+        watch.close();
+    }
+}
+
+pub(super) unsafe fn install(g: *mut c_void, profile: crate::stdlib::Profile) {
     unsafe {
         let event_target = get(g, get(g, glue::rjs_global(g), "EventTarget"), "prototype");
         let class = support::class(
@@ -1651,6 +1679,8 @@ pub(super) unsafe fn install(g: *mut c_void) {
         );
         super::symbol_method(g, class.proto, "dispose", "[Symbol.dispose]", watcher_close);
     }
-    crate::js::on_reload(|_| close_all());
-    crate::js::on_shutdown(|_| close_all());
+    if profile == crate::stdlib::Profile::Main {
+        crate::js::on_reload(|_| close_all());
+        crate::js::on_shutdown(|_| close_all());
+    }
 }

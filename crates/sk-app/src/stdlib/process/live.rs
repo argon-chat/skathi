@@ -1,5 +1,5 @@
 //! The JS side: `Process`, its streams and promises. OS work runs on threads of each child (one
-//! waits for it, one per pipe), whose results the stdlib pump settles on the JS thread.
+//! waits for it, one per pipe), whose results are settled in the pump of the context that started it.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -14,13 +14,14 @@ use std::time::Duration;
 
 use sk_runtime::host::{self, Settler};
 use sk_runtime::redjs::capi;
+use sk_runtime::redjs::context::ContextId;
 use sk_runtime::redjs::glue;
 use sk_runtime::redjs::webapi::util::*;
 
 use super::child::{self, Child, Exit, Request, Signal, Stdio};
 use super::resolve::{self, Refusal};
 use crate::permissions::{self, Permissions};
-use crate::stdlib::support::{self, *};
+use crate::stdlib::support::{self, tasks, *};
 
 const TA_U8: u32 = 2;
 /// Bytes a pipe holds for JS before its reader stops reading, and the child blocks on writing.
@@ -98,6 +99,16 @@ impl Shared {
         *self.timer.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
         self.timer.1.notify_all();
     }
+
+    /// Kills the child and lets go of its pipes.
+    fn end(&self) {
+        self.child.end();
+        self.close_stdin();
+        self.stop_timer();
+        for pipe in self.out.iter().flatten() {
+            pipe.cancel();
+        }
+    }
 }
 
 /// The instance data of a `Process`. A process whose object is collected is killed.
@@ -107,11 +118,7 @@ struct Handle {
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        self.shared.child.end();
-        self.shared.close_stdin();
-        for pipe in self.shared.out.iter().flatten() {
-            pipe.cancel();
-        }
+        self.shared.end();
     }
 }
 
@@ -123,13 +130,10 @@ enum Event {
     Wrote(u64, Result<(), String>),
 }
 
-static EVENTS: Mutex<Vec<Event>> = Mutex::new(Vec::new());
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-fn post(event: Event) {
-    EVENTS.lock().unwrap_or_else(|e| e.into_inner()).push(event);
-    sk_runtime::frames::wake();
-    crate::background::prompt();
+fn post(owner: ContextId, event: Event) {
+    tasks::finish(owner, Box::new(move || settle(event)));
 }
 
 /// What the JS thread still owes a child: promises to settle and values it keeps alive.
@@ -174,14 +178,14 @@ fn with_entry<R>(id: u64, f: impl FnOnce(&mut Entry) -> R) -> Option<R> {
     ENTRIES.with(|e| e.borrow_mut().get_mut(&id).map(f))
 }
 
+/// Read by every thread: a test's workers check against it too.
 #[cfg(test)]
-thread_local! {
-    pub(super) static TEST_PERMISSIONS: RefCell<Option<&'static Permissions>> = const { RefCell::new(None) };
-}
+pub(super) static TEST_PERMISSIONS: std::sync::OnceLock<&'static Permissions> =
+    std::sync::OnceLock::new();
 
 fn allowed() -> &'static Permissions {
     #[cfg(test)]
-    if let Some(p) = TEST_PERMISSIONS.with(|p| *p.borrow()) {
+    if let Some(p) = TEST_PERMISSIONS.get() {
         return p;
     }
     permissions::current()
@@ -212,7 +216,12 @@ fn unprotect(g: *mut c_void, v: u64) {
     unsafe { capi::JSValueUnprotect(g as _, v as usize as _) };
 }
 
-pub(super) fn reader(id: u64, mut file: File, pipe: Arc<Pipe>, child: Arc<Child>) {
+pub(super) fn reader(
+    (id, owner): (u64, ContextId),
+    mut file: File,
+    pipe: Arc<Pipe>,
+    child: Arc<Child>,
+) {
     let mut buf = vec![0u8; READ_SIZE];
     let end = loop {
         let n = match file.read(&mut buf) {
@@ -242,13 +251,13 @@ pub(super) fn reader(id: u64, mut file: File, pipe: Arc<Pipe>, child: Arc<Child>
         s.chunks.push_back(buf[..n].to_vec());
         s.bytes += n;
         drop(s);
-        post(Event::Data(id));
+        post(owner, Event::Data(id));
     };
     pipe.lock().done = Some(end);
-    post(Event::Data(id));
+    post(owner, Event::Data(id));
 }
 
-fn writer(id: u64, file: File, input: Receiver<Input>) {
+fn writer((id, owner): (u64, ContextId), file: File, input: Receiver<Input>) {
     let mut file = Some(file);
     for message in input {
         match message {
@@ -260,11 +269,11 @@ fn writer(id: u64, file: File, input: Receiver<Input>) {
                 if wrote.is_err() {
                     file = None;
                 }
-                post(Event::Wrote(id, wrote));
+                post(owner, Event::Wrote(id, wrote));
             }
             Input::Close => {
                 drop(file.take());
-                post(Event::Wrote(id, Ok(())));
+                post(owner, Event::Wrote(id, Ok(())));
                 return;
             }
         }
@@ -692,6 +701,7 @@ unsafe fn start(
             }
         };
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let owner = tasks::owner(g);
         let pipe = |file: &Option<File>| {
             file.as_ref().map(|_| {
                 Arc::new(Pipe {
@@ -721,14 +731,14 @@ unsafe fn start(
                 let child = spawned.child.clone();
                 thread(
                     "skathi-process-read",
-                    Box::new(move || reader(id, file, pipe, child)),
+                    Box::new(move || reader((id, owner), file, pipe, child)),
                 );
             }
         }
         if let Some(file) = spawned.stdin {
             thread(
                 "skathi-process-write",
-                Box::new(move || writer(id, file, input)),
+                Box::new(move || writer((id, owner), file, input)),
             );
         }
         let child = spawned.child.clone();
@@ -736,7 +746,7 @@ unsafe fn start(
             "skathi-process-wait",
             Box::new(move || {
                 let exit = child.wait();
-                post(Event::Exited(id, exit));
+                post(owner, Event::Exited(id, exit));
             }),
         );
         if let Some(limit) = options.timeout {
@@ -968,74 +978,79 @@ unsafe fn finish_exec(g: *mut c_void, entry: &mut Entry) {
     }
 }
 
-/// Settles what the threads of every child finished since the last pump.
-pub(super) fn pump() {
-    let events = std::mem::take(&mut *EVENTS.lock().unwrap_or_else(|e| e.into_inner()));
-    for event in events {
-        let id = match &event {
-            Event::Data(id) | Event::Exited(id, _) | Event::Wrote(id, _) => *id,
-        };
-        // Taken out while JS runs: a callback may start or settle another process.
-        let Some(mut entry) = ENTRIES.with(|e| e.borrow_mut().remove(&id)) else {
-            continue;
-        };
-        let g = entry.g as *mut c_void;
-        // SAFETY: on the JS thread of the context the entry was made in.
-        unsafe {
-            match event {
-                Event::Data(_) => {
-                    for which in [OUT, ERR] {
-                        let Some(pipe) = entry.shared.out[which].clone() else {
-                            continue;
-                        };
-                        if let Some((controller, settler)) = entry.pulls[which].take() {
-                            if deliver(g, &pipe, controller) {
-                                settler.resolve(g, UNDEF);
-                                unprotect(g, controller);
-                            } else {
-                                entry.pulls[which] = Some((controller, settler));
-                            }
-                        }
-                    }
-                }
-                Event::Exited(_, exit) => {
-                    // A helper the program left behind must not hold its output open.
-                    if entry.exec.is_some() {
-                        entry.shared.child.end();
-                    }
-                    if let Some(settler) = entry.exited.take() {
-                        settler.resolve(g, exit_code(&exit));
-                    }
-                    entry.exit = Some(exit);
-                }
-                Event::Wrote(_, wrote) => {
-                    if let Some(settler) = entry.write.take() {
-                        match wrote {
-                            Ok(()) => settler.resolve(g, UNDEF),
-                            Err(m) => settler.reject(
-                                g,
-                                host::error(g, "InvalidStateError", &format!("Process.stdin: {m}")),
-                            ),
+/// A worker's thread is ending: its children end, and its entries go without settling anything.
+pub(super) fn forget_thread() {
+    let entries = ENTRIES.with(|e| std::mem::take(&mut *e.borrow_mut()));
+    for entry in entries.values() {
+        entry.shared.end();
+    }
+}
+
+/// Settles what a thread of a child finished, in the pump of the context that started it.
+fn settle(event: Event) {
+    let id = match &event {
+        Event::Data(id) | Event::Exited(id, _) | Event::Wrote(id, _) => *id,
+    };
+    // Taken out while JS runs: a callback may start or settle another process.
+    let Some(mut entry) = ENTRIES.with(|e| e.borrow_mut().remove(&id)) else {
+        return;
+    };
+    let g = entry.g as *mut c_void;
+    // SAFETY: on the thread of the context the entry was made in, which is live.
+    unsafe {
+        match event {
+            Event::Data(_) => {
+                for which in [OUT, ERR] {
+                    let Some(pipe) = entry.shared.out[which].clone() else {
+                        continue;
+                    };
+                    if let Some((controller, settler)) = entry.pulls[which].take() {
+                        if deliver(g, &pipe, controller) {
+                            settler.resolve(g, UNDEF);
+                            unprotect(g, controller);
+                        } else {
+                            entry.pulls[which] = Some((controller, settler));
                         }
                     }
                 }
             }
-            finish_exec(g, &mut entry);
-            if entry.idle() {
-                forget(g, entry);
-            } else {
-                ENTRIES.with(|e| {
-                    let mut entries = e.borrow_mut();
-                    match entries.remove(&id) {
-                        Some(newer) => {
-                            entries.insert(id, merge(g, entry, newer));
-                        }
-                        None => {
-                            entries.insert(id, entry);
-                        }
-                    }
-                });
+            Event::Exited(_, exit) => {
+                // A helper the program left behind must not hold its output open.
+                if entry.exec.is_some() {
+                    entry.shared.child.end();
+                }
+                if let Some(settler) = entry.exited.take() {
+                    settler.resolve(g, exit_code(&exit));
+                }
+                entry.exit = Some(exit);
             }
+            Event::Wrote(_, wrote) => {
+                if let Some(settler) = entry.write.take() {
+                    match wrote {
+                        Ok(()) => settler.resolve(g, UNDEF),
+                        Err(m) => settler.reject(
+                            g,
+                            host::error(g, "InvalidStateError", &format!("Process.stdin: {m}")),
+                        ),
+                    }
+                }
+            }
+        }
+        finish_exec(g, &mut entry);
+        if entry.idle() {
+            forget(g, entry);
+        } else {
+            ENTRIES.with(|e| {
+                let mut entries = e.borrow_mut();
+                match entries.remove(&id) {
+                    Some(newer) => {
+                        entries.insert(id, merge(g, entry, newer));
+                    }
+                    None => {
+                        entries.insert(id, entry);
+                    }
+                }
+            });
         }
     }
 }

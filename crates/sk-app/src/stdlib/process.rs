@@ -22,10 +22,10 @@ mod unix;
 #[cfg(all(feature = "process", windows))]
 mod win;
 
-/// Settles reads, writes and exits that other threads finished.
-pub(crate) fn pump() {
+/// A worker's thread is ending: the children it started end with it.
+pub(crate) fn forget_thread() {
     #[cfg(feature = "process")]
-    live::pump();
+    live::forget_thread();
 }
 
 /// The quit hook: no child outlives the app.

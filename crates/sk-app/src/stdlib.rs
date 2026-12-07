@@ -91,9 +91,14 @@ pub(crate) const WORKER_MODULES: &[&str] = &[
     "binary",
     "collections",
     "encoding",
+    "ffi",
+    "fs",
+    "image",
     "memory",
+    "network",
     "numeric",
     "os",
+    "process",
     "runtime",
     "text",
     "time",
@@ -115,13 +120,6 @@ fn std_key(module: &str) -> &str {
 pub(crate) enum Profile {
     Main,
     Worker,
-}
-
-/// Settles the promises of nonblocking FFI calls and child processes that finished on other
-/// threads. The rest arrive through the pump source of `support::tasks`.
-pub(crate) fn pump() {
-    ffi::pump();
-    process::pump();
 }
 
 /// Kills every child process `skathi:process` started.
@@ -147,9 +145,15 @@ pub(crate) fn install(rt: &JsRuntime) {
     use sk_runtime::redjs::webapi::worker;
     // SAFETY: the init hook runs on the worker's thread with its context locked, before its script.
     worker::set_worker_init(|_, g| unsafe { install_profile(g, Profile::Worker) });
+    // No JS runs here: the context's VM is destroyed right after, and the finalizers of its host
+    // objects then close what a JS object owns.
     worker::set_worker_exit(|_, id| {
-        runtime::gc::forget(id);
         support::tasks::forget(id);
+        runtime::gc::forget(id);
+        fs::forget_thread();
+        process::forget_thread();
+        ffi::forget(id);
+        network::forget(id);
     });
     unsafe { install_profile(g, Profile::Main) };
 }
@@ -174,17 +178,17 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile) {
             diagnostics::install(g, std);
         }
         encoding::install(g, std);
+        ffi::install(g, std);
+        fs::install(g, std, profile);
         if main {
-            ffi::install(g, std);
-            fs::install(g, std);
             gpu::install(g, std);
             hid::install(g, std);
-            image::install(g, std);
         }
+        image::install(g, std);
         memory::install(g, std);
+        network::install(g, std, profile);
+        process::install(g, std);
         if main {
-            network::install(g, std);
-            process::install(g, std);
             serial::install(g, std);
         }
         text::install(g, std);

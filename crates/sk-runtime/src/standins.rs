@@ -261,6 +261,20 @@ unsafe fn absent(g: *mut c_void, name: &str) -> bool {
     unsafe { !is_cell(get(g, global(g), name)) }
 }
 
+/// `__SK_NETWORK__` as a stand-in, unless a host crate installed it.
+pub unsafe fn install_network(g: *mut c_void) {
+    unsafe {
+        if absent(g, "__SK_NETWORK__") {
+            let event_target = get(g, get(g, global(g), "EventTarget"), "prototype");
+            let o = host::install_object(g, "__SK_NETWORK__", event_target);
+            host::getter(g, o, "online", network_online);
+            for name in ["internet", "type", "metered", "roaming", "overDataLimit"] {
+                host::getter(g, o, name, network_unavailable);
+            }
+        }
+    }
+}
+
 /// Installs a stand-in for each app API object the host crates did not.
 pub unsafe fn install_missing(g: *mut c_void) {
     unsafe {
@@ -335,13 +349,7 @@ pub unsafe fn install_missing(g: *mut c_void) {
             define(g, o, "available", FALSE, 0);
             host::method(g, o, "set", 1, tray_set);
         }
-        if absent(g, "__SK_NETWORK__") {
-            let o = host::install_object(g, "__SK_NETWORK__", event_target);
-            host::getter(g, o, "online", network_online);
-            for name in ["internet", "type", "metered", "roaming", "overDataLimit"] {
-                host::getter(g, o, name, network_unavailable);
-            }
-        }
+        install_network(g);
         if absent(g, "__sk_appNotifications") {
             let o = host::install_object(g, "__sk_appNotifications", UNDEF);
             host::method(g, o, "capabilities", 0, notification_capabilities);

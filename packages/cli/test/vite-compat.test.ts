@@ -955,8 +955,28 @@ describe("workers", () => {
     }
   });
 
+  test("a worker bundles skathi:fs, image, process, network and ffi, with dev and prod", () => {
+    const source = [
+      'import { fs } from "skathi:fs";',
+      'import { ImageDecoder } from "skathi:image";',
+      'import { Process } from "skathi:process";',
+      'import { network, TcpSocket } from "skathi:network";',
+      'import { dlopen } from "skathi:ffi";',
+      "self.onmessage = () => self.postMessage([typeof fs, typeof ImageDecoder, typeof Process, typeof network, typeof TcpSocket, typeof dlopen]);",
+      "",
+    ].join("\n");
+    const root = scratch({ ...STD_WORKER_APP, "src/std.worker.ts": source });
+    for (const builder of ["prod.ts", "build.ts"]) {
+      const proc = Bun.spawnSync(["bun", builder, join(root, "src/main.ts"), join(root, builder, "app.prod.js")], {
+        cwd: PKG_DIR,
+      });
+      expect(proc.exitCode, proc.stdout.toString() + proc.stderr.toString()).toBe(0);
+    }
+  });
+
   test.each([
     ["a skathi: module a worker does not have", 'import { app } from "skathi:app";\nconsole.log(app);\n', "skathi:app"],
+    ["a device module", 'import { serial } from "skathi:serial";\nconsole.log(serial);\n', "skathi:serial"],
     ["a module of the embedding program", 'import { open } from "native:vault";\nconsole.log(open);\n', "native:vault"],
   ])("a worker importing %s fails the build, naming the module and the file", (_, source, spec) => {
     const root = scratch({ ...STD_WORKER_APP, "src/std.worker.ts": source });

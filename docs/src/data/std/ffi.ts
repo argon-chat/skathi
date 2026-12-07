@@ -1,11 +1,17 @@
-import { importLine, section } from "./shared";
+import { importLine, section, type Module } from "./shared";
 
 const CRASH =
   "The call runs inside the app's process. A fault in the library (an access violation, a wrong signature) ends the app at once: no `pagehide`, no crash dialog, unsaved data is lost. The host prints `[crash] ffi: <library>!<symbol>` to stderr first.";
 const PERMISSION =
   'A library loads only if sk.config.json lists it under [`"permissions.ffi"`](/sk-config/#permissions). The rule is the same under `sk dev`. An app embedded in another program loads what that program allows with `Builder::allow_ffi()` instead, and the `ffi` feature of the `skathi` crate must be on.';
 
-export const ffi = section("skathi:ffi", { worker: false }, [
+const IN_WORKER: Module = {
+  worker: true,
+  workerNote:
+    "There a blocking call holds only the worker, a `nonblocking` call settles in the worker, and a `NativeCallback` made there runs in the worker. When another thread calls it, a `void` callback still runs in the worker; one that returns a value answers 0 there without running. Once the worker ends, its callbacks return 0 without running anything, and they stop counting toward the 128 open callbacks as soon as its nonblocking calls have returned.",
+};
+
+export const ffi = section("skathi:ffi", IN_WORKER, [
   {
     slug: "dlopen",
     name: "dlopen()",
@@ -47,7 +53,7 @@ interface Signature {
       "A call with numbers, pointers or buffers costs 0.1 to 0.2 µs on a desktop CPU, a little more than any call into the host, and allocates nothing. A `cstring` or `wstring` argument is encoded and copied on every call, which costs several times more. A loop of millions of calls is better moved into the library.",
       "`nonblocking: true` runs the call on one of four worker threads and the function returns a promise. A wrong argument rejects the promise instead of throwing. A string is copied for the call. A `buffer` is copied too: the library works on the copy, and the bytes are written back into your buffer when the call returns, before the promise settles. Until then your buffer is unchanged, and what you write into it in the meantime is overwritten. A `pointer` is passed as it is: the memory must stay valid until the promise settles. A [`NativeBuffer`](/std/native-buffer/) is not copied: the library works on its memory, and its `buffer` is detached until the promise settles, as a transfer would detach it, so views made before the call read as empty. Its `buffer` is a new `ArrayBuffer` afterwards. Passing it to another call meanwhile throws `InvalidStateError`.",
       "Calls of one library may run at the same time on different threads, in any order. If the library is not safe for that, wait for one promise before you make the next call.",
-      "A [`NativeCallback`](/std/native-callback/) that a nonblocking call invokes is called from another thread: it runs on the JS thread a frame later, and only a `void` callback works.",
+      "A [`NativeCallback`](/std/native-callback/) that a nonblocking call invokes is called from another thread: it runs in the window or worker that made it, the next time that context takes its results (in a window, on the next frame), and only a `void` callback works.",
       "`errno: true` makes the call answer `{ value, errno }`. `errno` is the C `errno`, or `GetLastError()` on Windows, read on the same thread right after the call. It is whatever the last failing call left there: read it only when `value` says the call failed.",
       "`variadic` is for functions such as `printf`: list every argument of this call site in `args` and give the number of named parameters. Declaring a variadic function without it passes the arguments the wrong way on Windows and on Apple silicon.",
       "A struct is described with [`struct()`](/std/ffi-struct/). The type it gives goes in `args` or `returns` for a struct by value, and packs the bytes for a parameter that is a pointer to a struct.",
@@ -523,7 +529,7 @@ callback.close(): void`,
       "A call that arrives after `close()` runs nothing and returns 0. A slot is reused as late as possible, so a pointer kept by mistake reaches nothing for a long time, but it must not be relied on.",
       "An exception thrown inside the callback does not unwind through the library. The callback returns 0 to the library, later callbacks of the same call are skipped and return 0, and the exception is thrown from the `symbols` call that led to it, once the library returns.",
       "A value of the wrong type returned from the callback is a `TypeError`, thrown the same way.",
-      'A library may call from a thread of its own. The JS function then runs on the JS thread, in the app\'s next frame: the arguments are taken on the calling thread (text is copied there), and the call returns to the library at once. So only a callback that returns `"void"` can be called from another thread. One that returns a value answers 0 there and logs a line. A `pointer` argument is passed as it is: the memory must still be valid a frame later.',
+      'A library may call from a thread of its own. The JS function then runs in the window or worker that made the callback, the next time that context takes its results (in a window, on the next frame): the arguments are taken on the calling thread (text is copied there), and the call returns to the library at once. So only a callback that returns `"void"` can be called from another thread. One that returns a value answers 0 there and logs a line. A `pointer` argument is passed as it is: the memory must still be valid when the function runs.',
       "More than 4096 calls from other threads waiting for one frame are dropped, with a line in the log.",
     ],
     edgeCases: [

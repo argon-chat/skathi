@@ -65,7 +65,7 @@ test(
         const outcome = (f) => { try { f(); return "ok"; } catch (e) { return e && e.name; } };
         postMessage({
           app: outcome(() => __sk_std.app),
-          fs: outcome(() => __sk_std.fs),
+          serial: outcome(() => __sk_std.serial),
           runtime: typeof __sk_std.runtime,
         });
       \`;
@@ -77,7 +77,7 @@ test(
       worker.terminate();
       return seen;
     `);
-    expect(got).toEqual({ ok: { app: "NotSupportedError", fs: "NotSupportedError", runtime: "object" } });
+    expect(got).toEqual({ ok: { app: "NotSupportedError", serial: "NotSupportedError", runtime: "object" } });
   },
   T,
 );

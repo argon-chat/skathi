@@ -93,8 +93,24 @@ pub fn connection_type() -> &'static str {
     *kind.get_or_insert_with(imp::connection_type)
 }
 
-fn announce(event: &str) {
+static LISTENERS: Mutex<Vec<fn(&'static str)>> = Mutex::new(Vec::new());
+
+/// `listener` hears every event the window hears, on the thread that noticed it: for the contexts
+/// besides the window.
+pub fn on_announce(listener: fn(&'static str)) {
+    LISTENERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(listener);
+}
+
+fn announce(event: &'static str) {
     crate::emit(format!(r#"{{"kind":"network","event":"{event}"}}"#));
+    let listeners = LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for listener in listeners {
+        // Called across the Win32 ABI too, where a panic would abort.
+        let _ = std::panic::catch_unwind(|| listener(event));
+    }
 }
 
 /// Never panics: called across the Win32 ABI.

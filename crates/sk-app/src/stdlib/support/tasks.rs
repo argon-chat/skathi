@@ -6,7 +6,7 @@
     allow(dead_code)
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, Once};
@@ -26,16 +26,18 @@ pub(crate) type Done = Box<dyn FnOnce() + Send>;
 pub(crate) type Job = Box<dyn FnOnce(bool) + Send>;
 
 struct Queue {
-    items: Vec<(ContextId, Done)>,
-    /// Every context [`forget`] let go of. Kept for good, ids are never reused: a result that saw
-    /// its context live just before it ended is still refused.
-    gone: BTreeSet<u64>,
+    /// What waits for each context; a context with nothing waiting has no entry.
+    items: BTreeMap<ContextId, Vec<Done>>,
+    /// The contexts [`forget`] let go of that still report live. Once one does not, [`finish`]
+    /// refuses it by that alone, under the same lock, so its id can leave the set.
+    gone: BTreeSet<ContextId>,
 }
 
 static FINISHED: Mutex<Queue> = Mutex::new(Queue {
-    items: Vec::new(),
+    items: BTreeMap::new(),
     gone: BTreeSet::new(),
 });
+/// Everything waiting, in every context.
 static QUEUED: AtomicUsize = AtomicUsize::new(0);
 static MAIN: AtomicU64 = AtomicU64::new(0);
 
@@ -60,17 +62,13 @@ pub(crate) fn owner(g: *mut c_void) -> ContextId {
 /// Runs `done` on the thread of context `owner` at its next pump, which it wakes, a hidden window
 /// too. Dropped when that context is gone.
 pub(crate) fn finish(owner: ContextId, done: Done) {
-    if !context::is_live(owner) {
-        dropped(1);
-        return;
-    }
     let refused = {
         let mut q = queue();
-        if q.gone.contains(&owner.0) {
+        if q.gone.contains(&owner) || !context::is_live(owner) {
             Some(done)
         } else {
-            q.items.push((owner, done));
-            QUEUED.store(q.items.len(), Ordering::Release);
+            q.items.entry(owner).or_default().push(done);
+            QUEUED.fetch_add(1, Ordering::AcqRel);
             None
         }
     };
@@ -92,15 +90,9 @@ fn take(owner: ContextId) -> Vec<Done> {
 }
 
 fn take_locked(q: &mut Queue, owner: ContextId) -> Vec<Done> {
-    if !q.items.iter().any(|(o, _)| *o == owner) {
-        return Vec::new();
-    }
-    let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut q.items)
-        .into_iter()
-        .partition(|(o, _)| *o == owner);
-    q.items = kept;
-    QUEUED.store(q.items.len(), Ordering::Release);
-    taken.into_iter().map(|(_, done)| done).collect()
+    let taken = q.items.remove(&owner).unwrap_or_default();
+    QUEUED.fetch_sub(taken.len(), Ordering::AcqRel);
+    taken
 }
 
 /// Context `owner` is going away: what was queued for it, and what arrives for it later, is
@@ -108,11 +100,17 @@ fn take_locked(q: &mut Queue, owner: ContextId) -> Vec<Done> {
 pub(crate) fn forget(owner: ContextId) {
     let taken = {
         let mut q = queue();
-        q.gone.insert(owner.0);
+        q.gone.insert(owner);
+        q.gone.retain(|id| context::is_live(*id));
         take_locked(&mut q, owner)
     };
     dropped(taken.len());
     drop(taken);
+}
+
+#[cfg(test)]
+pub(crate) fn tombstones() -> usize {
+    queue().gone.len()
 }
 
 #[cfg(test)]
@@ -149,7 +147,7 @@ unsafe fn source_ready(g: *mut c_void) -> bool {
     let Some(id) = context::id_of(g) else {
         return false;
     };
-    queue().items.iter().any(|(o, _)| *o == id)
+    queue().items.contains_key(&id)
 }
 
 unsafe fn source_drain(g: *mut c_void) -> usize {
@@ -180,7 +178,7 @@ pub(crate) fn pump(g: *mut c_void) -> usize {
 /// How many results wait for `owner`.
 #[cfg(test)]
 pub(crate) fn queued_for(owner: ContextId) -> usize {
-    queue().items.iter().filter(|(o, _)| *o == owner).count()
+    queue().items.get(&owner).map_or(0, Vec::len)
 }
 
 pub(crate) enum Bad {
@@ -454,6 +452,37 @@ mod tests {
                         .and_then(|v| v.as_number()),
                     Some(0.0)
                 );
+            })
+        });
+    }
+
+    #[test]
+    fn the_ids_of_ended_workers_leave_the_tombstones() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|rt| {
+                crate::stdlib::install(rt);
+                let context = rt.ctx();
+                let me = context.id().0;
+                for _ in 0..5 {
+                    context
+                        .eval(&format!(
+                            "{WORKER} for (let i = 0; i < 8; i++) __worker('close();', []); 0"
+                        ))
+                        .unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(20);
+                    while sk_runtime::redjs::webapi::worker::live_workers()
+                        .iter()
+                        .any(|w| w.parent == me)
+                    {
+                        assert!(Instant::now() < deadline, "a worker never ended");
+                        rt.pump(PUMP_TIMERS | PUMP_MICROTASKS);
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                }
+                forget(ContextId(u64::MAX));
+                let left = tombstones();
+                // Other tests' workers may be ending meanwhile; without pruning these 40 alone stay.
+                assert!(left < 30, "{left} tombstones after 40 workers ended");
             })
         });
     }

@@ -725,7 +725,14 @@ std_fn!(fn tcp_connect(g, args) {
     }))
 });
 
-pub(super) unsafe fn install(g: *mut c_void) -> u64 {
+/// The thread's connections close and its connects stop; no JS runs, so nothing is settled.
+pub(super) fn forget_thread() {
+    close_all();
+    CONNECTING.with(|m| m.borrow_mut().clear());
+    CLOSED.with(|m| m.borrow_mut().clear());
+}
+
+pub(super) unsafe fn install(g: *mut c_void, profile: crate::stdlib::Profile) -> u64 {
     unsafe {
         let class = support::class(
             g,
@@ -773,8 +780,10 @@ pub(super) unsafe fn install(g: *mut c_void) -> u64 {
                 },
             );
         }
-        crate::js::on_reload(|_| close_all());
-        crate::js::on_shutdown(|_| close_all());
+        if profile == crate::stdlib::Profile::Main {
+            crate::js::on_reload(|_| close_all());
+            crate::js::on_shutdown(|_| close_all());
+        }
         class.ctor
     }
 }

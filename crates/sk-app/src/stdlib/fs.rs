@@ -99,7 +99,16 @@ std_fn!(fn off_sync(g, _args) {
     Err(Thrown)
 });
 
-pub(super) unsafe fn install(g: *mut c_void, std: u64) {
+/// A worker's thread is ending: its watches stop, and what waited on its streams is let go.
+pub(crate) fn forget_thread() {
+    #[cfg(feature = "fs")]
+    {
+        watch::forget_thread();
+        stream::forget_thread();
+    }
+}
+
+pub(super) unsafe fn install(g: *mut c_void, std: u64, profile: super::Profile) {
     unsafe {
         let module = new_object(g, UNDEF);
         let functions = new_object(g, UNDEF);
@@ -128,8 +137,10 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64) {
         {
             stream::install(g);
             handle::install(g);
-            watch::install(g);
+            watch::install(g, profile);
         }
+        #[cfg(not(feature = "fs"))]
+        let _ = profile;
         let class = support::class(
             g,
             &ClassSpec {
