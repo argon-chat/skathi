@@ -372,6 +372,28 @@ function closingParen(s: string, open: number): number {
   return -1;
 }
 
+/** Whether an offset of `s` is inside a string, a template or a comment. */
+function inText(s: string): (at: number) => boolean {
+  const spans: [number, number][] = [];
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]!;
+    const start = i;
+    if (c === "'" || c === '"') {
+      for (i++; i < s.length && s[i] !== c && s[i] !== "\n"; i++) if (s[i] === "\\") i++;
+    } else if (c === "`") {
+      for (i++; i < s.length && s[i] !== c; i++) if (s[i] === "\\") i++;
+    } else if (c === "/" && s[i + 1] === "/") {
+      const nl = s.indexOf("\n", i);
+      i = nl < 0 ? s.length : nl;
+    } else if (c === "/" && s[i + 1] === "*") {
+      const end = s.indexOf("*/", i + 2);
+      i = end < 0 ? s.length : end + 1;
+    } else continue;
+    spans.push([start, i]);
+  }
+  return (at) => spans.some(([from, to]) => at > from && at <= to);
+}
+
 const GLOB_OPTIONS = new Set(["eager", "import", "query", "as", "exhaustive", "base"]);
 const GLOB_CHAR = /[*?[\]{}!]/;
 
@@ -586,11 +608,13 @@ export function stubSharedWorkerUrls(
   file: string,
   keepUrl = true,
 ): { code: string; count: number } | null {
-  if (!/\bnew\s+SharedWorker\s*(?:<[^()]*?>\s*)?\(\s*new\s+URL\s*\(/.test(src)) return null;
+  if (!/\bnew\s+SharedWorker\s*(?:<[\s\S]{0,400}?>\s*)?\(\s*new\s+URL\s*\(/.test(src)) return null;
   let count = 0;
+  const text = inText(src);
   const code = src.replace(
-    /\bnew\s+SharedWorker\s*(?:<[^()]*?>\s*)?\(\s*(new\s+URL\s*\(\s*(['"`])([^'"`]+)\2\s*,\s*import\.meta\.url\s*\))/g,
-    (_m, urlExpr: string, _q: string, spec: string) => {
+    /\bnew\s+SharedWorker\s*(?:<[\s\S]{0,400}?>\s*)?\(\s*(new\s+URL\s*\(\s*(['"`])([^'"`]+)\2\s*,\s*import\.meta\.url\s*\))/g,
+    (m, urlExpr: string, _q: string, spec: string, at: number) => {
+      if (text(at)) return m;
       count++;
       const what = `new SharedWorker(new URL(${J(spec)}, import.meta.url)) in ${file}`;
       return `new (class SkSharedWorkerUnavailable { constructor() { throw ${notSupportedError(what, SHARED_WORKER_WHY)}; } })(${keepUrl ? urlExpr : J(spec)}`;
@@ -662,7 +686,7 @@ export function workerDefines(define: Record<string, string> | undefined): Recor
 }
 
 const WORKER_URL =
-  /\bnew\s+Worker\s*(?:<[^()]*?>\s*)?\(\s*(new\s+URL\s*\(\s*(['"`])([^'"`$\n]+\.[cm]?[jt]sx?)\2\s*,\s*import\.meta\.url\s*\)(?:\s*\.\s*(?:href|toString\s*\(\s*\)))?)/g;
+  /\bnew\s+Worker\s*(?:<[\s\S]{0,400}?>\s*)?\(\s*(new\s+URL\s*\(\s*(['"`])([^'"`$\n]+\.[cm]?[jt]sx?)\2\s*,\s*import\.meta\.url\s*\)(?:\s*\.\s*(?:href|toString\s*\(\s*\)))?)/g;
 
 /** Whether the arguments of `new Worker(…)` after its URL ask for a module worker. */
 function workerOptionsModule(text: string, where: string): boolean {
@@ -719,15 +743,17 @@ export function rewriteWorkerUrls(
   file: string,
   expr: (spec: string, module: () => boolean) => string | null,
 ): { code: string; count: number } | null {
-  if (!/\bnew\s+Worker\s*(?:<[^()]*?>\s*)?\(\s*new\s+URL\s*\(/.test(code)) return null;
+  if (!/\bnew\s+Worker\s*(?:<[\s\S]{0,400}?>\s*)?\(\s*new\s+URL\s*\(/.test(code)) return null;
   let out = "";
   let last = 0;
   let count = 0;
+  const text = inText(code);
   for (const m of code.matchAll(WORKER_URL)) {
     const start = m.index;
+    if (text(start)) continue;
     const urlAt = start + m[0].length - m[1]!.length;
     const urlEnd = start + m[0].length;
-    const close = closingParen(code, code.indexOf("(", start));
+    const close = closingParen(code, code.lastIndexOf("(", urlAt - 1));
     const after = close < 0 ? "" : code.slice(urlEnd, close - 1);
     const comma = skipTrivia(after, 0);
     const where = `${file}:${code.slice(0, start).split("\n").length}`;
