@@ -124,13 +124,13 @@ A worker's `console` lines appear in the app's log, with `[worker primes]` (its 
 
 ### WebGPU in a worker
 
-A worker has `navigator.gpu`, with everything that needs no window: adapters and devices, error scopes and the `uncapturederror` and `lost` events, buffers and mapping, shader modules, compute and render pipelines, render passes to textures, render bundles and query sets. `copyExternalImageToTexture` takes an `ImageBitmap` or an `ImageData`, and throws a `TypeError` for any other source.
+A worker has `navigator.gpu`, with everything that needs no window: adapters and devices, error scopes, the `uncapturederror` event and `device.lost`, buffers and mapping, shader modules, compute and render pipelines, render passes to textures, render bundles and query sets. `copyExternalImageToTexture` takes an `ImageBitmap` or an `ImageData`, and throws a `TypeError` for any other source.
 
 What needs the window is not there: `GPUCanvasContext`, since a worker has no canvas to present to, and `importExternalTexture`, `GPUExternalTexture` and `VideoFrame`.
 
 `requestDevice()` in a worker always gets a device of its own on the page's adapter, with its own queue, validation, error scopes and loss. A buffer or a texture belongs to the device that made it, so the page and the worker cannot use each other's. What the GPU computed goes to the page in a message:
 
-- **Numbers.** Read the buffer back, with `readBuffer()` of [`skathi:gpu`](/std/gpu/) or `mapAsync()`, and transfer the `ArrayBuffer`.
+- **Numbers.** Read the buffer back, with `readBuffer()` of [`skathi:gpu`](/std/#skathigpu) or `mapAsync()`, and transfer the `ArrayBuffer`.
 - **Pixels.** Read the texture with `readTexture()`, put the bytes in an `ImageData`, and send that, or an `ImageBitmap` made from it with `createImageBitmap()` and transferred.
 
 When the worker ends, its device and everything made on it are released. [Compute in a worker](/guides/gpu-shaders/#compute-in-a-worker) runs an imported `.slang` shader this way.

@@ -1,21 +1,22 @@
 //! A bounded in-process log ring so the devtools `logs` command can read back what the host printed.
 //! Off unless [`enable`] is called, so [`record`] is one relaxed atomic load. Output is teed here,
-//! not moved: the terminal keeps showing exactly what it did. The ring belongs to the thread that called
-//! [`enable`], the VM/gpui main thread; a line recorded on another thread (a worker's, say) waits in a
-//! small queue until that thread next records or reads.
+//! not moved: the terminal keeps showing exactly what it did. The ring belongs to the first thread that
+//! calls [`enable`], the VM/gpui main thread; a line recorded on another thread (a worker's, say) waits
+//! in a small queue until the owner next records or reads.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::thread::ThreadId;
+use std::sync::{Mutex, PoisonError, TryLockError};
 use std::time::Instant;
 
 const CAPACITY: usize = 500;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static SEQ: AtomicU64 = AtomicU64::new(0);
-static HOME: OnceLock<ThreadId> = OnceLock::new();
+/// The [`THREAD`] token of the thread that owns the ring; 0 until one does.
+static OWNER: AtomicU64 = AtomicU64::new(0);
+static NEXT_THREAD: AtomicU64 = AtomicU64::new(1);
 static FOREIGN_WAITING: AtomicBool = AtomicBool::new(false);
 
 struct Foreign {
@@ -46,6 +47,14 @@ thread_local! {
     /// `__sk_set_status` is a one-line STATUS, not a log stream: the shell overwrites it, and the
     /// hello app's prelude rewrites it twice a second.
     static STATUS: RefCell<Option<String>> = const { RefCell::new(None) };
+    static THREAD: u64 = NEXT_THREAD.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Whether the calling thread owns the ring; false while its thread-locals are being torn down.
+fn owns_ring() -> bool {
+    THREAD
+        .try_with(|t| *t == OWNER.load(Ordering::Acquire))
+        .unwrap_or(false)
 }
 
 pub fn one_line(text: &str) -> String {
@@ -76,14 +85,28 @@ pub fn status() -> Option<String> {
     STATUS.with(|s| s.borrow().clone())
 }
 
+/// Turns recording on. The first thread to call it owns the ring; a call from another thread after
+/// that only turns recording on, and that thread's lines go through the queue like any other's.
 pub fn enable() {
-    let _ = HOME.set(std::thread::current().id());
-    ENABLED.store(true, Ordering::Relaxed);
-    START.with(|s| {
-        if s.get().is_none() {
-            s.set(Some(std::time::Instant::now()));
-        }
-    });
+    if let Ok(me) = THREAD.try_with(|t| *t) {
+        let _ = OWNER.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire);
+    }
+    if owns_ring() {
+        START.with(|s| {
+            if s.get().is_none() {
+                s.set(Some(std::time::Instant::now()));
+            }
+        });
+    }
+    ENABLED.store(true, Ordering::Release);
+}
+
+/// Hands the ring to the calling thread, so a test owns it whatever ran before.
+#[cfg(test)]
+fn own_ring() {
+    OWNER.store(THREAD.with(|t| *t), Ordering::Release);
+    START.with(|s| s.set(Some(std::time::Instant::now())));
+    ENABLED.store(true, Ordering::Release);
 }
 
 pub fn is_enabled() -> bool {
@@ -114,22 +137,18 @@ pub fn record_styled(kind: &'static str, text: impl Into<String>, styles: Option
     if !is_enabled() {
         return;
     }
-    if HOME
-        .get()
-        .is_some_and(|home| *home != std::thread::current().id())
-    {
-        let Ok(mut queue) = FOREIGN.lock() else {
-            return;
-        };
-        if queue.len() == CAPACITY {
-            queue.pop_front();
-        }
-        queue.push_back(Foreign {
+    if !owns_ring() {
+        let line = Foreign {
             at: Instant::now(),
             kind,
             text: text.into(),
             styles,
-        });
+        };
+        let mut queue = FOREIGN.lock().unwrap_or_else(PoisonError::into_inner);
+        if queue.len() == CAPACITY {
+            queue.pop_front();
+        }
+        queue.push_back(line);
         FOREIGN_WAITING.store(true, Ordering::Release);
         return;
     }
@@ -161,18 +180,19 @@ fn push(at: Instant, kind: &'static str, text: String, styles: Option<String>) {
 }
 
 /// Moves the lines other threads recorded into the ring; on any thread but the ring's, nothing.
+/// `try_lock`: a frame never waits on a logging thread, and the next call takes what this one left.
 fn take_foreign() {
-    if !FOREIGN_WAITING.load(Ordering::Acquire) || HOME.get() != Some(&std::thread::current().id())
-    {
+    if !FOREIGN_WAITING.load(Ordering::Acquire) || !owns_ring() {
         return;
     }
-    let waiting = match FOREIGN.lock() {
-        Ok(mut queue) => {
-            FOREIGN_WAITING.store(false, Ordering::Release);
-            std::mem::take(&mut *queue)
-        }
-        Err(_) => return,
+    let mut queue = match FOREIGN.try_lock() {
+        Ok(queue) => queue,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return,
     };
+    FOREIGN_WAITING.store(false, Ordering::Release);
+    let waiting = std::mem::take(&mut *queue);
+    drop(queue);
     for line in waiting {
         push(line.at, line.kind, line.text, line.styles);
     }
@@ -204,7 +224,8 @@ mod tests {
     fn a_line_from_another_thread_reaches_the_ring_before_what_follows_it() {
         const THERE: &str = "recorded on another thread";
         const HERE: &str = "recorded after it, on the ring's thread";
-        super::enable();
+        super::own_ring();
+        std::thread::spawn(super::enable).join().unwrap();
         let from = super::next_seq();
         std::thread::spawn(|| super::record("warn", THERE))
             .join()

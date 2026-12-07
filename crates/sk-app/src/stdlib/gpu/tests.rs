@@ -819,8 +819,21 @@ fn a_worker_loads_a_shader_set_on_its_own_device_and_runs_it() {
         }] }],
         "pass": { "kind": "compute", "entryPoint": "main", "workgroupSize": [4, 1, 1] },
     });
-    std::fs::write(shaders.join(format!("{key}.wgsl")), wgsl).unwrap();
-    std::fs::write(shaders.join(format!("{key}.json")), json.to_string()).unwrap();
+    struct Written(std::path::PathBuf, Vec<std::path::PathBuf>);
+    impl Drop for Written {
+        fn drop(&mut self) {
+            for file in &self.1 {
+                let _ = std::fs::remove_file(file);
+            }
+            crate::slot::tidy_tests(&self.0);
+        }
+    }
+    let mut written = Written(shaders, Vec::new());
+    for (ext, text) in [("wgsl", wgsl.to_string()), ("json", json.to_string())] {
+        let file = written.0.join(format!("{key}.{ext}"));
+        written.1.push(file.clone());
+        std::fs::write(file, text).unwrap();
+    }
 
     let body = format!(
         "(async () => {{
@@ -870,13 +883,15 @@ fn a_worker_loads_a_shader_set_on_its_own_device_and_runs_it() {
             got
         })
     });
-    let _ = std::fs::remove_file(shaders.join(format!("{key}.wgsl")));
-    let _ = std::fs::remove_file(shaders.join(format!("{key}.json")));
-    let _ = std::fs::remove_dir(&shaders);
-    let _ = std::fs::remove_dir(crate::slot::for_tests());
+    drop(written);
     let got = got.expect("the worker posted nothing");
     if got == "no adapter" {
-        eprintln!("no WebGPU adapter on this machine: the worker's shader set was not run");
+        // The convention of redjs's GPU tests: a CI job that installed a driver makes a skip a failure.
+        assert!(
+            std::env::var("REDJS_REQUIRE_VULKAN").as_deref() != Ok("1"),
+            "a GPU adapter is required: the worker found none"
+        );
+        eprintln!("skipped: no WebGPU adapter, so the worker's shader set was not run");
         return;
     }
     assert_eq!(got, "1,4,7,10,13,16,19,22");

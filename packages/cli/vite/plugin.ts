@@ -32,6 +32,7 @@ import {
   rewriteWorkerUrls,
   rewriteWorkletUrls,
   SCRIPT_LABEL,
+  withArticle,
   scriptAsset,
   sharedWorkerStubModule,
   stubSharedWorkerUrls,
@@ -303,7 +304,7 @@ function nativeModules(
     } catch (error) {
       throw new Error(
         `${name}: the ${SCRIPT_LABEL[kind]} did not bundle: ${error instanceof Error ? error.message : String(error)}\n` +
-          `A ${SCRIPT_LABEL[kind]} is built into one self-contained script, so everything it imports must be inlinable.`,
+          `${withArticle(SCRIPT_LABEL[kind], true)} is built into one self-contained script, so everything it imports must be inlinable.`,
       );
     }
     const code = module ? moduleWorkerScript(chunk.code) : chunk.code;

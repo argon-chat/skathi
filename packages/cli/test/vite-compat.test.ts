@@ -1010,6 +1010,24 @@ describe("workers", () => {
     120_000,
   );
 
+  test("an audio worklet module that imports a .slang shader fails the build, naming both files", () => {
+    const root = scratch({
+      "sk.config.json": "{}",
+      "src/main.ts": 'import meterUrl from "./meter.worklet.ts?worklet";\nconsole.log(meterUrl);\n',
+      "src/meter.worklet.ts": 'import tone from "./tone.slang";\nconsole.log(tone);\n',
+      "src/tone.slang": TRIPLE_SLANG,
+    });
+    for (const builder of ["prod.ts", "build.ts"]) {
+      const proc = Bun.spawnSync(["bun", builder, join(root, "src/main.ts"), join(root, builder, "app.prod.js")], {
+        cwd: PKG_DIR,
+      });
+      expect(proc.exitCode).not.toBe(0);
+      const output = proc.stdout.toString() + proc.stderr.toString();
+      expect(output).toContain("meter.worklet.ts");
+      expect(output).toContain("tone.slang");
+    }
+  });
+
   test.each([
     ["a skathi: module a worker does not have", 'import { app } from "skathi:app";\nconsole.log(app);\n', "skathi:app"],
     ["a device module", 'import { serial } from "skathi:serial";\nconsole.log(serial);\n', "skathi:serial"],

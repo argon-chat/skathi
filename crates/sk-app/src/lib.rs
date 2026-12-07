@@ -153,8 +153,7 @@ fn first_wave_waits(window: &mut Window) -> bool {
 }
 
 // `SK_LOG` turns on gpui's own log records: a bare level or `RUST_LOG`-style per-target directives
-// (`SK_LOG=off,gpui=debug`). Records are teed into `sk_tree::log`'s thread-local ring: hence
-// [`OFF_THREAD`] and [`drain_log_tee`].
+// (`SK_LOG=off,gpui=debug`). Records are teed into `sk_tree::log`, from whatever thread logs them.
 struct StderrLogger {
     /// Longest prefix first, so `gpui::window` beats `gpui`.
     directives: Vec<(String, log::LevelFilter)>,
@@ -195,12 +194,6 @@ impl log::Log for StderrLogger {
     fn flush(&self) {}
 }
 
-static MAIN_THREAD: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
-static OFF_THREAD: std::sync::Mutex<Vec<(&'static str, String)>> =
-    std::sync::Mutex::new(Vec::new());
-/// Bounds a wedged subsystem logging in a loop.
-const OFF_THREAD_CAP: usize = 512;
-
 fn kind_of(level: log::Level) -> &'static str {
     match level {
         log::Level::Error => "error",
@@ -210,33 +203,7 @@ fn kind_of(level: log::Level) -> &'static str {
 }
 
 fn tee(level: log::Level, line: String) {
-    if !sk_tree::log::is_enabled() {
-        return;
-    }
-    let kind = kind_of(level);
-    if MAIN_THREAD.get() == Some(&std::thread::current().id()) {
-        sk_tree::log::record(kind, line);
-        return;
-    }
-    if let Ok(mut queue) = OFF_THREAD.lock() {
-        if queue.len() >= OFF_THREAD_CAP {
-            queue.remove(0); // drop the OLDEST: a fatal is always the newest
-        }
-        queue.push((kind, line));
-    }
-}
-
-/// `try_lock`: a frame never blocks on a logging thread.
-fn drain_log_tee() {
-    if !sk_tree::log::is_enabled() {
-        return;
-    }
-    let Ok(mut queue) = OFF_THREAD.try_lock() else {
-        return;
-    };
-    for (kind, line) in queue.drain(..) {
-        sk_tree::log::record(kind, line);
-    }
+    sk_tree::log::record(kind_of(level), line);
 }
 
 fn parse_level(word: &str) -> Option<log::LevelFilter> {
@@ -252,7 +219,6 @@ fn parse_level(word: &str) -> Option<log::LevelFilter> {
 }
 
 fn install_logger() {
-    let _ = MAIN_THREAD.set(std::thread::current().id());
     let spec = std::env::var("SK_LOG").unwrap_or_default();
     let mut default = log::LevelFilter::Off;
     let mut directives: Vec<(String, log::LevelFilter)> = Vec::new();
@@ -583,8 +549,6 @@ fn pump_frame(window: &mut Window, cx: &mut App) {
     sk_tree::latch_surface_frames(window);
     perf::frame();
     background::note_frame();
-    // Before the poison gate: a worker's log is what an agent wants once JS has given up.
-    drain_log_tee();
     if sk_runtime::bridge::poisoned() {
         // No JS after a caught native panic: show the fatal dialog once, do not re-arm.
         crash_window::on_poisoned(cx);

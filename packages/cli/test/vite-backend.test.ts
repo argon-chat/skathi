@@ -822,6 +822,20 @@ test.skipIf(!shaderCompiler).each([
   180_000,
 );
 
+test("a Vite audio worklet module that imports a .slang shader fails the build, naming both files", () => {
+  const app = appWith({
+    "vite.config.mjs": "export default {};",
+    "src/main.ts": 'import meterUrl from "./meter.worklet.ts?worklet"; globalThis.url = meterUrl;',
+    "src/meter.worklet.ts": 'import tone from "./tone.slang";\nconsole.log(tone);\n',
+    "src/tone.slang": readFileSync(join(import.meta.dir, "fixtures", "gpu-shader", "triple.slang"), "utf8"),
+  });
+  const result = run("build", app, "--out", join(scratch, "native-worklet-shader"), "--payload-only");
+  expect(result.exitCode).not.toBe(0);
+  const output = result.stdout.toString() + result.stderr.toString();
+  expect(output).toContain("meter.worklet.ts");
+  expect(output).toContain("tone.slang");
+}, 120_000);
+
 test("a worklet module Vite cannot bundle fails the build and is named", () => {
   const app = appWith({
     "vite.config.mjs": "export default {};",

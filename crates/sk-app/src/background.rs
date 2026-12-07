@@ -217,7 +217,6 @@ fn wave(window: &mut gpui::Window, cx: &mut App) {
         );
     }
     WAVES.with(|w| w.set(w.get() + 1));
-    crate::drain_log_tee();
     crate::js_wave(window, cx, crate::Wave::Background);
     crate::after_wave(window, cx);
     let now = Instant::now();
