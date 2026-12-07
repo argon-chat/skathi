@@ -252,7 +252,68 @@ pub(crate) fn note_sheet(css: &str) {
         f.choice.clear();
         f.events.push((0, "list", String::new()));
     });
+    load_blocking_faces();
     publish_waiting();
+}
+
+/// `font-display: block` asks that text never be drawn in a fallback while its face loads, and
+/// Skathi draws no invisible text. So a blocking face the app carries is loaded with its
+/// stylesheet, ahead of the compile this runs in: no text is ever laid out without it.
+fn load_blocking_faces() {
+    let blocking: Vec<(u32, Fetch)> = FONTS.with(|f| {
+        f.borrow()
+            .faces
+            .iter()
+            .filter(|x| x.css && x.in_set && x.status == Status::Unloaded)
+            .filter(|x| x.desc.display == "block")
+            .filter_map(|x| match plan(&x.sources) {
+                Ok(Fetch::Http(_)) | Err(_) => None,
+                Ok(fetch) => Some((x.id, fetch)),
+            })
+            .collect()
+    });
+    if blocking.is_empty() {
+        return;
+    }
+    let ids: Vec<u32> = blocking.iter().map(|(id, _)| *id).collect();
+    let loaded = sk_runtime::bridge::with_app(|cx| {
+        FONTS.with(|f| {
+            let mut f = f.borrow_mut();
+            let done = f.done.clone();
+            for (id, fetch) in blocking {
+                let r = match fetch {
+                    Fetch::Bytes(bytes) => sfnt(bytes),
+                    Fetch::Path(path) => std::fs::read(&path)
+                        .map_err(|e| format!("could not read {}: {e}", path.display()))
+                        .and_then(sfnt),
+                    Fetch::Http(_) => continue,
+                };
+                if let Some(x) = f.faces.iter_mut().find(|x| x.id == id) {
+                    x.status = Status::Loading;
+                }
+                f.events.push((id, "loading", String::new()));
+                done.lock().unwrap().push((id, r));
+            }
+        });
+        register_finished(cx);
+        refresh_font_source(cx);
+    });
+    if loaded.is_none() {
+        // No app to register with here: the next frame loads them.
+        FONTS.with(|f| {
+            for x in f.borrow_mut().faces.iter_mut() {
+                if ids.contains(&x.id) {
+                    x.wanted = true;
+                }
+            }
+        });
+        return;
+    }
+    // The compile this runs in is the recompile the registration asked for, once the inline
+    // styles parsed before it are parsed again.
+    if crate::tree::reparse_font_inline() {
+        FONTS.with(|f| f.borrow_mut().changed_since = None);
+    }
 }
 
 /// Hands sk-css the families with a face that has not been asked for yet (`sk_css::Extras::web_font`).
@@ -1900,6 +1961,22 @@ mod tests {
             vec!["unused".to_string()]
         );
         assert_eq!(status_of("u.ttf"), (Status::Unloaded, false));
+    }
+
+    #[test]
+    fn a_blocking_face_the_app_carries_is_asked_for_with_its_sheet() {
+        note_sheet(
+            "@font-face{font-family:Blk;src:url(blk.ttf);font-display:block}\
+             @font-face{font-family:Swp;src:url(swp.ttf);font-display:swap}\
+             @font-face{font-family:Web;src:url(https://example.com/w.ttf);font-display:block}",
+        );
+        // No app to register with in a unit test: the face waits for the next frame's load.
+        assert_eq!(status_of("blk.ttf"), (Status::Unloaded, true));
+        assert_eq!(status_of("swp.ttf"), (Status::Unloaded, false));
+        assert_eq!(
+            status_of("https://example.com/w.ttf"),
+            (Status::Unloaded, false)
+        );
     }
 
     #[test]

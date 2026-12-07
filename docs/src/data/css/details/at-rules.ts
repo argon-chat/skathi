@@ -257,6 +257,7 @@ body {
     ],
     edgeCases: [
       "A face loads the first time text drawn in its family contains a character in its `unicode-range`; until then the text is drawn with the next font and then swaps. A family used only by empty elements never loads.",
+      "`font-display: block` on a face whose file is in the app loads it with its stylesheet, whether or not text uses it, so no text is ever drawn in the fallback while it loads. From an http(s) URL it loads when text asks, as above. The other `font-display` values change nothing.",
       "`src: local()` is not consulted, with an advisory, and the next `url()` is loaded. A source whose `format()` is not `woff`, `woff2`, `truetype`, `opentype` or `collection` (with or without `-variations`) is skipped.",
       "A web family listed after an installed font in `font-family` is never reached: the installed font draws the text, with an advisory. List the web family first.",
       "An `@font-face` inside `@media` or `@supports` is declared whatever the condition.",
