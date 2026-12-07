@@ -1,5 +1,5 @@
-//! Work finished on other threads, settled on the JS thread: the promise of a call, the argument
-//! errors that reject it, and the queue the pump drains.
+//! Work finished on other threads, settled on the thread of the context that asked for it: the
+//! promise of a call, the argument errors that reject it, and the queue each context's pump drains.
 
 #![cfg_attr(
     not(any(feature = "fs", feature = "serial", feature = "hid", feature = "usb")),
@@ -7,9 +7,11 @@
 )]
 
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, Once};
 
 use sk_runtime::host;
+use sk_runtime::redjs::context::{self, ContextId};
 use sk_runtime::redjs::ffi::redjs_unprotect;
 use sk_runtime::redjs::glue;
 use sk_runtime::redjs::webapi::util::*;
@@ -20,25 +22,169 @@ use crate::stdlib::memory::{self, Region};
 
 pub(crate) type Done = Box<dyn FnOnce() + Send>;
 /// Called with `false` when no worker could take it: it then answers without doing the work.
-pub(crate) type Job = Box<dyn FnOnce(bool) -> Done + Send>;
+pub(crate) type Job = Box<dyn FnOnce(bool) + Send>;
 
-static FINISHED: Mutex<Vec<Done>> = Mutex::new(Vec::new());
-
-/// Runs `done` on the JS thread at the next pump, which it wakes, a hidden window too.
-pub(crate) fn finish(done: Done) {
-    FINISHED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(done);
-    sk_runtime::frames::wake();
-    crate::background::prompt();
+struct Queue {
+    items: Vec<(ContextId, Done)>,
+    /// Contexts [`forget`] let go of that may still be live: their results are dropped at once.
+    gone: Vec<ContextId>,
 }
 
-pub(crate) fn pump() {
-    let finished = std::mem::take(&mut *FINISHED.lock().unwrap_or_else(|e| e.into_inner()));
-    for done in finished {
-        done();
+static FINISHED: Mutex<Queue> = Mutex::new(Queue {
+    items: Vec::new(),
+    gone: Vec::new(),
+});
+static QUEUED: AtomicUsize = AtomicUsize::new(0);
+static MAIN: AtomicU64 = AtomicU64::new(0);
+
+fn queue() -> std::sync::MutexGuard<'static, Queue> {
+    FINISHED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The window's context, which a frame and the background tick pump.
+pub(crate) fn set_main(id: ContextId) {
+    MAIN.store(id.0, Ordering::Release);
+}
+
+pub(crate) fn main() -> ContextId {
+    ContextId(MAIN.load(Ordering::Acquire))
+}
+
+/// The context `g` is, the owner of what it starts.
+pub(crate) fn owner(g: *mut c_void) -> ContextId {
+    context::id_of(g).unwrap_or(ContextId(0))
+}
+
+/// Runs `done` on the thread of context `owner` at its next pump, which it wakes, a hidden window
+/// too. Dropped when that context is gone.
+pub(crate) fn finish(owner: ContextId, done: Done) {
+    if !context::is_live(owner) {
+        dropped(1);
+        return;
     }
+    let (refused, gone) = {
+        let mut q = queue();
+        if q.gone.contains(&owner) {
+            (Some(done), Vec::new())
+        } else {
+            q.items.push((owner, done));
+            QUEUED.store(q.items.len(), Ordering::Release);
+            (None, q.gone.clone())
+        }
+    };
+    if refused.is_some() {
+        dropped(1);
+        return;
+    }
+    let ended: Vec<ContextId> = gone.into_iter().filter(|o| !context::is_live(*o)).collect();
+    if !ended.is_empty() {
+        queue().gone.retain(|o| !ended.contains(o));
+    }
+    if owner == main() {
+        sk_runtime::frames::wake();
+        crate::background::prompt();
+    } else {
+        sk_runtime::redjs::web::wake(owner);
+    }
+}
+
+fn take(owner: ContextId) -> Vec<Done> {
+    let mut q = queue();
+    take_locked(&mut q, owner)
+}
+
+fn take_locked(q: &mut Queue, owner: ContextId) -> Vec<Done> {
+    if !q.items.iter().any(|(o, _)| *o == owner) {
+        return Vec::new();
+    }
+    let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut q.items)
+        .into_iter()
+        .partition(|(o, _)| *o == owner);
+    q.items = kept;
+    QUEUED.store(q.items.len(), Ordering::Release);
+    taken.into_iter().map(|(_, done)| done).collect()
+}
+
+/// Context `owner` is going away: what was queued for it, and what arrives for it later, is
+/// dropped unrun.
+pub(crate) fn forget(owner: ContextId) {
+    let taken = {
+        let mut q = queue();
+        if !q.gone.contains(&owner) {
+            q.gone.push(owner);
+        }
+        take_locked(&mut q, owner)
+    };
+    dropped(taken.len());
+    drop(taken);
+}
+
+#[cfg(test)]
+static DROPPED: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg_attr(not(test), allow(unused_variables))]
+fn dropped(n: usize) {
+    #[cfg(test)]
+    DROPPED.fetch_add(n, Ordering::AcqRel);
+}
+
+/// The pump source that delivers each context its own results, registered once per process.
+pub(crate) fn register() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        sk_runtime::redjs::web::register_pump_source(sk_runtime::redjs::web::PumpSource {
+            inflight: source_inflight,
+            ready: source_ready,
+            drain: source_drain,
+        })
+    });
+}
+
+// Work still running elsewhere is not waited for: the pump would spend its whole budget every frame
+// while a long task or an open device is outstanding.
+unsafe fn source_inflight(_: *mut c_void) -> bool {
+    false
+}
+
+unsafe fn source_ready(g: *mut c_void) -> bool {
+    if QUEUED.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    let Some(id) = context::id_of(g) else {
+        return false;
+    };
+    queue().items.iter().any(|(o, _)| *o == id)
+}
+
+unsafe fn source_drain(g: *mut c_void) -> usize {
+    if QUEUED.load(Ordering::Acquire) == 0 {
+        return 0;
+    }
+    let Some(id) = context::id_of(g) else {
+        return 0;
+    };
+    let finished = take(id);
+    let n = finished.len();
+    for done in finished {
+        // The pump calls this through `extern "C"`, where a panic would abort the process.
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(done)).is_err() {
+            eprintln!("[skathi] a std module result panicked while it settled");
+        }
+        unsafe { sk_runtime::redjs::web::checkpoint(g) };
+    }
+    n
+}
+
+/// Delivers what is queued for `g` now, as its pump would.
+#[cfg(test)]
+pub(crate) fn pump(g: *mut c_void) -> usize {
+    unsafe { source_drain(g) }
+}
+
+/// How many results wait for `owner`.
+#[cfg(test)]
+pub(crate) fn queued_for(owner: ContextId) -> usize {
+    queue().items.iter().filter(|(o, _)| *o == owner).count()
 }
 
 pub(crate) enum Bad {
@@ -113,11 +259,10 @@ pub(crate) fn guarded<R>(
     })
 }
 
-pub(crate) type Settle<R> = Box<dyn FnOnce(Result<R, Failure>) -> Done + Send>;
+pub(crate) type Settle<R> = Box<dyn FnOnce(Result<R, Failure>) + Send>;
 
-/// A promise and what settles it from any thread: the outcome in, the step for the JS thread
-/// out, `answer` making the value there. A lent `NativeBuffer` comes back first, whatever the
-/// outcome.
+/// A promise and what settles it from any thread: the outcome in, finished in `g`'s context,
+/// `answer` making the value there. A lent `NativeBuffer` comes back first, whatever the outcome.
 pub(crate) unsafe fn settled_by<R: Send + 'static>(
     g: *mut c_void,
     lent: Option<u64>,
@@ -125,26 +270,30 @@ pub(crate) unsafe fn settled_by<R: Send + 'static>(
 ) -> (u64, Settle<R>) {
     unsafe {
         let (promise, settler) = host::deferred(g);
+        let owner = owner(g);
         let g = g as usize;
         let settle: Settle<R> = Box::new(move |result| {
-            Box::new(move || {
-                let g = g as *mut c_void;
-                returned(g, lent);
-                match result {
-                    Ok(value) => match answer(g, value) {
-                        Ok(v) => settler.resolve(g, v),
-                        Err(Thrown) => settler.reject(g, pending_exception(g)),
-                    },
-                    Err(f) => settler.reject(g, f.to_js(g)),
-                }
-            })
+            finish(
+                owner,
+                Box::new(move || {
+                    let g = g as *mut c_void;
+                    returned(g, lent);
+                    match result {
+                        Ok(value) => match answer(g, value) {
+                            Ok(v) => settler.resolve(g, v),
+                            Err(Thrown) => settler.reject(g, pending_exception(g)),
+                        },
+                        Err(f) => settler.reject(g, f.to_js(g)),
+                    }
+                }),
+            )
         });
         (promise, settle)
     }
 }
 
 /// A promise and the job that settles it: `work` on a worker, `answer` making the value on the
-/// JS thread.
+/// thread of `g`'s context.
 pub(crate) unsafe fn task<R: Send + 'static>(
     g: *mut c_void,
     what: &'static str,
@@ -202,4 +351,185 @@ pub(crate) unsafe fn returned(g: *mut c_void, lent: Option<u64>) {
 
 pub(crate) fn resolved_undefined(_: *mut c_void, _: ()) -> Js<u64> {
     Ok(UNDEF)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use sk_runtime::runtime::{PUMP_MICROTASKS, PUMP_TIMERS};
+    use sk_runtime::JsRuntime;
+
+    use super::*;
+
+    /// A worker running `body` from a `data:` URL, its messages pushed to `got`.
+    const WORKER: &str = "globalThis.__worker = (body, got) => { \
+         const w = new Worker('data:text/javascript,' + encodeURIComponent(body)); \
+         w.onmessage = (e) => got.push(e.data); return w; };";
+
+    const LINES: &str =
+        "const lines = Array.from({ length: 20000 }, (_, i) => 'line ' + i).join('\\n') + '\\n';";
+
+    fn pump_until(rt: &JsRuntime, done: &str) -> bool {
+        let context = rt.ctx();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            rt.pump(PUMP_TIMERS | PUMP_MICROTASKS);
+            if context.eval(done).ok().and_then(|v| v.as_bool()) == Some(true) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        false
+    }
+
+    #[test]
+    fn each_context_gets_its_own_results_with_two_workers_and_the_window_waiting() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|rt| {
+                crate::stdlib::install(rt);
+                let context = rt.ctx();
+                let body = format!(
+                    "{LINES} onmessage = async (e) => {{ \
+                       const {{ TextDiff }} = __sk_std.text; \
+                       const c = await TextDiff.changesAsync(lines, lines.replace('line ' + e.data + '\\n', 'x\\n')); \
+                       const refused = (f) => {{ try {{ f(); return 'ok'; }} catch (err) {{ return err.name; }} }}; \
+                       postMessage([e.data, c[0].oldStart, refused(() => __sk_std.app)]); }};"
+                );
+                context
+                    .eval(&format!(
+                        "{WORKER} (() => {{ {LINES} globalThis.__got = []; \
+                         globalThis.__ws = [100, 200].map((n) => {{ const w = __worker({body:?}, __got); w.postMessage(n); return w; }}); \
+                         __sk_std.text.TextDiff.changesAsync(lines, lines.replace('line 300\\n', 'x\\n')) \
+                           .then((c) => __got.push(['window', c[0].oldStart])); }})(); 0"
+                    ))
+                    .unwrap();
+                assert!(
+                    pump_until(rt, "__got.length === 3"),
+                    "every context heard back"
+                );
+                let got = context
+                    .eval("JSON.stringify(__got.map(String).sort())")
+                    .and_then(|v| context.read_string(v))
+                    .unwrap();
+                assert_eq!(
+                    got,
+                    r#"["100,100,NotSupportedError","200,200,NotSupportedError","window,300"]"#
+                );
+                context
+                    .eval("__ws.forEach((w) => w.terminate()); 0")
+                    .unwrap();
+            })
+        });
+    }
+
+    #[test]
+    fn a_result_for_a_worker_that_is_gone_is_dropped() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|rt| {
+                crate::stdlib::install(rt);
+                let context = rt.ctx();
+                let before = DROPPED.load(Ordering::Acquire);
+                let body = format!(
+                    "{LINES} __sk_std.text.TextDiff.changesAsync(lines, lines + 'x').then(() => postMessage('settled')); close();"
+                );
+                context
+                    .eval(&format!(
+                        "{WORKER} globalThis.__heard = []; __worker({body:?}, __heard); 0"
+                    ))
+                    .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while DROPPED.load(Ordering::Acquire) == before {
+                    assert!(Instant::now() < deadline, "the result was never dropped");
+                    rt.pump(PUMP_TIMERS | PUMP_MICROTASKS);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                rt.pump(PUMP_TIMERS | PUMP_MICROTASKS);
+                assert_eq!(
+                    context
+                        .eval("__heard.length")
+                        .ok()
+                        .and_then(|v| v.as_number()),
+                    Some(0.0)
+                );
+            })
+        });
+    }
+
+    #[test]
+    fn a_context_drains_only_what_it_asked_for() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|rt| {
+                register();
+                let other = sk_runtime::redjs::api::Context::new();
+                let (mine, theirs) = (owner(rt.raw()), owner(other.raw()));
+                let ran = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+                for (who, name) in [(mine, "mine"), (theirs, "theirs")] {
+                    let ran = ran.clone();
+                    std::thread::spawn(move || {
+                        finish(who, Box::new(move || ran.lock().unwrap().push(name)))
+                    })
+                    .join()
+                    .unwrap();
+                }
+                pump(rt.raw());
+                assert_eq!(*ran.lock().unwrap(), ["mine"]);
+                assert_eq!(queued_for(theirs), 1);
+                forget(theirs);
+                assert_eq!(queued_for(theirs), 0);
+                pump(other.raw());
+                assert_eq!(*ran.lock().unwrap(), ["mine"]);
+            })
+        });
+    }
+
+    #[test]
+    fn a_result_after_forget_is_dropped_while_the_context_is_still_live() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|_| {
+                register();
+                let other = sk_runtime::redjs::api::Context::new();
+                let id = owner(other.raw());
+                forget(id);
+                assert!(context::is_live(id));
+                let ran = std::sync::Arc::new(AtomicUsize::new(0));
+                let counted = ran.clone();
+                std::thread::spawn(move || {
+                    finish(
+                        id,
+                        Box::new(move || {
+                            counted.fetch_add(1, Ordering::AcqRel);
+                        }),
+                    )
+                })
+                .join()
+                .unwrap();
+                assert_eq!(queued_for(id), 0);
+                pump(other.raw());
+                assert_eq!(ran.load(Ordering::Acquire), 0);
+            })
+        });
+    }
+
+    #[test]
+    fn a_result_that_panics_does_not_stop_the_ones_after_it() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|_| {
+                register();
+                let other = sk_runtime::redjs::api::Context::new();
+                let id = owner(other.raw());
+                let ran = std::sync::Arc::new(AtomicUsize::new(0));
+                finish(id, Box::new(|| panic!("a result that panics")));
+                let counted = ran.clone();
+                finish(
+                    id,
+                    Box::new(move || {
+                        counted.fetch_add(1, Ordering::AcqRel);
+                    }),
+                );
+                assert_eq!(pump(other.raw()), 2);
+                assert_eq!(ran.load(Ordering::Acquire), 1);
+            })
+        });
+    }
 }

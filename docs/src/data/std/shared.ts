@@ -20,6 +20,8 @@ export interface StdEntry extends Detail {
   since?: Release;
   platformSince?: PlatformSince;
   skathiOnly?: boolean;
+  /** Whether a Web Worker can import the entry's module, and how it differs there. */
+  worker: Module;
   values?: ValueSupport[];
   notes?: string[];
   limitations?: string[];
@@ -52,15 +54,22 @@ function overall(p: Record<Platform, Status>): Status {
 }
 
 /** `platforms` left out means every platform. */
-export type Draft = Omit<StdEntry, "category" | "status" | "skathiOnly" | "platforms"> & {
+export type Draft = Omit<StdEntry, "category" | "status" | "skathiOnly" | "platforms" | "worker"> & {
   platforms?: Record<Platform, Status>;
 };
 
-export function section(category: Category, drafts: readonly Draft[]): StdEntry[] {
+export interface Module {
+  /** Whether a Web Worker can import the module; the build stops on an import it cannot. */
+  worker: boolean;
+  /** What differs in a worker, when it can. */
+  workerNote?: string;
+}
+
+export function section(category: Category, module: Module, drafts: readonly Draft[]): StdEntry[] {
   return drafts.map((d) => {
     const platforms = d.platforms ?? all(OK);
     const status = overall(platforms);
-    const e: StdEntry = { ...d, platforms, category, status, skathiOnly: true };
+    const e: StdEntry = { ...d, platforms, category, status, skathiOnly: true, worker: module };
     if (status === OK || status === PART) e.since = d.since ?? FIRST_RELEASE;
     return e;
   });

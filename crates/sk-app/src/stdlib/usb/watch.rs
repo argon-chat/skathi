@@ -90,7 +90,7 @@ fn settle_all(result: Result<Vec<DeviceInfo>, Failure>) {
         .take()
         .unwrap_or_default();
     for settle in waiting {
-        tasks::finish(settle(result.clone()));
+        settle(result.clone());
     }
 }
 
@@ -242,9 +242,9 @@ unsafe fn refresh(g: *mut c_void) {
             WATCH.take();
             return;
         }
-        let round = ROUND.get();
+        let (round, owner) = (ROUND.get(), tasks::owner(g));
         match sk_usb::watch(move |devices| {
-            tasks::finish(Box::new(move || on_lists(round, devices)));
+            tasks::finish(owner, Box::new(move || on_lists(round, devices)));
         }) {
             Ok(watch) => WATCH.set(Some(watch)),
             Err(e) => crate::window::advise(&format!(

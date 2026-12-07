@@ -1207,7 +1207,6 @@ fn a_lane_runs_its_jobs_one_at_a_time_in_order() {
             }));
             seen.lock().unwrap().push(i);
             running.store(false, Ordering::SeqCst);
-            Box::new(|| {})
         }));
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);

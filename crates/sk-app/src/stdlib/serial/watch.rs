@@ -198,7 +198,7 @@ fn settle_all(result: Result<Vec<PortInfo>, Failure>) {
         .take()
         .unwrap_or_default();
     for settle in waiting {
-        tasks::finish(settle(result.clone()));
+        settle(result.clone());
     }
 }
 
@@ -347,9 +347,9 @@ unsafe fn refresh(g: *mut c_void) {
             WATCH.take();
             return;
         }
-        let round = ROUND.get();
+        let (round, owner) = (ROUND.get(), tasks::owner(g));
         match sk_serial::watch(move |ports| {
-            tasks::finish(Box::new(move || on_lists(round, ports)));
+            tasks::finish(owner, Box::new(move || on_lists(round, ports)));
         }) {
             Ok(watch) => WATCH.set(Some(watch)),
             Err(e) => crate::window::advise(&format!(

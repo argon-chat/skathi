@@ -5,7 +5,7 @@ const NOT_BYTES =
   "A `bytes` argument that is not an `ArrayBuffer`, a typed array or a `DataView` throws a `TypeError`.";
 const NOT_STRING = "A `text` argument that is not a string throws a `TypeError`.";
 
-export const encoding = section("skathi:encoding", [
+export const encoding = section("skathi:encoding", { worker: true }, [
   {
     slug: "hex",
     name: "Hex",

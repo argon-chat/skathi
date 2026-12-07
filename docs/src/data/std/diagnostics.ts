@@ -357,5 +357,6 @@ export function toBundle(url: string, line: number): { url: string; line: number
 
 export const diagnostics = section(
   "skathi:diagnostics",
+  { worker: false },
   drafts.map((d): Draft => ({ since: "0.12.0", ...d })),
 );

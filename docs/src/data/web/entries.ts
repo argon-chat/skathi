@@ -200,11 +200,12 @@ const languageAndScheduling = section("Language and scheduling", [
       '`new Worker(new URL("./w.ts", import.meta.url), { type: "module" })` and Vite\'s `?worker`, `?worker&url` and `?worker&inline` imports. The build bundles each worker, with what it imports, into one script; a module worker keeps top-level `await` and `import.meta.url`. See [Workers](/guides/workers/).',
       "Each worker is a thread with a JavaScript VM of its own. A message is a structured clone; `ArrayBuffer`, `MessagePort` and `ImageBitmap` can be transferred instead.",
       "A worker has the web APIs that need no window: `fetch`, `WebSocket`, `XMLHttpRequest`, `indexedDB`, streams, `crypto`, `ImageBitmap`, timers and the rest. A worker can start workers of its own.",
+      "A worker file imports the `skathi:` modules that need no window (`binary`, `collections`, `encoding`, `memory`, `numeric`, `os`, `runtime`, `text`, `time`, `toml`, `units`) and `.toml` files. See [Skathi modules in a worker](/guides/workers/#skathi-modules-in-a-worker).",
       "`terminate()` stops a worker even inside a loop that never yields. An error the worker does not handle reaches its `Worker` as an `ErrorEvent`, then the app's error report.",
       "In an AOT build on Windows, each worker the build bundles runs from a native image of its own.",
     ],
     limitations: [
-      "A worker has no DOM, `localStorage`, clipboard, Web Audio, canvas, `OffscreenCanvas`, `skathi:` modules or native modules.",
+      "A worker has no DOM, `localStorage`, clipboard, Web Audio, canvas, `OffscreenCanvas` or native modules. Importing `skathi:app`, `fs`, `image`, `gpu` or another module that needs the window stops the build.",
       "A worker's script is a file of the app, a `blob:` URL or a `data:` URL. A network URL throws a `SecurityError`.",
       "Starting a worker takes about 50 to 60 ms, and an idle worker holds about 18 MB. At most 32 run at once; further ones start as others end.",
       "No `SharedArrayBuffer` shared between workers, no `Atomics.wait`, and streams cannot be transferred.",

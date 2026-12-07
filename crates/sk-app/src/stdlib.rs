@@ -3,8 +3,11 @@
 
 use std::ffi::c_void;
 
+use sk_runtime::redjs::webapi::domexception;
 use sk_runtime::redjs::webapi::util::*;
 use sk_runtime::{host, JsRuntime};
+
+use support::std_fn;
 
 mod app;
 mod binary;
@@ -83,14 +86,42 @@ pub(crate) fn carried() -> impl Iterator<Item = &'static str> {
     })
 }
 
-/// Settles the promises of nonblocking FFI calls, file work, image work, child processes and differences
-/// that finished on other threads.
+/// The modules of [`MODULES`] a worker has, as `WORKER_STD_MODULES` in packages/cli/runtime-path.ts.
+pub(crate) const WORKER_MODULES: &[&str] = &[
+    "binary",
+    "collections",
+    "encoding",
+    "memory",
+    "numeric",
+    "os",
+    "runtime",
+    "text",
+    "time",
+    "toml",
+    "units",
+];
+
+/// The property of `__sk_std` a module's TS part reads.
+fn std_key(module: &str) -> &str {
+    match module {
+        "gamepad" => "gamepads",
+        other => other,
+    }
+}
+
+/// Which context `__sk_std` is made for: the window's has every module, a worker's those of
+/// [`WORKER_MODULES`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Profile {
+    Main,
+    Worker,
+}
+
+/// Settles the promises of nonblocking FFI calls and child processes that finished on other
+/// threads. The rest arrive through the pump source of `support::tasks`.
 pub(crate) fn pump() {
     ffi::pump();
-    support::tasks::pump();
-    image::pump();
     process::pump();
-    text::pump();
 }
 
 /// Kills every child process `skathi:process` started.
@@ -107,32 +138,101 @@ unsafe fn frozen(g: *mut c_void, object: u64) -> u64 {
     }
 }
 
+/// The window's `__sk_std`, and the hooks that give each worker its own.
 pub(crate) fn install(rt: &JsRuntime) {
+    let g = rt.raw();
+    if let Some(id) = sk_runtime::redjs::context::id_of(g) {
+        support::tasks::set_main(id);
+    }
+    use sk_runtime::redjs::webapi::worker;
+    // SAFETY: the init hook runs on the worker's thread with its context locked, before its script.
+    worker::set_worker_init(|_, g| unsafe { install_profile(g, Profile::Worker) });
+    worker::set_worker_exit(|_, id| {
+        runtime::gc::forget(id);
+        support::tasks::forget(id);
+    });
+    unsafe { install_profile(g, Profile::Main) };
+}
+
+/// `__sk_std` in `g` with the modules of `profile`.
+///
+/// # Safety
+/// `g` is a live context of the calling thread, which holds its lock.
+pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile) {
+    support::tasks::register();
+    let main = profile == Profile::Main;
     unsafe {
-        let g = rt.raw();
         let std = host::install_object(g, "__sk_std", UNDEF);
-        app::install(g, std);
+        if main {
+            app::install(g, std);
+        }
         os::install(g, std);
-        runtime::install(g, std);
+        runtime::install(g, std, profile);
         binary::install(g, std);
         collections::install(g, std);
-        diagnostics::install(g, std);
+        if main {
+            diagnostics::install(g, std);
+        }
         encoding::install(g, std);
-        ffi::install(g, std);
-        fs::install(g, std);
-        gpu::install(g, std);
-        hid::install(g, std);
-        image::install(g, std);
+        if main {
+            ffi::install(g, std);
+            fs::install(g, std);
+            gpu::install(g, std);
+            hid::install(g, std);
+            image::install(g, std);
+        }
         memory::install(g, std);
-        network::install(g, std);
-        process::install(g, std);
-        serial::install(g, std);
+        if main {
+            network::install(g, std);
+            process::install(g, std);
+            serial::install(g, std);
+        }
         text::install(g, std);
         time::install(g, std);
         units::install(g, std);
-        usb::install(g, std);
-        if let Err(e) = toml::install(rt.ctx(), crate::js::Value(std)) {
-            eprintln!("[std] skathi:toml could not be installed: {e}");
+        if main {
+            usb::install(g, std);
         }
+        toml::install(g, std);
+        if !main {
+            for module in MODULES.iter().filter(|m| !WORKER_MODULES.contains(m)) {
+                not_in_worker(g, std, std_key(module), &format!("skathi:{module}"));
+            }
+        }
+    }
+}
+
+/// `refuse_in_worker` naming `shown`.
+unsafe fn refusal(g: *mut c_void, key: &str, shown: &str) -> Option<u64> {
+    unsafe {
+        let refuse = make_fn(g, key, 0, refuse_in_worker);
+        call(
+            g,
+            get(g, refuse, "bind"),
+            refuse,
+            &[UNDEF, js_string(g, shown)],
+        )
+        .ok()
+    }
+}
+
+std_fn!(fn refuse_in_worker(g, args) {
+    let shown = read_string(g, args.arg(0).0).unwrap_or_default();
+    Ok(domexception::throw(
+        g,
+        "NotSupportedError",
+        &format!("{shown} is not available in a worker; use it in the window and send what the worker needs with postMessage"),
+    ))
+});
+
+/// `__sk_std[key]` as a getter that throws, so importing the module in a worker fails at once.
+unsafe fn not_in_worker(g: *mut c_void, std: u64, key: &str, shown: &str) {
+    unsafe {
+        let Some(getter) = refusal(g, key, shown) else {
+            return;
+        };
+        let name = atom(g, key);
+        sk_runtime::redjs::glue::rjs_define_accessor(g, std, name, getter, UNDEF, 0);
+        sk_runtime::redjs::glue::rjs_atom_free(g, name);
     }
 }

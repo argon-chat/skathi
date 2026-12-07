@@ -1,11 +1,14 @@
 //! `skathi:toml`: `TOML.parse` and `TOML.stringify`, in the shape of `JSON`.
 
+use std::ffi::c_void;
 use std::str::FromStr;
 
+use sk_runtime::redjs::webapi::util::{define, make_fn, new_object, UNDEF};
 use toml::value::Datetime;
 use toml::{Table, Value as Toml};
 
-use crate::js::{self, Context, Error, Result, Value};
+use super::support::{std_fn, Js, Thrown};
+use crate::js::{Context, Error, Result, Value};
 
 const KIND_UNDEFINED: u32 = 0;
 const KIND_NULL: u32 = 1;
@@ -236,21 +239,52 @@ fn stringify(context: &Context, value: Value, options: Value) -> Result<Value> {
     }
 }
 
-pub(super) fn install(context: &Context, std: Value) -> Result<()> {
-    let toml = context.object();
-    let parse = js::function(context, "parse", 1, |context, args| {
-        let text = args.arg(0);
+/// What `run` returned, or what it failed with thrown in `g`.
+unsafe fn thrown(g: *mut c_void, run: impl FnOnce(&Context) -> Result<Value>) -> Js<u64> {
+    unsafe {
+        let context = Context::from_raw(g);
+        match run(&context) {
+            Ok(v) => Ok(v.0),
+            Err(Error::Exception(e)) => {
+                context.throw(e);
+                Err(Thrown)
+            }
+            Err(other) => {
+                context.throw(context.error(0, &other.to_string()));
+                Err(Thrown)
+            }
+        }
+    }
+}
+
+std_fn!(fn toml_parse(g, args) {
+    let text = args.arg(0);
+    thrown(g, |context| {
         if context.kind(text) != KIND_STRING {
             return fail(context, TYPE_ERROR, "TOML.parse: the text must be a string");
         }
         parse(context, &context.read_string(text)?)
-    })?;
-    let stringify = js::function(context, "stringify", 1, |context, args| {
-        stringify(context, args.arg(0), args.arg(1))
-    })?;
-    context.define(toml, &context.atom("parse"), parse, 0)?;
-    context.define(toml, &context.atom("stringify"), stringify, 0)?;
-    context.define(std, &context.atom("TOML"), toml, 0)
+    })
+});
+
+std_fn!(fn toml_stringify(g, args) {
+    let (value, options) = (args.arg(0), args.arg(1));
+    thrown(g, |context| stringify(context, value, options))
+});
+
+pub(super) unsafe fn install(g: *mut c_void, std: u64) {
+    unsafe {
+        let toml = new_object(g, UNDEF);
+        define(g, toml, "parse", make_fn(g, "parse", 1, toml_parse), 0);
+        define(
+            g,
+            toml,
+            "stringify",
+            make_fn(g, "stringify", 1, toml_stringify),
+            0,
+        );
+        define(g, std, "TOML", toml, 0);
+    }
 }
 
 #[cfg(test)]

@@ -3,8 +3,8 @@ import type { MarkdownHeading } from "astro";
 import { checkMarkdown, checkPage } from "./check";
 import type { IconName } from "./icons";
 import { configMarkdown, configPage } from "./config";
-import { catalogMarkdown, categoryId } from "./reference";
-import { moduleOverview } from "./std";
+import { catalogMarkdown, categoryId, workerText } from "./reference";
+import { moduleOverview, workerSupport } from "./std";
 import { references } from "./references";
 import { isNew, newLabel } from "./release";
 import { expandSamples } from "./samples";
@@ -124,11 +124,13 @@ export function pageMarkdown(page: CollectionEntry<"docs">, site: URL): string {
   if (page.id === "std") {
     body = body.replace("<StdModules />", () =>
       [
-        "| Module | What it gives |",
-        "| --- | --- |",
-        ...moduleOverview.map(
-          ([name, summary]) => `| [\`${name}\`](#${categoryId(name)}) | ${summary.replaceAll("|", "\\|")} |`,
-        ),
+        "| Module | What it gives | In a worker |",
+        "| --- | --- | --- |",
+        ...moduleOverview.map(([name, summary]) => {
+          const worker = workerSupport(name);
+          const cell = worker ? workerText(worker) : "No";
+          return `| [\`${name}\`](#${categoryId(name)}) | ${summary.replaceAll("|", "\\|")} | ${cell} |`;
+        }),
       ].join("\n"),
     );
   }

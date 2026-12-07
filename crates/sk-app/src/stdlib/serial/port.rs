@@ -111,14 +111,18 @@ unsafe fn promise_of<R: Send + 'static>(
 ) -> (u64, Reply<R>) {
     unsafe {
         let (promise, settler) = host::deferred(g);
+        let owner = tasks::owner(g);
         let g = g as usize;
         let reply: Reply<R> = Box::new(move |r| {
-            tasks::finish(Box::new(move || {
-                // On the JS thread, in the pump.
-                let g = g as *mut c_void;
-                let outcome = then(g, r);
-                settler.settle(g, outcome);
-            }));
+            tasks::finish(
+                owner,
+                Box::new(move || {
+                    // In the pump of `g`'s context, on its thread.
+                    let g = g as *mut c_void;
+                    let outcome = then(g, r);
+                    settler.settle(g, outcome);
+                }),
+            );
         });
         (promise, reply)
     }
@@ -911,9 +915,10 @@ std_fn!(fn serial_open(g, args) {
                 Err(refusal(&rules, &target.given))
             }
         });
+        let owner = tasks::owner(g);
         let gone: Box<dyn FnOnce() + Send> = Box::new(move || {
             drop(place);
-            tasks::finish(Box::new(move || on_gone(id)));
+            tasks::finish(owner, Box::new(move || on_gone(id)));
         });
         if let Err(e) = sk_serial::open(given.clone(), allow, config, gone, reply) {
             let e = sk_serial::Error::system(&e, "starting the port's thread");

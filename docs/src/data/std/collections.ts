@@ -5,7 +5,7 @@ const VALUES = "The values stay JS values and can be of any kind.";
 const NOT_YET =
   "`Deque`, `PriorityQueue`, the sorted and ordered maps, `LRUCache` and the other containers of arbitrary values are not in this module yet.";
 
-export const collections = section("skathi:collections", [
+export const collections = section("skathi:collections", { worker: true }, [
   {
     slug: "bit-set",
     name: "BitSet",

@@ -1,4 +1,5 @@
-import { categories, categoryNotes, entries } from "../data/std/entries";
+import { categories, categoryNotes, entries, workerSupport as modules } from "../data/std/entries";
+import type { Category, Module } from "../data/std/shared";
 import type { Reference } from "./reference";
 import { bindings } from "../../scripts/bindings-reference";
 import { rustBinding } from "../../scripts/rust-bindings";
@@ -7,10 +8,14 @@ import { apiEntries } from "./api-entries";
 const api = bindings();
 export const moduleOverview = [...api.moduleSummaries];
 
+/** Whether a worker can import `module`, and what differs there; undefined for a module without entries. */
+export const workerSupport = (module: string): Module | undefined => modules.get(module as Category);
+
 export const stdReference: Reference = {
   id: "std",
   title: "Skathi modules",
   noun: "classes, namespaces, functions",
+  worker: workerSupport,
   categories,
   categoryNotes,
   entries: categories.flatMap((category) => {

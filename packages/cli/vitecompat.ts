@@ -10,7 +10,7 @@ import { normalizeModuleThis, preserveDevHot } from "./esm";
 import { createHash } from "crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "fs";
 import type { SFCTemplateBlock } from "vue/compiler-sfc";
-import { VUE_RANGE, sfcCompiler } from "./runtime-path";
+import { VUE_RANGE, sfcCompiler, workerModuleFile } from "./runtime-path";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "path";
 import type { Edit } from "./sourcemap";
 import type { ShaderImports } from "./effects/gpu-shader";
@@ -814,7 +814,7 @@ async function bundleScript(
       load: () =>
         Promise.reject(
           new Error(
-            `a ${label} cannot import a window.gpu shader: it has no WebGPU and no skathi: modules, so import the .slang file on the page and load it there`,
+            `a ${label} cannot import a window.gpu shader: it has no WebGPU, so import the .slang file on the page and load it there`,
           ),
         ),
     },
@@ -840,6 +840,11 @@ async function bundleScript(
             contents: `import ${J(posix(file))};\n`,
             loader: "js",
           }));
+          if (kind !== "worklet") {
+            build.onResolve({ filter: /^(?:skathi|native):/ }, (args: Bun.OnResolveArgs) => ({
+              path: workerModuleFile(args.path, args.importer ? posix(relative(o.docRoot, args.importer)) : ""),
+            }));
+          }
           if (alias) {
             build.onResolve({ filter: /^[^./]/ }, (args: Bun.OnResolveArgs) => {
               const path = alias(args.path);

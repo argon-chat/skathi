@@ -9,7 +9,7 @@ const OPERATORS = (type: string, plain: string, unlike: string) =>
 const INLINED = (forms: string, example: string) =>
   `\`sk build\` inlines ${forms} in the files that import \`skathi:numeric\`, with the same result for every input: ${example}. In a .vue or .svelte component, in an app with a Vite config, and under \`sk dev\`, they stay calls.`;
 
-export const numeric = section("skathi:numeric", [
+export const numeric = section("skathi:numeric", { worker: true }, [
   {
     slug: "integer-types",
     name: "i8, i16, i32, u8, u16, u32",

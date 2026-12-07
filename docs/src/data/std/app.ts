@@ -29,7 +29,7 @@ function exportRow(name: string): Draft[] {
 const EMBEDDED_RESTART =
   "In an app that runs inside another program, `restart()` throws an `Error` named `NotSupportedError`: the process is the embedder's. Ask the embedder to restart through a [native module](/embedding/native-modules/).";
 
-export const app = section("skathi:app", [
+export const app = section("skathi:app", { worker: false }, [
   {
     slug: "app",
     name: "app",

@@ -19,7 +19,7 @@ const RS485 =
 const RELOAD =
   "A reload of the page closes every port the page opened, and an `open()` that finishes after it closes its port and rejects with `AbortError`. A port whose object is collected with no call waiting and no `disconnect` listener is closed then; `await using` closes one at the end of its block.";
 
-export const serial = section("skathi:serial", [
+export const serial = section("skathi:serial", { worker: false }, [
   {
     slug: "serial-open",
     name: "serial.open()",

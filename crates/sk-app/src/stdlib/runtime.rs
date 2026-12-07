@@ -8,7 +8,7 @@ use sk_runtime::redjs::webapi::util::*;
 
 use crate::payload::{self, Source};
 
-mod gc;
+pub(super) mod gc;
 
 static APP_NATIVE: AtomicBool = AtomicBool::new(false);
 
@@ -58,6 +58,14 @@ host_fn!(fn is_aot(_g, _args) {
     enc_bool(app_native())
 });
 
+host_fn!(fn is_aot_in_worker(_g, _args) {
+    #[cfg(feature = "native-aot")]
+    let native = sk_runtime::redjs::aot::is_active();
+    #[cfg(not(feature = "native-aot"))]
+    let native = false;
+    enc_bool(native)
+});
+
 host_fn!(fn is_single_file(_g, _args) {
     enc_bool(single_file())
 });
@@ -66,8 +74,12 @@ host_fn!(fn memory_usage(g, _args) {
     unsafe { gc::memory_usage(g) }
 });
 
-pub(super) unsafe fn install(g: *mut c_void, std: u64) {
+pub(super) unsafe fn install(g: *mut c_void, std: u64, profile: super::Profile) {
     unsafe {
+        let is_aot: HostFn = match profile {
+            super::Profile::Main => is_aot,
+            super::Profile::Worker => is_aot_in_worker,
+        };
         let class = super::support::class(
             g,
             &ClassSpec {
@@ -110,6 +122,6 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64) {
         );
         define(g, std, "Runtime", class.ctor, 0);
         define(g, std, "runtime", instance, 0);
-        gc::install(g, std);
+        gc::install(g, std, profile);
     }
 }

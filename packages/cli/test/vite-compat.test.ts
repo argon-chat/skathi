@@ -911,6 +911,66 @@ describe("workers", () => {
     expect(served("imported.worker.ts", "module-worker")).toBeDefined();
   });
 
+  const STD_WORKER_APP = {
+    "sk.config.json": "{}",
+    "src/main.ts": 'new Worker(new URL("./std.worker.ts", import.meta.url), { type: "module" });\n',
+    "src/settings.toml": 'title = "x"\n',
+    "src/std.worker.ts": [
+      'import { Base64 } from "skathi:encoding";',
+      'import settings from "./settings.toml";',
+      'self.onmessage = () => self.postMessage([Base64.encode("a"), settings]);',
+      "",
+    ].join("\n"),
+  };
+
+  test("a worker bundles the skathi: modules a worker has and .toml files, with dev and prod", async () => {
+    const root = scratch(STD_WORKER_APP);
+    const { key: k, url } = key(root, "std.worker.ts", "module-worker");
+    const out = join(root, "out");
+    const prod = Bun.spawnSync(["bun", "prod.ts", join(root, "src/main.ts"), join(out, "app.prod.js")], {
+      cwd: PKG_DIR,
+    });
+    if (prod.exitCode !== 0) throw new Error(prod.stdout.toString() + prod.stderr.toString());
+    const assets = JSON.parse(readFileSync(join(out, "assets.json"), "utf8")) as { key: string; path: string }[];
+    const dist = join(root, "dist");
+    const dev = Bun.spawnSync(["bun", "build.ts", join(root, "src/main.ts"), dist], { cwd: PKG_DIR });
+    if (dev.exitCode !== 0) throw new Error(dev.stdout.toString() + dev.stderr.toString());
+    const manifest = JSON.parse(readFileSync(join(dist, "manifest.json"), "utf8")) as {
+      assetFiles: Record<string, string>;
+    };
+    for (const path of [assets.find((a) => a.key === k)!.path, manifest.assetFiles[k]!]) {
+      const posted: unknown[] = [];
+      const self: Record<string, unknown> = { location: { href: url }, postMessage: (m: unknown) => posted.push(m) };
+      const scope = createContext({
+        self,
+        __sk_std: {
+          encoding: { Base64: { encode: (text: string) => `base64 of ${text}` } },
+          TOML: { parse: (text: string) => ({ parsed: text }) },
+        },
+      });
+      runInContext(readFileSync(path, "utf8"), scope);
+      await Bun.sleep(10);
+      (self.onmessage as (e: unknown) => void)({});
+      expect(posted).toEqual([["base64 of a", { parsed: 'title = "x"\n' }]]);
+    }
+  });
+
+  test.each([
+    ["a skathi: module a worker does not have", 'import { app } from "skathi:app";\nconsole.log(app);\n', "skathi:app"],
+    ["a module of the embedding program", 'import { open } from "native:vault";\nconsole.log(open);\n', "native:vault"],
+  ])("a worker importing %s fails the build, naming the module and the file", (_, source, spec) => {
+    const root = scratch({ ...STD_WORKER_APP, "src/std.worker.ts": source });
+    for (const builder of ["prod.ts", "build.ts"]) {
+      const proc = Bun.spawnSync(["bun", builder, join(root, "src/main.ts"), join(root, builder, "app.prod.js")], {
+        cwd: PKG_DIR,
+      });
+      expect(proc.exitCode).not.toBe(0);
+      const output = proc.stdout.toString() + proc.stderr.toString();
+      expect(output).toContain(spec);
+      expect(output).toContain("std.worker.ts");
+    }
+  });
+
   test("a worker that cannot be bundled fails the build and is named", () => {
     const root = scratch({ ...WORKER_APP, "src/inner.worker.ts": 'import { x } from "./missing";\nconsole.log(x);\n' });
     for (const builder of ["prod.ts", "build.ts"]) {

@@ -5,7 +5,7 @@ const UNITS =
 const NOT_YET =
   "`StringComparer`, `StringTokenizer` and `Unicode` (collation, word and sentence boundaries, normalization and character properties) are not in this module yet. Use `Intl.Collator`, `Intl.Segmenter` and `String.prototype.normalize()` until they are.";
 
-export const text = section("skathi:text", [
+export const text = section("skathi:text", { worker: true }, [
   {
     slug: "string-builder",
     name: "StringBuilder",

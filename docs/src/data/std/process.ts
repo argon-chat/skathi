@@ -11,7 +11,7 @@ const PATHS =
 const LIFETIME =
   "A child does not outlive the app: when the app quits, every child gets SIGTERM and, half a second later, SIGKILL. A `Process` whose object is collected is killed too, so keep a reference (or one of its streams) while it runs. On Windows each child runs in a job object of its own, which also ends what it started; on Linux a child that loses the app is killed by the kernel even after a crash; on macOS nothing ends it after a crash.";
 
-export const process = section("skathi:process", [
+export const process = section("skathi:process", { worker: false }, [
   {
     slug: "process-spawn",
     name: "Process.spawn()",

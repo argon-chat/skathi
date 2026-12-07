@@ -25,6 +25,7 @@ import {
   sfcCompiler,
   STD_MODULES,
   stdModuleFile,
+  workerModuleFile,
 } from "../runtime-path";
 import {
   moduleWorkerScript,
@@ -57,6 +58,8 @@ export interface HostStdModules {
 }
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const moduleAlias = (alias: Alias) => alias.find instanceof RegExp && /^\^(?:skathi|native):/.test(alias.find.source);
+const MODULE_SPEC = /^(?:skathi|native):/;
 const SCRIPT_ENTRY = "\0skathi:script-entry:";
 const SVELTE_CSS = "?skathi-svelte.css";
 const DEFAULT_VUE = Symbol.for("@skathi-native/cli/default-vue-plugin");
@@ -224,23 +227,47 @@ function nativeModules(
     for (const name of hostStd.served)
       alias.push({ find: new RegExp("^skathi:" + escapeRegExp(name) + "$"), replacement: `${HOST_STD}${name}.cjs` });
   }
+  const isToml = (id: string) => /\.toml$/i.test(id) && !id.startsWith("\0");
+  /** A `.toml` import: `TOML.parse` of its text, or where the text is not TOML. */
+  const loadToml = async (
+    id: string,
+  ): Promise<
+    { code: string } | { error: { message: string; id: string; loc?: { file: string; line: number; column: number } } }
+  > => {
+    const text = await readFile(id, "utf8");
+    const module = tomlModule(text);
+    if (module.loader === "js") return { code: module.contents };
+    const at = await tomlError(id, text);
+    return {
+      error: {
+        message: `${normalizePath(relative(options.appRoot, id))}:${at?.line ?? 1}:${at?.column ?? 1}: ${at?.message ?? "invalid TOML"}`,
+        id,
+        ...(at && { loc: { file: id, line: at.line, column: at.column } }),
+      },
+    };
+  };
   const jobs = new Map<string, { file: string; kind: ScriptKind; job: Promise<{ code: string; inputs: string[] }> }>();
-  let scriptBuild: Pick<UserConfig, "define" | "resolve"> & { minify: BuildOptions["minify"] } = { minify: true };
+  let scriptBuild: Pick<UserConfig, "define"> & { minify: BuildOptions["minify"]; alias: Alias[] } = {
+    minify: true,
+    alias: [],
+  };
   // A worker or worklet scope evaluates one classic script, so each is built on its own and emitted as an asset.
   const bundleScript = async (file: string, kind: ScriptKind): Promise<{ code: string; inputs: string[] }> => {
     const name = normalizePath(relative(options.appRoot, file));
-    const { minify, define, ...shared } = scriptBuild;
+    const { minify, define, alias: aliases } = scriptBuild;
     const module = kind === "module-worker";
+    const worker = kind !== "worklet";
     let chunk: { code: string; modules: Record<string, unknown> };
     try {
       const result = await viteBuild({
-        ...shared,
+        // A worker resolves `skathi:` and `native:` itself: only some of them exist there.
+        resolve: { alias: worker ? aliases.filter((a) => !moduleAlias(a)) : aliases },
         define: kind === "worklet" ? (define ?? {}) : { ...define, "import.meta.url": "self.location.href" },
         configFile: false,
         root: options.appRoot,
         plugins: [
           ...(guard ? [signingSources(options.appRoot, guard)] : []),
-          scriptPlugin(module ? file : null, kind === "worker" ? file : null),
+          scriptPlugin(module ? file : null, kind === "worker" ? file : null, worker),
         ],
         logLevel: "silent",
         build: {
@@ -341,15 +368,24 @@ function nativeModules(
    * The plugin of a script's own build: its nested workers, a module worker's entry, which exports nothing,
    * and a classic worker's, whose top-level `this` is the worker's global.
    */
-  const scriptPlugin = (entry: string | null, classic: string | null): Plugin => ({
+  const scriptPlugin = (entry: string | null, classic: string | null, worker: boolean): Plugin => ({
     name: "skathi:scripts",
     enforce: "pre",
     async resolveId(id, importer) {
       if (entry && id === SCRIPT_ENTRY) return id;
+      if (worker && MODULE_SPEC.test(id)) {
+        const from = importer && sourceFile(importer);
+        return normalizePath(workerModuleFile(id, from ? normalizePath(relative(options.appRoot, from)) : ""));
+      }
       return (await resolveScript((path, from) => this.resolve(path, from, { skipSelf: true }), id, importer)) ?? null;
     },
-    load(id) {
+    async load(id) {
       if (entry && id === SCRIPT_ENTRY) return `import ${JSON.stringify(normalizePath(entry))};\n`;
+      if (worker && isToml(id)) {
+        const toml = await loadToml(id);
+        if ("error" in toml) this.error(toml.error);
+        else return toml.code;
+      }
       return stubs.get(id) ?? null;
     },
     transform(code, id) {
@@ -381,7 +417,7 @@ function nativeModules(
         scriptBuild = {
           minify: config.build.minify,
           define: config.define ?? {},
-          resolve: { alias: [...config.resolve.alias] },
+          alias: [...config.resolve.alias],
         };
         if (installedVue) {
           for (const plugin of config.plugins) if (plugin.name === "vite:vue") configureVue(plugin, options.appRoot);
@@ -433,16 +469,10 @@ function nativeModules(
           });
         return shaders.load(id);
       }
-      if (/\.toml$/i.test(id) && !id.startsWith("\0")) {
-        const text = await readFile(id, "utf8");
-        const module = tomlModule(text);
-        if (module.loader === "js") return module.contents;
-        const at = await tomlError(id, text);
-        this.error({
-          message: `${normalizePath(relative(options.appRoot, id))}:${at?.line ?? 1}:${at?.column ?? 1}: ${at?.message ?? "invalid TOML"}`,
-          id,
-          ...(at && { loc: { file: id, line: at.line, column: at.column } }),
-        });
+      if (isToml(id)) {
+        const toml = await loadToml(id);
+        if ("error" in toml) this.error(toml.error);
+        else return toml.code;
       }
       const entry = JSON.stringify(normalizePath(NATIVE_MODULES_ENTRY));
       if (id.startsWith(HOST_STD)) {

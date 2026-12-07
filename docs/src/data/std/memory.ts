@@ -2,7 +2,7 @@ import { OK, section } from "./shared";
 
 const SAME_EVERYWHERE = "The module is the same on every platform.";
 
-export const memory = section("skathi:memory", [
+export const memory = section("skathi:memory", { worker: true }, [
   {
     slug: "native-buffer",
     name: "NativeBuffer",

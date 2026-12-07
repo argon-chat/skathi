@@ -19,7 +19,7 @@ const WINDOWS =
 const RELOAD =
   "A reload of the page closes every device the page opened, and an `open()` that finishes after it closes its device and rejects with `AbortError`. A device whose object is collected with no call waiting and no listener is closed then; `await using` closes one at the end of its block.";
 
-export const hid = section("skathi:hid", [
+export const hid = section("skathi:hid", { worker: false }, [
   {
     slug: "hid-open",
     name: "hid.open()",

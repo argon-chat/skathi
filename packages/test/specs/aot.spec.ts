@@ -297,6 +297,45 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
   );
 
   test(
+    "a worker that imports std modules and a .toml file runs from its image",
+    async () => {
+      const { buildApp } = await import("../../cli/cli/build-app");
+      const built = await buildApp({
+        target: join(REPO, "packages", "test", "fixtures", "workers-std"),
+        out: join(WORK_DIR, "packaged", `aot-workers-std-${process.pid}`),
+        host: "host" in ready ? ready.host : undefined,
+        variant: "standard",
+        aot: true,
+        log: (l) => console.log(`[aot.spec] ${l}`),
+      });
+      const app = await launch({
+        app: "aot-workers-std",
+        exe: built.exe!,
+        packaged: built.config.name,
+        label: "aot-workers-std",
+        window: [360, 200],
+        env: { SK_AOT_CACHE_DIR: join(caches, "native") },
+      });
+      opened.push(app);
+      await expect(app.locator("#root")).toHaveText("workers-std");
+      let raw = "";
+      for (const until = Date.now() + 20_000; !raw && Date.now() < until; await Bun.sleep(50))
+        raw = String(
+          await app.eval(
+            `(() => { const f = globalThis.__SK_TEST_WORKERS_STD__; return f.report || f.error ? JSON.stringify(f) : ""; })()`,
+          ),
+        );
+      const fixture = JSON.parse(raw) as { error: string | null; report: Record<string, unknown> | null };
+      bunExpect(fixture.error).toBeNull();
+      bunExpect(fixture.report).toMatchObject({ binary: 0xcbf43926, text: [1], toml: 7, settings: "from a worker" });
+      bunExpect(lines(app, /\.js runs from its image in \S+\.worker\.image\.dll/)).toHaveLength(1);
+      bunExpect(lines(app, /runs from its source/)).toEqual([]);
+      await app.close();
+    },
+    BUILD_T,
+  );
+
+  test(
     "an app that imports nothing runs from its image and sees the host's functions",
     async () => {
       const root = join(WORK_DIR, `aot-bare-${process.pid}`);

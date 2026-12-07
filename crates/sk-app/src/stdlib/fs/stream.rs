@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use sk_desktop::fs::writable::Writable;
 use sk_runtime::host::{self, Settler};
+use sk_runtime::redjs::context::ContextId;
 use sk_runtime::redjs::ffi::{redjs_protect, redjs_unprotect};
 use sk_runtime::redjs::glue;
 use sk_runtime::redjs::webapi::util::*;
@@ -186,6 +187,7 @@ struct Queue {
 
 struct ReadShared {
     id: u64,
+    owner: ContextId,
     ahead: AtomicUsize,
     stop: AtomicBool,
     lane: Lane,
@@ -256,12 +258,11 @@ impl ReadShared {
             drop(q);
             if !moved {
                 let posted = shared.clone();
-                live::finish(Box::new(move || deliver(&posted)));
+                live::finish(shared.owner, Box::new(move || deliver(&posted)));
             }
             if more {
                 shared.step();
             }
-            Box::new(|| {})
         }));
     }
 
@@ -275,7 +276,6 @@ impl ReadShared {
         let shared = self.clone();
         self.lane.push(Box::new(move |_| {
             lock(&shared.source).close();
-            Box::new(|| {})
         }));
     }
 }
@@ -431,6 +431,7 @@ std_fn!(fn readable(g, args) {
         let source = Source::new(path, start, end, chunk as usize);
         let shared = Arc::new(ReadShared {
             id: source.id,
+            owner: live::owner(g),
             ahead: AtomicUsize::new(ahead(chunk as usize)),
             stop: AtomicBool::new(false),
             lane: Lane::default(),
@@ -762,7 +763,7 @@ unsafe fn write_behind(g: *mut c_void, shared: &Arc<WriteShared>, data: Payload)
             b.bytes > BEHIND
         };
         let s = shared.clone();
-        let gu = g as usize;
+        let (gu, owner) = (g as usize, live::owner(g));
         shared.lane.push(Box::new(move |runs| {
             let wrote = live::guarded("fs.writable", runs, || s.write(data));
             if let Err(f) = wrote {
@@ -770,7 +771,7 @@ unsafe fn write_behind(g: *mut c_void, shared: &Arc<WriteShared>, data: Payload)
                 b.failed = true;
                 b.failure.get_or_insert(f);
             }
-            Box::new(move || written(gu as *mut c_void, &s, n))
+            live::finish(owner, Box::new(move || written(gu as *mut c_void, &s, n)));
         }));
         if !waits {
             return host::resolved(g, UNDEF);
@@ -836,7 +837,6 @@ std_fn!(fn sink_write(g, args) {
                         None => b.failed = true,
                     }
                 }
-                Box::new(|| {})
             }));
             return Ok(on_lane(g, &shared, lent, move |s| {
                 if let Some(f) = lock(&s.backlog).refusal() {
@@ -1140,12 +1140,12 @@ unsafe fn fetch(g: *mut c_void, this: u64, it: &mut WalkState) {
         it.fetching = true;
         redjs_protect(g, this);
         let walk = it.walk.clone();
-        let (gu, obj) = (g as usize, this);
+        let (gu, obj, owner) = (g as usize, this, live::owner(g));
         live::submit(Box::new(move |runs| {
             let result = live::guarded("fs.walk", runs, || {
                 live::checked("fs.walk", |c| lock(&walk).batch(c))
             });
-            // On the JS thread; `obj` stayed protected while the batch was read.
+            // On the thread of `g`'s context; `obj` stayed protected while the batch was read.
             let done: Done = Box::new(move || {
                 let g = gu as *mut c_void;
                 if let Ok(it) = walk_state(g, obj) {
@@ -1169,7 +1169,7 @@ unsafe fn fetch(g: *mut c_void, this: u64, it: &mut WalkState) {
                 }
                 redjs_unprotect(g, obj);
             });
-            done
+            live::finish(owner, done);
         }));
     }
 }

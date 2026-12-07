@@ -17,7 +17,7 @@ import { process } from "./process";
 import { runtime } from "./runtime";
 import { serial } from "./serial";
 import { text } from "./text";
-import { categories, type Category, type StdEntry } from "./shared";
+import { categories, type Category, type Module, type StdEntry } from "./shared";
 import { time } from "./time";
 import { toml } from "./toml";
 import { units } from "./units";
@@ -97,3 +97,8 @@ export const entries: readonly StdEntry[] = [
   ...units,
   ...collections,
 ];
+
+/** Each module, by whether a worker can import it. */
+export const workerSupport: ReadonlyMap<Category, Module> = new Map(
+  entries.map((entry) => [entry.category, entry.worker]),
+);

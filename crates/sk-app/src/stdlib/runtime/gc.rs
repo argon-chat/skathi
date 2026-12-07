@@ -5,20 +5,25 @@
 
 use std::cell::Cell;
 use std::ffi::c_void;
+use std::sync::Mutex;
 
+use sk_runtime::redjs::context::ContextId;
 use sk_runtime::redjs::ffi::redjs_protect;
 use sk_runtime::redjs::glue;
 use sk_runtime::redjs::webapi::events;
 use sk_runtime::redjs::webapi::util::*;
-use sk_runtime::JsRuntime;
 
 use crate::gc::pressure::{self, Level};
 use crate::gc::{self as engine, Collection};
 use crate::stdlib::support::tasks;
 use crate::stdlib::support::{self, *};
+use crate::stdlib::Profile;
+
+/// The workers whose `gc` hears `pressure`; the window's is [`tasks::main`].
+static WORKERS: Mutex<Vec<ContextId>> = Mutex::new(Vec::new());
 
 thread_local! {
-    /// The `gc` object and the context it lives in.
+    /// The `gc` object and the context it lives in. A worker's thread runs only its own context.
     static GC: Cell<(usize, u64)> = const { Cell::new((0, 0)) };
     /// `Reflect.ownKeys` and `Reflect.deleteProperty`, taken before the page can replace them.
     static REFLECT: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
@@ -75,10 +80,11 @@ std_fn!(fn collect(g, args) {
     let taken = engine::collect(g, how);
     // JSC drops code only once JS has left the stack, after the collections above; this frees it.
     if how == Collection::ReleaseCode && !CODE_RELEASE_QUEUED.replace(true) {
-        tasks::finish(Box::new(|| {
+        let context = g as usize;
+        tasks::finish(tasks::owner(g), Box::new(move || {
             CODE_RELEASE_QUEUED.set(false);
-            // SAFETY: the pump runs on the JS thread.
-            JsRuntime::with(|rt| unsafe { engine::collect(rt.raw(), Collection::Release) });
+            // SAFETY: results run in their own context's pump, on its thread, while it is live.
+            unsafe { engine::collect(context as *mut c_void, Collection::Release) };
         }));
     }
     Ok(enc_f64(taken))
@@ -141,16 +147,27 @@ pub(super) unsafe fn memory_usage(g: *mut c_void) -> u64 {
 }
 
 fn on_pressure(level: Level) {
-    tasks::finish(Box::new(move || deliver(level)));
+    let workers = WORKERS.lock().unwrap().clone();
+    tasks::finish(tasks::main(), Box::new(move || deliver(level, true)));
+    for context in workers {
+        tasks::finish(context, Box::new(move || deliver(level, false)));
+    }
 }
 
-fn deliver(level: Level) {
+/// A worker's context ended: its `gc` hears nothing more. On the worker's thread.
+pub(crate) fn forget(context: ContextId) {
+    WORKERS.lock().unwrap().retain(|c| *c != context);
+    GC.set((0, 0));
+}
+
+/// `window`: the log line goes to the window thread's log, which a worker's thread does not reach.
+fn deliver(level: Level, window: bool) {
     let (g, gc) = GC.get();
     if gc == 0 {
         return;
     }
     let g = g as *mut c_void;
-    // SAFETY: in the pump, on the JS thread; `gc` is protected.
+    // SAFETY: in the pump of the context `gc` belongs to, on its thread; `gc` is protected.
     unsafe {
         if events::has_listener(g, gc, "pressure") {
             let event = events::new_trusted_event(g, "pressure");
@@ -159,10 +176,12 @@ fn deliver(level: Level) {
         }
         if level == Level::Critical && crate::reclaim::enabled() {
             let taken = engine::collect(g, Collection::Release);
-            sk_tree::log::record(
-                "memory",
-                format!("[memory] the system is low on memory — released the JS engine's garbage in {taken:.1} ms"),
-            );
+            if window {
+                sk_tree::log::record(
+                    "memory",
+                    format!("[memory] the system is low on memory — released the JS engine's garbage in {taken:.1} ms"),
+                );
+            }
         }
     }
 }
@@ -188,7 +207,7 @@ fn reset() {
     }
 }
 
-pub(super) unsafe fn install(g: *mut c_void, std: u64) {
+pub(super) unsafe fn install(g: *mut c_void, std: u64, profile: Profile) {
     unsafe {
         let global = glue::rjs_global(g);
         let event_target = get(g, get(g, global, "EventTarget"), "prototype");
@@ -216,8 +235,87 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64) {
         redjs_protect(g, gc);
         GC.set((g as usize, gc));
         define(g, std, "gc", gc, 0);
-        crate::js::on_reload(|_| reset());
-        crate::js::on_shutdown(|_| GC.set((0, 0)));
+        match profile {
+            Profile::Main => {
+                crate::js::on_reload(|_| reset());
+                crate::js::on_shutdown(|_| GC.set((0, 0)));
+            }
+            Profile::Worker => WORKERS.lock().unwrap().push(tasks::owner(g)),
+        }
         pressure::watch(on_pressure);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use sk_runtime::runtime::{PUMP_MICROTASKS, PUMP_TIMERS};
+    use sk_runtime::JsRuntime;
+
+    use super::*;
+
+    fn pump_until(rt: &JsRuntime, done: &str) -> bool {
+        let context = rt.ctx();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            rt.pump(PUMP_TIMERS | PUMP_MICROTASKS);
+            if context.eval(done).ok().and_then(|v| v.as_bool()) == Some(true) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        false
+    }
+
+    #[test]
+    fn a_worker_collects_and_measures_its_own_heap_and_hears_pressure() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|rt| {
+                crate::stdlib::install(rt);
+                let context = rt.ctx();
+                let body = "const gc = __sk_std.gc; \
+                    gc.onpressure = (e) => postMessage({ pressure: e.level }); \
+                    const before = gc.stats().collections.full.count; \
+                    gc.collect({ code: true }); \
+                    setTimeout(() => { const s = gc.stats(); \
+                      postMessage({ objects: s.objects, full: s.collections.full.count - before }); }, 20);";
+                context
+                    .eval(&format!(
+                        "globalThis.__held = Array.from({{ length: 300000 }}, (_, i) => ({{ i }})); \
+                         globalThis.__got = []; \
+                         globalThis.__w = new Worker('data:text/javascript,' + encodeURIComponent({body:?})); \
+                         __w.onmessage = (e) => __got.push(e.data); 0"
+                    ))
+                    .unwrap();
+                assert!(pump_until(rt, "__got.length === 1"), "the worker reported");
+                let number =
+                    |code: &str| context.eval(code).ok().and_then(|v| v.as_number()).unwrap();
+                let mine =
+                    number("__sk_std.gc.collect({ release: false }), __sk_std.gc.stats().objects");
+                let theirs = number("__got[0].objects");
+                assert!(mine >= 300000.0, "the window holds its objects: {mine}");
+                assert!(
+                    theirs < mine / 2.0,
+                    "the worker measured its own heap: {theirs} of {mine}"
+                );
+                assert!(
+                    number("__got[0].full") >= 1.0,
+                    "the worker's heap was collected"
+                );
+
+                on_pressure(Level::Moderate);
+                assert!(
+                    pump_until(rt, "__got.length === 2"),
+                    "the worker heard the pressure"
+                );
+                let level = context
+                    .eval("__got[1].pressure")
+                    .and_then(|v| context.read_string(v))
+                    .unwrap();
+                assert_eq!(level, "moderate");
+                context.eval("__w.terminate(); 0").unwrap();
+            })
+        });
     }
 }
