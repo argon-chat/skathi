@@ -1,0 +1,380 @@
+---
+title: Skathi 0.12
+metaTitle: "Skathi 0.12"
+description: Web Workers with a JavaScript VM each, files, sockets and compute shaders inside them, WebGPU shaders written in Slang and shipped precompiled, colours brighter than white, error reports through Sentry, and shaders that remember the last launch.
+date: 2026-12-07
+tags: [release, workers, webgpu, shaders, hdr, sentry, aot]
+release:
+  version: "0.12.0"
+  platforms: Windows, macOS and Linux
+  install:
+    - label: New app
+      command: bun create skathi my-app
+    - label: Existing app
+      command: bun add @skathi-native/runtime@^0.12.0 && bun add -d @skathi-native/cli@^0.12.0
+    - label: Rust program
+      command: cargo add skathi@0.12.0
+---
+
+import Aside from "../src/components/blog/Aside.astro";
+import Feature from "../src/components/blog/Feature.astro";
+import FeatureGrid from "../src/components/blog/FeatureGrid.astro";
+import Point from "../src/components/blog/Point.astro";
+import Points from "../src/components/blog/Points.astro";
+
+0.11 reached past the window, to the hardware on the desk. 0.12 reaches past the UI thread. Your JavaScript can now run on threads of its own, and the GPU got a proper shader language to go with it.
+
+Here is the menu:
+
+<FeatureGrid label="What is new in 0.12">
+  <Feature icon="cpu" title="Web Workers" href="#web-workers" tone="pink">
+    A thread and a JavaScript VM per worker, typed messages, and `terminate()` that really stops.
+  </Feature>
+  <Feature icon="package" title="Skathi inside a worker" href="#skathi-inside-a-worker" tone="blue">
+    Files, processes, sockets, C libraries and the GPU, off the UI thread.
+  </Feature>
+  <Feature icon="shapes" title="Shaders in Slang" href="#webgpu-shaders-in-slang" tone="lilac">
+    Import a `.slang` file, get typed bind groups, ship it precompiled.
+  </Feature>
+  <Feature icon="sparkle" title="Brighter than white" href="#brighter-than-white" tone="yellow">
+    CSS colours above SDR white on an HDR display, and a switch to ask for it.
+  </Feature>
+  <Feature icon="alert" title="Error reports" href="#errors-that-reach-you" tone="pink">
+    `@skathi-native/sentry`, with readable stacks even under AOT.
+  </Feature>
+  <Feature icon="gauge" title="Faster second launch" href="#shaders-that-remember" tone="blue">
+    Compiled effects and GPU pipelines are kept between launches.
+  </Feature>
+  <Feature icon="menu" title="Menus that read your aim" href="#menus-that-read-your-aim" tone="lilac">
+    Cut the corner towards a submenu and it stays open.
+  </Feature>
+  <Feature icon="terminal" title="A stricter sk check" href="#sk-check-got-pickier" tone="yellow">
+    More code an AOT image runs slowly, and more places types are taken on faith.
+  </Feature>
+</FeatureGrid>
+
+## Web Workers
+
+Your app's JavaScript, layout and paint take turns on one thread. Parse a 200 MB log there and the window stops answering. A `Worker` runs that script on a thread of its own:
+
+```ts
+// src/primes.worker.ts
+declare const self: DedicatedWorkerGlobalScope<number, number>;
+
+self.onmessage = (event) => {
+  self.postMessage(countPrimes(event.data));
+};
+```
+
+```ts
+const worker = new Worker<number, number>(new URL("./primes.worker.ts", import.meta.url), { type: "module" });
+worker.onmessage = (event) => console.log(`${event.data} primes`);
+worker.postMessage(50_000_000);
+```
+
+- **A thread and a VM each.** Every worker is an operating-system thread with its own JavaScript VM and its own heap. Nothing it does can hold a frame.
+- **Typed on both ends.** `Worker<Send, Receive>` on the page and `DedicatedWorkerGlobalScope<Receive, Send>` in the worker file: `event.data` and `postMessage` are checked on both sides. Ports and channels take message types the same way.
+- **Transfer, don't copy.** Messages are structured clones. An `ArrayBuffer`, a `MessagePort` and an `ImageBitmap` move across without a copy.
+- **`terminate()` means it.** It stops a worker in the middle of a loop that never yields. A reload or a quit ends every worker.
+- **The build does the bundling.** `new Worker(new URL(…))` and Vite's `?worker` import both work, in `sk dev`, `sk build` and the Vite plugin. TypeScript included.
+- **The web a worker expects.** `fetch`, `WebSocket`, `indexedDB`, streams, `crypto`, `createImageBitmap`, `MessageChannel`, `BroadcastChannel`, and a worker can start workers of its own.
+
+With [`--aot`](/guides/aot/) on Windows, each worker is compiled into an image of its own and runs from it, as the app does. Audio worklets got the same treatment.
+
+The [Workers guide](/guides/workers/) has the whole story, including what a worker costs.
+
+## Skathi inside a worker
+
+A worker that can only do math is half a worker. So the `skathi:` modules came along:
+
+```ts
+// src/log.worker.ts
+import { fs } from "skathi:fs";
+
+declare const self: DedicatedWorkerGlobalScope<string, { lines: number; errors: string[] }>;
+
+self.onmessage = async (event) => {
+  const text = await fs.readText(event.data);
+  const lines = text.split("\n");
+  self.postMessage({ lines: lines.length, errors: lines.filter((line) => line.includes("ERROR")) });
+};
+```
+
+The page sends a path and gets the answer; the log never touches the UI thread.
+
+Seventeen modules work in a worker: `fs`, `process`, `network`, `ffi`, `image`, `gpu`, `text`, `runtime`, `memory`, `binary`, `collections`, `encoding`, `numeric`, `os`, `time`, `toml` and `units`.
+
+- **Results come back to whoever asked.** A promise settles in the worker that made the call. A file watch, a child's output, a socket's chunks: each goes to the worker that opened it.
+- **Blocking is fine here.** A blocking `skathi:ffi` call holds only its worker. That 300 ms call into a C library no longer needs a `nonblocking` flag and a promise.
+- **A heap of its own.** `gc.collect()` and `gc.stats()` in a worker are about that worker's heap.
+- **Cleaned up after.** When a worker ends, its open files close, the programs it started with `exec` end, and its GPU device is released.
+- **Same permissions.** A worker reaches the files, programs, libraries and hosts sk.config.json allows the page, and no more.
+
+What needs a window stays on the page: `skathi:app`, `gamepad`, `diagnostics` and the device modules. Import one in a worker file and the build tells you which file did it.
+
+### Compute shaders off the UI thread
+
+`navigator.gpu` is in workers too. A worker asks for a device and gets one of its own, with its own queue, so a heavy compute pass does not wait on the page's frames, and the page's frames do not wait on it.
+
+```ts
+// src/series.worker.ts
+import { loadShader, readBuffer } from "skathi:gpu";
+import series from "./shaders/series.slang";
+
+declare const self: DedicatedWorkerGlobalScope<number, ArrayBuffer>;
+
+const adapter = await navigator.gpu.requestAdapter();
+const device = await adapter!.requestDevice();
+const shader = loadShader(device, series);
+const pipeline = device.createComputePipeline({
+  layout: shader.pipelineLayout,
+  compute: { module: shader.module, entryPoint: "fillSeries" },
+});
+
+self.onmessage = async (event) => {
+  // encode a pass, dispatch, then:
+  const bytes = await readBuffer(device, values);
+  self.postMessage(bytes, [bytes]);
+};
+```
+
+The numbers travel back in a transferred `ArrayBuffer`, pixels in an `ImageBitmap`. There is no canvas in a worker, so it renders to textures. [WebGPU in a worker](/guides/workers/#webgpu-in-a-worker)
+
+## WebGPU shaders in Slang
+
+Until now a `window.gpu` shader was a WGSL string and a lot of typing: binding numbers, buffer offsets, layouts kept in sync by hand. Now it is a `.slang` file you import.
+
+```slang
+import sk.gpu;
+
+[SkVertex]
+struct Vertex { float2 position; [SkNormalized] float4 color; }
+
+struct Frame { float4x4 viewProjection; float4 tint; Texture2D albedo; SamplerState linear; }
+ParameterBlock<Frame> frame;
+
+[SkShader("vertex")]
+float4 vertexMain(Vertex v) : SV_Position { return mul(frame.viewProjection, float4(v.position, 0, 1)); }
+```
+
+```ts
+import { loadShader } from "skathi:gpu";
+import scene from "./shaders/scene.slang";
+
+const shader = loadShader(device, scene);
+const group = shader.bindGroup("frame", { frame: uniforms, albedo: view, linear: sampler });
+const pipeline = device.createRenderPipeline({
+  layout: shader.pipelineLayout,
+  vertex: { module: shader.module, entryPoint: "vertexMain", buffers: [scene.structs.Vertex.vertexLayout()] },
+  fragment: { module: shader.module, entryPoint: "fragmentMain", targets: [{ format }] },
+});
+```
+
+- **Bind groups by name.** A `ParameterBlock` is a bind group. You fill it by field name; nobody counts binding numbers.
+- **Typed from the shader.** A `.slang.d.ts` beside each file types its entry points, structs, vertex layouts and bind group fields. Rename a field in Slang and TypeScript points at every place that used it.
+- **Structs that write themselves.** `scene.structs.Frame.writer()` packs a uniform buffer with the right offsets and padding.
+- **Errors where you wrote them.** `sk check` and `sk dev` report a shader mistake at its line in the `.slang` file.
+- **The effect library is there.** `sk.math`, `sk.color`, `sk.noise`, `sk.sdf`, `sk.tone` and friends, the same modules CSS effects use.
+
+### A pass in one struct
+
+Most shaders are one of two things: a fullscreen pass or a compute kernel. The new `sk.gpu` library has an interface for each, so the boilerplate goes away:
+
+```slang
+import sk.gpu;
+import sk.gpu.sample;
+
+struct Grade : IFullscreenPass {
+    Texture2D<float4> source;
+    SamplerState linear;
+    [SkColor] [SkDefault("#ff8000")] float4 tint;
+    [SkRange(0, 2)] [SkDefault("1")] float gain;
+
+    float4 shade(PassInput input) {
+        return gaussian<Gaussian5>(TextureSource(source, linear), input.px) * tint * gain;
+    }
+}
+```
+
+```ts
+const shader = loadShader(device, grade);
+const params = grade.structs.Grade.writer(); // starts at tint #ff8000, gain 1
+const pipeline = device.createRenderPipeline({
+  layout: shader.pipelineLayout,
+  vertex: shader.vertex,
+  fragment: { ...shader.fragment, targets: [{ format }] },
+});
+```
+
+A compute kernel is an `IComputeKernel` struct with a `run()`, and `shader.dispatchSize(width, height)` works out the workgroup counts.
+
+### Shipped precompiled
+
+`sk build` compiles each shader for the platform's own backend and packs the result: DXIL for Windows, metallib for macOS, SPIR-V for Linux. The app then builds its pipelines without a shader compiler in the way.
+
+On our Windows test machine (RTX 5070), the `draw` template's 19 pipelines:
+
+|                  | From WGSL | From DXIL blobs |
+| ---------------- | --------- | --------------- |
+| All 19 pipelines | 117 ms    | 6.8 ms          |
+| The first one    | 10.2 ms   | 0.69 ms         |
+
+On a Mac mini, pipelines no cache had seen took 184 ms from WGSL and 91 ms from metallib.
+
+Your code does not change, and nothing can go wrong because of a blob: a pipeline that does not fit one is built from the WGSL, which is always packed too.
+
+Start with the [GPU shaders guide](/guides/gpu-shaders/).
+
+## Brighter than white
+
+On an HDR display, white is not the ceiling. CSS can now say so:
+
+```css
+.spark {
+  background: color(srgb-linear 4 4 4); /* four times SDR white */
+}
+
+.sidebar {
+  dynamic-range-limit: standard; /* nothing in here outshines white */
+}
+```
+
+- **`color(srgb …)` and `color(srgb-linear …)`** keep channels above 1, up to 16 times SDR white. In `srgb-linear` the number reads as multiples of white.
+- **`dynamic-range-limit`** bounds an element and everything in it: `standard` clips at white, `constrained` allows a little, `no-limit` allows what the display has.
+- **Transitions rise smoothly** to a bright colour, and gradients run through it without a step.
+- **Never past the display.** Whatever you ask for, the output stays under the display's current peak.
+- **`sk check` knows.** [SK4009](/sk-check/sk4009/) points at a bright colour written in a form that will clip.
+
+A page colour alone does not switch a window to HDR. Ask for it:
+
+```ts
+import { appWindow } from "skathi:app";
+
+appWindow.hdrOutput = true;
+```
+
+Or `"window": { "hdrOutput": true }` in sk.config.json, and the window starts in HDR. On an SDR display nothing changes, and the window switches when the user turns HDR on. [`appWindow.hdrOutput`](/window-api/hdr-output/)
+
+## Errors that reach you
+
+An app on a thousand desks throws errors you never see. `@skathi-native/sentry` sends them to your Sentry project:
+
+```ts
+import * as Sentry from "@skathi-native/sentry";
+
+Sentry.init({ dsn: "https://<key>@o0.ingest.sentry.io/<project>" });
+```
+
+- **Everything uncaught.** Errors from timers, listeners and animation frames, unhandled rejections, and errors Vue and Svelte components throw.
+- **Readable stacks.** `sk publish` writes a source map and symbols, and `skathi-sentry upload` sends them. Frames point at `App.vue`, not at a minified bundle, under AOT too.
+- **Breadcrumbs.** Console lines, HTTP requests without their query or credentials, and window changes lead up to each error. The user's home folder is written as `~`.
+- **Offline is fine.** Reports wait in an outbox on disk and go out on the next launch.
+- **Consent is built in.** Pass the user's answer to `setConsent()` and the host remembers it across launches. On a no, it drops what was waiting and takes nothing more.
+- **Small.** It is built on `@sentry/core` alone, with no browser SDK inside.
+
+Underneath is a new neutral module, [`skathi:diagnostics`](/std/#skathidiagnostics), so another service can sit on the same outbox. The [Sentry guide](/guides/sentry/) sets it all up.
+
+## Shaders that remember
+
+Compiling shaders is the slow part of a first launch. From 0.12 it is only the first launch.
+
+- **Effects on Windows.** A compiled app effect is kept on disk. In a video player whose control bar is one big backdrop effect, the compile took 1441 ms on the first launch and a 0.3 ms read on the second; the bar appeared half a second sooner. `"effects": { "cache": false }` turns it off.
+- **Pipelines on Vulkan.** `window.gpu` keeps a pipeline cache between launches. With no driver cache to lean on, 19 pipelines went from 154 ms to 11 ms.
+
+Both caches live in the app's data folder, check what they read, and throw away anything from another driver version without a word.
+
+## Menus that read your aim
+
+Open a submenu, then move the mouse diagonally towards it. The pointer crosses the rows in between, and a naive menu closes the submenu you were heading for.
+
+`aim` on [`SkContextMenu`](/elements/sk-context-menu/) decides who wins:
+
+- **`"wedge"`**, the default: rows inside the triangle between the pointer and the submenu wait.
+- **`"motion"`**: the menu watches where the pointer is going, not where it is.
+- **`"none"`**: every row you cross takes over at once.
+
+`debugAim` draws what the menu is thinking. Sibling submenus now also swap in a single frame on Windows and macOS, with no flash of the old one at the new size.
+
+## sk check got pickier
+
+`sk check` learned more shapes that run slower in an AOT image than under the JIT, each one measured before it got a code:
+
+- **[SK2007](/sk-check/sk2007/)**: `forEach`, `map`, `filter` and friends with a callback, called from a loop. A plain `for` was about 50 times faster in an image.
+- **[SK2008](/sk-check/sk2008/)**: a `try` inside a tight loop.
+- **[SK2009](/sk-check/sk2009/)**: WebAssembly compiled at run time.
+- **[SK2010](/sk-check/sk2010/)**: `location.reload()`, after which the app runs interpreted.
+- **[SK2011](/sk-check/sk2011/)**: a worker or worklet whose URL the build cannot see, which then runs in the interpreter.
+
+And more places where code asks the type checker to take its word:
+
+- **SK3005**: `x as unknown as T`.
+- **SK3006**: an assertion from `any` or `unknown`, or one that narrows.
+- **SK3007**: a non-null `!`.
+- **SK3008**: a tsconfig with `noImplicitAny` or `strictNullChecks` off.
+
+These are warnings. Your build does not stop; you just get a longer list the first time.
+
+## Small things that add up
+
+- **Signatures stay.** `sk sign`, `sk build` and `sk publish` keep a signature a file already has and add yours beside it. A vendor's signed DLL in your app stays the vendor's.
+- **Natural scrolling, detected.** `WheelEvent.webkitDirectionInvertedFromDevice` on macOS tells you which way the user's wheel is set.
+- **Cheaper resizes.** Dragging a window edge no longer re-runs the cascade when the new size leaves every style as it was, and container rules nothing uses no longer switch that shortcut off.
+- **`captureFeedback`** is exported from `@skathi-native/sentry`, for a "tell us what happened" box.
+- **WebGPU on wgpu 31,** with the `texture-component-swizzle` feature.
+- **A newer JavaScriptCore** under the JIT and in AOT images.
+
+## For embedders
+
+<Points label="Changes for embedders">
+<Point icon="monitor" title="HDR on request" tag="Window" tone="blue">
+
+`Handle::request_hdr_output(on)` and `request_hdr_output_for(id, on)` ask a window, or a pop-out, to draw HDR, from any thread. No half-float surface is needed to hold the window there any more.
+
+</Point>
+<Point icon="package" title="Worker images to ship" tag="AOT" tone="lilac">
+
+An AOT build now has one image file per worker and worklet beside `app.image.dll`. A missing one does not stop the app: that worker runs from its source, and the host log says why.
+
+</Point>
+<Point icon="shapes" title="Blobs want a device feature" tag="GPU" tone="pink">
+
+If you hand Skathi your own wgpu device, give it `PASSTHROUGH_SHADERS` and precompiled shaders run on it. Without the feature everything works from WGSL.
+
+</Point>
+<Point icon="alert" title="Diagnostics" tag="Reports" tone="yellow">
+
+`skathi:diagnostics` starts only for an app that imports it. An app that never reports pays nothing for it.
+
+</Point>
+</Points>
+
+## Fixes worth knowing
+
+- **Container units through `var()`.** An element whose `cqw` came from a custom property and fell back to the viewport could keep its old width after a resize. It follows the window again.
+- **A bundle's own `var`** no longer redeclares a host global under AOT.
+- **Context menus on macOS** now and then opened as an empty panel. One more frame after the reveal puts the menu there.
+- **A submenu sits against its parent's outer edge,** and a row outside the parent panel keeps its own edges.
+- **A pop-out that stopped drawing** reports its HDR switch at the switch, not at its next frame.
+- **Closed pop-outs on macOS** stop receiving frames.
+
+<Aside kind="warning" title="What 0.12 does not do yet">
+
+- **Shared memory between threads.** No `SharedArrayBuffer`, no `Atomics.wait`, no `SharedWorker`. Workers talk in messages and transfers.
+- **`OffscreenCanvas`.** A worker's WebGPU renders to textures; presenting stays on the page.
+- **Serial, HID and USB in a worker.** Those modules are on the page for now.
+- **Worker images on macOS.** In an AOT build on macOS, workers run in the interpreter.
+- **HDR from the page alone.** A bright colour does not switch the window; `hdrOutput` does. Images and inline SVG shapes still clip at SDR white.
+- **Metal blobs for storage buffers.** A shader that uses one runs from WGSL on macOS.
+
+</Aside>
+
+## Upgrading
+
+Run the commands at the top of this post and `bunx sk check`. The prebuilt hosts and the full changelog are in the [GitHub release](https://github.com/argon-chat/skathi/releases/tag/v0.12.0).
+
+Nothing should stop an app from building. A few things can look different:
+
+- **`sk check` reports more.** The new SK2 and SK3 codes are warnings on code that built before and builds now.
+- **AOT builds have more files.** If you copy `app.image.dll` by hand into an installer, copy the `*.image.dll` files beside it too.
+- **Signed files keep old signatures.** Running `sk sign` twice on one file leaves two signatures.
+- **`.slang` files are sorted by what is in them.** An `[SkEffect]` struct makes a CSS effect, `[SkShader]` functions make a `window.gpu` shader, and a file with both is an error.
