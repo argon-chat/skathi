@@ -170,7 +170,7 @@ pub(super) fn show(mut host: Host, content: Content, cx: &mut App) {
             if let Some(latest) = current() {
                 plat::reveal(&native, &latest);
                 plat::begin_menu_hover(handle.window_id().as_u64(), &latest);
-                // In the same turn as the reveal when `prepare`'s paint presented the new menu.
+                // `prepare` cloaked it; it stays cloaked until a frame of the new menu is composed.
                 _cx.update(|cx| {
                     let _ = handle.update(cx, |_, window, cx| {
                         plat::reveal_after_present(window, cx, generation, since);

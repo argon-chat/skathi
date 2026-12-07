@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use gpui::{px, App, Bounds, Pixels, Window};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_COLOR_NONE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    DWMWCP_ROUNDSMALL,
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -107,6 +108,9 @@ pub(super) fn attach(
     if !menu {
         set_window_corner(popup, crate::context_menu::WindowCorner::None);
     }
+    if menu {
+        cloak(hwnd, true);
+    }
     position(hwnd, place.spot, place.inset, Some(owner));
     if menu {
         begin_menu_hover(crate::windows::key(popup), place);
@@ -142,6 +146,7 @@ pub(super) fn hide(native: &Native) {
 
 pub(super) fn prepare(native: &Native, place: &Place) {
     use windows::Win32::UI::WindowsAndMessaging::WM_PAINT;
+    cloak(native.0, true);
     position(native.0, place.spot, place.inset, None);
     unsafe {
         SendMessageW(native.0, WM_PAINT, None, None);
@@ -157,10 +162,15 @@ pub(super) fn reveal(native: &Native, place: &Place) {
     );
 }
 
-/// Marks the menu `generation` of `window` revealed, and hides the submenus it replaces, once the
-/// window has presented a frame of it at its place's size since `since` frames: now if it has
-/// (`prepare` paints synchronously, so the hide joins its reveal), else at a later frame.
-pub(super) fn reveal_after_present(window: &mut Window, cx: &mut App, generation: u64, since: u64) {
+/// Uncloaks the menu `generation` of `window`, marks it revealed and hides the submenus it
+/// replaces (in one turn, so they change on one refresh) once the window has presented a frame of
+/// it at its place's size since `since` frames, and DWM has composed that frame.
+pub(super) fn reveal_after_present(
+    window: &mut Window,
+    _cx: &mut App,
+    generation: u64,
+    since: u64,
+) {
     let handle = Window::window_handle(window);
     let current = super::HOSTS.with_borrow(|hosts| {
         let host = hosts
@@ -189,15 +199,47 @@ pub(super) fn reveal_after_present(window: &mut Window, cx: &mut App, generation
         });
         return;
     }
-    super::HOSTS.with_borrow_mut(|hosts| {
-        if let Some(host) = hosts
-            .iter_mut()
-            .find(|h| h.handle == handle && h.generation == generation)
-        {
-            host.revealed = true;
+    // A presented frame is not composed yet: uncloaked in this turn, DWM can show the window's
+    // bare system backdrop for a refresh or more before the menu. A reused window was shown in
+    // this turn (`warm::show`), and uncloaked a frame later its first composition can have the
+    // backdrop unblurred, so it waits one more.
+    let frames = if generation == 0 { 1 } else { 2 };
+    uncloak_after(window, frames, generation, owner);
+}
+
+fn uncloak_after(window: &mut Window, frames: u32, generation: u64, owner: crate::windows::WinKey) {
+    let handle = Window::window_handle(window);
+    window.on_next_frame(move |window, cx| {
+        if frames > 1 {
+            return uncloak_after(window, frames - 1, generation, owner);
         }
+        let shown = super::HOSTS.with_borrow_mut(|hosts| {
+            let host = hosts
+                .iter_mut()
+                .find(|h| h.handle == handle && h.generation == generation)?;
+            host.revealed = true;
+            Some(host.native.0)
+        });
+        // Closed or reused since: its next menu's reveal uncloaks it.
+        let Some(hwnd) = shown else { return };
+        cloak(hwnd, false);
+        super::warm::left(&[owner], cx);
     });
-    super::warm::left(&[owner], cx);
+}
+
+/// Keeps a menu window out of the composition (`on`) while it is shown, so DWM shows none of it,
+/// its system backdrop included, before it has drawn.
+fn cloak(hwnd: HWND, on: bool) {
+    let value = windows::core::BOOL::from(on);
+    // SAFETY: hwnd is a live window of this thread and value has the attribute's type.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            (&raw const value).cast(),
+            std::mem::size_of_val(&value) as u32,
+        );
+    }
 }
 
 /// What a popup window has drawn so far.
