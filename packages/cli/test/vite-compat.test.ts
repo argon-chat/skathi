@@ -174,11 +174,12 @@ describe("workers and svg", () => {
         `  { name: kind === "module" ? "a" : "b", "type": \`module\` } as WorkerOptions,`,
         `);`,
         `const h = new Worker(new URL("./h.ts", import.meta.url), { name: 'type: "module"' });`,
+        `const i = new Worker<Map<string, Ask>, Reply>(new URL("./i.ts", import.meta.url), { type: "module" });`,
       ].join("\n"),
       "src/a.ts",
       url,
     )!;
-    expect(r.count).toBe(7);
+    expect(r.count).toBe(8);
     expect(seen).toEqual([
       { spec: "./a.ts", module: false },
       { spec: "./b.ts", module: true },
@@ -187,7 +188,9 @@ describe("workers and svg", () => {
       { spec: "./f.ts", module: true },
       { spec: "./g.ts", module: true },
       { spec: "./h.ts", module: false },
+      { spec: "./i.ts", module: true },
     ]);
+    expect(r.code).toContain(`new Worker<Map<string, Ask>, Reply>("/./i.ts", { type: "module" })`);
     expect(r.code).toContain(`new Worker("/./b.ts", { type: "module", name: "b" })`);
     expect(r.code).toContain(`new Worker("/e.js")`);
     expect(rewriteWorkerUrls(`new Worker(new URL("./a.ts", import.meta.url))`, "src/a.ts", () => null)).toBeNull();

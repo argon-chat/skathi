@@ -586,10 +586,10 @@ export function stubSharedWorkerUrls(
   file: string,
   keepUrl = true,
 ): { code: string; count: number } | null {
-  if (!/\bnew\s+SharedWorker\s*\(\s*new\s+URL\s*\(/.test(src)) return null;
+  if (!/\bnew\s+SharedWorker\s*(?:<[^()]*?>\s*)?\(\s*new\s+URL\s*\(/.test(src)) return null;
   let count = 0;
   const code = src.replace(
-    /\bnew\s+SharedWorker\s*\(\s*(new\s+URL\s*\(\s*(['"`])([^'"`]+)\2\s*,\s*import\.meta\.url\s*\))/g,
+    /\bnew\s+SharedWorker\s*(?:<[^()]*?>\s*)?\(\s*(new\s+URL\s*\(\s*(['"`])([^'"`]+)\2\s*,\s*import\.meta\.url\s*\))/g,
     (_m, urlExpr: string, _q: string, spec: string) => {
       count++;
       const what = `new SharedWorker(new URL(${J(spec)}, import.meta.url)) in ${file}`;
@@ -662,7 +662,7 @@ export function workerDefines(define: Record<string, string> | undefined): Recor
 }
 
 const WORKER_URL =
-  /\bnew\s+Worker\s*\(\s*(new\s+URL\s*\(\s*(['"`])([^'"`$\n]+\.[cm]?[jt]sx?)\2\s*,\s*import\.meta\.url\s*\)(?:\s*\.\s*(?:href|toString\s*\(\s*\)))?)/g;
+  /\bnew\s+Worker\s*(?:<[^()]*?>\s*)?\(\s*(new\s+URL\s*\(\s*(['"`])([^'"`$\n]+\.[cm]?[jt]sx?)\2\s*,\s*import\.meta\.url\s*\)(?:\s*\.\s*(?:href|toString\s*\(\s*\)))?)/g;
 
 /** Whether the arguments of `new Worker(…)` after its URL ask for a module worker. */
 function workerOptionsModule(text: string, where: string): boolean {
@@ -719,7 +719,7 @@ export function rewriteWorkerUrls(
   file: string,
   expr: (spec: string, module: () => boolean) => string | null,
 ): { code: string; count: number } | null {
-  if (!/\bnew\s+Worker\s*\(\s*new\s+URL\s*\(/.test(code)) return null;
+  if (!/\bnew\s+Worker\s*(?:<[^()]*?>\s*)?\(\s*new\s+URL\s*\(/.test(code)) return null;
   let out = "";
   let last = 0;
   let count = 0;
