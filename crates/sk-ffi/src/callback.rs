@@ -62,7 +62,8 @@ impl Callback {
         (thunks::sk_ffi_thunks as *const () as usize + self.index * thunks::ENTRY) as *const ()
     }
 
-    /// A call that arrives after this returns 0 and runs nothing; one already running finishes.
+    /// A call that arrives after this returns 0 and runs nothing, until the thunk is taken again;
+    /// one already running finishes.
     pub fn release(self) {
         with_pool(|pool| {
             pool.entries[self.index] = None;
