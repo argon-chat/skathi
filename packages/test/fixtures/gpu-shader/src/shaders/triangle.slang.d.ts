@@ -9,13 +9,17 @@ declare const shader: ShaderDescriptor<
     readonly "fragmentColor": { readonly stage: "fragment" };
   },
   {
-    readonly "Frame": Struct<{ "transform": WgslType; "tint": WgslType }>;
-    readonly "Instance": Struct<{ "offset": WgslType; "shade": WgslType }>;
-    readonly "Vertex": Struct<{ "position": WgslType; "color": WgslType }>;
+    readonly "Frame": Struct<{ "transform": WgslType; "tint": WgslType }, "Frame">;
+    readonly "Instance": Struct<{ "offset": WgslType; "shade": WgslType }, "Instance">;
+    readonly "Vertex": Struct<{ "position": WgslType; "color": WgslType }, "Vertex">;
   },
   {
     readonly "frame": "frame";
     readonly "surface": "pattern" | "nearest";
+  },
+  null,
+  {
+    readonly "frame": { readonly "frame": "Frame" };
   }
 >;
 export default shader;

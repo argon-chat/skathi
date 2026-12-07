@@ -674,3 +674,93 @@ public struct Color
         return r;
     }
 };
+
+// ===========================================================================
+//  Spectra, temperature and grading
+// ===========================================================================
+
+/// The sRGB-encoded colour of light of one wavelength in nanometres (Dan Bruton's piecewise
+/// fit): violet at 380, blue at 440, cyan at 490, green at 510, yellow at 580, red from 645,
+/// fading towards both ends of 380..780 and black outside it.
+public float3 wavelengthToSrgb(float nm)
+{
+    float3 c;
+    if (nm < 440.0)
+        c = float3((440.0 - nm) / 60.0, 0.0, 1.0);
+    else if (nm < 490.0)
+        c = float3(0.0, (nm - 440.0) / 50.0, 1.0);
+    else if (nm < 510.0)
+        c = float3(0.0, 1.0, (510.0 - nm) / 20.0);
+    else if (nm < 580.0)
+        c = float3((nm - 510.0) / 70.0, 1.0, 0.0);
+    else if (nm < 645.0)
+        c = float3(1.0, (645.0 - nm) / 65.0, 0.0);
+    else
+        c = float3(1.0, 0.0, 0.0);
+    float fade = nm < 380.0 || nm > 780.0 ? 0.0
+        : nm < 420.0 ? 0.3 + 0.7 * (nm - 380.0) / 40.0
+        : nm > 700.0 ? 0.3 + 0.7 * (780.0 - nm) / 80.0
+        : 1.0;
+    return pow(c * fade, float3(0.8));
+}
+
+/// A rainbow for spectral effects, `t` 0..1 (clamped) from violet through blue, green and yellow
+/// to red, crossfading linearly between neighbours, so the mixes dim (0, 0.5, 0.5 at 0.375): weights
+/// for samples spread across a spectrum, as in a dispersion of several taps. sRGB-encoded.
+public float3 spectrum(float t)
+{
+    float s = saturate(t);
+    if (s < 0.25)
+        return float3(0.5 - s * 2.0, 0.0, 1.0);
+    if (s < 0.5)
+        return float3(0.0, (s - 0.25) * 4.0, 1.0 - (s - 0.25) * 4.0);
+    if (s < 0.75)
+        return float3((s - 0.5) * 4.0, 1.0, 0.0);
+    return float3(1.0, 1.0 - (s - 0.75) * 4.0, 0.0);
+}
+
+/// The sRGB-encoded colour of a black body at `kelvin` (Tanner Helland's fit, 1000..40000 K,
+/// clamped): candle light near 1900, white near 6600, blue sky above 10000. Each channel 0..1.
+public float3 kelvinToSrgb(float kelvin)
+{
+    float t = clamp(kelvin, 1000.0, 40000.0) / 100.0;
+    float r = t <= 66.0 ? 255.0 : 329.698727446 * pow(t - 60.0, -0.1332047592);
+    float g = t <= 66.0 ? 99.4708025861 * log(t) - 161.1195681661 : 288.1221695283 * pow(t - 60.0, -0.0755148492);
+    float b = t >= 66.0 ? 255.0 : (t <= 19.0 ? 0.0 : 138.5177312231 * log(t - 10.0) - 305.0447927307);
+    return saturate(float3(r, g, b) / 255.0);
+}
+
+/// A white-balance grade on linear light: `temperature` -1..1 multiplies towards cool blue or warm
+/// orange (1.2, 1, 0.8 at +1), `tint` -1..1 multiplies towards magenta or green (0.95, 1.1, 0.95
+/// at +1), so black stays black. Negative results become 0; nothing is clamped above.
+public float3 whiteBalance(float3 rgb, float temperature, float tint)
+{
+    float3 shift = temperature > 0.0 ? lerp(float3(1.0, 1.0, 1.0), float3(1.2, 1.0, 0.8), temperature)
+        : lerp(float3(1.0, 1.0, 1.0), float3(0.8, 0.9, 1.2), -temperature);
+    float3 gain = float3(1.0 - 0.05 * tint, 1.0 + 0.1 * tint, 1.0 - 0.05 * tint);
+    return max(rgb * shift * gain, float3(0.0, 0.0, 0.0));
+}
+
+/// Saturation scaled about BT.709 luminance: 0 is the grey of the same luminance, 1 the colour
+/// itself, above 1 more saturated. Linear light in and out; luminance is kept.
+public float3 scaleSaturation(float3 rgb, float amount)
+{
+    float y = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    return lerp(float3(y, y, y), rgb, amount);
+}
+
+/// A cool-to-hot ramp for heat maps of a load 0..1 (clamped): blue, green at 1/3, yellow at 2/3,
+/// red at 1. sRGB-encoded.
+public float3 heatRamp(float load)
+{
+    float t = saturate(load);
+    const float3 blue = float3(0.15, 0.35, 1.0);
+    const float3 green = float3(0.1, 0.9, 0.35);
+    const float3 yellow = float3(1.0, 0.85, 0.1);
+    const float3 red = float3(1.0, 0.15, 0.1);
+    if (t < 0.33)
+        return lerp(blue, green, t / 0.33);
+    if (t < 0.66)
+        return lerp(green, yellow, (t - 0.33) / 0.33);
+    return lerp(yellow, red, (t - 0.66) / 0.34);
+}

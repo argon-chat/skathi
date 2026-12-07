@@ -1,14 +1,14 @@
-// window.gpu shaders: a `.slang` file with `[SkShader]` functions, imported from JS. redslangc compiles it to
-// WGSL; the reflection of the WGSL target gives names and attributes, and the emitted WGSL gives the binding
-// types and, by WGSL's layout rules, every offset. The result is a shader set (the WGSL, a reflection file and
-// the backend blobs redslangc translates the WGSL into, all keyed by the import), the module the import
-// evaluates to and its `.d.ts`.
+// window.gpu shaders: a `.slang` file with `[SkShader]` functions or a pass struct, imported from JS. redslangc
+// compiles it to WGSL; the reflection of the WGSL target gives names and attributes, and the emitted WGSL gives
+// the binding types and, by WGSL's layout rules, every offset. The result is a shader set (the WGSL, a
+// reflection file and the backend blobs redslangc translates the WGSL into, all keyed by the import), the module
+// the import evaluates to and its `.d.ts`.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import { codeOf, EffectsError, formatProblems, STD_MODULES, type Problem } from "./compile";
+import { codeOf, EffectsError, formatProblems, parseDefault, STD_MODULES, type Problem } from "./compile";
 import { resolveCompiler, ShaderCompilerError } from "./redslangc";
 import {
   callsOf,
@@ -75,6 +75,12 @@ export function shaderBackends(defaults: readonly Backend[], env = process.env.S
 
 export const GPU_PRELUDE = join(import.meta.dir, "sk.gpu.slang");
 
+/** The modules only window.gpu shaders import: `sk/gpu/pack.slang` is `import sk.gpu.pack;`. */
+export const GPU_MODULES: Array<[name: string, file: string]> = readdirSync(join(import.meta.dir, "sk", "gpu"))
+  .filter((f) => f.endsWith(".slang"))
+  .sort()
+  .map((f) => [`sk.gpu.${f.slice(0, -".slang".length)}`, join(import.meta.dir, "sk", "gpu", f)]);
+
 export type SlangKind = "effect" | "shader" | "module";
 export type Stage = "vertex" | "fragment" | "compute";
 
@@ -121,22 +127,78 @@ const EFFECT = /\[\s*SkEffect\s*\(/;
 const SHADER = /\[\s*SkShader\s*\(/;
 const PRELUDE_IMPORT = /\bimport\s+(sk|sk\.sample)\s*;/g;
 
+export type PassKind = "fullscreen" | "compute";
+const PASS_INTERFACES: Record<string, PassKind> = { IFullscreenPass: "fullscreen", IComputeKernel: "compute" };
+
+interface DeclaredPass {
+  struct: string;
+  kind: PassKind;
+  /** Where its `struct` keyword is. */
+  index: number;
+  /** Why the build cannot write stages for it, if it cannot. */
+  refused?: string;
+}
+
+/** `code` (from `codeOf`) with the text of its string literals blanked too. */
+const withoutStrings = (code: string): string =>
+  code.replace(/"(?:[^"\\\n]|\\.)*"/g, (m) => `"${" ".repeat(m.length - 2)}"`);
+
+/** The structs (and extensions) that conform to a pass interface, once per interface. */
+function declaredPasses(code: string): DeclaredPass[] {
+  const out: DeclaredPass[] = [];
+  const bare = withoutStrings(code);
+  const re = /\b(struct|extension)\s+([A-Za-z_]\w*)\s*(<[^{};]*>)?\s*:\s*([^{};]*)\{/g;
+  for (const m of bare.matchAll(re)) {
+    const [keyword, struct, generic] = [m[1]!, m[2]!, m[3]];
+    const depth = [...bare.slice(0, m.index)].reduce((d, c) => d + (c === "{" ? 1 : c === "}" ? -1 : 0), 0);
+    const refused =
+      keyword === "extension"
+        ? `an extension cannot make ${struct} a pass: declare \`struct ${struct} : …\` with the pass interface itself`
+        : generic
+          ? `${struct} is generic, and a pass struct is not: the build needs one concrete type to bind and run`
+          : depth > 0
+            ? `${struct} is declared inside a namespace or another type: declare a pass struct at the top level of the file`
+            : undefined;
+    for (const base of topLevel(m[4]!)) {
+      const kind = PASS_INTERFACES[base.replace(/^sk\.gpu\./, "")];
+      if (kind) out.push({ struct, kind, index: m.index, ...(refused ? { refused } : {}) });
+    }
+  }
+  return out;
+}
+
 /**
- * An app's `.slang` by its content: an `[SkEffect]` struct is a CSS effect, `[SkShader]` functions a
- * window.gpu shader, neither a module others import. The problems are the rules every app file keeps.
+ * An app's `.slang` by its content: an `[SkEffect]` struct is a CSS effect, `[SkShader]` functions or a pass
+ * struct a window.gpu shader, neither a module others import. The problems are the rules every app file keeps.
  */
 export function classify(file: string, source: string): { kind: SlangKind; problems: Problem[] } {
   const code = codeOf(source);
   const effect = EFFECT.exec(code);
   const shader = SHADER.exec(code);
+  const passes = declaredPasses(code);
   const problems: Problem[] = [];
-  if (effect && shader) {
+  if (effect && (shader || passes.length)) {
     problems.push(
       problemAt(
         file,
         source,
-        shader.index,
-        "this file declares a CSS effect ([SkEffect]) and window.gpu entry points ([SkShader]); put each in a file of its own",
+        shader?.index ?? passes[0]!.index,
+        shader
+          ? "this file declares a CSS effect ([SkEffect]) and window.gpu entry points ([SkShader]); put each in a file of its own"
+          : `this file declares a CSS effect ([SkEffect]) and a window.gpu pass (${passes[0]!.struct}); put each in a file of its own`,
+      ),
+    );
+  }
+  for (const p of passes) if (p.refused) problems.push(problemAt(file, source, p.index, p.refused));
+  for (const p of passes.slice(1)) {
+    problems.push(
+      problemAt(
+        file,
+        source,
+        p.index,
+        p.index === passes[0]!.index
+          ? `${p.struct} is an IFullscreenPass and an IComputeKernel; a pass struct is one of them`
+          : `${p.struct} is a second pass in this file, after ${passes[0]!.struct}: a file holds one pass struct, in every #if branch too, so move it to a file of its own`,
       ),
     );
   }
@@ -160,7 +222,7 @@ export function classify(file: string, source: string): { kind: SlangKind; probl
       ),
     );
   }
-  const kind: SlangKind = effect ? "effect" : shader ? "shader" : "module";
+  const kind: SlangKind = effect ? "effect" : shader || passes.length ? "shader" : "module";
   if (kind === "shader") {
     for (const m of code.matchAll(PRELUDE_IMPORT))
       problems.push(problemAt(file, source, m.index, preludeMessage(m[1]!)));
@@ -182,6 +244,112 @@ interface ScannedEntry {
   markerEnd: number;
   /** Where the function's name is. */
   nameIndex: number;
+  /** Written by the build for a pass struct; the indices are the struct's. */
+  generated?: boolean;
+}
+
+/** The global the build declares for a pass struct's fields. */
+const PASS_BLOCK = "sk_pass";
+
+interface ScannedPass extends DeclaredPass {
+  /** Its bind group's name in JS. */
+  group: string;
+  entries: Array<{ name: string; stage: Stage }>;
+  /** The `[SkWorkgroup(...)]` on a kernel, its sizes as written. */
+  workgroup: { index: number; length: number; size: string[] } | null;
+}
+
+/** `HDRTone` → `hdrTone`. */
+const lowerCamel = (name: string): string => {
+  const head = /^[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)|^[A-Z]/.exec(name)?.[0] ?? "";
+  return head.toLowerCase() + name.slice(head.length);
+};
+
+const WORKGROUP = /\[\s*SkWorkgroup\s*\(((?:[^()]|\([^()]*\))*)\)\s*\]/g;
+
+/** The file's pass struct, if it has one, with the names of the entry points the build writes for it. */
+function scanPass(file: string, source: string): { pass: ScannedPass | null; problems: Problem[] } {
+  const code = withoutStrings(codeOf(source));
+  const declared = declaredPasses(code)[0];
+  if (!declared) return { pass: null, problems: [] };
+  const problems: Problem[] = [];
+  const at = (index: number, message: string) => problems.push(problemAt(file, source, index, message));
+  const before = Math.max(code.lastIndexOf(";", declared.index), code.lastIndexOf("}", declared.index)) + 1;
+  const attribute = [...code.slice(before, declared.index).matchAll(WORKGROUP)].at(-1);
+  let workgroup: ScannedPass["workgroup"] = null;
+  if (attribute) {
+    const index = before + attribute.index;
+    const size = topLevel(attribute[1]!);
+    if (declared.kind === "fullscreen") {
+      at(index, `[SkWorkgroup] is for compute, and ${declared.struct} is an IFullscreenPass`);
+    } else if (size.length > 3 || size.some((a) => !a)) {
+      at(index, "[SkWorkgroup(x, y, z)] takes one to three sizes");
+    } else {
+      while (size.length < 3) size.push("1");
+      workgroup = { index, length: attribute[0].length, size };
+    }
+  } else if (declared.kind === "compute") {
+    at(
+      declared.index,
+      `${declared.struct} is an IComputeKernel and needs [SkWorkgroup(x, y, z)] on the struct: whole numbers of 1 or more (y and z default to 1)`,
+    );
+  }
+  const group = lowerCamel(declared.struct);
+  const entries: ScannedPass["entries"] =
+    declared.kind === "fullscreen"
+      ? [
+          { name: `${group}Vertex`, stage: "vertex" },
+          { name: `${group}Fragment`, stage: "fragment" },
+        ]
+      : [{ name: `${group}Kernel`, stage: "compute" }];
+  return { pass: { ...declared, group, entries, workgroup }, problems };
+}
+
+/** The global names the build declares or imports for a pass, which the shader must leave to it. */
+const injectedNames = (pass: ScannedPass): string[] =>
+  pass.kind === "fullscreen" ? [PASS_BLOCK, "FullscreenVarying", "fullscreenVertex"] : [PASS_BLOCK];
+
+/**
+ * Where `code` declares `name` at module scope (a type, a function or a variable), or -1: a field or a local
+ * of that name cannot clash with what the build declares. Any use of a reserved `sk_` name counts.
+ */
+function declarationOf(code: string, name: string): number {
+  const n = escape(name);
+  if (name.startsWith("sk_")) return new RegExp(`\\b${n}\\b`).exec(code)?.index ?? -1;
+  const bare = withoutStrings(code);
+  const patterns = [
+    new RegExp(`\\b(?:struct|class|interface|enum|typealias|typedef|namespace)\\s+${n}\\b`, "g"),
+    new RegExp(`(?<![\\w.])(?!(?:return|else|case)\\b)[A-Za-z_]\\w*(?:<[^<>;{}()]*>)?\\s+${n}\\s*[(;=\\[,:]`, "g"),
+  ];
+  // Braces and parentheses both: a parameter is no more module scope than a field.
+  const depthAt = (index: number) => {
+    let depth = 0;
+    for (let i = 0; i < index; i++) depth += "{(".includes(bare[i]!) ? 1 : "})".includes(bare[i]!) ? -1 : 0;
+    return depth;
+  };
+  const found = patterns
+    .flatMap((re) => [...bare.matchAll(re)])
+    .filter((m) => depthAt(m.index) === 0)
+    .sort((a, b) => a.index - b.index)[0];
+  return found ? found.index + found[0].lastIndexOf(name) : -1;
+}
+
+/** The stages the build writes for a pass, appended to the file after its last line. */
+function passStages(pass: ScannedPass): string {
+  if (pass.kind === "fullscreen") {
+    const [vertex, fragment] = pass.entries;
+    return (
+      "\nimport sk.gpu.fullscreen;\n" +
+      `[shader("vertex")]\nFullscreenVarying ${vertex!.name}(uint sk_vertex : SV_VertexID)\n{\n` +
+      "    return fullscreenVertex(sk_vertex);\n}\n" +
+      `[shader("fragment")]\nfloat4 ${fragment!.name}(FullscreenVarying sk_v) : SV_Target\n{\n` +
+      `    PassInput sk_in;\n    sk_in.uv = sk_v.uv;\n    sk_in.px = sk_v.position.xy;\n    return ${PASS_BLOCK}.shade(sk_in);\n}\n`
+    );
+  }
+  return (
+    `\n[shader("compute")]\n[numthreads(${pass.workgroup?.size.join(", ") ?? "1, 1, 1"})]\n` +
+    `void ${pass.entries[0]!.name}(uint3 sk_id : SV_DispatchThreadID)\n{\n    ${PASS_BLOCK}.run(sk_id);\n}\n`
+  );
 }
 
 const ENTRY = /\[\s*SkShader\s*\(\s*"([^"]*)"\s*\)\s*\]((?:\s*\[[^\]]*\])*)\s*[^;{}()=]*?\b([A-Za-z_]\w*)\s*\(/g;
@@ -250,13 +418,19 @@ const SLANG_FORMAT: Record<string, string> = {
  * The source Slang compiles: `[shader]` after each `[SkShader]`, `[numthreads]` after the `[SkWorkgroup]` of
  * each compute entry point and `[format]` after each `[SkFormat]`, so Slang itself knows the entry points,
  * the workgroup size and the texel format. Each goes on the line of the attribute it follows; `insertions`
- * maps diagnostics back.
+ * maps diagnostics back. A pass struct's block goes before the file, so it is bind group 0, and its stages
+ * after the last line, where `wrapperLine` starts.
  */
 function lower(
   file: string,
   source: string,
   entries: ScannedEntry[],
-): { text: string; insertions: Insertion[]; workgroups: Span[]; problems: Problem[] } {
+  pass: ScannedPass | null,
+): { text: string; insertions: Insertion[]; workgroups: Span[]; problems: Problem[]; wrapperLine: number } {
+  if (pass?.workgroup) {
+    const { index, length } = pass.workgroup;
+    source = source.slice(0, index) + " ".repeat(length) + source.slice(index + length);
+  }
   const code = codeOf(source);
   const problems: Problem[] = [];
   const workgroups: Span[] = [];
@@ -264,7 +438,7 @@ function lower(
     at: e.markerEnd,
     text: `[shader("${e.stage}")]`,
   }));
-  for (const m of code.matchAll(/\[\s*SkWorkgroup\s*\(((?:[^()]|\([^()]*\))*)\)\s*\]/g)) {
+  for (const m of code.matchAll(WORKGROUP)) {
     const end = m.index + m[0].length;
     const entry = entries
       .filter((e) => e.nameIndex > end && !/[;{}]/.test(code.slice(end, e.nameIndex)))
@@ -307,7 +481,13 @@ function lower(
     from = a.at;
     insertions.push({ ...position(source, a.at), length: a.text.length });
   }
-  return { text: text + source.slice(from), insertions, workgroups, problems };
+  text += source.slice(from);
+  const wrapperLine = text.split("\n").length + 1;
+  if (!pass) return { text, insertions, workgroups, problems, wrapperLine };
+  // Above the file's first line, so no `#if` or macro of the file can take it in, and first, so it is group 0;
+  // `#line 1` gives the file its own line numbers back.
+  const block = `ParameterBlock<${pass.struct}> ${PASS_BLOCK};\n#line 1\n`;
+  return { text: block + text + passStages(pass), insertions, workgroups, problems, wrapperLine };
 }
 
 /** A column of the lowered source on `line`, as a column of the file as written. */
@@ -392,11 +572,14 @@ const STUBS: Record<string, string> = {
 
 let library: Record<string, string> | null = null;
 
-/** What `import` finds by name: sk.gpu, the shared function modules, and stand-ins that refuse the effect prelude. */
+/**
+ * What `import` finds by name: sk.gpu and its modules, the shared function modules, and stand-ins that refuse the
+ * effect prelude.
+ */
 function libraryModules(): Record<string, string> {
   if (library) return library;
   library = { ...STUBS, "sk.gpu": readText(GPU_PRELUDE) };
-  for (const [name, file] of STD_MODULES) if (name !== "sk.sample") library[name] = readText(file);
+  for (const [name, file] of [...STD_MODULES, ...GPU_MODULES]) if (name !== "sk.sample") library[name] = readText(file);
   return library;
 }
 
@@ -500,23 +683,58 @@ export interface ShaderSource {
   key: string;
 }
 
-function problemsOf(r: RunResult, s: ShaderSource, insertions: Insertion[], workgroups: Span[]): Problem[] {
+/** Where the stages the build writes for a pass start, and where diagnostics in them point. */
+interface Wrapper {
+  line: number;
+  /** The line of their `[numthreads]`, whose problems are the `[SkWorkgroup]`'s. */
+  numthreads: number | null;
+  struct: { line: number; column: number };
+  workgroup: { line: number; column: number } | null;
+}
+
+function problemsOf(
+  r: RunResult,
+  s: ShaderSource,
+  insertions: Insertion[],
+  workgroups: Span[],
+  wrapper: Wrapper | null,
+): Problem[] {
   let problems: Problem[] = [];
+  const inWrapper = new Set<Problem>();
   for (const m of r.messages) {
     if ((m.file === "sk.slang" || m.file === "sk/sample.slang") && m.message.startsWith("#error")) continue;
     const ours = m.file === s.sourceName;
     const prelude = ours ? /import of module '(sk|sk\.sample)' failed/.exec(m.message) : null;
-    const line = m.line ?? 0;
-    const column = ours ? columnOf(insertions, line, m.column ?? 0) : (m.column ?? 0);
-    const workgroup = ours && workgroups.some((w) => w.line === line && column >= w.from && column <= w.to);
+    const generated =
+      ours && wrapper && (m.line ?? 0) >= wrapper.line
+        ? m.line === wrapper.numthreads && wrapper.workgroup
+          ? { ...wrapper.workgroup, kernel: true }
+          : { ...wrapper.struct, kernel: false }
+        : null;
+    const line = generated?.line ?? m.line ?? 0;
+    const column = generated?.column ?? (ours ? columnOf(insertions, line, m.column ?? 0) : (m.column ?? 0));
+    const workgroup =
+      generated?.kernel ?? (ours && workgroups.some((w) => w.line === line && column >= w.from && column <= w.to));
     const message = prelude
       ? preludeMessage(prelude[1]!)
       : workgroup && m.severity === "error"
         ? `[SkWorkgroup] takes whole numbers known when the shader compiles, written as literals or static const ints: ${m.message}`
         : m.message;
     if (problems.some((p) => p.file === s.file && p.line === line && p.message === message)) continue;
-    problems.push({ severity: m.severity, file: ours ? s.file : (m.file ?? "<unknown>"), line, column, message });
+    const problem: Problem = {
+      severity: m.severity,
+      file: ours ? s.file : (m.file ?? "<unknown>"),
+      line,
+      column,
+      message,
+    };
+    if (generated && !generated.kernel) inWrapper.add(problem);
+    problems.push(problem);
   }
+  // The stages of a pass call into its struct: what is wrong there is said where it is written. Slang's
+  // summaries ("import failed", "compilation ceased") name no file and do not count as that.
+  if (problems.some((p) => p.severity === "error" && !inWrapper.has(p) && p.file !== "<unknown>"))
+    problems = problems.filter((p) => !inWrapper.has(p));
   if (problems.some((p) => p.severity === "error" && p.file === s.file)) {
     problems = problems.filter((p) => p.file !== "<unknown>");
   }
@@ -537,6 +755,109 @@ export interface StructSpec {
   /** A vertex struct's shader locations and step mode. */
   locations?: Record<string, number>;
   stepMode?: "vertex" | "instance";
+  /** What `[SkDefault]`, `[SkRange]` and `[SkColor]` say of a field, by its name. */
+  hints?: Record<string, FieldHint>;
+  /** In the descriptor only: the kinds of buffer the shader binds the struct as, for its writer's buffer usage. */
+  bound?: Array<"uniform" | "storage">;
+}
+
+export interface FieldHint {
+  /** One number per component. */
+  default?: number[];
+  range?: [number, number];
+  color?: true;
+}
+
+const HINTS = ["SkDefault", "SkRange", "SkColor"];
+const HINT_SCALARS = new Set(["float32", "float16", "int32", "uint32"]);
+const HINT_RANGE: Record<string, [low: number, high: number, what: string]> = {
+  float32: [-3.4028234663852886e38, 3.4028234663852886e38, "finite numbers a float holds"],
+  float16: [-65504, 65504, "finite numbers a half holds, within ±65504"],
+  int32: [-(2 ** 31), 2 ** 31 - 1, "whole numbers an int holds"],
+  uint32: [0, 2 ** 32 - 1, "whole numbers a uint holds, 0 or more"],
+};
+
+/** What the hint attributes on `f`, a field of `struct`, say of it; null without any. */
+function fieldHint(struct: string, f: RField, refuse: (message: string) => void): FieldHint | null {
+  const named = HINTS.filter((h) => attr(f.userAttribs, h));
+  if (!named.length) return null;
+  const where = `${struct}.${f.name}`;
+  const t = f.type;
+  const scalar = t?.kind === "scalar" ? t.scalarType : t?.kind === "vector" ? t.elementType?.scalarType : undefined;
+  const components = t?.kind === "scalar" ? 1 : t?.kind === "vector" ? (t.elementCount ?? 0) : 0;
+  if (!scalar || !HINT_SCALARS.has(scalar) || !components) {
+    refuse(`${where}: [${named.join("], [")}] ${named.length > 1 ? "go" : "goes"} on a number or a vector of numbers`);
+    return null;
+  }
+  const hint: FieldHint = {};
+  if (attr(f.userAttribs, "SkColor")) {
+    if (scalar !== "float32" || components < 3) {
+      refuse(`${where}: [SkColor] goes on a float3 or float4, straight-alpha RGB(A) in 0..1`);
+      return null;
+    }
+    hint.color = true;
+  }
+  const [low, high, what] = HINT_RANGE[scalar]!;
+  const integer = scalar === "int32" || scalar === "uint32";
+  const fits = (v: number) => Number.isFinite(v) && v >= low && v <= high && (!integer || Number.isInteger(v));
+  const range = attr(f.userAttribs, "SkRange");
+  if (range) {
+    const [lo, hi] = [Number(range.arguments[0]), Number(range.arguments[1])];
+    if (!fits(lo) || !fits(hi)) {
+      refuse(`${where}: [SkRange(${range.arguments.join(", ")})] takes ${what}`);
+      return null;
+    }
+    if (!(lo < hi)) {
+      refuse(`${where}: [SkRange(${lo}, ${hi})] needs its low end below its high end`);
+      return null;
+    }
+    hint.range = [lo, hi];
+  }
+  const given = attr(f.userAttribs, "SkDefault");
+  if (given) {
+    const text = String(given.arguments[0] ?? "").trim();
+    if (text.startsWith("#")) {
+      if (!hint.color) {
+        refuse(`${where}: [SkDefault("${text}")] is a colour, and only an [SkColor] field takes one: give numbers`);
+        return null;
+      }
+      if (components === 3 && (text.length === 5 || text.length === 9)) {
+        refuse(`${where}: [SkDefault("${text}")] has an alpha, and a float3 colour holds none: write #rgb or #rrggbb`);
+        return null;
+      }
+    }
+    let values: number[];
+    try {
+      values = parseDefault(text, components, where).slice(0, components);
+    } catch (e) {
+      refuse(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+    if (!values.every(fits)) {
+      refuse(`${where}: [SkDefault("${text}")] takes ${what}`);
+      return null;
+    }
+    const bounds = hint.range;
+    if (bounds && values.some((v) => v < bounds[0] || v > bounds[1])) {
+      refuse(`${where}: [SkDefault("${String(given.arguments[0])}")] is outside its [SkRange]`);
+      return null;
+    }
+    hint.default = values;
+  }
+  return hint;
+}
+
+/** What JS gets of a pass: the names of the entry points the build wrote, and its bind group (null without fields). */
+export type SetPass =
+  | { kind: "fullscreen"; group: string | null; vertex: string; fragment: string }
+  | { kind: "compute"; group: string | null; entryPoint: string; workgroupSize: [number, number, number] };
+
+function setPass(pass: ScannedPass, bound: boolean, entryPoints: SetEntryPoint[]): SetPass {
+  const group = bound ? pass.group : null;
+  const [first, second] = pass.entries;
+  if (pass.kind === "fullscreen") return { kind: "fullscreen", group, vertex: first!.name, fragment: second!.name };
+  const size = entryPoints.find((e) => e.name === first!.name)?.workgroupSize ?? [1, 1, 1];
+  return { kind: "compute", group, entryPoint: first!.name, workgroupSize: size };
 }
 
 export type BindingLayout =
@@ -631,15 +952,22 @@ export interface SetReflection {
   entryPoints: SetEntryPoint[];
   groups: SetGroup[];
   structs: Record<string, StructSpec>;
+  /** The file's pass struct. */
+  pass?: SetPass;
   blobs: SetBlob[];
 }
 
 /** What `defineShader` of skathi:gpu turns into the import's frozen descriptor. */
 export interface DescriptorSpec {
   key: string;
+  /** The `sourceSha256` of the set compiled with it: in dev, the host refuses a set of another revision. */
+  revision: string;
   entryPoints: Record<string, { stage: Stage; workgroupSize?: [number, number, number] }>;
   structs: Record<string, StructSpec>;
   bindGroups: Record<string, string[]>;
+  /** The struct each buffer holds, by group and field, for the groups that have one. */
+  bufferStructs: Record<string, Record<string, string>>;
+  pass?: SetPass;
 }
 
 export interface CompiledShader {
@@ -954,17 +1282,57 @@ export async function compileGpuShader(
     fail([
       at(
         -1,
-        'this file has no [SkShader("…")] function, so there is no shader to import: import it from a window.gpu shader (`import name;`), or mark the entry points',
+        'this file has no [SkShader("…")] function and no pass struct (IFullscreenPass, IComputeKernel), so there is no shader to import: import it from a window.gpu shader (`import name;`), or mark the entry points',
       ),
     ]);
   }
   const scanned = scanEntries(s.file, s.source);
-  if (scanned.problems.length) fail(scanned.problems);
-  const lowered = lower(s.file, s.source, scanned.entries);
+  const { pass, problems: passProblems } = scanPass(s.file, s.source);
+  if (scanned.problems.length || passProblems.length) fail([...scanned.problems, ...passProblems]);
+  const lowered = lower(s.file, s.source, scanned.entries, pass);
   if (lowered.problems.length) fail(lowered.problems);
   const { insertions, workgroups } = lowered;
   const { helpers } = shaderModules(s.file, s.source);
   const sources: Array<[file: string, source: string]> = [[s.file, s.source], ...helpers];
+  const entries: ScannedEntry[] = [...scanned.entries];
+  let wrapper: Wrapper | null = null;
+  if (pass) {
+    const taken = pass.entries.find((e) => sources.some(([, source]) => declarationOf(codeOf(source), e.name) >= 0));
+    if (taken) {
+      fail([
+        at(
+          pass.index,
+          `the build names the entry points of ${pass.struct} ${pass.entries.map((e) => e.name).join(" and ")}, ` +
+            `and this shader has a \`${taken.name}\` already: rename it`,
+        ),
+      ]);
+    }
+    for (const [file, source] of sources) {
+      const code = codeOf(source);
+      for (const name of injectedNames(pass)) {
+        const index = declarationOf(code, name);
+        if (index < 0) continue;
+        fail([
+          problemAt(
+            file,
+            source,
+            index,
+            `the build declares \`${name}\` for the pass ${pass.struct}, and this shader declares one too: rename yours`,
+          ),
+        ]);
+      }
+    }
+    for (const e of pass.entries) {
+      entries.push({ ...e, index: pass.index, markerEnd: pass.index, nameIndex: pass.index, generated: true });
+    }
+    wrapper = {
+      line: lowered.wrapperLine,
+      // `passStages` puts it on the kernel's second line.
+      numthreads: pass.workgroup ? lowered.wrapperLine + 1 : null,
+      struct: position(s.source, pass.index),
+      workgroup: pass.workgroup ? position(s.source, pass.workgroup.index) : null,
+    };
+  }
 
   /** The first declaration of `name` in the shader or the modules it imports. */
   const declaredAt = (name: string, message: string): Problem => {
@@ -1033,8 +1401,8 @@ export async function compileGpuShader(
     "matrix-layout": "column-major",
   };
   const all = await redslangc(compiler, { ...request, source: lowered.text });
-  if (!all.ok) fail(problemsOf(all, s, insertions, workgroups));
-  const warnings = problemsOf(all, s, insertions, workgroups).filter((p) => p.severity !== "error");
+  if (!all.ok) fail(problemsOf(all, s, insertions, workgroups, wrapper));
+  const warnings = problemsOf(all, s, insertions, workgroups, wrapper).filter((p) => p.severity !== "error");
   const reflection = all.reflection ?? {};
   const wgsl = all.wgsl ?? "";
   const parsed = parseWgsl(wgsl);
@@ -1063,7 +1431,7 @@ export async function compileGpuShader(
 
   const entryPoints: SetEntryPoint[] = [];
   for (const r of reflection.entryPoints ?? []) {
-    const e = scanned.entries.find((s) => s.name === r.name);
+    const e = entries.find((s) => s.name === r.name);
     if (!e) {
       problems.push(
         at(
@@ -1102,16 +1470,33 @@ export async function compileGpuShader(
     };
     if (e.stage === "compute") {
       const size = r.threadGroupSize ?? [];
-      if (!group || size.length !== 3 || !size.every((n) => Number.isInteger(n) && n >= 1)) {
+      if ((!group && !e.generated) || size.length !== 3 || !size.every((n) => Number.isInteger(n) && n >= 1)) {
+        problems.push(
+          e.generated && pass
+            ? at(
+                pass.workgroup?.index ?? pass.index,
+                `${pass.struct} needs [SkWorkgroup(x, y, z)] of whole numbers of 1 or more (y and z default to 1)`,
+              )
+            : at(
+                e.index,
+                `the compute entry point \`${e.name}\` needs [SkWorkgroup(x, y, z)], whole numbers of 1 or more (y and z default to 1)`,
+              ),
+        );
+        continue;
+      }
+      const [x, y, z] = [size[0]!, size[1]!, size[2]!];
+      if (x > 256 || y > 256 || z > 64 || x * y * z > 256) {
         problems.push(
           at(
-            e.index,
-            `the compute entry point \`${e.name}\` needs [SkWorkgroup(x, y, z)], whole numbers of 1 or more (y and z default to 1)`,
+            e.generated && pass ? (pass.workgroup?.index ?? pass.index) : e.index,
+            `[SkWorkgroup(${x}, ${y}, ${z})] is ${x * y * z} invocations, past WebGPU's default limits of 256 a ` +
+              "workgroup and 256, 256 and 64 along x, y and z, which a device need not raise: use a smaller " +
+              "workgroup and more of them",
           ),
         );
         continue;
       }
-      point.workgroupSize = [size[0]!, size[1]!, size[2]!];
+      point.workgroupSize = [x, y, z];
     } else if (group) {
       problems.push(at(e.index, `[SkWorkgroup] is for compute entry points; \`${e.name}\` is a ${e.stage} one`));
     }
@@ -1124,14 +1509,24 @@ export async function compileGpuShader(
     const placed = layout.struct(wgslName);
     const byName = new Map(placed.members.map((m) => [fieldName(m.name), m]));
     const fields: StructSpec["fields"] = [];
+    const hints: Record<string, FieldHint> = {};
     for (const f of r.fields ?? []) {
       if (f.binding?.kind && f.binding.kind !== "uniform") continue;
       const m = byName.get(f.name);
       if (!m) continue;
       const type = typeSpec(f.type, m.type, tag, name, f.name);
-      if (type !== null) fields.push([f.name, type, m.offset]);
+      if (type === null) continue;
+      fields.push([f.name, type, m.offset]);
+      const hint = fieldHint(name, f, (message) => problems.push(fieldAt(name, f.name, message)));
+      if (hint) hints[f.name] = hint;
     }
-    const spec: StructSpec = { layout: tag, size: placed.size, align: placed.align, fields };
+    const spec: StructSpec = {
+      layout: tag,
+      size: placed.size,
+      align: placed.align,
+      fields,
+      ...(Object.keys(hints).length ? { hints } : {}),
+    };
     const known = structs.get(name);
     if (known) {
       const same = JSON.stringify({ ...known, layout: tag }) === JSON.stringify(spec);
@@ -1213,6 +1608,7 @@ export async function compileGpuShader(
     attrs: Attribute[] | undefined;
     problem: (message: string) => Problem;
   }> = [];
+  let passBound = false;
   for (const p of reflection.parameters ?? []) {
     if (p.type?.kind !== "parameterBlock") {
       problems.push(
@@ -1224,9 +1620,15 @@ export async function compileGpuShader(
       );
       continue;
     }
-    const group = p.binding?.index ?? 0;
+    // A block of a struct with no fields binds nothing and takes no group.
+    if (!p.binding) continue;
+    if (p.name === PASS_BLOCK) passBound = true;
+    const group = p.binding.index ?? 0;
     const element = p.type.elementType;
     const block = element?.name;
+    const ownName = p.name === PASS_BLOCK && pass ? pass.group : p.name;
+    const blockAt = (message: string) =>
+      p.name === PASS_BLOCK && pass ? structAt(pass.struct, message) : declaredAt(p.name, message);
     const entries: SetEntry[] = [];
     const container = [p.type.containerVarLayout?.binding, ...(p.type.containerVarLayout?.bindings ?? [])].find(
       (b) => b?.kind === "descriptorTableSlot",
@@ -1239,7 +1641,7 @@ export async function compileGpuShader(
         fieldAt(
           block,
           dynamicData[0]!.name,
-          `${block}.${dynamicData[0]!.name}: the plain-data fields of ${p.name} share one uniform buffer, so [SkDynamic] on one ` +
+          `${block}.${dynamicData[0]!.name}: the plain-data fields of ${ownName} share one uniform buffer, so [SkDynamic] on one ` +
             `makes all of it dynamic, and ${plain.join(", ")} ${plain.length > 1 ? "are" : "is"} not marked: mark every ` +
             "plain-data field [SkDynamic], or move the dynamic data into a field `[SkDynamic] ConstantBuffer<T> name;`",
         ),
@@ -1255,8 +1657,8 @@ export async function compileGpuShader(
       expected.add(`${group}:${binding}`);
       const used = globalAt(parsed.globals, group, binding);
       const buffer = globalAt(declared.globals, group, binding);
-      const path = `${p.name}.${name}`;
-      const problem = (message: string) => (field ? fieldAt(block, field.name, message) : declaredAt(p.name, message));
+      const path = `${ownName}.${name}`;
+      const problem = (message: string) => (field ? fieldAt(block, field.name, message) : blockAt(message));
       const refuse = (message: string) => {
         problems.push(problem(message));
         return null;
@@ -1276,7 +1678,7 @@ export async function compileGpuShader(
       bound.push({ path, entry, used, attrs, problem });
     };
     if (container && data.length) {
-      add(p.name, container.index ?? 0, null, dynamicData.length ? dynamicData[0]!.userAttribs : undefined, element);
+      add(ownName, container.index ?? 0, null, dynamicData.length ? dynamicData[0]!.userAttribs : undefined, element);
     }
     for (const f of element?.fields ?? []) {
       const kind = f.binding?.kind;
@@ -1286,11 +1688,22 @@ export async function compileGpuShader(
           fieldAt(
             block,
             f.name,
-            `${p.name}.${f.name}: a bind group holds buffers, textures and samplers directly; arrays of them and ` +
+            `${ownName}.${f.name}: a bind group holds buffers, textures and samplers directly; arrays of them and ` +
               "structs of resources are not supported",
           ),
         );
         continue;
+      }
+      const hinted = HINTS.filter((h) => attr(f.userAttribs, h));
+      if (hinted.length) {
+        problems.push(
+          fieldAt(
+            block,
+            f.name,
+            `${ownName}.${f.name}: [${hinted.join("], [")}] ${hinted.length > 1 ? "go" : "goes"} on a field of data, and ` +
+              `${f.name} is a resource`,
+          ),
+        );
       }
       const held = f.type?.kind === "constantBuffer" ? f.type.elementType : f.type?.resultType;
       add(f.name, f.binding?.index ?? 0, f, f.userAttribs, held);
@@ -1298,14 +1711,21 @@ export async function compileGpuShader(
     for (const name of new Set(entries.map((e) => e.name))) {
       if (entries.filter((e) => e.name === name).length > 1) {
         problems.push(
-          declaredAt(
-            p.name,
-            `${p.name}: \`${name}\` names a field and the block's own uniform data, which binds as \`${p.name}\`; rename the field`,
+          blockAt(
+            `${ownName}: \`${name}\` names a field and the block's own uniform data, which binds as \`${ownName}\`; rename the field`,
           ),
         );
       }
     }
-    groups.push({ name: p.name, group, entries: entries.sort((a, b) => a.binding - b.binding) });
+    groups.push({ name: ownName, group, entries: entries.sort((a, b) => a.binding - b.binding) });
+  }
+  if (pass && groups.filter((g) => g.name === pass.group).length > 1) {
+    problems.push(
+      at(
+        pass.index,
+        `the bind group of ${pass.struct} is named \`${pass.group}\`, and so is a ParameterBlock of this shader: rename one`,
+      ),
+    );
   }
   for (const g of problems.length ? [] : parsed.globals) {
     if (!expected.has(`${g.group}:${g.binding}`)) {
@@ -1385,6 +1805,12 @@ export async function compileGpuShader(
   }
   for (const [name, { struct, locations }] of vertexIn) {
     const spec = vertexStruct(struct, locations, (field, message) => problems.push(fieldAt(name, field, message)));
+    const hints: Record<string, FieldHint> = {};
+    for (const f of struct.fields ?? []) {
+      const hint = fieldHint(name, f, (message) => problems.push(fieldAt(name, f.name, message)));
+      if (hint) hints[f.name] = hint;
+    }
+    if (Object.keys(hints).length) spec.hints = hints;
     if (structs.has(name)) {
       problems.push(
         structAt(name, `struct ${name} is both a vertex buffer ([SkVertex]) and buffer data; use one struct for each`),
@@ -1393,10 +1819,12 @@ export async function compileGpuShader(
     structs.set(name, spec);
   }
 
-  if (problems.length) fail(problems);
+  // A struct registered for several buffers is checked once for each.
+  if (problems.length) fail([...new Map(problems.map((p) => [JSON.stringify(p), p])).values()]);
 
   const sortedStructs = Object.fromEntries([...structs].sort(([a], [b]) => byText(a, b)));
   const output = `// Generated by sk from ${s.sourceName}. Do not edit.\n${wgsl}`;
+  const passInfo = pass ? setPass(pass, passBound, entryPoints) : null;
   const setReflection: SetReflection = {
     version: SET_VERSION,
     header: {
@@ -1410,18 +1838,39 @@ export async function compileGpuShader(
     entryPoints,
     groups,
     structs: sortedStructs,
+    ...(passInfo ? { pass: passInfo } : {}),
     blobs: [],
   };
+  const boundAs = new Map<string, Set<"uniform" | "storage">>();
+  for (const e of groups.flatMap((g) => g.entries)) {
+    if (!e.struct || !("buffer" in e.layout)) continue;
+    const kinds = boundAs.get(e.struct) ?? new Set();
+    kinds.add(e.layout.buffer.type === "uniform" ? "uniform" : "storage");
+    boundAs.set(e.struct, kinds);
+  }
   const descriptor: DescriptorSpec = {
     key: s.key,
+    revision: setReflection.header.sourceSha256,
     entryPoints: Object.fromEntries(
       entryPoints.map((e) => [
         e.name,
         e.workgroupSize ? { stage: e.stage, workgroupSize: e.workgroupSize } : { stage: e.stage },
       ]),
     ),
-    structs: sortedStructs,
+    structs: Object.fromEntries(
+      Object.entries(sortedStructs).map(([name, spec]) => {
+        const kinds = boundAs.get(name);
+        return [name, kinds ? { ...spec, bound: [...kinds].sort() } : spec];
+      }),
+    ),
     bindGroups: Object.fromEntries(groups.map((g) => [g.name, g.entries.map((e) => e.name)])),
+    bufferStructs: Object.fromEntries(
+      groups.flatMap((g) => {
+        const held = g.entries.flatMap((e) => (e.struct ? [[e.name, e.struct] as const] : []));
+        return held.length ? [[g.name, Object.fromEntries(held)] as const] : [];
+      }),
+    ),
+    ...(passInfo ? { pass: passInfo } : {}),
   };
   const backends = options.backends ?? [];
   const built = backends.length
@@ -1885,7 +2334,7 @@ function declarations(sourceName: string, d: DescriptorSpec): string {
   const structs = Object.entries(d.structs)
     .map(
       ([name, s]) =>
-        `    readonly ${quote(name)}: Struct<{ ${s.fields.map(([f, t]) => `${quote(f)}: ${fieldTypeText(s, t)}`).join("; ")} }>;\n`,
+        `    readonly ${quote(name)}: Struct<{ ${s.fields.map(([f, t]) => `${quote(f)}: ${fieldTypeText(s, t)}`).join("; ")} }, ${quote(name)}>;\n`,
     )
     .join("");
   const groups = Object.entries(d.bindGroups)
@@ -1893,10 +2342,23 @@ function declarations(sourceName: string, d: DescriptorSpec): string {
       ([name, fields]) => `    readonly ${quote(name)}: ${fields.length ? fields.map(quote).join(" | ") : "never"};\n`,
     )
     .join("");
+  const pass = d.pass
+    ? `{\n${Object.entries(d.pass)
+        .map(([k, v]) => `    readonly ${k}: ${Array.isArray(v) ? `readonly [${v.join(", ")}]` : JSON.stringify(v)};\n`)
+        .join("")}  }`
+    : "null";
+  const held = Object.entries(d.bufferStructs)
+    .map(
+      ([name, fields]) =>
+        `    readonly ${quote(name)}: { ${Object.entries(fields)
+          .map(([f, s]) => `readonly ${quote(f)}: ${quote(s)}`)
+          .join("; ")} };\n`,
+    )
+    .join("");
   return (
     `// Generated by sk from ${sourceName}. Do not edit: it is written again when the shader compiles.\n` +
     `import type { ShaderDescriptor, Struct, WgslType } from "skathi:gpu";\n\n` +
-    `declare const shader: ShaderDescriptor<\n  {\n${entries}  },\n  {\n${structs}  },\n  {\n${groups}  }\n>;\nexport default shader;\n`
+    `declare const shader: ShaderDescriptor<\n  {\n${entries}  },\n  {\n${structs}  },\n  {\n${groups}  },\n  ${pass},\n  {\n${held}  }\n>;\nexport default shader;\n`
   );
 }
 

@@ -60,6 +60,24 @@ describe("classifying an app's .slang", () => {
     expect(classify("a.slang", '[SkDoc("https://x.y")] [SkShader("compute")] void f() {}').kind).toBe("shader");
   });
 
+  test("a pass struct makes a window.gpu shader; a file holds one, and never beside an effect", () => {
+    const pass = (name: string, kind = "IFullscreenPass") =>
+      `struct ${name} : ${kind} { float4 shade(PassInput i) { return 0; } };`;
+    expect(classify("a.slang", `import sk.gpu;\n${pass("Blur")}`)).toEqual({ kind: "shader", problems: [] });
+    expect(classify("a.slang", `import sk.gpu;\n[SkWorkgroup(8)] ${pass("Step", "IComputeKernel")}`).kind).toBe(
+      "shader",
+    );
+    const at = (source: string) => classify("a.slang", source).problems.map((p) => p.line);
+    expect(at(`import sk.gpu;\n${pass("A")}\n${pass("B", "IComputeKernel")}`)).toEqual([3]);
+    expect(at(`import sk.gpu;\n${pass("A", "IFullscreenPass, IComputeKernel")}`)).toEqual([2]);
+    expect(at(`import sk;\n[SkEffect("x")] struct X : IEffect {};\n${pass("A")}`)).toEqual([3]);
+    // Where the build cannot write stages for one, and text that only looks like one.
+    expect(at(`import sk.gpu;\nnamespace n {\n${pass("A")}\n}`)).toEqual([3]);
+    expect(at(`import sk.gpu;\n${pass("A<T>")}`)).toEqual([2]);
+    expect(at(`import sk.gpu;\nstruct A {};\nextension A : IFullscreenPass {}`)).toEqual([3]);
+    expect(classify("a.slang", `[SkDoc("struct Z : IComputeKernel {")]\nfloat f() { return 1; }`).kind).toBe("module");
+  });
+
   test("an imported module is found where Slang finds it: each spelling through every folder", () => {
     const dir = join(scratch, "lookup");
     const src = write(join(dir, "lib", "mid.slang"), "import pal_x;\n");
@@ -92,7 +110,7 @@ describe("classifying an app's .slang", () => {
 });
 
 describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
-  for (const name of ["scene", "layout"]) {
+  for (const name of ["scene", "layout", "pass", "kernel"]) {
     test(`${name}.slang compiles to the WGSL and the reflection it did`, async () => {
       const c = await compile(join(FIXTURES, `${name}.slang`));
       const json = `${JSON.stringify(c.reflection, null, 2)}\n`;
@@ -528,6 +546,173 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
       'import sk.gpu;\n[SkShader("fragment")]\nfloat4 f(float4 p : SV_Position,\n  uniform float4 tint) : SV_Target { return tint; }\n';
     expect((await refusal(uniformParameter))[0]?.[0]).toBe(4);
   });
+
+  test("a pass's fields are bind group 0, named after it, before the blocks the file declares", async () => {
+    const pass = await compile(join(FIXTURES, "pass.slang"));
+    expect(pass.reflection.groups.map((g) => [g.name, g.group])).toEqual([
+      ["bloom", 0],
+      ["frame", 1],
+    ]);
+    expect(pass.descriptor.pass).toEqual({
+      kind: "fullscreen",
+      group: "bloom",
+      vertex: "bloomVertex",
+      fragment: "bloomFragment",
+    });
+    const kernel = await compile(join(FIXTURES, "kernel.slang"));
+    expect(kernel.descriptor.pass).toEqual({
+      kind: "compute",
+      group: "life",
+      entryPoint: "lifeKernel",
+      workgroupSize: [8, 8, 1],
+    });
+    // The buffers that hold a struct, where bindGroup takes a writer of it; arrays of numbers take none.
+    expect(kernel.descriptor.bufferStructs).toEqual({ life: { life: "Life", rule: "Rule" } });
+    // A struct bound as uniform and as storage data: its writer's buffer needs both usages.
+    const twice = await compile(
+      write(
+        join(scratch, "twice.slang"),
+        "import sk.gpu;\nstruct Data { float4 v; };\nstruct S { ConstantBuffer<Data> u; StructuredBuffer<Data> s; };\n" +
+          'ParameterBlock<S> b;\n[SkShader("fragment")] float4 f() : SV_Target { return b.u.v + b.s[0].v; }\n',
+      ),
+    );
+    expect(twice.descriptor.structs.Data?.bound).toEqual(["storage", "uniform"]);
+    // What a dev host compares with the set it reads, so an older import does not load a newer set.
+    expect(kernel.descriptor.revision).toBe(kernel.reflection.header.sourceSha256);
+    expect(kernel.dts).toContain('readonly "life": { readonly "life": "Life"; readonly "rule": "Rule" };');
+    // A struct without fields binds nothing: no group, and no index taken from the blocks after it, even a block
+    // named like the group it would have had.
+    const bare = await compile(
+      write(
+        join(scratch, "bare.slang"),
+        "import sk.gpu;\nstruct F { float4 tint; };\nParameterBlock<F> bare;\n" +
+          "struct Bare : IFullscreenPass { float4 shade(PassInput i) { return bare.tint; } };\n",
+      ),
+    );
+    expect(bare.reflection.groups.map((g) => [g.name, g.group])).toEqual([["bare", 0]]);
+    expect(bare.descriptor.pass).toMatchObject({ group: null });
+    // A field or a local named like a generated entry point is not at module scope, so nothing clashes.
+    const fields = await compile(
+      write(
+        join(scratch, "fields.slang"),
+        "import sk.gpu;\nstruct P : IFullscreenPass\n{\n  float4 pFragment;\n" +
+          "  float4 shade(PassInput i) { float4 pVertex = pFragment; return pVertex; }\n};\n",
+      ),
+    );
+    expect(fields.descriptor.pass).toMatchObject({ vertex: "pVertex", fragment: "pFragment" });
+  });
+
+  test("the hints of a field become the defaults its struct's writer starts from", async () => {
+    const shader = defineShader((await compile(join(FIXTURES, "pass.slang"))).descriptor);
+    const bloom = new DataView(shader.structs.Bloom!.writer().buffer);
+    const glow = [0, 1, 2, 3].map((i) => bloom.getFloat32(16 + 4 * i, true));
+    expect([bloom.getFloat32(0, true), ...glow, bloom.getInt32(32, true), bloom.getInt32(36, true)]).toEqual([
+      1.5,
+      Math.fround(0x7f / 255),
+      Math.fround(0xd4 / 255),
+      1,
+      1,
+      2,
+      3,
+    ]);
+    expect(shader.structs.Bloom!.hints.radius).toEqual({ range: [0, 4], default: [1.5] });
+    const rule = new Uint32Array(
+      defineShader((await compile(join(FIXTURES, "kernel.slang"))).descriptor).structs.Rule!.writer().buffer,
+    );
+    expect([...rule.slice(0, 2)]).toEqual([3, 2]);
+  });
+
+  test("a pass used wrongly is refused where it is declared", async () => {
+    const lines = async (source: string) => (await refusal(`import sk.gpu;\n${source}`)).map(([line]) => line);
+    expect(await lines("struct K : IComputeKernel\n{\n  uint w;\n  void run(uint3 id) {}\n};\n")).toEqual([2]);
+    expect(
+      await lines("[SkWorkgroup(8)]\nstruct P : IFullscreenPass\n{\n  float4 shade(PassInput i) { return 0; }\n};\n"),
+    ).toEqual([2]);
+    expect(
+      await lines("struct P : IFullscreenPass\n{\n  float4 tint;\n  float3 shade(PassInput i) { return 0; }\n};\n"),
+    ).toEqual([5]);
+    expect(
+      await lines("[SkWorkgroup(8)]\nstruct K : IComputeKernel\n{\n  uint w;\n  void run(uint2 id) {}\n};\n"),
+    ).toEqual([6]);
+    expect(
+      await lines("[SkWorkgroup(0)]\nstruct K : IComputeKernel\n{\n  uint w;\n  void run(uint3 id) {}\n};\n"),
+    ).toEqual([2]);
+    expect(
+      await lines(
+        "float pVertex() { return 1; }\nstruct P : IFullscreenPass\n{\n  float4 shade(PassInput i) { return pVertex(); }\n};\n",
+      ),
+    ).toEqual([3]);
+    expect(
+      await lines(
+        "struct F { float4 x; };\nParameterBlock<F> p;\nstruct P : IFullscreenPass\n{\n  float4 tint;\n  float4 shade(PassInput i) { return tint * p.x; }\n};\n",
+      ),
+    ).toEqual([4]);
+    // Past WebGPU's default workgroup limits, on a kernel struct and on a compute function.
+    expect(
+      await lines("[SkWorkgroup(64, 64)]\nstruct K : IComputeKernel\n{\n  uint w;\n  void run(uint3 id) {}\n};\n"),
+    ).toEqual([2]);
+    expect(
+      await lines(
+        'struct F { uint w; };\nParameterBlock<F> f;\n[SkShader("compute")] [SkWorkgroup(1, 1, 65)]\nvoid g(uint3 id : SV_DispatchThreadID) {}\n',
+      ),
+    ).toEqual([4]);
+    // A name the build declares for the pass, and the file's own errors at their lines, the block above it all.
+    expect(
+      await lines(
+        "struct FullscreenVarying { float4 p; };\nstruct P : IFullscreenPass\n{\n  float4 shade(PassInput i) { return 0; }\n};\n",
+      ),
+    ).toEqual([2]);
+    expect(
+      await lines(
+        "#if 0\nstatic const float k = 1;\n#endif\nstruct P : IFullscreenPass\n{\n  float4 t;\n  float4 shade(PassInput i) { return t * nope; }\n};\n",
+      ),
+    ).toEqual([8]);
+  });
+
+  test("a hint that cannot hold for its field is refused at the field", async () => {
+    const fields = [
+      "[SkColor] float2 a;",
+      '[SkDefault("1 2")] float4 b;',
+      "[SkRange(2, 1)] float c;",
+      '[SkDefault("1.5")] uint d;',
+      '[SkDefault("9")] [SkRange(0, 1)] float e;',
+      '[SkDefault("1")] Texture2D<float4> t;',
+      '[SkDefault("1")] float4x4 m;',
+      '[SkDefault("#ff0000")] float4 n;',
+      '[SkColor] [SkDefault("#ff000080")] float3 o;',
+      "[SkRange(0.5, 4)] int q;",
+      '[SkDefault("4294967296")] uint r;',
+      '[SkDefault("70000")] half s;',
+    ];
+    const source =
+      `import sk.gpu;\nstruct P : IFullscreenPass\n{\n${fields.join("\n")}\n` +
+      "  float4 shade(PassInput i) { return a.x + b + c + d + e + m[0] + n + o.x + q + r + s; }\n};\n";
+    expect((await refusal(source)).map(([line]) => line).sort((a, b) => a - b)).toEqual(fields.map((_, i) => i + 4));
+  });
+
+  test.skipIf(!dxilBuilds)("a fullscreen pass gets a DX12 vertex blob for what its fragment stage reads", async () => {
+    const c = await dxil(join(FIXTURES, "pass.slang"));
+    expect(c.advisories).toEqual([]);
+    expect(c.reflection.blobs.map((b) => [b.entryPoint, b.pipeline])).toEqual([
+      ["bloomVertex", { fragmentInputs: [0] }],
+      ["bloomVertex", { fragmentInputs: null }],
+      ["bloomFragment", {}],
+    ]);
+  });
+
+  test.skipIf(!metalBuilds)("a fullscreen pass gets a Metal vertex blob for no vertex buffers", async () => {
+    const file = join(FIXTURES, "pass.slang");
+    const key = shaderKey(join(file, ".."), file);
+    const c = await compileGpuShader(
+      compiler!,
+      { file, source: lf(readFileSync(file, "utf8")), sourceName: `${key}.slang`, key },
+      { backends: ["metallib"] },
+    );
+    expect(c.reflection.blobs.map((b) => [b.entryPoint, b.pipeline])).toEqual([
+      ["bloomVertex", { buffers: [], points: false }],
+      ["bloomFragment", {}],
+    ]);
+  });
 });
 
 describe.skipIf(!compiler)("importing a .slang file", () => {
@@ -591,7 +776,11 @@ describe.skipIf(!compiler)("sk check", () => {
     const app = join(scratch, "app");
     mkdirSync(join(app, "src", "shaders"), { recursive: true });
     writeFileSync(join(app, "src", "shaders", "good.slang"), readFileSync(join(FIXTURES, "layout.slang")));
+    writeFileSync(join(app, "src", "shaders", "pass.slang"), readFileSync(join(FIXTURES, "kernel.slang")));
     expect(await shaderFindings(app)).toEqual([]);
+    expect(readFileSync(join(app, "src", "shaders", "pass.slang.d.ts"), "utf8")).toContain(
+      'readonly entryPoint: "lifeKernel"',
+    );
     writeFileSync(join(app, "src", "shaders", "bad.slang"), 'import sk.gpu;\n[shader("compute")]\nvoid f() {}\n');
     const findings = await shaderFindings(app);
     expect(findings.map((f) => [f.code, f.file, f.range.start.line])).toEqual([

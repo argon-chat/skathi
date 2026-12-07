@@ -1,0 +1,251 @@
+{
+  "version": 1,
+  "header": {
+    "sourceSha256": "3607ec01ea48a597d1a9a9dbddb120f7ef9072537de7004d8fcf1d43d03b4e9c",
+    "wgslSha256": "314d92da06118667fa099840d69503cb452570f20a2782a0f8e4370292d38695",
+    "naga": null,
+    "bindingScheme": 1,
+    "targets": []
+  },
+  "key": "pass",
+  "entryPoints": [
+    {
+      "name": "bloomVertex",
+      "stage": "vertex",
+      "names": {
+        "wgsl": "bloomVertex"
+      },
+      "inputs": [
+        {
+          "name": "sk_vertex",
+          "builtin": "sv_vertexid",
+          "type": "u32"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "position",
+          "builtin": "sv_position",
+          "type": "vec4<f32>"
+        },
+        {
+          "name": "uv",
+          "location": 0,
+          "type": "vec2<f32>"
+        }
+      ],
+      "bindings": [],
+      "interface": {
+        "inputs": [
+          {
+            "builtin": "vertex_index",
+            "type": "u32"
+          }
+        ],
+        "outputs": [
+          {
+            "builtin": "position",
+            "type": "vec4<f32>"
+          },
+          {
+            "location": 0,
+            "type": "vec2<f32>"
+          }
+        ]
+      }
+    },
+    {
+      "name": "bloomFragment",
+      "stage": "fragment",
+      "names": {
+        "wgsl": "bloomFragment"
+      },
+      "inputs": [
+        {
+          "name": "sk_v.position",
+          "builtin": "sv_position",
+          "type": "vec4<f32>"
+        },
+        {
+          "name": "sk_v.uv",
+          "location": 0,
+          "type": "vec2<f32>"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "location": 0,
+          "type": "vec4<f32>"
+        }
+      ],
+      "bindings": [
+        {
+          "group": 0,
+          "binding": 0
+        },
+        {
+          "group": 0,
+          "binding": 1
+        },
+        {
+          "group": 0,
+          "binding": 2
+        },
+        {
+          "group": 1,
+          "binding": 0
+        }
+      ],
+      "interface": {
+        "inputs": [
+          {
+            "location": 0,
+            "type": "vec2<f32>"
+          },
+          {
+            "builtin": "position",
+            "type": "vec4<f32>"
+          }
+        ],
+        "outputs": [
+          {
+            "location": 0,
+            "type": "vec4<f32>"
+          }
+        ]
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "bloom",
+      "group": 0,
+      "entries": [
+        {
+          "name": "bloom",
+          "binding": 0,
+          "visibility": 7,
+          "layout": {
+            "buffer": {
+              "type": "uniform",
+              "hasDynamicOffset": false,
+              "minBindingSize": 48
+            }
+          },
+          "struct": "Bloom"
+        },
+        {
+          "name": "source",
+          "binding": 1,
+          "visibility": 7,
+          "layout": {
+            "texture": {
+              "sampleType": "float",
+              "viewDimension": "2d",
+              "multisampled": false
+            }
+          }
+        },
+        {
+          "name": "linear",
+          "binding": 2,
+          "visibility": 7,
+          "layout": {
+            "sampler": {
+              "type": "filtering"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "frame",
+      "group": 1,
+      "entries": [
+        {
+          "name": "frame",
+          "binding": 0,
+          "visibility": 7,
+          "layout": {
+            "buffer": {
+              "type": "uniform",
+              "hasDynamicOffset": false,
+              "minBindingSize": 16
+            }
+          },
+          "struct": "Frame"
+        }
+      ]
+    }
+  ],
+  "structs": {
+    "Bloom": {
+      "layout": "uniform",
+      "size": 48,
+      "align": 16,
+      "fields": [
+        [
+          "radius",
+          "f32",
+          0
+        ],
+        [
+          "glow",
+          "vec4<f32>",
+          16
+        ],
+        [
+          "steps",
+          "vec2<i32>",
+          32
+        ]
+      ],
+      "hints": {
+        "radius": {
+          "range": [
+            0,
+            4
+          ],
+          "default": [
+            1.5
+          ]
+        },
+        "glow": {
+          "color": true,
+          "default": [
+            0.4980392156862745,
+            0.8313725490196079,
+            1,
+            1
+          ]
+        },
+        "steps": {
+          "default": [
+            2,
+            3
+          ]
+        }
+      }
+    },
+    "Frame": {
+      "layout": "uniform",
+      "size": 16,
+      "align": 16,
+      "fields": [
+        [
+          "tint",
+          "vec4<f32>",
+          0
+        ]
+      ]
+    }
+  },
+  "pass": {
+    "kind": "fullscreen",
+    "group": "bloom",
+    "vertex": "bloomVertex",
+    "fragment": "bloomFragment"
+  },
+  "blobs": []
+}

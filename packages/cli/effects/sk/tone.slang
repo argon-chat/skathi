@@ -1,4 +1,4 @@
-// sk.tone — tone curves, exposure and HDR transfer functions.
+// sk.tone — tone curves, display transforms, bloom thresholds, exposure and HDR transfer functions.
 //
 //     import sk;
 //     import sk.tone;
@@ -109,6 +109,86 @@ public float3 byLuminance<T : ITone>(T curve, float3 rgb)
 {
     float y = dot(rgb, SK_LUMA_709);
     return y > 0.0 ? rgb * (curve.at(y) / y) : float3(0.0);
+}
+
+/// The ACES film look on colour: Stephen Hill's fit of the RRT and sRGB ODT, a rational curve
+/// between the ACES input and output matrices. Scene light in, display light 0..1 out; negative
+/// input counts as black. Closer to ACES's hue shifts and desaturation than `AcesFitted`, which
+/// fits the curve alone per channel. 0.18 grey comes out near 0.106.
+public float3 acesRrtOdt(float3 rgb)
+{
+    float3 c = max(rgb, float3(0.0));
+    float3 v = float3(dot(float3(0.59719, 0.35458, 0.04823), c), dot(float3(0.07600, 0.90834, 0.01566), c),
+        dot(float3(0.02840, 0.13383, 0.83777), c));
+    v = (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.4329510) + 0.238081);
+    return saturate(float3(dot(float3(1.60475, -0.53108, -0.07367), v), dot(float3(-0.10208, 1.10813, -0.00605), v),
+        dot(float3(-0.00327, -0.07276, 1.07602), v)));
+}
+
+/// AgX (Troy Sobotka's display transform, the minimal polynomial approximation): scene light from
+/// 2^-12.47 to 2^4.03 times SDR white in, through the AgX inset matrix, a log2 encoding, the AgX
+/// sigmoid and the outset matrix. Highlights desaturate towards white instead of skewing in hue.
+/// Returns display light, decoded from AgX's 2.2-gamma signal and clamped to 0..1; greys stay grey.
+public float3 agx(float3 rgb)
+{
+    const float minEv = -12.47393;
+    const float maxEv = 4.026069;
+    float3 c = max(rgb, float3(1e-10));
+    float3 v = float3(dot(float3(0.842479062253094, 0.0784335999999992, 0.0792237451477643), c),
+        dot(float3(0.0423282422610123, 0.878468636469772, 0.0791661274605434), c),
+        dot(float3(0.0423756549057051, 0.0784336, 0.879142973793104), c));
+    v = (clamp(log2(v), float3(minEv), float3(maxEv)) - minEv) / (maxEv - minEv);
+    float3 v2 = v * v;
+    float3 v4 = v2 * v2;
+    v = 15.5 * v4 * v2 - 40.14 * v4 * v + 31.96 * v4 - 6.868 * v2 * v + 0.4298 * v2 + 0.1191 * v - 0.00232;
+    v = float3(dot(float3(1.19687900512017, -0.0980208811401368, -0.0990297440797205), v),
+        dot(float3(-0.0528968517574562, 1.15190312990417, -0.0989611768448433), v),
+        dot(float3(-0.0529716355144438, -0.0980434501171241, 1.15107367264116), v));
+    return saturate(pow(max(v, float3(0.0)), float3(2.2)));
+}
+
+/// The Khronos PBR Neutral tone mapper: colours below about 0.76 pass unchanged apart from a small
+/// black offset, so base colours stay true; above, the peak channel is compressed towards 1 and
+/// the colour desaturated towards it. Scene light in, display light 0..1 out; negative input
+/// counts as black.
+public float3 pbrNeutral(float3 rgb)
+{
+    const float startCompression = 0.8 - 0.04;
+    const float desaturation = 0.15;
+    float3 lit = max(rgb, float3(0.0));
+    float x = min(lit.r, min(lit.g, lit.b));
+    float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+    float3 c = lit - offset;
+    float peak = max(c.r, max(c.g, c.b));
+    if (peak < startCompression)
+        return saturate(c);
+    const float d = 1.0 - startCompression;
+    float newPeak = 1.0 - d * d / (peak + d - startCompression);
+    c *= newPeak / peak;
+    float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
+    return saturate(lerp(c, float3(newPeak), g));
+}
+
+/// The part of `rgb` that blooms: none below a luminance of `threshold - knee`, all of the excess
+/// above `threshold + knee`, and a quadratic ramp between, the colour scaled to match. `knee` 0 is
+/// a hard threshold.
+public float3 softThreshold(float3 rgb, float threshold, float knee)
+{
+    float y = luminance709(rgb);
+    float ramp = clamp(y - threshold + knee, 0.0, 2.0 * knee);
+    float soft = ramp * ramp * (0.25 / max(knee, 0.00001));
+    return rgb * max(max(soft, y - threshold) / max(y, 0.00001), 0.0);
+}
+
+/// Luminance above `start` compressed smoothly, approaching `2 * start` for very bright light, the
+/// colour scaled to match so hue and saturation stay; below `start` the colour passes unchanged.
+/// For a glow or bloom that should brighten without blowing out.
+public float3 compressLuminance(float3 rgb, float start)
+{
+    float y = luminance709(rgb);
+    if (y <= start)
+        return rgb;
+    return rgb * (start * (1.0 + (y - start) / (y + 0.001)) / y);
 }
 
 /// BT.709 luminance of linear light, 1.0 at SDR white. Any sign.

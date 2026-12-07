@@ -132,6 +132,7 @@ readonly struct.size: number
 readonly struct.align: number
 readonly struct.offsets: { [field: string]: number }
 readonly struct.fields: Record<string, WgslType | Struct>
+readonly struct.hints: { [field: string]: { default?: number[]; range?: [number, number]; color?: true } }
 
 struct.sizeOf(elements: number): number
 struct.toWGSL(): string
@@ -144,6 +145,8 @@ struct.writer(target?: ArrayBuffer | ArrayBufferView | NativeBuffer, options?: {
       "`vertexLayout()` gives a `GPUVertexBufferLayout` for a render pipeline: `arrayStride` is the struct's size, and each field named in `locations` becomes an attribute at that shader location. A field that cannot be an attribute throws a `TypeError`.",
       "`writer()` with no target makes a buffer for one struct, or for `count` of them. With a target it writes into that buffer, from `byteOffset`, which must be a multiple of 4; `count` defaults to as many structs as fit. A [`NativeBuffer`](/std/native-buffer/) target that is freed throws `InvalidStateError`; once it is freed later, the writer's writes go nowhere.",
       "For a struct that ends in a runtime-sized array, `size` counts no elements and `sizeOf(n)` gives the size with `n`. A writer over a target takes the array's length from the room there is; a writer with a buffer of its own takes it from `elements`.",
+      "`hints` holds what a struct imported from a `.slang` file says of its fields with `[SkDefault]`, `[SkRange]` and `[SkColor]`: `default` has one number per component, `range` the low and high ends, `color` is `true` for a straight-alpha RGB or RGBA colour. A struct from `struct()` has none.",
+      "A writer with a buffer of its own starts from the struct's `[SkDefault]` values, in nested structs and arrays of structs too; every other field starts at zero. A writer over a target leaves the target's bytes as they are.",
     ],
     examples: [
       {
@@ -202,6 +205,7 @@ export const instances = Instance.vertexLayout({ offset: 2, color: 3 }, "instanc
     summary: "Writes the fields of a struct, or of an array of structs, into a buffer at the right offsets.",
     syntax: `${importLine("skathi:gpu", "struct")}
 
+readonly writer.struct: Struct
 readonly writer.buffer: ArrayBuffer
 readonly writer.byteOffset: number
 readonly writer.byteLength: number
@@ -212,9 +216,15 @@ writer.set(field: string, value: FieldValue): this
 writer.setAll(values: { [field: string]: FieldValue }): this
 writer.at(index: number): this
 writer.view(field: string, index?: number): StructWriter
-writer.clear(): this`,
+writer.clear(): this
+writer.reset(): this
+
+writer.gpuBuffer(device: GPUDevice): GPUBuffer
+writer.upload(device: GPUDevice): GPUBuffer`,
     notes: [
       "A writer comes from a struct's `writer()`. `buffer`, `byteOffset` and `byteLength` are what `queue.writeBuffer()` takes.",
+      "`gpuBuffer(device)` is the writer's own `GPUBuffer` on `device`, made on the first call and holding the writer's bytes from then: `byteLength` rounded up to 4 bytes, with the usage of the struct's layout, `UNIFORM`, `STORAGE | COPY_SRC` or `VERTEX`, each with `COPY_DST`. Each device gets a buffer of its own, and a destroyed or lost device takes its buffer along. Do not destroy the buffer yourself while the writer is in use.",
+      "`upload(device)` sends the writer's bytes to that buffer in one `writeBuffer()`, making the buffer first if there is none, and returns it. Writes reach the GPU only through `upload()`: call it after the `set()` calls of a frame. A loaded shader's `bindGroup()` takes the writer itself in place of a buffer.",
       "`set()` takes a number for a scalar. For a vector it takes the numbers in order, as an array or a typed array, or an object with `x`, `y`, `z` and `w`.",
       "A matrix takes its numbers column by column. Nine numbers for a `mat3x3f` are spread over its three padded columns; twelve are taken as the buffer holds them.",
       "An array of scalars, vectors or matrices takes one flat run of numbers, and the writer puts each element at its stride. A field that is a struct takes an object by field name, and an array of structs an array of such objects. Fields left out keep their bytes.",
@@ -222,7 +232,7 @@ writer.clear(): this`,
       "A normalized field takes the floats the shader will see, like a vector. Each is clamped to 0..1 (`unorm`) or -1..1 (`snorm`) and rounded to the nearest step, halves away from zero: `0.5` is stored as 128 in a `unorm8x4`. `NaN` throws a `RangeError`.",
       "`at(index)` moves the writer to another struct of the buffer; the calls after it write there.",
       "`view(field, index)` gives a writer over a struct inside this one, in the same buffer: the struct in `field`, or element `index` of an array of structs. Use it where one element changes each frame.",
-      "`clear()` zeroes every struct of the writer.",
+      "`clear()` zeroes every struct of the writer. `reset()` puts every struct back to its `[SkDefault]` values and every other field to zero; for a struct without defaults it is `clear()`.",
       "The writer is JavaScript, not a host call: a `set()` is a store or two into typed arrays, which the JIT inlines.",
     ],
     examples: [
@@ -265,7 +275,114 @@ scene.view("lights", 1).set("position", { x: 3, y: 1, z: 0 });`,
       },
     ],
     related: ["struct-class", "struct", "wgsl"],
-    aliases: ["set", "setAll", "writeBuffer", "uniform writer", "mat3x3 padding"],
+    aliases: [
+      "set",
+      "setAll",
+      "writeBuffer",
+      "uniform writer",
+      "mat3x3 padding",
+      "reset",
+      "SkDefault",
+      "gpuBuffer",
+      "upload",
+      "uniform buffer",
+    ],
+  },
+  {
+    slug: "load-shader",
+    name: "loadShader()",
+    kind: "function",
+    summary:
+      "Puts a shader imported from a `.slang` file on a device: its module, layouts, bind groups by name, and the stages of its pass struct.",
+    syntax: `${importLine("skathi:gpu", "loadShader")}
+import shader from "./shaders/blur.slang";
+
+loadShader(device: GPUDevice, shader: ShaderDescriptor): LoadedShader
+
+readonly shader.key: string
+readonly shader.entryPoints: { [name: string]: { stage: "vertex" | "fragment" | "compute"; workgroupSize?: [number, number, number] } }
+readonly shader.structs: { [name: string]: Struct }
+readonly shader.bindGroups: { [group: string]: string[] }
+readonly shader.bufferStructs: { [group: string]: { [field: string]: string } }
+readonly shader.pass:
+  | { kind: "fullscreen"; group: string | null; vertex: string; fragment: string }
+  | { kind: "compute"; group: string | null; entryPoint: string; workgroupSize: [number, number, number] }
+  | null
+
+readonly loaded.module: GPUShaderModule
+readonly loaded.pipelineLayout: GPUPipelineLayout
+readonly loaded.bindGroupLayouts: { [group: string]: GPUBindGroupLayout }
+loaded.bindGroup(group: string, resources: { [field: string]: GPUBindingResource | GPUBuffer | StructWriter }, label?: string): GPUBindGroup
+
+readonly loaded.vertex: { module: GPUShaderModule; entryPoint: string }   // IFullscreenPass
+readonly loaded.fragment: { module: GPUShaderModule; entryPoint: string } // IFullscreenPass
+readonly loaded.compute: { module: GPUShaderModule; entryPoint: string }  // IComputeKernel
+loaded.dispatchSize(width: number, height?: number, depth?: number): [number, number, number] // IComputeKernel`,
+    notes: [
+      "Importing a `.slang` file that declares `[SkShader]` entry points or a pass struct gives its descriptor: the entry points, the structs with the offsets the compiled shader uses (each with a `writer()`), and the fields of each bind group. `loadShader()` makes the module and layouts on a device; the build has compiled the shader already.",
+      "`bindGroup()` takes a group by its name in the shader and its resources by field name. A bare `GPUBuffer` binds whole, or the size of its type where the binding takes a dynamic offset; `{ buffer, offset, size }` binds a range.",
+      "Where a buffer holds a struct (a block's plain data, a `ConstantBuffer<T>` or a structured buffer of structs, as `bufferStructs` lists them), `bindGroup()` also takes a writer of that struct: it binds the writer's `gpuBuffer(device)` and sends the writer's bytes first. Later writes go to the GPU with `writer.upload(device)`; the bind group stays as it is. TypeScript accepts a writer only of the struct the field holds.",
+      "`pass` is the file's `IFullscreenPass` or `IComputeKernel` struct, or `null`. Its `group` is the bind group of the struct's fields, named after the struct in lower camel case (`Bloom` is `bloom`), and `null` for a struct without fields. The build writes the entry points it names.",
+      "For an `IFullscreenPass`, `vertex` and `fragment` are the stages of a render pipeline: spread `fragment` and add `targets`. The vertex stage needs no vertex buffers; draw 3 vertices.",
+      "For an `IComputeKernel`, `compute` is the stage of a compute pipeline, and `dispatchSize()` gives the workgroup counts that cover a grid of `width` x `height` x `depth` cells, for `dispatchWorkgroups(...counts)`. Each count is the size divided by the workgroup size, rounded up; `height` and `depth` default to 1. A fractional size rounds up as well, a size of 0 gives 0 workgroups, and a negative or non-finite size throws a `TypeError`.",
+      "A stage or `dispatchSize()` is only there when the file has that kind of pass struct.",
+    ],
+    examples: [
+      {
+        title: "A compute kernel over an image-sized grid",
+        lang: "ts",
+        code: `import { loadShader } from "skathi:gpu";
+import life from "./shaders/life.slang";
+
+declare const device: GPUDevice;
+declare const cells: { from: GPUBuffer; to: GPUBuffer };
+
+const shader = loadShader(device, life);
+const params = life.structs.Life.writer().set("size", [640, 360]);
+const pipeline = device.createComputePipeline({ layout: shader.pipelineLayout, compute: shader.compute });
+const group = shader.bindGroup("life", { life: params, from: cells.from, to: cells.to });
+
+const encoder = device.createCommandEncoder();
+const pass = encoder.beginComputePass();
+pass.setPipeline(pipeline);
+pass.setBindGroup(0, group);
+pass.dispatchWorkgroups(...shader.dispatchSize(640, 360)); // [80, 45, 1] for [SkWorkgroup(8, 8)]
+pass.end();
+device.queue.submit([encoder.finish()]);`,
+      },
+      {
+        title: "A fullscreen pass, its parameters changed each frame",
+        lang: "ts",
+        code: `import { loadShader } from "skathi:gpu";
+import grade from "./shaders/grade.slang";
+
+declare const device: GPUDevice;
+declare const source: GPUTextureView;
+declare const target: GPUTextureView;
+
+const shader = loadShader(device, grade);
+const params = grade.structs.Grade.writer(); // starts from the [SkDefault]s
+const pipeline = device.createRenderPipeline({
+  layout: shader.pipelineLayout,
+  vertex: shader.vertex,
+  fragment: { ...shader.fragment, targets: [{ format: "rgba8unorm" }] },
+});
+const group = shader.bindGroup("grade", { grade: params, source, nearest: device.createSampler() });
+
+function frame(gain: number) {
+  params.set("gain", gain).upload(device);
+  const encoder = device.createCommandEncoder();
+  const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target, loadOp: "clear", storeOp: "store" }] });
+  pass.setPipeline(pipeline);
+  pass.setBindGroup(0, group);
+  pass.draw(3);
+  pass.end();
+  device.queue.submit([encoder.finish()]);
+}`,
+      },
+    ],
+    related: ["struct-class", "struct-writer"],
+    aliases: ["LoadedShader", "ShaderDescriptor", "dispatchSize", "IFullscreenPass", "IComputeKernel", ".slang import"],
   },
   {
     slug: "gpu-timer",

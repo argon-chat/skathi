@@ -253,24 +253,36 @@ export interface WriterOptions {
   elements?: number;
 }
 
-export class Struct<F extends Fields = Fields> {
-  readonly name: string;
+/** What `[SkDefault]`, `[SkRange]` and `[SkColor]` say of a field of a shader's struct. */
+export interface FieldHint {
+  /** One number per component. */
+  readonly default?: readonly number[];
+  readonly range?: readonly [number, number];
+  readonly color?: true;
+}
+
+export class Struct<F extends Fields = Fields, N extends string = string> {
+  readonly name: N;
   readonly layout: StructLayout;
   /** In bytes, padding included. With a runtime-sized array: the size with no elements. */
   readonly size: number;
   readonly align: number;
   readonly offsets: { readonly [K in keyof F]: number };
   readonly fields: F;
+  /** The hints of a struct from a `.slang` import, by field; a writer over a buffer of its own starts from the defaults. */
+  readonly hints: { readonly [K in keyof F]?: FieldHint };
   /** @internal */
   readonly members: readonly Member[];
   /** @internal */
   readonly runtimeArray: Member | null;
   /** @internal */
   readonly vertex: VertexDefaults | null;
+  /** @internal The kinds of buffer a shader binds the struct as; empty for a struct made by `struct()`. */
+  readonly bound: readonly ("uniform" | "storage")[];
   readonly #fromShader: boolean;
 
   /** @internal */
-  constructor(key: typeof KEY, name: string, fields: F, layout: StructLayout, placed?: Placement) {
+  constructor(key: typeof KEY, name: N, fields: F, layout: StructLayout, placed?: Placement) {
     if (key !== KEY) throw new TypeError("A struct comes from struct(), not from new Struct()");
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new TypeError(`${JSON.stringify(name)} is not a WGSL name`);
     const members: Member[] = [];
@@ -310,6 +322,8 @@ export class Struct<F extends Fields = Fields> {
     this.runtimeArray = runtimeArray;
     this.offsets = offsets as { [K in keyof F]: number };
     this.vertex = placed?.vertex ?? null;
+    this.bound = Object.freeze([...(placed?.bound ?? [])]);
+    this.hints = Object.freeze({ ...placed?.hints }) as { readonly [K in keyof F]?: FieldHint };
     this.#fromShader = placed !== undefined;
     if (placed) {
       this.align = placed.align;
@@ -386,8 +400,11 @@ export class Struct<F extends Fields = Fields> {
     return { arrayStride: this.size, stepMode: stepMode ?? this.vertex?.stepMode ?? "vertex", attributes };
   }
 
-  /** A writer over `target`, or over a new buffer of its own. Over a `NativeBuffer`, writes go nowhere once it is freed. */
-  writer(target?: ArrayBufferLike | ArrayBufferView | NativeBuffer, options: WriterOptions = {}): StructWriter<F> {
+  /**
+   * A writer over `target`, or over a new buffer of its own, which starts with every field at its `[SkDefault]`.
+   * Over a `NativeBuffer`, writes go nowhere once it is freed.
+   */
+  writer(target?: ArrayBufferLike | ArrayBufferView | NativeBuffer, options: WriterOptions = {}): StructWriter<F, N> {
     const offset = options.byteOffset ?? 0;
     let buffer: ArrayBufferLike;
     let start = offset;
@@ -427,8 +444,32 @@ export class Struct<F extends Fields = Fields> {
         throw new RangeError(`${count} of ${this.name} need ${count * this.size} bytes, the target has ${room}`);
       }
     }
-    return new StructWriter<F>(KEY, this as unknown as Struct, buffer, start, count, elements);
+    const writer = new StructWriter<F, N>(KEY, this as unknown as Struct, buffer, start, count, elements, room);
+    return target === undefined && hasDefaults(this as unknown as Struct) ? writer.reset() : writer;
   }
+}
+
+const defaulted = new WeakMap<Struct, boolean>();
+
+/** The struct a field is, or holds through any number of array levels. */
+function structIn(type: FieldType): Struct | null {
+  if (type instanceof Struct) return type;
+  const node = WgslType.node(type);
+  return node?.kind === "array" ? structIn(node.element) : null;
+}
+
+/** Whether a struct, or one it holds, has a field with a default. */
+function hasDefaults(of: Struct): boolean {
+  let known = defaulted.get(of);
+  if (known === undefined) {
+    known = of.members.some((m) => {
+      if (of.hints[m.name]?.default) return true;
+      const inner = structIn(m.type);
+      return inner !== null && hasDefaults(inner);
+    });
+    defaulted.set(of, known);
+  }
+  return known;
 }
 
 function place(struct: string, field: string, type: FieldType, layout: StructLayout, from: number): Member {
@@ -494,7 +535,11 @@ function requireUniform(struct: string, field: string, inner: Struct): void {
  * `"uniform"` (the default) fits a uniform buffer and a storage buffer alike; `"storage"` allows what only
  * a storage buffer does; `"vertex"` packs the fields for a vertex buffer.
  */
-export function struct<F extends Fields>(name: string, fields: F, options: { layout?: StructLayout } = {}): Struct<F> {
+export function struct<F extends Fields, N extends string>(
+  name: N,
+  fields: F,
+  options: { layout?: StructLayout } = {},
+): Struct<F, N> {
   const layout = options.layout ?? "uniform";
   if (layout !== "uniform" && layout !== "storage" && layout !== "vertex") {
     throw new TypeError(`layout is "uniform", "storage" or "vertex", not ${JSON.stringify(layout)}`);
@@ -517,6 +562,8 @@ interface Placement {
   size: number;
   align: number;
   vertex?: VertexDefaults | undefined;
+  hints?: Readonly<Record<string, FieldHint>> | undefined;
+  bound?: readonly ("uniform" | "storage")[] | undefined;
 }
 
 export type ShaderStage = "vertex" | "fragment" | "compute";
@@ -526,39 +573,113 @@ export interface EntryPointInfo {
   readonly workgroupSize?: readonly [number, number, number];
 }
 
+/** An `IFullscreenPass`: the entry points the build wrote for it, and its bind group (null for a struct without fields). */
+export interface FullscreenPassInfo {
+  readonly kind: "fullscreen";
+  readonly group: string | null;
+  readonly vertex: string;
+  readonly fragment: string;
+}
+
+/** An `IComputeKernel`: the entry point the build wrote for it, its bind group and its workgroup size. */
+export interface ComputeKernelInfo {
+  readonly kind: "compute";
+  readonly group: string | null;
+  readonly entryPoint: string;
+  readonly workgroupSize: readonly [number, number, number];
+}
+
+export type PassInfo = FullscreenPassInfo | ComputeKernelInfo;
+
 /** What a `.slang` import evaluates to: its entry points, its structs with the shader's offsets, its bind groups. */
 export interface ShaderDescriptor<
   E extends { readonly [name: string]: EntryPointInfo } = { readonly [name: string]: EntryPointInfo },
   S extends { readonly [name: string]: Struct } = { readonly [name: string]: Struct },
   G extends { readonly [group: string]: string } = { readonly [group: string]: string },
+  P extends PassInfo | null = PassInfo | null,
+  B extends { readonly [group: string]: { readonly [field: string]: string } } = {
+    readonly [group: string]: { readonly [field: string]: string };
+  },
 > {
   /** The name of its compiled set. */
   readonly key: string;
+  /** The compiled set it was built with; in dev, `loadShader` refuses another. */
+  readonly revision?: string;
   readonly entryPoints: E;
   readonly structs: S;
   /** The resources of each bind group, by field name. */
   readonly bindGroups: { readonly [K in keyof G]: readonly G[K][] };
+  /** The struct each buffer holds, by group and field: `bindGroup` takes a writer of it there. */
+  readonly bufferStructs: B;
+  /** The file's pass struct, or null. */
+  readonly pass: P;
 }
 
 type GroupFields<D extends ShaderDescriptor, K extends keyof D["bindGroups"]> = D["bindGroups"][K][number] & string;
 
+type WriterOf<S> = S extends Struct<infer F, infer N> ? StructWriter<F, N> : never;
+
+/** What `bindGroup` takes for field `F` of group `K`: a writer of the struct a buffer holds as well as the buffer. */
+type GroupResource<D extends ShaderDescriptor, K, F> =
+  | GPUBindingResource
+  | GPUBuffer
+  | (K extends keyof D["bufferStructs"]
+      ? F extends keyof D["bufferStructs"][K]
+        ? WriterOf<D["structs"][D["bufferStructs"][K][F] & keyof D["structs"]]>
+        : never
+      : never);
+
+/** A stage of a pipeline descriptor: spread it, and add `targets` to a fragment stage. */
+export interface PassStage {
+  readonly module: GPUShaderModule;
+  readonly entryPoint: string;
+}
+
 /** A shader set on a device: `loadShader()` makes one. */
-export interface LoadedShader<D extends ShaderDescriptor = ShaderDescriptor> {
+export interface LoadedShaderSet<D extends ShaderDescriptor = ShaderDescriptor> {
   readonly module: GPUShaderModule;
   readonly pipelineLayout: GPUPipelineLayout;
   readonly bindGroupLayouts: { readonly [K in keyof D["bindGroups"]]: GPUBindGroupLayout };
   /**
    * A bind group of the group `name`, its resources by field name. A bare GPUBuffer binds whole, or the size of
-   * its declared type where the binding takes a dynamic offset; `{ buffer, offset, size }` binds a range.
+   * its declared type where the binding takes a dynamic offset; `{ buffer, offset, size }` binds a range. A writer
+   * of the struct a buffer holds binds its `gpuBuffer(device)`, its bytes sent first; send later writes with
+   * `upload(device)`.
    */
   bindGroup<K extends keyof D["bindGroups"] & string>(
     name: K,
-    resources: { readonly [F in GroupFields<D, K>]: GPUBindingResource | GPUBuffer },
+    resources: { readonly [F in GroupFields<D, K>]: GroupResource<D, K, F> },
     label?: string,
   ): GPUBindGroup;
 }
 
+/** The stages of a shader with an `IFullscreenPass`. */
+export interface LoadedFullscreenPass {
+  readonly vertex: PassStage;
+  readonly fragment: PassStage;
+}
+
+/** The stage of a shader with an `IComputeKernel`, and the workgroups that cover a grid. */
+export interface LoadedComputeKernel {
+  readonly compute: PassStage;
+  /** The workgroup counts that cover a grid of this size, each rounded up: `dispatchWorkgroups(...counts)`. */
+  dispatchSize(width: number, height?: number, depth?: number): [number, number, number];
+}
+
+type LoadedPass<P> = P extends FullscreenPassInfo
+  ? LoadedFullscreenPass
+  : P extends ComputeKernelInfo
+    ? LoadedComputeKernel
+    : unknown;
+
+/** A shader set on a device, with the stages of its pass struct if it has one. */
+export type LoadedShader<D extends ShaderDescriptor = ShaderDescriptor> = LoadedShaderSet<D> & LoadedPass<D["pass"]>;
+
 type FieldSpec = string | { array: FieldSpec; count: number | null; stride: number } | { struct: string };
+
+type SpecPass =
+  | { kind: "fullscreen"; group: string | null; vertex: string; fragment: string }
+  | { kind: "compute"; group: string | null; entryPoint: string; workgroupSize: [number, number, number] };
 
 /** @internal What the `.slang` loader writes: structs with the offsets of the compiled WGSL. */
 export interface ShaderSpec {
@@ -573,9 +694,14 @@ export interface ShaderSpec {
       fields: [name: string, type: FieldSpec, offset: number][];
       locations?: Record<string, number>;
       stepMode?: "vertex" | "instance";
+      hints?: Record<string, { default?: number[]; range?: [number, number]; color?: true }>;
+      bound?: ("uniform" | "storage")[];
     }
   >;
+  revision?: string;
   bindGroups: Record<string, string[]>;
+  bufferStructs?: Record<string, Record<string, string>>;
+  pass?: SpecPass;
 }
 
 const NORMALIZED_TYPES: Readonly<Record<NormalizedFormat, WgslType>> = {
@@ -622,7 +748,22 @@ export function defineShader(spec: ShaderSpec): ShaderDescriptor {
       offsets[f] = offset;
     }
     const vertex = s.locations ? { locations: { ...s.locations }, stepMode: s.stepMode ?? "vertex" } : undefined;
-    const struct = new Struct(KEY, name, fields, s.layout, { offsets, size: s.size, align: s.align, vertex });
+    const hints: Record<string, FieldHint> = {};
+    for (const [f, h] of Object.entries(s.hints ?? {})) {
+      hints[f] = Object.freeze({
+        ...(h.default ? { default: Object.freeze([...h.default]) } : {}),
+        ...(h.range ? { range: Object.freeze([h.range[0], h.range[1]] as const) } : {}),
+        ...(h.color ? { color: true as const } : {}),
+      });
+    }
+    const struct = new Struct(KEY, name, fields, s.layout, {
+      offsets,
+      size: s.size,
+      align: s.align,
+      vertex,
+      hints,
+      bound: s.bound,
+    });
     made.set(name, struct);
     return struct;
   };
@@ -638,11 +779,27 @@ export function defineShader(spec: ShaderSpec): ShaderDescriptor {
   }
   const bindGroups: Record<string, readonly string[]> = {};
   for (const [name, fields] of Object.entries(spec.bindGroups)) bindGroups[name] = Object.freeze([...fields]);
+  const bufferStructs: Record<string, Readonly<Record<string, string>>> = {};
+  for (const [name, held] of Object.entries(spec.bufferStructs ?? {})) bufferStructs[name] = Object.freeze({ ...held });
+  const p = spec.pass;
+  const pass: PassInfo | null = !p
+    ? null
+    : p.kind === "fullscreen"
+      ? Object.freeze({ kind: p.kind, group: p.group, vertex: p.vertex, fragment: p.fragment })
+      : Object.freeze({
+          kind: p.kind,
+          group: p.group,
+          entryPoint: p.entryPoint,
+          workgroupSize: Object.freeze([...p.workgroupSize]) as readonly [number, number, number],
+        });
   return Object.freeze({
     key: spec.key,
+    ...(spec.revision ? { revision: spec.revision } : {}),
     entryPoints: Object.freeze(entryPoints),
     structs: Object.freeze(structs),
     bindGroups: Object.freeze(bindGroups),
+    bufferStructs: Object.freeze(bufferStructs),
+    pass,
   });
 }
 
@@ -650,7 +807,7 @@ type NativeLoadShader = (device: GPUDevice, shader: ShaderDescriptor) => LoadedS
 
 /**
  * The module, bind group layouts and pipeline layout of an imported `.slang` shader on `device`, with
- * `bindGroup(name, resources)` by field name.
+ * `bindGroup(name, resources)` by field name; for a pass struct its stages, and a kernel's `dispatchSize`.
  */
 export function loadShader<D extends ShaderDescriptor>(device: GPUDevice, shader: D): LoadedShader<D> {
   const native = (globalThis as { __sk_std?: { gpu?: { loadShader?: NativeLoadShader } } }).__sk_std?.gpu?.loadShader;
@@ -662,9 +819,23 @@ const U32_MAX = 0xffff_ffff;
 const I32_MIN = -0x8000_0000;
 const I32_MAX = 0x7fff_ffff;
 
-export class StructWriter<F extends Fields = Fields> {
+/** GPUBufferUsage by name: this module also runs where WebGPU's globals are not defined. */
+const COPY_SRC = 0x4;
+const COPY_DST = 0x8;
+const BUFFER_USAGE: Readonly<Record<StructLayout, number>> = {
+  uniform: 0x40 | COPY_DST,
+  storage: 0x80 | COPY_DST | COPY_SRC,
+  vertex: 0x20 | COPY_DST,
+};
+
+/** The key `bindGroup` of a loaded shader takes a writer by: the writer's buffer on a device, its bytes sent. */
+const WRITER_BUFFER: unique symbol = Symbol.for("skathi.gpu.writerBuffer");
+
+export class StructWriter<F extends Fields = Fields, N extends string = string> {
+  /** The struct this writer writes. */
+  readonly struct: Struct<F, N>;
   readonly buffer: ArrayBufferLike;
-  /** Where the first struct starts in `buffer`, and how many bytes the structs take. */
+  /** Where the first struct starts in `buffer`, and how many of its bytes the structs take: never past the target. */
   readonly byteOffset: number;
   readonly byteLength: number;
   readonly count: number;
@@ -681,15 +852,30 @@ export class StructWriter<F extends Fields = Fields> {
   #u16: Uint16Array | null = null;
   #i16: Int16Array | null = null;
   #base: number;
+  /** Its buffer on each device it was used with; a lost or destroyed device takes its buffer along. */
+  readonly #gpu = new WeakMap<GPUDevice, GPUBuffer>();
+  /** The size the structs take in a GPU buffer: past `byteLength` when the target ends inside the last struct's padding. */
+  readonly #gpuSize: number;
 
   /** @internal */
-  constructor(key: typeof KEY, of: Struct, buffer: ArrayBufferLike, start: number, count: number, elements: number) {
+  constructor(
+    key: typeof KEY,
+    of: Struct,
+    buffer: ArrayBufferLike,
+    start: number,
+    count: number,
+    elements: number,
+    room: number,
+  ) {
     if (key !== KEY) throw new TypeError("A writer comes from a struct's writer(), not from new StructWriter()");
+    this.struct = of as unknown as Struct<F, N>;
     this.#struct = of;
     this.#members = new Map(of.members.map((m) => [m.name, m]));
     this.buffer = buffer;
     this.byteOffset = start;
-    this.byteLength = of.runtimeArray ? of.sizeOf(elements) : count * of.size;
+    const span = of.runtimeArray ? of.sizeOf(elements) : count * of.size;
+    this.byteLength = Math.min(span, room);
+    this.#gpuSize = roundUp(4, span);
     this.count = count;
     this.elements = elements;
     const words = buffer.byteLength >> 2;
@@ -740,13 +926,87 @@ export class StructWriter<F extends Fields = Fields> {
     }
     if (!(inner instanceof Struct))
       throw new TypeError(`${this.#struct.name}.${field} is ${describe(inner)}, not a struct`);
-    return new StructWriter(KEY, inner, this.buffer, offset, 1, 0);
+    const room = Math.min(inner.size, this.byteOffset + this.byteLength - offset);
+    return new StructWriter(KEY, inner, this.buffer, offset, 1, 0, room);
   }
 
   /** Zeroes every struct of the writer. */
   clear(): this {
     new Uint8Array(this.buffer, this.byteOffset, this.byteLength).fill(0);
     return this;
+  }
+
+  /** Puts every struct of the writer back to its `[SkDefault]`s, and every field without one to zero. */
+  reset(): this {
+    this.clear();
+    if (!hasDefaults(this.#struct)) return this;
+    for (let i = 0; i < this.count; i++) this.#defaults(this.#struct, this.byteOffset + i * this.#struct.size);
+    return this;
+  }
+
+  /**
+   * The writer's own buffer on `device`, made on the first call with the writer's bytes in it: the size the
+   * structs take, rounded up to 4, and the usage of every buffer the shader binds the struct as (`UNIFORM`,
+   * `STORAGE | COPY_SRC`), or of its layout for a struct made by `struct()`, each with `COPY_DST`. Later writes
+   * reach it through `upload(device)`.
+   */
+  gpuBuffer(device: GPUDevice): GPUBuffer {
+    const known = this.#gpu.get(device);
+    if (known) return known;
+    const of = this.#struct;
+    const made = device.createBuffer({
+      label: of.name,
+      size: this.#gpuSize,
+      usage: of.bound.length ? of.bound.reduce((u, k) => u | BUFFER_USAGE[k], 0) : BUFFER_USAGE[of.layout],
+    });
+    this.#gpu.set(device, made);
+    this.#send(device, made);
+    return made;
+  }
+
+  /** Sends the writer's bytes to its buffer on `device` in one write, making the buffer first; returns the buffer. */
+  upload(device: GPUDevice): GPUBuffer {
+    const known = this.#gpu.get(device);
+    if (!known) return this.gpuBuffer(device);
+    this.#send(device, known);
+    return known;
+  }
+
+  /** @internal What `bindGroup` calls for a writer given as a buffer. */
+  [WRITER_BUFFER](device: GPUDevice): GPUBuffer {
+    return this.upload(device);
+  }
+
+  /** Only the bytes inside the writer's target go; the padding of a GPU buffer larger than it is zeros. */
+  #send(device: GPUDevice, to: GPUBuffer): void {
+    let bytes = new Uint8Array(this.buffer, this.byteOffset, this.byteLength);
+    if (this.#gpuSize !== this.byteLength) {
+      const padded = new Uint8Array(this.#gpuSize);
+      padded.set(bytes);
+      bytes = padded;
+    }
+    device.queue.writeBuffer(to, 0, bytes);
+  }
+
+  #defaults(of: Struct, at: number): void {
+    for (const m of of.members) {
+      const given = of.hints[m.name]?.default;
+      const node = WgslType.node(m.type);
+      if (given) {
+        this.#write(m.type, at + m.offset, node?.kind === "scalar" ? given[0] : given, `${of.name}.${m.name}`);
+      } else if (structIn(m.type)) {
+        this.#defaultsIn(m.type, at + m.offset, true);
+      }
+    }
+  }
+
+  /** The defaults of the structs in `type`, a struct or arrays of them; only the outermost array may be runtime-sized. */
+  #defaultsIn(type: FieldType, at: number, outer: boolean): void {
+    if (type instanceof Struct) return this.#defaults(type, at);
+    const node = WgslType.node(type);
+    if (node?.kind !== "array") return;
+    const length = node.count ?? (outer ? this.elements : 0);
+    for (let i = 0; i < length; i++) this.#defaultsIn(node.element, at + i * node.stride, false);
   }
 
   #put(kind: Scalar, at: number, value: number, path: string): void {

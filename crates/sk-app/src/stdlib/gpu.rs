@@ -20,7 +20,7 @@ mod set {
 
     use sk_runtime::redjs_webgpu::shader_set::{
         vertex_format, Backend, Blob, BlobHeader, BlobKey, Blobs, EntryInterface, Fact, Io,
-        SetEntry, SetGroup, Stage, VertexBufferKey,
+        SetEntry, SetGroup, SetPass, Stage, VertexBufferKey,
     };
     use sk_runtime::redjs_webgpu::video::wgpu;
 
@@ -176,6 +176,17 @@ mod set {
         )
     }
 
+    /// The revision of a set: the `sourceSha256` its reflection was written with.
+    pub(super) fn revision(reflection: &str) -> Option<String> {
+        let root = crate::json::parse(reflection)?;
+        Some(
+            root.get("header")?
+                .get("sourceSha256")?
+                .as_str()?
+                .to_string(),
+        )
+    }
+
     /// The bind groups of a set's reflection file. Blobs are for other paths and are not read here.
     pub(super) fn groups(reflection: &str) -> Result<Vec<SetGroup>, SetError> {
         let Some(root) = crate::json::parse(reflection) else {
@@ -214,6 +225,46 @@ mod set {
             });
         }
         Ok(out)
+    }
+
+    /// The set's pass struct, by the entry points the build wrote for it.
+    pub(super) fn pass(reflection: &str) -> Result<Option<SetPass>, SetError> {
+        let Some(root) = crate::json::parse(reflection) else {
+            return invalid("JSON");
+        };
+        let Some(pass) = root.get("pass") else {
+            return Ok(None);
+        };
+        let name = |key: &'static str| identifier(pass.get(key).unwrap_or(&Json::Null)).ok_or(key);
+        let parsed = match pass.get("kind").and_then(Json::as_str) {
+            Some("fullscreen") => name("vertex").and_then(|vertex| {
+                Ok(SetPass::Fullscreen {
+                    vertex,
+                    fragment: name("fragment")?,
+                })
+            }),
+            Some("compute") => name("entryPoint").and_then(|entry_point| {
+                let size = pass
+                    .get("workgroupSize")
+                    .and_then(Json::as_arr)
+                    .filter(|s| s.len() == 3)
+                    .and_then(|s| {
+                        let dim = |v: &Json| {
+                            v.as_f64()
+                                .filter(|n| *n >= 1.0 && n.fract() == 0.0 && *n <= u32::MAX as f64)
+                                .map(|n| n as u32)
+                        };
+                        Some([dim(&s[0])?, dim(&s[1])?, dim(&s[2])?])
+                    })
+                    .ok_or("workgroupSize")?;
+                Ok(SetPass::Kernel {
+                    entry_point,
+                    workgroup_size: size,
+                })
+            }),
+            _ => Err("pass.kind"),
+        };
+        parsed.map(Some).or_else(invalid)
     }
 
     fn opt_uint(o: &Json, key: &str) -> Option<u32> {
@@ -464,9 +515,9 @@ fn is_set_key(key: &str) -> bool {
 }
 
 /// The WGSL and the reflection of a set: from the payload when the app has one, else from the dev build's
-/// output. An error is the DOMException's name and message.
+/// output, which must be of `revision` when the import names one. An error is the DOMException's name and message.
 #[cfg(feature = "webgpu")]
-fn read_set(key: &str) -> Result<(String, String), (&'static str, String)> {
+fn read_set(key: &str, revision: Option<&str>) -> Result<(String, String), (&'static str, String)> {
     let not_found = |message: String| ("NotFoundError", message);
     if let Some(loaded) = crate::payload::get() {
         let read = |ext: &str| {
@@ -490,14 +541,16 @@ fn read_set(key: &str) -> Result<(String, String), (&'static str, String)> {
             ))
         })
     };
-    // sk dev rewrites both files when the shader changes, and may be doing so now.
+    // sk dev rewrites both files when the shader changes, and may be doing so now; the JS that imported it
+    // reloads after the files are written, so until then it may be older than they are.
     let mut attempt = 0;
     loop {
         let json = read("json")?;
         let wgsl = read("wgsl")?;
         attempt += 1;
+        let current = revision.is_none_or(|r| set::revision(&json).as_deref() == Some(r));
         match set::describes(&json, &wgsl) {
-            Some(true) => return Ok((wgsl, json)),
+            Some(true) if current => return Ok((wgsl, json)),
             None if attempt == 20 => return Ok((wgsl, json)),
             Some(false) if attempt == 20 => {
                 return Err((
@@ -505,6 +558,15 @@ fn read_set(key: &str) -> Result<(String, String), (&'static str, String)> {
                     format!(
                         "the compiled shader {key} is not the WGSL its reflection describes: save the .slang file \
                          so sk dev compiles it again"
+                    ),
+                ));
+            }
+            Some(true) if attempt == 20 => {
+                return Err((
+                    "InvalidStateError",
+                    format!(
+                        "the JS that imported {key} is older than its compiled shader: it runs again with the \
+                         new import once sk dev reloads it"
                     ),
                 ));
             }
@@ -560,12 +622,14 @@ std_fn!(fn load_shader(g, args) {
     if !is_set_key(&key) {
         return type_error(g, "loadShader(device, shader) takes the default import of a .slang file");
     }
-    let (wgsl, json) = match read_set(&key) {
+    let revision = get(g, shader, "revision");
+    let revision = if kind(g, revision) == 5 { Some(string(g, revision, "shader.revision")?) } else { None };
+    let (wgsl, json) = match read_set(&key, revision.as_deref()) {
         Ok(files) => files,
         Err((name, message)) => return Ok(domexception::throw(g, name, &message)),
     };
-    let groups = match set::groups(&json) {
-        Ok(groups) => groups,
+    let (groups, pass) = match set::groups(&json).and_then(|groups| Ok((groups, set::pass(&json)?))) {
+        Ok(parsed) => parsed,
         Err(set::SetError::Version(v)) => {
             let message = format!(
                 "the shader {key} was compiled by an sk that writes shader sets of format {v}, and this host \
@@ -584,7 +648,7 @@ std_fn!(fn load_shader(g, args) {
     } else {
         None
     };
-    Ok(shader_set::load(g, device, shader_set::SetSource { label: key, wgsl, groups, blobs }))
+    Ok(shader_set::load(g, device, shader_set::SetSource { label: key, wgsl, groups, blobs, pass }))
 });
 
 #[cfg(not(feature = "webgpu"))]

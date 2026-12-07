@@ -15,6 +15,16 @@ const SETS: &[(&str, &str, &str)] = &[
         include_str!("../../../../../packages/cli/test/fixtures/gpu-shader/layout.wgsl"),
         include_str!("../../../../../packages/cli/test/fixtures/gpu-shader/layout.json"),
     ),
+    (
+        "pass",
+        include_str!("../../../../../packages/cli/test/fixtures/gpu-shader/pass.wgsl"),
+        include_str!("../../../../../packages/cli/test/fixtures/gpu-shader/pass.json"),
+    ),
+    (
+        "kernel",
+        include_str!("../../../../../packages/cli/test/fixtures/gpu-shader/kernel.wgsl"),
+        include_str!("../../../../../packages/cli/test/fixtures/gpu-shader/kernel.json"),
+    ),
 ];
 
 fn module(name: &str, wgsl: &str) -> naga::Module {
@@ -733,6 +743,59 @@ fn a_reflection_tells_its_own_wgsl_from_another_build() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn a_pass_names_entry_points_of_its_stages_and_a_kernel_nagas_workgroup_size() {
+    use sk_runtime::redjs_webgpu::shader_set::SetPass;
+    let stage = |m: &naga::Module, entry: &str| {
+        m.entry_points
+            .iter()
+            .find(|e| e.name == entry)
+            .map(|e| (e.stage, e.workgroup_size))
+    };
+    let mut kinds = Vec::new();
+    for (name, wgsl, json) in SETS {
+        let Ok(pass) = set::pass(json) else {
+            panic!("{name}: the pass does not parse");
+        };
+        let m = module(name, wgsl);
+        match pass {
+            None => {}
+            Some(SetPass::Fullscreen { vertex, fragment }) => {
+                assert_eq!(
+                    stage(&m, &vertex).map(|s| s.0),
+                    Some(naga::ShaderStage::Vertex),
+                    "{name}"
+                );
+                assert_eq!(
+                    stage(&m, &fragment).map(|s| s.0),
+                    Some(naga::ShaderStage::Fragment),
+                    "{name}"
+                );
+                kinds.push("fullscreen");
+            }
+            Some(SetPass::Kernel {
+                entry_point,
+                workgroup_size,
+            }) => {
+                assert_eq!(
+                    stage(&m, &entry_point),
+                    Some((naga::ShaderStage::Compute, workgroup_size)),
+                    "{name}"
+                );
+                kinds.push("compute");
+            }
+        }
+    }
+    assert_eq!(kinds, ["fullscreen", "compute"]);
+
+    let mut reflection: Value = serde_json::from_str(SETS[3].2).unwrap();
+    reflection["pass"]["workgroupSize"] = serde_json::json!([8, 0, 1]);
+    assert!(set::pass(&reflection.to_string()).is_err());
+    reflection["pass"] =
+        serde_json::json!({ "kind": "compute", "entryPoint": "a\0b", "workgroupSize": [1, 1, 1] });
+    assert!(set::pass(&reflection.to_string()).is_err());
 }
 
 #[test]

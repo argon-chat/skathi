@@ -10,10 +10,13 @@ const cli = new URL("../../packages/cli/effects/", import.meta.url);
 describe("shader API from the library and compiler reflection", () => {
   test("keeps editorial URLs and all overloads from the shipped modules", () => {
     const paths = [
+      "sk.gpu.slang",
       "sk.slang",
-      ...readdirSync(new URL("sk/", cli))
-        .filter((name) => name.endsWith(".slang"))
-        .map((name) => `sk/${name}`),
+      ...["sk/", "sk/gpu/"].flatMap((dir) =>
+        readdirSync(new URL(dir, cli))
+          .filter((name) => name.endsWith(".slang"))
+          .map((name) => `${dir}${name}`),
+      ),
     ];
     const entries = libraryEntries(
       Object.fromEntries(paths.map((path) => [path, readFileSync(new URL(path, cli), "utf8")])),
