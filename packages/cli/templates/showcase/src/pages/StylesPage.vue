@@ -1,9 +1,15 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { appWindow } from "skathi:app";
+import { onUnmounted, ref, watch } from "vue";
 import Card from "../components/Card.vue";
 import FieldTypographyCss from "../components/FieldTypographyCss.vue";
 import MotionCss from "../components/MotionCss.vue";
 import Page from "../components/Page.vue";
+
+const askedHdr = appWindow.hdrOutput;
+const hdrOutput = ref(askedHdr);
+watch(hdrOutput, (on) => (appWindow.hdrOutput = on));
+onUnmounted(() => (appWindow.hdrOutput = askedHdr));
 
 const hot = ref(false);
 const bandWidth = ref(180);
@@ -155,6 +161,26 @@ const cursors = [
         <span class="chip" style="background: color(display-p3 0.2 0.6 1)">color(display-p3)</span>
         <span class="chip" style="background: rgb(from #8b9dff r g b / 45%)">rgb(from …)</span>
       </div>
+    </Card>
+
+    <Card title="Brighter than white" api="color(srgb-linear) · dynamic-range-limit">
+      <div class="row">
+        <span class="chip bright" style="background: color(srgb-linear 1 1 1)">1× white</span>
+        <span class="chip bright" style="background: color(srgb-linear 2 2 2)">2×</span>
+        <span class="chip bright" style="background: color(srgb-linear 4 4 4)">4×</span>
+        <span class="chip bright" style="background: color(srgb-linear 4 1.6 0.4)">4× amber</span>
+        <span class="chip bright" style="background: color(srgb-linear 4 4 4); dynamic-range-limit: standard">
+          4×, limited to standard
+        </span>
+      </div>
+      <label class="row">
+        <input v-model="hdrOutput" type="checkbox" aria-label="Draw this window in HDR" />
+        Draw this window in HDR
+      </label>
+      <p class="faint">
+        On an HDR display, with the box ticked, the chips step up past white. On a standard display they all stay
+        white.
+      </p>
     </Card>
 
     <Card title="Light and dark" api="light-dark() · color-scheme">
@@ -482,6 +508,9 @@ const cursors = [
   font-size: 12px;
   font-weight: 600;
   color: #ffffff;
+}
+.chip.bright {
+  color: #16161d;
 }
 .scheme {
   display: flex;

@@ -22,6 +22,7 @@ import StylesPage from "./pages/StylesPage.vue";
 import SystemPage from "./pages/SystemPage.vue";
 import TrayPage from "./pages/TrayPage.vue";
 import WindowPage from "./pages/WindowPage.vue";
+import WorkersPage from "./pages/WorkersPage.vue";
 
 export interface PageEntry {
   path: string;
@@ -113,6 +114,14 @@ export const pages: PageEntry[] = [
     section: "Data",
     blurb: "fetch, WebSocket and an embedded web page",
     component: NetworkPage,
+  },
+  {
+    path: "/workers",
+    title: "Workers",
+    icon: "workers",
+    section: "Data",
+    blurb: "Heavy work on threads of its own, and a compute shader run from a worker",
+    component: WorkersPage,
   },
   {
     path: "/media",

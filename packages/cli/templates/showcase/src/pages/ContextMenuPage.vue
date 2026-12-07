@@ -6,6 +6,7 @@ import {
   SkMenuSeparator,
   SkSubmenu,
   type SkContextMenuHandle,
+  type SkMenuAim,
   type SkMenuBackdrop,
 } from "@skathi-native/runtime";
 import { computed, ref, useTemplateRef } from "vue";
@@ -32,6 +33,7 @@ const files = ref<SampleFile[]>([
 const ordered = computed(() => [...files.value].sort((a, b) => Number(b.pinned) - Number(a.pinned)));
 const menu = useTemplateRef<SkContextMenuHandle<SampleFile>>("menu");
 const backdrop = ref<SkMenuBackdrop>("acrylic");
+const aim = ref<SkMenuAim>("wedge");
 const debugAim = ref(true);
 const status = ref("");
 
@@ -89,6 +91,14 @@ async function copyName(file: SampleFile) {
           </select>
         </label>
         <label class="material">
+          Submenu aim
+          <select v-model="aim" class="input" aria-label="Submenu aim">
+            <option value="wedge">Wedge</option>
+            <option value="motion">Motion</option>
+            <option value="none">None</option>
+          </select>
+        </label>
+        <label class="material">
           <input v-model="debugAim" type="checkbox" aria-label="Show submenu safe zone" />
           Show submenu safe zone
         </label>
@@ -98,7 +108,7 @@ async function copyName(file: SampleFile) {
       </p>
       <output class="muted" role="status">{{ status }}</output>
     </Card>
-    <SkContextMenu ref="menu" v-slot="{ context: file }" :backdrop="backdrop" :debug-aim="debugAim" aria-label="File actions">
+    <SkContextMenu ref="menu" v-slot="{ context: file }" :backdrop="backdrop" :aim="aim" :debug-aim="debugAim" aria-label="File actions">
       <SkMenuItem @select="togglePin(file)">{{ file.pinned ? "Unpin" : "Pin to top" }}</SkMenuItem>
       <SkMenuSeparator />
       <SkSubmenu label="Move to">
