@@ -1,0 +1,11 @@
+{
+  "name": "sk-test-font-display",
+
+  "window": {
+    "title": "Skathi — font-display (fixture)",
+    "width": 480,
+    "height": 160,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

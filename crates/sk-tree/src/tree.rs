@@ -2871,6 +2871,18 @@ pub(crate) fn recompile_for_fonts() {
     });
 }
 
+/// Web fonts were registered ahead of a stylesheet compile, which sees them: only the inline styles
+/// parsed before need parsing again. `false` while the tree is borrowed.
+pub(crate) fn reparse_font_inline() -> bool {
+    TREE.with(|t| {
+        t.try_borrow_mut()
+            .map(|mut t| {
+                t.invalidate_font_inline();
+            })
+            .is_ok()
+    })
+}
+
 /// The app's `--shading` effects were replaced (`gpui::reload_app_effects`): sk-css resolves an
 /// effect's name and arguments when a sheet compiles or an inline style parses, so recompile,
 /// re-parse inline `--shading` and restyle. A renamed or removed effect then degrades as an unknown

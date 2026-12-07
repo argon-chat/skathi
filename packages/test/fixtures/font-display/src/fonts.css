@@ -1,0 +1,35 @@
+/* Fixture for specs/font-display.spec.ts: one face the app carries with `font-display: block`, one
+   with `swap`, both the same file. */
+
+@font-face {
+  font-family: "SK Block";
+  src: url("./fonts/PressStart2P-Regular.ttf") format("truetype");
+  font-display: block;
+}
+
+@font-face {
+  font-family: "SK Swap";
+  src: url("./fonts/PressStart2P-Regular.ttf") format("truetype");
+  font-display: swap;
+}
+
+.row {
+  display: flex;
+  align-items: flex-start;
+  height: 24px;
+}
+
+/* Press Start 2P advances 1em for every glyph: eight at 16px are 128px wide. */
+.probe {
+  flex: none;
+  font-size: 16px;
+  line-height: 16px;
+}
+
+#block {
+  font-family: "SK Block", serif;
+}
+
+#swap {
+  font-family: "SK Swap", serif;
+}
