@@ -1071,6 +1071,7 @@ const graphics = section("Graphics and media", [
       "The runtime includes the official `@webgpu/types` declarations. Read `adapter.features` to discover this GPU's capabilities and pass the features your shader needs in `requiredFeatures`.",
       "Windows (DirectX 12), macOS (Metal) and Linux (Vulkan) can report `depth-clip-control`, `depth32float-stencil8`, `texture-compression-bc`, `texture-compression-bc-sliced-3d`, `timestamp-query`, `indirect-first-instance`, `shader-f16`, `rg11b10ufloat-renderable`, `bgra8unorm-storage`, `float32-filterable`, `float32-blendable`, `dual-source-blending`, `primitive-index`, `subgroups` and `texture-component-swizzle`. Availability depends on the GPU and driver.",
       "Metal and Vulkan can additionally report `texture-compression-etc2`, `texture-compression-astc`, `texture-compression-astc-sliced-3d` and `clip-distances`. Either sliced-3D feature also enables its base compression feature.",
+      '`createShaderModule()` runs WGSL the app has as a string: shaders made at run time, code from the web, experiments. Each pipeline compiles its WGSL when it is created; its layout is `"auto"` or written by hand, and so are the struct offsets of its buffers. For the shaders an app ships, write them in Slang and import them: the build checks them and derives the bind groups and struct layouts, [`loadShader()`](/std/load-shader/) binds by name, and a published app can create the pipelines from precompiled blobs. See [GPU shaders](/guides/gpu-shaders/).',
     ],
     values: [
       {

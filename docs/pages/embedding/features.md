@@ -86,6 +86,19 @@ On a clean target directory, with the JavaScriptCore prebuilt and the ThorVG arc
 
 The numbers in the table are measured on Windows. The crates behind a feature are the same on every platform, so what turns off is the same; the sizes are not.
 
+### WebGPU devices and shader sets
+
+Skathi makes the wgpu devices behind `navigator.gpu` itself, sharing the renderer's GPU where it can and on an adapter of their own where not; an embedder does not hand it one. Each device asks for wgpu's `Features::PASSTHROUGH_SHADERS` and `Features::PIPELINE_CACHE` where the adapter has them. JS never sees these two in `adapter.features` or `device.features`.
+
+[Shader sets](/guides/gpu-shaders/) that an app imports from `.slang` files run their precompiled blobs only on a device with `PASSTHROUGH_SHADERS`, and from their WGSL on any other; the result on screen is the same. The host runs only blobs translated by its own naga version and binding scheme, and logs a warning and runs the WGSL for others, so build the payload with the sk that matches the host. Without the `webgpu` feature, `loadShader()` throws `NotSupportedError`.
+
+Two environment variables change this at run time:
+
+| Variable                  | Effect                                                                                                                                                                  |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SK_GPU_PASSTHROUGH=0`    | Every shader set runs from its WGSL, blobs or not.                                                                                                                      |
+| `SK_GPU_PIPELINE_CACHE=0` | A Vulkan device keeps no pipeline cache. With `storages` it keeps one in `cache/shaders/pipelines` of the data folder ([`data_dir`](/embedding/shipping/#the-profile)). |
+
 ## What stays
 
 Some parts look optional and are not features, because the core needs them or they cost too little to be worth a switch:

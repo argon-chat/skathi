@@ -1763,8 +1763,8 @@ export async function compileGpuShader(
         over.problem(
           `${over.path} brings this shader's bind groups to ${total} ${what} in the ${stage} stage, over WebGPU's ` +
             `default ${limit} of ${max}, so a device with default limits refuses the layout (every binding is ` +
-            "visible to the fragment and compute stages): split the bindings across shaders, or combine them " +
-            "(array textures, fewer and larger buffers)",
+            "counts in each stage, used there or not; only writable storage is left out of the vertex stage): " +
+            "split the bindings across shaders, or combine them (array textures, fewer and larger buffers)",
         ),
       );
       break;

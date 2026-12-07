@@ -57,8 +57,10 @@
 //     `[SkUnfilterable]`, a `SamplerState` is `filtering` unless marked
 //     `[SkNonFiltering]`, and a storage texture no entry point uses names its
 //     format with `[SkFormat]`.
-//   * Every binding is visible to the fragment and compute stages, so the
-//     bind groups together stay within WebGPU's default per-stage limits.
+//   * Every binding is visible to every stage, but read-write storage
+//     buffers and writable storage textures are hidden from the vertex
+//     stage; the bind groups together stay within WebGPU's default
+//     per-stage limits.
 //   * Resources and uniforms live in a `ParameterBlock`, never at global scope.
 //   * A buffer holds no `bool`: use `uint`.
 //   * `[SkDefault]`, `[SkRange]` and `[SkColor]` on a data field are what a
