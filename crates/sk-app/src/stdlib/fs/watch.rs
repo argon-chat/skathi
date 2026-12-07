@@ -692,6 +692,23 @@ fn arm_with(
     Ok(watch)
 }
 
+/// A watch on its way to the context that asked for it, closed if that context ends first.
+struct Armed(Option<Arc<Watch>>);
+
+impl Armed {
+    fn take(mut self) -> Arc<Watch> {
+        self.0.take().expect("taken once")
+    }
+}
+
+impl Drop for Armed {
+    fn drop(&mut self) {
+        if let Some(watch) = self.0.take() {
+            watch.close();
+        }
+    }
+}
+
 /// What the system said, before it is matched to a watch.
 #[derive(Clone)]
 enum Raw {
@@ -1590,7 +1607,8 @@ std_fn!(fn fs_watch(g, args) {
         let recursive = live::flag(g, bag, "recursive")?;
         let page = PAGE.with(|p| p.get());
         let owner = live::owner(g);
-        Ok(live::run(g, what, None, move |c| arm_with(c, &given, recursive, None, owner), move |g, watch| unsafe {
+        Ok(live::run(g, what, None, move |c| arm_with(c, &given, recursive, None, owner).map(|w| Armed(Some(w))), move |g, armed| unsafe {
+            let watch = armed.take();
             if PAGE.with(|p| p.get()) != page {
                 watch.close();
                 let f = Failure::new(

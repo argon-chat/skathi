@@ -1517,6 +1517,78 @@ fn watches_past_the_limit_are_refused_until_one_closes() {
 }
 
 #[test]
+fn watches_asked_for_by_workers_that_end_at_once_give_their_places_back() {
+    use sk_runtime::runtime::{PUMP_MICROTASKS, PUMP_TIMERS};
+    use std::time::{Duration, Instant};
+
+    let _w = watching();
+    let root = super::dirs::layout()
+        .expect("the app's folders")
+        .temp
+        .join(format!("sk-watch-ended-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let _gone = Scratch(root.clone());
+    sk_runtime::testing::on_js_thread(move || {
+        sk_runtime::JsRuntime::with(|rt| {
+            crate::stdlib::install(rt);
+            let context = rt.ctx();
+            let me = context.id().0;
+            let path = root.to_string_lossy().into_owned();
+            let watched = |what: &str| {
+                context
+                    .eval(&format!(
+                        "globalThis.__res = null; __sk_std.fs.fs.watch({path:?}).then((w) => {{ w.close(); __res = 'ok'; }}, (e) => {{ __res = String(e.code ?? e.name); }}); 0"
+                    ))
+                    .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(20);
+                loop {
+                    rt.pump(PUMP_TIMERS | PUMP_MICROTASKS);
+                    let got = context
+                        .eval("String(__res)")
+                        .and_then(|v| context.read_string(v))
+                        .unwrap();
+                    if got != "null" {
+                        return got;
+                    }
+                    assert!(Instant::now() < deadline, "{what}: fs.watch never settled");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            assert_eq!(watched("before"), "ok");
+            let body = format!("__sk_std.fs.fs.watch({path:?}).catch(() => {{}}); close();");
+            for _ in 0..(watch::LIMIT / 8 + 2) {
+                context
+                    .eval(&format!(
+                        "for (let i = 0; i < 8; i++) new Worker('data:text/javascript,' + encodeURIComponent({body:?})); 0"
+                    ))
+                    .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while sk_runtime::redjs::webapi::worker::live_workers()
+                    .iter()
+                    .any(|w| w.parent == me)
+                {
+                    assert!(Instant::now() < deadline, "a worker never ended");
+                    rt.pump(PUMP_TIMERS | PUMP_MICROTASKS);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let got = watched("after");
+                if got == "ok" {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the window cannot watch any more: {got}"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        })
+    });
+}
+
+#[test]
 fn a_watch_of_a_path_outside_the_grants_is_refused() {
     let _w = watching();
     let s = Scratch::new("watchrefused");

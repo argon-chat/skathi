@@ -8,7 +8,7 @@ export interface Report {
     strlen: string;
     abs: number;
     sorted: number[];
-    pool: { calls: number; prompt: boolean } | null;
+    pool: { calls: number } | null;
   };
   network: { echo: string; online: string; type: string };
 }

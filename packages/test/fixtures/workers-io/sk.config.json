@@ -9,7 +9,17 @@
       },
       { "name": "kernel32", "path": { "windows": "$SYSTEM/kernel32" } }
     ],
-    "process": [{ "name": "bun", "path": "$PATH/bun", "args": true }],
+    "process": [
+      { "name": "bun", "path": "$PATH/bun", "args": ["-e", "console.log('from bun')"] },
+      {
+        "name": "sleeper",
+        "path": "$PATH/bun",
+        "args": [
+          "-e",
+          "require('fs').writeFileSync(process.env.HELD_PID_FILE, String(process.pid)); setTimeout(() => {}, 120000)"
+        ]
+      }
+    ],
     "network": { "tcp": ["127.0.0.1:*"] }
   },
 

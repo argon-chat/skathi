@@ -80,6 +80,11 @@ mod probe {
                 0
             }
             "handle" => i32::from(super::handle_open(args[0].parse().unwrap())),
+            "pidfile" => {
+                std::fs::write(&args[0], std::process::id().to_string()).unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                0
+            }
             "tree" => {
                 let grandchild = std::process::Command::new(std::env::current_exe().unwrap())
                     .env("SK_PROCESS_PROBE", "sleep")
@@ -832,17 +837,21 @@ fn a_worker_and_the_window_each_hear_their_own_children() {
     });
 }
 
+/// A child of `exec` has no object whose collection would end it: only the worker's end does.
 #[test]
 fn the_children_of_a_worker_end_with_it() {
     from_js();
-    sk_runtime::testing::on_js_thread(|| {
+    let dir = temp_dir("worker-exec");
+    let file = dir.join("pid");
+    sk_runtime::testing::on_js_thread(move || {
         sk_runtime::JsRuntime::with(|rt| {
             crate::stdlib::install(rt);
             let context = rt.ctx();
-            let body = "const { Process } = __sk_std.process; \
-                 globalThis.held = Process.spawn('probe', [], { env: { SK_PROCESS_PROBE: 'sleep' }, stdout: 'ignore' }); \
-                 Process.exec('probe', [], { env: { SK_PROCESS_PROBE: 'sleep' } }); \
-                 postMessage(held.pid);";
+            let body = format!(
+                "__sk_std.process.Process.exec('probe', [{:?}], {{ env: {{ SK_PROCESS_PROBE: 'pidfile' }} }}).catch(() => {{}}); \
+                 postMessage('started');",
+                file.to_str().unwrap()
+            );
             context
                 .eval(&format!(
                     "{WORKER} globalThis.__got = []; globalThis.__w = __worker({body:?}, __got); 0"
@@ -852,11 +861,14 @@ fn the_children_of_a_worker_end_with_it() {
                 pump_until(rt, "__got.length === 1"),
                 "the worker started a child"
             );
-            let pid = context
-                .eval("__got[0]")
-                .ok()
-                .and_then(|v| v.as_number())
-                .unwrap() as u32;
+            let mut pid = None;
+            eventually("the child wrote its pid", || {
+                pid = std::fs::read_to_string(&file)
+                    .ok()
+                    .and_then(|s| s.parse::<u32>().ok());
+                pid.is_some()
+            });
+            let pid = pid.unwrap();
             assert!(alive(pid));
             context.eval("__w.terminate(); 0").unwrap();
             let deadline = Instant::now() + Duration::from_secs(20);

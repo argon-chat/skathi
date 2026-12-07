@@ -3,7 +3,7 @@
 import { afterAll, expect, test } from "bun:test";
 import type { TCPSocketListener } from "bun";
 import { execFileSync } from "node:child_process";
-import { readdirSync, readlinkSync, renameSync, rmSync } from "node:fs";
+import { readdirSync, readlinkSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { killTree, launch, LINUX, needs, WINDOWS, type SkApp } from "../src/index";
 
@@ -80,9 +80,10 @@ function open(pid: number, path: string): boolean {
   }
   if (LINUX) {
     const fds = `/proc/${pid}/fd`;
+    const real = realpathSync(path);
     return readdirSync(fds).some((fd) => {
       try {
-        return readlinkSync(`${fds}/${fd}`) === path;
+        return readlinkSync(`${fds}/${fd}`) === real;
       } catch {
         return false;
       }
@@ -109,7 +110,7 @@ it(
         strlen: "5",
         abs: 7,
         sorted: [3, 2, 1],
-        pool: WINDOWS ? { calls: 3, prompt: true } : null,
+        pool: WINDOWS ? { calls: 3 } : null,
       },
       network: { echo: "ping", online: "boolean", type: "string" },
     });
@@ -127,10 +128,11 @@ it(
 );
 
 it(
-  "terminate() closes a worker's open file and ends the program it started",
+  "terminate() closes a worker's open file and ends the program it ran with exec",
   async () => {
     const a = await start();
     const held = (await result("hold()")) as { pid: number; path: string };
+    expect(held.pid).toBeGreaterThan(0);
     started.push(held.pid);
     expect(alive(held.pid)).toBe(true);
     expect(open(a.pid, held.path)).toBe(true);

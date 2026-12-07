@@ -3,7 +3,7 @@
 //! One table of types serves every direction, so a value converts the same way wherever it goes.
 
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{c_void, CStr, CString};
 use std::fmt::{self, Display};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -567,12 +567,61 @@ struct Done {
 unsafe impl Send for Job {}
 unsafe impl Send for Done {}
 
-/// One of the calls [`IN_FLIGHT`] counts, until its answer is settled or dropped.
-struct Flight;
+/// One of the calls [`IN_FLIGHT`] counts, until its answer is settled or dropped; the native code
+/// it ran has returned by then.
+struct Flight(ContextId);
+
+impl Flight {
+    fn new(owner: ContextId) -> Flight {
+        IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
+        owed().entry(owner).or_default().calls += 1;
+        Flight(owner)
+    }
+}
 
 impl Drop for Flight {
     fn drop(&mut self) {
         IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+        let freed = {
+            let mut owed = owed();
+            let Some(o) = owed.get_mut(&self.0) else {
+                return;
+            };
+            o.calls -= 1;
+            if o.calls > 0 {
+                return;
+            }
+            owed.remove(&self.0).map(|o| o.ended).unwrap_or_default()
+        };
+        release(freed);
+    }
+}
+
+/// A context's calls on a worker, and the callbacks of an ended context waiting for them: one of
+/// those calls may still be in the library, which may call the callback's thunk.
+#[derive(Default)]
+struct Owed {
+    calls: usize,
+    ended: Vec<Arc<Target>>,
+}
+
+static OWED: Mutex<BTreeMap<ContextId, Owed>> = Mutex::new(BTreeMap::new());
+
+fn owed() -> std::sync::MutexGuard<'static, BTreeMap<ContextId, Owed>> {
+    OWED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Gives the thunks of `ended` back to the pool.
+fn release(ended: Vec<Arc<Target>>) {
+    for target in ended {
+        let taken = target
+            .taken
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(taken) = taken {
+            taken.release();
+        }
     }
 }
 
@@ -715,12 +764,12 @@ unsafe fn call_on_worker(
             };
             slots[*i] = region.ptr() as u64;
         }
-        IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
         for (i, v, copy) in &mut buffers {
             slots[*i] = copy.as_mut_ptr() as u64;
             capi::JSValueProtect(g as _, *v as usize as _);
         }
         let (promise, settler) = host::deferred(g);
+        let owner = tasks::owner(g);
         submit(Job {
             address: function.address,
             signature: function.signature.clone(),
@@ -729,8 +778,8 @@ unsafe fn call_on_worker(
             label: function.label,
             done: Done {
                 g: g as usize,
-                owner: tasks::owner(g),
-                _flight: Flight,
+                owner,
+                _flight: Flight::new(owner),
                 settler,
                 returns: function.returns,
                 returned: function
@@ -1024,6 +1073,17 @@ struct Target {
     /// Set by `close()`, and when the context ends: a call then returns 0 without running anything.
     closed: AtomicBool,
     warned: AtomicBool,
+    /// The thunk, until `close()` or the end of the context gives it back.
+    taken: Mutex<Option<sk_ffi::Callback>>,
+}
+
+impl Target {
+    fn is_open(&self) -> bool {
+        self.taken
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
 }
 
 // SAFETY: `g` and `function` are used on `thread` only; another thread reads the plain fields.
@@ -1033,24 +1093,31 @@ unsafe impl Sync for Target {}
 /// The targets of every context, which a context that ends closes.
 static TARGETS: Mutex<Vec<Weak<Target>>> = Mutex::new(Vec::new());
 
-/// Calls a closed callback turned away.
-#[cfg(test)]
-static REFUSED: AtomicUsize = AtomicUsize::new(0);
-
 fn targets() -> std::sync::MutexGuard<'static, Vec<Weak<Target>>> {
     TARGETS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Context `owner` is ending: its callbacks refuse every later call.
+/// Context `owner` is ending: its callbacks refuse every later call, and their thunks go back to
+/// the pool once none of its calls on a worker is still in a library.
 pub(crate) fn forget(owner: ContextId) {
+    let mut ended = Vec::new();
     targets().retain(|t| match t.upgrade() {
         Some(t) if t.owner == owner => {
             t.closed.store(true, Ordering::Release);
+            ended.push(t);
             false
         }
         Some(_) => true,
         None => false,
     });
+    {
+        let mut owed = owed();
+        if let Some(o) = owed.get_mut(&owner) {
+            o.ended.append(&mut ended);
+            return;
+        }
+    }
+    release(ended);
 }
 
 /// An argument as another thread hands it over: text is copied there, since its memory may be
@@ -1063,8 +1130,12 @@ enum Carried {
 
 const QUEUE_LIMIT: usize = 4096;
 
-/// Calls from other threads waiting for their context's pump, in every context.
-static QUEUED: AtomicUsize = AtomicUsize::new(0);
+/// Calls from other threads waiting for their context's pump, by context.
+static QUEUED: Mutex<BTreeMap<ContextId, usize>> = Mutex::new(BTreeMap::new());
+
+fn queued() -> std::sync::MutexGuard<'static, BTreeMap<ContextId, usize>> {
+    QUEUED.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// A call from another thread on its way to its context, counted in [`QUEUED`] until it runs or
 /// its context drops it.
@@ -1075,7 +1146,13 @@ struct Queued {
 
 impl Drop for Queued {
     fn drop(&mut self) {
-        QUEUED.fetch_sub(1, Ordering::AcqRel);
+        let mut queued = queued();
+        if let Some(n) = queued.get_mut(&self.target.owner) {
+            *n -= 1;
+            if *n == 0 {
+                queued.remove(&self.target.owner);
+            }
+        }
     }
 }
 
@@ -1214,12 +1291,16 @@ unsafe fn from_another_thread(target: &Arc<Target>, slots: &[u64]) -> u64 {
             .zip(&target.args)
             .map(|(slot, kind_of)| carry(*slot, *kind_of))
             .collect();
-        if QUEUED
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < QUEUE_LIMIT).then_some(n + 1)
-            })
-            .is_err()
-        {
+        let full = {
+            let mut queued = queued();
+            let n = queued.entry(target.owner).or_default();
+            let full = *n >= QUEUE_LIMIT;
+            if !full {
+                *n += 1;
+            }
+            full
+        };
+        if full {
             return refuse("more calls from another thread are waiting than the JS thread takes; calls are being dropped");
         }
         let queued = Queued {
@@ -1232,7 +1313,6 @@ unsafe fn from_another_thread(target: &Arc<Target>, slots: &[u64]) -> u64 {
 }
 
 struct NativeCallback {
-    callback: Option<sk_ffi::Callback>,
     address: u64,
     target: Arc<Target>,
 }
@@ -1289,6 +1369,7 @@ std_fn!(fn callback_construct(g, args) {
         what: format!("NativeCallback {}", name.as_deref().unwrap_or("(anonymous)")),
         closed: AtomicBool::new(false),
         warned: AtomicBool::new(false),
+        taken: Mutex::new(None),
     });
     let c_signature = Signature {
         args: kinds.iter().map(|k| k.c()).collect(),
@@ -1303,8 +1384,6 @@ std_fn!(fn callback_construct(g, args) {
     let reached = target.clone();
     let handler: sk_ffi::Handler = Arc::new(move |slots: &[u64]| unsafe {
         if reached.closed.load(Ordering::Acquire) {
-            #[cfg(test)]
-            REFUSED.fetch_add(1, Ordering::AcqRel);
             0
         } else if std::thread::current().id() == reached.thread {
             invoke(&reached, slots)
@@ -1318,13 +1397,14 @@ std_fn!(fn callback_construct(g, args) {
     // The library may call for as long as it has the pointer, whatever JS still holds: until close().
     capi::JSValueProtect(g as _, function as usize as _);
     let address = taken.pointer() as u64;
-    let state = NativeCallback { callback: Some(taken), address, target };
+    *target.taken.lock().unwrap_or_else(|e| e.into_inner()) = Some(taken);
+    let state = NativeCallback { address, target };
     Ok(host_create(g, callback_class(), prototype(g, "NativeCallback"), state))
 });
 
 std_fn!(fn callback_pointer(g, args) {
     let state = callback(g, args.this().0)?;
-    if state.callback.is_none() {
+    if !state.target.is_open() {
         return dom(g, "InvalidStateError", "NativeCallback.pointer: the callback is closed");
     }
     Ok(pointer_new(g, state.address))
@@ -1332,7 +1412,8 @@ std_fn!(fn callback_pointer(g, args) {
 
 std_fn!(fn callback_close(g, args) {
     let state = callback(g, args.this().0)?;
-    if let Some(taken) = state.callback.take() {
+    let taken = state.target.taken.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(taken) = taken {
         state.target.closed.store(true, Ordering::Release);
         taken.release();
         capi::JSValueUnprotect(g as _, state.target.function as usize as _);
@@ -1340,7 +1421,7 @@ std_fn!(fn callback_close(g, args) {
     Ok(UNDEF)
 });
 
-std_fn!(fn callback_closed(g, args) { Ok(enc_bool(callback(g, args.this().0)?.callback.is_none())) });
+std_fn!(fn callback_closed(g, args) { Ok(enc_bool(!callback(g, args.this().0)?.target.is_open())) });
 std_fn!(fn callback_live(_g, _args) { Ok(enc_f64(sk_ffi::live_callbacks() as f64)) });
 
 /// What a field of a struct holds.
@@ -1858,8 +1939,37 @@ mod tests {
         });
     }
 
+    /// The target whose thunk is at `address`.
+    fn target_at(address: usize) -> Weak<Target> {
+        targets()
+            .iter()
+            .find(|t| {
+                t.upgrade().is_some_and(|t| {
+                    t.taken
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .is_some_and(|c| c.pointer() as usize == address)
+                })
+            })
+            .cloned()
+            .expect("a live callback at the address")
+    }
+
+    fn until_workers_of(rt: &JsRuntime, parent: u64) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while sk_runtime::redjs::webapi::worker::live_workers()
+            .iter()
+            .any(|w| w.parent == parent)
+        {
+            assert!(Instant::now() < deadline, "a worker never ended");
+            rt.pump(PUMP_TIMERS | PUMP_MICROTASKS);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     #[test]
-    fn a_call_into_a_callback_of_a_worker_that_ended_is_refused() {
+    fn the_callback_of_a_worker_that_ended_gives_its_thunk_back() {
         sk_runtime::testing::on_js_thread(|| {
             JsRuntime::with(|rt| {
                 crate::stdlib::install(rt);
@@ -1874,6 +1984,7 @@ mod tests {
                     "the worker made its callback"
                 );
                 let theirs = address(rt, "__got.shift()");
+                let target = target_at(theirs);
                 call_elsewhere(theirs, 3, 1);
                 assert!(
                     pump_until(rt, "__got.length === 1"),
@@ -1882,25 +1993,87 @@ mod tests {
                 context
                     .eval("__w.terminate(); __got.length = 0; 0")
                     .unwrap();
-                let before = REFUSED.load(Ordering::Acquire);
-                let deadline = Instant::now() + Duration::from_secs(20);
-                while REFUSED.load(Ordering::Acquire) == before {
-                    assert!(Instant::now() < deadline, "the callback still takes calls");
-                    call_elsewhere(theirs, 4, 1);
-                    rt.pump(PUMP_TIMERS | PUMP_MICROTASKS);
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                for _ in 0..20 {
-                    rt.pump(PUMP_TIMERS | PUMP_MICROTASKS);
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                assert_eq!(
-                    context
-                        .eval("__got.length")
-                        .ok()
-                        .and_then(|v| v.as_number()),
-                    Some(0.0)
+                until_workers_of(rt, context.id().0);
+                assert!(target.upgrade().is_none_or(|t| !t.is_open()));
+                assert!(
+                    !targets()
+                        .iter()
+                        .any(|t| t.ptr_eq(&target) && t.strong_count() > 0),
+                    "the ended context's callback is still listed"
                 );
+            })
+        });
+    }
+
+    #[test]
+    fn an_ended_context_keeps_its_thunks_while_one_of_its_calls_is_in_a_library() {
+        let owner = ContextId(u64::MAX - 7);
+        let target = Arc::new(Target {
+            g: 0,
+            owner,
+            function: UNDEF,
+            args: Vec::new(),
+            returns: Kind::Plain(Type::Void),
+            thread: std::thread::current().id(),
+            what: "NativeCallback test".into(),
+            closed: AtomicBool::new(false),
+            warned: AtomicBool::new(false),
+            taken: Mutex::new(None),
+        });
+        let signature = Signature {
+            args: Vec::new(),
+            returns: Type::Void,
+            fixed: None,
+        };
+        let taken = sk_ffi::Callback::new(signature, Arc::new(|_: &[u64]| 0)).unwrap();
+        *target.taken.lock().unwrap() = Some(taken);
+        targets().push(Arc::downgrade(&target));
+        let flight = Flight::new(owner);
+        forget(owner);
+        assert!(target.closed.load(Ordering::Acquire));
+        assert!(target.is_open(), "given back under a call still running");
+        drop(flight);
+        assert!(!target.is_open());
+    }
+
+    #[test]
+    fn more_workers_than_thunks_can_each_leave_a_callback_open() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|rt| {
+                crate::stdlib::install(rt);
+                let context = rt.ctx();
+                let me = context.id().0;
+                let body = "try { globalThis.keep = new __sk_std.ffi.NativeCallback(() => {}, { args: [] }); \
+                     postMessage('made'); } catch (e) { postMessage(e.name); }";
+                context
+                    .eval(&format!("{WORKER} globalThis.__got = []; 0"))
+                    .unwrap();
+                let rounds = sk_ffi::CALLBACK_CAPACITY / 8 + 2;
+                for round in 1..=rounds {
+                    context
+                        .eval(&format!(
+                            "globalThis.__ws = Array.from({{ length: 8 }}, () => __worker({body:?}, __got)); 0"
+                        ))
+                        .unwrap();
+                    assert!(
+                        pump_until(rt, &format!("__got.length === {}", round * 8)),
+                        "every worker answered"
+                    );
+                    context
+                        .eval("__ws.forEach((w) => w.terminate()); 0")
+                        .unwrap();
+                    until_workers_of(rt, me);
+                }
+                let got = context
+                    .eval("JSON.stringify([...new Set(__got)])")
+                    .and_then(|v| context.read_string(v))
+                    .unwrap();
+                assert_eq!(got, r#"["made"]"#);
+                let made = context
+                    .eval("(() => { try { new __sk_std.ffi.NativeCallback(() => {}, { args: [] }).close(); return 'made'; } catch (e) { return e.name; } })()")
+                    .and_then(|v| context.read_string(v))
+                    .unwrap();
+                assert_eq!(made, "made");
             })
         });
     }

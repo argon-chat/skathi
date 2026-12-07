@@ -7,7 +7,7 @@ const RESOLVED =
 const ERRORS =
   'A call rejects with an `Error` whose `code` says what happened: `"ENOENT"`, `"EEXIST"`, `"EACCES"`, `"ENOTDIR"`, `"EISDIR"`, `"ENOTEMPTY"`, `"EXDEV"`, `"ENOSPC"`, `"EBUSY"`, `"ENOTSUP"` and the rest, the same names on every platform. `osError` is the system\'s own number and `path` the path. A path outside the folders above is `"EFORBIDDEN"`, a `NotAllowedError` whose message names the entry to add.';
 const WORKERS =
-  "Every call runs on one of four worker threads and settles on the next frame; the JS thread never waits on the disk. Only the path check that needs no disk runs before the call returns.";
+  "Every call runs on one of four worker threads and settles the next time the window or worker that made it takes its results (in a window, on the next frame); the JS thread never waits on the disk. Only the path check that needs no disk runs before the call returns.";
 
 const IN_WORKER: Module = {
   worker: true,

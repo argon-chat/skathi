@@ -52,25 +52,25 @@ async function process(): Promise<Report["process"]> {
 
 const int32 = (pointer: NativePointer) => new Int32Array(pointer.read(4).buffer)[0]!;
 
-/** A callback the system's thread pool calls, which must reach this worker without waiting for its idle timeout. */
+/** A callback the system's thread pool calls: with no timer pending, only its call wakes this worker. */
 async function pool(): Promise<Report["ffi"]["pool"]> {
   if (os.platform !== "win32") return null;
   const kernel = dlopen("kernel32", {
     TrySubmitThreadpoolCallback: { args: ["pointer", "pointer", "pointer"], returns: "i32" },
   });
   let calls = 0;
+  let resolve = () => {};
+  const all = new Promise<void>((done) => (resolve = done));
   const work = new NativeCallback(
     () => {
-      calls++;
+      if (++calls === 3) resolve();
     },
     { args: ["pointer", "pointer"] },
   );
-  const started = performance.now();
   for (let i = 0; i < 3; i++) kernel.symbols.TrySubmitThreadpoolCallback(work.pointer, null, null);
-  await until(() => calls === 3, 5000);
-  const prompt = performance.now() - started < 600;
+  await all;
   work.close();
-  return { calls, prompt };
+  return { calls };
 }
 
 async function native(): Promise<Report["ffi"]> {
