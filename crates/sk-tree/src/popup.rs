@@ -1014,7 +1014,7 @@ fn apply(
             plat::reveal_after_present(window, cx, 0, place)
         });
     }
-    // `attach` has shown it; it counts as revealed once it has presented a frame at its size.
+    // `attach` has shown it cloaked; uncloaked and revealed once a frame of it at its size is out.
     #[cfg(windows)]
     if matches!(slot, Slot::Menu(_)) {
         let _ = handle.update(cx, |_, window, cx| {
