@@ -1,0 +1,11 @@
+{
+  "$comment": "A worker imports a .slang compute shader and runs it on a WebGPU device of its own.",
+
+  "name": "sk-test-workers-gpu",
+
+  "window": {
+    "title": "Skathi — WebGPU in workers (fixture)",
+    "width": 360,
+    "height": 200
+  }
+}

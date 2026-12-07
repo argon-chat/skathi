@@ -64,6 +64,32 @@ pub fn path(rel: &str) -> PathBuf {
     dir().join(rel)
 }
 
+/// One slot under the temp folder for every test of the process, so none writes into the dev build's output.
+#[cfg(test)]
+pub(crate) fn for_tests() -> PathBuf {
+    HOST_SLOT
+        .get_or_init(|| tests_root().join(std::process::id().to_string()))
+        .clone()
+}
+
+#[cfg(test)]
+fn tests_root() -> PathBuf {
+    std::env::temp_dir().join("sk-app-tests")
+}
+
+/// Removes `from` and the folders above it, up to the tests' root, while they are empty.
+#[cfg(test)]
+pub(crate) fn tidy_tests(from: &Path) {
+    let root = tests_root();
+    let mut at = Some(from);
+    while let Some(dir) = at.filter(|d| d.starts_with(&root)) {
+        if std::fs::remove_dir(dir).is_err() {
+            break;
+        }
+        at = dir.parent();
+    }
+}
+
 #[cfg_attr(not(sk_devtools), allow(dead_code))]
 pub fn apps_root() -> PathBuf {
     std::env::temp_dir().join("skathi").join("apps")

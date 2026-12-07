@@ -3,7 +3,7 @@ import { registration } from "./registration";
 // one of them.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,11 +36,14 @@ import { collectAssets } from "../cli/assets";
 import { buildApp } from "../cli/build-app";
 import { readPayload } from "../cli/payload";
 import { KIND } from "../cli/skpk";
+import { resolveCompiler } from "../effects/redslangc";
 import { createRuntime } from "../../runtime/test/runtime-harness";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PKG_DIR = resolve(HERE, "..");
 const FIXTURE = join(HERE, "fixtures", "vite-app");
+const TRIPLE_SLANG = readFileSync(join(HERE, "fixtures", "gpu-shader", "triple.slang"), "utf8");
+const shaderCompiler = (await resolveCompiler().catch(() => null))?.path ?? null;
 
 const tmpDirs: string[] = [];
 afterAll(() => {
@@ -923,6 +926,16 @@ describe("workers", () => {
     ].join("\n"),
   };
 
+  const GPU_WORKER_FILES = {
+    "src/std.worker.ts": [
+      'import { loadShader } from "skathi:gpu";',
+      'import triple from "./triple.slang";',
+      "self.onmessage = () => self.postMessage([typeof loadShader, triple.key]);",
+      "",
+    ].join("\n"),
+    "src/triple.slang": TRIPLE_SLANG,
+  };
+
   test("a worker bundles the skathi: modules a worker has and .toml files, with dev and prod", async () => {
     const root = scratch(STD_WORKER_APP);
     const { key: k, url } = key(root, "std.worker.ts", "module-worker");
@@ -971,6 +984,47 @@ describe("workers", () => {
         cwd: PKG_DIR,
       });
       expect(proc.exitCode, proc.stdout.toString() + proc.stderr.toString()).toBe(0);
+    }
+  });
+
+  test.skipIf(!shaderCompiler)(
+    "a worker imports skathi:gpu and a .slang shader: dev and prod write its set, with blobs",
+    () => {
+      const root = scratch({ ...STD_WORKER_APP, ...GPU_WORKER_FILES });
+      for (const [builder, out, shaders] of [
+        ["prod.ts", join(root, "prod", "app.prod.js"), join(root, "prod", "shaders")],
+        ["build.ts", join(root, "dist"), join(root, "dist", "shaders")],
+      ] as const) {
+        const proc = Bun.spawnSync(["bun", builder, join(root, "src/main.ts"), out], {
+          cwd: PKG_DIR,
+          env: { ...process.env, SK_SHADER_BLOBS: "spirv" },
+        });
+        expect(proc.exitCode, proc.stdout.toString() + proc.stderr.toString()).toBe(0);
+        const set = JSON.parse(readFileSync(join(shaders, "src", "triple.json"), "utf8")) as {
+          blobs: Array<{ file: string }>;
+        };
+        expect(set.blobs.length, builder).toBeGreaterThan(0);
+        for (const blob of set.blobs) expect(existsSync(join(shaders, blob.file)), blob.file).toBe(true);
+      }
+    },
+    120_000,
+  );
+
+  test("an audio worklet module that imports a .slang shader fails the build, naming both files", () => {
+    const root = scratch({
+      "sk.config.json": "{}",
+      "src/main.ts": 'import meterUrl from "./meter.worklet.ts?worklet";\nconsole.log(meterUrl);\n',
+      "src/meter.worklet.ts": 'import tone from "./tone.slang";\nconsole.log(tone);\n',
+      "src/tone.slang": TRIPLE_SLANG,
+    });
+    for (const builder of ["prod.ts", "build.ts"]) {
+      const proc = Bun.spawnSync(["bun", builder, join(root, "src/main.ts"), join(root, builder, "app.prod.js")], {
+        cwd: PKG_DIR,
+      });
+      expect(proc.exitCode).not.toBe(0);
+      const output = proc.stdout.toString() + proc.stderr.toString();
+      expect(output).toContain("meter.worklet.ts");
+      expect(output).toContain("tone.slang");
     }
   });
 

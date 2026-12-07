@@ -1,9 +1,15 @@
-import { importLine, section } from "./shared";
+import { importLine, section, type Module } from "./shared";
+
+const IN_WORKER: Module = {
+  worker: true,
+  workerNote:
+    "There `loadShader()` makes the shader's module and layouts on the worker's own device, and structs, writers, `GpuTimer`, `readBuffer()` and `readTexture()` work as on the page. A worker imports `.slang` files as the page does.",
+};
 
 const LAYOUTS =
   '`"uniform"`, the default, follows the rules of a uniform buffer, and a struct declared with it is valid in a storage buffer too. `"storage"` allows what only a storage buffer does. `"vertex"` packs the fields for a vertex buffer.';
 
-export const gpu = section("skathi:gpu", { worker: false }, [
+export const gpu = section("skathi:gpu", IN_WORKER, [
   {
     slug: "wgsl",
     name: "wgsl",

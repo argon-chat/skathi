@@ -115,19 +115,33 @@ A worker's global is a `DedicatedWorkerGlobalScope`, not a window:
 | Data                | `URL`, `TextEncoder`, `TextDecoder`, `Blob`, `File`, `FileReader`, streams, compression streams, `crypto`     |
 | Storage             | `indexedDB`                                                                                                   |
 | Images and geometry | `ImageData`, `ImageBitmap`, `createImageBitmap`, `DOMMatrix`, `DOMPoint`, `DOMRect`                           |
+| GPU                 | `navigator.gpu` and the WebGPU classes, without a canvas: see [WebGPU in a worker](#webgpu-in-a-worker)       |
 | Output              | `console`                                                                                                     |
 
-Not in a worker: `window`, `document` and the rest of the DOM, `requestAnimationFrame`, `localStorage` and `sessionStorage`, the clipboard, Web Audio, media devices, canvas, `OffscreenCanvas` and WebGPU, the `app*` objects, and native modules.
+Not in a worker: `window`, `document` and the rest of the DOM, `requestAnimationFrame`, `localStorage` and `sessionStorage`, the clipboard, Web Audio, media devices, canvas and `OffscreenCanvas`, the `app*` objects, and native modules.
 
 A worker's `console` lines appear in the app's log, with `[worker primes]` (its `name`, or a number) in front.
+
+### WebGPU in a worker
+
+A worker has `navigator.gpu`, with everything that needs no window: adapters and devices, error scopes, the `uncapturederror` event and `device.lost`, buffers and mapping, shader modules, compute and render pipelines, render passes to textures, render bundles and query sets. `copyExternalImageToTexture` takes an `ImageBitmap` or an `ImageData`, and throws a `TypeError` for any other source.
+
+What needs the window is not there: `GPUCanvasContext`, since a worker has no canvas to present to, and `importExternalTexture`, `GPUExternalTexture` and `VideoFrame`.
+
+`requestDevice()` in a worker always gets a device of its own on the page's adapter, with its own queue, validation, error scopes and loss. A buffer or a texture belongs to the device that made it, so the page and the worker cannot use each other's. What the GPU computed goes to the page in a message:
+
+- **Numbers.** Read the buffer back, with `readBuffer()` of [`skathi:gpu`](/std/#skathigpu) or `mapAsync()`, and transfer the `ArrayBuffer`.
+- **Pixels.** Read the texture with `readTexture()`, put the bytes in an `ImageData`, and send that, or an `ImageBitmap` made from it with `createImageBitmap()` and transferred.
+
+When the worker ends, its device and everything made on it are released. [Compute in a worker](/guides/gpu-shaders/#compute-in-a-worker) runs an imported `.slang` shader this way.
 
 ### Skathi modules in a worker
 
 A worker file imports [`skathi:` modules](/std/) as the page does, and `.toml` files too. The [module list](/std/) says which modules a worker has:
 
-| In a worker                                                                                                                                                   | Only on the page                                                      |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `skathi:binary`, `collections`, `encoding`, `ffi`, `fs`, `image`, `memory`, `network`, `numeric`, `os`, `process`, `runtime`, `text`, `time`, `toml`, `units` | `skathi:app`, `diagnostics`, `gamepad`, `gpu`, `hid`, `serial`, `usb` |
+| In a worker                                                                                                                                                          | Only on the page                                               |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `skathi:binary`, `collections`, `encoding`, `ffi`, `fs`, `gpu`, `image`, `memory`, `network`, `numeric`, `os`, `process`, `runtime`, `text`, `time`, `toml`, `units` | `skathi:app`, `diagnostics`, `gamepad`, `hid`, `serial`, `usb` |
 
 In a worker, a promise settles in the worker that made the call, and an event goes to the worker that opened what fires it:
 
@@ -135,7 +149,8 @@ In a worker, a promise settles in the worker that made the call, and an event go
 - `skathi:image`: decoding and encoding, which run on the same task threads as on the page.
 - `skathi:process`: the output, the exit and the stdin writes of a child the worker started.
 - `skathi:network`: `TcpSocket`, and the `change`, `online` and `offline` events of `network`, which every worker that imports it hears as the page does. `navigator.connection` is there too.
-- `skathi:ffi`: a blocking call holds only the worker, and a `nonblocking` call settles there. A `NativeCallback` made in a worker runs in it, also when a library calls it from a thread of its own.
+- `skathi:ffi`: a blocking call holds only the worker, and a `nonblocking` call settles there. A `NativeCallback` made in a worker runs in it. When a library calls it from a thread of its own, a `void` callback still runs in the worker; one that returns a value answers 0 there without running.
+- `skathi:gpu`: `loadShader()` makes an imported `.slang` shader's module and layouts on the worker's own device, and structs, writers, `GpuTimer`, `readBuffer()` and `readTexture()` work as on the page. A worker file imports `.slang` files as the page does, and `sk build` packs their shader sets, blobs included.
 - `skathi:text` and `skathi:runtime`: the `…Async` functions of `text` settle in the worker, and `gc` collects and measures the worker's own heap and hears `pressure` as the page does.
 
 The `"permissions"` of sk.config.json apply in a worker as on the page: a worker reaches the same files, programs, libraries and hosts, and no more.
@@ -187,7 +202,7 @@ self.onmessage = async (event) => {
 - **`worker.terminate()`** stops it at once, even inside a loop that never yields. Nothing it sends afterwards arrives.
 - **`self.close()`** ends it from inside, after the current task: its timers and the messages still queued are dropped.
 - **Workers a worker started** end with it, and a reload of the app ends every worker.
-- **What a worker opened closes with it.** Its file handles, streams, watches and sockets close, the programs it started are killed, and a call into one of its `NativeCallback`s returns 0 without running anything. A promise it was waiting for is not settled.
+- **What a worker opened closes with it.** Its file handles, streams, watches and sockets close, the programs it started are killed, and a call into one of its `NativeCallback`s returns 0 without running anything; those callbacks stop counting toward the 128 open ones once its `nonblocking` calls have returned. A promise it was waiting for is not settled.
 - **At most 32 worker threads** run at once. A further `new Worker()` returns at once, and its worker starts when another one ends.
 
 An error the worker does not handle goes first to the worker's own global: an exception to `self.onerror` and `error` listeners, a rejected promise to `unhandledrejection` listeners. Returning `true` from `onerror`, or `preventDefault()` in a listener, stops it there. Otherwise an exception reaches the `Worker` object as an `ErrorEvent` with `message`, `filename`, `lineno` and `colno`, and if no listener cancels it there either, it is reported as one of the app's own uncaught errors. A rejected promise does not fire `error` on the `Worker`: it is reported with the app's own unhandled rejections, with `[worker primes]` in front of its message.
@@ -232,7 +247,7 @@ A worker's image that is missing or changed does not stop the app, as a missing 
 - No `SharedWorker`. A `?sharedworker` import or a `new SharedWorker(new URL(…))` builds, and constructing it throws a `NotSupportedError`.
 - No memory shared between threads: a `SharedArrayBuffer` cannot be sent to a worker, and there is no `Atomics.wait`.
 - Streams cannot be transferred: read the chunks and send those.
-- No `OffscreenCanvas` in a worker, and none can be transferred to one.
+- No `OffscreenCanvas` in a worker, and none can be transferred to one, so a worker's WebGPU renders to textures, not to a canvas.
 - A worker's script is a file of the app, a `blob:` URL or a `data:` URL.
 - A worker has only the [`skathi:` modules listed above](#skathi-modules-in-a-worker), and no `native:` modules.
 - A `FileHandle`, a `TcpSocket`, a `Process`, a `NativeCallback` or a `NativeBuffer` stays in the thread that made it: send the bytes, in an `ArrayBuffer` you transfer.

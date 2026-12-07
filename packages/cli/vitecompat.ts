@@ -623,6 +623,10 @@ export const SCRIPT_LABEL: Record<ScriptKind, string> = {
   "module-worker": "module worker",
 };
 
+/** "a worker", "an audio worklet module"; "A"/"An" at the start of a sentence. */
+export const withArticle = (label: string, capital = false): string =>
+  `${/^[aeiou]/i.test(label) ? "an" : "a"} ${label}`.replace(/^a/, (a) => (capital ? "A" : a));
+
 /** `?worker`: Vite's constructor, which makes a module worker (`new W({ name })`). */
 export function workerConstructorModule(url: string): string {
   return (
@@ -806,18 +810,21 @@ async function bundleScript(
     sourceLoaded: undefined,
     svgDefault: "url",
     compileSfc: () => {
-      throw new Error(`a ${label} cannot import a component`);
+      throw new Error(`${withArticle(label)} cannot import a component`);
     },
     inlined: (abs) => loaded?.(abs, kind),
     classicScript: kind === "worker" ? file : undefined,
-    shaders: {
-      load: () =>
-        Promise.reject(
-          new Error(
-            `a ${label} cannot import a window.gpu shader: it has no WebGPU, so import the .slang file on the page and load it there`,
-          ),
-        ),
-    },
+    shaders:
+      kind === "worklet"
+        ? {
+            load: (shader) =>
+              Promise.reject(
+                new Error(
+                  `${posix(relative(o.wsRoot, shader))}: ${withArticle(label)} cannot import a window.gpu shader: it has no WebGPU, so import the .slang file on the page or in a worker and load it there`,
+                ),
+              ),
+          }
+        : o.shaders,
   };
   const module = kind === "module-worker";
   const alias = o.scripts.alias;
@@ -865,7 +872,7 @@ async function bundleScript(
   const fail = (why: string) =>
     new Error(
       `${posix(relative(o.wsRoot, file))}: the ${label} did not bundle: ${why}\n` +
-        `A ${label} is built into one self-contained script, so everything it imports must be inlinable.`,
+        `${withArticle(label, true)} is built into one self-contained script, so everything it imports must be inlinable.`,
     );
   if (!result.success) throw fail(result.logs.map(String).join("\n"));
   const extra = result.outputs.filter((out) => out.kind !== "entry-point");

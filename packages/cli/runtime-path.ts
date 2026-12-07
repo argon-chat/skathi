@@ -69,6 +69,7 @@ export const WORKER_STD_MODULES: readonly string[] = [
   "encoding",
   "ffi",
   "fs",
+  "gpu",
   "image",
   "memory",
   "network",

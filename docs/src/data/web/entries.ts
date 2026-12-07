@@ -200,12 +200,13 @@ const languageAndScheduling = section("Language and scheduling", [
       '`new Worker(new URL("./w.ts", import.meta.url), { type: "module" })` and Vite\'s `?worker`, `?worker&url` and `?worker&inline` imports. The build bundles each worker, with what it imports, into one script; a module worker keeps top-level `await` and `import.meta.url`. See [Workers](/guides/workers/).',
       "Each worker is a thread with a JavaScript VM of its own. A message is a structured clone; `ArrayBuffer`, `MessagePort` and `ImageBitmap` can be transferred instead.",
       "A worker has the web APIs that need no window: `fetch`, `WebSocket`, `XMLHttpRequest`, `indexedDB`, streams, `crypto`, `ImageBitmap`, timers and the rest. A worker can start workers of its own.",
-      "A worker file imports the `skathi:` modules that need no window (`binary`, `collections`, `encoding`, `ffi`, `fs`, `image`, `memory`, `network`, `numeric`, `os`, `process`, `runtime`, `text`, `time`, `toml`, `units`) and `.toml` files. See [Skathi modules in a worker](/guides/workers/#skathi-modules-in-a-worker).",
+      "A worker has WebGPU without a canvas: `navigator.gpu`, a device of its own, compute and render passes to textures. See [WebGPU in a worker](/guides/workers/#webgpu-in-a-worker).",
+      "A worker file imports the `skathi:` modules that need no window (`binary`, `collections`, `encoding`, `ffi`, `fs`, `gpu`, `image`, `memory`, `network`, `numeric`, `os`, `process`, `runtime`, `text`, `time`, `toml`, `units`), `.toml` files and `.slang` shaders. See [Skathi modules in a worker](/guides/workers/#skathi-modules-in-a-worker).",
       "`terminate()` stops a worker even inside a loop that never yields. An error the worker does not handle reaches its `Worker` as an `ErrorEvent`, then the app's error report.",
       "In an AOT build on Windows, each worker the build bundles runs from a native image of its own.",
     ],
     limitations: [
-      "A worker has no DOM, `localStorage`, clipboard, Web Audio, canvas, `OffscreenCanvas` or native modules. Importing `skathi:app`, `gpu`, `serial` or another module that is only on the page stops the build.",
+      "A worker has no DOM, `localStorage`, clipboard, Web Audio, canvas, `OffscreenCanvas` or native modules. Importing `skathi:app`, `serial` or another module that is only on the page stops the build.",
       "A worker's script is a file of the app, a `blob:` URL or a `data:` URL. A network URL throws a `SecurityError`.",
       "Starting a worker takes about 50 to 60 ms, and an idle worker holds about 18 MB. At most 32 run at once; further ones start as others end.",
       "No `SharedArrayBuffer` shared between workers, no `Atomics.wait`, and streams cannot be transferred.",
@@ -1073,6 +1074,7 @@ const graphics = section("Graphics and media", [
       "Windows (DirectX 12), macOS (Metal) and Linux (Vulkan) can report `depth-clip-control`, `depth32float-stencil8`, `texture-compression-bc`, `texture-compression-bc-sliced-3d`, `timestamp-query`, `indirect-first-instance`, `shader-f16`, `rg11b10ufloat-renderable`, `bgra8unorm-storage`, `float32-filterable`, `float32-blendable`, `dual-source-blending`, `primitive-index`, `subgroups` and `texture-component-swizzle`. Availability depends on the GPU and driver.",
       "Metal and Vulkan can additionally report `texture-compression-etc2`, `texture-compression-astc`, `texture-compression-astc-sliced-3d` and `clip-distances`. Either sliced-3D feature also enables its base compression feature.",
       '`createShaderModule()` runs WGSL the app has as a string: shaders made at run time, code from the web, experiments. Each pipeline compiles its WGSL when it is created; its layout is `"auto"` or written by hand, and so are the struct offsets of its buffers. For the shaders an app ships, write them in Slang and import them: the build checks them and derives the bind groups and struct layouts, [`loadShader()`](/std/load-shader/) binds by name, and a published app can create the pipelines from precompiled blobs. See [GPU shaders](/guides/gpu-shaders/).',
+      "A [worker](/guides/workers/#webgpu-in-a-worker) has `navigator.gpu` with everything that needs no window: adapters, devices, buffers and mapping, compute and render passes to textures, render bundles, query sets and imported `.slang` shaders. Its `requestDevice()` gets a device of its own on the page's adapter, with its own queue, errors and loss; results reach the page as a transferred `ArrayBuffer` or `ImageBitmap`.",
     ],
     values: [
       {
@@ -1192,8 +1194,9 @@ const graphics = section("Graphics and media", [
     limitations: [
       "On Vulkan, use `copyExternalImageToTexture` with a regular sampled texture. The Vulkan backend in wgpu 31 rejects external texture imports with `NotSupportedError`.",
       "Video imports and external copies support sRGB. The system player supplies no CORS metadata for remote HTTP media, so reading those video frames raises `SecurityError`. Local assets, data URLs and local media streams can supply frames.",
+      "A worker has no `GPUCanvasContext`, `importExternalTexture()`, `GPUExternalTexture` or `VideoFrame`, and its `copyExternalImageToTexture()` takes an `ImageBitmap` or an `ImageData` only.",
     ],
-    related: ["offscreen-canvas", "webgl", "webgl-2"],
+    related: ["offscreen-canvas", "webgl", "webgl-2", "web-workers"],
     aliases: [
       "navigator.gpu",
       "GPU",

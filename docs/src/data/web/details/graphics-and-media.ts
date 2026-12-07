@@ -335,12 +335,31 @@ const halved = new Float32Array(readback.getMappedRange().slice(0));
 readback.unmap();`,
         note: "`device` comes from `adapter.requestDevice()`, and `samples` is a `Float32Array`.",
       },
+      {
+        title: "Compute in a worker and send the result to the page",
+        lang: "ts",
+        code: `// src/halve.worker.ts
+declare const self: DedicatedWorkerGlobalScope<Float32Array, ArrayBuffer>;
+
+const ready = navigator.gpu.requestAdapter().then((adapter) => {
+  if (!adapter) throw new Error("No WebGPU adapter");
+  return adapter.requestDevice();
+});
+
+self.onmessage = async (event) => {
+  const device = await ready;
+  const halved = await halve(device, event.data); // the example above, returning its Float32Array
+  self.postMessage(halved.buffer, [halved.buffer]);
+};`,
+        note: "The worker's device is its own, on the page's adapter. The page gets the numbers in a transferred `ArrayBuffer`, without a copy. A worker has no canvas, so it renders to textures and reads them back.",
+      },
     ],
     edgeCases: [
       '`getPreferredCanvasFormat()` returns `"bgra8unorm"`. `configure` takes `rgba8unorm` and `bgra8unorm` only, and throws `NotSupportedError` for another format, a `colorSpace` other than `"srgb"`, or extended tone mapping.',
       "`getCurrentTexture()` before `configure` throws `InvalidStateError`, and on a canvas with zero width or height it throws `OperationError`.",
       "WGSL is always validated. Errors reach `pushErrorScope` and `popErrorScope` as `GPUValidationError`, or the device's `uncapturederror` event.",
       '`getContext("webgpu")` on a canvas that already has a 2D context returns `null`.',
+      "In a worker, `copyExternalImageToTexture()` with a source other than an `ImageBitmap` or an `ImageData` throws a `TypeError`.",
     ],
   },
   webgl: {
