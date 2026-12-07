@@ -24,7 +24,7 @@ let app: SkApp | null = null;
 async function start() {
   if (app) return app;
   app = await launch({
-    app: "packages/test/fixtures/workers-io",
+    app: "packages/test/fixtures/workers-io/src/main.ts",
     window: [360, 200],
     label: "workers-io",
     env: { SK_NETWORK: "fake" },
