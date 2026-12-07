@@ -9,19 +9,26 @@ import { TextDiff } from "skathi:text";
 import { TimeSpan } from "skathi:time";
 import { TOML } from "skathi:toml";
 import { DataSize } from "skathi:units";
-import type { Report } from "./report";
+import type { Failed, Report } from "./report";
 import settings from "./settings.toml";
 
-declare const self: DedicatedWorkerGlobalScope<null, Report>;
+declare const self: DedicatedWorkerGlobalScope<null, Report | Failed>;
 
-self.onmessage = async () => {
+self.onmessage = () => {
+  report().then(
+    (made) => self.postMessage(made),
+    (error: unknown) => self.postMessage({ failed: String(error) }),
+  );
+};
+
+async function report(): Promise<Report> {
   const buffer = NativeBuffer.alloc(4);
   const size = buffer.byteLength;
   buffer.free();
   const changes = await TextDiff.changesAsync("a\nb\nc\n", "a\nB\nc\n");
   const collections = gc.stats().collections.full.count;
   gc.collect({ release: false });
-  self.postMessage({
+  return {
     binary: CRC32.compute(new TextEncoder().encode("123456789")),
     collections: new BitSet(8).set(3).set(5).count(),
     encoding: Base64.encode(new Uint8Array([1, 2, 3])),
@@ -35,5 +42,5 @@ self.onmessage = async () => {
     toml: Number(TOML.parse("n = 7").n),
     units: DataSize.bytes(1536).to("KiB"),
     settings: String(settings.title),
-  });
-};
+  };
+}

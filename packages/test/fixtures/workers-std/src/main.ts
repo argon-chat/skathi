@@ -1,12 +1,15 @@
 import { createApp, h } from "@skathi-native/runtime";
-import type { Report } from "./report";
+import type { Failed, Report } from "./report";
 
 const fixture: { report: Report | null; error: string | null } = { report: null, error: null };
 (globalThis as unknown as { __SK_TEST_WORKERS_STD__: typeof fixture }).__SK_TEST_WORKERS_STD__ = fixture;
 
-const worker: Worker<null, Report> = new Worker(new URL("./std.worker.ts", import.meta.url), { type: "module" });
+const worker: Worker<null, Report | Failed> = new Worker(new URL("./std.worker.ts", import.meta.url), {
+  type: "module",
+});
 worker.onmessage = (event) => {
-  fixture.report = event.data;
+  if ("failed" in event.data) fixture.error = event.data.failed;
+  else fixture.report = event.data;
   worker.terminate();
 };
 worker.onerror = (event) => {

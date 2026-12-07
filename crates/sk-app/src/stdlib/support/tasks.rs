@@ -6,6 +6,7 @@
     allow(dead_code)
 )]
 
+use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, Once};
@@ -26,13 +27,14 @@ pub(crate) type Job = Box<dyn FnOnce(bool) + Send>;
 
 struct Queue {
     items: Vec<(ContextId, Done)>,
-    /// Contexts [`forget`] let go of that may still be live: their results are dropped at once.
-    gone: Vec<ContextId>,
+    /// Every context [`forget`] let go of. Kept for good, ids are never reused: a result that saw
+    /// its context live just before it ended is still refused.
+    gone: BTreeSet<u64>,
 }
 
 static FINISHED: Mutex<Queue> = Mutex::new(Queue {
     items: Vec::new(),
-    gone: Vec::new(),
+    gone: BTreeSet::new(),
 });
 static QUEUED: AtomicUsize = AtomicUsize::new(0);
 static MAIN: AtomicU64 = AtomicU64::new(0);
@@ -62,23 +64,19 @@ pub(crate) fn finish(owner: ContextId, done: Done) {
         dropped(1);
         return;
     }
-    let (refused, gone) = {
+    let refused = {
         let mut q = queue();
-        if q.gone.contains(&owner) {
-            (Some(done), Vec::new())
+        if q.gone.contains(&owner.0) {
+            Some(done)
         } else {
             q.items.push((owner, done));
             QUEUED.store(q.items.len(), Ordering::Release);
-            (None, q.gone.clone())
+            None
         }
     };
     if refused.is_some() {
         dropped(1);
         return;
-    }
-    let ended: Vec<ContextId> = gone.into_iter().filter(|o| !context::is_live(*o)).collect();
-    if !ended.is_empty() {
-        queue().gone.retain(|o| !ended.contains(o));
     }
     if owner == main() {
         sk_runtime::frames::wake();
@@ -110,9 +108,7 @@ fn take_locked(q: &mut Queue, owner: ContextId) -> Vec<Done> {
 pub(crate) fn forget(owner: ContextId) {
     let taken = {
         let mut q = queue();
-        if !q.gone.contains(&owner) {
-            q.gone.push(owner);
-        }
+        q.gone.insert(owner.0);
         take_locked(&mut q, owner)
     };
     dropped(taken.len());
@@ -429,6 +425,12 @@ mod tests {
             JsRuntime::with(|rt| {
                 crate::stdlib::install(rt);
                 let context = rt.ctx();
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while !sk_runtime::redjs::webapi::worker::live_workers().is_empty() {
+                    assert!(Instant::now() < deadline, "an earlier worker never ended");
+                    rt.pump(PUMP_TIMERS | PUMP_MICROTASKS);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
                 let before = DROPPED.load(Ordering::Acquire);
                 let body = format!(
                     "{LINES} __sk_std.text.TextDiff.changesAsync(lines, lines + 'x').then(() => postMessage('settled')); close();"

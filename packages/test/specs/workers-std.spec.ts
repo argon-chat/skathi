@@ -62,10 +62,10 @@ test(
   async () => {
     const got = await inPage(`
       const source = \`
-        const name = (f) => { try { f(); return "ok"; } catch (e) { return e && e.name; } };
+        const outcome = (f) => { try { f(); return "ok"; } catch (e) { return e && e.name; } };
         postMessage({
-          app: name(() => __sk_std.app),
-          fs: name(() => __sk_std.fs),
+          app: outcome(() => __sk_std.app),
+          fs: outcome(() => __sk_std.fs),
           runtime: typeof __sk_std.runtime,
         });
       \`;

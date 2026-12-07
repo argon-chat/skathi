@@ -13,3 +13,7 @@ export interface Report {
   units: number;
   settings: string;
 }
+
+export interface Failed {
+  failed: string;
+}
