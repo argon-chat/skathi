@@ -1542,7 +1542,7 @@ const color = section("Color", [
       "On Windows and macOS, a window on an HDR display shows an `<sk-surface>`'s half-float frames above SDR white, each element's clamped to the headroom its `dynamic-range-limit` allows (new in 0.4.0).",
       "It also bounds the element's own colors above SDR white, those that compute to `color(srgb …)` or `color(srgb-linear …)`: text, backgrounds, gradients, borders, outlines, shadows, form controls and `currentColor` icons. `standard` paints them at SDR white and `no-limit` lets them reach as far as the display can. An element painted apart from its ancestors (fullscreen, a popup, a pop-out window, a context menu) takes the limit its ancestors in the document give it.",
       "A color is clipped per channel, so `color(srgb-linear 4 2 1)` under `constrained` paints as `color(srgb-linear 2 2 1)`, the way an 8-bit window clips at white.",
-      "A page color does not switch the window to HDR: it shows above SDR white only while the window draws HDR for a half-float `<sk-surface>`, and is plain SDR white otherwise.",
+      "A page color does not switch the window to HDR: it shows above SDR white only while the window draws HDR, because [`appWindow.hdrOutput`](/window-api/hdr-output/) asked for it or for a half-float `<sk-surface>`, and is plain SDR white otherwise.",
       "While the window draws HDR, the display's current headroom bounds everything in it, the page and `<sk-surface>` frames alike: when the system lowers it, as macOS does in a bright room or on battery, nothing is brighter than it allows.",
     ],
     limitations: [
@@ -1970,7 +1970,12 @@ const effects = section("Effects", [
   }),
   prop("--shading", OK, "Applies one of Skathi's GPU shading effects to an element.", {
     skathiOnly: true,
-    notes: ["A custom property that browsers ignore.", "It applies to its own element."],
+    notes: [
+      "A custom property that browsers ignore.",
+      "It applies to its own element.",
+      'An app effect is compiled in the first frame that draws it, which can take that frame tens of milliseconds longer. [`"effects.prewarm"`](/sk-config/#effects.prewarm) in sk.config.json builds effects when the window opens instead.',
+      'On Windows the compiled form is kept in the app\'s data folder, so later launches read it instead of compiling again. [`"effects.cache"`](/sk-config/#effects.cache) turns that off.',
+    ],
     animates: "interpolated",
     aliases: ["shading", "effects", "gpu effects"],
     related: ["filter", "effect-quality"],

@@ -186,6 +186,37 @@ While fullscreen, `@media (display-mode: fullscreen)` matches and `env(titlebar-
 
 > **Note:** Under Wayland on Linux, an app cannot keep its window on top. Setting `alwaysOnTop` there prints an advisory and the getter stays `false`, so the button above keeps reading "Pin".
 
+### HDR output
+
+A window draws in 8 bits until something in it needs more. [`appWindow.hdrOutput`](/window-api/hdr-output/) asks for an HDR target outright, and `"hdrOutput": true` in the `window` block starts the window that way:
+
+```ts
+import { appWindow } from "skathi:app";
+
+appWindow.hdrOutput = true;
+```
+
+It is a request. On an SDR display the window stays 8-bit and switches when the user turns HDR on. Setting it back to `false` returns the window to 8 bits two seconds later, unless a half-float [`<sk-surface>`](/elements/sk-surface/) still needs HDR. An HDR window takes about three times the memory of an 8-bit one for its target, so ask only while there is something bright to show.
+
+While the window draws HDR, the page's own colors can go above SDR white:
+
+```css
+.spark {
+  background: color(srgb-linear 4 4 4); /* four times SDR white */
+}
+
+.sidebar {
+  dynamic-range-limit: standard; /* nothing in here goes above white */
+}
+```
+
+- `color(srgb …)` and `color(srgb-linear …)` keep channels above 1, up to 16 times SDR white. Every other form of a color clips at white, and `sk check` reports one that was written brighter as SK4009.
+- [`dynamic-range-limit`](/css/dynamic-range-limit/) bounds an element and what is in it: `standard` holds it at SDR white, `constrained` at twice that, and `no-limit`, the initial value, lets it reach what the display has.
+- The display's current headroom bounds the whole window, so nothing is brighter than the system allows at that moment.
+- A bright color does not switch the window by itself. Without `hdrOutput` or a half-float surface it paints as SDR white.
+
+> **Note:** On Linux a window draws SDR, and `hdrOutput` changes nothing there.
+
 ### Move and resize
 
 | Call                                                        | Rect                  | Windows, macOS, Linux | Linux under Wayland         |
