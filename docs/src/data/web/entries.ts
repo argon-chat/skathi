@@ -1153,7 +1153,7 @@ const graphics = section("Graphics and media", [
         value: "onuncapturederror",
         status: OK,
         since: "0.5.0",
-        note: 'The same events as `addEventListener("uncapturederror", …)`.',
+        note: 'The same events as `addEventListener("uncapturederror", …)`. An error that no listener cancels with `preventDefault()` is printed as a console warning, once per message.',
       },
       {
         value: "device.adapterInfo",

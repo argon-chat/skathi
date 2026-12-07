@@ -94,6 +94,7 @@ describe("classifying an app's .slang", () => {
     expect(at("import sk.gpu;\n\n[numthreads(8, 1, 1)]\nvoid f() {}")).toEqual([3]);
     expect(at('import sk.gpu;\nimport sk;\nimport sk.sample;\n[SkShader("compute")] void f() {}')).toEqual([2, 3]);
     expect(at('import sk;\n[SkEffect("x")] struct X {}')).toEqual([]);
+    expect(at("import sk.noise;\nstruct F {\n[SkUnfilterable] Texture2D<float> d;\n};")).toEqual([3]);
   });
 
   test("every folder of the app is searched but hidden ones, node_modules and dist", () => {
@@ -438,6 +439,21 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
       await lines(["SamplerState s;", "[SkUnfilterable] Texture2D<float> h;"], "return m.h.Sample(m.s, p.xy);"),
     ).toEqual([4]);
     expect(await lines(["float4 tint;", "RWTexture2D<float4> image;"], "return m.tint;")).toEqual([4]);
+    expect(
+      await lines(
+        ["float4 tint;", '[SkFormat("rgba16float")] RWTexture2D<float4> image;'],
+        "return m.image[uint2(0)];",
+      ),
+    ).toEqual([4]);
+  });
+
+  test("a buffer of atomics is laid out, wherever the atomic stands in its element", async () => {
+    const file =
+      "import sk.gpu;\nstruct Node { Atomic<int> mass; int stamp; };\n" +
+      "struct M { RWStructuredBuffer<Node> cells; RWStructuredBuffer<Atomic<uint>> counts; };\nParameterBlock<M> m;\n" +
+      '[SkShader("compute")] [SkWorkgroup(64)] void f(uint3 id : SV_DispatchThreadID) { m.cells[id.x].mass.add(1); m.counts[id.x].add(1); }\n';
+    const built = await compile(write(join(scratch, "atomics.slang"), file));
+    expect(built.reflection.structs.Node?.size).toBe(8);
   });
 
   test("bind groups over WebGPU's default per-stage limits are refused at the binding that goes over", async () => {
