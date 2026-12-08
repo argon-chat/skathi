@@ -292,19 +292,20 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
   test.skipIf(!dxilBuilds || !shaderModels)(
     "DXIL comes at shader models 5.1, 6.0 and 6.5, and only at those a device with the set's features can run",
     async () => {
+      const fxc = process.platform === "win32";
       const c = await dxil(paired());
       const models = (entry: string) =>
         c.reflection.blobs.filter((b) => b.entryPoint === entry).map((b) => [b.shaderModel, b.file]);
       expect(models("full")).toEqual([
         ["6.0", "paired.full.dxil"],
-        ["5.1", "paired.full.sm51.dxil"],
+        ...(fxc ? [["5.1", "paired.full.sm51.dxil"]] : []),
         ["6.5", "paired.full.sm65.dxil"],
       ]);
       expect(c.reflection.blobs.every((b) => b.shaderModel)).toBe(true);
       const facts = c.reflection.header.facts!.dxil!;
       expect(facts["shader-model"]).toBeUndefined();
       expect(facts.arguments).toBeArray();
-      expect(facts["fxc-flags"]).toBeArray();
+      if (fxc) expect(facts["fxc-flags"]).toBeArray();
 
       const waves = write(
         join(scratch, "waves.slang"),
