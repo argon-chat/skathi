@@ -568,6 +568,8 @@ interface Message {
   line: number | null;
   column: number | null;
   message: string;
+  /** Located at the shader's call into a core module function that refused it. */
+  call?: true;
 }
 interface RunResult {
   ok: boolean;
@@ -707,16 +709,45 @@ interface Wrapper {
   workgroup: { line: number; column: number } | null;
 }
 
+const CORE_MODULE = /\.meta\.slang$/;
+
+/**
+ * Slang's core module checks how its functions are called with static assertions located in the module itself; such
+ * an error is said at the first call in the shader's own file that its notes trace it to.
+ */
+function relocated(messages: Message[], sourceName: string): Message[] {
+  const out: Message[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!;
+    if (m.severity === "note" || !m.file || !CORE_MODULE.test(m.file)) {
+      out.push(m);
+      continue;
+    }
+    let end = i + 1;
+    while (end < messages.length && messages[end]!.severity === "note") end++;
+    const call = messages.slice(i + 1, end).find((n) => n.file === sourceName);
+    if (!call) {
+      out.push(m);
+      continue;
+    }
+    out.push({ ...m, file: call.file, line: call.line, column: call.column, call: true });
+    i = end - 1;
+  }
+  return out;
+}
+
 function problemsOf(
   r: RunResult,
   s: ShaderSource,
   insertions: Insertion[],
   workgroups: Span[],
   wrapper: Wrapper | null,
+  /** The field a method is called on at a position of the shader, for a core module's refusal of the call. */
+  receiver?: (line: number, column: number, message: string) => Problem | null,
 ): Problem[] {
   let problems: Problem[] = [];
   const inWrapper = new Set<Problem>();
-  for (const m of r.messages) {
+  for (const m of relocated(r.messages, s.sourceName)) {
     if ((m.file === "sk.slang" || m.file === "sk/sample.slang") && m.message.startsWith("#error")) continue;
     const ours = m.file === s.sourceName;
     const prelude = ours ? /import of module '(sk|sk\.sample)' failed/.exec(m.message) : null;
@@ -735,6 +766,11 @@ function problemsOf(
       : workgroup && m.severity === "error"
         ? `[SkWorkgroup] takes whole numbers known when the shader compiles, written as literals or static const ints: ${m.message}`
         : m.message;
+    const field = m.call && ours && !generated ? (receiver?.(line, column, message) ?? null) : null;
+    if (field) {
+      problems.push(field);
+      continue;
+    }
     if (problems.some((p) => p.file === s.file && p.line === line && p.message === message)) continue;
     const problem: Problem = {
       severity: m.severity,
@@ -1417,6 +1453,41 @@ export async function compileGpuShader(
     for (let seen = 0; name !== null && aliases.has(name) && seen < aliases.size; seen++) name = aliases.get(name)!;
     return name;
   };
+  const receiverField = (line: number, column: number, message: string): Problem | null => {
+    const text = codeOf(s.source).split("\n")[line - 1] ?? "";
+    for (const call of text.matchAll(/\b(\w+(?:\s*\.\s*\w+)+)\s*\.\s*\w+\s*\(/g)) {
+      const start = call.index + 1;
+      if (column < start || column > start + call[0].length) continue;
+      const [root, ...path] = call[1]!.split(".").map((p) => p.trim());
+      const block = new RegExp(`\\b(?:ParameterBlock|ConstantBuffer)\\s*<\\s*(\\w+)\\s*>\\s+${escape(root!)}\\s*;`);
+      let struct = sources.map(([, source]) => block.exec(codeOf(source))?.[1]).find((n) => n !== undefined) ?? null;
+      for (const field of path.slice(0, -1)) struct = struct ? declaredType(struct, field) : null;
+      return struct ? fieldAt(struct, path.at(-1)!, message) : null;
+    }
+    return null;
+  };
+  /** Slang refuses a read-write storage texture in a format WGSL cannot read and write without saying which one. */
+  const readWriteAt = (p: Problem): Problem => {
+    const format =
+      p.file === "<unknown>" ? /texture format '(\w+)' does not support 'read_write'/.exec(p.message) : null;
+    if (!format) return p;
+    const declared = new RegExp(
+      `\\[\\s*SkFormat\\s*\\(\\s*"${format[1]}"\\s*\\)\\s*\\]\\s*(?:\\[[^\\]]*\\]\\s*)*RW(Texture\\w*)`,
+    );
+    for (const [file, source] of sources) {
+      const m = declared.exec(codeOf(source));
+      if (!m) continue;
+      return problemAt(
+        file,
+        source,
+        m.index,
+        `WebGPU reads and writes a storage texture only in ${[...READ_WRITE_FORMATS].join(", ")}, and this is ` +
+          `${format[1]}: declare it W${m[1]} and write with .Store() if the shader only writes it, or read it ` +
+          "through a second, sampled binding",
+      );
+    }
+    return p;
+  };
 
   const request = {
     "source-name": s.sourceName,
@@ -1429,7 +1500,7 @@ export async function compileGpuShader(
     "matrix-layout": "column-major",
   };
   const all = await redslangc(compiler, { ...request, source: lowered.text });
-  if (!all.ok) fail(problemsOf(all, s, insertions, workgroups, wrapper));
+  if (!all.ok) fail(problemsOf(all, s, insertions, workgroups, wrapper, receiverField).map(readWriteAt));
   const warnings = problemsOf(all, s, insertions, workgroups, wrapper).filter((p) => p.severity !== "error");
   const reflection = all.reflection ?? {};
   const wgsl = all.wgsl ?? "";
