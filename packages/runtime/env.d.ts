@@ -2548,7 +2548,7 @@ declare global {
   interface GPUQueue {
     writeTexture(
       destination: GPUNativeTexelCopyTextureInfo,
-      data: AllowSharedBufferSource,
+      data: GPUAllowSharedBufferSource,
       dataLayout: GPUTexelCopyBufferLayout,
       size: GPUExtent3D,
     ): undefined;

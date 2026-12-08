@@ -326,9 +326,10 @@ the same either way; what changes is the time it takes to create the pipeline. A
   `shader.pipelineLayout` qualifies, and so does a layout made from `shader.bindGroupLayouts` in the same order.
 - **A stage comes from another module**, such as one made with `createShaderModule()`, or the descriptor sets
   `constants`. A pipeline may mix a set's module with another; it then runs from WGSL.
-- **The device lacks something the blobs use**: a feature such as `shader-f16` or `subgroups` that the app did not
-  request, a Direct3D 12 shader model below the lowest of the blobs', a shader with 16-bit values on Direct3D 12, or a macOS older
-  than the one the metallib was built for.
+- **The device cannot run the blobs**: a Direct3D 12 shader model below the lowest of the blobs', a shader with
+  16-bit values on Direct3D 12, or a macOS older than the one the metallib was built for. A feature the set needs and
+  the device was created without is not such a case: `loadShader()` throws (see
+  [Native GPU features](#native-gpu-features)).
 - **The pipeline is outside what the blobs cover**: vertex buffers that do not give exactly the shader's vertex inputs,
   alpha to coverage, dual-source blending, a colour target with no fragment output, more varyings or a larger
   workgroup than the device allows. On Metal, a vertex stage runs from a blob only with the buffers `vertexLayout()`
@@ -415,6 +416,8 @@ WGSL keeps atomics in `atomic<T>` values in storage or workgroup memory, and has
 `InterlockedAdd()` on a plain `uint`. Declare the values as `Atomic<uint>` or `Atomic<int>` and call their methods:
 
 ```slang
+import sk.gpu;
+
 struct Counters
 {
     RWStructuredBuffer<Atomic<uint>> bins;
