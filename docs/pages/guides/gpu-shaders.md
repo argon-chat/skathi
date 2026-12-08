@@ -357,3 +357,26 @@ layout is `"auto"` or written by hand, and so are the struct offsets of its buff
 A `.slang` shader set is for the shaders an app ships. The build checks it, the bind groups and struct layouts come
 from the shader, TypeScript knows them, and a published app can create its pipelines from precompiled blobs. A
 pipeline can also mix a stage from a set with one from `createShaderModule()`; it then runs from WGSL.
+
+## Native GPU features
+
+Besides the standard WebGPU features, `adapter.features` lists the native features of wgpu under `wgpu-…` names:
+ray queries, mesh shaders, binding arrays, 16- and 64-bit integers, texture atomics, barycentrics, multiview and
+more. The [WebGPU reference](/web-platform/webgpu/) lists them in groups, with examples for binding arrays,
+immediates, ray queries and mesh shaders. Availability depends on the GPU and driver, so read `adapter.features`
+first and request what the shader needs:
+
+```ts
+const adapter = await navigator.gpu.requestAdapter();
+if (adapter?.features.has("wgpu-ray-query")) {
+  const device = await adapter.requestDevice({ requiredFeatures: ["wgpu-ray-query"] });
+  // device.createBlas(), device.createTlas(), encoder.buildAccelerationStructures()
+}
+```
+
+The features that change a shader are WGSL features: write those shaders for `createShaderModule()`, with the
+`enable` directive each one names, such as `enable wgpu_ray_query;`, `enable wgpu_mesh_shader;` or
+`enable wgpu_binding_array;`. A shader set reaches the GPU through Slang's WGSL output, which has no way to
+express them. The features that live in the API, such as the extra
+texture formats, `polygonMode`, `clamp-to-border` samplers, `clearTexture()`, `writeTimestamp()` and
+`multiDrawIndirectCount()`, work with pipelines from a shader set as well.

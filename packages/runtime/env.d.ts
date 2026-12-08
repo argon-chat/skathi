@@ -2227,3 +2227,334 @@ declare global {
     prototype: ErrorEvent;
   };
 }
+
+// wgpu's native WebGPU features: the names the adapter lists beyond the standard ones, and the
+// members and methods they enable. A member used on a device without its feature is a TypeError.
+// The standard unions cannot be widened in place, so the widened descriptors are overloads.
+
+declare global {
+  type GPUNativeFeatureName =
+    | "immediates"
+    | "wgpu-texture-format-16-bit-norm"
+    | "wgpu-texture-format-nv12"
+    | "wgpu-texture-format-p010"
+    | "wgpu-texture-adapter-specific-format-features"
+    | "wgpu-texture-atomic"
+    | "wgpu-texture-int64-atomic"
+    | "wgpu-shader-i16"
+    | "wgpu-shader-int64"
+    | "wgpu-shader-int64-atomic-min-max"
+    | "wgpu-shader-int64-atomic-all-ops"
+    | "wgpu-shader-barycentrics"
+    | "wgpu-shader-per-vertex"
+    | "wgpu-shader-early-depth-test"
+    | "wgpu-memory-decoration-coherent"
+    | "wgpu-unrestricted-bytes-per-row"
+    | "wgpu-vertex-writable-storage"
+    | "wgpu-mappable-primary-buffers"
+    | "wgpu-polygon-mode-line"
+    | "wgpu-conservative-rasterization"
+    | "wgpu-address-mode-clamp-to-border"
+    | "wgpu-address-mode-clamp-to-zero"
+    | "wgpu-clear-texture"
+    | "wgpu-timestamp-query-inside-encoders"
+    | "wgpu-timestamp-query-inside-passes"
+    | "wgpu-multi-draw-indirect-count"
+    | "wgpu-multiview"
+    | "wgpu-selective-multiview"
+    | "wgpu-texture-binding-array"
+    | "wgpu-storage-resource-binding-array"
+    | "wgpu-sampled-texture-and-storage-buffer-array-non-uniform-indexing"
+    | "wgpu-storage-texture-array-non-uniform-indexing"
+    | "wgpu-partially-bound-binding-array"
+    | "wgpu-ray-query"
+    | "wgpu-extended-acceleration-structure-vertex-formats"
+    | "wgpu-acceleration-structure-binding-array"
+    | "wgpu-mesh-shader"
+    | "wgpu-mesh-shader-multiview";
+
+  type GPUNativeTextureFormat =
+    | GPUTextureFormat
+    | "r16unorm"
+    | "r16snorm"
+    | "rg16unorm"
+    | "rg16snorm"
+    | "rgba16unorm"
+    | "rgba16snorm"
+    | "r64uint"
+    | "nv12"
+    | "p010";
+  /** `plane-*` picks a plane of an `nv12` or `p010` texture. */
+  type GPUNativeTextureAspect = GPUTextureAspect | "plane-0" | "plane-1" | "plane-2";
+  type GPUNativeAddressMode = GPUAddressMode | "clamp-to-border";
+  /** `zero` needs `wgpu-address-mode-clamp-to-zero`, the others `wgpu-address-mode-clamp-to-border`. */
+  type GPUSamplerBorderColor = "transparent-black" | "opaque-black" | "opaque-white" | "zero";
+  /** `atomic` needs `wgpu-texture-atomic`. */
+  type GPUNativeStorageTextureAccess = GPUStorageTextureAccess | "atomic";
+  /** `line` needs `wgpu-polygon-mode-line`. */
+  type GPUPolygonMode = "fill" | "line";
+  type GPUAccelerationStructureUpdateMode = "build" | "prefer-update";
+
+  interface GPUNativeDeviceDescriptor extends Omit<GPUDeviceDescriptor, "requiredFeatures"> {
+    requiredFeatures?: Iterable<GPUFeatureName | GPUNativeFeatureName>;
+  }
+  interface GPUNativeTextureDescriptor extends Omit<GPUTextureDescriptor, "format" | "viewFormats"> {
+    format: GPUNativeTextureFormat;
+    viewFormats?: Iterable<GPUNativeTextureFormat>;
+  }
+  interface GPUNativeTextureViewDescriptor extends Omit<GPUTextureViewDescriptor, "format" | "aspect"> {
+    format?: GPUNativeTextureFormat;
+    aspect?: GPUNativeTextureAspect;
+  }
+  interface GPUNativeSamplerDescriptor extends Omit<
+    GPUSamplerDescriptor,
+    "addressModeU" | "addressModeV" | "addressModeW"
+  > {
+    addressModeU?: GPUNativeAddressMode;
+    addressModeV?: GPUNativeAddressMode;
+    addressModeW?: GPUNativeAddressMode;
+    borderColor?: GPUSamplerBorderColor;
+  }
+  interface GPUNativeStorageTextureBindingLayout extends Omit<GPUStorageTextureBindingLayout, "access" | "format"> {
+    access?: GPUNativeStorageTextureAccess;
+    format: GPUNativeTextureFormat;
+  }
+  /** Needs `wgpu-ray-query`. */
+  interface GPUAccelerationStructureBindingLayout {}
+  interface GPUNativeBindGroupLayoutEntry extends Omit<GPUBindGroupLayoutEntry, "storageTexture"> {
+    storageTexture?: GPUNativeStorageTextureBindingLayout;
+    accelerationStructure?: GPUAccelerationStructureBindingLayout;
+    /** Makes the entry a binding array of this many elements; needs a binding array feature. */
+    count?: GPUSize32;
+  }
+  interface GPUNativeBindGroupLayoutDescriptor extends Omit<GPUBindGroupLayoutDescriptor, "entries"> {
+    entries: Iterable<GPUNativeBindGroupLayoutEntry>;
+  }
+  type GPUNativeBindingResource =
+    GPUBindingResource | GPUTlas | Iterable<GPUTextureView> | Iterable<GPUSampler> | Iterable<GPUTlas>;
+  interface GPUNativeBindGroupEntry extends Omit<GPUBindGroupEntry, "resource"> {
+    resource: GPUNativeBindingResource;
+  }
+  interface GPUNativeBindGroupDescriptor extends Omit<GPUBindGroupDescriptor, "entries"> {
+    entries: Iterable<GPUNativeBindGroupEntry>;
+  }
+  interface GPUNativeImageSubresourceRange {
+    aspect?: GPUNativeTextureAspect;
+    baseMipLevel?: GPUIntegerCoordinate;
+    mipLevelCount?: GPUIntegerCoordinate;
+    baseArrayLayer?: GPUIntegerCoordinate;
+    arrayLayerCount?: GPUIntegerCoordinate;
+  }
+
+  interface GPUPrimitiveState {
+    polygonMode?: GPUPolygonMode;
+    /** Needs `wgpu-conservative-rasterization`. */
+    conservative?: boolean;
+  }
+  /** `multiviewMask` needs `wgpu-multiview`: one bit per array layer drawn. */
+  interface GPURenderPipelineDescriptor {
+    multiviewMask?: GPUSize32;
+  }
+  interface GPURenderPassDescriptor {
+    multiviewMask?: GPUSize32;
+  }
+  interface GPURenderBundleEncoderDescriptor {
+    multiviewMask?: GPUSize32;
+  }
+
+  /** A mesh pipeline: `task` and `mesh` stages in place of `vertex`. Needs `wgpu-mesh-shader`. */
+  interface GPUMeshPipelineDescriptor extends GPUPipelineDescriptorBase {
+    task?: GPUProgrammableStage;
+    mesh: GPUProgrammableStage;
+    primitive?: GPUPrimitiveState;
+    depthStencil?: GPUDepthStencilState;
+    multisample?: GPUMultisampleState;
+    fragment?: GPUFragmentState;
+    multiviewMask?: GPUSize32;
+  }
+
+  interface GPUBlasTriangleGeometrySizeDescriptor {
+    /** `float32x3`, or with `wgpu-extended-acceleration-structure-vertex-formats` also
+     * `float32x2`, `float16x2`, `float16x4`, `snorm16x2` and `snorm16x4`. */
+    vertexFormat: GPUVertexFormat;
+    vertexCount: GPUSize32;
+    indexFormat?: GPUIndexFormat;
+    indexCount?: GPUSize32;
+    /** `GPUAccelerationStructureGeometryFlags` bits. */
+    flags?: GPUFlagsConstant;
+  }
+  interface GPUBlasAabbGeometrySizeDescriptor {
+    primitiveCount: GPUSize32;
+    flags?: GPUFlagsConstant;
+  }
+  interface GPUAccelerationStructureDescriptorBase extends GPUObjectDescriptorBase {
+    /** `GPUAccelerationStructureFlags` bits. */
+    flags?: GPUFlagsConstant;
+    updateMode?: GPUAccelerationStructureUpdateMode;
+  }
+  /** Triangle or AABB geometry, one kind per BLAS. */
+  type GPUBlasDescriptor = GPUAccelerationStructureDescriptorBase &
+    (
+      | { triangles: Iterable<GPUBlasTriangleGeometrySizeDescriptor>; aabbs?: undefined }
+      | { aabbs: Iterable<GPUBlasAabbGeometrySizeDescriptor>; triangles?: undefined }
+    );
+  interface GPUTlasDescriptor extends GPUAccelerationStructureDescriptorBase {
+    maxInstances: GPUSize32;
+  }
+  interface GPUTlasInstance {
+    blas: GPUBlas;
+    /** A row-major 3x4 matrix; identity by default. */
+    transform?: Iterable<number>;
+    /** 24 bits, read in WGSL as `instance_custom_data`. */
+    customData?: GPUSize32;
+    mask?: number;
+    /** `GPUAccelerationStructureInstanceFlags` bits. */
+    flags?: GPUFlagsConstant;
+  }
+  /** Sizes come from the BLAS's creation; the counts here build fewer. */
+  interface GPUBlasTriangleGeometry {
+    vertexBuffer: GPUBuffer;
+    firstVertex?: GPUSize32;
+    vertexStride?: GPUSize64;
+    vertexCount?: GPUSize32;
+    indexBuffer?: GPUBuffer;
+    firstIndex?: GPUSize32;
+    indexCount?: GPUSize32;
+    transformBuffer?: GPUBuffer;
+    transformBufferOffset?: GPUSize64;
+  }
+  interface GPUBlasAabbGeometry {
+    aabbBuffer: GPUBuffer;
+    stride?: GPUSize64;
+    primitiveOffset?: GPUSize32;
+    primitiveCount?: GPUSize32;
+  }
+  type GPUBlasBuildEntry = { blas: GPUBlas } & (
+    | { triangles: Iterable<GPUBlasTriangleGeometry>; aabbs?: undefined }
+    | { aabbs: Iterable<GPUBlasAabbGeometry>; triangles?: undefined }
+  );
+
+  interface GPUBlas extends GPUObjectBase {
+    readonly __brand: "GPUBlas";
+  }
+  var GPUBlas: { prototype: GPUBlas; new (): never };
+  interface GPUTlas extends GPUObjectBase {
+    readonly __brand: "GPUTlas";
+    readonly maxInstances: number;
+    /** `null` clears the slot. */
+    setInstance(index: GPUSize32, instance: GPUTlasInstance | null): undefined;
+  }
+  var GPUTlas: { prototype: GPUTlas; new (): never };
+
+  interface GPUAccelerationStructureFlags {
+    readonly ALLOW_UPDATE: GPUFlagsConstant;
+    readonly PREFER_FAST_TRACE: GPUFlagsConstant;
+    readonly PREFER_FAST_BUILD: GPUFlagsConstant;
+    readonly LOW_MEMORY: GPUFlagsConstant;
+    readonly USE_TRANSFORM: GPUFlagsConstant;
+  }
+  var GPUAccelerationStructureFlags: GPUAccelerationStructureFlags;
+  interface GPUAccelerationStructureGeometryFlags {
+    readonly OPAQUE: GPUFlagsConstant;
+    readonly NO_DUPLICATE_ANY_HIT_INVOCATION: GPUFlagsConstant;
+  }
+  var GPUAccelerationStructureGeometryFlags: GPUAccelerationStructureGeometryFlags;
+  interface GPUAccelerationStructureInstanceFlags {
+    readonly FRONT_FACE_CCW: GPUFlagsConstant;
+    readonly FORCE_OPAQUE: GPUFlagsConstant;
+    readonly FORCE_NO_OPAQUE: GPUFlagsConstant;
+  }
+  var GPUAccelerationStructureInstanceFlags: GPUAccelerationStructureInstanceFlags;
+  interface GPUBufferUsage {
+    /** A BLAS build input; needs `wgpu-ray-query`. */
+    readonly BLAS_INPUT: GPUFlagsConstant;
+    readonly TLAS_INPUT: GPUFlagsConstant;
+  }
+
+  interface GPUSupportedLimits {
+    readonly maxMultiviewViewCount: number;
+    readonly maxBindingArrayElementsPerShaderStage: number;
+    readonly maxBindingArraySamplerElementsPerShaderStage: number;
+    readonly maxBindingArrayAccelerationStructureElementsPerShaderStage: number;
+    readonly maxBlasPrimitiveCount: number;
+    readonly maxBlasGeometryCount: number;
+    readonly maxTlasInstanceCount: number;
+    readonly maxAccelerationStructuresPerShaderStage: number;
+    readonly maxTaskWorkgroupTotalCount: number;
+    readonly maxTaskWorkgroupsPerDimension: number;
+    readonly maxMeshWorkgroupTotalCount: number;
+    readonly maxMeshWorkgroupsPerDimension: number;
+    readonly maxTaskInvocationsPerWorkgroup: number;
+    readonly maxTaskInvocationsPerDimension: number;
+    readonly maxMeshInvocationsPerWorkgroup: number;
+    readonly maxMeshInvocationsPerDimension: number;
+    readonly maxTaskPayloadSize: number;
+    readonly maxMeshOutputVertices: number;
+    readonly maxMeshOutputPrimitives: number;
+    readonly maxMeshOutputLayers: number;
+    readonly maxMeshMultiviewViewCount: number;
+  }
+
+  interface GPUAdapter {
+    requestDevice(descriptor?: GPUNativeDeviceDescriptor): Promise<GPUDevice>;
+  }
+  interface GPUDevice {
+    createTexture(descriptor: GPUNativeTextureDescriptor): GPUTexture;
+    createSampler(descriptor?: GPUNativeSamplerDescriptor): GPUSampler;
+    createBindGroupLayout(descriptor: GPUNativeBindGroupLayoutDescriptor): GPUBindGroupLayout;
+    createBindGroup(descriptor: GPUNativeBindGroupDescriptor): GPUBindGroup;
+    createMeshPipeline(descriptor: GPUMeshPipelineDescriptor): GPURenderPipeline;
+    createMeshPipelineAsync(descriptor: GPUMeshPipelineDescriptor): Promise<GPURenderPipeline>;
+    /** Needs `wgpu-ray-query`. */
+    createBlas(descriptor: GPUBlasDescriptor): GPUBlas;
+    /** Needs `wgpu-ray-query`. */
+    createTlas(descriptor: GPUTlasDescriptor): GPUTlas;
+  }
+  interface GPUTexture {
+    createView(descriptor?: GPUNativeTextureViewDescriptor): GPUTextureView;
+  }
+  interface GPUCommandEncoder {
+    /** Needs `wgpu-clear-texture`. */
+    clearTexture(texture: GPUTexture, range?: GPUNativeImageSubresourceRange): undefined;
+    /** Needs `wgpu-timestamp-query-inside-encoders`. */
+    writeTimestamp(querySet: GPUQuerySet, queryIndex: GPUSize32): undefined;
+    /** Builds the BLASes, then the TLASes. Needs `wgpu-ray-query`. */
+    buildAccelerationStructures(blas: Iterable<GPUBlasBuildEntry>, tlas: Iterable<GPUTlas>): undefined;
+  }
+  interface GPUComputePassEncoder {
+    /** Needs `wgpu-timestamp-query-inside-passes`. */
+    writeTimestamp(querySet: GPUQuerySet, queryIndex: GPUSize32): undefined;
+  }
+  interface GPURenderPassEncoder {
+    /** Needs `wgpu-timestamp-query-inside-passes`. */
+    writeTimestamp(querySet: GPUQuerySet, queryIndex: GPUSize32): undefined;
+    /** Needs `wgpu-multi-draw-indirect-count`. */
+    multiDrawIndirectCount(
+      indirectBuffer: GPUBuffer,
+      indirectOffset: GPUSize64,
+      countBuffer: GPUBuffer,
+      countOffset: GPUSize64,
+      maxCount: GPUSize32,
+    ): undefined;
+    /** Needs `wgpu-multi-draw-indirect-count`. */
+    multiDrawIndexedIndirectCount(
+      indirectBuffer: GPUBuffer,
+      indirectOffset: GPUSize64,
+      countBuffer: GPUBuffer,
+      countOffset: GPUSize64,
+      maxCount: GPUSize32,
+    ): undefined;
+    /** Needs `wgpu-mesh-shader`. */
+    drawMeshTasks(x: GPUSize32, y?: GPUSize32, z?: GPUSize32): undefined;
+    drawMeshTasksIndirect(indirectBuffer: GPUBuffer, indirectOffset: GPUSize64): undefined;
+    multiDrawMeshTasksIndirect(indirectBuffer: GPUBuffer, indirectOffset: GPUSize64, count: GPUSize32): undefined;
+    /** Also needs `wgpu-multi-draw-indirect-count`. */
+    multiDrawMeshTasksIndirectCount(
+      indirectBuffer: GPUBuffer,
+      indirectOffset: GPUSize64,
+      countBuffer: GPUBuffer,
+      countOffset: GPUSize64,
+      maxCount: GPUSize32,
+    ): undefined;
+  }
+}
