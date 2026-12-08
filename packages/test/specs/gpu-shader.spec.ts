@@ -188,10 +188,11 @@ test.skipIf(!WEBGPU || process.platform !== "win32" || !DXIL)(
         entryPoint: string;
         pipeline: { fragmentInputs?: number[] | null };
         file: string;
+        shaderModel?: string;
       }>;
     };
     const vertex = set.blobs
-      .filter((b) => b.entryPoint === "vertexMain")
+      .filter((b) => b.entryPoint === "vertexMain" && b.shaderModel === "6.0")
       .map((b) => [b.pipeline.fragmentInputs, b.file]);
     expect(vertex).toEqual([
       [[0, 1], "src/shaders/triangle.vertexMain.dxil"],

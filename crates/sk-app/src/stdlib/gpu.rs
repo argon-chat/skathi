@@ -474,12 +474,20 @@ mod set {
         if !super::is_set_key(&file) {
             return None;
         }
+        let shader_model = match b.get("shaderModel") {
+            None => None,
+            Some(m) => {
+                let (major, minor) = m.as_str()?.split_once('.')?;
+                Some((major.parse().ok()?, minor.parse().ok()?))
+            }
+        };
         let blob = Blob {
             entry_point: identifier(b.get("entryPoint")?)?,
             backend: Backend::from_name(b.get("backend")?.as_str()?)?,
             key: blob_key(b.get("pipeline")?)?,
             function: identifier(b.get("function")?)?,
             file,
+            shader_model,
         };
         Some((blob, b.get("sha256")?.as_str()?.to_string()))
     }

@@ -13,6 +13,7 @@ import {
   shaderKey,
   shaderModules,
   slangImport,
+  takesShaderModel,
   unsignedDxil,
   vertexBufferLayout,
 } from "../effects/gpu-shader";
@@ -27,6 +28,7 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const lf = (text: string) => text.replace(/\r\n/g, "\n");
 const dxilBuilds = compiler !== null && (await buildsBlobs(compiler, "dxil"));
 const metalBuilds = compiler !== null && (await buildsBlobs(compiler, "metallib"));
+const shaderModels = compiler !== null && (await takesShaderModel(compiler));
 
 async function compile(file: string, source = readFileSync(file, "utf8")) {
   const key = shaderKey(join(file, ".."), file);
@@ -263,7 +265,8 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
       expect(c.advisories).toEqual([]);
       expect(c.reflection.header.targets).toEqual(["dxil"]);
       const listed = c.reflection.blobs.map((b) => [b.entryPoint, b.pipeline, b.file]);
-      expect(listed).toEqual([
+      const at60 = c.reflection.blobs.filter((b) => b.shaderModel === "6.0");
+      expect(at60.map((b) => [b.entryPoint, b.pipeline, b.file])).toEqual([
         ["v", { fragmentInputs: [0, 1] }, "paired.v.dxil"],
         ["v", { fragmentInputs: [0] }, "paired.v.1.dxil"],
         ["v", { fragmentInputs: null }, "paired.v.dxil"],
@@ -283,17 +286,46 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
     },
   );
 
-  test.skipIf(process.platform === "darwin")(
-    "without DXC a Windows build has no DXIL blobs, an advisory only when they were asked for, and still builds",
+  test.skipIf(!dxilBuilds || !shaderModels)(
+    "DXIL comes at shader models 5.1, 6.0 and 6.5, and only at those a device with the set's features can run",
     async () => {
+      const c = await dxil(paired());
+      const models = (entry: string) =>
+        c.reflection.blobs.filter((b) => b.entryPoint === entry).map((b) => [b.shaderModel, b.file]);
+      expect(models("full")).toEqual([
+        ["6.0", "paired.full.dxil"],
+        ["5.1", "paired.full.sm51.dxil"],
+        ["6.5", "paired.full.sm65.dxil"],
+      ]);
+      expect(c.reflection.blobs.every((b) => b.shaderModel)).toBe(true);
+      const facts = c.reflection.header.facts!.dxil!;
+      expect(facts["shader-model"]).toBeUndefined();
+      expect(facts.arguments).toBeArray();
+      expect(facts["fxc-flags"]).toBeArray();
+
+      const waves = write(
+        join(scratch, "waves.slang"),
+        "import sk.gpu;\nstruct Out { RWStructuredBuffer<uint> values; };\nParameterBlock<Out> o;\n" +
+          '[SkShader("compute")] [SkWorkgroup(64)]\n' +
+          "void main(uint3 id : SV_DispatchThreadID) { o.values[id.x] = WaveActiveSum(id.x); }\n",
+      );
+      const w = await dxil(waves);
+      expect(w.reflection.blobs.map((b) => b.shaderModel)).toEqual(["6.0", "6.5"]);
+    },
+  );
+
+  test.skipIf(process.platform === "darwin")(
+    "without DXC a Windows build has only FXC's 5.1 blobs, an advisory only when DXIL was asked for, and still builds",
+    async () => {
+      const fxc = shaderModels && process.platform === "win32";
       const before = process.env.REDSLANG_DXC;
       process.env.REDSLANG_DXC = join(scratch, "no-dxcompiler");
       try {
         for (const asked of [false, true]) {
           const c = await dxil(paired(), asked);
-          expect(c.blobs).toEqual([]);
-          expect(c.reflection.blobs).toEqual([]);
-          expect(c.advisories).toHaveLength(asked ? 1 : 0);
+          expect(c.reflection.blobs.length > 0).toBe(fxc);
+          expect(c.reflection.blobs.every((b) => b.shaderModel === "5.1")).toBe(true);
+          expect(c.advisories).toHaveLength(asked ? (fxc ? 2 : 1) : 0);
           expect(c.wgsl).toContain("@vertex");
         }
       } finally {
@@ -767,7 +799,8 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
   test.skipIf(!dxilBuilds)("a fullscreen pass gets a DX12 vertex blob for what its fragment stage reads", async () => {
     const c = await dxil(join(FIXTURES, "pass.slang"));
     expect(c.advisories).toEqual([]);
-    expect(c.reflection.blobs.map((b) => [b.entryPoint, b.pipeline])).toEqual([
+    const at60 = c.reflection.blobs.filter((b) => b.shaderModel === "6.0");
+    expect(at60.map((b) => [b.entryPoint, b.pipeline])).toEqual([
       ["bloomVertex", { fragmentInputs: [0] }],
       ["bloomVertex", { fragmentInputs: null }],
       ["bloomFragment", {}],

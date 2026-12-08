@@ -409,7 +409,7 @@ fn with_blobs() -> (String, Vec<(String, Vec<u8>)>) {
         { "entryPoint": "simulate", "backend": "spirv", "pipeline": {}, "function": "simulate",
           "file": files[0].0, "sha256": sum(0) },
         { "entryPoint": "simulate", "backend": "dxil", "pipeline": { "fragmentInputs": [3, 0] },
-          "function": "simulate", "file": files[1].0, "sha256": sum(1) },
+          "function": "simulate", "file": files[1].0, "sha256": sum(1), "shaderModel": "5.1" },
     ]);
     (reflection.to_string(), files)
 }
@@ -451,6 +451,10 @@ fn a_reflection_with_blobs_gives_the_host_their_keys_and_reads_only_the_listed_b
         blobs.blobs[1].key,
         BlobKey::FragmentInputs(Some(vec![0, 3]))
     );
+    assert_eq!(
+        (blobs.blobs[0].shader_model, blobs.blobs[1].shader_model),
+        (None, Some((5, 1)))
+    );
     assert_eq!((blobs.read)(&blobs.blobs[0]), Some(files[0].1.clone()));
 
     let mut changed = files;
@@ -473,6 +477,7 @@ fn blobs_the_host_cannot_read_leave_the_set_on_its_wgsl() {
         &|v| v["blobs"][0]["pipeline"] = serde_json::json!({ "tessellation": true })
     ));
     assert!(edit(&|v| v["blobs"][0]["backend"] = "wgsl".into()));
+    assert!(edit(&|v| v["blobs"][1]["shaderModel"] = "six".into()));
     assert!(edit(&|v| v["entryPoints"][0]["interface"] = Value::Null));
     for name in ["simu\0late", "", "1simulate", "simulate()", "sïmulate"] {
         assert!(

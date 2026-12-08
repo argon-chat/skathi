@@ -1000,6 +1000,8 @@ export interface SetBlob {
   /** Relative to the sets' folder, like the key. */
   file: string;
   sha256: string;
+  /** A DXIL blob's shader model, `5.1` for FXC's DXBC: a D3D12 device runs the highest it covers. */
+  shaderModel?: string;
 }
 
 /** The reflection file of a shader set. Blobs are listed by entry point, backend and the pipeline they were built for. */
@@ -2261,6 +2263,28 @@ export async function buildsBlobs(compiler: string, backend: Backend): Promise<b
   return list(out["entry-points"]).some((e) => isRecord(e) && list(e[backend]).length > 0);
 }
 
+const takesShaderModels = new Map<string, Promise<boolean>>();
+
+/** Whether `compiler` builds DXIL at a shader model it is given; redslangc 0.3.0 and older build only 6.0. */
+export function takesShaderModel(compiler: string): Promise<boolean> {
+  let takes = takesShaderModels.get(compiler);
+  if (!takes) {
+    const request = {
+      codegen: {
+        wgsl: "@compute @workgroup_size(1) fn main() {}",
+        backends: ["dxil"],
+        "shader-model": "6.5",
+        layout: { bindGroupLayouts: [], immediateSize: 0 },
+      },
+    };
+    takes = redslangc(compiler, request)
+      .then((r) => isRecord(r.codegen) && r.codegen.ok === true)
+      .catch(() => false);
+    takesShaderModels.set(compiler, takes);
+  }
+  return takes;
+}
+
 /** The naga capability each WGSL `enable` extension needs before naga parses it, as naga's frontend asks. */
 const EXTENSION_CAPABILITY: Record<string, string> = {
   f16: "SHADER_FLOAT16",
@@ -2386,10 +2410,49 @@ function blobPipeline(b: Record<string, unknown>): BlobPipeline {
   return {};
 }
 
+/** The shader models a set gets DXIL blobs for, `5.1` as FXC's DXBC; a D3D12 device runs the highest it covers. */
+const DXIL_SHADER_MODELS = ["5.1", "6.0", "6.5"];
+
+/** The lowest shader model at which wgpu-hal gives a D3D12 device the feature that grants each naga capability. */
+const CAPABILITY_SHADER_MODEL: Record<string, string> = {
+  SUBGROUP: "6.0",
+  SUBGROUP_BARRIER: "6.0",
+  SUBGROUP_VERTEX_STAGE: "6.0",
+  SHADER_INT64: "6.0",
+  SHADER_BARYCENTRICS: "6.1",
+  PER_VERTEX: "6.1",
+  MULTIVIEW: "6.1",
+  SHADER_FLOAT16: "6.2",
+  SHADER_INT16: "6.2",
+  RAY_QUERY: "6.5",
+  RAY_HIT_VERTEX_POSITION: "6.5",
+  MESH_SHADER: "6.5",
+  SHADER_INT64_ATOMIC_MIN_MAX: "6.6",
+  SHADER_INT64_ATOMIC_ALL_OPS: "6.6",
+  TEXTURE_INT64_ATOMIC: "6.6",
+};
+
+/** The DXIL facts of the compiler and the shader model; the others must agree between shader models. */
+const MODEL_FACTS = new Set(["shader-model", "arguments", "fxc-flags", "dxc"]);
+
+const modelNumber = (m: string) => {
+  const [major, minor] = m.split(".").map(Number);
+  return major! * 10 + minor!;
+};
+
+/** The shader models a set's DXIL blobs are built for: those at which a device can have what it needs. */
+function dxilShaderModels(checked: Pick<NagaCheck, "capabilities" | "subgroups">): string[] {
+  const needs = checked.capabilities.flatMap((c) => (CAPABILITY_SHADER_MODEL[c] ? [CAPABILITY_SHADER_MODEL[c]!] : []));
+  if (checked.subgroups) needs.push("6.0");
+  const lowest = Math.max(0, ...needs.map(modelNumber));
+  return DXIL_SHADER_MODELS.filter((m) => modelNumber(m) >= lowest);
+}
+
 /**
  * Has redslangc translate the set's WGSL into a blob per entry point for each of `backends`, with the binding
- * maps of the set's own pipeline layout, and lists them in the reflection. A backend or an entry point
- * redslangc cannot build for gets no blob and an advisory: the shader runs from its WGSL there.
+ * maps of the set's own pipeline layout, and lists them in the reflection. DXIL comes at each of
+ * `DXIL_SHADER_MODELS` the set's features allow. A backend or an entry point redslangc cannot build for gets no
+ * blob and an advisory: the shader runs from its WGSL there.
  */
 async function buildBlobs(
   compiler: string,
@@ -2421,82 +2484,178 @@ async function buildBlobs(
       vertex[entry] = { ...vertex[entry], metal };
     }
   }
-  const request = {
-    codegen: {
-      wgsl,
-      backends,
-      layout: codegenLayout(reflection),
-      capabilities: checked.capabilities,
-      subgroups: checked.subgroups,
-      ...(Object.keys(vertex).length ? { vertex } : {}),
-    },
+  const codegen = {
+    wgsl,
+    layout: codegenLayout(reflection),
+    capabilities: checked.capabilities,
+    subgroups: checked.subgroups,
+    ...(Object.keys(vertex).length ? { vertex } : {}),
   };
-  let result: RunResult;
-  try {
-    result = await redslangc(compiler, request);
-  } catch (e) {
-    if (!(e instanceof ShaderCompilerError)) throw e;
-    return none(e.message);
+  // The default request builds DXIL at 6.0; each other shader model takes a request of its own.
+  const models = !backends.includes("dxil")
+    ? []
+    : (await takesShaderModel(compiler))
+      ? dxilShaderModels(checked)
+      : ["6.0"];
+  const requests: Array<{ backends: Backend[]; model?: string }> = [];
+  const main = backends.filter((b) => b !== "dxil" || models.includes("6.0"));
+  if (main.length) requests.push({ backends: main });
+  for (const model of models) if (model !== "6.0") requests.push({ backends: ["dxil"], model });
+
+  const run = async (request: (typeof requests)[number]): Promise<Record<string, unknown> | string> => {
+    let result: RunResult;
+    try {
+      result = await redslangc(compiler, {
+        codegen: {
+          ...codegen,
+          backends: request.backends,
+          ...(request.model ? { "shader-model": request.model } : {}),
+        },
+      });
+    } catch (e) {
+      if (!(e instanceof ShaderCompilerError)) throw e;
+      return e.message;
+    }
+    const out = result.codegen;
+    if (!isRecord(out)) return result.diagnostics.trim() || "the compiler returned none";
+    if (out.ok !== true) return String(out.error ?? "the compiler could not translate the WGSL");
+    return out;
+  };
+  const dxilFacts = (out: Record<string, unknown>) =>
+    isRecord(out.targets) && isRecord(out.targets.dxil) ? out.targets.dxil : undefined;
+  const sameFacts = (a: Record<string, unknown>, b: Record<string, unknown>) => {
+    const rest = (f: Record<string, unknown>) =>
+      JSON.stringify(
+        Object.entries(f)
+          .filter(([k]) => !MODEL_FACTS.has(k))
+          .sort(([x], [y]) => (x < y ? -1 : 1)),
+      );
+    return rest(a) === rest(b);
+  };
+
+  const ran = await Promise.all(requests.map(run));
+  const responses: Array<{ backends: Backend[]; model?: string; out: Record<string, unknown> }> = [];
+  let base: Record<string, unknown> | undefined;
+  for (const [i, request] of requests.entries()) {
+    const out = ran[i]!;
+    if (typeof out === "string") {
+      if (!request.model) return none(out);
+      if (asked) advisories.push(`${s.sourceName} has no DXIL blobs for shader model ${request.model}: ${out}`);
+      continue;
+    }
+    const facts = dxilFacts(out);
+    if (request.model) {
+      // A redslangc without the shader-model key refuses the request; one that built another model is not used.
+      const why =
+        !facts || facts["shader-model"] !== request.model
+          ? `the compiler built shader model ${String(facts?.["shader-model"])}`
+          : base && !sameFacts(base, facts)
+            ? "the compiler translated it with other options"
+            : undefined;
+      if (why) {
+        if (asked) advisories.push(`${s.sourceName} has no DXIL blobs for shader model ${request.model}: ${why}`);
+        continue;
+      }
+    }
+    base ??= facts;
+    responses.push({ ...request, out });
   }
-  const out = result.codegen;
-  if (!isRecord(out)) return none(result.diagnostics.trim() || "the compiler returned none");
-  if (out.ok !== true) return none(String(out.error ?? "the compiler could not translate the WGSL"));
+  if (!responses.length) {
+    return none(ran.find((r): r is string => typeof r === "string") ?? "the compiler returned none");
+  }
+  const first = responses[0]!.out;
 
   const blobs: CompiledShader["blobs"] = [];
   const listed: SetBlob[] = [];
   const lacking = new Map<Backend, { entries: string[]; why: Set<string> }>();
   /** Each distinct blob's file, by sha256: keys whose blobs come out byte for byte the same share one. */
   const files = new Map<string, string>();
+  const disagreed = new Set<string>();
   let unsigned = false;
-  for (const e of list(out["entry-points"])) {
-    if (!isRecord(e) || typeof e.name !== "string") continue;
-    const name = e.name;
-    const disagreement = interfaceDisagreement(
-      reflection.entryPoints.find((p) => p.name === name),
-      e,
-    );
-    if (disagreement) {
-      advisories.push(
-        `${s.sourceName}: ${name} has no precompiled blobs and runs from its WGSL: ${disagreement}. ` +
-          "This is a Skathi bug; please report it with the shader",
+  for (const r of responses) {
+    const model = r.model ?? String(dxilFacts(r.out)?.["shader-model"] ?? "6.0");
+    for (const e of list(r.out["entry-points"])) {
+      if (!isRecord(e) || typeof e.name !== "string") continue;
+      const name = e.name;
+      if (disagreed.has(name)) continue;
+      const disagreement = interfaceDisagreement(
+        reflection.entryPoints.find((p) => p.name === name),
+        e,
       );
-      continue;
-    }
-    for (const backend of backends) {
-      let n = 0;
-      for (const b of list(e[backend])) {
-        if (!isRecord(b) || typeof b.code !== "string" || typeof b.function !== "string") continue;
-        const code = new Uint8Array(Buffer.from(b.code, "base64"));
-        if (backend === "dxil" && unsignedDxil(code)) {
-          unsigned = true;
-          continue;
+      if (disagreement) {
+        disagreed.add(name);
+        advisories.push(
+          `${s.sourceName}: ${name} has no precompiled blobs and runs from its WGSL: ${disagreement}. ` +
+            "This is a Skathi bug; please report it with the shader",
+        );
+        continue;
+      }
+      for (const backend of r.backends) {
+        const shaderModel = backend === "dxil" ? model : undefined;
+        const variant = shaderModel && shaderModel !== "6.0" ? `.sm${shaderModel.replace(".", "")}` : "";
+        let n = 0;
+        for (const b of list(e[backend])) {
+          if (!isRecord(b) || typeof b.code !== "string" || typeof b.function !== "string") continue;
+          const code = new Uint8Array(Buffer.from(b.code, "base64"));
+          if (backend === "dxil" && unsignedDxil(code)) {
+            unsigned = true;
+            continue;
+          }
+          const hash = sha256(code);
+          let file = files.get(hash);
+          if (file === undefined) {
+            file = `${s.key}.${name}${variant}${n ? `.${n}` : ""}.${BLOB_EXT[backend]}`;
+            n++;
+            files.set(hash, file);
+            blobs.push({ file, code });
+          }
+          listed.push({
+            entryPoint: name,
+            backend,
+            pipeline: blobPipeline(b),
+            function: b.function,
+            file,
+            sha256: hash,
+            ...(shaderModel ? { shaderModel } : {}),
+          });
         }
-        const hash = sha256(code);
-        let file = files.get(hash);
-        if (file === undefined) {
-          file = `${s.key}.${name}${n ? `.${n}` : ""}.${BLOB_EXT[backend]}`;
-          n++;
-          files.set(hash, file);
-          blobs.push({ file, code });
-        }
-        listed.push({ entryPoint: name, backend, pipeline: blobPipeline(b), function: b.function, file, sha256: hash });
+      }
+      for (const n of list(e["no-blob"])) {
+        if (!isRecord(n) || !r.backends.includes(n.backend as Backend)) continue;
+        if (!asked && SHADER_NO_BLOB.has(String(n.reason))) continue;
+        const backend = n.backend as Backend;
+        const missing = lacking.get(backend) ?? { entries: [], why: new Set<string>() };
+        if (!missing.entries.includes(name)) missing.entries.push(name);
+        missing.why.add(String(n.message ?? n.reason));
+        lacking.set(backend, missing);
       }
     }
-    for (const n of list(e["no-blob"])) {
-      if (!isRecord(n) || !backends.includes(n.backend as Backend)) continue;
-      if (!asked && SHADER_NO_BLOB.has(String(n.reason))) continue;
-      const backend = n.backend as Backend;
-      const missing = lacking.get(backend) ?? { entries: [], why: new Set<string>() };
-      if (!missing.entries.includes(name)) missing.entries.push(name);
-      missing.why.add(String(n.message ?? n.reason));
-      lacking.set(backend, missing);
-    }
   }
-  const unavailable = isRecord(out.unavailable) ? out.unavailable : {};
+  // An entry point with DXIL of one shader model runs it where a device covers that model.
+  const dxilLacking = lacking.get("dxil");
+  if (dxilLacking) {
+    dxilLacking.entries = dxilLacking.entries.filter(
+      (name) => !listed.some((b) => b.backend === "dxil" && b.entryPoint === name),
+    );
+    if (!dxilLacking.entries.length) lacking.delete("dxil");
+  }
   for (const backend of backends) {
-    const why = unavailable[backend];
+    const whys = responses.flatMap((r) => {
+      const why = isRecord(r.out.unavailable) ? r.out.unavailable[backend] : undefined;
+      return typeof why === "string" ? [{ model: r.model ?? "6.0", why }] : [];
+    });
+    if (!whys.length) continue;
+    if (listed.some((b) => b.backend === backend)) {
+      if (asked) {
+        for (const { model, why } of whys) {
+          advisories.push(`window.gpu shaders get no DXIL blobs for shader model ${model} on this machine: ${why}`);
+        }
+      }
+      continue;
+    }
+    const why = whys[0]!.why;
     // A Mac without the Metal toolchain is worth saying even in a default build.
-    if (typeof why === "string" && (asked || (backend === "metallib" && process.platform === "darwin"))) {
+    if (asked || (backend === "metallib" && process.platform === "darwin")) {
       advisories.push(
         `window.gpu shaders get no ${BLOB_NAME[backend]} blobs on this machine and run from their WGSL on ${BLOB_API[backend]}: ${why}`,
       );
@@ -2519,15 +2678,29 @@ async function buildBlobs(
   }
   const targets = backends.filter((b) => listed.some((x) => x.backend === b));
   if (!targets.length) return { blobs: [], advisories };
-  const facts = isRecord(out.targets) ? out.targets : {};
+  const facts = (backend: Backend): Record<string, unknown> => {
+    if (backend !== "dxil") {
+      const of = responses.find((r) => r.backends.includes(backend))!.out.targets;
+      return isRecord(of) && isRecord(of[backend]) ? of[backend] : {};
+    }
+    // Each DXIL blob names its shader model; the facts hold how each compiler was run.
+    const merged: Record<string, unknown> = { ...base };
+    delete merged["shader-model"];
+    for (const r of responses) {
+      const f = dxilFacts(r.out);
+      if (!f || !listed.some((b) => b.backend === "dxil" && b.shaderModel === f["shader-model"])) continue;
+      for (const k of ["arguments", "fxc-flags", "dxc"]) if (k in f) merged[k] = f[k];
+    }
+    return merged;
+  };
   reflection.header = {
     ...reflection.header,
-    naga: String(out.naga),
-    bindingScheme: Number(out["binding-scheme"]),
+    naga: String(first.naga),
+    bindingScheme: Number(first["binding-scheme"]),
     targets,
-    layoutHash: String(out["layout-hash"]),
-    capabilities: list(out.capabilities).map(String),
-    facts: Object.fromEntries(targets.map((b) => [b, isRecord(facts[b]) ? facts[b] : {}])),
+    layoutHash: String(first["layout-hash"]),
+    capabilities: list(first.capabilities).map(String),
+    facts: Object.fromEntries(targets.map((b) => [b, facts(b)])),
   };
   reflection.blobs = listed;
   return { blobs, advisories };

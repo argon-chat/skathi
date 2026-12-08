@@ -327,7 +327,7 @@ the same either way; what changes is the time it takes to create the pipeline. A
 - **A stage comes from another module**, such as one made with `createShaderModule()`, or the descriptor sets
   `constants`. A pipeline may mix a set's module with another; it then runs from WGSL.
 - **The device lacks something the blobs use**: a feature such as `shader-f16` or `subgroups` that the app did not
-  request, a Direct3D 12 shader model below the blobs', a shader with 16-bit values on Direct3D 12, or a macOS older
+  request, a Direct3D 12 shader model below the lowest of the blobs', a shader with 16-bit values on Direct3D 12, or a macOS older
   than the one the metallib was built for.
 - **The pipeline is outside what the blobs cover**: vertex buffers that do not give exactly the shader's vertex inputs,
   alpha to coverage, dual-source blending, a colour target with no fragment output, more varyings or a larger
@@ -452,12 +452,16 @@ On Direct3D 12, the shader compiler decides which features the adapter offers.
   of the built exe and ship it with the app.
 - **With `"windows": { "shaderModel": "6.5" }`** in `sk.config.json` and no `dxcompiler.dll`, WebGPU runs at that
   shader model, or at the GPU's highest if that is lower. The features of that model are offered and the blobs of a
-  shader set run, as long as they were built for that model or a lower one: `sk build` makes shader model 6.0 blobs,
-  which every forced model covers. WGSL cannot be compiled then: a pipeline from `createShaderModule()`, or one that
+  shader set run, as long as they were built for that model or a lower one. WGSL cannot be compiled then: a pipeline from `createShaderModule()`, or one that
   falls back to WGSL, fails with an error that says so. Skathi's own GPU work, such as showing a canvas or copying a
   video frame into a texture, runs as usual. Indirect draws and dispatches are not checked on the GPU before they run,
   and `timestamp-query` is offered only where the GPU's timestamps already count nanoseconds. With a `dxcompiler.dll`
   beside the exe, the setting changes nothing. The accepted values are `"6.0"` to `"6.9"`.
+
+`sk build` makes the DXIL of a shader set at shader models 5.1, 6.0 and 6.5, and a device runs the highest of them it
+supports. A GPU without shader model 6 runs the 5.1 blobs, which FXC compiles. A set whose shader uses a feature from
+the table below gets only the models that offer it: one with `subgroups` gets 6.0 and 6.5, one with ray queries only
+6.5. All stages of a pipeline run blobs of the same model.
 
 A feature is offered from the shader model below, when the GPU and its driver support it as well:
 
@@ -471,7 +475,8 @@ A feature is offered from the shader model below, when the GPU and its driver su
 | 6.6          | `wgpu-shader-int64-atomic-min-max`, `wgpu-shader-int64-atomic-all-ops`, `wgpu-texture-int64-atomic`                                                  |
 
 Shader models 6.3, 6.4 and 6.7 to 6.9 add no feature of their own. The features that change a shader are WGSL features
-(see above): a forced model offers them, but a pipeline whose shader uses them needs a `dxcompiler.dll`.
+(see above). A forced model offers them, and a shader set that uses one up to shader model 6.5 runs from its blobs,
+except with 16-bit values; any other pipeline whose shader uses them needs a `dxcompiler.dll`.
 
 `sk dev` runs the app with the `dxcompiler.dll` that comes with the effect shader compiler once `sk` has downloaded
 it, for an app with effects or with `shaderModel`. In development the features of every shader model the GPU supports
