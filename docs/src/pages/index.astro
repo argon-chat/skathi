@@ -8,6 +8,7 @@ import wolf from "../../../logos/logo_single.svg?url";
 import shadingGlass from "../assets/shading-glass.png";
 import shadingNebula from "../assets/shading-nebula.png";
 import drawPoster from "../assets/media/draw-poster.webp";
+import fluidsimPoster from "../assets/media/fluidsim-poster.webp";
 import playerPoster from "../assets/media/player-poster.webp";
 import rv32Poster from "../assets/media/rv32-poster.webp";
 import sequencerPoster from "../assets/media/sequencer-poster.webp";
@@ -563,16 +564,18 @@ const structuredData = {
         <div class="gallery-stage">
           <SectionIntro variant="center" class="gallery-intro">
             <h2 slot="head" id="gallery-title" class="gallery-title">
-              Five templates to start from. <span class="candy-text">Every pixel drawn by Skathi.</span>
+              Six templates to start from. <span class="candy-text">Every pixel drawn by Skathi.</span>
             </h2>
           </SectionIntro>
           <div class="fan-tabs" role="group" aria-label="Templates">
             {
-              ["Music player", "Drawing", "Weather", "Drum machine", "RISC-V workbench"].map((name, index) => (
-                <button type="button" data-fan-tab aria-pressed={index === 2 ? "true" : "false"}>
-                  {name}
-                </button>
-              ))
+              ["Music player", "Drawing", "Weather", "Drum machine", "RISC-V workbench", "Fluids"].map(
+                (name, index) => (
+                  <button type="button" data-fan-tab aria-pressed={index === 2 ? "true" : "false"}>
+                    {name}
+                  </button>
+                ),
+              )
             }
           </div>
           <div class="fan">
@@ -695,6 +698,35 @@ const structuredData = {
                 >
                 <button type="button" class="fan-command" data-copy="bun create skathi my-app --template rv32"
                   ><code>bun create skathi my-app --template rv32</code><span data-copy-label>Copy</span></button
+                >
+              </figcaption>
+            </figure>
+            <figure class="fan-card" style="--i: 5" data-fan-card>
+              <div class="window">
+                <Image
+                  class="window-poster"
+                  src={fluidsimPoster}
+                  widths={[640, 960, 1280]}
+                  sizes={posterSizes}
+                  alt=""
+                />
+                <video
+                  muted
+                  loop
+                  playsinline
+                  preload="none"
+                  width="1280"
+                  height="820"
+                  aria-label="The fluidsim template: water washing between dark rocks on a sandy shore, foaming round them, and a splash thrown up where the brush pushes it"
+                >
+                  <source data-src="/media/fluidsim.webm" type='video/webm; codecs="av01.0.05M.08"' />
+                  <source data-src="/media/fluidsim.mp4" type="video/mp4" />
+                </video>
+              </div>
+              <figcaption>
+                <strong>Fluids</strong><span>Vue · water, slime and lava simulated on the GPU</span>
+                <button type="button" class="fan-command" data-copy="bun create skathi my-app --template fluidsim"
+                  ><code>bun create skathi my-app --template fluidsim</code><span data-copy-label>Copy</span></button
                 >
               </figcaption>
             </figure>
