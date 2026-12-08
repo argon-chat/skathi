@@ -454,9 +454,10 @@ On Direct3D 12, the shader compiler decides which features the adapter offers.
   shader model, or at the GPU's highest if that is lower. The features of that model are offered and the blobs of a
   shader set run, as long as they were built for that model or a lower one: `sk build` makes shader model 6.0 blobs,
   which every forced model covers. WGSL cannot be compiled then: a pipeline from `createShaderModule()`, or one that
-  falls back to WGSL, fails with an error that says so, and so does copying a video frame into a texture. Canvases are
-  shown through a readback, and indirect draws and dispatches are not checked on the GPU before they run. With a
-  `dxcompiler.dll` beside the exe, the setting changes nothing. The accepted values are `"6.0"` to `"6.9"`.
+  falls back to WGSL, fails with an error that says so. Skathi's own GPU work, such as showing a canvas or copying a
+  video frame into a texture, runs as usual. Indirect draws and dispatches are not checked on the GPU before they run,
+  and `timestamp-query` is offered only where the GPU's timestamps already count nanoseconds. With a `dxcompiler.dll`
+  beside the exe, the setting changes nothing. The accepted values are `"6.0"` to `"6.9"`.
 
 A feature is offered from the shader model below, when the GPU and its driver support it as well:
 

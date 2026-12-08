@@ -167,10 +167,7 @@ fn create_shared_generation() -> Result<ExternalDirectXDevice> {
     );
     let adapter = unsafe { device.cast::<IDXGIDevice>()?.GetAdapter()?.cast()? };
     let dxgi_factory: IDXGIFactory6 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))? };
-    // The presenter converts canvases with WGSL, which a forced shader model cannot compile.
-    if std::env::var("SK_GPU_PRESENT").as_deref() != Ok("readback")
-        && !backend::dx12_shaders().forces_shader_model()
-    {
+    if std::env::var("SK_GPU_PRESENT").as_deref() != Ok("readback") {
         sk_runtime::redjs_webgpu::canvas::set_presenter(Some(Arc::new(
             presentation::Presenter::new(context.clone(), device.clone(), device_context.clone())?,
         )));

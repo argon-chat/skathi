@@ -1,6 +1,8 @@
 //! Graphics interoperability selected without allocating a WebGPU device.
 //! Native D3D12 owns the renderer; WebGPU joins its generation on first use.
 
+#[path = "shared_gpu/conversion.rs"]
+mod conversion;
 #[cfg(not(feature = "native-dx12"))]
 #[path = "shared_gpu/legacy.rs"]
 mod implementation;

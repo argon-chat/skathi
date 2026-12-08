@@ -255,10 +255,7 @@ pub fn install() -> Result<()> {
     let state = STATE.get_or_init(|| Arc::new(HostState::default())).clone();
     install_renderer_d3d12_generation_observer(generation_changed)?;
     backend::set_host(Some(Arc::new(SharedHost(state.clone()))));
-    // The presenter converts canvases with WGSL, which a forced shader model cannot compile.
-    if std::env::var("SK_GPU_PRESENT").as_deref() == Ok("readback")
-        || backend::dx12_shaders().forces_shader_model()
-    {
+    if std::env::var("SK_GPU_PRESENT").as_deref() == Ok("readback") {
         canvas::set_presenter(None);
     } else {
         canvas::set_presenter(Some(Arc::new(presentation::Presenter::new(state))));

@@ -61,6 +61,8 @@ jobs:
       # Downloads the pinned redslangc, which the effect tests then use from the cache.
       - name: Generated effect shaders are current
         run: bun run shaders:check
+      - name: Precompiled runtime shaders are current
+        run: bun run runtime-shaders:check
       - uses: ./.github/actions/css-checker
       - name: Tests
         run: bun run test

@@ -5206,6 +5206,7 @@ dependencies = [
  "naga",
  "pollster",
  "redjs",
+ "sha2 0.10.9",
  "wgpu",
  "wgpu-naga-bridge",
  "windows 0.62.2",
