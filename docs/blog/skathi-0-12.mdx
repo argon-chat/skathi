@@ -498,7 +498,11 @@ These are warnings. Your build does not stop; you just get a longer list the fir
 - **Natural scrolling, detected.** `WheelEvent.webkitDirectionInvertedFromDevice` on macOS tells you which way the user's wheel is set.
 - **Cheaper resizes.** Dragging a window edge no longer re-runs the cascade when the new size leaves every style as it was, and container rules nothing uses no longer switch that shortcut off.
 - **`captureFeedback`** is exported from `@skathi-native/sentry`, for a "tell us what happened" box.
-- **WebGPU on wgpu 31,** with the `texture-component-swizzle` feature.
+- **`performCrash(reason)`.** For the moment an app finds state it cannot go on with: the host runs no JavaScript again and opens its crash dialog, with your reason in the details.
+- **No fallback-font flash at startup.** A `font-display: block` face the app carries loads with its stylesheet, so the first frames already draw in it.
+- **`error` and `unhandledrejection` events.** A throw from a timer, a frame callback or a listener dispatches a cancelable `ErrorEvent` at the global, and an unhandled rejection a `PromiseRejectionEvent`. Cancel one and it goes no further.
+- **WebGPU errors speak up.** An uncaptured error nobody listens for is printed with `console.warn`, once per message. An invalid pipeline no longer draws nothing in silence.
+- **WebGPU on wgpu 31,** with the `texture-component-swizzle` feature and the per-stage storage limits (`maxStorageBuffersInVertexStage` and its three siblings).
 - **A newer JavaScriptCore** under the JIT and in AOT images.
 
 ## For embedders
@@ -534,6 +538,11 @@ If you hand Skathi your own wgpu device, give it `PASSTHROUGH_SHADERS` and preco
 - **A submenu sits against its parent's outer edge,** and a row outside the parent panel keeps its own edges.
 - **A pop-out that stopped drawing** reports its HDR switch at the switch, not at its next frame.
 - **Closed pop-outs on macOS** stop receiving frames.
+- **Context menus on Windows** stay hidden until their first frame is drawn, and sibling submenus swap in one frame.
+- **Files dragged out of an archive** on Windows (7-Zip, NanaZip) arrive as paths that exist by the time your `drop` handler runs.
+- **Dragging a window edge on Windows** no longer shows a frame magnified and cut by the edge.
+- **Fonts named only in another locale** are in the font list on Windows.
+- **Stripped-down Windows installs** without ICU or UI Automation run Skathi apps.
 
 <Aside kind="warning" title="What 0.12 does not do yet">
 
