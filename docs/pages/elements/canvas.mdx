@@ -244,7 +244,7 @@ Before its first frame, an opaque WebGPU canvas paints a black box, and a `premu
 
 WebGPU needs the host's `webgpu` Cargo feature, on by default. Without it `navigator.gpu` is undefined and `getContext("webgpu")` returns `null`; see [Features and size](/embedding/features/).
 
-The WebGPU API is typed by the official `@webgpu/types`, a dependency of `@skathi-native/runtime`, so an app type-checks `navigator.gpu`, `getContext("webgpu")` and every descriptor without installing anything. The types declare a few calls Skathi does not implement; the [WebGPU reference](/web-platform/webgpu/#limitations) lists them.
+The WebGPU API is typed by the official `@webgpu/types`, a dependency of `@skathi-native/runtime`, so an app type-checks `navigator.gpu`, `getContext("webgpu")` and every descriptor without installing anything. The types declare a few calls Skathi does not implement; the [WebGPU reference](/web-platform/webgpu/#limitations) lists them. The runtime adds the declarations of wgpu's native features on top: the `wgpu-…` feature names, `GPUBlas`, `GPUTlas`, `createMeshPipeline()` and the descriptor members they bring.
 
 ## Size and device pixels
 

@@ -9,10 +9,14 @@ import {
   buildsBlobs,
   classify,
   compileGpuShader,
+  GPU_FEATURES,
   interfaceDisagreement,
+  nagaCheck,
+  type SetReflection,
   shaderKey,
   shaderModules,
   slangImport,
+  takesShaderModel,
   unsignedDxil,
   vertexBufferLayout,
 } from "../effects/gpu-shader";
@@ -27,6 +31,7 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const lf = (text: string) => text.replace(/\r\n/g, "\n");
 const dxilBuilds = compiler !== null && (await buildsBlobs(compiler, "dxil"));
 const metalBuilds = compiler !== null && (await buildsBlobs(compiler, "metallib"));
+const shaderModels = compiler !== null && (await takesShaderModel(compiler));
 
 async function compile(file: string, source = readFileSync(file, "utf8")) {
   const key = shaderKey(join(file, ".."), file);
@@ -111,7 +116,7 @@ describe("classifying an app's .slang", () => {
 });
 
 describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
-  for (const name of ["scene", "layout", "pass", "kernel"]) {
+  for (const name of ["scene", "layout", "pass", "kernel", "rays", "atlas"]) {
     test(`${name}.slang compiles to the WGSL and the reflection it did`, async () => {
       const c = await compile(join(FIXTURES, `${name}.slang`));
       const json = `${JSON.stringify(c.reflection, null, 2)}\n`;
@@ -263,7 +268,8 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
       expect(c.advisories).toEqual([]);
       expect(c.reflection.header.targets).toEqual(["dxil"]);
       const listed = c.reflection.blobs.map((b) => [b.entryPoint, b.pipeline, b.file]);
-      expect(listed).toEqual([
+      const at60 = c.reflection.blobs.filter((b) => b.shaderModel === "6.0");
+      expect(at60.map((b) => [b.entryPoint, b.pipeline, b.file])).toEqual([
         ["v", { fragmentInputs: [0, 1] }, "paired.v.dxil"],
         ["v", { fragmentInputs: [0] }, "paired.v.1.dxil"],
         ["v", { fragmentInputs: null }, "paired.v.dxil"],
@@ -283,17 +289,47 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
     },
   );
 
-  test.skipIf(process.platform === "darwin")(
-    "without DXC a Windows build has no DXIL blobs, an advisory only when they were asked for, and still builds",
+  test.skipIf(!dxilBuilds || !shaderModels)(
+    "DXIL comes at shader models 5.1, 6.0 and 6.5, and only at those a device with the set's features can run",
     async () => {
+      const fxc = process.platform === "win32";
+      const c = await dxil(paired());
+      const models = (entry: string) =>
+        c.reflection.blobs.filter((b) => b.entryPoint === entry).map((b) => [b.shaderModel, b.file]);
+      expect(models("full")).toEqual([
+        ["6.0", "paired.full.dxil"],
+        ...(fxc ? [["5.1", "paired.full.sm51.dxil"]] : []),
+        ["6.5", "paired.full.sm65.dxil"],
+      ]);
+      expect(c.reflection.blobs.every((b) => b.shaderModel)).toBe(true);
+      const facts = c.reflection.header.facts!.dxil!;
+      expect(facts["shader-model"]).toBeUndefined();
+      expect(facts.arguments).toBeArray();
+      if (fxc) expect(facts["fxc-flags"]).toBeArray();
+
+      const waves = write(
+        join(scratch, "waves.slang"),
+        "import sk.gpu;\nstruct Out { RWStructuredBuffer<uint> values; };\nParameterBlock<Out> o;\n" +
+          '[SkShader("compute")] [SkWorkgroup(64)]\n' +
+          "void main(uint3 id : SV_DispatchThreadID) { o.values[id.x] = WaveActiveSum(id.x); }\n",
+      );
+      const w = await dxil(waves);
+      expect(w.reflection.blobs.map((b) => b.shaderModel)).toEqual(["6.0", "6.5"]);
+    },
+  );
+
+  test.skipIf(process.platform === "darwin")(
+    "without DXC a Windows build has only FXC's 5.1 blobs, an advisory only when DXIL was asked for, and still builds",
+    async () => {
+      const fxc = shaderModels && process.platform === "win32";
       const before = process.env.REDSLANG_DXC;
       process.env.REDSLANG_DXC = join(scratch, "no-dxcompiler");
       try {
         for (const asked of [false, true]) {
           const c = await dxil(paired(), asked);
-          expect(c.blobs).toEqual([]);
-          expect(c.reflection.blobs).toEqual([]);
-          expect(c.advisories).toHaveLength(asked ? 1 : 0);
+          expect(c.reflection.blobs.length > 0).toBe(fxc);
+          expect(c.reflection.blobs.every((b) => b.shaderModel === "5.1")).toBe(true);
+          expect(c.advisories).toHaveLength(asked ? (fxc ? 2 : 1) : 0);
           expect(c.wgsl).toContain("@vertex");
         }
       } finally {
@@ -454,6 +490,108 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
       '[SkShader("compute")] [SkWorkgroup(64)] void f(uint3 id : SV_DispatchThreadID) { m.cells[id.x].mass.add(1); m.counts[id.x].add(1); }\n';
     const built = await compile(write(join(scratch, "atomics.slang"), file));
     expect(built.reflection.structs.Node?.size).toBe(8);
+  });
+
+  test("an Interlocked call, which WGSL cannot express, is refused at the call", async () => {
+    const file =
+      "import sk.gpu;\nstruct M { RWStructuredBuffer<uint> counts; };\nParameterBlock<M> m;\n" +
+      '[SkShader("compute")] [SkWorkgroup(64)]\nvoid f(uint3 id : SV_DispatchThreadID)\n{\n  uint before;\n' +
+      "  InterlockedAdd(m.counts[0], 1, before);\n}\n";
+    expect(await refusal(file)).toEqual([[8, 3]]);
+  });
+
+  test("an acceleration structure and arrays of textures and samplers bind with the features they need", async () => {
+    const rays = await compile(join(FIXTURES, "rays.slang"));
+    expect(rays.reflection.groups[0]!.entries[0]).toMatchObject({
+      name: "world",
+      layout: { accelerationStructure: {} },
+    });
+    expect(rays.reflection.features).toEqual(["wgpu-ray-query"]);
+    expect(rays.dts).toContain('readonly "scene": { readonly "world": "tlas" }');
+    const atlas = await compile(join(FIXTURES, "atlas.slang"));
+    expect(atlas.reflection.groups[0]!.entries.map((e) => [e.name, e.count])).toEqual([
+      ["pages", 3],
+      ["samplers", 2],
+      ["red", undefined],
+    ]);
+    expect(atlas.reflection.features).toEqual([
+      "wgpu-sampled-texture-and-storage-buffer-array-non-uniform-indexing",
+      "wgpu-texture-binding-array",
+    ]);
+    const uniform = await compile(
+      write(
+        join(scratch, "uniform-array.slang"),
+        readFileSync(join(FIXTURES, "atlas.slang"), "utf8").replace("[2 - id.x]", "[1]").replace("[id.x % 2]", "[0]"),
+      ),
+    );
+    expect(uniform.reflection.features).toEqual(["wgpu-texture-binding-array"]);
+    const unused = await compile(
+      write(
+        join(scratch, "unused-tlas.slang"),
+        "import sk.gpu;\nstruct S { RaytracingAccelerationStructure world; RWStructuredBuffer<float> out; };\n" +
+          'ParameterBlock<S> s;\n[SkShader("compute")] [SkWorkgroup(1)] void f() { s.out[0] = 1; }\n',
+      ),
+    );
+    expect(unused.reflection.features).toEqual(["wgpu-ray-query"]);
+  });
+
+  test("a binding array beside uniform data in one group, which wgpu refuses, is refused at the array", async () => {
+    const shared =
+      "import sk.gpu;\nstruct M {\n  Texture2D<float4> pages[2];\n  float gain;\n  RWStructuredBuffer<float4> out; };\n" +
+      "ParameterBlock<M> m;\n" +
+      '[SkShader("compute")] [SkWorkgroup(1)] void f() { m.out[0] = m.pages[1].Load(int3(0)) * m.gain; }\n';
+    expect((await refusal(shared)).map(([line]) => line)).toEqual([3]);
+    const apart =
+      "import sk.gpu;\nstruct M {\n  Texture2D<float4> pages[2];\n  RWStructuredBuffer<float4> out; };\n" +
+      "struct P { float gain; };\nParameterBlock<M> m;\nParameterBlock<P> p;\n" +
+      '[SkShader("compute")] [SkWorkgroup(1)] void f() { m.out[0] = m.pages[1].Load(int3(0)) * p.gain; }\n';
+    expect(await compile(write(join(scratch, "apart.slang"), apart))).toBeDefined();
+  });
+
+  test("[SkFeature] adds a feature the build cannot tell, and an array without a size is refused", async () => {
+    const featured = await compile(
+      write(
+        join(scratch, "featured.slang"),
+        "import sk.gpu;\nstruct M { RWStructuredBuffer<float> out; };\nParameterBlock<M> m;\n" +
+          '[SkFeature("float32-filterable")] [SkShader("compute")] [SkWorkgroup(1)] void f() { m.out[0] = 1; }\n',
+      ),
+    );
+    expect(featured.reflection.features).toEqual(["float32-filterable"]);
+    const misspelt =
+      "import sk.gpu;\nstruct M { RWStructuredBuffer<float> out; };\nParameterBlock<M> m;\n" +
+      '[SkFeature("float32-filtrable")] [SkShader("compute")] [SkWorkgroup(1)] void f() { m.out[0] = 1; }\n';
+    expect((await refusal(misspelt)).map(([line]) => line)).toEqual([4]);
+    const unsized =
+      "import sk.gpu;\nstruct M {\n  Texture2D<float4> pages[];\n  RWStructuredBuffer<float4> out; };\nParameterBlock<M> m;\n" +
+      '[SkShader("compute")] [SkWorkgroup(1)] void f() { m.out[0] = m.pages[0].Load(int3(0)); }\n';
+    expect((await refusal(unsized)).map(([line]) => line)).toEqual([3]);
+  });
+
+  test("WGSL that naga refuses fails the compile", async () => {
+    const file =
+      "import sk.gpu;\nstruct M { RWStructuredBuffer<float> out; };\nParameterBlock<M> m;\n" +
+      'float missing(float x) { __target_switch { case wgsl: __intrinsic_asm "doesNotExist($0)"; } }\n' +
+      '[SkShader("compute")] [SkWorkgroup(1)] void f() { m.out[0] = missing(1.0); }\n';
+    expect(await refusal(file)).toHaveLength(1);
+  });
+
+  test("naga's refusals, capabilities no offered feature grants and other codegen errors are told apart", async () => {
+    const check = (wgsl: string) => nagaCheck(compiler!, wgsl, { groups: [] } as unknown as SetReflection);
+    const main = "@compute @workgroup_size(1) fn main() { var x: f64 = 1.0lf; }";
+    expect(await check(main)).toContainKey("refused");
+    expect(await check(`enable wgpu_f64;\n${main}`)).toContainKey("unsupported");
+    const unbound = await check(
+      "enable subgroups;\n@group(0) @binding(0) var<storage, read_write> o: array<u32>;\n" +
+        "@compute @workgroup_size(1) fn main() { o[0] = 1u; }",
+    );
+    expect(unbound).toContainKey("unvalidated");
+    expect("needs" in unbound && unbound.needs.features).toEqual(["subgroups"]);
+  });
+
+  test("the features [SkFeature] takes are those the host offers to JS", () => {
+    const lib = readFileSync(join(import.meta.dir, "../../../vendor/redjs/redjs/webgpu/src/lib.rs"), "utf8");
+    const table = lib.slice(lib.indexOf("const WEB_FEATURES"), lib.indexOf("];", lib.indexOf("const WEB_FEATURES")));
+    expect(new Set([...table.matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]!))).toEqual(new Set(GPU_FEATURES));
   });
 
   test("bind groups over WebGPU's default per-stage limits are refused at the binding that goes over", async () => {
@@ -709,7 +847,8 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
   test.skipIf(!dxilBuilds)("a fullscreen pass gets a DX12 vertex blob for what its fragment stage reads", async () => {
     const c = await dxil(join(FIXTURES, "pass.slang"));
     expect(c.advisories).toEqual([]);
-    expect(c.reflection.blobs.map((b) => [b.entryPoint, b.pipeline])).toEqual([
+    const at60 = c.reflection.blobs.filter((b) => b.shaderModel === "6.0");
+    expect(at60.map((b) => [b.entryPoint, b.pipeline])).toEqual([
       ["bloomVertex", { fragmentInputs: [0] }],
       ["bloomVertex", { fragmentInputs: null }],
       ["bloomFragment", {}],

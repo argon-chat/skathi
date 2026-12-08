@@ -17,8 +17,8 @@ struct Frame_std140_0
 };
 
 @binding(0) @group(1) var<uniform> frame_0 : Frame_std140_0;
-var<private> WEIGHTS_0 : array<f32, i32(5)> = array<f32, i32(5)>( 0.03515625f, 0.328125f, 0.2734375f, 0.328125f, 0.03515625f );
-var<private> OFFSETS_0 : array<f32, i32(5)> = array<f32, i32(5)>( -3.11111116409301758f, -1.33333337306976318f, 0.0f, 1.33333337306976318f, 3.11111116409301758f );
+const WEIGHTS_0 : array<f32, i32(5)> = array<f32, i32(5)>( 0.03515625f, 0.328125f, 0.2734375f, 0.328125f, 0.03515625f );
+const OFFSETS_0 : array<f32, i32(5)> = array<f32, i32(5)>( -3.1111111640930176f, -1.3333333730697632f, 0.0f, 1.3333333730697632f, 3.1111111640930176f );
 struct TextureSource_0
 {
      size_0 : vec2<f32>,

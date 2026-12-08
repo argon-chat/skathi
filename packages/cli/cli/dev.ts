@@ -18,7 +18,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { compileAppEffects, EffectsError, formatProblems, hasAppEffects, writeEffectFiles } from "../effects/compile";
-import { resolveCompiler } from "../effects/redslangc";
+import { cachedCompiler, resolveCompiler } from "../effects/redslangc";
 import { requireAppDependencies } from "./app-deps";
 import { DESKTOP, type Edition, loadAppConfig, requireBuildableEdition, type AppConfig } from "./config";
 import { devBundle } from "./dev-bundle";
@@ -188,6 +188,30 @@ export async function dev(
       if (existsSync(join(effectsDir, "effects.json"))) console.error(c.dim("the app starts with the last good build"));
     }
   }
+  // The dev host compiles WebGPU's WGSL with the DXC redslangc brought; a built app does not get it.
+  const beside = (exe: string) => {
+    const dll = join(dirname(exe), "dxcompiler.dll");
+    return existsSync(dll) ? dll : null;
+  };
+  const findDxc = () =>
+    currentPlatform() === "windows" ? (compiler && beside(compiler)) || beside(cachedCompiler()) : null;
+  let dxcompiler = findDxc();
+  if (currentPlatform() === "windows" && !dxcompiler && config.windows.shaderModel) {
+    progress.step("shader compiler");
+    try {
+      compiler ??= (
+        await resolveCompiler({
+          named: options.shaderCompiler,
+          log: (line) => progress.info(line),
+          onBytes: (done, total) => progress.bytes(done, total),
+        })
+      ).path;
+      dxcompiler = beside(compiler);
+    } catch (e) {
+      progress.fail();
+      console.error(`${c.red("shader compiler")}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
   if (options.exe) {
     progress.step("native modules");
     try {
@@ -213,8 +237,11 @@ export async function dev(
   }
   const run = process.platform === "darwin" ? macDevApp(config, exe) : exe;
   console.log(`${c.green("▶")} ${c.bold(config.name)} ${c.dim(`dist ${dist}, workload ${exe}`)}`);
-  const start = (): ChildProcess =>
-    spawn(run, [], {
+  let dxcArrived = false;
+  const start = (): ChildProcess => {
+    dxcArrived = false;
+    dxcompiler ??= findDxc();
+    return spawn(run, [], {
       stdio: "inherit",
       // SK_OWNER_PID: the host dies with this process however it ends (crates/sk-app/src/owner.rs).
       env: {
@@ -222,9 +249,11 @@ export async function dev(
         SK_DIST: dist,
         SK_APP_ROOT: config.appRoot,
         SK_OWNER_PID: String(process.pid),
+        ...(dxcompiler ? { SK_DXCOMPILER: dxcompiler } : {}),
         ...(!overridden && existsSync(join(effectsDir, "effects.json")) ? { SK_EFFECTS_DIR: effectsDir } : {}),
       },
     });
+  };
   let host = start();
   let restarting = false;
   let effectsWatch: EffectsWatch | null = null;
@@ -232,14 +261,19 @@ export async function dev(
     const shaderCompiler = async (): Promise<string> => {
       compiler ??= (await resolveCompiler({ named: options.shaderCompiler, log: (line) => console.log(c.dim(line)) }))
         .path;
+      // The host reads SK_DXCOMPILER only when it starts, so the build that brought it restarts the app.
+      if (!dxcompiler && (dxcompiler = findDxc())) dxcArrived = true;
       return compiler;
     };
+    const inPlace = reloadsEffects(exe);
     effectsWatch = devEffectsWatch({
       appRoot: config.appRoot,
       dist,
       out: effectsDir,
       compiler: shaderCompiler,
-      inPlace: reloadsEffects(exe),
+      get inPlace() {
+        return inPlace && !dxcArrived;
+      },
       restart: () => {
         restarting = true;
         host.kill();

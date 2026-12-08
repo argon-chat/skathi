@@ -5,6 +5,7 @@
 *.png binary
 *.ico binary
 *.skpk binary
+*.dxil binary
 *.woff binary
 *.woff2 binary
 *.ttf binary

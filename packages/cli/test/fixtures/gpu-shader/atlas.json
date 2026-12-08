@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "header": {
+    "sourceSha256": "311ccec4c36cefe646fb70e301dd8f7147645a695bf55e1019185c5d993e4b47",
+    "wgslSha256": "44f27002db503d25d76fed1d8490c40f38bf76f1601e6b30889db18af87ccf9c",
+    "naga": null,
+    "bindingScheme": 1,
+    "targets": []
+  },
+  "key": "atlas",
+  "entryPoints": [
+    {
+      "name": "gather",
+      "stage": "compute",
+      "names": {
+        "wgsl": "gather"
+      },
+      "inputs": [
+        {
+          "name": "id",
+          "builtin": "sv_dispatchthreadid",
+          "type": "vec3<u32>"
+        }
+      ],
+      "outputs": [],
+      "bindings": [
+        {
+          "group": 0,
+          "binding": 0
+        },
+        {
+          "group": 0,
+          "binding": 1
+        },
+        {
+          "group": 0,
+          "binding": 2
+        }
+      ],
+      "interface": {
+        "inputs": [
+          {
+            "builtin": "global_invocation_id",
+            "type": "vec3<u32>"
+          }
+        ],
+        "outputs": [],
+        "workgroupStorage": 0
+      },
+      "workgroupSize": [
+        3,
+        1,
+        1
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "name": "atlas",
+      "group": 0,
+      "entries": [
+        {
+          "name": "pages",
+          "binding": 0,
+          "visibility": 7,
+          "layout": {
+            "texture": {
+              "sampleType": "float",
+              "viewDimension": "2d",
+              "multisampled": false
+            }
+          },
+          "count": 3
+        },
+        {
+          "name": "samplers",
+          "binding": 1,
+          "visibility": 7,
+          "layout": {
+            "sampler": {
+              "type": "filtering"
+            }
+          },
+          "count": 2
+        },
+        {
+          "name": "red",
+          "binding": 2,
+          "visibility": 6,
+          "layout": {
+            "buffer": {
+              "type": "storage",
+              "hasDynamicOffset": false,
+              "minBindingSize": 4
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "structs": {},
+  "blobs": [],
+  "features": [
+    "wgpu-sampled-texture-and-storage-buffer-array-non-uniform-indexing",
+    "wgpu-texture-binding-array"
+  ]
+}

@@ -148,6 +148,7 @@ impl HostState {
             .flags
             .remove(wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::GPU_BASED_VALIDATION);
         descriptor.flags |= wgpu::InstanceFlags::AUTOMATIC_TIMESTAMP_NORMALIZATION;
+        backend::configure_dx12(&mut descriptor);
         let instance = wgpu::Instance::new(descriptor);
         let candidates = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
         let mut matching = None;

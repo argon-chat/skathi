@@ -409,7 +409,7 @@ fn with_blobs() -> (String, Vec<(String, Vec<u8>)>) {
         { "entryPoint": "simulate", "backend": "spirv", "pipeline": {}, "function": "simulate",
           "file": files[0].0, "sha256": sum(0) },
         { "entryPoint": "simulate", "backend": "dxil", "pipeline": { "fragmentInputs": [3, 0] },
-          "function": "simulate", "file": files[1].0, "sha256": sum(1) },
+          "function": "simulate", "file": files[1].0, "sha256": sum(1), "shaderModel": "5.1" },
     ]);
     (reflection.to_string(), files)
 }
@@ -451,6 +451,10 @@ fn a_reflection_with_blobs_gives_the_host_their_keys_and_reads_only_the_listed_b
         blobs.blobs[1].key,
         BlobKey::FragmentInputs(Some(vec![0, 3]))
     );
+    assert_eq!(
+        (blobs.blobs[0].shader_model, blobs.blobs[1].shader_model),
+        (None, Some((5, 1)))
+    );
     assert_eq!((blobs.read)(&blobs.blobs[0]), Some(files[0].1.clone()));
 
     let mut changed = files;
@@ -473,6 +477,7 @@ fn blobs_the_host_cannot_read_leave_the_set_on_its_wgsl() {
         &|v| v["blobs"][0]["pipeline"] = serde_json::json!({ "tessellation": true })
     ));
     assert!(edit(&|v| v["blobs"][0]["backend"] = "wgsl".into()));
+    assert!(edit(&|v| v["blobs"][1]["shaderModel"] = "six".into()));
     assert!(edit(&|v| v["entryPoints"][0]["interface"] = Value::Null));
     for name in ["simu\0late", "", "1simulate", "simulate()", "sïmulate"] {
         assert!(
@@ -729,6 +734,69 @@ fn a_reflection_file_becomes_the_layouts_wgpu_takes() {
             }
         }
     }
+}
+
+#[test]
+fn acceleration_structures_and_binding_arrays_are_the_layouts_naga_sees() {
+    let native: &[(&str, &str, &str)] = &[
+        (
+            "rays",
+            include_str!("../../../../../packages/cli/test/fixtures/gpu-shader/rays.wgsl"),
+            include_str!("../../../../../packages/cli/test/fixtures/gpu-shader/rays.json"),
+        ),
+        (
+            "atlas",
+            include_str!("../../../../../packages/cli/test/fixtures/gpu-shader/atlas.wgsl"),
+            include_str!("../../../../../packages/cli/test/fixtures/gpu-shader/atlas.json"),
+        ),
+    ];
+    let mut native_entries = 0;
+    for (name, wgsl, json) in native {
+        let m = module(name, wgsl);
+        let reflection: Value = serde_json::from_str(json).unwrap();
+        let features: Vec<String> = reflection["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(set::features(json).ok(), Some(features), "{name}");
+        let Ok(groups) = set::groups(json) else {
+            panic!("{name}: the reflection does not parse");
+        };
+        for group in groups {
+            for entry in group.entries {
+                let (_, var) = m
+                    .global_variables
+                    .iter()
+                    .find(|(_, v)| {
+                        v.binding.as_ref().map(|b| (b.group, b.binding))
+                            == Some((group.index, entry.binding))
+                    })
+                    .unwrap_or_else(|| panic!("{name}: nothing is bound at {}", entry.binding));
+                match &m.types[var.ty].inner {
+                    naga::TypeInner::BindingArray { size, .. } => {
+                        let naga::ArraySize::Constant(n) = size else {
+                            panic!("{name}: {} is unsized", entry.name);
+                        };
+                        assert_eq!(entry.count, Some(*n), "{name}: {}", entry.name);
+                        native_entries += 1;
+                    }
+                    naga::TypeInner::AccelerationStructure { .. } => {
+                        assert!(
+                            matches!(entry.ty, wgpu::BindingType::AccelerationStructure { .. }),
+                            "{name}: {}",
+                            entry.name
+                        );
+                        assert_eq!(entry.count, None, "{name}: {}", entry.name);
+                        native_entries += 1;
+                    }
+                    _ => assert_eq!(entry.count, None, "{name}: {}", entry.name),
+                }
+            }
+        }
+    }
+    assert_eq!(native_entries, 3);
 }
 
 #[test]

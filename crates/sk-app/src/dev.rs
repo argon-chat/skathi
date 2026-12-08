@@ -210,6 +210,26 @@ pub fn text_rendering() -> Option<String> {
     )
 }
 
+/// `"windows": { "shaderModel": "6.5" }` in sk.config.json.
+#[cfg(all(feature = "webgpu", target_os = "windows"))]
+pub fn shader_model() -> Option<String> {
+    let text = std::fs::read_to_string(dist("manifest.json")).ok()?;
+    Some(
+        json::parse(&text)?
+            .get("shaderModel")?
+            .as_str()?
+            .to_string(),
+    )
+}
+
+/// The dxcompiler.dll `sk dev` hands the host: the one redslangc brought.
+#[cfg(all(feature = "webgpu", target_os = "windows"))]
+pub fn dxcompiler() -> Option<String> {
+    std::env::var("SK_DXCOMPILER")
+        .ok()
+        .filter(|path| !path.is_empty())
+}
+
 pub fn app_version() -> Option<String> {
     let text = std::fs::read_to_string(dist("manifest.json")).ok()?;
     let version = json::parse(&text)?.get("version")?.as_str()?.to_string();

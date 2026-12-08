@@ -120,6 +120,9 @@ ParameterBlock<Material> material; // group 1, "material"
   `[SkFormat("rgba8unorm")]`. `[SkDynamic]` binds a buffer with a dynamic offset.
 - **Every field is in the layout**, whether an entry point uses it or not, and every binding is visible to every
   stage but read-write storage buffers and writable storage textures, which the vertex stage does not see.
+- **A `RaytracingAccelerationStructure` field** binds a `GPUTlas`, and **an array of textures or samplers**
+  (`Texture2D<float4> pages[8];`) is a binding array with that `count`, bound from an array of views or samplers.
+  Both need native features; see [Native GPU features](#native-gpu-features).
 
 That last rule makes blocks portable: two files that declare `ParameterBlock<Scene>` get the same layout for it, so one
 bind group serves the pipelines of both. Put the shared struct in a module and import it from each shader.
@@ -323,9 +326,10 @@ the same either way; what changes is the time it takes to create the pipeline. A
   `shader.pipelineLayout` qualifies, and so does a layout made from `shader.bindGroupLayouts` in the same order.
 - **A stage comes from another module**, such as one made with `createShaderModule()`, or the descriptor sets
   `constants`. A pipeline may mix a set's module with another; it then runs from WGSL.
-- **The device lacks something the blobs use**: a feature such as `shader-f16` or `subgroups` that the app did not
-  request, a Direct3D 12 shader model below the blobs', a shader with 16-bit values on Direct3D 12, or a macOS older
-  than the one the metallib was built for.
+- **The device cannot run the blobs**: a Direct3D 12 shader model below the lowest of the blobs', a shader with
+  16-bit values on Direct3D 12, or a macOS older than the one the metallib was built for. A feature the set needs and
+  the device was created without is not such a case: `loadShader()` throws (see
+  [Native GPU features](#native-gpu-features)).
 - **The pipeline is outside what the blobs cover**: vertex buffers that do not give exactly the shader's vertex inputs,
   alpha to coverage, dual-source blending, a colour target with no fragment output, more varyings or a larger
   workgroup than the device allows. On Metal, a vertex stage runs from a blob only with the buffers `vertexLayout()`
@@ -357,3 +361,129 @@ layout is `"auto"` or written by hand, and so are the struct offsets of its buff
 A `.slang` shader set is for the shaders an app ships. The build checks it, the bind groups and struct layouts come
 from the shader, TypeScript knows them, and a published app can create its pipelines from precompiled blobs. A
 pipeline can also mix a stage from a set with one from `createShaderModule()`; it then runs from WGSL.
+
+## Native GPU features
+
+Besides the standard WebGPU features, `adapter.features` lists the native features of wgpu under `wgpu-…` names:
+ray queries, mesh shaders, binding arrays, 16- and 64-bit integers, texture atomics, barycentrics, multiview and
+more. The [WebGPU reference](/web-platform/webgpu/) lists them in groups, with examples for binding arrays,
+immediates, ray queries and mesh shaders. Availability depends on the GPU and driver, so read `adapter.features`
+first and request what the shader needs:
+
+```ts
+const adapter = await navigator.gpu.requestAdapter();
+if (adapter?.features.has("wgpu-ray-query")) {
+  const device = await adapter.requestDevice({ requiredFeatures: ["wgpu-ray-query"] });
+  // device.createBlas(), device.createTlas(), encoder.buildAccelerationStructures()
+}
+```
+
+A shader set uses them from Slang:
+
+- **Ray queries**: a `RaytracingAccelerationStructure` field and a local `RayQuery<…>` with `TraceRayInline()`,
+  `Proceed()` and the candidate and committed accessors. The set needs `wgpu-ray-query`. A `RayQuery` is a local
+  variable; Slang refuses one kept in a struct, an array or at global scope, and arrays of acceleration structures.
+- **Binding arrays**: an array of textures or samplers needs `wgpu-texture-binding-array`, and indexing one with a
+  value that differs between invocations also needs
+  `wgpu-sampled-texture-and-storage-buffer-array-non-uniform-indexing`.
+- **`half` values** need `shader-f16`, and other features that change the shader need theirs.
+
+The build works out the features a set needs from its compiled code and lists them with the set. `loadShader()`
+throws a `TypeError` naming the feature when the device was created without one, so request them when you create
+the device:
+
+```ts
+const needs = ["wgpu-ray-query"] as const;
+if (needs.every((f) => adapter.features.has(f))) {
+  const device = await adapter.requestDevice({ requiredFeatures: needs });
+  const shader = loadShader(device, rays);
+  const group = shader.bindGroup("scene", { world: tlas, hits });
+}
+```
+
+A feature the code does not show goes on an entry point, or on the `shade` method of a pass struct, with
+`[SkFeature("…")]`: `[SkFeature("float32-filterable")]` for a filtering sampler used on an `r32float` texture, whose
+format the shader does not name.
+
+Mesh shaders are written in WGSL: Slang's WGSL output has no task and mesh entry points, so they are made with
+`createShaderModule()` and `enable wgpu_mesh_shader;`, as the [WebGPU reference](/web-platform/webgpu/) shows. The
+features that live in the API, such as the extra texture formats, `polygonMode`, `clamp-to-border` samplers,
+`clearTexture()`, `writeTimestamp()` and `multiDrawIndirectCount()`, work with pipelines from a shader set as well.
+
+## Atomics
+
+WGSL keeps atomics in `atomic<T>` values in storage or workgroup memory, and has no form of HLSL's
+`InterlockedAdd()` on a plain `uint`. Declare the values as `Atomic<uint>` or `Atomic<int>` and call their methods:
+
+```slang
+import sk.gpu;
+
+struct Counters
+{
+    RWStructuredBuffer<Atomic<uint>> bins;
+};
+
+ParameterBlock<Counters> counters;
+groupshared Atomic<uint> local;
+
+[SkShader("compute")]
+[SkWorkgroup(64)]
+void histogram(uint3 id : SV_DispatchThreadID)
+{
+    local.add(1);
+    counters.bins[id.x % 16].add(1);
+    uint before = counters.bins[0].load();
+    counters.bins[1].store(before);
+}
+```
+
+`add`, `sub`, `min`, `max`, `and`, `or`, `xor`, `exchange`, `compareExchange`, `increment` and `decrement` return
+the value before the change. An `Atomic<T>` field of a struct makes that struct's buffer a buffer of atomics, and
+its writer fills it as any other. A call to `InterlockedAdd()` or another `Interlocked` function fails the build at
+the call, with the `Atomic<T>` method to use instead.
+
+## Shader models on Windows
+
+On Direct3D 12, the shader compiler decides which features the adapter offers.
+
+- **By default**, WGSL compiles with FXC, which every Windows has, at shader model 5.1. Features that need shader
+  model 6 are not offered: `subgroups`, `shader-f16`, and native ones such as `wgpu-shader-int64`,
+  `wgpu-shader-barycentrics`, `wgpu-multiview`, mesh shaders and ray queries. Precompiled blobs still run.
+- **With a `dxcompiler.dll` beside the exe**, WGSL compiles with DXC at the highest shader model DXC and the GPU
+  support, and those features are offered. Skathi does not ship one. Take `bin/x64/dxcompiler.dll` from a
+  [DirectX Shader Compiler release](https://github.com/microsoft/DirectXShaderCompiler/releases), put it in the folder
+  of the built exe and ship it with the app.
+- **With `"windows": { "shaderModel": "6.5" }`** in `sk.config.json` and no `dxcompiler.dll`, WebGPU runs at that
+  shader model, or at the GPU's highest if that is lower. The features of that model are offered and the blobs of a
+  shader set run, as long as they were built for that model or a lower one. WGSL cannot be compiled then: a pipeline
+  from `createShaderModule()`, or one that falls back to WGSL, fails with an error that says so. Skathi's own GPU
+  work, such as showing a canvas or copying a video frame into a texture, runs as usual. Indirect draws and dispatches
+  are not checked on the GPU before they run. On the renderer's device, `timestamp-query` is offered only where the
+  GPU's timestamps already count nanoseconds; WebGPU on a device of its own, when it cannot share the renderer's,
+  does not offer it. With a `dxcompiler.dll` beside the exe, the setting changes nothing. The accepted values are
+  `"6.0"` to `"6.9"`.
+
+`sk build` makes the DXIL of a shader set at shader models 5.1, 6.0 and 6.5, and a device runs the highest of them it
+supports. The 5.1 blobs are compiled by FXC, which only Windows has, so only a build on Windows makes them; a GPU
+without shader model 6 runs them. A set whose shader uses a feature from the table below gets only the models that
+offer it: one with `subgroups` gets 6.0 and 6.5, one with ray queries only 6.5, and one with a 6.6 feature none, so
+it runs from its WGSL. All stages of a pipeline run blobs of the same model.
+
+A feature is offered from the shader model below, when the GPU and its driver support it as well:
+
+| Shader model | Features                                                                                                                                             |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 5.1          | `wgpu-texture-binding-array` and the other binding array features                                                                                    |
+| 6.0          | `subgroups`, `wgpu-shader-int64`                                                                                                                     |
+| 6.1          | `wgpu-shader-barycentrics`, `wgpu-shader-per-vertex`, `wgpu-multiview`, `wgpu-selective-multiview`, `wgpu-mesh-shader-multiview` (with mesh shaders) |
+| 6.2          | `shader-f16`, `wgpu-shader-i16`                                                                                                                      |
+| 6.5          | `wgpu-ray-query`, `wgpu-extended-acceleration-structure-vertex-formats`, `wgpu-acceleration-structure-binding-array`, `wgpu-mesh-shader`             |
+| 6.6          | `wgpu-shader-int64-atomic-min-max`, `wgpu-shader-int64-atomic-all-ops`, `wgpu-texture-int64-atomic`                                                  |
+
+Shader models 6.3, 6.4 and 6.7 to 6.9 add no feature of their own. The features that change a shader are WGSL features
+(see above). A forced model offers them, and a shader set that uses one up to shader model 6.5 runs from its blobs,
+except with 16-bit values; any other pipeline whose shader uses them needs a `dxcompiler.dll`.
+
+`sk dev` runs the app with the `dxcompiler.dll` that comes with the effect shader compiler once `sk` has downloaded
+it, for an app with effects or with `shaderModel`. In development the features of every shader model the GPU supports
+are then offered and WGSL compiles, whatever the built app does.

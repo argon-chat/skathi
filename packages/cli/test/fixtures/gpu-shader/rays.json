@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "header": {
+    "sourceSha256": "d6e970ace65fb31cbd6190e72ed456e7d39423951ba1e648545c5d1c24690551",
+    "wgslSha256": "c65e8a5b96159952543e6eac0161ae72e84522cb4125c28ed82f09ac2043bf7c",
+    "naga": null,
+    "bindingScheme": 1,
+    "targets": []
+  },
+  "key": "rays",
+  "entryPoints": [
+    {
+      "name": "trace",
+      "stage": "compute",
+      "names": {
+        "wgsl": "trace"
+      },
+      "inputs": [
+        {
+          "name": "id",
+          "builtin": "sv_dispatchthreadid",
+          "type": "vec3<u32>"
+        }
+      ],
+      "outputs": [],
+      "bindings": [
+        {
+          "group": 0,
+          "binding": 0
+        },
+        {
+          "group": 0,
+          "binding": 1
+        }
+      ],
+      "interface": {
+        "inputs": [
+          {
+            "builtin": "global_invocation_id",
+            "type": "vec3<u32>"
+          }
+        ],
+        "outputs": [],
+        "workgroupStorage": 0
+      },
+      "workgroupSize": [
+        1,
+        1,
+        1
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "name": "scene",
+      "group": 0,
+      "entries": [
+        {
+          "name": "world",
+          "binding": 0,
+          "visibility": 7,
+          "layout": {
+            "accelerationStructure": {}
+          }
+        },
+        {
+          "name": "hits",
+          "binding": 1,
+          "visibility": 6,
+          "layout": {
+            "buffer": {
+              "type": "storage",
+              "hasDynamicOffset": false,
+              "minBindingSize": 4
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "structs": {},
+  "blobs": [],
+  "features": [
+    "wgpu-ray-query"
+  ]
+}

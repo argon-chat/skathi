@@ -353,6 +353,96 @@ self.onmessage = async (event) => {
 };`,
         note: "The worker's device is its own, on the page's adapter. The page gets the numbers in a transferred `ArrayBuffer`, without a copy. A worker has no canvas, so it renders to textures and reads them back.",
       },
+      {
+        title: "Pick one of several textures per draw with a binding array",
+        lang: "ts",
+        code: `const device = await adapter.requestDevice({
+  requiredFeatures: ["wgpu-texture-binding-array", "wgpu-sampled-texture-and-storage-buffer-array-non-uniform-indexing"],
+});
+const layout = device.createBindGroupLayout({ entries: [
+  { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {}, count: 4 },
+  { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+] });
+const group = device.createBindGroup({ layout, entries: [
+  { binding: 0, resource: textures.map((t) => t.createView()) },
+  { binding: 1, resource: device.createSampler() },
+] });
+const module = device.createShaderModule({ code: \`enable wgpu_binding_array;
+  @group(0) @binding(0) var pictures: binding_array<texture_2d<f32>, 4>;
+  @group(0) @binding(1) var filtering: sampler;
+  @fragment fn fs(@location(0) uv: vec2f, @location(1) @interpolate(flat) which: u32) -> @location(0) vec4f {
+    return textureSample(pictures[which], filtering, uv);
+  }\` });`,
+        note: "`textures` holds four textures of the same kind. Indexing with `which`, which differs between draws and fragments, is what the non-uniform indexing feature allows.",
+      },
+      {
+        title: "Pass a few values per draw as immediates",
+        lang: "ts",
+        code: `const device = await adapter.requestDevice();
+const layout = device.createPipelineLayout({ bindGroupLayouts: [], immediateSize: 16 });
+const module = device.createShaderModule({ code: \`struct Tint { colour: vec4f }
+  var<immediate> tint: Tint;
+  @fragment fn fs() -> @location(0) vec4f { return tint.colour; }\` });
+// After creating \`pipeline\` with \`layout\`:
+pass.setPipeline(pipeline);
+pass.setImmediates(0, new Float32Array([1, 0.5, 0, 1]));
+pass.draw(3);`,
+        note: "Immediates need no bind group and no buffer. `adapter.features` lists `immediates` where the GPU has them, and `limits.maxImmediateSize` says how many bytes.",
+      },
+      {
+        title: "Cast a ray against a triangle with a ray query",
+        lang: "ts",
+        code: `const device = await adapter.requestDevice({ requiredFeatures: ["wgpu-ray-query"] });
+const vertices = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+const vertexBuffer = device.createBuffer({ size: vertices.byteLength, usage: GPUBufferUsage.BLAS_INPUT | GPUBufferUsage.COPY_DST });
+device.queue.writeBuffer(vertexBuffer, 0, vertices);
+const blas = device.createBlas({
+  triangles: [{ vertexFormat: "float32x3", vertexCount: 3, flags: GPUAccelerationStructureGeometryFlags.OPAQUE }],
+});
+const tlas = device.createTlas({ maxInstances: 1 });
+tlas.setInstance(0, { blas, customData: 7 });
+const encoder = device.createCommandEncoder();
+encoder.buildAccelerationStructures([{ blas, triangles: [{ vertexBuffer }] }], [tlas]);
+device.queue.submit([encoder.finish()]);
+
+const code = \`enable wgpu_ray_query;
+  @group(0) @binding(0) var scene: acceleration_structure;
+  @group(0) @binding(1) var<storage, read_write> hit: u32;
+  @compute @workgroup_size(1) fn main() {
+    var rq: ray_query;
+    rayQueryInitialize(&rq, scene, RayDesc(RAY_FLAG_NONE, 0xFFu, 0.0, 100.0, vec3f(0.25, 0.25, -1.0), vec3f(0.0, 0.0, 1.0)));
+    rayQueryProceed(&rq);
+    hit = rayQueryGetCommittedIntersection(&rq).instance_custom_data;
+  }\`;`,
+        note: "Bind `tlas` as the resource of the `acceleration_structure` binding. The shader writes 7, the instance's `customData`, when the ray hits the triangle. Geometry that is not `OPAQUE` reports candidate hits, which the shader confirms with `rayQueryConfirmIntersection()` in a `while (rayQueryProceed(&rq))` loop.",
+      },
+      {
+        title: "Draw a quad from a mesh shader",
+        lang: "ts",
+        code: `const device = await adapter.requestDevice({ requiredFeatures: ["wgpu-mesh-shader"] });
+const module = device.createShaderModule({ code: \`enable wgpu_mesh_shader;
+  struct V { @builtin(position) p: vec4f }
+  struct P { @builtin(triangle_indices) i: vec3u }
+  struct Out { @builtin(vertices) v: array<V, 4>, @builtin(primitives) p: array<P, 2>,
+               @builtin(vertex_count) vc: u32, @builtin(primitive_count) pc: u32 }
+  var<workgroup> out: Out;
+  @mesh(out) @workgroup_size(1) fn ms() {
+    out.vc = 4; out.pc = 2;
+    out.v[0].p = vec4f(-1, -1, 0, 1); out.v[1].p = vec4f(1, -1, 0, 1);
+    out.v[2].p = vec4f(-1, 1, 0, 1); out.v[3].p = vec4f(1, 1, 0, 1);
+    out.p[0].i = vec3u(0, 1, 2); out.p[1].i = vec3u(1, 3, 2);
+  }
+  @fragment fn fs() -> @location(0) vec4f { return vec4f(1, 0.5, 0, 1); }\` });
+const pipeline = device.createMeshPipeline({
+  layout: "auto",
+  mesh: { module, entryPoint: "ms" },
+  fragment: { module, entryPoint: "fs", targets: [{ format: "rgba8unorm" }] },
+});
+// In a render pass:
+pass.setPipeline(pipeline);
+pass.drawMeshTasks(1);`,
+        note: "A `task` stage in the descriptor runs first and decides how many mesh workgroups to start, passing them a `var<task_payload>`.",
+      },
     ],
     edgeCases: [
       '`getPreferredCanvasFormat()` returns `"bgra8unorm"`. `configure` takes `rgba8unorm` and `bgra8unorm` only, and throws `NotSupportedError` for another format, a `colorSpace` other than `"srgb"`, or extended tone mapping.',

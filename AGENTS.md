@@ -34,6 +34,7 @@ bun run typecheck        # needs Node on PATH: vue-tsc run by bun cannot resolve
 bun run preludes         # regenerate crates/sk-app/src/{prelude,window.prelude}.js
 bun run preludes:check
 bun run shaders:check
+bun run runtime-shaders:check   # DXIL of the WGSL redjs and sk-app compile at run time
 ```
 
 End-to-end: `bun test specs` in `packages/test`, after `cargo build -p sk-app`.

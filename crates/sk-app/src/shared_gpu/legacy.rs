@@ -79,6 +79,7 @@ fn create_shared_generation() -> Result<ExternalDirectXDevice> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = wgpu::Backends::DX12;
     descriptor.flags |= wgpu::InstanceFlags::AUTOMATIC_TIMESTAMP_NORMALIZATION;
+    backend::configure_dx12(&mut descriptor);
     let instance = wgpu::Instance::new(descriptor);
     let adapters = instance.enumerate_adapters(wgpu::Backends::DX12);
     let wanted = std::env::var("SK_ADAPTER")

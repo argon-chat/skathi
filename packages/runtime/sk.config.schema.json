@@ -477,6 +477,11 @@
           "description": "Build a console-subsystem exe that keeps its console window.",
           "type": "boolean",
           "default": false
+        },
+        "shaderModel": {
+          "description": "The shader model WebGPU runs at when no dxcompiler.dll is beside the exe, capped by what the GPU supports: the features of that model are offered and precompiled DXIL built for it or below runs, but WGSL compiled at run time fails; Skathi's own GPU work, such as showing a canvas, runs as usual. With a dxcompiler.dll beside the exe, WebGPU runs at the highest shader model it and the GPU support whether or not this is set. Absent, WGSL compiles with FXC at shader model 5.1.",
+          "type": "string",
+          "enum": ["6.0", "6.1", "6.2", "6.3", "6.4", "6.5", "6.6", "6.7", "6.8", "6.9"]
         }
       },
       "patternProperties": { "^\\$": {} },

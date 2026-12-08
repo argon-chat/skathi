@@ -4,22 +4,7 @@ use super::*;
 use sk_runtime::redjs_webgpu::canvas::{NativeFrame, NativePresenter, NativeSource};
 use windows::Win32::Graphics::{Direct3D11::*, Direct3D11on12::*, Direct3D12::*};
 
-const SHADER: &str = r#"
-@group(0) @binding(0) var source: texture_2d<f32>;
-@vertex fn vertex(@builtin(vertex_index) i:u32) -> @builtin(position) vec4<f32> {
-    let p=array<vec2<f32>,3>(vec2(-1.,-1.),vec2(3.,-1.),vec2(-1.,3.));
-    return vec4(p[i],0.,1.);
-}
-fn pixel(p:vec4<f32>, opaque:bool) -> vec4<f32> {
-    let v=vec4<u32>(round(textureLoad(source,vec2<i32>(p.xy),0)*255.));
-    if opaque { return vec4<f32>(vec3<f32>(v.rgb)/255.,1.); }
-    if v.a==0u || v.a==255u { return vec4<f32>(v)/255.; }
-    let rgb=min((v.rgb*vec3<u32>(255u)+vec3<u32>(v.a/2u))/vec3<u32>(v.a),vec3<u32>(255u));
-    return vec4<f32>(vec3<f32>(rgb),f32(v.a))/255.;
-}
-@fragment fn premultiplied(@builtin(position) p:vec4<f32>) -> @location(0) vec4<f32> { return pixel(p,false); }
-@fragment fn opaque(@builtin(position) p:vec4<f32>) -> @location(0) vec4<f32> { return pixel(p,true); }
-"#;
+use crate::shared_gpu::conversion::Conversion;
 
 pub(super) struct Presenter {
     context: Arc<Context>,
@@ -27,71 +12,6 @@ pub(super) struct Presenter {
     immediate: ID3D11DeviceContext,
     on12: ID3D11On12Device,
     conversion: Mutex<Option<Conversion>>,
-}
-struct Conversion {
-    layout: wgpu::BindGroupLayout,
-    opaque: wgpu::RenderPipeline,
-    premultiplied: wgpu::RenderPipeline,
-}
-impl Conversion {
-    fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("canvas atlas alpha conversion"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: None,
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            }],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: None,
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = |entry| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("GPU canvas -> straight BGRA atlas"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vertex"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Bgra8Unorm,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let opaque = pipeline("opaque");
-        let premultiplied = pipeline("premultiplied");
-        Self {
-            layout,
-            opaque,
-            premultiplied,
-        }
-    }
 }
 impl Presenter {
     pub(super) fn new(

@@ -92,6 +92,16 @@ public struct SkWorkgroupAttribute
     public int z = 1;
 };
 
+/// A device feature the shader needs that the build cannot tell from its code,
+/// such as `[SkFeature("float32-filterable")]` for a filtering sampler used on
+/// an r32float texture. `loadShader` refuses a device created without it. Goes
+/// on an entry point, or on the `shade` method of a pass struct.
+[__AttributeUsage(_AttributeTargets.Function)]
+public struct SkFeatureAttribute
+{
+    public string name;
+};
+
 /// A vertex buffer: its fields are packed one after another, and
 /// `structs.<Name>.vertexLayout()` in JS gives the layout with the shader
 /// locations of the entry point that takes it.

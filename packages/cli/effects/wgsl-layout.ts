@@ -89,8 +89,15 @@ export function parseType(text: string): WType {
   if (head === "array") {
     return { kind: "array", element: parseType(params[0]!), count: params[1] === undefined ? null : count(params[1]) };
   }
-  if (/^(texture_|sampler)/.test(head)) return { kind: "opaque", name: head, params };
+  if (/^(texture_|sampler|binding_array$|acceleration_structure$|ray_query$)/.test(head)) {
+    return { kind: "opaque", name: head, params };
+  }
   return { kind: "struct", name: head };
+}
+
+/** The type of one element of a `binding_array`, or the type itself. */
+export function elementOf(t: WType): WType {
+  return t.kind === "opaque" && t.name === "binding_array" && t.params[0] ? parseType(t.params[0]) : t;
 }
 
 const ATTRIBUTE = /@(\w+)(?:\(([^)]*)\))?/g;

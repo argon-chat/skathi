@@ -18,7 +18,7 @@ struct Rule_std140_0
 @binding(3) @group(0) var<uniform> sk_pass_rule_0 : Rule_std140_0;
 fn inGrid_0( cell_0 : vec2<u32>,  size_1 : vec2<u32>) -> bool
 {
-    return (all((cell_0 < size_1)));
+    return (all(((cell_0 < size_1))));
 }
 
 fn wrapCell_0( cell_1 : vec2<i32>,  size_2 : vec2<u32>) -> vec2<u32>
@@ -45,9 +45,9 @@ fn Life_run_0( _S4 : ptr<function, Life_std140_0>,  _S5 : vec3<u32>)
     }
     var y_0 : i32 = i32(-1);
     var alive_0 : u32 = u32(0);
-    for(;;)
+    loop
     {
-        if(y_0 <= i32(1))
+        if((y_0 <= i32(1)))
         {
         }
         else
@@ -56,9 +56,9 @@ fn Life_run_0( _S4 : ptr<function, Life_std140_0>,  _S5 : vec3<u32>)
         }
         var x_0 : i32 = i32(-1);
         var alive_1 : u32 = alive_0;
-        for(;;)
+        loop
         {
-            if(x_0 <= i32(1))
+            if((x_0 <= i32(1)))
             {
             }
             else
