@@ -79,7 +79,7 @@ const CODES: CodeInfo[] = [
     severity: "warning",
     title: "the shaders could not be checked",
     explanation:
-      "The app has .slang files (CSS effects in shaders/, or window.gpu shaders it imports), but the shader compiler (redslangc) could not be found or downloaded, so they were not compiled. sk build needs it too.",
+      "The app has .slang files (CSS effects in shaders/, or window.gpu shaders it imports), but the shader compiler (redslangc) could not be found or downloaded, so they were not compiled, or it compiled a window.gpu shader to WGSL it could not validate. sk build needs it too.",
     example: "SK_HOST_OFFLINE=1 with no cached redslangc",
     fix: "Allow the download once, or set SK_REDSLANGC to a redslangc binary.",
   },

@@ -1060,6 +1060,8 @@ export interface CompiledShader {
   blobs: Array<{ file: string; code: Uint8Array }>;
   /** Why some backends have no blobs; the shader runs from its WGSL there. */
   advisories: string[];
+  /** Why the compiler could not validate the WGSL, when it could not: a device may still refuse it. */
+  unvalidated?: string;
 }
 
 export interface CompileOptions {
@@ -1873,6 +1875,24 @@ export async function compileGpuShader(
         );
       }
     }
+    const array = entries.find((e) => e.count !== undefined);
+    const refused = entries.find(
+      (e) => "buffer" in e.layout && (e.layout.buffer.type === "uniform" || e.layout.buffer.hasDynamicOffset),
+    );
+    if (array && refused && "buffer" in refused.layout) {
+      const other =
+        refused.name === ownName
+          ? `the plain-data fields of ${ownName}, which bind as one uniform buffer`
+          : `${ownName}.${refused.name}, a ${refused.layout.buffer.type === "uniform" ? "uniform buffer" : "buffer with a dynamic offset"}`;
+      problems.push(
+        fieldAt(
+          block,
+          array.name,
+          `${ownName}.${array.name} is a binding array, and wgpu refuses a bind group that also holds ${other}: ` +
+            `move ${refused.name === ownName ? "that data" : refused.name} into a ParameterBlock of its own`,
+        ),
+      );
+    }
     groups.push({ name: ownName, group, entries: entries.sort((a, b) => a.binding - b.binding) });
   }
   if (pass && groups.filter((g) => g.name === pass.group).length > 1) {
@@ -2072,6 +2092,7 @@ export async function compileGpuShader(
     dts: declarations(s.sourceName, descriptor, groups),
     warnings,
     ...built,
+    ...("unvalidated" in result ? { unvalidated: result.unvalidated } : {}),
   };
 
   /**
@@ -2459,6 +2480,8 @@ export async function nagaCheck(compiler: string, wgsl: string, reflection: SetR
     }
   }
   for (const e of reflection.groups.flatMap((g) => g.entries)) {
+    // wgpu refuses a layout with an acceleration structure without the feature, used by the WGSL or not.
+    if ("accelerationStructure" in e.layout) capabilities.add("RAY_QUERY");
     if (e.count === undefined) continue;
     capabilities.add(
       "storageTexture" in e.layout ? "STORAGE_TEXTURE_BINDING_ARRAY" : "TEXTURE_AND_SAMPLER_BINDING_ARRAY",
@@ -2654,11 +2677,12 @@ async function buildBlobs(
   const ran = await Promise.all(requests.map(run));
   const responses: Array<{ backends: Backend[]; model?: string; out: Record<string, unknown> }> = [];
   let base: Record<string, unknown> | undefined;
+  let mainFailed: { backends: Backend[]; why: string } | undefined;
   for (const [i, request] of requests.entries()) {
     const out = ran[i]!;
     if (typeof out === "string") {
-      if (!request.model) return none(out);
-      if (asked) advisories.push(`${s.sourceName} has no DXIL blobs for shader model ${request.model}: ${out}`);
+      if (!request.model) mainFailed = { backends: request.backends, why: out };
+      else if (asked) advisories.push(`${s.sourceName} has no DXIL blobs for shader model ${request.model}: ${out}`);
       continue;
     }
     const facts = dxilFacts(out);
@@ -2679,7 +2703,14 @@ async function buildBlobs(
     responses.push({ ...request, out });
   }
   if (!responses.length) {
-    return none(ran.find((r): r is string => typeof r === "string") ?? "the compiler returned none");
+    return none(mainFailed?.why ?? ran.find((r): r is string => typeof r === "string") ?? "the compiler returned none");
+  }
+  if (mainFailed) {
+    const lost = mainFailed.backends.map((b) => (b === "dxil" ? "DXIL for shader model 6.0" : BLOB_NAME[b]));
+    advisories.push(
+      `${s.sourceName} has no ${lost.join(", ")} blobs, and runs from its WGSL where no other blob fits the device: ` +
+        mainFailed.why,
+    );
   }
   const first = responses[0]!.out;
 
@@ -3128,12 +3159,18 @@ export function appSlangFiles(appRoot: string): string[] {
 /**
  * Checks every `.slang` of the app as sk build would treat it: the rules for all, a compile for each window.gpu
  * shader. `unavailable` is why some shaders were not compiled: the compiler could not be found, or it failed.
+ * `unvalidated` lists the shaders that compiled to WGSL the compiler could not validate, with the reason.
  */
 export async function checkAppShaders(
   appRoot: string,
   compiler: () => Promise<string>,
-): Promise<{ problems: Problem[]; unavailable: ShaderCompilerError | null }> {
+): Promise<{
+  problems: Problem[];
+  unavailable: ShaderCompilerError | null;
+  unvalidated: Array<{ file: string; reason: string }>;
+}> {
   const problems: Problem[] = [];
+  const unvalidated: Array<{ file: string; reason: string }> = [];
   const shaders: string[] = [];
   for (const file of appSlangFiles(appRoot)) {
     const source = readText(file);
@@ -3141,25 +3178,27 @@ export async function checkAppShaders(
     problems.push(...c.problems);
     if (c.kind === "shader" && !c.problems.length) shaders.push(file);
   }
-  if (!shaders.length) return { problems, unavailable: null };
+  if (!shaders.length) return { problems, unavailable: null, unvalidated };
   let path: string;
   try {
     path = await compiler();
   } catch (e) {
     if (!(e instanceof ShaderCompilerError)) throw e;
-    return { problems, unavailable: e };
+    return { problems, unavailable: e, unvalidated };
   }
   let unavailable: ShaderCompilerError | null = null;
   for (const file of shaders) {
     try {
       const source = readText(file);
       const key = shaderKey(appRoot, file);
-      writeShaderTypes(await compileGpuShader(path, { file, source, sourceName: `${key}.slang`, key }));
+      const compiled = await compileGpuShader(path, { file, source, sourceName: `${key}.slang`, key });
+      writeShaderTypes(compiled);
+      if (compiled.unvalidated !== undefined) unvalidated.push({ file, reason: compiled.unvalidated });
     } catch (e) {
       if (e instanceof ShaderCompilerError) unavailable ??= e;
       else if (e instanceof EffectsError) problems.push(...e.problems.filter((p) => p.severity === "error"));
       else throw e;
     }
   }
-  return { problems, unavailable };
+  return { problems, unavailable, unvalidated };
 }

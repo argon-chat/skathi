@@ -236,7 +236,7 @@ export async function shaderFindings(
       throw e instanceof ShaderCompilerError ? e : new ShaderCompilerError(e instanceof Error ? e.message : String(e));
     }
   };
-  const { problems, unavailable } = await checkAppShaders(appRoot, compiler);
+  const { problems, unavailable, unvalidated } = await checkAppShaders(appRoot, compiler);
   const findings: Finding[] = unavailable
     ? [
         {
@@ -248,6 +248,17 @@ export async function shaderFindings(
         },
       ]
     : [];
+  for (const { file, reason } of unvalidated) {
+    findings.push({
+      code: "SK0006",
+      message:
+        `the shader compiled, but its WGSL could not be validated, so a device may still refuse it: ${reason}. ` +
+        "Update sk, or report it with the shader if it persists",
+      file,
+      range: ZERO_RANGE,
+      related: [],
+    });
+  }
   return findings.concat(
     problems.map((p): Finding => {
       const own = isAbsolute(p.file);

@@ -525,6 +525,27 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
       ),
     );
     expect(uniform.reflection.features).toEqual(["wgpu-texture-binding-array"]);
+    const unused = await compile(
+      write(
+        join(scratch, "unused-tlas.slang"),
+        "import sk.gpu;\nstruct S { RaytracingAccelerationStructure world; RWStructuredBuffer<float> out; };\n" +
+          'ParameterBlock<S> s;\n[SkShader("compute")] [SkWorkgroup(1)] void f() { s.out[0] = 1; }\n',
+      ),
+    );
+    expect(unused.reflection.features).toEqual(["wgpu-ray-query"]);
+  });
+
+  test("a binding array beside uniform data in one group, which wgpu refuses, is refused at the array", async () => {
+    const shared =
+      "import sk.gpu;\nstruct M {\n  Texture2D<float4> pages[2];\n  float gain;\n  RWStructuredBuffer<float4> out; };\n" +
+      "ParameterBlock<M> m;\n" +
+      '[SkShader("compute")] [SkWorkgroup(1)] void f() { m.out[0] = m.pages[1].Load(int3(0)) * m.gain; }\n';
+    expect((await refusal(shared)).map(([line]) => line)).toEqual([3]);
+    const apart =
+      "import sk.gpu;\nstruct M {\n  Texture2D<float4> pages[2];\n  RWStructuredBuffer<float4> out; };\n" +
+      "struct P { float gain; };\nParameterBlock<M> m;\nParameterBlock<P> p;\n" +
+      '[SkShader("compute")] [SkWorkgroup(1)] void f() { m.out[0] = m.pages[1].Load(int3(0)) * p.gain; }\n';
+    expect(await compile(write(join(scratch, "apart.slang"), apart))).toBeDefined();
   });
 
   test("[SkFeature] adds a feature the build cannot tell, and an array without a size is refused", async () => {
