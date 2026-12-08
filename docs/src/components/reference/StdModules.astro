@@ -1,30 +1,37 @@
 ---
 import EditionLabel from "../EditionLabel.vue";
+import Icon from "../Icon.astro";
 import { moduleEditions } from "../../data/editions";
 import { moduleOverview, workerSupport } from "../../lib/std";
 import { categoryId, inline, workerText } from "../../lib/reference";
 ---
 
-<table>
+<table class="std-modules">
   <thead>
-    <tr><th scope="col">Module</th><th scope="col">What it gives</th><th scope="col">In a worker</th></tr>
+    <tr><th scope="col">Module</th><th scope="col">What it gives</th><th scope="col">Worker</th></tr>
   </thead>
   <tbody>
     {
       moduleOverview.map(([name, summary]) => {
         const editions = moduleEditions(name);
         const worker = workerSupport(name);
+        const inWorker = worker?.worker ?? false;
         return (
           <tr>
             <>
               <td>
-                <a href={`#${categoryId(name)}`}>
-                  <code>{name}</code>
-                </a>
-                {editions && <EditionLabel editions={editions} />}
+                <span class="std-module">
+                  <a href={`#${categoryId(name)}`}>
+                    <code>{name}</code>
+                  </a>
+                  {editions && <EditionLabel editions={editions} />}
+                </span>
               </td>
               <td set:html={inline(summary)} />
-              <td title={worker && workerText(worker)}>{worker?.worker ? "Yes" : "No"}</td>
+              <td class="std-worker" data-in={inWorker ? "" : undefined} title={worker && workerText(worker)}>
+                {inWorker ? <Icon name="check" size={18} /> : <span aria-hidden="true">–</span>}
+                <span class="sr-only">{inWorker ? "Yes" : "No"}</span>
+              </td>
             </>
           </tr>
         );
@@ -32,3 +39,33 @@ import { categoryId, inline, workerText } from "../../lib/reference";
     }
   </tbody>
 </table>
+
+<style>
+  .std-module {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+  @media (min-width: 900px) {
+    .std-module {
+      flex-wrap: nowrap;
+      white-space: nowrap;
+    }
+  }
+  .std-modules th:last-child,
+  .std-worker {
+    text-align: center;
+    white-space: nowrap;
+  }
+  .std-worker {
+    color: var(--muted);
+  }
+  .std-worker[data-in] {
+    color: var(--accent);
+  }
+  .std-worker :global(svg) {
+    display: block;
+    margin-inline: auto;
+  }
+</style>
