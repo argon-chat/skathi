@@ -1,0 +1,13 @@
+---
+import type { GainLabel } from "../../lib/charts";
+
+interface Props {
+  gain: GainLabel;
+  /** `chip` beside a bar's label, `text` under a big figure. */
+  look: "chip" | "text";
+}
+
+const { gain, look } = Astro.props;
+---
+
+<span class="gain" data-look={look} data-tier={gain.tier}><span>{gain.text}</span></span>

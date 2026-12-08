@@ -1,5 +1,6 @@
 ---
 import { codeParts, layoutChart, type ChartData } from "../../lib/charts";
+import Gain from "./Gain.astro";
 
 interface Props extends ChartData {
   title?: string | undefined;
@@ -21,7 +22,12 @@ const footnote = [caption, ...layout.notes].filter(Boolean);
 const swatches = data.groups.length > 1 && data.groups.some((group) => group.highlight);
 ---
 
-<figure class="chart" data-embedded={embedded ? "" : undefined} aria-labelledby={titleId}>
+<figure
+  class="chart"
+  data-embedded={embedded ? "" : undefined}
+  data-rail-bend={embedded ? undefined : ""}
+  aria-labelledby={titleId}
+>
   {
     (title || !embedded) && (
       <div class="chart-head">
@@ -80,11 +86,11 @@ const swatches = data.groups.length > 1 && data.groups.some((group) => group.hig
                   )}
                 </span>
                 {row.gain && (
-                  <span class="chart-gain">
+                  <>
                     <span class="sr-only"> (</span>
-                    {row.gain}
+                    <Gain gain={row.gain} look="chip" />
                     <span class="sr-only">)</span>
-                  </span>
+                  </>
                 )}
                 <span class="sr-only">: </span>
               </span>

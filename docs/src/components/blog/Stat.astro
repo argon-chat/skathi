@@ -1,5 +1,6 @@
 ---
-import { gainText, type Gain } from "../../lib/charts";
+import { gainLabel, type Gain as GainKind, type GainTiers } from "../../lib/charts";
+import Gain from "./Gain.astro";
 
 interface Props {
   from: number;
@@ -14,15 +15,16 @@ interface Props {
   sup?: string | undefined;
   /** One line under the figure; the computed gain follows it. */
   note?: string | undefined;
-  gain?: Gain | undefined;
+  gain?: GainKind | undefined;
   better?: "lower" | "higher" | undefined;
+  tiers?: GainTiers | undefined;
   size?: "large" | "medium" | undefined;
 }
 
-const { from, to, unit, fromText, toText, label, sup, note, gain, better, size = "medium" } = Astro.props;
+const { from, to, unit, fromText, toText, label, sup, note, gain, better, tiers, size = "medium" } = Astro.props;
 const text = (value: number, published: string | undefined): string =>
   `${published ?? String(value)}${unit ? ` ${unit}` : ""}`;
-const change = gainText(from, to, gain, better);
+const change = gainLabel(from, to, gain, better, tiers);
 ---
 
 <div class="stat" data-size={size}>
@@ -41,6 +43,6 @@ const change = gainText(from, to, gain, better);
   </p>
   <p class="stat-note">
     {note && <span>{note} ·</span>}
-    <strong>{change}</strong>
+    <Gain gain={change} look="text" />
   </p>
 </div>

@@ -1,5 +1,16 @@
 export type Gain = "faster" | "smaller" | "less";
 
+/** How loud a gain is drawn: from `big` times better it runs hot, from `crit` it lands like a critical hit. */
+export interface GainTiers {
+  big?: number | undefined;
+  crit?: number | undefined;
+}
+
+export interface GainLabel {
+  text: string;
+  tier: "normal" | "big" | "crit";
+}
+
 /** Labels take `code` in backticks. */
 export interface ChartBar {
   label: string;
@@ -36,6 +47,7 @@ export interface ChartData {
   compare?: "groups" | "bars" | undefined;
   /** `"group"` gives every group its own scale; the footnote says so. */
   scale?: "shared" | "group" | undefined;
+  tiers?: GainTiers | undefined;
 }
 
 export interface ChartRow {
@@ -45,7 +57,7 @@ export interface ChartRow {
   value: string;
   share: number;
   highlight: boolean;
-  gain: string | undefined;
+  gain: GainLabel | undefined;
 }
 
 export interface ChartGroupLayout {
@@ -103,6 +115,20 @@ export function gainText(
   return `${more}% ${gain === "faster" ? "more time" : gain === "smaller" ? "larger" : "more"}`;
 }
 
+export function gainLabel(
+  from: number,
+  to: number,
+  gain: Gain = "faster",
+  better: "lower" | "higher" = "lower",
+  tiers: GainTiers = {},
+): GainLabel {
+  const improved = better === "lower" ? to < from : to > from;
+  const small = Math.min(from, to);
+  const ratio = improved && small > 0 ? Math.max(from, to) / small : 1;
+  const tier = ratio >= (tiers.crit ?? 100) ? "crit" : ratio >= (tiers.big ?? 10) ? "big" : "normal";
+  return { text: gainText(from, to, gain, better), tier };
+}
+
 function check(data: ChartData): void {
   if (data.groups.length === 0) throw new Error("A chart needs at least one group.");
   for (const group of data.groups) {
@@ -147,7 +173,7 @@ export function layoutChart(data: ChartData): ChartLayout {
         value: valueText(bar, unit),
         share: share(bar.value),
         highlight: bar.highlight ?? group.highlight ?? false,
-        gain: base ? gainText(base.value, bar.value, data.gain, better) : undefined,
+        gain: base ? gainLabel(base.value, bar.value, data.gain, better, data.tiers) : undefined,
       };
       if (bar.value > 0) smallest = Math.min(smallest, row.share);
       return row;
@@ -189,7 +215,7 @@ export function chartMarkdown(data: ChartData, title?: string): string {
   );
   for (const group of layout.groups) {
     for (const row of group.rows) {
-      const value = row.gain ? `${row.value} (${row.gain})` : row.value;
+      const value = row.gain ? `${row.value} (${row.gain.text})` : row.value;
       const groupText = `${cell(group.label)}${group.sup ? ` [${group.sup}]` : ""}`;
       const barText = `${cell(row.label)}${row.sup ? ` [${row.sup}]` : ""}${row.note ? `, ${cell(row.note)}` : ""}`;
       lines.push(grouped ? `| ${groupText} | ${barText} | ${cell(value)} |` : `| ${barText} | ${cell(value)} |`);

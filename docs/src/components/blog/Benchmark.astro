@@ -46,7 +46,7 @@ function statOf(pick: NonNullable<Props["stat"]>) {
 const figure = stat ? statOf(stat) : undefined;
 ---
 
-<figure class="benchmark">
+<figure class="benchmark" data-rail-bend>
   <div class="benchmark-side">
     <p class="benchmark-pill">{label}</p>
     <p class="benchmark-title">{title}</p>
@@ -62,6 +62,7 @@ const figure = stat ? statOf(stat) : undefined;
           note={note}
           gain={data.gain}
           better={data.better}
+          tiers={data.tiers}
           size="large"
         />
       )
