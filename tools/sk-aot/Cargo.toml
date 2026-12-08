@@ -25,7 +25,7 @@ bun_sema = { path = ".cache/bun/src/sema" }
 bun_threading = { path = ".cache/bun/src/threading" }
 bun_zstd = { path = ".cache/bun/src/zstd" }
 const_format = "0.2"
-redjs = { path = "../../vendor/redjs/redjs", version = "0.11.0", default-features = false, features = ["aot-compiler"] }
+redjs = { path = "../../vendor/redjs/redjs", version = "0.12.0", default-features = false, features = ["aot-compiler"] }
 
 [build-dependencies]
 cc = "1"

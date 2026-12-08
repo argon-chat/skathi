@@ -10,7 +10,7 @@ include = ["src/**/*", "build.rs"]
 
 [dependencies]
 # `StorageHost` lives in redjs (`redjs::webapi::storage`); this crate supplies only the bytes.
-sk-runtime = { path = "../sk-runtime", version = "0.11.0", default-features = false, features = ["storages"] }
+sk-runtime = { path = "../sk-runtime", version = "0.12.0", default-features = false, features = ["storages"] }
 serde_json = "1"
 
 [features]
@@ -24,7 +24,7 @@ keyring = ["dep:oo7", "dep:futures-lite"]
 # Known-folder API rather than %APPDATA%: environment variables are forgeable and absent in
 # some service contexts. GetTempPath2W for TEMP; CoTaskMemFree releases SHGetKnownFolderPath's
 # result; DPAPI (CryptProtectData) is the at-rest provider.
-sk-windows = { path = "../sk-windows", version = "0.11.0", features = ["raw"] }
+sk-windows = { path = "../sk-windows", version = "0.12.0", features = ["raw"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # ring: AES-256-GCM and SystemRandom. security-framework/core-foundation: the login-keychain
