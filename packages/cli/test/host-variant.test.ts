@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { appMeta, modeVariant } from "../cli/build-app";
-import { ConfigError, ENGINE_FEATURES, loadAppConfig, parseVariant } from "../cli/config";
+import { ConfigError, ENGINE_FEATURES, loadAppConfig, parseVariant, SHADER_MODELS } from "../cli/config";
 import { checkHost, CLI_VERSION, type HostInfo, type ResolvedHost } from "../cli/host";
 
 const roots: string[] = [];
@@ -51,13 +51,25 @@ describe("sk.config.json", () => {
     expect(modeVariant(diagnostics, "release", false)).toBe("standard");
   });
 
-  test('"windows.shaderModel6" reaches the payload meta the host reads', () => {
+  test('"windows.shaderModel" reaches the payload meta the host reads', () => {
     const meta = (windows?: Record<string, unknown>) =>
       JSON.parse(appMeta(loadAppConfig(app(windows ? { windows } : {})), "standard", null, 0));
-    expect(meta({ shaderModel6: true }).shaderModel6).toBe(true);
-    expect(meta({ shaderModel6: false }).shaderModel6).toBeUndefined();
-    expect(meta().shaderModel6).toBeUndefined();
-    expect(() => loadAppConfig(app({ windows: { shaderModel6: "6.0" } }))).toThrow(ConfigError);
+    expect(meta({ shaderModel: "6.5" }).shaderModel).toBe("6.5");
+    expect(meta().shaderModel).toBeUndefined();
+    for (const shaderModel of [true, "6", "6.10", "5.1", 6.5]) {
+      expect(() => loadAppConfig(app({ windows: { shaderModel } }))).toThrow('"6.0", "6.1"');
+    }
+  });
+
+  test("the shader models are the ones the schema and redjs's backend name", () => {
+    const schema = JSON.parse(readFileSync(resolve(import.meta.dir, "../../runtime/sk.config.schema.json"), "utf8"));
+    expect(schema.properties.windows.properties.shaderModel.enum).toEqual([...SHADER_MODELS]);
+    const rs = readFileSync(resolve(import.meta.dir, "../../../vendor/redjs/redjs/webgpu/src/backend.rs"), "utf8");
+    const block = rs.slice(
+      rs.indexOf("pub const SHADER_MODELS"),
+      rs.indexOf("];", rs.indexOf("pub const SHADER_MODELS")),
+    );
+    expect([...block.matchAll(/\("(6\.\d)",/g)].map((m) => m[1])).toEqual([...SHADER_MODELS]);
   });
 
   test("an old engine-part selection is an error that points at publishDevtools and the embedding crate", () => {

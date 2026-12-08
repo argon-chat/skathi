@@ -35,8 +35,8 @@
 //                                the USB devices skathi:usb may open; "protectedInterfaces" for the protected classes
 //   "permissions": { "network": { "tcp": ["192.168.1.50:502", "*.plant.local:1883"] } }
 //                                where TcpSocket of skathi:network may connect
-//   "windows": { exeName, icon, company, copyright, description, console, shaderModel6, sign }
-//                                shaderModel6: WebGPU at shader model 6 without a dxcompiler.dll beside the exe
+//   "windows": { exeName, icon, company, copyright, description, console, shaderModel, sign }
+//                                shaderModel: "6.0"…"6.9", forced for WebGPU without a dxcompiler.dll beside the exe
 //   "macos": { bundleId, exeName, icon, category, minimumSystemVersion, copyright,
 //              microphoneUsageDescription, cameraUsageDescription, sign }
 //
@@ -113,7 +113,7 @@ export interface WindowsConfig {
   copyright?: string | undefined;
   description?: string | undefined;
   console?: boolean;
-  shaderModel6?: boolean;
+  shaderModel?: ShaderModel;
   sign?: WindowsSigningConfig;
 }
 
@@ -416,9 +416,12 @@ export const WINDOWS_KEYS: ReadonlySet<string> = new Set([
   "copyright",
   "description",
   "console",
-  "shaderModel6",
+  "shaderModel",
   "sign",
 ]);
+/** wgpu's `DxcShaderModel`s, which the host may force without a DXC (redjs `backend::SHADER_MODELS`). */
+export const SHADER_MODELS = ["6.0", "6.1", "6.2", "6.3", "6.4", "6.5", "6.6", "6.7", "6.8", "6.9"] as const;
+export type ShaderModel = (typeof SHADER_MODELS)[number];
 const REMOVED_WINDOWS_KEYS = new Set(["host", "features", "without"]);
 export const MACOS_KEYS: ReadonlySet<string> = new Set([
   "bundleId",
@@ -1355,10 +1358,12 @@ export function loadAppConfig(
         throw new ConfigError('sk.config.json "windows.console" must be true or false');
       windows.console = w.console;
     }
-    if (w.shaderModel6 !== undefined) {
-      if (typeof w.shaderModel6 !== "boolean")
-        throw new ConfigError('sk.config.json "windows.shaderModel6" must be true or false');
-      windows.shaderModel6 = w.shaderModel6;
+    if (w.shaderModel !== undefined) {
+      if (!SHADER_MODELS.includes(w.shaderModel as ShaderModel))
+        throw new ConfigError(
+          `sk.config.json "windows.shaderModel" must be one of ${SHADER_MODELS.map((m) => `"${m}"`).join(", ")}`,
+        );
+      windows.shaderModel = w.shaderModel as ShaderModel;
     }
   }
 

@@ -196,7 +196,7 @@ export async function dev(
       return existsSync(dll) ? dll : null;
     };
     dxcompiler = (compiler && beside(compiler)) || beside(cachedCompiler());
-    if (!dxcompiler && config.windows.shaderModel6) {
+    if (!dxcompiler && config.windows.shaderModel) {
       progress.step("shader compiler");
       try {
         compiler ??= (

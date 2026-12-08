@@ -392,13 +392,28 @@ On Direct3D 12, the shader compiler decides which features the adapter offers.
   support, and those features are offered. Skathi does not ship one. Take `bin/x64/dxcompiler.dll` from a
   [DirectX Shader Compiler release](https://github.com/microsoft/DirectXShaderCompiler/releases), put it in the folder
   of the built exe and ship it with the app.
-- **With `"windows": { "shaderModel6": true }`** in `sk.config.json` and no `dxcompiler.dll`, WebGPU runs at shader
-  model 6.0, the model of the blobs `sk build` makes. `subgroups` and the other shader model 6.0 features are offered
-  and the blobs run. WGSL cannot be compiled then: a pipeline from `createShaderModule()`, or one that falls back to
-  WGSL, fails with an error that says so, and so does copying a video frame into a texture. Canvases are shown
-  through a readback, and indirect draws and dispatches are not checked on the GPU before they run. With a
-  `dxcompiler.dll` beside the exe, the setting changes nothing.
+- **With `"windows": { "shaderModel": "6.5" }`** in `sk.config.json` and no `dxcompiler.dll`, WebGPU runs at that
+  shader model, or at the GPU's highest if that is lower. The features of that model are offered and the blobs of a
+  shader set run, as long as they were built for that model or a lower one: `sk build` makes shader model 6.0 blobs,
+  which every forced model covers. WGSL cannot be compiled then: a pipeline from `createShaderModule()`, or one that
+  falls back to WGSL, fails with an error that says so, and so does copying a video frame into a texture. Canvases are
+  shown through a readback, and indirect draws and dispatches are not checked on the GPU before they run. With a
+  `dxcompiler.dll` beside the exe, the setting changes nothing. The accepted values are `"6.0"` to `"6.9"`.
+
+A feature is offered from the shader model below, when the GPU and its driver support it as well:
+
+| Shader model | Features                                                                                                                                             |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 5.1          | `wgpu-texture-binding-array` and the other binding array features                                                                                    |
+| 6.0          | `subgroups`, `wgpu-shader-int64`                                                                                                                     |
+| 6.1          | `wgpu-shader-barycentrics`, `wgpu-shader-per-vertex`, `wgpu-multiview`, `wgpu-selective-multiview`, `wgpu-mesh-shader-multiview` (with mesh shaders) |
+| 6.2          | `shader-f16`, `wgpu-shader-i16`                                                                                                                      |
+| 6.5          | `wgpu-ray-query`, `wgpu-extended-acceleration-structure-vertex-formats`, `wgpu-acceleration-structure-binding-array`, `wgpu-mesh-shader`             |
+| 6.6          | `wgpu-shader-int64-atomic-min-max`, `wgpu-shader-int64-atomic-all-ops`, `wgpu-texture-int64-atomic`                                                  |
+
+Shader models 6.3, 6.4 and 6.7 to 6.9 add no feature of their own. The features that change a shader are WGSL features
+(see above): a forced model offers them, but a pipeline whose shader uses them needs a `dxcompiler.dll`.
 
 `sk dev` runs the app with the `dxcompiler.dll` that comes with the effect shader compiler once `sk` has downloaded
-it, for an app with effects or with `shaderModel6`. In development the shader model 6 features are then offered and
-WGSL compiles, whatever the built app does.
+it, for an app with effects or with `shaderModel`. In development the features of every shader model the GPU supports
+are then offered and WGSL compiles, whatever the built app does.

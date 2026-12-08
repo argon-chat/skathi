@@ -44,8 +44,8 @@ pub struct Meta {
     pub text_rendering: String,
     /// `"permissions"` of sk.config.json, as JSON (`crate::permissions`).
     pub permissions: String,
-    /// `"windows": { "shaderModel6": true }`: WebGPU at shader model 6 even without a DXC.
-    pub shader_model_6: bool,
+    /// `"windows": { "shaderModel": "6.5" }`: the shader model WebGPU is forced to without a DXC.
+    pub shader_model: String,
     /// Why the app's runtime cannot run on this host ([`runtime_mismatch`]).
     pub runtime_mismatch: Option<String>,
 }
@@ -429,10 +429,7 @@ fn parse_meta(text: &str) -> Meta {
         memory: s("memory"),
         text_rendering: s("textRendering"),
         permissions: s("permissions"),
-        shader_model_6: v
-            .get("shaderModel6")
-            .and_then(crate::json::Json::as_bool)
-            .unwrap_or(false),
+        shader_model: s("shaderModel"),
         runtime_mismatch: v.get("runtime").and_then(runtime_mismatch),
     }
 }
@@ -1010,8 +1007,11 @@ mod tests {
         assert_eq!(m.product_name, "Hello");
         assert_eq!(m.version, "0.1.0");
         assert_eq!(m.host_variant, "no-devtools");
-        assert!(!m.shader_model_6);
-        assert!(super::parse_meta(r#"{"name":"a","shaderModel6":true}"#).shader_model_6);
+        assert_eq!(m.shader_model, "");
+        assert_eq!(
+            super::parse_meta(r#"{"name":"a","shaderModel":"6.5"}"#).shader_model,
+            "6.5"
+        );
         assert_eq!(super::parse_meta("not json").name, "");
     }
 

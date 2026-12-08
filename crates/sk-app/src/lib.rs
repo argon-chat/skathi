@@ -1164,7 +1164,7 @@ fn run_app() {
         use sk_runtime::redjs_webgpu::backend;
         backend::set_dx12_shaders(backend::Dx12Shaders {
             dxc: boot_mode::dxcompiler(),
-            shader_model_6: boot_mode::shader_model_6(),
+            shader_model: boot_mode::shader_model().and_then(|name| backend::shader_model(&name)),
         });
         shared_gpu::install().expect("installing shared graphics device provider");
     }

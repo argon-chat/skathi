@@ -1375,8 +1375,8 @@ function writeManifest(files: string[]) {
         ...(typeof readSkConfig()?.textRendering === "string" && {
           textRendering: readSkConfig()?.textRendering,
         }),
-        ...((readSkConfig()?.windows as Record<string, unknown> | undefined)?.shaderModel6 === true && {
-          shaderModel6: true,
+        ...(typeof (readSkConfig()?.windows as Record<string, unknown> | undefined)?.shaderModel === "string" && {
+          shaderModel: (readSkConfig()?.windows as Record<string, unknown>).shaderModel,
         }),
         ...(devPermissions() && { permissions: devPermissions() }),
         modules: ids,

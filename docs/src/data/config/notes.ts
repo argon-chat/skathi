@@ -364,6 +364,12 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
   "windows.copyright": { example: "© 2026 Example Ltd" },
   "windows.description": { example: "Notes for teams" },
   "windows.console": { notes: ["`--console` on the command line does the same."], example: true },
+  "windows.shaderModel": {
+    notes: [
+      "[Shader models on Windows](/guides/gpu-shaders/#shader-models-on-windows) lists the features each model brings.",
+    ],
+    example: "6.5",
+  },
   "windows.sign": { example: { provider: "azure-key-vault", credentials: "powershell" } },
   "windows.sign.provider": { example: "azure-key-vault" },
   "windows.sign.credentials": { example: "powershell" },
