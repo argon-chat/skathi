@@ -111,7 +111,7 @@ describe("classifying an app's .slang", () => {
 });
 
 describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
-  for (const name of ["scene", "layout", "pass", "kernel"]) {
+  for (const name of ["scene", "layout", "pass", "kernel", "rays", "atlas"]) {
     test(`${name}.slang compiles to the WGSL and the reflection it did`, async () => {
       const c = await compile(join(FIXTURES, `${name}.slang`));
       const json = `${JSON.stringify(c.reflection, null, 2)}\n`;
@@ -454,6 +454,64 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
       '[SkShader("compute")] [SkWorkgroup(64)] void f(uint3 id : SV_DispatchThreadID) { m.cells[id.x].mass.add(1); m.counts[id.x].add(1); }\n';
     const built = await compile(write(join(scratch, "atomics.slang"), file));
     expect(built.reflection.structs.Node?.size).toBe(8);
+  });
+
+  test("an Interlocked call, which WGSL cannot express, is refused at the call", async () => {
+    const file =
+      "import sk.gpu;\nstruct M { RWStructuredBuffer<uint> counts; };\nParameterBlock<M> m;\n" +
+      '[SkShader("compute")] [SkWorkgroup(64)]\nvoid f(uint3 id : SV_DispatchThreadID)\n{\n  uint before;\n' +
+      "  InterlockedAdd(m.counts[0], 1, before);\n}\n";
+    expect(await refusal(file)).toEqual([[8, 3]]);
+  });
+
+  test("an acceleration structure and arrays of textures and samplers bind with the features they need", async () => {
+    const rays = await compile(join(FIXTURES, "rays.slang"));
+    expect(rays.reflection.groups[0]!.entries[0]).toMatchObject({
+      name: "world",
+      layout: { accelerationStructure: {} },
+    });
+    expect(rays.reflection.features).toEqual(["wgpu-ray-query"]);
+    expect(rays.dts).toContain('readonly "scene": { readonly "world": "tlas" }');
+    const atlas = await compile(join(FIXTURES, "atlas.slang"));
+    expect(atlas.reflection.groups[0]!.entries.map((e) => [e.name, e.count])).toEqual([
+      ["pages", 3],
+      ["samplers", 2],
+      ["red", undefined],
+    ]);
+    expect(atlas.reflection.features).toEqual([
+      "wgpu-sampled-texture-and-storage-buffer-array-non-uniform-indexing",
+      "wgpu-texture-binding-array",
+    ]);
+    const uniform = await compile(
+      write(
+        join(scratch, "uniform-array.slang"),
+        readFileSync(join(FIXTURES, "atlas.slang"), "utf8").replace("[2 - id.x]", "[1]").replace("[id.x % 2]", "[0]"),
+      ),
+    );
+    expect(uniform.reflection.features).toEqual(["wgpu-texture-binding-array"]);
+  });
+
+  test("[SkFeature] adds a feature the build cannot tell, and an array without a size is refused", async () => {
+    const featured = await compile(
+      write(
+        join(scratch, "featured.slang"),
+        "import sk.gpu;\nstruct M { RWStructuredBuffer<float> out; };\nParameterBlock<M> m;\n" +
+          '[SkFeature("float32-filterable")] [SkShader("compute")] [SkWorkgroup(1)] void f() { m.out[0] = 1; }\n',
+      ),
+    );
+    expect(featured.reflection.features).toEqual(["float32-filterable"]);
+    const unsized =
+      "import sk.gpu;\nstruct M {\n  Texture2D<float4> pages[];\n  RWStructuredBuffer<float4> out; };\nParameterBlock<M> m;\n" +
+      '[SkShader("compute")] [SkWorkgroup(1)] void f() { m.out[0] = m.pages[0].Load(int3(0)); }\n';
+    expect((await refusal(unsized)).map(([line]) => line)).toEqual([3]);
+  });
+
+  test("WGSL that naga refuses fails the compile", async () => {
+    const file =
+      "import sk.gpu;\nstruct M { RWStructuredBuffer<float> out; };\nParameterBlock<M> m;\n" +
+      'float missing(float x) { __target_switch { case wgsl: __intrinsic_asm "doesNotExist($0)"; } }\n' +
+      '[SkShader("compute")] [SkWorkgroup(1)] void f() { m.out[0] = missing(1.0); }\n';
+    expect(await refusal(file)).toHaveLength(1);
   });
 
   test("bind groups over WebGPU's default per-stage limits are refused at the binding that goes over", async () => {

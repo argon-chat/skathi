@@ -120,6 +120,9 @@ ParameterBlock<Material> material; // group 1, "material"
   `[SkFormat("rgba8unorm")]`. `[SkDynamic]` binds a buffer with a dynamic offset.
 - **Every field is in the layout**, whether an entry point uses it or not, and every binding is visible to every
   stage but read-write storage buffers and writable storage textures, which the vertex stage does not see.
+- **A `RaytracingAccelerationStructure` field** binds a `GPUTlas`, and **an array of textures or samplers**
+  (`Texture2D<float4> pages[8];`) is a binding array with that `count`, bound from an array of views or samplers.
+  Both need native features; see [Native GPU features](#native-gpu-features).
 
 That last rule makes blocks portable: two files that declare `ParameterBlock<Scene>` get the same layout for it, so one
 bind group serves the pipelines of both. Put the shared struct in a module and import it from each shader.
@@ -374,12 +377,67 @@ if (adapter?.features.has("wgpu-ray-query")) {
 }
 ```
 
-The features that change a shader are WGSL features: write those shaders for `createShaderModule()`, with the
-`enable` directive each one names, such as `enable wgpu_ray_query;`, `enable wgpu_mesh_shader;` or
-`enable wgpu_binding_array;`. A shader set reaches the GPU through Slang's WGSL output, which has no way to
-express them. The features that live in the API, such as the extra
-texture formats, `polygonMode`, `clamp-to-border` samplers, `clearTexture()`, `writeTimestamp()` and
-`multiDrawIndirectCount()`, work with pipelines from a shader set as well.
+A shader set uses them from Slang:
+
+- **Ray queries**: a `RaytracingAccelerationStructure` field and a local `RayQuery<…>` with `TraceRayInline()`,
+  `Proceed()` and the candidate and committed accessors. The set needs `wgpu-ray-query`. A `RayQuery` is a local
+  variable; Slang refuses one kept in a struct, an array or at global scope, and arrays of acceleration structures.
+- **Binding arrays**: an array of textures or samplers needs `wgpu-texture-binding-array`, and indexing one with a
+  value that differs between invocations also needs
+  `wgpu-sampled-texture-and-storage-buffer-array-non-uniform-indexing`.
+- **`half` values** need `shader-f16`, and other features that change the shader need theirs.
+
+The build works out the features a set needs from its compiled code and lists them with the set. `loadShader()`
+throws a `TypeError` naming the feature when the device was created without one, so request them when you create
+the device:
+
+```ts
+const needs = ["wgpu-ray-query"] as const;
+if (needs.every((f) => adapter.features.has(f))) {
+  const device = await adapter.requestDevice({ requiredFeatures: needs });
+  const shader = loadShader(device, rays);
+  const group = shader.bindGroup("scene", { world: tlas, hits });
+}
+```
+
+A feature the code does not show goes on an entry point, or on the `shade` method of a pass struct, with
+`[SkFeature("…")]`: `[SkFeature("float32-filterable")]` for a filtering sampler used on an `r32float` texture, whose
+format the shader does not name.
+
+Mesh shaders are written in WGSL: Slang's WGSL output has no task and mesh entry points, so they are made with
+`createShaderModule()` and `enable wgpu_mesh_shader;`, as the [WebGPU reference](/web-platform/webgpu/) shows. The
+features that live in the API, such as the extra texture formats, `polygonMode`, `clamp-to-border` samplers,
+`clearTexture()`, `writeTimestamp()` and `multiDrawIndirectCount()`, work with pipelines from a shader set as well.
+
+## Atomics
+
+WGSL keeps atomics in `atomic<T>` values in storage or workgroup memory, and has no form of HLSL's
+`InterlockedAdd()` on a plain `uint`. Declare the values as `Atomic<uint>` or `Atomic<int>` and call their methods:
+
+```slang
+struct Counters
+{
+    RWStructuredBuffer<Atomic<uint>> bins;
+};
+
+ParameterBlock<Counters> counters;
+groupshared Atomic<uint> local;
+
+[SkShader("compute")]
+[SkWorkgroup(64)]
+void histogram(uint3 id : SV_DispatchThreadID)
+{
+    local.add(1);
+    counters.bins[id.x % 16].add(1);
+    uint before = counters.bins[0].load();
+    counters.bins[1].store(before);
+}
+```
+
+`add`, `sub`, `min`, `max`, `and`, `or`, `xor`, `exchange`, `compareExchange`, `increment` and `decrement` return
+the value before the change. An `Atomic<T>` field of a struct makes that struct's buffer a buffer of atomics, and
+its writer fills it as any other. A call to `InterlockedAdd()` or another `Interlocked` function fails the build at
+the call, with the `Atomic<T>` method to use instead.
 
 ## Shader models on Windows
 

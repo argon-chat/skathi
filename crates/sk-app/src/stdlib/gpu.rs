@@ -15,7 +15,7 @@ const SET_VERSION: f64 = 1.0;
 #[cfg(feature = "webgpu")]
 mod set {
     use std::collections::HashMap;
-    use std::num::NonZeroU64;
+    use std::num::{NonZeroU32, NonZeroU64};
     use std::sync::Arc;
 
     use sk_runtime::redjs_webgpu::shader_set::{
@@ -157,6 +157,11 @@ mod set {
         if layout.get("externalTexture").is_some() {
             return Ok(wgpu::BindingType::ExternalTexture);
         }
+        if layout.get("accelerationStructure").is_some() {
+            return Ok(wgpu::BindingType::AccelerationStructure {
+                vertex_return: false,
+            });
+        }
         invalid("layout")
     }
 
@@ -211,11 +216,19 @@ mod set {
                 else {
                     return invalid("visibility");
                 };
+                let count = match e.get("count") {
+                    None => None,
+                    Some(_) => Some(
+                        NonZeroU32::new(uint(e, "count")?)
+                            .ok_or(SetError::Invalid("count".into()))?,
+                    ),
+                };
                 entries.push(SetEntry {
                     name: text(e, "name", "").to_string(),
                     binding: uint(e, "binding")?,
                     visibility,
                     ty: binding_type(e.get("layout").unwrap_or(&Json::Null))?,
+                    count,
                 });
             }
             out.push(SetGroup {
@@ -225,6 +238,17 @@ mod set {
             });
         }
         Ok(out)
+    }
+
+    /// The device features the set needs.
+    pub(super) fn features(reflection: &str) -> Result<Vec<String>, SetError> {
+        let Some(root) = crate::json::parse(reflection) else {
+            return invalid("JSON");
+        };
+        match root.get("features") {
+            None => Ok(Vec::new()),
+            Some(list) => strings(list).ok_or(SetError::Invalid("features".into())),
+        }
     }
 
     /// The set's pass struct, by the entry points the build wrote for it.
@@ -628,7 +652,8 @@ std_fn!(fn load_shader(g, args) {
         Ok(files) => files,
         Err((name, message)) => return Ok(domexception::throw(g, name, &message)),
     };
-    let (groups, pass) = match set::groups(&json).and_then(|groups| Ok((groups, set::pass(&json)?))) {
+    let parsed = set::groups(&json).and_then(|groups| Ok((groups, set::pass(&json)?, set::features(&json)?)));
+    let (groups, pass, features) = match parsed {
         Ok(parsed) => parsed,
         Err(set::SetError::Version(v)) => {
             let message = format!(
@@ -648,7 +673,7 @@ std_fn!(fn load_shader(g, args) {
     } else {
         None
     };
-    Ok(shader_set::load(g, device, shader_set::SetSource { label: key, wgsl, groups, blobs, pass }))
+    Ok(shader_set::load(g, device, shader_set::SetSource { label: key, wgsl, groups, blobs, pass, features }))
 });
 
 #[cfg(not(feature = "webgpu"))]

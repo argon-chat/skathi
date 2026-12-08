@@ -600,7 +600,10 @@ export interface ShaderDescriptor<
   B extends { readonly [group: string]: { readonly [field: string]: string } } = {
     readonly [group: string]: { readonly [field: string]: string };
   },
+  N extends { readonly [group: string]: { readonly [field: string]: NativeBinding } } = {},
 > {
+  /** Types only: the bindings of each group that take a GPUTlas or an array, by field. */
+  readonly nativeBindings?: N;
   /** The name of its compiled set. */
   readonly key: string;
   /** The compiled set it was built with; in dev, `loadShader` refuses another. */
@@ -619,15 +622,38 @@ type GroupFields<D extends ShaderDescriptor, K extends keyof D["bindGroups"]> = 
 
 type WriterOf<S> = S extends Struct<infer F, infer N> ? StructWriter<F, N> : never;
 
-/** What `bindGroup` takes for field `F` of group `K`: a writer of the struct a buffer holds as well as the buffer. */
-type GroupResource<D extends ShaderDescriptor, K, F> =
-  | GPUBindingResource
-  | GPUBuffer
-  | (K extends keyof D["bufferStructs"]
-      ? F extends keyof D["bufferStructs"][K]
-        ? WriterOf<D["structs"][D["bufferStructs"][K][F] & keyof D["structs"]]>
+/** A binding that takes more than a `GPUBindingResource`: an acceleration structure, or an array of textures or samplers. */
+export type NativeBinding = "tlas" | "textures" | "samplers";
+
+type Tlas = GPUObjectBase & { readonly __brand: "GPUTlas" };
+
+type NativeResource<B> = B extends "tlas"
+  ? Tlas
+  : B extends "textures"
+    ? Iterable<GPUTextureView>
+    : B extends "samplers"
+      ? Iterable<GPUSampler>
+      : never;
+
+type NativeOf<D extends ShaderDescriptor, K, F> =
+  NonNullable<D["nativeBindings"]> extends infer N
+    ? K extends keyof N
+      ? F extends keyof N[K]
+        ? NativeResource<N[K][F]>
         : never
-      : never);
+      : never
+    : never;
+
+/** What `bindGroup` takes for field `F` of group `K`: a writer of the struct a buffer holds as well as the buffer. */
+type GroupResource<D extends ShaderDescriptor, K, F> = [NativeOf<D, K, F>] extends [never]
+  ? | GPUBindingResource
+    | GPUBuffer
+    | (K extends keyof D["bufferStructs"]
+        ? F extends keyof D["bufferStructs"][K]
+          ? WriterOf<D["structs"][D["bufferStructs"][K][F] & keyof D["structs"]]>
+          : never
+        : never)
+  : NativeOf<D, K, F>;
 
 /** A stage of a pipeline descriptor: spread it, and add `targets` to a fragment stage. */
 export interface PassStage {

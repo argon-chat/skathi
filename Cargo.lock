@@ -5203,9 +5203,11 @@ name = "redjs-webgpu"
 version = "0.11.0"
 dependencies = [
  "half",
+ "naga",
  "pollster",
  "redjs",
  "wgpu",
+ "wgpu-naga-bridge",
  "windows 0.62.2",
 ]
 

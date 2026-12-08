@@ -12,6 +12,7 @@ import { codeOf, EffectsError, formatProblems, parseDefault, STD_MODULES, type P
 import { resolveCompiler, ShaderCompilerError } from "./redslangc";
 import {
   callsOf,
+  elementOf,
   type IoVar,
   Layout,
   namesIn,
@@ -567,6 +568,7 @@ interface Message {
   file: string | null;
   line: number | null;
   column: number | null;
+  code?: number | null;
   message: string;
   /** Located at the shader's call into a core module function that refused it. */
   call?: true;
@@ -710,22 +712,40 @@ interface Wrapper {
 }
 
 const CORE_MODULE = /\.meta\.slang$/;
+/** Slang's E36107: an entry point uses a core module function the target does not have. */
+const UNAVAILABLE_IN_ENTRY_POINT = 36107;
 
 /**
  * Slang's core module checks how its functions are called with static assertions located in the module itself; such
- * an error is said at the first call in the shader's own file that its notes trace it to.
+ * an error is said at the first call in the shader's own file that its notes trace it to. An `Interlocked*` call,
+ * which WGSL has no form of, is said at the call with what to write instead.
  */
 function relocated(messages: Message[], sourceName: string): Message[] {
   const out: Message[] = [];
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i]!;
+    let end = i + 1;
+    while (end < messages.length && messages[end]!.severity === "note") end++;
+    const notes = messages.slice(i + 1, end);
+    const used = m.code === UNAVAILABLE_IN_ENTRY_POINT ? notes.find((n) => n.file === sourceName) : undefined;
+    const interlocked = used && /^see using of '(Interlocked\w+)'/.exec(used.message);
+    if (used && interlocked) {
+      out.push({
+        ...used,
+        severity: "error",
+        message:
+          `${interlocked[1]} cannot compile to WGSL, where an atomic is an atomic<T> value in storage or workgroup ` +
+          "memory: declare the buffer RWStructuredBuffer<Atomic<uint>> (or a groupshared Atomic<uint>) and call " +
+          ".add(), .load(), .store() or another Atomic<T> method on its elements",
+      });
+      i = end - 1;
+      continue;
+    }
     if (m.severity === "note" || !m.file || !CORE_MODULE.test(m.file)) {
       out.push(m);
       continue;
     }
-    let end = i + 1;
-    while (end < messages.length && messages[end]!.severity === "note") end++;
-    const call = messages.slice(i + 1, end).find((n) => n.file === sourceName);
+    const call = notes.find((n) => n.file === sourceName);
     if (!call) {
       out.push(m);
       continue;
@@ -922,7 +942,8 @@ export type BindingLayout =
       };
     }
   | { storageTexture: { access: "write-only" | "read-only" | "read-write"; format: string; viewDimension: string } }
-  | { externalTexture: Record<string, never> };
+  | { externalTexture: Record<string, never> }
+  | { accelerationStructure: Record<string, never> };
 
 export interface SetEntry {
   name: string;
@@ -932,6 +953,8 @@ export interface SetEntry {
   /** The struct a buffer holds, when it holds one. */
   struct?: string;
   layout: BindingLayout;
+  /** The elements of a binding array: the layout entry's `count`. */
+  count?: number;
 }
 
 export interface SetGroup {
@@ -1000,6 +1023,8 @@ export interface SetReflection {
     facts?: Record<string, Record<string, unknown>>;
   };
   key: string;
+  /** The device features the set needs: `loadShader` refuses a device created without them. */
+  features?: string[];
   entryPoints: SetEntryPoint[];
   groups: SetGroup[];
   structs: Record<string, StructSpec>;
@@ -1234,14 +1259,19 @@ const fieldName = (wgsl: string) => wgsl.replace(/_\d+$/, "");
  * which texture, and which textures are compared. Uses through a function parameter are not seen.
  */
 function textureUse(wgsl: string, globals: WGlobal[]) {
-  const opaque = new Map(globals.flatMap((g) => (g.type.kind === "opaque" ? [[g.name, g.type.name] as const] : [])));
+  const opaque = new Map(
+    globals.flatMap((g) => {
+      const t = elementOf(g.type);
+      return t.kind === "opaque" ? [[g.name, t.name] as const] : [];
+    }),
+  );
   const isSampler = (name: string) => opaque.get(name)!.startsWith("sampler");
   const pairs: Array<{ texture: string; sampler: string; call: string }> = [];
   const compared = new Set<string>();
   const bare = (arg: string) => {
     let t = arg.trim();
     while (/^\((?:[^()]|\([^()]*\))*\)$/.test(t)) t = t.slice(1, -1).trim();
-    return t;
+    return t.replace(/^(\w+)\s*\[.*\]$/s, "$1");
   };
   for (const f of parseFunctions(wgsl)) {
     for (const call of callsOf(f.body, /texture\w+/)) {
@@ -1752,9 +1782,11 @@ export async function compileGpuShader(
       field: RField | null,
       attrs: Attribute[] | undefined,
       held: RType | undefined,
+      count?: number,
     ) => {
       expected.add(`${group}:${binding}`);
-      const used = globalAt(parsed.globals, group, binding);
+      const global = globalAt(parsed.globals, group, binding);
+      const used = global && count !== undefined ? { ...global, type: elementOf(global.type) } : global;
       const buffer = globalAt(declared.globals, group, binding);
       const path = `${ownName}.${name}`;
       const problem = (message: string) => (field ? fieldAt(block, field.name, message) : blockAt(message));
@@ -1765,7 +1797,13 @@ export async function compileGpuShader(
       const typeName = field ? declaredType(block, field.name) : null;
       const made = bindingLayout(field, attrs, path, refuse, typeName, used, buffer);
       if (!made) return;
-      const entry: SetEntry = { name, binding, visibility: visibilityOf(made), layout: made };
+      const entry: SetEntry = {
+        name,
+        binding,
+        visibility: visibilityOf(made),
+        layout: made,
+        ...(count !== undefined ? { count } : {}),
+      };
       if (buffer && "buffer" in made) {
         const inner = buffer.type.kind === "array" ? buffer.type.element : buffer.type;
         if (held?.kind === "struct" && inner.kind === "struct") {
@@ -1782,13 +1820,28 @@ export async function compileGpuShader(
     for (const f of element?.fields ?? []) {
       const kind = f.binding?.kind;
       if (kind === "uniform") continue;
-      if (kind !== "descriptorTableSlot" || f.type?.kind === "array" || f.type?.kind === "struct") {
+      const element = f.type?.kind === "array" ? f.type.elementType : undefined;
+      const arrayable =
+        element?.kind === "samplerState" ||
+        (element?.kind === "resource" && SHAPE[element.baseShape ?? ""] !== undefined && !element.multisample);
+      if (kind !== "descriptorTableSlot" || (element && !arrayable) || f.type?.kind === "struct") {
         problems.push(
           fieldAt(
             block,
             f.name,
-            `${ownName}.${f.name}: a bind group holds buffers, textures and samplers directly; arrays of them and ` +
-              "structs of resources are not supported",
+            `${ownName}.${f.name}: a bind group holds buffers, textures, samplers and acceleration structures ` +
+              "directly, and arrays of textures or samplers; arrays of buffers and structs of resources are not supported",
+          ),
+        );
+        continue;
+      }
+      if (element && !f.type?.elementCount) {
+        problems.push(
+          fieldAt(
+            block,
+            f.name,
+            `${ownName}.${f.name}: give the array a size, such as \`${f.name}[8]\`: a bind group layout counts the ` +
+              "elements of a binding array",
           ),
         );
         continue;
@@ -1805,7 +1858,9 @@ export async function compileGpuShader(
         );
       }
       const held = f.type?.kind === "constantBuffer" ? f.type.elementType : f.type?.resultType;
-      add(f.name, f.binding?.index ?? 0, f, f.userAttribs, held);
+      if (element)
+        add(f.name, f.binding?.index ?? 0, { ...f, type: element }, f.userAttribs, held, f.type?.elementCount);
+      else add(f.name, f.binding?.index ?? 0, f, f.userAttribs, held);
     }
     for (const name of new Set(entries.map((e) => e.name))) {
       if (entries.filter((e) => e.name === name).length > 1) {
@@ -1853,7 +1908,8 @@ export async function compileGpuShader(
   }
   for (const { what, limit, max, count } of STAGE_LIMITS) {
     for (const [bit, stage] of STAGES) {
-      const seen = bound.filter((b) => b.entry.visibility & bit);
+      // Binding arrays count against the native limits of their features instead.
+      const seen = bound.filter((b) => b.entry.visibility & bit && b.entry.count === undefined);
       const total = seen.reduce((n, b) => n + count(b.entry.layout), 0);
       if (total <= max) continue;
       let n = 0;
@@ -1940,6 +1996,27 @@ export async function compileGpuShader(
     ...(passInfo ? { pass: passInfo } : {}),
     blobs: [],
   };
+  const checked = await nagaCheck(compiler, output, setReflection);
+  if (typeof checked === "string") {
+    return fail([
+      at(
+        -1,
+        "Slang compiled this shader to WGSL that wgpu refuses, so no device can create it. Where the shader writes " +
+          `WGSL itself (__intrinsic_asm), fix that code; otherwise please report it with the shader. naga says: ${checked}`,
+      ),
+    ]);
+  }
+  const features = new Set(checked.features);
+  for (const m of codeOf(s.source).matchAll(/\[\s*SkFeature\s*\(\s*"([^"]*)"\s*\)\s*\]/g)) {
+    if (/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(m[1]!)) features.add(m[1]!);
+    else {
+      problems.push(
+        at(m.index, `[SkFeature] takes a feature as requiredFeatures names it, such as "float32-filterable"`),
+      );
+    }
+  }
+  if (problems.length) fail(problems);
+  if (features.size) setReflection.features = [...features].sort();
   const boundAs = new Map<string, Set<"uniform" | "storage">>();
   for (const e of groups.flatMap((g) => g.entries)) {
     if (!e.struct || !("buffer" in e.layout)) continue;
@@ -1973,7 +2050,7 @@ export async function compileGpuShader(
   };
   const backends = options.backends ?? [];
   const built = backends.length
-    ? await buildBlobs(compiler, s, output, setReflection, backends, vertexBuffers, options.asked === true)
+    ? await buildBlobs(compiler, s, output, setReflection, checked, backends, vertexBuffers, options.asked === true)
     : { blobs: [], advisories: [] };
   return {
     file: s.file,
@@ -1981,7 +2058,7 @@ export async function compileGpuShader(
     wgsl: output,
     reflection: setReflection,
     descriptor,
-    dts: declarations(s.sourceName, descriptor),
+    dts: declarations(s.sourceName, descriptor, groups),
     warnings,
     ...built,
   };
@@ -2034,6 +2111,9 @@ export async function compileGpuShader(
     }
     if (used?.type.kind === "opaque" && used.type.name === "texture_external") {
       return only() === null ? null : { externalTexture: {} };
+    }
+    if (t?.kind === "resource" && t.baseShape === "accelerationStructure") {
+      return only() === null ? null : { accelerationStructure: {} };
     }
     const shape = t?.kind === "resource" ? SHAPE[t.baseShape ?? ""] : undefined;
     if (!t || !shape) return refuse(`${path}: this binding has no WebGPU layout`);
@@ -2181,6 +2261,121 @@ export async function buildsBlobs(compiler: string, backend: Backend): Promise<b
   return list(out["entry-points"]).some((e) => isRecord(e) && list(e[backend]).length > 0);
 }
 
+/** The naga capability each WGSL `enable` extension needs before naga parses it, as naga's frontend asks. */
+const EXTENSION_CAPABILITY: Record<string, string> = {
+  f16: "SHADER_FLOAT16",
+  dual_source_blending: "DUAL_SOURCE_BLENDING",
+  clip_distances: "CLIP_DISTANCES",
+  primitive_index: "PRIMITIVE_INDEX",
+  draw_index: "DRAW_INDEX",
+  wgpu_mesh_shader: "MESH_SHADER",
+  wgpu_ray_query: "RAY_QUERY",
+  wgpu_ray_query_vertex_return: "RAY_HIT_VERTEX_POSITION",
+  wgpu_per_vertex: "PER_VERTEX",
+  wgpu_int16: "SHADER_INT16",
+  wgpu_f64: "FLOAT64",
+};
+
+/** The device features that grant a naga capability, by wgpu's mapping of features to capabilities. */
+const CAPABILITY_FEATURES: Record<string, string[]> = {
+  SHADER_FLOAT16: ["shader-f16"],
+  DUAL_SOURCE_BLENDING: ["dual-source-blending"],
+  CLIP_DISTANCES: ["clip-distances"],
+  PRIMITIVE_INDEX: ["primitive-index"],
+  SUBGROUP: ["subgroups"],
+  RAY_QUERY: ["wgpu-ray-query"],
+  MESH_SHADER: ["wgpu-mesh-shader"],
+  PER_VERTEX: ["wgpu-shader-per-vertex"],
+  SHADER_INT16: ["wgpu-shader-i16"],
+  SHADER_INT64: ["wgpu-shader-int64"],
+  SHADER_INT64_ATOMIC_MIN_MAX: ["wgpu-shader-int64-atomic-min-max"],
+  SHADER_INT64_ATOMIC_ALL_OPS: ["wgpu-shader-int64-atomic-all-ops"],
+  TEXTURE_ATOMIC: ["wgpu-texture-atomic"],
+  TEXTURE_INT64_ATOMIC: ["wgpu-texture-int64-atomic"],
+  SHADER_BARYCENTRICS: ["wgpu-shader-barycentrics"],
+  MULTIVIEW: ["wgpu-multiview"],
+  EARLY_DEPTH_TEST: ["wgpu-shader-early-depth-test"],
+  MEMORY_DECORATION_COHERENT: ["wgpu-memory-decoration-coherent"],
+  STORAGE_TEXTURE_16BIT_NORM_FORMATS: ["wgpu-texture-format-16-bit-norm"],
+  TEXTURE_AND_SAMPLER_BINDING_ARRAY: ["wgpu-texture-binding-array"],
+  STORAGE_TEXTURE_BINDING_ARRAY: ["wgpu-texture-binding-array", "wgpu-storage-resource-binding-array"],
+  TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING: [
+    "wgpu-sampled-texture-and-storage-buffer-array-non-uniform-indexing",
+  ],
+  STORAGE_TEXTURE_BINDING_ARRAY_NON_UNIFORM_INDEXING: ["wgpu-storage-texture-array-non-uniform-indexing"],
+};
+
+/** The pipeline layout of a set as redslangc's `codegen` takes it. */
+function codegenLayout(reflection: SetReflection) {
+  const count = reflection.groups.reduce((n, g) => Math.max(n, g.group + 1), 0);
+  const bindGroupLayouts = Array.from({ length: count }, (_, i) => {
+    const g = reflection.groups.find((g) => g.group === i);
+    return g
+      ? {
+          entries: g.entries.map((e) => ({
+            binding: e.binding,
+            visibility: e.visibility,
+            ...e.layout,
+            ...(e.count !== undefined ? { count: e.count } : {}),
+          })),
+        }
+      : null;
+  });
+  return { bindGroupLayouts, immediateSize: 0 };
+}
+
+export interface NagaCheck {
+  /** The naga capabilities beyond its defaults the WGSL needs, as wgpu grants them from device features. */
+  capabilities: string[];
+  subgroups: boolean;
+  /** The device features that grant them. */
+  features: string[];
+}
+
+/**
+ * Validates the set's WGSL with naga, as wgpu does when a device creates its module, with the least
+ * capabilities it needs: those its `enable` directives and binding arrays ask for, then each one naga reports
+ * missing. A string is naga's report of what it refuses.
+ */
+async function nagaCheck(compiler: string, wgsl: string, reflection: SetReflection): Promise<NagaCheck | string> {
+  const capabilities = new Set<string>();
+  let subgroups = false;
+  for (const m of wgsl.matchAll(/^\s*enable\s+([^;]+);/gm)) {
+    for (const name of m[1]!.split(",").map((n) => n.trim())) {
+      if (name === "subgroups") subgroups = true;
+      const capability = EXTENSION_CAPABILITY[name];
+      if (capability) capabilities.add(capability);
+    }
+  }
+  for (const e of reflection.groups.flatMap((g) => g.entries)) {
+    if (e.count === undefined) continue;
+    capabilities.add(
+      "storageTexture" in e.layout ? "STORAGE_TEXTURE_BINDING_ARRAY" : "TEXTURE_AND_SAMPLER_BINDING_ARRAY",
+    );
+  }
+  const layout = codegenLayout(reflection);
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const request = {
+      codegen: { wgsl, backends: ["spirv"], layout, capabilities: [...capabilities], subgroups },
+    };
+    const out = (await redslangc(compiler, request)).codegen;
+    if (!isRecord(out)) return "the compiler did not validate the WGSL";
+    if (out.ok === true) {
+      const granted = [...capabilities].sort();
+      const features = new Set(granted.flatMap((c) => CAPABILITY_FEATURES[c] ?? []));
+      if (subgroups) features.add("subgroups");
+      return { capabilities: granted, subgroups, features: [...features].sort() };
+    }
+    const error = String(out.error ?? "");
+    const missing = [...error.matchAll(/Capabilities(?:\(([A-Z0-9_ |]+)\)|::([A-Z0-9_]+))/g)].flatMap((m) =>
+      (m[1] ?? m[2]!).split("|").map((c) => c.trim()),
+    );
+    if (!missing.length || missing.every((c) => capabilities.has(c))) return error;
+    for (const c of missing) capabilities.add(c);
+  }
+  return "naga asked for more capabilities than a device has";
+}
+
 function blobPipeline(b: Record<string, unknown>): BlobPipeline {
   if ("fragment-inputs" in b) {
     const inputs = b["fragment-inputs"];
@@ -2201,6 +2396,7 @@ async function buildBlobs(
   s: ShaderSource,
   wgsl: string,
   reflection: SetReflection,
+  checked: NagaCheck,
   backends: readonly Backend[],
   vertexBuffers: Map<string, string[]>,
   asked: boolean,
@@ -2210,13 +2406,6 @@ async function buildBlobs(
     advisories.push(`${s.sourceName} has no precompiled blobs and runs from its WGSL: ${why}`);
     return { blobs: [], advisories };
   };
-  const count = reflection.groups.reduce((n, g) => Math.max(n, g.group + 1), 0);
-  const bindGroupLayouts = Array.from({ length: count }, (_, i) => {
-    const g = reflection.groups.find((g) => g.group === i);
-    return g
-      ? { entries: g.entries.map((e) => ({ binding: e.binding, visibility: e.visibility, ...e.layout })) }
-      : null;
-  });
   const vertex: Record<string, Record<string, unknown>> = {};
   if (backends.includes("dxil")) {
     // A DX12 vertex blob is trimmed to the locations its fragment stage reads, as wgpu-hal trims the HLSL:
@@ -2236,7 +2425,9 @@ async function buildBlobs(
     codegen: {
       wgsl,
       backends,
-      layout: { bindGroupLayouts, immediateSize: 0 },
+      layout: codegenLayout(reflection),
+      capabilities: checked.capabilities,
+      subgroups: checked.subgroups,
       ...(Object.keys(vertex).length ? { vertex } : {}),
     },
   };
@@ -2428,7 +2619,23 @@ function fieldTypeText(spec: StructSpec, type: TypeSpec): string {
 const quote = (s: string) => JSON.stringify(s);
 
 /** The `.d.ts` beside the `.slang` file: entry points, structs and bind group fields for tsc. */
-function declarations(sourceName: string, d: DescriptorSpec): string {
+function declarations(sourceName: string, d: DescriptorSpec, groups: SetGroup[]): string {
+  const native = groups
+    .map((g) => {
+      const fields = g.entries.flatMap((e) => {
+        const kind =
+          "accelerationStructure" in e.layout
+            ? "tlas"
+            : e.count === undefined
+              ? null
+              : "sampler" in e.layout
+                ? "samplers"
+                : "textures";
+        return kind ? [`readonly ${quote(e.name)}: ${quote(kind)}`] : [];
+      });
+      return fields.length ? `    readonly ${quote(g.name)}: { ${fields.join("; ")} };\n` : "";
+    })
+    .join("");
   const entries = Object.entries(d.entryPoints)
     .map(
       ([name, e]) =>
@@ -2443,7 +2650,7 @@ function declarations(sourceName: string, d: DescriptorSpec): string {
         `    readonly ${quote(name)}: Struct<{ ${s.fields.map(([f, t]) => `${quote(f)}: ${fieldTypeText(s, t)}`).join("; ")} }, ${quote(name)}>;\n`,
     )
     .join("");
-  const groups = Object.entries(d.bindGroups)
+  const bound = Object.entries(d.bindGroups)
     .map(
       ([name, fields]) => `    readonly ${quote(name)}: ${fields.length ? fields.map(quote).join(" | ") : "never"};\n`,
     )
@@ -2464,7 +2671,7 @@ function declarations(sourceName: string, d: DescriptorSpec): string {
   return (
     `// Generated by sk from ${sourceName}. Do not edit: it is written again when the shader compiles.\n` +
     `import type { ShaderDescriptor, Struct, WgslType } from "skathi:gpu";\n\n` +
-    `declare const shader: ShaderDescriptor<\n  {\n${entries}  },\n  {\n${structs}  },\n  {\n${groups}  },\n  ${pass},\n  {\n${held}  }\n>;\nexport default shader;\n`
+    `declare const shader: ShaderDescriptor<\n  {\n${entries}  },\n  {\n${structs}  },\n  {\n${bound}  },\n  ${pass},\n  {\n${held}  }${native ? `,\n  {\n${native}  }` : ""}\n>;\nexport default shader;\n`
   );
 }
 

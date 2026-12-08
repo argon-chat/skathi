@@ -732,6 +732,69 @@ fn a_reflection_file_becomes_the_layouts_wgpu_takes() {
 }
 
 #[test]
+fn acceleration_structures_and_binding_arrays_are_the_layouts_naga_sees() {
+    let native: &[(&str, &str, &str)] = &[
+        (
+            "rays",
+            include_str!("../../../../../packages/cli/test/fixtures/gpu-shader/rays.wgsl"),
+            include_str!("../../../../../packages/cli/test/fixtures/gpu-shader/rays.json"),
+        ),
+        (
+            "atlas",
+            include_str!("../../../../../packages/cli/test/fixtures/gpu-shader/atlas.wgsl"),
+            include_str!("../../../../../packages/cli/test/fixtures/gpu-shader/atlas.json"),
+        ),
+    ];
+    let mut native_entries = 0;
+    for (name, wgsl, json) in native {
+        let m = module(name, wgsl);
+        let reflection: Value = serde_json::from_str(json).unwrap();
+        let features: Vec<String> = reflection["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(set::features(json).ok(), Some(features), "{name}");
+        let Ok(groups) = set::groups(json) else {
+            panic!("{name}: the reflection does not parse");
+        };
+        for group in groups {
+            for entry in group.entries {
+                let (_, var) = m
+                    .global_variables
+                    .iter()
+                    .find(|(_, v)| {
+                        v.binding.as_ref().map(|b| (b.group, b.binding))
+                            == Some((group.index, entry.binding))
+                    })
+                    .unwrap_or_else(|| panic!("{name}: nothing is bound at {}", entry.binding));
+                match &m.types[var.ty].inner {
+                    naga::TypeInner::BindingArray { size, .. } => {
+                        let naga::ArraySize::Constant(n) = size else {
+                            panic!("{name}: {} is unsized", entry.name);
+                        };
+                        assert_eq!(entry.count, Some(*n), "{name}: {}", entry.name);
+                        native_entries += 1;
+                    }
+                    naga::TypeInner::AccelerationStructure { .. } => {
+                        assert!(
+                            matches!(entry.ty, wgpu::BindingType::AccelerationStructure { .. }),
+                            "{name}: {}",
+                            entry.name
+                        );
+                        assert_eq!(entry.count, None, "{name}: {}", entry.name);
+                        native_entries += 1;
+                    }
+                    _ => assert_eq!(entry.count, None, "{name}: {}", entry.name),
+                }
+            }
+        }
+    }
+    assert_eq!(native_entries, 3);
+}
+
+#[test]
 fn a_reflection_tells_its_own_wgsl_from_another_build() {
     for (name, wgsl, json) in SETS {
         assert_eq!(set::describes(json, wgsl), Some(true), "{name}");
