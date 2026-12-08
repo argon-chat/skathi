@@ -18,12 +18,20 @@ import type { BuildResult } from "../../cli/cli/build-app";
 const T = 60_000;
 const BUILD_T = 20 * 60_000;
 
+const WINDOWS = process.platform === "win32";
+const LIBRARY = WINDOWS ? "dll" : "dylib";
+/** Where `sk build` puts the containers of an app whose executable is `exe`. */
+const imageDirectory = (exe: string) => (WINDOWS ? dirname(exe) : join(dirname(dirname(exe)), "Frameworks"));
+const ranFromImage = (kind: "worker" | "worklet") =>
+  new RegExp(`\\.js runs from its image in \\S+\\.${kind}\\.image\\.${LIBRARY}`);
+
 async function setup(): Promise<{ host: string } | { skip: string }> {
-  if (process.platform !== "win32" || process.arch !== "x64") return { skip: "AOT builds are Windows x64 only" };
+  if (!(WINDOWS && process.arch === "x64") && !(process.platform === "darwin" && process.arch === "arm64"))
+    return { skip: "AOT builds run on Windows x64 and macOS arm64" };
   if (EDITION !== "desktop") return { skip: "it packages a desktop app" };
   await refuseStaleBareHost("standard");
   const host = await bareHost("standard").catch((e: Error) => e.message);
-  if (!host.endsWith(".exe")) return { skip: `no standard host: ${host}` };
+  if (!existsSync(host)) return { skip: `no standard host: ${host}` };
   if (!hostInfo(host).aot) return { skip: `${host} was built without the native AOT loader (native-aot)` };
   return { host };
 }
@@ -80,13 +88,13 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
         log: (l) => console.log(`[aot.spec] ${l}`),
       });
       bunExpect(build.native).not.toBeNull();
-      bunExpect(basename(build.native!.compiler)).toBe("sk-aot.exe");
+      bunExpect(basename(build.native!.compiler)).toBe(WINDOWS ? "sk-aot.exe" : "sk-aot");
       const native = build.native!;
       const payload = readPayload(new Uint8Array(readFileSync(build.skpk)));
       const kinds = payload.entries.map((e) => [e.kind, e.name]);
       bunExpect(kinds).toContainEqual([KIND.NATIVE_MANIFEST, NAMES.NATIVE_MANIFEST]);
       bunExpect(kinds).not.toContainEqual([KIND.NATIVE_IMAGE, NAMES.NATIVE_IMAGE]);
-      bunExpect(native.container).toBe(join(dirname(build.exe!), "app.image.dll"));
+      bunExpect(native.container).toBe(join(imageDirectory(build.exe!), `app.image.${LIBRARY}`));
       bunExpect(existsSync(native.container!)).toBe(true);
       bunExpect(kinds).toContainEqual([KIND.SCRIPT, NAMES.SCRIPT]);
       const manifest = JSON.parse(readFileSync(native.manifest, "utf8")) as Record<string, unknown>;
@@ -107,7 +115,9 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
       await app.locator(".tab").nth(2).click();
       await expect(app.locator(".card .title")).toContainText("Motion");
       bunExpect(await app.eval("typeof globalThis.__SK_AOT_HOST__")).toBe("object");
-      bunExpect(lines(app, /\[native-aot\] selected application image .*app\.image\.dll/)).toHaveLength(1);
+      bunExpect(
+        lines(app, new RegExp(`\\[native-aot\\] selected application image .*app\\.image\\.${LIBRARY}`)),
+      ).toHaveLength(1);
       bunExpect(existsSync(join(caches, "native"))).toBe(false);
       bunExpect(lines(app, /\[native-aot\] application native entry completed/)).toHaveLength(1);
       bunExpect(lines(app, /\[bytecode\]/)).toEqual([]);
@@ -247,7 +257,7 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
       for (const until = Date.now() + 20_000; !raw && Date.now() < until; await Bun.sleep(50))
         raw = String(await app.eval("globalThis.__awl"));
       bunExpect(JSON.parse(raw)).toEqual({ answers: ["tone:ping", "echo:pong"], heard: true });
-      bunExpect(lines(app, /\.js runs from its image in \S+\.worklet\.image\.dll/)).toHaveLength(1);
+      bunExpect(lines(app, ranFromImage("worklet"))).toHaveLength(1);
       await app.close();
     },
     BUILD_T,
@@ -289,7 +299,7 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
         ["module", 106],
         ["imported", 12],
       ]);
-      bunExpect(lines(app, /\.js runs from its image in \S+\.worker\.image\.dll/)).toHaveLength(3);
+      bunExpect(lines(app, ranFromImage("worker"))).toHaveLength(3);
       bunExpect(lines(app, /runs from its source/)).toEqual([]);
       await app.close();
     },
@@ -328,7 +338,7 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
       const fixture = JSON.parse(raw) as { error: string | null; report: Record<string, unknown> | null };
       bunExpect(fixture.error).toBeNull();
       bunExpect(fixture.report).toMatchObject({ binary: 0xcbf43926, text: [1], toml: 7, settings: "from a worker" });
-      bunExpect(lines(app, /\.js runs from its image in \S+\.worker\.image\.dll/)).toHaveLength(1);
+      bunExpect(lines(app, ranFromImage("worker"))).toHaveLength(1);
       bunExpect(lines(app, /runs from its source/)).toEqual([]);
       await app.close();
     },

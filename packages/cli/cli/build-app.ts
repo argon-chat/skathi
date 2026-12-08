@@ -13,7 +13,8 @@
 // the app's native image: its manifest goes in the payload, the image into `app.image.dll` beside the payload (a copy
 // of the workload's empty skimage.dll, image-sections.ts), and each worker's and worklet module's image into a
 // container of its own (`<name>.worker.image.dll`, `<name>.worklet.image.dll`, listed in sk/scripts.native.json); a
-// workload whose inspector is a container of its own puts `inspector.image.dll` there too. The app's shaders/*.slang go in as `sk/effects/*` (effects.ts), every
+// workload whose inspector is a container of its own puts `inspector.image.dll` there too. With `--aot` on macOS arm64
+// the containers are dylibs (image-macho.ts) in the bundle's Contents/Frameworks. The app's shaders/*.slang go in as `sk/effects/*` (effects.ts), every
 // renderer's target whatever the OS. A host that links only the root ICU locale gets the rest as `icu.skpk`
 // beside the payload, unless sk.config.json says "intl": "invariant". `sk publish` with "publishSingleFile"
 // writes nothing beside the exe: the ICU data and every asset go in the payload, the images into its own sections.
@@ -953,12 +954,10 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
       containers.set(appContainer, withUnwindTable(container, [APP_SECTIONS]));
     }
     const scripts = readBuilderScripts(scriptsJson);
-    if (scripts.length && (singleFile || platform !== "windows")) {
+    if (scripts.length && singleFile) {
       progress.info(
         `the app's ${scripts.length} worker and worklet script(s) run from their JavaScript: ` +
-          (singleFile
-            ? `"publishSingleFile" builds compile only the app into an image`
-            : "macOS builds do not compile them into images yet"),
+          `"publishSingleFile" builds compile only the app into an image`,
       );
     } else if (scripts.length) {
       const sources = scripts.map((s): ScriptSource => {
@@ -983,7 +982,12 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
       inputs.push(...scriptImages.inputs);
       const template = readTemplate(host!, platform);
       for (const { file, image } of scriptImages.images) {
-        containers.set(file, withUnwindTable(appendImageSections(template, image, APP_SECTIONS), [APP_SECTIONS]));
+        containers.set(
+          file,
+          platform === "macos"
+            ? appendMachOImage(template, image)
+            : withUnwindTable(appendImageSections(template, image, APP_SECTIONS), [APP_SECTIONS]),
+        );
       }
     }
   }
@@ -1211,7 +1215,7 @@ export function summary(r: BuildResult, color = false): string {
       lines.push(
         row(
           "",
-          `${mib(scripts.imageBytes)} in ${scripts.containers.length} worker/worklet image(s), each in its own container beside the exe ` +
+          `${mib(scripts.imageBytes)} in ${scripts.containers.length} worker/worklet image(s), each in its own container beside the app's ` +
             p.dim(scripts.manifest),
         ),
       );

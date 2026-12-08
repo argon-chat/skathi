@@ -231,16 +231,15 @@ A worker's loop is its own, and it is not throttled when the window is hidden or
 
 ## In an AOT build
 
-With [`--aot`](/guides/aot/), each worker the build bundles is compiled into an image of its own, shipped in a file of its own beside the app's image, and runs from it on its thread. The file is named after the worker's: `primes.worker.ts` gives `primes.worker.image.dll`. Two workers whose files have the same name, in different folders, stop the build until one is renamed.
+With [`--aot`](/guides/aot/), each worker the build bundles is compiled into an image of its own, shipped in a file of its own beside the app's image, and runs from it on its thread. The file is named after the worker's: `primes.worker.ts` gives `primes.worker.image.dll` on Windows and `primes.worker.image.dylib` in the bundle's `Contents/Frameworks` on macOS. Two workers whose files have the same name, in different folders, stop the build until one is renamed.
 
 A process that runs an image has no JIT, so a worker that is not in an image runs in the interpreter. That is the case for:
 
 - a worker from a `blob:` or a `data:` URL, and the scripts `importScripts()` loads;
 - a worker whose URL the build cannot see, such as a string; `sk check` reports it as [SK2011](/sk-check/sk2011/);
-- every worker of a [`"publishSingleFile"`](/guides/aot/#one-file-publishsinglefile) build;
-- every worker on macOS.
+- every worker of a [`"publishSingleFile"`](/guides/aot/#one-file-publishsinglefile) build.
 
-A worker's image that is missing or changed does not stop the app, as a missing `app.image.dll` does: that worker runs from its source, and the host log says why.
+A worker's image that is missing or changed does not stop the app, as a missing `app.image.dll` or `app.image.dylib` does: that worker runs from its source, and the host log says why.
 
 ## Limits
 

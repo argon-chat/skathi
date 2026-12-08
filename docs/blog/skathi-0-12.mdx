@@ -79,7 +79,7 @@ worker.postMessage(50_000_000);
 - **The build does the bundling.** `new Worker(new URL(…))` and Vite's `?worker` import both work, in `sk dev`, `sk build` and the Vite plugin. TypeScript included.
 - **The web a worker expects.** `fetch`, `WebSocket`, `indexedDB`, streams, `crypto`, `createImageBitmap`, `MessageChannel`, `BroadcastChannel`, and a worker can start workers of its own.
 
-With [`--aot`](/guides/aot/) on Windows, each worker is compiled into an image of its own and runs from it, as the app does. Audio worklets got the same treatment.
+With [`--aot`](/guides/aot/), on Windows and on macOS, each worker is compiled into an image of its own and runs from it, as the app does. Audio worklets got the same treatment.
 
 The [Workers guide](/guides/workers/) has the whole story, including what a worker costs.
 
@@ -333,7 +333,7 @@ These are warnings. Your build does not stop; you just get a longer list the fir
 </Point>
 <Point icon="package" title="Worker images to ship" tag="AOT" tone="lilac">
 
-An AOT build now has one image file per worker and worklet beside `app.image.dll`. A missing one does not stop the app: that worker runs from its source, and the host log says why.
+An AOT build now has one image file per worker and worklet beside `app.image.dll`, or beside `app.image.dylib` in the bundle's `Contents/Frameworks`. A missing one does not stop the app: that worker runs from its source, and the host log says why.
 
 </Point>
 <Point icon="shapes" title="Blobs want a device feature" tag="GPU" tone="pink">
@@ -362,7 +362,6 @@ If you hand Skathi your own wgpu device, give it `PASSTHROUGH_SHADERS` and preco
 - **Shared memory between threads.** No `SharedArrayBuffer`, no `Atomics.wait`, no `SharedWorker`. Workers talk in messages and transfers.
 - **`OffscreenCanvas`.** A worker's WebGPU renders to textures; presenting stays on the page.
 - **Serial, HID and USB in a worker.** Those modules are on the page for now.
-- **Worker images on macOS.** In an AOT build on macOS, workers run in the interpreter.
 - **HDR from the page alone.** A bright colour does not switch the window; `hdrOutput` does. Images and inline SVG shapes still clip at SDR white.
 - **Metal blobs for storage buffers.** A shader that uses one runs from WGSL on macOS.
 
