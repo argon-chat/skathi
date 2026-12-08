@@ -5,6 +5,7 @@ pub(crate) static CANVAS_CONVERSION: precompiled::Precompiled = precompiled::Pre
     label: "canvas atlas alpha conversion",
     wgsl: include_str!("canvas-conversion.wgsl"),
     dxil: include_bytes!("canvas-conversion.dxil"),
+    entries: &["vertex", "opaque", "premultiplied"],
 };
 
 pub(crate) struct Conversion {
@@ -85,8 +86,49 @@ mod tests {
         assert!(CANVAS_CONVERSION.is_current());
     }
 
+    /// Taken by the tests that make D3D12 instances, one of which forces a shader model.
+    static DX12: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// A D3D12 device that takes passthrough shaders, on an instance configured as `shaders` says.
+    fn dx12_device(shaders: &backend::Dx12Shaders) -> Option<(wgpu::Device, wgpu::Queue)> {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::DX12;
+        backend::configure_dx12_with(&mut descriptor, shaders);
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: adapter.features() & wgpu::Features::PASSTHROUGH_SHADERS,
+            ..Default::default()
+        }))
+        .unwrap();
+        let passthrough = device
+            .features()
+            .contains(wgpu::Features::PASSTHROUGH_SHADERS);
+        passthrough.then_some((device, queue))
+    }
+
+    #[test]
+    fn canvases_convert_from_the_precompiled_dxil() {
+        let _dx12 = DX12.lock().unwrap_or_else(|e| e.into_inner());
+        let shaders = backend::Dx12Shaders {
+            dxc: None,
+            shader_model: None,
+        };
+        let Some((device, queue)) = dx12_device(&shaders) else {
+            eprintln!("skipped: no D3D12 adapter that takes passthrough shaders");
+            return;
+        };
+        assert!(precompiled::build(&device, &CANVAS_CONVERSION, |m| m.is_dxil()));
+        assert_eq!(
+            converted(&device, &queue),
+            ([32, 64, 128, 128], [16, 32, 64, 255])
+        );
+    }
+
     #[test]
     fn canvases_convert_at_a_forced_shader_model_without_a_dxc() {
+        let _dx12 = DX12.lock().unwrap_or_else(|e| e.into_inner());
+        let _forced = backend::ForcedShaderModelReset::new();
         let shaders = backend::Dx12Shaders {
             dxc: None,
             shader_model: backend::shader_model("6.0"),
@@ -95,24 +137,19 @@ mod tests {
             eprintln!("skipped: a dxcompiler.dll is found, so no shader model is forced");
             return;
         }
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::DX12;
-        backend::configure_dx12_with(&mut descriptor, &shaders);
-        let instance = wgpu::Instance::new(descriptor);
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: adapter.features() & wgpu::Features::PASSTHROUGH_SHADERS,
-            ..Default::default()
-        }))
-        .unwrap();
-        if !device
-            .features()
-            .contains(wgpu::Features::PASSTHROUGH_SHADERS)
-        {
-            eprintln!("skipped: the adapter takes no passthrough shaders");
+        let Some((device, queue)) = dx12_device(&shaders) else {
+            eprintln!("skipped: no D3D12 adapter that takes passthrough shaders");
             return;
-        }
-        let conversion = Conversion::new(&device);
+        };
+        assert_eq!(
+            converted(&device, &queue),
+            ([32, 64, 128, 128], [16, 32, 64, 255])
+        );
+    }
+
+    /// The first pixel of a canvas of (64, 32, 16, 128), converted premultiplied and opaque.
+    fn converted(device: &wgpu::Device, queue: &wgpu::Queue) -> ([u8; 4], [u8; 4]) {
+        let conversion = Conversion::new(device);
         let size = wgpu::Extent3d {
             width: 4,
             height: 4,
@@ -130,7 +167,7 @@ mod tests {
             texture_binding_view_dimension: None,
         };
         let canvas = device.create_texture_with_data(
-            &queue,
+            queue,
             &texture(
                 wgpu::TextureFormat::Rgba8Unorm,
                 wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
@@ -196,7 +233,9 @@ mod tests {
             let pixels = read.slice(..).get_mapped_range().unwrap();
             [pixels[0], pixels[1], pixels[2], pixels[3]]
         };
-        assert_eq!(convert(&conversion.premultiplied), [32, 64, 128, 128]);
-        assert_eq!(convert(&conversion.opaque), [16, 32, 64, 255]);
+        (
+            convert(&conversion.premultiplied),
+            convert(&conversion.opaque),
+        )
     }
 }

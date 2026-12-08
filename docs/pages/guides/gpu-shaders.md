@@ -452,16 +452,19 @@ On Direct3D 12, the shader compiler decides which features the adapter offers.
   of the built exe and ship it with the app.
 - **With `"windows": { "shaderModel": "6.5" }`** in `sk.config.json` and no `dxcompiler.dll`, WebGPU runs at that
   shader model, or at the GPU's highest if that is lower. The features of that model are offered and the blobs of a
-  shader set run, as long as they were built for that model or a lower one. WGSL cannot be compiled then: a pipeline from `createShaderModule()`, or one that
-  falls back to WGSL, fails with an error that says so. Skathi's own GPU work, such as showing a canvas or copying a
-  video frame into a texture, runs as usual. Indirect draws and dispatches are not checked on the GPU before they run,
-  and `timestamp-query` is offered only where the GPU's timestamps already count nanoseconds. With a `dxcompiler.dll`
-  beside the exe, the setting changes nothing. The accepted values are `"6.0"` to `"6.9"`.
+  shader set run, as long as they were built for that model or a lower one. WGSL cannot be compiled then: a pipeline
+  from `createShaderModule()`, or one that falls back to WGSL, fails with an error that says so. Skathi's own GPU
+  work, such as showing a canvas or copying a video frame into a texture, runs as usual. Indirect draws and dispatches
+  are not checked on the GPU before they run. On the renderer's device, `timestamp-query` is offered only where the
+  GPU's timestamps already count nanoseconds; WebGPU on a device of its own, when it cannot share the renderer's,
+  does not offer it. With a `dxcompiler.dll` beside the exe, the setting changes nothing. The accepted values are
+  `"6.0"` to `"6.9"`.
 
 `sk build` makes the DXIL of a shader set at shader models 5.1, 6.0 and 6.5, and a device runs the highest of them it
-supports. A GPU without shader model 6 runs the 5.1 blobs, which FXC compiles. A set whose shader uses a feature from
-the table below gets only the models that offer it: one with `subgroups` gets 6.0 and 6.5, one with ray queries only
-6.5. All stages of a pipeline run blobs of the same model.
+supports. The 5.1 blobs are compiled by FXC, which only Windows has, so only a build on Windows makes them; a GPU
+without shader model 6 runs them. A set whose shader uses a feature from the table below gets only the models that
+offer it: one with `subgroups` gets 6.0 and 6.5, one with ray queries only 6.5, and one with a 6.6 feature none, so
+it runs from its WGSL. All stages of a pipeline run blobs of the same model.
 
 A feature is offered from the shader model below, when the GPU and its driver support it as well:
 

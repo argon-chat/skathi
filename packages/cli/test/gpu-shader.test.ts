@@ -9,7 +9,10 @@ import {
   buildsBlobs,
   classify,
   compileGpuShader,
+  GPU_FEATURES,
   interfaceDisagreement,
+  nagaCheck,
+  type SetReflection,
   shaderKey,
   shaderModules,
   slangImport,
@@ -532,6 +535,10 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
       ),
     );
     expect(featured.reflection.features).toEqual(["float32-filterable"]);
+    const misspelt =
+      "import sk.gpu;\nstruct M { RWStructuredBuffer<float> out; };\nParameterBlock<M> m;\n" +
+      '[SkFeature("float32-filtrable")] [SkShader("compute")] [SkWorkgroup(1)] void f() { m.out[0] = 1; }\n';
+    expect((await refusal(misspelt)).map(([line]) => line)).toEqual([4]);
     const unsized =
       "import sk.gpu;\nstruct M {\n  Texture2D<float4> pages[];\n  RWStructuredBuffer<float4> out; };\nParameterBlock<M> m;\n" +
       '[SkShader("compute")] [SkWorkgroup(1)] void f() { m.out[0] = m.pages[0].Load(int3(0)); }\n';
@@ -544,6 +551,25 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
       'float missing(float x) { __target_switch { case wgsl: __intrinsic_asm "doesNotExist($0)"; } }\n' +
       '[SkShader("compute")] [SkWorkgroup(1)] void f() { m.out[0] = missing(1.0); }\n';
     expect(await refusal(file)).toHaveLength(1);
+  });
+
+  test("naga's refusals, capabilities no offered feature grants and other codegen errors are told apart", async () => {
+    const check = (wgsl: string) => nagaCheck(compiler!, wgsl, { groups: [] } as unknown as SetReflection);
+    const main = "@compute @workgroup_size(1) fn main() { var x: f64 = 1.0lf; }";
+    expect(await check(main)).toContainKey("refused");
+    expect(await check(`enable wgpu_f64;\n${main}`)).toContainKey("unsupported");
+    const unbound = await check(
+      "enable subgroups;\n@group(0) @binding(0) var<storage, read_write> o: array<u32>;\n" +
+        "@compute @workgroup_size(1) fn main() { o[0] = 1u; }",
+    );
+    expect(unbound).toContainKey("unvalidated");
+    expect("needs" in unbound && unbound.needs.features).toEqual(["subgroups"]);
+  });
+
+  test("the features [SkFeature] takes are those the host offers to JS", () => {
+    const lib = readFileSync(join(import.meta.dir, "../../../vendor/redjs/redjs/webgpu/src/lib.rs"), "utf8");
+    const table = lib.slice(lib.indexOf("const WEB_FEATURES"), lib.indexOf("];", lib.indexOf("const WEB_FEATURES")));
+    expect(new Set([...table.matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]!))).toEqual(new Set(GPU_FEATURES));
   });
 
   test("bind groups over WebGPU's default per-stage limits are refused at the binding that goes over", async () => {

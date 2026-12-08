@@ -1998,22 +1998,31 @@ export async function compileGpuShader(
     ...(passInfo ? { pass: passInfo } : {}),
     blobs: [],
   };
-  const checked = await nagaCheck(compiler, output, setReflection);
-  if (typeof checked === "string") {
+  const result = await nagaCheck(compiler, output, setReflection);
+  if ("refused" in result) {
     return fail([
       at(
         -1,
         "Slang compiled this shader to WGSL that wgpu refuses, so no device can create it. Where the shader writes " +
-          `WGSL itself (__intrinsic_asm), fix that code; otherwise please report it with the shader. naga says: ${checked}`,
+          `WGSL itself (__intrinsic_asm), fix that code; otherwise please report it with the shader. naga says: ${result.refused}`,
       ),
     ]);
   }
+  if ("unsupported" in result) {
+    return fail([at(-1, `No WebGPU device in Skathi can run this shader: ${result.unsupported}`)]);
+  }
+  // What redslangc could not validate for another reason than the WGSL, `sk build` reports with the blobs.
+  const checked = "unvalidated" in result ? result.needs : result;
   const features = new Set(checked.features);
   for (const m of codeOf(s.source).matchAll(/\[\s*SkFeature\s*\(\s*"([^"]*)"\s*\)\s*\]/g)) {
-    if (/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(m[1]!)) features.add(m[1]!);
+    if (GPU_FEATURES.has(m[1]!)) features.add(m[1]!);
     else {
       problems.push(
-        at(m.index, `[SkFeature] takes a feature as requiredFeatures names it, such as "float32-filterable"`),
+        at(
+          m.index,
+          `[SkFeature] takes a feature as requiredFeatures names it, such as "float32-filterable"; ` +
+            `"${m[1]}" is not one`,
+        ),
       );
     }
   }
@@ -2300,8 +2309,71 @@ const EXTENSION_CAPABILITY: Record<string, string> = {
   wgpu_f64: "FLOAT64",
 };
 
+/** The names `requiredFeatures` takes in Skathi: WebGPU's and wgpu's native ones, as redjs's `WEB_FEATURES`. */
+export const GPU_FEATURES: ReadonlySet<string> = new Set([
+  "core-features-and-limits",
+  "depth-clip-control",
+  "depth32float-stencil8",
+  "texture-compression-bc",
+  "texture-compression-bc-sliced-3d",
+  "texture-compression-etc2",
+  "texture-compression-astc",
+  "texture-compression-astc-sliced-3d",
+  "timestamp-query",
+  "indirect-first-instance",
+  "shader-f16",
+  "rg11b10ufloat-renderable",
+  "bgra8unorm-storage",
+  "float32-filterable",
+  "float32-blendable",
+  "clip-distances",
+  "dual-source-blending",
+  "subgroups",
+  "primitive-index",
+  "texture-component-swizzle",
+  "immediates",
+  "wgpu-texture-format-16-bit-norm",
+  "wgpu-texture-format-nv12",
+  "wgpu-texture-format-p010",
+  "wgpu-texture-adapter-specific-format-features",
+  "wgpu-texture-atomic",
+  "wgpu-texture-int64-atomic",
+  "wgpu-shader-i16",
+  "wgpu-shader-int64",
+  "wgpu-shader-int64-atomic-min-max",
+  "wgpu-shader-int64-atomic-all-ops",
+  "wgpu-shader-barycentrics",
+  "wgpu-shader-per-vertex",
+  "wgpu-shader-early-depth-test",
+  "wgpu-memory-decoration-coherent",
+  "wgpu-unrestricted-bytes-per-row",
+  "wgpu-vertex-writable-storage",
+  "wgpu-mappable-primary-buffers",
+  "wgpu-polygon-mode-line",
+  "wgpu-conservative-rasterization",
+  "wgpu-address-mode-clamp-to-border",
+  "wgpu-address-mode-clamp-to-zero",
+  "wgpu-clear-texture",
+  "wgpu-timestamp-query-inside-encoders",
+  "wgpu-timestamp-query-inside-passes",
+  "wgpu-multi-draw-indirect-count",
+  "wgpu-multiview",
+  "wgpu-selective-multiview",
+  "wgpu-texture-binding-array",
+  "wgpu-storage-resource-binding-array",
+  "wgpu-sampled-texture-and-storage-buffer-array-non-uniform-indexing",
+  "wgpu-storage-texture-array-non-uniform-indexing",
+  "wgpu-partially-bound-binding-array",
+  "wgpu-ray-query",
+  "wgpu-extended-acceleration-structure-vertex-formats",
+  "wgpu-acceleration-structure-binding-array",
+  "wgpu-mesh-shader",
+  "wgpu-mesh-shader-multiview",
+]);
+
 /** The device features that grant a naga capability, by wgpu's mapping of features to capabilities. */
 const CAPABILITY_FEATURES: Record<string, string[]> = {
+  IMMEDIATES: ["immediates"],
   SHADER_FLOAT16: ["shader-f16"],
   DUAL_SOURCE_BLENDING: ["dual-source-blending"],
   CLIP_DISTANCES: ["clip-distances"],
@@ -2327,6 +2399,7 @@ const CAPABILITY_FEATURES: Record<string, string[]> = {
     "wgpu-sampled-texture-and-storage-buffer-array-non-uniform-indexing",
   ],
   STORAGE_TEXTURE_BINDING_ARRAY_NON_UNIFORM_INDEXING: ["wgpu-storage-texture-array-non-uniform-indexing"],
+  ACCELERATION_STRUCTURE_BINDING_ARRAY: ["wgpu-acceleration-structure-binding-array"],
 };
 
 /** The pipeline layout of a set as redslangc's `codegen` takes it. */
@@ -2348,6 +2421,9 @@ function codegenLayout(reflection: SetReflection) {
   return { bindGroupLayouts, immediateSize: 0 };
 }
 
+/** naga capabilities wgpu grants from the adapter's downlevel flags, which every WebGPU adapter has. */
+const DOWNLEVEL_CAPABILITIES = new Set(["CUBE_ARRAY_TEXTURES", "MULTISAMPLED_SHADING", "LINEAR_INTERPOLATION"]);
+
 export interface NagaCheck {
   /** The naga capabilities beyond its defaults the WGSL needs, as wgpu grants them from device features. */
   capabilities: string[];
@@ -2357,11 +2433,22 @@ export interface NagaCheck {
 }
 
 /**
+ * Of validating a set's WGSL: what it needs; naga's report of why no device takes it (`refused`); what it needs
+ * that no device Skathi makes can have (`unsupported`); or why it could not be validated (`unvalidated`), such as
+ * a layout redslangc does not take, with what its `enable` directives and binding arrays need.
+ */
+export type NagaResult =
+  NagaCheck | { refused: string } | { unsupported: string } | { unvalidated: string; needs: NagaCheck };
+
+/** naga's own reports start so; redslangc's layout and request errors do not. */
+const fromNaga = (error: string) => error.startsWith("error: ");
+
+/**
  * Validates the set's WGSL with naga, as wgpu does when a device creates its module, with the least
  * capabilities it needs: those its `enable` directives and binding arrays ask for, then each one naga reports
- * missing. A string is naga's report of what it refuses.
+ * missing. A capability that no feature Skathi offers to JS grants is refused.
  */
-async function nagaCheck(compiler: string, wgsl: string, reflection: SetReflection): Promise<NagaCheck | string> {
+export async function nagaCheck(compiler: string, wgsl: string, reflection: SetReflection): Promise<NagaResult> {
   const capabilities = new Set<string>();
   let subgroups = false;
   for (const m of wgsl.matchAll(/^\s*enable\s+([^;]+);/gm)) {
@@ -2378,26 +2465,50 @@ async function nagaCheck(compiler: string, wgsl: string, reflection: SetReflecti
     );
   }
   const layout = codegenLayout(reflection);
+  const needs = (): NagaCheck => {
+    const granted = [...capabilities].sort();
+    const features = new Set(granted.flatMap((c) => CAPABILITY_FEATURES[c] ?? []));
+    if (subgroups) features.add("subgroups");
+    return { capabilities: granted, subgroups, features: [...features].sort() };
+  };
   for (let attempt = 0; attempt < 8; attempt++) {
     const request = {
       codegen: { wgsl, backends: ["spirv"], layout, capabilities: [...capabilities], subgroups },
     };
-    const out = (await redslangc(compiler, request)).codegen;
-    if (!isRecord(out)) return "the compiler did not validate the WGSL";
+    let out: unknown;
+    try {
+      out = (await redslangc(compiler, request)).codegen;
+    } catch (e) {
+      if (!(e instanceof ShaderCompilerError)) throw e;
+      return { unvalidated: e.message, needs: needs() };
+    }
+    if (!isRecord(out)) return { unvalidated: "the compiler did not validate the WGSL", needs: needs() };
     if (out.ok === true) {
       const granted = [...capabilities].sort();
-      const features = new Set(granted.flatMap((c) => CAPABILITY_FEATURES[c] ?? []));
-      if (subgroups) features.add("subgroups");
-      return { capabilities: granted, subgroups, features: [...features].sort() };
+      if (capabilities.has("RAY_HIT_VERTEX_POSITION")) {
+        return {
+          unsupported:
+            "it reads the vertex positions of a ray hit (wgpu_ray_query_vertex_return), and Skathi builds " +
+            "acceleration structures without them",
+        };
+      }
+      const unoffered = granted.find((c) => !CAPABILITY_FEATURES[c] && !DOWNLEVEL_CAPABILITIES.has(c));
+      if (unoffered) {
+        return {
+          unsupported: `it needs naga's ${unoffered} capability, and no WebGPU feature Skathi offers grants it`,
+        };
+      }
+      return needs();
     }
     const error = String(out.error ?? "");
+    if (!fromNaga(error)) return { unvalidated: error || "the compiler could not translate the WGSL", needs: needs() };
     const missing = [...error.matchAll(/Capabilities(?:\(([A-Z0-9_ |]+)\)|::([A-Z0-9_]+))/g)].flatMap((m) =>
       (m[1] ?? m[2]!).split("|").map((c) => c.trim()),
     );
-    if (!missing.length || missing.every((c) => capabilities.has(c))) return error;
+    if (!missing.length || missing.every((c) => capabilities.has(c))) return { refused: error };
     for (const c of missing) capabilities.add(c);
   }
-  return "naga asked for more capabilities than a device has";
+  return { refused: "naga asked for more capabilities than a device has" };
 }
 
 function blobPipeline(b: Record<string, unknown>): BlobPipeline {
@@ -2501,6 +2612,13 @@ async function buildBlobs(
   const main = backends.filter((b) => b !== "dxil" || models.includes("6.0"));
   if (main.length) requests.push({ backends: main });
   for (const model of models) if (model !== "6.0") requests.push({ backends: ["dxil"], model });
+  if (backends.includes("dxil") && !models.length && asked) {
+    advisories.push(
+      `${s.sourceName} has no DXIL blobs and runs from its WGSL on DX12: it uses a feature of a shader model ` +
+        `above ${DXIL_SHADER_MODELS.at(-1)}, the highest sk builds DXIL for`,
+    );
+  }
+  if (!requests.length) return { blobs: [], advisories };
 
   const run = async (request: (typeof requests)[number]): Promise<Record<string, unknown> | string> => {
     let result: RunResult;

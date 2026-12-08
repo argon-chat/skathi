@@ -43,6 +43,15 @@ const EXPECTED_FACTS: Record<string, unknown> = {
   "force-loop-bounding": true,
 };
 
+/** The naga version and binding scheme the host's wgpu has: precompiled.rs runs DXIL of these only. */
+function hostNaga(): { naga: string; bindingScheme: number } {
+  const source = readFileSync(join(REPO, "vendor/redjs/redjs/webgpu/src/shader_set.rs"), "utf8");
+  const naga = /pub const NAGA_VERSION: &str = "([^"]+)";/.exec(source)?.[1];
+  const scheme = /pub const BINDING_SCHEME: u32 = (\d+);/.exec(source)?.[1];
+  if (!naga || !scheme) throw new Error("shader_set.rs names no NAGA_VERSION or BINDING_SCHEME");
+  return { naga, bindingScheme: Number(scheme) };
+}
+
 function flag(name: string): string | undefined {
   const index = process.argv.indexOf(`--${name}`);
   return index >= 0 ? process.argv[index + 1] : undefined;
@@ -95,7 +104,20 @@ async function build(compiler: string, file: string, groups: object[][]): Promis
       throw new Error(`${file}: the DXIL has ${name} ${JSON.stringify(facts[name])}, not ${JSON.stringify(want)}`);
     }
   }
-  const header = ["sk-dxil 1", `wgsl-sha256 ${createHash("sha256").update(wgsl).digest("hex")}`, "shader-model 6.0"];
+  const host = hostNaga();
+  if (out.naga !== host.naga || out["binding-scheme"] !== host.bindingScheme) {
+    throw new Error(
+      `${file}: ${compiler} translates with naga ${String(out.naga)} and binding scheme ` +
+        `${String(out["binding-scheme"])}; the host's wgpu has naga ${host.naga} and binding scheme ${host.bindingScheme}`,
+    );
+  }
+  const header = [
+    "sk-dxil 2",
+    `wgsl-sha256 ${createHash("sha256").update(wgsl).digest("hex")}`,
+    `naga ${host.naga}`,
+    `binding-scheme ${host.bindingScheme}`,
+    "shader-model 6.0",
+  ];
   const blobs: Uint8Array[] = [];
   for (const e of out["entry-points"] as { name: string; dxil?: { function: string; code: string }[] }[]) {
     const variants = (e.dxil ?? []).map((b) => ({ function: b.function, code: Buffer.from(b.code, "base64") }));
