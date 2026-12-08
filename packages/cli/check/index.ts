@@ -113,7 +113,8 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
   const noCompiler = effects.some((f) => f.code === "SK0006");
   findings.push(...effects);
   const shaders = await shaderFindings(config.appRoot, progress, options.shaderCompiler);
-  findings.push(...shaders.filter((f) => !noCompiler || f.code !== "SK0006"));
+  // One warning for a compiler that cannot be had; a shader the compiler could not validate keeps its own.
+  findings.push(...shaders.filter((f) => !noCompiler || f.code !== "SK0006" || f.file !== config.appRoot));
 
   progress.step("module graph");
   let graph: ModuleGraph;
@@ -251,9 +252,8 @@ export async function shaderFindings(
   for (const { file, reason } of unvalidated) {
     findings.push({
       code: "SK0006",
-      message:
-        `the shader compiled, but its WGSL could not be validated, so a device may still refuse it: ${reason}. ` +
-        "Update sk, or report it with the shader if it persists",
+      message: `the shader compiled, but its WGSL could not be validated, so a device may still refuse it: ${reason}`,
+      help: "Update sk, or report it with the shader if it persists.",
       file,
       range: ZERO_RANGE,
       related: [],

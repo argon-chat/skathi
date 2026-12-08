@@ -237,7 +237,9 @@ export async function dev(
   }
   const run = process.platform === "darwin" ? macDevApp(config, exe) : exe;
   console.log(`${c.green("▶")} ${c.bold(config.name)} ${c.dim(`dist ${dist}, workload ${exe}`)}`);
+  let dxcArrived = false;
   const start = (): ChildProcess => {
+    dxcArrived = false;
     dxcompiler ??= findDxc();
     return spawn(run, [], {
       stdio: "inherit",
@@ -259,20 +261,19 @@ export async function dev(
     const shaderCompiler = async (): Promise<string> => {
       compiler ??= (await resolveCompiler({ named: options.shaderCompiler, log: (line) => console.log(c.dim(line)) }))
         .path;
-      // The host reads SK_DXCOMPILER only when it starts.
-      if (!dxcompiler && (dxcompiler = findDxc())) {
-        console.log(`${c.cyan("↻")} the shader compiler brought a dxcompiler.dll — restarting the app`);
-        restarting = true;
-        host.kill();
-      }
+      // The host reads SK_DXCOMPILER only when it starts, so the build that brought it restarts the app.
+      if (!dxcompiler && (dxcompiler = findDxc())) dxcArrived = true;
       return compiler;
     };
+    const inPlace = reloadsEffects(exe);
     effectsWatch = devEffectsWatch({
       appRoot: config.appRoot,
       dist,
       out: effectsDir,
       compiler: shaderCompiler,
-      inPlace: reloadsEffects(exe),
+      get inPlace() {
+        return inPlace && !dxcArrived;
+      },
       restart: () => {
         restarting = true;
         host.kill();
