@@ -97,9 +97,24 @@ if (globalThis.__SK_SCENARIO__ === "aot-smoke") {
   });
 }
 `;
-function make(name: "minimal" | "showcase") {
+const workersMain = `document.body.appendChild(document.createElement("div"));
+const worker = new Worker(new URL("./sum.worker.ts", import.meta.url), { type: "module" });
+worker.onmessage = (event: MessageEvent<number>) => {
+  console.log("SK_AOT_WORKER " + event.data);
+  setTimeout(() => window.close(), 100);
+};
+worker.postMessage(1000);
+`;
+const workerSource = `declare const self: DedicatedWorkerGlobalScope<number, number>;
+self.onmessage = (event) => {
+  let sum = 0;
+  for (let i = 1; i <= event.data; i++) sum += i;
+  self.postMessage(sum);
+};
+`;
+function make(name: "minimal" | "showcase" | "workers") {
   const root = join(scratch, "sources", name);
-  create(root, { name: "probe", template: name, platforms: ["macos"] });
+  create(root, { name: "probe", template: name === "showcase" ? "showcase" : "minimal", platforms: ["macos"] });
   const packagePath = join(root, "package.json");
   const pkg = JSON.parse(readFileSync(packagePath, "utf8")) as {
     dependencies: Record<string, string>;
@@ -114,7 +129,10 @@ function make(name: "minimal" | "showcase") {
   command(process.execPath, ["install", "--cwd", root]);
   const main = join(root, "src/main.ts");
   if (name === "minimal") writeFileSync(main, 'document.body.appendChild(document.createElement("div"));\n');
-  else {
+  else if (name === "workers") {
+    writeFileSync(main, workersMain);
+    writeFileSync(join(root, "src/sum.worker.ts"), workerSource);
+  } else {
     copyFileSync(join(sdk, "benches/nojit/macos-scroll.ts"), join(root, "src/macos-scroll.ts"));
     appendFileSync(
       main,
@@ -287,4 +305,16 @@ if (values["bench-apps"]) {
     smoke(publish(showcase, label, host, aot, jit).exe, aot);
 }
 writeFileSync(join(dir, "apps.json"), JSON.stringify(Object.fromEntries(apps), null, 2));
+const workers = make("workers");
+for (const [label, host, jit] of [
+  ["workers-aot", normal, true],
+  ["workers-nojit", nojit, false],
+] as const) {
+  const { app, exe } = publish(workers, label, host, true, jit);
+  assert(existsSync(join(app, "Contents/Frameworks/sum.worker.image.dylib")));
+  const output = command(exe, [], { SK_PERF: "1" }, 0, 60_000);
+  assert(output.includes("SK_AOT_WORKER 500500"), output);
+  assert.match(output, /\.js runs from its image in sum\.worker\.image\.dylib/);
+  assert.doesNotMatch(output, /runs from its source/);
+}
 console.log(`macOS arm64 published AOT verification passed; bundles in ${scratch}`);

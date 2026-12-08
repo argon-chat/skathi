@@ -106,6 +106,25 @@ fn entries(text: &str) -> Result<Vec<Result<Entry, String>>, String> {
     Ok(scripts.iter().map(entry).collect())
 }
 
+/// The containers of the script images the payload lists.
+#[cfg(target_os = "macos")]
+pub(super) fn containers(
+    payload: &crate::payload::AppPayload,
+    beside: Option<&Path>,
+) -> Vec<std::path::PathBuf> {
+    let (Some(text), Some(dir)) = (
+        payload.scripts_native_manifest(),
+        beside.map(image_directory),
+    ) else {
+        return Vec::new();
+    };
+    entries(text)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|entry| Some(dir.join(entry.ok()?.container)))
+        .collect()
+}
+
 /// Maps the container of every script image the payload lists and has the engine make room for
 /// them. Call it on the VM thread after the app's image is selected and before the first context.
 /// A script whose image cannot be used is left out, and runs from its source.

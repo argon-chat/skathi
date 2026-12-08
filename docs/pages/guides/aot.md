@@ -68,7 +68,7 @@ Without AOT, the exe carries the production bundle, `app.prod.js`, and JavaScrip
 
    The image ships uncompressed in page-aligned sections. On Windows, the container is a DLL beside the exe. With [`"publishSingleFile": true`](#one-file-publishsinglefile) the sections go into the exe. On macOS, the container is a Mach-O dylib in `Contents/Frameworks`. The payload holds the image manifest and `app.prod.js`. The host checks the image against the bundle and uses the bundle on reload.
 
-   On Windows, each [worker](/guides/workers/) and each [audio worklet](/guides/audio-worklets/) module the build bundles is compiled the same way, into an image of its own in a DLL of its own beside the app's, named after its file: `primes.worker.image.dll`, `gain.worklet.image.dll`.
+   Each [worker](/guides/workers/) and each [audio worklet](/guides/audio-worklets/) module the build bundles is compiled the same way, into an image of its own in a container of its own beside the app's, named after its file: `primes.worker.image.dll` and `gain.worklet.image.dll` on Windows, `primes.worker.image.dylib` and `gain.worklet.image.dylib` on macOS.
 
 <p class="pipeline-phase" data-tone="run">On every machine that runs the app, at each start</p>
 
@@ -177,6 +177,8 @@ Ship the entire `.app` from `sk publish --aot`.
 | `Contents/Resources/*.skpk`                 | Asset packs, when configured                            |
 | `Contents/Frameworks/app.image.dylib`       | The application image                                   |
 | `Contents/Frameworks/inspector.image.dylib` | The image for the inspector, when shipped               |
+| `Contents/Frameworks/*.worker.image.dylib`  | The image of each worker                                |
+| `Contents/Frameworks/*.worklet.image.dylib` | The image of each audio worklet module                  |
 
 The Mach-O container maps the application image on 16 KiB boundaries. Its code pages have read and execute permissions and its data pages are read-only. The compact unwind records cover the compiled functions so a stack walker can step through image frames.
 
@@ -368,7 +370,7 @@ The bundle runs from the image, and nothing falls back to the JIT. Once a proces
 - **Run-time code.** `eval`, `new Function` and expressions evaluated from devtools run in the interpreter (SK2001, SK2002).
 - **WebAssembly.** Modules compile and run in the WebAssembly interpreter, many times slower than under the JIT (SK2009): a WebAssembly loop that sums integers took 12.9 ns per pass against 0.23 under the JIT, where the same loop in JavaScript took 0.19 in the image. The [`aot-nojit` workload](#ship-without-the-jit) has no WebAssembly at all.
 - **Reload.** The image's entry runs once per process. `location.reload()` evaluates `app.prod.js` from the payload instead, and the whole app then runs in the interpreter until it is restarted (SK2010). A host built without the interpreter does not reload.
-- **Workers and audio worklets, in some cases.** Each worker and worklet module the build bundles runs from an image of its own. These run in the interpreter instead: a worker from a `blob:` or `data:` URL, the scripts `importScripts()` loads, a worker or worklet module whose URL the build cannot see (SK2011), the second and later modules loaded into one audio context, and every worker and worklet of a `"publishSingleFile"` build or a macOS build. See [Workers](/guides/workers/#in-an-aot-build) and [Audio worklets](/guides/audio-worklets/#how-it-runs).
+- **Workers and audio worklets, in some cases.** Each worker and worklet module the build bundles runs from an image of its own. These run in the interpreter instead: a worker from a `blob:` or `data:` URL, the scripts `importScripts()` loads, a worker or worklet module whose URL the build cannot see (SK2011), the second and later modules loaded into one audio context, and every worker and worklet of a `"publishSingleFile"` build. See [Workers](/guides/workers/#in-an-aot-build) and [Audio worklets](/guides/audio-worklets/#how-it-runs).
 - **Built-ins written in JavaScript.** The engine implements some built-in methods in JavaScript, among them the array methods that take a callback (`forEach`, `map`, `filter`, `reduce`, …). The image does not hold them, so they run in the interpreter (SK2007).
 - **A host that cannot load the image.** See the warning below.
 

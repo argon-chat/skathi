@@ -502,6 +502,21 @@ pub(crate) fn app_image_beside() -> bool {
     APP_IMAGE_BESIDE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The container `sk build` put beside the payload.
+fn application_container(
+    manifest: &Json,
+    beside: Option<&Path>,
+) -> Result<std::path::PathBuf, String> {
+    let name = field(manifest, "image")?;
+    if name.is_empty() || name.contains(['/', '\\', ':', '\0']) || name.starts_with('.') {
+        return Err(format!(
+            "the native image container {name:?} is not a plain file name"
+        ));
+    }
+    let dir = beside.ok_or("the native image's folder is unknown")?;
+    Ok(image_directory(dir).join(name))
+}
+
 /// Where the manifest says `sk build` put the image: a container beside the payload, or
 /// sections of this executable.
 fn application_place(manifest: &Json, beside: Option<&Path>) -> Result<(Image, String), String> {
@@ -510,14 +525,7 @@ fn application_place(manifest: &Json, beside: Option<&Path>) -> Result<(Image, S
             .map(|bytes| (Image::Mapped(bytes), "in this executable".to_string()))
             .ok_or_else(|| "this executable carries no native image sections".to_string()),
         "beside" => {
-            let name = field(manifest, "image")?;
-            if name.is_empty() || name.contains(['/', '\\', ':', '\0']) || name.starts_with('.') {
-                return Err(format!(
-                    "the native image container {name:?} is not a plain file name"
-                ));
-            }
-            let dir = beside.ok_or("the native image's folder is unknown")?;
-            let path = image_directory(dir).join(name);
+            let path = application_container(manifest, beside)?;
             let bytes =
                 container::load(&path, container::APP_SECTION).map_err(|error| {
                     match error.kind() {
@@ -570,9 +578,28 @@ fn prepare_application() -> Result<(), String> {
         );
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    reserve_room(&manifest, &loaded.payload, loaded.dir.as_deref());
     prepare_image(&manifest, script, loaded.dir.as_deref())?;
     scripts::prepare(&loaded.payload, loaded.dir.as_deref());
     Ok(())
+}
+
+/// Room for the app's container and those of its workers and worklets, so that dyld puts them
+/// together, where the engine can take the workers' and worklets' images beside the app's.
+#[cfg(all(feature = "prod", target_os = "macos"))]
+fn reserve_room(manifest: &Json, payload: &crate::payload::AppPayload, beside: Option<&Path>) {
+    let scripts = scripts::containers(payload, beside);
+    if scripts.is_empty() || field(manifest, "place") != Ok("beside") {
+        return;
+    }
+    let Ok(app) = application_container(manifest, beside) else {
+        return;
+    };
+    let paths: Vec<&Path> = std::iter::once(app.as_path())
+        .chain(scripts.iter().map(|path| path.as_path()))
+        .collect();
+    sk_runtime::redjs::aot::reserve_macho_room(&paths);
 }
 
 fn cannot_run(error: String) -> String {
