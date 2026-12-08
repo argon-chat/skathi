@@ -107,6 +107,27 @@ mod tests {
         passthrough.then_some((device, queue))
     }
 
+    /// Whether the D3D12 device runs shader model 6.0, the model of the shipped DXIL.
+    fn runs_shader_model_6_0(device: &wgpu::Device) -> bool {
+        use windows::Win32::Graphics::Direct3D12 as d3d;
+        // SAFETY: the raw device is only queried, and the guard keeps it alive meanwhile.
+        let Some(hal) = (unsafe { device.as_hal::<wgpu::hal::api::Dx12>() }) else {
+            return false;
+        };
+        let mut data = d3d::D3D12_FEATURE_DATA_SHADER_MODEL {
+            HighestShaderModel: d3d::D3D_SHADER_MODEL_6_0,
+        };
+        // SAFETY: `data` is the struct D3D12_FEATURE_SHADER_MODEL takes, with its size.
+        let queried = unsafe {
+            hal.raw_device().CheckFeatureSupport(
+                d3d::D3D12_FEATURE_SHADER_MODEL,
+                std::ptr::from_mut(&mut data).cast(),
+                std::mem::size_of_val(&data) as u32,
+            )
+        };
+        queried.is_ok() && data.HighestShaderModel.0 >= d3d::D3D_SHADER_MODEL_6_0.0
+    }
+
     #[test]
     fn canvases_convert_from_the_precompiled_dxil() {
         let _dx12 = DX12.lock().unwrap_or_else(|e| e.into_inner());
@@ -118,6 +139,10 @@ mod tests {
             eprintln!("skipped: no D3D12 adapter that takes passthrough shaders");
             return;
         };
+        if !runs_shader_model_6_0(&device) {
+            eprintln!("skipped: the D3D12 adapter does not run shader model 6.0");
+            return;
+        }
         assert!(precompiled::build(&device, &CANVAS_CONVERSION, |m| m.is_dxil()));
         assert_eq!(
             converted(&device, &queue),
