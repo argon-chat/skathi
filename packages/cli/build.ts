@@ -74,7 +74,7 @@ import { CssWarnings } from "./check/css";
 import { FrameworkWarnings } from "./check/frameworks";
 import { diagnosticLine } from "./check/finding";
 import { SVELTE_SOURCE, compileSvelte } from "./svelte";
-import { nativeSvelteRenderer, readPermissions } from "./cli/config";
+import { nativeSvelteRenderer, readPermissions, SHADER_MODELS, type ShaderModel } from "./cli/config";
 import { currentPlatform } from "./cli/platform";
 import { runtimeStamp } from "./cli/protocol";
 import { protectHapticPatterns } from "./haptic-patterns";
@@ -220,6 +220,18 @@ function readLaunchConfig(): Record<string, unknown> | undefined {
     }
   }
   return Object.keys(out).length ? out : undefined;
+}
+
+function readShaderModel(): ShaderModel | undefined {
+  const windows = readSkConfig()?.windows;
+  const model = windows && typeof windows === "object" ? (windows as Record<string, unknown>).shaderModel : undefined;
+  if (model === undefined) return undefined;
+  if (SHADER_MODELS.includes(model as ShaderModel)) return model as ShaderModel;
+  fail(
+    `[build] ${SK_CONFIG_PATH}: "windows.shaderModel" must be one of ${SHADER_MODELS.map((m) => `"${m}"`).join(", ")}; ` +
+      "the app runs at the default shader model until it is fixed",
+  );
+  return undefined;
 }
 
 // Ids are relative to the checkout for its own apps, else to the app: an app elsewhere (or a package
@@ -1375,9 +1387,7 @@ function writeManifest(files: string[]) {
         ...(typeof readSkConfig()?.textRendering === "string" && {
           textRendering: readSkConfig()?.textRendering,
         }),
-        ...(typeof (readSkConfig()?.windows as Record<string, unknown> | undefined)?.shaderModel === "string" && {
-          shaderModel: (readSkConfig()?.windows as Record<string, unknown>).shaderModel,
-        }),
+        shaderModel: readShaderModel(),
         ...(devPermissions() && { permissions: devPermissions() }),
         modules: ids,
         assetFiles: Object.fromEntries(

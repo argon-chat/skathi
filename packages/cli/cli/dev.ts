@@ -189,28 +189,27 @@ export async function dev(
     }
   }
   // The dev host compiles WebGPU's WGSL with the DXC redslangc brought; a built app does not get it.
-  let dxcompiler: string | null = null;
-  if (currentPlatform() === "windows") {
-    const beside = (exe: string) => {
-      const dll = join(dirname(exe), "dxcompiler.dll");
-      return existsSync(dll) ? dll : null;
-    };
-    dxcompiler = (compiler && beside(compiler)) || beside(cachedCompiler());
-    if (!dxcompiler && config.windows.shaderModel) {
-      progress.step("shader compiler");
-      try {
-        compiler ??= (
-          await resolveCompiler({
-            named: options.shaderCompiler,
-            log: (line) => progress.info(line),
-            onBytes: (done, total) => progress.bytes(done, total),
-          })
-        ).path;
-        dxcompiler = beside(compiler);
-      } catch (e) {
-        progress.fail();
-        console.error(`${c.red("shader compiler")}: ${e instanceof Error ? e.message : String(e)}`);
-      }
+  const beside = (exe: string) => {
+    const dll = join(dirname(exe), "dxcompiler.dll");
+    return existsSync(dll) ? dll : null;
+  };
+  const findDxc = () =>
+    currentPlatform() === "windows" ? (compiler && beside(compiler)) || beside(cachedCompiler()) : null;
+  let dxcompiler = findDxc();
+  if (currentPlatform() === "windows" && !dxcompiler && config.windows.shaderModel) {
+    progress.step("shader compiler");
+    try {
+      compiler ??= (
+        await resolveCompiler({
+          named: options.shaderCompiler,
+          log: (line) => progress.info(line),
+          onBytes: (done, total) => progress.bytes(done, total),
+        })
+      ).path;
+      dxcompiler = beside(compiler);
+    } catch (e) {
+      progress.fail();
+      console.error(`${c.red("shader compiler")}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
   if (options.exe) {
@@ -238,8 +237,9 @@ export async function dev(
   }
   const run = process.platform === "darwin" ? macDevApp(config, exe) : exe;
   console.log(`${c.green("▶")} ${c.bold(config.name)} ${c.dim(`dist ${dist}, workload ${exe}`)}`);
-  const start = (): ChildProcess =>
-    spawn(run, [], {
+  const start = (): ChildProcess => {
+    dxcompiler ??= findDxc();
+    return spawn(run, [], {
       stdio: "inherit",
       // SK_OWNER_PID: the host dies with this process however it ends (crates/sk-app/src/owner.rs).
       env: {
@@ -251,6 +251,7 @@ export async function dev(
         ...(!overridden && existsSync(join(effectsDir, "effects.json")) ? { SK_EFFECTS_DIR: effectsDir } : {}),
       },
     });
+  };
   let host = start();
   let restarting = false;
   let effectsWatch: EffectsWatch | null = null;
@@ -258,6 +259,12 @@ export async function dev(
     const shaderCompiler = async (): Promise<string> => {
       compiler ??= (await resolveCompiler({ named: options.shaderCompiler, log: (line) => console.log(c.dim(line)) }))
         .path;
+      // The host reads SK_DXCOMPILER only when it starts.
+      if (!dxcompiler && (dxcompiler = findDxc())) {
+        console.log(`${c.cyan("↻")} the shader compiler brought a dxcompiler.dll — restarting the app`);
+        restarting = true;
+        host.kill();
+      }
       return compiler;
     };
     effectsWatch = devEffectsWatch({
