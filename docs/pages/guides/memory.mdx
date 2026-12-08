@@ -9,6 +9,9 @@ since: "0.7"
 
 # Memory use
 
+import BarChart from "../../src/components/blog/BarChart.astro";
+import { measurements } from "../../src/data/measurements";
+
 A Skathi app is one process: the host, the JS engine, the renderer and the GPU driver's user-mode part
 all live in it. This page says which of them holds what, which numbers to compare, and what you can
 turn down.
@@ -81,12 +84,7 @@ for a moment, because it is likely to be asked for again. `"memory": "low"` in
 
 The same app as above:
 
-|                         | `"default"` | `"low"` |
-| ----------------------- | ----------- | ------- |
-| Private bytes           | 256 MB      | 160 MB  |
-| Private working set     | 119 MB      | 79 MB   |
-| JS engine, committed    | 64 MB       | 29 MB   |
-| GPU driver and the rest | 134 MB      | 74 MB   |
+<BarChart {...measurements.memoryLow} />
 
 Of the 96 MB, 35 MB is the engine's and 60 MB the driver's. On a GPU whose driver does not use this
 allocator, expect the engine's share only, and almost all of it in commit, not in RAM.

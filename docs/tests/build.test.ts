@@ -91,6 +91,14 @@ describe("built documentation (run bun run build first)", () => {
     }
   });
 
+  test("Markdown exports print a page's charts as tables", () => {
+    for (const page of ["comparison", "guides/memory", "embedding/shipping"]) {
+      expect(read(`${page}.md`)).not.toContain("<BarChart");
+    }
+    expect(read("guides/memory.md").match(/^# Memory use$/gm)).toHaveLength(1);
+    expect(read("comparison.md")).toContain("| On disk | Skathi, One exe | 73.8 MiB |");
+  });
+
   test("keeps the module overview and finds SDK types on the pages that use them", () => {
     const search = JSON.parse(read("search-index.json")) as SearchData;
     expect(read("std/index.html")).toContain('href="#skathigamepad"');

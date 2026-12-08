@@ -17,11 +17,15 @@ release:
 ---
 
 import Aside from "../src/components/blog/Aside.astro";
+import BarChart from "../src/components/blog/BarChart.astro";
+import Benchmark from "../src/components/blog/Benchmark.astro";
 import Change from "../src/components/blog/Change.astro";
 import Feature from "../src/components/blog/Feature.astro";
 import FeatureGrid from "../src/components/blog/FeatureGrid.astro";
 import Figure from "../src/components/blog/Figure.astro";
 import Migration from "../src/components/blog/Migration.astro";
+import Stat from "../src/components/blog/Stat.astro";
+import Stats from "../src/components/blog/Stats.astro";
 import Demo from "../src/components/Demo.astro";
 import Sample from "../src/components/Sample.astro";
 import rulesShot from "../src/assets/devtools/elements-rules.png";
@@ -111,22 +115,66 @@ Three kinds of export, one rule each:
 
 Arguments are read straight from the engine's values, and results are built into engine objects in one call. A `#[skathi::data]` struct converts field by field, with its field names made into engine strings once. A `&str` or a `&[u8]` is read in place for the length of a synchronous call.
 
-<div class="wide leaders">
-
-| Call                                               | As JSON text | 0.4          |
-| -------------------------------------------------- | ------------ | ------------ |
-| `add(a: f64, b: f64) -> f64`                       | 0.51 µs      | **0.06 µs**  |
-| a 32-character `String` argument                   | 0.62 µs      | **0.08 µs**  |
-| a 1 MiB `Uint8Array` as a `Vec<u8>` argument       | 36 ms        | **0.015 ms** |
-| a 1 MiB `Vec<u8>` result                           | 13.5 ms      | **0.13 ms**  |
-| 1000 structs as an argument<sup>1</sup>            | 0.72 ms      | **0.31 ms**  |
-| an event, from `emit_to` to the handler, in bursts | 1.2 µs       | **0.6 µs**   |
-
-</div>
+<BarChart
+  title="A native call, as JSON text and in 0.4"
+  unit="µs"
+  scale="group"
+  compare="bars"
+  gain="faster"
+  groups={[
+    {
+      label: "`add(a: f64, b: f64) -> f64`",
+      bars: [
+        { label: "As JSON text", value: 0.51 },
+        { label: "0.4", value: 0.06, highlight: true },
+      ],
+    },
+    {
+      label: "a 32-character `String` argument",
+      bars: [
+        { label: "As JSON text", value: 0.62 },
+        { label: "0.4", value: 0.08, highlight: true },
+      ],
+    },
+    {
+      label: "a 1 MiB `Uint8Array` as a `Vec<u8>` argument",
+      unit: "ms",
+      bars: [
+        { label: "As JSON text", value: 36 },
+        { label: "0.4", value: 0.015, highlight: true },
+      ],
+    },
+    {
+      label: "a 1 MiB `Vec<u8>` result",
+      unit: "ms",
+      bars: [
+        { label: "As JSON text", value: 13.5 },
+        { label: "0.4", value: 0.13, highlight: true },
+      ],
+    },
+    {
+      label: "1000 structs as an argument",
+      sup: "1",
+      unit: "ms",
+      bars: [
+        { label: "As JSON text", value: 0.72 },
+        { label: "0.4", value: 0.31, highlight: true },
+      ],
+    },
+    {
+      label: "an event, from `emit_to` to the handler, in bursts",
+      bars: [
+        { label: "As JSON text", value: 1.2 },
+        { label: "0.4", value: 0.6, highlight: true },
+      ],
+    },
+  ]}
+  caption="A release build on Windows, a Ryzen 9 9950X, medians of five runs."
+/>
 
 <div class="table-notes">
 
-A release build on Windows, a Ryzen 9 9950X, medians of five runs. More rows in [Values and types](/embedding/native-modules/values/).
+More rows in [Values and types](/embedding/native-modules/values/).
 
 1. `{ id: u32, name: String, tags: Vec<String>, score: Option<f64> }` with `#[skathi::data]`.
 
@@ -136,15 +184,30 @@ A task's result no longer waits for the next frame either. The app's thread pick
 
 The same calls next to Electron and Tauri, from the [comparison page](/comparison/), where each framework builds one small app on one machine:
 
-<div class="wide leaders">
-
-| Native call          | Skathi                       | Electron                      | Tauri 2                      |
-| -------------------- | ---------------------------- | ----------------------------- | ---------------------------- |
-| Where the call runs  | **in the same process**      | in the main process, over IPC | in the app process, over IPC |
-| `add(a, b)`, a call  | **0.06 µs**                  | 109 µs                        | 932 µs                       |
-| 1 MiB to native code | **&lt;0.001 ms**<sup>1</sup> | 1.14 ms<sup>2</sup>           | 8.9 ms<sup>2</sup>           |
-
-</div>
+<BarChart
+  title="A native call in Skathi, Electron and Tauri"
+  unit="µs"
+  scale="group"
+  groups={[
+    {
+      label: "`add(a, b)`, a call",
+      bars: [
+        { label: "Skathi", note: "in the same process", value: 0.06, highlight: true },
+        { label: "Electron", note: "in the main process, over IPC", value: 109 },
+        { label: "Tauri 2", note: "in the app process, over IPC", value: 932 },
+      ],
+    },
+    {
+      label: "1 MiB to native code",
+      unit: "ms",
+      bars: [
+        { label: "Skathi", sup: "1", value: 0.001, text: "<0.001", highlight: true },
+        { label: "Electron", sup: "2", value: 1.14 },
+        { label: "Tauri 2", sup: "2", value: 8.9 },
+      ],
+    },
+  ]}
+/>
 
 <div class="table-notes">
 
@@ -366,20 +429,42 @@ The devtools have a docs section of their own: [eight pages](/devtools/overview/
 
 ## Faster to start, quiet when idle
 
-<div class="leaders">
+<Benchmark
+  label="Faster to start"
+  title="Start to first frame"
+  stat="Minimal embedder"
+  note="a minimal embedder"
+  unit="ms"
+  gain="faster"
+  compare="groups"
+  groups={[
+    {
+      label: "Before",
+      bars: [
+        { label: "Minimal embedder", sup: "1", value: 491 },
+        { label: "Every default feature", value: 587 },
+      ],
+    },
+    {
+      label: "After",
+      highlight: true,
+      bars: [
+        { label: "Minimal embedder", sup: "1", value: 311 },
+        { label: "Every default feature", value: 370 },
+      ],
+    },
+  ]}
+  caption="Each row measured before and after its change, on Windows"
+>
+  Apps reach their first frame sooner, with the default features or without them.
+</Benchmark>
 
-| Measured                                           | Before  | After       |
-| -------------------------------------------------- | ------- | ----------- |
-| Start to first frame, minimal embedder<sup>1</sup> | 491 ms  | **311 ms**  |
-| Start to first frame, every default feature        | 587 ms  | **370 ms**  |
-| CPU when idle, % of one core<sup>2</sup>           | 1.09    | **0**       |
-| Windows release host<sup>3</sup>                   | 99.2 MB | **87.2 MB** |
-
-</div>
+<Stats caption="Each measured before and after its change, on Windows.">
+  <Stat label="CPU when idle, % of one core" sup="2" from={1.09} to={0} unit="" gain="less" />
+  <Stat label="Windows release host" sup="3" from={99.2} to={87.2} unit="MB" gain="smaller" />
+</Stats>
 
 <div class="table-notes">
-
-Each row was measured before and after its change, on Windows.
 
 1. From process creation to the second `requestAnimationFrame` after mount, for an app with a heading, a counter and 1,000 rows; median of 7 interleaved runs. The Direct3D devices are created on a thread while JavaScriptCore boots.
 2. The bench app, idle and after scrolling, median of 3 runs. The frame clock now waits for the next timer or task, or for something to draw.

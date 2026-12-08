@@ -1,4 +1,4 @@
-"""Build the Windows apps used by docs/pages/comparison.md."""
+"""Build the Windows apps used by docs/pages/comparison.mdx."""
 
 import argparse
 import os

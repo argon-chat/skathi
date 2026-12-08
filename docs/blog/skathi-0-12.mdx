@@ -17,11 +17,14 @@ release:
 ---
 
 import Aside from "../src/components/blog/Aside.astro";
+import Benchmark from "../src/components/blog/Benchmark.astro";
 import Feature from "../src/components/blog/Feature.astro";
 import FeatureGrid from "../src/components/blog/FeatureGrid.astro";
 import Figure from "../src/components/blog/Figure.astro";
 import Point from "../src/components/blog/Point.astro";
 import Points from "../src/components/blog/Points.astro";
+import Stat from "../src/components/blog/Stat.astro";
+import Stats from "../src/components/blog/Stats.astro";
 import Demo from "../src/components/Demo.astro";
 import rayTracingShot from "../src/assets/blog-0-12/ray-tracing.webp";
 
@@ -215,12 +218,37 @@ A compute kernel is an `IComputeKernel` struct with a `run()`, and `shader.dispa
 
 `sk build` compiles each shader for the platform's own backend and packs the result: DXIL for Windows, metallib for macOS, SPIR-V for Linux. The app then builds its pipelines without a shader compiler in the way.
 
-On our Windows test machine (RTX 5070), the `draw` template's 19 pipelines:
-
-|                  | From WGSL | From DXIL blobs |
-| ---------------- | --------- | --------------- |
-| All 19 pipelines | 117 ms    | 6.8 ms          |
-| The first one    | 10.2 ms   | 0.69 ms         |
+<Benchmark
+  label="Shipped precompiled"
+  title="sk build"
+  stat="All 19 pipelines"
+  note="the draw template, every pipeline"
+  unit="ms"
+  gain="faster"
+  compare="groups"
+  groups={[
+    {
+      label: "From WGSL",
+      marker: "all ready at 117 ms",
+      bars: [
+        { label: "All 19 pipelines", value: 117 },
+        { label: "The first one", value: 10.2 },
+      ],
+    },
+    {
+      label: "From DXIL blobs",
+      highlight: true,
+      marker: "all ready at 6.8 ms",
+      bars: [
+        { label: "All 19 pipelines", value: 6.8 },
+        { label: "The first one", value: 0.69 },
+      ],
+    },
+  ]}
+  caption="Pipeline creation in the draw template · Windows, RTX 5070"
+>
+  Shaders compiled ahead of time, so the app builds its pipelines straight from DXIL.
+</Benchmark>
 
 On a Mac mini, pipelines no cache had seen took 184 ms from WGSL and 91 ms from metallib.
 
@@ -351,8 +379,13 @@ Underneath is a new neutral module, [`skathi:diagnostics`](/std/#skathidiagnosti
 
 Compiling shaders is the slow part of a first launch. From 0.12 it is only the first launch.
 
-- **Effects on Windows.** A compiled app effect is kept on disk. In a video player whose control bar is one big backdrop effect, the compile took 1441 ms on the first launch and a 0.3 ms read on the second; the bar appeared half a second sooner. `"effects": { "cache": false }` turns it off.
-- **Pipelines on Vulkan.** `window.gpu` keeps a pipeline cache between launches. With no driver cache to lean on, 19 pipelines went from 154 ms to 11 ms.
+- **Effects on Windows.** A compiled app effect is kept on disk. In a video player whose control bar is one big backdrop effect, the bar appeared half a second sooner on the second launch. `"effects": { "cache": false }` turns it off.
+- **Pipelines on Vulkan.** `window.gpu` keeps a pipeline cache between launches.
+
+<Stats caption="First launch, then second · the effect on Windows, the pipelines on Vulkan with no driver cache to lean on">
+  <Stat label="A video player's backdrop effect" from={1441} to={0.3} unit="ms" note="a compile, then a read" />
+  <Stat label="19 pipelines" from={154} to={11} unit="ms" note="built, then from the cache" />
+</Stats>
 
 Both caches live in the app's data folder, check what they read, and throw away anything from another driver version without a word.
 

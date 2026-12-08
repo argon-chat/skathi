@@ -1,5 +1,6 @@
 import { getCollection, type CollectionEntry } from "astro:content";
 import type { MarkdownHeading } from "astro";
+import { expandCharts } from "../data/measurements";
 import { checkMarkdown, checkPage } from "./check";
 import type { IconName } from "./icons";
 import { configMarkdown, configPage } from "./config";
@@ -120,7 +121,7 @@ export async function getDocs(): Promise<CollectionEntry<"docs">[]> {
 }
 
 export function pageMarkdown(page: CollectionEntry<"docs">, site: URL): string {
-  let body = expandSamples((page.body ?? "").replace(/^#\s+[^\n]*(?:\r?\n|$)/, "").trim());
+  let body = expandCharts(expandSamples((page.body ?? "").replace(/^#\s+[^\n]*(?:\r?\n|$)/, "").trim()));
   if (page.id === "std") {
     body = body.replace("<StdModules />", () =>
       [

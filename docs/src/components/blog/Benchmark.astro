@@ -1,0 +1,84 @@
+---
+import { Code } from "astro:components";
+import type { BundledLanguage } from "shiki";
+import { layoutChart, type ChartData } from "../../lib/charts";
+import BarChart from "./BarChart.astro";
+import Stat from "./Stat.astro";
+
+interface Props extends ChartData {
+  /** The small pill above the title. */
+  label: string;
+  /** The headline, set in monospace: a command, an API or a feature name. */
+  title: string;
+  /**
+   * The big figure: a bar label, read in the first and the last group, or two bars of one group.
+   */
+  stat?: string | { group: string; from: string; to: string } | undefined;
+  /** One line under the big figure. */
+  note?: string | undefined;
+  code?: string | undefined;
+  lang?: BundledLanguage | undefined;
+  /** The measurement conditions: hardware, sizes, versions. */
+  caption: string;
+}
+
+const { label, title, stat, note, code, lang = "sh", caption, ...data } = Astro.props;
+const layout = layoutChart(data);
+
+function statOf(pick: NonNullable<Props["stat"]>) {
+  if (typeof pick === "object") {
+    const group = data.groups.find((candidate) => candidate.label === pick.group);
+    const from = group?.bars.find((bar) => bar.label === pick.from);
+    const to = group?.bars.find((bar) => bar.label === pick.to);
+    if (!group || !from || !to)
+      throw new Error(`Benchmark stat needs bars "${pick.from}" and "${pick.to}" in group "${pick.group}".`);
+    return { from, to, unit: group.unit ?? data.unit };
+  }
+  const first = data.groups[0];
+  const last = data.groups.at(-1);
+  const from = first?.bars.find((bar) => bar.label === pick);
+  const to = last?.bars.find((bar) => bar.label === pick);
+  if (!first || !last || first === last || !from || !to)
+    throw new Error(`Benchmark stat "${pick}" needs a bar of that label in the first and the last group.`);
+  return { from, to, unit: first.unit ?? data.unit };
+}
+
+const figure = stat ? statOf(stat) : undefined;
+---
+
+<figure class="benchmark">
+  <div class="benchmark-side">
+    <p class="benchmark-pill">{label}</p>
+    <p class="benchmark-title">{title}</p>
+    <div class="benchmark-text"><slot /></div>
+    {
+      figure && (
+        <Stat
+          from={figure.from.value}
+          to={figure.to.value}
+          fromText={figure.from.text}
+          toText={figure.to.text}
+          unit={figure.unit}
+          note={note}
+          gain={data.gain}
+          better={data.better}
+          size="large"
+        />
+      )
+    }
+    {
+      code && (
+        <div class="benchmark-code" data-code-block>
+          <Code code={code} lang={lang} themes={{ light: "github-light", dark: "github-dark" }} defaultColor={false} />
+        </div>
+      )
+    }
+  </div>
+  <div class="benchmark-chart">
+    <BarChart {...data} embedded />
+  </div>
+  <figcaption class="benchmark-foot">
+    <p>{caption} · {layout.key}</p>
+    {layout.notes.map((line) => <p>{line}</p>)}
+  </figcaption>
+</figure>

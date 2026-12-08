@@ -21,6 +21,8 @@ import Feature from "../src/components/blog/Feature.astro";
 import FeatureGrid from "../src/components/blog/FeatureGrid.astro";
 import Point from "../src/components/blog/Point.astro";
 import Points from "../src/components/blog/Points.astro";
+import Stat from "../src/components/blog/Stat.astro";
+import Stats from "../src/components/blog/Stats.astro";
 
 0.10 filled in what a desktop app is expected to have. 0.11 reaches past the window: the scale on a serial cable, the foot pedal on USB, the server down the network. And the window itself got a few long-wanted tricks, like a progress bar on its taskbar button.
 
@@ -241,7 +243,12 @@ gc.addEventListener("pressure", (e) => {
 
 The release now has prebuilt hosts for **Linux arm64**. They need ARMv8.0-A with NEON and glibc 2.35 or newer (Ubuntu 22.04 and later); the [packaging guide](/guides/packaging/) has the details.
 
-Every Arm machine also got faster video. Colour conversion, scaling and the VP9 decoder now use NEON on Linux and macOS alike. On an M-series Mac a 512×512 scale went from 557 to 75 µs, and a small VP9 clip from 38 to 17 µs a frame.
+Every Arm machine also got faster video. Colour conversion, scaling and the VP9 decoder now use NEON on Linux and macOS alike:
+
+<Stats caption="An M-series Mac, before and after NEON">
+  <Stat label="A 512×512 scale" from={557} to={75} unit="µs" />
+  <Stat label="A small VP9 clip, a frame" from={38} to={17} unit="µs" />
+</Stats>
 
 ## Small things that add up
 

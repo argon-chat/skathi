@@ -19,6 +19,7 @@ release:
 
 import Demo from "../src/components/Demo.astro";
 import Aside from "../src/components/blog/Aside.astro";
+import Benchmark from "../src/components/blog/Benchmark.astro";
 import Feature from "../src/components/blog/Feature.astro";
 import FeatureGrid from "../src/components/blog/FeatureGrid.astro";
 
@@ -63,11 +64,48 @@ Skathi 0.7 is about what an app can reach without leaving JavaScript. Ahead-of-t
 
 `"publishJit": false` publishes on the no-JIT workload there too. On a GitHub-hosted M1 runner, the showcase app measured:
 
-| Showcase, macOS arm64 | Warm start | RSS at 5 s | Bundle    |
-| --------------------- | ---------- | ---------- | --------- |
-| JIT                   | 483.5 ms   | 129.5 MiB  | 96.3 MiB  |
-| AOT                   | 358.5 ms   | 120.5 MiB  | 100.9 MiB |
-| AOT without JIT       | 291.2 ms   | 119.4 MiB  | 82.7 MiB  |
+<Benchmark
+  label="macOS arm64"
+  title="sk publish --aot"
+  stat={{ group: "Warm start", from: "JIT", to: "AOT without JIT" }}
+  note="the showcase, warm start"
+  unit="ms"
+  scale="group"
+  gain="faster"
+  groups={[
+    {
+      label: "Warm start",
+      bars: [
+        { label: "JIT", value: 483.5 },
+        { label: "AOT", value: 358.5, highlight: true },
+        { label: "AOT without JIT", value: 291.2, highlight: true },
+      ],
+    },
+    {
+      label: "RSS at 5 s",
+      unit: "MiB",
+      bars: [
+        { label: "JIT", value: 129.5 },
+        { label: "AOT", value: 120.5, highlight: true },
+        { label: "AOT without JIT", value: 119.4, highlight: true },
+      ],
+    },
+    {
+      label: "Bundle",
+      unit: "MiB",
+      bars: [
+        { label: "JIT", value: 96.3 },
+        { label: "AOT", value: 100.9, highlight: true },
+        { label: "AOT without JIT", value: 82.7, highlight: true },
+      ],
+    },
+  ]}
+  caption="The showcase app on a GitHub-hosted M1 runner"
+  code={`{ "publishJit": false }`}
+  lang="json"
+>
+  Native images on Apple Silicon, with the JIT in the bundle or left out of it.
+</Benchmark>
 
 The first launch after an install is slower under AOT (895 to 1145 ms against 691 ms), and scrolling paces the same in all three. The [AOT guide](/guides/aot/#macos-arm64-measurements) has the method and the raw samples.
 

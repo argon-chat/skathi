@@ -1,0 +1,110 @@
+---
+import { codeParts, layoutChart, type ChartData } from "../../lib/charts";
+
+interface Props extends ChartData {
+  title?: string | undefined;
+  /** The measurement conditions: hardware, sizes, versions. */
+  caption?: string | undefined;
+  /** Drawn inside a `Benchmark` card, which shows the caption itself. */
+  embedded?: boolean | undefined;
+}
+
+const { title, caption, embedded = false, ...data } = Astro.props;
+const layout = layoutChart(data);
+const titleId = title
+  ? `chart-${title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")}`
+  : undefined;
+const footnote = [caption, ...layout.notes].filter(Boolean);
+const swatches = data.groups.length > 1 && data.groups.some((group) => group.highlight);
+---
+
+<figure class="chart" data-embedded={embedded ? "" : undefined} aria-labelledby={titleId}>
+  {
+    (title || !embedded) && (
+      <div class="chart-head">
+        {title && (
+          <p class="chart-title" id={titleId}>
+            {codeParts(title).map((part) => (part.code ? <code>{part.text}</code> : part.text))}
+          </p>
+        )}
+        <p class="chart-key">{layout.key}</p>
+      </div>
+    )
+  }
+  {embedded && <p class="sr-only">{layout.key}</p>}
+  {
+    layout.groups.map((group) => (
+      <div
+        class="chart-group"
+        data-tone={group.highlight ? "accent" : undefined}
+        style={`--room: ${layout.room + 1}ch`}
+      >
+        {group.label && (
+          <p class="chart-group-label">
+            {swatches && <span class="chart-swatch" aria-hidden="true" />}
+            <span>
+              {codeParts(group.label).map((part) => (part.code ? <code>{part.text}</code> : part.text))}
+              {group.sup && <sup>{group.sup}</sup>}
+              {data.scale === "group" && <span class="chart-unit">{group.unit}</span>}
+            </span>
+          </p>
+        )}
+        {group.marker && (
+          <p
+            class="chart-marker"
+            data-align={group.marker.share < 0.3 ? "start" : group.marker.share > 0.7 ? "end" : undefined}
+            style={`--at: ${group.marker.share}`}
+          >
+            <span>{group.marker.text}</span>
+          </p>
+        )}
+        <ul class="chart-rows" data-marked={group.marker ? "" : undefined}>
+          {group.rows.map((row) => (
+            <li
+              class="chart-row"
+              data-tone={row.highlight ? "accent" : undefined}
+              style={`--share: ${row.share.toFixed(5)}${group.marker ? `; --at: ${group.marker.share}` : ""}`}
+            >
+              <span class="chart-label">
+                <span class="chart-name">
+                  {codeParts(row.label).map((part) => (part.code ? <code>{part.text}</code> : part.text))}
+                  {row.sup && <sup>{row.sup}</sup>}
+                  {row.note && (
+                    <small>
+                      <span class="sr-only">, </span>
+                      {codeParts(row.note).map((part) => (part.code ? <code>{part.text}</code> : part.text))}
+                    </small>
+                  )}
+                </span>
+                {row.gain && (
+                  <span class="chart-gain">
+                    <span class="sr-only"> (</span>
+                    {row.gain}
+                    <span class="sr-only">)</span>
+                  </span>
+                )}
+                <span class="sr-only">: </span>
+              </span>
+              <span class="chart-track">
+                <span class="chart-bar" aria-hidden="true" />
+                <span class="chart-value">{row.value}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    ))
+  }
+  {
+    !embedded && footnote.length > 0 && (
+      <figcaption class="chart-foot">
+        {footnote.map((line) => (
+          <p>{line}</p>
+        ))}
+      </figcaption>
+    )
+  }
+</figure>

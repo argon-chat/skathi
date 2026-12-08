@@ -1,0 +1,21 @@
+---
+interface Props {
+  /** The measurement conditions, under the row. */
+  caption?: string | undefined;
+}
+
+const { caption } = Astro.props;
+---
+
+<figure class="stats">
+  <div class="stats-row">
+    <slot />
+  </div>
+  {
+    caption && (
+      <figcaption class="chart-foot">
+        <p>{caption}</p>
+      </figcaption>
+    )
+  }
+</figure>

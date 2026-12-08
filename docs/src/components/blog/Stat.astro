@@ -1,0 +1,46 @@
+---
+import { gainText, type Gain } from "../../lib/charts";
+
+interface Props {
+  from: number;
+  to: number;
+  unit: string;
+  /** The values as published when `String(value)` would change them. */
+  fromText?: string | undefined;
+  toText?: string | undefined;
+  /** What was measured, above the figure. */
+  label?: string | undefined;
+  /** A footnote mark after the label. */
+  sup?: string | undefined;
+  /** One line under the figure; the computed gain follows it. */
+  note?: string | undefined;
+  gain?: Gain | undefined;
+  better?: "lower" | "higher" | undefined;
+  size?: "large" | "medium" | undefined;
+}
+
+const { from, to, unit, fromText, toText, label, sup, note, gain, better, size = "medium" } = Astro.props;
+const text = (value: number, published: string | undefined): string =>
+  `${published ?? String(value)}${unit ? ` ${unit}` : ""}`;
+const change = gainText(from, to, gain, better);
+---
+
+<div class="stat" data-size={size}>
+  {
+    label && (
+      <p class="stat-label">
+        {label}
+        {sup && <sup>{sup}</sup>}
+      </p>
+    )
+  }
+  <p class="stat-figure">
+    <del>{text(from, fromText)}</del>{" "}
+    <span class="stat-arrow">→</span>{" "}
+    <ins>{text(to, toText)}</ins>
+  </p>
+  <p class="stat-note">
+    {note && <span>{note} ·</span>}
+    <strong>{change}</strong>
+  </p>
+</div>
