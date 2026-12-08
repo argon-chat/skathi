@@ -130,6 +130,10 @@
     line-height: 1.35;
     overflow-wrap: anywhere;
   }
+  .chart-label:has(.gain) {
+    flex-direction: column;
+    align-items: flex-start;
+  }
   .chart :is(.chart-label, .chart-group-label, .chart-title) code {
     padding: 0 4px;
     border-radius: 4px;
@@ -190,12 +194,13 @@
   }
   .gain[data-look="chip"]:is([data-tier="big"], [data-tier="crit"]) {
     background: color-mix(in srgb, var(--tone) 15%, transparent);
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--tone) 50%, transparent),
-      0 0 16px -4px color-mix(in srgb, var(--tone) var(--gain-glow), transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 50%, transparent);
   }
   .gain[data-look="chip"][data-tier="crit"] {
     padding: 0 9px 0 8px;
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--tone) 50%, transparent),
+      0 0 16px -4px color-mix(in srgb, var(--tone) var(--gain-glow), transparent);
     font-size: 13px;
   }
   .gain[data-look="text"][data-tier="crit"] {
