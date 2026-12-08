@@ -19,8 +19,11 @@ release:
 import Aside from "../src/components/blog/Aside.astro";
 import Feature from "../src/components/blog/Feature.astro";
 import FeatureGrid from "../src/components/blog/FeatureGrid.astro";
+import Figure from "../src/components/blog/Figure.astro";
 import Point from "../src/components/blog/Point.astro";
 import Points from "../src/components/blog/Points.astro";
+import Demo from "../src/components/Demo.astro";
+import rayTracingShot from "../src/assets/blog-0-12/ray-tracing.webp";
 
 0.11 reached past the window, to the hardware on the desk. 0.12 reaches past the UI thread. Your JavaScript can now run on threads of its own, and the GPU got a proper shader language to go with it.
 
@@ -224,6 +227,76 @@ On a Mac mini, pipelines no cache had seen took 184 ms from WGSL and 91 ms from 
 Your code does not change, and nothing can go wrong because of a blob: a pipeline that does not fit one is built from the WGSL, which is always packed too.
 
 Start with the [GPU shaders guide](/guides/gpu-shaders/).
+
+## Ray tracing
+
+WebGPU now goes past the standard. wgpu's native features show up in `adapter.features` under `wgpu-…` names, and the one everybody asks about first is ray queries.
+
+<Figure
+  src={rayTracingShot}
+  alt="A Skathi window showing a path-traced studio scene: a gold torus knot, a big mirror ball reflecting the whole set, two glass bulbs with pink and blue glowing cores, a red ball, a lilac rounded cube and a violet glass gem on glossy dark tiles, with a small settings panel in the corner"
+  caption="Every pixel here is traced: mirrors that reflect each other, soft shadows, coloured light from the bulbs, a glass gem. The panel is ordinary Vue on top of the canvas."
+/>
+
+Put your triangles in a bottom-level acceleration structure, place it in a top-level one, and bind that like any other resource:
+
+```ts
+const device = await adapter.requestDevice({ requiredFeatures: ["wgpu-ray-query"] });
+
+const blas = device.createBlas({
+  triangles: [{ vertexFormat: "float32x3", vertexCount, indexFormat: "uint32", indexCount }],
+});
+const tlas = device.createTlas({ maxInstances: 16 });
+tlas.setInstance(0, { blas, transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0], customData: 0 });
+
+const encoder = device.createCommandEncoder();
+encoder.buildAccelerationStructures([{ blas, triangles: [{ vertexBuffer, indexBuffer }] }], [tlas]);
+const group = shader.bindGroup("trace", { scene: tlas, image });
+```
+
+The vertex and index buffers need `GPUBufferUsage.BLAS_INPUT`. In a Slang shader set, the TLAS is a `RaytracingAccelerationStructure` field and a ray is a local `RayQuery`:
+
+```slang
+[SkWorkgroup(8, 8)]
+struct Trace : IComputeKernel
+{
+    RaytracingAccelerationStructure scene;
+    RWStructuredBuffer<float4> image;
+
+    void run(uint3 id)
+    {
+        RayDesc ray = cameraRay(id.xy);
+        RayQuery<RAY_FLAG_NONE> query;
+        query.TraceRayInline(scene, RAY_FLAG_FORCE_OPAQUE, 0xff, ray);
+        query.Proceed();
+        if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+        {
+            float t = query.CommittedRayT();
+            uint piece = query.CommittedInstanceID();
+            float2 bary = query.CommittedTriangleBarycentrics();
+            // look up the normal and the material, shade, bounce
+        }
+    }
+};
+```
+
+Drag the line and the difference is hard to miss. On the left, the same scene and lights without rays past the first hit; on the right, a path tracer with four bounces:
+
+<Demo
+  id="blog-0-12/split"
+  caption="Plain on the left, ray traced on the right. Both halves are rendered every frame, so the line moves freely."
+/>
+
+- **Things move by moving instances.** Give `tlas.setInstance()` a new transform and build the TLAS again; the BLASes stay as they are. That is cheap enough to do every frame.
+- **The hit tells you enough to shade.** Distance, instance, triangle and barycentrics come back from the query, so the shader reads normals and materials from its own buffers.
+- **Fast enough for real time.** Sixteen paths a pixel at 1184 × 704 take about 8 ms of GPU time on our RTX 5070. Standing still, the image keeps averaging and turns clean in a second or two.
+
+<Demo
+  id="blog-0-12/motion"
+  caption="The TLAS rebuilt every frame: the balls orbit, the knot turns, and reflections and shadows follow."
+/>
+
+On Windows, ray queries need shader model 6.5. Add `"windows": { "shaderModel": "6.5" }` to sk.config.json; `sk dev` brings the compiler it needs, and `sk build` packs the traced shaders as precompiled DXIL. Binding arrays, mesh shaders, 64-bit integers and the rest of the native features are in the [WebGPU reference](/web-platform/webgpu/), and the [GPU shaders guide](/guides/gpu-shaders/#native-gpu-features) shows how a shader set asks for them. The whole scene above, path tracer included, is [apps/blog-0-12](https://github.com/argon-chat/skathi/tree/master/apps/blog-0-12).
 
 ## Brighter than white
 
