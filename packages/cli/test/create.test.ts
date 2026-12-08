@@ -223,6 +223,14 @@ test("draw scaffolds the gallery template, and its window keeps the template's o
   expect(loadAppConfig(dir).raw.window).toMatchObject({ titleBarStyle: "hidden", backdrop: "none" });
 });
 
+test("fluidsim's config asks for the shader model its ray queries need, beside the usual Windows keys", () => {
+  const dir = fresh();
+  create(dir, { template: "fluidsim", platforms: ["windows"] });
+  const config = loadAppConfig(dir);
+  expect(config.windows).toMatchObject({ shaderModel: "6.5", exeName: "My App", icon: "icon.png" });
+  expect(config.raw.window).toMatchObject({ titleBarStyle: "hidden", backdrop: "none" });
+});
+
 test("an unknown template is refused before anything is written", async () => {
   expect(parseTemplate(" Minimal ")).toBe("minimal");
   expect(() => parseTemplate("react")).toThrow(ConfigError);

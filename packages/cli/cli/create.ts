@@ -12,7 +12,7 @@ import { basename, extname, join, relative, resolve } from "node:path";
 import cliPackage from "../package.json";
 import * as p from "./prompt";
 import { runtimeRequire } from "../runtime-path";
-import { ConfigError, sanitizeExeName, VITE_CONFIG_FILES } from "./config";
+import { ConfigError, sanitizeExeName, VITE_CONFIG_FILES, type ShaderModel } from "./config";
 import { fetchGallery, galleryDir } from "./gallery";
 import { CLI_VERSION } from "./host";
 import { currentPlatform, parsePlatform, type Platform } from "./platform";
@@ -32,6 +32,7 @@ export const TEMPLATES = [
   "sequencer",
   "rv32",
   "git",
+  "fluidsim",
 ] as const;
 export type Template = (typeof TEMPLATES)[number];
 
@@ -92,6 +93,8 @@ interface TemplateInfo {
   permissions?: Record<string, unknown>;
   /** sk.config.json `check`: the advisories the template's permissions mean to raise. */
   check?: Record<string, unknown>;
+  /** sk.config.json `windows` keys beside `exeName` and `icon`: the shader model its GPU features need. */
+  windows?: { shaderModel: ShaderModel };
   checker: Checker;
 }
 
@@ -186,12 +189,37 @@ const TEMPLATE_INFO: Record<Template, TemplateInfo> = {
     check: { allow: { SK6004: ["src/git/run.ts"] } },
     checker: VUE_TSC,
   },
+  fluidsim: {
+    hint: "a 3D fluid sandbox in Vue: water, slime and lava on the GPU",
+    framework: "vue",
+    dependencies: ["vue"],
+    window: {
+      width: 1440,
+      height: 900,
+      minWidth: 900,
+      minHeight: 600,
+      titleBarStyle: "hidden",
+      titleBarHeight: 40,
+      backdrop: "none",
+    },
+    windows: { shaderModel: "6.5" },
+    checker: VUE_TSC,
+  },
 };
 
 export const TEMPLATES_DIR = resolve(import.meta.dir, "..", "templates");
 
 /** Templates kept in the skathi-templates repo rather than in this package. */
-const GALLERY: ReadonlySet<Template> = new Set(["player", "weather", "draw", "chip8", "sequencer", "rv32", "git"]);
+const GALLERY: ReadonlySet<Template> = new Set([
+  "player",
+  "weather",
+  "draw",
+  "chip8",
+  "sequencer",
+  "rv32",
+  "git",
+  "fluidsim",
+]);
 
 function templateDir(template: Template): string {
   if (!GALLERY.has(template)) return join(TEMPLATES_DIR, template);
@@ -320,7 +348,7 @@ export function create(target: string, options: CreateOptions = {}): string[] {
       ...(info.packs ? { packs: info.packs } : {}),
       ...(info.permissions ? { permissions: info.permissions } : {}),
       ...(info.check ? { check: info.check } : {}),
-      windows: { exeName, icon: "icon.png" },
+      windows: { exeName, icon: "icon.png", ...info.windows },
       ...(platforms.includes("macos") ? { macos: { bundleId: `com.example.${slug}`, ...info.macos } } : {}),
     }),
     "tsconfig.json": json({

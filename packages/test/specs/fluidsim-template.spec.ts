@@ -1,0 +1,110 @@
+// `sk create --template fluidsim`: the water scene bakes, loads and simulates on the GPU, and another
+// material swaps its own scene in.
+
+import { mkdirSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join, relative } from "node:path";
+import { afterAll, describe, expect as bunExpect, test } from "bun:test";
+import { create } from "../../cli/cli/create";
+import { compileAppEffects, writeEffectFiles } from "../../cli/effects/compile";
+import { resolveCompiler } from "../../cli/effects/redslangc";
+import { appDataDir, expect, launch, needs, REPO, type SkApp, WORK_DIR } from "../src/index";
+
+// A cold bake compiles the bake worker's pipelines and meshes the scene before the first frame.
+const T = 180_000;
+mkdirSync(WORK_DIR, { recursive: true });
+const dir = join(WORK_DIR, `fluidsim-template-${process.pid}`);
+rmSync(dir, { recursive: true, force: true });
+const profile = `sk-test-${basename(dir)}`;
+create(dir, { name: "fluidsim-template", template: "fluidsim", platforms: ["windows"] });
+const entry = relative(REPO, join(dir, "src/main.ts")).split("\\").join("/");
+const compiler = (await resolveCompiler().catch(() => null))?.path ?? null;
+const RUNS = compiler !== null && (await needs("webgpu"));
+
+let app: SkApp | null = null;
+if (compiler !== null && RUNS) {
+  const effectsDir = join(dir, "effects");
+  writeEffectFiles(effectsDir, (await compileAppEffects(dir, compiler)).files);
+  app = await launch({
+    app: entry,
+    window: [1440, 900],
+    label: "fluidsim-template",
+    env: { SK_EFFECTS_DIR: effectsDir, SK_APP_NAME: profile },
+  });
+}
+
+/** The bake cache sits in the app's cache folder, which is outside its data folder on macOS and Linux. */
+const cacheDir = (name: string): string =>
+  process.platform === "darwin"
+    ? join(homedir(), "Library", "Caches", name)
+    : join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), name);
+
+afterAll(async () => {
+  await app?.close();
+  rmSync(dir, { recursive: true, force: true });
+  const folders = process.platform === "win32" ? [appDataDir(profile)] : [appDataDir(profile), cacheDir(profile)];
+  for (const folder of folders) {
+    // Windows releases the files a host had open a moment after it exits.
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      try {
+        rmSync(folder, { recursive: true, force: true });
+        break;
+      } catch (error) {
+        if (Date.now() >= deadline) throw error;
+        await Bun.sleep(100);
+      }
+    }
+  }
+});
+
+const attr = async (name: string): Promise<string> =>
+  String(await app!.eval(`document.querySelector("#fluidsim")?.getAttribute("data-${name}")`));
+const particles = async (): Promise<number> => Number(await attr("particles"));
+
+async function until<V>(read: () => Promise<V>, done: (value: V) => boolean, ms: number): Promise<V> {
+  let value = await read();
+  for (const end = Date.now() + ms; !done(value) && Date.now() < end; value = await read()) await Bun.sleep(200);
+  if (!done(value)) throw new Error(`fluidsim stayed at ${JSON.stringify(value)}\n${await app!.tailLogs()}`);
+  return value;
+}
+
+describe.skipIf(!RUNS)("the fluidsim template", () => {
+  test(
+    "the water scene bakes, loads and puts its particles in the solver",
+    async () => {
+      await until(
+        () => attr("ready"),
+        (ready) => ready === "true",
+        150_000,
+      );
+      bunExpect(await attr("scene")).toBe("water");
+      await until(particles, (n) => n > 0, 30_000);
+      await expect(app!.locator('[role="alert"]')).toHaveCount(0);
+    },
+    T,
+  );
+
+  test(
+    "Lava swaps in its own scene and seeds it",
+    async () => {
+      const water = await particles();
+      await app!.locator(".scenes .scene").nth(2).click();
+      await until(
+        () => attr("scene"),
+        (scene) => scene === "lava",
+        10_000,
+      );
+      await until(particles, (n) => n > 0 && n !== water, 150_000);
+    },
+    T,
+  );
+
+  test(
+    "nothing threw",
+    async () => {
+      await app!.expectNoErrors();
+    },
+    T,
+  );
+});

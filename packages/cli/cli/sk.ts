@@ -228,7 +228,7 @@ export function cli(run: Run): Command {
     .option("--name <name>", "The app's name (default: the directory's)")
     .option(
       "--template <name>",
-      "showcase (every feature), minimal (Vue or Svelte), player (Svelte music player), weather (Vue weather app), draw (Vue pen canvas on WebGPU), chip8 (Vue CHIP-8 emulator), sequencer (Svelte drum machine), rv32 (Vue RISC-V emulator running the Doom engine) or git (Vue git client)",
+      "showcase (every feature), minimal (Vue or Svelte), player (Svelte music player), weather (Vue weather app), draw (Vue pen canvas on WebGPU), chip8 (Vue CHIP-8 emulator), sequencer (Svelte drum machine), rv32 (Vue RISC-V emulator running the Doom engine), git (Vue git client) or fluidsim (Vue 3D fluid sandbox on the GPU)",
     )
     .option("--framework <name>", "vue or svelte, for minimal (default: vue)")
     .option("--os <list>", "What to package for: windows, macos, linux")
