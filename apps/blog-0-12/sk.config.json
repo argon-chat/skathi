@@ -1,0 +1,19 @@
+{
+  "$comment": "The ray tracing scene of the 0.12 blog post, recorded by scripts/record/plans/blog-0-12*.ts.",
+
+  "name": "blog-0-12",
+  "id": "land.skathi.samples.blog-0-12",
+  "productName": "Blog 0.12",
+  "version": "0.1.0",
+
+  "window": {
+    "title": "Ray tracing",
+    "width": 1184,
+    "height": 704,
+    "titleBarStyle": "hidden",
+    "titleBarHeight": 0,
+    "titleBarFallback": false,
+    "backdrop": "acrylic"
+  },
+  "windows": { "shaderModel": "6.5" }
+}
