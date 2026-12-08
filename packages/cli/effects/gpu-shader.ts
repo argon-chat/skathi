@@ -167,6 +167,9 @@ function declaredPasses(code: string): DeclaredPass[] {
   return out;
 }
 
+const GPU_ATTRIBUTE =
+  /\[\s*(SkShader|SkWorkgroup|SkFormat|SkUnfilterable|SkNonFiltering|SkDynamic|SkVertex|SkInstance|SkNormalized)\b/g;
+
 /**
  * An app's `.slang` by its content: an `[SkEffect]` struct is a CSS effect, `[SkShader]` functions or a pass
  * struct a window.gpu shader, neither a module others import. The problems are the rules every app file keeps.
@@ -221,6 +224,18 @@ export function classify(file: string, source: string): { kind: SlangKind; probl
         "Slang's [numthreads(...)] is not read here: give the compute entry point [SkWorkgroup(x, y, z)] (import sk.gpu)",
       ),
     );
+  }
+  if (!effect && !/\bimport\s+sk\.gpu\s*;/.test(code)) {
+    for (const m of code.matchAll(GPU_ATTRIBUTE)) {
+      problems.push(
+        problemAt(
+          file,
+          source,
+          m.index,
+          `[${m[1]}] is declared by sk.gpu, and without \`import sk.gpu;\` in this file Slang drops it silently: add the import`,
+        ),
+      );
+    }
   }
   const kind: SlangKind = effect ? "effect" : shader || passes.length ? "shader" : "module";
   if (kind === "shader") {
@@ -991,6 +1006,9 @@ export interface CompileOptions {
   asked?: boolean | undefined;
 }
 
+/** The formats WebGPU lets one binding both read and write. */
+const READ_WRITE_FORMATS = new Set(["r32float", "r32uint", "r32sint"]);
+
 const STORAGE_FORMATS = new Set([
   "r8unorm",
   "r8snorm",
@@ -1082,6 +1100,7 @@ const LAYOUT_ENTRY = "__sk_layout";
  */
 function layoutEntry(parameters: RField[]): string | null {
   const reads: string[] = [];
+  const counted: string[] = [];
   for (const p of parameters) {
     if (p.type?.kind !== "parameterBlock") continue;
     const fields = p.type.elementType?.fields ?? [];
@@ -1091,20 +1110,29 @@ function layoutEntry(parameters: RField[]): string | null {
     for (const f of fields) {
       const t = f.type;
       const e = `${p.name}.${f.name}`;
+      if (t?.baseShape === "structuredBuffer") {
+        counted.push(e);
+        continue;
+      }
       const read =
         t?.kind === "constantBuffer"
           ? leaf(e, t.elementType)
-          : t?.baseShape === "structuredBuffer"
-            ? leaf(`${e}[0]`, t.resultType)
-            : t?.baseShape === "byteAddressBuffer"
-              ? `uint(${e}.Load(0))`
-              : null;
+          : t?.baseShape === "byteAddressBuffer"
+            ? `uint(${e}.Load(0))`
+            : null;
       if (read) reads.push(read);
     }
   }
-  if (!reads.length) return null;
+  if (!reads.length && !counted.length) return null;
   const sum = `${LAYOUT_ENTRY}_sum`;
-  const body = reads.map((r) => `    ${sum} += ${r};\n`).join("");
+  // The length of a buffer names its element type without reading an element, which an Atomic does not allow.
+  const lengths = counted
+    .map(
+      (e, i) =>
+        `    uint ${sum}_n${i}, ${sum}_s${i};\n    ${e}.GetDimensions(${sum}_n${i}, ${sum}_s${i});\n    ${sum} += ${sum}_n${i};\n`,
+    )
+    .join("");
+  const body = reads.map((r) => `    ${sum} += ${r};\n`).join("") + lengths;
   return `\nfloat4 ${LAYOUT_ENTRY}() : SV_Target\n{\n    uint ${sum} = 0;\n${body}    return float4(float(${sum}), 0.0, 0.0, 1.0);\n}\n`;
 }
 
@@ -1960,6 +1988,13 @@ export async function compileGpuShader(
         return refuse(`${path}: ${format} is not a storage texture format of WebGPU; name one with [SkFormat]`);
       }
       const access = t.access === "write" ? "write-only" : "read-write";
+      if (access === "read-write" && !READ_WRITE_FORMATS.has(format)) {
+        return refuse(
+          `${path}: WebGPU reads and writes a storage texture only in ${[...READ_WRITE_FORMATS].join(", ")}, and this ` +
+            `is ${format}: declare it W${t.baseShape === "texture3D" ? "Texture3D" : "Texture2D"} and write with ` +
+            `.Store() if the shader only writes it, or read it through a second, sampled binding`,
+        );
+      }
       return { storageTexture: { access, format, viewDimension } };
     }
 

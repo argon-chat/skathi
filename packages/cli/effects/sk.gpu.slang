@@ -38,7 +38,7 @@
 //
 //     [SkWorkgroup(8, 8)]
 //     struct Step : IComputeKernel {
-//         RWTexture2D<float4> cells;
+//         WTexture2D<float4> cells;
 //         void run(uint3 id) { ... }
 //     }
 //
