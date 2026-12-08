@@ -148,6 +148,7 @@ impl HostState {
             .flags
             .remove(wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::GPU_BASED_VALIDATION);
         descriptor.flags |= wgpu::InstanceFlags::AUTOMATIC_TIMESTAMP_NORMALIZATION;
+        backend::configure_dx12(&mut descriptor);
         let instance = wgpu::Instance::new(descriptor);
         let candidates = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
         let mut matching = None;
@@ -254,7 +255,10 @@ pub fn install() -> Result<()> {
     let state = STATE.get_or_init(|| Arc::new(HostState::default())).clone();
     install_renderer_d3d12_generation_observer(generation_changed)?;
     backend::set_host(Some(Arc::new(SharedHost(state.clone()))));
-    if std::env::var("SK_GPU_PRESENT").as_deref() == Ok("readback") {
+    // The presenter converts canvases with WGSL, which a forced shader model cannot compile.
+    if std::env::var("SK_GPU_PRESENT").as_deref() == Ok("readback")
+        || backend::dx12_shaders().forces_shader_model()
+    {
         canvas::set_presenter(None);
     } else {
         canvas::set_presenter(Some(Arc::new(presentation::Presenter::new(state))));

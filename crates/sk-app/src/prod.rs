@@ -210,6 +210,18 @@ pub fn text_rendering() -> Option<String> {
         .filter(|mode| !mode.is_empty())
 }
 
+/// `"windows": { "shaderModel6": true }` in sk.config.json.
+#[cfg(all(feature = "webgpu", target_os = "windows"))]
+pub fn shader_model_6() -> bool {
+    payload::get().is_some_and(|l| l.meta.shader_model_6)
+}
+
+/// A built app compiles with the dxcompiler.dll beside it, if any.
+#[cfg(all(feature = "webgpu", target_os = "windows"))]
+pub fn dxcompiler() -> Option<String> {
+    None
+}
+
 pub fn app_version() -> Option<String> {
     payload::get()
         .map(|l| l.meta.version.clone())

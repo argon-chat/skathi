@@ -332,6 +332,7 @@ export function appMeta(
     intl: config.intl,
     ...(config.memory === "low" && { memory: config.memory }),
     ...(config.textRendering && { textRendering: config.textRendering }),
+    ...(config.windows.shaderModel6 && { shaderModel6: true }),
     ...(config.permissions && { permissions: JSON.stringify(config.permissions) }),
     ...(packs.length ? { packs: packs.map((p) => ({ name: p.name, file: p.file, id: p.id })) } : {}),
   });

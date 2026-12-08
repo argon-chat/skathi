@@ -35,7 +35,8 @@
 //                                the USB devices skathi:usb may open; "protectedInterfaces" for the protected classes
 //   "permissions": { "network": { "tcp": ["192.168.1.50:502", "*.plant.local:1883"] } }
 //                                where TcpSocket of skathi:network may connect
-//   "windows": { exeName, icon, company, copyright, description, console, sign }
+//   "windows": { exeName, icon, company, copyright, description, console, shaderModel6, sign }
+//                                shaderModel6: WebGPU at shader model 6 without a dxcompiler.dll beside the exe
 //   "macos": { bundleId, exeName, icon, category, minimumSystemVersion, copyright,
 //              microphoneUsageDescription, cameraUsageDescription, sign }
 //
@@ -112,6 +113,7 @@ export interface WindowsConfig {
   copyright?: string | undefined;
   description?: string | undefined;
   console?: boolean;
+  shaderModel6?: boolean;
   sign?: WindowsSigningConfig;
 }
 
@@ -414,6 +416,7 @@ export const WINDOWS_KEYS: ReadonlySet<string> = new Set([
   "copyright",
   "description",
   "console",
+  "shaderModel6",
   "sign",
 ]);
 const REMOVED_WINDOWS_KEYS = new Set(["host", "features", "without"]);
@@ -1351,6 +1354,11 @@ export function loadAppConfig(
       if (typeof w.console !== "boolean")
         throw new ConfigError('sk.config.json "windows.console" must be true or false');
       windows.console = w.console;
+    }
+    if (w.shaderModel6 !== undefined) {
+      if (typeof w.shaderModel6 !== "boolean")
+        throw new ConfigError('sk.config.json "windows.shaderModel6" must be true or false');
+      windows.shaderModel6 = w.shaderModel6;
     }
   }
 

@@ -477,6 +477,11 @@
           "description": "Build a console-subsystem exe that keeps its console window.",
           "type": "boolean",
           "default": false
+        },
+        "shaderModel6": {
+          "description": "Run WebGPU at shader model 6 even without a dxcompiler.dll beside the exe: the shader model 6 features are offered and precompiled DXIL runs, but WGSL compiled at run time fails and canvases are presented through a readback. With a dxcompiler.dll beside the exe, WebGPU runs at the highest shader model it and the GPU support whether or not this is set.",
+          "type": "boolean",
+          "default": false
         }
       },
       "patternProperties": { "^\\$": {} },

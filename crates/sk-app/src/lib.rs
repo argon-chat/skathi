@@ -1160,7 +1160,14 @@ fn run_app() {
         backend::set_standalone_backends((!backends.is_empty()).then_some(backends));
     }
     #[cfg(all(feature = "webgpu", target_os = "windows"))]
-    shared_gpu::install().expect("installing shared graphics device provider");
+    {
+        use sk_runtime::redjs_webgpu::backend;
+        backend::set_dx12_shaders(backend::Dx12Shaders {
+            dxc: boot_mode::dxcompiler(),
+            shader_model_6: boot_mode::shader_model_6(),
+        });
+        shared_gpu::install().expect("installing shared graphics device provider");
+    }
     perf::boot();
     text_rendering::apply();
     #[cfg(sk_devtools)]

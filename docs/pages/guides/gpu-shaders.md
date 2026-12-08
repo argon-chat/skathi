@@ -380,3 +380,25 @@ The features that change a shader are WGSL features: write those shaders for `cr
 express them. The features that live in the API, such as the extra
 texture formats, `polygonMode`, `clamp-to-border` samplers, `clearTexture()`, `writeTimestamp()` and
 `multiDrawIndirectCount()`, work with pipelines from a shader set as well.
+
+## Shader models on Windows
+
+On Direct3D 12, the shader compiler decides which features the adapter offers.
+
+- **By default**, WGSL compiles with FXC, which every Windows has, at shader model 5.1. Features that need shader
+  model 6 are not offered: `subgroups`, `shader-f16`, and native ones such as `wgpu-shader-int64`,
+  `wgpu-shader-barycentrics`, `wgpu-multiview`, mesh shaders and ray queries. Precompiled blobs still run.
+- **With a `dxcompiler.dll` beside the exe**, WGSL compiles with DXC at the highest shader model DXC and the GPU
+  support, and those features are offered. Skathi does not ship one. Take `bin/x64/dxcompiler.dll` from a
+  [DirectX Shader Compiler release](https://github.com/microsoft/DirectXShaderCompiler/releases), put it in the folder
+  of the built exe and ship it with the app.
+- **With `"windows": { "shaderModel6": true }`** in `sk.config.json` and no `dxcompiler.dll`, WebGPU runs at shader
+  model 6.0, the model of the blobs `sk build` makes. `subgroups` and the other shader model 6.0 features are offered
+  and the blobs run. WGSL cannot be compiled then: a pipeline from `createShaderModule()`, or one that falls back to
+  WGSL, fails with an error that says so, and so does copying a video frame into a texture. Canvases are shown
+  through a readback, and indirect draws and dispatches are not checked on the GPU before they run. With a
+  `dxcompiler.dll` beside the exe, the setting changes nothing.
+
+`sk dev` runs the app with the `dxcompiler.dll` that comes with the effect shader compiler once `sk` has downloaded
+it, for an app with effects or with `shaderModel6`. In development the shader model 6 features are then offered and
+WGSL compiles, whatever the built app does.

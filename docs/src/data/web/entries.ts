@@ -1072,6 +1072,7 @@ const graphics = section("Graphics and media", [
     notes: [
       "The runtime includes the official `@webgpu/types` declarations. Read `adapter.features` to discover this GPU's capabilities and pass the features your shader needs in `requiredFeatures`.",
       "Windows (DirectX 12), macOS (Metal) and Linux (Vulkan) can report `depth-clip-control`, `depth32float-stencil8`, `texture-compression-bc`, `texture-compression-bc-sliced-3d`, `timestamp-query`, `indirect-first-instance`, `shader-f16`, `rg11b10ufloat-renderable`, `bgra8unorm-storage`, `float32-filterable`, `float32-blendable`, `dual-source-blending`, `primitive-index`, `subgroups` and `texture-component-swizzle`. Availability depends on the GPU and driver.",
+      'On Windows, `shader-f16`, `subgroups` and the native features that need shader model 6 are offered only when WGSL compiles with DXC: with a `dxcompiler.dll` beside the exe, or under `sk dev`. By default WGSL compiles with FXC at shader model 5.1. `"windows": { "shaderModel6": true }` in sk.config.json offers the shader model 6.0 features without a DXC, for apps whose shaders are precompiled. See [Shader models on Windows](/guides/gpu-shaders/#shader-models-on-windows).',
       "Metal and Vulkan can additionally report `texture-compression-etc2`, `texture-compression-astc`, `texture-compression-astc-sliced-3d` and `clip-distances`. Either sliced-3D feature also enables its base compression feature.",
       '`createShaderModule()` runs WGSL the app has as a string: shaders made at run time, code from the web, experiments. Each pipeline compiles its WGSL when it is created; its layout is `"auto"` or written by hand, and so are the struct offsets of its buffers. For the shaders an app ships, write them in Slang and import them: the build checks them and derives the bind groups and struct layouts, [`loadShader()`](/std/load-shader/) binds by name, and a published app can create the pipelines from precompiled blobs. See [GPU shaders](/guides/gpu-shaders/).',
       "A [worker](/guides/workers/#webgpu-in-a-worker) has `navigator.gpu` with everything that needs no window: adapters, devices, buffers and mapping, compute and render passes to textures, render bundles, query sets and imported `.slang` shaders. Its `requestDevice()` gets a device of its own on the page's adapter, with its own queue, errors and loss; results reach the page as a transferred `ArrayBuffer` or `ImageBitmap`.",
@@ -1200,7 +1201,7 @@ const graphics = section("Graphics and media", [
         value: "Native texture formats and copies",
         status: OK,
         since: "0.12.0",
-        note: '`wgpu-texture-format-16-bit-norm` adds `r16unorm`, `r16snorm`, `rg16unorm`, `rg16snorm`, `rgba16unorm` and `rgba16snorm`. `wgpu-texture-format-nv12` and `wgpu-texture-format-p010` add the two-plane video formats, read and written through views with `aspect: "plane-0"` or `"plane-1"`. `wgpu-texture-adapter-specific-format-features` gives each format what this GPU allows instead of the WebGPU minimum. `wgpu-unrestricted-bytes-per-row` lifts the 256-byte row alignment of buffer–texture copies. `wgpu-texture-atomic` adds the `"atomic"` storage access for `r32uint` and `r32sint` (WGSL `textureAtomicAdd` and the rest), and `wgpu-texture-int64-atomic` the `r64uint` format.',
+        note: '`wgpu-texture-format-16-bit-norm` adds `r16unorm`, `r16snorm`, `rg16unorm`, `rg16snorm`, `rgba16unorm` and `rgba16snorm`. `wgpu-texture-format-nv12` and `wgpu-texture-format-p010` add the two-plane video formats: 2D, one mip level, each plane written with `writeTexture()` or a copy that names `aspect: "plane-0"` or `"plane-1"`, and read through a view with that aspect. A native format or a plane aspect on a device without its feature throws a `TypeError`, as WebGPU does for its own optional formats. `wgpu-texture-adapter-specific-format-features` gives each format what this GPU allows instead of the WebGPU minimum. `wgpu-unrestricted-bytes-per-row` lifts the 256-byte row alignment of buffer–texture copies. `wgpu-texture-atomic` adds the `"atomic"` storage access for `r32uint` and `r32sint` (WGSL `textureAtomicAdd` and the rest), and `wgpu-texture-int64-atomic` the `r64uint` format.',
       },
       {
         value: "Native shader features",
@@ -1212,31 +1213,31 @@ const graphics = section("Graphics and media", [
         value: "Native pipeline and sampler options",
         status: OK,
         since: "0.12.0",
-        note: '`wgpu-polygon-mode-line` adds `primitive.polygonMode: "line"`, and `wgpu-conservative-rasterization` `primitive.conservative: true`. `wgpu-address-mode-clamp-to-border` adds the `"clamp-to-border"` address mode with a sampler `borderColor` of `"transparent-black"`, `"opaque-black"` or `"opaque-white"`; `wgpu-address-mode-clamp-to-zero` adds `borderColor: "zero"`. `wgpu-multiview` adds `multiviewMask` to render pipelines, passes and bundle encoders, one bit per array layer, and WGSL `@builtin(view_index)`; `wgpu-selective-multiview` allows masks that skip layers.',
+        note: '`wgpu-polygon-mode-line` adds `primitive.polygonMode: "line"`, and `wgpu-conservative-rasterization` `primitive.conservative: true`. `wgpu-address-mode-clamp-to-border` adds the `"clamp-to-border"` address mode with a sampler `borderColor` of `"transparent-black"`, `"opaque-black"` or `"opaque-white"`; `wgpu-address-mode-clamp-to-zero` adds `borderColor: "zero"`. `wgpu-multiview` adds `multiviewMask` to render pipelines, passes and bundle encoders, one bit per array layer, and WGSL `@builtin(view_index)`; `wgpu-selective-multiview` allows masks that skip layers. A mask that names a view at or above `maxMultiviewViewCount` throws a `TypeError`.',
       },
       {
         value: "Native commands",
         status: OK,
         since: "0.12.0",
-        note: "`wgpu-clear-texture` adds `encoder.clearTexture(texture, range)`. `wgpu-timestamp-query-inside-encoders` adds `encoder.writeTimestamp(querySet, index)`, and `wgpu-timestamp-query-inside-passes` the same method on compute and render passes. `wgpu-multi-draw-indirect-count` adds `multiDrawIndirectCount()` and `multiDrawIndexedIndirectCount()` to render passes: the draw count comes from a GPU buffer, up to `maxCount`.",
+        note: "`wgpu-clear-texture` adds `encoder.clearTexture(texture, range)`. `wgpu-timestamp-query-inside-encoders` adds `encoder.writeTimestamp(querySet, index)`, and `wgpu-timestamp-query-inside-passes` the same method on compute and render passes. `wgpu-multi-draw-indirect-count` adds `multiDrawIndirectCount()` and `multiDrawIndexedIndirectCount()` to render passes: the draw count comes from a GPU buffer, up to `maxCount`, at a `countOffset` that is a multiple of 4. Each method throws a `TypeError` on a device without its feature, and a `clearTexture()` range outside the texture is a validation error.",
       },
       {
         value: "Binding arrays",
         status: OK,
         since: "0.12.0",
-        note: "`wgpu-texture-binding-array` and `wgpu-storage-resource-binding-array` let a bind group layout entry take a `count`, and a bind group entry an array of texture views or of samplers. WGSL declares `binding_array<T, N>` after `enable wgpu_binding_array;`. Indexing with a value that differs between invocations needs `wgpu-sampled-texture-and-storage-buffer-array-non-uniform-indexing` or `wgpu-storage-texture-array-non-uniform-indexing`, and an array with unbound tail elements `wgpu-partially-bound-binding-array`. The limits are `maxBindingArrayElementsPerShaderStage` and `maxBindingArraySamplerElementsPerShaderStage`.",
+        note: "`wgpu-texture-binding-array` lets a texture or sampler layout entry take a `count`, `wgpu-storage-resource-binding-array` with it a storage texture entry, and a bind group entry then takes an array of texture views or of samplers; `count` on a buffer or external texture entry is a `TypeError`. WGSL declares `binding_array<T, N>` after `enable wgpu_binding_array;`. Indexing with a value that differs between invocations needs `wgpu-sampled-texture-and-storage-buffer-array-non-uniform-indexing` or `wgpu-storage-texture-array-non-uniform-indexing`, and an array with unbound tail elements `wgpu-partially-bound-binding-array`. The limits are `maxBindingArrayElementsPerShaderStage` and `maxBindingArraySamplerElementsPerShaderStage`.",
       },
       {
         value: "Ray queries",
         status: OK,
         since: "0.12.0",
-        note: "`wgpu-ray-query` adds `device.createBlas()` and `device.createTlas()`, `tlas.setInstance()`, `encoder.buildAccelerationStructures()`, the `accelerationStructure` layout entry and the `BLAS_INPUT` buffer usage. A BLAS holds triangle or AABB geometry. WGSL traces rays with `enable wgpu_ray_query;` and `ray_query`. `wgpu-extended-acceleration-structure-vertex-formats` lets a BLAS take `float32x2`, `float16x2`, `float16x4`, `snorm16x2` and `snorm16x4` vertices, and `wgpu-acceleration-structure-binding-array` arrays of TLASes. Ray tracing pipelines are not offered.",
+        note: "`wgpu-ray-query` adds `device.createBlas()` and `device.createTlas()`, `tlas.setInstance()`, `encoder.buildAccelerationStructures()`, the `accelerationStructure` layout entry and the `BLAS_INPUT` buffer usage. A BLAS holds triangle or AABB geometry. WGSL traces rays with `enable wgpu_ray_query;` and `ray_query`. `wgpu-extended-acceleration-structure-vertex-formats` lets a BLAS take `float32x2`, `float16x2`, `float16x4`, `snorm16x2` and `snorm16x4` vertices, and `wgpu-acceleration-structure-binding-array` arrays of TLASes. `blas.destroy()` and `tlas.destroy()` let go of them, as `device.destroy()` does: the memory is freed once no recorded command or bind group holds them, and any later use is a validation error. A `maxInstances` above `maxTlasInstanceCount` is a validation error and gives an invalid TLAS. Ray tracing pipelines are not offered.",
       },
       {
         value: "Mesh shaders",
         status: OK,
         since: "0.12.0",
-        note: "`wgpu-mesh-shader` adds `device.createMeshPipeline()` and `createMeshPipelineAsync()`, which take `mesh` and an optional `task` stage in place of `vertex` and return a `GPURenderPipeline`, and the render pass methods `drawMeshTasks()`, `drawMeshTasksIndirect()`, `multiDrawMeshTasksIndirect()` and `multiDrawMeshTasksIndirectCount()`. WGSL needs `enable wgpu_mesh_shader;`. `wgpu-mesh-shader-multiview` lets a mesh pipeline take a `multiviewMask`. The `maxTask…` and `maxMesh…` limits describe the GPU.",
+        note: "`wgpu-mesh-shader` adds `device.createMeshPipeline()` and `createMeshPipelineAsync()`, which take `mesh` and an optional `task` stage in place of `vertex` and return a `GPURenderPipeline`, and the render pass methods `drawMeshTasks()`, `drawMeshTasksIndirect()`, `multiDrawMeshTasksIndirect()` and `multiDrawMeshTasksIndirectCount()`. WGSL needs `enable wgpu_mesh_shader;`. `wgpu-mesh-shader-multiview` lets a mesh pipeline take a `multiviewMask`, up to `maxMeshMultiviewViewCount` views; without it the mask is a `TypeError`. The `maxTask…` and `maxMesh…` limits describe the GPU.",
       },
     ],
     limitations: [
@@ -1246,7 +1247,7 @@ const graphics = section("Graphics and media", [
       "On DirectX 12, a draw from `multiDrawIndirectCount()` gives `@builtin(vertex_index)` and `@builtin(instance_index)` without the draw's first vertex and first instance. Read the vertices from a vertex buffer, which does honour them.",
       "On DirectX 12, a mesh pipeline fails to compile when its task payload struct has a vector member: keep the payload to scalars. `@builtin(view_index)` reads 0 in the fragment stage of a mesh pipeline; read it in the mesh stage and pass it on as a `@per_primitive` value.",
       "On DirectX 12, a shader whose invocations may write the same texel of a storage texture taken from a binding array can fail to compile with error X3694: give each invocation its own texel.",
-      "The acceleration structure API has no BLAS compaction, and wgpu's pipeline statistics queries, ray tracing pipelines, ray hit vertex return and mesh shader points are not offered.",
+      "The acceleration structure API has no BLAS compaction, and wgpu's pipeline statistics queries (which wgpu 31 does not report on DirectX 12), ray tracing pipelines, ray hit vertex return and mesh shader points are not offered.",
     ],
     related: ["offscreen-canvas", "webgl", "webgl-2", "web-workers"],
     aliases: [

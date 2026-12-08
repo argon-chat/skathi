@@ -2285,7 +2285,7 @@ declare global {
     | "nv12"
     | "p010";
   /** `plane-*` picks a plane of an `nv12` or `p010` texture. */
-  type GPUNativeTextureAspect = GPUTextureAspect | "plane-0" | "plane-1" | "plane-2";
+  type GPUNativeTextureAspect = GPUTextureAspect | "plane-0" | "plane-1";
   type GPUNativeAddressMode = GPUAddressMode | "clamp-to-border";
   /** `zero` needs `wgpu-address-mode-clamp-to-zero`, the others `wgpu-address-mode-clamp-to-border`. */
   type GPUSamplerBorderColor = "transparent-black" | "opaque-black" | "opaque-white" | "zero";
@@ -2345,6 +2345,29 @@ declare global {
     baseArrayLayer?: GPUIntegerCoordinate;
     arrayLayerCount?: GPUIntegerCoordinate;
   }
+  interface GPUNativeTexelCopyTextureInfo extends Omit<GPUTexelCopyTextureInfo, "aspect"> {
+    aspect?: GPUNativeTextureAspect;
+  }
+  interface GPUNativeColorTargetState extends Omit<GPUColorTargetState, "format"> {
+    format: GPUNativeTextureFormat;
+  }
+  interface GPUNativeFragmentState extends Omit<GPUFragmentState, "targets"> {
+    targets: Iterable<GPUNativeColorTargetState | null | undefined>;
+  }
+  interface GPUNativeDepthStencilState extends Omit<GPUDepthStencilState, "format"> {
+    format: GPUNativeTextureFormat;
+  }
+  interface GPUNativeRenderPipelineDescriptor extends Omit<GPURenderPipelineDescriptor, "fragment" | "depthStencil"> {
+    fragment?: GPUNativeFragmentState;
+    depthStencil?: GPUNativeDepthStencilState;
+  }
+  interface GPUNativeRenderBundleEncoderDescriptor extends Omit<
+    GPURenderBundleEncoderDescriptor,
+    "colorFormats" | "depthStencilFormat"
+  > {
+    colorFormats: Iterable<GPUNativeTextureFormat | null | undefined>;
+    depthStencilFormat?: GPUNativeTextureFormat;
+  }
 
   interface GPUPrimitiveState {
     polygonMode?: GPUPolygonMode;
@@ -2367,9 +2390,10 @@ declare global {
     task?: GPUProgrammableStage;
     mesh: GPUProgrammableStage;
     primitive?: GPUPrimitiveState;
-    depthStencil?: GPUDepthStencilState;
+    depthStencil?: GPUNativeDepthStencilState;
     multisample?: GPUMultisampleState;
-    fragment?: GPUFragmentState;
+    fragment?: GPUNativeFragmentState;
+    /** Needs `wgpu-mesh-shader-multiview`. */
     multiviewMask?: GPUSize32;
   }
 
@@ -2436,6 +2460,8 @@ declare global {
 
   interface GPUBlas extends GPUObjectBase {
     readonly __brand: "GPUBlas";
+    /** Any later use is a validation error; the memory goes once nothing holds it. */
+    destroy(): undefined;
   }
   var GPUBlas: { prototype: GPUBlas; new (): never };
   interface GPUTlas extends GPUObjectBase {
@@ -2443,6 +2469,8 @@ declare global {
     readonly maxInstances: number;
     /** `null` clears the slot. */
     setInstance(index: GPUSize32, instance: GPUTlasInstance | null): undefined;
+    /** Any later use is a validation error; the memory goes once nothing holds it. */
+    destroy(): undefined;
   }
   var GPUTlas: { prototype: GPUTlas; new (): never };
 
@@ -2480,6 +2508,7 @@ declare global {
     readonly maxBlasGeometryCount: number;
     readonly maxTlasInstanceCount: number;
     readonly maxAccelerationStructuresPerShaderStage: number;
+    readonly maxBuffersAndAccelerationStructuresPerShaderStage: number;
     readonly maxTaskWorkgroupTotalCount: number;
     readonly maxTaskWorkgroupsPerDimension: number;
     readonly maxMeshWorkgroupTotalCount: number;
@@ -2503,6 +2532,9 @@ declare global {
     createSampler(descriptor?: GPUNativeSamplerDescriptor): GPUSampler;
     createBindGroupLayout(descriptor: GPUNativeBindGroupLayoutDescriptor): GPUBindGroupLayout;
     createBindGroup(descriptor: GPUNativeBindGroupDescriptor): GPUBindGroup;
+    createRenderPipeline(descriptor: GPUNativeRenderPipelineDescriptor): GPURenderPipeline;
+    createRenderPipelineAsync(descriptor: GPUNativeRenderPipelineDescriptor): Promise<GPURenderPipeline>;
+    createRenderBundleEncoder(descriptor: GPUNativeRenderBundleEncoderDescriptor): GPURenderBundleEncoder;
     createMeshPipeline(descriptor: GPUMeshPipelineDescriptor): GPURenderPipeline;
     createMeshPipelineAsync(descriptor: GPUMeshPipelineDescriptor): Promise<GPURenderPipeline>;
     /** Needs `wgpu-ray-query`. */
@@ -2513,7 +2545,30 @@ declare global {
   interface GPUTexture {
     createView(descriptor?: GPUNativeTextureViewDescriptor): GPUTextureView;
   }
+  interface GPUQueue {
+    writeTexture(
+      destination: GPUNativeTexelCopyTextureInfo,
+      data: AllowSharedBufferSource,
+      dataLayout: GPUTexelCopyBufferLayout,
+      size: GPUExtent3D,
+    ): undefined;
+  }
   interface GPUCommandEncoder {
+    copyBufferToTexture(
+      source: GPUTexelCopyBufferInfo,
+      destination: GPUNativeTexelCopyTextureInfo,
+      copySize: GPUExtent3D,
+    ): undefined;
+    copyTextureToBuffer(
+      source: GPUNativeTexelCopyTextureInfo,
+      destination: GPUTexelCopyBufferInfo,
+      copySize: GPUExtent3D,
+    ): undefined;
+    copyTextureToTexture(
+      source: GPUNativeTexelCopyTextureInfo,
+      destination: GPUNativeTexelCopyTextureInfo,
+      copySize: GPUExtent3D,
+    ): undefined;
     /** Needs `wgpu-clear-texture`. */
     clearTexture(texture: GPUTexture, range?: GPUNativeImageSubresourceRange): undefined;
     /** Needs `wgpu-timestamp-query-inside-encoders`. */

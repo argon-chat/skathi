@@ -51,6 +51,15 @@ describe("sk.config.json", () => {
     expect(modeVariant(diagnostics, "release", false)).toBe("standard");
   });
 
+  test('"windows.shaderModel6" reaches the payload meta the host reads', () => {
+    const meta = (windows?: Record<string, unknown>) =>
+      JSON.parse(appMeta(loadAppConfig(app(windows ? { windows } : {})), "standard", null, 0));
+    expect(meta({ shaderModel6: true }).shaderModel6).toBe(true);
+    expect(meta({ shaderModel6: false }).shaderModel6).toBeUndefined();
+    expect(meta().shaderModel6).toBeUndefined();
+    expect(() => loadAppConfig(app({ windows: { shaderModel6: "6.0" } }))).toThrow(ConfigError);
+  });
+
   test("an old engine-part selection is an error that points at publishDevtools and the embedding crate", () => {
     for (const windows of [{ without: ["audio"] }, { features: ["audio"] }, { host: "no-devtools" }]) {
       const load = () => loadAppConfig(app({ windows }));
