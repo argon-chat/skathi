@@ -2,11 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { dlopen, FFIType, JSCallback, ptr, read } from "bun:ffi";
 import { launch } from "../src/index";
 
-if (process.platform !== "win32") {
-  describe("overlay", () => {
-    test.skip("Windows only: reads Win32 window styles, activation and screen pixels", () => {});
-  });
-} else {
+if (process.platform === "win32") {
   const user32 = dlopen("user32.dll", {
     SetProcessDpiAwarenessContext: { args: [FFIType.i64], returns: FFIType.i32 },
     SendMessageW: { args: [FFIType.u64, FFIType.u32, FFIType.u64, FFIType.i64], returns: FFIType.i64 },

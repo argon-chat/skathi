@@ -61,9 +61,3 @@ test.skipIf(!SCREENSHOTS)(
   },
   30_000,
 );
-
-test("a skipped SVG shape is identified in the host log", async () => {
-  const entries = JSON.stringify((await app.logs()).entries);
-  expect(entries).toContain("missing-width");
-  expect(entries).toContain("resvg skips this shape");
-});

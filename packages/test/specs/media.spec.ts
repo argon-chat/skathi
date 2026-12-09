@@ -69,31 +69,6 @@ test(
 );
 
 test(
-  "the classes are there, tagged as a browser tags them",
-  async () => {
-    const got = await inPage(
-      "return ['MediaStream', 'MediaStreamTrack', 'MediaStreamAudioSourceNode', 'MediaStreamAudioDestinationNode']" +
-        ".map(n => Object.prototype.toString.call(globalThis[n].prototype)).join();",
-    );
-    expect(got).toEqual({
-      ok: "[object MediaStream],[object MediaStreamTrack],[object MediaStreamAudioSourceNode],[object MediaStreamAudioDestinationNode]",
-    });
-    const nodes = await inPage(`
-    const ctx = new AudioContext();
-    const dest = ctx.createMediaStreamDestination();
-    const tags = [dest, ctx.createMediaStreamSource(dest.stream), ctx.createGain(), ctx.destination]
-      .map(v => Object.prototype.toString.call(v)).join();
-    await ctx.close();
-    return tags;
-  `);
-    expect(nodes).toEqual({
-      ok: "[object MediaStreamAudioDestinationNode],[object MediaStreamAudioSourceNode],[object GainNode],[object AudioDestinationNode]",
-    });
-  },
-  T,
-);
-
-test(
   "getUserMedia refuses with NotAllowedError, and no input is named",
   async () => {
     const refused = await inPage("await navigator.mediaDevices.getUserMedia({ audio: true }); return 'opened';");

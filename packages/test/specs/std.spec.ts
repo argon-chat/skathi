@@ -39,7 +39,7 @@ async function ended(app: SkApp): Promise<number | null> {
   return app.child.exitCode;
 }
 
-describe("skathi:* modules", () => {
+describe.concurrent("skathi:* modules", () => {
   test.if(WINDOWS && process.env.SK_TEST_LIVE_NOTIFICATIONS === "1")(
     "posts, replaces and withdraws a live Windows notification",
     async () => {

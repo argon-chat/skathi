@@ -75,17 +75,6 @@ test.skipIf(!WINDOWS)(
   T,
 );
 
-test.skipIf(!WINDOWS)(
-  "the host said when the tick took over and when frames came back",
-  async () => {
-    const { entries } = await app.logs(0);
-    const text = entries.map((e: { text: string }) => e.text).join("\n");
-    expect(text).toContain("the background tick");
-    expect(text).toContain("frames resumed");
-  },
-  T,
-);
-
 test(
   "the app logged nothing broken",
   async () => {

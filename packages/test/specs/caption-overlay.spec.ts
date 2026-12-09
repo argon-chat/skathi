@@ -2,16 +2,12 @@
 // the window: a WebGPU canvas, a 2D canvas and an <iframe>. The buttons are seen on screen and
 // answer the OS hit test.
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { dlopen, FFIType, ptr } from "bun:ffi";
 import { join } from "node:path";
 import { launch, ON_SCREEN, readPng, WORK_DIR } from "../src/index";
 
-if (process.platform !== "win32") {
-  describe("caption overlay", () => {
-    test.skip("Windows only: the host draws caption buttons on Windows; macOS has its traffic lights", () => {});
-  });
-} else {
+if (process.platform === "win32") {
   const user32 = dlopen("user32.dll", {
     SetProcessDpiAwarenessContext: { args: [FFIType.i64], returns: FFIType.i32 },
     SendMessageW: { args: [FFIType.u64, FFIType.u32, FFIType.u64, FFIType.i64], returns: FFIType.i64 },

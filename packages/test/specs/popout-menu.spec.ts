@@ -9,11 +9,7 @@ import { launch, MACOS, WINDOWS, type LaunchOptions, type SkApp } from "../src/i
 
 const options: LaunchOptions = { app: "packages/test/fixtures/popout-menu/src/main.ts", label: "popout-menu" };
 
-if (!MACOS && !WINDOWS) {
-  describe("pop-out menu", () => {
-    test.skip("Windows and macOS only: mapFromMain() is null and no owner relation exists elsewhere", () => {});
-  });
-} else {
+if (MACOS || WINDOWS) {
   let app: SkApp = await launch(MACOS ? { ...options, env: { SK_WINDOW_FOCUS: "normal" } } : options);
   afterAll(() => app.close());
 

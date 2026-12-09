@@ -145,9 +145,6 @@ jobs:
       - uses: ./.github/actions/native
         with:
           target: aarch64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: macos-aot-workloads
       - uses: actions/download-artifact@v4
         with:
           name: sk-aot-macos-arm64

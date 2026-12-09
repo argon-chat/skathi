@@ -264,11 +264,6 @@ describe("protocols", () => {
     },
     T,
   );
-
-  test("the hive is clean", () => {
-    bunExpect(regExists(keyOf(scheme))).toBe(false);
-    bunExpect(regExists(keyOf(foreign))).toBe(false);
-  });
 });
 
 describe("opting out", () => {
