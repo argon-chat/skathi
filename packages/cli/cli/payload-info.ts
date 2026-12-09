@@ -1,12 +1,14 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 import { appendedPayloadOf } from "./elf";
 import { bundlePayloadPath, PAYLOAD_FILE } from "./macos-bundle";
-import { readPayload, type Payload } from "./payload";
+import { readPayload, type Payload, type PayloadEntry } from "./payload";
 import { readPe, RT } from "./pe";
-import { isSkBank, SKBANK_FORMAT } from "./skbank";
-import { KIND, MAGIC, NAMES, readHeader } from "./skpk";
+import { crc64, isSkBank, SKBANK_FORMAT } from "./skbank";
+import { crc32, KIND, MAGIC, NAMES, readHeader } from "./skpk";
 import { PAYLOAD_NAME } from "./stamp";
+import { seconds } from "./term";
+import { panel, table, type Frame } from "./term-table";
 
 export class PayloadInfoError extends Error {}
 
@@ -175,25 +177,38 @@ const SOURCE_LABEL: Record<PayloadSource, string> = {
   resource: "executable resource",
 };
 
-export function formatInfo(info: PayloadInfo): string {
+export function formatInfo(info: PayloadInfo, frame: Frame): string {
   const m = info.meta;
+  const p = frame.paint;
+  const or = (value: string | undefined) => value ?? p.dim("-");
   const rows: [string, string][] = [
-    ["file", `${info.file} (${SOURCE_LABEL[info.source]})`],
-    ["name", m.name ?? "-"],
-    ["product", m.productName ?? "-"],
-    ["version", m.version ?? "-"],
-    ["skathi", m.skathi ?? "-"],
-    ["host", m.host ? `${m.host.version ?? "?"} ${m.host.variant ?? ""}`.trim() : "-"],
-    ["format", `${info.container} ${info.format}`],
-    ["aot", info.aot ? "yes" : "no"],
-    ["entries", `${info.entries}, ${formatSize(info.bytes)}`],
+    ["File", info.file],
+    ["Source", SOURCE_LABEL[info.source]],
+    ["Product", or(m.productName)],
+    ["Version", m.version ? p.bold(m.version) : or(undefined)],
+    ["Skathi", or(m.skathi)],
+    ["Workload", m.host ? `${m.host.version ?? "?"} ${p.dim(m.host.variant ?? "")}`.trim() : or(undefined)],
+    ["Format", `${info.container} v${info.format}`],
+    ["AOT image", info.aot ? p.green("yes") : p.dim("no")],
+    ["Entries", p.bold(String(info.entries))],
+    ["Size", p.bold(formatSize(info.bytes))],
   ];
-  const width = Math.max(...rows.map(([k]) => k.length));
-  return rows.map(([k, v]) => `${k.padEnd(width)}  ${v}`).join("\n");
+  return panel(`${m.name ?? "app"} · ${basename(info.file)}`, rows, frame);
 }
 
-/** The entry table of `sk payload view`: a total per kind, then every entry, largest first. */
-export function formatView({ info, payload }: LoadedPayload): string {
+function checksum(payload: Payload, e: PayloadEntry): { crc: string; ok: boolean } | null {
+  if ("crc64" in e && typeof e.crc64 === "bigint") {
+    return { crc: `0x${e.crc64.toString(16).toUpperCase()}`, ok: crc64(payload.bytes(e)) === e.crc64 };
+  }
+  if ("crc32" in e && typeof e.crc32 === "number") {
+    return { crc: `0x${e.crc32.toString(16).toUpperCase()}`, ok: crc32(payload.bytes(e)) === e.crc32 };
+  }
+  return null;
+}
+
+/** `sk payload view`: the summary, a total per kind, then every entry, largest first, its checksum verified. */
+export function formatView({ info, payload }: LoadedPayload, frame: Frame): { text: string; corrupt: number } {
+  const p = frame.paint;
   const totals = new Map<number, { count: number; bytes: number }>();
   for (const e of payload.entries) {
     const t = totals.get(e.kind) ?? { count: 0, bytes: 0 };
@@ -201,19 +216,69 @@ export function formatView({ info, payload }: LoadedPayload): string {
     t.bytes += e.len;
     totals.set(e.kind, t);
   }
-  const byKind = [...totals].sort((a, b) => b[1].bytes - a[1].bytes);
-  const kindWidth = Math.max(4, ...byKind.map(([k]) => kindName(k).length));
-  const lines = [formatInfo(info), "", `${"kind".padEnd(kindWidth)}  ${"count".padStart(5)}  ${"size".padStart(9)}`];
-  for (const [kind, t] of byKind) {
-    lines.push(
-      `${kindName(kind).padEnd(kindWidth)}  ${String(t.count).padStart(5)}  ${formatSize(t.bytes).padStart(9)}`,
-    );
-  }
-  lines.push("", `${"size".padStart(9)}  ${"kind".padEnd(kindWidth)}  name`);
-  for (const e of [...payload.entries].sort((a, b) => b.len - a.len || a.name.localeCompare(b.name))) {
-    lines.push(`${formatSize(e.len).padStart(9)}  ${kindName(e.kind).padEnd(kindWidth)}  ${e.name}`);
-  }
-  return lines.join("\n");
+  const all = payload.entries.reduce((sum, e) => sum + e.len, 0) || 1;
+  const bar = (share: number) => {
+    const cells = share * 10;
+    const full = Math.floor(cells);
+    const glyph = frame.unicode ? "█" : "#";
+    return p.cyan(glyph.repeat(full) + (frame.unicode && cells - full >= 0.5 ? "▌" : ""));
+  };
+  const kinds = table(
+    "By kind",
+    [
+      { title: "Kind" },
+      { title: "Entries", align: "right" },
+      { title: "Size", align: "right" },
+      { title: "Share", align: "right" },
+      { title: "" },
+    ],
+    [...totals]
+      .sort((a, b) => b[1].bytes - a[1].bytes)
+      .map(([kind, t]) => [
+        kindName(kind),
+        String(t.count),
+        formatSize(t.bytes),
+        t.bytes / all < 0.001 ? p.dim("<0.1%") : `${((t.bytes / all) * 100).toFixed(1)}%`,
+        bar(t.bytes / all),
+      ]),
+    frame,
+  );
+
+  const started = performance.now();
+  let corrupt = 0;
+  const rows = [...payload.entries]
+    .sort((a, b) => b.len - a.len || a.name.localeCompare(b.name))
+    .map((e, i) => {
+      const check = checksum(payload, e);
+      if (check && !check.ok) corrupt++;
+      return [
+        p.dim(String(i + 1)),
+        e.name,
+        p.dim(kindName(e.kind)),
+        formatSize(e.len),
+        p.dim(check?.crc ?? "-"),
+        !check ? p.dim("-") : check.ok ? p.green("OK") : p.red("CORRUPT"),
+      ];
+    });
+  const elapsed = seconds(performance.now() - started);
+  const entries = table(
+    "Entries",
+    [
+      { title: "#", align: "right" },
+      { title: "Name", shrink: true },
+      { title: "Kind" },
+      { title: "Size", align: "right" },
+      { title: "CRC" },
+      { title: "Status" },
+    ],
+    rows,
+    frame,
+  );
+  const footer = [
+    ...(corrupt ? [p.red(`  ${corrupt} corrupted ${corrupt === 1 ? "entry" : "entries"}`)] : []),
+    p.dim(`  Verified ${payload.entries.length} entries in ${elapsed}`),
+  ];
+  return { text: [formatInfo(info, frame), "", kinds, "", entries, "", ...footer].join("\n"), corrupt };
 }
 
 /** `--json` of `sk payload info`: `sk/app.json` as stored, with the container under `payload`. */
@@ -222,14 +287,14 @@ export function infoJson(info: PayloadInfo): object {
   return { ...meta, payload: container };
 }
 
-/** `--json` of `sk payload view`: the same, with every entry under `payload.list`. */
-export function viewJson({ info, payload }: LoadedPayload): object {
+/** `--json` of `sk payload view`: the same, with every entry and its verified checksum under `payload.list`. */
+export function viewJson({ info, payload }: LoadedPayload): { json: object; corrupt: number } {
   const { meta, ...container } = info;
-  return {
-    ...meta,
-    payload: {
-      ...container,
-      list: payload.entries.map((e) => ({ kind: kindName(e.kind), name: e.name, bytes: e.len })),
-    },
-  };
+  let corrupt = 0;
+  const list = payload.entries.map((e) => {
+    const check = checksum(payload, e);
+    if (check && !check.ok) corrupt++;
+    return { kind: kindName(e.kind), name: e.name, bytes: e.len, crc: check?.crc ?? null, ok: check?.ok ?? null };
+  });
+  return { json: { ...meta, payload: { ...container, list } }, corrupt };
 }

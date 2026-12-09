@@ -3,7 +3,15 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { trailer } from "../cli/elf";
-import { defaultPayloadPath, loadPayload, PayloadInfoError, payloadMismatches } from "../cli/payload-info";
+import {
+  defaultPayloadPath,
+  formatView,
+  loadPayload,
+  PayloadInfoError,
+  payloadMismatches,
+  viewJson,
+} from "../cli/payload-info";
+import { paint } from "../cli/term";
 import { writeSkBank } from "../cli/skbank";
 import { KIND, writeSkpk } from "../cli/skpk";
 import { GOLDEN_META, goldenInputs } from "./fixtures/golden-skpk";
@@ -13,6 +21,24 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const GOLDEN = resolve(import.meta.dir, "fixtures/golden.skpk");
 
 describe("sk payload", () => {
+  test("view verifies every entry's checksum in both containers", () => {
+    const frame = { paint: paint(false), unicode: true };
+    for (const [name, bytes] of [
+      ["skpk", writeSkpk(goldenInputs())],
+      ["skbank", writeSkBank(goldenInputs())],
+    ] as const) {
+      const file = join(dir, `${name}-crc.skpk`);
+      writeFileSync(file, bytes);
+      expect(formatView(loadPayload(file), frame).corrupt).toBe(0);
+      const entry = loadPayload(file).payload.entries.find((e) => e.kind === KIND.ASSET && e.len > 0)!;
+      const damaged = Uint8Array.from(bytes);
+      damaged[entry.start] = damaged[entry.start]! ^ 0xff;
+      writeFileSync(file, damaged);
+      expect(formatView(loadPayload(file), frame).corrupt).toBe(1);
+      expect(viewJson(loadPayload(file)).corrupt).toBe(1);
+    }
+  });
+
   test("reads both containers' metadata and entries", () => {
     const skpk = loadPayload(GOLDEN).info;
     expect(skpk).toMatchObject({ source: "file", container: "skpk", format: 1, entries: goldenInputs().length });

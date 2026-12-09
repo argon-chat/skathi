@@ -51,7 +51,8 @@ import {
   viewJson,
 } from "./payload-info";
 import { currentPlatform, parsePlatform, type Platform } from "./platform";
-import { colorEnabled, lineProgress, logTo, paint, progressFor } from "./term";
+import { colorEnabled, lineProgress, logTo, paint, progressFor, unicodeTerminal } from "./term";
+import type { Frame } from "./term-table";
 import { PIN } from "../effects/redslangc";
 import { cacheRoots, formatInventory, formatPrune, inventory, needed, prune } from "./workload-cache";
 
@@ -67,6 +68,12 @@ interface Run {
 const track = (run: Run) => (_: CommandUnknownOpts, sub: CommandUnknownOpts) => {
   run.at = `${run.at} ${sub.name()}`;
 };
+
+const payloadFrame = (run: Run): Frame => ({
+  paint: paint(colorEnabled(process.stdout, run.color)),
+  unicode: unicodeTerminal(),
+  width: process.stdout.isTTY ? process.stdout.columns : undefined,
+});
 
 /** `--color` / `--no-color` anywhere on the line, read before parsing so usage errors are coloured too. */
 export const colorArg = (args: string[]): boolean | undefined =>
@@ -642,7 +649,7 @@ export function cli(run: Run): Command {
     .option("--workload <exe>", "Exit 1 unless this workload's Skathi built the payload")
     .action((file: string | undefined, o: { json?: boolean; expectVersion?: string; workload?: string }) => {
       const { info } = loadPayload(file ?? defaultPayloadPath(process.cwd()));
-      console.log(o.json ? JSON.stringify(infoJson(info), null, 2) : formatInfo(info));
+      console.log(o.json ? JSON.stringify(infoJson(info), null, 2) : formatInfo(info, payloadFrame(run)));
       const problems = payloadMismatches(info, {
         ...(o.expectVersion !== undefined && { version: o.expectVersion }),
         ...(o.workload !== undefined && { skathi: hostInfo(o.workload).skathi }),
@@ -653,12 +660,20 @@ export function cli(run: Run): Command {
 
   payload
     .command("view")
-    .description("Every entry with its kind and size, largest first, and a total per kind")
+    .description("Every entry with its size and verified checksum, largest first, and a total per kind")
     .argument("[file]")
     .option("--json", "Print it as JSON")
     .action((file: string | undefined, o: { json?: boolean }) => {
       const loaded = loadPayload(file ?? defaultPayloadPath(process.cwd()));
-      console.log(o.json ? JSON.stringify(viewJson(loaded), null, 2) : formatView(loaded));
+      if (o.json) {
+        const { json, corrupt } = viewJson(loaded);
+        console.log(JSON.stringify(json, null, 2));
+        if (corrupt) run.code = 1;
+        return;
+      }
+      const { text, corrupt } = formatView(loaded, payloadFrame(run));
+      console.log(text);
+      if (corrupt) run.code = 1;
     });
 
   workload.addCommand(pruneCommand(workload, run));
