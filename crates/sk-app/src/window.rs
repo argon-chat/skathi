@@ -647,6 +647,7 @@ mod win {
     /// What the loop about to start was asked for (a press on a sizing border, `startDragging()`,
     /// `startResizeDragging()`), so it is reported at `WM_ENTERSIZEMOVE` rather than at the first step.
     static REQUESTED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    static IN_LOOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     pub(super) fn loop_requested(kind: u8) {
         REQUESTED.store(kind, std::sync::atomic::Ordering::Relaxed);
@@ -667,14 +668,17 @@ mod win {
             }
             WM_NCLBUTTONUP | WM_LBUTTONUP => REQUESTED.store(0, Ordering::Relaxed),
             WM_ENTERSIZEMOVE => {
+                IN_LOOP.store(true, Ordering::Relaxed);
                 let kind = REQUESTED.swap(0, Ordering::Relaxed);
                 if kind != 0 {
                     super::loop_started(kind);
                 }
             }
-            WM_SIZING => super::loop_started(super::LOOP_RESIZE),
-            WM_MOVING => super::loop_started(super::LOOP_MOVE),
+            // gpui's finger drag sends `WM_SIZING` with no loop around it, so it would never end.
+            WM_SIZING if IN_LOOP.load(Ordering::Relaxed) => super::loop_started(super::LOOP_RESIZE),
+            WM_MOVING if IN_LOOP.load(Ordering::Relaxed) => super::loop_started(super::LOOP_MOVE),
             WM_EXITSIZEMOVE => {
+                IN_LOOP.store(false, Ordering::Relaxed);
                 REQUESTED.store(0, Ordering::Relaxed);
                 let open = super::LOOP_OPEN.load(Ordering::Acquire);
                 super::loop_ended(if open != 0 { open } else { super::LOOP_MOVE });
@@ -2030,6 +2034,18 @@ pub fn pump(window: &mut Window, cx: &mut gpui::App) {
     }
 
     publish_viewport(&s);
+    // Ahead of the global `resize` below, which dispatches synchronously.
+    let starts = LOOP_STARTS.swap(0, std::sync::atomic::Ordering::AcqRel);
+    let start_kinds: Vec<&str> = [(LOOP_MOVE, "movestart"), (LOOP_RESIZE, "resizestart")]
+        .into_iter()
+        .filter(|(kind, _)| starts & kind != 0)
+        .map(|(_, name)| name)
+        .collect();
+    if !start_kinds.is_empty() {
+        IN_DISPATCH.with(|f| f.set(true));
+        app::dispatch(&start_kinds);
+        IN_DISPATCH.with(|f| f.set(false));
+    }
     // The first pump fires `resize` too.
     let viewport_moved = prev.as_ref().is_none_or(|p| {
         p.inner_width != s.inner_width || p.inner_height != s.inner_height || p.scale != s.scale
@@ -2049,13 +2065,6 @@ pub fn pump(window: &mut Window, cx: &mut gpui::App) {
     publish_visibility(&s);
 
     let mut kinds: Vec<&str> = Vec::new();
-    let starts = LOOP_STARTS.swap(0, std::sync::atomic::Ordering::AcqRel);
-    if starts & LOOP_MOVE != 0 {
-        kinds.push("movestart");
-    }
-    if starts & LOOP_RESIZE != 0 {
-        kinds.push("resizestart");
-    }
     match &prev {
         None => kinds.push("boot"),
         Some(p) => {
@@ -2453,7 +2462,9 @@ fn apply(op: Op, window: &mut Window, cx: &mut gpui::App) {
                 )
             });
             window.start_window_resize(edge);
-            system_loop_started(true);
+            if window.is_resizable() {
+                system_loop_started(true);
+            }
         }
         Op::Hide => {
             if !win::hide() {
