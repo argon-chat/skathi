@@ -793,7 +793,7 @@ fn normalized_instance_dir(path: &Path) -> Vec<u8> {
                 normalized.push(normalized_macos_profile_name(
                     name,
                     profile_volume_case_sensitive(&parent) != Some(false),
-                    profile_volume_is_apfs(&parent),
+                    profile_volume_normalization(&parent),
                 ));
             } else {
                 normalized.push(name);
@@ -809,7 +809,19 @@ fn normalized_instance_dir(path: &Path) -> Vec<u8> {
 }
 
 #[cfg(target_os = "macos")]
-fn normalized_macos_profile_name(name: &str, case_sensitive: bool, compose: bool) -> String {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProfileNormalization {
+    None,
+    Apfs,
+    Hfs,
+}
+
+#[cfg(target_os = "macos")]
+fn normalized_macos_profile_name(
+    name: &str,
+    case_sensitive: bool,
+    normalization: ProfileNormalization,
+) -> String {
     use objc2_foundation::{ns_string, NSLocale, NSString, NSStringCompareOptions};
 
     let mut name = NSString::from_str(name);
@@ -820,14 +832,36 @@ fn normalized_macos_profile_name(name: &str, case_sensitive: bool, compose: bool
             Some(&locale),
         );
     }
-    if compose {
-        name = name.precomposedStringWithCanonicalMapping();
+    match normalization {
+        ProfileNormalization::None => name.to_string(),
+        ProfileNormalization::Apfs => name.precomposedStringWithCanonicalMapping().to_string(),
+        ProfileNormalization::Hfs => hfs_profile_name(&name.to_string()),
     }
-    name.to_string()
 }
 
 #[cfg(target_os = "macos")]
-fn profile_volume_is_apfs(path: &Path) -> bool {
+fn hfs_profile_name(name: &str) -> String {
+    let string = objc2_core_foundation::CFString::from_str(name);
+    let capacity = string.maximum_size_of_file_system_representation();
+    let Ok(capacity) = usize::try_from(capacity) else {
+        return name.to_owned();
+    };
+    let mut buffer = vec![0u8; capacity];
+    // SAFETY: the writable buffer has the size requested by Core Foundation, including the NUL.
+    if !unsafe { string.file_system_representation(buffer.as_mut_ptr().cast(), capacity as isize) }
+    {
+        return name.to_owned();
+    }
+    let length = buffer
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(buffer.len());
+    buffer.truncate(length);
+    String::from_utf8(buffer).unwrap_or_else(|_| name.to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn profile_volume_normalization(path: &Path) -> ProfileNormalization {
     path.ancestors()
         .find_map(|ancestor| {
             let path = std::ffi::CString::new(ancestor.as_os_str().as_encoded_bytes()).ok()?;
@@ -839,15 +873,19 @@ fn profile_volume_is_apfs(path: &Path) -> bool {
                 }
                 info.assume_init()
             };
-            Some(
-                info.f_fstypename
-                    .iter()
-                    .take_while(|&&byte| byte != 0)
-                    .map(|&byte| byte as u8)
-                    .eq(b"apfs".iter().copied()),
-            )
+            let kind: Vec<u8> = info
+                .f_fstypename
+                .iter()
+                .take_while(|&&byte| byte != 0)
+                .map(|&byte| byte as u8)
+                .collect();
+            Some(match kind.as_slice() {
+                b"apfs" => ProfileNormalization::Apfs,
+                b"hfs" => ProfileNormalization::Hfs,
+                _ => ProfileNormalization::None,
+            })
         })
-        .unwrap_or(false)
+        .unwrap_or(ProfileNormalization::None)
 }
 
 #[cfg(target_os = "macos")]
@@ -1386,27 +1424,58 @@ mod tests {
     #[test]
     fn profile_unicode_equivalence_is_independent_of_case_equivalence() {
         for case_sensitive in [false, true] {
-            let composed = normalized_macos_profile_name("Café", case_sensitive, true);
-            assert_eq!(
-                composed,
-                normalized_macos_profile_name("Cafe\u{301}", case_sensitive, true)
-            );
-            assert_eq!(
-                composed == normalized_macos_profile_name("café", case_sensitive, true),
-                !case_sensitive
-            );
+            for normalization in [ProfileNormalization::Apfs, ProfileNormalization::Hfs] {
+                let composed = normalized_macos_profile_name("Café", case_sensitive, normalization);
+                assert_eq!(
+                    composed,
+                    normalized_macos_profile_name("Cafe\u{301}", case_sensitive, normalization)
+                );
+                assert_eq!(
+                    composed
+                        == normalized_macos_profile_name("café", case_sensitive, normalization),
+                    !case_sensitive
+                );
+            }
             assert_ne!(
-                normalized_macos_profile_name("Café", case_sensitive, false),
-                normalized_macos_profile_name("Cafe\u{301}", case_sensitive, false)
+                normalized_macos_profile_name("Café", case_sensitive, ProfileNormalization::None),
+                normalized_macos_profile_name(
+                    "Cafe\u{301}",
+                    case_sensitive,
+                    ProfileNormalization::None
+                )
             );
         }
     }
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn apfs_profile_unicode_aliases_keep_their_key_after_creation() {
+    fn hfs_profile_names_preserve_decomposition_exclusions() {
+        for (excluded, equivalent) in [
+            ("\u{212b}", "\u{00c5}"),
+            ("\u{f900}", "\u{8c48}"),
+            ("\u{2f800}", "\u{4e3d}"),
+            ("\u{1b06}", "\u{1b05}\u{1b35}"),
+        ] {
+            assert_eq!(
+                normalized_macos_profile_name(excluded, true, ProfileNormalization::Hfs),
+                excluded
+            );
+            assert_ne!(
+                normalized_macos_profile_name(excluded, true, ProfileNormalization::Hfs),
+                normalized_macos_profile_name(equivalent, true, ProfileNormalization::Hfs)
+            );
+            assert_eq!(
+                normalized_macos_profile_name(excluded, true, ProfileNormalization::Apfs),
+                normalized_macos_profile_name(equivalent, true, ProfileNormalization::Apfs)
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_profile_unicode_aliases_keep_their_key_after_creation() {
         let temporary = std::env::temp_dir();
-        if !profile_volume_is_apfs(&temporary) {
+        if profile_volume_normalization(&temporary) == ProfileNormalization::None {
             return;
         }
         let root = temporary.join(format!("sk-profile-unicode-{}", std::process::id()));
