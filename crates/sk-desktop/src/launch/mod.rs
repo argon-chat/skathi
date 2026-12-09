@@ -781,27 +781,20 @@ fn normalized_instance_dir(path: &Path) -> Vec<u8> {
     }
     #[cfg(target_os = "macos")]
     {
-        use objc2_foundation::{ns_string, NSLocale, NSString, NSStringCompareOptions};
-
-        let locale = NSLocale::localeWithLocaleIdentifier(ns_string!("en_US_POSIX"));
         let mut parent = PathBuf::new();
         let mut normalized = PathBuf::new();
         // A mount point's name follows its parent volume, not the mounted volume.
         for component in path.components() {
             let name = component.as_os_str();
-            if let Some(name) = name.to_str().filter(|_| {
-                matches!(component, std::path::Component::Normal(_))
-                    && profile_volume_case_sensitive(&parent) == Some(false)
-            }) {
-                normalized.push(
-                    NSString::from_str(name)
-                        .stringByFoldingWithOptions_locale(
-                            NSStringCompareOptions::CaseInsensitiveSearch,
-                            Some(&locale),
-                        )
-                        .precomposedStringWithCanonicalMapping()
-                        .to_string(),
-                );
+            if let Some(name) = name
+                .to_str()
+                .filter(|_| matches!(component, std::path::Component::Normal(_)))
+            {
+                normalized.push(normalized_macos_profile_name(
+                    name,
+                    profile_volume_case_sensitive(&parent) != Some(false),
+                    profile_volume_is_apfs(&parent),
+                ));
             } else {
                 normalized.push(name);
             }
@@ -813,6 +806,48 @@ fn normalized_instance_dir(path: &Path) -> Vec<u8> {
     {
         path.as_os_str().as_encoded_bytes().to_vec()
     }
+}
+
+#[cfg(target_os = "macos")]
+fn normalized_macos_profile_name(name: &str, case_sensitive: bool, compose: bool) -> String {
+    use objc2_foundation::{ns_string, NSLocale, NSString, NSStringCompareOptions};
+
+    let mut name = NSString::from_str(name);
+    if !case_sensitive {
+        let locale = NSLocale::localeWithLocaleIdentifier(ns_string!("en_US_POSIX"));
+        name = name.stringByFoldingWithOptions_locale(
+            NSStringCompareOptions::CaseInsensitiveSearch,
+            Some(&locale),
+        );
+    }
+    if compose {
+        name = name.precomposedStringWithCanonicalMapping();
+    }
+    name.to_string()
+}
+
+#[cfg(target_os = "macos")]
+fn profile_volume_is_apfs(path: &Path) -> bool {
+    path.ancestors()
+        .find_map(|ancestor| {
+            let path = std::ffi::CString::new(ancestor.as_os_str().as_encoded_bytes()).ok()?;
+            let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+            // SAFETY: path is NUL-terminated and statfs initializes info on success.
+            let info = unsafe {
+                if libc::statfs(path.as_ptr(), info.as_mut_ptr()) != 0 {
+                    return None;
+                }
+                info.assume_init()
+            };
+            Some(
+                info.f_fstypename
+                    .iter()
+                    .take_while(|&&byte| byte != 0)
+                    .map(|&byte| byte as u8)
+                    .eq(b"apfs".iter().copied()),
+            )
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(target_os = "macos")]
@@ -1344,6 +1379,47 @@ mod tests {
         std::fs::remove_dir(&missing).unwrap();
         std::fs::remove_file(&link).unwrap();
         std::fs::remove_dir(&real).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn profile_unicode_equivalence_is_independent_of_case_equivalence() {
+        for case_sensitive in [false, true] {
+            let composed = normalized_macos_profile_name("Café", case_sensitive, true);
+            assert_eq!(
+                composed,
+                normalized_macos_profile_name("Cafe\u{301}", case_sensitive, true)
+            );
+            assert_eq!(
+                composed == normalized_macos_profile_name("café", case_sensitive, true),
+                !case_sensitive
+            );
+            assert_ne!(
+                normalized_macos_profile_name("Café", case_sensitive, false),
+                normalized_macos_profile_name("Cafe\u{301}", case_sensitive, false)
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apfs_profile_unicode_aliases_keep_their_key_after_creation() {
+        let temporary = std::env::temp_dir();
+        if !profile_volume_is_apfs(&temporary) {
+            return;
+        }
+        let root = temporary.join(format!("sk-profile-unicode-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let composed = root.join("Café");
+        let decomposed = root.join("Cafe\u{301}");
+        let key = instance_storage("Notes", Some(&composed));
+        assert_eq!(key, instance_storage("Notes", Some(&decomposed)));
+        std::fs::create_dir(&decomposed).unwrap();
+        assert!(composed.exists());
+        assert_eq!(key, instance_storage("Notes", Some(&composed)));
+        assert_eq!(key, instance_storage("Notes", Some(&decomposed)));
+        std::fs::remove_dir(&decomposed).unwrap();
         std::fs::remove_dir(&root).unwrap();
     }
 
