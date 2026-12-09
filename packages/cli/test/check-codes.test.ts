@@ -89,7 +89,7 @@ describe("the code registry", () => {
     }
     const gpu = mkdtempSync(join(FIXTURES, "check-gpu-"));
     try {
-      writeFileSync(join(gpu, "bad.slang"), 'import sk.gpu;\n[shader("compute")]\nvoid f() {}\n');
+      writeFileSync(join(gpu, "bad.slang"), '\n[SkShader("compute")]\nvoid f() {}\n');
       add(await shaderFindings(gpu));
     } finally {
       rmSync(gpu, { recursive: true, force: true });

@@ -53,6 +53,24 @@ export function declarations(source: string): Declaration[] {
         continue;
       }
       const signature = head.replace(/^public /, "");
+      // A name a module gives a built-in attribute: `attribute_syntax [Name(x : int, y : int = 1)] : Class`.
+      const syntax = /\battribute_syntax\s*\[\s*(\w+)\s*(?:\(([^)]*)\))?\s*\]/.exec(signature);
+      if (syntax) {
+        if (token === "{") block();
+        const params = (syntax[2] ?? "")
+          .split(",")
+          .map((p) => p.trim())
+          .filter(Boolean)
+          .map((p) => p.replace(/^(\w+)\s*:\s*(\w+)/, "$2 $1"));
+        results.push({
+          name: `[${syntax[1]}]`,
+          kind: "attribute",
+          signature: params.length ? `[${syntax[1]}(${params.join(", ")})]` : `[${syntax[1]}]`,
+          summary,
+          members: [],
+        });
+        continue;
+      }
       const container = /^(struct|interface|enum|namespace|cbuffer)\s+(\w+)/.exec(signature);
       if (container && token === "{") {
         const kind = container[1]!;
@@ -110,6 +128,7 @@ export function declarations(source: string): Declaration[] {
 export function signatureOf(decl: Declaration, showDoc: (node: Declaration) => boolean): string {
   const comment = showDoc(decl) && decl.summary ? `/// ${decl.summary}\n` : "";
   if (decl.kind === "attribute") {
+    if (decl.signature.startsWith("[")) return comment + decl.signature;
     const fields = decl.members.map((m) => m.signature.replace(/;$/, "")).join(", ");
     return fields ? `[${decl.name.slice(1, -1)}(${fields})]` : decl.name;
   }

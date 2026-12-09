@@ -13,6 +13,65 @@ import { currentPlatform, type Platform } from "../cli/platform";
 
 export class ShaderCompilerError extends Error {}
 
+/** One message as redslangc reports it. */
+export interface CompilerMessage {
+  severity: "error" | "warning" | "note";
+  file: string | null;
+  line: number | null;
+  column: number | null;
+  code?: number | null;
+  message: string;
+}
+
+/** A user attribute in Slang's reflection. */
+export interface Attribute {
+  name: string;
+  arguments: unknown[];
+}
+
+export const attr = (attrs: Attribute[] | undefined, name: string): Attribute | undefined =>
+  attrs?.find((a) => a.name === name);
+
+/** What every redslangc run prints, the fields a caller reads besides these left in `json`. */
+export interface CompilerOutput {
+  ok: boolean;
+  messages: CompilerMessage[];
+  diagnostics: string;
+  json: Record<string, unknown>;
+}
+
+/** Runs `compiler` with `args`, `stdin` on its standard input; exit 1 is a shader that does not compile. */
+export async function runCompiler(compiler: string, args: string[], stdin: string): Promise<CompilerOutput> {
+  const child = Bun.spawn([compiler, ...args], {
+    stdin: new TextEncoder().encode(stdin),
+    // REDSLANG_DXC as this process has it now: Bun passes the environment it started with otherwise.
+    env: process.env,
+    stdout: "pipe",
+    stderr: "pipe",
+    windowsHide: true,
+  });
+  const [stdout, stderr, status] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  if (status !== 0 && status !== 1) {
+    throw new ShaderCompilerError(`${compiler} failed (exit ${status}): ${stderr.trim() || stdout.trim()}`);
+  }
+  let json: Record<string, unknown>;
+  try {
+    json = JSON.parse(stdout) as Record<string, unknown>;
+  } catch {
+    throw new ShaderCompilerError(`${compiler} printed no JSON (exit ${status}): ${stderr.trim()}`);
+  }
+  return {
+    ok: json.ok === true,
+    messages: Array.isArray(json.messages) ? (json.messages as CompilerMessage[]) : [],
+    diagnostics: typeof json.diagnostics === "string" ? json.diagnostics : "",
+    json,
+  };
+}
+
 interface PinnedAsset {
   file: string;
   sha256: string;

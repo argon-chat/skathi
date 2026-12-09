@@ -76,15 +76,15 @@ __exported import sk.attributes;
 
 /// An entry point: `[SkShader("vertex")]`, `[SkShader("fragment")]` or
 /// `[SkShader("compute")]` on a function. Its name is the `entryPoint` in JS.
-[__AttributeUsage(_AttributeTargets.Function)]
-public struct SkShaderAttribute
-{
-    public string stage;
-};
+/// Slang's own `[shader]` does the same.
+public __attributeTarget(FuncDecl) attribute_syntax [SkShader(stage : string)] : EntryPointAttribute;
 
-/// The workgroup size of a compute entry point or an `IComputeKernel`;
-/// `y` and `z` default to 1.
-[__AttributeUsage(_AttributeTargets.Function)]
+/// The workgroup size of a compute entry point, as Slang's `[numthreads]`;
+/// `y` and `z` default to 1, and without it the workgroup is one invocation.
+public __attributeTarget(FuncDecl) attribute_syntax [SkWorkgroup(x : int, y : int = 1, z : int = 1)] : NumThreadsAttribute;
+
+/// The workgroup size of an `IComputeKernel`, on the struct; `y` and `z` default to 1.
+[__AttributeUsage(_AttributeTargets.Struct)]
 public struct SkWorkgroupAttribute
 {
     public int x;
@@ -134,11 +134,7 @@ public struct SkDynamicAttribute
 
 /// The texel format of a storage texture, as WebGPU names it:
 /// `[SkFormat("rgba8unorm")] WTexture2D<float4> image;`.
-[__AttributeUsage(_AttributeTargets.Var)]
-public struct SkFormatAttribute
-{
-    public string format;
-};
+public __attributeTarget(VarDeclBase) attribute_syntax [SkFormat(format : string)] : WGSLFormatAttribute;
 
 /// A float texture bound as `unfilterable-float`, for formats such as r32float;
 /// the samplers that sample it are then `[SkNonFiltering]`.

@@ -95,8 +95,8 @@ describe("classifying an app's .slang", () => {
   test("the rules every file keeps, each at the line that breaks it", () => {
     const at = (source: string) => classify("a.slang", source).problems.map((p) => p.line);
     expect(at('[SkEffect("x")] struct X {}\n[SkShader("vertex")] float4 f() { return 0; }')).toEqual([2]);
-    expect(at('import sk.gpu;\n[shader("compute")]\nvoid f() {}')).toEqual([2]);
-    expect(at("import sk.gpu;\n\n[numthreads(8, 1, 1)]\nvoid f() {}")).toEqual([3]);
+    expect(at('import sk.gpu;\n[shader("compute")]\n[numthreads(8, 1, 1)]\nvoid f() {}')).toEqual([]);
+    expect(at('struct F {\n[SkFormat("r32float")] WTexture2D<float> t;\n};')).toEqual([2]);
     expect(at('import sk.gpu;\nimport sk;\nimport sk.sample;\n[SkShader("compute")] void f() {}')).toEqual([2, 3]);
     expect(at('import sk;\n[SkEffect("x")] struct X {}')).toEqual([]);
     expect(at("import sk.noise;\nstruct F {\n[SkUnfilterable] Texture2D<float> d;\n};")).toEqual([3]);
@@ -434,12 +434,17 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
         "import sk.gpu;\nstruct S { RWStructuredBuffer<float> out; };\nParameterBlock<S> s;\n" +
           '[SkShader("compute")] [SkWorkgroup(1)] void a() { s.out[0] = 1; }\n#if 0\n' +
           '[SkShader("compute")] [SkWorkgroup(1)] void b() { s.out[0] = 2; }\n#else\n' +
-          '[SkShader("compute")] [SkWorkgroup(2)] void b() { s.out[0] = 3; }\n#endif\n',
+          '[SkShader("compute")] [SkWorkgroup(2)] void b() { s.out[0] = 3; }\n#endif\n' +
+          '[shader("compute")] [numthreads(4, 2)] void c() { s.out[0] = 4; }\n' +
+          '[SkShader("compute")] void d() { s.out[0] = 5; }\n',
       ),
     );
+    // Slang's own attributes are sk's; a compute function without a workgroup size runs one invocation a workgroup.
     expect(c.reflection.entryPoints.map((e) => [e.name, e.workgroupSize])).toEqual([
       ["a", [1, 1, 1]],
       ["b", [2, 1, 1]],
+      ["c", [4, 2, 1]],
+      ["d", [1, 1, 1]],
     ]);
   });
 
@@ -668,7 +673,7 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
     expect(await refusal(shader("float4 tint;\n[SkDynamic] float scale;"))).toEqual([[3, 19]]);
   });
 
-  test("a diagnostic after an inserted attribute points at the column as written", async () => {
+  test("a diagnostic beside sk's attributes points at the column as written", async () => {
     const line = '[SkShader("compute")] [SkWorkgroup(8)] void simulate() { nothing(); }';
     expect(await refusal(`import sk.gpu;\n${line}\n`)).toEqual([[2, line.indexOf("nothing") + 1]]);
   });
@@ -689,9 +694,6 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
       "import sk.gpu;\nstruct A { uint on; };\nstruct S { float a;\n bool on; };\nParameterBlock<A> a;\nParameterBlock<S> s;\n" +
       '[SkShader("fragment")] float4 f() : SV_Target { return s.on ? s.a + a.on : 0; }\n';
     expect((await refusal(flags))[0]?.[0]).toBe(4);
-    expect(
-      (await refusal(`import sk.gpu;\n[SkShader("compute")]\nvoid f(uint3 id : SV_DispatchThreadID) {}\n`))[0]?.[0],
-    ).toBe(2);
     const rowMajor =
       "import sk.gpu;\nstruct F {\n  row_major float4x4 m; };\nParameterBlock<F> f;\n" +
       '[SkShader("vertex")] float4 v(float4 p : POSITION) : SV_Position { return mul(f.m, p); }\n';
@@ -781,7 +783,7 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
     expect(await lines("struct K : IComputeKernel\n{\n  uint w;\n  void run(uint3 id) {}\n};\n")).toEqual([2]);
     expect(
       await lines("[SkWorkgroup(8)]\nstruct P : IFullscreenPass\n{\n  float4 shade(PassInput i) { return 0; }\n};\n"),
-    ).toEqual([2]);
+    ).toEqual([3]);
     expect(
       await lines("struct P : IFullscreenPass\n{\n  float4 tint;\n  float3 shade(PassInput i) { return 0; }\n};\n"),
     ).toEqual([5]);
@@ -790,12 +792,12 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
     ).toEqual([6]);
     expect(
       await lines("[SkWorkgroup(0)]\nstruct K : IComputeKernel\n{\n  uint w;\n  void run(uint3 id) {}\n};\n"),
-    ).toEqual([2]);
+    ).toEqual([3]);
     expect(
       await lines(
         "float pVertex() { return 1; }\nstruct P : IFullscreenPass\n{\n  float4 shade(PassInput i) { return pVertex(); }\n};\n",
       ),
-    ).toEqual([3]);
+    ).toEqual([2]);
     expect(
       await lines(
         "struct F { float4 x; };\nParameterBlock<F> p;\nstruct P : IFullscreenPass\n{\n  float4 tint;\n  float4 shade(PassInput i) { return tint * p.x; }\n};\n",
@@ -804,12 +806,12 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
     // Past WebGPU's default workgroup limits, on a kernel struct and on a compute function.
     expect(
       await lines("[SkWorkgroup(64, 64)]\nstruct K : IComputeKernel\n{\n  uint w;\n  void run(uint3 id) {}\n};\n"),
-    ).toEqual([2]);
+    ).toEqual([3]);
     expect(
       await lines(
         'struct F { uint w; };\nParameterBlock<F> f;\n[SkShader("compute")] [SkWorkgroup(1, 1, 65)]\nvoid g(uint3 id : SV_DispatchThreadID) {}\n',
       ),
-    ).toEqual([4]);
+    ).toEqual([5]);
     // A name the build declares for the pass, and the file's own errors at their lines, the block above it all.
     expect(
       await lines(
@@ -921,7 +923,7 @@ describe("a lenient import (the module graph of sk check)", () => {
     for (const path of ["shared/b.slang", "app/node_modules/x/c.slang"]) {
       await expect(slangImport(options, shader(path))).rejects.toBeInstanceOf(ShaderCompilerError);
     }
-    const ruled = write(join(dir, "shared", "d.slang"), 'import sk.gpu;\n[shader("compute")]\nvoid f() {}\n');
+    const ruled = write(join(dir, "shared", "d.slang"), '\n[SkShader("compute")]\nvoid f() {}\n');
     await expect(slangImport(options, ruled)).rejects.toThrow();
   });
 });
@@ -936,7 +938,7 @@ describe.skipIf(!compiler)("sk check", () => {
     expect(readFileSync(join(app, "src", "shaders", "pass.slang.d.ts"), "utf8")).toContain(
       'readonly entryPoint: "lifeKernel"',
     );
-    writeFileSync(join(app, "src", "shaders", "bad.slang"), 'import sk.gpu;\n[shader("compute")]\nvoid f() {}\n');
+    writeFileSync(join(app, "src", "shaders", "bad.slang"), '\n[SkShader("compute")]\nvoid f() {}\n');
     const findings = await shaderFindings(app);
     expect(findings.map((f) => [f.code, f.file, f.range.start.line])).toEqual([
       ["SK0007", join(app, "src", "shaders", "bad.slang"), 1],
@@ -965,7 +967,7 @@ test("without a shader compiler, sk check says so once and the app's import of a
 test("without a shader compiler, sk check still reports the rules every .slang keeps", async () => {
   const app = join(scratch, "rules");
   write(join(app, "src", "good.slang"), readFileSync(join(FIXTURES, "layout.slang"), "utf8"));
-  write(join(app, "src", "bad.slang"), 'import sk.gpu;\n[shader("compute")]\nvoid f() {}\n');
+  write(join(app, "src", "bad.slang"), '\n[SkShader("compute")]\nvoid f() {}\n');
   const findings = await shaderFindings(app, undefined, join(app, "no-redslangc"));
   expect(findings.map((f) => [f.code, f.file])).toEqual([
     ["SK0006", app],

@@ -1,0 +1,140 @@
+// Device features and naga capabilities: what a set's WGSL needs of a device, by wgpu's mappings.
+
+/** The names `requiredFeatures` takes in Skathi: WebGPU's and wgpu's native ones, as redjs's `WEB_FEATURES`. */
+export const GPU_FEATURES: ReadonlySet<string> = new Set([
+  "core-features-and-limits",
+  "depth-clip-control",
+  "depth32float-stencil8",
+  "texture-compression-bc",
+  "texture-compression-bc-sliced-3d",
+  "texture-compression-etc2",
+  "texture-compression-astc",
+  "texture-compression-astc-sliced-3d",
+  "timestamp-query",
+  "indirect-first-instance",
+  "shader-f16",
+  "rg11b10ufloat-renderable",
+  "bgra8unorm-storage",
+  "float32-filterable",
+  "float32-blendable",
+  "clip-distances",
+  "dual-source-blending",
+  "subgroups",
+  "primitive-index",
+  "texture-component-swizzle",
+  "immediates",
+  "wgpu-texture-format-16-bit-norm",
+  "wgpu-texture-format-nv12",
+  "wgpu-texture-format-p010",
+  "wgpu-texture-adapter-specific-format-features",
+  "wgpu-texture-atomic",
+  "wgpu-texture-int64-atomic",
+  "wgpu-shader-i16",
+  "wgpu-shader-int64",
+  "wgpu-shader-int64-atomic-min-max",
+  "wgpu-shader-int64-atomic-all-ops",
+  "wgpu-shader-barycentrics",
+  "wgpu-shader-per-vertex",
+  "wgpu-shader-early-depth-test",
+  "wgpu-memory-decoration-coherent",
+  "wgpu-unrestricted-bytes-per-row",
+  "wgpu-vertex-writable-storage",
+  "wgpu-mappable-primary-buffers",
+  "wgpu-polygon-mode-line",
+  "wgpu-conservative-rasterization",
+  "wgpu-address-mode-clamp-to-border",
+  "wgpu-address-mode-clamp-to-zero",
+  "wgpu-clear-texture",
+  "wgpu-timestamp-query-inside-encoders",
+  "wgpu-timestamp-query-inside-passes",
+  "wgpu-multi-draw-indirect-count",
+  "wgpu-multiview",
+  "wgpu-selective-multiview",
+  "wgpu-texture-binding-array",
+  "wgpu-storage-resource-binding-array",
+  "wgpu-sampled-texture-and-storage-buffer-array-non-uniform-indexing",
+  "wgpu-storage-texture-array-non-uniform-indexing",
+  "wgpu-partially-bound-binding-array",
+  "wgpu-ray-query",
+  "wgpu-extended-acceleration-structure-vertex-formats",
+  "wgpu-acceleration-structure-binding-array",
+  "wgpu-mesh-shader",
+  "wgpu-mesh-shader-multiview",
+]);
+
+/** The naga capability each WGSL `enable` extension needs before naga parses it, as naga's frontend asks. */
+export const EXTENSION_CAPABILITY: Record<string, string> = {
+  f16: "SHADER_FLOAT16",
+  dual_source_blending: "DUAL_SOURCE_BLENDING",
+  clip_distances: "CLIP_DISTANCES",
+  primitive_index: "PRIMITIVE_INDEX",
+  draw_index: "DRAW_INDEX",
+  wgpu_mesh_shader: "MESH_SHADER",
+  wgpu_ray_query: "RAY_QUERY",
+  wgpu_ray_query_vertex_return: "RAY_HIT_VERTEX_POSITION",
+  wgpu_per_vertex: "PER_VERTEX",
+  wgpu_int16: "SHADER_INT16",
+  wgpu_f64: "FLOAT64",
+};
+
+/** The device features that grant a naga capability, by wgpu's mapping of features to capabilities. */
+export const CAPABILITY_FEATURES: Record<string, string[]> = {
+  IMMEDIATES: ["immediates"],
+  SHADER_FLOAT16: ["shader-f16"],
+  DUAL_SOURCE_BLENDING: ["dual-source-blending"],
+  CLIP_DISTANCES: ["clip-distances"],
+  PRIMITIVE_INDEX: ["primitive-index"],
+  SUBGROUP: ["subgroups"],
+  RAY_QUERY: ["wgpu-ray-query"],
+  MESH_SHADER: ["wgpu-mesh-shader"],
+  PER_VERTEX: ["wgpu-shader-per-vertex"],
+  SHADER_INT16: ["wgpu-shader-i16"],
+  SHADER_INT64: ["wgpu-shader-int64"],
+  SHADER_INT64_ATOMIC_MIN_MAX: ["wgpu-shader-int64-atomic-min-max"],
+  SHADER_INT64_ATOMIC_ALL_OPS: ["wgpu-shader-int64-atomic-all-ops"],
+  TEXTURE_ATOMIC: ["wgpu-texture-atomic"],
+  TEXTURE_INT64_ATOMIC: ["wgpu-texture-int64-atomic"],
+  SHADER_BARYCENTRICS: ["wgpu-shader-barycentrics"],
+  MULTIVIEW: ["wgpu-multiview"],
+  EARLY_DEPTH_TEST: ["wgpu-shader-early-depth-test"],
+  MEMORY_DECORATION_COHERENT: ["wgpu-memory-decoration-coherent"],
+  STORAGE_TEXTURE_16BIT_NORM_FORMATS: ["wgpu-texture-format-16-bit-norm"],
+  TEXTURE_AND_SAMPLER_BINDING_ARRAY: ["wgpu-texture-binding-array"],
+  STORAGE_TEXTURE_BINDING_ARRAY: ["wgpu-texture-binding-array", "wgpu-storage-resource-binding-array"],
+  TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING: [
+    "wgpu-sampled-texture-and-storage-buffer-array-non-uniform-indexing",
+  ],
+  STORAGE_TEXTURE_BINDING_ARRAY_NON_UNIFORM_INDEXING: ["wgpu-storage-texture-array-non-uniform-indexing"],
+  ACCELERATION_STRUCTURE_BINDING_ARRAY: ["wgpu-acceleration-structure-binding-array"],
+};
+
+/** naga capabilities wgpu grants from the adapter's downlevel flags, which every WebGPU adapter has. */
+export const DOWNLEVEL_CAPABILITIES: ReadonlySet<string> = new Set([
+  "CUBE_ARRAY_TEXTURES",
+  "MULTISAMPLED_SHADING",
+  "LINEAR_INTERPOLATION",
+]);
+
+/** The shader models a set gets DXIL blobs for, `5.1` as FXC's DXBC; a D3D12 device runs the highest it covers. */
+export const DXIL_SHADER_MODELS = ["5.1", "6.0", "6.5"];
+/** The shader model redslangc builds DXIL at when a request names none. */
+export const DEFAULT_SHADER_MODEL = "6.0";
+
+/** The lowest shader model at which wgpu-hal gives a D3D12 device the feature that grants each naga capability. */
+export const CAPABILITY_SHADER_MODEL: Record<string, string> = {
+  SUBGROUP: "6.0",
+  SUBGROUP_BARRIER: "6.0",
+  SUBGROUP_VERTEX_STAGE: "6.0",
+  SHADER_INT64: "6.0",
+  SHADER_BARYCENTRICS: "6.1",
+  PER_VERTEX: "6.1",
+  MULTIVIEW: "6.1",
+  SHADER_FLOAT16: "6.2",
+  SHADER_INT16: "6.2",
+  RAY_QUERY: "6.5",
+  RAY_HIT_VERTEX_POSITION: "6.5",
+  MESH_SHADER: "6.5",
+  SHADER_INT64_ATOMIC_MIN_MAX: "6.6",
+  SHADER_INT64_ATOMIC_ALL_OPS: "6.6",
+  TEXTURE_INT64_ATOMIC: "6.6",
+};
