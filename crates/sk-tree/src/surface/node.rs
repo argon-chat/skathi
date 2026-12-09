@@ -1186,6 +1186,7 @@ mod tests {
 
     #[test]
     fn a_proxy_frame_is_presented_by_the_page_present_that_composited_it() {
+        let _page = super::super::tests::page_lock();
         let (id, win, present_window) = (0x7ffe_0007, 0x7ffa, 0x7ffe_7700);
         let s = super::super::surface("tests:proxy-frames");
         note_proxy(id, win, &s, 64.0, 64.0, 1.0);
