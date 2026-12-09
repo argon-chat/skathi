@@ -122,15 +122,33 @@ jobs:
           - name: Windows x64
             os: windows-2025
             target: x86_64-pc-windows-msvc
+          # Linux x64 alone runs the ONCE specs (packages/test/ci.ts), split in two by timings.json.
           - name: macOS arm64
+            key: macos-arm64
             os: ${{ inputs.macos_runner || 'macos-15' }}
             target: aarch64-apple-darwin
-          - name: Linux x64
+            # The macOS VM drops an occasional input or frame; a test gets two more tries there.
+            specs: --skip-once --retry 2
+          - name: Linux x64, 1/2
+            key: linux-x64-1
             os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
+            specs: --shard=1/2
+          - name: Linux x64, 2/2
+            key: linux-x64-2
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            specs: --shard=2/2
           - name: Linux arm64
+            key: linux-arm64
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+            specs: --skip-once
+          - name: Windows x64
+            key: windows-x64
+            os: windows-2025
+            target: x86_64-pc-windows-msvc
+            specs: --skip-once
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     env:
@@ -147,9 +165,6 @@ jobs:
       - uses: ./.github/actions/native
         with:
           target: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
       # A JSC pin bump fails here until the entry points the aot-nojit workload removes (the JIT's,
       # WebAssembly's) are reviewed.
       - if: runner.os == 'Windows'
@@ -254,10 +269,6 @@ jobs:
       - uses: ./.github/actions/native
         with:
           target: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: e2e-${{ matrix.target }}
-          cache-on-failure: true
       # No GPU on a hosted runner: lavapipe (Vulkan) or llvmpipe (GL) under Xvfb, with a window manager
       # for minimize, maximize and fullscreen.
       - if: runner.os == 'Linux'
@@ -288,14 +299,13 @@ jobs:
       - if: runner.os == 'Linux'
         name: Specs
         working-directory: packages/test
-        run: xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" sh -c 'openbox & bun test specs --timeout 30000'
-      # The macOS VM drops an occasional input or frame; a test gets two more tries there.
-      - if: runner.os == 'macOS'
+        run: xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" sh -c 'openbox & bun ci.ts ${{ matrix.specs }}'
+      - if: runner.os != 'Linux'
         name: Specs
         working-directory: packages/test
         env:
           RUST_BACKTRACE: "1"
-        run: bun test specs --timeout 30000 --retry 2
+        run: bun ci.ts ${{ matrix.specs }}
       - if: failure() && runner.os == 'macOS'
         name: Collect native test host crash reports
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -306,7 +316,7 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: e2e-${{ matrix.target }}
+          name: e2e-${{ matrix.key }}
           path: |
             .sk-test-artifacts/
             packages/test/.sk-test/logs/
@@ -333,10 +343,6 @@ jobs:
       - uses: ./.github/actions/native
         with:
           target: aarch64-unknown-linux-gnu
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: e2e-iot-aarch64-unknown-linux-gnu
-          cache-on-failure: true
       - name: Compositor and runtime packages
         run: |
           sudo -n apt-get update -q
@@ -410,7 +416,7 @@ jobs:
         working-directory: packages/test
         env:
           SK_TEST_EDITION: iot
-        run: bun test specs --timeout 30000
+        run: bun ci.ts --skip-once
       - if: ${{ !cancelled() && steps.iot_specs.outcome != 'skipped' }}
         name: The desktop host finds no WebGPU adapter on this GPU
         working-directory: packages/test

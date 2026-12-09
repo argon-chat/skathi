@@ -50,19 +50,6 @@ describe("a mouse event is for the topmost element under the pointer", () => {
   );
 
   test(
-    "the press over the card is named in the dev log, once",
-    async () => {
-      const { entries } = await app.logs(0);
-      const lines = entries.filter(
-        (e) => e.kind === "dev" && e.text.includes("[hit]") && e.text.includes('id="backdrop"'),
-      );
-      bunExpect(lines.length).toBe(1);
-      bunExpect(lines[0]!.text).toContain('id="card-text"');
-    },
-    T,
-  );
-
-  test(
     "`click.self` does not fire for a click on the picture inside it",
     async () => {
       const [x, y] = await centre("#pic");

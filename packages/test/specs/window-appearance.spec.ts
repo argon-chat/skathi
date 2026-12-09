@@ -4,11 +4,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { launch, MACOS } from "../src/index";
 
-if (!MACOS) {
-  describe("window appearance", () => {
-    test.skip("macOS only: other platforms have no NSAppearance", () => {});
-  });
-} else {
+if (MACOS) {
   const app = await launch({ app: "packages/test/fixtures/window-appearance/src/main.ts", label: "window-appearance" });
   afterAll(() => app.close());
 

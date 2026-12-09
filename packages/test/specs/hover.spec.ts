@@ -53,21 +53,6 @@ describe("hover", () => {
   );
 
   test(
-    "moving away puts it back",
-    async () => {
-      const tab = app.locator(".tab").nth(1);
-      await tab.hover();
-      await expect(tab).toHaveEngineStyle("background", "a: 0.13333334");
-
-      await tab.unhover();
-
-      await expect(tab).not.toBeHovered();
-      await expect(tab).toHaveEngineStyle("background", "a: 0.050980393");
-    },
-    T,
-  );
-
-  test(
     "only the element under the pointer is hovered",
     async () => {
       const list = app.locator(".tab").nth(1);

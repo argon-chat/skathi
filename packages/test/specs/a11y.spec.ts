@@ -4,11 +4,7 @@ import type { UiaNode } from "../src/index";
 
 const T = 60_000;
 
-if (!uiaSupported()) {
-  describe("a11y (UI Automation)", () => {
-    test.skip("Windows only", () => {});
-  });
-} else {
+if (uiaSupported()) {
   const app = await launch({ app: "shadcn", window: [1400, 900], label: "a11y" });
   afterAll(() => app.close());
 

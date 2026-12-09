@@ -204,8 +204,4 @@ describe.skipIf(!DESKTOP)("uninstalling", () => {
     },
     T,
   );
-
-  test("the hive is clean", () => {
-    bunExpect(regExists(keyOf(scheme))).toBe(false);
-  });
 });

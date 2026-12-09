@@ -1,18 +1,14 @@
 // A user close (WM_CLOSE, as the title bar's X and Alt+F4 send) that the app cancels keeps the process;
 // `hide()` takes the window off screen and `show()` brings it back.
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { dlopen, FFIType } from "bun:ffi";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { launch } from "../src/index";
 
-if (process.platform !== "win32") {
-  describe("close-requested", () => {
-    test.skip("Windows only: the user close is a posted WM_CLOSE", () => {});
-  });
-} else {
+if (process.platform === "win32") {
   const T = 60_000;
   const WM_CLOSE = 0x0010;
   const user32 = dlopen("user32.dll", {

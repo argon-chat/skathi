@@ -5,11 +5,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { dlopen, FFIType } from "bun:ffi";
 import { launch, readPng } from "../src/index";
 
-if (process.platform !== "win32") {
-  describe("backdrop", () => {
-    test.skip("Windows only: DWM system backdrops", () => {});
-  });
-} else {
+if (process.platform === "win32") {
   const user32 = dlopen("user32.dll", {
     SendMessageW: { args: [FFIType.u64, FFIType.u32, FFIType.u64, FFIType.i64], returns: FFIType.i64 },
     GetForegroundWindow: { args: [], returns: FFIType.u64 },

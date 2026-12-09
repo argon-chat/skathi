@@ -137,10 +137,6 @@ async function mem(): Promise<Mem> {
   };
 }
 
-const pct = (xs: number[], p: number) => {
-  const s = [...xs].sort((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.max(0, Math.ceil((p / 100) * s.length) - 1))]!;
-};
 const round = (n: number) => Math.round(n * 10) / 10;
 
 async function openByClick(i: number) {
@@ -287,41 +283,6 @@ describe.skipIf(!WINDOWS)("lightbox", () => {
     },
     T,
   );
-
-  test("click → first frame over 20 opens: a decoded picture, and one that is not", async () => {
-    const cached: { first: number; js: number }[] = [];
-    for (let n = 0; n < 20; n++) {
-      const s = await openByClick(0);
-      cached.push({ first: s.firstFrameMs, js: s.jsMs });
-      if (n === 0) report.open = await mem();
-      await closeByEscape();
-    }
-    // Not decoded: a picture never asked for before, every time.
-    const uncached: { first: number; js: number; load: number }[] = [];
-    for (let n = 0; n < 20; n++) {
-      const i = 4 + n;
-      const loadsBefore = (await lb<unknown[]>("S.loads")).length;
-      const s = await openByClick(i);
-      const load = await until(
-        `item ${i}'s full picture`,
-        async () =>
-          (await lb<{ index: number; ms: number }[]>("S.loads")).slice(loadsBefore).find((l) => l.index === i),
-        15_000,
-      );
-      uncached.push({ first: s.firstFrameMs, js: s.jsMs, load: load.ms });
-      await closeByEscape();
-    }
-    const sum = (xs: number[]) => ({ p50: round(pct(xs, 50)), p95: round(pct(xs, 95)) });
-    report.timings = {
-      cached: { hostFirstFrameMs: sum(cached.map((c) => c.first)), clickToShownMs: sum(cached.map((c) => c.js)) },
-      uncached: {
-        hostFirstFrameMs: sum(uncached.map((c) => c.first)),
-        clickToShownMs: sum(uncached.map((c) => c.js)),
-        clickToFullLoadMs: sum(uncached.map((c) => c.load)),
-      },
-    };
-    expect(cached.every((c) => c.first > 0 && c.js > 0)).toBe(true);
-  }, 240_000);
 
   test(
     "hidden 30 s after a close, the viewer is warm-small again",

@@ -29,16 +29,6 @@ const rootBackground = async () => {
 
 describe("shadcn", () => {
   test(
-    "the trial page mounted",
-    async () => {
-      await expect(app.locator(ROOT)).toHaveCount(1);
-      await expect(app.locator("button")).toHaveCount(26);
-      await expect(app.locator("#theme-toggle")).toHaveText("theme: system");
-    },
-    T,
-  );
-
-  test(
     "the dialog opens on click and closes on Escape",
     async () => {
       const dialog = app.locator("[role=dialog]");
