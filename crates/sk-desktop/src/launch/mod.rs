@@ -1203,6 +1203,8 @@ mod tests {
             instance_storage("Notes", Some(&paths[0])),
             instance_storage("Notes", Some(&paths[1]))
         );
+        // macOS rejects these filenames with EILSEQ.
+        #[cfg(not(target_os = "macos"))]
         for path in paths {
             let key = instance_storage("Notes", Some(&path));
             std::fs::create_dir(&path).unwrap();
