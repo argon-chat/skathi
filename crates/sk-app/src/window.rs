@@ -644,7 +644,14 @@ mod win {
 
     const SIZE_MOVE_SUBCLASS: usize = 0x534b_4d56;
 
-    static SIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// What the loop about to start was asked for (a press on a sizing border, `startDragging()`,
+    /// `startResizeDragging()`), so it is reported at `WM_ENTERSIZEMOVE` rather than at the first step.
+    static REQUESTED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    static IN_LOOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    pub(super) fn loop_requested(kind: u8) {
+        REQUESTED.store(kind, std::sync::atomic::Ordering::Relaxed);
+    }
 
     unsafe extern "system" fn size_move_proc(
         hwnd: HWND,
@@ -656,13 +663,26 @@ mod win {
     ) -> windows::Win32::Foundation::LRESULT {
         use std::sync::atomic::Ordering;
         match msg {
-            WM_ENTERSIZEMOVE => SIZED.store(false, Ordering::Relaxed),
-            WM_SIZING => SIZED.store(true, Ordering::Relaxed),
-            WM_EXITSIZEMOVE => super::loop_ended(if SIZED.load(Ordering::Relaxed) {
-                super::RESIZE_END
-            } else {
-                super::MOVE_END
-            }),
+            WM_NCLBUTTONDOWN if (HTLEFT..=HTBOTTOMRIGHT).contains(&(wparam.0 as u32)) => {
+                loop_requested(super::LOOP_RESIZE)
+            }
+            WM_NCLBUTTONUP | WM_LBUTTONUP => REQUESTED.store(0, Ordering::Relaxed),
+            WM_ENTERSIZEMOVE => {
+                IN_LOOP.store(true, Ordering::Relaxed);
+                let kind = REQUESTED.swap(0, Ordering::Relaxed);
+                if kind != 0 {
+                    super::loop_started(kind);
+                }
+            }
+            // gpui's finger drag sends `WM_SIZING` with no loop around it, so it would never end.
+            WM_SIZING if IN_LOOP.load(Ordering::Relaxed) => super::loop_started(super::LOOP_RESIZE),
+            WM_MOVING if IN_LOOP.load(Ordering::Relaxed) => super::loop_started(super::LOOP_MOVE),
+            WM_EXITSIZEMOVE => {
+                IN_LOOP.store(false, Ordering::Relaxed);
+                REQUESTED.store(0, Ordering::Relaxed);
+                let open = super::LOOP_OPEN.load(Ordering::Acquire);
+                super::loop_ended(if open != 0 { open } else { super::LOOP_MOVE });
+            }
             WM_NCDESTROY => {
                 // SAFETY: removes this subclass from the window being destroyed.
                 let _ = unsafe {
@@ -830,23 +850,39 @@ mod win {
     }
 }
 
-const MOVE_END: u8 = 1;
-const RESIZE_END: u8 = 2;
+const LOOP_MOVE: u8 = 1;
+const LOOP_RESIZE: u8 = 2;
+static LOOP_STARTS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static LOOP_ENDS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// The kinds started in the current loop and not ended yet: each start gets exactly one end.
+static LOOP_OPEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 #[cfg(target_os = "linux")]
 static LOOP_ARMED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+/// The system's move or resize of the main window began: `movestart` / `resizestart` with the next frame.
+fn loop_started(kind: u8) {
+    use std::sync::atomic::Ordering;
+    if LOOP_OPEN.fetch_or(kind, Ordering::AcqRel) & kind == 0 {
+        LOOP_STARTS.fetch_or(kind, Ordering::AcqRel);
+        sk_runtime::frames::wake();
+    }
+}
+
 /// The system's move or resize loop of the main window ended: `moveend` / `resizeend` with the next frame.
 fn loop_ended(kind: u8) {
-    LOOP_ENDS.fetch_or(kind, std::sync::atomic::Ordering::AcqRel);
+    use std::sync::atomic::Ordering;
+    LOOP_OPEN.fetch_and(!kind, Ordering::AcqRel);
+    LOOP_ENDS.fetch_or(kind, Ordering::AcqRel);
     sk_runtime::frames::wake();
 }
 
 /// The main window was handed to the system's move or resize. AppKit's drag returns when the button
 /// is up; a Linux compositor says nothing, so the first mouse move without a button after it is the
-/// end. Windows hears `WM_EXITSIZEMOVE`.
+/// end. Windows hears the loop itself, from `WM_ENTERSIZEMOVE` to `WM_EXITSIZEMOVE`.
 pub(crate) fn system_loop_started(resize: bool) {
-    let kind = if resize { RESIZE_END } else { MOVE_END };
+    let kind = if resize { LOOP_RESIZE } else { LOOP_MOVE };
+    #[cfg(not(target_os = "windows"))]
+    loop_started(kind);
     // AppKit resizes only from the window's own edges, heard as the end of a live resize.
     #[cfg(target_os = "macos")]
     if !resize {
@@ -855,7 +891,7 @@ pub(crate) fn system_loop_started(resize: bool) {
     #[cfg(target_os = "linux")]
     LOOP_ARMED.fetch_or(kind, std::sync::atomic::Ordering::AcqRel);
     #[cfg(target_os = "windows")]
-    let _ = kind;
+    win::loop_requested(kind);
 }
 
 #[cfg(target_os = "linux")]
@@ -890,7 +926,17 @@ fn watch_live_resize(window: &Window) {
                 Some(&NSString::from_str("NSWindowDidEndLiveResizeNotification")),
                 Some(ns_window),
                 None,
-                &RcBlock::new(|_| loop_ended(RESIZE_END)),
+                &RcBlock::new(|_| loop_ended(LOOP_RESIZE)),
+            );
+        std::mem::forget(observer);
+        let observer = NSNotificationCenter::defaultCenter()
+            .addObserverForName_object_queue_usingBlock(
+                Some(&NSString::from_str(
+                    "NSWindowWillStartLiveResizeNotification",
+                )),
+                Some(ns_window),
+                None,
+                &RcBlock::new(|_| loop_started(LOOP_RESIZE)),
             );
         std::mem::forget(observer);
     }
@@ -1988,6 +2034,18 @@ pub fn pump(window: &mut Window, cx: &mut gpui::App) {
     }
 
     publish_viewport(&s);
+    // Ahead of the global `resize` below, which dispatches synchronously.
+    let starts = LOOP_STARTS.swap(0, std::sync::atomic::Ordering::AcqRel);
+    let start_kinds: Vec<&str> = [(LOOP_MOVE, "movestart"), (LOOP_RESIZE, "resizestart")]
+        .into_iter()
+        .filter(|(kind, _)| starts & kind != 0)
+        .map(|(_, name)| name)
+        .collect();
+    if !start_kinds.is_empty() {
+        IN_DISPATCH.with(|f| f.set(true));
+        app::dispatch(&start_kinds);
+        IN_DISPATCH.with(|f| f.set(false));
+    }
     // The first pump fires `resize` too.
     let viewport_moved = prev.as_ref().is_none_or(|p| {
         p.inner_width != s.inner_width || p.inner_height != s.inner_height || p.scale != s.scale
@@ -2087,10 +2145,10 @@ pub fn pump(window: &mut Window, cx: &mut gpui::App) {
         }
     }
     let ends = LOOP_ENDS.swap(0, std::sync::atomic::Ordering::AcqRel);
-    if ends & MOVE_END != 0 {
+    if ends & LOOP_MOVE != 0 {
         kinds.push("moveend");
     }
-    if ends & RESIZE_END != 0 {
+    if ends & LOOP_RESIZE != 0 {
         kinds.push("resizeend");
     }
     PREV.with(|p| *p.borrow_mut() = Some(s.clone()));
@@ -2404,7 +2462,9 @@ fn apply(op: Op, window: &mut Window, cx: &mut gpui::App) {
                 )
             });
             window.start_window_resize(edge);
-            system_loop_started(true);
+            if window.is_resizable() {
+                system_loop_started(true);
+            }
         }
         Op::Hide => {
             if !win::hide() {
@@ -2831,6 +2891,24 @@ pub fn install(rt: &JsRuntime) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_loop_start_is_reported_once_and_paired_with_its_end() {
+        use std::sync::atomic::Ordering::AcqRel;
+        loop_started(LOOP_RESIZE);
+        loop_started(LOOP_RESIZE);
+        loop_started(LOOP_MOVE);
+        assert_eq!(LOOP_STARTS.swap(0, AcqRel), LOOP_RESIZE | LOOP_MOVE);
+        loop_started(LOOP_RESIZE);
+        assert_eq!(LOOP_STARTS.swap(0, AcqRel), 0);
+        loop_ended(LOOP_OPEN.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(LOOP_ENDS.swap(0, AcqRel), LOOP_RESIZE | LOOP_MOVE);
+        loop_started(LOOP_RESIZE);
+        assert_eq!(LOOP_STARTS.swap(0, AcqRel), LOOP_RESIZE);
+        loop_ended(LOOP_RESIZE);
+        assert_eq!(LOOP_OPEN.load(std::sync::atomic::Ordering::Acquire), 0);
+        LOOP_ENDS.store(0, std::sync::atomic::Ordering::Release);
+    }
 
     #[test]
     fn resize_directions_are_tauris_names_exactly() {

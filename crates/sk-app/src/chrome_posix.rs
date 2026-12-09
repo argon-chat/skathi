@@ -156,7 +156,7 @@ fn edge(edge: ResizeEdge, cursor: CursorStyle, primary: bool) -> impl IntoElemen
     };
     strip.on_mouse_down(MouseButton::Left, move |_, window, cx| {
         window.start_window_resize(edge);
-        if primary {
+        if primary && window.is_resizable() {
             window::system_loop_started(true);
         }
         cx.stop_propagation();
