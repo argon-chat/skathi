@@ -1,0 +1,24 @@
+[package]
+name = "skathi-gpui-derive-refineable"
+description = "Derive macro for skathi-gpui-refineable"
+include = ["src/**/*", "LICENSE-APACHE", "NOTICE"]
+version = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
+edition = { workspace = true }
+
+[lints]
+workspace = true
+
+[lib]
+name = "derive_refineable"
+path = "src/derive_refineable.rs"
+proc-macro = true
+doctest = false
+test = false
+
+[dependencies]
+proc-macro2 = { workspace = true }
+quote = { workspace = true }
+syn = { workspace = true, default-features = true }

@@ -25,7 +25,7 @@ no-jit = ["native-aot", "sk-runtime/no-jit"]
 no-wasm = ["no-jit", "sk-runtime/no-wasm"]
 # Experimental Windows x64 host for qualifying runtime dependencies on the interpreter.
 no-interpreter = ["no-wasm", "sk-runtime/no-interpreter"]
-native-dx12 = ["gpui_windows/native-dx12"]
+native-dx12 = ["gpui_platform_windows/native-dx12"]
 # macOS: compile the Metal shaders at app start instead of build time, for a machine without
 # Xcode's Metal toolchain. Shipped builds keep the precompiled library.
 runtime-shaders = ["gpui_platform/runtime_shaders"]
@@ -133,17 +133,17 @@ keyring = ["gpui_platform/keyring", "sk-storage?/keyring"]
 # `stacker` makes `stacksafe` opt-in in gpui; an arbitrary-depth user DOM needs it for
 # `Div::{request_layout,prepaint,paint}`. Features are additive, so this one line enables it for
 # the whole binary.
-gpui = { package = "skathi-gpui", path = "../../vendor/gpui/crates/gpui", version = "0.12.0", default-features = false, features = [
+gpui = { package = "skathi-gpui", path = "../../vendor/gpui/crates/gpui", version = "0.13.0", default-features = false, features = [
     "stacker",
 ] }
 # `skathi:image`: ico, tiff and pnm are linked for `<img>` already; the rest are small and pure Rust.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif", "ico", "tiff", "pnm", "qoi", "tga", "hdr", "ff", "dds"] }
 # The intrinsic size of an SVG for `skathi:image`, read as `<img>` reads it; gpui rasterises it.
-usvg = { version = "0.46.0", default-features = false }
+usvg = { version = "0.49.0", default-features = false }
 log = "0.4"
 raw-window-handle = "0.6"
 anyhow = "1"
-gpui_platform = { package = "skathi-gpui-platform", path = "../../vendor/gpui/crates/gpui_platform", version = "0.12.0", default-features = false }
+gpui_platform = { package = "skathi-gpui-platform", path = "../../vendor/gpui/crates/gpui_platform", version = "0.13.0", default-features = false }
 # `skathi:toml`. `preserve_order`: a parsed table keeps the document's key order, as `JSON.parse` does.
 encoding_rs = "0.8"
 toml = { version = "1.1", features = ["preserve_order"] }
@@ -250,7 +250,7 @@ embed-resource = "=3.0.12"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui_platform = { package = "skathi-gpui-platform", path = "../../vendor/gpui/crates/gpui_platform", version = "0.12.0", default-features = false, features = ["font-kit"] }
+gpui_platform = { package = "skathi-gpui-platform", path = "../../vendor/gpui/crates/gpui_platform", version = "0.13.0", default-features = false, features = ["font-kit"] }
 block2 = "0.6.2"
 objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSWindow"] }
@@ -270,7 +270,7 @@ zbus = { version = "5", default-features = false, features = ["async-io"], optio
 async-io = { version = "2", optional = true }
 # gpui's Wayland backend; X11, AT-SPI, portals, the Secret Service and notifications are features
 # above.
-gpui_platform = { package = "skathi-gpui-platform", path = "../../vendor/gpui/crates/gpui_platform", version = "0.12.0", default-features = false, features = ["wayland"] }
+gpui_platform = { package = "skathi-gpui-platform", path = "../../vendor/gpui/crates/gpui_platform", version = "0.13.0", default-features = false, features = ["wayland"] }
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -279,7 +279,7 @@ windows-registry = "0.100"
 url = "2"
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "dx12"], optional = true }
 pollster = { version = "0.4", optional = true }
-gpui_windows = { package = "skathi-gpui-windows", path = "../../vendor/gpui/crates/gpui_windows", version = "0.12.0", default-features = false }
+gpui_platform_windows = { package = "skathi-gpui-windows", path = "../../vendor/gpui/crates/gpui_platform_windows", version = "0.13.0", default-features = false }
 windows = { version = "0.62.2", features = [
     "ApplicationModel",
     "Storage_Search",

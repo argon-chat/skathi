@@ -46,10 +46,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/argon-chat/skathi"
 homepage = "https://skathi.land"
 
-# Replicated from vendor/gpui, as [patch] applies only from the workspace root: the waker
-# identity fix (smol-rs/async-task#108) is merged upstream but not yet released.
 [patch.crates-io]
-async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
 # gpui pins skathi-taffy =0.16.1, the argon-chat/taffy fork in vendor/taffy (branch `vue-native`:
 # upstream v0.16.1 plus patches).
 skathi-taffy = { path = "vendor/taffy" }
@@ -80,12 +77,12 @@ sk-editor.opt-level = 3
 sk-effects.opt-level = 3
 skathi-gpui.opt-level = 3
 skathi-gpui-windows.opt-level = 3
+skathi-gpui-d3d11.opt-level = 3
 skathi-gpui-macos.opt-level = 3
 skathi-gpui-linux.opt-level = 3
 skathi-gpui-wgpu.opt-level = 3
 skathi-gpui-refineable.opt-level = 3
 skathi-gpui-sum-tree.opt-level = 3
-skathi-gpui-collections.opt-level = 3
 skathi-gpui-util.opt-level = 3
 skathi-gpui-scheduler.opt-level = 3
 skathi-taffy.opt-level = 3

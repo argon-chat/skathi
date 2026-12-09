@@ -10,7 +10,7 @@
 //   output:     premultiplied RGBA, blended One, OneMinusSrcAlpha
 //
 // Compiled at ps_5_0 (effects only — the core gpui shaders stay at ps_4_1).
-// The VERTEX half lives in gpui_windows/src/effects.hlsl and is shared by
+// The VERTEX half lives in gpui_renderer_d3d11/src/effects.hlsl and is shared by
 // every effect; Slang cannot author it (SV_ClipDistance, see that file).
 
 #pragma pack_matrix(row_major)

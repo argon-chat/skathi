@@ -307,7 +307,7 @@ let frame = surface.present_bgra(&pixels, w, h, stride)?; // the id that event c
 
 On Windows the main window holds the newest ready D3D12 frame at the start of its refresh, before timers and animation callbacks run. A copy that finishes during those callbacks can be shown on the next refresh.
 
-With `SK_LOG=sk_tree::surface::feedback=debug`, each `Superseded` frame logs its surface name, frame ID and the reason it lost its last chance to be shown. For per-frame timing, `SK_LOG=sk_tree::surface::feedback=trace,gpui_windows::vsync=trace` also logs D3D12 copies, the frames chosen by each tick, window presents and Windows refreshes in the `monotonic_ns()` clock.
+With `SK_LOG=sk_tree::surface::feedback=debug`, each `Superseded` frame logs its surface name, frame ID and the reason it lost its last chance to be shown. For per-frame timing, `SK_LOG=sk_tree::surface::feedback=trace,gpui_platform_windows::vsync=trace` also logs D3D12 copies, the frames chosen by each tick, window presents and Windows refreshes in the `monotonic_ns()` clock.
 
 ### Precision
 
@@ -428,7 +428,7 @@ The first frame is immediate. Subsequent frames less than 64 ms apart use the di
 
 An embedder that pins `NextDrawable` keeps paced frames on the layer's drawables and presents them with their Core Animation transaction, including during native fullscreen transitions. [Frame sources on macOS](/embedding/desktop/#the-frame-source-on-macos)
 
-To compare modes on your display, run the macOS surface example test in `packages/test/specs/surface.spec.ts`. It plays at 24 and 60 fps, pauses for 250 ms and reports playback cadence and exact present-to-`shown_at` times after each pause. For individual frames, `SK_LOG=sk_tree::surface::feedback=trace,gpui_macos::surface_pacing=trace` logs producer frame IDs, pacing decisions and Metal display-link target timestamps on the same monotonic clock.
+To compare modes on your display, run the macOS surface example test in `packages/test/specs/surface.spec.ts`. It plays at 24 and 60 fps, pauses for 250 ms and reports playback cadence and exact present-to-`shown_at` times after each pause. For individual frames, `SK_LOG=sk_tree::surface::feedback=trace,gpui_platform_macos::surface_pacing=trace` logs producer frame IDs, pacing decisions and Metal display-link target timestamps on the same monotonic clock.
 
 ### Exact frame feedback on Windows
 

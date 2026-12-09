@@ -141,7 +141,7 @@ pub fn present(
 }
 
 thread_local! {
-    static OPEN: RefCell<Vec<(u64, WindowHandle<Prompt>)>> = const { RefCell::new(Vec::new()) };
+    static OPEN: RefCell<Vec<(u64, Option<WindowHandle<Prompt>>)>> = const { RefCell::new(Vec::new()) };
 }
 
 fn receive(msg: Msg, cx: &mut App) {
@@ -151,15 +151,38 @@ fn receive(msg: Msg, cx: &mut App) {
             let done: Done = Box::new(move |a| {
                 let _ = sent.send(Ok(a));
             });
-            match open(id, spec, done, cx) {
-                Ok(handle) => OPEN.with(|o| o.borrow_mut().push((id, handle))),
-                Err(e) => {
-                    let _ = reply.send(Err(format!("{e:#}")));
-                }
-            }
+            OPEN.with(|o| o.borrow_mut().push((id, None)));
+            let opening = open(id, spec, done, cx);
+            cx.spawn(async move |cx| {
+                let result = opening.await;
+                cx.update(move |cx| match result {
+                    Ok(handle) => {
+                        let active = OPEN.with(|o| {
+                            let mut open = o.borrow_mut();
+                            let Some((_, entry)) = open.iter_mut().find(|(i, _)| *i == id) else {
+                                return false;
+                            };
+                            *entry = Some(handle);
+                            true
+                        });
+                        if !active {
+                            let _ = handle.update(cx, |p, window, _| p.finish(None, window));
+                        }
+                    }
+                    Err(e) => {
+                        OPEN.with(|o| o.borrow_mut().retain(|(i, _)| *i != id));
+                        let _ = reply.send(Err(format!("{e:#}")));
+                    }
+                });
+            })
+            .detach();
         }
         Msg::Close(id) => {
-            let handle = OPEN.with(|o| o.borrow().iter().find(|(i, _)| *i == id).map(|(_, h)| *h));
+            let handle = OPEN.with(|o| {
+                let mut open = o.borrow_mut();
+                let index = open.iter().position(|(i, _)| *i == id)?;
+                open.remove(index).1
+            });
             if let Some(handle) = handle {
                 let _ = handle.update(cx, |p, window, _| p.finish(None, window));
             }
@@ -350,18 +373,23 @@ impl Drop for Prompt {
     }
 }
 
-fn open(id: u64, spec: Spec, done: Done, cx: &mut App) -> anyhow::Result<WindowHandle<Prompt>> {
+fn open(
+    id: u64,
+    spec: Spec,
+    done: Done,
+    cx: &mut App,
+) -> gpui::Task<anyhow::Result<WindowHandle<Prompt>>> {
     let owner = win::usable(spec.owner).then_some(spec.owner).unwrap_or(0);
     let spec = Spec { owner, ..spec };
     if spec.buttons.is_empty() {
-        anyhow::bail!("a question without buttons");
+        return gpui::Task::ready(Err(anyhow::anyhow!("a question without buttons")));
     }
     let display = card::display_of(owner, cx);
     let acrylic = card::acrylic();
     let accent = card::accent();
     let height = Rc::new(Cell::new(0.0));
     let options = card::window_options(spec.app.clone(), WIDTH, display, acrylic, cx);
-    let handle = cx.open_window(options, {
+    let opening = cx.open_window(options, {
         let height = height.clone();
         move |window, cx| {
             cx.new(|cx| {
@@ -415,16 +443,21 @@ fn open(id: u64, spec: Spec, done: Done, cx: &mut App) -> anyhow::Result<WindowH
                 }
             })
         }
-    })?;
-    let hwnd = handle.update(cx, |p, _, _| p.hwnd)?;
-    if hwnd == 0 {
-        let _ = handle.update(cx, |p, window, _| p.finish(None, window));
-        anyhow::bail!("the prompt window has no HWND");
-    }
-    card::prepare(hwnd, owner, handle.update(cx, |p, _, _| p.spec.dark)?);
-    cx.spawn(async move |cx: &mut AsyncApp| reveal(handle, hwnd, owner, height, cx).await)
-        .detach();
-    Ok(handle)
+    });
+    cx.spawn(async move |cx| {
+        let handle = opening.await?;
+        cx.update(move |cx| {
+            let hwnd = handle.update(cx, |p, _, _| p.hwnd)?;
+            if hwnd == 0 {
+                let _ = handle.update(cx, |p, window, _| p.finish(None, window));
+                anyhow::bail!("the prompt window has no HWND");
+            }
+            card::prepare(hwnd, owner, handle.update(cx, |p, _, _| p.spec.dark)?);
+            cx.spawn(async move |cx: &mut AsyncApp| reveal(handle, hwnd, owner, height, cx).await)
+                .detach();
+            Ok(handle)
+        })
+    })
 }
 
 async fn reveal(
@@ -488,76 +521,86 @@ pub fn preview(p: Preview) {
             p.lang.clone()
         };
         let q = sk_permissions::consent::question(p.capability, &p.app, &lang);
-        let owner = if p.owner {
+        let opening = if p.owner {
             card::preview_owner(&p.app, cx)
         } else {
-            0
+            gpui::Task::ready(0)
         };
-        if p.through_desktop {
-            install(cx);
-            PREVIEW_OWNER.store(owner, Ordering::Relaxed);
-            sk_desktop::dialog::set_owner_resolver(|| {
-                let hwnd = PREVIEW_OWNER.load(Ordering::Relaxed);
-                (hwnd != 0).then_some(sk_desktop::dialog::Owner {
-                    key: PREVIEW_KEY,
-                    hwnd,
-                })
-            });
-            let capability = p.capability;
-            let waits_for_close = p.close_owner_after.is_some();
-            sk_desktop::dialog::ask_with(
-                Ask {
-                    what: "permission",
-                    title: q.title,
+        cx.spawn(async move |cx| {
+            let owner = opening.await;
+            cx.update(move |cx| {
+                if p.through_desktop {
+                    install(cx);
+                    PREVIEW_OWNER.store(owner, Ordering::Relaxed);
+                    sk_desktop::dialog::set_owner_resolver(|| {
+                        let hwnd = PREVIEW_OWNER.load(Ordering::Relaxed);
+                        (hwnd != 0).then_some(sk_desktop::dialog::Owner {
+                            key: PREVIEW_KEY,
+                            hwnd,
+                        })
+                    });
+                    let capability = p.capability;
+                    let waits_for_close = p.close_owner_after.is_some();
+                    sk_desktop::dialog::ask_with(
+                        Ask {
+                            what: "permission",
+                            title: q.title,
+                            instruction: q.instruction,
+                            content: q.content,
+                            buttons: q.buttons,
+                            default: q.default,
+                        },
+                        Box::new(move |q, owner, cancel| present(capability, q, owner, cancel)),
+                        Box::new(move |a| {
+                            println!("answer: {a:?}");
+                            if !waits_for_close {
+                                std::process::exit(0);
+                            }
+                        }),
+                    );
+                    if let Some(after) = p.close_owner_after {
+                        cx.spawn(async move |cx: &mut AsyncApp| {
+                            cx.background_executor().timer(after).await;
+                            let waits = sk_desktop::dialog::owner_closing(PREVIEW_KEY);
+                            let started = Instant::now();
+                            while !sk_desktop::dialog::is_idle(PREVIEW_KEY) {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(16))
+                                    .await;
+                            }
+                            println!(
+                                "owner closing: waited={waits} idle after {} ms",
+                                started.elapsed().as_millis()
+                            );
+                            cx.update(|cx| cx.quit());
+                        })
+                        .detach();
+                    }
+                    return;
+                }
+                let spec = Spec {
+                    capability: p.capability,
+                    app: q.title,
                     instruction: q.instruction,
                     content: q.content,
                     buttons: q.buttons,
                     default: q.default,
-                },
-                Box::new(move |q, owner, cancel| present(capability, q, owner, cancel)),
-                Box::new(move |a| {
-                    println!("answer: {a:?}");
-                    if !waits_for_close {
-                        std::process::exit(0);
+                    owner,
+                    dark: p.dark,
+                };
+                let done: Done = Box::new(|a| println!("answer: {a:?}"));
+                cx.on_window_closed(|cx, _| cx.quit()).detach();
+                let opening = open(0, spec, done, cx);
+                cx.spawn(async move |cx| {
+                    if let Err(e) = opening.await {
+                        eprintln!("the prompt could not open: {e:#}");
+                        cx.update(|cx| cx.quit());
                     }
-                }),
-            );
-            if let Some(after) = p.close_owner_after {
-                cx.spawn(async move |cx: &mut AsyncApp| {
-                    cx.background_executor().timer(after).await;
-                    let waits = sk_desktop::dialog::owner_closing(PREVIEW_KEY);
-                    let started = Instant::now();
-                    while !sk_desktop::dialog::is_idle(PREVIEW_KEY) {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(16))
-                            .await;
-                    }
-                    println!(
-                        "owner closing: waited={waits} idle after {} ms",
-                        started.elapsed().as_millis()
-                    );
-                    cx.update(|cx| cx.quit());
                 })
                 .detach();
-            }
-            return;
-        }
-        let spec = Spec {
-            capability: p.capability,
-            app: q.title,
-            instruction: q.instruction,
-            content: q.content,
-            buttons: q.buttons,
-            default: q.default,
-            owner,
-            dark: p.dark,
-        };
-        let done: Done = Box::new(|a| println!("answer: {a:?}"));
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        if let Err(e) = open(0, spec, done, cx) {
-            eprintln!("the prompt could not open: {e:#}");
-            cx.quit();
-        }
+            });
+        })
+        .detach();
     });
 }
 

@@ -5,7 +5,7 @@ use std::sync::{
 };
 
 use anyhow::{ensure, Context as _, Result};
-use gpui_windows::{install_renderer_d3d12_generation_observer, renderer_d3d12_device};
+use gpui_platform_windows::{install_renderer_d3d12_generation_observer, renderer_d3d12_device};
 use sk_runtime::redjs_webgpu::{
     backend::{self, Adapter, AdapterFuture, AdapterOptions, Context, GpuHost},
     canvas,
@@ -55,7 +55,7 @@ pub(super) fn stats() -> super::Stats {
         contexts: CONTEXTS.load(Ordering::Relaxed),
         converters: CONVERTERS.load(Ordering::Relaxed),
         frames: FRAMES.load(Ordering::Relaxed),
-        video_bridge_active: !gpui_windows::renderer_d3d11_device().0.is_null(),
+        video_bridge_active: !gpui_platform_windows::renderer_d3d11_device().0.is_null(),
     }
 }
 

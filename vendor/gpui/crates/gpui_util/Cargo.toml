@@ -1,0 +1,24 @@
+[package]
+name = "skathi-gpui-util"
+description = "Small helpers shared by the skathi-gpui crates"
+include = ["src/**/*", "LICENSE-APACHE", "NOTICE"]
+version = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
+edition = { workspace = true }
+
+[lib]
+name = "gpui_util"
+doctest = false
+
+[dependencies]
+log = { workspace = true, features = ["serde"] }
+anyhow = { workspace = true }
+rustc-hash = { workspace = true }
+
+[target."cfg(target_os = \"windows\")".dependencies]
+which = { workspace = true }
+
+[lints]
+workspace = true

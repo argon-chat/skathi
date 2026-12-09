@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::{ensure, Context as _, Result};
-use gpui_windows::{install_directx_device_factory, ExternalDirectXDevice};
+use gpui_platform_windows::{install_directx_device_factory, ExternalDirectXDevice};
 use sk_runtime::redjs_webgpu::backend::{
     self, Adapter, AdapterFuture, AdapterOptions, Context, GpuHost,
 };

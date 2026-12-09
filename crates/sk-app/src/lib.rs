@@ -160,7 +160,7 @@ struct StderrLogger {
     default: log::LevelFilter,
 }
 
-/// `::`-boundary-aware prefix match: `gpui_windows` must not match a `gpui` directive.
+/// `::`-boundary-aware prefix match: `gpui_platform_windows` must not match a `gpui` directive.
 fn target_matches(target: &str, prefix: &str) -> bool {
     target.len() >= prefix.len()
         && target.starts_with(prefix)
@@ -296,7 +296,7 @@ mod logger_tests {
     fn target_boundaries_are_module_separators() {
         assert!(target_matches("gpui::window", "gpui"));
         assert!(target_matches("gpui", "gpui"));
-        assert!(!target_matches("gpui_windows::events", "gpui"));
+        assert!(!target_matches("gpui_platform_windows::events", "gpui"));
     }
 }
 
@@ -939,7 +939,7 @@ fn publish_video_device() {
         static INSTALL: std::sync::Once = std::sync::Once::new();
         INSTALL.call_once(|| {
             fn provide() -> Result<Option<sk_tree::SharedVideoDevice>, String> {
-                gpui_windows::ensure_renderer_d3d11_device()
+                gpui_platform_windows::ensure_renderer_d3d11_device()
                     .map(|lease| {
                         lease.map(|lease| sk_tree::SharedVideoDevice {
                             device: lease.device,
@@ -956,11 +956,13 @@ fn publish_video_device() {
                 log::error!("Could not install lazy video device provider: {error}");
             }
             sk_tree::surface::install_d3d12_provider(|| {
-                gpui_windows::renderer_d3d12_device().map(|handle| sk_tree::surface::D3D12Lease {
-                    device: handle.device,
-                    queue: handle.queue,
-                    generation: handle.generation,
-                    keep_alive: handle.keep_alive,
+                gpui_platform_windows::renderer_d3d12_device().map(|handle| {
+                    sk_tree::surface::D3D12Lease {
+                        device: handle.device,
+                        queue: handle.queue,
+                        generation: handle.generation,
+                        keep_alive: handle.keep_alive,
+                    }
                 })
             });
         });
@@ -969,7 +971,7 @@ fn publish_video_device() {
         /// 0 is never a live generation.
         static PUBLISHED: Cell<u64> = const { Cell::new(0) };
     }
-    let (ptr, generation) = gpui_windows::renderer_d3d11_device();
+    let (ptr, generation) = gpui_platform_windows::renderer_d3d11_device();
     let previous = PUBLISHED.with(Cell::get);
     if generation == 0 || previous == generation || (ptr.is_null() && previous == 0) {
         return;
@@ -996,8 +998,8 @@ fn publish_video_device() {}
 
 /// On the UI thread, from the platform window's message.
 #[cfg(target_os = "windows")]
-fn on_device_loss(event: gpui_windows::DeviceLoss<'_>) {
-    use gpui_windows::DeviceLoss;
+fn on_device_loss(event: gpui_platform_windows::DeviceLoss<'_>) {
+    use gpui_platform_windows::DeviceLoss;
     match event {
         DeviceLoss::Removed { reason } => {
             let msg = format!(
@@ -1148,7 +1150,7 @@ fn run_app() {
         notifications::initialize();
     }
     #[cfg(target_os = "windows")]
-    if let Err(error) = gpui_windows::install_device_loss_observer(on_device_loss) {
+    if let Err(error) = gpui_platform_windows::install_device_loss_observer(on_device_loss) {
         log::warn!("[gpu] {error:#}");
     }
     // `SK_GPU_BACKEND=vulkan` (dx12, metal, gl) picks the backend of a WebGPU device the host does
@@ -1310,7 +1312,7 @@ fn run_app() {
         #[cfg(target_os = "linux")]
         sk_desktop::touch::install(Some(gpui_platform::linux_max_touch_points));
         #[cfg(target_os = "windows")]
-        sk_desktop::touch::install(Some(gpui_windows::max_touch_points));
+        sk_desktop::touch::install(Some(gpui_platform_windows::max_touch_points));
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         sk_desktop::touch::install(None);
 
@@ -1454,7 +1456,7 @@ fn run_app() {
         if startup_visible {
             window::begin_startup_reveal();
         }
-        cx.open_window(
+        let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 display_id,
@@ -1489,7 +1491,7 @@ fn run_app() {
                 app_id: embed::desktop_id().or_else(|| sk_desktop::launch::identity().map(|i| i.id.clone())),
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 if std::env::var_os("SK_RETAINED_LAYOUT").as_deref() != Some(std::ffi::OsStr::new("0")) {
                     window.vn_enable_retained_layout();
                 }
@@ -1530,156 +1532,171 @@ fn run_app() {
                 window.on_next_frame(pump_frame);
                 shell
             },
-        )
-        .map(|handle| MAIN_WINDOW.with(|w| w.set(Some(handle.into()))))
-        .unwrap();
-        let installed = JsRuntime::with(|rt| -> Result<(), String> {
-            if !devtools_mode {
-                embed::setup(rt)?;
-            }
-            embed::install(rt);
-            unsafe { sk_runtime::standins::install_missing(rt.raw()) };
-            Ok(())
-        });
-        if let Err(error) = installed {
-            let summary = format!("host setup failed: {error}");
-            eprintln!("[embed] {summary}");
-            embed::finished(false, summary);
-            cx.quit();
-            return;
-        }
-        background::start(cx);
-        #[cfg(target_os = "windows")]
-        sk_runtime::frames::set_waker(|| {
-            gpui_windows::wake_frames();
-            background::poke();
-        });
+        );
+        cx.spawn(async move |cx| {
+            let opened = opening.await;
+            cx.update(move |cx| {
+                let handle = match opened {
+                    Ok(handle) => handle,
+                    Err(error) => {
+                        let summary = format!("main window creation failed: {error}");
+                        eprintln!("[embed] {summary}");
+                        embed::finished(false, summary);
+                        window::cancel_startup_reveal();
+                        cx.quit();
+                        return;
+                    }
+                };
+                MAIN_WINDOW.with(|w| w.set(Some(handle.into())));
+                let installed = JsRuntime::with(|rt| -> Result<(), String> {
+                    if !devtools_mode {
+                        embed::setup(rt)?;
+                    }
+                    embed::install(rt);
+                    unsafe { sk_runtime::standins::install_missing(rt.raw()) };
+                    Ok(())
+                });
+                if let Err(error) = installed {
+                    let summary = format!("host setup failed: {error}");
+                    eprintln!("[embed] {summary}");
+                    embed::finished(false, summary);
+                    cx.quit();
+                    return;
+                }
+                background::start(cx);
+                #[cfg(target_os = "windows")]
+                sk_runtime::frames::set_waker(|| {
+                    gpui_platform_windows::wake_frames();
+                    background::poke();
+                });
 
-        // Before any JS: the bundle's `onMounted` needs layout reads.
-        sk_tree::set_sync_layout(sync_layout);
-        let text_system = cx.text_system().clone();
-        sk_css::set_font_source(move || text_system.all_font_names());
-        let aspect_system = cx.text_system().clone();
-        sk_css::set_font_aspect_source(move |font, aspect| {
-            aspect_system.font_aspect(aspect_system.resolve_font(font), aspect)
-        });
-        let metric_system = cx.text_system().clone();
-        let metric_text = RefCell::new((0usize, gpui::WindowTextSystem::new(metric_system.clone())));
-        sk_css::set_font_metric_source(move |font, size| {
-            let mut cache = metric_text.borrow_mut();
-            let (queries, text) = &mut *cache;
-            // This metric-only window is not frame-pumped: bound its line cache.
-            if *queries >= 128 {
-                *text = gpui::WindowTextSystem::new(metric_system.clone());
-                *queries = 0;
-            }
-            *queries += 1;
-            let run = gpui::TextRun { len: 1, font: font.clone(), color: gpui::black(), ..Default::default() };
-            let lines = text.shape_text("0".into(), gpui::px(size), &[run], None, None).ok()?;
-            let line = lines.first()?;
-            let font_id = line.runs().first()?.font_id;
-            Some(sk_css::FontRelativeMetrics {
-                zero_advance: f32::from(line.size(gpui::px(size)).width),
-                x_height: f32::from(text.x_height(font_id, gpui::px(size))),
-            })
-        });
+                // Before any JS: the bundle's `onMounted` needs layout reads.
+                sk_tree::set_sync_layout(sync_layout);
+                let text_system = cx.text_system().clone();
+                sk_css::set_font_source(move || text_system.all_font_names());
+                let aspect_system = cx.text_system().clone();
+                sk_css::set_font_aspect_source(move |font, aspect| {
+                    aspect_system.font_aspect(aspect_system.resolve_font(font), aspect)
+                });
+                let metric_system = cx.text_system().clone();
+                let metric_text = RefCell::new((0usize, gpui::WindowTextSystem::new(metric_system.clone())));
+                sk_css::set_font_metric_source(move |font, size| {
+                    let mut cache = metric_text.borrow_mut();
+                    let (queries, text) = &mut *cache;
+                    // This metric-only window is not frame-pumped: bound its line cache.
+                    if *queries >= 128 {
+                        *text = gpui::WindowTextSystem::new(metric_system.clone());
+                        *queries = 0;
+                    }
+                    *queries += 1;
+                    let run = gpui::TextRun { len: 1, font: font.clone(), color: gpui::black(), ..Default::default() };
+                    let lines = text.shape_text("0".into(), gpui::px(size), &[run], None, None).ok()?;
+                    let line = lines.first()?;
+                    let font_id = line.runs().first()?.font_id;
+                    Some(sk_css::FontRelativeMetrics {
+                        zero_advance: f32::from(line.size(gpui::px(size)).width),
+                        x_height: f32::from(text.x_height(font_id, gpui::px(size))),
+                    })
+                });
 
-        // Host fns called at top level land in Phase::App.
-        #[cfg(sk_devtools)]
-        let mut startup_error: Option<String> = None;
-        with_published_app(cx, || {
-            JsRuntime::with(|rt| {
-                #[cfg(all(feature = "native-aot", not(feature = "no-interpreter")))]
-                let image_preludes = native_aot::includes_preludes();
-                #[cfg(not(feature = "native-aot"))]
-                let image_preludes = false;
-                #[cfg(not(feature = "no-interpreter"))]
-                if !image_preludes {
-                    for (script, url) in [(PRELUDE_JS, "sk://prelude.js"), (WINDOW_PRELUDE_JS, "sk://window.js")] {
-                        if let Err(e) = perf::boot_eval("preludes", || rt.eval(script, url)) {
-                            eprintln!("[js boot] {}\n{}", e.header, e.stack);
-                            #[cfg(all(sk_devtools, feature = "native-aot"))]
-                            if devtools_mode && sk_runtime::redjs::aot::is_active() {
-                                startup_error = Some(format!("native inspector prelude failed: {}", e.header));
+                // Host fns called at top level land in Phase::App.
+                #[cfg(sk_devtools)]
+                let mut startup_error: Option<String> = None;
+                with_published_app(cx, || {
+                    JsRuntime::with(|rt| {
+                        #[cfg(all(feature = "native-aot", not(feature = "no-interpreter")))]
+                        let image_preludes = native_aot::includes_preludes();
+                        #[cfg(not(feature = "native-aot"))]
+                        let image_preludes = false;
+                        #[cfg(not(feature = "no-interpreter"))]
+                        if !image_preludes {
+                            for (script, url) in [(PRELUDE_JS, "sk://prelude.js"), (WINDOW_PRELUDE_JS, "sk://window.js")] {
+                                if let Err(e) = perf::boot_eval("preludes", || rt.eval(script, url)) {
+                                    eprintln!("[js boot] {}\n{}", e.header, e.stack);
+                                    #[cfg(all(sk_devtools, feature = "native-aot"))]
+                                    if devtools_mode && sk_runtime::redjs::aot::is_active() {
+                                        startup_error = Some(format!("native inspector prelude failed: {}", e.header));
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                        // `SK_SCENARIO` pins a harness app to one screen; sanitised, published as a global.
+                        let scenario = std::env::var("SK_SCENARIO").unwrap_or_default();
+                        if !scenario.is_empty() {
+                            let safe: String = scenario
+                                .chars()
+                                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                                .collect();
+                            let ctx = rt.ctx();
+                            if let Err(error) = ctx.global_set("__SK_SCENARIO__", ctx.string(&safe)) {
+                                eprintln!("[js boot] could not set __SK_SCENARIO__: {error}");
+                            }
+                        }
+                        #[cfg(sk_devtools)]
+                        if devtools_mode {
+                            if let Err(error) = inspector::boot(rt) {
+                                startup_error = Some(error);
                                 return;
                             }
+                        } else {
+                            boot_mode::boot(rt);
+                        }
+                        #[cfg(not(sk_devtools))]
+                        boot_mode::boot(rt);
+                        window::content_loaded();
+                        commit_boot_tree(rt);
+                    });
+                });
+                #[cfg(sk_devtools)]
+                if let Some(error) = startup_error {
+                    let summary = format!("inspector startup failed: {error}");
+                    eprintln!("[native-aot] {summary}");
+                    embed::finished(false, summary);
+                    window::cancel_startup_reveal();
+                    cx.quit();
+                    return;
+                }
+                refresh_main(cx);
+                // AppKit can deliver the action while the first JS context is starting.
+                let notification_launch = notification_launch || notifications::background_launch();
+                if notification_launch && startup_visible {
+                    window::cancel_startup_reveal();
+                }
+                let startup_visible = startup_visible && !notification_launch;
+                let startup_focus = startup_focus && !notification_launch;
+                if startup_visible {
+                    if let Some(handle) = MAIN_WINDOW.with(|w| w.get()) {
+                        let _ = handle.update(cx, |_, window, cx| window::prepare_startup_reveal(window, cx));
+                        if window::startup_should_show() {
+                            #[cfg(target_os="windows")]
+                            reveal_startup_window(cx, startup_focus);
+                            #[cfg(not(target_os="windows"))]
+                            let _ = handle.update(cx, |_,window,_| {
+                                if !window.show_window(startup_focus, window::startup_should_show, |_| window::cancel_startup_reveal()) {
+                                    window::cancel_startup_reveal();
+                                }
+                            });
+                        } else {
+                            window::cancel_startup_reveal();
                         }
                     }
                 }
-                // `SK_SCENARIO` pins a harness app to one screen; sanitised, published as a global.
-                let scenario = std::env::var("SK_SCENARIO").unwrap_or_default();
-                if !scenario.is_empty() {
-                    let safe: String = scenario
-                        .chars()
-                        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                        .collect();
-                    let ctx = rt.ctx();
-                    if let Err(error) = ctx.global_set("__SK_SCENARIO__", ctx.string(&safe)) {
-                        eprintln!("[js boot] could not set __SK_SCENARIO__: {error}");
+                // A hidden window has no frame callback to own the boot wave: start its background clock.
+                if !startup_visible {
+                    background::note_frame();
+                    if !notification_launch {
+                        reveal_if_unreachable(cx);
                     }
+                }
+                if startup_focus && !notifications::background_launch() {
+                    cx.activate(true);
                 }
                 #[cfg(sk_devtools)]
                 if devtools_mode {
-                    if let Err(error) = inspector::boot(rt) {
-                        startup_error = Some(error);
-                        return;
-                    }
-                } else {
-                    boot_mode::boot(rt);
+                    inspector::watch_parent();
                 }
-                #[cfg(not(sk_devtools))]
-                boot_mode::boot(rt);
-                window::content_loaded();
-                commit_boot_tree(rt);
             });
-        });
-        #[cfg(sk_devtools)]
-        if let Some(error) = startup_error {
-            let summary = format!("inspector startup failed: {error}");
-            eprintln!("[native-aot] {summary}");
-            embed::finished(false, summary);
-            window::cancel_startup_reveal();
-            cx.quit();
-            return;
-        }
-        refresh_main(cx);
-        // AppKit can deliver the action while the first JS context is starting.
-        let notification_launch = notification_launch || notifications::background_launch();
-        if notification_launch && startup_visible {
-            window::cancel_startup_reveal();
-        }
-        let startup_visible = startup_visible && !notification_launch;
-        let startup_focus = startup_focus && !notification_launch;
-        if startup_visible {
-            if let Some(handle) = MAIN_WINDOW.with(|w| w.get()) {
-                let _ = handle.update(cx, |_, window, cx| window::prepare_startup_reveal(window, cx));
-                if window::startup_should_show() {
-                    #[cfg(target_os="windows")]
-                    reveal_startup_window(cx, startup_focus);
-                    #[cfg(not(target_os="windows"))]
-                    let _ = handle.update(cx, |_,window,_| {
-                        if !window.show_window(startup_focus, window::startup_should_show, |_| window::cancel_startup_reveal()) {
-                            window::cancel_startup_reveal();
-                        }
-                    });
-                } else {
-                    window::cancel_startup_reveal();
-                }
-            }
-        }
-        // A hidden window has no frame callback to own the boot wave: start its background clock.
-        if !startup_visible {
-            background::note_frame();
-            if !notification_launch {
-                reveal_if_unreachable(cx);
-            }
-        }
-        if startup_focus && !notifications::background_launch() {
-            cx.activate(true);
-        }
-        #[cfg(sk_devtools)]
-        if devtools_mode {
-            inspector::watch_parent();
-        }
+        }).detach();
     });
 }

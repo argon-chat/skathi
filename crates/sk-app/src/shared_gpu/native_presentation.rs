@@ -230,7 +230,7 @@ unsafe impl NativeFrame for Frame {
         if let Some(loss) = self.context.loss() {
             return Err(format!("Shared GPU generation is lost: {}", loss.message));
         }
-        let active = gpui_windows::renderer_d3d12_device();
+        let active = gpui_platform_windows::renderer_d3d12_device();
         if !active.is_some_and(|renderer| renderer.generation == self.generation) {
             self.context
                 .notify_lost("unknown", "Canvas belongs to a retired renderer generation");

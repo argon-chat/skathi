@@ -773,16 +773,18 @@ pub(crate) fn recording_start(cap: Option<usize>) -> Result<Json, String> {
     sk_tree::perf::set_tracing(true);
     let status = sk_runtime::redjs::profiling::start(limits, context);
     #[cfg(target_os = "windows")]
-    gpui_windows::set_frame_profiler(Some(gpui_windows::FrameProfilerCallbacks {
-        begin: native_profile_begin,
-        end: sk_runtime::redjs::profiling::external_end,
-    }));
+    gpui_platform_windows::set_frame_profiler(Some(
+        gpui_platform_windows::FrameProfilerCallbacks {
+            begin: native_profile_begin,
+            end: sk_runtime::redjs::profiling::external_end,
+        },
+    ));
     Ok(recording_status_json(&status))
 }
 
 pub(crate) fn recording_stop() -> Result<Json, String> {
     #[cfg(target_os = "windows")]
-    gpui_windows::set_frame_profiler(None);
+    gpui_platform_windows::set_frame_profiler(None);
     let status = sk_runtime::redjs::profiling::stop()
         .ok_or_else(|| "no frame recording exists".to_string())?;
     if !active() {
@@ -807,7 +809,7 @@ pub(crate) fn recording_status() -> Result<Json, String> {
 
 pub(crate) fn cancel_recording() {
     #[cfg(target_os = "windows")]
-    gpui_windows::set_frame_profiler(None);
+    gpui_platform_windows::set_frame_profiler(None);
     NATIVE_PROFILE_WINDOW.with(|target| target.set(0));
     sk_runtime::redjs::profiling::clear();
     TRACE.with(|trace| {

@@ -2504,10 +2504,10 @@ mod tests {
     fn a_web_family_is_drawn_with_its_faces() {
         #[cfg(target_os = "macos")]
         let platform: Arc<dyn gpui::PlatformTextSystem> =
-            Arc::new(gpui_apple::AppleTextSystem::new());
+            Arc::new(gpui_platform_apple::AppleTextSystem::new());
         #[cfg(not(target_os = "macos"))]
         let platform: Arc<dyn gpui::PlatformTextSystem> =
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
         let text = gpui::TextSystem::new(platform.clone());
         let declared = gpui::font("SK Pixel");
         let size = gpui::px(20.0);
@@ -2581,10 +2581,10 @@ mod tests {
     fn a_variable_web_family_is_drawn_at_each_weight() {
         #[cfg(target_os = "macos")]
         let platform: Arc<dyn gpui::PlatformTextSystem> =
-            Arc::new(gpui_apple::AppleTextSystem::new());
+            Arc::new(gpui_platform_apple::AppleTextSystem::new());
         #[cfg(not(target_os = "macos"))]
         let platform: Arc<dyn gpui::PlatformTextSystem> =
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
         let text = gpui::TextSystem::new(platform.clone());
         let fixture = |path: &str| {
             sfnt(

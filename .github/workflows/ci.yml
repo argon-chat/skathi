@@ -39,8 +39,8 @@ jobs:
           persist-credentials: false
       # The AOT input tests read vendor/redjs/redjs/pins.txt; the create tests copy the gallery templates; the CSS
       # checker builds sk-css, which needs gpui and taffy.
-      - name: Check out pinned redjs metadata, gpui, taffy and the templates
-        run: git submodule update --init --depth 1 -- vendor/redjs vendor/gpui vendor/taffy templates
+      - name: Check out pinned redjs metadata, taffy and the templates
+        run: git submodule update --init --depth 1 -- vendor/redjs vendor/taffy templates
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
@@ -89,8 +89,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Check out gpui, taffy, redjs and the templates
-        run: git submodule update --init --depth 1 -- vendor/redjs vendor/gpui vendor/taffy templates
+      - name: Check out taffy, redjs and the templates
+        run: git submodule update --init --depth 1 -- vendor/redjs vendor/taffy templates
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
@@ -376,7 +376,7 @@ jobs:
             # lists Android's surface where the runner has Wayland's.
             echo "VK_KHRONOS_PROFILES_SIMULATE_CAPABILITIES=SIMULATE_API_VERSION_BIT,SIMULATE_FEATURES_BIT,SIMULATE_PROPERTIES_BIT,SIMULATE_FORMATS_BIT"
             echo "VK_KHRONOS_PROFILES_EMULATE_PORTABILITY=false"
-            echo "SK_LOG=gpui_wgpu=info"
+            echo "SK_LOG=gpui_renderer_wgpu=info"
           } >> "$GITHUB_ENV"
       - name: The device answers as Vulkan 1.1
         run: |

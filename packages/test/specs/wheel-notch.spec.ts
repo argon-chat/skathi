@@ -1,4 +1,4 @@
-// A mouse-wheel notch (line deltas, as gpui_windows reports WM_MOUSEWHEEL): WheelEvent says what
+// A mouse-wheel notch (line deltas, as gpui_platform_windows reports WM_MOUSEWHEEL): WheelEvent says what
 // Chromium says, and the app's own scrolling moves by that times `wheelScrollScale`. The fixture's
 // sk.config.json sets the scale to 2.
 

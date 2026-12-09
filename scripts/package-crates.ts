@@ -2,13 +2,8 @@
 //
 //   bun scripts/package-crates.ts [--out <dir>] [--no-verify] [--vendor]
 //
-// Writes the devtools inspector bundle the published sk-app carries (crates/sk-app/devtools/),
-// then runs `cargo package` for Skathi's own crates, verified against the skathi-gpui, redjs and
-// skathi-taffy that crates.io has. --vendor packages those three from vendor/ first and verifies
-// against these packages instead (a `[patch.crates-io]` in <out>/patch.toml): a dry run of a release
-// that needs versions of them not published yet. <out> (default target/crates) is also the target
-// directory: <out>/package holds the .crate files and their unpacked contents, and the final
-// patch.toml points another project at all of them.
+// Packages GPUI and the host from this repository. --vendor also packages taffy and redjs.
+// <out>/patch.toml points verification at the packages produced earlier in the run.
 
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -20,7 +15,6 @@ export const ROOT = resolve(import.meta.dir, "..");
 // `only`: the one crate of a workspace that is published; otherwise every member not `publish = false`.
 export const VENDOR: { dir: string; only?: string }[] = [
   { dir: "vendor/taffy", only: "skathi-taffy" },
-  { dir: "vendor/gpui" },
   { dir: "vendor/redjs/redjs" },
 ];
 
@@ -52,7 +46,11 @@ function packageAll(): void {
   const { values } = parseArgs({
     options: { out: { type: "string" }, "no-verify": { type: "boolean" }, vendor: { type: "boolean" } },
   });
-  const steps: { dir: string; only?: string }[] = [...(values.vendor ? VENDOR : []), { dir: "." }];
+  const steps: { dir: string; only?: string }[] = [
+    ...(values.vendor ? VENDOR : []),
+    { dir: "vendor/gpui" },
+    { dir: "." },
+  ];
   const out = resolve(values.out ?? join(ROOT, "target", "crates"));
   const packages = join(out, "package");
   const patch = join(out, "patch.toml");

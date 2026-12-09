@@ -45,7 +45,7 @@ async function capture(out: string, only: string[]) {
         env: {
           SK_TEXT_EXPERIMENT: [VARIANTS[variant]!.env, "log"].filter(Boolean).join(","),
           SK_TEXT_RENDERING: VARIANTS[variant]!.rendering ?? "optimized",
-          SK_LOG: "gpui=info,gpui_windows=info",
+          SK_LOG: "gpui=info,gpui_platform_windows=info",
         },
       });
       try {

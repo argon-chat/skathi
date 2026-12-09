@@ -5,6 +5,7 @@
 //! lowers the same node via `sk_tree::build_subtree`.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -163,6 +164,7 @@ struct Popout {
 }
 
 thread_local! {
+    static OPENING: RefCell<Vec<(u32, Rc<()>)>> = const { RefCell::new(Vec::new()) };
     static POPOUTS: RefCell<Vec<Popout>> = const { RefCell::new(Vec::new()) };
     static CLOSED_SUB: RefCell<Option<Subscription>> = const { RefCell::new(None) };
     static PAINT_ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -289,6 +291,7 @@ fn notify_where(cx: &mut App, wanted: impl Fn(WindowId) -> bool) {
 
 /// A pop-out outliving the primary window (which owns the JS pump) would be frozen.
 pub fn close_all(cx: &mut App) {
+    OPENING.with(|p| p.borrow_mut().clear());
     let handles: Vec<WindowHandle<PopoutShell>> =
         POPOUTS.with(|p| p.borrow().iter().map(|w| w.handle).collect());
     for handle in handles {
@@ -649,7 +652,7 @@ host_fn!(fn sk_window_open(g, args) {
         ));
         return UNDEF;
     }
-    if popout_of_node(node).is_some() {
+    if popout_of_node(node).is_some() || OPENING.with(|p| p.borrow().iter().any(|(n, _)| *n == node)) {
         crate::window::advise(&format!(
             "__sk_window_open: node {node} is already painted by another window — the \
              second call was refused. A node id may be painted by exactly one window, because \
@@ -677,14 +680,17 @@ host_fn!(fn sk_window_open(g, args) {
     let opts = parse_options(&raw);
     // Not in the deferred open: the subtree would sit in two element trees for a frame (gpui scroll/hitbox state is keyed by `ElementId`).
     sk_tree::set_popped_out(node, true);
+    let token = Rc::new(());
+    OPENING.with(|p| p.borrow_mut().push((node, token.clone())));
     with_app(|cx| {
-        cx.defer(move |cx| open_now(node, opts, on_close, on_event, cx));
+        cx.defer(move |cx| open_now(node, opts, on_close, on_event, token, cx));
     });
     UNDEF
 });
 
 host_fn!(fn sk_window_close_popout(_g, args) {
     let node = args.arg(0).as_number().unwrap_or(0.0) as u32;
+    OPENING.with(|p| p.borrow_mut().retain(|(n, _)| *n != node));
     let Some(handle) = popout_of_node(node).map(|i| POPOUTS.with(|p| p.borrow()[i].handle)) else {
         return UNDEF;
     };
@@ -1472,10 +1478,47 @@ pub fn with_window<R>(
         .ok()
 }
 
-fn open_now(node: u32, mut opts: Options, on_close: u64, on_event: u64, cx: &mut App) {
-    // The node may have been unmounted between the call and this defer.
-    if !sk_tree::with_tree(|t| t.node(node).is_some()) {
+fn opening_current(node: u32, token: &Rc<()>) -> bool {
+    OPENING.with(|p| {
+        p.borrow()
+            .iter()
+            .any(|(n, pending)| *n == node && Rc::ptr_eq(pending, token))
+    })
+}
+
+fn finish_opening(node: u32, token: &Rc<()>) {
+    OPENING.with(|p| {
+        p.borrow_mut()
+            .retain(|(n, pending)| *n != node || !Rc::ptr_eq(pending, token))
+    });
+}
+
+fn abort_open(node: u32, token: &Rc<()>, on_close: u64, on_event: u64) {
+    finish_opening(node, token);
+    if !OPENING.with(|p| p.borrow().iter().any(|(n, _)| *n == node))
+        && popout_of_node(node).is_none()
+    {
         sk_tree::set_popped_out(node, false);
+    }
+    JsRuntime::with(|rt| {
+        for callback in [on_close, on_event].into_iter().filter(|v| *v != 0) {
+            // SAFETY: each callback was protected by the open request and has no window owner.
+            unsafe { sk_runtime::redjs::ffi::redjs_unprotect(rt.raw(), callback) };
+        }
+    });
+}
+
+fn open_now(
+    node: u32,
+    mut opts: Options,
+    on_close: u64,
+    on_event: u64,
+    token: Rc<()>,
+    cx: &mut App,
+) {
+    // The node may have been unmounted between the call and this defer.
+    if !opening_current(node, &token) || !sk_tree::with_tree(|t| t.node(node).is_some()) {
+        abort_open(node, &token, on_close, on_event);
         return;
     }
     let fitted = opts.controls.limits.fit(
@@ -1536,7 +1579,7 @@ fn open_now(node: u32, mut opts: Options, on_close: u64, on_event: u64, cx: &mut
             nonactivating_panel: !opts.focusable,
             ..Default::default()
         },
-        |window, cx| {
+        move |window, cx| {
             if std::env::var_os("SK_RETAINED_LAYOUT").as_deref() != Some(std::ffi::OsStr::new("0"))
             {
                 window.vn_enable_retained_layout();
@@ -1551,181 +1594,196 @@ fn open_now(node: u32, mut opts: Options, on_close: u64, on_event: u64, cx: &mut
             })
         },
     );
-    let Ok(handle) = opened else {
-        sk_tree::set_popped_out(node, false);
-        crate::window::advise("__sk_window_open: gpui refused to open the window");
-        return;
-    };
-    let key = handle.window_id().as_u64();
-    // Before its first build: `with_control_area` reads it to decide whether `window-drag` is live.
-    sk_tree::set_os_chrome_in(key, opts.os_chrome);
-    sk_tree::windows::set_full_res_images(key, opts.full_resolution);
-    let mut hwnd = 0;
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-    let mut view = 0;
-    let mut first_frame = (1.0, (0.0, 0.0));
-    let mut first_bounds = None;
-    let mut applied_limits = gpui::WindowSizeConstraints::default();
-    let _ = gpui::AnyWindowHandle::from(handle).update(cx, |_, window, cx| {
-        applied_limits = opts.controls.native_limits(css_to_window_scale(window));
-        if applied_limits != Default::default() {
-            apply_native_limits(window, applied_limits);
-        }
-        opts.controls.apply(
-            Controls::default(),
-            window,
-            !opts.os_chrome,
-            opts.title_bar_height,
-            false,
-            opts.cover,
-        );
-        crate::window::remember_native_window(window);
-        first_bounds = native_client_bounds(window, cx);
-        hwnd = crate::window::capture_hwnd(window).unwrap_or(0);
-        #[cfg(target_os = "macos")]
-        {
-            view = crate::popout_mac::view_of(crate::window::native_window(Some(key)));
-            // A window that is never activated draws only what the app paints, as on Windows.
-            if !opts.focusable && !opts.os_chrome {
-                window.vn_set_window_buttons(false, 1.0);
+    cx.spawn(async move |cx| {
+        let opened = opened.await;
+        cx.update(move |cx| {
+            let Ok(handle) = opened else {
+                abort_open(node, &token, on_close, on_event);
+                crate::window::advise("__sk_window_open: gpui refused to open the window");
+                return;
+            };
+            if !opening_current(node, &token) || !sk_tree::with_tree(|t| t.node(node).is_some()) {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                abort_open(node, &token, on_close, on_event);
+                return;
             }
-            if !opts.taskbar {
-                let id = handle.window_id();
-                window.vn_on_fullscreen_transition(move |event| child_fullscreen(id, view, event));
+            finish_opening(node, &token);
+            let key = handle.window_id().as_u64();
+            // Before its first build: `with_control_area` reads it to decide whether `window-drag` is live.
+            sk_tree::set_os_chrome_in(key, opts.os_chrome);
+            sk_tree::windows::set_full_res_images(key, opts.full_resolution);
+            let mut hwnd = 0;
+            #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+            let mut view = 0;
+            let mut first_frame = (1.0, (0.0, 0.0));
+            let mut first_bounds = None;
+            let mut applied_limits = gpui::WindowSizeConstraints::default();
+            let _ = gpui::AnyWindowHandle::from(handle).update(cx, |_, window, cx| {
+                applied_limits = opts.controls.native_limits(css_to_window_scale(window));
+                if applied_limits != Default::default() {
+                    apply_native_limits(window, applied_limits);
+                }
+                opts.controls.apply(
+                    Controls::default(),
+                    window,
+                    !opts.os_chrome,
+                    opts.title_bar_height,
+                    false,
+                    opts.cover,
+                );
+                crate::window::remember_native_window(window);
+                first_bounds = native_client_bounds(window, cx);
+                hwnd = crate::window::capture_hwnd(window).unwrap_or(0);
+                #[cfg(target_os = "macos")]
+                {
+                    view = crate::popout_mac::view_of(crate::window::native_window(Some(key)));
+                    // A window that is never activated draws only what the app paints, as on Windows.
+                    if !opts.focusable && !opts.os_chrome {
+                        window.vn_set_window_buttons(false, 1.0);
+                    }
+                    if !opts.taskbar {
+                        let id = handle.window_id();
+                        window.vn_on_fullscreen_transition(move |event| {
+                            child_fullscreen(id, view, event)
+                        });
+                    }
+                }
+                let client = window.viewport_size();
+                first_frame = (
+                    window.scale_factor(),
+                    (f32::from(client.width), f32::from(client.height)),
+                );
+                // The OS keeps an owner disabled under its modal dialog, so the X closes the dialog first.
+                window.on_window_should_close(cx, |window, cx| {
+                    crate::dialogs::may_close_now(window.window_handle(), cx)
+                });
+                window
+                    .observe_window_visibility(|_, window, _| crate::power::note_popout(window))
+                    .detach();
+            });
+            // While still hidden: the taskbar reads styles on show, and a cover window's first frame must already be monitor-sized.
+            if hwnd != 0 {
+                if !opts.taskbar {
+                    if let Some(main) = crate::window::primary_hwnd() {
+                        popout_win::make_owned(hwnd, main);
+                    }
+                }
+                if opts.cover {
+                    popout_win::make_cover(hwnd);
+                    // A hidden monitor-sized swapchain costs 30 MB at 1440p, 66 MB at 4K; the first show sizes it.
+                    cx.spawn(async move |_| warm_small(hwnd)).detach();
+                }
+                if !opts.focusable {
+                    popout_win::make_unfocusable(hwnd);
+                }
+                if opts.ignore_mouse_events {
+                    popout_win::set_click_through(hwnd, true);
+                }
+                if opts.content_protection {
+                    popout_win::set_content_protection(hwnd, true);
+                }
             }
-        }
-        let client = window.viewport_size();
-        first_frame = (
-            window.scale_factor(),
-            (f32::from(client.width), f32::from(client.height)),
-        );
-        // The OS keeps an owner disabled under its modal dialog, so the X closes the dialog first.
-        window.on_window_should_close(cx, |window, cx| {
-            crate::dialogs::may_close_now(window.window_handle(), cx)
-        });
-        window
-            .observe_window_visibility(|_, window, _| crate::power::note_popout(window))
-            .detach();
-    });
-    // While still hidden: the taskbar reads styles on show, and a cover window's first frame must already be monitor-sized.
-    if hwnd != 0 {
-        if !opts.taskbar {
-            if let Some(main) = crate::window::primary_hwnd() {
-                popout_win::make_owned(hwnd, main);
+            #[cfg(not(target_os = "windows"))]
+            posix::apply_live(
+                handle,
+                posix::Live {
+                    always_on_top: opts.always_on_top,
+                    click_through: opts.ignore_mouse_events.then_some(true),
+                    protection: opts.content_protection.then_some(true),
+                    bounds: None,
+                },
+                cx,
+            );
+            let title = opts.title.clone();
+            POPOUTS.with(|p| {
+                p.borrow_mut().push(Popout {
+                    node,
+                    id: handle.window_id(),
+                    title: title.clone(),
+                    handle,
+                    on_close,
+                    on_event,
+                    os_chrome: opts.os_chrome,
+                    title_bar_height: opts.title_bar_height,
+                    backdrop: opts
+                        .backdrop
+                        .unwrap_or_else(|| crate::window::config().backdrop),
+                    resizable: opts.resizable,
+                    low_latency_surface: opts.low_latency_surface,
+                    controls: opts.controls,
+                    applied_limits,
+                    last_metrics: (0.0, 0.0),
+                    native_client_bounds: first_bounds,
+                    last_focused: false,
+                    fullscreen: false,
+                    hwnd,
+                    view,
+                    visible: opts.visible,
+                    cover: opts.cover,
+                    taskbar: opts.taskbar,
+                    focusable: opts.focusable,
+                    activate,
+                    always_on_top: opts.always_on_top,
+                    ignore_mouse_events: opts.ignore_mouse_events,
+                    content_protection: opts.content_protection,
+                    monitor: opts.monitor,
+                    // gpui never applied the bounds of a window created hidden; they apply on its first show (not for cover windows).
+                    requested_bounds: opts.bounds,
+                    first_place: ((!opts.visible || hidden_first) && !opts.cover).then_some((
+                        opts.x,
+                        opts.y,
+                        opts.width,
+                        opts.height,
+                    )),
+                    show_asked: None,
+                    show_drawn: None,
+                    last_show_ms: 0.0,
+                    epoch: 0,
+                    scale: first_frame.0,
+                    viewport: first_frame.1,
+                })
+            });
+            if opts.always_on_top {
+                set_always_on_top(handle, true);
             }
-        }
-        if opts.cover {
-            popout_win::make_cover(hwnd);
-            // A hidden monitor-sized swapchain costs 30 MB at 1440p, 66 MB at 4K; the first show sizes it.
-            cx.spawn(async move |_| warm_small(hwnd)).detach();
-        }
-        if !opts.focusable {
-            popout_win::make_unfocusable(hwnd);
-        }
-        if opts.ignore_mouse_events {
-            popout_win::set_click_through(hwnd, true);
-        }
-        if opts.content_protection {
-            popout_win::set_content_protection(hwnd, true);
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    posix::apply_live(
-        handle,
-        posix::Live {
-            always_on_top: opts.always_on_top,
-            click_through: opts.ignore_mouse_events.then_some(true),
-            protection: opts.content_protection.then_some(true),
-            bounds: None,
-        },
-        cx,
-    );
-    let title = opts.title.clone();
-    POPOUTS.with(|p| {
-        p.borrow_mut().push(Popout {
-            node,
-            id: handle.window_id(),
-            title: title.clone(),
-            handle,
-            on_close,
-            on_event,
-            os_chrome: opts.os_chrome,
-            title_bar_height: opts.title_bar_height,
-            backdrop: opts
-                .backdrop
-                .unwrap_or_else(|| crate::window::config().backdrop),
-            resizable: opts.resizable,
-            low_latency_surface: opts.low_latency_surface,
-            controls: opts.controls,
-            applied_limits,
-            last_metrics: (0.0, 0.0),
-            native_client_bounds: first_bounds,
-            last_focused: false,
-            fullscreen: false,
-            hwnd,
-            view,
-            visible: opts.visible,
-            cover: opts.cover,
-            taskbar: opts.taskbar,
-            focusable: opts.focusable,
-            activate,
-            always_on_top: opts.always_on_top,
-            ignore_mouse_events: opts.ignore_mouse_events,
-            content_protection: opts.content_protection,
-            monitor: opts.monitor,
-            // gpui never applied the bounds of a window created hidden; they apply on its first show (not for cover windows).
-            requested_bounds: opts.bounds,
-            first_place: ((!opts.visible || hidden_first) && !opts.cover).then_some((
-                opts.x,
-                opts.y,
-                opts.width,
-                opts.height,
-            )),
-            show_asked: None,
-            show_drawn: None,
-            last_show_ms: 0.0,
-            epoch: 0,
-            scale: first_frame.0,
-            viewport: first_frame.1,
-        })
-    });
-    if opts.always_on_top {
-        set_always_on_top(handle, true);
-    }
-    ensure_close_observer(cx);
-    let msg = format!(
+            ensure_close_observer(cx);
+            let msg = format!(
         "[window] node {node} popped out into window {:?} — the primary window stopped painting it",
         handle.window_id()
     );
-    eprintln!("{msg}");
-    sk_tree::log::record("window", msg);
-    crate::stdlib::lifecycle("open", key.to_string());
-    emit_in(
-        cx,
-        on_event,
-        "open",
-        Json::obj(vec![
-            ("windowId", Json::n(key as f64)),
-            ("node", Json::n(node as f64)),
-        ]),
-    );
-    // Nothing in the tree changed, but the primary window must redraw without the subtree.
-    crate::notify_shell(cx);
-    // Created hidden (see `hidden_first`); this is its first show.
-    if opts.visible && hidden_first {
-        show_now(handle.window_id(), cx);
-    } else if opts.visible {
-        // gpui showed it and drew its first frame inside `open_window`; unless `@open` hid it.
-        let id = handle.window_id();
-        let still_shown = POPOUTS.with(|p| p.borrow().iter().any(|w| w.id == id && w.visible));
-        if still_shown {
-            report_show(cx, id, on_event, opened_at.elapsed());
-            #[cfg(target_os = "macos")]
-            if !opts.taskbar {
-                cx.spawn(async move |_| want_child(id)).detach();
+            eprintln!("{msg}");
+            sk_tree::log::record("window", msg);
+            crate::stdlib::lifecycle("open", key.to_string());
+            emit_in(
+                cx,
+                on_event,
+                "open",
+                Json::obj(vec![
+                    ("windowId", Json::n(key as f64)),
+                    ("node", Json::n(node as f64)),
+                ]),
+            );
+            // Nothing in the tree changed, but the primary window must redraw without the subtree.
+            crate::notify_shell(cx);
+            // Created hidden (see `hidden_first`); this is its first show.
+            if opts.visible && hidden_first {
+                show_now(handle.window_id(), cx);
+            } else if opts.visible {
+                // gpui showed it and drew its first frame inside `open_window`; unless `@open` hid it.
+                let id = handle.window_id();
+                let still_shown =
+                    POPOUTS.with(|p| p.borrow().iter().any(|w| w.id == id && w.visible));
+                if still_shown {
+                    report_show(cx, id, on_event, opened_at.elapsed());
+                    #[cfg(target_os = "macos")]
+                    if !opts.taskbar {
+                        cx.spawn(async move |_| want_child(id)).detach();
+                    }
+                }
             }
-        }
-    }
+        });
+    })
+    .detach();
 }
 
 /// Client bounds are CSS px at the main window's scale, as live `bounds` and a hidden window's first show

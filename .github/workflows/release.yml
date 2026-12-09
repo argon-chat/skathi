@@ -5,7 +5,7 @@ name: Release
 # edition's hosts for Linux x64 and arm64 (sk-host-*-iot-*, under iot/LICENSE, published beside them), gzipped, plus
 # hosts.json, and the full ICU data the Windows and Linux prod hosts leave out (sk-icu-*.dat.gz, shipped by
 # `sk build` as icu.skpk); then @skathi-native/runtime and @skathi-native/cli at that version to npm, and Skathi's
-# Rust crates to crates.io (scripts/publish-crates.ts, whose header has the release order). skathi-gpui, redjs and
+# Rust crates to crates.io (scripts/publish-crates.ts, whose header has the release order). redjs and
 # skathi-taffy are released from their own repositories first: the `vendor` job stops the release before anything
 # is built while crates.io lacks the versions Skathi requires.
 # Every Windows x64 and macOS arm64 host carries the native AOT loader (apps built with --aot run from their image)
@@ -45,7 +45,7 @@ jobs:
           ref: ${{ env.TAG }}
           persist-credentials: false
       - name: Check out the vendor submodules
-        run: git submodule update --init --depth 1 vendor/gpui vendor/redjs vendor/taffy
+        run: git submodule update --init --depth 1 vendor/redjs vendor/taffy
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
@@ -227,7 +227,7 @@ jobs:
         run: npm install -g npm@11.5.1
       # The CLI ships the CSS checker built from sk-css, which needs these.
       - name: Check out gpui, taffy and redjs
-        run: git submodule update --init --depth 1 -- vendor/gpui vendor/taffy vendor/redjs
+        run: git submodule update --init --depth 1 -- vendor/taffy vendor/redjs
       - run: bun install --frozen-lockfile
       - name: Check the tag
         run: bun scripts/release-hosts.ts --check-tag "$TAG"
