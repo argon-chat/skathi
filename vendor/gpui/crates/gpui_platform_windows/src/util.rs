@@ -1,6 +1,6 @@
 use std::sync::OnceLock;
 
-use gpui_util::ResultExt;
+use gpui::support::ResultExt;
 use windows::{
     UI::{
         Color,

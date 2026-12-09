@@ -1,4 +1,4 @@
-use gpui_util::collections::FxHashMap;
+use crate::support::collections::FxHashMap;
 
 use crate::{KeybindingKeystroke, Keystroke};
 

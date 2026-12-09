@@ -32,13 +32,13 @@ use font_kit::{
     source::SystemSource,
     sources::mem::MemSource,
 };
+use gpui::support::collections::FxHashMap;
 use gpui::{
     Bounds, DevicePixels, Font, FontFallbacks, FontFeatures, FontId, FontMetrics, FontRun,
     FontStyle, FontWeight, GlyphId, LineLayout, Pixels, PlatformTextSystem, RenderGlyphParams,
     Result, ShapedGlyph, ShapedGlyphs, ShapedRun, SharedString, Size, TextRenderingMode, point, px,
     size, swap_rgba_pa_to_bgra,
 };
-use gpui_util::collections::FxHashMap;
 use objc2_core_text::{CTParagraphStyle, CTParagraphStyleSetting, CTParagraphStyleSpecifier};
 use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 use pathfinder_geometry::{
@@ -1289,14 +1289,13 @@ mod tests {
     };
     use std::sync::Arc;
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn color_glyph_support_is_detected_from_tables() {
         let fonts = AppleTextSystem::new();
         fonts
             .add_fonts(vec![
-                std::borrow::Cow::Borrowed(include_bytes!(
-                    "../../../assets/fonts/lilex/Lilex-Regular.ttf"
-                )),
+                std::borrow::Cow::Borrowed(gpui::test_font("lilex/Lilex-Regular.ttf")),
                 std::borrow::Cow::Borrowed(include_bytes!(
                     "../../gpui/test_fonts/GpuiTestColor.ttf"
                 )),
@@ -1559,14 +1558,13 @@ mod tests {
         assert!((f32::from(marker.position.x) - 8. * f32::from(first_space.width)).abs() < 0.01);
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn test_layout_line_breaks_ligatures_between_runs() {
         let fonts = AppleTextSystem::new();
         fonts
             .add_fonts(vec![
-                include_bytes!("../../../assets/fonts/lilex/Lilex-Regular.ttf")
-                    .as_slice()
-                    .into(),
+                gpui::test_font("lilex/Lilex-Regular.ttf").as_slice().into(),
             ])
             .unwrap();
         let glyphs = |text: &str, runs: &[(FontId, usize)]| -> Vec<GlyphId> {
@@ -1635,9 +1633,7 @@ mod tests {
         let fonts = AppleTextSystem::new();
         fonts
             .add_fonts(vec![
-                include_bytes!("../../../assets/fonts/lilex/Lilex-Regular.ttf")
-                    .to_vec()
-                    .into(),
+                gpui::test_font("lilex/Lilex-Regular.ttf").to_vec().into(),
             ])
             .unwrap();
         let digits: gpui::FamilyComposer = Arc::new(|_: &Font| {
@@ -1699,6 +1695,7 @@ mod tests {
             .collect()
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn test_each_character_takes_the_first_listed_family_that_covers_it() {
         let fonts = lilex_lists();
@@ -1722,6 +1719,7 @@ mod tests {
         assert_eq!(drawn_fonts, vec![('a', lilex), (lilex_lacks, helvetica)]);
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn test_a_character_no_font_has_is_the_first_familys_notdef() {
         let fonts = lilex_lists();
@@ -1909,24 +1907,26 @@ mod tests {
             .unwrap()
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     /// A variable font added from memory is shaped, measured and drawn at the weight asked for:
     /// the same line and glyph masks as Core Text gives the font with `wght` set explicitly.
     #[test]
     fn test_a_variable_font_is_drawn_at_the_weight_asked_for() {
         use gpui::FontWeight;
 
-        const MANROPE: &[u8] =
-            include_bytes!("../../../assets/fonts/manrope/Manrope-latin-wght.ttf");
+        fn manrope() -> &'static [u8] {
+            gpui::test_font("manrope/Manrope-latin-wght.ttf")
+        }
         let weights = [200.0f32, 300.0, 400.0, 450.0, 600.0, 800.0];
 
         let fonts = AppleTextSystem::new();
-        fonts.add_fonts(vec![MANROPE.to_vec().into()]).unwrap();
+        fonts.add_fonts(vec![manrope().to_vec().into()]).unwrap();
         let family = memory_family(&fonts, "Manrope");
         let mut rows = Vec::new();
         for weight in weights {
             let mut asked = font(family.clone());
             asked.weight = FontWeight(weight);
-            let row = drawn(&fonts, &asked, MANROPE, &[(b"wght", weight)]);
+            let row = drawn(&fonts, &asked, manrope(), &[(b"wght", weight)]);
             check(&format!("wght {weight}"), &row);
             rows.push(row);
         }
@@ -1971,14 +1971,17 @@ mod tests {
         assert_eq!(width("VF Web", 200.0), width(&family, 300.0));
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     /// Every axis follows the font asked for, as Core Text draws the font with the axes set.
     #[test]
     fn test_each_axis_of_a_variable_font_follows_the_font_asked_for() {
         use gpui::{FontStyle, FontVariations, FontWeight, FontWidth, ObliqueAngle, axis_tag};
 
-        const FLEX: &[u8] = include_bytes!("../../../assets/fonts/roboto-flex/RobotoFlex-axes.ttf");
+        fn flex() -> &'static [u8] {
+            gpui::test_font("roboto-flex/RobotoFlex-axes.ttf")
+        }
         let fonts = AppleTextSystem::new();
-        fonts.add_fonts(vec![FLEX.to_vec().into()]).unwrap();
+        fonts.add_fonts(vec![flex().to_vec().into()]).unwrap();
         let base = font(memory_family(&fonts, "Roboto Flex Axes"));
         let at = |wght: f32, wdth: f32, slnt: f32, grad: f32| {
             [
@@ -2041,7 +2044,7 @@ mod tests {
         let mut rows = Vec::new();
         for (label, asked, axes) in &cases {
             let axes: Vec<(&[u8; 4], f32)> = axes.iter().map(|(t, v)| (*t, *v)).collect();
-            let row = drawn(&fonts, asked, FLEX, &axes);
+            let row = drawn(&fonts, asked, flex(), &axes);
             check(label, &row);
             rows.push(row);
         }
@@ -2093,7 +2096,7 @@ mod tests {
             &drawn(
                 &fonts,
                 &web(wide(125.)),
-                FLEX,
+                flex(),
                 &axes(at(400., 100., 0., 100.)),
             ),
         );
@@ -2102,7 +2105,7 @@ mod tests {
             &drawn(
                 &fonts,
                 &web(oblique(12.)),
-                FLEX,
+                flex(),
                 &axes(at(400., 100., -5., 100.)),
             ),
         );
@@ -2111,7 +2114,7 @@ mod tests {
             &drawn(
                 &fonts,
                 &web(set(&[(b"GRAD", -100.)], base.clone())),
-                FLEX,
+                flex(),
                 &axes(at(400., 100., 0., -100.)),
             ),
         );

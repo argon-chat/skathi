@@ -1,6 +1,6 @@
 use std::fmt::Debug;
 
-use gpui_util::collections::FxHashMap;
+use crate::support::collections::FxHashMap;
 
 use crate::{FocusHandle, FocusId};
 

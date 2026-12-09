@@ -69,9 +69,7 @@ pub(super) fn native() -> bool {
     PROVIDER.get().is_some()
 }
 
-const D3D11_RENDERER: &str =
-    "this host renders with Direct3D 11 (built without the native-dx12 feature): present a D3D11 \
-     texture, or a shared texture synchronised with a keyed mutex or a fence";
+const D3D12_UNAVAILABLE: &str = "the host has not installed a Direct3D 12 surface provider";
 
 /// Four copies in flight and the newest copied frame. More means the atlas is not keeping up; the
 /// present is refused.
@@ -314,7 +312,7 @@ fn current() -> Result<Arc<Gpu>, Option<SurfaceError>> {
     let Some(provider) = PROVIDER.get() else {
         // The host installs the provider on its first frame.
         return Err(Some(match crate::video_device::renderer_device() {
-            Ok(Some(_)) => SurfaceError::NotSupported(D3D11_RENDERER),
+            Ok(Some(_)) => SurfaceError::NotSupported(D3D12_UNAVAILABLE),
             _ => SurfaceError::NoDevice("no window has drawn yet".into()),
         }));
     };

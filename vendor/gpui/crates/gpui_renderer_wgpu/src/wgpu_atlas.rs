@@ -1,10 +1,10 @@
 use anyhow::{Context as _, Result};
 use etagere::{AtlasAllocator, size2};
+use gpui::support::collections::FxHashMap;
 use gpui::{
     AtlasBackend, AtlasInvalidationFlag, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind,
     AtlasTextureList, AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size, TileId,
 };
-use gpui_util::collections::FxHashMap;
 use parking_lot::Mutex;
 use std::{borrow::Cow, ops, sync::Arc};
 #[cfg(not(target_family = "wasm"))]

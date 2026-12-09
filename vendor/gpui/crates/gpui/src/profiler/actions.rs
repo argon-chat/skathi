@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui_scheduler::Instant;
+use crate::scheduler::Instant;
 use itertools::Itertools;
 
 #[cfg(feature = "profiler")]

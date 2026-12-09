@@ -1,6 +1,6 @@
+use crate::scheduler::Instant;
+use crate::scheduler::{Clock, Scheduler, SessionId, TestScheduler, TestSchedulerConfig, Yield};
 use crate::{PlatformDispatcher, Priority, RunnableVariant};
-use gpui_scheduler::Instant;
-use gpui_scheduler::{Clock, Scheduler, SessionId, TestScheduler, TestSchedulerConfig, Yield};
 use std::{
     sync::{
         Arc,

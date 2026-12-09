@@ -4,11 +4,11 @@
 use std::{cell::RefCell, rc::Rc};
 
 use anyhow::Result;
+use gpui::support::collections::FxHashMap;
 use gpui::{
     Bounds, CoverageMask, DevicePixels, FontId, GlyphOutline, HintMetrics, RenderGlyphParams,
     TextRendering, VerticalHint,
 };
-use gpui_util::collections::FxHashMap;
 use windows::{
     Win32::Graphics::{Direct2D::Common::*, DirectWrite::*},
     core::*,
@@ -379,6 +379,7 @@ mod tests {
             .collect())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     /// Linux draws skathi-mode glyphs from swash's outlines with the same rasterizer: a bundled
     /// font must come out as it does on Windows.
     #[test]
@@ -386,10 +387,7 @@ mod tests {
         if !super::enabled() {
             return Ok(());
         }
-        let bytes = std::fs::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf"
-        ))?;
+        let bytes = gpui::test_font("ibm-plex-sans/IBMPlexSans-Regular.ttf").to_vec();
         let windows = DirectWriteTextSystem::new()?;
         windows.add_fonts(vec![Cow::Owned(bytes.clone())])?;
         let linux = gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");

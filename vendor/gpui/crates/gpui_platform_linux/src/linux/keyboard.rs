@@ -3,7 +3,7 @@ use gpui::{PlatformKeyboardLayout, SharedString};
 #[derive(Clone)]
 pub(crate) struct LinuxKeyboardLayout {
     name: SharedString,
-    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[cfg(feature = "wayland")]
     base: Option<std::rc::Rc<xkbcommon::xkb::State>>,
 }
 
@@ -16,7 +16,7 @@ impl PlatformKeyboardLayout for LinuxKeyboardLayout {
         &self.name
     }
 
-    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[cfg(feature = "wayland")]
     fn key_label(&self, code: gpui::NativeKeyCode) -> Option<String> {
         let gpui::NativeKeyCode::Evdev(key) = code else {
             return None;
@@ -33,12 +33,12 @@ impl LinuxKeyboardLayout {
     pub(crate) fn new(name: SharedString) -> Self {
         Self {
             name,
-            #[cfg(any(feature = "wayland", feature = "x11"))]
+            #[cfg(feature = "wayland")]
             base: None,
         }
     }
 
-    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[cfg(feature = "wayland")]
     pub(crate) fn from_state(state: &xkbcommon::xkb::State) -> Self {
         use xkbcommon::xkb;
         let group = state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);

@@ -60,10 +60,10 @@ use core_graphics::display::CGDirectDisplayID;
 use dispatch2::{
     _dispatch_source_type_data_add, DispatchObject, DispatchQueue, DispatchRetained, DispatchSource,
 };
+use gpui::scheduler::Instant;
+use gpui::support::ResultExt;
 use gpui::{FrameRequestSource, PlatformFrameSignal};
 use gpui_platform_apple::metal_display_link::MetalFrameSource;
-use gpui_scheduler::Instant;
-use gpui_util::ResultExt;
 use std::cell::{Cell, RefCell};
 use std::{
     collections::{BTreeMap, btree_map},

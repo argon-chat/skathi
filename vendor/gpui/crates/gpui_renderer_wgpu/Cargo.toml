@@ -1,9 +1,9 @@
-bench = [{ name = "layout_line", harness = false }]
-
 [package]
 name = "skathi-gpui-wgpu"
 description = "wgpu renderer and cosmic-text text system for skathi-gpui"
 include = ["src/**/*", "build.rs", "effects/**/*", "LICENSE-APACHE", "NOTICE"]
+autoexamples = false
+autobenches = false
 version = { workspace = true }
 license = { workspace = true }
 repository = { workspace = true }
@@ -20,7 +20,6 @@ doctest = false
 
 [features]
 default = []
-bench-support = ["gpui/bench-support", "dep:image"]
 font-kit = ["dep:font-kit"]
 test-support = ["gpui/test-support", "dep:image"]
 
@@ -42,22 +41,20 @@ smallvec = { workspace = true }
 swash = { workspace = true }
 unicode-bidi = { workspace = true }
 unicode-segmentation = { workspace = true }
-gpui_util = { workspace = true }
 font-kit = { workspace = true, optional = true }
 
-[target."cfg(any(target_os = \"linux\", target_os = \"freebsd\"))".dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 wgpu = { workspace = true, features = ["std", "metal", "gles", "vulkan", "wgsl", "webgpu"] }
 
-[target."cfg(not(any(target_os = \"linux\", target_os = \"freebsd\")))".dependencies]
+[target.'cfg(not(any(target_os = "linux", target_os = "freebsd")))'.dependencies]
 wgpu = { workspace = true, default-features = true }
 
-[target."cfg(target_family = \"wasm\")".dependencies]
+[target.'cfg(target_family = "wasm")'.dependencies]
 js-sys = { workspace = true }
 web-sys = { workspace = true, features = ["HtmlCanvasElement"] }
 wgpu = { workspace = true, features = ["webgl"] }
 
 [dev-dependencies]
-criterion = { workspace = true }
-gpui = { workspace = true, features = ["bench-support", "test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
 image = { workspace = true }
 naga = { version = "31.0.1", features = ["wgsl-in"] }

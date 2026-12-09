@@ -1,8 +1,8 @@
+use crate::support::collections::{FxHashMap, FxHashSet};
 use crate::{
     FontAspect, FontId, GlyphId, Hyphens, LineBoxRules, LineLeading, LineMetrics, Pixels, Point,
     SharedString, Size, TabSize, TextSystem, TextWrap, WordBreak, point, px,
 };
-use gpui_util::collections::{FxHashMap, FxHashSet};
 use icu_segmenter::{
     LineSegmenter,
     options::{LineBreakOptions, LineBreakWordOption},

@@ -36,7 +36,7 @@ const GPUI_CRATES = join(REPO, "vendor/gpui/crates");
 // App effects (its shaders/) the D3D12 renderer tests install, compiled with the real prelude.
 const TEST_SHADERS = join(REPO, "crates/sk-effects/renderer-tests");
 const RENDERER_COPIES: { crate: string; wants: (name: string) => boolean }[] = [
-  { crate: "gpui_renderer_d3d11", wants: (name) => name.endsWith(".hlsl") || name === "effects.json" },
+  { crate: "gpui_platform_windows", wants: (name) => name.endsWith(".hlsl") || name === "effects.json" },
   { crate: "gpui_renderer_wgpu", wants: (name) => name.endsWith(".wgsl") },
   { crate: "gpui_platform_apple", wants: (name) => name.endsWith(".metal") },
 ];
@@ -72,13 +72,13 @@ async function builtins(compiler: string, check: boolean) {
   if (missing.length || extra.length) {
     throw new Error(
       "the built-in effect set is a contract with `gpui::effect_id`, the " +
-        "gpui_renderer_d3d11 and gpui_renderer_wgpu pipeline tables and crates/sk-effects.\n" +
+        "gpui_platform_windows and gpui_renderer_wgpu pipeline tables and crates/sk-effects.\n" +
         `  expected: ${BUILTIN_EFFECTS.join(", ")}\n` +
         (missing.length ? `  missing:  ${missing.join(", ")}\n` : "") +
         (extra.length
           ? `  extra:    ${extra.join(", ")}\n` +
             "  (adding a built-in means editing BUILTIN_EFFECTS in packages/cli/effects/compile.ts, gpui::effect_id,\n" +
-            "   EffectShader::ALL in gpui_renderer_d3d11 and BUILTIN_EFFECTS in gpui_renderer_wgpu — an APP effect needs none of that)\n"
+            "   EffectShader::ALL in gpui_platform_windows and BUILTIN_EFFECTS in gpui_renderer_wgpu — an APP effect needs none of that)\n"
           : ""),
     );
   }

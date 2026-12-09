@@ -467,7 +467,7 @@ impl<T> FusedIterator for TryIter<T> {}
 
 #[cfg(test)]
 mod tests {
-    use gpui_util::collections::FxHashSet;
+    use crate::support::collections::FxHashSet;
 
     use super::*;
 

@@ -3,7 +3,7 @@ use crate::{WgpuRenderer, WgpuSurfaceConfig};
 #[cfg(not(target_family = "wasm"))]
 use anyhow::Context as _;
 #[cfg(not(target_family = "wasm"))]
-use gpui_util::ResultExt;
+use gpui::support::ResultExt;
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -181,10 +181,7 @@ impl WgpuContext {
         ))
     }
 
-    #[cfg(all(
-        not(target_family = "wasm"),
-        any(test, feature = "bench-support", feature = "test-support")
-    ))]
+    #[cfg(all(not(target_family = "wasm"), any(test, feature = "test-support")))]
     pub(crate) fn new_headless() -> anyhow::Result<(Self, wgpu::TextureFormat)> {
         // Creating a device takes tens of milliseconds, and benchmarks create a headless
         // renderer for every window they open, so the process shares one device until it
@@ -203,10 +200,7 @@ impl WgpuContext {
         Ok(created)
     }
 
-    #[cfg(all(
-        not(target_family = "wasm"),
-        any(test, feature = "bench-support", feature = "test-support")
-    ))]
+    #[cfg(all(not(target_family = "wasm"), any(test, feature = "test-support")))]
     fn create_headless() -> anyhow::Result<(Self, wgpu::TextureFormat)> {
         let instance = Self::instance(None);
         let device_id_filter = Self::device_id_filter();
@@ -227,14 +221,6 @@ impl WgpuContext {
 
                     match Self::create_device(&adapter).await {
                         Ok((device, queue, dual_source_blending, color_texture_format)) => {
-                            #[cfg(feature = "bench-support")]
-                            if adapter_info.device_type == wgpu::DeviceType::Cpu {
-                                log::error!(
-                                    "Headless renderer selected software adapter {:?}; \
-                                     benchmark results measure CPU software rendering, not hardware GPU rendering",
-                                    adapter_info.name
-                                );
-                            }
                             return Ok((
                                 adapter,
                                 device,
@@ -269,10 +255,7 @@ impl WgpuContext {
         ))
     }
 
-    #[cfg(all(
-        not(target_family = "wasm"),
-        any(test, feature = "bench-support", feature = "test-support")
-    ))]
+    #[cfg(all(not(target_family = "wasm"), any(test, feature = "test-support")))]
     /// Both candidates are 8-bit RGBA-ordered or BGRA-ordered formats: headless readback
     /// copies rows as 4 bytes per pixel and only swizzles, so no other formats may be added
     /// here without updating it.
@@ -443,11 +426,7 @@ impl WgpuContext {
 
         let mut required_features = wgpu::Features::empty();
         // Lets benchmarks measure frames on the GPU when the adapter supports it.
-        #[cfg(feature = "bench-support")]
-        {
-            required_features |= adapter.features()
-                & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::PIPELINE_STATISTICS_QUERY);
-        }
+
         if dual_source_blending {
             required_features |= wgpu::Features::DUAL_SOURCE_BLENDING;
         } else {

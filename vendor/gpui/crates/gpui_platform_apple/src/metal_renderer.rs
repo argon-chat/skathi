@@ -23,7 +23,7 @@ use objc2_core_video::{
     CVPixelBufferGetWidthOfPlane, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVReturnSuccess,
 };
 use objc2_foundation::{NSRange, NSString};
-#[cfg(any(test, feature = "bench-support"))]
+#[cfg(test)]
 use objc2_metal::MTLCommandBufferStatus;
 #[cfg(target_os = "macos")]
 use objc2_metal::MTLCopyAllDevices;
@@ -40,8 +40,6 @@ use objc2_metal::{MTLBlitCommandEncoder, MTLOrigin, MTLRegion, MTLSize};
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use parking_lot::Mutex;
 
-#[cfg(feature = "bench-support")]
-use std::collections::VecDeque;
 use std::sync::{
     Weak,
     atomic::{AtomicBool, Ordering},
@@ -167,7 +165,7 @@ pub struct MetalRenderer {
     core_video_texture_cache: CFRetained<CVMetalTextureCache>,
     /// Offscreen render target reused across `render_scene` calls when
     /// rendering headlessly without reading pixels back.
-    #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+    #[cfg(any(test, feature = "test-support"))]
     headless_render_target: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
     /// vue-native: presents made while present feedback was wanted.
     presents: u64,
@@ -265,7 +263,7 @@ impl MetalRenderer {
     ///
     /// This renderer can render scenes to images without requiring a CAMetalLayer,
     /// window, or AppKit. Use `render_scene_to_image()` to render scenes.
-    #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new_headless(instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>) -> Result<Self> {
         let device = Self::create_device()?;
         Self::new_internal(device, None, true, instance_buffer_pool)
@@ -436,7 +434,7 @@ impl MetalRenderer {
             instance_buffer_pool,
             sprite_atlas,
             core_video_texture_cache,
-            #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+            #[cfg(any(test, feature = "test-support"))]
             headless_render_target: None,
             presents: 0,
             presented: Arc::default(),
@@ -567,7 +565,7 @@ impl MetalRenderer {
         self.backdrop = backdrop::BackdropState::default();
         self.warm_backdrop();
         self.vn_layers = vn_layer::VnLayerState::default();
-        #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+        #[cfg(any(test, feature = "test-support"))]
         {
             self.headless_render_target = None;
         }
@@ -967,7 +965,7 @@ impl MetalRenderer {
     ///
     /// This is the primary method for headless rendering. It creates an offscreen
     /// texture, renders the scene to it, and returns the pixel data as an RGBA image.
-    #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn render_scene_to_image(
         &mut self,
         scene: &Scene,
@@ -1048,7 +1046,7 @@ impl MetalRenderer {
     /// encoding, instance buffer writes, command submission) and is used by
     /// headless benchmark rendering, where the produced pixels are never
     /// inspected.
-    #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn render_scene(
         &mut self,
         scene: &Scene,
@@ -2439,65 +2437,21 @@ pub struct SurfaceBounds {
     pub content_mask: ContentMask<ScaledPixels>,
 }
 
-#[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+#[cfg(any(test, feature = "test-support"))]
 pub struct MetalHeadlessRenderer {
     renderer: MetalRenderer,
-    /// Frames submitted by `render_scene` whose GPU time hasn't been read yet,
-    /// in submission order.
-    #[cfg(feature = "bench-support")]
-    pending_frames: VecDeque<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
-    #[cfg(feature = "bench-support")]
-    gpu_frame_times: Vec<std::time::Duration>,
 }
 
-#[cfg(feature = "bench-support")]
-impl MetalHeadlessRenderer {
-    /// Reads the GPU time of each pending frame that has finished, so the
-    /// pending queue doesn't keep growing across a long measurement.
-    fn collect_completed_frames(&mut self) -> Result<()> {
-        while let Some(command_buffer) = self.pending_frames.front() {
-            match command_buffer.status() {
-                MTLCommandBufferStatus::Completed => {
-                    let start = command_buffer.GPUStartTime();
-                    let end = command_buffer.GPUEndTime();
-                    // Metal leaves GPUStartTime at 0.0 when GPU timing data is unavailable.
-                    if start > 0.0 && end >= start {
-                        self.gpu_frame_times
-                            .push(std::time::Duration::from_secs_f64(end - start));
-                    }
-                }
-                MTLCommandBufferStatus::Error => {
-                    let error = command_buffer
-                        .error()
-                        .map(|error| error.to_string())
-                        .unwrap_or_default();
-                    self.pending_frames.pop_front();
-                    anyhow::bail!("Metal command buffer failed: {error}");
-                }
-                _ => break,
-            }
-            self.pending_frames.pop_front();
-        }
-        Ok(())
-    }
-}
-
-#[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+#[cfg(any(test, feature = "test-support"))]
 impl MetalHeadlessRenderer {
     pub fn new() -> Result<Self> {
         let instance_buffer_pool = Arc::new(Mutex::new(InstanceBufferPool::default()));
         let renderer = MetalRenderer::new_headless(instance_buffer_pool)?;
-        Ok(Self {
-            renderer,
-            #[cfg(feature = "bench-support")]
-            pending_frames: VecDeque::new(),
-            #[cfg(feature = "bench-support")]
-            gpu_frame_times: Vec::new(),
-        })
+        Ok(Self { renderer })
     }
 }
 
-#[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+#[cfg(any(test, feature = "test-support"))]
 impl gpui::PlatformHeadlessRenderer for MetalHeadlessRenderer {
     fn render_scene_to_image(
         &mut self,
@@ -2509,30 +2463,13 @@ impl gpui::PlatformHeadlessRenderer for MetalHeadlessRenderer {
 
     fn render_scene(&mut self, scene: &Scene, size: Size<DevicePixels>) -> anyhow::Result<()> {
         let command_buffer = self.renderer.render_scene(scene, size)?;
-        #[cfg(feature = "bench-support")]
-        {
-            self.pending_frames.push_back(command_buffer);
-            self.collect_completed_frames()?;
-        }
-        #[cfg(not(feature = "bench-support"))]
+
         drop(command_buffer);
         Ok(())
     }
 
     fn sprite_atlas(&self) -> Arc<dyn gpui::PlatformAtlas> {
         self.renderer.sprite_atlas().clone()
-    }
-
-    #[cfg(feature = "bench-support")]
-    fn take_gpu_stats(&mut self) -> Result<gpui::GpuStats> {
-        for command_buffer in &self.pending_frames {
-            command_buffer.waitUntilCompleted();
-        }
-        self.collect_completed_frames()?;
-        Ok(gpui::GpuStats {
-            frame_times: mem::take(&mut self.gpu_frame_times),
-            ..Default::default()
-        })
     }
 }
 
@@ -2546,35 +2483,6 @@ mod tests {
         CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
         CVPixelBufferUnlockBaseAddress, kCVPixelBufferIOSurfacePropertiesKey,
     };
-
-    #[cfg(feature = "bench-support")]
-    #[test]
-    fn headless_renderer_times_each_rendered_frame_on_the_gpu() -> Result<()> {
-        use gpui::PlatformHeadlessRenderer as _;
-
-        let bounds = Bounds {
-            origin: Point::default(),
-            size: size(ScaledPixels(32.0), ScaledPixels(32.0)),
-        };
-        let mut scene = Scene::default();
-        scene.insert_primitive(gpui::Quad {
-            bounds,
-            content_mask: ContentMask { bounds },
-            background: gpui::red().into(),
-            ..Default::default()
-        });
-        scene.finish();
-
-        let mut renderer = MetalHeadlessRenderer::new()?;
-        for _ in 0..3 {
-            renderer.render_scene(&scene, size(DevicePixels(32), DevicePixels(32)))?;
-        }
-        renderer.render_scene_to_image(&scene, size(DevicePixels(32), DevicePixels(32)))?;
-
-        assert_eq!(renderer.take_gpu_stats()?.frame_times.len(), 3);
-        assert!(renderer.take_gpu_stats()?.frame_times.is_empty());
-        Ok(())
-    }
 
     #[test]
     fn calc_stops_place_a_hard_edge_at_a_fraction_plus_a_length() -> Result<()> {

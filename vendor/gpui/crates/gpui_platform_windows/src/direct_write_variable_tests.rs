@@ -4,8 +4,12 @@
 use super::*;
 use core::prelude::v1::test;
 
-const MANROPE: &[u8] = include_bytes!("../../../assets/fonts/manrope/Manrope-latin-wght.ttf");
-const FLEX: &[u8] = include_bytes!("../../../assets/fonts/roboto-flex/RobotoFlex-axes.ttf");
+fn manrope() -> &'static [u8] {
+    gpui::test_font("manrope/Manrope-latin-wght.ttf")
+}
+fn flex() -> &'static [u8] {
+    gpui::test_font("roboto-flex/RobotoFlex-axes.ttf")
+}
 const TEXT: &str = "Hamburgefonstiv";
 const SIZE: f32 = 20.0;
 const WEIGHTS: [f32; 6] = [200.0, 300.0, 400.0, 450.0, 600.0, 800.0];
@@ -266,10 +270,11 @@ fn width_of(ts: &DirectWriteTextSystem, font: &Font) -> Result<f32> {
     Ok(ts.layout_line(TEXT, px(SIZE), &[run]).width.as_f32())
 }
 
+#[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
 #[test]
 fn a_variable_font_is_drawn_at_the_weight_asked_for() -> Result<()> {
     let ts = DirectWriteTextSystem::new()?;
-    ts.add_fonts(vec![Cow::Borrowed(MANROPE)])?;
+    ts.add_fonts(vec![Cow::Borrowed(manrope())])?;
     let family = family_of(&ts, "Manrope")?;
     let mut rows = Vec::new();
     for (i, weight) in WEIGHTS.into_iter().enumerate() {
@@ -343,10 +348,11 @@ fn a_variable_font_is_drawn_at_the_weight_asked_for() -> Result<()> {
     Ok(())
 }
 
+#[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
 #[test]
 fn each_axis_of_a_variable_font_follows_the_font_asked_for() -> Result<()> {
     let ts = DirectWriteTextSystem::new()?;
-    ts.add_fonts(vec![Cow::Borrowed(FLEX)])?;
+    ts.add_fonts(vec![Cow::Borrowed(flex())])?;
     let family: SharedString = family_of(&ts, "Roboto Flex Axes")?.into();
     let base = Font {
         family: family.clone(),

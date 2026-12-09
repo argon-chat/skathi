@@ -1,8 +1,8 @@
+use crate::support::collections::FxHashMap;
 use crate::{
     AssetSource, DevicePixels, IsZero, RenderImage, Result, SharedString, Size,
     swap_rgba_pa_to_bgra,
 };
-use gpui_util::collections::FxHashMap;
 use image::Frame;
 use parking_lot::Mutex;
 use resvg::tiny_skia::Pixmap;
@@ -31,7 +31,7 @@ const EMOJI_FONT_FAMILIES: &[&str] = &[
     target_os = "macos",
     target_os = "windows",
     target_os = "linux",
-    target_os = "freebsd",
+    target_os = "freebsd"
 )))]
 const EMOJI_FONT_FAMILIES: &[&str] = &[];
 
@@ -149,12 +149,10 @@ impl SvgRenderer {
 
         let default_font_resolver = usvg::FontResolver::default_font_selector();
         let font_resolver = Box::new({
-            let asset_source = asset_source.clone();
             let enriched_fontdb = enriched_fontdb.clone();
             move |font: &usvg::Font, db: &mut Arc<usvg::fontdb::Database>| {
                 let fontdb = enriched_fontdb.get_or_init(|| {
                     let mut db = (**SYSTEM_FONT_DB).clone();
-                    load_bundled_fonts(&*asset_source, &mut db);
                     fix_generic_font_families(&mut db);
                     Mutex::new(FontDatabase {
                         database: Arc::new(db),
@@ -494,36 +492,34 @@ fn push_xml_escaped(xml: &mut String, text: &str) {
     }
 }
 
-fn load_bundled_fonts(asset_source: &dyn AssetSource, db: &mut usvg::fontdb::Database) {
-    let font_paths = [
-        "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf",
-        "fonts/lilex/Lilex-Regular.ttf",
-    ];
-    for path in font_paths {
-        match asset_source.load(path) {
-            Ok(Some(data)) => db.load_font_data(data.into_owned()),
-            Ok(None) => log::warn!("Bundled font not found: {path}"),
-            Err(error) => log::warn!("Failed to load bundled font {path}: {error}"),
-        }
-    }
-}
-
 // fontdb defaults generic families to Microsoft fonts ("Arial", "Times New Roman")
 // which aren't installed on most Linux systems. fontconfig normally overrides these,
 // but when it fails the defaults remain and all generic family queries return None.
 fn fix_generic_font_families(db: &mut usvg::fontdb::Database) {
     use usvg::fontdb::{Family, Query};
 
-    let families_and_fallbacks: &[(Family<'_>, &str)] = &[
-        (Family::SansSerif, "IBM Plex Sans"),
-        // No serif font bundled; use sans-serif as best available fallback.
-        (Family::Serif, "IBM Plex Sans"),
-        (Family::Monospace, "Lilex"),
-        (Family::Cursive, "IBM Plex Sans"),
-        (Family::Fantasy, "IBM Plex Sans"),
+    let sans = db
+        .faces()
+        .find(|face| !face.monospaced)
+        .and_then(|face| face.families.first())
+        .map(|family| family.0.clone());
+    let mono = db
+        .faces()
+        .find(|face| face.monospaced)
+        .and_then(|face| face.families.first())
+        .map(|family| family.0.clone());
+    let families_and_fallbacks = [
+        (Family::SansSerif, sans.as_deref()),
+        (Family::Serif, sans.as_deref()),
+        (Family::Monospace, mono.as_deref().or(sans.as_deref())),
+        (Family::Cursive, sans.as_deref()),
+        (Family::Fantasy, sans.as_deref()),
     ];
 
-    for (family, fallback_name) in families_and_fallbacks {
+    for (family, fallback_name) in &families_and_fallbacks {
+        let Some(fallback_name) = fallback_name else {
+            continue;
+        };
         let query = Query {
             families: &[*family],
             ..Default::default()
@@ -544,12 +540,15 @@ fn fix_generic_font_families(db: &mut usvg::fontdb::Database) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{borrow::Cow, cell::Cell};
+    use std::cell::Cell;
     use usvg::fontdb::{Database, Family, Query};
 
-    const IBM_PLEX_REGULAR: &[u8] =
-        include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
-    const LILEX_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/lilex/Lilex-Regular.ttf");
+    fn ibm_plex_regular() -> &'static [u8] {
+        crate::test_font("ibm-plex-sans/IBMPlexSans-Regular.ttf")
+    }
+    fn lilex_regular() -> &'static [u8] {
+        crate::test_font("lilex/Lilex-Regular.ttf")
+    }
 
     #[test]
     fn renders_parsed_svg_at_requested_size() -> Result<()> {
@@ -615,7 +614,7 @@ mod tests {
 
     #[test]
     fn measured_text_width_matches_rasterized_advance() -> Result<()> {
-        let renderer = SvgRenderer::new(Arc::new(BundledFonts));
+        let renderer = SvgRenderer::new(Arc::new(()));
         let font = SvgTextFont {
             family: "IBM Plex Sans",
             size: 40.,
@@ -641,6 +640,7 @@ mod tests {
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn owns_font_bytes_within_budget() -> Result<()> {
         let font_path = |name| {
@@ -650,15 +650,15 @@ mod tests {
             ))
         };
         let (plex_path, lilex_path) = (font_path("plex"), font_path("lilex"));
-        std::fs::write(&plex_path, IBM_PLEX_REGULAR)?;
-        std::fs::write(&lilex_path, LILEX_REGULAR)?;
+        std::fs::write(&plex_path, ibm_plex_regular())?;
+        std::fs::write(&lilex_path, lilex_regular())?;
         let mut database = Database::new();
         database.load_font_file(&plex_path)?;
         database.load_font_file(&lilex_path)?;
         let mut fonts = FontDatabase {
             database: Arc::new(database),
             owned_faces: FxHashMap::default(),
-            remaining_owned_bytes: IBM_PLEX_REGULAR.len() as u64,
+            remaining_owned_bytes: ibm_plex_regular().len() as u64,
             fallback_faces: FxHashMap::default(),
         };
         let mut db = fonts.database.clone();
@@ -673,13 +673,14 @@ mod tests {
         std::fs::remove_file(&plex_path)?;
         std::fs::remove_file(&lilex_path)?;
 
-        assert_eq!(data_lens, (Some(7), Some(IBM_PLEX_REGULAR.len())));
+        assert_eq!(data_lens, (Some(7), Some(ibm_plex_regular().len())));
         assert_eq!(owned_lilex_id, lilex_id);
         assert_eq!(fonts.remaining_owned_bytes, 0);
         assert_eq!(fonts.owned_face(&mut db, plex_id), owned_plex_id);
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn fallback_faces_are_remembered_until_excluded() {
         let database = db_with_bundled_fonts();
@@ -712,16 +713,17 @@ mod tests {
 
     fn db_with_bundled_fonts() -> Database {
         let mut db = Database::new();
-        db.load_font_data(IBM_PLEX_REGULAR.to_vec());
-        db.load_font_data(LILEX_REGULAR.to_vec());
+        db.load_font_data(ibm_plex_regular().to_vec());
+        db.load_font_data(lilex_regular().to_vec());
         db
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn text_with_split_glyph_clusters_in_mixed_fonts_does_not_panic() {
         let mut db = Database::new();
-        db.load_font_data(IBM_PLEX_REGULAR.to_vec());
-        db.load_font_data(LILEX_REGULAR.to_vec());
+        db.load_font_data(ibm_plex_regular().to_vec());
+        db.load_font_data(lilex_regular().to_vec());
         let options = usvg::Options {
             fontdb: std::sync::Arc::new(db),
             ..Default::default()
@@ -773,6 +775,7 @@ mod tests {
         }
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn fix_generic_font_families_sets_all_families() {
         let mut db = db_with_bundled_fonts();
@@ -798,6 +801,7 @@ mod tests {
         }
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn test_select_emoji_font_skips_family_without_glyph() {
         let db = db_with_bundled_fonts();
@@ -825,6 +829,7 @@ mod tests {
         assert!(font_has_char(&db, selected, '│'));
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn fix_generic_font_families_monospace_resolves_to_lilex() {
         let mut db = db_with_bundled_fonts();
@@ -841,24 +846,6 @@ mod tests {
             "Monospace should map to Lilex, got {:?}",
             face.families
         );
-    }
-
-    struct BundledFonts;
-
-    impl AssetSource for BundledFonts {
-        fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-            Ok(match path {
-                "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf" => {
-                    Some(Cow::Borrowed(IBM_PLEX_REGULAR))
-                }
-                "fonts/lilex/Lilex-Regular.ttf" => Some(Cow::Borrowed(LILEX_REGULAR)),
-                _ => None,
-            })
-        }
-
-        fn list(&self, _path: &str) -> Result<Vec<SharedString>> {
-            Ok(Vec::new())
-        }
     }
 
     fn rasterized_text_width(renderer: &SvgRenderer, text: &str) -> Result<f32> {

@@ -1,33 +1,28 @@
 mod dispatcher;
 mod display_connection;
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 mod drag_source;
 mod headless;
 mod keyboard;
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 mod pinch;
 mod platform;
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 mod power;
 #[cfg_attr(not(feature = "notifications"), allow(dead_code))]
 mod system_notifications;
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 mod text_system;
 #[cfg(feature = "wayland")]
 mod wayland;
-#[cfg(feature = "x11")]
-mod x11;
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 #[cfg_attr(not(feature = "xdg-portal"), allow(dead_code))]
 mod xdg_desktop_portal;
 
 /// Stands in for `accesskit_unix` without the `accessibility` feature: windows keep the same
 /// calls, and nothing is exposed over AT-SPI.
-#[cfg(all(
-    not(feature = "accessibility"),
-    any(feature = "wayland", feature = "x11")
-))]
+#[cfg(all(not(feature = "accessibility"), feature = "wayland"))]
 pub(crate) mod accesskit_unix {
     pub(crate) struct Adapter;
 
@@ -44,14 +39,6 @@ pub(crate) mod accesskit_unix {
         }
 
         pub(crate) fn update_window_focus_state(&mut self, _is_focused: bool) {}
-
-        #[cfg(feature = "x11")]
-        pub(crate) fn set_root_window_bounds(
-            &mut self,
-            _outer: accesskit::Rect,
-            _inner: accesskit::Rect,
-        ) {
-        }
     }
 }
 
@@ -60,12 +47,10 @@ pub(crate) use display_connection::{Backend, DisplayConnection, select_backend};
 pub(crate) use headless::*;
 pub(crate) use keyboard::*;
 pub(crate) use platform::*;
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 pub(crate) use text_system::*;
 #[cfg(feature = "wayland")]
 pub(crate) use wayland::*;
-#[cfg(feature = "x11")]
-pub(crate) use x11::*;
 
 use std::rc::Rc;
 
@@ -92,8 +77,7 @@ pub fn linux_platform(allowed_modes: WindowingModes) -> Rc<dyn gpui::Platform> {
     Rc::new(LinuxPlatform::new(allowed_modes))
 }
 
-/// How many touch contacts the display server's seat can report: 0 without a touch screen, and
-/// always 0 on X11, whose touch input is not delivered.
+/// How many touch contacts the display server's seat can report; zero without a touch screen.
 pub fn max_touch_points() -> u32 {
     #[cfg(feature = "wayland")]
     return wayland::touch::max_touch_points();

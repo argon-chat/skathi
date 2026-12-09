@@ -101,7 +101,7 @@
 //!
 //! On macOS (arm64) it needs Xcode with its Metal toolchain (or the `runtime-shaders` feature) and
 //! `MACOSX_DEPLOYMENT_TARGET=13.0` or later. On Linux (x86_64), clang and the development
-//! packages of Wayland, X11 (xcb, xkbcommon), fontconfig and ALSA.
+//! packages of Wayland, xkbcommon, fontconfig and ALSA.
 //!
 //! The executable has to carry linker arguments and, on Windows, a manifest (Common Controls 6,
 //! per-monitor DPI awareness) that a library cannot add to it. This crate reports them to the
@@ -138,7 +138,7 @@
 //!
 //! On by default: `prod` (runs a payload; off, the host boots the dev output named by `SK_DIST`),
 //! `types` (native module declarations, with specta), `audio` (Web Audio), `storages` (localStorage, cookies and secrets on disk), `clipboard`,
-//! `indexeddb`, `webgpu` and `native-dx12`. Off: `battery` (the Battery Status API),
+//! `indexeddb` and `webgpu`. Off: `battery` (the Battery Status API),
 //! `no-devtools` (compiles out the devtools protocol and the inspector) and `runtime-shaders`
 //! (macOS: compile the Metal shaders at startup).
 //!

@@ -23,7 +23,7 @@ use gpui_platform_apple::metal_renderer as renderer;
 pub mod metal_renderer {
     pub use gpui_platform_apple::metal_renderer::SurfaceBounds;
 
-    #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+    #[cfg(any(test, feature = "test-support"))]
     pub use gpui_platform_apple::metal_renderer::MetalHeadlessRenderer;
 }
 

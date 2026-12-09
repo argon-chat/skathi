@@ -3,7 +3,8 @@
 #![allow(clippy::type_complexity)] // Not useful, GPUI makes heavy use of callbacks
 
 pub extern crate accesskit;
-pub extern crate http_client;
+mod resource_loader;
+pub use resource_loader::{ResourceLoadOptions, ResourceLoader};
 #[cfg(any(test, feature = "test-support"))]
 pub extern crate proptest;
 /// Subsecond entry points for hot-patching callbacks outside GPUI's render boundaries.
@@ -87,19 +88,17 @@ mod hot_reload;
     target_os = "windows",
     target_os = "linux",
     target_family = "wasm",
-    feature = "test-support",
-    feature = "bench-support"
+    feature = "test-support"
 ))]
 pub mod queue;
 
-#[cfg(any(test, feature = "bench-support"))]
+#[cfg(test)]
 pub mod randomized_element_tree;
 
-#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
-mod bench;
-#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-support"))]
 mod seeds;
-#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+#[cfg(any(test, feature = "test-support"))]
 pub use seeds::calculate_seeds;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -111,8 +110,7 @@ pub use test::*;
 #[doc(hidden)]
 pub mod private {
     pub use anyhow;
-    #[cfg(feature = "bench-support")]
-    pub use criterion;
+
     pub use inventory;
     pub use rand;
     #[cfg(feature = "schemars")]
@@ -124,6 +122,9 @@ pub mod private {
 #[cfg(any(target_os = "windows", target_os = "linux", target_family = "wasm"))]
 pub use queue::{PriorityQueueReceiver, PriorityQueueSender};
 
+pub use crate::refineable::*;
+pub use crate::shared_string::*;
+pub use crate::support::arc_cow::ArcCow;
 pub use accesskit::{Action as AccessibleAction, Orientation, Role, Toggled};
 pub use action::*;
 pub use anyhow::Result;
@@ -142,10 +143,8 @@ pub use geometry::*;
 pub use gestures::*;
 pub use global::*;
 pub use gpui_macros::{
-    AppContext, IntoElement, Render, VisualContext, bench, property_test, register_action, test,
+    AppContext, IntoElement, Render, VisualContext, property_test, register_action, test,
 };
-pub use gpui_shared_string::*;
-pub use gpui_util::arc_cow::ArcCow;
 pub use input::*;
 pub use inspector::*;
 pub use interactive::*;
@@ -155,7 +154,6 @@ pub(crate) use path_winding::*;
 pub use platform::*;
 pub use platform_drag::*;
 pub use profiler::*;
-pub use refineable::*;
 pub use scene::*;
 pub use shared_uri::*;
 pub use spring::*;
@@ -374,3 +372,17 @@ pub struct GpuSpecs {
     /// Further information about the driver, as reported by Vulkan.
     pub driver_info: String,
 }
+
+#[doc(hidden)]
+#[allow(missing_docs)]
+pub mod refineable;
+#[doc(hidden)]
+#[allow(missing_docs)]
+pub mod scheduler;
+mod shared_string;
+#[doc(hidden)]
+#[allow(missing_docs)]
+pub mod sum_tree;
+#[doc(hidden)]
+#[allow(missing_docs)]
+pub mod support;

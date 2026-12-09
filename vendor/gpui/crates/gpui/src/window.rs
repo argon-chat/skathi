@@ -33,15 +33,16 @@ use crate::{
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
 use crate::interactive::TouchEvent;
-use crate::util::impl_deref;
-use anyhow::{Context as _, Result, anyhow};
-use futures::channel::oneshot;
-use gpui_scheduler::Instant;
-use gpui_util::{
+use crate::refineable::Refineable;
+use crate::scheduler::Instant;
+use crate::support::{
     ResultExt,
     collections::{FxHashMap, FxHashSet},
     measure, post_inc,
 };
+use crate::util::impl_deref;
+use anyhow::{Context as _, Result, anyhow};
+use futures::channel::oneshot;
 use itertools::FoldWhile::{Continue, Done};
 use itertools::Itertools;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -50,7 +51,6 @@ use objc2_core_foundation::CFRetained;
 use objc2_core_video::CVPixelBuffer;
 use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 use raw_window_handle::{HandleError, HasDisplayHandle, HasWindowHandle};
-use refineable::Refineable;
 use slotmap::SlotMap;
 use smallvec::SmallVec;
 use std::{
@@ -982,7 +982,7 @@ fn vn_history_key(element: u64, spec: &EffectSpec) -> u64 {
     if element == 0 || spec.flags & crate::EFFECT_FLAG_HISTORY == 0 {
         return 0;
     }
-    let mut hasher = gpui_util::collections::FxHasher::default();
+    let mut hasher = crate::support::collections::FxHasher::default();
     (element, spec.id).hash(&mut hasher);
     hasher.finish().max(1)
 }
@@ -1024,7 +1024,7 @@ impl VnEffectPhase {
 
 fn vn_phase_key(element: u64, spec: &EffectSpec) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut hasher = gpui_util::collections::FxHasher::default();
+    let mut hasher = crate::support::collections::FxHasher::default();
     (element, spec.id, "phase").hash(&mut hasher);
     hasher.finish()
 }
@@ -1375,7 +1375,7 @@ pub(crate) struct VnDeferScope {
 pub(crate) fn vn_element_key(id: Option<&GlobalElementId>) -> u64 {
     use std::hash::{Hash, Hasher};
     id.map_or(0, |id| {
-        let mut hasher = gpui_util::collections::FxHasher::default();
+        let mut hasher = crate::support::collections::FxHasher::default();
         for id in id.iter() {
             if !matches!(id, ElementId::View(_)) {
                 id.hash(&mut hasher);
@@ -2641,11 +2641,6 @@ impl Window {
             app_id,
             window_min_size,
             window_decorations,
-            #[cfg_attr(
-                not(any(target_os = "linux", target_os = "freebsd")),
-                allow(unused_variables)
-            )]
-            icon,
             #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
             tabbing_identifier,
             #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
@@ -2694,7 +2689,6 @@ impl Window {
                 display_id,
                 window_min_size,
                 app_id: app_id.clone(),
-                icon,
                 #[cfg(target_os = "macos")]
                 tabbing_identifier,
                 #[cfg(target_os = "macos")]
@@ -4246,7 +4240,7 @@ impl Window {
         self.display_id
     }
 
-    /// Return the `WindowBounds` excluding insets (Wayland and X11)
+    /// Return the `WindowBounds` excluding insets (Wayland)
     pub fn inner_window_bounds(&self) -> WindowBounds {
         self.platform_window.inner_window_bounds()
     }
@@ -5013,13 +5007,6 @@ impl Window {
         ));
     }
 
-    /// Borrows the most recently rendered frame's scene, so benchmarks can validate their
-    /// output and report batch counts without cloning it.
-    #[cfg(feature = "bench-support")]
-    pub fn rendered_scene(&self) -> &Scene {
-        &self.rendered_frame.scene
-    }
-
     /// Returns the quads in the most recently rendered frame's scene, so tests can assert on
     /// painted output without rasterizing the frame. Quad bounds are in scaled pixels and are
     /// not clipped; each quad carries the content mask it will be clipped to when drawn. Quads
@@ -5181,20 +5168,20 @@ impl Window {
         self.platform_window.zoom();
     }
 
-    /// Opens the native title bar context menu, useful when implementing client side decorations (Wayland and X11)
+    /// Opens the native title bar context menu, useful when implementing client side decorations (Wayland)
     pub fn show_window_menu(&self, position: Point<Pixels>) {
         self.platform_window.show_window_menu(position)
     }
 
     /// Handle window movement for Linux and macOS.
-    /// Tells the compositor to take control of window movement (Wayland and X11)
+    /// Tells the compositor to take control of window movement (Wayland)
     ///
     /// Events may not be received during a move operation.
     pub fn start_window_move(&self) {
         self.platform_window.start_window_move()
     }
 
-    /// When using client side decorations, set this to the width of the invisible decorations (Wayland and X11)
+    /// When using client side decorations, set this to the width of the invisible decorations (Wayland)
     pub fn set_client_inset(&mut self, inset: Pixels) {
         self.client_inset = Some(inset);
         self.platform_window.set_client_inset(inset);
@@ -5210,7 +5197,7 @@ impl Window {
         self.client_inset
     }
 
-    /// Returns whether the title bar window controls need to be rendered by the application (Wayland and X11)
+    /// Returns whether the title bar window controls need to be rendered by the application (Wayland)
     pub fn window_decorations(&self) -> Decorations {
         self.platform_window.window_decorations()
     }
@@ -12781,7 +12768,6 @@ impl Window {
                 }
             });
         } else if let Some(event) = event.downcast_ref::<crate::ScrollEvent>() {
-            // This should be kept in sync with SCROLL_LINES in x11 platform.
             const SCROLL_LINES: f32 = 3.0;
             const SCROLL_PIXELS_PER_LAYER: f32 = 36.0;
             let delta_y = event
@@ -13740,7 +13726,7 @@ mod tests {
         use crate::profiler::journal::{
             self, ForegroundJournalEntry, FrameSkipReason, IntervalBoundary,
         };
-        use gpui_scheduler::Instant;
+        use crate::scheduler::Instant;
 
         cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
         let window = cx.add_window(|_, _| EmptyView);
@@ -13795,7 +13781,7 @@ mod tests {
         use crate::profiler::journal::{
             self, ForegroundJournalEntry, FrameSkipReason, IntervalBoundary,
         };
-        use gpui_scheduler::Instant;
+        use crate::scheduler::Instant;
 
         // Test mode draws during effect flushing, bypassing platform frame throttling.
         cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;

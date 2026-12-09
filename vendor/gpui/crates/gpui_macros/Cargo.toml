@@ -2,6 +2,8 @@
 name = "skathi-gpui-macros"
 description = "Derive and attribute macros for skathi-gpui"
 include = ["src/**/*", "LICENSE-APACHE", "NOTICE"]
+autoexamples = false
+autobenches = false
 version = { workspace = true }
 license = { workspace = true }
 repository = { workspace = true }

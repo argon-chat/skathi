@@ -1,5 +1,5 @@
+use crate::support::collections::FxHashMap;
 use crate::{FontId, Pixels, SharedString, TextRun, TextSystem, px};
-use gpui_util::collections::FxHashMap;
 use std::{borrow::Cow, iter, ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 

@@ -55,7 +55,7 @@ export function realWrapper(effect: EffectSchema, fields: Field[]): string {
 [[vk::binding(0, 3)]]
 ConstantBuffer<${effect.struct}> ${REFLECT_PARAM} : register(b3);
 
-// The varyings of the engine-owned vertex stage (gpui_renderer_d3d11/src/effects.hlsl,
+// The varyings of the engine-owned vertex stage (gpui_platform_windows/src/effects.hlsl,
 // gpui_renderer_wgpu/src/shaders_effects.wgsl), in their order. Separate parameters:
 // Slang's WGSL keeps \`nointerpolation\` on a struct it copies them into, and
 // naga rejects an interpolated member without a location.

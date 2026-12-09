@@ -47,7 +47,7 @@ An `Err` or a panic in `setup` stops startup; `spawn` then never shows a window.
 
 `HostContext::unsafe_window_handle()` and `Handle::unsafe_window_handle()` return `Option<raw_window_handle::RawWindowHandle>` for the main window on the Skathi UI thread. Use `unsafe_window_handle_for(id: u64)` on either object for the window ID from a pop-out’s `open` event. A closed or unknown window and a call on a worker thread return `None`. Obtain a fresh handle for each native operation. Closing or recreating the window invalidates the previous handle.
 
-On macOS the AppKit variant carries the content `NSView`. Obtain its `window` on the main thread for the owning `NSWindow`. Windows supplies a Win32 `HWND`, X11 an XCB window ID and Wayland a `wl_surface`. Rust embedders can use `host.dispatcher()` to post work to the UI thread.
+On macOS the AppKit variant carries the content `NSView`. Obtain its `window` on the main thread for the owning `NSWindow`. Windows supplies a Win32 `HWND` and Wayland a `wl_surface`. Rust embedders can use `host.dispatcher()` to post work to the UI thread.
 
 ## A native namespace
 

@@ -49,7 +49,6 @@ With every default feature on, the exe is **101.5 MB** and the graph **460 crate
 | `clipboard`        | on      | [`navigator.clipboard`](/web-platform/async-clipboard/)                                                     | `navigator.clipboard` is undefined; copy and paste in text fields still work            | −0.2 MB | −1     | none                                                                                      |
 | `indexeddb`        | on      | [IndexedDB](/web-platform/indexed-db/) and `navigator.storage`, encrypted SQLite on disk                    | `indexedDB` is undefined                                                                | −1.4 MB | 0      | with `storages`: downloads SQLite3 Multiple Ciphers and compiles it (C)                   |
 | `webgpu`           | on      | [WebGPU](/web-platform/webgpu/)                                                                             | `navigator.gpu` is undefined                                                            | −5.3 MB | −26    | wgpu                                                                                      |
-| `native-dx12`      | on      | Windows: the Direct3D 12 renderer                                                                           | Direct3D 11 renders instead; every API stays                                            | −0.1 MB | 0      | none                                                                                      |
 | `lottie`           | on      | `<lottie>` and `<sk-sticker>` (Lottie JSON, `.tgs`, and WebM with `video`)                                  | Both are empty boxes and warn once                                                      | −2.9 MB | −9     | downloads a prebuilt ThorVG (C++), cached; compiles it when the download fails            |
 | `video`            | on      | OS playback for [`<video>` and `<audio>`](/elements/video/), WebM stickers with `lottie`                    | `<video>` warns once, `<audio>` is silent, WebM stickers fire `error`                   | −0.6 MB | −3     | with `lottie`: compiles libvpx's VP9 decoder (C)                                          |
 | `hotkeys`          | on      | [`appHotkeys`](/app-api/app-hotkeys/) and `skathi::hotkeys`                                                 | `appHotkeys.available` is `false`; `skathi::hotkeys` does not exist                     | −0.3 MB | −1     | none                                                                                      |
@@ -77,7 +76,6 @@ On a clean target directory, with the JavaScriptCore prebuilt and the ThorVG arc
 
 ### Platform notes
 
-- **`native-dx12`** only does something on Windows; elsewhere it changes nothing.
 - **`spatial-audio`** renders objects on Windows only, through the spatial sound format the user turned on for the device; on macOS and Linux, and without such a format, `"spatial"` panners render with HRTF and `spatialAudio.reason` says why.
 - **`webview`**: `<iframe>` runs in WebView2 on Windows (it ships with Windows 11 and current Windows 10) and in WKWebView on macOS. Where the system has no webview Skathi can use, it is an empty box with or without the feature; [`<iframe>`](/elements/iframe/#platforms) lists the platforms.
 - **`video`** decodes with the OS: Media Foundation on Windows, AVFoundation on macOS, GStreamer on Linux, loaded at run time so the exe starts without it. The codecs are the machine's, not the feature's.
@@ -135,7 +133,7 @@ A player, a chat client with stickers, a visualiser. Start from the defaults and
 [dependencies]
 skathi = { version = "0.4", default-features = false, features = [
     "prod", "types", "storages", "clipboard", "indexeddb",
-    "audio", "video", "lottie", "webgpu", "native-dx12",
+    "audio", "video", "lottie", "webgpu",
 ] }
 ```
 
@@ -147,7 +145,7 @@ A background service with a tray icon, global hotkeys, and a window that opens n
 
 ```toml title="Cargo.toml"
 [dependencies]
-skathi = { version = "0.4", default-features = false, features = ["prod", "types", "storages", "tray", "hotkeys", "native-dx12"] }
+skathi = { version = "0.4", default-features = false, features = ["prod", "types", "storages", "tray", "hotkeys"] }
 ```
 
 See [Window, tray and hotkeys](/embedding/desktop/) for the Rust API.

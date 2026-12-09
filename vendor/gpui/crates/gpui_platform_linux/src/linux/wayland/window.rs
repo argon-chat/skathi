@@ -12,7 +12,7 @@ use smallvec::SmallVec;
 
 use calloop::ping::Ping;
 use futures::channel::oneshot::Receiver;
-use gpui_util::collections::FxHashMap;
+use gpui::support::collections::FxHashMap;
 
 use raw_window_handle as rwh;
 use wayland_backend::client::ObjectId;

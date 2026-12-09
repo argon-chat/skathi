@@ -77,14 +77,9 @@ sk-editor.opt-level = 3
 sk-effects.opt-level = 3
 skathi-gpui.opt-level = 3
 skathi-gpui-windows.opt-level = 3
-skathi-gpui-d3d11.opt-level = 3
 skathi-gpui-macos.opt-level = 3
 skathi-gpui-linux.opt-level = 3
 skathi-gpui-wgpu.opt-level = 3
-skathi-gpui-refineable.opt-level = 3
-skathi-gpui-sum-tree.opt-level = 3
-skathi-gpui-util.opt-level = 3
-skathi-gpui-scheduler.opt-level = 3
 skathi-taffy.opt-level = 3
 # Pixel and audio kernels: "s" turns off loop vectorisation.
 sk-resample.opt-level = 3

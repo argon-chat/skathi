@@ -1,4 +1,5 @@
 //! A seeded, mutable element tree for benchmarks and tests of GPUI rendering.
+use crate::support::collections::{FxHashMap, FxHashSet};
 use crate::{
     AlignContent, AlignItems, AlignSelf, AnimationExt as _, AnyElement, App, AppContext as _,
     AvailableSpace, Bounds, Context, Element, ElementId, Entity, GlobalElementId, HighlightStyle,
@@ -8,7 +9,6 @@ use crate::{
     TextAlign, TextOverflow, UnderlineStyle, UniformListScrollHandle, WhiteSpace, Window, anchored,
     deferred, div, fill, list, point, px, relative, rems, size, uniform_list, util::FluentBuilder,
 };
-use gpui_util::collections::{FxHashMap, FxHashSet};
 use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
 use std::{
     cell::RefCell,

@@ -16,7 +16,7 @@ thread_local! {
 }
 
 use anyhow::{Context, Result};
-use gpui_util::{ResultExt, collections::FxHashMap, maybe};
+use gpui::support::{ResultExt, collections::FxHashMap, maybe};
 use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 use smallvec::SmallVec;
 use windows::{
@@ -36,14 +36,13 @@ use gpui::*;
 pub(crate) struct FontRenderingParams {
     gamma_ratios: [f32; 4],
     grayscale_enhanced_contrast: f32,
-    #[cfg(feature = "d3d11")]
+
     subpixel_enhanced_contrast: f32,
-    #[cfg(feature = "d3d11")]
+
     is_bgr: bool,
 }
 
-#[cfg(feature = "d3d11")]
-impl From<&FontRenderingParams> for gpui_renderer_d3d11::FontRenderingParams {
+impl From<&FontRenderingParams> for crate::font_rendering::FontInfo {
     fn from(params: &FontRenderingParams) -> Self {
         let FontRenderingParams {
             gamma_ratios,
@@ -70,9 +69,9 @@ pub(crate) fn system_font_rendering_params() -> &'static FontRenderingParams {
         FontRenderingParams {
             gamma_ratios: gpui::get_gamma_correction_ratios(params.GetGamma()),
             grayscale_enhanced_contrast: params.GetGrayscaleEnhancedContrast(),
-            #[cfg(feature = "d3d11")]
+
             subpixel_enhanced_contrast: params.GetEnhancedContrast(),
-            #[cfg(feature = "d3d11")]
+
             is_bgr: params.GetPixelGeometry() == DWRITE_PIXEL_GEOMETRY_BGR,
         }
     })
@@ -1694,7 +1693,7 @@ fn to_unorm8(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
-// These mirror the functions of the same names in `gpui_renderer_d3d11`'s `shaders.hlsl`.
+// These mirror the functions of the same names in `shaders.hlsl`.
 
 fn color_brightness([red, green, blue]: [f32; 3]) -> f32 {
     red * 0.30 + green * 0.59 + blue * 0.11

@@ -1,3 +1,5 @@
+use crate::refineable::Refineable;
+use crate::support::collections::FxHashSet;
 use crate::{
     AnyElement, AnyEntity, AnyWeakEntity, App, AvailableSpace, Bounds, ContentMask, Context,
     Element, ElementId, Entity, EntityId, GlobalElementId, InspectorElementId, IntoElement,
@@ -6,8 +8,6 @@ use crate::{
 };
 use crate::{Empty, Window};
 use anyhow::Result;
-use gpui_util::collections::FxHashSet;
-use refineable::Refineable;
 use std::mem;
 use std::{
     any::{TypeId, type_name},

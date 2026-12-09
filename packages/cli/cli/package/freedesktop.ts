@@ -55,7 +55,7 @@ export interface DesktopEntryInput {
   categories: readonly string[];
   fileAssociations: readonly FileAssociation[];
   protocols: readonly UrlProtocol[];
-  /** The window's app id (X11 class), so the shell matches windows to this entry. */
+  /** The window's Wayland app id, so the shell matches windows to this entry. */
   wmClass: string;
   extra?: Readonly<Record<string, string>>;
 }

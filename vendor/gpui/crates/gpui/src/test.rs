@@ -170,3 +170,18 @@ pub fn observe<T: 'static>(entity: &Entity<T>, cx: &mut TestAppContext) -> Obser
 
     Observation { rx, _subscription }
 }
+
+/// Loads an external font fixture from `SK_TEST_FONT_DIR`.
+pub fn test_font(path: &'static str) -> &'static [u8] {
+    static FONTS: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::BTreeMap<&'static str, &'static [u8]>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let mut fonts = FONTS.lock().unwrap();
+    fonts.entry(path).or_insert_with(|| {
+        let root = std::env::var_os("SK_TEST_FONT_DIR")
+            .expect("Set SK_TEST_FONT_DIR to the external font fixture directory");
+        let bytes = std::fs::read(std::path::PathBuf::from(root).join(path))
+            .expect("Cannot read the requested font fixture");
+        Box::leak(bytes.into_boxed_slice())
+    })
+}

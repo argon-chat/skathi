@@ -1,3 +1,4 @@
+use crate::support::ResultExt as _;
 use crate::{
     AnyWindowHandle, Bounds, Decorations, DevicePixels, DispatchEventResult, DisplayId, GpuSpecs,
     HeadlessAtlas, KeyDownEvent, NativeViewId, Pixels, Platform, PlatformAtlas, PlatformDisplay,
@@ -6,7 +7,6 @@ use crate::{
     TextInputConfiguration, TextInputStateChange, WindowAppearance, WindowBackgroundAppearance,
     WindowBounds, WindowControlArea, WindowInsets, WindowParams, WindowVisibility,
 };
-use gpui_util::ResultExt as _;
 use image::RgbaImage;
 use parking_lot::Mutex;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
@@ -91,14 +91,6 @@ impl HasDisplayHandle for TestWindow {
 }
 
 impl TestWindow {
-    #[cfg(feature = "bench-support")]
-    pub(crate) fn take_gpu_stats(&self) -> anyhow::Result<crate::GpuStats> {
-        match self.0.lock().renderer.as_mut() {
-            Some(renderer) => renderer.take_gpu_stats(),
-            None => Err(crate::GpuStatsUnsupported.into()),
-        }
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn simulate_accessibility_activation(&self) {
         let callbacks = self.0.lock().a11y_callbacks.take();
@@ -620,14 +612,9 @@ impl PlatformWindow for TestWindow {
     fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
         // Tests can inspect wakes without delivering a frame synchronously.
         let frame_wake_count = self.0.lock().frame_wake_count.clone();
-        #[cfg(feature = "bench-support")]
-        let window = Rc::downgrade(&self.0);
+
         Some(Rc::new(move || {
             frame_wake_count.set(frame_wake_count.get() + 1);
-            #[cfg(feature = "bench-support")]
-            if let Some(window) = window.upgrade() {
-                TestWindow(window).schedule_frame();
-            }
         }))
     }
 

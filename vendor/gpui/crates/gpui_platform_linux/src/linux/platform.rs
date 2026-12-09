@@ -5,17 +5,17 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 use std::{ffi::OsString, time::Duration};
-#[cfg(all(feature = "xdg-portal", any(feature = "wayland", feature = "x11")))]
+#[cfg(all(feature = "xdg-portal", feature = "wayland"))]
 use std::{fs::File, os::fd::AsFd};
 #[cfg(feature = "wayland")]
 use std::{io::Read as _, os::fd::AsRawFd};
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 use anyhow::ensure;
 use anyhow::{Context as _, anyhow};
-#[cfg(all(feature = "xdg-portal", any(feature = "wayland", feature = "x11")))]
+#[cfg(all(feature = "xdg-portal", feature = "wayland"))]
 use ashpd::{
     desktop::{
         Request,
@@ -25,8 +25,8 @@ use ashpd::{
 };
 use calloop::{EventLoop, LoopHandle, LoopSignal, channel::Sender};
 use futures::channel::oneshot;
-use gpui_util::{ResultExt as _, new_std_command};
-#[cfg(any(feature = "wayland", feature = "x11"))]
+use gpui::support::{ResultExt as _, new_std_command};
+#[cfg(feature = "wayland")]
 use xkbcommon::xkb::{self, Keycode, Keysym, State};
 
 use crate::linux::{
@@ -40,25 +40,25 @@ use gpui::{
     PlatformWindow, PowerMode, Result, RunnableVariant, Task, ThermalState, WindowAppearance,
     WindowButtonLayout, WindowParams, WindowingModes, WindowingRequest,
 };
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 use gpui::{Pixels, Point, px};
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 pub(crate) const SCROLL_LINES: f32 = 3.0;
 
 // Values match the defaults on GTK.
 // Taken from https://github.com/GNOME/gtk/blob/main/gtk/gtksettings.c#L320
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 pub(crate) const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 pub(crate) const DOUBLE_CLICK_DISTANCE: Pixels = px(5.0);
 #[cfg(feature = "keyring")]
 pub(crate) const KEYRING_LABEL: &str = "zed-github-account";
 
-#[cfg(all(feature = "xdg-portal", any(feature = "wayland", feature = "x11")))]
+#[cfg(all(feature = "xdg-portal", feature = "wayland"))]
 const FILE_PICKER_PORTAL_MISSING: &str =
     "Couldn't open file picker due to missing xdg-desktop-portal implementation.";
-#[cfg(all(not(feature = "xdg-portal"), any(feature = "wayland", feature = "x11")))]
+#[cfg(all(not(feature = "xdg-portal"), feature = "wayland"))]
 const FILE_PICKER_UNAVAILABLE: &str = "File pickers need the xdg-portal feature.";
 
 #[derive(Default)]
@@ -79,10 +79,7 @@ pub(crate) struct PlatformHandlers {
 
 /// A system power change, forwarded from D-Bus to the client's event loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(all(target_os = "linux", any(feature = "wayland", feature = "x11"))),
-    allow(dead_code)
-)]
+#[cfg_attr(not(all(target_os = "linux", feature = "wayland")), allow(dead_code))]
 pub(crate) enum SystemPowerEvent {
     Sleep,
     Wake,
@@ -102,20 +99,12 @@ pub(crate) struct LinuxCommon {
     pub(crate) menus: Vec<OwnedMenu>,
     app_name: Option<String>,
     system_notifications: crate::linux::system_notifications::SystemNotificationState,
-    #[cfg_attr(
-        not(all(target_os = "linux", any(feature = "wayland", feature = "x11"))),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(all(target_os = "linux", feature = "wayland")), allow(dead_code))]
     power_sender: Sender<SystemPowerEvent>,
     power_listener_started: bool,
     power_mode: PowerMode,
-    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[cfg(feature = "wayland")]
     power_mode_listener: Option<Task<()>>,
-    /// Runs after each foreground runnable registered by [`LinuxCommon::register_sources`].
-    ///
-    /// X11 uses this to handle events that a runnable's requests read into xcb's queue, where
-    /// they would not wake the event loop.
-    pub(crate) after_runnable: Option<Rc<dyn Fn()>>,
 }
 
 impl LinuxCommon {
@@ -129,9 +118,9 @@ impl LinuxCommon {
         let (main_sender, main_receiver) = PriorityQueueCalloopReceiver::new();
         let (power_sender, power_receiver) = calloop::channel::channel();
 
-        #[cfg(any(feature = "wayland", feature = "x11"))]
+        #[cfg(feature = "wayland")]
         let text_system = Arc::new(crate::linux::CosmicTextSystem::new("IBM Plex Sans"));
-        #[cfg(not(any(feature = "wayland", feature = "x11")))]
+        #[cfg(not(feature = "wayland"))]
         let text_system = Arc::new(gpui::NoopTextSystem::new());
 
         let callbacks = PlatformHandlers::default();
@@ -157,9 +146,8 @@ impl LinuxCommon {
             power_sender,
             power_listener_started: false,
             power_mode: PowerMode::Unknown,
-            #[cfg(any(feature = "wayland", feature = "x11"))]
+            #[cfg(feature = "wayland")]
             power_mode_listener: None,
-            after_runnable: None,
         };
 
         (common, main_receiver, power_receiver)
@@ -167,7 +155,7 @@ impl LinuxCommon {
 
     pub(crate) fn start_power_listener(&mut self) {
         if !self.power_listener_started {
-            #[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+            #[cfg(all(target_os = "linux", feature = "wayland"))]
             smol::spawn({
                 let power_sender = self.power_sender.clone();
                 async move {
@@ -194,21 +182,14 @@ impl LinuxCommon {
         loop_handle
             .insert_source(main_receiver, {
                 let loop_handle = loop_handle.clone();
-                let common = common.clone();
                 move |event, _, _| {
                     if let calloop::channel::Event::Msg(runnable) = event {
-                        let common = common.clone();
                         loop_handle.insert_idle(move |_| {
                             let location = runnable.metadata().location;
                             let spawned = runnable.metadata().spawned;
                             gpui::profiler::update_running_task(spawned, location);
                             runnable.run();
                             gpui::profiler::save_task_timing();
-
-                            let after_runnable = common.borrow().after_runnable.clone();
-                            if let Some(after_runnable) = after_runnable {
-                                after_runnable();
-                            }
                         });
                     }
                 }
@@ -260,7 +241,7 @@ impl LinuxCommon {
     }
 }
 
-#[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+#[cfg(all(target_os = "linux", feature = "wayland"))]
 async fn listen_for_system_power_events(
     power_sender: Sender<SystemPowerEvent>,
 ) -> anyhow::Result<()> {
@@ -433,12 +414,6 @@ impl LinuxPlatform {
                     )?,
                 ))
             }
-            #[cfg(feature = "x11")]
-            Backend::X11 => Ok(DisplayConnection::X11(crate::linux::X11Connection::attach(
-                loop_handle,
-                common,
-                environment,
-            )?)),
         }
     }
 
@@ -493,7 +468,7 @@ impl LinuxPlatform {
                 }
                 WindowingRequest::Windowed(environment) => {
                     select_backend(self.allowed_modes, &environment)
-                        .context("the environment names no allowed Wayland or X11 display server")
+                        .context("the environment names no allowed Wayland display server")
                         .and_then(|backend| {
                             self.connect(backend, &environment, StartupEnvironment::default())
                         })
@@ -561,8 +536,6 @@ impl LinuxPlatform {
 impl Drop for LinuxPlatform {
     fn drop(&mut self) {
         self.replace_connection(DisplayConnection::Headless(HeadlessConnection::new()));
-        #[cfg(feature = "x11")]
-        crate::linux::wait_for_clipboard_handovers();
     }
 }
 
@@ -615,7 +588,7 @@ impl Platform for LinuxPlatform {
     fn on_power_mode_change(&self, callback: Box<dyn FnMut()>) {
         self.with_common(|common| {
             common.callbacks.power_mode_change = Some(callback);
-            #[cfg(any(feature = "wayland", feature = "x11"))]
+            #[cfg(feature = "wayland")]
             if common.power_mode_listener.is_none() {
                 let sender = common.power_sender.clone();
                 common.power_mode_listener = Some(common.background_executor.spawn(async move {
@@ -636,7 +609,7 @@ impl Platform for LinuxPlatform {
         });
     }
 
-    #[cfg(not(all(feature = "xdg-portal", any(feature = "wayland", feature = "x11"))))]
+    #[cfg(not(all(feature = "xdg-portal", feature = "wayland")))]
     fn prevent_idle_sleep(&self, reason: &str) -> Task<Result<ActivityGuard>> {
         Task::ready(Err(anyhow!(
             "Idle sleep prevention for {reason:?} requires a Linux windowing backend and the \
@@ -644,7 +617,7 @@ impl Platform for LinuxPlatform {
         )))
     }
 
-    #[cfg(all(feature = "xdg-portal", any(feature = "wayland", feature = "x11")))]
+    #[cfg(all(feature = "xdg-portal", feature = "wayland"))]
     fn prevent_idle_sleep(&self, reason: &str) -> Task<Result<ActivityGuard>> {
         let executor = self.background_executor();
         let (guard_tx, guard_rx) = oneshot::channel();
@@ -681,8 +654,6 @@ impl Platform for LinuxPlatform {
         if let Some(mut fun) = quit {
             fun();
         }
-        #[cfg(feature = "x11")]
-        crate::linux::wait_for_clipboard_handovers();
     }
 
     fn quit(&self) {
@@ -827,16 +798,16 @@ impl Platform for LinuxPlatform {
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
         let (done_tx, done_rx) = oneshot::channel();
 
-        #[cfg(not(any(feature = "wayland", feature = "x11")))]
+        #[cfg(not(feature = "wayland"))]
         let _ = (done_tx.send(Ok(None)), options);
 
-        #[cfg(all(not(feature = "xdg-portal"), any(feature = "wayland", feature = "x11")))]
+        #[cfg(all(not(feature = "xdg-portal"), feature = "wayland"))]
         let _ = (done_tx.send(Err(anyhow!(FILE_PICKER_UNAVAILABLE))), options);
 
-        #[cfg(all(feature = "xdg-portal", any(feature = "wayland", feature = "x11")))]
+        #[cfg(all(feature = "xdg-portal", feature = "wayland"))]
         let identifier = self.connection.borrow().window_identifier();
 
-        #[cfg(all(feature = "xdg-portal", any(feature = "wayland", feature = "x11")))]
+        #[cfg(all(feature = "xdg-portal", feature = "wayland"))]
         self.foreground_executor()
             .spawn(async move {
                 let title = if options.directories {
@@ -891,20 +862,20 @@ impl Platform for LinuxPlatform {
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
         let (done_tx, done_rx) = oneshot::channel();
 
-        #[cfg(not(any(feature = "wayland", feature = "x11")))]
+        #[cfg(not(feature = "wayland"))]
         let _ = (done_tx.send(Ok(None)), directory, suggested_name);
 
-        #[cfg(all(not(feature = "xdg-portal"), any(feature = "wayland", feature = "x11")))]
+        #[cfg(all(not(feature = "xdg-portal"), feature = "wayland"))]
         let _ = (
             done_tx.send(Err(anyhow!(FILE_PICKER_UNAVAILABLE))),
             directory,
             suggested_name,
         );
 
-        #[cfg(all(feature = "xdg-portal", any(feature = "wayland", feature = "x11")))]
+        #[cfg(all(feature = "xdg-portal", feature = "wayland"))]
         let identifier = self.connection.borrow().window_identifier();
 
-        #[cfg(all(feature = "xdg-portal", any(feature = "wayland", feature = "x11")))]
+        #[cfg(all(feature = "xdg-portal", feature = "wayland"))]
         self.foreground_executor()
             .spawn({
                 let directory = directory.to_owned();
@@ -1220,7 +1191,7 @@ impl Platform for LinuxPlatform {
 
 /// Opens `target` with the first of the desktop's launchers that succeeds. Returns whether one
 /// did.
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 async fn run_open_commands(
     target: &std::ffi::OsStr,
     activation_token: Option<&str>,
@@ -1244,7 +1215,7 @@ async fn run_open_commands(
     false
 }
 
-#[cfg(all(not(feature = "xdg-portal"), any(feature = "wayland", feature = "x11")))]
+#[cfg(all(not(feature = "xdg-portal"), feature = "wayland"))]
 pub(super) fn open_uri_internal(
     executor: BackgroundExecutor,
     uri: &str,
@@ -1265,7 +1236,7 @@ pub(super) fn open_uri_internal(
     }
 }
 
-#[cfg(all(not(feature = "xdg-portal"), any(feature = "wayland", feature = "x11")))]
+#[cfg(all(not(feature = "xdg-portal"), feature = "wayland"))]
 pub(super) fn reveal_path_internal(
     executor: BackgroundExecutor,
     path: PathBuf,
@@ -1293,7 +1264,7 @@ pub(super) fn reveal_path_internal(
         .detach();
 }
 
-#[cfg(all(feature = "xdg-portal", any(feature = "wayland", feature = "x11")))]
+#[cfg(all(feature = "xdg-portal", feature = "wayland"))]
 pub(super) fn open_uri_internal(
     executor: BackgroundExecutor,
     uri: &str,
@@ -1328,7 +1299,7 @@ pub(super) fn open_uri_internal(
     }
 }
 
-#[cfg(all(feature = "xdg-portal", any(feature = "x11", feature = "wayland")))]
+#[cfg(all(feature = "xdg-portal", feature = "wayland"))]
 pub(super) fn reveal_path_internal(
     executor: BackgroundExecutor,
     path: PathBuf,
@@ -1362,22 +1333,22 @@ pub(super) fn reveal_path_internal(
         .detach();
 }
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 pub(super) fn is_within_click_distance(a: Point<Pixels>, b: Point<Pixels>) -> bool {
     let diff = a - b;
     diff.x.abs() <= DOUBLE_CLICK_DISTANCE && diff.y.abs() <= DOUBLE_CLICK_DISTANCE
 }
 
-/// Creates an XKB context for keymaps supplied by Wayland or X11.
+/// Creates an XKB context for keymaps supplied by Wayland.
 ///
 /// Server keymaps are already resolved and need no local keyboard definitions.
 /// Loading default include paths can fail on systems without those files.
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 pub(super) fn new_xkb_context() -> anyhow::Result<xkb::Context> {
     validate_xkb_context(xkb::Context::new(xkb::CONTEXT_NO_DEFAULT_INCLUDES))
 }
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 fn validate_xkb_context(context: xkb::Context) -> anyhow::Result<xkb::Context> {
     ensure!(
         !context.get_raw_ptr().is_null(),
@@ -1386,7 +1357,7 @@ fn validate_xkb_context(context: xkb::Context) -> anyhow::Result<xkb::Context> {
     Ok(context)
 }
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 pub(super) fn get_xkb_compose_state(cx: &xkb::Context) -> Option<xkb::compose::State> {
     let mut locales = Vec::default();
     if let Some(locale) = env::var_os("LC_CTYPE") {
@@ -1448,10 +1419,10 @@ pub(super) fn read_fd_with_timeout(
     }
 }
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 pub(super) const DEFAULT_CURSOR_ICON_NAME: &str = "left_ptr";
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 pub(super) fn cursor_style_to_icon_names(style: CursorStyle) -> &'static [&'static str] {
     // Based on cursor names from chromium:
     // https://github.com/chromium/chromium/blob/d3069cf9c973dc3627fa75f64085c6a86c8f41bf/ui/base/cursor/cursor_factory.cc#L113
@@ -1491,7 +1462,7 @@ pub(super) fn cursor_style_to_icon_names(style: CursorStyle) -> &'static [&'stat
     }
 }
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 pub(super) fn log_cursor_icon_warning(message: impl std::fmt::Display) {
     if let Ok(xcursor_path) = env::var("XCURSOR_PATH") {
         log::warn!(
@@ -1505,7 +1476,7 @@ pub(super) fn log_cursor_icon_warning(message: impl std::fmt::Display) {
     }
 }
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 fn guess_ascii(keycode: Keycode, shift: bool) -> Option<char> {
     let c = match (keycode.raw(), shift) {
         (24, _) => 'q',
@@ -1559,11 +1530,11 @@ fn guess_ascii(keycode: Keycode, shift: bool) -> Option<char> {
     Some(c)
 }
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 #[derive(Default)]
 pub(super) struct PressedKeys(std::collections::HashMap<u32, Option<&'static str>>);
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 impl PressedKeys {
     pub(super) fn clear(&mut self) {
         self.0.clear();
@@ -1608,12 +1579,12 @@ impl PressedKeys {
     }
 }
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 fn evdev(code: Keycode) -> gpui::NativeKeyCode {
     gpui::NativeKeyCode::Evdev(code.raw().saturating_sub(8).try_into().unwrap_or(0))
 }
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 pub(super) fn native_key_from_xkb(
     state: &State,
     modifiers: gpui::Modifiers,
@@ -1635,7 +1606,7 @@ pub(super) fn native_key_from_xkb(
     }
 }
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 pub(super) fn keystroke_from_xkb(
     state: &State,
     mut modifiers: gpui::Modifiers,
@@ -1764,7 +1735,7 @@ pub(super) fn keystroke_from_xkb(
  * Returns which symbol the dead key represents
  * <https://developer.mozilla.org/en-US/docs/Web/API/UI_Events/Keyboard_event_key_values#dead_keycodes_for_linux>
  */
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 pub fn keystroke_underlying_dead_key(keysym: Keysym) -> Option<String> {
     match keysym {
         Keysym::dead_grave => Some("`".to_owned()),
@@ -1819,7 +1790,7 @@ pub fn keystroke_underlying_dead_key(keysym: Keysym) -> Option<String> {
         _ => None,
     }
 }
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 pub(super) fn modifiers_from_xkb(keymap_state: &State) -> gpui::Modifiers {
     let shift = keymap_state.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE);
     let alt = keymap_state.mod_name_is_active(xkb::MOD_NAME_ALT, xkb::STATE_MODS_EFFECTIVE);
@@ -1834,7 +1805,7 @@ pub(super) fn modifiers_from_xkb(keymap_state: &State) -> gpui::Modifiers {
     }
 }
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 pub(super) fn capslock_from_xkb(keymap_state: &State) -> gpui::Capslock {
     let on = keymap_state.mod_name_is_active(xkb::MOD_NAME_CAPS, xkb::STATE_MODS_EFFECTIVE);
     gpui::Capslock { on }
@@ -1843,7 +1814,7 @@ pub(super) fn capslock_from_xkb(keymap_state: &State) -> gpui::Capslock {
 /// Resolve a Linux `dev_t` to PCI vendor/device IDs via sysfs, returning a
 /// [`CompositorGpuHint`] that the GPU adapter selection code can use to
 /// prioritize the compositor's rendering device.
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 pub(super) fn compositor_gpu_hint_from_dev_t(
     dev: u64,
 ) -> Option<gpui_renderer_wgpu::CompositorGpuHint> {
@@ -1882,7 +1853,7 @@ pub(super) fn compositor_gpu_hint_from_dev_t(
     })
 }
 
-#[cfg(all(feature = "xdg-portal", any(feature = "wayland", feature = "x11")))]
+#[cfg(all(feature = "xdg-portal", feature = "wayland"))]
 async fn inhibit_idle_sleep(reason: String, executor: BackgroundExecutor) -> Result<ActivityGuard> {
     let proxy = InhibitProxy::new()
         .await
@@ -1901,7 +1872,7 @@ async fn inhibit_idle_sleep(reason: String, executor: BackgroundExecutor) -> Res
     Ok(release_on_drop(request, executor))
 }
 
-#[cfg(all(feature = "xdg-portal", any(feature = "wayland", feature = "x11")))]
+#[cfg(all(feature = "xdg-portal", feature = "wayland"))]
 fn release_on_drop(request: Request<()>, executor: BackgroundExecutor) -> ActivityGuard {
     ActivityGuard::new(move || {
         executor
@@ -1916,7 +1887,7 @@ fn release_on_drop(request: Request<()>, executor: BackgroundExecutor) -> Activi
     })
 }
 
-#[cfg(all(feature = "xdg-portal", any(feature = "wayland", feature = "x11")))]
+#[cfg(all(feature = "xdg-portal", feature = "wayland"))]
 async fn await_idle_sleep_prevention(
     guard_rx: oneshot::Receiver<Result<ActivityGuard>>,
     executor: &BackgroundExecutor,
@@ -1974,7 +1945,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[cfg(feature = "wayland")]
     #[test]
     fn rejects_null_xkb_context() {
         let context = unsafe {
@@ -2009,7 +1980,7 @@ mod tests {
         ),);
     }
 
-    #[cfg(all(feature = "xdg-portal", any(feature = "wayland", feature = "x11")))]
+    #[cfg(all(feature = "xdg-portal", feature = "wayland"))]
     mod idle_sleep_prevention {
         use super::super::await_idle_sleep_prevention;
         use anyhow::{Result, anyhow};

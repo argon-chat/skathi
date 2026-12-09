@@ -11,7 +11,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use futures::channel::oneshot::{self, Receiver};
-use gpui_util::ResultExt;
+use gpui::support::ResultExt;
 use raw_window_handle as rwh;
 use smallvec::SmallVec;
 use windows::{
@@ -1614,12 +1614,10 @@ impl PlatformWindow for WindowsWindow {
             .vn_set_live_headroom(headroom)
     }
 
-    #[cfg(feature = "native-dx12")]
     fn vn_composition_underlay(&self) -> Option<(usize, usize)> {
         self.state.renderer.borrow().vn_composition_underlay()
     }
 
-    #[cfg(feature = "native-dx12")]
     fn vn_composition_commit(&self, after_present: bool) {
         let committed = {
             let mut renderer = self.state.renderer.borrow_mut();

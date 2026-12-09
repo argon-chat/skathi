@@ -13,6 +13,7 @@ use core_foundation::{
 use ctor::ctor;
 use dispatch2::DispatchQueue;
 use futures::channel::oneshot;
+use gpui::support::{ResultExt, new_std_command};
 use gpui::{
     Action, ActivationPolicy, ActivityGuard, AnyWindowHandle, BackgroundExecutor, ClipboardItem,
     CursorStyle, ForegroundExecutor, GraphicalEnvironment, KeyContext, Keymap, Menu, MenuItem,
@@ -25,7 +26,6 @@ use gpui_platform_apple::{
     keychain,
     process_info::{self, ProcessInfoObserver},
 };
-use gpui_util::{ResultExt, new_std_command};
 use itertools::Itertools;
 use objc2::{
     Encode, MainThreadMarker, MainThreadOnly, class, msg_send,

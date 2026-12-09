@@ -44,18 +44,39 @@ pub(crate) use wrapper::*;
 
 pub use device_loss::{DeviceLoss, install_device_loss_observer};
 pub use frame_pacing::{pace_frames, pace_frames_from_frame, wake_frames};
-pub(crate) use gpui_renderer_d3d11::{
-    DISABLE_DIRECT_COMPOSITION, DirectXDevices, DirectXRenderer, try_to_recover_from_device_lost,
-};
-pub use gpui_renderer_d3d11::{
-    ExternalDirectXDevice, install_directx_device_factory, renderer_d3d11_device,
-};
-#[cfg(feature = "native-dx12")]
-pub use gpui_renderer_d3d11::{
+pub mod device_loss;
+mod directx12;
+#[cfg(test)]
+mod effect_layer_tests;
+mod font_rendering;
+pub mod present_feedback;
+pub mod profiling;
+mod shader_cache;
+mod shader_resources;
+pub(crate) use directx12::{DirectXDevices, DirectXRenderer};
+pub use directx12::{
     RendererD3D11Handle, RendererD3D12Handle, ensure_renderer_d3d11_device,
-    install_renderer_d3d12_generation_observer, renderer_d3d12_device,
+    install_renderer_d3d12_generation_observer, renderer_d3d11_device, renderer_d3d12_device,
 };
-pub use gpui_renderer_d3d11::{device_loss, present_feedback, profiling};
+pub(crate) const DISABLE_DIRECT_COMPOSITION: &str = "GPUI_DISABLE_DIRECT_COMPOSITION";
+
+fn try_to_recover_from_device_lost<T>(
+    mut f: impl FnMut() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    use anyhow::Context as _;
+    use itertools::Itertools as _;
+    (0..5)
+        .map(|i| {
+            if i > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(100 + i * 10));
+            }
+            f()
+        })
+        .find_or_last(Result::is_ok)
+        .unwrap()
+        .context("Failed to recover from lost DirectX device after multiple attempts")
+}
+
 pub use platform::WindowsPlatform;
 pub use profiling::{FrameProfilerCallbacks, set_frame_profiler};
 pub use touch::{max_touch_points, pointer_kinds_present};

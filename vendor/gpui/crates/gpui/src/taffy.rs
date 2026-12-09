@@ -4,6 +4,7 @@ pub use retained::VnRetainedLayoutStats;
 
 use layout_bounds::LayoutIdMap;
 
+use crate::support::collections::{FxHashMap, FxHashSet};
 use crate::{
     AbsoluteLength, App, Bounds, DefiniteLength, Display, Edges, GridTemplate, Length, PathHash,
     Pixels, Point, Size, Style, Window, size,
@@ -12,7 +13,6 @@ use crate::{
         round_to_device_pixel,
     },
 };
-use gpui_util::collections::{FxHashMap, FxHashSet};
 use slotmap::{DefaultKey, KeyData, SecondaryMap};
 use smallvec::SmallVec;
 use std::{any::Any, fmt::Debug, ops::Range};

@@ -3,7 +3,7 @@ use std::{
     ffi::{c_uint, c_void},
 };
 
-use gpui_util::ResultExt;
+use gpui::support::ResultExt;
 use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SPI_SETWHEELSCROLLCHARS,
     SPI_SETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,

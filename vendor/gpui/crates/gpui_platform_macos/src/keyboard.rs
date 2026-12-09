@@ -1,4 +1,4 @@
-use gpui_util::collections::FxHashMap;
+use gpui::support::collections::FxHashMap;
 use std::ffi::c_void;
 
 use objc2::msg_send;

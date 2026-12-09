@@ -3,9 +3,6 @@
 
 pub use gpui::Platform;
 
-#[cfg(target_family = "wasm")]
-pub use gpui_platform_web::WebBackendPreference;
-
 use std::rc::Rc;
 
 /// Returns a background executor for the current platform.
@@ -52,30 +49,6 @@ pub fn linux_mouse_present() -> bool {
     gpui_platform_linux::mouse_present()
 }
 
-#[cfg(target_family = "wasm")]
-pub fn application_with_web_backend(backend_preference: WebBackendPreference) -> gpui::Application {
-    let platform = Rc::new(gpui_platform_web::WebPlatform::new_with_backend(
-        true,
-        backend_preference,
-    ));
-    gpui::Application::with_platform(platform)
-}
-
-/// Unlike `application`, this function returns a single-threaded web application.
-#[cfg(target_family = "wasm")]
-pub fn single_threaded_web() -> gpui::Application {
-    let platform = Rc::new(gpui_platform_web::WebPlatform::new(false));
-    gpui::Application::with_platform(platform)
-}
-
-/// Initializes panic hooks and logging for the web platform.
-/// Call this before running the application in a wasm_bindgen entrypoint.
-#[cfg(target_family = "wasm")]
-pub fn web_init() {
-    console_error_panic_hook::set_once();
-    gpui_platform_web::init_logging();
-}
-
 /// Returns the default [`Platform`] for the current OS.
 pub fn current_platform(headless: bool) -> Rc<dyn Platform> {
     cfg_select! {
@@ -89,41 +62,12 @@ pub fn current_platform(headless: bool) -> Rc<dyn Platform> {
             any(target_os = "linux", target_os = "freebsd"),
             not(target_env = "ohos")
         ) => gpui_platform_linux::current_platform(headless),
-        target_family = "wasm" => {
-            let _ = headless;
-            Rc::new(gpui_platform_web::WebPlatform::new_with_backend(
-                true,
-                gpui_platform_web::WebBackendPreference::Auto,
-            ))
-        },
-    }
-}
 
-/// Returns the current platform's text system for benchmark contexts, built once per
-/// thread and shared by every context on it.
-///
-/// On Linux, builds [`gpui_renderer_wgpu::CosmicTextSystem`] directly so benchmarks get real text
-/// shaping with `--features bench-support` alone, without requiring `x11`/`wayland` or
-/// spawning a full platform dispatcher.
-#[cfg(feature = "bench-support")]
-pub fn bench_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
-    thread_local! {
-        static TEXT_SYSTEM: std::sync::Arc<dyn gpui::PlatformTextSystem> = {
-            #[cfg(target_os = "linux")]
-            {
-                std::sync::Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans"))
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                current_platform(true).text_system()
-            }
-        };
     }
-    TEXT_SYSTEM.with(|text_system| text_system.clone())
 }
 
 /// Returns a new [`HeadlessRenderer`] for the current platform, if available.
-#[cfg(any(feature = "bench-support", feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub fn current_headless_renderer() -> anyhow::Result<Option<Box<dyn gpui::PlatformHeadlessRenderer>>>
 {
     #[cfg(target_os = "macos")]

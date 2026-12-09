@@ -1,7 +1,7 @@
 use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
 
 use anyhow::Context as _;
-use gpui_util::ResultExt;
+use gpui::support::ResultExt;
 use windows::{
     Win32::{
         Foundation::*,
@@ -17,7 +17,6 @@ use windows::{
     core::PCWSTR,
 };
 
-#[cfg(feature = "d3d11")]
 use crate::DirectXDevices;
 use crate::*;
 use gpui::*;
@@ -2063,7 +2062,7 @@ impl WindowsWindowInner {
         match message {
             WM_GPUI_CURSOR_STYLE_CHANGED => self.handle_cursor_changed(lparam),
             WM_GPUI_FORCE_UPDATE_WINDOW => self.draw_window(handle, true),
-            #[cfg(feature = "d3d11")]
+
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
             WM_GPUI_GPU_DEVICE_REMOVED => self.handle_device_removed(),
             WM_GPUI_INPUT_PANE => self.handle_input_pane(),
@@ -2096,7 +2095,6 @@ impl WindowsWindowInner {
         Some(0)
     }
 
-    #[cfg(feature = "d3d11")]
     fn handle_device_lost(&self, lparam: LPARAM) -> Option<isize> {
         if lparam.0 == 0 {
             return None;

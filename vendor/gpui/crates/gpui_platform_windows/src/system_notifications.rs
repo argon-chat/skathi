@@ -6,7 +6,7 @@
 //! update, they would run GPUI's window procedure while the app is borrowed,
 //! and those messages' handling would fail.
 
-use gpui_util::collections::FxHashMap;
+use gpui::support::collections::FxHashMap;
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash as _, Hasher as _};
@@ -14,10 +14,10 @@ use std::rc::Rc;
 
 use futures::StreamExt as _;
 use futures::channel::{mpsc, oneshot};
+use gpui::support::ResultExt as _;
 use gpui::{
     ForegroundExecutor, SharedString, SystemNotification, SystemNotificationResponse, Task,
 };
-use gpui_util::ResultExt as _;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::TypedEventHandler;
 use windows::UI::Notifications::{

@@ -1,10 +1,14 @@
-example = [{ name = "ios", path = "examples/ios.rs", test = false, bench = false }]
-test = [{ name = "text_input", path = "tests/text_input.rs", harness = false }]
+[[test]]
+name = "text_input"
+path = "tests/text_input.rs"
+harness = false
 
 [package]
 name = "skathi-gpui-ios"
 description = "iOS platform for skathi-gpui: UIKit"
 include = ["src/**/*", "LICENSE-APACHE", "NOTICE"]
+autoexamples = false
+autobenches = false
 version = { workspace = true }
 license = { workspace = true }
 repository = { workspace = true }
@@ -23,12 +27,12 @@ doctest = false
 [features]
 runtime_shaders = ["gpui_platform_apple/runtime_shaders"]
 
-[target."cfg(target_os = \"ios\")".dev-dependencies]
+[target.'cfg(target_os = "ios")'.dev-dependencies]
 gpui_platform = { package = "skathi-gpui-platform", path = "../gpui_platform", default-features = false }
 objc2-ui-kit = { workspace = true, features = ["UIConversationContext"] }
 slotmap = { workspace = true }
 
-[target."cfg(target_os = \"ios\")".dependencies]
+[target.'cfg(target_os = "ios")'.dependencies]
 anyhow = { workspace = true }
 block2 = { workspace = true }
 futures = { workspace = true }

@@ -324,7 +324,7 @@ impl PlatformAtlas for MetalAtlas {
         Ok(Some(tile))
     }
 
-    #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+    #[cfg(any(test, feature = "test-support"))]
     fn contains(&self, key: &AtlasKey) -> bool {
         self.state.lock().contains(key)
     }

@@ -1,5 +1,5 @@
 use anyhow::Result;
-use gpui_util::collections::FxHashMap;
+use gpui::support::collections::FxHashMap;
 use windows::Win32::UI::{
     Input::KeyboardAndMouse::{
         GetKeyboardLayoutNameW, MAPVK_VK_TO_CHAR, MAPVK_VK_TO_VSC, MapVirtualKeyW, ToUnicode,

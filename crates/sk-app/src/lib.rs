@@ -36,7 +36,7 @@ pub mod heapcount;
 pub use heapcount::Counting as HostAllocator;
 #[cfg(not(sk_devtools))]
 pub use std::alloc::System as HostAllocator;
-mod http_client;
+mod resource_loader;
 // The unit tests are the library's own binary, and some read the counts.
 #[cfg(all(sk_devtools, test))]
 #[global_allocator]
@@ -934,7 +934,7 @@ fn close_iframes_on_quit(cx: &mut App) {
 #[cfg(target_os = "windows")]
 fn publish_video_device() {
     use std::cell::Cell;
-    #[cfg(feature = "native-dx12")]
+
     {
         static INSTALL: std::sync::Once = std::sync::Once::new();
         INSTALL.call_once(|| {
@@ -1012,7 +1012,7 @@ fn on_device_loss(event: gpui_platform_windows::DeviceLoss<'_>) {
             // SAFETY: a null device is "none".
             unsafe { sk_tree::set_video_device(std::ptr::null_mut(), 0) };
             sk_tree::video_device_changed();
-            #[cfg(all(feature = "webgpu", feature = "native-dx12"))]
+            #[cfg(feature = "webgpu")]
             shared_gpu::device_removed();
         }
         DeviceLoss::Recovered => {
@@ -1032,10 +1032,11 @@ fn on_device_loss(event: gpui_platform_windows::DeviceLoss<'_>) {
     }
 }
 
-/// gpui's `Resource::Uri` client is redjs's network stack ([`http_client`]); without one gpui's
-/// `NullHttpClient` fails every request.
-fn install_http_client(app: gpui::Application) -> gpui::Application {
-    app.with_http_client(std::sync::Arc::new(http_client::RedjsHttpClient::new()))
+/// Routes GPUI resource loads through the host network stack.
+fn install_resource_loader(app: gpui::Application) -> gpui::Application {
+    app.with_resource_loader(std::sync::Arc::new(
+        resource_loader::RedjsResourceLoader::new(),
+    ))
 }
 
 /// The host exe's `main`: this process IS the app.
@@ -1178,7 +1179,8 @@ fn run_app() {
         sk_tree::devtools::set_image_tracking(true);
     }
     // The primary window owns the JS pump; closing it ends the host on every OS (AppKit otherwise keeps a windowless app running).
-    let app = install_http_client(application()).with_quit_mode(gpui::QuitMode::LastWindowClosed);
+    let app =
+        install_resource_loader(application()).with_quit_mode(gpui::QuitMode::LastWindowClosed);
     // The show is queued, never applied inside AppKit's callback.
     #[cfg(target_os = "macos")]
     app.on_reopen(|_| embed::reopen());
@@ -1291,7 +1293,7 @@ fn run_app() {
         let window_json = boot_mode::window_config();
         // The HTTP cache cap rides in the same block; read before it is consumed.
         #[cfg(feature = "storages")]
-        let http_cache_mb = http_client::cache_mb(window_json.as_deref());
+        let http_cache_mb = resource_loader::cache_mb(window_json.as_deref());
         sk_tree::color_picker::use_system_dialog(system_color_picker(window_json.as_deref()));
         wheel_scroll::apply(window_json.as_deref());
         effects_prewarm::apply(window_json.as_deref());
@@ -1311,7 +1313,7 @@ fn run_app() {
         sk_desktop::network::install();
         #[cfg(target_os = "linux")]
         sk_desktop::touch::install(Some(gpui_platform::linux_max_touch_points));
-        #[cfg(target_os = "windows")]
+        #[cfg(target_os="windows")]
         sk_desktop::touch::install(Some(gpui_platform_windows::max_touch_points));
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         sk_desktop::touch::install(None);
@@ -1346,7 +1348,7 @@ fn run_app() {
         }
         JsRuntime::init();
         sk_tree::observe_layout(cx);
-        #[cfg(target_os = "windows")]
+        #[cfg(target_os="windows")]
         consent_window::install(cx);
         let setup_result = JsRuntime::with(|rt| -> Result<(), String> {
             rt.register("__sk_set_status", 1, sk_set_status as *const _);
@@ -1564,7 +1566,7 @@ fn run_app() {
                     return;
                 }
                 background::start(cx);
-                #[cfg(target_os = "windows")]
+                #[cfg(target_os="windows")]
                 sk_runtime::frames::set_waker(|| {
                     gpui_platform_windows::wake_frames();
                     background::poke();

@@ -278,10 +278,10 @@ impl AsyncApp {
         &self,
         entity: &WeakEntity<T>,
         f: Callback,
-    ) -> gpui_util::Deferred<impl FnOnce() + use<T, Callback>> {
+    ) -> crate::support::Deferred<impl FnOnce() + use<T, Callback>> {
         let entity = entity.clone();
         let mut cx = self.clone();
-        gpui_util::defer(move || {
+        crate::support::defer(move || {
             entity.update(&mut cx, f).ok();
         })
     }

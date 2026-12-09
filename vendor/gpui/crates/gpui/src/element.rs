@@ -33,12 +33,12 @@
 
 #[cfg(any(feature = "inspector", debug_assertions))]
 use crate::InspectorElementPath;
+use crate::support::collections::FxHasher;
 use crate::{
     A11ySubtreeBuilder, App, ArenaBox, AvailableSpace, Bounds, Context, DispatchNodeId, ElementId,
     FocusHandle, InspectorElementId, LayoutId, Pixels, Point, Size, Style, Window,
     util::FluentBuilder, window::with_element_arena,
 };
-use gpui_util::collections::FxHasher;
 use std::{
     any::Any,
     fmt::{self, Debug, Display},

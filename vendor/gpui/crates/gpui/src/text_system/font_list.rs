@@ -6,7 +6,7 @@
 
 use std::{borrow::Cow, sync::Arc};
 
-use gpui_util::collections::FxHashMap;
+use crate::support::collections::FxHashMap;
 
 use crate::{ComposedFace, FamilyComposer, Font, FontFallbacks, FontId, FontRun, SharedString};
 

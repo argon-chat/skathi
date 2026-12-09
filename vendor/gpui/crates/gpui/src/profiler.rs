@@ -1,7 +1,7 @@
 //! Profiling utilities for task, frame, and thread performance tracking.
 
-use gpui_scheduler::{Instant, SpawnTime};
-use gpui_util::collections::FxHashMap;
+use crate::scheduler::{Instant, SpawnTime};
+use crate::support::collections::FxHashMap;
 #[cfg(feature = "profiler")]
 use hdrhistogram::Histogram;
 use itertools::Itertools;
@@ -737,10 +737,10 @@ pub fn set_trace_enabled(enabled: bool) -> bool {
     }
 }
 
-#[cfg(any(feature = "bench-support", all(test, feature = "profiler")))]
+#[cfg(all(test, feature = "profiler"))]
 pub(crate) struct TraceGuard;
 
-#[cfg(any(feature = "bench-support", all(test, feature = "profiler")))]
+#[cfg(all(test, feature = "profiler"))]
 pub(crate) fn trace_scope() -> TraceGuard {
     let incremented = TRACE_STATE.try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
         (state & TRACE_SCOPE_COUNT_MASK < TRACE_SCOPE_COUNT_MASK).then_some(state + 1)
@@ -749,7 +749,7 @@ pub(crate) fn trace_scope() -> TraceGuard {
     TraceGuard
 }
 
-#[cfg(any(feature = "bench-support", all(test, feature = "profiler")))]
+#[cfg(all(test, feature = "profiler"))]
 impl Drop for TraceGuard {
     fn drop(&mut self) {
         let previous_state = TRACE_STATE.try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
@@ -1657,16 +1657,6 @@ impl FrameTimingCollector {
         }
     }
 
-    /// Restrict collection to the benchmark foreground thread. Window IDs alone
-    /// cannot distinguish windows belonging to different app contexts.
-    #[cfg(feature = "bench-support")]
-    pub(crate) fn for_current_thread() -> Self {
-        Self {
-            thread: Some(std::thread::current().id()),
-            ..Self::new()
-        }
-    }
-
     /// Returns frame events recorded since the previous call (or since the
     /// collector was created). If the ring buffer wrapped around since the
     /// previous poll, the evicted entries are lost.
@@ -2005,33 +1995,6 @@ mod tests {
                         .as_nanos() as u64
             );
         }
-    }
-
-    #[cfg(feature = "bench-support")]
-    #[test]
-    fn benchmark_collector_ignores_draws_from_other_threads() {
-        let _scope = trace_scope();
-        let window_id = WindowId::from(0xB3AC);
-        let mut local = FrameTimingCollector::for_current_thread();
-        let mut global = FrameTimingCollector::new();
-        let draw = move || {
-            let mut profiler = WindowProfiler::new(window_id).expect("valid histograms");
-            profiler.begin_draw();
-            profiler.end_draw(None, 0);
-        };
-        std::thread::spawn(draw)
-            .join()
-            .expect("draw on another thread");
-        draw();
-        let count = |collector: &mut FrameTimingCollector| {
-            collector
-                .collect_unseen()
-                .into_iter()
-                .filter(|event| event_matches_window(*event, window_id))
-                .count()
-        };
-        assert_eq!(count(&mut local), 1);
-        assert_eq!(count(&mut global), 2);
     }
 
     #[test]

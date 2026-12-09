@@ -68,7 +68,7 @@ fn draw_ready(window: &Rc<Mutex<MacWindowState>>, pacing: Pacing) {
     drop(state);
     callback(RequestFrameOptions {
         require_presentation: true,
-        signal_at: PlatformFrameSignal::capture(gpui_scheduler::Instant::now),
+        signal_at: PlatformFrameSignal::capture(gpui::scheduler::Instant::now),
         signal_source: FrameRequestSource::LocalSchedule,
         ..Default::default()
     });

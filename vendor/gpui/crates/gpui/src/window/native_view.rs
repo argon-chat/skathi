@@ -1,3 +1,4 @@
+use crate::support::collections::FxHashSet;
 use crate::{Action, KeyBinding, KeyDownEvent, PlatformInput};
 use crate::{
     AnyWindowHandle, App, Bounds, Element, ElementId, FocusHandle, FocusId, Focusable,
@@ -6,7 +7,6 @@ use crate::{
     Style, Styled, Window, div,
 };
 use anyhow::{Context as _, Result};
-use gpui_util::collections::FxHashSet;
 use std::{
     any::{Any, TypeId},
     cell::{Cell, RefCell},

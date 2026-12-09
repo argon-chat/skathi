@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context, Result};
 use gpui::FrameRequestSource;
 use gpui::present_feedback::{VBlankClock, set_vblank_clock};
-use gpui_util::ResultExt;
+use gpui::support::ResultExt;
 use windows::Win32::{
     Foundation::HWND,
     Graphics::{

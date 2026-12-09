@@ -414,10 +414,7 @@ const domAndEvents = section("DOM and events", [
       "On Linux under Wayland, touch comes from the seat's `wl_touch`, each frame of the compositor's events applied at once. `width` and `height` are the contact ellipse's minor and major axes where the compositor sends a shape, and the orientation where it sends one; `wl_touch` has no pressure, so `pressure` reads as for a finger without it. A `wl_touch.cancel` (the compositor taking the touch for a gesture of its own) ends every finger down with `pointercancel`. Wayland does not turn the contacts into mouse input.",
       "Under Wayland, a first finger landing on a `-webkit-app-region: drag` area moves the window through the compositor, as a mouse press there does, and the page sees no event for it. `startDragging()` and `startResizeDragging()` called from a finger's `pointerdown` hand that finger to the compositor too, and called later the newest finger on the window; it ends for the page with `pointercancel`.",
     ],
-    limitations: [
-      'On macOS and on Linux under X11 the host delivers no touch input; `"touch"` comes on Windows and under Wayland. X11 support is on its way out of Skathi, so its touch (XInput2) will not be built.',
-      "On Linux under X11, a pen moves the core pointer and arrives as the mouse.",
-    ],
+    limitations: ['On macOS the host delivers no touch input; `"touch"` comes on Windows and under Wayland.'],
     related: [
       "pointer-event",
       "pointer-event-pressure",
@@ -437,7 +434,7 @@ const domAndEvents = section("DOM and events", [
       "On Linux with Wayland, it is the tablet tool's pressure axis, 0 to 65535, scaled to 0 to 1.",
       "A finger reports its `POINTER_TOUCH_INFO` pressure, 0 to 1024 scaled to 0 to 1, on a touch screen that measures it, and `0.5` while down on one that does not.",
     ],
-    limitations: ["On Linux under X11, a pen arrives as the mouse and reads `0.5` while pressed."],
+    limitations: [],
     related: ["pointer-event-pointer-type", "pointer-event-tangential-pressure", "pointer-event-tilt-x"],
   }),
   prop("PointerEvent.tangentialPressure", PART, "The barrel pressure of an airbrush-style pen, from -1 to 1.", {
@@ -447,10 +444,7 @@ const domAndEvents = section("DOM and events", [
       "On macOS, it is the tablet event's `tangentialPressure`.",
       "On Linux with Wayland, it is the tablet tool's slider axis.",
     ],
-    limitations: [
-      "On Windows, pen input has no barrel pressure, so it is always `0`.",
-      "On Linux under X11, a pen arrives as the mouse and reads `0`.",
-    ],
+    limitations: ["On Windows, pen input has no barrel pressure, so it is always `0`."],
     related: ["pointer-event-pressure"],
   }),
   prop("PointerEvent.tiltX", PART, "The pen's tilt toward the x and y axes, in whole degrees from -90 to 90.", {
@@ -462,7 +456,7 @@ const domAndEvents = section("DOM and events", [
       "On macOS, they are the tablet event's `tilt`, scaled from -1..1 to degrees.",
       "On Linux with Wayland, they are the tablet tool's tilt axis.",
     ],
-    limitations: ["On Linux under X11, a pen arrives as the mouse and reads `0`."],
+    limitations: [],
     related: ["pointer-event-altitude-angle", "pointer-event-twist"],
     aliases: ["tiltY"],
   }),
@@ -477,7 +471,7 @@ const domAndEvents = section("DOM and events", [
         "`altitudeAngle` is π/2 for an upright pen and `0` for one lying flat; `azimuthAngle` runs clockwise from the positive x axis.",
         "Both are computed from `tiltX` and `tiltY`, as the specification converts them. A constructed event given only the angles gets the tilt from them.",
       ],
-      limitations: ["On Linux under X11, a pen arrives as the mouse and reads π/2 and `0`."],
+      limitations: [],
       related: ["pointer-event-tilt-x"],
       aliases: ["azimuthAngle"],
     },
@@ -490,7 +484,7 @@ const domAndEvents = section("DOM and events", [
       "On macOS, it is the tablet event's `rotation`.",
       "On Linux with Wayland, it is the tablet tool's rotation axis.",
     ],
-    limitations: ["On Linux under X11, a pen arrives as the mouse and reads `0`."],
+    limitations: [],
     related: ["pointer-event-tilt-x"],
   }),
   method("PointerEvent.getCoalescedEvents()", OK, "Returns the readings a `pointermove` stands for, oldest first.", {
@@ -568,7 +562,7 @@ const domAndEvents = section("DOM and events", [
     limitations: [
       "`touchstart` fires after a text field has handled the press: it has taken focus and placed its caret, and cancelling `touchstart` does not undo that, unlike in Chrome. Elsewhere a cancelled `touchstart` keeps focus where it was, clears `:active`, and leaves a range input's thumb and a closed `<select>` as they were.",
       "A finger panning a `<textarea>` or `<sk-editor>` scrolls the page or container around it, not the field.",
-      "macOS has no touch input: Macs have no touch screens, so no `TouchEvent` comes from the host there (see Touch hardware). On Linux it comes only under Wayland: X11 support is on its way out of Skathi, so X11 touch (XInput2) will not be built.",
+      "macOS has no touch input: Macs have no touch screens, so no `TouchEvent` comes from the host there (see Touch hardware). On Linux it comes under Wayland.",
       "`altitudeAngle`, `azimuthAngle` and `touchType` keep their defaults.",
     ],
     related: [
@@ -647,7 +641,7 @@ const domAndEvents = section("DOM and events", [
       ],
       limitations: [
         "Which layouts the touch keyboard actually offers for each scope is up to Windows.",
-        "Which layouts a Linux on-screen keyboard offers is up to it. X11 gets none of this.",
+        "Which layouts a Linux on-screen keyboard offers is up to it.",
         "macOS has no touch keyboard, so the attribute changes nothing there.",
       ],
       related: ["virtual-keyboard", "touch-event"],
@@ -735,9 +729,9 @@ const domAndEvents = section("DOM and events", [
     aliases: ['behavior: "smooth"', "scroll-behavior: smooth", "scrollTo", "scrollBy", "scrollTop", "scrollLeft"],
   }),
   api("pointer-lock", "Pointer Lock", PART, "Hides the cursor and reports raw mouse movement to one element.", {
-    platforms: { windows: OK, macos: OK, linux: PART },
+    platforms: NOT_ON_LINUX,
     notes: ["Escape always releases it."],
-    limitations: ["On Linux, X11 only."],
+    limitations: ["Unavailable on Wayland."],
     aliases: ["requestPointerLock", "exitPointerLock", "pointerLockElement"],
   }),
   iface("FontFace", OK, "A font face loaded from a URL or binary data, for use in the document.", {
@@ -1463,7 +1457,7 @@ const systemIntegration = section("System integration", [
       "On Linux under Wayland, it is `10` while the seat has a touch capability and `0` without one, followed as the compositor adds or removes it. No Wayland protocol says how many contacts a screen tracks, and the input devices themselves are not readable by an app, so this is Chromium's fixed figure for Wayland.",
       "On macOS it is always `0`, as in browsers there: Macs have no touch screens, the trackpad is the mouse, and a touch display's driver gives macOS mouse input.",
     ],
-    limitations: ["On Linux under X11 it is `0`: the host does not deliver touch input there."],
+    limitations: [],
     related: ["pointer-event-pointer-type", "touch-hardware"],
   }),
   api(
@@ -1483,7 +1477,7 @@ const systemIntegration = section("System integration", [
       ],
       limitations: [
         "Needs Windows 10 version 1803 or later, as in Chrome; on earlier versions the keyboard is not raised for you.",
-        'Under Wayland, `boundingRect` stays all zeros and no `geometrychange` fires: no protocol tells an app where the on-screen keyboard is. With a version 1 compositor, `hide()` and `inputmode="none"` cannot put a keyboard away. Not tried with a compositor\'s keyboard yet; X11 has none of this.',
+        'Under Wayland, `boundingRect` stays all zeros and no `geometrychange` fires: no protocol tells an app where the on-screen keyboard is. With a version 1 compositor, `hide()` and `inputmode="none"` cannot put a keyboard away. Not tried with a compositor\'s keyboard yet.',
         "Only a keyboard docked at the bottom of the window is reported; a floating one covers nothing as far as the page is told, which is what Windows reports for it.",
         "The window does not shrink while the keyboard is up: a field nothing can scroll stays under it. Lay the page out from `boundingRect` with `overlaysContent` for that.",
         "`env(keyboard-inset-*)` is not supported.",

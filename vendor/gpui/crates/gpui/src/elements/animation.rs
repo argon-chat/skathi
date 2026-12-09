@@ -1,4 +1,4 @@
-use gpui_scheduler::Instant;
+use crate::scheduler::Instant;
 use std::{num::NonZeroUsize, rc::Rc, time::Duration};
 
 use crate::{

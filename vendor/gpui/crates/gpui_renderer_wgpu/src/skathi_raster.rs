@@ -4,11 +4,11 @@
 use std::{cell::RefCell, rc::Rc};
 
 use anyhow::{Context as _, Result};
+use gpui::support::collections::FxHashMap;
 use gpui::{
     Bounds, CoverageMask, DevicePixels, FontId, GlyphOutline, HintMetrics, RenderGlyphParams,
     TextRendering, VerticalHint,
 };
-use gpui_util::collections::FxHashMap;
 use swash::{
     FontRef, NormalizedCoord,
     scale::ScaleContext,

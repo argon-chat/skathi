@@ -29,9 +29,9 @@ use core_graphics::display::CGDirectDisplayID;
 use ctor::ctor;
 use futures::channel::oneshot;
 use gpui::metal_frame_source::{FrameOccasion, FramePath, MetalFrameSource as MetalFrameSetting};
+use gpui::support::ResultExt;
 use gpui_platform_apple::display_link::DisplayLinkFrames;
 use gpui_platform_apple::metal_display_link::MetalFrameSource;
-use gpui_util::ResultExt;
 use objc2::{
     AnyThread, MainThreadMarker, Message, class, msg_send,
     rc::{Retained, autoreleasepool},
@@ -4820,7 +4820,7 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
 }
 
 fn key_status_changed(window_state: Rc<Mutex<MacWindowState>>, became_key: bool) {
-    let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
+    let signal_at = PlatformFrameSignal::capture(gpui::scheduler::Instant::now);
     let Some(mut lock) = live_state(&window_state) else {
         return;
     };
@@ -5021,7 +5021,7 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
 }
 
 extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
-    let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
+    let signal_at = PlatformFrameSignal::capture(gpui::scheduler::Instant::now);
     let window_state = unsafe { get_window_state(this) };
     if request_immediate_frame(
         &window_state,
@@ -5393,7 +5393,7 @@ fn metal_frame(
     window_state: &Rc<Mutex<MacWindowState>>,
     update: &objc2_quartz_core::CAMetalDisplayLinkUpdate,
 ) {
-    let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
+    let signal_at = PlatformFrameSignal::capture(gpui::scheduler::Instant::now);
     let Some(mut lock) = live_state(window_state) else {
         return;
     };
@@ -5436,7 +5436,7 @@ fn metal_frame(
 }
 
 fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
-    let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
+    let signal_at = PlatformFrameSignal::capture(gpui::scheduler::Instant::now);
     let Some(mut lock) = live_state(window_state) else {
         return;
     };
@@ -5465,7 +5465,7 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
 /// for the next `CADisplayLink` tick, as long as GPUI has not already presented
 /// since the previous tick.
 fn draw_after_input(this: &AnyObject) {
-    let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
+    let signal_at = PlatformFrameSignal::capture(gpui::scheduler::Instant::now);
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.lock();
     let FrameSource::View(view_link) = &lock.frame_source else {

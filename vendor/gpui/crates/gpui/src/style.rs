@@ -5,6 +5,8 @@ use std::{
     sync::Arc,
 };
 
+use crate::refineable::Refineable;
+use crate::support::collections::FxHashSet;
 use crate::{
     AbsoluteLength, App, Background, BackgroundTag, BorderStyle, Bounds, ContentMask, CornerShape,
     CornerShapes, Corners, CornersRefinement, CursorStyle, DefiniteLength, DevicePixels, Edges,
@@ -14,8 +16,6 @@ use crate::{
     TransformSpec, TransformationMatrix, VnClipOutline, VnFillRule, VnPathVerb, Window, black, phi,
     point, px, quad, rems, size,
 };
-use gpui_util::collections::FxHashSet;
-use refineable::Refineable;
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

@@ -30,6 +30,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::geometry::impl_newtype_ops;
+use crate::support::{
+    canonical_float_bits,
+    collections::{FxHashMap, FxHashSet},
+};
 use crate::util::impl_deref;
 use crate::{
     Bounds, DevicePixels, Hsla, Pixels, PlatformTextSystem, Point, Result, SharedString, Size,
@@ -37,10 +41,6 @@ use crate::{
 };
 use anyhow::Context as _;
 use core::fmt;
-use gpui_util::{
-    canonical_float_bits,
-    collections::{FxHashMap, FxHashSet},
-};
 use itertools::Itertools;
 use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
 use smallvec::{SmallVec, smallvec};

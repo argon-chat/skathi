@@ -1,4 +1,4 @@
-use gpui_scheduler::Instant;
+use crate::scheduler::Instant;
 use std::{
     any::{TypeId, type_name},
     cell::{Cell, Ref, RefCell, RefMut},
@@ -22,21 +22,17 @@ use parking_lot::RwLock;
 use slotmap::SlotMap;
 
 pub use async_context::*;
-#[cfg(feature = "bench-support")]
-pub use bench_context::{
-    BenchAppContext, BenchMeasurement, BenchReport, BenchWindowContext, CountingAllocator,
-    MetricReport, bench_platform,
-};
-pub use context::*;
-pub use entity_map::*;
-use gpui_util::{
+
+use crate::support::{
     ResultExt,
     collections::{FxHashMap, FxHashSet, TypeIdHashMap, TypeIdHashSet},
     debug_panic,
 };
+use crate::{ResourceLoader, resource_loader::NullResourceLoader};
+pub use context::*;
+pub use entity_map::*;
 #[cfg(any(test, feature = "test-support"))]
 pub use headless_app_context::*;
-use http_client::{HttpClient, Url};
 use smallvec::SmallVec;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_app::*;
@@ -67,8 +63,7 @@ use crate::{
 };
 
 mod async_context;
-#[cfg(feature = "bench-support")]
-mod bench_context;
+
 mod context;
 mod entity_map;
 #[cfg(any(test, feature = "test-support"))]
@@ -255,7 +250,7 @@ impl Application {
         Self(App::new_app(
             platform,
             Arc::new(()),
-            Arc::new(NullHttpClient),
+            Arc::new(NullResourceLoader),
         ))
     }
 
@@ -290,10 +285,10 @@ impl Application {
         self
     }
 
-    /// Sets the HTTP client for the application.
-    pub fn with_http_client(self, http_client: Arc<dyn HttpClient>) -> Self {
+    /// Sets the resource loader for the application.
+    pub fn with_resource_loader(self, resource_loader: Arc<dyn ResourceLoader>) -> Self {
         let mut context_lock = self.0.borrow_mut();
-        context_lock.http_client = http_client;
+        context_lock.resource_loader = resource_loader;
         drop(context_lock);
         self
     }
@@ -1039,7 +1034,7 @@ pub struct App {
     pub(crate) loading_assets: FxHashMap<(TypeId, u64), Box<dyn Any>>,
     asset_source: Arc<dyn AssetSource>,
     pub(crate) svg_renderer: SvgRenderer,
-    http_client: Arc<dyn HttpClient>,
+    resource_loader: Arc<dyn ResourceLoader>,
 
     // below is plain data, the drop order is insignificant here
     pub(crate) pending_notifications: FxHashSet<EntityId>,
@@ -1092,7 +1087,7 @@ impl App {
     pub(crate) fn new_app(
         platform: Rc<dyn Platform>,
         asset_source: Arc<dyn AssetSource>,
-        http_client: Arc<dyn HttpClient>,
+        resource_loader: Arc<dyn ResourceLoader>,
     ) -> Rc<AppCell> {
         let background_executor = platform.background_executor();
         let foreground_executor = platform.foreground_executor();
@@ -1134,7 +1129,7 @@ impl App {
                 svg_renderer: SvgRenderer::new(asset_source.clone()),
                 loading_assets: Default::default(),
                 asset_source,
-                http_client,
+                resource_loader,
                 globals_by_type: Default::default(),
                 entities,
                 new_entity_observers: SubscriberSet::new(),
@@ -2355,14 +2350,14 @@ impl App {
         self.restart_arguments = arguments;
     }
 
-    /// Returns the HTTP client for the application.
-    pub fn http_client(&self) -> Arc<dyn HttpClient> {
-        self.http_client.clone()
+    /// Returns the resource loader for the application.
+    pub fn resource_loader(&self) -> Arc<dyn ResourceLoader> {
+        self.resource_loader.clone()
     }
 
-    /// Sets the HTTP client for the application.
-    pub fn set_http_client(&mut self, new_client: Arc<dyn HttpClient>) {
-        self.http_client = new_client;
+    /// Sets the resource loader for the application.
+    pub fn set_resource_loader(&mut self, loader: Arc<dyn ResourceLoader>) {
+        self.resource_loader = loader;
     }
 
     /// Configures when the application should automatically quit.
@@ -3959,31 +3954,6 @@ pub struct KeystrokeEvent {
 
     /// The context stack at the time
     pub context_stack: Vec<KeyContext>,
-}
-
-struct NullHttpClient;
-
-impl HttpClient for NullHttpClient {
-    fn send(
-        &self,
-        _req: http_client::Request<http_client::AsyncBody>,
-    ) -> futures::future::BoxFuture<
-        'static,
-        anyhow::Result<http_client::Response<http_client::AsyncBody>>,
-    > {
-        async move {
-            anyhow::bail!("No HttpClient available");
-        }
-        .boxed()
-    }
-
-    fn user_agent(&self) -> Option<&http_client::http::HeaderValue> {
-        None
-    }
-
-    fn proxy(&self) -> Option<&Url> {
-        None
-    }
 }
 
 /// A mutable reference to an entity owned by GPUI

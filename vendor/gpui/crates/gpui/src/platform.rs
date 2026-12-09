@@ -10,10 +10,10 @@ pub mod layer_shell;
 /// Types for configuring parent-anchored popup windows such as menus, dropdowns and tooltips.
 pub mod popup;
 
-#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+#[cfg(any(test, feature = "test-support"))]
 mod threaded_dispatcher;
 
-#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+#[cfg(any(test, feature = "test-support"))]
 mod test;
 
 #[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
@@ -29,7 +29,7 @@ pub mod underlay_test_scene;
 
 #[cfg(all(
     feature = "screen-capture",
-    any(target_os = "windows", target_os = "linux", target_os = "freebsd",)
+    any(target_os = "windows", target_os = "linux", target_os = "freebsd")
 ))]
 pub mod scap_screen_capture;
 
@@ -44,6 +44,9 @@ pub(crate) type PlatformScreenCaptureFrame = ();
 pub(crate) type PlatformScreenCaptureFrame =
     objc2_core_foundation::CFRetained<objc2_core_video::CVImageBuffer>;
 
+use crate::scheduler::Instant;
+pub use crate::scheduler::RunnableMeta;
+use crate::support::collections::FxHashMap;
 use crate::{
     Action, AnyWindowHandle, App, AsyncWindowContext, BackgroundExecutor, Bounds, Corners,
     DEFAULT_WINDOW_SIZE, DevicePixels, DispatchEventResult, Edges, ExternalDragPayload, Font,
@@ -58,9 +61,6 @@ use anyhow::bail;
 use anyhow::{Context as _, Result};
 use async_task::Runnable;
 use futures::channel::oneshot;
-use gpui_scheduler::Instant;
-pub use gpui_scheduler::RunnableMeta;
-use gpui_util::collections::FxHashMap;
 use image::RgbaImage;
 use image::codecs::{gif::GifDecoder, webp::WebPDecoder};
 use image::{DynamicImage, Frame, Rgba};
@@ -110,9 +110,6 @@ pub use keystroke::*;
 ///   not reported either.
 /// * Wayland: the `xdg_toplevel` `suspended` state (xdg-shell v6). Compositors
 ///   that don't support it never report `Hidden`.
-/// * X11: mapped state plus `VisibilityNotify`. Compositing window managers
-///   generally never report a window as fully obscured, so covering is only
-///   detected without compositing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowVisibility {
     /// At least part of the window is being presented; frames drawn for it
@@ -181,13 +178,13 @@ pub enum ActivationPolicy {
     Accessory,
 }
 
-#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use test::*;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use test::{TestDispatcher, TestScreenCaptureSource, TestScreenCaptureStream};
 
-#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+#[cfg(any(test, feature = "test-support"))]
 pub use threaded_dispatcher::ThreadedDispatcher;
 
 #[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
@@ -195,14 +192,14 @@ pub use visual_test::VisualTestPlatform;
 
 /// Keeps an operating system activity, such as an idle sleep inhibitor, alive until dropped.
 pub struct ActivityGuard {
-    _release: gpui_util::Deferred<Box<dyn FnOnce() + Send>>,
+    _release: crate::support::Deferred<Box<dyn FnOnce() + Send>>,
 }
 
 impl ActivityGuard {
     /// Runs `release` when the guard is dropped.
     pub fn new(release: impl FnOnce() + Send + 'static) -> Self {
         Self {
-            _release: gpui_util::defer(Box::new(release)),
+            _release: crate::support::defer(Box::new(release)),
         }
     }
 
@@ -234,8 +231,6 @@ pub fn guess_compositor() -> &'static str {
 pub struct GraphicalEnvironment {
     /// `WAYLAND_DISPLAY`: a socket name relative to `xdg_runtime_dir`, or an absolute path.
     pub wayland_display: Option<OsString>,
-    /// `DISPLAY`: the X11 display name.
-    pub x11_display: Option<OsString>,
     /// `XDG_RUNTIME_DIR`: the directory containing Wayland sockets.
     pub xdg_runtime_dir: Option<OsString>,
     /// `XDG_CURRENT_DESKTOP`: the session's desktop environment, such as `ubuntu:GNOME`.
@@ -330,7 +325,6 @@ impl GraphicalEnvironment {
     pub fn detect() -> Self {
         Self {
             wayland_display: std::env::var_os("WAYLAND_DISPLAY"),
-            x11_display: std::env::var_os("DISPLAY"),
             xdg_runtime_dir: std::env::var_os("XDG_RUNTIME_DIR"),
             current_desktop: std::env::var_os("XDG_CURRENT_DESKTOP"),
             activation_token: None,
@@ -343,7 +337,6 @@ impl GraphicalEnvironment {
     pub fn apply_to(&self, command: &mut std::process::Command) {
         for (name, value) in [
             ("WAYLAND_DISPLAY", &self.wayland_display),
-            ("DISPLAY", &self.x11_display),
             ("XDG_RUNTIME_DIR", &self.xdg_runtime_dir),
         ] {
             match value {
@@ -365,7 +358,7 @@ impl GraphicalEnvironment {
             .map(str::to_owned)
     }
 
-    /// Returns the compositor this environment selects: Wayland, then X11, then headless.
+    /// Returns the compositor this environment selects: Wayland or headless.
     ///
     /// Does not attempt to connect to the compositor.
     pub fn guess_compositor(&self) -> &'static str {
@@ -373,8 +366,6 @@ impl GraphicalEnvironment {
             |value: &Option<OsString>| value.as_ref().is_some_and(|value| !value.is_empty());
         if cfg!(feature = "wayland") && is_set(&self.wayland_display) {
             "Wayland"
-        } else if cfg!(feature = "x11") && is_set(&self.x11_display) {
-            "X11"
         } else {
             "headless"
         }
@@ -388,8 +379,6 @@ bitflags::bitflags! {
     pub struct WindowingModes: u8 {
         /// Connected to a Wayland compositor.
         const WAYLAND = 1 << 0;
-        /// Connected to an X server.
-        const X11 = 1 << 1;
         /// No display server. Windows lay out and handle input but draw nothing.
         const HEADLESS = 1 << 2;
     }
@@ -1900,7 +1889,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// Inform the adapter of updated window bounds.
     fn a11y_update_window_bounds(&self) {}
 
-    #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+    #[cfg(any(test, feature = "test-support"))]
     fn as_test(&mut self) -> Option<&mut TestWindow> {
         None
     }
@@ -1933,7 +1922,7 @@ pub enum PointerLockError {
 }
 
 /// A renderer for headless windows that can produce real rendered output.
-#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+#[cfg(any(test, feature = "test-support"))]
 pub trait PlatformHeadlessRenderer {
     /// Render a scene and return the result as an RGBA image.
     fn render_scene_to_image(
@@ -1951,36 +1940,7 @@ pub trait PlatformHeadlessRenderer {
 
     /// Returns the sprite atlas used by this renderer.
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
-
-    /// Waits for frames submitted by [`Self::render_scene`] since the last call to
-    /// finish, then returns their GPU statistics. Fails with [`GpuStatsUnsupported`]
-    /// when this renderer can't measure GPU work.
-    #[cfg(feature = "bench-support")]
-    fn take_gpu_stats(&mut self) -> Result<GpuStats> {
-        Err(GpuStatsUnsupported.into())
-    }
 }
-
-/// GPU statistics for frames submitted by [`PlatformHeadlessRenderer::render_scene`].
-#[cfg(feature = "bench-support")]
-#[derive(Clone, Debug, Default)]
-pub struct GpuStats {
-    /// How long the GPU spent executing each frame, in submission order.
-    pub frame_times: Vec<std::time::Duration>,
-    /// How many times vertex shaders ran for each frame, in submission order.
-    /// Unlike frame times, this doesn't depend on GPU clocks or load.
-    pub vertex_shader_invocations: Vec<u64>,
-    /// How many times fragment shaders ran for each frame, in submission order.
-    /// Unlike frame times, this doesn't depend on GPU clocks or load.
-    pub fragment_shader_invocations: Vec<u64>,
-}
-
-/// Returned by [`PlatformHeadlessRenderer::take_gpu_stats`] when the renderer
-/// can't measure GPU work.
-#[cfg(feature = "bench-support")]
-#[derive(Debug, thiserror::Error)]
-#[error("this renderer can't measure GPU work")]
-pub struct GpuStatsUnsupported;
 
 /// Type alias for runnables with metadata.
 /// Previously an enum with a single variant, now simplified to a direct type alias.
@@ -1988,7 +1948,7 @@ pub struct GpuStatsUnsupported;
 pub type RunnableVariant = Runnable<RunnableMeta>;
 
 #[doc(hidden)]
-pub type TimerResolutionGuard = gpui_util::Deferred<Box<dyn FnOnce() + Send>>;
+pub type TimerResolutionGuard = crate::support::Deferred<Box<dyn FnOnce() + Send>>;
 
 #[doc(hidden)]
 pub enum TasksIncluded {
@@ -2025,21 +1985,21 @@ pub trait PlatformDispatcher: Send + Sync {
     }
 
     fn increase_timer_resolution(&self) -> TimerResolutionGuard {
-        gpui_util::defer(Box::new(|| {}))
+        crate::support::defer(Box::new(|| {}))
     }
 
     fn prevent_app_nap(&self, _reason: &str) -> ActivityGuard {
         ActivityGuard::noop()
     }
 
-    #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+    #[cfg(any(test, feature = "test-support"))]
     fn as_test(&self) -> Option<&TestDispatcher> {
         None
     }
 
     // This cfg must match the `threaded_dispatcher` module's, which implements
     // this method whenever it compiles.
-    #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+    #[cfg(any(test, feature = "test-support"))]
     fn as_threaded(&self) -> Option<&ThreadedDispatcher> {
         None
     }
@@ -2427,7 +2387,7 @@ pub trait PlatformAtlas {
     /// since the last call.
     fn take_glyphs_invalidated(&self) -> bool;
 
-    #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+    #[cfg(any(test, feature = "test-support"))]
     fn contains(&self, _key: &AtlasKey) -> bool {
         false
     }
@@ -2862,7 +2822,7 @@ impl PlatformAtlas for HeadlessAtlas {
         self.glyphs_invalidated.take()
     }
 
-    #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+    #[cfg(any(test, feature = "test-support"))]
     fn contains(&self, key: &AtlasKey) -> bool {
         self.state.lock().contains(key)
     }
@@ -2934,7 +2894,7 @@ pub struct AtlasTextureId {
 #[cfg_attr(
     all(
         any(target_os = "linux", target_os = "freebsd"),
-        not(any(feature = "x11", feature = "wayland"))
+        not(feature = "wayland")
     ),
     allow(dead_code)
 )]
@@ -2979,7 +2939,7 @@ pub struct PlatformInputHandler {
 #[cfg_attr(
     all(
         any(target_os = "linux", target_os = "freebsd"),
-        not(any(feature = "x11", feature = "wayland"))
+        not(feature = "wayland")
     ),
     allow(dead_code)
 )]
@@ -3643,12 +3603,9 @@ pub struct WindowOptions {
     /// Window minimum size
     pub window_min_size: Option<Size<Pixels>>,
 
-    /// Whether to use client or server-side decorations on X11 and Wayland.
+    /// Whether to use client or server-side decorations on Wayland.
     /// The platform may ignore requests it cannot satisfy.
     pub window_decorations: Option<WindowDecorations>,
-
-    /// Icon image (X11 only)
-    pub icon: Option<Arc<image::RgbaImage>>,
 
     /// Tab group name, allows opening the window as a native tab on macOS 10.12+. Windows with the same tabbing identifier will be grouped together.
     pub tabbing_identifier: Option<String>,
@@ -3670,7 +3627,7 @@ pub struct WindowOptions {
 #[cfg_attr(
     all(
         any(target_os = "linux", target_os = "freebsd"),
-        not(any(feature = "x11", feature = "wayland"))
+        not(feature = "wayland")
     ),
     allow(dead_code)
 )]
@@ -3713,10 +3670,6 @@ pub struct WindowParams {
 
     #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), allow(dead_code))]
     pub show: bool,
-
-    /// An image to set as the window icon (x11 only)
-    #[cfg_attr(feature = "wayland", allow(dead_code))]
-    pub icon: Option<Arc<image::RgbaImage>>,
 
     #[cfg_attr(feature = "wayland", allow(dead_code))]
     pub display_id: Option<DisplayId>,
@@ -3796,7 +3749,6 @@ impl Default for WindowOptions {
             is_minimizable: true,
             display_id: None,
             window_background: WindowBackgroundAppearance::default(),
-            icon: None,
             app_id: None,
             window_min_size: None,
             window_decorations: None,
@@ -4705,7 +4657,7 @@ mod image_tests {
     fn test_image_to_image_data_applies_exif_orientation() {
         let image = Image::from_bytes(
             ImageFormat::Jpeg,
-            include_bytes!("../examples/image/exif-orientation-rotate-180.jpg").to_vec(),
+            include_bytes!("../resources/test/exif-orientation-rotate-180.jpg").to_vec(),
         );
 
         let render_image = image.to_image_data(SvgRenderer::new(Arc::new(()))).unwrap();
@@ -5009,7 +4961,7 @@ mod frame_signal_tests {
 #[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
 mod tests {
     use super::*;
-    use gpui_util::collections::FxHashSet;
+    use crate::support::collections::FxHashSet;
 
     #[test]
     fn test_refresh_interval_from_hz() {

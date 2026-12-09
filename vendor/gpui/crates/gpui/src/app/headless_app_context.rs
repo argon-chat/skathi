@@ -87,8 +87,8 @@ impl HeadlessAppContext {
         );
 
         let text_system = Arc::new(TextSystem::new(platform_text_system));
-        let http_client = http_client::FakeHttpClient::with_404_response();
-        let app = App::new_app(platform, asset_source, http_client);
+        let resource_loader = Arc::new(crate::resource_loader::NullResourceLoader);
+        let app = App::new_app(platform, asset_source, resource_loader);
         app.borrow_mut().mode = GpuiMode::test();
 
         Self {

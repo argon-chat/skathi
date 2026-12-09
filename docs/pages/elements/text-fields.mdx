@@ -298,7 +298,7 @@ const showKeyboard = () => navigator.virtualKeyboard.show();
 </template>
 ```
 
-On Linux under Wayland, the on-screen keyboard is the compositor's, raised through text-input-v3 while a field has focus; the compositor decides whether it appears (GNOME, for one, shows it after touch input). The field's purpose goes with it, from the table above, its `inputmode` (even `text`) winning over its `type`; `spellcheck`, `autocorrect` and `autocapitalize` become the protocol's hints (no casing in url, email and password fields), a `<textarea>` is marked multiline, and a password hidden and sensitive. A tap that asks for the keyboard, or `navigator.virtualKeyboard.show()`, sends `show_input_panel` where the compositor has text-input-v3 version 2, and enables text input again on version 1, which is what such compositors watch for, also right after the tap focused the field; `hide()` and `inputmode="none"` send `hide_input_panel` on version 2 and do nothing on version 1. While the keyboard is up, focus leaving editable content puts it away after 300 ms, so a button between two fields keeps it. A composition under way with a physical keyboard's input method is never reset for a show. No protocol tells the page where the keyboard is, so `boundingRect` stays empty there and covered fields are not scrolled up. X11 has no on-screen keyboard support.
+On Linux under Wayland, the on-screen keyboard is the compositor's, raised through text-input-v3 while a field has focus; the compositor decides whether it appears (GNOME, for one, shows it after touch input). The field's purpose goes with it, from the table above, its `inputmode` (even `text`) winning over its `type`; `spellcheck`, `autocorrect` and `autocapitalize` become the protocol's hints (no casing in url, email and password fields), a `<textarea>` is marked multiline, and a password hidden and sensitive. A tap that asks for the keyboard, or `navigator.virtualKeyboard.show()`, sends `show_input_panel` where the compositor has text-input-v3 version 2, and enables text input again on version 1, which is what such compositors watch for, also right after the tap focused the field; `hide()` and `inputmode="none"` send `hide_input_panel` on version 2 and do nothing on version 1. While the keyboard is up, focus leaving editable content puts it away after 300 ms, so a button between two fields keeps it. A composition under way with a physical keyboard's input method is never reset for a show. No protocol tells the page where the keyboard is, so `boundingRect` stays empty there and covered fields are not scrolled up.
 
 macOS has no touch keyboard.
 
@@ -327,11 +327,11 @@ The field copies and pastes plain text. Pasting into a single-line field turns l
 
 Composition input works on every platform, with the candidate window placed at the caret, also under CSS transforms:
 
-| Platform | Through                                    |
-| -------- | ------------------------------------------ |
-| Windows  | IMM32                                      |
-| macOS    | `NSTextInputClient`                        |
-| Linux    | `zwp_text_input_v3` on Wayland, XIM on X11 |
+| Platform | Through                        |
+| -------- | ------------------------------ |
+| Windows  | IMM32                          |
+| macOS    | `NSTextInputClient`            |
+| Linux    | `zwp_text_input_v3` on Wayland |
 
 `compositionstart`, `compositionupdate` and `compositionend` fire in Chromium's order. `v-model` waits for the composition to end before it updates the model. Setting `value` during a composition ends it and still fires `compositionend`.
 

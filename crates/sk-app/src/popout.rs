@@ -127,7 +127,7 @@ struct Popout {
     applied_limits: gpui::WindowSizeConstraints,
     /// Last `(width, height)` reported to JS, so `resize` fires on change.
     last_metrics: (f32, f32),
-    /// Physical screen pixels on Windows, desktop logical units on macOS and X11.
+    /// Physical screen pixels on Windows, desktop logical units on macOS.
     native_client_bounds: Option<[f32; 4]>,
     last_focused: bool,
     fullscreen: bool,
@@ -1273,12 +1273,8 @@ fn native_client_bounds(window: &Window, _cx: &App) -> Option<[f32; 4]> {
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        if !_cx.compositor_name().eq_ignore_ascii_case("x11") {
-            return None;
-        }
-        let origin = window.bounds().origin;
-        let client = window.viewport_size();
-        Some([origin.x, origin.y, client.width, client.height].map(f32::from))
+        let _ = window;
+        None
     }
 }
 

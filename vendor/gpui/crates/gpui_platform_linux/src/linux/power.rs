@@ -105,7 +105,7 @@ mod tests {
             reason = "this integration test owns and reaps a real D-Bus daemon"
         )]
         fn start() -> anyhow::Result<(Self, String)> {
-            let child = gpui_util::new_std_command("dbus-daemon")
+            let child = gpui::support::new_std_command("dbus-daemon")
                 .args(["--session", "--nofork", "--print-address=1"])
                 .stdout(Stdio::piped())
                 .spawn()?;
@@ -231,7 +231,7 @@ mod tests {
                         "PropertiesChanged",
                         &(
                             service,
-                            gpui_util::collections::FxHashMap::from_iter([(
+                            gpui::support::collections::FxHashMap::from_iter([(
                                 "ActiveProfile",
                                 zbus::zvariant::Value::from(profile),
                             )]),

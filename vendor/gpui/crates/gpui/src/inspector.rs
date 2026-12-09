@@ -21,8 +21,8 @@ pub use conditional::*;
 #[cfg(any(feature = "inspector", debug_assertions))]
 mod conditional {
     use super::*;
+    use crate::support::collections::{FxHashMap, TypeIdHashMap};
     use crate::{AnyElement, App, Context, Empty, IntoElement, Render, Window};
-    use gpui_util::collections::{FxHashMap, TypeIdHashMap};
     use std::{
         any::{Any, TypeId},
         collections::hash_map::Entry,

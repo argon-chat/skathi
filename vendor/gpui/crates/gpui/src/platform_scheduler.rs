@@ -1,11 +1,11 @@
-use crate::{PlatformDispatcher, RunnableMeta};
-use async_task::Runnable;
-use futures::channel::oneshot;
-use gpui_scheduler::{
+use crate::scheduler::{
     Clock, LocalExecutor, Priority, Scheduler, SessionId, Task, TestScheduler, Timer,
     spawn_dedicated_thread,
 };
-use gpui_scheduler::{Instant, SystemTime};
+use crate::scheduler::{Instant, SystemTime};
+use crate::{PlatformDispatcher, RunnableMeta};
+use async_task::Runnable;
+use futures::channel::oneshot;
 #[cfg(not(target_family = "wasm"))]
 use std::task::{Context, Poll};
 use std::{
@@ -134,7 +134,7 @@ impl Scheduler for PlatformScheduler {
         let (runnable, _task) = async_task::Builder::new()
             .metadata(RunnableMeta {
                 location,
-                spawned: gpui_scheduler::SpawnTime(Instant::now()),
+                spawned: crate::scheduler::SpawnTime(Instant::now()),
             })
             .spawn(
                 move |_| async move {
@@ -192,7 +192,7 @@ impl Clock for PlatformClock {
 mod tests {
     use super::*;
     use crate::RunnableVariant;
-    use gpui_scheduler::BackgroundExecutor;
+    use crate::scheduler::BackgroundExecutor;
     use std::time::Instant as StdInstant;
 
     // `spawn_dedicated` shouldn't touch the platform dispatcher at all;
@@ -221,7 +221,7 @@ mod tests {
     fn dedicated_executor_tasks_share_one_thread() {
         let background =
             BackgroundExecutor::new(Arc::new(PlatformScheduler::new(Arc::new(SmokeDispatcher))));
-        let dedicated = gpui_scheduler::DedicatedExecutor::new(&background);
+        let dedicated = crate::scheduler::DedicatedExecutor::new(&background);
 
         let first = dedicated.spawn(async { std::thread::current().id() });
         let second = dedicated.spawn(async { std::thread::current().id() });

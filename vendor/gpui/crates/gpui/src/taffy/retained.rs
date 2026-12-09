@@ -10,8 +10,8 @@
 //! gpui-fast (pinned fb8cf); policy and identity are local to this module.
 
 use super::{AvailableSpace, EXPECT_MESSAGE, LayoutId, MeasureFn, NodeContext, TaffyLayoutEngine};
+use crate::support::collections::FxHashMap;
 use crate::{App, GlobalElementId, Pixels, Size, Window};
-use gpui_util::collections::FxHashMap;
 use std::{cell::RefCell, mem, rc::Rc};
 use taffy::{TraversePartialTree as _, tree::NodeId};
 

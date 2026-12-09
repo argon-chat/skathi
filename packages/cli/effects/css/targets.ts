@@ -82,7 +82,7 @@ export const TARGETS: Target[] = [
     spec: "hlsl:sm_5_0",
     note:
       `// Compiled at ps_5_0 (effects only — the core gpui shaders stay at ps_4_1).\n` +
-      `// The VERTEX half lives in gpui_renderer_d3d11/src/effects.hlsl and is shared by\n` +
+      `// The VERTEX half lives in gpui_platform_windows/src/effects.hlsl and is shared by\n` +
       `// every effect; Slang cannot author it (SV_ClipDistance, see that file).\n`,
     check: () => {},
   },

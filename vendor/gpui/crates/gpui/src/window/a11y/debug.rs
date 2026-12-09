@@ -5,8 +5,8 @@
 //! [`crate::Window::debug_a11y_tree_json`]). In `cfg(debug_assertions)` builds,
 //! we capture extra info.
 
+use crate::support::collections::FxHashMap;
 use accesskit::{Action, NodeId, TreeUpdate};
-use gpui_util::collections::FxHashMap;
 
 use crate::{Pixels, SharedString, Size};
 

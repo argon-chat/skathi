@@ -1,11 +1,11 @@
 use anyhow::{Result, anyhow};
 use block2::RcBlock;
 use futures::channel::oneshot;
+use gpui::support::collections::FxHashMap;
 use gpui::{
     DevicePixels, ForegroundExecutor, ScreenCaptureFrame, ScreenCaptureSource, ScreenCaptureStream,
     SharedString, SourceMetadata, size,
 };
-use gpui_util::collections::FxHashMap;
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send,
     rc::Retained,

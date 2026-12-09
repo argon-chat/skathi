@@ -4,7 +4,7 @@
 // built-ins.
 //
 // An effect author writes one struct (`[SkEffect("ripple")] struct Ripple : IEffect { ... }`); see css/schema.ts.
-// The vertex stage is hand-written per renderer (gpui_renderer_d3d11/src/effects.hlsl,
+// The vertex stage is hand-written per renderer (gpui_platform_windows/src/effects.hlsl,
 // gpui_renderer_wgpu/src/shaders_effects.wgsl): gpui clips with `float4 : SV_ClipDistance` and no spelling of
 // that survives both Slang's front end and fxc.
 

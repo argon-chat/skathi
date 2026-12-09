@@ -49,7 +49,7 @@ The engine is the same: the renderer, CSS, text layout, the JS engine and your c
 | Gamepads (`navigator.getGamepads`, `skathi:gamepad`)                 | yes            | no                                   |
 | `<iframe>` (the system webview)                                      | Windows, macOS | no                                   |
 | Screen Wake Lock, power profile                                      | yes            | no                                   |
-| Linux: X11, the Secret Service, desktop portals, AT-SPI              | yes            | no; Wayland only                     |
+| Linux: the Secret Service, desktop portals, AT-SPI                   | yes            | no; Wayland only                     |
 | Devtools                                                             | yes            | yes                                  |
 
 Without GStreamer, a `<video>` in the iot edition fires `error` and the rest of the app runs as usual. In the API reference, entries an edition leaves out carry a label such as <span class="edition-label edition-label-flag">Desktop only</span>; entries without a label are in every edition.

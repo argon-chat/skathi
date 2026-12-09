@@ -706,8 +706,8 @@ fn monotone_quadratic_root(a: f32, b: f32, c: f32, direction: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::path_builder::Outline;
+    use crate::support::collections::FxHashMap;
     use crate::{ContentMask, PaintedPath, Path, PathBuilder, Pixels, Scene, black, px, size};
-    use gpui_util::collections::FxHashMap;
 
     /// A rectangle spanning many cells is four edge strips, four corners and
     /// one interior, however many cells it covers.

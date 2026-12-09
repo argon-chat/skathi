@@ -1,7 +1,7 @@
-mod bench;
 mod derive_action;
 mod derive_app_context;
 mod derive_into_element;
+mod derive_refineable;
 mod derive_render;
 mod derive_visual_context;
 mod property_test;
@@ -190,42 +190,6 @@ pub fn test(args: TokenStream, function: TokenStream) -> TokenStream {
     test::test(args, function)
 }
 
-/// `#[gpui::bench]` annotates a Criterion benchmark that runs with GPUI support.
-///
-/// Use `#[gpui::bench(inputs = some_iterable())]` on benchmarks that take an
-/// additional input argument; the generated benchmark uses Criterion's
-/// `bench_with_input`. `group`, `input_name`, and `sample_size` can customize
-/// the generated input benchmark group.
-///
-/// A benchmark that takes a `StdRng` parameter (by value, in any position) is run
-/// once per seed, with the RNG seeded from it. Seeds are chosen exactly as for
-/// `#[gpui::test]`: `seed = N`, `seeds(...)`, and `iterations = N` take the same
-/// meaning, and the `SEED` and `ITERATIONS` environment variables override them the
-/// same way, so one `SEED` reproduces a test or a benchmark. Each seed is its own
-/// Criterion benchmark, named `<input>/seed-<seed>` (or `<function>/seed-<seed>`
-/// without inputs), and the RNG is rebuilt for every Criterion routine call so all
-/// samples measure the same seed. The generated code seeds it through gpui's own
-/// `rand`, so the crate needs `rand` only to name `StdRng` in the signature.
-///
-/// ```ignore
-/// #[gpui::bench(inputs = families(), iterations = 6)]
-/// fn full_refresh(family: &Family, mut rng: StdRng, cx: &mut BenchAppContext) {
-///     let tree = family.sample(&mut rng);
-///     // ...
-/// }
-/// ```
-///
-/// The benchmark crate must enable gpui's `bench-support` feature and depend on
-/// `gpui_platform` with its `bench-support` feature, which supplies the headless
-/// renderer and text system. `gpui_platform` depends on `gpui`, so `gpui` cannot
-/// re-export it and the generated code names `gpui_platform` directly. Criterion
-/// is reached through gpui, so the crate needs its own `criterion` dependency only
-/// to name Criterion types itself, such as in a `bench_group!` `config`.
-#[proc_macro_attribute]
-pub fn bench(args: TokenStream, function: TokenStream) -> TokenStream {
-    bench::bench(args, function)
-}
-
 /// A variant of `#[gpui::test]` that supports property-based testing.
 ///
 /// A property test, much like a standard GPUI randomized test, allows testing
@@ -331,4 +295,9 @@ pub(crate) fn get_simple_attribute_field(ast: &DeriveInput, name: &'static str) 
         syn::Data::Enum(_) => None,
         syn::Data::Union(_) => None,
     }
+}
+
+#[proc_macro_derive(Refineable, attributes(refineable))]
+pub fn derive_refineable(input: TokenStream) -> TokenStream {
+    derive_refineable::derive_refineable(input)
 }

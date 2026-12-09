@@ -12,7 +12,7 @@
 //! preceding each boundary into a [`FrameSnapshot`]. The sealer does not infer
 //! boundaries from elapsed time or from incidental event kinds such as draws.
 
-use gpui_util::collections::FxHashMap;
+use crate::support::collections::FxHashMap;
 use std::cell::{RefCell, UnsafeCell};
 use std::collections::VecDeque;
 use std::mem::MaybeUninit;
@@ -22,8 +22,8 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use gpui_scheduler::Instant;
-use gpui_util::ResultExt;
+use crate::scheduler::Instant;
+use crate::support::ResultExt;
 
 use super::{ActionTiming, FrameTiming, PresentTiming, TaskTiming, ViewTiming};
 use crate::{App, WindowId, WindowVisibility};
@@ -1515,7 +1515,7 @@ impl IntervalSealer {
 
 #[cfg(test)]
 mod tests {
-    use gpui_scheduler::SpawnTime;
+    use crate::scheduler::SpawnTime;
     use proptest::prelude::*;
 
     use super::*;

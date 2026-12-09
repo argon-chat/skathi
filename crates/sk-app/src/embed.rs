@@ -713,7 +713,7 @@ impl Builder {
         self
     }
 
-    /// The app's desktop entry id on Linux (`gl.example.App`): the Wayland app id and X11 class of
+    /// The app's desktop entry id on Linux (`gl.example.App`): the Wayland app id of
     /// its windows, which the desktop matches to the entry's icon and dock slot. Ignored elsewhere.
     pub fn desktop_id(mut self, id: impl Into<String>) -> Self {
         self.desktop_id = Some(id.into());

@@ -1,6 +1,6 @@
+use crate::support::collections::{FxBuildHasher, FxHashSet};
 use crate::{App, EntityId, SharedString, SharedUri, Task};
 use futures::{Future, TryFutureExt};
-use gpui_util::collections::{FxBuildHasher, FxHashSet};
 
 use std::cell::RefCell;
 use std::fmt::Debug;

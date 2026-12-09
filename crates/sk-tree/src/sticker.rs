@@ -503,7 +503,7 @@ fn fetch(src: &Arc<str>, cx: &mut App) {
         .map(|(s, _)| s.to_ascii_lowercase())
         .unwrap_or_default();
     if matches!(scheme.as_str(), "http" | "https") {
-        let client = cx.http_client();
+        let client = cx.resource_loader();
         let src = src.clone();
         cx.background_executor()
             .spawn(async move {

@@ -2,10 +2,10 @@
 //! can be used to describe common units, concepts, and the relationships
 //! between them.
 
+use crate::refineable::Refineable;
+use crate::support::canonical_float_bits;
 use anyhow::{Context as _, anyhow};
 use core::fmt::Debug;
-use gpui_util::canonical_float_bits;
-use refineable::Refineable;
 #[cfg(feature = "schemars")]
 use schemars::{JsonSchema, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};

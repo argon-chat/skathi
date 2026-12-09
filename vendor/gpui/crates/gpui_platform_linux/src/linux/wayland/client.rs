@@ -21,9 +21,9 @@ use calloop::{
 };
 use calloop_wayland_source::WaylandSource;
 use filedescriptor::Pipe;
-use gpui_util::{ResultExt as _, collections::FxHashMap};
-use http_client::Url;
+use gpui::support::{ResultExt as _, collections::FxHashMap};
 use smallvec::SmallVec;
+use url::Url;
 use wayland_backend::client::ObjectId;
 use wayland_backend::protocol::WEnum;
 use wayland_client::event_created_child;

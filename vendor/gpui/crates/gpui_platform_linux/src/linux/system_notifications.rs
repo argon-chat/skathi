@@ -1,7 +1,7 @@
 //! System notifications over the XDG notifications D-Bus interface, via
 //! `notify-rust`.
 
-use gpui_util::collections::FxHashMap;
+use gpui::support::collections::FxHashMap;
 use std::cell::RefCell;
 use std::rc::Rc;
 

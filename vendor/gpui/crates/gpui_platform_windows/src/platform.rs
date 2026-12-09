@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow};
 use futures::channel::oneshot::Receiver;
-use gpui_util::{ResultExt, get_powershell, new_std_command};
+use gpui::support::{ResultExt, get_powershell, new_std_command};
 use itertools::Itertools;
 use parking_lot::RwLock;
 use smallvec::SmallVec;
@@ -78,8 +78,7 @@ pub struct WindowsPlatform {
     handle: HWND,
     suspend_resume_notification: RefCell<Option<HPOWERNOTIFY>>,
     power_saving_notification: RefCell<Option<HPOWERNOTIFY>>,
-    /// Asked for with GPUI_DISABLE_DIRECT_COMPOSITION, or set when the GPU
-    /// refuses a composition swap chain (see `attach_gpu`).
+    /// Selected with GPUI_DISABLE_DIRECT_COMPOSITION.
     disable_direct_composition: Cell<bool>,
     invalidate_devices: Arc<AtomicBool>,
     windows_build_number: u32,
@@ -204,7 +203,7 @@ impl WindowsPlatform {
             .then(|| {
                 std::thread::Builder::new()
                     .name("DirectXDevices".to_owned())
-                    .spawn(move || prepare_devices(!disable_direct_composition))
+                    .spawn(move || prepare_devices())
                     .ok()
             })
             .flatten();
@@ -454,14 +453,8 @@ impl WindowsPlatform {
             Some(thread) => thread
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-            None => prepare_devices(!self.disable_direct_composition.get()),
+            None => prepare_devices(),
         }?;
-        if let Some(Err(error)) = prepared.composition {
-            log::warn!(
-                "DirectComposition is unavailable on this GPU ({error:#}); presenting to windows directly"
-            );
-            self.disable_direct_composition.set(true);
-        }
         *self.inner.state.directx_devices.borrow_mut() = Some(prepared.devices);
         self.begin_vsync_thread();
         Ok(())
@@ -501,7 +494,7 @@ impl WindowsPlatform {
                 loop {
                     crate::frame_pacing::wait_while_paced();
                     let signal_source = vsync_provider.wait_for_vsync();
-                    let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
+                    let signal_at = PlatformFrameSignal::capture(gpui::scheduler::Instant::now);
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
@@ -1351,7 +1344,6 @@ impl WindowsPlatformInner {
             return None;
         }
         match message {
-            #[cfg(feature = "d3d11")]
             WM_GPUI_FORCE_UPDATE_WINDOW => {
                 self.broadcast_recovery_message(message, lparam);
                 Some(0)
@@ -1360,7 +1352,7 @@ impl WindowsPlatformInner {
             WM_GPUI_DOCK_MENU_ACTION => self.handle_dock_action_event(lparam.0 as _),
             WM_GPUI_KEYBOARD_LAYOUT_CHANGED => self.handle_keyboard_layout_change(),
             WM_GPUI_DISPLAYS_CHANGED => self.handle_displays_changed(),
-            #[cfg(feature = "d3d11")]
+
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
             WM_GPUI_GPU_DEVICE_REMOVED => self.handle_device_removed(lparam),
             WM_GPUI_GPU_DEVICE_FAILED => self.handle_device_failed(lparam),
@@ -1532,7 +1524,6 @@ impl WindowsPlatformInner {
         Some(1)
     }
 
-    #[cfg(feature = "d3d11")]
     fn handle_device_lost(&self, lparam: LPARAM) -> Option<isize> {
         let directx_devices = lparam.0 as *const DirectXDevices;
         let directx_devices = unsafe { &*directx_devices };
@@ -1555,8 +1546,8 @@ impl WindowsPlatformInner {
         }
         drop(devices);
         self.state.devices_removed.set(true);
-        #[cfg(feature = "native-dx12")]
-        gpui_renderer_d3d11::retire_current();
+
+        crate::directx12::retire_current();
         let reason = unsafe { *(lparam.0 as *const &str) };
         crate::device_loss::report(crate::device_loss::DeviceLoss::Removed { reason });
         Some(0)
@@ -1569,7 +1560,6 @@ impl WindowsPlatformInner {
         Some(0)
     }
 
-    #[cfg(feature = "d3d11")]
     fn broadcast_recovery_message(&self, message: u32, lparam: LPARAM) {
         let Some(windows) = self.raw_window_handles.upgrade() else {
             return;
@@ -1873,10 +1863,7 @@ fn should_auto_hide_scrollbars() -> Result<bool> {
     Ok(ui_settings.AutoHideScrollBars()?)
 }
 
-#[cfg(feature = "native-dx12")]
 type RendererDevice = windows::Win32::Graphics::Direct3D12::ID3D12Device;
-#[cfg(not(feature = "native-dx12"))]
-type RendererDevice = windows::Win32::Graphics::Direct3D11::ID3D11Device;
 
 /// Why the device was removed, once it was.
 fn removed_reason(device: &RendererDevice) -> Option<String> {
@@ -1887,29 +1874,11 @@ fn removed_reason(device: &RendererDevice) -> Option<String> {
 
 struct PreparedDevices {
     devices: DirectXDevices,
-    /// Whether the devices can make a DirectComposition swap chain; `None` when not asked.
-    composition: Option<Result<()>>,
 }
 
-/// Creates the devices windows draw with. Runs on any thread: nothing here has thread affinity.
-fn prepare_devices(probe_composition: bool) -> Result<PreparedDevices> {
-    let devices = DirectXDevices::new().context("Creating DirectX devices")?;
-    // vue-native: a paravirtualized GPU (Windows Sandbox's GPU-P adapters)
-    // refuses composition swap chains with E_INVALIDARG, so no window
-    // could open. Asked once, before any window: the choice also decides
-    // the windows' WS_EX_NOREDIRECTIONBITMAP. The D3D11 renderer's swap
-    // chain only: the D3D12 one (`native-dx12`) is made on its queue.
-    #[cfg(not(feature = "native-dx12"))]
-    let composition =
-        probe_composition.then(|| gpui_renderer_d3d11::probe_composition_swap_chain(&devices));
-    #[cfg(feature = "native-dx12")]
-    let composition = {
-        let _ = probe_composition;
-        None
-    };
+fn prepare_devices() -> Result<PreparedDevices> {
     Ok(PreparedDevices {
-        devices,
-        composition,
+        devices: DirectXDevices::new().context("Creating DirectX devices")?,
     })
 }
 
@@ -2170,58 +2139,6 @@ mod tests {
     use windows::core::{PCWSTR, PWSTR};
 
     use super::{encode_restart_arguments, username_and_password};
-
-    #[cfg(not(feature = "d3d11"))]
-    #[test]
-    fn test_platform_runs_headless_without_d3d11() -> anyhow::Result<()> {
-        use std::{cell::RefCell, rc::Rc};
-
-        use anyhow::Context as _;
-        use gpui::{
-            AppContext, Application, Empty, GraphicalEnvironment, WindowOptions, WindowingRequest,
-        };
-        use windows::Win32::UI::WindowsAndMessaging::PostQuitMessage;
-
-        use super::{WINDOWING_REQUIRES_D3D11, WindowsPlatform};
-
-        let error = WindowsPlatform::new(false)
-            .err()
-            .context("non-headless construction should fail without d3d11")?;
-        assert_eq!(error.to_string(), WINDOWING_REQUIRES_D3D11);
-        let platform = Rc::new(WindowsPlatform::new(true)?);
-        let environment = GraphicalEnvironment::detect();
-        let outcome = Rc::new(RefCell::new(None));
-        Application::with_platform(platform).run({
-            let outcome = outcome.clone();
-            move |cx| {
-                let headless = cx.graphical_environment().is_none();
-                let windowing = cx.request_windowing(WindowingRequest::Windowed(environment));
-                let window = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Empty));
-                cx.foreground_executor()
-                    .spawn(async move {
-                        let windowing = windowing.await;
-                        let window = window.await;
-                        *outcome.borrow_mut() = Some((headless, windowing, window));
-                        unsafe { PostQuitMessage(0) };
-                    })
-                    .detach();
-            }
-        });
-
-        let (headless, windowing, window) = outcome.take().context("launch task did not run")?;
-        assert!(headless);
-        assert_eq!(
-            windowing.expect_err("windowing should fail").to_string(),
-            "a platform created headless can't switch windowing modes",
-        );
-        assert_eq!(
-            window
-                .expect_err("opening a window should fail")
-                .to_string(),
-            "cannot open windows while headless",
-        );
-        Ok(())
-    }
 
     #[test]
     fn test_read_credential_with_username() {

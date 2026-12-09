@@ -1694,7 +1694,7 @@ impl Scene {
     #[cfg_attr(
         all(
             any(target_os = "linux", target_os = "freebsd"),
-            not(any(feature = "x11", feature = "wayland"))
+            not(feature = "wayland")
         ),
         allow(dead_code)
     )]
@@ -1765,7 +1765,7 @@ pub fn quad_depth(quad_id: u32, scale: f32) -> f32 {
 #[cfg_attr(
     all(
         any(target_os = "linux", target_os = "freebsd"),
-        not(any(feature = "x11", feature = "wayland"))
+        not(feature = "wayland")
     ),
     allow(dead_code)
 )]
@@ -1957,7 +1957,7 @@ impl Primitive {
 #[cfg_attr(
     all(
         any(target_os = "linux", target_os = "freebsd"),
-        not(any(feature = "x11", feature = "wayland"))
+        not(feature = "wayland")
     ),
     allow(dead_code)
 )]
@@ -2336,7 +2336,7 @@ impl<'a> BatchIterator<'a> {
 #[cfg_attr(
     all(
         any(target_os = "linux", target_os = "freebsd"),
-        not(any(feature = "x11", feature = "wayland"))
+        not(feature = "wayland")
     ),
     allow(dead_code)
 )]

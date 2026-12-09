@@ -5,8 +5,8 @@ use crate::{
 };
 
 use crate::asset_cache::CachedLoad;
-use gpui_util::collections::FxHashMap;
-use refineable::Refineable;
+use crate::refineable::Refineable;
+use crate::support::collections::FxHashMap;
 use smallvec::SmallVec;
 use std::{fmt, sync::Arc};
 

@@ -1,4 +1,4 @@
-use gpui_util::collections::FxHashMap;
+use gpui::support::collections::FxHashMap;
 use wayland_client::{Proxy, protocol::wl_surface};
 
 #[derive(Debug, Hash, PartialEq, Eq)]

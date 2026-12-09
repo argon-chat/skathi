@@ -11,7 +11,7 @@ use gpui::{
 };
 use std::collections::HashMap;
 
-use gpui_util::collections::FxHashMap;
+use gpui::support::collections::FxHashMap;
 use itertools::Itertools;
 use parking_lot::RwLock;
 use smallvec::SmallVec;
@@ -1637,6 +1637,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn all_font_names_tracks_available_families() -> Result<()> {
         let text_system = gpui::TextSystem::new(Arc::new(
@@ -1644,25 +1645,26 @@ mod tests {
         ));
         assert!(text_system.all_font_names().is_empty());
 
-        text_system.add_fonts(vec![Cow::Borrowed(include_bytes!(
-            "../../../assets/fonts/lilex/Lilex-Regular.ttf"
+        text_system.add_fonts(vec![Cow::Borrowed(gpui::test_font(
+            "lilex/Lilex-Regular.ttf",
         ))])?;
         assert_eq!(text_system.all_font_names(), ["Lilex"]);
 
         text_system.add_fonts(vec![
-            Cow::Borrowed(IBM_PLEX),
-            Cow::Borrowed(include_bytes!("../../../assets/fonts/lilex/Lilex-Bold.ttf")),
+            Cow::Borrowed(ibm_plex()),
+            Cow::Borrowed(gpui::test_font("lilex/Lilex-Bold.ttf")),
         ])?;
         assert_eq!(text_system.all_font_names(), ["IBM Plex Sans", "Lilex"]);
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn color_glyph_support_is_detected_from_tables() -> Result<()> {
         let platform_text_system = Arc::new(CosmicTextSystem::new_without_system_fonts("Lilex"));
         let text_system = Arc::new(gpui::TextSystem::new(platform_text_system.clone()));
         text_system.add_fonts(vec![
-            Cow::Borrowed(LILEX),
+            Cow::Borrowed(lilex()),
             Cow::Borrowed(include_bytes!("../../gpui/test_fonts/GpuiTestColor.ttf")),
         ])?;
 
@@ -1742,9 +1744,12 @@ mod tests {
         }
     }
 
-    const IBM_PLEX: &[u8] =
-        include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
-    const LILEX: &[u8] = include_bytes!("../../../assets/fonts/lilex/Lilex-Regular.ttf");
+    fn ibm_plex() -> &'static [u8] {
+        gpui::test_font("ibm-plex-sans/IBMPlexSans-Regular.ttf")
+    }
+    fn lilex() -> &'static [u8] {
+        gpui::test_font("lilex/Lilex-Regular.ttf")
+    }
 
     /// Every code point of `Bidi_Class=B`, each of which starts a new bidi
     /// paragraph and so can split one line into mixed-direction paragraphs.
@@ -1754,10 +1759,11 @@ mod tests {
 
     fn text_system() -> Result<CosmicTextSystem> {
         let text_system = CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");
-        text_system.add_fonts(vec![Cow::Borrowed(IBM_PLEX)])?;
+        text_system.add_fonts(vec![Cow::Borrowed(ibm_plex())])?;
         Ok(text_system)
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn cached_font_resolution_does_not_wait_for_cold_lookups() -> Result<()> {
         for family in [".ZedSans", "Missing Font"] {
@@ -1794,11 +1800,12 @@ mod tests {
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn adding_fonts_retries_cached_font_failures() -> Result<()> {
         let platform_text_system = Arc::new(CosmicTextSystem::new_without_system_fonts("Lilex"));
         let text_system = gpui::TextSystem::new(platform_text_system.clone());
-        text_system.add_fonts(vec![Cow::Borrowed(IBM_PLEX)])?;
+        text_system.add_fonts(vec![Cow::Borrowed(ibm_plex())])?;
         let original_fallback = platform_text_system.font_id(&gpui::font(".ZedSans"))?;
         let requests = [
             gpui::Font::default(),
@@ -1813,7 +1820,7 @@ mod tests {
             Some(gpui::font(".ZedSans"))
         );
 
-        text_system.add_fonts(vec![Cow::Borrowed(LILEX)])?;
+        text_system.add_fonts(vec![Cow::Borrowed(lilex())])?;
         for (requested, resolved) in requests.iter().zip([".SystemUIFont", "Lilex", ".ZedMono"]) {
             let installed = platform_text_system.font_id(&gpui::font(resolved))?;
             assert_ne!(installed, original_fallback);
@@ -1822,6 +1829,7 @@ mod tests {
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn font_properties_describe_the_selected_face() -> Result<()> {
         let text_system = text_system()?;
@@ -1858,6 +1866,7 @@ mod tests {
         Ok(text_system.layout_line(text, gpui::px(14.0), &runs))
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn combining_marks_are_positioned_over_their_base() -> Result<()> {
         let text_system = text_system()?;
@@ -1881,6 +1890,7 @@ mod tests {
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     /// Mirrors the original crash: mixed-direction text reaching the shaper
     /// through `shape_text`, which only splits lines on `\n`.
     #[test]
@@ -1904,6 +1914,7 @@ mod tests {
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn runs_at_their_own_size_shape_as_lines_at_that_size_would() -> Result<()> {
         let platform_text_system = Arc::new(text_system()?);
@@ -1937,6 +1948,7 @@ mod tests {
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[cfg(feature = "test-support")]
     #[test]
     fn reports_graphemes_that_exhaust_font_fallback() -> Result<()> {
@@ -1974,6 +1986,7 @@ mod tests {
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn combines_missing_glyphs_from_one_grapheme() -> Result<()> {
         let text_system = text_system()?;
@@ -1996,6 +2009,7 @@ mod tests {
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn adding_fonts_invalidates_cached_line_layouts() -> Result<()> {
         let platform_text_system = Arc::new(text_system()?);
@@ -2017,7 +2031,7 @@ mod tests {
         ));
         let loaded_font_count = platform_text_system.0.read().loaded_fonts.len();
 
-        text_system.add_fonts(vec![Cow::Borrowed(LILEX)])?;
+        text_system.add_fonts(vec![Cow::Borrowed(lilex())])?;
 
         let refreshed_layout = window_text_system.shape_line(text, gpui::px(14.0), &runs, None);
         assert!(!std::ptr::eq::<LineLayout>(
@@ -2031,6 +2045,7 @@ mod tests {
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn layout_line_with_mixed_direction_paragraphs() -> Result<()> {
         let text_system = text_system()?;
@@ -2054,6 +2069,7 @@ mod tests {
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn layout_line_with_separators_at_line_edges() -> Result<()> {
         let text_system = text_system()?;
@@ -2073,6 +2089,7 @@ mod tests {
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     /// Glyph indices must stay absolute and positions ordered across segment
     /// boundaries, otherwise cursor placement and hit testing desync. Uses
     /// single-direction text so visual order matches logical order.
@@ -2100,6 +2117,7 @@ mod tests {
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     /// A font run boundary that does not line up with a paragraph boundary must
     /// still be clipped to the right segments.
     #[test]
@@ -2130,6 +2148,7 @@ mod tests {
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     /// Lines with no separator take the fast path and must be shaped exactly as
     /// they were before paragraph splitting existed.
     #[test]
@@ -2150,6 +2169,7 @@ mod tests {
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     /// cosmic-text sums word widths to get a line's width but accumulates glyph
     /// advances to position glyphs, so a trailing zero-advance glyph (here a
     /// zero-width space) can land a few ulps past the width. When that glyph is a
@@ -2434,6 +2454,7 @@ mod tests {
         assert!(spans.is_empty());
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn the_x_glyph_measures_what_the_os2_table_states() -> Result<()> {
         let system = text_system()?;
@@ -2480,7 +2501,7 @@ mod tests {
     /// "VN Digits": Lilex for the ASCII digits. "VN Wide": Lilex for every code point.
     fn listing_text_system() -> Result<CosmicTextSystem> {
         let text_system = text_system()?;
-        text_system.add_fonts(vec![Cow::Borrowed(LILEX)])?;
+        text_system.add_fonts(vec![Cow::Borrowed(lilex())])?;
         let digits: gpui::FamilyComposer = Arc::new(|_: &Font| {
             vec![gpui::ComposedFace {
                 family: "Lilex".into(),
@@ -2532,6 +2553,7 @@ mod tests {
             .collect())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn each_character_takes_the_first_listed_family_whose_range_and_glyphs_cover_it() -> Result<()>
     {
@@ -2557,6 +2579,7 @@ mod tests {
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
     fn a_character_no_font_has_is_the_first_familys_missing_glyph() -> Result<()> {
         let text_system = listing_text_system()?;
@@ -2571,25 +2594,27 @@ mod tests {
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     /// A variable font is shaped, measured and drawn at the weight asked for, in both rendering
     /// modes: the line cosmic-text sets and the masks swash draws with `wght` set explicitly.
     #[test]
     fn a_variable_font_is_drawn_at_the_weight_asked_for() -> Result<()> {
-        const MANROPE: &[u8] =
-            include_bytes!("../../../assets/fonts/manrope/Manrope-latin-wght.ttf");
+        fn manrope() -> &'static [u8] {
+            gpui::test_font("manrope/Manrope-latin-wght.ttf")
+        }
         const TEXT: &str = "Hamburgefonstiv";
         use gpui::px;
         const SIZE: f32 = 20.0;
         let weights = [200.0f32, 300.0, 400.0, 450.0, 600.0, 800.0];
 
         let text_system = CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");
-        text_system.add_fonts(vec![Cow::Borrowed(MANROPE)])?;
+        text_system.add_fonts(vec![Cow::Borrowed(manrope())])?;
         let family = text_system
             .all_font_names()
             .into_iter()
             .find(|name| name.starts_with("Manrope"))
             .context("the fixture's family")?;
-        let explicit = swash::FontRef::from_index(MANROPE, 0).context("the fixture")?;
+        let explicit = swash::FontRef::from_index(manrope(), 0).context("the fixture")?;
         let mut reference_context = ScaleContext::new();
         let mut reference_fonts = FontSystem::new_with_locale_and_db(
             "en-US".to_string(),
@@ -2597,7 +2622,7 @@ mod tests {
         );
         reference_fonts
             .db_mut()
-            .load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(MANROPE)));
+            .load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(manrope())));
 
         let mut rows = Vec::new();
         for weight in weights {
@@ -2736,11 +2761,14 @@ mod tests {
         Ok(())
     }
 
+    #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     /// Every axis follows the font asked for: the line HarfRust shapes and the masks swash draws
     /// with the axes set explicitly.
     #[test]
     fn each_axis_of_a_variable_font_follows_the_font_asked_for() -> Result<()> {
-        const FLEX: &[u8] = include_bytes!("../../../assets/fonts/roboto-flex/RobotoFlex-axes.ttf");
+        fn flex() -> &'static [u8] {
+            gpui::test_font("roboto-flex/RobotoFlex-axes.ttf")
+        }
         const TEXT: &str = "Hamburgefonstiv";
         use gpui::{
             FaceDescriptors, FontStyle, FontVariations, FontWidth, ObliqueAngle, axis_tag, px,
@@ -2748,15 +2776,15 @@ mod tests {
         const SIZE: f32 = 20.0;
 
         let text_system = CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");
-        text_system.add_fonts(vec![Cow::Borrowed(FLEX)])?;
+        text_system.add_fonts(vec![Cow::Borrowed(flex())])?;
         let family: SharedString = text_system
             .all_font_names()
             .into_iter()
             .find(|name| name.starts_with("Roboto Flex Axes"))
             .context("the fixture's family")?
             .into();
-        let explicit = swash::FontRef::from_index(FLEX, 0).context("the fixture")?;
-        let shaping = harfrust::FontRef::new(FLEX)?;
+        let explicit = swash::FontRef::from_index(flex(), 0).context("the fixture")?;
+        let shaping = harfrust::FontRef::new(flex())?;
         let shaper_data = harfrust::ShaperData::new(&shaping);
         let upem = explicit.metrics(&[]).units_per_em as f32;
         let mut reference_context = ScaleContext::new();

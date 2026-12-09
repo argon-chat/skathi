@@ -9,7 +9,7 @@
 //! A single worker owns the center so those waits never block the UI, while
 //! preserving the order of posting and dismissing notifications.
 
-use gpui_util::collections::FxHashMap;
+use gpui::support::collections::FxHashMap;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};

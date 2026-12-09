@@ -1,9 +1,9 @@
+#[cfg(any(test, gpui_leak_detection))]
+use crate::support::collections::FxHashMap;
+use crate::support::collections::FxHashSet;
 use crate::util::impl_deref;
 use crate::{App, AppContext, GpuiBorrow, VisualContext, Window, seal::Sealed};
 use anyhow::{Context as _, Result};
-#[cfg(any(test, gpui_leak_detection))]
-use gpui_util::collections::FxHashMap;
-use gpui_util::collections::FxHashSet;
 use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 use slotmap::{KeyData, SecondaryMap, SlotMap};
 use std::{
@@ -1076,7 +1076,7 @@ impl LeakDetector {
         entity_id: EntityId,
         type_name: Option<&'static str>,
     ) -> HandleId {
-        let id = gpui_util::post_inc(&mut self.next_handle_id);
+        let id = crate::support::post_inc(&mut self.next_handle_id);
         let handle_id = HandleId { id };
         let handles = self
             .entity_handles
@@ -1270,7 +1270,7 @@ impl fmt::Debug for BacktraceFormatter {
             {
                 match filename {
                     "test::run_test_in_process"
-                    | "gpui_scheduler::executor::spawn_local_with_source_location::impl$1::poll<core::pin::Pin<alloc::boxed::Box<dyn$<core::future::future::Future<assoc$<Output,enum2$<core::result::Result<workspace::OpenResult,anyhow::Error> > > > >,alloc::alloc::Global> > >" => {
+                    | "crate::scheduler::executor::spawn_local_with_source_location::impl$1::poll<core::pin::Pin<alloc::boxed::Box<dyn$<core::future::future::Future<assoc$<Output,enum2$<core::result::Result<workspace::OpenResult,anyhow::Error> > > > >,alloc::alloc::Global> > >" => {
                         strip = true
                     }
                     "gpui::app::entity_map::LeakDetector::handle_created" => {
@@ -1297,7 +1297,7 @@ impl fmt::Debug for BacktraceFormatter {
 #[cfg(test)]
 mod test {
     use crate::EntityMap;
-    use gpui_util::collections::FxHashSet;
+    use crate::support::collections::FxHashSet;
 
     struct TestEntity {
         pub i: i32,

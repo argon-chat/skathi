@@ -127,7 +127,7 @@ const mainWindow = section("Main window", [
     syntax: "appWindow.setAspectRatio(ratio: number | null): void",
     notes: [
       "Use 16 / 9 for a widescreen player. A width in setBounds or setContentBounds drives the height. A height-only request drives the width. The native window frame and caption are accounted for separately.",
-      "The constraint applies during live resize on Windows and macOS, through geometry hints on X11 and during interactive xdg-shell resize on Wayland. Fullscreen and maximization use the compositor’s dimensions. Pass null to release the lock.",
+      "The constraint applies during live resize on Windows and macOS, during interactive xdg-shell resize on Wayland. Fullscreen and maximization use the compositor’s dimensions. Pass null to release the lock.",
     ],
   },
   {
@@ -182,7 +182,7 @@ const mainWindow = section("Main window", [
     syntax: "appWindow.opacity: number",
     notes: [
       "Use 0 for transparent and 1 for opaque. A fade restores this target opacity when the window is shown again. Direct writes cancel an active fade.",
-      "Windows uses layered window alpha, macOS uses AppKit alphaValue and X11 requests compositor opacity. Wayland uses the compositor’s normal opacity.",
+      "Windows uses layered window alpha, macOS uses AppKit alphaValue. Wayland uses the compositor’s normal opacity.",
     ],
   },
   {
@@ -195,7 +195,7 @@ const mainWindow = section("Main window", [
     syntax: "appWindow.visibleOnAllWorkspaces: boolean",
     notes: [
       "When both alwaysOnTop and visibleOnAllWorkspaces are true, macOS hosts the existing content view in a nonactivating NSPanel. It floats on other apps’ fullscreen Spaces, can receive keyboard input and leaves the active app’s menu in place. Clearing either flag returns the content to its original window.",
-      "Windows topmost applies to the current virtual desktop. On X11 the window manager handles the all-desktops request. Wayland delegates workspace membership to the compositor.",
+      "Windows topmost applies to the current virtual desktop. Wayland delegates workspace membership to the compositor.",
     ],
   },
   {
@@ -1470,7 +1470,7 @@ const quit = () => window.close();
     ],
     limitations: [
       "On macOS, it bounces the Dock icon only when the app is not already active.",
-      "On Linux under Wayland, the attention request does nothing. Under X11 it sets the urgency hint.",
+      "On Linux, the attention request does nothing.",
     ],
     related: ["config-window-focus", "show", "document-has-focus"],
     aliases: ["requestAttention", "flashFrame"],
@@ -4213,7 +4213,7 @@ const popouts = section("Pop-out windows", [
     slug: "sk-window-visible-on-all-workspaces",
     name: "<SkWindow visibleOnAllWorkspaces>",
     kind: "prop",
-    summary: "Lets a floating mini player join fullscreen Spaces on macOS. X11 requests all desktops.",
+    summary: "Lets a floating mini player join fullscreen Spaces on macOS.",
     platforms: os(NO, OK, PART),
     since: "0.6.0",
     syntax: "<SkWindow always-on-top visible-on-all-workspaces />",
@@ -4882,7 +4882,7 @@ const locked = ref(true);
         note: "Keep the toggle in the main window: a click-through window cannot receive the click that unlocks it.",
       },
     ],
-    limitations: ["On Linux under X11, it does nothing. Under Wayland it works."],
+    limitations: ["On Linux it works under Wayland."],
     related: ["sk-window-cover", "sk-window-focusable"],
     aliases: ["click-through", "setIgnoreMouseEvents"],
   },
@@ -5711,7 +5711,7 @@ if (appTray.available) {
     ],
     notes: [
       "It names the single-instance lock and the URL scheme registration.",
-      "On Linux, it is also the Wayland app id and the X11 class of the main window, which the desktop matches to the `.desktop` entry for the icon and the dock slot.",
+      "On Linux, it is also the Wayland app id of the main window, which the desktop matches to the `.desktop` entry for the icon and the dock slot.",
     ],
     examples: [
       {

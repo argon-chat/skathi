@@ -1,15 +1,15 @@
+use crate::scheduler::Instant;
+use crate::scheduler::Scheduler;
+use crate::support::{TryFutureExt, TryFutureExtBacktrace};
 use crate::{ActivityGuard, App, PlatformDispatcher, PlatformScheduler};
 #[cfg(not(target_family = "wasm"))]
 use futures::channel::mpsc;
 use futures::prelude::*;
-use gpui_scheduler::Instant;
-use gpui_scheduler::Scheduler;
-use gpui_util::{TryFutureExt, TryFutureExtBacktrace};
 use std::{future::Future, marker::PhantomData, rc::Rc, sync::Arc, time::Duration};
 #[cfg(not(target_family = "wasm"))]
 use std::{mem, pin::Pin};
 
-pub use gpui_scheduler::{
+pub use crate::scheduler::{
     DedicatedExecutor, FallibleTask, LocalExecutor as SchedulerLocalExecutor, Priority, Task,
 };
 
@@ -17,7 +17,7 @@ pub use gpui_scheduler::{
 /// for spawning background tasks.
 #[derive(Clone)]
 pub struct BackgroundExecutor {
-    inner: gpui_scheduler::BackgroundExecutor,
+    inner: crate::scheduler::BackgroundExecutor,
     dispatcher: Arc<dyn PlatformDispatcher>,
 }
 
@@ -25,7 +25,7 @@ pub struct BackgroundExecutor {
 /// for spawning tasks on the main thread.
 #[derive(Clone)]
 pub struct ForegroundExecutor {
-    inner: gpui_scheduler::LocalExecutor,
+    inner: crate::scheduler::LocalExecutor,
     dispatcher: Arc<dyn PlatformDispatcher>,
     #[cfg(feature = "profiler")]
     foreground_runnables: Option<crate::profiler::journal::ForegroundRunnableCounter>,
@@ -35,7 +35,7 @@ pub struct ForegroundExecutor {
 /// A thread-safe handle for spawning `Send` futures on the main thread.
 #[derive(Clone)]
 pub struct SendForegroundExecutor {
-    inner: gpui_scheduler::SendLocalExecutor,
+    inner: crate::scheduler::SendLocalExecutor,
 }
 
 impl SendForegroundExecutor {
@@ -98,15 +98,15 @@ impl BackgroundExecutor {
             Arc::new(PlatformScheduler::new(dispatcher.clone()));
 
         Self {
-            inner: gpui_scheduler::BackgroundExecutor::new(gpui_scheduler),
+            inner: crate::scheduler::BackgroundExecutor::new(gpui_scheduler),
             dispatcher,
         }
     }
 
-    /// Returns the underlying gpui_scheduler::BackgroundExecutor.
+    /// Returns the underlying crate::scheduler::BackgroundExecutor.
     ///
     /// This is used by Ex to pass the executor to thread/worktree code.
-    pub fn scheduler_executor(&self) -> gpui_scheduler::BackgroundExecutor {
+    pub fn scheduler_executor(&self) -> crate::scheduler::BackgroundExecutor {
         self.inner.clone()
     }
 
@@ -272,7 +272,7 @@ impl BackgroundExecutor {
 
     /// In tests, returns the rng used by the dispatcher.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn rng(&self) -> gpui_scheduler::SharedRng {
+    pub fn rng(&self) -> crate::scheduler::SharedRng {
         self.dispatcher.as_test().unwrap().gpui_scheduler().rng()
     }
 
@@ -354,7 +354,7 @@ impl ForegroundExecutor {
         #[cfg(any(test, feature = "test-support"))]
         let inner = {
             let scheduler_for_dispatch = Arc::downgrade(&gpui_scheduler);
-            gpui_scheduler::LocalExecutor::new(session_id, gpui_scheduler, move |runnable| {
+            crate::scheduler::LocalExecutor::new(session_id, gpui_scheduler, move |runnable| {
                 if let Some(gpui_scheduler) = scheduler_for_dispatch.upgrade() {
                     gpui_scheduler.schedule_local(session_id, runnable);
                 }
@@ -575,9 +575,9 @@ mod test {
 
         let platform = TestPlatform::new(background_executor.clone(), foreground_executor);
         let asset_source = Arc::new(());
-        let http_client = http_client::FakeHttpClient::with_404_response();
+        let resource_loader = Arc::new(crate::resource_loader::NullResourceLoader);
 
-        let app = App::new_app(platform, asset_source, http_client);
+        let app = App::new_app(platform, asset_source, resource_loader);
         (dispatcher, background_executor, app)
     }
 
