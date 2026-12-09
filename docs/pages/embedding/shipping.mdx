@@ -47,6 +47,14 @@ let builder = skathi::Builder::new().payload_static(APP);
 
 `payload_bytes(vec)` takes owned bytes, for a payload you download, decrypt or unpack yourself. With none of the three, a `prod` build reads `SK_PAYLOAD`, and fails with `Error::NoPayload` when that is empty too.
 
+`sk payload info` reads a payload without running it: an `app.skpk`, or the one inside an executable or `.app` that `sk build` or `sk publish` packaged. `--json` prints the payload's `sk/app.json`, whose `version` (the app's) and `skathi` (the `sk` that built it) are stable fields. A packaging script can stop on a mismatch:
+
+```sh
+sk payload info app.skpk --expect-version 2.1.0 --workload target/release/player.exe
+```
+
+`sk payload view` lists every entry with its size, largest first.
+
 ## AOT for your own executable
 
 Use a [Skathi source checkout](https://github.com/argon-chat/skathi) with its submodules initialized, at the same version as the CLI and your Rust dependency. Build your embedder with `prod` and `native-aot`.
@@ -246,7 +254,7 @@ On Linux, frames for `<sk-surface>` are CPU BGRA; on macOS they can be Metal tex
 
 ## Before you ship
 
-- The payload was built by the `sk` of the crate's version.
+- The payload was built by the `sk` of the crate's version (`sk payload info --workload`).
 - `cargo build --release` with `prod`; the exe starts with no `SK_*` variables set.
 - The profile path is where your program keeps its data, and `storage_encrypted` is what you want.
 - On Windows, the manifest keeps Common Controls 6, and the exe was linked with the crate's link arguments.

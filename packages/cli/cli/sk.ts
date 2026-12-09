@@ -41,8 +41,18 @@ import {
   resolveHost,
 } from "./host";
 import { fetchHost } from "./host-fetch";
+import {
+  defaultPayloadPath,
+  formatInfo,
+  formatView,
+  infoJson,
+  loadPayload,
+  payloadMismatches,
+  viewJson,
+} from "./payload-info";
 import { currentPlatform, parsePlatform, type Platform } from "./platform";
-import { colorEnabled, lineProgress, logTo, paint, progressFor } from "./term";
+import { colorEnabled, lineProgress, logTo, paint, progressFor, unicodeTerminal } from "./term";
+import type { Frame } from "./term-table";
 import { PIN } from "../effects/redslangc";
 import { cacheRoots, formatInventory, formatPrune, inventory, needed, prune } from "./workload-cache";
 
@@ -58,6 +68,12 @@ interface Run {
 const track = (run: Run) => (_: CommandUnknownOpts, sub: CommandUnknownOpts) => {
   run.at = `${run.at} ${sub.name()}`;
 };
+
+const payloadFrame = (run: Run): Frame => ({
+  paint: paint(colorEnabled(process.stdout, run.color)),
+  unicode: unicodeTerminal(),
+  width: process.stdout.isTTY ? process.stdout.columns : undefined,
+});
 
 /** `--color` / `--no-color` anywhere on the line, read before parsing so usage errors are coloured too. */
 export const colorArg = (args: string[]): boolean | undefined =>
@@ -613,6 +629,51 @@ export function cli(run: Run): Command {
       const edition = editionOption(o.edition);
       // `hostInfo` refuses a stamped exe itself: asking one for its info would launch the app inside it.
       console.log(JSON.stringify(hostInfo(exe ?? resolveHost({ variant, edition, allowMismatch: true }).exe), null, 2));
+    });
+
+  const payload = program
+    .command("payload")
+    .summary("Read what an app payload carries without running it")
+    .description(
+      "Reads an app.skpk, or the payload inside an executable or .app that sk build or sk publish packaged. " +
+        "Without a file: dist/release/.sk/app.skpk of the app here, else dist/debug.",
+    )
+    .hook("preSubcommand", track(run));
+
+  payload
+    .command("info")
+    .description("The app's name, version, the Skathi that built it and its workload")
+    .argument("[file]")
+    .option("--json", "Print sk/app.json as stored, with the container under payload")
+    .option("--expect-version <version>", "Exit 1 unless the app's version is this one")
+    .option("--workload <exe>", "Exit 1 unless this workload's Skathi built the payload")
+    .action((file: string | undefined, o: { json?: boolean; expectVersion?: string; workload?: string }) => {
+      const { info } = loadPayload(file ?? defaultPayloadPath(process.cwd()));
+      console.log(o.json ? JSON.stringify(infoJson(info), null, 2) : formatInfo(info, payloadFrame(run)));
+      const problems = payloadMismatches(info, {
+        ...(o.expectVersion !== undefined && { version: o.expectVersion }),
+        ...(o.workload !== undefined && { skathi: hostInfo(o.workload).skathi }),
+      });
+      for (const p of problems) console.error(`error: ${p}`);
+      if (problems.length) run.code = 1;
+    });
+
+  payload
+    .command("view")
+    .description("Every entry with its size and verified checksum, largest first, and a total per kind")
+    .argument("[file]")
+    .option("--json", "Print it as JSON")
+    .action((file: string | undefined, o: { json?: boolean }) => {
+      const loaded = loadPayload(file ?? defaultPayloadPath(process.cwd()));
+      if (o.json) {
+        const { json, corrupt } = viewJson(loaded);
+        console.log(JSON.stringify(json, null, 2));
+        if (corrupt) run.code = 1;
+        return;
+      }
+      const { text, corrupt } = formatView(loaded, payloadFrame(run));
+      console.log(text);
+      if (corrupt) run.code = 1;
     });
 
   workload.addCommand(pruneCommand(workload, run));
