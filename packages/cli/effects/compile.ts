@@ -1,11 +1,11 @@
 // Effect shader compiler: `.slang` -> one fragment stage per renderer target (`TARGETS`: HLSL for
-// DirectX, WGSL for gpui_wgpu, MSL for Metal) + a reflected schema (`effects.json`), through redslangc.
+// DirectX, WGSL for gpui_renderer_wgpu, MSL for Metal) + a reflected schema (`effects.json`), through redslangc.
 // `sk build`, `sk dev` and `sk check` run it over an app's shaders/*.slang; scripts/shaders.ts over the
 // built-ins.
 //
 // An effect author writes one struct (`[SkEffect("ripple")] struct Ripple : IEffect { ... }`); see css/schema.ts.
-// The vertex stage is hand-written per renderer (gpui_windows/src/effects.hlsl,
-// gpui_wgpu/src/shaders_effects.wgsl): gpui clips with `float4 : SV_ClipDistance` and no spelling of
+// The vertex stage is hand-written per renderer (gpui_platform_windows/src/effects.hlsl,
+// gpui_renderer_wgpu/src/shaders_effects.wgsl): gpui clips with `float4 : SV_ClipDistance` and no spelling of
 // that survives both Slang's front end and fxc.
 
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -44,8 +44,8 @@ export const STD_MODULES: Array<[name: string, file: string]> = readdirSync(join
   .map((f) => [`sk.${f.slice(0, -".slang".length)}`, join(import.meta.dir, "sk", f)]);
 
 /**
- * The built-in numbering is a contract: this list, `gpui::effect_id`, the pipeline tables in `gpui_windows` and
- * `gpui_wgpu`, and the ids in `crates/sk-effects/generated/effects.json`. It is not alphabetical.
+ * The built-in numbering is a contract: this list, `gpui::effect_id`, the pipeline tables in `gpui_platform_windows` and
+ * `gpui_renderer_wgpu`, and the ids in `crates/sk-effects/generated/effects.json`. It is not alphabetical.
  */
 export const BUILTIN_EFFECTS = ["frost", "noise", "glow"];
 

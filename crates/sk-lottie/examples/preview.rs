@@ -175,7 +175,7 @@ fn main() {
 
     application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(view_size + 80.0), px(view_size + 120.0)), cx);
-        cx.open_window(
+        let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(gpui::TitlebarOptions {
@@ -184,7 +184,7 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |_, cx| {
+            move |_, cx| {
                 cx.new(|_| Preview {
                     state,
                     name,
@@ -195,8 +195,11 @@ fn main() {
                     loops: 0,
                 })
             },
-        )
-        .unwrap();
+        );
+        cx.spawn(async move |_| {
+            opening.await.expect("open preview window");
+        })
+        .detach();
         let _ = Duration::ZERO;
     });
 }

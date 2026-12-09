@@ -7,7 +7,7 @@
 //! `border-radius`, `overflow`, `opacity` and z-order work.
 //!
 //! The engine decodes onto the `ID3D11Device` it is given through an `IMFDXGIDeviceManager`: the
-//! renderer's own (`gpui_windows::renderer_d3d11_device()`) when published, else a private one.
+//! renderer's own (`gpui_platform_windows::renderer_d3d11_device()`) when published, else a private one.
 //! Asking for `DXGI_FORMAT_B8G8R8A8_UNORM` makes MF insert its D3D11 video processor, which crops,
 //! converts colour on the GPU and returns the format gpui's atlas uses.
 
@@ -79,7 +79,7 @@ pub unsafe fn install_shared_device_provider(
 }
 
 /// Publishes the renderer's `ID3D11Device` so decoded frames land on it. The pointer is borrowed and
-/// cloned (AddRef) when an engine is built. Raw because `gpui_windows` uses `windows` 0.61 and this
+/// cloned (AddRef) when an engine is built. Raw because `gpui_platform_windows` uses `windows` 0.61 and this
 /// crate 0.62: a COM pointer is an ABI, not a type.
 ///
 /// # Safety

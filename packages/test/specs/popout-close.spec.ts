@@ -61,3 +61,31 @@ test.skipIf(WAYLAND)(
   },
   { timeout: 60_000, retry: 0 },
 );
+
+test(
+  "a cancelled pending pop-out cannot replace its reopened window",
+  async () => {
+    const app = await launch({ app: "popout", label: "popout-cancel-open", env: { SK_LOG: "error" } });
+    try {
+      const node = (await app.query(".panel")).nodes[0]?.id;
+      if (node === undefined) throw new Error("the panel did not mount");
+      const popouts = (): Promise<{ title: string }[]> => app.eval("JSON.parse(__sk_window_popouts())");
+      await app.eval(`(() => {
+      __sk_window_open(${node}, '{"title":"cancelled","visible":false}', 0, 0);
+      __sk_window_close(${node});
+      __sk_window_open(${node}, '{"title":"reopened","visible":false}', 0, 0);
+      __sk_window_open(${node}, '{"title":"duplicate","visible":false}', 0, 0);
+      return "ok";
+    })()`);
+      await until("the replacement window", async () => (await popouts()).some((w) => w.title === "reopened"));
+      expect((await popouts()).map((w) => w.title)).toEqual(["reopened"]);
+      await app.eval(`__sk_window_close(${node})`);
+      await until("the replacement to close", async () => (await popouts()).length === 0);
+      const { entries } = await app.logs(0);
+      expect(entries.filter((e) => e.text.includes("RefCell already borrowed"))).toEqual([]);
+    } finally {
+      await app.close();
+    }
+  },
+  { timeout: 30_000, retry: 0 },
+);

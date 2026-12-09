@@ -1043,7 +1043,7 @@ fn start_wanted(cx: &mut App) -> bool {
                     .detach();
             }
             Ok(Fetch::Http(url)) => {
-                let client = cx.http_client();
+                let client = cx.resource_loader();
                 cx.background_executor()
                     .spawn(async move {
                         let r = http_bytes(client, &url).await.and_then(sfnt);
@@ -1374,24 +1374,19 @@ fn plan(sources: &[Src]) -> Result<Fetch, String> {
 }
 
 pub(crate) async fn http_bytes(
-    client: Arc<dyn gpui::http_client::HttpClient>,
+    loader: Arc<dyn gpui::ResourceLoader>,
     url: &str,
 ) -> Result<Vec<u8>, String> {
-    use futures::AsyncReadExt;
-    let mut response = client
-        .get(url, gpui::http_client::AsyncBody::default(), true)
+    loader
+        .load(
+            gpui::SharedUri::from(url.to_owned()),
+            gpui::ResourceLoadOptions {
+                max_bytes: 128 * 1024 * 1024,
+                timeout: std::time::Duration::from_secs(60),
+            },
+        )
         .await
-        .map_err(|e| format!("{url}: {e}"))?;
-    if !response.status().is_success() {
-        return Err(format!("{url}: HTTP {}", response.status()));
-    }
-    let mut body = Vec::new();
-    response
-        .body_mut()
-        .read_to_end(&mut body)
-        .await
-        .map_err(|e| format!("{url}: {e}"))?;
-    Ok(body)
+        .map_err(|e| format!("{url}: {e}"))
 }
 
 pub(crate) fn sfnt(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
@@ -2504,10 +2499,10 @@ mod tests {
     fn a_web_family_is_drawn_with_its_faces() {
         #[cfg(target_os = "macos")]
         let platform: Arc<dyn gpui::PlatformTextSystem> =
-            Arc::new(gpui_apple::AppleTextSystem::new());
+            Arc::new(gpui_platform_apple::AppleTextSystem::new());
         #[cfg(not(target_os = "macos"))]
         let platform: Arc<dyn gpui::PlatformTextSystem> =
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
         let text = gpui::TextSystem::new(platform.clone());
         let declared = gpui::font("SK Pixel");
         let size = gpui::px(20.0);
@@ -2581,10 +2576,10 @@ mod tests {
     fn a_variable_web_family_is_drawn_at_each_weight() {
         #[cfg(target_os = "macos")]
         let platform: Arc<dyn gpui::PlatformTextSystem> =
-            Arc::new(gpui_apple::AppleTextSystem::new());
+            Arc::new(gpui_platform_apple::AppleTextSystem::new());
         #[cfg(not(target_os = "macos"))]
         let platform: Arc<dyn gpui::PlatformTextSystem> =
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
         let text = gpui::TextSystem::new(platform.clone());
         let fixture = |path: &str| {
             sfnt(

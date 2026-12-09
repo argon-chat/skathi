@@ -1,0 +1,49 @@
+[[test]]
+name = "text_input"
+path = "tests/text_input.rs"
+harness = false
+
+[package]
+name = "skathi-gpui-ios"
+description = "iOS platform for skathi-gpui: UIKit"
+include = ["src/**/*", "LICENSE-APACHE", "NOTICE"]
+autoexamples = false
+autobenches = false
+version = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
+edition = { workspace = true }
+
+[lints]
+workspace = true
+
+[lib]
+name = "gpui_platform_ios"
+path = "src/gpui_platform_ios.rs"
+crate-type = ["staticlib", "rlib"]
+doctest = false
+
+[features]
+runtime_shaders = ["gpui_platform_apple/runtime_shaders"]
+
+[target.'cfg(target_os = "ios")'.dev-dependencies]
+gpui_platform = { package = "skathi-gpui-platform", path = "../gpui_platform", default-features = false }
+objc2-ui-kit = { workspace = true, features = ["UIConversationContext"] }
+slotmap = { workspace = true }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+anyhow = { workspace = true }
+block2 = { workspace = true }
+futures = { workspace = true }
+gpui = { workspace = true }
+gpui_platform_apple = { workspace = true, features = ["font-kit"] }
+log = { workspace = true }
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true, features = ["NSThread", "NSOperation", "NSUserActivity", "block2"] }
+objc2-ui-kit = { workspace = true }
+objc2-quartz-core = { workspace = true, features = ["CADisplayLink"] }
+objc2-core-foundation = { workspace = true, default-features = true }
+parking_lot = { workspace = true }
+raw-window-handle = { workspace = true }
+uuid = { workspace = true, features = ["v5"] }

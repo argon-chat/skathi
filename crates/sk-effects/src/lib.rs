@@ -10,7 +10,7 @@
 //! the declaring element only (inheriting a GPU effect would frost each child of a frosted panel
 //! again).
 //!
-//! `gpui` owns the primitive (`EffectQuad`) and value (`EffectSpec`), `gpui_windows` the pipelines
+//! `gpui` owns the primitive (`EffectQuad`) and value (`EffectSpec`), `gpui_platform_windows` the pipelines
 //! (keyed by the same numbering), this crate the names, argument schemas and defaults, and `sk-css`
 //! the token-list grammar.
 //!

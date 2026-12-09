@@ -8,18 +8,16 @@ repository.workspace = true
 homepage.workspace = true
 
 [features]
-default = ["webgpu", "lottie", "video", "x11"]
+default = ["webgpu", "lottie", "video"]
 webgpu = ["sk-runtime/webgpu", "sk-video?/webgpu"]
 audio = ["sk-runtime/audio"]
 # `<lottie>` and `<sk-sticker>` (ThorVG). Off, both lay out as empty boxes and warn once.
 lottie = ["dep:sk-lottie", "dep:sk-sticker"]
 # `<video>`, and `.webm` stickers when `lottie` is on.
 video = ["dep:sk-video", "sk-sticker?/video"]
-# Popup placement on X11 windows.
-x11 = ["dep:x11rb"]
 
 [dependencies]
-gpui = { package = "skathi-gpui", path = "../../vendor/gpui/crates/gpui", version = "0.12.0", default-features = false }
+gpui = { package = "skathi-gpui", path = "../../vendor/gpui/crates/gpui", version = "0.13.0", default-features = false }
 keycode = "1.0"
 sk-css = { path = "../sk-css", version = "0.12.0" }
 sk-editor = { path = "../sk-editor", version = "0.12.0" }
@@ -34,7 +32,7 @@ sk-resample = { path = "../sk-resample", version = "0.12.0" }
 # Same version and decoders gpui already builds.
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg", "gif", "webp", "tiff", "ico"] }
 # Pinned to the version gpui resolves.
-usvg = { version = "0.46.0", default-features = false }
+usvg = { version = "0.49.0", default-features = false }
 svgtypes = "0.16.1"
 # Pinned to the version sk-css uses.
 lightningcss = { version = "1.0.0-alpha.72", default-features = false }
@@ -101,14 +99,10 @@ serde_json = "1"
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["CFDictionary"] }
 objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLBuffer"] }
-gpui_apple = { package = "skathi-gpui-apple", path = "../../vendor/gpui/crates/gpui_apple", version = "0.12.0", features = ["font-kit"] }
+gpui_platform_apple = { package = "skathi-gpui-apple", path = "../../vendor/gpui/crates/gpui_platform_apple", version = "0.13.0", features = ["font-kit"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dev-dependencies]
-gpui_wgpu = { package = "skathi-gpui-wgpu", path = "../../vendor/gpui/crates/gpui_wgpu", version = "0.12.0", features = ["font-kit"] }
-
-[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
-# Popup windows: where the opener is on the root window, the monitor's work area, stacking.
-x11rb = { version = "0.13.1", features = ["randr", "shape"], optional = true }
+gpui_renderer_wgpu = { package = "skathi-gpui-wgpu", path = "../../vendor/gpui/crates/gpui_renderer_wgpu", version = "0.13.0", features = ["font-kit"] }
 
 [target.'cfg(not(windows))'.dependencies]
 # No DirectWrite here; Core Text and cosmic-text take only sfnt.

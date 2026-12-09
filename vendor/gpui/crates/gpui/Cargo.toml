@@ -1,0 +1,164 @@
+[[test]]
+name = "action_macros"
+required-features = ["schemars"]
+
+[package]
+name = "skathi-gpui"
+description = "gpui, Zed's GPU-accelerated UI framework, as Skathi renders with it"
+readme = "README.md"
+include = ["src/**/*", "build.rs", "resources/**/*", "README.md", "LICENSE-APACHE", "NOTICE"]
+authors = ["Nathan Sobo <nathan@zed.dev>", "Argon Inc. LLC", "Yuuki Wesp <y.wesp@argon.gl>"]
+keywords = ["desktop", "gui", "immediate"]
+categories = ["gui"]
+autobenches = false
+links = "skathi_gpui"
+autoexamples = false
+version = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
+edition = { workspace = true }
+
+[package.metadata.cargo-shear]
+ignored = ["getrandom", "objc2", "objc2-metal"]
+ignored-paths = ["src/_ownership_and_data_flow.rs"]
+
+[lints]
+workspace = true
+
+[features]
+default = ["font-kit", "wayland", "windows-manifest"]
+test-support = ["wayland", "proptest", "dep:futures-concurrency", "dep:postage"]
+inspector = ["gpui_macros/inspector"]
+schemars = ["dep:schemars", "gpui_macros/schemars"]
+leak-detection = []
+font-kit = []
+wayland = []
+screen-capture = ["scap", "windows-capture"]
+windows-manifest = ["dep:embed-resource"]
+profiler = ["dep:hdrhistogram"]
+stacker = ["dep:stacksafe"]
+hot-reload = [
+    "dep:async-tungstenite",
+    "dep:dioxus-cli-config",
+    "dep:dioxus-devtools-types",
+    "dep:smol",
+    "dep:subsecond",
+]
+
+[lib]
+name = "gpui"
+path = "src/gpui.rs"
+
+[dependencies]
+num_cpus = "1.13"
+parking = "2.0.0"
+ttf-parser = "0.25"
+seahash = "4.1"
+waker-fn = "1.2.0"
+lyon_path = "1.0.19"
+pin-project-lite = "0.2"
+tiny-skia-path = "0.12"
+accesskit = { workspace = true }
+anyhow = { workspace = true }
+async-task = { workspace = true }
+backtrace = { workspace = true }
+bitflags = { workspace = true }
+etagere = { workspace = true }
+futures = { workspace = true }
+futures-concurrency = { workspace = true, optional = true }
+gpui_macros = { workspace = true }
+icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }
+icu_segmenter = { workspace = true }
+image = { version = "0.25.1", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "tiff", "webp"] }
+inventory = { workspace = true }
+itertools = { workspace = true }
+log = { workspace = true, features = ["serde"] }
+parking_lot = { workspace = true }
+postage = { workspace = true, features = ["blocking"], optional = true }
+proptest = { workspace = true, optional = true }
+profiling = { workspace = true }
+rand = { workspace = true, features = ["small_rng", "thread_rng"] }
+raw-window-handle = { workspace = true }
+resvg = { workspace = true }
+usvg = { workspace = true }
+schemars = { workspace = true, features = ["derive"], optional = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+slotmap = { workspace = true }
+smallvec = { workspace = true }
+stacksafe = { workspace = true, optional = true }
+taffy = { workspace = true, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "calc"] }
+thiserror = { workspace = true }
+unicode-segmentation = { workspace = true }
+hdrhistogram = { workspace = true, optional = true }
+spin = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+web-time = { workspace = true }
+heapless = { workspace = true }
+jiff = { workspace = true }
+flume = { workspace = true }
+rustc-hash = { workspace = true }
+smol_str = { version = "0.3.6", default-features = false, features = ["serde"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+async-channel = { workspace = true }
+
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+async-channel = { workspace = true, features = ["std"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+pollster = { workspace = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+proptest = { workspace = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", target_os = "ios"))'.dependencies]
+async-tungstenite = { workspace = true, optional = true }
+dioxus-cli-config = { version = "=0.7.10", optional = true }
+dioxus-devtools-types = { version = "=0.7.10", optional = true }
+smol = { workspace = true, optional = true }
+subsecond = { version = "=0.7.10", optional = true }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+getrandom = { version = "0.3.4", features = ["wasm_js"] }
+uuid = { workspace = true, features = ["js"] }
+jiff = { workspace = true, features = ["js"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+objc2-core-foundation = { workspace = true }
+objc2-core-video = { workspace = true, features = ["CVPixelBuffer"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+log = { workspace = true }
+objc2 = { workspace = true, optional = true }
+objc2-metal = { version = "0.3", optional = true }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))'.dependencies]
+scap = { workspace = true, optional = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+windows-capture = { version = ">=1.3.6, <1.5", optional = true }
+which = { workspace = true }
+
+[dev-dependencies]
+lyon_extra = "1.1.0"
+backtrace = { workspace = true }
+env_logger = { workspace = true }
+futures-concurrency = { workspace = true }
+postage = { workspace = true, features = ["blocking"] }
+web-time = { workspace = true }
+gpui_platform = { package = "skathi-gpui-platform", path = "../gpui_platform", default-features = false, features = ["font-kit", "wayland", "accessibility", "xdg-portal", "keyring", "notifications"] }
+rand = { workspace = true, default-features = true }
+rayon = { workspace = true }
+
+[build-dependencies]
+embed-resource = { version = "3.0.12", optional = true }

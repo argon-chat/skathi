@@ -8,15 +8,15 @@ since: "0.4"
 
 On Windows, a frame for [`<sk-surface>`](/embedding/native-frames/) can stay on the GPU from the producer's render to the screen. There are three ways in, by where the producer's texture lives.
 
-Skathi renders with Direct3D 12 (the default build), or with Direct3D 11 in a build without the `native-dx12` feature. That decides what is cheapest:
+Skathi renders with Direct3D 12. D3D11 producers use the D3D11On12 interoperability layer.
 
-| Producer                           | Path                                                                                           | Under the D3D11 renderer                    |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| D3D11, can use Skathi's device     | `present_d3d11_texture` on `d3d11_device()`                                                    | same                                        |
-| D3D11 on its own device or process | `SharedTexture` with a keyed mutex, or with an `ID3D11Fence`                                   | same                                        |
-| D3D12, can use Skathi's device     | `present_d3d12` on `d3d12_device()`, with the producer's fence                                 | `NotSupported`: share the texture instead   |
-| D3D12 on its own device or process | `SharedTexture::with_fence`, `present_shared_fenced`                                           | same (an `ID3D11Fence` opens the D3D12 one) |
-| Vulkan                             | external memory and a semaphore shared as a D3D12 fence: `with_fence`, `present_shared_fenced` | same                                        |
+| Producer                           | Path                                                                                           |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------- |
+| D3D11, can use Skathi's device     | `present_d3d11_texture` on `d3d11_device()`                                                    |
+| D3D11 on its own device or process | `SharedTexture` with a keyed mutex, or with an `ID3D11Fence`                                   |
+| D3D12, can use Skathi's device     | `present_d3d12` on `d3d12_device()`, with the producer's fence                                 |
+| D3D12 on its own device or process | `SharedTexture::with_fence`, `present_shared_fenced`                                           |
+| Vulkan                             | External memory and a semaphore shared as a D3D12 fence: `with_fence`, `present_shared_fenced` |
 
 Under the D3D12 renderer the D3D12 and fence paths never touch Direct3D 11: the copy runs on a queue of the surface's own, after a GPU-side wait on the producer's fence, and the window takes the frame once that copy has finished, so a slow producer never stalls the UI. While the newest copy runs, the window shows the newest frame already copied. Each surface has its own queue and release fence: a fence that is never signalled holds back only the surface it was presented to. The D3D11 paths go through the renderer's D3D11On12 device, created on first use.
 
@@ -110,7 +110,7 @@ fn render_target(device: &ID3D11Device, (w, h): (u32, u32)) -> ((u32, u32), ID3D
 `d3d12_device()` is the renderer's `ID3D12Device` and its direct queue. Render on a queue of your own on that device, signal a fence of yours, and present the resource with that fence and value. Nothing blocks: the surface's queue waits for your value on the GPU, copies, and signals the surface's release fence. `present_d3d12` returns a `FramePresent`: the frame's id ([when it reached the screen](/embedding/native-frames/#knowing-when-a-frame-is-on-screen)) and that release value. Write the resource again once `release_fence()` reaches it, or make your queue wait on it (`ID3D12CommandQueue::Wait`), or keep a few resources in rotation.
 
 ```rust
-let gpu = surface.d3d12_device()?; // NotSupported under the D3D11 renderer
+let gpu = surface.d3d12_device()?;
 let device = unsafe { ID3D12Device::from_raw_borrowed(&gpu.as_raw()) }.unwrap().clone();
 // … record into `resource` (BGRA8, single-sampled) on your queue, then:
 unsafe { queue.Signal(&fence, frame)? };
@@ -159,7 +159,7 @@ surface.present_shared_fenced(&shared, 2 * n + 1, 2 * n + 2)?;
 
 `open_from_process` duplicates the handle into this process (it needs `PROCESS_DUP_HANDLE` on the producer, which a child process or one of the same user grants). A handle already in this process opens with `SharedTexture::open(handle)` and `with_fence(handle)`; a legacy handle from `IDXGIResource::GetSharedHandle` opens too, without a fence. Without a keyed mutex or a fence the producer must finish its writes before the present.
 
-Under the D3D12 renderer a fenced present returns at once and the wait happens on the GPU. Under the D3D11 renderer the present waits on the CPU for `wait`, up to `with_timeout` (100 ms by default, then `SurfaceError::Timeout`), so a fence that is never signalled cannot stall the window.
+A fenced present returns at once and the wait happens on the GPU.
 
 ## Half-float textures
 

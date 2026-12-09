@@ -252,7 +252,7 @@ fn start_load(job: &Arc<Job>, src: &str, cx: &mut App) -> Result<(), String> {
         .unwrap_or_default();
     if matches!(scheme.as_str(), "http" | "https") {
         PENDING.fetch_add(1, Ordering::SeqCst);
-        let client = cx.http_client();
+        let client = cx.resource_loader();
         let (job, src, url) = (job.clone(), src.to_string(), trimmed.to_string());
         cx.background_executor()
             .spawn(async move {

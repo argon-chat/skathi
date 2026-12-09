@@ -35,7 +35,7 @@ test.if(EDITION === "iot")(
     for (const module of ["gpu", "gamepad"]) expect(host.stdModules.has(module)).toBe(false);
     for (const module of ["fs", "serial", "hid", "usb", "process", "ffi", "network"])
       expect(host.stdModules.has(module)).toBe(true);
-    for (const feature of ["webgpu", "tray", "notifications", "dialogs", "gamepad", "hotkeys", "webview", "x11"]) {
+    for (const feature of ["webgpu", "tray", "notifications", "dialogs", "gamepad", "hotkeys", "webview"]) {
       expect(host.features.has(feature)).toBe(false);
     }
 

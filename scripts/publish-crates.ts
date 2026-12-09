@@ -2,31 +2,9 @@
 //
 //   bun scripts/publish-crates.ts --tag v0.4.0 [--check]
 //
-// skathi-taffy (vendor/taffy), skathi-gpui (vendor/gpui) and redjs (vendor/redjs) are released from
-// their own repositories, on version lines of their own (their READMEs say how), and Skathi's crates
-// require versions of them that crates.io has. So the script first checks every one of those crates
-// Skathi builds with: crates.io must have the version its vendor checkout is at, and the checkout must
-// have no changes to it since that version was published. --check stops after that.
-//
-// Then Skathi's crates are packaged and verified (scripts/package-crates.ts), so a broken package
-// stops the release before anything is uploaded. A version crates.io already has is skipped, so a
-// re-run carries on where the last one stopped. crates.io answers a burst with 429 and the time to
-// retry after (updates: 30, then one a minute; new crates: 5, then one per 10 minutes); the script
-// waits that long.
-//
-// Release order:
-//   1. `bun scripts/publish-crates.ts --tag v<next> --check` names each vendor repository that has
-//      changes crates.io does not.
-//   2. For each, in this order: argon-chat/taffy (`cargo publish` on branch vue-native; a new version
-//      also needs gpui's `taffy` requirement raised, so a gpui release), argon-chat/skathi-gpui,
-//      argon-chat/redjs. Bump its version (semver of its own API), commit, push the tag
-//      v<its version>; its release workflow publishes it.
-//   3. Here: point the submodules at those commits, raise the `version` of every skathi-gpui* and
-//      redjs* dependency to the released one, and run step 1 again until it passes.
-//      `bun scripts/package-crates.ts --vendor` tries Skathi's packages against vendor/ before then.
-//   4. Bump Skathi's version (the workspace, its crates' requirements on each other, and the npm
-//      packages), commit, push the tag v<version>. .github/workflows/release.yml checks the vendor
-//      crates again before it builds anything, and runs this script last.
+// Taffy and redjs require prior releases from their repositories. GPUI is packaged and
+// published here before its host dependencies, using the version in vendor/gpui/Cargo.toml.
+// --check validates external vendor releases without uploading packages.
 
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -158,8 +136,9 @@ if (problems.length) {
 }
 if (values.check) process.exit(0);
 
-const plan = ordered(publishable(ROOT, undefined));
-const off = plan.filter((c) => c.version !== version);
+const host = publishable(ROOT, undefined);
+const plan = ordered([...publishable(join(ROOT, "vendor/gpui"), undefined), ...host]);
+const off = host.filter((c) => c.version !== version);
 if (off.length) throw new Error(`not at ${version}: ${off.map((c) => `${c.name}@${c.version}`).join(", ")}`);
 
 const pending: Package[] = [];
@@ -182,7 +161,7 @@ for (const c of pending) {
     // Verified above, against the crates before it. --allow-dirty: sk-app carries the devtools bundle
     // package-crates.ts just generated, which git ignores.
     const r = spawnSync("cargo", ["publish", "--no-verify", "--allow-dirty", "-p", c.name], {
-      cwd: ROOT,
+      cwd: dirname(c.manifest_path),
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });

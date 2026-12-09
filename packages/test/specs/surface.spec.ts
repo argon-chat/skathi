@@ -516,7 +516,7 @@ test.skipIf(!MACOS)(
         exe: EXE,
         window: [720, 540],
         label: "surface-pacing",
-        env: { SK_LOG: "gpui_macos::surface_pacing=trace" },
+        env: { SK_LOG: "gpui_platform_macos::surface_pacing=trace" },
       });
       await measure(hybrid, true);
       const trace = readFileSync(hybrid.hostLog, "utf8");

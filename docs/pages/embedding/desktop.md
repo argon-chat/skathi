@@ -9,12 +9,12 @@ The app's window is the app's business: it opens, closes, minimises and pops out
 
 ## The window from Rust
 
-| On `Builder`      | Effect                                                                                             |
-| ----------------- | -------------------------------------------------------------------------------------------------- |
-| `visible(false)`  | Boot the app without showing its window. JS runs, background work goes on, nothing appears         |
-| `activate(false)` | Open the window without taking the foreground, for a console tool that keeps the keyboard          |
-| `args([...])`     | The app's own arguments, seen as `appLaunch.argv`; none of them is read as a host flag             |
-| `desktop_id(id)`  | Linux: the desktop entry id (`com.example.Notes`), the Wayland app id and X11 class of the windows |
+| On `Builder`      | Effect                                                                                     |
+| ----------------- | ------------------------------------------------------------------------------------------ |
+| `visible(false)`  | Boot the app without showing its window. JS runs, background work goes on, nothing appears |
+| `activate(false)` | Open the window without taking the foreground, for a console tool that keeps the keyboard  |
+| `args([...])`     | The app's own arguments, seen as `appLaunch.argv`; none of them is read as a host flag     |
+| `desktop_id(id)`  | Linux: the desktop entry id (`com.example.Notes`), the Wayland app id of the windows       |
 
 | On `Handle`       | Effect                                                                                             |
 | ----------------- | -------------------------------------------------------------------------------------------------- |

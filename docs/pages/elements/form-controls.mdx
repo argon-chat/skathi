@@ -195,7 +195,7 @@ The dialog needs a user gesture, so call `showPicker()` from a click, not from a
 
 A click, Enter or Space on the input opens a picker under it, drawn by Skathi on every platform. The picker is a popup window of its own, so it may extend past the app's window, as a browser's does. The app's window keeps the keyboard and stays active meanwhile.
 
-- On Windows and X11 it opens above the input when there is no room below on the screen, and stays in the work area of the input's monitor.
+- On Windows it opens above the input when there is no room below on the screen, and stays in the work area of the input's monitor.
 - On macOS it does the same within the screen's visible area, clear of the menu bar and the Dock, and stays right above the app's window.
 - On Wayland, where an app does not know where its window is, the compositor places it under the input, flips it above when there is no room, and slides it to stay on the output.
 - If the popup window cannot be opened, the picker is drawn inside the app's window instead, opens above the input when there is no room below, and stays inside the window.
@@ -386,7 +386,7 @@ An input that paints nothing, as here, has the picker open at the pointer.
 The list is drawn by Skathi, not as an OS menu. It opens under the box, or above it when there is no room, shows up to 20 rows before it scrolls, and closes when the window loses focus.
 
 - The list is a popup window of its own and may extend past the app's window. Moving or resizing the window closes it.
-- On Windows, macOS and X11 the room it measures is the screen's, on the box's monitor (on macOS, clear of the menu bar and the Dock).
+- On Windows and macOS the room it measures is the screen's, on the box's monitor (on macOS, clear of the menu bar and the Dock).
 - On Wayland the compositor places it, flipping it above the box when there is no room below. It is not shortened to the room there, so the compositor may slide a long list over the box.
 - If the popup window cannot be opened, the list opens inside the window and stays inside it.
 

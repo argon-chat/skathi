@@ -698,9 +698,9 @@ impl Render for Blank {
     }
 }
 
-pub(crate) fn preview_owner(title: &str, cx: &mut App) -> isize {
+pub(crate) fn preview_owner(title: &str, cx: &mut App) -> gpui::Task<isize> {
     let bounds = Bounds::centered(None, size(px(900.0), px(600.0)), cx);
-    cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -711,10 +711,14 @@ pub(crate) fn preview_owner(title: &str, cx: &mut App) -> isize {
             ..Default::default()
         },
         |_, cx| cx.new(|_| Blank),
-    )
-    .ok()
-    .and_then(|h| h.update(cx, |_, window, _| hwnd_of(window)).ok().flatten())
-    .unwrap_or(0)
+    );
+    cx.spawn(async move |cx| {
+        opening
+            .await
+            .ok()
+            .and_then(|h| h.update(cx, |_, window, _| hwnd_of(window)).ok().flatten())
+            .unwrap_or(0)
+    })
 }
 
 pub(crate) mod win {

@@ -17,8 +17,3 @@
 [submodule "templates"]
 	path = templates
 	url = https://github.com/argon-chat/skathi-templates.git
-[submodule "vendor/gpui"]
-	path = vendor/gpui
-	url = https://github.com/argon-chat/skathi-gpui.git
-	branch = main
-	shallow = true

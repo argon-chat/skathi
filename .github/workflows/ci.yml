@@ -39,8 +39,8 @@ jobs:
           persist-credentials: false
       # The AOT input tests read vendor/redjs/redjs/pins.txt; the create tests copy the gallery templates; the CSS
       # checker builds sk-css, which needs gpui and taffy.
-      - name: Check out pinned redjs metadata, gpui, taffy and the templates
-        run: git submodule update --init --depth 1 -- vendor/redjs vendor/gpui vendor/taffy templates
+      - name: Check out pinned redjs metadata, taffy and the templates
+        run: git submodule update --init --depth 1 -- vendor/redjs vendor/taffy templates
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
@@ -89,8 +89,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Check out gpui, taffy, redjs and the templates
-        run: git submodule update --init --depth 1 -- vendor/redjs vendor/gpui vendor/taffy templates
+      - name: Check out taffy, redjs and the templates
+        run: git submodule update --init --depth 1 -- vendor/redjs vendor/taffy templates
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
@@ -269,14 +269,13 @@ jobs:
       - uses: ./.github/actions/native
         with:
           target: ${{ matrix.target }}
-      # No GPU on a hosted runner: lavapipe (Vulkan) or llvmpipe (GL) under Xvfb, with a window manager
-      # for minimize, maximize and fullscreen.
+      # Software Vulkan renders under a headless Wayland compositor.
       - if: runner.os == 'Linux'
         name: Display and runtime packages
         run: |
           sudo -n apt-get update -q
-          sudo -n apt-get install -y -q --no-install-recommends xvfb xauth openbox mesa-vulkan-drivers libvulkan1 \
-            libegl1 libgl1-mesa-dri libxkbcommon-x11-0 fonts-dejavu-core gstreamer1.0-plugins-base \
+          sudo -n apt-get install -y -q --no-install-recommends dbus-daemon sway mesa-vulkan-drivers libvulkan1 \
+            libegl1 libgl1-mesa-dri libxkbcommon0 fonts-dejavu-core gstreamer1.0-plugins-base \
             gstreamer1.0-plugins-good gstreamer1.0-libav
       # Not a workspace member: the packaging spec builds it.
       - name: shadcn app dependencies
@@ -295,11 +294,28 @@ jobs:
       - if: runner.os == 'Linux'
         name: The iot host
         run: cargo build --locked -p sk-iot-host --target ${{ matrix.target }}
-      # -noreset: the server must not reset between two hosts, or the next one cannot connect.
+      - if: runner.os == 'Linux'
+        name: Wayland compositor
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"
+          mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+          printf '%s\n' 'xwayland disable' 'output HEADLESS-1 resolution 1920x1080' \
+            'for_window [app_id=".*"] floating enable' > "$RUNNER_TEMP/sway.conf"
+          WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+            setsid sway -c "$RUNNER_TEMP/sway.conf" > "$RUNNER_TEMP/sway.log" 2>&1 < /dev/null &
+          socket=
+          for _ in $(seq 100); do
+            socket=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' -printf '%f\n' -quit)
+            [ -n "$socket" ] && break
+            sleep 0.1
+          done
+          [ -n "$socket" ] || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          echo "WAYLAND_DISPLAY=$socket" >> "$GITHUB_ENV"
       - if: runner.os == 'Linux'
         name: Specs
         working-directory: packages/test
-        run: xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" sh -c 'openbox & bun ci.ts ${{ matrix.specs }}'
+        run: dbus-run-session -- bun ci.ts ${{ matrix.specs }}
       - if: runner.os != 'Linux'
         name: Specs
         working-directory: packages/test
@@ -316,7 +332,7 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: e2e-${{ matrix.key }}
+          name: e2e-${{ matrix.target }}
           path: |
             .sk-test-artifacts/
             packages/test/.sk-test/logs/
@@ -347,7 +363,7 @@ jobs:
         run: |
           sudo -n apt-get update -q
           sudo -n apt-get install -y -q --no-install-recommends sway mesa-vulkan-drivers libvulkan1 vulkan-tools \
-            libegl1 libgl1-mesa-dri libxkbcommon-x11-0 fonts-dejavu-core gstreamer1.0-plugins-base \
+            libegl1 libgl1-mesa-dri libxkbcommon0 fonts-dejavu-core gstreamer1.0-plugins-base \
             gstreamer1.0-plugins-good gstreamer1.0-libav
       - uses: actions/cache@v4
         with:
@@ -376,7 +392,7 @@ jobs:
             # lists Android's surface where the runner has Wayland's.
             echo "VK_KHRONOS_PROFILES_SIMULATE_CAPABILITIES=SIMULATE_API_VERSION_BIT,SIMULATE_FEATURES_BIT,SIMULATE_PROPERTIES_BIT,SIMULATE_FORMATS_BIT"
             echo "VK_KHRONOS_PROFILES_EMULATE_PORTABILITY=false"
-            echo "SK_LOG=gpui_wgpu=info"
+            echo "SK_LOG=gpui_renderer_wgpu=info"
           } >> "$GITHUB_ENV"
       - name: The device answers as Vulkan 1.1
         run: |
@@ -404,7 +420,7 @@ jobs:
             setsid sway -c "$RUNNER_TEMP/sway.conf" > "$RUNNER_TEMP/sway.log" 2>&1 < /dev/null &
           socket=
           for _ in $(seq 100); do
-            socket=$(ls "$XDG_RUNTIME_DIR" | grep -E '^wayland-[0-9]+$' | head -n 1)
+            socket=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' -printf '%f\n' -quit)
             [ -n "$socket" ] && break
             sleep 0.1
           done

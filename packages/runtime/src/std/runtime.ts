@@ -35,7 +35,6 @@ export type Feature =
   | "network"
   | "badge"
   | "power"
-  | "x11"
   | "accessibility"
   | "xdg-portal"
   | "keyring"

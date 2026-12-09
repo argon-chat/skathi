@@ -9,7 +9,7 @@
 //   src-sha256: 4dca94745eb5795fef3b21c9d73c37a1c39707bf030e58a748f0ba393529ca9f
 //   output:     premultiplied RGBA, blended One, OneMinusSrcAlpha
 //
-// The VERTEX half lives in gpui_wgpu/src/shaders_effects.wgsl and is shared
+// The VERTEX half lives in gpui_renderer_wgpu/src/shaders_effects.wgsl and is shared
 // by every effect; it clips the quad to the content mask.
 
 struct SkBounds_std430_0

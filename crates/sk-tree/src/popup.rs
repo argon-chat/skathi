@@ -614,6 +614,7 @@ struct Host {
 }
 
 thread_local! {
+    static OPENING: RefCell<Vec<(Slot, Rc<()>)>> = const { RefCell::new(Vec::new()) };
     static HOSTS: RefCell<Vec<Host>> = const { RefCell::new(Vec::new()) };
     /// What each slot's last frame showed; a close after it cancels the window it asked for.
     static WANTED: RefCell<Vec<(Slot, u32)>> = const { RefCell::new(Vec::new()) };
@@ -625,6 +626,9 @@ fn wanted(slot: Slot) -> Option<u32> {
 }
 
 fn set_wanted(slot: Slot, anchor: Option<u32>) {
+    if anchor.is_none() {
+        OPENING.with(|p| p.borrow_mut().retain(|(s, _)| *s != slot));
+    }
     WANTED.with(|w| {
         let mut w = w.borrow_mut();
         w.retain(|(s, _)| *s != slot);
@@ -959,6 +963,12 @@ fn apply(
         ..Default::default()
     };
     let root = content.clone();
+    let token = Rc::new(());
+    OPENING.with(|p| {
+        let mut p = p.borrow_mut();
+        p.retain(|(s, _)| *s != slot);
+        p.push((slot, token.clone()));
+    });
     let opened = cx.open_window(options, move |window, cx| {
         let window_id = windows::key(window);
         cx.new(|cx| {
@@ -973,57 +983,83 @@ fn apply(
             }
         })
     });
-    let handle: gpui::AnyWindowHandle = match opened {
-        Ok(h) => h.into(),
-        Err(e) => return give_up(&format!("opening its window failed: {e}"), owner, cx),
-    };
-    let attached = handle
-        .update(cx, |_, window, _| {
-            let native = plat::attach(window, &place, matches!(slot, Slot::Menu(_)))?;
-            if let Body::Menu(menu, _) = &content.borrow().body {
-                plat::style(window, menu.style);
+    cx.spawn(async move |cx| {
+        let opened = opened.await;
+        cx.update(move |cx| {
+            let current = OPENING.with(|p| {
+                let mut p = p.borrow_mut();
+                let current = p
+                    .iter()
+                    .any(|(s, pending)| *s == slot && Rc::ptr_eq(pending, &token));
+                if current {
+                    p.retain(|(s, _)| *s != slot);
+                }
+                current
+            });
+            if !current {
+                if let Ok(handle) = opened {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+                return;
             }
-            Ok(native)
-        })
-        .unwrap_or(Err("the popup window closed as it opened"));
-    let native = match attached {
-        Ok(native) => native,
-        Err(why) => {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
-            return give_up(why, owner, cx);
-        }
-    };
-    watch_closes(cx);
-    HOSTS.with(|h| {
-        h.borrow_mut().push(Host {
-            #[cfg(any(windows, target_os = "macos"))]
-            generation: 0,
-            #[cfg(any(windows, target_os = "macos"))]
-            revealed: !matches!(slot, Slot::Menu(_)),
-            slot,
-            anchor,
-            handle,
-            owner,
-            owner_handle,
-            owner_bounds,
-            content,
-            native,
-            place: place.clone(),
-        })
-    });
-    #[cfg(target_os = "macos")]
-    if matches!(slot, Slot::Menu(_)) {
-        let _ = handle.update(cx, |_, window, cx| {
-            plat::reveal_after_present(window, cx, 0, place)
+            let handle: gpui::AnyWindowHandle = match opened {
+                Ok(h) => h.into(),
+                Err(e) => return give_up(&format!("opening its window failed: {e}"), owner, cx),
+            };
+            if wanted(slot) != Some(anchor) || owner_handle.update(cx, |_, _, _| ()).is_err() {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                return;
+            }
+            let attached = handle
+                .update(cx, |_, window, _| {
+                    let native = plat::attach(window, &place, matches!(slot, Slot::Menu(_)))?;
+                    if let Body::Menu(menu, _) = &content.borrow().body {
+                        plat::style(window, menu.style);
+                    }
+                    Ok(native)
+                })
+                .unwrap_or(Err("the popup window closed as it opened"));
+            let native = match attached {
+                Ok(native) => native,
+                Err(why) => {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    return give_up(why, owner, cx);
+                }
+            };
+            watch_closes(cx);
+            HOSTS.with(|h| {
+                h.borrow_mut().push(Host {
+                    #[cfg(any(windows, target_os = "macos"))]
+                    generation: 0,
+                    #[cfg(any(windows, target_os = "macos"))]
+                    revealed: !matches!(slot, Slot::Menu(_)),
+                    slot,
+                    anchor,
+                    handle,
+                    owner,
+                    owner_handle,
+                    owner_bounds,
+                    content,
+                    native,
+                    place: place.clone(),
+                })
+            });
+            #[cfg(target_os = "macos")]
+            if matches!(slot, Slot::Menu(_)) {
+                let _ = handle.update(cx, |_, window, cx| {
+                    plat::reveal_after_present(window, cx, 0, place)
+                });
+            }
+            // `attach` has shown it cloaked; uncloaked and revealed once a frame of it at its size is out.
+            #[cfg(windows)]
+            if matches!(slot, Slot::Menu(_)) {
+                let _ = handle.update(cx, |_, window, cx| {
+                    plat::reveal_after_present(window, cx, 0, 0)
+                });
+            }
         });
-    }
-    // `attach` has shown it cloaked; uncloaked and revealed once a frame of it at its size is out.
-    #[cfg(windows)]
-    if matches!(slot, Slot::Menu(_)) {
-        let _ = handle.update(cx, |_, window, cx| {
-            plat::reveal_after_present(window, cx, 0, 0)
-        });
-    }
+    })
+    .detach();
 }
 
 /// Popup windows go with the window that opened them; one closed from outside (a Wayland

@@ -1,0 +1,289 @@
+#![allow(clippy::disallowed_methods, reason = "build scripts are exempt")]
+
+fn main() {
+    if matches!(
+        std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("macos" | "ios")
+    ) {
+        apple_build::run();
+    }
+}
+
+mod apple_build {
+    #[cfg(not(feature = "runtime_shaders"))]
+    use std::ffi::OsString;
+    use std::{
+        env,
+        path::{Path, PathBuf},
+    };
+
+    use cbindgen::Config;
+
+    pub fn run() {
+        let header_path = generate_shader_bindings();
+
+        #[cfg(feature = "runtime_shaders")]
+        emit_stitched_shaders(&header_path);
+        #[cfg(not(feature = "runtime_shaders"))]
+        compile_metal_shaders(&header_path);
+
+        embed_builtin_effects();
+    }
+
+    /// `gpui::effect_id` order; `metal_renderer::backdrop` asserts the count.
+    const BUILTIN_EFFECTS: [&str; 3] = ["frost", "noise", "glow"];
+
+    /// Embeds the MSL fragment stages Skathi's `bun run shaders` writes to
+    /// `effects/`; the renderer compiles them at runtime. A layout without them
+    /// still builds: the effects are then unavailable at runtime, with an
+    /// advisory.
+    fn embed_builtin_effects() {
+        use std::fmt::Write as _;
+
+        println!("cargo:rerun-if-env-changed=SK_EFFECTS_GENERATED_DIR");
+        let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+        let generated = match env::var("SK_EFFECTS_GENERATED_DIR") {
+            Ok(directory) => manifest_dir.join(directory),
+            Err(_) => manifest_dir.join("effects"),
+        };
+
+        let mut table = String::from(
+            "pub(super) const BUILTIN_EFFECT_MSL: [(&str, Option<&str>); BUILTIN_EFFECT_COUNT] = [\n",
+        );
+        for effect in BUILTIN_EFFECTS {
+            let path = generated.join(format!("{effect}.metal"));
+            println!("cargo:rerun-if-changed={}", path.display());
+            if path.is_file() {
+                let path = path.to_str().expect("effect shader path is not UTF-8");
+                writeln!(table, "    ({effect:?}, Some(include_str!({path:?}))),").unwrap();
+            } else {
+                println!(
+                    "cargo:warning=missing generated effect shader {} — `--shading: {effect}(…)` \
+                     will be unavailable; run `bun run shaders` at the SDK root or point \
+                     SK_EFFECTS_GENERATED_DIR at the directory",
+                    path.display()
+                );
+                writeln!(table, "    ({effect:?}, None),").unwrap();
+            }
+        }
+        table.push_str("];\n");
+        writeln!(
+            table,
+            "pub(super) const BUILTIN_EFFECT_COUNT: usize = {};",
+            BUILTIN_EFFECTS.len()
+        )
+        .unwrap();
+        std::fs::write(
+            PathBuf::from(env::var("OUT_DIR").unwrap()).join("builtin_effects.rs"),
+            table,
+        )
+        .unwrap();
+    }
+
+    fn generate_shader_bindings() -> PathBuf {
+        let output_path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("scene.h");
+
+        let gpui_src = gpui_src_dir();
+
+        let mut config = Config {
+            include_guard: Some("SCENE_H".into()),
+            language: cbindgen::Language::C,
+            no_includes: true,
+            ..Default::default()
+        };
+        config.export.include.extend([
+            "Bounds".into(),
+            "Corners".into(),
+            "CornerShapes".into(),
+            "Edges".into(),
+            "Size".into(),
+            "Pixels".into(),
+            "Hsla".into(),
+            "ContentMask".into(),
+            "Uniforms".into(),
+            "AtlasTile".into(),
+            "PathTileInputIndex".into(),
+            "PathTile".into(),
+            "PathCurve".into(),
+            "PathPaint".into(),
+            "ShadowInputIndex".into(),
+            "Shadow".into(),
+            "QuadInputIndex".into(),
+            "Underline".into(),
+            "UnderlineInputIndex".into(),
+            "Quad".into(),
+            "BorderStyle".into(),
+            "SpriteInputIndex".into(),
+            "MonochromeSprite".into(),
+            "PolychromeSprite".into(),
+            "SurfaceInputIndex".into(),
+            "SurfaceBounds".into(),
+            "TransformationMatrix".into(),
+            "BackdropBlurRect".into(),
+            "EffectQuad".into(),
+            "BackdropInputIndex".into(),
+            "BackdropTextureIndex".into(),
+            "VnUnderlay".into(),
+            "VnLayer".into(),
+            "VnTextBackground".into(),
+            "VnLayerInputIndex".into(),
+        ]);
+        config.no_includes = true;
+        config.enumeration.prefix_with_name = true;
+
+        let mut builder = cbindgen::Builder::new();
+
+        let crate_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+
+        // Source files from gpui that define types used in shaders
+        let gpui_src_paths = [
+            gpui_src.join("scene.rs"),
+            gpui_src.join("geometry.rs"),
+            gpui_src.join("color.rs"),
+            gpui_src.join("window.rs"),
+            gpui_src.join("platform.rs"),
+            gpui_src.join("corner_shape.rs"),
+        ];
+
+        // Source files from this crate
+        let local_src_paths = [crate_dir.join("src/metal_renderer.rs")];
+
+        for src_path in gpui_src_paths.iter().chain(local_src_paths.iter()) {
+            println!("cargo:rerun-if-changed={}", src_path.display());
+            builder = builder.with_src(src_path);
+        }
+
+        builder
+            .with_config(config)
+            .generate()
+            .expect("Unable to generate bindings")
+            .write_to_file(&output_path);
+
+        output_path
+    }
+
+    /// gpui's `src/`, wherever Cargo unpacked it: its build script publishes the
+    /// path as `links` metadata, as no sibling directory exists in a registry
+    /// build.
+    fn gpui_src_dir() -> PathBuf {
+        PathBuf::from(
+            env::var("DEP_SKATHI_GPUI_SRC_DIR")
+                .expect("skathi-gpui's build script sets the `src_dir` metadata"),
+        )
+    }
+
+    /// To enable runtime compilation, we need to "stitch" the shaders file with the generated header
+    /// so that it is self-contained.
+    #[cfg(feature = "runtime_shaders")]
+    fn emit_stitched_shaders(header_path: &Path) {
+        fn stitch_header(header: &Path, shader_path: &Path) -> std::io::Result<PathBuf> {
+            let header_contents = std::fs::read_to_string(header)?;
+            let shader_contents = std::fs::read_to_string(shader_path)?;
+            let stitched_contents = format!("{header_contents}\n{shader_contents}");
+            let out_path =
+                PathBuf::from(env::var("OUT_DIR").unwrap()).join("stitched_shaders.metal");
+            std::fs::write(&out_path, stitched_contents)?;
+            Ok(out_path)
+        }
+        let shader_source_path = "./src/shaders.metal";
+        let shader_path = PathBuf::from(shader_source_path);
+        stitch_header(header_path, &shader_path).unwrap();
+        println!("cargo:rerun-if-changed={shader_source_path}");
+    }
+
+    #[cfg(not(feature = "runtime_shaders"))]
+    fn compile_metal_shaders(header_path: &Path) {
+        use std::process::{self, Command};
+
+        println!("cargo:rerun-if-env-changed=SDKROOT");
+        println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
+
+        // Build scripts run on the host, so the target platform must come from
+        // Cargo's environment rather than `cfg!`. The target environment, not the
+        // target name, identifies simulators: `x86_64-apple-ios` has no `-sim` suffix.
+        let target_os = env::var("CARGO_CFG_TARGET_OS")
+            .expect("Cargo sets CARGO_CFG_TARGET_OS for build scripts");
+        let target_env = env::var("CARGO_CFG_TARGET_ENV")
+            .expect("Cargo sets CARGO_CFG_TARGET_ENV for build scripts");
+        let (sdk, minimum_version_argument) = match (target_os.as_str(), target_env.as_str()) {
+            ("macos", _) => ("macosx", "-mmacosx-version-min=12.0"),
+            ("ios", "sim") => ("iphonesimulator", "-mios-simulator-version-min=15.0"),
+            ("ios", "") => ("iphoneos", "-mios-version-min=15.0"),
+            _ => {
+                println!(
+                    "cargo::error=unsupported Metal shader target: target_os={target_os}, target_env={target_env}"
+                );
+                process::exit(1);
+            }
+        };
+
+        let sdk = if target_os == "macos" {
+            env::var_os("SDKROOT").unwrap_or_else(|| OsString::from(sdk))
+        } else {
+            OsString::from(sdk)
+        };
+
+        let shader_path = "./src/shaders.metal";
+        let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+        let air_output_path = out_dir.join("shaders.air");
+        let metallib_output_path = out_dir.join("shaders.metallib");
+        println!("cargo:rerun-if-changed={}", shader_path);
+
+        // The metal compiler records the resolved absolute path of its input
+        // unconditionally. Compile a copy staged in OUT_DIR so the recorded
+        // location is the build's canonical output directory, never the
+        // checkout (corgi rejects artifacts that embed the build path).
+        let staged_shader_path = out_dir.join("shaders.metal");
+        std::fs::copy(shader_path, &staged_shader_path).unwrap();
+
+        // When targeting macOS 12+, both `metal` and `metallib` also record
+        // their working directory in the metallib. Run them from OUT_DIR so
+        // that path isn't the checkout either.
+        let output = Command::new("xcrun")
+            .current_dir(&out_dir)
+            .arg("-sdk")
+            .arg(&sdk)
+            .args([
+                "metal",
+                "-gline-tables-only",
+                minimum_version_argument,
+                "-MO",
+                "-c",
+            ])
+            .arg(&staged_shader_path)
+            .args(["-include", header_path.to_str().unwrap(), "-o"])
+            .arg(&air_output_path)
+            .output()
+            .unwrap();
+
+        if !output.status.success() {
+            println!(
+                "cargo::error=metal shader compilation failed:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            process::exit(1);
+        }
+
+        let output = Command::new("xcrun")
+            .current_dir(&out_dir)
+            .arg("-sdk")
+            .arg(&sdk)
+            .arg("metallib")
+            .arg(&air_output_path)
+            .arg("-o")
+            .arg(metallib_output_path)
+            .output()
+            .unwrap();
+
+        if !output.status.success() {
+            println!(
+                "cargo::error=metallib compilation failed:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            process::exit(1);
+        }
+
+        // Nothing reads the .air intermediate after this point.
+        std::fs::remove_file(&air_output_path).unwrap();
+    }
+}

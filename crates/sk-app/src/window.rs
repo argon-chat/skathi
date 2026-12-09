@@ -1879,7 +1879,7 @@ pub fn popout_env(
 /// are there now. A pen digitizer is neither.
 fn pointing_devices() -> (bool, bool) {
     #[cfg(target_os = "windows")]
-    return gpui_windows::pointer_kinds_present();
+    return gpui_platform_windows::pointer_kinds_present();
     #[cfg(target_os = "linux")]
     return (
         gpui_platform::linux_mouse_present(),

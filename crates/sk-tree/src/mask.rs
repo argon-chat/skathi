@@ -272,7 +272,7 @@ impl gpui::Asset for SvgMaskLoader {
         source: Self::Source,
         cx: &mut App,
     ) -> impl std::future::Future<Output = Self::Output> + Send + 'static {
-        let client = cx.http_client();
+        let client = cx.resource_loader();
         let assets = cx.asset_source().clone();
         async move {
             let bytes = match source {

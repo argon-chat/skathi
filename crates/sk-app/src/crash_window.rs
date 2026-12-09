@@ -901,14 +901,22 @@ mod view {
             dark: None,
             expanded: false,
         };
-        if let Err(e) = open(spec, Box::new(super::quit), cx) {
-            let line = format!("[crash] the crash dialog could not open: {e:#}");
-            eprintln!("{line}");
-            sk_tree::log::record("crash", line);
-        }
+        let opening = open(spec, Box::new(super::quit), cx);
+        cx.spawn(async move |_| {
+            if let Err(e) = opening.await {
+                let line = format!("[crash] the crash dialog could not open: {e:#}");
+                eprintln!("{line}");
+                sk_tree::log::record("crash", line);
+            }
+        })
+        .detach();
     }
 
-    fn open(spec: Spec, outcome: Outcome, cx: &mut App) -> anyhow::Result<WindowHandle<Crash>> {
+    fn open(
+        spec: Spec,
+        outcome: Outcome,
+        cx: &mut App,
+    ) -> gpui::Task<anyhow::Result<WindowHandle<Crash>>> {
         let owner = win::usable(spec.owner).then_some(spec.owner).unwrap_or(0);
         let spec = Spec { owner, ..spec };
         let display = card::display_of(owner, cx);
@@ -916,7 +924,7 @@ mod view {
         let accent = card::accent();
         let height = Rc::new(Cell::new(0.0));
         let options = card::window_options(spec.report.app.clone(), WIDTH, display, acrylic, cx);
-        let handle = cx.open_window(options, {
+        let opening = cx.open_window(options, {
             let height = height.clone();
             move |window, cx| {
                 cx.new(|cx| {
@@ -980,16 +988,23 @@ mod view {
                     }
                 })
             }
-        })?;
-        let hwnd = handle.update(cx, |p, _, _| p.hwnd)?;
-        if hwnd == 0 {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
-            anyhow::bail!("the crash dialog has no HWND");
-        }
-        card::prepare(hwnd, owner, handle.update(cx, |p, _, _| p.spec.dark)?);
-        cx.spawn(async move |cx: &mut AsyncApp| reveal(handle, hwnd, owner, height, cx).await)
-            .detach();
-        Ok(handle)
+        });
+        cx.spawn(async move |cx| {
+            let handle = opening.await?;
+            cx.update(move |cx| {
+                let hwnd = handle.update(cx, |p, _, _| p.hwnd)?;
+                if hwnd == 0 {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    anyhow::bail!("the crash dialog has no HWND");
+                }
+                card::prepare(hwnd, owner, handle.update(cx, |p, _, _| p.spec.dark)?);
+                cx.spawn(async move |cx: &mut AsyncApp| {
+                    reveal(handle, hwnd, owner, height, cx).await
+                })
+                .detach();
+                Ok(handle)
+            })
+        })
     }
 
     async fn reveal(
@@ -1045,38 +1060,48 @@ mod view {
             let _ = card::PREVIEW_ICON.set(exe);
         }
         gpui_platform::application().run(move |cx: &mut App| {
-            let owner = if p.owner {
+            let opening = if p.owner {
                 card::preview_owner(&p.app, cx)
             } else {
-                0
+                gpui::Task::ready(0)
             };
-            let spec = Spec {
-                report: Report {
-                    app: p.app.clone(),
-                    version: p.version.clone(),
-                    os: super::os_version(),
-                    time: std::time::SystemTime::now(),
-                    what: "native panic",
-                    reason: p.reason.clone(),
-                },
-                lang: if p.lang.is_empty() {
-                    super::ui_lang()
-                } else {
-                    p.lang.clone()
-                },
-                actions: actions(p.embedded),
-                owner,
-                dark: p.dark,
-                expanded: p.expanded,
-            };
-            let outcome: Outcome = Box::new(|a, cx| {
-                println!("answer: {a:?}");
-                cx.quit();
-            });
-            if let Err(e) = open(spec, outcome, cx) {
-                eprintln!("the crash dialog could not open: {e:#}");
-                cx.quit();
-            }
+            cx.spawn(async move |cx| {
+                let owner = opening.await;
+                cx.update(move |cx| {
+                    let spec = Spec {
+                        report: Report {
+                            app: p.app.clone(),
+                            version: p.version.clone(),
+                            os: super::os_version(),
+                            time: std::time::SystemTime::now(),
+                            what: "native panic",
+                            reason: p.reason.clone(),
+                        },
+                        lang: if p.lang.is_empty() {
+                            super::ui_lang()
+                        } else {
+                            p.lang.clone()
+                        },
+                        actions: actions(p.embedded),
+                        owner,
+                        dark: p.dark,
+                        expanded: p.expanded,
+                    };
+                    let outcome: Outcome = Box::new(|a, cx| {
+                        println!("answer: {a:?}");
+                        cx.quit();
+                    });
+                    let opening = open(spec, outcome, cx);
+                    cx.spawn(async move |cx| {
+                        if let Err(e) = opening.await {
+                            eprintln!("the crash dialog could not open: {e:#}");
+                            cx.update(|cx| cx.quit());
+                        }
+                    })
+                    .detach();
+                });
+            })
+            .detach();
         });
     }
 }

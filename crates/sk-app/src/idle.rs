@@ -3,7 +3,7 @@
 //! The pump ([`crate::pump_frame`]) re-arms every frame, so an idle window would wake the UI thread
 //! on every refresh for a JS wave with nothing to do. After [`QUIET_FRAMES`] quiet frames in a row
 //! the pump rides along with frames other things ask for (`Window::on_next_frame_passive`) and tells
-//! the platform's frame source the latest it needs the next one ([`gpui_windows::pace_frames`]):
+//! the platform's frame source the latest it needs the next one ([`gpui_platform_windows::pace_frames`]):
 //! the next JS timer or native task ([`sk_runtime::redjs::web::next_work_ms`]) or a host deadline
 //! ([`sk_runtime::frames::wake_at`]). With none, it waits for input, any window message, a dirty
 //! window or [`sk_runtime::frames::wake`], which redjs calls for work queued on its other threads.
@@ -218,7 +218,7 @@ pub fn rearm_paced(window: &mut gpui::Window, pump: Pump, wait: Option<Duration>
         // From the frame: the repaint the pump just asked for (a CSS
         // animation's next step) is this frame's draw, not a reason to take
         // the next refresh too.
-        gpui_windows::pace_frames_from_frame(wait.map(|w| std::time::Instant::now() + w));
+        gpui_platform_windows::pace_frames_from_frame(wait.map(|w| std::time::Instant::now() + w));
         return;
     }
     let _ = wait;
@@ -227,7 +227,7 @@ pub fn rearm_paced(window: &mut gpui::Window, pump: Pump, wait: Option<Duration>
 
 pub fn rearm_unpaced(window: &mut gpui::Window, pump: Pump) {
     #[cfg(target_os = "windows")]
-    gpui_windows::pace_frames(None);
+    gpui_platform_windows::pace_frames(None);
     window.on_next_frame(pump);
 }
 
