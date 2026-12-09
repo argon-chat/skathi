@@ -18,7 +18,7 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
   "Main window":
     "`appWindow` and the window globals (`innerWidth`, `screen`, `document.title`, the Fullscreen API) always address the primary window, also when the code runs from a pop-out's event handler. Every number is in CSS px. Verbs return at once: inside an input handler they apply in the same frame, otherwise at the top of the next one. On Linux under Wayland, the compositor does not let an app place, hide or pin its window; each entry lists what it does there instead. See [Windows](/guides/windows/).",
   "Window events":
-    "Most host events are plain `Event`s. The transition events `fullscreenwillchange` and `fullscreencancel` include the destination in `detail.fullscreen`. For the other events, read the new state from `appWindow` in the handler, where the getters are already current. In one frame they fire in a fixed order: `resize`, `visibilitychange`, then `maximize` or `unmaximize`, `minimize` or `restore`, `fullscreenchange`, `backdropchange`, `focus` or `blur`, `move`, `geometrychange`, `moveend` or `resizeend`, and last the media query `change` events. Verbs called inside a handler apply on the next frame. See [Closing and running in the background](/guides/closing-and-background/).",
+    "Most host events are plain `Event`s. The transition events `fullscreenwillchange` and `fullscreencancel` include the destination in `detail.fullscreen`. For the other events, read the new state from `appWindow` in the handler, where the getters are already current. In one frame they fire in a fixed order: `movestart` or `resizestart`, `resize`, `visibilitychange`, then `maximize` or `unmaximize`, `minimize` or `restore`, `fullscreenchange`, `backdropchange`, `focus` or `blur`, `move`, `geometrychange`, `moveend` or `resizeend`, and last the media query `change` events. Verbs called inside a handler apply on the next frame. See [Closing and running in the background](/guides/closing-and-background/).",
   "Startup configuration":
     "The `window` block of `sk.config.json` is read once, before the main window opens, and a change needs a restart. It is the only place to set the size, the minimum size, `titleBarStyle`, `resizable`, `minimizable` and `maximizable`. A key the host does not know is ignored without a warning. `defineWindow()` applies the keys that can change at run time, after the window exists.",
   "Title bar and chrome":
@@ -210,7 +210,7 @@ const mainWindow = section("Main window", [
       "Its getters and its `is*()` and `get*()` methods are reactive: read inside a template, `computed` or `watch`, they update when the window changes. In Svelte, they are reactive in markup, `$derived` and `$effect`.",
       "Every verb is synchronous and returns `undefined`. Inside an input handler it applies in the same frame; elsewhere, at the top of the next frame.",
       "It always addresses the main window, also when the code runs from a pop-out's handler. Use the pop-out's component ref for `focus()` and `getBounds()`.",
-      "It is an `EventTarget` for the host events: `close-requested`, `resize`, `focus`, `blur`, `maximize`, `unmaximize`, `minimize`, `restore`, `move`, `moveend`, `resizeend`, `fullscreenchange` and `backdropchange`. `resize`, `focus` and `blur` also fire on the global `window`.",
+      "It is an `EventTarget` for the host events: `close-requested`, `resize`, `focus`, `blur`, `maximize`, `unmaximize`, `minimize`, `restore`, `move`, `movestart`, `moveend`, `resizestart`, `resizeend`, `fullscreenchange` and `backdropchange`. `resize`, `focus` and `blur` also fire on the global `window`.",
       "Like Tauri's `getCurrentWindow()` or Electron's `BrowserWindow`, with the verbs named the same way.",
     ],
     examples: [
@@ -2256,6 +2256,39 @@ appWindow.addEventListener("move", () => {
     related: ["screen-x", "get-bounds", "event-moveend"],
   },
   {
+    slug: "event-movestart",
+    name: "movestart / resizestart",
+    kind: "event",
+    summary:
+      "Fires on `appWindow` when the system's move or resize of the main window begins, before the first frame at a new size.",
+    platforms: all(PART),
+    since: "Unreleased",
+    syntax: 'appWindow.addEventListener("movestart" | "resizestart", (event: Event) => void)',
+    notes: [
+      HOST_EVENT,
+      "Each `movestart` is followed by exactly one `moveend`, and each `resizestart` by one `resizeend`. `resize` alone cannot tell a drag from `setBounds()`, and it fires only after the first new size has been drawn.",
+      "Windows: at the press when it already says what it is (a sizing border, `startResizeDragging()`, `startDragging()`, an `app-region: drag` press), otherwise at the loop's first step. A loop that both moves and resizes (Alt+Space, then the arrow keys) fires both starts and both ends.",
+      "macOS: `resizestart` when a live resize from the window's edges begins, `movestart` when a drag from `startDragging()` or an `app-region: drag` area begins.",
+      "Linux: when `startDragging()`, `startResizeDragging()`, `app-region: drag` or a resize edge hands the pointer to the compositor.",
+    ],
+    examples: [
+      {
+        title: "Hide the overlay controls while the user resizes",
+        lang: "ts",
+        code: `${IMPORT}
+
+const bar = document.querySelector<HTMLElement>(".controls")!;
+appWindow.addEventListener("resizestart", () => (bar.hidden = true));
+appWindow.addEventListener("resizeend", () => (bar.hidden = false));`,
+      },
+    ],
+    limitations: [
+      'macOS: a drag of the system title bar (`titleBarStyle: "default"`) fires neither event. A drag the app starts arrives together with its `moveend`, since AppKit runs it to the end before the next frame.',
+    ],
+    related: ["event-moveend", "event-resize", "start-dragging", "start-resize-dragging"],
+    aliases: ["dragstart", "WM_ENTERSIZEMOVE", "windowWillStartLiveResize", "move start", "resize start"],
+  },
+  {
     slug: "event-moveend",
     name: "moveend / resizeend",
     kind: "event",
@@ -2267,7 +2300,7 @@ appWindow.addEventListener("move", () => {
     notes: [
       HOST_EVENT,
       "After `startDragging()` the system runs its own move and the page gets no `pointerup`: this is the event that says the button is up. It fires once per drag, after the last `move` or `resize`, also when the window did not end up moving.",
-      "Windows: every move and resize loop of the window, from the title bar, an edge, `app-region: drag`, `startDragging()`, `startResizeDragging()` or a finger, as `WM_EXITSIZEMOVE`. A loop that changed the size is a `resizeend`, any other a `moveend`.",
+      "Windows: every move and resize loop of the window, from the title bar, an edge, `app-region: drag`, `startDragging()`, `startResizeDragging()` or a finger, as `WM_EXITSIZEMOVE`. It ends what the loop started (see `movestart`): a resize, a move, or both. A loop that did neither ends as a `moveend`.",
       "macOS: `moveend` after a drag started by `startDragging()` or an `app-region: drag` area, and `resizeend` when a live resize from the window's edges ends.",
       "Linux: after `startDragging()`, `startResizeDragging()`, `app-region: drag` or a resize edge, at the first pointer movement over the window without a button held, which is when the compositor hands the pointer back.",
     ],
@@ -2292,7 +2325,7 @@ appWindow.addEventListener("moveend", () => {
       'macOS: a drag of the system title bar (`titleBarStyle: "default"`) fires no `moveend`: AppKit moves the window without telling the app when the drag ends.',
       "Linux: if the pointer leaves the window as the drag ends (the window stopped at a screen edge), it fires when the pointer next moves over the window.",
     ],
-    related: ["event-move", "start-dragging", "start-resize-dragging"],
+    related: ["event-movestart", "event-move", "start-dragging", "start-resize-dragging"],
     aliases: ["dragend", "WM_EXITSIZEMOVE", "windowDidEndLiveResize", "move end", "resize end"],
   },
   {
