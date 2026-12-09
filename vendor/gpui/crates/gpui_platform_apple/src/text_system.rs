@@ -1563,9 +1563,7 @@ mod tests {
     fn test_layout_line_breaks_ligatures_between_runs() {
         let fonts = AppleTextSystem::new();
         fonts
-            .add_fonts(vec![
-                gpui::test_font("lilex/Lilex-Regular.ttf").as_slice().into(),
-            ])
+            .add_fonts(vec![gpui::test_font("lilex/Lilex-Regular.ttf").into()])
             .unwrap();
         let glyphs = |text: &str, runs: &[(FontId, usize)]| -> Vec<GlyphId> {
             let runs = runs

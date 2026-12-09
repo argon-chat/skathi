@@ -1025,7 +1025,7 @@ mod tests {
     }
 
     fn snapshot(atlas: &MetalAtlas, tile: AtlasTile) -> Retained<ProtocolObject<dyn MTLBuffer>> {
-        let state = atlas.0.lock();
+        let state = atlas.state.lock();
         let texture = state.backend.texture(tile.texture_id).unwrap();
         let layout = upload_layout(tile.texture_id.kind, tile.bounds.size, usize::MAX).unwrap();
         let buffer = state
@@ -1062,7 +1062,7 @@ mod tests {
     }
 
     fn finish_uploads(atlas: &MetalAtlas) {
-        let state = atlas.0.lock();
+        let state = atlas.state.lock();
         let command = state.backend.command_queue.commandBuffer().unwrap();
         command.commit();
         command.waitUntilCompleted();
@@ -1136,7 +1136,7 @@ mod tests {
             height: DevicePixels(2),
         };
         let source = |format| {
-            let state = atlas.0.lock();
+            let state = atlas.state.lock();
             let desc = MTLTextureDescriptor::new();
             desc.setPixelFormat(format);
             unsafe {
