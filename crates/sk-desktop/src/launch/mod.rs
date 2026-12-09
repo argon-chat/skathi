@@ -841,22 +841,74 @@ fn normalized_macos_profile_name(
 
 #[cfg(target_os = "macos")]
 fn hfs_profile_name(name: &str) -> String {
-    let string = objc2_core_foundation::CFString::from_str(name);
-    let capacity = string.maximum_size_of_file_system_representation();
-    let Ok(capacity) = usize::try_from(capacity) else {
-        return name.to_owned();
-    };
-    let mut buffer = vec![0u8; capacity];
-    // SAFETY: the writable buffer has the size requested by Core Foundation, including the NUL.
-    if !unsafe { string.file_system_representation(buffer.as_mut_ptr().cast(), capacity as isize) }
-    {
+    let mut normalized = String::with_capacity(name.len());
+    let mut start = 0;
+    // HFS+ leaves surrogate pairs unchanged; UTF-8-MAC truncates non-BMP scalars.
+    for (index, ch) in name.char_indices() {
+        if ch.len_utf16() == 2 {
+            normalized.push_str(&hfs_bmp_profile_name(&name[start..index]));
+            normalized.push(ch);
+            start = index + ch.len_utf8();
+        }
+    }
+    normalized.push_str(&hfs_bmp_profile_name(&name[start..]));
+    normalized
+}
+
+#[cfg(target_os = "macos")]
+fn hfs_bmp_profile_name(name: &str) -> String {
+    use std::ffi::{c_char, c_int, c_void};
+
+    #[link(name = "iconv")]
+    unsafe extern "C" {
+        fn iconv_open(to: *const c_char, from: *const c_char) -> *mut c_void;
+        fn iconv(
+            converter: *mut c_void,
+            input: *mut *mut c_char,
+            input_left: *mut usize,
+            output: *mut *mut c_char,
+            output_left: *mut usize,
+        ) -> usize;
+        fn iconv_close(converter: *mut c_void) -> c_int;
+    }
+
+    if name.is_ascii() {
         return name.to_owned();
     }
-    let length = buffer
-        .iter()
-        .position(|&byte| byte == 0)
-        .unwrap_or(buffer.len());
-    buffer.truncate(length);
+    // UTF-8-MAC retains HFS+'s Unicode 3.2 tables, including its decomposition exclusions.
+    let mut buffer = vec![0u8; name.len().saturating_mul(4)];
+    let mut input = name.as_ptr().cast_mut().cast();
+    let mut input_left = name.len();
+    let mut output = buffer.as_mut_ptr().cast();
+    let mut output_left = buffer.len();
+    // SAFETY: iconv reads the input and writes within the supplied lengths; the handle is closed
+    // after conversion and flushing on both success and failure.
+    let converted = unsafe {
+        let converter = iconv_open(c"UTF-8-MAC".as_ptr(), c"UTF-8".as_ptr());
+        if converter == usize::MAX as *mut c_void {
+            return name.to_owned();
+        }
+        let converted = iconv(
+            converter,
+            &mut input,
+            &mut input_left,
+            &mut output,
+            &mut output_left,
+        );
+        let flushed = iconv(
+            converter,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut output,
+            &mut output_left,
+        );
+        iconv_close(converter);
+        converted != usize::MAX && flushed != usize::MAX && input_left == 0
+    };
+    if !converted {
+        return name.to_owned();
+    }
+    buffer.truncate(buffer.len() - output_left);
     String::from_utf8(buffer).unwrap_or_else(|_| name.to_owned())
 }
 
@@ -1455,6 +1507,8 @@ mod tests {
             ("\u{f900}", "\u{8c48}"),
             ("\u{2f800}", "\u{4e3d}"),
             ("\u{1b06}", "\u{1b05}\u{1b35}"),
+            ("\u{1d15e}", "\u{1d157}\u{1d165}"),
+            ("\u{1d1bb}", "\u{1d1b9}\u{1d165}"),
         ] {
             assert_eq!(
                 normalized_macos_profile_name(excluded, true, ProfileNormalization::Hfs),
@@ -1469,6 +1523,10 @@ mod tests {
                 normalized_macos_profile_name(equivalent, true, ProfileNormalization::Apfs)
             );
         }
+        assert_eq!(
+            hfs_profile_name("Café\u{1f600}Café"),
+            "Cafe\u{301}\u{1f600}Cafe\u{301}"
+        );
     }
 
     #[cfg(target_os = "macos")]
