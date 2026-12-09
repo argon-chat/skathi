@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, type Snippet } from "svelte";
   import type { HTMLAttributes } from "svelte/elements";
-  import { contextMenuRenderer, type SkMenuAppearance } from "@skathi-native/runtime";
+  import { contextMenuRenderer, type SkMenuAppearance, type SkMenuCloseReason } from "@skathi-native/runtime";
   const { createContextMenu, bindSubmenu } = contextMenuRenderer;
   let {
     label,
@@ -10,20 +10,23 @@
     corner,
     shadow,
     children,
+    onclose,
     class: className,
     ...attrs
-  }: HTMLAttributes<HTMLDivElement> &
+  }: Omit<HTMLAttributes<HTMLDivElement>, "onclose"> &
     SkMenuAppearance & {
       label: string;
       disabled?: boolean;
+      onclose?: (reason: SkMenuCloseReason) => void;
 
       children?: Snippet;
     } = $props();
   let visible = $state(false);
   const menu = createContextMenu(
     () => ({ backdrop, corner, shadow }),
-    (value) => {
+    (value, _data, reason) => {
       visible = value;
+      if (!value && reason) onclose?.(reason);
     },
   );
   $effect(menu.refreshAppearance);

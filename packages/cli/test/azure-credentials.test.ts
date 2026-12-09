@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { resolveAzureCredentials } from "../cli/azure-credentials";
 
 const direct = { kvu: "url", kvc: "certificate", kvi: "client", kvs: "  test-secret  ", kvt: "tenant" };
@@ -64,7 +64,11 @@ try {
           {
             cwd: import.meta.dir,
             encoding: "utf8",
-            env: { ...process.env, PSModulePath: dir, SK_TEST_MISSING: missing },
+            env: {
+              ...process.env,
+              PSModulePath: [dir, process.env.PSModulePath].filter(Boolean).join(delimiter),
+              SK_TEST_MISSING: missing,
+            },
           },
         );
       const success = run("");

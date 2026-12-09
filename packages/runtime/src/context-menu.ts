@@ -3,6 +3,8 @@ import type { MirrorElement } from "./runtime/types";
 export type SkMenuBackdrop = "acrylic" | "mica" | "mica-alt" | "transparent" | "none";
 export type WindowCorner = "system" | "none" | "small" | "round";
 export type SkMenuPlacement = "below" | "above";
+export type SkMenuCloseReason =
+  "select" | "escape" | "tab" | "outside" | "blur" | "close" | "reopen" | "replaced" | "parent";
 /**
  * How a row crossed on the way to an open submenu decides whether the submenu stays. `"wedge"` (the default):
  * while the pointer is inside the region between the approach and the submenu. `"motion"`: while it moves
@@ -47,7 +49,7 @@ type Level = {
   debugAim: boolean;
   aim: SkMenuAim;
   keyboard: boolean;
-  hide(): void;
+  hide(reason: SkMenuCloseReason): void;
 };
 const levels: Level[] = [];
 const submenus = new WeakMap<MirrorElement, (keyboard: boolean) => void>();
@@ -106,7 +108,7 @@ function items(level: Level): MirrorElement[] {
 }
 
 /** `replaced`: a sibling opens in place of the level at `i`, so its window may stay until the new one draws. */
-function closeFrom(i: number, replaced = false) {
+function closeFrom(i: number, reason: SkMenuCloseReason, replaced = false) {
   if (i < 0 || i >= levels.length) return;
   cancelHover();
   cancelSettle(i);
@@ -114,7 +116,7 @@ function closeFrom(i: number, replaced = false) {
   for (const level of levels.splice(i).reverse()) {
     if (level.nativeId) __sk_context_menu_close(level.nativeId, replaced && level === first);
     setActive(level, null);
-    level.hide();
+    level.hide(level === first ? reason : "parent");
   }
   if (!levels.length) listen(false);
 }
@@ -190,7 +192,7 @@ function hover(level: Level, target: MirrorElement | null, settle: boolean) {
   const open = enabled ? submenus.get(item) : undefined;
   setActive(level, enabled ? item : null);
   if (child) {
-    closeFrom(i + 1, !!open);
+    closeFrom(i + 1, "replaced", !!open);
     open?.(false);
   } else if (!open) {
     cancelHover(level);
@@ -216,7 +218,7 @@ function leave(e: Event) {
 
 function pointerDown(e: Event) {
   const level = levelFor(element(e.target));
-  if (!level) return closeFrom(0);
+  if (!level) return closeFrom(0, "outside");
   const { clientX: x, clientY: y } = e as MouseEvent;
   level.pointer = { x, y };
 }
@@ -226,7 +228,7 @@ function keydown(event: Event) {
   const level = levels[levels.length - 1];
   if (!level || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey) return;
   if (e.key === "Tab") {
-    closeFrom(0);
+    closeFrom(0, "tab");
     return;
   }
   const choices = items(level);
@@ -273,11 +275,11 @@ function keydown(event: Event) {
       next = choices[choices.length - 1];
       break;
     case "Escape":
-      closeFrom(levels.length - 1);
+      closeFrom(levels.length - 1, "escape");
       break;
     case "ArrowLeft":
       if (levels.length === 1) return;
-      closeFrom(levels.length - 1);
+      closeFrom(levels.length - 1, "escape");
       break;
     case "ArrowRight": {
       const open = level.active && submenus.get(level.active);
@@ -342,7 +344,7 @@ function resolveStyle(props: SkMenuAppearance, parent?: Level): Appearance {
 
 export function createContextMenu<T>(
   appearance: () => SkMenuAppearance,
-  show: (open: boolean, context?: T) => void,
+  show: (open: boolean, context?: T, reason?: SkMenuCloseReason) => void,
   debugAim?: () => boolean,
   placement?: () => SkMenuPlacement | undefined,
   aim?: () => SkMenuAim | undefined,
@@ -374,11 +376,11 @@ export function createContextMenu<T>(
   }
 
   function close() {
-    if (level) closeFrom(levels.indexOf(level));
+    if (level) closeFrom(levels.indexOf(level), "close");
   }
 
   function start(at: Location, context: T | undefined, parent: Level | undefined, keyboard: boolean) {
-    closeFrom(parent ? levels.indexOf(parent) + 1 : 0, !!parent);
+    closeFrom(parent ? levels.indexOf(parent) + 1 : 0, parent ? "replaced" : "reopen", !!parent);
     if (!levels.length) listen(true);
     if (parent) setActive(parent, at.anchor, keyboard);
     level = {
@@ -394,9 +396,9 @@ export function createContextMenu<T>(
       keyboard,
       style: resolveStyle(appearance(), parent),
       appearance,
-      hide() {
+      hide(reason) {
         level = null;
-        show(false);
+        show(false, undefined, reason);
       },
     };
     levels.push(level);
@@ -464,13 +466,16 @@ export function selectMenuItem(e: MouseEvent, disabled: boolean, select: () => v
   try {
     select();
   } finally {
-    if (levels[0] === current) closeFrom(0);
+    if (levels[0] === current) closeFrom(0, "select");
   }
 }
 
 /** @internal Both renderers share one stack of native menu windows per JS realm. */
 export const contextMenuRenderer = { createContextMenu, bindSubmenu, selectMenuItem };
 
-function dismiss(root: number) {
-  closeFrom(levels.findIndex((level) => level.nativeId === root));
+function dismiss(root: number, reason: SkMenuCloseReason = "outside") {
+  closeFrom(
+    levels.findIndex((level) => level.nativeId === root),
+    reason,
+  );
 }

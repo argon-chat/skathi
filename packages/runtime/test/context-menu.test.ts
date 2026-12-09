@@ -1,6 +1,6 @@
 import { expect, jest, test } from "bun:test";
 import { join } from "node:path";
-import type { createContextMenu } from "../src/context-menu";
+import type { createContextMenu, selectMenuItem, SkMenuCloseReason } from "../src/context-menu";
 import { readTsSource } from "./ts-source";
 
 class Row extends EventTarget {
@@ -54,7 +54,8 @@ function menuHost() {
   const item = new Row(3, active);
   active.choices.push(item);
   const js = readTsSource(join(import.meta.dir, "../src/context-menu.ts")).replace(/^export\s+/gm, "");
-  const create = new Function(
+  const bridge: { __sk_context_menu_dismiss?: (root: number, reason?: SkMenuCloseReason) => void } = {};
+  const api = new Function(
     "document",
     "globalThis",
     "requestAnimationFrame",
@@ -63,10 +64,10 @@ function menuHost() {
     "__sk_context_menu_style",
     "__sk_context_menu_range",
     "KeyboardEvent",
-    js + "\nreturn createContextMenu;",
+    js + "\nreturn { create: createContextMenu, select: selectMenuItem };",
   )(
     document,
-    {},
+    bridge,
     () => {},
     (...args: unknown[]) => opened.push(args),
     (...args: unknown[]) => closed.push(args),
@@ -81,13 +82,13 @@ function menuHost() {
         Object.assign(this, { key: init.key, code: init.code, shiftKey: init.shiftKey });
       }
     },
-  ) as typeof createContextMenu;
+  ) as { create: typeof createContextMenu; select: typeof selectMenuItem };
   const key = (key: string) => {
     const event = Object.assign(new Event("keydown", { cancelable: true }), { key });
     document.dispatchEvent(event);
     return event.defaultPrevented;
   };
-  return { create, active, item, opened, closed, styled, steps, key, document };
+  return { ...api, bridge, active, item, opened, closed, styled, steps, key, document };
 }
 
 test("saved points retain their owner and context, and material changes reach an open host", () => {
@@ -446,4 +447,145 @@ test("a mousedown at the resting point does not stop the wait for the rest", () 
     delete host.__sk_context_menu_pointer;
     top.close();
   }
+});
+
+function menuStack() {
+  const host = menuHost();
+  const events: [string, SkMenuCloseReason][] = [];
+  const level = (name: string, root: Row) => {
+    const menu = host.create(
+      () => ({}),
+      (open, _context, reason) => {
+        if (!open && reason) events.push([name, reason]);
+      },
+    );
+    menu.attach(root as unknown as HTMLElement);
+    return menu;
+  };
+  const childRoot = new Row(4);
+  const childItem = new Row(5, childRoot);
+  childRoot.choices.push(childItem);
+  const top = level("top", host.active);
+  const child = level("child", childRoot);
+  const inner = level("inner", new Row(6));
+  top.open({ x: 2, y: 2 });
+  child.openSubmenu(host.item as unknown as Element, false);
+  inner.openSubmenu(childItem as unknown as Element, false);
+  return { ...host, top, child, inner, childItem, events, level };
+}
+
+for (const reason of ["close", "tab", "outside", "blur", "select"] as const) {
+  test(`${reason} closes descendants as parent, innermost first, exactly once`, () => {
+    const h = menuStack();
+    if (reason === "close") h.top.close();
+    if (reason === "tab") expect(h.key("Tab")).toBe(false);
+    if (reason === "outside") h.document.dispatchEvent(new Event("mousedown"));
+    if (reason === "blur") h.bridge.__sk_context_menu_dismiss?.(2, "blur");
+    if (reason === "select") {
+      const event = { currentTarget: h.childItem };
+      h.select(event as unknown as MouseEvent, false, () => {});
+    }
+    h.top.close();
+    h.bridge.__sk_context_menu_dismiss?.(2, "outside");
+    expect(h.events).toEqual([
+      ["inner", "parent"],
+      ["child", "parent"],
+      ["top", reason],
+    ]);
+    expect(h.closed).toEqual([
+      [6, false],
+      [4, false],
+      [2, false],
+    ]);
+  });
+}
+
+for (const key of ["Escape", "ArrowLeft"]) {
+  test(`${key} closes only the innermost level and keeps the parent keyboard active`, () => {
+    const h = menuStack();
+    expect(h.key(key)).toBe(true);
+    expect(h.events).toEqual([["inner", "escape"]]);
+    expect(h.childItem.hasAttribute("data-active")).toBe(true);
+    h.child.close();
+    expect(h.events).toEqual([
+      ["inner", "escape"],
+      ["child", "close"],
+    ]);
+    h.top.close();
+  });
+}
+
+test("reopening closes all old levels before the new open callback", () => {
+  const h = menuStack();
+  h.top.open({ x: 20, y: 30 });
+  expect(h.events).toEqual([
+    ["inner", "parent"],
+    ["child", "parent"],
+    ["top", "reopen"],
+  ]);
+  expect(h.opened.at(-1)?.slice(0, 4)).toEqual([2, 1, 20, 30]);
+  h.top.close();
+  expect(h.events.at(-1)).toEqual(["top", "close"]);
+});
+
+test("sibling replacement reports replaced only at the replaced level", () => {
+  const h = menuStack();
+  const sibling = h.level("sibling", new Row(7));
+  sibling.openSubmenu(new Row(8, h.active) as unknown as Element, true);
+  expect(h.events).toEqual([
+    ["inner", "parent"],
+    ["child", "replaced"],
+  ]);
+  expect(h.closed).toEqual([
+    [6, false],
+    [4, true],
+  ]);
+  h.top.close();
+  expect(h.events.slice(2)).toEqual([
+    ["sibling", "parent"],
+    ["top", "close"],
+  ]);
+});
+
+test("native dismissal starts at its root and missing causes fall back to outside", () => {
+  const h = menuStack();
+  h.bridge.__sk_context_menu_dismiss?.(4, "outside");
+  expect(h.events).toEqual([
+    ["inner", "parent"],
+    ["child", "outside"],
+  ]);
+  h.bridge.__sk_context_menu_dismiss?.(2);
+  expect(h.events.at(-1)).toEqual(["top", "outside"]);
+  h.bridge.__sk_context_menu_dismiss?.(4, "blur");
+  expect(h.events).toHaveLength(3);
+});
+
+test("disabled selection leaves the stack open, and selecting a new menu does not close it", () => {
+  const h = menuStack();
+  const event = { currentTarget: h.childItem } as unknown as MouseEvent;
+  h.select(event, true, () => {
+    throw new Error("disabled selection");
+  });
+  expect(h.events).toEqual([]);
+  h.select(event, false, () => h.top.open({ x: 40, y: 50 }));
+  expect(h.events.at(-1)).toEqual(["top", "reopen"]);
+  expect(h.events).toHaveLength(3);
+  h.top.close();
+  expect(h.events.at(-1)).toEqual(["top", "close"]);
+});
+
+test("reopen reports its close before showing the level again synchronously", () => {
+  const h = menuHost();
+  const events: string[] = [];
+  const menu = h.create(
+    () => ({}),
+    (open, _context, reason) => {
+      events.push(open ? "open" : (reason ?? "missing"));
+    },
+  );
+  menu.attach(h.active as unknown as HTMLElement);
+  menu.open({ x: 1, y: 1 });
+  menu.open({ x: 2, y: 2 });
+  expect(events).toEqual(["open", "reopen", "open"]);
+  menu.close();
 });

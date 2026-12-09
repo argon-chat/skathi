@@ -596,6 +596,7 @@ pub fn start_with_activation(
     start_with_profile(args, config_json, build_name, dev_slot, activate, None)
 }
 
+/// An explicit data directory scopes the instance key; `None` keeps the app-name storage scope.
 pub fn start_with_profile(
     args: &Args,
     config_json: Option<&str>,
@@ -604,8 +605,30 @@ pub fn start_with_profile(
     activate: bool,
     profile_override: Option<&Path>,
 ) -> Outcome {
-    #[cfg(not(windows))]
-    let _ = profile_override;
+    start_with_instance_id(
+        args,
+        config_json,
+        build_name,
+        dev_slot,
+        activate,
+        profile_override,
+        None,
+    )
+}
+
+/// Replaces only the instance key's ID component; app identity, storage/profile scoping and launch policy stay intact.
+/// `instance_id` compares verbatim and should be non-blank and free of control characters.
+pub fn start_with_instance_id(
+    args: &Args,
+    config_json: Option<&str>,
+    build_name: Option<String>,
+    dev_slot: Option<PathBuf>,
+    activate: bool,
+    profile_override: Option<&Path>,
+    instance_id: Option<&str>,
+) -> Outcome {
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    let _ = (instance_id, profile_override);
     let config = LaunchConfig::parse(config_json);
     let identity = resolve_identity(&config, build_name);
     if !args.ignored.is_empty() {
@@ -642,13 +665,7 @@ pub fn start_with_profile(
     if !skip {
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         {
-            #[cfg(windows)]
-            let storage = instance_storage(
-                &identity.name,
-                profile_override.filter(|_| sk_permissions::package::app_user_model_id().is_some()),
-            );
-            #[cfg(not(windows))]
-            let storage = storage_name(&identity.name);
+            let storage = instance_storage(&identity.name, profile_override);
             let mut argv = info.argv.clone();
             if args.host.toast_activation {
                 argv.truncate(1);
@@ -661,7 +678,7 @@ pub fn start_with_profile(
                 url: info.url.clone(),
                 raise: sender_requests_raise(activate && !args.host.toast_activation, quiet()),
             };
-            match instance::claim(&identity.id, &storage, &fwd) {
+            match instance::claim(instance_id.unwrap_or(&identity.id), &storage, &fwd) {
                 instance::Claim::Primary => holds = true,
                 instance::Claim::Unavailable(why) => {
                     eprintln!("[skathi compat] singleInstance is declared but could not be enforced: {why}; running as a separate instance");
@@ -720,13 +737,77 @@ pub fn start_with_profile(
     outcome
 }
 
-#[cfg(windows)]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 fn instance_storage(name: &str, override_dir: Option<&Path>) -> String {
     let Some(path) = override_dir else {
         return storage_name(name);
     };
-    let path = normalized_profile_dir(path);
-    format!("profile:{:032x}", instance::fnv128(&[path.as_bytes()]))
+    let path = normalized_instance_dir(path);
+    let hash = path
+        .iter()
+        .fold(0x6c62272e07bb014262b821756295c58d_u128, |hash, byte| {
+            (hash ^ u128::from(*byte)).wrapping_mul(0x0000000001000000000000000000013B)
+        });
+    format!("profile:{hash:032x}")
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+fn normalized_instance_dir(path: &Path) -> Vec<u8> {
+    let path = canonical_profile_dir(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        if let Some(path) = path.to_str() {
+            return path.trim_end_matches('\\').to_lowercase().into_bytes();
+        }
+        // Preserve unpaired UTF-16 surrogates instead of merging them into replacement characters.
+        let mut wide = Vec::new();
+        for character in char::decode_utf16(path.as_os_str().encode_wide()) {
+            match character {
+                Ok(character) => {
+                    for lower in character.to_lowercase() {
+                        wide.extend_from_slice(lower.encode_utf16(&mut [0; 2]));
+                    }
+                }
+                Err(error) => wide.push(error.unpaired_surrogate()),
+            }
+        }
+        while wide.last() == Some(&u16::from(b'\\')) {
+            wide.pop();
+        }
+        std::ffi::OsString::from_wide(&wide)
+            .as_encoded_bytes()
+            .to_vec()
+    }
+    #[cfg(not(windows))]
+    {
+        path.as_os_str().as_encoded_bytes().to_vec()
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+fn canonical_profile_dir(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    // The profile may be new, so resolve aliases through its nearest existing ancestor.
+    for ancestor in absolute.ancestors() {
+        if let Ok(mut canonical) = ancestor.canonicalize() {
+            for component in absolute
+                .strip_prefix(ancestor)
+                .expect("ancestor is a prefix")
+                .components()
+            {
+                match component {
+                    std::path::Component::CurDir => {}
+                    std::path::Component::ParentDir => {
+                        canonical.pop();
+                    }
+                    _ => canonical.push(component.as_os_str()),
+                }
+            }
+            return canonical;
+        }
+    }
+    absolute
 }
 
 #[cfg(windows)]
@@ -1048,18 +1129,22 @@ mod tests {
         assert_eq!(storage_name(&"a".repeat(80)).len(), 64);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     #[test]
-    fn a_packaged_override_cannot_take_the_default_profiles_instance_slot() {
-        let first = Path::new(r"C:\Profiles\first");
-        let second = Path::new(r"C:\Profiles\second");
+    fn explicit_profiles_cannot_take_the_default_instance_slot() {
+        let first = std::env::temp_dir().join("first");
+        let second = std::env::temp_dir().join("second");
         let default = instance_storage("Notes", None);
         assert_eq!(default, "notes");
-        assert_ne!(instance_storage("Notes", Some(first)), default);
-        assert_ne!(instance_storage("Notes", Some(second)), default);
+        assert_ne!(instance_storage("Notes", Some(&first)), default);
+        assert_ne!(instance_storage("Notes", Some(&second)), default);
         assert_ne!(
-            instance_storage("Notes", Some(first)),
-            instance_storage("Notes", Some(second))
+            instance_storage("Notes", Some(&first)),
+            instance_storage("Notes", Some(&second))
+        );
+        assert_eq!(
+            instance_storage("Notes", Some(&first)),
+            instance_storage("Other name", Some(&first))
         );
     }
 
@@ -1079,8 +1164,94 @@ mod tests {
         std::fs::create_dir(&profile).unwrap();
         assert!(same_profile_dir(&profile, &alias));
         assert_eq!(instance_storage("Notes", Some(&alias)), key);
+        assert_eq!(
+            key,
+            format!(
+                "profile:{:032x}",
+                instance::fnv128(&[normalized_profile_dir(&profile).as_bytes()])
+            ),
+            "existing MSIX profile keys remain compatible"
+        );
         std::fs::remove_dir(&profile).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn profile_keys_preserve_non_unicode_paths() {
+        #[cfg(windows)]
+        let names = {
+            use std::os::windows::ffi::OsStringExt;
+            [
+                std::ffi::OsString::from_wide(&[0xd800]),
+                std::ffi::OsString::from_wide(&[0xd801]),
+            ]
+        };
+        #[cfg(unix)]
+        let names = {
+            use std::os::unix::ffi::OsStringExt;
+            [
+                std::ffi::OsString::from_vec(vec![0xfe]),
+                std::ffi::OsString::from_vec(vec![0xff]),
+            ]
+        };
+        let root = std::env::temp_dir().join(format!("sk-profile-encoding-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let paths = names.map(|name| root.join(name));
+        assert_eq!(paths[0].to_string_lossy(), paths[1].to_string_lossy());
+        assert_ne!(
+            instance_storage("Notes", Some(&paths[0])),
+            instance_storage("Notes", Some(&paths[1]))
+        );
+        for path in paths {
+            let key = instance_storage("Notes", Some(&path));
+            std::fs::create_dir(&path).unwrap();
+            assert_eq!(key, instance_storage("Notes", Some(&path)));
+            assert_eq!(
+                key,
+                instance_storage("Notes", Some(&path.canonicalize().unwrap()))
+            );
+            std::fs::remove_dir(&path).unwrap();
+        }
+        std::fs::remove_dir(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_profile_aliases_preserve_case_and_survive_creation() {
+        let root = std::env::temp_dir().join(format!("sk-unix-profiles-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let directory = root.join("directory");
+        std::fs::create_dir(&directory).unwrap();
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&directory, &alias).unwrap();
+        let profile = directory.join("Profile-α");
+        let key = instance_storage("Notes", Some(&profile));
+        assert_ne!(
+            key,
+            instance_storage("Notes", Some(&directory.join("profile-α")))
+        );
+        assert_eq!(
+            key,
+            instance_storage("Notes", Some(&alias.join("Profile-α")))
+        );
+        std::fs::create_dir(&profile).unwrap();
+        assert_eq!(
+            key,
+            instance_storage("Notes", Some(&alias.join("./Profile-α/")))
+        );
+        assert_eq!(
+            key,
+            instance_storage("Notes", Some(&profile.join("../Profile-α")))
+        );
+        assert_eq!(
+            key,
+            instance_storage("Notes", Some(&root.join("alias/../directory/Profile-α")))
+        );
+        std::fs::remove_dir(&profile).unwrap();
+        std::fs::remove_file(&alias).unwrap();
+        std::fs::remove_dir(&directory).unwrap();
+        std::fs::remove_dir(&root).unwrap();
     }
 
     #[test]

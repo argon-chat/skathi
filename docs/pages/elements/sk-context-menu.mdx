@@ -46,9 +46,9 @@ Style the menu through these classes. Rows with `role="menuitemcheckbox"` or `ro
 
 | Component         | Props                                                                                                     | Events                                |
 | ----------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| `SkContextMenu`   | `backdrop`, `corner`, `shadow`, `placement` (`"below"` or `"above"` an element anchor), `aim`, `debugAim` | `close` (`onclose`)                   |
+| `SkContextMenu`   | `backdrop`, `corner`, `shadow`, `placement` (`"below"` or `"above"` an element anchor), `aim`, `debugAim` | `close(reason)` (`onclose`)           |
 | `SkMenuItem`      | `disabled`                                                                                                | `select` (`onselect`), with the click |
-| `SkSubmenu`       | `label` (required), `disabled`, `backdrop`, `corner`, `shadow`                                            |                                       |
+| `SkSubmenu`       | `label` (required), `disabled`, `backdrop`, `corner`, `shadow`                                            | `close(reason)` (`onclose`)           |
 | `SkMenuSeparator` |                                                                                                           |                                       |
 
 `backdrop` is `"acrylic"` (the default), `"mica"`, `"mica-alt"`, `"transparent"` or `"none"`; `corner` is `"system"`, `"none"`, `"small"` or `"round"` (the default). They apply live, and a submenu inherits each one it does not set.
@@ -56,6 +56,22 @@ Style the menu through these classes. Rows with `role="menuitemcheckbox"` or `ro
 `aim` decides whether a row crossed on the way to an open submenu takes over: `"wedge"` (the default), `"motion"` or `"none"`, as described in [Menus past the window's edge](/guides/pop-out-windows/#menus-past-the-windows-edge). It is read when a menu opens, and submenus inherit it.
 
 The ref exposes `open(anchor, context?)` and `close()`. Selecting an enabled item runs its `select` handler and closes the whole menu; Escape at the top level, a press outside it, or `close()` dismisses it.
+
+`close` in Vue and `onclose` in Svelte receive the exported `SkMenuCloseReason`:
+
+| Reason     | Cause                                                                      |
+| ---------- | -------------------------------------------------------------------------- |
+| `select`   | An enabled item was selected                                               |
+| `escape`   | Escape, or Left from a submenu                                             |
+| `tab`      | Tab dismissed the whole menu                                               |
+| `outside`  | A press outside, or a native dismissal whose cause cannot be distinguished |
+| `blur`     | The owner deactivated or minimized                                         |
+| `close`    | `close()`, unmount, or owner teardown                                      |
+| `reopen`   | Another `open()` replaced the top-level menu                               |
+| `replaced` | A sibling row replaced the submenu                                         |
+| `parent`   | A level above this submenu closed                                          |
+
+Each removed level emits once, innermost first. The initiating level receives the cause; its descendants receive `parent`. Existing handlers that ignore the argument continue to work.
 
 ## Keyboard
 

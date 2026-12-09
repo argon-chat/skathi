@@ -5,6 +5,7 @@ import {
   createContextMenu,
   selectMenuItem,
   type SkMenuAim,
+  type SkMenuCloseReason,
   type SkMenuBackdrop,
   type SkMenuPlacement,
   type WindowCorner,
@@ -27,16 +28,16 @@ export const SkContextMenu = /*@__PURE__*/ defineComponent({
     debugAim: Boolean,
     aim: String as PropType<SkMenuAim>,
   },
-  emits: ["close"],
+  emits: { close: (_reason: SkMenuCloseReason) => true },
   setup(props, { attrs, slots, expose, emit }) {
     const visible = ref(false);
     const context = shallowRef<unknown>();
     const menu = createContextMenu<unknown>(
       () => ({ backdrop: props.backdrop, corner: props.corner, shadow: props.shadow }),
-      (open, value) => {
+      (open, value, reason) => {
         visible.value = open;
         context.value = value;
-        if (!open) emit("close");
+        if (!open && reason) emit("close", reason);
       },
       () => props.debugAim,
       () => props.placement,
@@ -91,13 +92,15 @@ export const SkSubmenu = /*@__PURE__*/ defineComponent({
   name: "SkSubmenu",
   inheritAttrs: false,
   props: { label: { type: String, required: true }, disabled: Boolean, ...appearanceProps },
-  setup(props, { slots, attrs }) {
+  emits: { close: (_reason: SkMenuCloseReason) => true },
+  setup(props, { slots, attrs, emit }) {
     const trigger = shallowRef<HTMLElement | null>(null);
     const visible = ref(false);
     const menu = createContextMenu(
       () => ({ backdrop: props.backdrop, corner: props.corner, shadow: props.shadow }),
-      (open) => {
+      (open, _value, reason) => {
         visible.value = open;
+        if (!open && reason) emit("close", reason);
       },
     );
     function open(keyboard: boolean) {

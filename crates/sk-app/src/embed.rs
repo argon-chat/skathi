@@ -385,6 +385,8 @@ pub enum Error {
     LaunchExit(i32),
     /// The configured profile directory could not be prepared.
     DataDirectory(String),
+    /// [`Builder::override_instance_id`] was given a blank ID or one containing control characters.
+    InstanceId,
     /// A native module is misdeclared (a bad or repeated name), or [`Builder::edition`] names no edition.
     Module(String),
     /// [`Builder::backdrop`] was given a name that is not a backdrop.
@@ -412,6 +414,10 @@ impl std::fmt::Display for Error {
             Error::ArgsAlreadyRead => write!(f, "Skathi's arguments were read before spawn"),
             Error::LaunchExit(code) => write!(f, "desktop launch finished with exit code {code}"),
             Error::DataDirectory(e) => write!(f, "data directory: {e}"),
+            Error::InstanceId => write!(
+                f,
+                "invalid instance ID: pass a non-blank string without control characters to Builder::override_instance_id"
+            ),
             Error::Module(e) => write!(f, "{e}"),
             Error::Backdrop(name) => write!(
                 f,
@@ -448,6 +454,7 @@ pub struct Builder {
     prepare_data_dir: Option<PrepareDataDir>,
     visible: bool,
     desktop_launch: bool,
+    instance_id: Option<String>,
     setup: Option<Setup>,
     payload: Option<PayloadSource>,
     args: Vec<String>,
@@ -541,6 +548,7 @@ impl Builder {
             prepare_data_dir: None,
             visible: true,
             desktop_launch: false,
+            instance_id: None,
             setup: None,
             payload: None,
             args: Vec::new(),
@@ -571,8 +579,8 @@ impl Builder {
         }
     }
 
-    /// Sets the persistent profile root, before storage and cookies load. HTTP and bytecode caches
-    /// live in its `cache/http` and `cache/jsc`. `SK_DATA_DIR` overrides it. Must be absolute.
+    /// Sets the absolute profile root for storage, cookies, `cache/http`, `cache/jsc` and desktop single-instance scoping.
+    /// `SK_DATA_DIR` overrides it.
     pub fn data_dir(mut self, directory: impl Into<PathBuf>) -> Self {
         self.data_dir = Some(directory.into());
         self
@@ -600,6 +608,22 @@ impl Builder {
     pub fn desktop_launch(mut self, enabled: bool) -> Self {
         self.desktop_launch = enabled;
         self
+    }
+
+    /// Replaces only the desktop-launch instance ID; storage/profile scoping and `singleInstance` still apply.
+    /// IDs compare verbatim; blank IDs or control characters fail startup with [`Error::InstanceId`].
+    pub fn override_instance_id(mut self, id: impl Into<String>) -> Self {
+        self.instance_id = Some(id.into());
+        self
+    }
+
+    /// Overrides the instance ID when `condition` is true; otherwise preserves the current setting.
+    pub fn override_instance_id_if(self, condition: bool, id: impl Into<String>) -> Self {
+        if condition {
+            self.override_instance_id(id)
+        } else {
+            self
+        }
     }
 
     /// Runs once on the Skathi thread after storage and the main window exist, before any app JS. An
@@ -1027,7 +1051,15 @@ impl Builder {
         if let Some(problem) = self.module_problem() {
             return Err(Error::Module(problem));
         }
+        if self
+            .instance_id
+            .as_deref()
+            .is_some_and(|id| id.trim().is_empty() || id.chars().any(char::is_control))
+        {
+            return Err(Error::InstanceId);
+        }
         let profile_override = data_dir_override();
+        #[cfg(windows)]
         let profile_overridden = profile_override.is_some();
         #[cfg(windows)]
         let profile_overridden = profile_overridden
@@ -1038,9 +1070,7 @@ impl Builder {
                 .is_some_and(|(configured, override_dir)| {
                     sk_desktop::launch::same_profile_dir(configured, override_dir)
                 });
-        let profile_override = profile_override
-            .filter(|_| profile_overridden)
-            .map(PathBuf::into_os_string);
+        let profile_override = profile_override.map(PathBuf::into_os_string);
         let data_dir = resolve_data_dir(self.data_dir.take(), profile_override)?;
         #[cfg(not(feature = "storages"))]
         if self.storage_encrypted.is_some() {
@@ -1060,19 +1090,18 @@ impl Builder {
             // would corrupt quotes and repeated spaces inside a deep link.
             let args = sk_desktop::args::process();
             let launch = crate::boot_mode::launch_config();
-            if let sk_desktop::launch::Outcome::Exit(code) = sk_desktop::launch::start_with_profile(
-                args,
-                launch.as_deref(),
-                crate::boot_mode::app_name(),
-                None,
-                requests_activation(self.activate, self.visible)
-                    && !crate::notifications::background_launch(),
-                if profile_overridden {
-                    data_dir.as_deref()
-                } else {
-                    None
-                },
-            ) {
+            if let sk_desktop::launch::Outcome::Exit(code) =
+                sk_desktop::launch::start_with_instance_id(
+                    args,
+                    launch.as_deref(),
+                    crate::boot_mode::app_name(),
+                    None,
+                    requests_activation(self.activate, self.visible)
+                        && !crate::notifications::background_launch(),
+                    data_dir.as_deref(),
+                    self.instance_id.as_deref(),
+                )
+            {
                 return Err(Error::LaunchExit(code));
             }
             sk_desktop::launch::register_declared();
@@ -1698,6 +1727,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_instance_ids_fail_before_startup() {
+        for id in [
+            "",
+            "  ",
+            "\u{2003}",
+            "notes\0profile",
+            "notes\nprofile",
+            "notes\u{7f}",
+        ] {
+            assert!(matches!(
+                Builder::new().override_instance_id(id).prepare(),
+                Err(Error::InstanceId)
+            ));
+        }
+    }
+
+    #[test]
+    fn an_instance_id_override_is_independent_of_storage_and_desktop_identity() {
+        let directory = std::env::temp_dir().join("notes-profile");
+        let builder = Builder::new()
+            .data_dir(&directory)
+            .desktop_id("gl.example.Notes")
+            .override_instance_id("old")
+            .override_instance_id("Notes: profile-α");
+        assert_eq!(builder.instance_id.as_deref(), Some("Notes: profile-α"));
+        assert_eq!(builder.data_dir.as_ref(), Some(&directory));
+        assert_eq!(builder.desktop_id.as_deref(), Some("gl.example.Notes"));
+        assert!(!builder.desktop_launch);
+        assert!(Builder::new().instance_id.is_none());
+    }
+
+    #[test]
     fn an_unknown_edition_or_a_builtin_std_name_is_refused() {
         assert!(Builder::new().edition("mobile").module_problem().is_none());
         assert!(Builder::new().edition("tv").module_problem().is_some());
@@ -1771,6 +1832,11 @@ mod tests {
         ));
         let configured = base.join("configured");
         let overridden = base.join("override");
+        assert_eq!(
+            resolve_data_dir(Some(configured.clone()), None).unwrap(),
+            resolve_data_dir(None, Some(configured.clone().into_os_string())).unwrap(),
+            "Builder and environment directories reach launch with the same effective profile"
+        );
         assert_eq!(
             resolve_data_dir(
                 Some(configured.clone()),
