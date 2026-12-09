@@ -201,7 +201,7 @@ That suits palettes, inspectors, find bars and menus. It is the only owner relat
 
 ## Focus
 
-Call [`focus()`](/window-api/sk-window-focus/) on the component ref to raise a visible, focusable pop-out without hiding and showing it.
+Call [`focus()`](/window-api/sk-window-focus/) on the component ref to raise a visible, focusable pop-out without hiding and showing it. `focus({ keyboard: false })` only brings it to the front of its level: the app is not activated, and the keyboard stays with whatever window has it. Use it to bring a settings or tool window back over another window while the user keeps typing elsewhere.
 
 Focus is per window. An `<input>` in a pop-out holds the focus in that window while the main window keeps its own focused element.
 

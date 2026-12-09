@@ -102,6 +102,11 @@ export interface SkWindowState extends SkWindowMetrics {
   windowId: number;
 }
 
+export interface SkWindowFocusOptions {
+  /** Default true. `false`: only to the front of its level; the app is not activated and the keyboard stays where it is. */
+  keyboard?: boolean | undefined;
+}
+
 /** The host side of one mounted `<SkWindow>`, shared by the Vue and Svelte components. */
 export interface SkWindowPopout {
   /** The props as the host reads them. Reads every prop, so a reactive caller tracks them all. */
@@ -114,7 +119,7 @@ export interface SkWindowPopout {
   close(): void;
   /** Where an element of the MAIN window is, in this window's CSS px relative to its root; null if either is unpainted. */
   mapFromMain(target: SkWindowTarget | null | undefined): SkWindowRect | null;
-  focus(): void;
+  focus(options?: SkWindowFocusOptions): void;
   getBounds(): SkWindowRect | null;
 }
 
@@ -316,8 +321,8 @@ export function createSkWindowPopout(
       __sk_window_close(node.__skId);
       if (windowId) on.close();
     },
-    focus() {
-      if (!closed && node && windowId) __sk_window_focus(node.__skId);
+    focus(options) {
+      if (!closed && node && windowId) __sk_window_focus(node.__skId, options?.keyboard !== false);
     },
     getBounds() {
       if (closed || !node || !windowId) return null;

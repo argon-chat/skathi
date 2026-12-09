@@ -107,6 +107,16 @@ mod imp {
         window_of(view).is_some_and(visible)
     }
 
+    /// To the front of its level, without activating the app or changing the key window.
+    pub fn order_front(view: usize) {
+        if let Some(w) = window_of(view).filter(|w| visible(w)) {
+            // SAFETY: a live window of this app, on the main thread.
+            unsafe {
+                let _: () = msg_send![w, orderFrontRegardless];
+            }
+        }
+    }
+
     pub fn is_key(view: usize) -> bool {
         window_of(view).is_some_and(|w| unsafe { msg_send![w, isKeyWindow] })
     }

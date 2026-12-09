@@ -18,6 +18,7 @@ import {
   ensureDocumentRoot,
   trackWindowReads,
   type SkWindowEvents,
+  type SkWindowFocusOptions,
   type SkWindowOptions,
   type SkWindowRect,
 } from "@skathi-native/runtime";
@@ -102,6 +103,7 @@ export type {
   ScreenCaptureSource,
   SkLaunchEvent,
   SkWindowBounds,
+  SkWindowFocusOptions,
   SkWindowMetrics,
   SkWindowOptions,
   SkWindowRect,
@@ -241,7 +243,7 @@ export interface SkWindowProps
 
 /** What `bind:this` on a `<SkWindow>` gives. */
 export interface SkWindowExports {
-  focus(): void;
+  focus(options?: SkWindowFocusOptions): void;
   getBounds(): SkWindowRect | null;
   /** Where an element of the MAIN window is, in this window's CSS px relative to its root; null if either is unpainted. */
   mapFromMain(target: Element | null | undefined): SkWindowRect | null;

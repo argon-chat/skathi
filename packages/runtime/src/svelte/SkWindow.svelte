@@ -1,7 +1,12 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { createAttachmentKey, type Attachment } from "svelte/attachments";
-  import { createSkWindowPopout, registerWindowRoot, type SkWindowTarget } from "@skathi-native/runtime";
+  import {
+    createSkWindowPopout,
+    registerWindowRoot,
+    type SkWindowFocusOptions,
+    type SkWindowTarget,
+  } from "@skathi-native/runtime";
   import type { SkWindowProps } from "../svelte";
 
   let {
@@ -122,8 +127,8 @@
     return popout.mapFromMain(target as SkWindowTarget | null | undefined);
   }
 
-  export function focus() {
-    popout.focus();
+  export function focus(options?: SkWindowFocusOptions) {
+    popout.focus(options);
   }
 
   export function getBounds() {

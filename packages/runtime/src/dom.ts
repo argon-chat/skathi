@@ -99,6 +99,7 @@ export type {
 export type {
   SkWindowBounds,
   SkWindowEvents,
+  SkWindowFocusOptions,
   SkWindowMetrics,
   SkWindowOptions,
   SkWindowPopout,

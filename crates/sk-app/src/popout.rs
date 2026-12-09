@@ -1313,7 +1313,14 @@ host_fn!(fn sk_window_bounds(_g, args) {
 
 host_fn!(fn sk_window_focus(_g, args) {
     let node = args.arg(0).as_number().unwrap_or(0.0) as u32;
+    let keyboard = args.arg(1).as_bool().unwrap_or(true);
     with_app(|cx| cx.defer(move |cx| {
+        if !keyboard {
+            if !crate::quiet::never_focus() {
+                raise(node);
+            }
+            return;
+        }
         let handle = POPOUTS.with(|p| p.borrow().iter()
             .find(|w| w.node == node && w.visible && w.focusable).map(|w| w.handle));
         if let Some(handle) = handle {
@@ -1328,6 +1335,26 @@ host_fn!(fn sk_window_focus(_g, args) {
     }));
     UNDEF
 });
+
+/// `focus({ keyboard: false })`: to the front of its level, the keyboard staying where it is.
+/// Linux leaves the window in place.
+fn raise(node: u32) {
+    let Some((hwnd, view)) = POPOUTS.with(|p| {
+        p.borrow()
+            .iter()
+            .find(|w| w.node == node && w.visible)
+            .map(|w| (w.hwnd, w.view))
+    }) else {
+        return;
+    };
+    #[cfg(windows)]
+    if hwnd != 0 {
+        popout_win::raise(hwnd);
+    }
+    #[cfg(target_os = "macos")]
+    crate::popout_mac::order_front(view);
+    let _ = (hwnd, view);
+}
 
 fn enclosing_popout(node: u32) -> Option<u32> {
     sk_tree::with_tree(|t| {

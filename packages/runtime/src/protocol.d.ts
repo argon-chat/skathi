@@ -333,7 +333,8 @@ declare function __sk_window_control_click(nodeId: SkNodeId): boolean;
 
 /** Where `nodeId`, as the PRIMARY window painted it, falls in the pop-out `popoutNodeId`: `[x, y, width, height]` JSON in the pop-out's CSS px; `undefined` when either was not painted. */
 declare function __sk_window_map_rect(popoutNodeId: SkNodeId, nodeId: SkNodeId): SkJson | undefined;
-declare function __sk_window_focus(popoutNodeId: SkNodeId): void;
+/** `keyboard` false: to the front of its level without activating it. */
+declare function __sk_window_focus(popoutNodeId: SkNodeId, keyboard: boolean): void;
 declare function __sk_window_bounds(popoutNodeId: SkNodeId): SkJson | undefined;
 
 declare function __sk_window_close(nodeId: SkNodeId): void;
