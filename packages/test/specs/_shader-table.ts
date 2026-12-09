@@ -8,12 +8,13 @@ import { join } from "node:path";
 import { compileAppEffects, writeEffectFiles } from "../../cli/effects/compile";
 import { resolveCompiler } from "../../cli/effects/redslangc";
 import { type Case, decode, effectHeight, misses, tableEffect } from "../../cli/test/shader-table";
-import { launch, readPng, SCREENSHOTS, type SkApp } from "../src/index";
+import { launch, readPng, SCREENSHOTS, SkCommandError, type SkApp } from "../src/index";
 
 const W = 300;
 const TILES = 8;
 const TILE_HEIGHT = 60;
-const T = 90_000;
+const HOSTS = 3;
+const T = 120_000;
 
 export interface Table {
   label: string;
@@ -53,46 +54,58 @@ export async function shaderTable({ label, imports, declarations = "", cases }: 
     });
   }
 
-  // Each attempt (bun test --retry) launches its own host, so a retry never inherits a broken one, and
-  // decodes only a frame that two screenshots in a row agree on.
+  async function stableTiles(app: SkApp): Promise<number[][][]> {
+    const scale = Number(await app.eval("devicePixelRatio"));
+    let last: unknown = null;
+    const deadline = Date.now() + 25_000;
+    while (Date.now() < deadline) {
+      try {
+        const first = await results(app, scale);
+        const second = await results(app, scale);
+        const unstable = first.flatMap((t, i) => (Bun.deepEquals(t, second[i]) ? [] : [i]));
+        if (unstable.length) throw new Error(`tiles ${unstable.join(", ")} differ between two screenshots in a row`);
+        return first;
+      } catch (e) {
+        // A failed render does not heal: a virtual Metal device ignores every later submission from
+        // a process whose command buffer faulted.
+        if (e instanceof SkCommandError) throw e;
+        last = e;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+    throw last;
+  }
+
+  // Decodes only a frame that two screenshots in a row agree on, from a fresh host after a failed render.
   test.skipIf(!compiler || !SCREENSHOTS)(
     `${imports[imports.length - 1]} matches the float64 reference on the GPU, case by case`,
     async () => {
-      const app = await launch({
-        app: "packages/test/fixtures/shader-table/src/main.ts",
-        window: [W, TILES * TILE_HEIGHT],
-        label,
-        env: { SK_EFFECTS_DIR: effectsDir, SK_WINDOW_FOCUS: "never" },
-      });
-      try {
-        const scale = Number(await app.eval("devicePixelRatio"));
-        let tiles: number[][][] | null = null;
-        let last: unknown = null;
-        const deadline = Date.now() + 30_000;
-        while (!tiles && Date.now() < deadline) {
-          try {
-            const first = await results(app, scale);
-            const second = await results(app, scale);
-            const unstable = first.flatMap((t, i) => (Bun.deepEquals(t, second[i]) ? [] : [i]));
-            if (unstable.length)
-              throw new Error(`tiles ${unstable.join(", ")} differ between two screenshots in a row`);
-            tiles = first;
-          } catch (e) {
-            last = e;
-            await new Promise((r) => setTimeout(r, 200));
-          }
+      let tiles: number[][][] | null = null;
+      let fault: unknown = null;
+      for (let host = 0; host < HOSTS && !tiles; host++) {
+        const app = await launch({
+          app: "packages/test/fixtures/shader-table/src/main.ts",
+          window: [W, TILES * TILE_HEIGHT],
+          label,
+          env: { SK_EFFECTS_DIR: effectsDir, SK_WINDOW_FOCUS: "never" },
+        });
+        try {
+          tiles = await stableTiles(app);
+        } catch (e) {
+          if (!(e instanceof SkCommandError)) throw e;
+          fault = e;
+        } finally {
+          await app.close();
         }
-        if (!tiles) throw last;
-        const failures = chunks.flatMap((chunk, i) =>
-          chunk.flatMap((c, j) => {
-            const bad = misses(c, tiles![i]![j]!);
-            return bad.length ? [`${c.name}: ${bad.join(", ")}`] : [];
-          }),
-        );
-        expect(failures).toEqual([]);
-      } finally {
-        await app.close();
       }
+      if (!tiles) throw fault;
+      const failures = chunks.flatMap((chunk, i) =>
+        chunk.flatMap((c, j) => {
+          const bad = misses(c, tiles![i]![j]!);
+          return bad.length ? [`${c.name}: ${bad.join(", ")}`] : [];
+        }),
+      );
+      expect(failures).toEqual([]);
     },
     T,
   );

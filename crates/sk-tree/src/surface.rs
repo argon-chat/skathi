@@ -1924,6 +1924,13 @@ fn forget_gpu() {
 mod tests {
     use super::*;
 
+    /// Held by tests that show a surface or hide the page: `page_hidden` hides every surface in
+    /// the process.
+    pub(super) fn page_lock() -> MutexGuard<'static, ()> {
+        static PAGE: Mutex<()> = Mutex::new(());
+        lock(&PAGE)
+    }
+
     #[test]
     fn one_name_is_one_surface() {
         let a = surface("tests:one-name");
@@ -1974,6 +1981,7 @@ mod tests {
 
     #[test]
     fn watchers_hear_changes_once_and_stop_when_dropped() {
+        let _page = page_lock();
         let s = surface("tests:watch");
         let heard = Arc::new(Mutex::new(Vec::new()));
         let sink = heard.clone();
@@ -1999,6 +2007,7 @@ mod tests {
 
     #[test]
     fn hiding_the_page_makes_a_surface_invisible_at_once() {
+        let _page = page_lock();
         let s = surface("tests:page-hidden");
         let heard = Arc::new(Mutex::new(Vec::new()));
         let sink = heard.clone();
