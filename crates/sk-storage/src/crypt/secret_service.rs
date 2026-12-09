@@ -135,15 +135,27 @@ fn fresh() -> Result<[u8; KEY_LEN], String> {
 
 #[cfg(feature = "keyring")]
 fn absent(e: &DbusError) -> bool {
-    let what = format!("{e:?}");
-    [
-        "ServiceUnknown",
-        "NameHasNoOwner",
-        "Address(",
-        "InputOutput(",
-    ]
-    .iter()
-    .any(|s| what.contains(s))
+    use oo7::zbus::{fdo, Error};
+
+    let e = match e {
+        DbusError::ZBus(e) | DbusError::Service(oo7::dbus::ServiceError::ZBus(e)) => e,
+        _ => return false,
+    };
+    match e {
+        Error::Connection(e, _) | Error::InputOutput(e) => {
+            matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused)
+        }
+        Error::FDO(e) => matches!(
+            **e,
+            fdo::Error::ServiceUnknown(_) | fdo::Error::NameHasNoOwner(_)
+        ),
+        Error::MethodError(name, ..) => matches!(
+            name.as_str(),
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+        ),
+        _ => false,
+    }
 }
 
 #[cfg(feature = "keyring")]
@@ -307,6 +319,119 @@ fn from_file(path: &PathBuf) -> Result<([u8; KEY_LEN], Origin), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "keyring")]
+    #[test]
+    fn only_a_missing_bus_or_service_allows_a_key_file() {
+        use oo7::zbus::{fdo, Error};
+
+        for kind in [
+            ErrorKind::NotFound,
+            ErrorKind::ConnectionRefused,
+            ErrorKind::PermissionDenied,
+            ErrorKind::TimedOut,
+        ] {
+            let expected = matches!(kind, ErrorKind::NotFound | ErrorKind::ConnectionRefused);
+            for error in [
+                Error::InputOutput(std::io::Error::from(kind).into()),
+                Error::Connection(
+                    std::io::Error::from(kind).into(),
+                    "unix:path=/missing/bus".parse().unwrap(),
+                ),
+            ] {
+                assert_eq!(absent(&DbusError::ZBus(error)), expected);
+            }
+        }
+        for error in [
+            fdo::Error::ServiceUnknown("no service".into()),
+            fdo::Error::NameHasNoOwner("no owner".into()),
+        ] {
+            assert!(absent(&error.into()));
+        }
+        let reply = oo7::zbus::Message::method_call("/", "OpenSession")
+            .unwrap()
+            .build(&())
+            .unwrap();
+        let error = Error::MethodError(
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                .try_into()
+                .unwrap(),
+            None,
+            reply,
+        );
+        assert!(absent(&DbusError::Service(oo7::dbus::ServiceError::ZBus(
+            error
+        ))));
+        for error in [
+            DbusError::Dismissed,
+            DbusError::Service(oo7::dbus::ServiceError::IsLocked("ServiceUnknown".into())),
+            fdo::Error::AccessDenied("ServiceUnknown".into()).into(),
+            Error::Address("invalid address".into()).into(),
+            Error::Handshake("no response".into()).into(),
+        ] {
+            assert!(!absent(&error), "{error:?}");
+        }
+    }
+
+    #[cfg(feature = "keyring")]
+    #[test]
+    fn a_missing_session_bus_uses_a_persistent_key_file() {
+        const CHILD: &str = "SK_STORAGE_MISSING_BUS_TEST_DIR";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let provider = SecretService::new();
+            provider.ready().unwrap();
+            assert_eq!(provider.name(), KEY_FILE);
+            let sealed = PathBuf::from(dir).join("sealed");
+            if sealed.exists() {
+                assert_eq!(
+                    provider.unprotect(&fs::read(sealed).unwrap()).unwrap(),
+                    b"persistent secret"
+                );
+            } else {
+                fs::write(sealed, provider.protect(b"persistent secret").unwrap()).unwrap();
+            }
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "sk-storage-no-bus-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(dir.join("runtime")).unwrap();
+        let mut results = Vec::new();
+        for _ in 0..2 {
+            results.push(
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "crypt::secret_service::tests::a_missing_session_bus_uses_a_persistent_key_file",
+                        "--nocapture",
+                    ])
+                    .env(CHILD, &dir)
+                    .env("XDG_RUNTIME_DIR", dir.join("runtime"))
+                    .env("XDG_DATA_HOME", dir.join("data"))
+                    .env_remove("DBUS_SESSION_BUS_ADDRESS")
+                    .env_remove("DISPLAY")
+                    .output()
+                    .unwrap(),
+            );
+        }
+        let persisted = dir.join("sealed").is_file();
+        fs::remove_dir_all(&dir).unwrap();
+        for result in results {
+            assert!(
+                result.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        assert!(persisted);
+    }
 
     #[test]
     fn a_key_file_is_created_once_private_and_read_back() {
