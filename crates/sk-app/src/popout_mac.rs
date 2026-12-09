@@ -112,7 +112,7 @@ mod imp {
         if let Some(w) = window_of(view).filter(|w| visible(w)) {
             // SAFETY: a live window of this app, on the main thread.
             unsafe {
-                let _: () = msg_send![w, orderFront: std::ptr::null_mut::<AnyObject>()];
+                let _: () = msg_send![w, orderFrontRegardless];
             }
         }
     }

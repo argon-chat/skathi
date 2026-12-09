@@ -1337,7 +1337,7 @@ host_fn!(fn sk_window_focus(_g, args) {
 });
 
 /// `focus({ keyboard: false })`: to the front of its level, the keyboard staying where it is.
-/// Wayland lets only the compositor restack a window, so Linux leaves it in place.
+/// Linux leaves the window in place.
 fn raise(node: u32) {
     let Some((hwnd, view)) = POPOUTS.with(|p| {
         p.borrow()

@@ -4132,7 +4132,7 @@ const popouts = section("Pop-out windows", [
     ],
     notes: [
       "The compositor may decline activation. The pop-out keeps its current visibility.",
-      "Wayland lets only the compositor restack windows, so `keyboard: false` leaves the pop-out where it is on Linux.",
+      "On Linux, `keyboard: false` leaves the pop-out where it is.",
     ],
   },
   {
