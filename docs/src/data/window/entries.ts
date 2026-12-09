@@ -4116,11 +4116,24 @@ const popouts = section("Pop-out windows", [
     slug: "sk-window-focus",
     name: "<SkWindow> focus()",
     kind: "exposed",
-    summary: "Asks the OS to activate an already visible, focusable pop-out.",
+    summary: "Asks the OS to activate an already visible, focusable pop-out, or only to bring it to the front.",
     platforms: os(OK, OK, PART),
     since: "0.11.0",
-    syntax: "focus(): void",
-    notes: ["The compositor may decline activation. The pop-out keeps its current visibility."],
+    syntax: "focus(options?: { keyboard?: boolean }): void",
+    params: [
+      {
+        name: "keyboard",
+        type: "boolean",
+        description:
+          "`false` brings the pop-out to the front of its level without activating the app; the keyboard stays with the window or app that has it. Works on a `focusable={false}` pop-out too.",
+        default: "`true`",
+        optional: true,
+      },
+    ],
+    notes: [
+      "The compositor may decline activation. The pop-out keeps its current visibility.",
+      "Wayland lets only the compositor restack windows, so `keyboard: false` leaves the pop-out where it is on Linux.",
+    ],
   },
   {
     slug: "sk-window-event-move",

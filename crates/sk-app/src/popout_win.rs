@@ -18,7 +18,7 @@ mod imp {
         GetClientRect, GetForegroundWindow, GetPropW, GetWindowDisplayAffinity, GetWindowLongPtrW,
         GetWindowRect, IsWindowVisible, RemovePropW, SendMessageW, SetForegroundWindow,
         SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-        ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE, LWA_ALPHA, MA_NOACTIVATE,
+        ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE, HWND_TOP, LWA_ALPHA, MA_NOACTIVATE,
         SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
         SW_HIDE, SW_SHOW, SW_SHOWNA, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR, WDA_NONE,
         WM_MOUSEACTIVATE, WM_NCDESTROY, WM_PAINT, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED,
@@ -148,6 +148,21 @@ mod imp {
             } else {
                 let _ = ShowWindow(h(raw), SW_SHOWNA);
             }
+        }
+    }
+
+    /// To the top of its z-order band without activating it.
+    pub fn raise(raw: isize) {
+        unsafe {
+            let _ = SetWindowPos(
+                h(raw),
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
         }
     }
 
@@ -365,6 +380,7 @@ mod imp {
         None
     }
     pub fn show(_raw: isize, _activate: bool) {}
+    pub fn raise(_raw: isize) {}
     pub fn hide(_raw: isize, _return_to: Option<isize>) {}
     pub fn is_visible(_raw: isize) -> bool {
         false
