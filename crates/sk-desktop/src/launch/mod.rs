@@ -779,10 +779,58 @@ fn normalized_instance_dir(path: &Path) -> Vec<u8> {
             .as_encoded_bytes()
             .to_vec()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{ns_string, NSLocale, NSString, NSStringCompareOptions};
+
+        let locale = NSLocale::localeWithLocaleIdentifier(ns_string!("en_US_POSIX"));
+        let mut parent = PathBuf::new();
+        let mut normalized = PathBuf::new();
+        // A mount point's name follows its parent volume, not the mounted volume.
+        for component in path.components() {
+            let name = component.as_os_str();
+            if let Some(name) = name.to_str().filter(|_| {
+                matches!(component, std::path::Component::Normal(_))
+                    && profile_volume_case_sensitive(&parent) == Some(false)
+            }) {
+                normalized.push(
+                    NSString::from_str(name)
+                        .stringByFoldingWithOptions_locale(
+                            NSStringCompareOptions::CaseInsensitiveSearch,
+                            Some(&locale),
+                        )
+                        .precomposedStringWithCanonicalMapping()
+                        .to_string(),
+                );
+            } else {
+                normalized.push(name);
+            }
+            parent.push(name);
+        }
+        normalized.as_os_str().as_encoded_bytes().to_vec()
+    }
+    #[cfg(target_os = "linux")]
     {
         path.as_os_str().as_encoded_bytes().to_vec()
     }
+}
+
+#[cfg(target_os = "macos")]
+fn profile_volume_case_sensitive(path: &Path) -> Option<bool> {
+    use objc2_foundation::{NSNumber, NSString, NSURLVolumeSupportsCaseSensitiveNamesKey, NSURL};
+
+    path.ancestors().find_map(|ancestor| {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(ancestor.to_str()?));
+        let mut value = None;
+        // SAFETY: this resource key returns an NSNumber; the output owns the returned object.
+        unsafe {
+            url.getResourceValue_forKey_error(&mut value, NSURLVolumeSupportsCaseSensitiveNamesKey)
+        }
+        .ok()?;
+        value?
+            .downcast_ref::<NSNumber>()
+            .map(|value| value.boolValue())
+    })
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
@@ -801,7 +849,12 @@ fn canonical_profile_dir(path: &Path) -> PathBuf {
                     std::path::Component::ParentDir => {
                         canonical.pop();
                     }
-                    _ => canonical.push(component.as_os_str()),
+                    _ => {
+                        canonical.push(component.as_os_str());
+                        if let Ok(resolved) = canonical.canonicalize() {
+                            canonical = resolved;
+                        }
+                    }
                 }
             }
             return canonical;
@@ -1220,24 +1273,37 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn unix_profile_aliases_preserve_case_and_survive_creation() {
+    fn unix_profile_aliases_follow_volume_case_and_survive_creation() {
         let root = std::env::temp_dir().join(format!("sk-unix-profiles-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         let directory = root.join("directory");
         std::fs::create_dir(&directory).unwrap();
         let alias = root.join("alias");
         std::os::unix::fs::symlink(&directory, &alias).unwrap();
+        let probe = directory.join("CaseProbe");
+        std::fs::create_dir(&probe).unwrap();
+        let case_sensitive = !directory.join("caseprobe").exists();
+        std::fs::remove_dir(&probe).unwrap();
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            profile_volume_case_sensitive(&directory),
+            Some(case_sensitive)
+        );
         let profile = directory.join("Profile-α");
+        let case_alias = directory.join("profile-Α");
         let key = instance_storage("Notes", Some(&profile));
-        assert_ne!(
-            key,
-            instance_storage("Notes", Some(&directory.join("profile-α")))
+        let alias_key = instance_storage("Notes", Some(&case_alias));
+        assert_eq!(
+            key == alias_key,
+            !case_sensitive,
+            "missing profiles follow the volume's case behavior"
         );
         assert_eq!(
             key,
             instance_storage("Notes", Some(&alias.join("Profile-α")))
         );
         std::fs::create_dir(&profile).unwrap();
+        assert_eq!(alias_key, instance_storage("Notes", Some(&case_alias)));
         assert_eq!(
             key,
             instance_storage("Notes", Some(&alias.join("./Profile-α/")))
@@ -1253,6 +1319,31 @@ mod tests {
         std::fs::remove_dir(&profile).unwrap();
         std::fs::remove_file(&alias).unwrap();
         std::fs::remove_dir(&directory).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_symlinks_after_a_missing_parent_keep_their_key_after_creation() {
+        let root = std::env::temp_dir().join(format!("sk-profile-tail-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let real = root.join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let missing = root.join("missing");
+        let through_missing = missing.join("../link/app");
+        let profile = real.join("app");
+        let key = instance_storage("Notes", Some(&profile));
+        assert_eq!(key, instance_storage("Notes", Some(&through_missing)));
+        std::fs::create_dir(&missing).unwrap();
+        assert_eq!(key, instance_storage("Notes", Some(&through_missing)));
+        std::fs::create_dir(&profile).unwrap();
+        assert_eq!(key, instance_storage("Notes", Some(&through_missing)));
+        std::fs::remove_dir(&profile).unwrap();
+        std::fs::remove_dir(&missing).unwrap();
+        std::fs::remove_file(&link).unwrap();
+        std::fs::remove_dir(&real).unwrap();
         std::fs::remove_dir(&root).unwrap();
     }
 
