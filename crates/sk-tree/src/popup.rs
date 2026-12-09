@@ -953,6 +953,9 @@ fn apply(
             Body::Widget(_) => gpui::WindowBackgroundAppearance::Transparent,
             Body::Menu(menu, _) => menu.style.backdrop,
         },
+        // A menu panel that took key would deactivate its owner, which closes the menu.
+        #[cfg(target_os = "macos")]
+        nonactivating_panel: matches!(slot, Slot::Menu(_)),
         ..Default::default()
     };
     let root = content.clone();
