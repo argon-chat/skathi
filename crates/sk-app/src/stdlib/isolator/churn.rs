@@ -96,6 +96,9 @@ fn collect(rt: &JsRuntime) {
         collect_and_pump(rt);
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+fn trim_allocators() {
     unsafe extern "C" {
         fn mi_collect(force: bool);
     }
@@ -103,6 +106,8 @@ fn collect(rt: &JsRuntime) {
     unsafe {
         mi_collect(true);
     }
+    #[cfg(windows)]
+    trim_process_heaps();
 }
 
 #[cfg(windows)]
@@ -129,25 +134,21 @@ fn trim_process_heaps() {
 
 fn snapshot(rt: &JsRuntime, threads: Option<usize>) -> (usize, i64) {
     collect(rt);
-    // Background pools retire independently of the VM threads. Match the process's idle count.
-    #[cfg(windows)]
-    trim_process_heaps();
+    // Background pools retire independently of the VM threads. Release their unused pages at idle.
     let start = Instant::now();
-    let mut matched = None;
+    let mut lowest = usize::MAX;
+    let mut trimmed = false;
     loop {
         let sample = counters();
         if start.elapsed() >= Duration::from_secs(5) {
-            let eligible = threads.map_or_else(
-                || matched.is_none_or(|(count, _)| sample.0 <= count),
-                |count| sample.0 == count,
-            );
-            if eligible {
-                matched = Some(sample);
-            }
-            if start.elapsed() >= Duration::from_secs(90) {
-                if let Some(idle) = matched {
-                    return idle;
+            lowest = lowest.min(sample.0);
+            let idle = threads.unwrap_or(lowest);
+            if start.elapsed() >= Duration::from_secs(90) && sample.0 == idle {
+                if trimmed {
+                    return sample;
                 }
+                trim_allocators();
+                trimmed = true;
             }
         }
         assert!(
@@ -158,9 +159,9 @@ fn snapshot(rt: &JsRuntime, threads: Option<usize>) -> (usize, i64) {
     }
 }
 
-fn run_batch(rt: &JsRuntime, kind: &str) {
+fn run_batch(rt: &JsRuntime, kind: &str, count: usize) {
     let c = rt.ctx();
-    let promise = c.eval(&format!("churn('{kind}',100)")).unwrap();
+    let promise = c.eval(&format!("churn('{kind}',{count})")).unwrap();
     c.protect(promise);
     let deadline = Instant::now() + Duration::from_secs(180);
     loop {
@@ -184,8 +185,9 @@ fn run_batch(rt: &JsRuntime, kind: &str) {
 
 fn run_thousand(rt: &JsRuntime, kind: &str) {
     // Fixed collection intervals give the app's native audio graph the same high-water mark in every block.
-    for _ in 0..10 {
-        run_batch(rt, kind);
+    let batch = if kind == "worklet" { 10 } else { 100 };
+    for _ in 0..(1000 / batch) {
+        run_batch(rt, kind, batch);
     }
 }
 
@@ -209,7 +211,11 @@ fn agent_lifetimes(kind: &str) {
         let blocks =
             std::env::var("SKATHI_CHURN_BLOCKS").map_or(1, |s| s.parse::<usize>().unwrap());
         assert!(blocks > 0);
-        run_thousand(rt, kind);
+        // The app's audio graph reaches its steady private footprint over the first 10,000 processors.
+        let warmup_blocks = if kind == "worklet" { 10 } else { 1 };
+        for _ in 0..warmup_blocks {
+            run_thousand(rt, kind);
+        }
         let slots = redjs::trampoline::slots_used();
         let (baseline_threads, baseline_bytes) = snapshot(rt, None);
         println!("{kind} baseline {baseline_threads} threads and {baseline_bytes} private bytes");
@@ -229,8 +235,7 @@ fn agent_lifetimes(kind: &str) {
                 growth_samples.push(growth);
             } else {
                 collect(rt);
-                #[cfg(windows)]
-                trim_process_heaps();
+                trim_allocators();
                 println!("{kind} after {} cycles: {:?}", block * 1000, counters());
             }
         }
