@@ -216,6 +216,8 @@ pub struct Node {
     /// Bumped on the node and every ancestor by [`Tree::touch`]. Upwards only: a mutation cannot
     /// reach outside its subtree except through the cascade, which touches changed nodes itself.
     pub(crate) sub_rev: u64,
+    /// Tree-wide revision at which this node's computed style last changed.
+    pub(crate) computed_rev: u64,
     /// Restyle generation in which this node's own cascade inputs changed; see
     /// [`Tree::mark_restyle`].
     pub(crate) mark_gen: u32,
@@ -382,6 +384,7 @@ pub struct Tree {
     pub root: u32,
     dirty: bool,
     restyle_gen: u32,
+    computed_rev: u64,
     /// Parentless non-root nodes marked this generation: created but not yet inserted, or a
     /// `<KeepAlive>` cache container.
     detached_marks: Vec<u32>,
@@ -398,8 +401,8 @@ pub struct Tree {
     /// An inline `style` has used a `cq*` unit (sticky): the cascade then tracks query containers
     /// whatever the sheet says.
     inline_container_units: bool,
-    /// Inline units still depend on the viewport after a later sheet compile resets sk-css's tracker.
-    inline_viewport_units: bool,
+    viewport_inline: std::collections::BTreeSet<u32>,
+    viewport_styles: std::collections::BTreeSet<u32>,
     /// A set because `sync_runtime_sheets` runs on every dirtying flush and a slab scan is too
     /// costly.
     style_nodes: std::collections::BTreeSet<u32>,
@@ -672,6 +675,7 @@ impl Tree {
             style_present: false,
             style_raw: None,
             sub_rev: 0,
+            computed_rev: 0,
             mark_gen: 0,
             desc_gen: 0,
             sel_flags: Cell::new(0),
@@ -955,6 +959,8 @@ impl Tree {
             return;
         };
         self.style_nodes.remove(&id);
+        self.viewport_inline.remove(&id);
+        self.viewport_styles.remove(&id);
         self.custom_marks.remove(&id);
         if let Some(deps) = node
             .computed
@@ -1435,12 +1441,18 @@ impl Tree {
         }
     }
 
-    /// The viewport basis moved: re-parse every inline `style` that names a viewport unit and
-    /// re-cascade its subtree.
-    /// sk-css flattens `vw`/`vh` to px at parse time, and an inline body parses only when its text
-    /// changes.
+    /// Reparse inline viewport lengths and cascade nodes whose last style used the viewport.
     pub(crate) fn invalidate_viewport_inline(&mut self) -> usize {
-        self.invalidate_inline_where(has_viewport_unit)
+        for &id in &self.viewport_inline {
+            if let Some(n) = self.nodes[id as usize].as_mut() {
+                n.inline_dirty = true;
+            }
+            self.inline_dirty_nodes.push(id);
+            self.self_marks.push(id);
+        }
+        self.self_marks.extend(&self.viewport_styles);
+        self.dirty |= !self.viewport_styles.is_empty() || !self.viewport_inline.is_empty();
+        self.viewport_inline.len()
     }
 
     pub(crate) fn invalidate_rem_inline(&mut self) -> usize {
@@ -1810,6 +1822,10 @@ impl Tree {
                 continue;
             };
             if *old == states {
+                if !states.animations.is_empty() {
+                    // The commit pass can rebind keyframes even when the declarations match.
+                    stored.push((id, states));
+                }
                 continue;
             }
             let hands_down_the_same = old.vars == states.vars
@@ -1862,18 +1878,23 @@ impl Tree {
                     .join("; ")
             };
             let mut diags = Vec::new();
-            let parsed = if body.is_empty() {
-                None
+            let (parsed, viewport) = if body.is_empty() {
+                (None, false)
             } else {
-                if !self.inline_viewport_units {
-                    self.inline_viewport_units = has_viewport_unit(&body);
-                }
-                let (style, reads_layout) = sk_css::container::noting_units(|| {
-                    sk_css::parse_inline_style(&body, &mut diags)
+                let ((style, viewport), reads_layout) = sk_css::container::noting_units(|| {
+                    sk_css::noting_viewport_units(|| sk_css::parse_inline_style(&body, &mut diags))
                 });
                 self.inline_container_units |= reads_layout || body.contains("cq");
-                (!style.is_empty()).then(|| std::rc::Rc::new(style))
+                (
+                    (!style.is_empty()).then(|| std::rc::Rc::new(style)),
+                    viewport || has_viewport_unit(&body),
+                )
             };
+            if viewport {
+                self.viewport_inline.insert(id);
+            } else {
+                self.viewport_inline.remove(&id);
+            }
             for d in diags {
                 warn_css(&format!("[css inline] {d}"));
             }
@@ -2143,6 +2164,8 @@ impl Tree {
         // pop-out exists.
         let multiwindow = crate::windows::any_secondary();
         let mut display_flips: Vec<(u32, bool)> = Vec::new();
+        self.computed_rev += 1;
+        let computed_rev = self.computed_rev;
         ANIMATOR.with(|a| {
             let mut animator = a.borrow_mut();
             let mut revealed = std::collections::HashSet::new();
@@ -2157,6 +2180,11 @@ impl Tree {
                 }
             }
             for (id, states) in computed {
+                if states.viewport_units {
+                    self.viewport_styles.insert(id);
+                } else {
+                    self.viewport_styles.remove(&id);
+                }
                 let attached = self.animation_attached(id);
                 let old_watchers = self
                     .node(id)
@@ -2229,6 +2257,7 @@ impl Tree {
                         );
                     }
                     if newly_attached || n.computed.as_ref() != Some(&states) {
+                        n.computed_rev = computed_rev;
                         let before = if newly_attached
                             || (track_layout && crate::containers::born_this_frame(id))
                         {
@@ -2419,9 +2448,22 @@ thread_local! {
     static ENV: Cell<sk_css::Env> = Cell::new(sk_css::Env::default());
 }
 
-pub(crate) fn resize_preserves_styles(before: &sk_css::Env, after: &sk_css::Env) -> bool {
-    with_engine(|engine| engine.is_some_and(|e| e.resize_preserves_styles(before, after)))
-        && read_tree(|t| !t.inline_container_units && !t.inline_viewport_units)
+pub(crate) fn rebase_for_resize(before: &sk_css::Env, after: &sk_css::Env) -> bool {
+    if read_tree(|t| t.inline_container_units) {
+        return false;
+    }
+    let rebased = ENGINE.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .is_some_and(|engine| engine.rebase_for_resize(before, after))
+    });
+    if rebased {
+        with_tree(|t| {
+            t.invalidate_viewport_inline();
+            crate::containers::restyle_viewport_readers(t);
+        });
+    }
+    rebased
 }
 
 /// Publishes the primary window environment and returns whether it changed.
@@ -3108,8 +3150,10 @@ fn has_unit(value: &str, units: &[&str]) -> bool {
             while i < b.len() && b[i].is_ascii_alphabetic() {
                 i += 1;
             }
-            let unit = value[start..i].to_ascii_lowercase();
-            if units.contains(&unit.as_str()) {
+            if units
+                .iter()
+                .any(|unit| value[start..i].eq_ignore_ascii_case(unit))
+            {
                 return true;
             }
         } else if b[i].is_ascii_alphabetic()
@@ -3989,6 +4033,66 @@ mod tests {
     }
 
     #[test]
+    fn resize_tracks_shared_viewport_styles_and_drops_replaced_dependencies() {
+        let env_at = |width| sk_css::Env {
+            viewport_width: width,
+            viewport_height: 600.,
+            ..Default::default()
+        };
+        crate::set_env(env_at(800.));
+        set_stylesheet(".box { --w: 25vw; width: var(--w) } @media (max-width: 700px) { .box { width: 10px } }".into());
+        let (a, b, inline) = with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let [a, b, inline] = std::array::from_fn(|_| {
+                let id = t.create_element(div);
+                t.insert(id, root, 0);
+                id
+            });
+            t.set_class(a, "box");
+            t.set_class(b, "box");
+            let width = t.intern("width");
+            t.set_style(inline, width, "5vw".into());
+            (a, b, inline)
+        });
+        crate::flush_changes();
+        crate::set_env(env_at(1000.));
+        read_tree(|t| {
+            assert!(!t.dirty_all);
+            assert!(t.viewport_styles.contains(&a) && t.viewport_styles.contains(&b));
+        });
+        crate::flush_changes();
+        let width = |id| {
+            read_tree(|t| {
+                t.node(id)
+                    .unwrap()
+                    .computed
+                    .as_ref()
+                    .unwrap()
+                    .base
+                    .size
+                    .width
+            })
+        };
+        assert_eq!(width(a), Some(gpui::px(250.).into()));
+        assert_eq!(width(b), width(a));
+        assert_eq!(width(inline), Some(gpui::px(50.).into()));
+        with_tree(|t| {
+            t.remove(a);
+            t.set_class(b, "");
+            let key = t.intern("width");
+            t.set_style(inline, key, "12px".into());
+        });
+        crate::flush_changes();
+        crate::set_env(env_at(900.));
+        read_tree(|t| assert!(!t.dirty));
+        with_tree(|t| t.set_class(b, "box"));
+        crate::set_env(env_at(600.));
+        crate::flush_changes();
+        assert_eq!(width(b), Some(gpui::px(10.).into()));
+    }
+
+    #[test]
     fn sheet_viewport_units_follow_the_viewport() {
         let width = |id: u32| {
             read_tree(|t| match t.node(id)?.computed.as_ref()?.base.size.width? {
@@ -4383,6 +4487,57 @@ mod tests {
             (motion_opacity_at(node, at).unwrap() - 0.4).abs() < 1e-5,
             "registering a font must not erase the running animation"
         );
+    }
+
+    #[test]
+    fn a_secondary_animation_rebinds_equal_declarations_on_viewport_resize() {
+        let before = sk_css::Env {
+            viewport_width: 800.0,
+            ..Default::default()
+        };
+        let after = sk_css::Env {
+            viewport_width: 1000.0,
+            ..before
+        };
+        set_env(before);
+        let (node, _) = motion_probe(
+            "@keyframes grow { from { width: var(--w) } to { width: var(--w) } } \
+             .motion { animation: grow 10s linear both }",
+        );
+        crate::windows::set_painted_root(9010, node);
+        crate::windows::set_env(
+            9010,
+            sk_css::Env {
+                viewport_width: 600.0,
+                ..before
+            },
+        );
+        with_tree(|t| {
+            let var = t.intern("--w");
+            t.set_style(node, var, "50vw".into());
+        });
+        restyle_all();
+        let width = || {
+            let base = read_tree(|t| {
+                t.node(node)
+                    .unwrap()
+                    .computed
+                    .as_ref()
+                    .unwrap()
+                    .base
+                    .clone()
+            });
+            animation_overlay(node, &base, std::time::Instant::now())
+                .unwrap()
+                .size
+                .width
+        };
+        assert_eq!(width(), Some(gpui::px(400.).into()));
+        assert!(rebase_for_resize(&before, &after));
+        set_env(after);
+        restyle_all();
+        assert_eq!(width(), Some(gpui::px(500.).into()));
+        crate::windows::forget(9010);
     }
 
     #[test]

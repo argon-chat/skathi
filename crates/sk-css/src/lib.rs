@@ -86,15 +86,15 @@ pub fn image_rendering(vars: &Vars) -> &'static str {
     }
 }
 pub use mapper::{
-    accepts_declaration, font_aspect, parse_inline, parse_inline_full, parse_inline_style,
-    parse_inline_with_transitions, rem_basis, set_font_aspect_source, set_font_metric_source,
-    set_font_source, set_rem_basis, set_viewport_basis, set_web_font_families, take_font_misses,
-    uses_viewport_units, viewport_basis, BackgroundLayer, BackgroundSize, BackgroundUrl,
-    CurrentColorTargets, Decls, Extras, FontRelativeMetrics, InlineMotion, InlinePriority,
-    InlineStyle, ListMarker, MaskClips, MaskCompositing, MaskImages, MaskPatch, MaskStack,
-    ObjectFit, OverscrollBehavior, PaintLayer, RadiusInherit, ScrollbarWidth, SvgPaint, TextFill,
-    TextTransform, TileLength, TouchAction, UserSelect, VerticalAlign, WhiteSpaceMode,
-    WindowControl, WindowDrag, INITIAL_REM_BASIS, INITIAL_VIEWPORT_BASIS,
+    accepts_declaration, font_aspect, noting_viewport_units, parse_inline, parse_inline_full,
+    parse_inline_style, parse_inline_with_transitions, rem_basis, set_font_aspect_source,
+    set_font_metric_source, set_font_source, set_rem_basis, set_viewport_basis,
+    set_web_font_families, take_font_misses, uses_viewport_units, viewport_basis, BackgroundLayer,
+    BackgroundSize, BackgroundUrl, CurrentColorTargets, Decls, Extras, FontRelativeMetrics,
+    InlineMotion, InlinePriority, InlineStyle, ListMarker, MaskClips, MaskCompositing, MaskImages,
+    MaskPatch, MaskStack, ObjectFit, OverscrollBehavior, PaintLayer, RadiusInherit, ScrollbarWidth,
+    SvgPaint, TextFill, TextTransform, TileLength, TouchAction, UserSelect, VerticalAlign,
+    WhiteSpaceMode, WindowControl, WindowDrag, INITIAL_REM_BASIS, INITIAL_VIEWPORT_BASIS,
 };
 pub use mapper::{
     box_shadow_css, parse_color, parse_color_in, rotate_css, set_composed_font_families,
@@ -299,6 +299,8 @@ pub struct ComputedStates {
     pub group_active: Option<(u64, Rc<StyleRefinement>)>,
     /// `:focus`, `:focus-visible` and `:focus-within` on an ancestor compound, folded at render.
     pub group_focus: Option<Rc<GroupFocus>>,
+    /// An interaction refinement contains more than paint-only background, color or opacity.
+    pub state_may_change_geometry: bool,
     pub transitions: Rc<Vec<TransitionSpec>>,
     pub starting_style: Option<Rc<ComputedStates>>,
     pub sibling_values: SiblingValues,
@@ -313,6 +315,8 @@ pub struct ComputedStates {
     pub variable_input_rules: Option<Rc<Vec<u32>>>,
     /// A sizing comparison read the containing block's percentage basis.
     pub percentage_sizing: bool,
+    /// A matched declaration was compiled against the viewport or read it during the cascade.
+    pub viewport_units: bool,
     pub placeholder: Option<Rc<StyleRefinement>>,
     /// Only `background-color` reaches the widget: gpui's selection is a quad behind the glyphs.
     pub selection: Option<Rc<StyleRefinement>>,
@@ -712,6 +716,7 @@ struct RuleEntry {
     container: Option<u32>,
     /// A declaration reads a container query unit, so the result depends on the container's size.
     cq: bool,
+    viewport: bool,
     diagnostics: Option<Rc<Vec<String>>>,
     /// Author-written declarations; captured only under `set_capture_rule_text` since a Tailwind
     /// sheet is tens of thousands of strings.
@@ -1397,6 +1402,26 @@ impl Engine {
     /// Container queries are left to the host: it restyles what a moved container answered, and
     /// the styles [`container::noting_viewport_fallback`] saw read the viewport.
     pub fn resize_preserves_styles(&self, before: &Env, after: &Env) -> bool {
+        self.resize_preserves_conditions(before, after)
+            && !uses_viewport_units()
+            && !self.viewport_unkept
+            && self.viewport_blocks.is_empty()
+    }
+
+    /// Updates a rebasable sheet for a resize. The host must invalidate inline styles and viewport readers.
+    pub fn rebase_for_resize(&mut self, before: &Env, after: &Env) -> bool {
+        if !self.resize_preserves_conditions(before, after) || self.viewport_unkept {
+            return false;
+        }
+        if set_viewport_basis(after.viewport_width, after.viewport_height)
+            && !self.viewport_blocks.is_empty()
+        {
+            self.rebase_viewport();
+        }
+        true
+    }
+
+    fn resize_preserves_conditions(&self, before: &Env, after: &Env) -> bool {
         let resized = Env {
             viewport_width: after.viewport_width,
             viewport_height: after.viewport_height,
@@ -1405,9 +1430,6 @@ impl Engine {
         };
         resized == *after
             && !vars::titlebar_values_changed(before, after)
-            && !uses_viewport_units()
-            && !self.viewport_unkept
-            && self.viewport_blocks.is_empty()
             && self.functions.is_empty()
             && self
                 .conditions
@@ -2052,6 +2074,7 @@ impl Engine {
                         condition,
                         container: self.collecting_container,
                         cq,
+                        viewport,
                         diagnostics: (!rule_diagnostics.is_empty())
                             .then(|| Rc::new(std::mem::take(&mut rule_diagnostics))),
                         decls: decls.clone(),
@@ -2332,6 +2355,7 @@ impl Engine {
         starting: bool,
     ) -> ComputedStates {
         let guessed = OWN_COLOR_GUESS.with(std::cell::Cell::take);
+        let _viewport = mapper::ViewportUnitScope::enter();
         let percent_basis = container::PercentBasis::enter(node.key().try_into().ok());
         let _functions = functions::Scope::enter(&self.functions, Some(parent_vars));
         let probe = perf_on();
@@ -3267,6 +3291,34 @@ impl Engine {
         mapper::drop_static_insets(&mut before.0, &before.1);
         mapper::drop_static_insets(&mut after.0, &after.1);
 
+        let state_may_change_geometry = [
+            any_hover.then_some(&hover),
+            any_active.then_some(&active),
+            any_focus.then_some(&focus),
+            any_focus_visible.then_some(&focus_visible),
+            any_focus_within.then_some(&focus_within),
+            group.hover.as_ref().map(|(_, r)| r),
+            group.active.as_ref().map(|(_, r)| r),
+            group.focus.as_ref().map(|(_, r)| r),
+            group.focus_visible.as_ref().map(|(_, r)| r),
+            group.focus_within.as_ref().map(|(_, r)| r),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|r| {
+            *r != StyleRefinement {
+                background: r.background.clone(),
+                background_layers: r.background_layers.clone(),
+                border_color: r.border_color,
+                vn_border_colors: r.vn_border_colors.clone(),
+                opacity: r.opacity,
+                text: gpui::TextStyleRefinement {
+                    color: r.text.color,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        });
         let mut states = ComputedStates {
             base: Rc::new(base),
             generated_dependencies: (!generated_dependencies.is_empty())
@@ -3284,6 +3336,7 @@ impl Engine {
                 (!rules.is_empty()).then(|| Rc::new(rules))
             },
             percentage_sizing: percent_basis.read(),
+            viewport_units: matched.iter().any(|rule| rule.viewport),
             hover: any_hover.then(|| Rc::new(hover)),
             active: any_active.then(|| Rc::new(active)),
             focus: any_focus.then(|| Rc::new(focus)),
@@ -3292,6 +3345,7 @@ impl Engine {
             group_hover: group.hover.map(|(key, r)| (key, Rc::new(r))),
             group_active: group.active.map(|(key, r)| (key, Rc::new(r))),
             group_focus: GroupFocus::of(group.focus, group.focus_visible, group.focus_within),
+            state_may_change_geometry,
             transitions: transitions.unwrap_or_default(),
             starting_style: None,
             sibling_values: SiblingValues::default(),
@@ -3423,6 +3477,15 @@ impl Engine {
                 parent_font,
             )));
         }
+        states.viewport_units |= uses_viewport_units()
+            || states
+                .animations
+                .iter()
+                .any(|a| self.keyframes(&a.name, env).is_some_and(|k| k.dynamic))
+            || states
+                .starting_style
+                .as_ref()
+                .is_some_and(|s| s.viewport_units);
         // A `cq*` unit can arrive through `var()`, past the `r.cq` refusal of the key: a style that
         // read the viewport for want of a container must cascade per element, so each is noted.
         if let Some(key) = share_key.filter(|_| {
@@ -7874,6 +7937,34 @@ mod tests {
         rung.as_ref()
             .and_then(|r| r.vn_outline)
             .map(|o| f32::from(o.width))
+    }
+
+    #[test]
+    fn state_geometry_includes_group_dimensions_and_preserves_paint_only_hover() {
+        let doc = Doc {
+            nodes: vec![
+                ("", "", 0, vec![]),
+                ("div", "group", 0, vec![]),
+                ("div", "row", 1, vec![]),
+            ],
+        };
+        let states = |rule: &str| {
+            Engine::compile(rule).compute_node(
+                DocRef { doc: &doc, i: 2 },
+                None,
+                &Rc::default(),
+                None,
+                &Env::default(),
+                &mut Vec::new(),
+            )
+        };
+        for state in ["hover", "active", "focus", "focus-visible", "focus-within"] {
+            let sheet = format!(
+                ".row {{ height: 24px; flex-shrink: 0 }} .group:{state} .row {{ height: 14% }}"
+            );
+            assert!(states(&sheet).state_may_change_geometry, "{state}");
+        }
+        assert!(!states(".row:hover { background: #ffffff14 }").state_may_change_geometry);
     }
 
     #[test]

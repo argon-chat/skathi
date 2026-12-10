@@ -48,6 +48,7 @@ pub struct WindowState {
     /// The previous frame's [`Self::bounds`]: the element tree for frame N is built before N's
     /// prepaint, so a builder can only read last frame's (`<lottie>`, `<video>` size relatively).
     pub prev_bounds: IdMap<Rect>,
+    pub(crate) cull_viewport: Option<gpui::Size<gpui::Pixels>>,
     pub transformed: IdMap<Rect>,
     pub prev_transformed: IdMap<Rect>,
     /// Each box's border-box size before snapping, which a cache boundary standing in for it

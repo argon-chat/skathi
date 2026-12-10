@@ -1,0 +1,74 @@
+---
+title: Skathi 0.13
+description: What happens to styles, text and flex layout when you drag the edge of a Skathi window.
+date: 2026-12-10
+draft: true
+tags: [release, css, performance]
+---
+
+import BarChart from "../src/components/blog/BarChart.astro";
+
+## Resizing a window with 1,000 rows
+
+Give a button `width: 12vw` and it changes size as you drag the window edge. Previously that one rule made Skathi revisit the styles of all 1,005 elements in our list benchmark. Skathi now tracks which elements read a viewport unit. In this scene only the button needs a new style. The p95 time spent in the CSS cascade fell from 2.4–2.5 ms to about 0.1 ms.
+
+Two other changes also help lists with no viewport units. Preparing a row for layout no longer requires walking its siblings again. Text that still fits on one line can reuse its measurement as the window grows or shrinks.
+
+<BarChart
+  title="Time between animation frames during resize"
+  unit="ms"
+  better="lower"
+  groups={[
+    {
+      label: "No viewport units",
+      bars: [
+        { label: "Before", value: 36.6 },
+        { label: "After", value: 24.3 },
+      ],
+    },
+    {
+      label: "One button at 12vw",
+      bars: [
+        { label: "Before", value: 39.8 },
+        { label: "After", value: 23.8 },
+      ],
+    },
+  ]}
+  caption="Windows x64 release builds on a Ryzen 9 9950X at scale 1. Each bar is the mean of two run-level p95s, with 40 warm-up steps and 120 measured steps per run."
+/>
+
+The heavier flex scene has four text cells per row and 5,007 elements. With a viewport-relative heading, p95 frame duration in the native trace fell from 86.7 to 73.6 ms. The slowest frame in each capture was about 97 ms. That still exceeds the 16.7 ms available at 60 Hz.
+
+### Painting the text cells
+
+The glyph painter used to resolve the full text style for every glyph, even to find out that a cell had no background clipped to its text. It now looks up that brush and the clip once per line. A vertically clipped, single-run line with no wrapping or decorations can skip the foreground glyph walk. Shadows still get their own pass because an offscreen glyph can cast a visible shadow.
+
+We isolated this change in four runs per build on the same flex scene. During width-only resize, p95 paint time fell from 10.9 to 8.6 ms and p95 frame duration from 65.5 to 63.0 ms. Height-only resize fell from 35.9 to 33.0 ms per frame at p95. Each figure is the median of the four run-level p95s.
+
+Resizing both dimensions still produced long frames. Painting fell from 11.5 to 9.8 ms at p95, but frame duration at p95 went from 71.0 to 73.1 ms. The slowest frame across the four runs on the new build took 120.6 ms. We’re tracking the remaining [layout and resize work](https://github.com/argon-chat/skathi/issues/364).
+
+### When offscreen rows return
+
+Two adjacent frames helped explain one of those spikes. The first built 1,159 elements. The next built all 5,007 as offscreen rows returned to layout. That 85.1 ms frame spent 21.5 ms reshaping 2,886 text lines. The following frame built the same 5,007 elements and shaped no new lines.
+
+Each window now keeps recently evicted, width-independent glyph layouts in two generations with an estimated 2 MiB of shaping data per generation. A returning row can reuse its glyphs at a different width and wrap them for the space it actually receives. Changing the available fonts clears the cache. Retained text also reuses its measured lines, baseline and minimum content size while its text, style, font metrics and scale still match.
+
+On the 1,000-row list, every both-axis run went from 2,907 shaping calls after warm-up to zero. Median run-level p95 for the Taffy phase fell from 22.0 to 11.9 ms. The full frame fell from 85.4 to 75.1 ms for both axes and from 87.8 to 70.8 ms for width alone. Height alone went from 43.0 to 46.2 ms. Changing only the heading’s opacity stayed near 6.3 ms.
+
+The longest both-axis frame still took 118.9 ms, up from 102.3 ms in this comparison. It shaped no text. A separate stress run with 3,000 rows also exceeded the shaping cache’s budget. Both-axis p95 fell from 244.7 to 178.0 ms, with 3,157 shaping calls across the measured frames. Those stress figures are from one run per build.
+
+We also timed synchronous Win32 resize calls from another process during the sizing loop. On 1,000 rows, the mean of two run-level p95s went from 174.0 to 141.3 ms per call. In a separate main-thread recording of the animation-frame sweep, a 93.1 ms frame spent 25.3 ms requesting layout, 15.8 ms painting, 12.8 ms building the native tree and 12.5 ms in Taffy. The D3D12 Present call accounted for 0.4 ms in that frame.
+
+### Resizing one axis at a time
+
+A height change leaves the width of a stretched row in a single flex column alone. If the row also keeps its own height, Skathi can carry its offscreen geometry forward. This works for fixed-height rows and simple rows whose text determines their height. All 1,000 rows stay mounted. Taffy also tracks which dimensions of the parent a flex container reads, including the inline size used to resolve percentage padding.
+
+On the 5,007-element scene, height-only p95 frame time fell from 41.4 to 17.6 ms. Layout requests fell from 8.9 to 2.0 ms and Taffy layout from 2.4 to 0.4 ms. The longest height-only frame on the new build took 22.5 ms. Resizing the width still took 66.2 ms at p95 (previously 68.1 ms), and changing both dimensions took 68.4 ms (previously 69.7 ms). The opacity-only control stayed at 6.3 ms. Figures are medians of six run-level p95s on the previous host and four on the final host.
+
+At 3,000 rows, one run per build put height-only p95 at 115.5 ms before and 29.7 ms after. Width-only p95 fell from 204.2 to 193.6 ms. Both axes together regressed from 175.3 to 201.9 ms. The final host spent 50.0 ms at p95 requesting layout and 38.2 ms in Taffy on that last sweep.
+
+Width changes exposed a stale rectangle. After narrowing the window, an offscreen cell styled with `width: 20%` still reported 143 px. Full layout gave 119 px. Skathi now runs the width-changing frame through layout before reusing offscreen geometry. A regression test compares rectangles and scroll height with full layout as the window changes size and returns to its starting dimensions.
+
+We also tried collecting pending native sizes on a Win32 timer when a frame exceeded the display budget. On the same layout implementation, p95 synchronous `SetWindowPos` latency was 170.7 ms with ordinary delivery and 145.4 ms with the timer. But the p95 interval between draws increased from 75.9 to 79.1 ms. The previous PR build had measured 127.2 ms per call and 75.5 ms between draws. These are medians of two run-level p95s per build. We dropped the timer experiment because fewer draws did not produce smoother frames.
+
+The [benchmark results](https://github.com/argon-chat/skathi/tree/master/benches/comparison/results/2026-12-10) include the per-run percentiles and timing for each rendering phase.

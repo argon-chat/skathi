@@ -660,13 +660,12 @@ fn first_baseline(
     font_size: Pixels,
     line_height: Pixels,
     rules: TextWrap,
-    window: &Window,
+    text_system: &crate::WindowTextSystem,
 ) -> Option<Pixels> {
     let first = runs.first()?;
     if runs.iter().any(|run| run.has_own_layout(font_size)) {
         return None;
     }
-    let text_system = window.text_system();
     let line_box = rules.line_box;
     // A fallback font can move the first baseline: read it from the first line laid out whole.
     // A first line that wraps before the fallback font's text is placed as if it held it.
@@ -714,6 +713,7 @@ pub(crate) struct TextMeasure {
     scale_factor: f32,
     font_generation: usize,
     element_state: TextLayout,
+    min_content: Cell<Option<Size<Pixels>>>,
 }
 
 impl TextMeasure {
@@ -731,6 +731,7 @@ impl TextMeasure {
         {
             return false;
         }
+        self.min_content.set(previous.min_content.get());
         // Whoever holds the previous frame's layout, such as an element reading it in an
         // event handler, keeps it; otherwise it is moved rather than copied.
         let measured = if Rc::strong_count(&previous.element_state.0) == 1 {
@@ -809,17 +810,47 @@ impl TextMeasure {
             && text_style.text_overflow.is_none()
             && known_dimensions.width.is_none()
             && available_space.width == crate::AvailableSpace::MinContent
-            && let Some(size) =
+        {
+            if let Some(size) = self.min_content.get() {
+                return size;
+            }
+            if let Some(size) =
                 min_content_size(text, font_size, runs, line_height, self.rules, window)
-        {
-            return size;
+            {
+                self.min_content.set(Some(size));
+                return size;
+            }
         }
-        if let Some(text_layout) = element_state.0.borrow().as_ref()
-            && let Some(size) = text_layout.size
-            && wrap_width == text_layout.wrap_width
-            && truncate_width == text_layout.truncate_width
+        if let Some(layout) = element_state.0.borrow_mut().as_mut()
+            && let Some(size) = layout.size
         {
-            return size;
+            if wrap_width == layout.wrap_width && truncate_width == layout.truncate_width {
+                return size;
+            }
+            if text_style.text_overflow.is_none()
+                && text_style.line_clamp.is_none()
+                && let [line] = layout.lines.as_mut_slice()
+                && line.layout.wrap_boundaries.is_empty()
+                && line.layout.overflow_width == Pixels::ZERO
+            {
+                let shaped = &line.layout.unwrapped_layout;
+                // Glyph positions can extend beyond the advance width with negative spacing.
+                if layout.wrap_width.is_none_or(|old| old >= shaped.width)
+                    && wrap_width.is_none_or(|width| {
+                        width >= shaped.width
+                            && shaped
+                                .runs
+                                .iter()
+                                .all(|run| run.glyphs.iter().all(|glyph| glyph.position.x <= width))
+                    })
+                {
+                    if final_layout {
+                        Arc::make_mut(&mut line.layout).wrap_width = wrap_width;
+                        layout.wrap_width = wrap_width;
+                    }
+                    return size;
+                }
+            }
         }
 
         let (text, runs) = if let Some(truncate_width) = truncate_width {
@@ -937,17 +968,19 @@ impl TextLayout {
         _: &mut App,
     ) -> LayoutId {
         let measure = self.measurement(text, runs, window);
-        let baseline = first_baseline(
-            &measure.text,
-            &measure.runs,
-            measure.font_size,
-            measure.line_height,
-            measure.rules,
-            window,
-        );
+        let text_system = window.text_system().clone();
         window.request_keyed_measure_with_baseline(
             &crate::Style::default(),
-            baseline,
+            |key: &TextMeasure| {
+                first_baseline(
+                    &key.text,
+                    &key.runs,
+                    key.font_size,
+                    key.line_height,
+                    key.rules,
+                    &text_system,
+                )
+            },
             measure,
             TextMeasure::reuse_measurement,
             TextMeasure::measure,
@@ -994,6 +1027,7 @@ impl TextLayout {
             scale_factor: window.scale_factor(),
             font_generation: window.text_system().font_generation(),
             element_state: self.clone(),
+            min_content: Cell::new(None),
         }
     }
 
@@ -1559,6 +1593,13 @@ mod tests {
             let layout = TextLayout::default();
             let mut measure = layout.measurement(text.clone(), None, window);
             let narrow_size = measure.measure(Size::default(), narrow, true, window, cx);
+            let min_space = Size {
+                width: crate::AvailableSpace::MinContent,
+                ..narrow
+            };
+            let min_size = measure.measure(Size::default(), min_space, false, window, cx);
+            assert_eq!(measure.min_content.get(), Some(min_size));
+            assert_eq!(painted_height(&layout), Some(narrow_size.height));
             // An unconstrained probe measures the unwrapped text, rather than answering
             // with the size of whatever was measured before it.
             let unconstrained_size =
@@ -1580,6 +1621,7 @@ mod tests {
             let next_layout = TextLayout::default();
             let mut next = next_layout.measurement(text.clone(), None, window);
             assert!(next.reuse_measurement(&mut measure));
+            assert_eq!(next.min_content.get(), Some(min_size));
             assert_eq!(painted_height(&next_layout), Some(wide_size.height));
             for space in [narrow, wide, unconstrained] {
                 assert_eq!(
@@ -1588,8 +1630,31 @@ mod tests {
                 );
             }
 
+            let previous_line = next_layout.line_layout_for_index(0).unwrap();
+            let resized = Size {
+                width: crate::AvailableSpace::Definite(crate::px(1000.)),
+                ..wide
+            };
+            assert_eq!(
+                next.measure(Size::default(), resized, true, window, cx),
+                wide_size
+            );
+            let line = next_layout.line_layout_for_index(0).unwrap();
+            assert_eq!(previous_line.wrap_width, Some(crate::px(2000.)));
+            assert_eq!(line.wrap_width, Some(crate::px(1000.)));
+            assert!(Arc::ptr_eq(
+                &previous_line.unwrapped_layout,
+                &line.unwrapped_layout
+            ));
+            assert_eq!(
+                next.measure(Size::default(), narrow, true, window, cx),
+                narrow_size
+            );
+            assert_eq!(painted_height(&next_layout), Some(narrow_size.height));
+
             let mut changed = TextLayout::default().measurement("Other text".into(), None, window);
             assert!(!changed.reuse_measurement(&mut next));
+            assert!(changed.min_content.get().is_none());
         });
     }
 

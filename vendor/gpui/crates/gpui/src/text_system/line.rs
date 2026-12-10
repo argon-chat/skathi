@@ -546,6 +546,14 @@ fn paint_line(
 ) -> Result<()> {
     // vue-native fork: each `text-shadow` is a pass of its own beneath the text, last first, in a
     // layer of its own so its sprites order below the glyphs they shadow.
+    let clip = window.content_mask_in_element_space().bounds;
+    let text_paint = window
+        .text_style_stack
+        .iter()
+        .rev()
+        .find_map(|style| style.vn_text_paint.as_ref())
+        .filter(|paint| !paint.fill.backgrounds.is_empty())
+        .cloned();
     let lines = layout.visual_lines(wrap_boundaries, line_height, leading);
     let line_underline_y =
         |line: LineBox| line.baseline + layout.descent * UNDERLINE_DESCENT_OFFSET_FACTOR;
@@ -585,6 +593,19 @@ fn paint_line(
         let mut prev_font_size = layout.font_size;
         for (run_ix, run) in layout.runs.iter().enumerate() {
             max_glyph_size = text_system.bounding_box(run.font_id, run.font_size).size;
+            // Unwrapped glyph bounds share one vertical interval. Shadows and decorations
+            // can reach beyond it or invoke a caller's underline handler.
+            if wrap_boundaries.is_empty()
+                && layout.runs.len() == 1
+                && shadow_ix.is_none()
+                && (origin.y >= clip.bottom() || origin.y + max_glyph_size.height <= clip.top())
+                && decoration_runs
+                    .as_slice()
+                    .iter()
+                    .all(|run| run.underline.is_none() && run.strikethrough.is_none())
+            {
+                return Ok(());
+            }
 
             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
                 glyph_origin.x = anchor_x + (glyph.position.x - anchor_position);
@@ -617,13 +638,8 @@ fn paint_line(
                                 )?;
                             }
                         } else {
-                            let text_paint = window
-                                .text_style()
-                                .vn_text_paint
-                                .clone()
-                                .filter(|paint| !paint.fill.backgrounds.is_empty());
-                            if let Some(text_paint) = text_paint {
-                                window.vn_with_text_mask(text_paint, |window| {
+                            if let Some(text_paint) = &text_paint {
+                                window.vn_with_text_mask(text_paint.clone(), |window| {
                                     window.paint_glyph(
                                         glyph_origin + baseline_offset,
                                         font_id,
@@ -819,15 +835,9 @@ fn paint_line(
                     size: max_glyph_size,
                 };
 
-                // `max_glyph_bounds` is in the element's own space and the
-                // mask is in the window's; under a CSS `transform` those are
-                // different frames, and comparing them culls the glyphs of a
-                // transformed element against a region it does not live in.
-                let content_mask = window.content_mask_in_element_space();
                 if shadow_ix.is_some() {
                     if let Some(shadow) = shadow
-                        && shadow_glyph_bounds(max_glyph_bounds, shadow)
-                            .intersects(&content_mask.bounds)
+                        && shadow_glyph_bounds(max_glyph_bounds, shadow).intersects(&clip)
                     {
                         paint_shadow_glyph(
                             window,
@@ -842,17 +852,10 @@ fn paint_line(
                     }
                     continue;
                 }
-                let text_paint = window
-                    .text_style()
-                    .vn_text_paint
-                    .clone()
-                    .filter(|paint| !paint.fill.backgrounds.is_empty());
-                if (color.a > 0. || text_paint.is_some())
-                    && max_glyph_bounds.intersects(&content_mask.bounds)
-                {
+                if (color.a > 0. || text_paint.is_some()) && max_glyph_bounds.intersects(&clip) {
                     let vertical_offset = point(px(0.0), glyph.position.y);
-                    if let Some(text_paint) = text_paint {
-                        window.vn_with_text_mask(text_paint, |window| {
+                    if let Some(text_paint) = &text_paint {
+                        window.vn_with_text_mask(text_paint.clone(), |window| {
                             let origin = glyph_origin + baseline_offset + vertical_offset;
                             if glyph.is_emoji {
                                 window.paint_emoji(origin, run.font_id, glyph.id, run.font_size)
@@ -1673,6 +1676,28 @@ mod tests {
                         soft_shadow.order <= hard_shadow.order && hard_shadow.order <= text.order
                     );
                 }
+                window.next_frame.scene.clear();
+                let mut line = line;
+                line.decoration_runs[0].text_shadow[1].offset.y = px(-20.);
+                let clip = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(45.)));
+                window.with_content_mask(Some(crate::ContentMask::rect(clip)), |window| {
+                    line.paint(
+                        point(px(20.), clip.bottom()),
+                        px(20.),
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    )
+                    .unwrap();
+                });
+                let sprites = &window.next_frame.scene.monochrome_sprites;
+                assert_eq!(sprites.len(), 2, "only the blur reaches across the clip");
+                assert!(
+                    sprites
+                        .iter()
+                        .all(|sprite| sprite.raw_coverage == true.into())
+                );
             }))
         });
         context

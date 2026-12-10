@@ -2718,6 +2718,7 @@ fn build_node<V: 'static>(
                     let inert = extras.pointer_events_none == Some(true);
                     let (input, focus_target) = if is_editor {
                         let children = laid_out_children(t, node);
+                        let _row = BuildingChildren::enter(t, node, &children);
                         let atoms = crate::editor::atom_children(t, &children, window)
                             .into_iter()
                             .map(|(c, atom, atom_align)| {
@@ -2865,6 +2866,7 @@ fn build_node<V: 'static>(
                             }
                         } else {
                             let children = laid_out_children(t, node);
+                            let _row = BuildingChildren::enter(t, node, &children);
                             let sole_text = children.len() == 1
                                 && t.node(children[0])
                                     .is_some_and(|child| child.kind == Kind::Text);
@@ -3188,33 +3190,52 @@ pub(crate) fn placed_by_baseline(t: &Tree, node: &crate::tree::Node) -> bool {
             || inline_row_applies(t, parent, pcs.base.display))
 }
 
+thread_local! {
+    static BUILDING_CHILDREN: Cell<Option<(*const tree::Node, bool)>> = const { Cell::new(None) };
+}
+
+// Siblings ask the same question about their parent. Scope the answer to this immutable build:
+// pop-outs, whitespace and display changes can all change which children generate boxes.
+struct BuildingChildren(Option<(*const tree::Node, bool)>);
+
+impl BuildingChildren {
+    fn enter(t: &Tree, parent: &tree::Node, children: &[u32]) -> Self {
+        let inline = children.len() >= 2
+            && children.iter().all(|&id| {
+                t.node(id)
+                    .is_some_and(|n| n.kind == Kind::Text || inline_level_element(t, n))
+            });
+        Self(BUILDING_CHILDREN.replace(Some((parent, inline))))
+    }
+}
+
+impl Drop for BuildingChildren {
+    fn drop(&mut self) {
+        BUILDING_CHILDREN.set(self.0);
+    }
+}
+
 fn inline_row_applies(t: &Tree, node: &crate::tree::Node, display: Option<gpui::Display>) -> bool {
     // An author-declared display is authority (`display: flex` on a paragraph means flex).
-    if !matches!(display, None | Some(gpui::Display::Block)) {
+    if node.children.len() < 2 || !matches!(display, None | Some(gpui::Display::Block)) {
         return false;
     }
-    let kids = laid_out_children(t, node);
-    if kids.len() < 2 {
-        return false;
-    }
-    let mut has_text = false;
-    let mut has_element = false;
-    for &child in &kids {
-        let Some(kid) = t.node(child) else {
-            return false;
-        };
-        match kid.kind {
-            Kind::Text => has_text = true,
-            Kind::Element => {
-                if !inline_level_element(t, kid) {
-                    return false;
-                }
-                has_element = true;
-            }
-            Kind::Anchor => {}
+    if let Some((parent, inline)) = BUILDING_CHILDREN.get() {
+        if std::ptr::eq(parent, node) {
+            return inline;
         }
     }
-    has_text || has_element
+    let mut boxes = 0;
+    for &id in &node.children {
+        if generates_a_box(t, id) {
+            let kid = t.node(id).unwrap();
+            if kid.kind == Kind::Element && !inline_level_element(t, kid) {
+                return false;
+            }
+            boxes += 1;
+        }
+    }
+    boxes >= 2
 }
 
 fn inline_level_element(t: &Tree, kid: &crate::tree::Node) -> bool {
@@ -3674,9 +3695,10 @@ pub(crate) fn trim_edges<'a>(
 ) -> &'a str {
     const COLLAPSIBLE: [char; 4] = [' ', '\t', '\n', '\r'];
     // `pre*` preserves the edges too: the trim is the second half of the collapsing rule.
-    if !mode
-        .unwrap_or(sk_css::WhiteSpaceMode::Normal)
-        .collapses_spaces()
+    if (!text.starts_with(COLLAPSIBLE) && !text.ends_with(COLLAPSIBLE))
+        || !mode
+            .unwrap_or(sk_css::WhiteSpaceMode::Normal)
+            .collapses_spaces()
     {
         return text;
     }
@@ -3738,9 +3760,10 @@ pub(crate) fn trim_own_edges<'a>(
     mode: Option<sk_css::WhiteSpaceMode>,
 ) -> &'a str {
     const COLLAPSIBLE: [char; 4] = [' ', '\t', '\n', '\r'];
-    if !mode
-        .unwrap_or(sk_css::WhiteSpaceMode::Normal)
-        .collapses_spaces()
+    if (!text.starts_with(COLLAPSIBLE) && !text.ends_with(COLLAPSIBLE))
+        || !mode
+            .unwrap_or(sk_css::WhiteSpaceMode::Normal)
+            .collapses_spaces()
     {
         return text;
     }
@@ -3750,8 +3773,8 @@ pub(crate) fn trim_own_edges<'a>(
                 .children
                 .iter()
                 .filter(|&&c| generates_a_box(t, c))
-                .count()
-                > 1
+                .nth(1)
+                .is_some()
         })
     {
         return text;

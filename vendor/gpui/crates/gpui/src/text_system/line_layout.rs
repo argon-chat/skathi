@@ -31,8 +31,7 @@ static LINE_SHAPES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 static LINE_SHAPE_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// vue-native fork: `(lookups, shapes, nanoseconds spent shaping)` since the
-/// process started, over every window's line layout cache. A lookup that is
-/// not a shape was answered from this frame's or the previous frame's cache.
+/// process started, over every window's line layout cache.
 pub fn line_layout_counters() -> (u64, u64, u64) {
     (
         LINE_LOOKUPS.load(Ordering::Relaxed),
@@ -1026,7 +1025,7 @@ fn continues_cluster(prev: char, ch: char) -> bool {
 }
 
 /// A line of text that has been wrapped to fit a given width
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct WrappedLineLayout {
     /// The line layout, pre-wrapping.
     pub unwrapped_layout: Arc<LineLayout>,
@@ -1234,13 +1233,15 @@ impl WrappedLineLayout {
     }
 }
 
-/// Moves the layouts in `unused` that are held outside the cache into `cache`, and drops
-/// the rest. The two never share a key, so only the smaller map's entries are moved.
+/// Moves held layouts into `cache`. The two maps never share a key.
 fn keep_held_layouts<V>(
     cache: &mut FxHashMap<Arc<CacheKey>, Arc<V>>,
     unused: &mut FxHashMap<Arc<CacheKey>, Arc<V>>,
+    mut retire: impl FnMut(Arc<CacheKey>, Arc<V>),
 ) {
-    unused.retain(|_, layout| Arc::strong_count(layout) > 1);
+    for (key, layout) in unused.extract_if(|_, layout| Arc::strong_count(layout) == 1) {
+        retire(key, layout);
+    }
     if unused.len() > cache.len() {
         std::mem::swap(cache, unused);
     }
@@ -1269,6 +1270,50 @@ pub(crate) struct WrapScratch {
 struct LineLayoutCacheState {
     previous_frame: FrameCache,
     current_frame: FrameCache,
+    recent: RecentLines,
+}
+
+// A culled subtree can return after both frame caches have moved on. Keep only the
+// width-independent shaping, so sweeping window widths cannot fill the reserve.
+#[derive(Default)]
+struct RecentLines {
+    newer: FxHashMap<Arc<CacheKey>, Arc<LineLayout>>,
+    older: FxHashMap<Arc<CacheKey>, Arc<LineLayout>>,
+    inserted_bytes: usize,
+}
+
+impl RecentLines {
+    const GENERATION_BYTES: usize = 2 * 1024 * 1024;
+
+    fn insert(&mut self, key: Arc<CacheKey>, layout: Arc<LineLayout>) {
+        let bytes = size_of::<CacheKey>()
+            + size_of::<LineLayout>()
+            + key.text.len()
+            + key.runs.capacity() * size_of::<FontRun>()
+            + key.spans.capacity() * size_of::<LayoutSpan>()
+            + layout.runs.capacity() * size_of::<ShapedRun>()
+            + layout
+                .runs
+                .iter()
+                .map(|run| run.glyphs.glyphs.capacity() * size_of::<ShapedGlyph>())
+                .sum::<usize>();
+        if bytes > Self::GENERATION_BYTES {
+            return;
+        }
+        if self.inserted_bytes + bytes > Self::GENERATION_BYTES {
+            std::mem::swap(&mut self.older, &mut self.newer);
+            self.newer.clear();
+            self.inserted_bytes = 0;
+        }
+        self.inserted_bytes += bytes;
+        self.newer.insert(key, layout);
+    }
+
+    fn take(&mut self, key: &dyn AsCacheKeyRef) -> Option<(Arc<CacheKey>, Arc<LineLayout>)> {
+        self.newer
+            .remove_entry(key)
+            .or_else(|| self.older.remove_entry(key))
+    }
 }
 
 #[derive(Default)]
@@ -1321,6 +1366,7 @@ impl LineLayoutCache {
         let LineLayoutCacheState {
             previous_frame,
             current_frame,
+            ..
         } = &mut *state;
 
         for key in &previous_frame.used_lines[range.start.lines_index..range.end.lines_index] {
@@ -1358,6 +1404,7 @@ impl LineLayoutCache {
         let LineLayoutCacheState {
             previous_frame,
             current_frame,
+            recent,
         } = &mut *self.state.borrow_mut();
         std::mem::swap(previous_frame, current_frame);
         // Text that kept its measurement isn't shaped again, so the layouts it holds must
@@ -1365,8 +1412,13 @@ impl LineLayoutCache {
         keep_held_layouts(
             &mut previous_frame.wrapped_lines,
             &mut current_frame.wrapped_lines,
+            |_, _| {},
         );
-        keep_held_layouts(&mut previous_frame.lines, &mut current_frame.lines);
+        keep_held_layouts(
+            &mut previous_frame.lines,
+            &mut current_frame.lines,
+            |key, layout| recent.insert(key, layout),
+        );
         current_frame.used_lines.clear();
         current_frame.used_wrapped_lines.clear();
     }
@@ -1647,8 +1699,13 @@ impl LineLayoutCache {
         let LineLayoutCacheState {
             previous_frame,
             current_frame,
+            recent,
         } = &mut *state;
-        if let Some((key, layout)) = previous_frame.lines.remove_entry(key) {
+        if let Some((key, layout)) = previous_frame
+            .lines
+            .remove_entry(key)
+            .or_else(|| recent.take(key))
+        {
             current_frame.lines.insert(key.clone(), layout.clone());
             current_frame.used_lines.push(key);
             layout
@@ -2996,13 +3053,65 @@ pub(super) mod tests {
         };
 
         let held = shape("held");
-        let dropped = Arc::downgrade(&shape("dropped").unwrapped_layout);
+        let culled = shape("culled");
+        let unwrapped = Arc::downgrade(&culled.unwrapped_layout);
+        let wrapped = Arc::downgrade(&culled);
+        drop(culled);
         for _ in 0..3 {
             text_system.finish_frame();
         }
 
         assert!(Arc::ptr_eq(&shape("held"), &held));
-        assert!(dropped.upgrade().is_none());
+        assert!(wrapped.upgrade().is_none());
+        assert!(Arc::ptr_eq(
+            &unwrapped.upgrade().unwrap(),
+            &shape("culled").unwrapped_layout
+        ));
+
+        for _ in 0..3 {
+            text_system.finish_frame();
+        }
+        text_system
+            .line_layout_cache
+            .font_generation
+            .fetch_add(1, Ordering::Release);
+        let fresh = shape("culled");
+        assert!(unwrapped.upgrade().is_none());
+        assert!(!Arc::ptr_eq(&held, &shape("held")));
+        assert_eq!(fresh.len(), "culled".len());
+    }
+
+    #[test]
+    fn retired_shapes_are_evicted_by_size() {
+        let mut recent = RecentLines::default();
+        let insert = |recent: &mut RecentLines, ch: &str, bytes: usize| {
+            let key = CacheKey {
+                text: SharedString::from(ch.repeat(bytes)),
+                font_size: px(12.),
+                runs: SmallVec::new(),
+                spans: SmallVec::new(),
+                wrap_width: None,
+                max_lines: None,
+                force_width: None,
+                wrap: TextWrap::default(),
+            };
+            let layout = Arc::new(LineLayout::default());
+            let weak = Arc::downgrade(&layout);
+            recent.insert(Arc::new(key), layout);
+            weak
+        };
+        let half = RecentLines::GENERATION_BYTES / 2;
+        let first = insert(&mut recent, "a", half);
+        let second = insert(&mut recent, "b", half);
+        assert!(first.upgrade().is_some());
+        let third = insert(&mut recent, "c", half);
+        assert!(first.upgrade().is_none());
+        assert!(
+            insert(&mut recent, "d", RecentLines::GENERATION_BYTES)
+                .upgrade()
+                .is_none()
+        );
+        assert!(second.upgrade().is_some() && third.upgrade().is_some());
     }
 
     fn glyph_at(x: f32, index: usize) -> ShapedGlyph {

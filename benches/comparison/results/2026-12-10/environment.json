@@ -1,0 +1,73 @@
+{
+  "platform": "Windows x64",
+  "cpu": "AMD Ryzen 9 9950X",
+  "profile": "release",
+  "scaleFactor": 1,
+  "initialWindow": [760, 520],
+  "baseline": "f5760a36644ceb8eb8963dc0877a850f503db372",
+  "after": "Same baseline with the render, CSS and text changes subsequently committed as 38609c76.",
+  "resize": {
+    "command": "bun benches/comparison/resize.ts <host-executable>",
+    "runOrder": ["base1", "after1", "after2", "base2"],
+    "sample": "40 warm-up steps then 120 animation-frame intervals per scenario per run. Chart values are means of the two per-run p95s."
+  },
+  "listperf": {
+    "command": "bun benches/comparison/resize.ts --listperf <host-executable>",
+    "entry": "apps/listperf/src/main.ts",
+    "rows": 1000,
+    "sample": "16 warm-up steps then 80 steps, one per animation frame. Keep traced draw frames and trim two from each end. dur is host frame duration in milliseconds.",
+    "resize": "Set .h1 width to 12vw. Sweep width from 760 to 840 by 4 and height from 520 to 540 by 1, reversing every 20 steps. For single-axis runs leave the other dimension unchanged.",
+    "style": "Toggle .h1.pulse with opacity 0.75 each animation frame, keeping the window size fixed."
+  },
+  "win32-resize": {
+    "scene": "Comparison list with .button { width: 12vw }. The runs use the same hosts as resize.jsonl.",
+    "sample": "Wall time in milliseconds for synchronous SetWindowPos calls between WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE. An external process swept both dimensions at up to 60 calls/s, with 40 warm-up steps then 120 measured steps. Sorted samples measure call latency, including native resize handling."
+  },
+  "listperf-paint": {
+    "command": "bun benches/comparison/resize.ts --listperf <host-executable>",
+    "before": "38609c76709ce15920f7be64ed2e681a03cd19f4",
+    "after": "d4df41db2d423c7734642beae937cf7d6c6284b5",
+    "runOrder": ["before1", "after1", "after2", "before2", "after3", "before3", "before4", "after4"],
+    "sample": "The same benchmark driver and listperf scene for both executables, with the dimensions, warm-up and trace trimming described under listperf. frameMs is native draw-frame duration. intervalMs measures the interval between animation callbacks.",
+    "frames": "listperf-paint-frames.jsonl is a separate diagnostic capture of both-axis resize on the after host. It contains each of the 77 retained draw frames and is excluded from the four-run aggregates."
+  },
+  "listperf-text": {
+    "before": "d4df41db2d423c7734642beae937cf7d6c6284b5",
+    "after": "ce3453716e23b3bc3824bf30b20c7dfe83426995",
+    "command": "bun benches/comparison/resize.ts --listperf <host-executable>",
+    "runOrder": [
+      "before1",
+      "after1",
+      "after2",
+      "before2",
+      "after3",
+      "before3",
+      "before4",
+      "after4",
+      "stress-before",
+      "stress-after"
+    ],
+    "sample": "Use the listperf window sweep, warm-up and trace trimming described above. SK_SCENARIO is 1000 for the four runs per build and 3000 for the final stress pair. Report the median of run-level p95s and the largest observed frame separately.",
+    "text": "shapedLines counts platform shaping calls across the sampled draw frames. slowestFrame reports phases and shaping from the single longest draw in that run. Shaping can occur inside the layout phases.",
+    "recording": "listperf-text-spans.json contains the four longest frames from a separate after-build recording of the both-axis animation-frame sweep. Values are sums of instrumented main-thread self time grouped by span name. The recording is excluded from all A/B comparisons."
+  },
+  "listperf-text-win32": {
+    "command": "bun benches/comparison/resize.ts --win32 <host-executable>",
+    "sample": "Same before and after builds as listperf-text. A separate Python 3 process drives SetWindowPos on the 1,000-row listperf window inside the Win32 sizing loop. Sweep both dimensions at up to 60 calls/s, warm up for 40 steps, then time 120 synchronous calls. samples are milliseconds in acquisition order.",
+    "runOrder": ["before1", "after1", "after2", "before2"]
+  },
+  "listperf-axis-resize": {
+    "before": "ce3453716e23b3bc3824bf30b20c7dfe83426995",
+    "experiment": "17423866a2f1c46de2e721fc0510e7a3dbd67bde",
+    "final": "6139ae49426c971a6bf82cd799e255c3f59b877b",
+    "taffy": "12bb38ee23b1a332837c0d1cedd910673d3a7459",
+    "driver": "bun benches/comparison/resize.ts <mode> <host-executable>, with 1000 listperf rows. All rows remain mounted.",
+    "runOrder": ["after1", "before1", "before2", "after2", "before3", "after3", "after4", "before4"],
+    "labels": "before is the previous draft PR host. after includes the experimental Win32 modal timer. final is the tested layout change with that timer reverted. Programmatic animation-frame sweeps do not enter the Win32 modal sizing loop.",
+    "scenarios": "--listperf uses the four scenarios, 16 warm-up steps and 80 measured steps described under listperf. --fixed-rows sets height to 22px and flex-shrink to 0 and measures the height sweep. Report medians of run-level p95s.",
+    "native": "--win32 performs 40 warm-up and 120 timed synchronous SetWindowPos calls. --win32-burst omits the inter-call sleep. callMs, growMs and shrinkMs cover the 120 timed calls. drawFrames, drawIntervalMs, frameMs and DOM deliveries cover the native trace including warm-up. The driver also verifies final viewport and heading geometry.",
+    "finalOrder": ["listperf", "win32", "win32-burst", "fixed-rows", "win32", "listperf"],
+    "followUpOrder": ["control1", "final3", "control2", "final4", "stress-before", "stress-final"],
+    "followUp": "After verifying the final host, alternate two more runs per host at 1000 rows and repeat once per host with SK_SCENARIO=3000. control is the same executable as before. stress-before and stress-final are excluded from the 1000-row aggregate."
+  }
+}

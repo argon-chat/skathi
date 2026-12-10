@@ -44,6 +44,11 @@ struct NodeContext {
     baseline: Option<Pixels>,
 }
 type KeyedMeasureFn = StackSafe<Box<dyn Measure>>;
+pub(crate) enum MeasureScope {
+    Frame(PathHash),
+    Retained(crate::GlobalElementId),
+}
+
 struct KeyedContext {
     measure: KeyedMeasureFn,
     baseline: Option<Pixels>,
@@ -70,9 +75,10 @@ trait Measure: Any {
 /// `stacker` feature may only be done from a stack-safe function.
 #[cfg_attr(feature = "stacker", stacksafe::stacksafe)]
 fn replace_measure_in_place<K, F>(
-    previous: &mut KeyedMeasureFn,
+    context: &mut KeyedContext,
     mut key: K,
     reuse: fn(&mut K, &mut K) -> bool,
+    baseline: &impl Fn(&K) -> Option<Pixels>,
     measure: F,
 ) -> Result<bool, (K, F)>
 where
@@ -87,12 +93,15 @@ where
         ) -> Size<Pixels>
         + 'static,
 {
-    let previous: &mut Box<dyn Measure> = previous;
+    let previous: &mut Box<dyn Measure> = &mut context.measure;
     let Some(previous) = (&mut **previous as &mut dyn Any).downcast_mut::<KeyedMeasure<K, F>>()
     else {
         return Err((key, measure));
     };
     let reused = reuse(&mut key, &mut previous.key);
+    if !reused {
+        context.baseline = baseline(&key);
+    }
     previous.key = key;
     previous.measure = measure;
     Ok(reused)
@@ -335,6 +344,9 @@ impl TaffyLayoutEngine {
             LayoutStyle::new(style, rem_size, scale_factor).to_taffy(),
             reordered.as_deref().unwrap_or(children),
         );
+        if self.contexts.remove(node_key(id.0)).is_some() {
+            self.taffy.mark_dirty(id.0).expect(EXPECT_MESSAGE);
+        }
         self.note_order(id, style);
         id
     }
@@ -392,11 +404,11 @@ impl TaffyLayoutEngine {
     /// See [`Window::request_keyed_measure`].
     pub(crate) fn request_keyed_measure<K, F>(
         &mut self,
-        scope: PathHash,
+        scope: MeasureScope,
         style: &Style,
         rem_size: Pixels,
         scale_factor: f32,
-        baseline: Option<Pixels>,
+        baseline: impl Fn(&K) -> Option<Pixels>,
         key: K,
         reuse: fn(&mut K, &mut K) -> bool,
         measure: F,
@@ -413,17 +425,29 @@ impl TaffyLayoutEngine {
             ) -> Size<Pixels>
             + 'static,
     {
-        let id = self.acquire_node(scope, style, rem_size, scale_factor, &[]);
+        let id = match scope {
+            MeasureScope::Frame(scope) => {
+                self.acquire_node(scope, style, rem_size, scale_factor, &[])
+            }
+            MeasureScope::Retained(scope) => {
+                retained::request_layout(
+                    self,
+                    Some(scope),
+                    LayoutStyle::new(style, rem_size, scale_factor).to_taffy(),
+                    &[],
+                )
+                .0
+            }
+        };
         let key_id = node_key(id);
         // A measure that measures the same as the node's previous one keeps the sizes
         // Taffy cached from it; any other must invalidate them. Updating a same-type
         // context in place avoids allocating and freeing a Box on steady-state frames.
         let reused = if let Some(previous) = self.contexts.get_mut(key_id) {
-            let same_baseline = previous.baseline == baseline;
-            previous.baseline = baseline;
-            match replace_measure_in_place(&mut previous.measure, key, reuse, measure) {
-                Ok(reused) => reused && same_baseline,
+            match replace_measure_in_place(previous, key, reuse, &baseline, measure) {
+                Ok(reused) => reused,
                 Err((key, measure)) => {
+                    previous.baseline = baseline(&key);
                     previous.measure = box_measure(key, measure);
                     false
                 }
@@ -432,8 +456,8 @@ impl TaffyLayoutEngine {
             self.contexts.insert(
                 key_id,
                 KeyedContext {
+                    baseline: baseline(&key),
                     measure: box_measure(key, measure),
-                    baseline,
                 },
             );
             false
@@ -463,6 +487,7 @@ impl TaffyLayoutEngine {
     ) -> LayoutId {
         let requested = LayoutStyle::new(style, rem_size, scale_factor).to_taffy();
         let id = retained::request_measured_layout(self, Some(scope), requested, baseline, measure);
+        self.contexts.remove(node_key(id.0));
         self.note_order(id, style);
         id
     }
@@ -761,7 +786,7 @@ impl TaffyLayoutEngine {
                             );
 
                             let final_layout = input.run_mode == taffy::RunMode::PerformLayout;
-                            let measured_size = if let Some(context) = node_context {
+                            if retention.enabled && (node_context.is_some() || keyed.is_some()) {
                                 retained::note_measure(
                                     retention,
                                     id,
@@ -769,6 +794,8 @@ impl TaffyLayoutEngine {
                                     available_space,
                                     final_layout,
                                 );
+                            }
+                            let measured_size = if let Some(context) = node_context {
                                 (context.measure)(
                                     known_dimensions,
                                     available_space,
@@ -1997,6 +2024,33 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     type Frame = Box<dyn Fn(&mut Window) -> AnyElement>;
+
+    #[test]
+    fn a_keyed_baseline_is_recomputed_when_its_measure_changes() {
+        let mut engine = TaffyLayoutEngine::new();
+        let calls = Cell::new(0);
+        for (height, expected_calls) in [(12, 1), (12, 1), (18, 2)] {
+            let id = engine.request_keyed_measure(
+                MeasureScope::Frame(PathHash::EMPTY),
+                &Style::default(),
+                px(16.),
+                1.,
+                |key| {
+                    calls.set(calls.get() + 1);
+                    Some(px(*key as f32))
+                },
+                height,
+                |key, previous| key == previous,
+                |_, _, _, _, _, _| Size::default(),
+            );
+            assert_eq!(
+                engine.contexts[node_key(id.0)].baseline,
+                Some(px(height as f32))
+            );
+            assert_eq!(calls.get(), expected_calls);
+            engine.clear();
+        }
+    }
 
     struct FrameView {
         frame: Rc<Cell<usize>>,

@@ -9837,9 +9837,27 @@ impl Window {
         F: Fn(Size<Option<Pixels>>, Size<AvailableSpace>, &mut Window, &mut App) -> Size<Pixels>
             + 'static,
     {
+        if self.layout_engine.as_ref().unwrap().retention_enabled() {
+            self.invalidator.debug_assert_prepaint();
+            let scope = self.element_id_stack.global_id();
+            let rem_size = self.rem_size();
+            let scale_factor = self.scale_factor();
+            return self
+                .layout_engine
+                .as_mut()
+                .unwrap()
+                .request_retained_measure(
+                    scope,
+                    &style,
+                    rem_size,
+                    scale_factor,
+                    baseline,
+                    move |known, available, _, window, cx| measure(known, available, window, cx),
+                );
+        }
         self.request_keyed_measure_with_baseline(
             &style,
-            baseline,
+            |_| baseline,
             (),
             |_, _| false,
             move |_, known_dimensions, available_space, _, window, cx| {
@@ -9868,6 +9886,9 @@ impl Window {
         F: Fn(Size<Option<Pixels>>, Size<AvailableSpace>, &mut Window, &mut App) -> Size<Pixels>
             + 'static,
     {
+        if self.layout_engine.as_ref().unwrap().retention_enabled() {
+            return self.request_measured_layout(style, measure);
+        }
         self.request_keyed_measure(
             &style,
             key,
@@ -9900,16 +9921,17 @@ impl Window {
             ) -> Size<Pixels>
             + 'static,
     {
-        self.request_keyed_measure_with_baseline(style, None, key, reuse, measure)
+        self.request_keyed_measure_with_baseline(style, |_| None, key, reuse, measure)
     }
 
+    /// The key must cover the baseline as well as the size. Both survive a successful reuse.
     pub(crate) fn request_keyed_measure_with_baseline<K, F>(
         &mut self,
         style: &Style,
-        baseline: Option<Pixels>,
+        baseline: impl Fn(&K) -> Option<Pixels>,
         key: K,
         reuse: fn(&mut K, &mut K) -> bool,
-        mut measure: F,
+        measure: F,
     ) -> LayoutId
     where
         K: 'static,
@@ -9927,24 +9949,11 @@ impl Window {
 
         let rem_size = self.rem_size();
         let scale_factor = self.scale_factor();
-        if self.layout_engine.as_ref().unwrap().retention_enabled() {
-            let scope = self.element_id_stack.global_id();
-            return self
-                .layout_engine
-                .as_mut()
-                .unwrap()
-                .request_retained_measure(
-                    scope,
-                    style,
-                    rem_size,
-                    scale_factor,
-                    baseline,
-                    move |known, available, final_layout, window, cx| {
-                        measure(&key, known, available, final_layout, window, cx)
-                    },
-                );
-        }
-        let scope = self.element_id_stack.hash();
+        let scope = if self.layout_engine.as_ref().unwrap().retention_enabled() {
+            crate::taffy::MeasureScope::Retained(self.element_id_stack.global_id())
+        } else {
+            crate::taffy::MeasureScope::Frame(self.element_id_stack.hash())
+        };
         self.layout_engine.as_mut().unwrap().request_keyed_measure(
             scope,
             style,
