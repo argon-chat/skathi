@@ -294,9 +294,11 @@ test("the app services timers during a burst of empty console messages", async (
     await run(`
     const i=await create({name:"console-rate"});
     try {
-      const tick=new Promise(r=>setTimeout(()=>r("tick"),0));
-      const task=i.evaluate("for(let i=0;i<5000;i++)console.log(''); 42");
-      return await Promise.all([tick,task]);
+      const started=new Promise(resolve=>i.onmessage=resolve);
+      const task=i.evaluate("postMessage('starting');const end=performance.now()+500;for(let n=0;n<5000;n++)console.log('');while(performance.now()<end){};42");
+      await started;
+      const first=await Promise.race([task.then(()=>"task"),new Promise(r=>setTimeout(()=>r("tick"),0))]);
+      return [first,await task];
     }finally{await i.terminate()}
   `),
   ).toEqual(["tick", 42]);
@@ -414,17 +416,24 @@ test("terminating a VM during an atomic wait releases its thread slot", async ()
   expect(
     await run(`
     const live=[];
+    const atCapacity=e=>e instanceof IsolateError && e.message.includes("16 active Moderate isolates");
+    async function acquireSlot(deadline){
+      for(;;){
+        try{return await create({})}catch(e){if(!atCapacity(e)||Date.now()>=deadline)throw e}
+        await new Promise(r=>setTimeout(r,10));
+      }
+    }
     try{
-      for(let n=0;n<16;n++)live.push(await create({}));
-      let refused=false;try{live.push(await create({}))}catch{refused=true}
+      const deadline=Date.now()+5000;
+      for(let n=0;n<16;n++)live.push(await acquireSlot(deadline));
+      let refused=false;try{live.push(await create({}))}catch(e){if(!atCapacity(e))throw e;refused=true}
       const i=live[0], entered=new Promise(r=>i.onmessage=r);
       const pending=i.evaluate("const m=new WebAssembly.Memory({initial:1,maximum:1,shared:true});postMessage('starting'); Atomics.wait(new Int32Array(m.buffer),0,0,5000)").then(x=>x,e=>e.code??e.message);
       await entered; await new Promise(r=>setTimeout(r,50));
       const start=Date.now();const exit=await i.terminate();
       const elapsed=Date.now()-start;
-      let replacement;
-      while(Date.now()-start<2000&&!replacement){try{replacement=await create({});live.push(replacement)}catch{await new Promise(r=>setTimeout(r,10))}}
-      return [refused,exit.reason,await pending,elapsed<1000,Boolean(replacement)];
+      live.push(await acquireSlot(start+2000));
+      return [refused,exit.reason,await pending,elapsed<1000,Date.now()-start<2000];
     }finally{await Promise.all(live.map(i=>i.terminate()))}
   `),
   ).toEqual([true, "terminated", "terminated", true, true]);
