@@ -120,6 +120,7 @@
     "specs/reload.spec.ts": 2883,
     "specs/resample.spec.ts": 1387,
     "specs/resize-observer.spec.ts": 1462,
+    "specs/retained-flex.spec.ts": 8000,
     "specs/retained.spec.ts": 7043,
     "specs/rv32-template.spec.ts": 11806,
     "specs/scroll-snap.spec.ts": 19758,

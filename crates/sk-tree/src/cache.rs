@@ -38,6 +38,9 @@ struct Entry {
     /// key: offered only once a real build measured the same box twice, or a pre-stylesheet box
     /// would be pinned forever.
     size: Option<(f32, f32)>,
+    /// Whether the subtree's height came from its content ([`content_sized_height`]), which the
+    /// pinned box must leave indefinite for the children inside it.
+    content_height: bool,
     rect: Option<Rect>,
     /// A subtree that fell back to an ordinary build has no trustworthy recording: force a render at the next offer.
     offered: bool,
@@ -390,15 +393,59 @@ pub(crate) fn normalize_inner_root(id: u32, style: &mut gpui::StyleRefinement) {
     if IN_RENDER.with(Cell::get) != id {
         return;
     }
-    let size = ENTRIES.with(|entries| entries.borrow().get(&id).and_then(|entry| entry.size));
-    if let Some(size) = size {
-        pin_inner_style(style, size);
+    let pinned = ENTRIES.with(|entries| {
+        let entries = entries.borrow();
+        let entry = entries.get(&id)?;
+        Some((entry.size?, entry.content_height))
+    });
+    if let Some((size, content_height)) = pinned {
+        pin_inner_style(style, size, content_height);
     }
 }
 
-fn pin_inner_style(style: &mut gpui::StyleRefinement, size: (f32, f32)) {
+/// Whether a box's used height is its content's, and so indefinite for its children (CSS
+/// Flexbox §9.8): an `auto` height in block flow, or in a flex row that does not stretch it. A
+/// pinned box given that height as its `size` would make it definite, and a column of `flex: 1`
+/// items, a basis of 0% resolved as their content inside a content-sized column, would split it
+/// evenly. Anything else (a stretched or flexed height, a grid area, an aspect ratio, a max
+/// height) keeps the definite pin.
+fn content_sized_height(t: &Tree, node: &Node) -> bool {
+    let Some(cs) = &node.computed else {
+        return false;
+    };
+    // A max may have cut the content short: held only by its min, the box would grow back to it.
+    if !matches!(cs.base.size.height, None | Some(gpui::Length::Auto))
+        || !matches!(cs.base.max_size.height, None | Some(gpui::Length::Auto))
+        || cs.base.aspect_ratio.is_some()
+    {
+        return false;
+    }
+    let Some(parent) = t.node(node.parent).and_then(|p| p.computed.as_ref()) else {
+        return false;
+    };
+    match parent.base.display {
+        None | Some(gpui::Display::Block) => true,
+        Some(gpui::Display::Flex) => {
+            let row = matches!(
+                parent.base.flex_direction,
+                None | Some(gpui::FlexDirection::Row | gpui::FlexDirection::RowReverse)
+            );
+            let align = cs.base.align_self.or(parent.base.align_items);
+            row && !matches!(align, None | Some(gpui::AlignItems::Stretch))
+        }
+        _ => false,
+    }
+}
+
+fn pin_inner_style(style: &mut gpui::StyleRefinement, size: (f32, f32), content_height: bool) {
     style.size.width = Some(gpui::px(size.0).into());
-    style.size.height = Some(gpui::px(size.1).into());
+    // An `auto` axis under `vn_exact_size` is held by its min, not by `size`: the length is kept
+    // and stays indefinite for the children, as it was when it was measured.
+    style.size.height = Some(if content_height {
+        gpui::Length::Auto
+    } else {
+        gpui::px(size.1).into()
+    });
     style.vn_exact_size = Some(gpui::size(gpui::px(size.0), gpui::px(size.1)));
     style.min_size.width = Some(gpui::px(0.0).into());
     style.min_size.height = Some(gpui::px(0.0).into());
@@ -467,6 +514,7 @@ pub(crate) fn boundary<V: 'static>(
         .flatten();
 
     let sub_rev = node.sub_rev;
+    let content_height = content_sized_height(t, node);
     // `size` as on [`Entry::size`]; the rest: nothing inside changed, nothing threaded down changed,
     // nothing outside resized.
     let offer = ENTRIES.with(|m| {
@@ -478,6 +526,7 @@ pub(crate) fn boundary<V: 'static>(
             parent_rect,
             // NOT `Some(size)`: see [`Entry::size`].
             size: None,
+            content_height,
             rect: None,
             ids: Vec::new(),
             controls: Vec::new(),
@@ -531,6 +580,7 @@ pub(crate) fn boundary<V: 'static>(
             e.controls.clear();
             e.chain = Default::default();
         }
+        e.content_height = content_height;
         let entity = e
             .entity
             .get_or_insert_with(|| cx.new(|_| CachedSubtree { id, root, ctx }))
@@ -720,6 +770,7 @@ mod tests {
                     ctx: Default::default(),
                     parent_rect: None,
                     size: Some((200., 40.)),
+                    content_height: false,
                     rect: Some((0., 0., 200., 40.)),
                     offered: true,
                     ids: vec![id, id + 1],
@@ -1156,7 +1207,7 @@ mod tests {
         let padding = inner.padding.clone();
         let border = inner.border_widths.clone();
         let alignment = inner.align_items;
-        pin_inner_style(&mut inner, (520.0, 148.0));
+        pin_inner_style(&mut inner, (520.0, 148.0), false);
         assert_eq!(
             inner.size.width,
             Some(gpui::px(520.0).into()),
@@ -1184,6 +1235,24 @@ mod tests {
             "the cache wrapper alone owns the margin"
         );
         assert_eq!(inner.margin.top, Some(gpui::px(0.0).into()));
+    }
+
+    #[test]
+    fn a_content_sized_root_keeps_its_height_indefinite() {
+        let mut inner = gpui::StyleRefinement::default();
+        inner.flex_direction = Some(gpui::FlexDirection::Column);
+        pin_inner_style(&mut inner, (260.0, 168.4), true);
+        assert_eq!(
+            inner.size.height,
+            Some(gpui::Length::Auto),
+            "a definite height would make the column's `flex: 1` items split it evenly"
+        );
+        assert_eq!(inner.size.width, Some(gpui::px(260.0).into()));
+        assert_eq!(
+            inner.vn_exact_size,
+            Some(gpui::size(gpui::px(260.0), gpui::px(168.4))),
+            "the exact length still holds the auto axis, through its min"
+        );
     }
 
     #[test]

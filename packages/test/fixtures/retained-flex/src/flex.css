@@ -1,0 +1,28 @@
+#root {
+  position: absolute;
+  inset: 0;
+  padding: 16px;
+}
+#tick {
+  display: block;
+  height: 20px;
+  font-size: 12px;
+}
+#stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px;
+  width: 260px;
+  background: #eee;
+}
+.opt {
+  flex: 1;
+  min-height: 30px;
+  padding: 4px 12px;
+  border: none;
+  background: transparent;
+  font-size: 13px;
+  text-align: left;
+  white-space: normal;
+}
