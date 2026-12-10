@@ -107,7 +107,7 @@ mod prod;
 mod quiet;
 mod reclaim;
 mod reload;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "prod")))]
 mod responsible;
 #[cfg(all(feature = "webgpu", target_os = "windows"))]
 mod shared_gpu;
@@ -1068,7 +1068,7 @@ fn run_host(standalone: bool) {
     }
     slot::init(&args.host);
     memory::apply(standalone);
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(feature = "prod")))]
     responsible::claim();
     fault::install();
     owner::watch();

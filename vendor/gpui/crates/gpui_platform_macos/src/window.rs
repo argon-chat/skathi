@@ -45,13 +45,13 @@ use objc2::{
 use objc2_app_kit::NSFilenamesPboardType;
 use objc2_app_kit::{
     NSAlert, NSAlertStyle, NSAppearance, NSAutoresizingMaskOptions, NSBackingStoreType, NSBeep,
-    NSButton, NSColor, NSDragOperation, NSDraggingContext, NSDraggingImageComponent,
-    NSDraggingImageComponentIconKey, NSDraggingItem, NSEventModifierFlags, NSEventType,
-    NSPasteboardWriting, NSRequestUserAttentionType, NSScreen, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSWindow, NSWindowAnimationBehavior,
-    NSWindowButton, NSWindowCollectionBehavior, NSWindowOcclusionState, NSWindowOrderingMode,
-    NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
+    NSButton, NSColor, NSCursorFrameResizeDirections, NSCursorFrameResizePosition, NSDragOperation,
+    NSDraggingContext, NSDraggingImageComponent, NSDraggingImageComponentIconKey, NSDraggingItem,
+    NSEventModifierFlags, NSEventType, NSPasteboardWriting, NSRequestUserAttentionType, NSScreen,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSWindow,
+    NSWindowAnimationBehavior, NSWindowButton, NSWindowCollectionBehavior, NSWindowOcclusionState,
+    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_core_graphics::CGColor;
 use objc2_foundation::{
@@ -3796,13 +3796,22 @@ pub(crate) unsafe fn native_cursor(style: CursorStyle) -> *mut AnyObject {
             CursorStyle::ResizeUp => msg_send![class!(NSCursor), resizeUpCursor],
             CursorStyle::ResizeDown => msg_send![class!(NSCursor), resizeDownCursor],
 
-            // Undocumented, private class methods:
-            // https://stackoverflow.com/questions/27242353/cocoa-predefined-resize-mouse-cursor
-            CursorStyle::ResizeUpLeftDownRight => {
-                msg_send![class!(NSCursor), _windowResizeNorthWestSouthEastCursor]
-            }
-            CursorStyle::ResizeUpRightDownLeft => {
-                msg_send![class!(NSCursor), _windowResizeNorthEastSouthWestCursor]
+            CursorStyle::ResizeUpLeftDownRight | CursorStyle::ResizeUpRightDownLeft => {
+                if is_macos_version_at_least(NSOperatingSystemVersion {
+                    majorVersion: 15,
+                    minorVersion: 0,
+                    patchVersion: 0,
+                }) {
+                    let position = if style == CursorStyle::ResizeUpLeftDownRight {
+                        NSCursorFrameResizePosition::TopLeft
+                    } else {
+                        NSCursorFrameResizePosition::TopRight
+                    };
+                    msg_send![class!(NSCursor), frameResizeCursorFromPosition: position,
+                        inDirections: NSCursorFrameResizeDirections::All]
+                } else {
+                    msg_send![class!(NSCursor), resizeLeftRightCursor]
+                }
             }
 
             CursorStyle::IBeamCursorForVerticalLayout => {

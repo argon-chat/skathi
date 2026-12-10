@@ -415,29 +415,48 @@ pub fn close_replaced(root: u32, replaced: bool, cx: &mut App) -> bool {
     false
 }
 
-pub(crate) fn dismiss(root: u32, cx: &mut App) {
+#[derive(Clone, Copy)]
+pub(crate) enum CloseReason {
+    Outside,
+    Blur,
+    Close,
+}
+
+impl CloseReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Outside => "outside",
+            Self::Blur => "blur",
+            Self::Close => "close",
+        }
+    }
+}
+
+pub(crate) fn dismiss(root: u32, reason: CloseReason, cx: &mut App) {
     if !close(root, cx) {
         return;
     }
-    sk_runtime::with_published_app(cx, || {
-        sk_runtime::JsRuntime::try_with(|rt| {
-            let ctx = rt.ctx();
-            if let Ok(callback) = ctx.global_get("__sk_context_menu_dismiss") {
-                use sk_runtime::redjs::api::Value;
-                let _ = ctx.call(
-                    callback,
-                    Value::undefined(),
-                    &[Value::number(f64::from(root))],
-                );
-                ctx.drain_microtasks();
-            }
-        });
+    sk_runtime::with_published_app(cx, || notify_dismissed(root, reason));
+}
+
+fn notify_dismissed(root: u32, reason: CloseReason) {
+    sk_runtime::JsRuntime::try_with(|rt| {
+        let ctx = rt.ctx();
+        if let Ok(callback) = ctx.global_get("__sk_context_menu_dismiss") {
+            use sk_runtime::redjs::api::Value;
+            let _ = ctx.call(
+                callback,
+                Value::undefined(),
+                &[Value::number(f64::from(root)), ctx.string(reason.as_str())],
+            );
+            ctx.drain_microtasks();
+        }
     });
 }
 
 pub(crate) fn deactivate(window: &Window, cx: &mut App) {
     if let Some(root) = root_menu(window) {
-        cx.defer(move |cx| dismiss(root, cx));
+        cx.defer(move |cx| dismiss(root, CloseReason::Blur, cx));
     }
 }
 
@@ -460,7 +479,7 @@ pub fn minimize_owner(window: &Window, cx: &mut App) {
     };
     let owner = window.window_handle();
     cx.defer(move |cx| {
-        dismiss(root, cx);
+        dismiss(root, CloseReason::Blur, cx);
         // Dismissal queues removal of the AppKit child panels. Miniaturize their owner
         // after those updates have detached them and the JS menu stack has closed.
         cx.defer(move |cx| {
@@ -495,7 +514,7 @@ pub(crate) fn layer<V: 'static>(
         .into_iter()
         .filter_map(|menu| {
             if tree.node(menu.root).is_none() || tree.node(menu.anchor).is_none() {
-                cx.defer(move |cx| dismiss(menu.root, cx));
+                cx.defer(move |cx| dismiss(menu.root, CloseReason::Close, cx));
                 return None;
             }
             let (child, text) = crate::cache::measure_intrinsic(|| build(menu.root, window, cx));
@@ -514,6 +533,26 @@ pub(crate) fn layer<V: 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_dismissal_delivers_root_and_cause_to_js() {
+        sk_runtime::testing::on_js_thread(|| {
+            sk_runtime::JsRuntime::with(|rt| {
+                rt.ctx().eval("globalThis.menuCloses = []; globalThis.__sk_context_menu_dismiss = (root, reason) => { menuCloses.push([root, reason]); Promise.resolve().then(() => menuCloses.push('settled')); };").unwrap();
+            });
+            notify_dismissed(41, CloseReason::Outside);
+            notify_dismissed(42, CloseReason::Blur);
+            notify_dismissed(43, CloseReason::Close);
+            sk_runtime::JsRuntime::with(|rt| {
+                let value = rt.ctx().eval("JSON.stringify(menuCloses)").unwrap();
+                assert_eq!(
+                    rt.ctx().to_rust_string(value).unwrap(),
+                    r#"[[41,"outside"],"settled",[42,"blur"],"settled",[43,"close"],"settled"]"#
+                );
+                rt.ctx().eval("delete globalThis.menuCloses; delete globalThis.__sk_context_menu_dismiss;").unwrap();
+            });
+        });
+    }
 
     const ROOT: u32 = 900;
 

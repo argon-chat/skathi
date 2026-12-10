@@ -56,6 +56,7 @@ export type {
   SkContextMenuHandle,
   SkMenuAnchor,
   SkMenuAim,
+  SkMenuCloseReason,
   SkMenuAppearance,
   SkMenuBackdrop,
   SkMenuPlacement,

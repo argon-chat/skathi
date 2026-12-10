@@ -4,6 +4,7 @@
   import {
     contextMenuRenderer,
     type SkMenuAim,
+    type SkMenuCloseReason,
     type SkMenuAnchor,
     type SkMenuAppearance,
     type SkMenuPlacement,
@@ -26,17 +27,17 @@
       placement?: SkMenuPlacement;
       debugAim?: boolean;
       aim?: SkMenuAim;
-      onclose?: () => void;
+      onclose?: (reason: SkMenuCloseReason) => void;
       children?: Snippet<[{ context: T | undefined }]>;
     } = $props();
   let visible = $state(false);
   let context = $state.raw<T | undefined>();
   const menu = createContextMenu<T>(
     () => ({ backdrop, corner, shadow }),
-    (value, data) => {
+    (value, data, reason) => {
       visible = value;
       context = data;
-      if (!value) onclose?.();
+      if (!value && reason) onclose?.(reason);
     },
     () => debugAim,
     () => placement,

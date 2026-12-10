@@ -86,6 +86,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSError",
     "NSFileManager",
     "NSGeometry",
+    "NSLocale",
     "NSNotification",
     "NSObject",
     "NSOperation",

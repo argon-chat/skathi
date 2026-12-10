@@ -823,7 +823,7 @@ impl MetalRenderer {
                 }
             }
         };
-        self.report_present(&layer, &drawable, target);
+        self.report_present(&layer, &drawable, &command_buffer, target);
         let reveal = self.signal_drawable_ready(viewport_size, &command_buffer);
         if reveal && !self.presents_with_transaction {
             layer.setPresentsWithTransaction(true);
@@ -849,6 +849,7 @@ impl MetalRenderer {
         &mut self,
         layer: &CAMetalLayer,
         drawable: &ProtocolObject<dyn CAMetalDrawable>,
+        command: &ProtocolObject<dyn MTLCommandBuffer>,
         target: u64,
     ) {
         use gpui::present_feedback::{present_feedback_wanted, present_listener};
@@ -879,6 +880,22 @@ impl MetalRenderer {
         });
         // SAFETY: Metal copies the block and calls it once, after the drawable was shown or skipped.
         unsafe { drawable.addPresentedHandler(RcBlock::as_ptr(&handler)) };
+        // Metal may omit the last drawable's presented handler when the window stops drawing.
+        // Arm an estimated outcome only after its GPU work completes.
+        let presented = self.presented.clone();
+        let completed = RcBlock::new(
+            move |command: ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                // SAFETY: Metal passes the live command buffer whose handler this is.
+                let success = unsafe { command.as_ref().status() }
+                    == objc2_metal::MTLCommandBufferStatus::Completed;
+                presented
+                    .lock()
+                    .completed(present, host_ns(current_media_time()), success);
+                report_outcomes(&presented, window);
+            },
+        );
+        // SAFETY: Metal copies the block and calls it once on command completion.
+        unsafe { command.addCompletedHandler(RcBlock::as_ptr(&completed)) };
     }
 
     fn render_frame(

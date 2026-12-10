@@ -224,6 +224,8 @@ pub struct Node {
     pub(crate) sel_flags: Cell<u8>,
     pub(crate) inline: Option<std::rc::Rc<sk_css::InlineStyle>>,
     pub computed: Option<sk_css::ComputedStates>,
+    // Attachment at the last cascade: reinsertion has no before-change style.
+    motion_attached: bool,
 }
 
 /// [`Node::sel_flags`]: dependencies the cascade records while it matches, like Servo's
@@ -630,6 +632,23 @@ impl Tree {
         false
     }
 
+    fn animation_attached(&self, id: u32) -> bool {
+        if crate::view_transition::is_pseudo(id) {
+            return true;
+        }
+        let mut cursor = id;
+        for _ in 0..4096 {
+            let Some(node) = self.node(cursor) else {
+                return false;
+            };
+            if cursor == self.root || crate::windows::window_of_root(cursor).is_some() {
+                return true;
+            }
+            cursor = node.parent;
+        }
+        false
+    }
+
     pub(crate) fn node_mut(&mut self, id: u32) -> Option<&mut Node> {
         self.nodes.get_mut(id as usize).and_then(Option::as_mut)
     }
@@ -658,6 +677,7 @@ impl Tree {
             sel_flags: Cell::new(0),
             inline: None,
             computed: None,
+            motion_attached: false,
         });
         self.mark_restyle(id);
         id
@@ -2137,6 +2157,7 @@ impl Tree {
                 }
             }
             for (id, states) in computed {
+                let attached = self.animation_attached(id);
                 let old_watchers = self
                     .node(id)
                     .and_then(|n| n.computed.as_ref())
@@ -2187,11 +2208,13 @@ impl Tree {
                     );
                 animator.set_interpolate_keywords(id, keywords);
                 if let Some(n) = self.node_mut(id) {
+                    let newly_attached = attached && !n.motion_attached;
+                    n.motion_attached = attached;
                     let was_none = n
                         .computed
                         .as_ref()
                         .map(|c| c.base.display == Some(gpui::Display::None));
-                    if was_none.is_some_and(|was| was != self_none) {
+                    if attached && was_none.is_some_and(|was| was != self_none) {
                         display_flips.push((id, self_none));
                     }
                     if hidden {
@@ -2205,15 +2228,17 @@ impl Tree {
                             &states,
                         );
                     }
-                    if n.computed.as_ref() != Some(&states) {
-                        let before = if track_layout && crate::containers::born_this_frame(id) {
+                    if newly_attached || n.computed.as_ref() != Some(&states) {
+                        let before = if newly_attached
+                            || (track_layout && crate::containers::born_this_frame(id))
+                        {
                             None
                         } else {
                             n.computed.as_ref()
                         };
                         if hidden_above {
                             animator.cancel_transitions(id);
-                        } else if !under_reveal {
+                        } else if attached && !under_reveal {
                             animator.on_computed(id, before, &states, now);
                             if self_none && animator.display_at(id, now).is_none() {
                                 animator.cancel_transitions(id);
@@ -2222,7 +2247,8 @@ impl Tree {
                         // Against the painting window's environment: `@keyframes` inside `@media`
                         // exist only where the query holds. They are document-scoped, so a sheet
                         // without any skips the check.
-                        if !hidden
+                        if attached
+                            && !hidden
                             && (has_keyframes
                                 || !states.animations.is_empty()
                                 || animator.has_animations(id))
@@ -2239,7 +2265,8 @@ impl Tree {
                         }
                         // A restyle under a stationary pointer: the flip already happened (or never
                         // will), so the animator would aim at the old fold.
-                        if !hidden_above && !under_reveal && states.hover_transitions() {
+                        if attached && !hidden_above && !under_reveal && states.hover_transitions()
+                        {
                             let target = fold_hover_target(id, &states);
                             if target.is_some() || animator.holds_state(id) {
                                 animator.on_state(id, &states, target.as_ref(), now);
@@ -2247,7 +2274,7 @@ impl Tree {
                         }
                         n.computed = Some(states);
                         restyled.push(id);
-                    } else if rebind && !hidden {
+                    } else if attached && rebind && !hidden {
                         animator.on_computed_animations(id, &states, now, &|name| {
                             engine.keyframes_for_siblings(
                                 name,
@@ -2264,6 +2291,9 @@ impl Tree {
             // cancels every run under it, showing starts those of every non-hidden descendant.
             let mut started = std::collections::HashSet::new();
             for (id, none) in std::mem::take(&mut display_flips) {
+                if !self.animation_attached(id) {
+                    continue;
+                }
                 if !none && self.hidden_above(id) {
                     continue; // shown, but still under a hidden ancestor
                 }
@@ -2517,6 +2547,9 @@ fn fold_hover_target(id: u32, cs: &sk_css::ComputedStates) -> Option<gpui::Style
 }
 
 fn retarget_state(id: u32, now: std::time::Instant) {
+    if !read_tree(|t| t.animation_attached(id)) {
+        return;
+    }
     let Some(cs) = read_tree(|t| t.node(id).and_then(|n| n.computed.clone())) else {
         return;
     };
@@ -2527,12 +2560,12 @@ fn retarget_state(id: u32, now: std::time::Instant) {
     ANIMATOR.with(|a| a.borrow_mut().on_state(id, &cs, target.as_ref(), now));
 }
 
-/// True while any transition runs, so the host keeps repainting. Also drops settled tracks.
+/// True while attached targets have motion that needs another frame.
 pub fn animating() -> bool {
     let now = std::time::Instant::now();
     ANIMATOR.with(|a| {
         let a = a.borrow();
-        a.any_active(now) || a.any_animation(now)
+        read_tree(|t| a.moving_nodes(now).any(|id| t.animation_attached(id)))
     })
 }
 
@@ -2543,6 +2576,9 @@ pub(crate) fn moving_paths(now: std::time::Instant, out: &mut std::collections::
         let a = a.borrow();
         read_tree(|t| {
             for id in a.moving_nodes(now) {
+                if !t.animation_attached(id) {
+                    continue;
+                }
                 let mut cur = id;
                 while cur != 0 && out.insert(cur) {
                     cur = t.node(cur).map_or(0, |n| n.parent);
@@ -2555,7 +2591,15 @@ pub(crate) fn moving_paths(now: std::time::Instant, out: &mut std::collections::
 /// Only the moving nodes, without ancestors: boxes under which `crate::cull` cannot trust layout
 /// rectangles.
 pub(crate) fn moving_nodes(now: std::time::Instant, out: &mut std::collections::HashSet<u32>) {
-    ANIMATOR.with(|a| out.extend(a.borrow().moving_nodes(now)));
+    ANIMATOR.with(|a| {
+        read_tree(|t| {
+            out.extend(
+                a.borrow()
+                    .moving_nodes(now)
+                    .filter(|&id| t.animation_attached(id)),
+            )
+        });
+    });
 }
 
 /// Advances the animator clock and queues boundary events. Must run every frame from
@@ -2721,15 +2765,29 @@ pub(crate) fn cancel_detached(id: u32) {
 
 pub fn animator_gc() {
     ANIMATOR.with(|a| {
-        a.borrow_mut()
-            .gc(&|id| crate::view_transition::is_pseudo(id) || read_tree(|t| t.node(id).is_some()));
+        let mut a = a.borrow_mut();
+        with_tree(|t| {
+            a.gc(&|id| crate::view_transition::is_pseudo(id) || t.node(id).is_some());
+            a.retain_attached(
+                |id| {
+                    let attached = t.animation_attached(id);
+                    if !attached {
+                        if let Some(node) = t.node_mut(id) {
+                            node.motion_attached = false;
+                        }
+                    }
+                    attached
+                },
+                std::time::Instant::now(),
+            );
+        });
     });
     // An unmounted node never gets a leave edge (gpui drops the listener), so sweep the set or a
     // reused id comes up pre-hovered.
     HOVERED.with(|h| {
         let mut h = h.borrow_mut();
         if !h.is_empty() {
-            read_tree(|t| h.retain(|&id| t.node(id).is_some()));
+            read_tree(|t| h.retain(|&id| t.animation_attached(id)));
         }
     });
 }
@@ -4054,6 +4112,251 @@ mod tests {
                 .clone()
         });
         animation_overlay(node, &base, at).and_then(|style| style.opacity)
+    }
+
+    const ATTACHMENT_MOTION: &str = "@keyframes pulse { from { opacity: 0 } to { opacity: 1 } } \
+        .motion { animation: pulse 1s linear infinite }";
+
+    fn park_motion(node: u32) {
+        with_tree(|t| {
+            let tag = t.intern("sk-detached");
+            let fragment = t.create_element(tag);
+            t.insert(node, fragment, 0);
+        });
+    }
+
+    #[test]
+    fn detached_motion_subtree_is_idle_without_freeing_nodes_and_restarts_on_insertion() {
+        let (node, start) = motion_probe(ATTACHMENT_MOTION);
+        let parent = with_tree(|t| {
+            let tag = t.intern("div");
+            let parent = t.create_element(tag);
+            t.insert(parent, t.root, 0);
+            t.insert(node, parent, 0);
+            parent
+        });
+        flush_pending_style();
+        assert!(animating());
+        assert!(
+            (motion_opacity_at(node, start + std::time::Duration::from_millis(400)).unwrap() - 0.4)
+                .abs()
+                < 1e-5
+        );
+
+        park_motion(parent);
+        assert!(crate::flush_changes());
+        assert!(read_tree(|t| t.node(node).is_some()));
+        assert!(!animating());
+        assert!(ANIMATOR.with(|a| a.borrow().is_idle()));
+        assert!(motion_opacity_at(node, start).is_none());
+        assert!(take_anim_events()
+            .iter()
+            .any(|e| e.node == node && e.kind == sk_css::AnimEventKind::AnimationCancel));
+
+        with_tree(|t| t.insert(parent, t.root, 0));
+        flush_pending_style();
+        let restarted = start + std::time::Duration::from_secs(2);
+        ANIMATOR.with(|a| a.borrow_mut().tick(restarted));
+        assert!(animating());
+        assert_eq!(motion_opacity_at(node, restarted), Some(0.0));
+    }
+
+    #[test]
+    fn detached_paused_motion_restarts_paused_and_resumes_from_zero() {
+        let sheet = format!("{ATTACHMENT_MOTION} .paused {{ animation-play-state: paused }}");
+        let (node, start) = motion_probe(&sheet);
+        with_tree(|t| t.set_class(node, "motion paused"));
+        flush_pending_style();
+        assert!(!animating());
+        assert!(!animations_finished(node, start));
+
+        park_motion(node);
+        flush_pending_style();
+        assert!(animations_finished(node, start));
+        with_tree(|t| t.insert(node, t.root, 0));
+        flush_pending_style();
+        ANIMATOR.with(|a| a.borrow_mut().tick(start));
+        assert!(!animating());
+        assert!(!animations_finished(node, start));
+        assert_eq!(
+            motion_opacity_at(node, start + std::time::Duration::from_secs(2)),
+            Some(0.0)
+        );
+
+        with_tree(|t| t.set_class(node, "motion"));
+        flush_pending_style();
+        assert!(animating());
+    }
+
+    #[test]
+    fn detached_style_changes_start_no_motion_and_transitions_get_a_fresh_baseline() {
+        let sheet =
+            ".motion { opacity: 0; transition: opacity 10s linear } .motion.open { opacity: 1 }";
+        let (node, start) = motion_probe(sheet);
+        with_tree(|t| t.set_class(node, "motion open"));
+        flush_pending_style();
+        assert!(animating());
+        park_motion(node);
+        flush_pending_style();
+        assert!(ANIMATOR.with(|a| a.borrow().is_idle()));
+        with_tree(|t| t.set_class(node, "motion"));
+        flush_pending_style();
+        assert!(motion_opacity_at(node, start).is_none());
+        with_tree(|t| {
+            t.set_class(node, "motion open");
+            t.insert(node, t.root, 0);
+        });
+        flush_pending_style();
+        assert!(
+            motion_opacity_at(node, start).is_none(),
+            "reinsertion must not transition from a detached style"
+        );
+
+        park_motion(node);
+        set_stylesheet(ATTACHMENT_MOTION.into());
+        flush_pending_style();
+        assert!(ANIMATOR.with(|a| a.borrow().is_idle()));
+        with_tree(|t| t.insert(node, t.root, 0));
+        flush_pending_style();
+        assert!(animating());
+    }
+
+    #[test]
+    fn moving_motion_between_connected_parents_keeps_its_clock() {
+        let (node, start) = motion_probe(ATTACHMENT_MOTION);
+        with_tree(|t| {
+            let parent = t.create_anchor();
+            t.insert(parent, t.root, 0);
+            t.insert(node, parent, 0);
+        });
+        flush_pending_style();
+        let at = start + std::time::Duration::from_millis(400);
+        assert!((motion_opacity_at(node, at).unwrap() - 0.4).abs() < 1e-5);
+        assert!(take_anim_events().is_empty());
+    }
+
+    #[test]
+    fn detached_motion_clears_hover_transition_holds() {
+        let (node, start) = motion_probe(
+            ".motion { opacity: 0; transition: opacity 10s linear } .motion:hover { opacity: 1 }",
+        );
+        note_hover(node, true);
+        assert!(ANIMATOR.with(|a| a.borrow().holds_state(node)));
+        park_motion(node);
+        flush_pending_style();
+        assert!(!ANIMATOR.with(|a| a.borrow().holds_state(node)));
+        assert!(!is_hovered(node));
+        with_tree(|t| t.insert(node, t.root, 0));
+        flush_pending_style();
+        assert!(motion_opacity_at(node, start).is_none());
+        assert!(!animating());
+    }
+
+    #[test]
+    fn detached_motion_in_a_live_secondary_root_stays_active_until_unpainted() {
+        let (node, start) = motion_probe(ATTACHMENT_MOTION);
+        let root = with_tree(|t| {
+            let root = t.create_anchor();
+            t.insert(node, root, 0);
+            root
+        });
+        crate::windows::set_painted_root(9002, root);
+        flush_pending_style();
+        assert!(!read_tree(|t| t.connected(node)));
+        assert!(animating());
+        assert!(
+            (motion_opacity_at(node, start + std::time::Duration::from_millis(400)).unwrap() - 0.4)
+                .abs()
+                < 1e-5
+        );
+
+        crate::windows::set_painted_root(9002, 0);
+        flush_pending_style();
+        assert!(!animating());
+        assert!(ANIMATOR.with(|a| a.borrow().is_idle()));
+        crate::windows::set_painted_root(9002, root);
+        flush_pending_style();
+        assert!(animating());
+        crate::windows::forget(9002);
+        assert!(!animating());
+        animator_gc();
+        assert!(ANIMATOR.with(|a| a.borrow().is_idle()));
+        crate::windows::set_painted_root(9002, root);
+        flush_pending_style();
+        assert!(animating());
+        crate::windows::forget(9002);
+    }
+
+    #[test]
+    fn detached_motion_gc_preserves_view_transition_pseudos() {
+        let (node, start) = motion_probe(ATTACHMENT_MOTION);
+        let states = read_tree(|t| t.node(node).unwrap().computed.clone().unwrap());
+        let pseudo = 0xff00_0000;
+        animate_detached(pseudo, &states, start);
+        park_motion(node);
+        flush_pending_style();
+        assert!(animating());
+        assert!(!animations_finished(pseudo, start));
+        assert!(animations_finished(node, start));
+        cancel_detached(pseudo);
+        assert!(!animating());
+    }
+
+    #[test]
+    fn detached_script_motion_keeps_its_effect_and_clock_without_requesting_frames() {
+        let (node, start) = motion_probe(".motion { opacity: 1 }");
+        let (frames, _) = sk_css::script_keyframes(
+            &[
+                sk_css::ScriptFrame {
+                    offset: 0.0,
+                    easing: None,
+                    decls: vec![("opacity".into(), "0".into())],
+                },
+                sk_css::ScriptFrame {
+                    offset: 1.0,
+                    easing: None,
+                    decls: vec![("opacity".into(), "1".into())],
+                },
+            ],
+            &sk_css::Vars::default(),
+            &env(),
+        );
+        ANIMATOR.with(|a| {
+            let mut a = a.borrow_mut();
+            a.set_timeline_origin(start);
+            a.script_set(
+                1,
+                node,
+                frames,
+                sk_css::ScriptTiming {
+                    duration: 1000.0,
+                    iterations: f64::INFINITY,
+                    ..Default::default()
+                },
+            );
+            a.script_clock(
+                1,
+                sk_css::ScriptClock {
+                    start: Some(0.0),
+                    hold: None,
+                    rate: 1.0,
+                },
+            );
+        });
+        assert!(animating());
+        park_motion(node);
+        flush_pending_style();
+        assert!(!animating());
+        let at = start + std::time::Duration::from_millis(400);
+        let mut moving = std::collections::HashSet::new();
+        moving_nodes(at, &mut moving);
+        moving_paths(at, &mut moving);
+        assert!(moving.is_empty());
+        assert!(ANIMATOR.with(|a| a.borrow().has_script_animations(node)));
+        with_tree(|t| t.insert(node, t.root, 0));
+        flush_pending_style();
+        assert!(animating());
+        assert!((motion_opacity_at(node, at).unwrap() - 0.4).abs() < 1e-5);
     }
 
     #[test]

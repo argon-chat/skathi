@@ -1092,7 +1092,9 @@ fn watch_closes(cx: &mut App) {
             })
         });
         for root in orphan_menus {
-            cx.defer(move |cx| crate::context_menu::dismiss(root, cx));
+            cx.defer(move |cx| {
+                crate::context_menu::dismiss(root, crate::context_menu::CloseReason::Close, cx)
+            });
         }
         for handle in orphans {
             cx.defer(move |cx| {
@@ -1103,7 +1105,13 @@ fn watch_closes(cx: &mut App) {
             if wanted(slot) == Some(anchor) {
                 set_wanted(slot, None);
                 if let Slot::Menu(root) = slot {
-                    cx.defer(move |cx| crate::context_menu::dismiss(root, cx));
+                    cx.defer(move |cx| {
+                        crate::context_menu::dismiss(
+                            root,
+                            crate::context_menu::CloseReason::Outside,
+                            cx,
+                        )
+                    });
                     return;
                 }
                 if let Some(h) = handle_of(owner, cx) {

@@ -51,7 +51,9 @@ const span = (at: (x: number, y: number) => Rgb, b: Bounds, y: number, hit: (c: 
 };
 
 const xs = async (row: string) => {
-  const [a, b, c] = await Promise.all([box(`#${row}-a`), box(`#${row}-b`), box(`#${row}-c`)]);
+  const { nodes } = await app.query(`#${row} > .item`);
+  const [a, b, c] = nodes.map((node) => node.bounds);
+  if (!a || !b || !c) throw new Error(`${row} items have no boxes`);
   return { a: a.x, b: b.x, c: c.x };
 };
 
@@ -64,7 +66,7 @@ describe("order", () => {
       await app.eval(`document.querySelector("#${row}-b").className = "item o-last"`);
       const moved = await until(
         () => xs(row),
-        (p) => p.b === left + 80,
+        (p) => p.a === left + 40 && p.b === left + 80 && p.c === left,
       );
       bunExpect(moved).toEqual({ a: left + 40, b: left + 80, c: left });
     });

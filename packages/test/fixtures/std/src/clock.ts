@@ -123,10 +123,19 @@ export async function time() {
   const fired = [ticks, timer.running];
   const repeating = new Timer(TimeSpan.fromMilliseconds(15), { repeat: true });
   let repeats = 0;
-  repeating.addEventListener("tick", () => repeats++);
-  repeating.start();
-  await sleep(100);
-  repeating.reset();
+  let repeatTimeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      repeatTimeout = setTimeout(() => reject(new Error("repeating Timer did not tick twice")), 5_000);
+      repeating.addEventListener("tick", () => {
+        if (++repeats === 2) resolve();
+      });
+      repeating.start();
+    });
+  } finally {
+    clearTimeout(repeatTimeout);
+    repeating.reset();
+  }
   const afterReset = repeats;
   await sleep(40);
 

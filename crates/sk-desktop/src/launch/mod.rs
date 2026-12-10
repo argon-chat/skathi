@@ -596,6 +596,7 @@ pub fn start_with_activation(
     start_with_profile(args, config_json, build_name, dev_slot, activate, None)
 }
 
+/// An explicit data directory scopes the instance key; `None` keeps the app-name storage scope.
 pub fn start_with_profile(
     args: &Args,
     config_json: Option<&str>,
@@ -604,8 +605,30 @@ pub fn start_with_profile(
     activate: bool,
     profile_override: Option<&Path>,
 ) -> Outcome {
-    #[cfg(not(windows))]
-    let _ = profile_override;
+    start_with_instance_id(
+        args,
+        config_json,
+        build_name,
+        dev_slot,
+        activate,
+        profile_override,
+        None,
+    )
+}
+
+/// Replaces only the instance key's ID component; app identity, storage/profile scoping and launch policy stay intact.
+/// `instance_id` compares verbatim and should be non-blank and free of control characters.
+pub fn start_with_instance_id(
+    args: &Args,
+    config_json: Option<&str>,
+    build_name: Option<String>,
+    dev_slot: Option<PathBuf>,
+    activate: bool,
+    profile_override: Option<&Path>,
+    instance_id: Option<&str>,
+) -> Outcome {
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    let _ = (instance_id, profile_override);
     let config = LaunchConfig::parse(config_json);
     let identity = resolve_identity(&config, build_name);
     if !args.ignored.is_empty() {
@@ -642,13 +665,7 @@ pub fn start_with_profile(
     if !skip {
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         {
-            #[cfg(windows)]
-            let storage = instance_storage(
-                &identity.name,
-                profile_override.filter(|_| sk_permissions::package::app_user_model_id().is_some()),
-            );
-            #[cfg(not(windows))]
-            let storage = storage_name(&identity.name);
+            let storage = instance_storage(&identity.name, profile_override);
             let mut argv = info.argv.clone();
             if args.host.toast_activation {
                 argv.truncate(1);
@@ -661,7 +678,7 @@ pub fn start_with_profile(
                 url: info.url.clone(),
                 raise: sender_requests_raise(activate && !args.host.toast_activation, quiet()),
             };
-            match instance::claim(&identity.id, &storage, &fwd) {
+            match instance::claim(instance_id.unwrap_or(&identity.id), &storage, &fwd) {
                 instance::Claim::Primary => holds = true,
                 instance::Claim::Unavailable(why) => {
                     eprintln!("[skathi compat] singleInstance is declared but could not be enforced: {why}; running as a separate instance");
@@ -720,13 +737,255 @@ pub fn start_with_profile(
     outcome
 }
 
-#[cfg(windows)]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 fn instance_storage(name: &str, override_dir: Option<&Path>) -> String {
     let Some(path) = override_dir else {
         return storage_name(name);
     };
-    let path = normalized_profile_dir(path);
-    format!("profile:{:032x}", instance::fnv128(&[path.as_bytes()]))
+    let path = normalized_instance_dir(path);
+    let hash = path
+        .iter()
+        .fold(0x6c62272e07bb014262b821756295c58d_u128, |hash, byte| {
+            (hash ^ u128::from(*byte)).wrapping_mul(0x0000000001000000000000000000013B)
+        });
+    format!("profile:{hash:032x}")
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+fn normalized_instance_dir(path: &Path) -> Vec<u8> {
+    let path = canonical_profile_dir(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        if let Some(path) = path.to_str() {
+            return path.trim_end_matches('\\').to_lowercase().into_bytes();
+        }
+        // Preserve unpaired UTF-16 surrogates instead of merging them into replacement characters.
+        let mut wide = Vec::new();
+        for character in char::decode_utf16(path.as_os_str().encode_wide()) {
+            match character {
+                Ok(character) => {
+                    for lower in character.to_lowercase() {
+                        wide.extend_from_slice(lower.encode_utf16(&mut [0; 2]));
+                    }
+                }
+                Err(error) => wide.push(error.unpaired_surrogate()),
+            }
+        }
+        while wide.last() == Some(&u16::from(b'\\')) {
+            wide.pop();
+        }
+        std::ffi::OsString::from_wide(&wide)
+            .as_encoded_bytes()
+            .to_vec()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut parent = PathBuf::new();
+        let mut normalized = PathBuf::new();
+        // A mount point's name follows its parent volume, not the mounted volume.
+        for component in path.components() {
+            let name = component.as_os_str();
+            if let Some(name) = name
+                .to_str()
+                .filter(|_| matches!(component, std::path::Component::Normal(_)))
+            {
+                normalized.push(normalized_macos_profile_name(
+                    name,
+                    profile_volume_case_sensitive(&parent) != Some(false),
+                    profile_volume_normalization(&parent),
+                ));
+            } else {
+                normalized.push(name);
+            }
+            parent.push(name);
+        }
+        normalized.as_os_str().as_encoded_bytes().to_vec()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        path.as_os_str().as_encoded_bytes().to_vec()
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProfileNormalization {
+    None,
+    Apfs,
+    Hfs,
+}
+
+#[cfg(target_os = "macos")]
+fn normalized_macos_profile_name(
+    name: &str,
+    case_sensitive: bool,
+    normalization: ProfileNormalization,
+) -> String {
+    use objc2_foundation::{ns_string, NSLocale, NSString, NSStringCompareOptions};
+
+    let mut name = NSString::from_str(name);
+    if !case_sensitive {
+        let locale = NSLocale::localeWithLocaleIdentifier(ns_string!("en_US_POSIX"));
+        name = name.stringByFoldingWithOptions_locale(
+            NSStringCompareOptions::CaseInsensitiveSearch,
+            Some(&locale),
+        );
+    }
+    match normalization {
+        ProfileNormalization::None => name.to_string(),
+        ProfileNormalization::Apfs => name.precomposedStringWithCanonicalMapping().to_string(),
+        ProfileNormalization::Hfs => hfs_profile_name(&name.to_string()),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn hfs_profile_name(name: &str) -> String {
+    let mut normalized = String::with_capacity(name.len());
+    let mut start = 0;
+    // HFS+ leaves surrogate pairs unchanged; UTF-8-MAC truncates non-BMP scalars.
+    for (index, ch) in name.char_indices() {
+        if ch.len_utf16() == 2 {
+            normalized.push_str(&hfs_bmp_profile_name(&name[start..index]));
+            normalized.push(ch);
+            start = index + ch.len_utf8();
+        }
+    }
+    normalized.push_str(&hfs_bmp_profile_name(&name[start..]));
+    normalized
+}
+
+#[cfg(target_os = "macos")]
+fn hfs_bmp_profile_name(name: &str) -> String {
+    use std::ffi::{c_char, c_int, c_void};
+
+    #[link(name = "iconv")]
+    unsafe extern "C" {
+        fn iconv_open(to: *const c_char, from: *const c_char) -> *mut c_void;
+        fn iconv(
+            converter: *mut c_void,
+            input: *mut *mut c_char,
+            input_left: *mut usize,
+            output: *mut *mut c_char,
+            output_left: *mut usize,
+        ) -> usize;
+        fn iconv_close(converter: *mut c_void) -> c_int;
+    }
+
+    if name.is_ascii() {
+        return name.to_owned();
+    }
+    // UTF-8-MAC retains HFS+'s Unicode 3.2 tables, including its decomposition exclusions.
+    let mut buffer = vec![0u8; name.len().saturating_mul(4)];
+    let mut input = name.as_ptr().cast_mut().cast();
+    let mut input_left = name.len();
+    let mut output = buffer.as_mut_ptr().cast();
+    let mut output_left = buffer.len();
+    // SAFETY: iconv reads the input and writes within the supplied lengths; the handle is closed
+    // after conversion and flushing on both success and failure.
+    let converted = unsafe {
+        let converter = iconv_open(c"UTF-8-MAC".as_ptr(), c"UTF-8".as_ptr());
+        if converter == usize::MAX as *mut c_void {
+            return name.to_owned();
+        }
+        let converted = iconv(
+            converter,
+            &mut input,
+            &mut input_left,
+            &mut output,
+            &mut output_left,
+        );
+        let flushed = iconv(
+            converter,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut output,
+            &mut output_left,
+        );
+        iconv_close(converter);
+        converted != usize::MAX && flushed != usize::MAX && input_left == 0
+    };
+    if !converted {
+        return name.to_owned();
+    }
+    buffer.truncate(buffer.len() - output_left);
+    String::from_utf8(buffer).unwrap_or_else(|_| name.to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn profile_volume_normalization(path: &Path) -> ProfileNormalization {
+    path.ancestors()
+        .find_map(|ancestor| {
+            let path = std::ffi::CString::new(ancestor.as_os_str().as_encoded_bytes()).ok()?;
+            let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+            // SAFETY: path is NUL-terminated and statfs initializes info on success.
+            let info = unsafe {
+                if libc::statfs(path.as_ptr(), info.as_mut_ptr()) != 0 {
+                    return None;
+                }
+                info.assume_init()
+            };
+            let kind: Vec<u8> = info
+                .f_fstypename
+                .iter()
+                .take_while(|&&byte| byte != 0)
+                .map(|&byte| byte as u8)
+                .collect();
+            Some(match kind.as_slice() {
+                b"apfs" => ProfileNormalization::Apfs,
+                b"hfs" => ProfileNormalization::Hfs,
+                _ => ProfileNormalization::None,
+            })
+        })
+        .unwrap_or(ProfileNormalization::None)
+}
+
+#[cfg(target_os = "macos")]
+fn profile_volume_case_sensitive(path: &Path) -> Option<bool> {
+    use objc2_foundation::{NSNumber, NSString, NSURLVolumeSupportsCaseSensitiveNamesKey, NSURL};
+
+    path.ancestors().find_map(|ancestor| {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(ancestor.to_str()?));
+        let mut value = None;
+        // SAFETY: this resource key returns an NSNumber; the output owns the returned object.
+        unsafe {
+            url.getResourceValue_forKey_error(&mut value, NSURLVolumeSupportsCaseSensitiveNamesKey)
+        }
+        .ok()?;
+        value?
+            .downcast_ref::<NSNumber>()
+            .map(|value| value.boolValue())
+    })
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+fn canonical_profile_dir(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    // The profile may be new, so resolve aliases through its nearest existing ancestor.
+    for ancestor in absolute.ancestors() {
+        if let Ok(mut canonical) = ancestor.canonicalize() {
+            for component in absolute
+                .strip_prefix(ancestor)
+                .expect("ancestor is a prefix")
+                .components()
+            {
+                match component {
+                    std::path::Component::CurDir => {}
+                    std::path::Component::ParentDir => {
+                        canonical.pop();
+                    }
+                    _ => {
+                        canonical.push(component.as_os_str());
+                        if let Ok(resolved) = canonical.canonicalize() {
+                            canonical = resolved;
+                        }
+                    }
+                }
+            }
+            return canonical;
+        }
+    }
+    absolute
 }
 
 #[cfg(windows)]
@@ -1048,18 +1307,22 @@ mod tests {
         assert_eq!(storage_name(&"a".repeat(80)).len(), 64);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     #[test]
-    fn a_packaged_override_cannot_take_the_default_profiles_instance_slot() {
-        let first = Path::new(r"C:\Profiles\first");
-        let second = Path::new(r"C:\Profiles\second");
+    fn explicit_profiles_cannot_take_the_default_instance_slot() {
+        let first = std::env::temp_dir().join("first");
+        let second = std::env::temp_dir().join("second");
         let default = instance_storage("Notes", None);
         assert_eq!(default, "notes");
-        assert_ne!(instance_storage("Notes", Some(first)), default);
-        assert_ne!(instance_storage("Notes", Some(second)), default);
+        assert_ne!(instance_storage("Notes", Some(&first)), default);
+        assert_ne!(instance_storage("Notes", Some(&second)), default);
         assert_ne!(
-            instance_storage("Notes", Some(first)),
-            instance_storage("Notes", Some(second))
+            instance_storage("Notes", Some(&first)),
+            instance_storage("Notes", Some(&second))
+        );
+        assert_eq!(
+            instance_storage("Notes", Some(&first)),
+            instance_storage("Other name", Some(&first))
         );
     }
 
@@ -1079,8 +1342,212 @@ mod tests {
         std::fs::create_dir(&profile).unwrap();
         assert!(same_profile_dir(&profile, &alias));
         assert_eq!(instance_storage("Notes", Some(&alias)), key);
+        assert_eq!(
+            key,
+            format!(
+                "profile:{:032x}",
+                instance::fnv128(&[normalized_profile_dir(&profile).as_bytes()])
+            ),
+            "existing MSIX profile keys remain compatible"
+        );
         std::fs::remove_dir(&profile).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn profile_keys_preserve_non_unicode_paths() {
+        #[cfg(windows)]
+        let names = {
+            use std::os::windows::ffi::OsStringExt;
+            [
+                std::ffi::OsString::from_wide(&[0xd800]),
+                std::ffi::OsString::from_wide(&[0xd801]),
+            ]
+        };
+        #[cfg(unix)]
+        let names = {
+            use std::os::unix::ffi::OsStringExt;
+            [
+                std::ffi::OsString::from_vec(vec![0xfe]),
+                std::ffi::OsString::from_vec(vec![0xff]),
+            ]
+        };
+        let root = std::env::temp_dir().join(format!("sk-profile-encoding-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let paths = names.map(|name| root.join(name));
+        assert_eq!(paths[0].to_string_lossy(), paths[1].to_string_lossy());
+        assert_ne!(
+            instance_storage("Notes", Some(&paths[0])),
+            instance_storage("Notes", Some(&paths[1]))
+        );
+        // macOS rejects these filenames with EILSEQ.
+        #[cfg(not(target_os = "macos"))]
+        for path in paths {
+            let key = instance_storage("Notes", Some(&path));
+            std::fs::create_dir(&path).unwrap();
+            assert_eq!(key, instance_storage("Notes", Some(&path)));
+            assert_eq!(
+                key,
+                instance_storage("Notes", Some(&path.canonicalize().unwrap()))
+            );
+            std::fs::remove_dir(&path).unwrap();
+        }
+        std::fs::remove_dir(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_profile_aliases_follow_volume_case_and_survive_creation() {
+        let root = std::env::temp_dir().join(format!("sk-unix-profiles-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let directory = root.join("directory");
+        std::fs::create_dir(&directory).unwrap();
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&directory, &alias).unwrap();
+        let probe = directory.join("CaseProbe");
+        std::fs::create_dir(&probe).unwrap();
+        let case_sensitive = !directory.join("caseprobe").exists();
+        std::fs::remove_dir(&probe).unwrap();
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            profile_volume_case_sensitive(&directory),
+            Some(case_sensitive)
+        );
+        let profile = directory.join("Profile-α");
+        let case_alias = directory.join("profile-Α");
+        let key = instance_storage("Notes", Some(&profile));
+        let alias_key = instance_storage("Notes", Some(&case_alias));
+        assert_eq!(
+            key == alias_key,
+            !case_sensitive,
+            "missing profiles follow the volume's case behavior"
+        );
+        assert_eq!(
+            key,
+            instance_storage("Notes", Some(&alias.join("Profile-α")))
+        );
+        std::fs::create_dir(&profile).unwrap();
+        assert_eq!(alias_key, instance_storage("Notes", Some(&case_alias)));
+        assert_eq!(
+            key,
+            instance_storage("Notes", Some(&alias.join("./Profile-α/")))
+        );
+        assert_eq!(
+            key,
+            instance_storage("Notes", Some(&profile.join("../Profile-α")))
+        );
+        assert_eq!(
+            key,
+            instance_storage("Notes", Some(&root.join("alias/../directory/Profile-α")))
+        );
+        std::fs::remove_dir(&profile).unwrap();
+        std::fs::remove_file(&alias).unwrap();
+        std::fs::remove_dir(&directory).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_symlinks_after_a_missing_parent_keep_their_key_after_creation() {
+        let root = std::env::temp_dir().join(format!("sk-profile-tail-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let real = root.join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let missing = root.join("missing");
+        let through_missing = missing.join("../link/app");
+        let profile = real.join("app");
+        let key = instance_storage("Notes", Some(&profile));
+        assert_eq!(key, instance_storage("Notes", Some(&through_missing)));
+        std::fs::create_dir(&missing).unwrap();
+        assert_eq!(key, instance_storage("Notes", Some(&through_missing)));
+        std::fs::create_dir(&profile).unwrap();
+        assert_eq!(key, instance_storage("Notes", Some(&through_missing)));
+        std::fs::remove_dir(&profile).unwrap();
+        std::fs::remove_dir(&missing).unwrap();
+        std::fs::remove_file(&link).unwrap();
+        std::fs::remove_dir(&real).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn profile_unicode_equivalence_is_independent_of_case_equivalence() {
+        for case_sensitive in [false, true] {
+            for normalization in [ProfileNormalization::Apfs, ProfileNormalization::Hfs] {
+                let composed = normalized_macos_profile_name("Café", case_sensitive, normalization);
+                assert_eq!(
+                    composed,
+                    normalized_macos_profile_name("Cafe\u{301}", case_sensitive, normalization)
+                );
+                assert_eq!(
+                    composed
+                        == normalized_macos_profile_name("café", case_sensitive, normalization),
+                    !case_sensitive
+                );
+            }
+            assert_ne!(
+                normalized_macos_profile_name("Café", case_sensitive, ProfileNormalization::None),
+                normalized_macos_profile_name(
+                    "Cafe\u{301}",
+                    case_sensitive,
+                    ProfileNormalization::None
+                )
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn hfs_profile_names_preserve_decomposition_exclusions() {
+        for (excluded, equivalent) in [
+            ("\u{212b}", "\u{00c5}"),
+            ("\u{f900}", "\u{8c48}"),
+            ("\u{2f800}", "\u{4e3d}"),
+            ("\u{1b06}", "\u{1b05}\u{1b35}"),
+            ("\u{1d15e}", "\u{1d157}\u{1d165}"),
+            ("\u{1d1bb}", "\u{1d1b9}\u{1d165}"),
+        ] {
+            assert_eq!(
+                normalized_macos_profile_name(excluded, true, ProfileNormalization::Hfs),
+                excluded
+            );
+            assert_ne!(
+                normalized_macos_profile_name(excluded, true, ProfileNormalization::Hfs),
+                normalized_macos_profile_name(equivalent, true, ProfileNormalization::Hfs)
+            );
+            assert_eq!(
+                normalized_macos_profile_name(excluded, true, ProfileNormalization::Apfs),
+                normalized_macos_profile_name(equivalent, true, ProfileNormalization::Apfs)
+            );
+        }
+        assert_eq!(
+            hfs_profile_name("Café\u{1f600}Café"),
+            "Cafe\u{301}\u{1f600}Cafe\u{301}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_profile_unicode_aliases_keep_their_key_after_creation() {
+        let temporary = std::env::temp_dir();
+        if profile_volume_normalization(&temporary) == ProfileNormalization::None {
+            return;
+        }
+        let root = temporary.join(format!("sk-profile-unicode-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let composed = root.join("Café");
+        let decomposed = root.join("Cafe\u{301}");
+        let key = instance_storage("Notes", Some(&composed));
+        assert_eq!(key, instance_storage("Notes", Some(&decomposed)));
+        std::fs::create_dir(&decomposed).unwrap();
+        assert!(composed.exists());
+        assert_eq!(key, instance_storage("Notes", Some(&composed)));
+        assert_eq!(key, instance_storage("Notes", Some(&decomposed)));
+        std::fs::remove_dir(&decomposed).unwrap();
+        std::fs::remove_dir(&root).unwrap();
     }
 
     #[test]

@@ -1512,6 +1512,28 @@ impl Animator {
         self.keywords.retain(|&id| alive(id));
     }
 
+    /// Detached targets lose CSS motion; script effects keep their clocks for reinsertion.
+    pub fn retain_attached(&mut self, mut attached: impl FnMut(u32) -> bool, now: Instant) {
+        self.nodes.retain(|&id, _| attached(id));
+        self.states.retain(|&id, _| attached(id));
+        self.registered_samples
+            .get_mut()
+            .retain(|&id, _| attached(id));
+        self.events
+            .retain(|event| event.kind == AnimEventKind::AnimationCancel || attached(event.node));
+        let detached: Vec<_> = self
+            .anims
+            .keys()
+            .copied()
+            .filter(|&id| !attached(id))
+            .collect();
+        for id in detached {
+            self.cancel_animations(id, now);
+        }
+        self.keywords
+            .retain(|&id| attached(id) || self.scripts.contains_key(&id));
+    }
+
     /// Explicitly resets CSS motion state. A stylesheet replacement instead rebinds its keyframes
     /// through `on_computed_animations`, preserving clocks.
     pub fn clear(&mut self) {
@@ -3486,5 +3508,14 @@ mod size_interpolation {
             )
             .and_then(|r| r.size.height);
         assert_eq!(height, auto_times(0.4, 0.));
+        a.retain_attached(|_| false, t0 + Duration::from_millis(400));
+        let detached_height = a
+            .overlay(
+                7,
+                &StyleRefinement::default(),
+                t0 + Duration::from_millis(600),
+            )
+            .and_then(|r| r.size.height);
+        assert_eq!(detached_height, auto_times(0.6, 0.));
     }
 }
