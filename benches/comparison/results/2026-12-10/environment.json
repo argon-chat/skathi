@@ -55,5 +55,19 @@
     "command": "bun benches/comparison/resize.ts --win32 <host-executable>",
     "sample": "Same before and after builds as listperf-text. A separate Python 3 process drives SetWindowPos on the 1,000-row listperf window inside the Win32 sizing loop. Sweep both dimensions at up to 60 calls/s, warm up for 40 steps, then time 120 synchronous calls. samples are milliseconds in acquisition order.",
     "runOrder": ["before1", "after1", "after2", "before2"]
+  },
+  "listperf-axis-resize": {
+    "before": "ce3453716e23b3bc3824bf30b20c7dfe83426995",
+    "experiment": "17423866a2f1c46de2e721fc0510e7a3dbd67bde",
+    "final": "6139ae49426c971a6bf82cd799e255c3f59b877b",
+    "taffy": "12bb38ee23b1a332837c0d1cedd910673d3a7459",
+    "driver": "bun benches/comparison/resize.ts <mode> <host-executable>, with 1000 listperf rows. All rows remain mounted.",
+    "runOrder": ["after1", "before1", "before2", "after2", "before3", "after3", "after4", "before4"],
+    "labels": "before is the previous draft PR host. after includes the experimental Win32 modal timer. final is the tested layout change with that timer reverted. Programmatic animation-frame sweeps do not enter the Win32 modal sizing loop.",
+    "scenarios": "--listperf uses the four scenarios, 16 warm-up steps and 80 measured steps described under listperf. --fixed-rows sets height to 22px and flex-shrink to 0 and measures the height sweep. Report medians of run-level p95s.",
+    "native": "--win32 performs 40 warm-up and 120 timed synchronous SetWindowPos calls. --win32-burst omits the inter-call sleep. callMs, growMs and shrinkMs cover the 120 timed calls. drawFrames, drawIntervalMs, frameMs and DOM deliveries cover the native trace including warm-up. The driver also verifies final viewport and heading geometry.",
+    "finalOrder": ["listperf", "win32", "win32-burst", "fixed-rows", "win32", "listperf"],
+    "followUpOrder": ["control1", "final3", "control2", "final4", "stress-before", "stress-final"],
+    "followUp": "After verifying the final host, alternate two more runs per host at 1000 rows and repeat once per host with SK_SCENARIO=3000. control is the same executable as before. stress-before and stress-final are excluded from the 1000-row aggregate."
   }
 }

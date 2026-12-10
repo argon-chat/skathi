@@ -59,4 +59,16 @@ The longest both-axis frame still took 118.9 ms, up from 102.3 ms in this compar
 
 We also timed synchronous Win32 resize calls from another process during the sizing loop. On 1,000 rows, the mean of two run-level p95s went from 174.0 to 141.3 ms per call. In a separate main-thread recording of the animation-frame sweep, a 93.1 ms frame spent 25.3 ms requesting layout, 15.8 ms painting, 12.8 ms building the native tree and 12.5 ms in Taffy. The D3D12 Present call accounted for 0.4 ms in that frame.
 
+### Resizing one axis at a time
+
+A height change leaves the width of a stretched row in a single flex column alone. If the row also keeps its own height, Skathi can carry its offscreen geometry forward. This works for fixed-height rows and simple rows whose text determines their height. All 1,000 rows stay mounted. Taffy also tracks which dimensions of the parent a flex container reads, including the inline size used to resolve percentage padding.
+
+On the 5,007-element scene, height-only p95 frame time fell from 41.4 to 17.6 ms. Layout requests fell from 8.9 to 2.0 ms and Taffy layout from 2.4 to 0.4 ms. The longest height-only frame on the new build took 22.5 ms. Resizing the width still took 66.2 ms at p95 (previously 68.1 ms), and changing both dimensions took 68.4 ms (previously 69.7 ms). The opacity-only control stayed at 6.3 ms. Figures are medians of six run-level p95s on the previous host and four on the final host.
+
+At 3,000 rows, one run per build put height-only p95 at 115.5 ms before and 29.7 ms after. Width-only p95 fell from 204.2 to 193.6 ms. Both axes together regressed from 175.3 to 201.9 ms. The final host spent 50.0 ms at p95 requesting layout and 38.2 ms in Taffy on that last sweep.
+
+Width changes exposed a stale rectangle. After narrowing the window, an offscreen cell styled with `width: 20%` still reported 143 px. Full layout gave 119 px. Skathi now runs the width-changing frame through layout before reusing offscreen geometry. A regression test compares rectangles and scroll height with full layout as the window changes size and returns to its starting dimensions.
+
+We also tried collecting pending native sizes on a Win32 timer when a frame exceeded the display budget. On the same layout implementation, p95 synchronous `SetWindowPos` latency was 170.7 ms with ordinary delivery and 145.4 ms with the timer. But the p95 interval between draws increased from 75.9 to 79.1 ms. The previous PR build had measured 127.2 ms per call and 75.5 ms between draws. These are medians of two run-level p95s per build. We dropped the timer experiment because fewer draws did not produce smoother frames.
+
 The [benchmark results](https://github.com/argon-chat/skathi/tree/master/benches/comparison/results/2026-12-10) include the per-run percentiles and timing for each rendering phase.
