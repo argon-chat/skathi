@@ -27,6 +27,8 @@ struct Pending {
     next: Option<u64>,
     /// The `presentedTime` its handler saw, 0 without one.
     heard: Option<u64>,
+    completed: Option<u64>,
+    failed: bool,
 }
 
 struct Ready {
@@ -67,6 +69,8 @@ impl Presents {
             target,
             next: None,
             heard: None,
+            completed: None,
+            failed: false,
         });
     }
 
@@ -97,19 +101,32 @@ impl Presents {
         self.heard_upto = self.heard_upto.max(present);
     }
 
+    pub(super) fn completed(&mut self, present: u64, at: u64, success: bool) {
+        if let Some(p) = self.pending.iter_mut().find(|p| p.present == present) {
+            p.completed = Some(at);
+            p.failed = !success;
+        }
+    }
+
     /// The outcomes that can go out at `now`, in present order.
     pub(super) fn settle(&mut self, now: u64) -> Vec<(u64, PresentOutcome, bool)> {
         let r = self.refresh.max(1);
         while let Some(p) = self.pending.front() {
-            if p.present > self.heard_upto {
+            if p.present > self.heard_upto
+                && !p.failed
+                && !p
+                    .completed
+                    .is_some_and(|at| now >= at.max(p.target) + EVIDENCE_REFRESHES * r)
+            {
                 break;
             }
             let estimated = PresentOutcome::Displayed {
-                at_ns: p.target,
+                at_ns: p.target.max(p.completed.unwrap_or_default()),
                 refresh_ns: 0,
                 exact: false,
             };
             let outcome = match p.heard {
+                _ if p.failed => PresentOutcome::Discarded,
                 Some(at) if at > 0 => PresentOutcome::Displayed {
                     at_ns: at,
                     refresh_ns: 0,
@@ -174,7 +191,19 @@ impl Presents {
             }
             _ => None,
         };
-        let at = held.into_iter().chain(waiting).min()?;
+        let completed = self.pending.front().and_then(|p| {
+            p.completed
+                .filter(|_| p.present > self.heard_upto)
+                .map(|at| {
+                    let next = self
+                        .pending
+                        .get(1)
+                        .filter(|n| Some(n.target) == p.next && n.target < p.target + r + r / 2)
+                        .map_or(p.target, |n| n.target);
+                    at.max(p.target).max(next) + EVIDENCE_REFRESHES * r
+                })
+        });
+        let at = held.into_iter().chain(waiting).chain(completed).min()?;
         if self.timer.is_some_and(|t| t <= at) {
             return None;
         }
@@ -231,6 +260,63 @@ mod tests {
             };
             assert_eq!(heard(&mut log, i, at, target.max(at)), [(i, expected)]);
         }
+    }
+
+    #[test]
+    fn the_final_drawable_without_a_handler_settles_after_gpu_completion() {
+        let mut log = Presents::default();
+        let target = 500 * MS;
+        present(&mut log, 1, target);
+        assert!(log.settle(target + 10 * REFRESH).is_empty());
+        assert_eq!(log.wake_at(), None, "no evidence that the GPU finished");
+        log.completed(1, target + REFRESH, true);
+        let deadline = target + (EVIDENCE_REFRESHES + 1) * REFRESH;
+        assert!(log.settle(deadline - 1).is_empty());
+        assert_eq!(log.wake_at(), Some(deadline));
+        log.woke(deadline);
+        assert_eq!(
+            log.settle(deadline),
+            [(1, shown(target + REFRESH, false), true)]
+        );
+        assert!(heard(&mut log, 1, target + REFRESH, deadline + MS).is_empty());
+        assert_eq!(log.wake_at(), None);
+    }
+
+    #[test]
+    fn a_presented_handler_before_the_completion_deadline_keeps_its_exact_time() {
+        let mut log = Presents::default();
+        let target = 500 * MS;
+        present(&mut log, 1, target);
+        log.completed(1, target - MS, true);
+        assert!(log.settle(target).is_empty());
+        assert_eq!(
+            heard(&mut log, 1, target, target + MS),
+            [(1, shown(target, true))]
+        );
+    }
+
+    #[test]
+    fn a_failed_command_is_discarded_without_a_presented_handler() {
+        let mut log = Presents::default();
+        present(&mut log, 1, 500 * MS);
+        log.completed(1, 499 * MS, false);
+        assert_eq!(log.settle(499 * MS), [(1, PresentOutcome::Discarded, true)]);
+        assert_eq!(log.wake_at(), None);
+    }
+
+    #[test]
+    fn completion_waits_for_adjacent_evidence_without_rearming_an_expired_timer() {
+        let mut log = Presents::default();
+        let target = 500 * MS;
+        present(&mut log, 1, target);
+        present(&mut log, 2, target + REFRESH);
+        log.completed(1, target - MS, true);
+        assert!(log.settle(target + EVIDENCE_REFRESHES * REFRESH).is_empty());
+        let deadline = target + (EVIDENCE_REFRESHES + 1) * REFRESH;
+        assert_eq!(log.wake_at(), Some(deadline));
+        log.woke(deadline);
+        assert_eq!(log.settle(deadline), [(1, shown(target, false), true)]);
+        assert_eq!(log.wake_at(), None);
     }
 
     #[test]
