@@ -103,12 +103,21 @@ pub struct WindowsWindowState {
     pub(crate) destroyed: Cell<Option<(Bounds<Pixels>, bool)>>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum LiveResize {
+    Idle,
+    Armed(Duration),
+    Measuring(Duration),
+    Deferred(Option<Size<DevicePixels>>),
+}
+
 pub(crate) struct WindowsWindowInner {
     hwnd: HWND,
     pub(crate) document_drag:
         RefCell<Option<(crate::drag_source::DragData, Box<dyn FnOnce(DropOperation)>)>>,
     pub(crate) window_move_pending: Cell<bool>,
     pub(crate) size_move_loop: Cell<bool>,
+    pub(crate) live_resize: Cell<LiveResize>,
     platform: Weak<WindowsPlatformInner>,
     pub(crate) destroyed: Cell<bool>,
     pub(crate) dialog_owner: Rc<crate::dialog::DialogOwner>,
@@ -334,6 +343,7 @@ impl WindowsWindowInner {
             document_drag: RefCell::new(None),
             window_move_pending: Cell::new(false),
             size_move_loop: Cell::new(false),
+            live_resize: Cell::new(LiveResize::Idle),
             state,
             handle: context.handle,
             hide_title_bar: context.hide_title_bar,
