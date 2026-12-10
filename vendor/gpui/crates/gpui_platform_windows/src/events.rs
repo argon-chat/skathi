@@ -18,7 +18,6 @@ use windows::{
 };
 
 use crate::DirectXDevices;
-use crate::window::LiveResize;
 use crate::*;
 use gpui::*;
 
@@ -201,9 +200,7 @@ impl WindowsWindowInner {
             WM_GETMINMAXINFO => self.handle_get_min_max_info_msg(lparam),
             WM_SIZING => self.handle_sizing(handle, wparam.0 as u32, lparam),
             WM_WINDOWPOSCHANGING => self.handle_window_pos_changing(handle, wparam, lparam),
-            WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => {
-                self.handle_size_move_loop(handle, msg == WM_ENTERSIZEMOVE)
-            }
+            WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => self.handle_size_move_loop(handle),
             WM_EXITSIZEMOVE | WM_EXITMENULOOP => self.handle_size_move_loop_exit(handle),
             WM_TIMER => self.handle_timer_msg(handle, wparam),
             WM_NCCALCSIZE => self.handle_calc_client_size(handle, wparam, lparam),
@@ -287,7 +284,7 @@ impl WindowsWindowInner {
                 if let Some((data, done)) = pending {
                     let result = if crate::mouse::primary_button_down() {
                         // OLE's modal loop needs the resize-loop frame timer for JS and paint.
-                        self.handle_size_move_loop(handle, false);
+                        self.handle_size_move_loop(handle);
                         let result = crate::drag_source::perform(data);
                         self.handle_size_move_loop_exit(handle);
                         result
@@ -406,7 +403,7 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
-        if !self.size_move_loop.get() || matches!(self.live_resize.get(), LiveResize::Deferred(_)) {
+        if !self.size_move_loop.get() {
             return None;
         }
         // The size after the default handling, which applies WM_GETMINMAXINFO.
@@ -448,7 +445,6 @@ impl WindowsWindowInner {
         // Don't resize the renderer when the window is minimized, but record that it was minimized so
         // that on restore the swap chain can be recreated via `update_drawable_size_even_if_unchanged`.
         if wparam.0 == SIZE_MINIMIZED as usize {
-            self.live_resize.set(LiveResize::Idle);
             self.state
                 .restore_from_minimized
                 .set(self.state.callbacks.request_frame.take());
@@ -470,14 +466,7 @@ impl WindowsWindowInner {
             should_resize_renderer = true;
         }
 
-        if should_resize_renderer && matches!(self.live_resize.get(), LiveResize::Deferred(_)) {
-            self.state
-                .logical_size
-                .set(new_size.to_pixels(scale_factor));
-            self.live_resize.set(LiveResize::Deferred(Some(new_size)));
-        } else {
-            self.handle_size_change(new_size, scale_factor, should_resize_renderer);
-        }
+        self.handle_size_change(new_size, scale_factor, should_resize_renderer);
         Some(0)
     }
 
@@ -487,9 +476,6 @@ impl WindowsWindowInner {
         scale_factor: f32,
         should_resize_renderer: bool,
     ) {
-        if let LiveResize::Armed(budget) = self.live_resize.get() {
-            self.live_resize.set(LiveResize::Measuring(budget));
-        }
         let new_logical_size = device_size.to_pixels(scale_factor);
 
         self.state.logical_size.set(new_logical_size);
@@ -507,14 +493,7 @@ impl WindowsWindowInner {
         }
     }
 
-    fn apply_pending_live_size(&self) {
-        if let LiveResize::Deferred(Some(size)) = self.live_resize.get() {
-            self.live_resize.set(LiveResize::Deferred(None));
-            self.handle_size_change(size, self.state.scale_factor.get(), true);
-        }
-    }
-
-    fn handle_size_move_loop(&self, handle: HWND, sizing: bool) -> Option<isize> {
+    fn handle_size_move_loop(&self, handle: HWND) -> Option<isize> {
         self.state.mouse_press.clear_activation();
         // A Present that blocks on the compositor inside this modal loop
         // stalls the loop's own message pumping — the window "teleports"
@@ -534,23 +513,12 @@ impl WindowsWindowInner {
                     "unable to create timer: {}",
                     std::io::Error::last_os_error()
                 );
-            } else if sizing {
-                let budget = self
-                    .state
-                    .display
-                    .get()
-                    .refresh_interval()
-                    .unwrap_or(std::time::Duration::from_secs_f64(1.0 / 60.0));
-                self.live_resize.set(LiveResize::Armed(budget));
             }
         }
         None
     }
 
     fn handle_size_move_loop_exit(&self, handle: HWND) -> Option<isize> {
-        if let LiveResize::Deferred(Some(size)) = self.live_resize.replace(LiveResize::Idle) {
-            self.handle_size_change(size, self.state.scale_factor.get(), true);
-        }
         self.state.renderer.borrow_mut().set_present_no_wait(false);
         self.size_move_loop.set(false);
         unsafe {
@@ -643,7 +611,7 @@ impl WindowsWindowInner {
             while let Some(Ok(runnable)) = runnables.next() {
                 WindowsDispatcher::execute_runnable(runnable);
             }
-            self.draw_window(handle, false)
+            self.handle_paint_msg(handle)
         } else {
             None
         }
@@ -684,11 +652,6 @@ impl WindowsWindowInner {
     }
 
     fn handle_paint_msg(&self, handle: HWND) -> Option<isize> {
-        if matches!(self.live_resize.get(), LiveResize::Deferred(Some(_))) {
-            // WM_PAINT can run inside SetWindowPos. The modal timer draws the latest pending size.
-            unsafe { ValidateRect(Some(handle), None).ok().log_err() };
-            return Some(0);
-        }
         self.draw_window(handle, false)
     }
 
@@ -1616,7 +1579,6 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
-        self.live_resize.set(LiveResize::Idle);
         let new_dpi = wparam.loword() as f32;
 
         let is_maximized = self.state.is_maximized();
@@ -2179,11 +2141,7 @@ impl WindowsWindowInner {
             return Some(0);
         };
         let mut request_frame = self.state.callbacks.request_frame.take()?;
-        let timing = match self.live_resize.get() {
-            LiveResize::Measuring(budget) => Some((std::time::Instant::now(), budget)),
-            _ => None,
-        };
-        self.apply_pending_live_size();
+
         self.state.direct_manipulation.update();
 
         let events = self.state.direct_manipulation.drain_events();
@@ -2213,13 +2171,6 @@ impl WindowsWindowInner {
             signal_source,
         });
 
-        if let Some((start, budget)) = timing
-            && start.elapsed() > budget
-            && self.live_resize.get() == LiveResize::Measuring(budget)
-        {
-            // A synchronous pre-draw would hold the next window-position message for a whole frame.
-            self.live_resize.set(LiveResize::Deferred(None));
-        }
         self.state.callbacks.request_frame.set(Some(request_frame));
         let attached = self.update_ime_enabled(handle);
         self.touch_keyboard.flush(attached);
