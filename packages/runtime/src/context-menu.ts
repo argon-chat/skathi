@@ -52,6 +52,29 @@ type Level = {
   hide(reason: SkMenuCloseReason): void;
 };
 const levels: Level[] = [];
+let updatingMenus = false;
+const pendingOpens: (() => void)[] = [];
+
+function updateMenus(update: () => void) {
+  if (updatingMenus) return update();
+  updatingMenus = true;
+  const errors: unknown[] = [];
+  try {
+    let next: (() => void) | undefined = update;
+    while (next) {
+      try {
+        next();
+      } catch (error) {
+        errors.push(error);
+      }
+      next = pendingOpens.shift();
+    }
+  } finally {
+    updatingMenus = false;
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length) throw new AggregateError(errors, "Menu callbacks failed");
+}
 const submenus = new WeakMap<MirrorElement, (keyboard: boolean) => void>();
 const itemSelector = '[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]';
 const rowSelector = itemSelector + ", [data-sk-menu-row]";
@@ -110,15 +133,24 @@ function items(level: Level): MirrorElement[] {
 /** `replaced`: a sibling opens in place of the level at `i`, so its window may stay until the new one draws. */
 function closeFrom(i: number, reason: SkMenuCloseReason, replaced = false) {
   if (i < 0 || i >= levels.length) return;
-  cancelHover();
-  cancelSettle(i);
-  const first = levels[i];
-  for (const level of levels.splice(i).reverse()) {
-    if (level.nativeId) __sk_context_menu_close(level.nativeId, replaced && level === first);
-    setActive(level, null);
-    level.hide(level === first ? reason : "parent");
-  }
-  if (!levels.length) listen(false);
+  updateMenus(() => {
+    cancelHover();
+    cancelSettle(i);
+    const first = levels[i];
+    const errors: unknown[] = [];
+    for (const level of levels.splice(i).reverse()) {
+      if (level.nativeId) __sk_context_menu_close(level.nativeId, replaced && level === first);
+      setActive(level, null);
+      try {
+        level.hide(level === first ? reason : "parent");
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (!levels.length) listen(false);
+    if (errors.length === 1) throw errors[0];
+    if (errors.length) throw new AggregateError(errors, "Menu close callbacks failed");
+  });
 }
 
 function element(value: unknown): MirrorElement | null {
@@ -380,6 +412,14 @@ export function createContextMenu<T>(
   }
 
   function start(at: Location, context: T | undefined, parent: Level | undefined, keyboard: boolean) {
+    const open = () => startNow(at, context, parent, keyboard);
+    // A close callback may reopen its root while old ancestors still need teardown.
+    if (updatingMenus) pendingOpens.push(open);
+    else updateMenus(open);
+  }
+
+  function startNow(at: Location, context: T | undefined, parent: Level | undefined, keyboard: boolean) {
+    if (parent && !levels.includes(parent)) return;
     closeFrom(parent ? levels.indexOf(parent) + 1 : 0, parent ? "replaced" : "reopen", !!parent);
     if (!levels.length) listen(true);
     if (parent) setActive(parent, at.anchor, keyboard);

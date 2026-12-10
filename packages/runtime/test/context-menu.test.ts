@@ -589,3 +589,92 @@ test("reopen reports its close before showing the level again synchronously", ()
   expect(events).toEqual(["open", "reopen", "open"]);
   menu.close();
 });
+
+test("a submenu close handler reopens its root after all old levels are hidden", () => {
+  const h = menuHost();
+  const visible: boolean[] = [];
+  const top = h.create(
+    () => ({}),
+    (open) => visible.push(open),
+  );
+  const sub = h.create(
+    () => ({}),
+    (open) => {
+      if (!open) top.open({ x: 40, y: 50 });
+    },
+  );
+  top.attach(h.active as unknown as HTMLElement);
+  sub.attach(new Row(4) as unknown as HTMLElement);
+  top.open({ x: 1, y: 2 });
+  sub.openSubmenu(h.item as unknown as Element, false);
+  top.close();
+  expect(visible).toEqual([true, false, true]);
+  expect(h.opened.at(-1)?.slice(0, 4)).toEqual([2, 1, 40, 50]);
+  top.close();
+  expect(visible).toEqual([true, false, true, false]);
+  expect(h.closed).toEqual([
+    [4, false],
+    [2, false],
+    [2, false],
+  ]);
+  expect(h.key("Escape")).toBe(false);
+});
+
+test("throwing submenu callbacks still close ancestors and remove keyboard listeners", () => {
+  const h = menuHost();
+  const failure = new Error("submenu callback");
+  const visible: boolean[] = [];
+  const top = h.create(
+    () => ({}),
+    (open) => visible.push(open),
+  );
+  const sub = h.create(
+    () => ({}),
+    (open) => {
+      if (!open) throw failure;
+    },
+  );
+  top.attach(h.active as unknown as HTMLElement);
+  sub.attach(new Row(4) as unknown as HTMLElement);
+  top.open({ x: 1, y: 2 });
+  sub.openSubmenu(h.item as unknown as Element, false);
+  expect(() => top.close()).toThrow(failure);
+  expect(visible).toEqual([true, false]);
+  expect(h.closed).toEqual([
+    [4, false],
+    [2, false],
+  ]);
+  expect(h.key("Escape")).toBe(false);
+  top.open({ x: 3, y: 4 });
+  top.close();
+  expect(visible).toEqual([true, false, true, false]);
+});
+
+test("a close handler opening during a root reopen cannot leave an orphaned level", () => {
+  const h = menuHost();
+  const visible: boolean[] = [];
+  const top = h.create(
+    () => ({}),
+    (open) => visible.push(open),
+  );
+  const sub = h.create(
+    () => ({}),
+    (open) => {
+      if (!open) top.open({ x: 40, y: 50 });
+    },
+  );
+  top.attach(h.active as unknown as HTMLElement);
+  sub.attach(new Row(4) as unknown as HTMLElement);
+  top.open({ x: 1, y: 2 });
+  sub.openSubmenu(h.item as unknown as Element, false);
+  top.open({ x: 10, y: 20 });
+  expect(h.opened.at(-1)?.slice(0, 4)).toEqual([2, 1, 40, 50]);
+  top.close();
+  expect(visible).toEqual([true, false, true, false, true, false]);
+  expect(h.closed).toEqual([
+    [4, false],
+    [2, false],
+    [2, false],
+    [2, false],
+  ]);
+});
