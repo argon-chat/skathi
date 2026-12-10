@@ -31,6 +31,62 @@ fn compute(engine: &mut TaffyLayoutEngine, id: LayoutId) -> f32 {
 }
 
 #[test]
+fn retained_slot_releases_keyed_measure_on_replacement_or_removal() {
+    let mut engine = TaffyLayoutEngine::new();
+    engine.enable_retention();
+    let style = crate::Style::default();
+    let keyed = |engine: &mut TaffyLayoutEngine| {
+        engine.request_keyed_measure(
+            crate::taffy::MeasureScope::Retained(scope("slot")),
+            &style,
+            px(16.),
+            1.,
+            |_| Some(px(8.)),
+            (),
+            |_, _| true,
+            |_, _, _, _, _, _| Size::default(),
+        )
+    };
+    let id = keyed(&mut engine);
+    let key = crate::taffy::node_key(id.0);
+    compute(&mut engine, id);
+    engine.clear();
+    assert_eq!(keyed(&mut engine), id);
+    assert!(!engine.taffy.dirty(id.0).unwrap());
+    engine.clear();
+    assert_eq!(
+        engine.request_retained_layout(scope("slot"), &style, px(16.), 1., &[]),
+        id
+    );
+    assert!(engine.contexts.get(key).is_none());
+    assert!(engine.taffy.dirty(id.0).unwrap());
+
+    engine.clear();
+    assert_eq!(keyed(&mut engine), id);
+    engine.clear();
+    assert_eq!(
+        engine.request_retained_measure(
+            scope("slot"),
+            &style,
+            px(16.),
+            1.,
+            None,
+            |_, _, _, _, _| Size::default(),
+        ),
+        id
+    );
+    assert!(engine.contexts.get(key).is_none());
+    assert!(engine.taffy.get_node_context(id.0).is_some());
+    engine.clear();
+    assert_eq!(keyed(&mut engine), id);
+    assert!(engine.taffy.get_node_context(id.0).is_none());
+    assert!(engine.contexts.get(key).is_some());
+    engine.clear();
+    engine.clear();
+    assert!(engine.contexts.get(key).is_none());
+}
+
+#[test]
 fn transient_removal_dirties_auto_parent_before_child_equality_can_hide_it() {
     let mut engine = TaffyLayoutEngine::new();
     engine.enable_retention();
@@ -297,7 +353,7 @@ impl Element for FreshMeasured {
         let generation = self.generation;
         let layout = window.request_measured_layout(Default::default(), move |_, _, _, _| {
             let size = Size {
-                width: px(24.),
+                width: px(24. + (generation / 2) as f32),
                 height: px(12.),
             };
             fresh.set(Some((generation, size)));
@@ -500,7 +556,7 @@ fn repeated_real_draws_refresh_measurements_and_match_text_wrap_geometry() {
     );
     assert!(
         stats.probe_mismatches > 0,
-        "changed text/constraints must invalidate stale cached measures"
+        "changed opaque measurements must invalidate stale cached sizes"
     );
     assert_ne!(
         actual[0].wrapped, actual[3].wrapped,

@@ -3,12 +3,15 @@ import { EXE_SUFFIX, launch, REPO, TARGET } from "../../packages/test/src/index"
 
 const args = process.argv.slice(2);
 const listperf = args.includes("--listperf");
+const rows = listperf ? Number(process.env.SK_SCENARIO ?? "1000") : 1000;
+if (!Number.isSafeInteger(rows) || rows < 1) throw Error("Set SK_SCENARIO to a positive list row count");
 const exe =
   args.find((arg) => arg !== "--listperf") ?? resolve(REPO, "target", TARGET, "release", `sk-app${EXE_SUFFIX}`);
 type Frame = {
   dur: number;
   build?: { ms: number };
   restyle?: { ms: number; nodes: number };
+  text?: { shapes: number; shapeMs: number };
   draw?: { layoutReq: number; taffy: number; prepaint: number; paint: number };
 };
 
@@ -66,7 +69,8 @@ for (const mode of modes) {
   });
   try {
     await app.eval(`(${installResizeSweep.toString()})(__SK_WINDOW__.appWindow); "ok"`);
-    if (Number(await app.eval('document.querySelectorAll(".row").length')) !== 1000) throw Error("Missing rows");
+    if (Number(await app.eval('document.querySelectorAll(".row").length')) !== rows)
+      throw Error(`Expected ${rows} rows`);
     if (mode === "inline") await app.eval('document.querySelector(".button").style.width = "12vw"');
     if (listperf && mode !== "style") await app.eval('document.querySelector(".h1").style.width = "12vw"');
     const css = {
@@ -106,13 +110,23 @@ for (const mode of modes) {
     if (intervals.length !== steps || drawn.length < steps - 10 || trace.dropped)
       throw Error("Incomplete resize trace");
     const frames = listperf ? drawn.slice(2, -2) : drawn;
+    const slowest = frames.reduce((worst, frame) => (frame.dur > worst.dur ? frame : worst));
     const stats = (read: (f: Frame) => number) => distribution(frames.map(read));
     console.log(
       JSON.stringify({
         mode,
+        rows,
         intervals: intervals.length,
         drawFrames: frames.length,
         frameMs: stats((f) => f.dur),
+        shapedLines: frames.reduce((count, f) => count + (f.text?.shapes ?? 0), 0),
+        slowestFrame: {
+          durationMs: slowest.dur,
+          layoutRequestMs: slowest.draw!.layoutReq,
+          taffyMs: slowest.draw!.taffy,
+          shapedLines: slowest.text?.shapes ?? 0,
+          shapeMs: slowest.text?.shapeMs ?? 0,
+        },
         intervalMs: distribution(intervals),
         over16_67: intervals.filter((ms) => ms > 1000 / 60).length,
         restyledNodes: stats((f) => f.restyle?.nodes ?? 0),

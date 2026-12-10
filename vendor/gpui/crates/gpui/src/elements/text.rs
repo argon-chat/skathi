@@ -660,13 +660,12 @@ fn first_baseline(
     font_size: Pixels,
     line_height: Pixels,
     rules: TextWrap,
-    window: &Window,
+    text_system: &crate::WindowTextSystem,
 ) -> Option<Pixels> {
     let first = runs.first()?;
     if runs.iter().any(|run| run.has_own_layout(font_size)) {
         return None;
     }
-    let text_system = window.text_system();
     let line_box = rules.line_box;
     // A fallback font can move the first baseline: read it from the first line laid out whole.
     // A first line that wraps before the fallback font's text is placed as if it held it.
@@ -714,6 +713,7 @@ pub(crate) struct TextMeasure {
     scale_factor: f32,
     font_generation: usize,
     element_state: TextLayout,
+    min_content: Cell<Option<Size<Pixels>>>,
 }
 
 impl TextMeasure {
@@ -731,6 +731,7 @@ impl TextMeasure {
         {
             return false;
         }
+        self.min_content.set(previous.min_content.get());
         // Whoever holds the previous frame's layout, such as an element reading it in an
         // event handler, keeps it; otherwise it is moved rather than copied.
         let measured = if Rc::strong_count(&previous.element_state.0) == 1 {
@@ -809,10 +810,16 @@ impl TextMeasure {
             && text_style.text_overflow.is_none()
             && known_dimensions.width.is_none()
             && available_space.width == crate::AvailableSpace::MinContent
-            && let Some(size) =
-                min_content_size(text, font_size, runs, line_height, self.rules, window)
         {
-            return size;
+            if let Some(size) = self.min_content.get() {
+                return size;
+            }
+            if let Some(size) =
+                min_content_size(text, font_size, runs, line_height, self.rules, window)
+            {
+                self.min_content.set(Some(size));
+                return size;
+            }
         }
         if let Some(layout) = element_state.0.borrow_mut().as_mut()
             && let Some(size) = layout.size
@@ -961,17 +968,19 @@ impl TextLayout {
         _: &mut App,
     ) -> LayoutId {
         let measure = self.measurement(text, runs, window);
-        let baseline = first_baseline(
-            &measure.text,
-            &measure.runs,
-            measure.font_size,
-            measure.line_height,
-            measure.rules,
-            window,
-        );
+        let text_system = window.text_system().clone();
         window.request_keyed_measure_with_baseline(
             &crate::Style::default(),
-            baseline,
+            |key: &TextMeasure| {
+                first_baseline(
+                    &key.text,
+                    &key.runs,
+                    key.font_size,
+                    key.line_height,
+                    key.rules,
+                    &text_system,
+                )
+            },
             measure,
             TextMeasure::reuse_measurement,
             TextMeasure::measure,
@@ -1018,6 +1027,7 @@ impl TextLayout {
             scale_factor: window.scale_factor(),
             font_generation: window.text_system().font_generation(),
             element_state: self.clone(),
+            min_content: Cell::new(None),
         }
     }
 
@@ -1583,6 +1593,13 @@ mod tests {
             let layout = TextLayout::default();
             let mut measure = layout.measurement(text.clone(), None, window);
             let narrow_size = measure.measure(Size::default(), narrow, true, window, cx);
+            let min_space = Size {
+                width: crate::AvailableSpace::MinContent,
+                ..narrow
+            };
+            let min_size = measure.measure(Size::default(), min_space, false, window, cx);
+            assert_eq!(measure.min_content.get(), Some(min_size));
+            assert_eq!(painted_height(&layout), Some(narrow_size.height));
             // An unconstrained probe measures the unwrapped text, rather than answering
             // with the size of whatever was measured before it.
             let unconstrained_size =
@@ -1604,6 +1621,7 @@ mod tests {
             let next_layout = TextLayout::default();
             let mut next = next_layout.measurement(text.clone(), None, window);
             assert!(next.reuse_measurement(&mut measure));
+            assert_eq!(next.min_content.get(), Some(min_size));
             assert_eq!(painted_height(&next_layout), Some(wide_size.height));
             for space in [narrow, wide, unconstrained] {
                 assert_eq!(
@@ -1636,6 +1654,7 @@ mod tests {
 
             let mut changed = TextLayout::default().measurement("Other text".into(), None, window);
             assert!(!changed.reuse_measurement(&mut next));
+            assert!(changed.min_content.get().is_none());
         });
     }
 

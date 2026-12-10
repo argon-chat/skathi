@@ -463,27 +463,26 @@ pub(super) fn settle(engine: &mut TaffyLayoutEngine, window: &mut Window, cx: &m
         if last_width == Some(content.width) {
             continue;
         }
+        let known = Size {
+            width: Some(content.width),
+            height: Some(content.height),
+        };
+        let available = Size {
+            width: AvailableSpace::Definite(content.width),
+            height: AvailableSpace::Definite(content.height),
+        };
+        // A retained Taffy hit can skip the final-width measure after an intrinsic probe.
         if let Some(context) = engine.taffy.get_node_context_mut(node) {
-            engine.retention.count(|stats| {
-                stats.probe_calls += 1;
-                stats.settle_calls += 1;
-            });
-            // A retained Taffy hit can skip the final-width measure after an
-            // intrinsic probe. The fresh text element must paint final wraps.
-            (context.measure)(
-                Size {
-                    width: Some(content.width),
-                    height: Some(content.height),
-                },
-                Size {
-                    width: AvailableSpace::Definite(content.width),
-                    height: AvailableSpace::Definite(content.height),
-                },
-                true,
-                window,
-                cx,
-            );
+            (context.measure)(known, available, true, window, cx);
+        } else if let Some(context) = engine.contexts.get_mut(super::node_key(node)) {
+            context.measure.measure(known, available, true, window, cx);
+        } else {
+            continue;
         }
+        engine.retention.count(|stats| {
+            stats.probe_calls += 1;
+            stats.settle_calls += 1;
+        });
     }
     engine.retention.measured = measured;
 }
@@ -527,6 +526,7 @@ pub(super) fn stretch(
 
 fn remove(engine: &mut TaffyLayoutEngine, id: LayoutId) {
     engine.retention.unstretched.remove(&id);
+    engine.contexts.remove(super::node_key(id.0));
     if let Some(context) = engine.taffy.get_node_context_mut(id.into()) {
         // Taffy 0.13's remove leaves node_context_data alive until slot reuse.
         // Release captured DOM/text/state without dirtying unrelated parents.
