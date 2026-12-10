@@ -2,15 +2,18 @@ import { resolve } from "node:path";
 import { EXE_SUFFIX, launch, REPO, TARGET } from "../../packages/test/src/index";
 
 const args = process.argv.slice(2);
-const win32 = args.includes("--win32");
+const burst = args.includes("--win32-burst");
+const win32 = burst || args.includes("--win32");
 if (win32 && process.platform !== "win32") throw Error("--win32 requires a Windows host");
-const listperf = win32 || args.includes("--listperf");
+const fixedRows = args.includes("--fixed-rows");
+const listperf = win32 || fixedRows || args.includes("--listperf");
 const rows = listperf ? Number(process.env.SK_SCENARIO ?? "1000") : 1000;
 if (!Number.isSafeInteger(rows) || rows < 1) throw Error("Set SK_SCENARIO to a positive list row count");
 const exe =
-  args.find((arg) => arg !== "--listperf" && arg !== "--win32") ??
+  args.find((arg) => arg !== "--listperf" && arg !== "--win32" && arg !== "--fixed-rows" && arg !== "--win32-burst") ??
   resolve(REPO, "target", TARGET, "release", `sk-app${EXE_SUFFIX}`);
 type Frame = {
+  t: number;
   dur: number;
   build?: { ms: number };
   restyle?: { ms: number; nodes: number };
@@ -63,9 +66,11 @@ function distribution(values: number[]) {
 
 const modes = win32
   ? ["win32"]
-  : listperf
-    ? ["both", "width", "height", "style"]
-    : ["plain", "inline", "sheet", "dense"];
+  : fixedRows
+    ? ["height"]
+    : listperf
+      ? ["both", "width", "height", "style"]
+      : ["plain", "inline", "sheet", "dense"];
 for (const mode of modes) {
   const app = await launch({
     app: listperf ? "apps/listperf/src/main.ts" : "benches/comparison/app/src/resize.ts",
@@ -78,16 +83,33 @@ for (const mode of modes) {
     await app.eval(`(${installResizeSweep.toString()})(__SK_WINDOW__.appWindow); "ok"`);
     if (Number(await app.eval('document.querySelectorAll(".row").length')) !== rows)
       throw Error(`Expected ${rows} rows`);
+    if (fixedRows) {
+      await app.eval(
+        'const sheet = document.createElement("style"); sheet.textContent = ".row { height: 22px; flex-shrink: 0 }"; document.head.appendChild(sheet); "ok"',
+      );
+    }
     if (mode === "inline") await app.eval('document.querySelector(".button").style.width = "12vw"');
     if (listperf && mode !== "style") await app.eval('document.querySelector(".h1").style.width = "12vw"');
     if (win32) {
+      const initialWidth = Number(await app.eval("innerWidth"));
+      const initialHeight = Number(await app.eval("innerHeight"));
       await app.eval(
-        'addEventListener("resize", () => { resizeSweep.widths.add(innerWidth); resizeSweep.heights.add(innerHeight); }); "ok"',
+        'resizeSweep.deliveries = 0; addEventListener("resize", () => { resizeSweep.widths.add(innerWidth); resizeSweep.heights.add(innerHeight); resizeSweep.deliveries++; }); "ok"',
       );
-      const child = Bun.spawn(["python", resolve(import.meta.dir, "tools/resize-win32.py"), String(app.pid), "120"], {
-        stdout: "pipe",
-        stderr: "inherit",
-      });
+      await app.send("trace", { op: "start" });
+      const child = Bun.spawn(
+        [
+          "python",
+          resolve(import.meta.dir, "tools/resize-win32.py"),
+          String(app.pid),
+          "120",
+          ...(burst ? ["--burst"] : []),
+        ],
+        {
+          stdout: "pipe",
+          stderr: "inherit",
+        },
+      );
       const [status, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
       if (status !== 0) throw Error(`Win32 resize driver exited with status ${status}`);
       const samples: unknown = JSON.parse(output);
@@ -97,9 +119,45 @@ for (const mode of modes) {
         !samples.every((n): n is number => typeof n === "number" && Number.isFinite(n))
       )
         throw Error("Incomplete Win32 resize sample");
-      if (Number(await app.eval("Math.min(resizeSweep.widths.size, resizeSweep.heights.size)")) < 20)
-        throw Error("Window did not follow the native sweep");
-      console.log(JSON.stringify({ mode, rows, callMs: distribution([...samples]), samples }));
+      const trace: { frames: Frame[]; dropped: number } = await app.send("trace", { op: "stop", frames: true });
+      const frames = trace.frames.filter((frame) => frame.draw);
+      const widths = Number(await app.eval("resizeSweep.widths.size"));
+      const heights = Number(await app.eval("resizeSweep.heights.size"));
+      const deliveries = Number(await app.eval("resizeSweep.deliveries"));
+      const width = Number(await app.eval("innerWidth"));
+      const height = Number(await app.eval("innerHeight"));
+      const heading = Number(await app.eval('document.querySelector(".h1").getBoundingClientRect().width'));
+      if (
+        widths < 2 ||
+        heights < 2 ||
+        frames.length < 2 ||
+        trace.dropped ||
+        width !== initialWidth + 4 ||
+        height !== initialHeight + 1 ||
+        Math.abs(heading - width * 0.12) > 1
+      )
+        throw Error(`Incomplete native resize: ${width}x${height}, heading ${heading}, ${deliveries} deliveries`);
+      const growing = (index: number) => index % 40 > 0 && index % 40 <= 20;
+      console.log(
+        JSON.stringify({
+          mode,
+          rows,
+          ...(burst ? { burst: true } : {}),
+          callMs: distribution([...samples]),
+          growMs: distribution(samples.filter((_, i) => growing(i))),
+          shrinkMs: distribution(samples.filter((_, i) => !growing(i))),
+          deliveries,
+          widths,
+          heights,
+          width,
+          height,
+          heading,
+          drawFrames: frames.length,
+          drawIntervalMs: distribution(frames.slice(1).map((frame, i) => frame.t - frames[i]!.t)),
+          frameMs: distribution(frames.map((f) => f.dur)),
+          samples,
+        }),
+      );
       await app.expectNoErrors();
       continue;
     }
@@ -146,6 +204,7 @@ for (const mode of modes) {
       JSON.stringify({
         mode,
         rows,
+        ...(fixedRows ? { fixedRowHeight: 22 } : {}),
         intervals: intervals.length,
         drawFrames: frames.length,
         frameMs: stats((f) => f.dur),

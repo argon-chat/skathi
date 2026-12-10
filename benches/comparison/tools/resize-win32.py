@@ -5,7 +5,7 @@ import time
 from ctypes import wintypes
 
 
-def resize(pid, steps):
+def resize(pid, steps, paced):
     user = ctypes.WinDLL("user32", use_last_error=True)
     enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user.EnumWindows.argtypes = [enum_proc, wintypes.LPARAM]
@@ -48,11 +48,12 @@ def resize(pid, steps):
             duration = time.perf_counter() - start
             if i >= 40:
                 samples.append(duration * 1000)
-            time.sleep(max(0, 1 / 60 - duration))
+            if paced:
+                time.sleep(max(0, 1 / 60 - duration))
     finally:
         user.SendMessageW(hwnd, 0x0232, 0, 0)  # WM_EXITSIZEMOVE
     return samples
 
 
 if __name__ == "__main__":
-    print(json.dumps(resize(int(sys.argv[1]), int(sys.argv[2]))))
+    print(json.dumps(resize(int(sys.argv[1]), int(sys.argv[2]), "--burst" not in sys.argv[3:])))

@@ -34,6 +34,8 @@ struct Entry {
     sub_rev: u64,
     ctx: Inherited,
     parent_size: (f32, f32),
+    root_rev: u64,
+    height_independent: bool,
     size: (f32, f32),
     ids: Vec<u32>,
     ids_rev: u64,
@@ -43,10 +45,12 @@ struct Entry {
 struct View {
     clip: Option<[f32; 4]>,
     shift: (f32, f32),
+    stable_width: bool,
 }
 
 thread_local! {
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
+    static HEIGHT_CHANGED: Cell<bool> = const { Cell::new(false) };
     static WINDOW: Cell<[f32; 4]> = const { Cell::new([0.0; 4]) };
     static ENTRIES: RefCell<IdMap<Entry>> = RefCell::new(IdMap::default());
     static VIEWS: RefCell<IdMap<View>> = RefCell::new(IdMap::default());
@@ -80,12 +84,17 @@ fn enabled() -> bool {
 
 pub(crate) fn begin_frame(window: &Window, now: std::time::Instant) {
     let on = enabled() && !window.is_a11y_active() && !crate::view_transition::capturing();
+    let size = window.viewport_size();
+    let k = windows::key(window);
+    let previous = windows::of(k, |w| w.cull_viewport.replace(size));
+    // Bounds available during lowering belong to the preceding viewport.
+    let on = on && previous.is_some_and(|p| p.width == size.width);
+    HEIGHT_CHANGED.with(|c| c.set(previous.is_none_or(|p| p.height != size.height)));
     ACTIVE.with(|c| c.set(on));
     VIEWS.with(|v| v.borrow_mut().clear());
     if !on {
         return;
     }
-    let size = window.viewport_size();
     WINDOW.with(|c| c.set([0.0, 0.0, f32::from(size.width), f32::from(size.height)]));
     HOT.with(|hot| {
         MOVING.with(|moving| {
@@ -96,7 +105,6 @@ pub(crate) fn begin_frame(window: &Window, now: std::time::Instant) {
             crate::tree::moving_nodes(now, &mut moving);
         })
     });
-    let k = windows::key(window);
     let held =
         windows::peek(k, |w| [w.focused_node, w.pointer_capture.unwrap_or(0)]).unwrap_or([0, 0]);
     PINNED.with(|pinned| {
@@ -181,6 +189,7 @@ fn view_of(t: &Tree, parent: u32, root: u32, win: WinKey) -> View {
     let window_view = View {
         clip: Some(WINDOW.with(Cell::get)),
         shift: (0.0, 0.0),
+        stable_width: true,
     };
     let view = match t.node(parent) {
         None => window_view,
@@ -237,11 +246,120 @@ fn view_of(t: &Tree, parent: u32, root: u32, win: WinKey) -> View {
                 shift.0 += now.0 - before.0;
                 shift.1 += now.1 - before.1;
             }
-            View { clip, shift }
+            let stable_width = outer.stable_width
+                && cs.is_some_and(|cs| {
+                    let item = &cs.base;
+                    if item.aspect_ratio.is_some()
+                        || item.position == Some(gpui::Position::Absolute)
+                        || matches!(item.size.width, Some(gpui::Length::VnCalcSize(_)))
+                        || matches!(item.margin.left, Some(gpui::Length::Auto))
+                        || matches!(item.margin.right, Some(gpui::Length::Auto))
+                        || MOVING.with(|m| m.borrow().contains(&parent))
+                    {
+                        return false;
+                    }
+                    parent == root
+                        || t.node(node.parent)
+                            .and_then(|n| n.computed.as_ref())
+                            .is_some_and(|p| {
+                                matches!(p.base.display, None | Some(gpui::Display::Block))
+                                    || (nowrap_column(&p.base)
+                                        && matches!(
+                                            item.align_self.or(p.base.align_items),
+                                            None | Some(gpui::AlignItems::Stretch)
+                                        ))
+                            })
+                });
+            View {
+                clip,
+                shift,
+                stable_width,
+            }
         }
     };
     VIEWS.with(|v| v.borrow_mut().insert(parent, view));
     view
+}
+
+fn nowrap_column(parent: &gpui::StyleRefinement) -> bool {
+    parent.display == Some(gpui::Display::Flex)
+        && matches!(
+            parent.flex_direction,
+            Some(gpui::FlexDirection::Column | gpui::FlexDirection::ColumnReverse)
+        )
+        && matches!(parent.flex_wrap, None | Some(gpui::FlexWrap::NoWrap))
+}
+
+fn absolute_or_auto(value: Option<gpui::Length>) -> bool {
+    matches!(
+        value,
+        None | Some(gpui::Length::Auto | gpui::Length::Definite(gpui::DefiniteLength::Absolute(_)))
+    )
+}
+
+fn height_independent(t: &Tree, node: &Node, cs: &sk_css::ComputedStates) -> bool {
+    use gpui::{DefiniteLength::Absolute, Display, FlexDirection, FlexWrap, Length, Overflow};
+    let item = &cs.base;
+    if !absolute_or_auto(item.min_size.height) || !absolute_or_auto(item.max_size.height) {
+        return false;
+    }
+    if item.min_size.height == item.max_size.height
+        && matches!(item.min_size.height, Some(Length::Definite(Absolute(_))))
+    {
+        return true;
+    }
+    if item.flex_grow.unwrap_or(0.0) != 0.0 || !absolute_or_auto(item.flex_basis) {
+        return false;
+    }
+    if matches!(item.size.height, Some(Length::Definite(Absolute(_))))
+        && item.flex_shrink == Some(0.0)
+    {
+        return true;
+    }
+    // At a fixed inline size a single flex line of text boxes has the same intrinsic
+    // block size for its auto basis and its automatic minimum. Shrinking cannot reduce it.
+    [
+        item.size.height,
+        item.min_size.height,
+        item.max_size.height,
+        item.flex_basis,
+    ]
+    .into_iter()
+    .all(|v| matches!(v, None | Some(Length::Auto)))
+        && item.aspect_ratio.is_none()
+        && matches!(item.overflow.y, None | Some(Overflow::Visible))
+        && item.display == Some(Display::Flex)
+        && matches!(
+            item.flex_direction,
+            None | Some(FlexDirection::Row | FlexDirection::RowReverse)
+        )
+        && matches!(item.flex_wrap, None | Some(FlexWrap::NoWrap))
+        && cs.before.is_none()
+        && cs.after.is_none()
+        && cs.extras.contain_size.unwrap_or(0) == 0
+        && node.children.iter().all(|id| {
+            t.node(*id).is_some_and(|cell| {
+                cell.kind == Kind::Anchor
+                    || (matches!(t.name(cell.tag), "div" | "span")
+                        && cell.computed.as_ref().is_some_and(|c| {
+                            c.before.is_none()
+                                && c.after.is_none()
+                                && c.base.aspect_ratio.is_none()
+                                && matches!(c.base.display, None | Some(Display::Block))
+                                && [
+                                    c.base.size.height,
+                                    c.base.min_size.height,
+                                    c.base.max_size.height,
+                                ]
+                                .into_iter()
+                                .all(absolute_or_auto)
+                        })
+                        && cell
+                            .children
+                            .iter()
+                            .all(|id| t.node(*id).is_some_and(|n| n.kind != Kind::Element)))
+            })
+        })
 }
 
 pub(crate) fn placeholder(
@@ -304,6 +422,8 @@ pub(crate) fn placeholder(
     let size = crate::render::prev_exact_size_of(id).unwrap_or((width, height));
     let parent_size = (parent_width, parent_height);
     let sub_rev = node.sub_rev;
+    let parent = t.node(node.parent)?;
+    let root_rev = t.node(root)?.sub_rev;
     let ctx = ctx();
     let fresh = ENTRIES.with(|m| {
         let mut m = m.borrow_mut();
@@ -311,9 +431,18 @@ pub(crate) fn placeholder(
             Some(e)
                 if e.sub_rev == sub_rev
                     && e.ctx == ctx
-                    && e.parent_size == parent_size
+                    && ((!HEIGHT_CHANGED.with(Cell::get) && e.parent_size == parent_size)
+                        || (e.parent_size.0 == parent_width
+                            && view.stable_width
+                            && e.root_rev == root_rev
+                            && e.height_independent
+                            && parent
+                                .computed
+                                .as_ref()
+                                .is_some_and(|p| nowrap_column(&p.base))))
                     && e.size == size =>
             {
+                e.parent_size = parent_size;
                 if e.ids_rev != sub_rev || e.ids.is_empty() {
                     e.ids.clear();
                     crate::cache::subtree_ids(t, id, &mut e.ids);
@@ -322,9 +451,13 @@ pub(crate) fn placeholder(
                 true
             }
             Some(e) => {
+                if e.sub_rev != sub_rev {
+                    e.height_independent = height_independent(t, node, cs);
+                }
                 e.sub_rev = sub_rev;
                 e.ctx = ctx;
                 e.parent_size = parent_size;
+                e.root_rev = root_rev;
                 e.size = size;
                 false
             }
@@ -335,6 +468,8 @@ pub(crate) fn placeholder(
                         sub_rev,
                         ctx,
                         parent_size,
+                        root_rev,
+                        height_independent: height_independent(t, node, cs),
                         size,
                         ids: Vec::new(),
                         ids_rev: 0,
