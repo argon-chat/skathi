@@ -303,7 +303,7 @@ unsafe fn respond(g: G, e: &Endpoint, id: u64, response: Response, value: Result
             }
             (Response::Import(key), Ok(_)) => {
                 let c = Context::from_raw(g);
-                let namespace = match c.module_namespace(&registry_key(&key)) {
+                let namespace = match c.module_namespace(&key) {
                     Ok(v) => v.0,
                     Err(err) => {
                         respond(g, e, id, Response::Import(key), Err(engine_error(&c, err)));

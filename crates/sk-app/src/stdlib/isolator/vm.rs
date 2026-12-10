@@ -54,7 +54,7 @@ impl Vm {
 
     fn launch(self: Arc<Self>, grants: Grants) -> Result<(), String> {
         THREADS
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < MAX_THREADS).then_some(n + 1)
             })
             .map_err(|_| "The host already has 16 active Moderate isolates".to_string())?;

@@ -142,7 +142,7 @@ impl Charge {
         if self
             .budget
             .0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 used.checked_add(n).filter(|total| *total <= BYTE_LIMIT)
             })
             .is_err()

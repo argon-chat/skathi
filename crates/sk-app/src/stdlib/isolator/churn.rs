@@ -59,6 +59,12 @@ fn counters() -> (usize, i64) {
     }
 }
 
+fn idle_counters() -> (usize, i64) {
+    // JSC retires idle collector and compiler threads independently of VM teardown.
+    std::thread::sleep(Duration::from_secs(65));
+    counters()
+}
+
 fn run(rt: &JsRuntime, kind: &str, count: usize) {
     let c = rt.ctx();
     let promise = c.eval(&format!("churn('{kind}',{count})")).unwrap();
@@ -104,18 +110,10 @@ fn agent_lifetimes() {
         .unwrap();
         for kind in ["isolate", "worker"] {
             run(rt, kind, 30);
-            std::thread::sleep(Duration::from_secs(2));
             let slots = redjs::trampoline::slots_used();
-            let (before, base_bytes) = counters();
+            let (before, base_bytes) = idle_counters();
             run(rt, kind, 1000);
-            let deadline = Instant::now() + Duration::from_secs(60);
-            let (threads, bytes) = loop {
-                let snapshot = counters();
-                if snapshot.0 == before || Instant::now() >= deadline {
-                    break snapshot;
-                }
-                std::thread::sleep(Duration::from_millis(250));
-            };
+            let (threads, bytes) = idle_counters();
             let after_slots = redjs::trampoline::slots_used();
             println!("{kind}: slots {slots} -> {after_slots}, threads {before} -> {threads}, {base_bytes} -> {bytes} bytes, {:.3} bytes per cycle",(bytes-base_bytes) as f64/1000.);
             assert_eq!(after_slots, slots);

@@ -261,28 +261,16 @@ fn reserved(key: &str) -> bool {
         .any(|prefix| key.starts_with(prefix))
 }
 
-const PRIVATE: &str = "sk-isolate:";
-const USER_KEY: &str = "sk-isolate:user:";
-
-fn registry_key(key: &str) -> std::borrow::Cow<'_, str> {
-    if key.starts_with(PRIVATE) {
-        format!("{USER_KEY}{key}").into()
-    } else {
-        key.into()
-    }
-}
-
 impl Plugin {
     fn referrer<'a>(&'a self, registry: &'a str) -> &'a str {
         self.urls
             .get(registry)
             .map(String::as_str)
             .unwrap_or_else(|| {
-                let key = registry.strip_prefix(USER_KEY).unwrap_or(registry);
                 self.sources
-                    .get(key)
+                    .get(registry)
                     .map(|(src, _)| src.url.as_str())
-                    .unwrap_or(key)
+                    .unwrap_or(registry)
             })
     }
 }
@@ -314,16 +302,15 @@ impl ModuleLoader for Loader {
             let registry = p
                 .relative
                 .entry(pair.clone())
-                .or_insert_with(|| format!("{PRIVATE}{}", e.token()))
+                .or_insert_with(|| format!("node:skathi-isolate/{}", e.token()))
                 .clone();
             p.requests.insert(registry.clone(), pair);
             return Ok(registry);
         }
-        Ok(registry_key(key).into_owned())
+        Ok(key.into())
     }
 
-    fn fetch(&self, registry: &str, from: &str, request: Fetch) {
-        let key = registry.strip_prefix(USER_KEY).unwrap_or(registry);
+    fn fetch(&self, key: &str, from: &str, request: Fetch) {
         let Some(e) = endpoint(self.0) else {
             request.reject("The isolate has closed");
             return;
@@ -345,16 +332,13 @@ impl ModuleLoader for Loader {
             let source = protocol::module_source(names);
             drop(local);
             request.source(&source, key);
-        } else if let Some((source, _)) = p
-            .sources
-            .get(key)
-            .filter(|_| !p.requests.contains_key(registry))
-        {
+        } else if let Some((source, _)) = p.sources.get(key) {
             let text = source.text.clone();
             let url = source.url.clone();
             drop(local);
             request.source(&text, &url);
-        } else if p.resolve && (!reserved(key) || p.requests.contains_key(registry)) {
+        } else if p.resolve && (!reserved(key) || p.requests.contains_key(key)) {
+            let registry = key;
             let (key, from) = p
                 .requests
                 .get(registry)
