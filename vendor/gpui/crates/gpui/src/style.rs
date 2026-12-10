@@ -637,7 +637,9 @@ pub struct Style {
     /// baseline it aligns by; `None` is its own.
     pub vn_baseline_shift: Option<VnBaselineShift>,
     /// vue-native fork: a border-box size laid out as given, not snapped to device pixels first,
-    /// for a box standing in for one whose layout produced that size. Overrides `size`.
+    /// for a box standing in for one whose layout produced that size. Overrides `size`; on an axis
+    /// whose `size` is `auto` it overrides the min instead, so the length is kept and stays indefinite
+    /// for the box's children.
     pub vn_exact_size: Option<Size<Pixels>>,
     /// CSS `object-position` of an image painted in this box; `None` keeps
     /// [`ObjectFit::get_bounds`]'s placement.

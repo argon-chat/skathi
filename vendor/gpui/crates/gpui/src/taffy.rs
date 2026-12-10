@@ -1357,6 +1357,41 @@ layout_style! {
     vn_justify_self: Option<crate::AlignSelf>,
 }
 
+/// vue-native fork: one axis of [`crate::Style::vn_exact_size`]. An axis whose `size` is `auto`
+/// stays `auto` and is held at the exact length by its min ([`exact_min`]) instead: the box keeps
+/// its length, and its children still see the indefinite size they were laid out against (a basis
+/// of 0% in a content-sized column resolves to content, not to a share of the column).
+fn exact_axis(size: Length, exact: Pixels, scale_factor: f32) -> taffy::style::Dimension {
+    if size == Length::Auto {
+        taffy::style::Dimension::auto()
+    } else {
+        taffy::style::Dimension::length(exact.0 * scale_factor)
+    }
+}
+
+/// vue-native fork: the min of a [`crate::Style::vn_exact_size`] box on an `auto` axis is the
+/// exact length. Not the max as well: taffy takes a min equal to the max as a definite size.
+/// The box's content is the one that produced the length, so it grows no further.
+fn exact_min(
+    min: taffy::geometry::Size<taffy::style::LengthPercentageAuto>,
+    exact: Option<Size<Pixels>>,
+    size: Size<Length>,
+    scale_factor: f32,
+) -> taffy::geometry::Size<taffy::style::LengthPercentageAuto> {
+    let Some(exact) = exact else { return min };
+    let pin = |authored, size: Length, exact: Pixels| {
+        if size == Length::Auto {
+            taffy::style::LengthPercentageAuto::length(exact.0 * scale_factor)
+        } else {
+            authored
+        }
+    };
+    taffy::geometry::Size {
+        width: pin(min.width, size.width, exact.width),
+        height: pin(min.height, size.height, exact.height),
+    }
+}
+
 impl LayoutStyle {
     fn to_taffy(&self) -> taffy::style::Style {
         use taffy::style_helpers::{fr, length, minmax, repeat};
@@ -1487,12 +1522,17 @@ impl LayoutStyle {
             inset: self.inset.to_taffy(rem_size, scale_factor),
             size: match self.vn_exact_size {
                 Some(exact) => taffy::geometry::Size {
-                    width: taffy::style::Dimension::length(exact.width.0 * scale_factor),
-                    height: taffy::style::Dimension::length(exact.height.0 * scale_factor),
+                    width: exact_axis(self.size.width, exact.width, scale_factor),
+                    height: exact_axis(self.size.height, exact.height, scale_factor),
                 },
                 None => self.size.to_taffy(rem_size, scale_factor),
             },
-            min_size: self.min_size.to_taffy(rem_size, scale_factor),
+            min_size: exact_min(
+                self.min_size.to_taffy(rem_size, scale_factor),
+                self.vn_exact_size,
+                self.size,
+                scale_factor,
+            ),
             max_size: self.max_size.to_taffy(rem_size, scale_factor),
             aspect_ratio: self
                 .aspect_ratio

@@ -1,0 +1,13 @@
+{
+  "$comment": "A flex column whose height is its content, with `flex: 1` items of unequal heights, under a retained-render cache boundary and without one.",
+
+  "name": "sk-test-retained-flex",
+
+  "window": {
+    "title": "Skathi — a content-sized flex column under the cache (fixture)",
+    "width": 480,
+    "height": 360,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}
