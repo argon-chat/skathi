@@ -63,13 +63,13 @@ impl Vm {
         agent::spawn(name, move || {
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run(grants)));
-            self.terminate(Exit::Crashed);
+            let failure = match result {
+                Ok(Ok(())) => None,
+                Ok(Err(message)) => Some(message),
+                Err(_) => Some("The isolate thread panicked".into()),
+            };
+            self.end(Exit::Crashed, failure);
             drop(slot);
-            self.notify(match result {
-                Ok(Ok(())) => Frame::Exit(self.exit().unwrap_or(Exit::Crashed)),
-                Ok(Err(message)) => Frame::Failed(message),
-                Err(_) => Frame::Failed("The isolate thread panicked".into()),
-            });
         })
         .map(|_| ())
         .map_err(|e| format!("The isolate thread could not start: {e}"))
@@ -86,8 +86,6 @@ impl Vm {
     }
 
     fn run(self: &Arc<Self>, grants: Grants) -> Result<(), String> {
-        #[cfg(feature = "native-aot")]
-        sk_runtime::redjs::aot::use_no_image_on_thread();
         let c = module_loader::context(Rc::new(super::Loader(self.id)))?;
         let g = c.raw();
         let handle = unsafe { agent::prepare(g) };
@@ -132,6 +130,11 @@ impl Vm {
     pub fn running(&self, active: bool) {
         let Some(limit) = self.task_time else { return };
         let mut s = self.state.lock().unwrap();
+        if s.deadline.is_some_and(|at| Instant::now() >= at) {
+            drop(s);
+            self.terminate(Exit::Timeout);
+            return;
+        }
         s.deadline = if active {
             Instant::now().checked_add(limit)
         } else {
@@ -149,13 +152,24 @@ impl Vm {
                     if let Some(wait) = at.checked_duration_since(Instant::now()) {
                         s = self.changed.wait_timeout(s, wait).unwrap().0;
                     } else {
-                        s.exit = Some(Exit::Timeout);
-                        self.stop(&s);
+                        drop(s);
+                        self.terminate(Exit::Timeout);
                         return;
                     }
                 }
             }
         }
+    }
+
+    fn end(&self, reason: Exit, failure: Option<String>) {
+        let mut s = self.state.lock().unwrap();
+        if s.exit.is_some() {
+            return;
+        }
+        s.exit = Some(reason);
+        self.stop(&s);
+        drop(s);
+        self.notify(failure.map_or(Frame::Exit(reason), Frame::Failed));
     }
 
     fn stop(&self, state: &State) {
@@ -206,11 +220,11 @@ impl Backend for Vm {
             self.terminate(Exit::Memory);
             return false;
         }
-        let target = if to_app {
-            Some(self.app)
-        } else {
-            self.state.lock().unwrap().target
-        };
+        let state = self.state.lock().unwrap();
+        if state.exit.is_some() && !matches!(envelope.frame, Frame::Exit(_) | Frame::Failed(_)) {
+            return false;
+        }
+        let target = if to_app { Some(self.app) } else { state.target };
         let id = self.id;
         target.is_some_and(|target| {
             messaging::run_on(target, move |g| super::deliver(g, id, envelope))
@@ -218,12 +232,7 @@ impl Backend for Vm {
     }
 
     fn terminate(&self, reason: Exit) {
-        let mut s = self.state.lock().unwrap();
-        if s.exit.is_some() {
-            return;
-        }
-        s.exit = Some(reason);
-        self.stop(&s);
+        self.end(reason, None);
     }
 
     fn exit(&self) -> Option<Exit> {
@@ -238,13 +247,106 @@ impl Backend for Vm {
         charge: &mut Charge,
     ) -> Result<sk_runtime::redjs::webapi::serialize::Serialized, u64> {
         unsafe {
+            let metadata = charge.bytes();
             sk_runtime::redjs::webapi::serialize::serialize_isolate(g, v, transfer, &mut |n| {
-                let ok = charge.grow(n);
+                let ok = charge.grow(metadata.saturating_add(n));
                 if !ok {
                     self.terminate(Exit::Memory);
                 }
                 ok
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stdlib::isolator::{App, Local, Root};
+    use sk_runtime::{
+        host,
+        redjs::api::{Context, Value},
+        redjs::webapi::util::*,
+    };
+    use std::collections::HashMap;
+    use std::sync::mpsc;
+
+    #[test]
+    fn exit_and_pending_calls_settle_while_a_native_function_is_still_on_stack() {
+        sk_runtime::testing::on_js_thread(|| {
+            sk_runtime::JsRuntime::with(|rt| unsafe {
+                let c = rt.ctx();
+                let g = c.raw();
+                let id = u64::MAX - 1;
+                let budget = Arc::new(Budget::default());
+                let vm = Vm::new(id, c.id(), budget.clone(), None);
+                let (started, created) = host::deferred(g);
+                let started = Root::new(g, started);
+                let (exit, settler) = host::deferred(g);
+                let exit = Root::new(g, exit);
+                let endpoint = Endpoint::new(
+                    id,
+                    "native".into(),
+                    vm.clone(),
+                    budget,
+                    Local::App(App {
+                        object: Root::new(g, new_object(g, UNDEF)),
+                        create: Some(created),
+                        exited: Some(settler),
+                        expose: HashMap::new(),
+                        modules: Vec::new(),
+                        resolver: None,
+                    }),
+                );
+                vm.clone().start(Grants::default()).unwrap();
+                let until = Instant::now() + Duration::from_secs(5);
+                while c.promise_info(Value(started.v)).unwrap().0 == 0 {
+                    rt.pump(web::PUMP_MICROTASKS | web::PUMP_TIMERS);
+                    assert!(Instant::now() < until);
+                    std::thread::yield_now();
+                }
+                let target = vm.state.lock().unwrap().target.unwrap();
+                let (entered, inside) = mpsc::channel();
+                let (release, held) = mpsc::channel();
+                assert!(messaging::run_on(target, move |g| {
+                    let guest = Context::from_raw(g);
+                    let native = guest
+                        .function("held", 0, move |_, _| {
+                            entered.send(()).unwrap();
+                            let _ = held.recv_timeout(Duration::from_secs(8));
+                            UNDEF
+                        })
+                        .unwrap();
+                    guest.global_set("held", native).unwrap();
+                }));
+                let promise = endpoint.request(
+                    g,
+                    |id| {
+                        Frame::Evaluate(
+                            id,
+                            Source {
+                                text: "held()".into(),
+                                url: "test".into(),
+                            },
+                        )
+                    },
+                    Charge::new(&endpoint.budget),
+                );
+                let promise = Root::new(g, promise);
+                inside.recv_timeout(Duration::from_secs(5)).unwrap();
+                vm.terminate(Exit::Terminated);
+                let until = Instant::now() + Duration::from_secs(2);
+                while c.promise_info(Value(exit.v)).unwrap().0 == 0 {
+                    rt.pump(web::PUMP_MICROTASKS | web::PUMP_TIMERS);
+                    assert!(
+                        Instant::now() < until,
+                        "exit waited for the native callback to return"
+                    );
+                }
+                assert_eq!(c.promise_info(Value(promise.v)).unwrap().0, 2);
+                assert!(THREADS.load(Ordering::Acquire) > 0);
+                release.send(()).unwrap();
+            })
+        });
     }
 }

@@ -35,7 +35,7 @@ const entries: Draft[] = [
 
 export const isolator = section(
   "skathi:isolator",
-  { worker: false },
+  { worker: false, unreleased: true },
   entries.map((entry) => ({
     ...entry,
     link: { url: "/guides/isolates/", title: "Plugin isolates" },

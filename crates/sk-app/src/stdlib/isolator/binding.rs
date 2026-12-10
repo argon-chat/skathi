@@ -238,21 +238,11 @@ pub(super) unsafe fn finish(g: G, e: &Endpoint, why: Exit, startup: Option<Strin
         if let Some(c) = created {
             c.reject(
                 g,
-                error(
-                    g,
-                    e.id,
-                    &e.name,
-                    if startup.is_some() {
-                        "unsupported"
-                    } else {
-                        code
-                    },
-                    startup.as_deref().unwrap_or(&msg),
-                ),
+                error(g, e.id, &e.name, code, startup.as_deref().unwrap_or(&msg)),
             );
         }
         let pending = e.pending.take();
-        for s in pending.into_values() {
+        for (s, _charge) in pending.into_values() {
             s.reject(g, error(g, e.id, &e.name, code, &msg));
         }
         e.responses.borrow_mut().clear();
@@ -350,8 +340,10 @@ std_fn!(fn define_module(g, args) {
             return Ok(UNDEF);
         }
     };
-    if let Some(charge) = e.charge(key.len() + src.url.len() + src.text.len()) {
-        e.send(Frame::Define(key, src), charge);
+    if !e.charge(key.len() + src.url.len() + src.text.len())
+        .is_some_and(|charge| e.send(Frame::Define(key, src), charge))
+    {
+        throw_send_error(g, &e);
     }
     Ok(UNDEF)
 });
@@ -362,6 +354,9 @@ std_fn!(fn import(g, args) {
         Err(err) => return Ok(host::rejected_with(g, err)),
     };
     let key = string(g, args.arg(0).0, "Module specifier")?;
+    if key.starts_with(RELATIVE_PREFIX) {
+        return Ok(host::rejected_with(g, error(g, e.id, &e.name, "module", "Cannot import an internal module key")));
+    }
     let Some(charge) = e.charge(key.len()) else {
         return Ok(host::rejected_with(
             g,
@@ -402,6 +397,22 @@ std_fn!(fn evaluate(g, args) {
     Ok(e.request(g, |id| Frame::Evaluate(id, Source { text, url }), charge))
 });
 
+unsafe fn throw_send_error(g: G, e: &Endpoint) {
+    let code = e.backend.exit().unwrap_or(Exit::Terminated).code();
+    unsafe {
+        glue::rjs_throw(
+            g,
+            error(
+                g,
+                e.id,
+                &e.name,
+                code,
+                &format!("The isolate ended with reason {code}"),
+            ),
+        );
+    }
+}
+
 unsafe fn post(g: G, e: &Endpoint, args: &HostArgs) -> u64 {
     unsafe {
         let result = sequence(g, args.arg(1).0, "transfer").and_then(|roots| {
@@ -410,7 +421,9 @@ unsafe fn post(g: G, e: &Endpoint, args: &HostArgs) -> u64 {
         });
         match result {
             Ok((p, c)) => {
-                e.send(Frame::Message(p), c);
+                if !e.send(Frame::Message(p), c) {
+                    throw_send_error(g, e);
+                }
             }
             Err(exc) => {
                 glue::rjs_throw(g, exc);
@@ -452,6 +465,7 @@ std_fn!(fn terminate(g, args) {
     let (id, _, _) = handle(g, &args, false)?;
     if let Some(e) = endpoint(id) {
         e.backend.terminate(Exit::Terminated);
+        finish(g, &e, e.backend.exit().unwrap_or(Exit::Terminated), None);
     }
     Ok(get(g, args.this().0, "exited"))
 });
@@ -463,6 +477,7 @@ std_fn!(fn dispose(g, args) {
     let (id, _, _) = handle(g, &args, false)?;
     if let Some(e) = endpoint(id) {
         e.backend.terminate(Exit::Terminated);
+        finish(g, &e, e.backend.exit().unwrap_or(Exit::Terminated), None);
     }
     Ok(glue::rjs_promise_chain(
         g,

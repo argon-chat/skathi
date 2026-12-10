@@ -16,7 +16,8 @@ Moderate is a robustness and API boundary. Low is an API boundary only.
 
 The available implementation is `IsolateLevel.Moderate` (`"vm"`). It shares the app process.
 `Low` (`"realm"`) and `Max` (`"process"`) report an availability reason. Hosts built with
-`no-interpreter` report all levels unavailable.
+`no-interpreter` report all levels unavailable. Moderate uses the host's JIT configuration.
+`isolator.supports("vm").jit` reports it. Setting `jit` in the creation options rejects with `unsupported`.
 
 ```ts
 import { IsolateLevel, isolator } from "skathi:isolator";
@@ -65,7 +66,7 @@ embedder module by listing `native:<name>`. Calls run through the app and carry 
 of the function you expose. Rust handlers can accept `skathi::Caller` to distinguish the app
 from an isolate and read its ID and name. Pass callbacks directly as arguments or return one
 directly from a call. Invoking a callback returns a promise. Each direction supports up to
-4,096 live callback handles. Nested functions cannot be cloned.
+4,096 live callback handles and 1,024 pending calls. Repeated deliveries of a live callback preserve its identity. Nested functions cannot be cloned.
 
 ### Messages and lifetime
 
@@ -76,12 +77,12 @@ is in flight. A thrown error carries its name and message. Errors from the plugi
 stack. Listen for uncaught plugin errors with `onerror`.
 
 Up to 16 Moderate isolates can run concurrently. Each has one 64 MiB budget for data in transit
-and pending operations. Exceeding it ends the isolate with reason `memory`. The optional
+and pending operations, defined sources and resolved modules. Exceeding it ends the isolate with reason `memory`. The optional
 `limits.memory` is a soft heap limit in bytes, checked by the collector. `memory()` reports heap
 size, capacity and external memory. `limits.taskTime` bounds one uninterrupted task in
-milliseconds. Console output is rate-limited and tagged with the isolate's name.
+milliseconds. Console output carries the isolate's name. After 1,000 lines or 1 MiB in a second, the host receives one `output dropped` line.
 
 `isolator.list()` returns the app's live isolates. An isolate can call `close()` itself.
 The app can await `terminate()` or `exited` to read the exit reason. Pending calls reject
-with an `IsolateError` carrying that reason, including `closed` for voluntary closure.
+with an `IsolateError` carrying that reason, including `closed` for voluntary closure. An exit settles when the VM is marked for termination. Its thread occupies a slot until teardown finishes.
 Calls after exit reject with `terminated`. Reloading the app terminates its isolates.

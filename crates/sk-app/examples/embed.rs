@@ -55,7 +55,7 @@ struct Demo {
 #[module(crate = sk_app::embed, events(tick = Tick))]
 impl Demo {
     #[task]
-    pub fn caller(&self, caller: Caller) -> String {
+    pub fn caller(&self, caller: sk_app::embed::Caller) -> String {
         match caller {
             Caller::App => "app".into(),
             Caller::Isolate { id, name } => format!("{id}/{name}"),

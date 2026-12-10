@@ -4,6 +4,7 @@ use std::sync::Arc;
 use sk_runtime::redjs::webapi::serialize::Serialized;
 
 pub(super) const BYTE_LIMIT: usize = 64 << 20;
+pub(super) const PENDING_LIMIT: usize = 1024;
 pub(super) const HANDLE_LIMIT: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -64,7 +65,7 @@ pub(super) enum Frame {
     Resolve(u64, String, String),
     Resolved(u64, Result<Source, String>),
     Invoke(u64, u64, Packet),
-    Release(u64),
+    Release(u64, usize),
     Settled(u64, Answer),
     Message(Packet),
     Console(u8, String),
@@ -112,7 +113,7 @@ impl Frame {
     pub fn account(&self, charge: &mut Charge) -> bool {
         let metadata = size_of::<Frame>() + self.strings();
         if self.carries_packet() {
-            charge.add(metadata)
+            charge.add(self.strings())
         } else {
             charge.grow(metadata)
         }
@@ -122,17 +123,27 @@ impl Frame {
 #[derive(Default)]
 pub(super) struct Budget(AtomicUsize);
 
-pub(super) struct Charge {
+pub(super) struct Charge(Arc<Allocation>);
+
+pub(super) struct Allocation {
     budget: Arc<Budget>,
-    bytes: usize,
+    bytes: AtomicUsize,
 }
 
 impl Charge {
     pub fn new(budget: &Arc<Budget>) -> Self {
-        Self {
+        Self(Arc::new(Allocation {
             budget: Arc::clone(budget),
-            bytes: 0,
-        }
+            bytes: AtomicUsize::new(0),
+        }))
+    }
+
+    pub fn retain(&self) -> Arc<Allocation> {
+        Arc::clone(&self.0)
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.0.bytes.load(Ordering::Relaxed)
     }
 
     pub fn add(&mut self, n: usize) -> bool {
@@ -140,6 +151,7 @@ impl Charge {
             return true;
         }
         if self
+            .0
             .budget
             .0
             .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
@@ -149,18 +161,20 @@ impl Charge {
         {
             return false;
         }
-        self.bytes += n;
+        self.0.bytes.fetch_add(n, Ordering::Relaxed);
         true
     }
 
     pub fn grow(&mut self, n: usize) -> bool {
-        n <= self.bytes || self.add(n - self.bytes)
+        self.add(n.saturating_sub(self.bytes()))
     }
 }
 
-impl Drop for Charge {
+impl Drop for Allocation {
     fn drop(&mut self) {
-        self.budget.0.fetch_sub(self.bytes, Ordering::AcqRel);
+        self.budget
+            .0
+            .fetch_sub(*self.bytes.get_mut(), Ordering::AcqRel);
     }
 }
 
@@ -210,9 +224,9 @@ mod tests {
         let b = Arc::new(Budget::default());
         let mut charge = Charge::new(&b);
         assert!(Frame::Memory(1).account(&mut charge));
-        assert!(charge.bytes >= size_of::<Frame>());
+        assert!(charge.bytes() >= size_of::<Frame>());
         let names = vec![String::from("a"), String::from("z")];
         assert!(Frame::Settled(2, Answer::Module("mod".into(), names)).account(&mut charge));
-        assert!(charge.bytes >= size_of::<Frame>() + 2 * size_of::<String>() + 5);
+        assert!(charge.bytes() >= size_of::<Frame>() + 2 * size_of::<String>() + 5);
     }
 }

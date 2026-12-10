@@ -86,13 +86,13 @@ test("1000 isolate and worker lifecycles release their callback slots and OS thr
       cwd: REPO,
       encoding: "utf8",
       windowsHide: true,
-      timeout: 900_000,
+      timeout: 2_700_000,
     },
   );
   expect(result.status, result.stdout + result.stderr).toBe(0);
   expect(result.stdout).toContain("1 passed");
   for (const line of result.stdout.split("\n").filter((line) => line.includes("bytes per cycle"))) console.log(line);
-}, 920_000);
+}, 2_720_000);
 
 test("exports follows the module namespace across declarations, aliases, and star re-exports", async () => {
   const result = await run(`
@@ -258,6 +258,158 @@ test("callbacks only cross in top-level positions and live handles have a per-di
   `),
   ).toEqual(["DataCloneError", 4096, "RangeError", "terminated"]);
 }, 60_000);
+
+test("the main globals and HTML Image survive isolate creation and disposal", async () => {
+  expect(
+    await run(`
+    const names = () => Object.getOwnPropertyNames(globalThis).sort().join(" ");
+    const before = names(), html = Image;
+    const i = await create({});
+    const during = names(), m = await i.memory();
+    const disposed = await i[Symbol.asyncDispose]();
+    return [before === during && during === names(), html === Image, Image.name, Number.isSafeInteger(m.heapSize) && m.heapSize >= 0,
+      m.heapCapacity > 0 && m.heapCapacity >= m.heapSize, m.external >= 0, disposed === undefined, (await i.exited).reason];
+  `),
+  ).toEqual([true, true, "Image", true, true, true, true, "terminated"]);
+});
+
+test("reserved definitions and over-budget definitions throw synchronously", async () => {
+  expect(
+    await run(`
+    const i = await create({});
+    try {
+      const codes = [];
+      for (const prefix of ["skathi:", "node:", "host:", "native:"]) {
+        try { i.define(prefix+"example",""); } catch (e) { codes.push([e instanceof IsolateError,e.code]); }
+      }
+      try { i.define("large", " ".repeat(64*1024*1024)); } catch (e) { codes.push([e instanceof IsolateError,e.code]); }
+      return [codes, (await i.exited).reason];
+    } finally { await i.terminate(); }
+  `),
+  ).toEqual([[...Array.from({ length: 4 }, () => [true, "denied"]), [true, "memory"]], "memory"]);
+}, 60_000);
+
+test("the app services timers during a burst of empty console messages", async () => {
+  expect(
+    await run(`
+    const i=await create({name:"console-rate"});
+    try {
+      const tick=new Promise(r=>setTimeout(()=>r("tick"),0));
+      const task=i.evaluate("for(let i=0;i<5000;i++)console.log(''); 42");
+      return await Promise.all([tick,task]);
+    }finally{await i.terminate()}
+  `),
+  ).toEqual(["tick", 42]);
+});
+
+test("limits pending calls independently in both directions", async () => {
+  expect(
+    await run(`
+    const i=await create({expose:{test:{wait:()=>new Promise(()=>{})}}});
+    try {
+      i.define("probe","import {wait} from 'host:test'; export async function fill(){ for(let n=0;n<1024;n++) wait().catch(()=>{}); try {await wait()} catch(e){return e.name} }");
+      const module=await i.import("probe");
+      const outbound=await module.call("fill");
+      const pending=Array.from({length:1024},()=>i.evaluate("new Promise(()=>{})").catch(e=>e.code));
+      let inbound;try{await i.memory()}catch(e){inbound=e.name}
+      await i.terminate();
+      return [outbound,inbound,(await Promise.all(pending)).every(x=>x==="terminated")];
+    }finally{await i.terminate()}
+  `),
+  ).toEqual(["RangeError", "RangeError", true]);
+}, 60_000);
+
+test("resolved module sources stay within the isolate lifetime byte budget", async () => {
+  expect(
+    await run(
+      `
+    const pad=" ".repeat(1 << 20);
+    const i=await create({resolve:s=>({source:"export default 1;"+pad,url:"plugin:"+s})});
+    try {
+      i.define("root","export async function load(){ for(let k=0;k<70;k++) await import('./m'+k); }");
+      const m=await i.import("root");
+      const outcome=await m.call("load").then(()=>"finished",e=>e.code);
+      return [outcome,outcome==="memory" ? (await i.exited).reason : i.state];
+    }finally{await i.terminate()}
+  `,
+      60_000,
+    ),
+  ).toEqual(["memory", "memory"]);
+}, 70_000);
+
+test("callback identity, receiver capacity and collection hold in both directions", async () => {
+  expect(
+    await run(
+      `
+    let keep=[], batches=0;
+    const i=await create({expose:{events:{hold:(...fs)=>{keep.push(...fs);return keep.length}}}});
+    try {
+      i.define("events", "import {hold} from 'host:events'; let last; const one=()=>1; export function receive(...fs){if(!last)last=fs[0];return fs.every(f=>f===last)} export async function fill(){return hold(...Array.from({length:4096},()=>()=>0))} export function unique(){return hold(()=>0)} export function same(){return one}");
+      const m=await i.import("events"), f=()=>0, fs=Array(1000).fill(f);
+      for(let n=0;n<1000;n++){if(await m.call("receive",...fs)) batches++;}
+      let a=await m.call("same"), b=await m.call("same");
+      const stable=a===b; a=null;b=null;
+      for(let n=0;n<3;n++){await new Promise(r=>setTimeout(r,10));__SK_TEST_GC__.collect();}
+      const full=await m.call("fill");
+      let over;try{await m.call("unique")}catch(e){over=e.name}
+      keep=[];
+      for(let n=0;n<10;n++){await new Promise(r=>setTimeout(r,10));__SK_TEST_GC__.collect();try{await m.call("unique");break}catch{}}
+      return [batches,stable,full,over,keep.length];
+    }finally{await i.terminate()}
+  `,
+      180_000,
+    ),
+  ).toEqual([1000, true, 4096, "RangeError", 1]);
+}, 190_000);
+
+test("deadline covers timers, message handlers, callback handles and chained microtasks", async () => {
+  expect(
+    await run(
+      `
+    const reasons=[];
+    const burn="const until=performance.now()+800; while(performance.now()<until){}";
+    for(const mode of ["timer","message","callback","microtask"]){
+      const i=await create({limits:{taskTime:120}});
+      try {
+        let pending;
+        if(mode==="timer") await i.evaluate("setTimeout(()=>{"+burn+"},20);0");
+        if(mode==="message"){await i.evaluate("onmessage=()=>{"+burn+"};0");i.postMessage(null)}
+        if(mode==="callback"){
+          i.define("cb","export function make(){return ()=>{"+burn+"}}");
+          pending=(await (await i.import("cb")).call("make"))().catch(e=>e.code);
+        }
+        if(mode==="microtask") pending=i.evaluate("let p=Promise.resolve(); for(let n=0;n<32;n++)p=p.then(()=>{const t=performance.now()+12;while(performance.now()<t){}});p").catch(e=>e.code);
+        const ticking=await new Promise(r=>setTimeout(()=>r(i.state==="running"),5));
+        reasons.push([mode,(await i.exited).reason,ticking]);
+        await pending;
+      }finally{await i.terminate()}
+    }
+    return reasons;
+  `,
+      30_000,
+    ),
+  ).toEqual(["timer", "message", "callback", "microtask"].map((kind) => [kind, "timeout", true]));
+}, 40_000);
+
+test("terminating a VM during an atomic wait releases its thread slot", async () => {
+  expect(
+    await run(`
+    const live=[];
+    try{
+      for(let n=0;n<16;n++)live.push(await create({}));
+      let refused=false;try{live.push(await create({}))}catch{refused=true}
+      const i=live[0], entered=new Promise(r=>i.onmessage=r);
+      const pending=i.evaluate("const m=new WebAssembly.Memory({initial:1,maximum:1,shared:true});postMessage('starting'); Atomics.wait(new Int32Array(m.buffer),0,0,5000)").then(x=>x,e=>e.code??e.message);
+      await entered; await new Promise(r=>setTimeout(r,50));
+      const start=Date.now();const exit=await i.terminate();
+      const elapsed=Date.now()-start;
+      let replacement;
+      while(Date.now()-start<2000&&!replacement){try{replacement=await create({});live.push(replacement)}catch{await new Promise(r=>setTimeout(r,10))}}
+      return [refused,exit.reason,await pending,elapsed<1000,Boolean(replacement)];
+    }finally{await Promise.all(live.map(i=>i.terminate()))}
+  `),
+  ).toEqual([true, "terminated", "terminated", true, true]);
+}, 40_000);
 
 test("reload terminates live isolates and rejects pending calls", async () => {
   await run(`

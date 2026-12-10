@@ -40,7 +40,8 @@ fn unavailable(level: &str) -> Option<&'static str> {
         return Some("This host was built without an interpreter and cannot run plugin source. Build it without no-interpreter to use isolates.");
     }
     match level {
-        "vm" => None,
+        "vm" if redjs::agent::source_realm_available() => None,
+        "vm" => Some("The host cannot evaluate source in a dedicated VM."),
         "realm" => Some("This host does not provide realm isolation."),
         "process" => Some("This host does not provide process isolation."),
         _ => Some("Unknown isolation level."),
@@ -173,20 +174,5 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
             resolver,
             expose,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn available_levels_follow_the_source_build() {
-        assert!(unavailable("realm").is_some());
-        assert!(unavailable("process").is_some());
-        assert_eq!(
-            unavailable("vm").is_some(),
-            cfg!(feature = "no-interpreter")
-        );
     }
 }

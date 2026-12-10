@@ -131,15 +131,16 @@ fn is_ident(ty: &Type, name: &str) -> bool {
     matches!(ty, Type::Path(p) if p.qself.is_none() && p.path.is_ident(name))
 }
 
-fn is_caller(ty: &Type) -> bool {
+fn is_caller(ty: &Type, sdk: &syn::Path) -> bool {
     let Type::Path(p) = ty else { return false };
-    let mut parts = p.path.segments.iter().map(|part| &part.ident);
+    let mut segments = p.path.segments.iter();
     p.qself.is_none()
-        && match (parts.next(), parts.next(), parts.next()) {
-            (Some(name), None, None) => name == "Caller",
-            (Some(krate), Some(name), None) => krate == "skathi" && name == "Caller",
-            _ => false,
-        }
+        && segments
+            .next_back()
+            .is_some_and(|part| part.ident == "Caller" && part.arguments.is_none())
+        && segments
+            .map(|s| (&s.ident, s.arguments.is_none()))
+            .eq(sdk.segments.iter().map(|s| (&s.ident, true)))
 }
 
 pub(crate) fn is_vec_u8(ty: &Type) -> bool {
@@ -202,7 +203,7 @@ impl Borrowed {
     }
 }
 
-fn export(method: &syn::ImplItemFn, task: bool) -> syn::Result<Option<Export>> {
+fn export(method: &syn::ImplItemFn, task: bool, sdk: &syn::Path) -> syn::Result<Option<Export>> {
     let sig = &method.sig;
     let public = matches!(method.vis, Visibility::Public(_));
     let Some(receiver) = sig.receiver() else {
@@ -275,7 +276,7 @@ fn export(method: &syn::ImplItemFn, task: bool) -> syn::Result<Option<Export>> {
                 "name the parameter with a plain identifier",
             ));
         }
-        if is_caller(&arg.ty) {
+        if is_caller(&arg.ty, sdk) {
             if caller_position.replace(params.len()).is_some() {
                 return Err(syn::Error::new_spanned(
                     &arg.ty,
@@ -388,12 +389,13 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
         ));
     }
 
+    let krate = args.krate.unwrap_or_else(|| syn::parse_quote!(::skathi));
     let mut exports = Vec::new();
     for item in &mut block.items {
         let ImplItem::Fn(method) = item else { continue };
         let task = method.attrs.iter().any(is_task);
         method.attrs.retain(|a| !is_task(a));
-        match export(method, task) {
+        match export(method, task, &krate) {
             Ok(Some(e)) => exports.push(e),
             Ok(None) => {}
             Err(e) => errors.push(e),
@@ -408,7 +410,6 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
         return quote!(#error #block);
     }
 
-    let krate = crate::crate_path(args.krate);
     let ty = &block.self_ty;
     let this = Ident::new("this", Span::mixed_site());
     let module = Ident::new("module", Span::mixed_site());
@@ -532,6 +533,15 @@ mod tests {
 
     fn fails(attr: TokenStream, item: TokenStream) -> bool {
         expand(attr, item).to_string().contains("compile_error")
+    }
+
+    #[test]
+    fn caller_uses_the_configured_sdk_path() {
+        let sdk = syn::parse_quote!(sk_app::embed);
+        assert!(is_caller(&syn::parse_quote!(::sk_app::embed::Caller), &sdk));
+        assert!(!is_caller(&syn::parse_quote!(Caller), &sdk));
+        assert!(!is_caller(&syn::parse_quote!(model::Caller), &sdk));
+        assert!(!is_caller(&syn::parse_quote!(skathi::Caller), &sdk));
     }
 
     #[test]

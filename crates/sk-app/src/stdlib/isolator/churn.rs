@@ -91,9 +91,13 @@ fn idle_counters(expected: Option<usize>) -> (usize, i64) {
             Some(count) => sample.0 == count && stable.elapsed() >= Duration::from_secs(3),
             None => stable.elapsed() >= Duration::from_secs(75),
         };
-        if ready || Instant::now() >= deadline {
+        if ready {
             return sample;
         }
+        assert!(
+            Instant::now() < deadline,
+            "thread count did not stabilize: expected {expected:?}, last {sample:?}"
+        );
         previous = sample;
     }
 }

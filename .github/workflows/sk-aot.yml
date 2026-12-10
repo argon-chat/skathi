@@ -1,6 +1,11 @@
 name: sk-aot
 
 on:
+  pull_request:
+    paths:
+      - "vendor/redjs"
+      - "crates/sk-app/src/stdlib/isolator/**"
+      - ".github/workflows/sk-aot.yml"
   workflow_call:
     inputs:
       ref:
@@ -116,6 +121,20 @@ jobs:
           '
           "$exe" run probe.image | tee run.txt
           grep -q 'aot_active=true probe=42' run.txt
+
+      - if: runner.os == 'Windows'
+        name: Closed image permits source in a dedicated VM
+        shell: pwsh
+        env:
+          REDJS_AOT_BUILTIN_TABLE_DIR: ${{ github.workspace }}/tools/sk-aot/.cache/table
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP probe
+          $env:REDJS_TEST_CLOSED_IMAGE = Join-Path $probe closed.image
+          Push-Location $probe
+          & "${{ github.workspace }}/tools/sk-aot/target/$env:SK_AOT_TARGET/release/sk-aot.exe" compile probe.js closed.ir closed.image --include-builtins --option "exclude=LibraryText,EvaluatedText,HostEvaluatedText,CodeOutsideImage"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Pop-Location
+          cargo test --manifest-path vendor/redjs/redjs/Cargo.toml --target $env:SK_AOT_TARGET --features native-aot --test source_realm -- --ignored
 
       - name: Package
         shell: bash

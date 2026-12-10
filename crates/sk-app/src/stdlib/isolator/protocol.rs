@@ -1,5 +1,18 @@
 use super::*;
-use redjs::glue;
+use redjs::{capi, glue};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+pub(super) struct WeakCallable {
+    group: G,
+    weak: G,
+    leases: Arc<AtomicUsize>,
+}
+
+impl Drop for WeakCallable {
+    fn drop(&mut self) {
+        unsafe { capi::JSWeakRelease(self.group, self.weak) }
+    }
+}
 
 #[derive(Clone)]
 pub(super) enum Operation {
@@ -19,19 +32,19 @@ struct NativeFunction {
     isolate: u64,
     name: String,
     op: Operation,
-    release: Option<(Arc<dyn Backend>, bool, Arc<Budget>)>,
+    release: Option<(Arc<dyn Backend>, bool, Arc<Budget>, Arc<AtomicUsize>)>,
 }
 
 impl Drop for NativeFunction {
     fn drop(&mut self) {
-        if let (Some((backend, to_app, budget)), Operation::Invoke(handle)) =
+        if let (Some((backend, to_app, budget, leases)), Operation::Invoke(handle)) =
             (&self.release, &self.op)
         {
             if backend.exit().is_none() {
                 backend.send(
                     *to_app,
                     Envelope {
-                        frame: Frame::Release(*handle),
+                        frame: Frame::Release(*handle, leases.load(Ordering::Acquire)),
                         charge: Charge::new(budget),
                     },
                 );
@@ -60,8 +73,23 @@ pub(crate) unsafe fn callback_identity(g: G, f: u64) -> Option<(u64, u64)> {
 
 pub(super) unsafe fn function(g: G, e: &Endpoint, name: &str, op: Operation) -> u64 {
     unsafe {
-        let release = matches!(&op, Operation::Invoke(_))
-            .then(|| (e.backend.clone(), !e.app, e.budget.clone()));
+        let handle = match op {
+            Operation::Invoke(id) => Some(id),
+            _ => None,
+        };
+        if let Some(id) = handle {
+            if let Some(cached) = e.proxies.borrow().get(&id) {
+                let object = capi::JSWeakGetObject(cached.weak);
+                if !object.is_null() {
+                    cached.leases.fetch_add(1, Ordering::Relaxed);
+                    return object as u64;
+                }
+            }
+        }
+        let leases = handle.map(|_| Arc::new(AtomicUsize::new(1)));
+        let release = leases
+            .as_ref()
+            .map(|n| (e.backend.clone(), !e.app, e.budget.clone(), n.clone()));
         let data = NativeFunction {
             isolate: e.id,
             name: e.name.clone(),
@@ -75,6 +103,22 @@ pub(super) unsafe fn function(g: G, e: &Endpoint, name: &str, op: Operation) -> 
             "isolate.function",
             host_create(g, function_class(), NULL, data),
         );
+        if let Some((id, leases)) = handle.zip(leases) {
+            let group = capi::JSContextGetGroup(g);
+            let weak = capi::JSWeakCreate(group, f as _);
+            let mut proxies = e.proxies.borrow_mut();
+            if proxies.len() >= HANDLE_LIMIT {
+                proxies.retain(|_, entry| !capi::JSWeakGetObject(entry.weak).is_null());
+            }
+            proxies.insert(
+                id,
+                WeakCallable {
+                    group,
+                    weak,
+                    leases,
+                },
+            );
+        }
         f
     }
 }
@@ -141,10 +185,10 @@ pub(super) unsafe fn request_call(
     frame: impl FnOnce(u64, Packet) -> Frame,
 ) -> u64 {
     unsafe {
-        match pack(g, e, values, true, &[]) {
-            Ok((packet, charge)) => e.request(g, |id| frame(id, packet), charge),
-            Err(error) => host::rejected_with(g, error),
-        }
+        e.build_request(g, |id| {
+            let (packet, charge) = pack(g, e, values, true, &[])?;
+            Ok((frame(id, packet), charge))
+        })
     }
 }
 
@@ -167,7 +211,17 @@ pub(super) unsafe fn pack(
                 glue::rjs_define_index(g, arr, i as u32, v);
             }
         }
-        let mut charge = Charge::new(&e.budget);
+        let mut charge = e
+            .charge(size_of::<Frame>() + outgoing.len() * size_of::<(u32, u64)>())
+            .ok_or_else(|| {
+                binding::error(
+                    g,
+                    e.id,
+                    &e.name,
+                    "memory",
+                    "The isolate's byte budget was exceeded",
+                )
+            })?;
         let clone = e
             .backend
             .encode(g, arr, transfer, &mut charge)
@@ -184,10 +238,6 @@ pub(super) unsafe fn pack(
                     exc
                 }
             })?;
-        if !charge.add(outgoing.len() * 12) {
-            e.backend.terminate(Exit::Memory);
-            return Err(error_value(g, 2, "The isolate's byte budget was exceeded"));
-        }
         let mut handles = Vec::new();
         if outgoing.is_empty() {
             return Ok((Packet { clone, handles }, charge));
@@ -397,7 +447,8 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, env: Envelope) {
         let c = Context::from_raw(g);
         let Envelope { frame, charge } = env;
         match frame {
-            Frame::Ready => binding::ready(g, e),
+            Frame::Ready if e.backend.exit().is_none() => binding::ready(g, e),
+            Frame::Ready => {}
             Frame::Exit(why) => binding::finish(g, e, why, None),
             Frame::Failed(why) => binding::finish(g, e, Exit::Crashed, Some(why)),
             ref frame
@@ -446,10 +497,10 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, env: Envelope) {
                 });
                 await_response(g, e, id, Response::Call, charge, ans);
             }
-            Frame::Release(id) => {
+            Frame::Release(id, leases) => {
                 let mut callbacks = e.callbacks.borrow_mut();
                 if let Some((_, count)) = callbacks.get_mut(&id) {
-                    *count -= 1;
+                    *count -= leases;
                     if *count == 0 {
                         callbacks.remove(&id);
                     }
@@ -496,15 +547,23 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, env: Envelope) {
             }
             Frame::Resolved(id, src) => {
                 let req = match &mut *e.local.borrow_mut() {
-                    Local::Plugin(p) => p.fetches.remove(&id).map(|(registry, req)| {
-                        if let Ok(source) = &src {
-                            p.urls.insert(registry, source.url.clone());
+                    Local::Plugin(p) => p.fetches.remove(&id).map(|(registry, req, _)| {
+                        let mut result = src;
+                        if let Ok(source) = &result {
+                            let (url, retained) =
+                                p.registry.get_mut(&registry).expect("registered fetch");
+                            if retained.add(source.url.len() + source.text.len()) {
+                                *url = Some(source.url.clone());
+                            } else {
+                                e.backend.terminate(Exit::Memory);
+                                result = Err("The isolate's byte budget was exceeded".into());
+                            }
                         }
-                        req
+                        (req, result)
                     }),
                     _ => None,
                 };
-                if let Some(req) = req {
+                if let Some((req, src)) = req {
                     match src {
                         Ok(src) => req.source(&src.text, &src.url),
                         Err(err) => req.reject(&err),
@@ -521,7 +580,7 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, env: Envelope) {
                 );
             }
             Frame::Settled(id, answer) => {
-                let Some(s) = e.pending.borrow_mut().remove(&id) else {
+                let Some((s, _pending_charge)) = e.pending.borrow_mut().remove(&id) else {
                     e.backend.terminate(Exit::Crashed);
                     return;
                 };
@@ -582,25 +641,11 @@ std_fn!(pub(super) fn print(g, args) {
         return Ok(UNDEF);
     };
     let level = args.arg(0).as_number().unwrap_or(1.0) as u8;
-    const BYTES_PER_SECOND: usize = 1 << 20;
     let line = read_string(g, args.arg(1).0).unwrap_or_default();
-    let dropped = {
+    let line = {
         let mut local = e.local.borrow_mut();
-        let Local::Plugin(p) = &mut *local else {
-            return Ok(UNDEF);
-        };
-        if p.console.0.elapsed() >= Duration::from_secs(1) {
-            p.console = (Instant::now(), 0);
-        }
-        if p.console.1 > BYTES_PER_SECOND {
-            return Ok(UNDEF);
-        }
-        p.console.1 = p.console.1.saturating_add(line.len() + 1);
-        p.console.1 > BYTES_PER_SECOND
-    };
-    let line = if dropped {
-        "output dropped".into()
-    } else {
+        let Local::Plugin(p) = &mut *local else { return Ok(UNDEF) };
+        let Some(line) = p.console.accept(line, Instant::now()) else { return Ok(UNDEF) };
         line
     };
     if let Some(charge) = e.charge(line.len()) {
