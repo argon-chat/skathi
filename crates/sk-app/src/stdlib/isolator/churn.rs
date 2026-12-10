@@ -1,9 +1,9 @@
 use super::*;
 use sk_runtime::JsRuntime;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn output(program: &str, args: &[&str]) -> String {
     let result = Command::new(program).args(args).output().unwrap();
     assert!(
@@ -18,12 +18,29 @@ fn counters() -> (usize, i64) {
     let pid = std::process::id();
     #[cfg(windows)]
     {
-        let line = output("powershell.exe",&["-NoProfile","-Command",&format!(
-            "$p = Get-Process -Id {pid}; Write-Output $p.Threads.Count; Write-Output $p.PrivateMemorySize64")]);
-        let mut fields = line.split_whitespace();
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the snapshot stays open through enumeration and entry has the size the API expects.
+        let threads = unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).unwrap();
+            let mut item = Process32FirstW(snapshot, &mut entry);
+            while item.is_ok() && entry.th32ProcessID != pid {
+                item = Process32NextW(snapshot, &mut entry);
+            }
+            CloseHandle(snapshot).unwrap();
+            item.unwrap();
+            entry.cntThreads as usize
+        };
         (
-            fields.next().unwrap().parse().unwrap(),
-            fields.next().unwrap().parse().unwrap(),
+            threads,
+            crate::gc::process_counters().unwrap().private_usage as i64,
         )
     }
     #[cfg(target_os = "linux")]
@@ -59,10 +76,26 @@ fn counters() -> (usize, i64) {
     }
 }
 
-fn idle_counters() -> (usize, i64) {
-    // JSC retires idle collector and compiler threads independently of VM teardown.
-    std::thread::sleep(Duration::from_secs(65));
-    counters()
+fn idle_counters(expected: Option<usize>) -> (usize, i64) {
+    // Pool threads can retire well after a VM exits. Sample the whole process at quiescence.
+    let deadline = Instant::now() + Duration::from_secs(240);
+    let mut previous = counters();
+    let mut stable = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let sample = counters();
+        if previous.0 != sample.0 {
+            stable = Instant::now();
+        }
+        let ready = match expected {
+            Some(count) => sample.0 == count && stable.elapsed() >= Duration::from_secs(3),
+            None => stable.elapsed() >= Duration::from_secs(75),
+        };
+        if ready || Instant::now() >= deadline {
+            return sample;
+        }
+        previous = sample;
+    }
 }
 
 fn run(rt: &JsRuntime, kind: &str, count: usize) {
@@ -111,9 +144,9 @@ fn agent_lifetimes() {
         for kind in ["isolate", "worker"] {
             run(rt, kind, 30);
             let slots = redjs::trampoline::slots_used();
-            let (before, base_bytes) = idle_counters();
+            let (before, base_bytes) = idle_counters(None);
             run(rt, kind, 1000);
-            let (threads, bytes) = idle_counters();
+            let (threads, bytes) = idle_counters(Some(before));
             let after_slots = redjs::trampoline::slots_used();
             println!("{kind}: slots {slots} -> {after_slots}, threads {before} -> {threads}, {base_bytes} -> {bytes} bytes, {:.3} bytes per cycle",(bytes-base_bytes) as f64/1000.);
             assert_eq!(after_slots, slots);
