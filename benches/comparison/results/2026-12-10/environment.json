@@ -1,0 +1,21 @@
+{
+  "platform": "Windows x64",
+  "cpu": "AMD Ryzen 9 9950X",
+  "profile": "release",
+  "scaleFactor": 1,
+  "initialWindow": [760, 520],
+  "baseline": "f5760a36644ceb8eb8963dc0877a850f503db372",
+  "after": "Same baseline with the render, CSS and text changes subsequently committed as 38609c76.",
+  "resize": {
+    "command": "bun benches/comparison/resize.ts <host-executable>",
+    "runOrder": ["base1", "after1", "after2", "base2"],
+    "sample": "40 warm-up steps then 120 animation-frame intervals per scenario per run. Chart values are means of the two per-run p95s."
+  },
+  "listperf": {
+    "entry": "apps/listperf/src/main.ts",
+    "rows": 1000,
+    "sample": "16 warm-up steps then 80 steps, one per animation frame. Keep traced draw frames and trim two from each end. dur is host frame duration in milliseconds.",
+    "resize": "Set .h1 width to 12vw. Sweep width from 760 to 840 by 4 and height from 520 to 540 by 1, reversing every 20 steps. For single-axis runs leave the other dimension unchanged.",
+    "style": "Toggle .h1.pulse with opacity 0.75 each animation frame, keeping the window size fixed."
+  }
+}

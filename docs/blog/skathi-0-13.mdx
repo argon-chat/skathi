@@ -1,0 +1,42 @@
+---
+title: Skathi 0.13
+description: What happens to styles, text and flex layout when you drag the edge of a Skathi window.
+date: 2026-12-10
+draft: true
+tags: [release, css, performance]
+---
+
+import BarChart from "../src/components/blog/BarChart.astro";
+
+## Resizing a window with 1,000 rows
+
+Give a button `width: 12vw` and it changes size as you drag the window edge. Previously that one rule made Skathi revisit the styles of all 1,005 elements in our list benchmark. Skathi now tracks which elements read a viewport unit. In this scene only the button needs a new style. The p95 time spent in the CSS cascade fell from 2.4–2.5 ms to about 0.1 ms.
+
+Two other changes also help lists with no viewport units. Preparing a row for layout no longer requires walking its siblings again. Text that still fits on one line can reuse its measurement as the window grows or shrinks.
+
+<BarChart
+  title="Time between animation frames during resize"
+  unit="ms"
+  better="lower"
+  groups={[
+    {
+      label: "No viewport units",
+      bars: [
+        { label: "Before", value: 36.6 },
+        { label: "After", value: 24.3 },
+      ],
+    },
+    {
+      label: "One button at 12vw",
+      bars: [
+        { label: "Before", value: 39.8 },
+        { label: "After", value: 23.8 },
+      ],
+    },
+  ]}
+  caption="Windows x64 release builds on a Ryzen 9 9950X at scale 1. Each bar is the mean of two run-level p95s, with 40 warm-up steps and 120 measured steps per run."
+/>
+
+The heavier flex scene has four text cells per row and 5,007 elements. With a viewport-relative heading, p95 frame duration in the native trace fell from 86.7 to 73.6 ms. The slowest frame in each capture was about 97 ms. That still exceeds the 16.7 ms available at 60 Hz.
+
+The [benchmark results](https://github.com/argon-chat/skathi/tree/master/benches/comparison/results/2026-12-10) include the per-run percentiles and timing for each rendering phase.
