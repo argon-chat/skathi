@@ -19,6 +19,7 @@ mod fs;
 mod gpu;
 mod hid;
 mod image;
+pub(crate) mod isolator;
 pub(crate) mod memory;
 mod network;
 mod os;
@@ -56,6 +57,7 @@ pub(crate) const MODULES: &[&str] = &[
     "gpu",
     "hid",
     "image",
+    "isolator",
     "memory",
     "network",
     "numeric",
@@ -121,7 +123,19 @@ fn std_key(module: &str) -> &str {
 pub(crate) enum Profile {
     Main,
     Worker,
+    Isolate,
 }
+
+pub(super) const ISOLATE_MODULES: &[&str] = &[
+    "binary",
+    "collections",
+    "encoding",
+    "numeric",
+    "text",
+    "time",
+    "toml",
+    "units",
+];
 
 /// Kills every child process `skathi:process` started.
 #[cfg_attr(not(feature = "process"), allow(dead_code))]
@@ -145,7 +159,9 @@ pub(crate) fn install(rt: &JsRuntime) {
     }
     use sk_runtime::redjs::webapi::worker;
     // SAFETY: the init hook runs on the worker's thread with its context locked, before its script.
-    worker::set_worker_init(|_, g| unsafe { install_profile(g, Profile::Worker) });
+    worker::set_worker_init(|_, g| unsafe {
+        install_profile(g, Profile::Worker, &[]);
+    });
     // No JS runs here: the context's VM is destroyed right after, and the finalizers of its host
     // objects then close what a JS object owns.
     worker::set_worker_exit(|_, id| {
@@ -156,20 +172,44 @@ pub(crate) fn install(rt: &JsRuntime) {
         ffi::forget(id);
         network::forget(id);
     });
-    unsafe { install_profile(g, Profile::Main) };
+    unsafe { install_profile(g, Profile::Main, &[]) };
 }
 
 /// `__sk_std` in `g` with the modules of `profile`.
 ///
 /// # Safety
 /// `g` is a live context of the calling thread, which holds its lock.
-pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile) {
+pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile, grants: &[String]) -> u64 {
     support::tasks::register();
     let main = profile == Profile::Main;
     unsafe {
+        if profile == Profile::Isolate {
+            let std = new_object(g, NULL);
+            let granted = |name| {
+                grants
+                    .iter()
+                    .any(|grant| grant.strip_prefix("skathi:") == Some(name))
+            };
+            if granted("time") || granted("units") {
+                time::install(g, std);
+            }
+            for name in ISOLATE_MODULES.iter().copied().filter(|name| granted(name)) {
+                match name {
+                    "binary" => binary::install(g, std),
+                    "collections" => collections::install(g, std),
+                    "encoding" => encoding::install(g, std),
+                    "text" => text::install(g, std),
+                    "toml" => toml::install(g, std),
+                    "units" => units::install(g, std),
+                    _ => {}
+                }
+            }
+            return std;
+        }
         let std = host::install_object(g, "__sk_std", UNDEF);
         if main {
             app::install(g, std);
+            isolator::install(g, std);
         }
         os::install(g, std);
         runtime::install(g, std, profile);
@@ -204,6 +244,7 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile) {
                 not_in_worker(g, std, std_key(module), &format!("skathi:{module}"));
             }
         }
+        std
     }
 }
 

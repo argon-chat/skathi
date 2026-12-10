@@ -6,7 +6,7 @@
 //! and settles a promise in a later frame.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -94,6 +94,39 @@ pub enum Fail {
 #[doc(hidden)]
 pub type Work = Box<dyn FnOnce() -> Result<marshal::Owned, Failure> + Send + 'static>;
 
+/// The app or isolate that invoked a native module.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Caller {
+    #[default]
+    App,
+    Isolate {
+        id: u64,
+        name: String,
+    },
+}
+
+impl Caller {
+    fn class() -> sk_runtime::redjs::capi::JSClassRef {
+        static CLASS: OnceLock<usize> = OnceLock::new();
+        *CLASS.get_or_init(|| unsafe {
+            sk_runtime::redjs::webapi::util::make_host_class::<Self>("NativeModuleCaller") as usize
+        }) as _
+    }
+
+    fn from_receiver(cx: &Context, args: &HostArgs) -> Self {
+        unsafe {
+            sk_runtime::redjs::webapi::util::host_data::<Self>(
+                cx.raw(),
+                Self::class(),
+                args.this().0,
+            )
+            .as_deref()
+            .cloned()
+            .unwrap_or_default()
+        }
+    }
+}
+
 /// A Rust closure the app can call: `Fn(A1, ..., An) -> R` for up to eight arguments, each
 /// `Deserialize`, with `R: Serialize`. An `Err(e)` result throws with `e`.
 pub trait Function<Args>: Send + Sync + 'static {
@@ -101,6 +134,10 @@ pub trait Function<Args>: Send + Sync + 'static {
     const ARITY: usize;
     #[doc(hidden)]
     fn invoke(&self, context: &Context, args: &HostArgs) -> Result<Value, Fail>;
+    #[doc(hidden)]
+    fn invoke_as(&self, context: &Context, args: &HostArgs, _: Caller) -> Result<Value, Fail> {
+        self.invoke(context, args)
+    }
     #[cfg(feature = "types")]
     #[doc(hidden)]
     fn signature(types: &mut Types) -> (Vec<DataType>, DataType);
@@ -113,13 +150,67 @@ pub trait Task<Args>: Send + Sync + 'static {
     const ARITY: usize;
     #[doc(hidden)]
     fn prepare(self: Arc<Self>, context: &Context, args: &HostArgs) -> Result<Work, Fail>;
+    #[doc(hidden)]
+    fn prepare_as(
+        self: Arc<Self>,
+        context: &Context,
+        args: &HostArgs,
+        _: Caller,
+    ) -> Result<Work, Fail> {
+        self.prepare(context, args)
+    }
     #[cfg(feature = "types")]
     #[doc(hidden)]
     fn signature(types: &mut Types) -> (Vec<DataType>, DataType);
 }
 
+#[doc(hidden)]
+pub struct CallerArgs<T>(std::marker::PhantomData<T>);
+
 macro_rules! function {
     ($n:expr_2021; $($A:ident $a:ident $i:expr_2021),*) => {
+        impl<F, R, $($A,)*> Function<CallerArgs<($($A,)*)>> for F
+        where
+            F: Fn(Caller, $($A),*) -> R + Send + Sync + 'static,
+            R: Serialize + Typed,
+            $($A: DeserializeOwned + Typed,)*
+        {
+            const ARITY: usize = $n;
+            fn invoke(&self, cx: &Context, args: &HostArgs) -> Result<Value, Fail> {
+                self.invoke_as(cx, args, Caller::App)
+            }
+            #[allow(unused_variables)]
+            fn invoke_as(&self, cx: &Context, args: &HostArgs, caller: Caller) -> Result<Value, Fail> {
+                $(let $a = argument::<$A>(cx, args, $i)?;)*
+                answer(cx, &(self)(caller, $($a),*))
+            }
+            #[cfg(feature = "types")]
+            fn signature(types: &mut Types) -> (Vec<DataType>, DataType) {
+                (vec![$(types.define::<$A>()),*], types.define::<R>())
+            }
+        }
+
+        impl<F, R, $($A,)*> Task<CallerArgs<($($A,)*)>> for F
+        where
+            F: Fn(Caller, $($A),*) -> R + Send + Sync + 'static,
+            R: Serialize + Typed,
+            $($A: DeserializeOwned + Typed + Send + 'static,)*
+        {
+            const ARITY: usize = $n;
+            fn prepare(self: Arc<Self>, cx: &Context, args: &HostArgs) -> Result<Work, Fail> {
+                self.prepare_as(cx, args, Caller::App)
+            }
+            #[allow(unused_variables)]
+            fn prepare_as(self: Arc<Self>, cx: &Context, args: &HostArgs, caller: Caller) -> Result<Work, Fail> {
+                $(let $a = argument::<$A>(cx, args, $i)?;)*
+                Ok(Box::new(move || answer_owned(&(self)(caller, $($a),*))))
+            }
+            #[cfg(feature = "types")]
+            fn signature(types: &mut Types) -> (Vec<DataType>, DataType) {
+                (vec![$(types.define::<$A>()),*], types.define::<R>())
+            }
+        }
+
         impl<F, R, $($A,)*> Function<($($A,)*)> for F
         where
             F: Fn($($A),*) -> R + Send + Sync + 'static,
@@ -263,9 +354,11 @@ pub(crate) fn event_data_moved<T: Serialize>(data: T) -> Option<marshal::Owned> 
 }
 
 enum Invoke {
-    Function(Box<dyn Fn(&Context, &HostArgs) -> Result<Value, Fail> + Send + Sync>),
-    Task(Box<dyn Fn(&Context, &HostArgs) -> Result<Work, Fail> + Send + Sync>),
+    Function(Box<Handler<Value>>),
+    Task(Box<Handler<Work>>),
 }
+
+type Handler<T> = dyn Fn(&Context, &HostArgs, Caller) -> Result<T, Fail> + Send + Sync;
 
 pub(crate) struct Entry {
     pub(crate) name: String,
@@ -432,7 +525,9 @@ impl Module {
         self.add(
             name,
             H::ARITY,
-            Invoke::Function(Box::new(move |context, args| handler.invoke(context, args))),
+            Invoke::Function(Box::new(move |context, args, caller| {
+                handler.invoke_as(context, args, caller)
+            })),
             signature,
         )
     }
@@ -452,8 +547,8 @@ impl Module {
         self.add(
             name,
             H::ARITY,
-            Invoke::Task(Box::new(move |context, args| {
-                handler.clone().prepare(context, args)
+            Invoke::Task(Box::new(move |context, args, caller| {
+                handler.clone().prepare_as(context, args, caller)
             })),
             signature,
         )
@@ -465,7 +560,7 @@ impl Module {
         &mut self,
         name: &str,
         types: H,
-        invoke: impl Fn(&Context, &HostArgs) -> Result<Value, Fail> + Send + Sync + 'static,
+        invoke: impl Fn(&Context, &HostArgs, Caller) -> Result<Value, Fail> + Send + Sync + 'static,
     ) -> Declared<'_> {
         drop(types);
         let signature: Signature;
@@ -492,7 +587,7 @@ impl Module {
         &mut self,
         name: &str,
         types: H,
-        prepare: impl Fn(&Context, &HostArgs) -> Result<Work, Fail> + Send + Sync + 'static,
+        prepare: impl Fn(&Context, &HostArgs, Caller) -> Result<Work, Fail> + Send + Sync + 'static,
     ) -> Declared<'_> {
         drop(types);
         let signature: Signature;
@@ -717,6 +812,8 @@ struct Pending {
 struct State {
     executor: Option<Executor>,
     modules: HashMap<String, Value>,
+    isolate_exports: HashMap<String, BTreeMap<String, Value>>,
+    isolate_listeners: HashMap<u64, Vec<(&'static str, &'static str, Value)>>,
     listeners: HashMap<(&'static str, &'static str), Vec<Value>>,
     pending: HashMap<u32, Pending>,
 }
@@ -750,7 +847,7 @@ fn sync_function(
     context: &Context,
     module: &'static Module,
     entry: &'static Entry,
-    invoke: &'static (dyn Fn(&Context, &HostArgs) -> Result<Value, Fail> + Send + Sync),
+    invoke: &'static Handler<Value>,
 ) -> js::Result<Value> {
     js::function(
         context,
@@ -758,7 +855,9 @@ fn sync_function(
         entry.arity as u32,
         move |context, args| {
             native_buffer::call(context, || {
-                guarded(module, entry, || invoke(context, &args))
+                guarded(module, entry, || {
+                    invoke(context, &args, Caller::from_receiver(context, &args))
+                })
             })
             .map_err(|f| thrown(context, f))
         },
@@ -769,15 +868,18 @@ fn task_function(
     context: &Context,
     module: &'static Module,
     entry: &'static Entry,
-    prepare: &'static (dyn Fn(&Context, &HostArgs) -> Result<Work, Fail> + Send + Sync),
+    prepare: &'static Handler<Work>,
 ) -> js::Result<Value> {
     js::function(
         context,
         &entry.name,
         entry.arity as u32,
         move |context, args| {
-            let (work, mut lent) =
-                native_buffer::prepare(|| guarded(module, entry, || prepare(context, &args)));
+            let (work, mut lent) = native_buffer::prepare(|| {
+                guarded(module, entry, || {
+                    prepare(context, &args, Caller::from_receiver(context, &args))
+                })
+            });
             if work.is_err() {
                 // Nothing runs: what the arguments lent comes back at once.
                 native_buffer::settle(context, std::mem::take(&mut lent), || ());
@@ -895,6 +997,16 @@ fn event_name(
     }
 }
 
+fn listener_matches(context: &Context, a: Value, b: Value) -> bool {
+    if a == b {
+        return true;
+    }
+    unsafe {
+        let identity = crate::stdlib::isolator::callback_identity;
+        identity(context.raw(), a.0).is_some_and(|id| identity(context.raw(), b.0) == Some(id))
+    }
+}
+
 fn subscribe(
     context: &Context,
     module: &'static Module,
@@ -909,12 +1021,19 @@ fn subscribe(
             &format!("{}.on({event:?}, …) needs a function", spec(&module.name)),
         ));
     }
+    let caller = Caller::from_receiver(context, &args);
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         let list = s.listeners.entry((&module.name, event)).or_default();
-        if !list.contains(&callback) {
+        if !list.iter().any(|f| listener_matches(context, *f, callback)) {
             context.protect(callback);
             list.push(callback);
+            if let Caller::Isolate { id, .. } = caller {
+                s.isolate_listeners
+                    .entry(id)
+                    .or_default()
+                    .push((&module.name, event, callback));
+            }
         }
     });
     let bind = context.get(off, &context.atom("bind"))?;
@@ -927,13 +1046,63 @@ fn unsubscribe(context: &Context, module: &'static Module, args: HostArgs) -> js
     let removed = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let list = s.listeners.get_mut(&(module.name.as_str(), event))?;
-        let at = list.iter().position(|c| *c == callback)?;
+        let at = list
+            .iter()
+            .position(|c| listener_matches(context, *c, callback))?;
         Some(list.remove(at))
     });
     if let Some(callback) = removed {
+        STATE.with(|s| {
+            s.borrow_mut().isolate_listeners.retain(|_, items| {
+                items.retain(|(m, e, v)| *m != module.name || *e != event || *v != callback);
+                !items.is_empty()
+            })
+        });
         context.unprotect(callback);
     }
     Ok(Value::undefined())
+}
+
+pub(crate) fn isolate_exports(name: &str) -> Option<Vec<String>> {
+    STATE.with(|s| {
+        Some(
+            s.borrow()
+                .isolate_exports
+                .get(name)?
+                .keys()
+                .cloned()
+                .collect(),
+        )
+    })
+}
+
+pub(crate) fn call_from_isolate(
+    cx: &Context,
+    caller: Caller,
+    module: &str,
+    name: &str,
+    args: &[Value],
+) -> js::Result<Value> {
+    let f = STATE
+        .with(|s| s.borrow().isolate_exports.get(module)?.get(name).copied())
+        .ok_or_else(|| type_error(cx, &format!("Unknown native export {module}.{name}")))?;
+    let receiver = unsafe {
+        sk_runtime::redjs::webapi::util::host_create(cx.raw(), Caller::class(), 0, caller)
+    };
+    cx.call(f, Value(receiver), args)
+}
+
+pub(crate) fn forget_isolate(cx: &Context, id: u64) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        for (m, e, v) in s.isolate_listeners.remove(&id).unwrap_or_default() {
+            if let Some(list) = s.listeners.get_mut(&(m, e)) {
+                if let Some(at) = list.iter().position(|f| *f == v) {
+                    cx.unprotect(list.remove(at));
+                }
+            }
+        }
+    });
 }
 
 fn build(context: &Context, module: &'static Module) -> js::Result<Value> {
@@ -1113,6 +1282,27 @@ pub(crate) fn install(
     STATE.with(|s| s.borrow_mut().executor = executor);
     for module in modules {
         let object = build(context, module)?;
+        if !module.name.starts_with("skathi:") {
+            let mut exports = BTreeMap::new();
+            for name in module
+                .functions
+                .iter()
+                .map(|f| f.name.as_str())
+                .chain(["on", "off"])
+            {
+                let f = context.get(object, &context.atom(name))?;
+                context.protect(f);
+                exports.insert(name.to_owned(), f);
+            }
+            let prior = STATE.with(|s| {
+                s.borrow_mut()
+                    .isolate_exports
+                    .insert(module.name.clone(), exports)
+            });
+            for f in prior.into_iter().flat_map(|exports| exports.into_values()) {
+                context.unprotect(f);
+            }
+        }
         context.protect(object);
         STATE.with(|s| s.borrow_mut().modules.insert(module.name.clone(), object));
     }

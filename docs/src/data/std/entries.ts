@@ -9,6 +9,7 @@ import { gpu } from "./gpu";
 import { gamepad } from "./gamepad";
 import { hid } from "./hid";
 import { image } from "./image";
+import { isolator } from "./isolator";
 import { memory } from "./memory";
 import { network } from "./network";
 import { numeric } from "./numeric";
@@ -27,6 +28,8 @@ export { categories };
 export type { Category, StdEntry };
 
 export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
+  "skathi:isolator":
+    "Run plugin modules in a separate JavaScriptCore VM. See [Plugin isolates](/guides/isolates/) for grants, calls, transport and limits.",
   "skathi:app":
     "Ending and restarting the app and reading its version, and the `app*` objects for the desktop around it: windows, tray, hotkeys, storage, the shell and the rest. Their rows open their pages in the [App API](/app-api/) and [Window API](/window-api/) references.",
   "skathi:runtime":
@@ -91,6 +94,7 @@ export const entries: readonly StdEntry[] = [
   ...usb,
   ...memory,
   ...image,
+  ...isolator,
   ...gpu,
   ...text,
   ...time,

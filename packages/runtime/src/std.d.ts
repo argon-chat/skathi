@@ -40,6 +40,10 @@ declare module "skathi:image" {
   export * from "@skathi-native/runtime/std/image";
 }
 
+declare module "skathi:isolator" {
+  export * from "@skathi-native/runtime/std/isolator";
+}
+
 declare module "skathi:memory" {
   export * from "@skathi-native/runtime/std/memory";
 }

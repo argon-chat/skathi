@@ -241,6 +241,7 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64, profile: Profile) {
                 crate::js::on_shutdown(|_| GC.set((0, 0)));
             }
             Profile::Worker => WORKERS.lock().unwrap().push(tasks::owner(g)),
+            Profile::Isolate => unreachable!(),
         }
         pressure::watch(on_pressure);
     }

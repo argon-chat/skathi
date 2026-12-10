@@ -21,6 +21,9 @@ import { Runtime, runtime } from "skathi:runtime";
 
 <StdModules />
 
+Use [`skathi:isolator`](/guides/isolates/) to run plugin source in its own VM and grant it
+individual modules or functions.
+
 A name Skathi has no module for is a build error that lists the ones there are. The modules are
 part of the host, so they work the same under `sk dev` and in a built app. A module the embedding
 program registers is a different thing: that is [`native:<name>`](/embedding/native-modules/).

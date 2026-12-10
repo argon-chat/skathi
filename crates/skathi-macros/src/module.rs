@@ -88,6 +88,7 @@ struct Export {
     method: syn::Ident,
     task: bool,
     params: Vec<(String, Param)>,
+    caller_position: Option<usize>,
     ret: Bytes,
 }
 
@@ -128,6 +129,17 @@ fn argument_of<'t>(ty: &'t Type, name: &str) -> Option<&'t Type> {
 
 fn is_ident(ty: &Type, name: &str) -> bool {
     matches!(ty, Type::Path(p) if p.qself.is_none() && p.path.is_ident(name))
+}
+
+fn is_caller(ty: &Type) -> bool {
+    let Type::Path(p) = ty else { return false };
+    let mut parts = p.path.segments.iter().map(|part| &part.ident);
+    p.qself.is_none()
+        && match (parts.next(), parts.next(), parts.next()) {
+            (Some(name), None, None) => name == "Caller",
+            (Some(krate), Some(name), None) => krate == "skathi" && name == "Caller",
+            _ => false,
+        }
 }
 
 pub(crate) fn is_vec_u8(ty: &Type) -> bool {
@@ -248,6 +260,7 @@ fn export(method: &syn::ImplItemFn, task: bool) -> syn::Result<Option<Export>> {
         }
     }
     let mut params = Vec::new();
+    let mut caller_position = None;
     for input in sig.inputs.iter().skip(1) {
         let FnArg::Typed(arg) = input else { continue };
         let Pat::Ident(pat) = &*arg.pat else {
@@ -261,6 +274,15 @@ fn export(method: &syn::ImplItemFn, task: bool) -> syn::Result<Option<Export>> {
                 pat,
                 "name the parameter with a plain identifier",
             ));
+        }
+        if is_caller(&arg.ty) {
+            if caller_position.replace(params.len()).is_some() {
+                return Err(syn::Error::new_spanned(
+                    &arg.ty,
+                    "a native handler takes at most one Caller",
+                ));
+            }
+            continue;
         }
         match &*arg.ty {
             Type::Reference(r) => {
@@ -321,6 +343,7 @@ fn export(method: &syn::ImplItemFn, task: bool) -> syn::Result<Option<Export>> {
         method: sig.ident.clone(),
         task,
         params,
+        caller_position,
         ret: match &sig.output {
             ReturnType::Type(_, ty) => Bytes::of(ty, true),
             ReturnType::Default => Bytes::None,
@@ -395,6 +418,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
             method,
             task,
             params,
+            caller_position,
             ret,
         } = e;
         let names = params.iter().map(|(name, _)| name);
@@ -412,7 +436,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
                 Param::Borrowed(Borrowed::Bytes) => quote!(#krate::__private::SliceMut),
             })
             .collect();
-        let values: Vec<_> = params
+        let mut values: Vec<_> = params
             .iter()
             .zip(&args)
             .map(|((_, param), arg)| match param {
@@ -425,6 +449,10 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
             .collect();
         let positions = (1..=params.len() as u32).map(|p| quote!(#p));
         let names = (!params.is_empty()).then(|| quote!(.params([#(#names),*])));
+        let caller = Ident::new("_caller", Span::mixed_site());
+        if let Some(position) = caller_position {
+            values.insert(*position, quote!(#caller));
+        }
         let call = quote!(<#ty>::#method(&*#this, #(#values),*));
         let call = match ret {
             Bytes::None => call,
@@ -444,7 +472,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
         };
         let body = if *task {
             quote! {
-                #module.__task(#js, #signature, move |#cx: &#krate::__private::Context, #argv: &#krate::__private::HostArgs| {
+                #module.__task(#js, #signature, move |#cx: &#krate::__private::Context, #argv: &#krate::__private::HostArgs, #caller: #krate::Caller| {
                     #read
                     let #this = ::std::sync::Arc::clone(&#this);
                     ::core::result::Result::Ok(#krate::__private::work(move || {
@@ -455,7 +483,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         } else {
             quote! {
-                #module.__function(#js, #signature, move |#cx: &#krate::__private::Context, #argv: &#krate::__private::HostArgs| {
+                #module.__function(#js, #signature, move |#cx: &#krate::__private::Context, #argv: &#krate::__private::HostArgs, #caller: #krate::Caller| {
                     #read
                     let #out = #call;
                     (&&#krate::__private::Pick::of(&#out))
@@ -469,7 +497,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
                 let #this = ::std::sync::Arc::clone(&#this);
                 let #signature = {
                     let #this = ::std::sync::Arc::clone(&#this);
-                    move |#(#args: #types),*| #call
+                    move |#(#args: #types),*| { let #caller = #krate::Caller::App; #call }
                 };
                 #body #names;
             }

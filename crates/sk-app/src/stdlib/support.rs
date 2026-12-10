@@ -30,8 +30,8 @@ pub(super) type Js<T> = Result<T, Thrown>;
 
 /// A host function whose body is `Js<u64>`: an `Err` returns to the VM with its exception pending.
 macro_rules! std_fn {
-    (fn $name:ident($g:ident, $args:ident) $body:block) => {
-        sk_runtime::host_fn!(fn $name($g, $args) {
+    ($vis:vis fn $name:ident($g:ident, $args:ident) $body:block) => {
+        sk_runtime::host_fn!($vis fn $name($g, $args) {
             #[allow(unused_unsafe)]
             let run = || -> $crate::stdlib::support::Js<u64> { unsafe { $body } };
             run().unwrap_or(sk_runtime::redjs::webapi::util::UNDEF)
@@ -323,10 +323,7 @@ thread_local! {
 /// `define_class` without the global: a std class is reached by its module only.
 pub(super) unsafe fn class(g: *mut c_void, spec: &ClassSpec<'static>) -> Class {
     unsafe {
-        let class = define_class(g, spec);
-        let name = atom(g, spec.name);
-        glue::rjs_delete(g, glue::rjs_global(g), name);
-        glue::rjs_atom_free(g, name);
+        let class = define_class_unpublished(g, spec);
         PROTOTYPES.with(|p| p.borrow_mut().insert((g as usize, spec.name), class.proto));
         class
     }
@@ -373,13 +370,6 @@ pub(super) unsafe fn static_fn(g: *mut c_void, object: u64, name: &str, arity: u
 }
 
 /// Left out where the engine has no such symbol.
-#[cfg(any(
-    feature = "fs",
-    feature = "serial",
-    feature = "hid",
-    feature = "usb",
-    feature = "sockets"
-))]
 pub(super) unsafe fn symbol_method(
     g: *mut c_void,
     proto: u64,

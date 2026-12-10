@@ -22,7 +22,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use sk_app::embed::{Builder, Module, NativeBuffer};
+use sk_app::embed::{Builder, Caller, Module, NativeBuffer};
 // An embedder writes `#[skathi::data]` and `#[skathi::module]`; inside Skathi the paths go
 // through sk_app.
 use skathi_macros::{data, module};
@@ -54,6 +54,14 @@ struct Demo {
 
 #[module(crate = sk_app::embed, events(tick = Tick))]
 impl Demo {
+    #[task]
+    pub fn caller(&self, caller: Caller) -> String {
+        match caller {
+            Caller::App => "app".into(),
+            Caller::Isolate { id, name } => format!("{id}/{name}"),
+        }
+    }
+
     // Runs inside the JS call, on the Skathi thread: quick work only.
     pub fn point(&self, x: i32, y: i32) -> Point {
         Point { x, y }

@@ -11,6 +11,7 @@ import * as gamepad from "./gamepad";
 import * as gpu from "./gpu";
 import * as hid from "./hid";
 import * as image from "./image";
+import * as isolator from "./isolator";
 import * as memory from "./memory";
 import * as network from "./network";
 import * as numeric from "./numeric";
@@ -47,6 +48,8 @@ export const stdModules: Readonly<Record<string, Record<string, unknown>>> = {
   hid,
   /** `ImageDecoder`, `ImageEncoder`, `Image` for metadata, frame decoding and encoding off-thread */
   image,
+  /** Runs plugin modules in a separate VM with explicit module and host-function grants. */
+  isolator,
   /** `NativeBuffer`, `Arena`, `MemoryView` for native memory without a copy, freed on demand */
   memory,
   /** Online, internet reachability, connection type, metered and roaming; `TcpSocket` to the hosts the config allows */

@@ -33,6 +33,11 @@ test.skipIf(!WINDOWS)(
     expect(r.status, r.stderr).toBe(0);
     const out = JSON.parse(r.stdout.trim().split("\n").pop()!);
     const first = out.first;
+    expect(first.nativeCalls).toEqual({
+      id: expect.any(Number),
+      app: "app",
+      plugin: [`${first.nativeCalls.id}/embed`, 18, ["Error", "no such luck", ""]],
+    });
 
     expect(out.uiHandleMatched).toBe(true);
     expect(out.workerHasHandle).toBe(false);
@@ -73,7 +78,7 @@ test.skipIf(!WINDOWS)(
     console.log(`task round trip: median ${first.roundTrip.median} ms, p95 ${first.roundTrip.p95} ms`);
     expect(first.roundTrip.median).toBeLessThan(2);
     expect(first.burst).toBe(2000);
-    expect(out.second).toEqual({ tick: { n: 1 } });
+    expect(out.second).toEqual({ tick: { n: 1 }, pluginTicks: 1 });
     expect(out.third).toEqual({ legacy: { n: 2 } });
     expect(out.undeclared).not.toBeNull();
     expect(out.exit.clean).toBe(true);

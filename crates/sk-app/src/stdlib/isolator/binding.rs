@@ -1,0 +1,614 @@
+use super::*;
+use redjs::glue;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Handle {
+    id: u64,
+    name: String,
+    module: Option<String>,
+}
+
+fn handle_class() -> redjs::capi::JSClassRef {
+    static CLASS: OnceLock<usize> = OnceLock::new();
+    *CLASS.get_or_init(|| unsafe { make_host_class::<Handle>("IsolateHandle") as usize }) as _
+}
+
+unsafe fn handle(g: G, args: &HostArgs, module: bool) -> Js<(u64, String, Option<String>)> {
+    unsafe {
+        if let Some(h) = host_data::<Handle>(g, handle_class(), args.this().0) {
+            if h.module.is_some() == module {
+                return Ok((h.id, h.name.clone(), h.module.clone()));
+            }
+        }
+        type_error(g, "Invalid isolate method receiver")
+    }
+}
+
+pub(super) unsafe fn error(g: G, id: u64, name: &str, code: &str, message: &str) -> u64 {
+    unsafe {
+        let err = error_value(g, 0, message);
+        let proto = prototype(g, "IsolateError");
+        if is_cell(proto) {
+            redjs::capi::JSObjectSetPrototype(g, err as _, proto as _);
+        }
+        define(g, err, "name", js_string(g, "IsolateError"), 2);
+        define(g, err, "code", js_string(g, code), 1 | 4);
+        define(g, err, "isolateId", enc_f64(id as f64), 1 | 4);
+        define(g, err, "isolateName", js_string(g, name), 1 | 4);
+        err
+    }
+}
+
+pub(super) fn prop(c: &Context, obj: u64, key: &str) -> Result<u64, u64> {
+    c.get(Value(obj), &c.atom(key))
+        .map(|v| v.0)
+        .map_err(|e| match e {
+            redjs::api::Error::Exception(v) => v.0,
+            _ => c.error(1, &e.to_string()).0,
+        })
+}
+
+pub(super) unsafe fn text(g: G, v: u64, what: &str) -> Result<String, u64> {
+    unsafe {
+        if kind(g, v) == KIND_STRING {
+            if let Some(s) = read_string(g, v) {
+                return Ok(s);
+            }
+        }
+        Err(error_value(g, 1, &format!("{what} must be a string")))
+    }
+}
+
+pub(super) unsafe fn keys_of(g: G, v: u64) -> Result<Vec<String>, u64> {
+    unsafe {
+        let mut keys = UNDEF;
+        if glue::rjs_own_keys(g, v, &mut keys) != 0 {
+            return Err(keys);
+        }
+        (0..array_len(g, keys))
+            .map(|i| text(g, get_i(g, keys, i), "property name"))
+            .collect()
+    }
+}
+
+pub(super) unsafe fn sequence(g: G, v: u64, what: &str) -> Result<Vec<Root>, u64> {
+    unsafe {
+        if v == UNDEF {
+            return Ok(Vec::new());
+        }
+        let mut info = glue::RjsBrandInfo::default();
+        if glue::rjs_brand(g, v, &mut info) != glue::brand::ARRAY {
+            return Err(error_value(g, 1, &format!("{what} must be an array")));
+        }
+        let c = Context::from_raw(g);
+        let len = array_len(g, v);
+        if len as usize > BYTE_LIMIT / size_of::<Root>() {
+            return Err(error_value(
+                g,
+                2,
+                &format!("{what} exceeds the isolate byte budget"),
+            ));
+        }
+        (0..len)
+            .map(|i| {
+                c.get_index(Value(v), i)
+                    .map(|v| Root::new(g, v.0))
+                    .map_err(|e| match e {
+                        redjs::api::Error::Exception(v) => v.0,
+                        _ => c.error(1, &e.to_string()).0,
+                    })
+            })
+            .collect()
+    }
+}
+
+pub(super) unsafe fn source(g: G, v: u64, fallback: &str) -> Result<Source, u64> {
+    unsafe {
+        if kind(g, v) == KIND_STRING {
+            return Ok(Source {
+                text: text(g, v, "Module source")?,
+                url: fallback.into(),
+            });
+        }
+        let c = Context::from_raw(g);
+        let text = text(g, prop(&c, v, "source")?, "Module source")?;
+        let url = prop(&c, v, "url")?;
+        Ok(Source {
+            text,
+            url: if url == UNDEF {
+                fallback.into()
+            } else {
+                self::text(g, url, "Module URL")?
+            },
+        })
+    }
+}
+
+std_fn!(fn supports(g, args) {
+    let level = string(g, args.arg(0).0, "Isolate level")?;
+    let support = capabilities::support(&level);
+    let why = support.unavailable;
+    let obj = new_object(g, UNDEF);
+    define(g, obj, "available", enc_bool(why.is_none()), 0);
+    if let Some(why) = why {
+        define(g, obj, "reason", js_string(g, why), 0);
+    }
+    define(g, obj, "jit", enc_bool(support.jit), 0);
+    define(g, obj, "wasm", enc_bool(support.wasm), 0);
+    define(g, obj, "memoryLimit", js_string(g, support.memory), 0);
+    define(g, obj, "taskTime", enc_bool(support.task_time), 0);
+    Ok(obj)
+});
+
+std_fn!(fn list(g, _args) {
+    let items = LIVE.with(|live| {
+        live.borrow()
+            .values()
+            .filter_map(|e| match &*e.local.borrow() {
+                Local::App(a) if a.create.is_none() && e.backend.exit().is_none() => {
+                    Some(a.object.v)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    let arr = new_array(g);
+    for (i, v) in items.into_iter().enumerate() {
+        set_i(g, arr, i as u32, v);
+    }
+    Ok(arr)
+});
+
+std_fn!(fn create(g, args) {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let opts = match capabilities::options(g, id, args.arg(0).0) {
+        Ok(opts) => opts,
+        Err(err) => return Ok(host::rejected_with(g, err)),
+    };
+    let name = opts.grants.name.clone();
+    let obj = host_create(
+        g,
+        handle_class(),
+        prototype(g, "Isolate"),
+        Handle {
+            id,
+            name: name.clone(),
+            module: None,
+        },
+    );
+    let (exited, exit) = host::deferred(g);
+    for (k, v) in [
+        ("id", enc_f64(id as f64)),
+        ("name", js_string(g, &name)),
+        ("level", js_string(g, &opts.level)),
+        ("exited", exited),
+    ] {
+        define(g, obj, k, v, 1 | 4);
+    }
+    for key in ["onmessage", "onmessageerror", "onerror"] {
+        define(g, obj, key, NULL, 0);
+    }
+    let (promise, created) = host::deferred(g);
+    let budget = Arc::new(Budget::default());
+    let backend = capabilities::backend(
+        &opts.level,
+        id,
+        Context::from_raw(g).id(),
+        budget.clone(),
+        &opts.grants,
+    );
+    let local = Local::App(App {
+        object: Root::new(g, obj),
+        create: Some(created),
+        exited: Some(exit),
+        expose: opts.expose,
+        modules: opts.grants.modules.clone(),
+        resolver: opts.resolver,
+    });
+    let e = Endpoint::new(id, name, backend.clone(), budget, local);
+    if let Err(why) = backend.start(opts.grants) {
+        finish(g, &e, Exit::Crashed, Some(why));
+    }
+    Ok(promise)
+});
+
+pub(super) unsafe fn ready(g: G, e: &Endpoint) {
+    let ready = match &mut *e.local.borrow_mut() {
+        Local::App(a) => a.create.take().map(|s| (s, a.object.v)),
+        _ => None,
+    };
+    if let Some((s, v)) = ready {
+        unsafe {
+            s.resolve(g, v);
+        }
+    }
+}
+
+pub(super) unsafe fn finish(g: G, e: &Endpoint, why: Exit, startup: Option<String>) {
+    unsafe {
+        LIVE.with(|live| live.borrow_mut().remove(&e.id));
+        crate::embed::forget_isolate(&Context::from_raw(g), e.id);
+        let (created, exit) = match &mut *e.local.borrow_mut() {
+            Local::App(a) => (a.create.take(), a.exited.take()),
+            _ => return,
+        };
+        let code = why.code();
+        let msg = format!("The isolate ended with reason {code}");
+        if let Some(c) = created {
+            c.reject(
+                g,
+                error(
+                    g,
+                    e.id,
+                    &e.name,
+                    if startup.is_some() {
+                        "unsupported"
+                    } else {
+                        code
+                    },
+                    startup.as_deref().unwrap_or(&msg),
+                ),
+            );
+        }
+        let pending = e.pending.take();
+        for s in pending.into_values() {
+            s.reject(g, error(g, e.id, &e.name, code, &msg));
+        }
+        e.responses.borrow_mut().clear();
+        e.callbacks.borrow_mut().clear();
+        if let Some(s) = exit {
+            let obj = new_object(g, UNDEF);
+            define(g, obj, "reason", js_string(g, code), 1 | 4);
+            s.resolve(g, obj);
+        }
+    }
+}
+
+pub(super) unsafe fn module(g: G, e: &Endpoint, key: String, names: Vec<String>) -> u64 {
+    unsafe {
+        let obj = host_create(
+            g,
+            handle_class(),
+            prototype(g, "IsolateModule"),
+            Handle {
+                id: e.id,
+                name: e.name.clone(),
+                module: Some(key.clone()),
+            },
+        );
+        define(g, obj, "specifier", js_string(g, &key), 1 | 4);
+        define(g, obj, "exports", host::frozen_strings(g, &names), 1 | 4);
+        obj
+    }
+}
+
+pub(super) unsafe fn event(g: G, e: &Endpoint, ty: &str, v: u64) {
+    unsafe {
+        let target = match &*e.local.borrow() {
+            Local::App(a) => a.object.v,
+            _ => glue::rjs_global(g),
+        };
+        let event = if ty == "error" {
+            let message = read_string(g, get(g, v, "message")).unwrap_or_default();
+            let Some(event) = redjs::webapi::report_error::error_event(g, &message, "", 0, 0, v)
+            else {
+                return;
+            };
+            event
+        } else {
+            redjs::webapi::websocket::new_message_event_of(g, ty, v, "")
+        };
+        events::dispatch(g, target, event);
+    }
+}
+
+fn live(g: G, h: (u64, String, Option<String>)) -> Result<Rc<Endpoint>, u64> {
+    endpoint(h.0)
+        .filter(|e| e.backend.exit().is_none())
+        .ok_or_else(|| unsafe { error(g, h.0, &h.1, "terminated", "The isolate has terminated") })
+}
+
+std_fn!(fn state_get(g, args) {
+    let (id, _, _) = handle(g, &args, false)?;
+    Ok(js_string(
+        g,
+        if endpoint(id).is_some_and(|e| e.backend.exit().is_none()) {
+            "running"
+        } else {
+            "closed"
+        },
+    ))
+});
+
+std_fn!(fn define_module(g, args) {
+    let e = match live(g, handle(g, &args, false)?) {
+        Ok(e) => e,
+        Err(err) => {
+            glue::rjs_throw(g, err);
+            return Ok(UNDEF);
+        }
+    };
+    let key = string(g, args.arg(0).0, "Module specifier")?;
+    if reserved(&key) {
+        glue::rjs_throw(
+            g,
+            error(
+                g,
+                e.id,
+                &e.name,
+                "denied",
+                &format!("Cannot define reserved specifier {key}"),
+            ),
+        );
+        return Ok(UNDEF);
+    }
+    let src = match source(g, args.arg(1).0, &key) {
+        Ok(s) => s,
+        Err(err) => {
+            glue::rjs_throw(g, err);
+            return Ok(UNDEF);
+        }
+    };
+    if let Some(charge) = e.charge(key.len() + src.url.len() + src.text.len()) {
+        e.send(Frame::Define(key, src), charge);
+    }
+    Ok(UNDEF)
+});
+
+std_fn!(fn import(g, args) {
+    let e = match live(g, handle(g, &args, false)?) {
+        Ok(e) => e,
+        Err(err) => return Ok(host::rejected_with(g, err)),
+    };
+    let key = string(g, args.arg(0).0, "Module specifier")?;
+    let Some(charge) = e.charge(key.len()) else {
+        return Ok(host::rejected_with(
+            g,
+            error(
+                g,
+                e.id,
+                &e.name,
+                "memory",
+                "The isolate's byte budget was exceeded",
+            ),
+        ));
+    };
+    Ok(e.request(g, |id| Frame::Import(id, key), charge))
+});
+
+std_fn!(fn evaluate(g, args) {
+    let e = match live(g, handle(g, &args, false)?) {
+        Ok(e) => e,
+        Err(err) => return Ok(host::rejected_with(g, err)),
+    };
+    let text = string(g, args.arg(0).0, "Script source")?;
+    let url = match try_option(g, args.arg(1).0, "url")? {
+        UNDEF => "isolate:eval".into(),
+        v => string(g, v, "Script URL")?,
+    };
+    let Some(charge) = e.charge(text.len() + url.len()) else {
+        return Ok(host::rejected_with(
+            g,
+            error(
+                g,
+                e.id,
+                &e.name,
+                "memory",
+                "The isolate's byte budget was exceeded",
+            ),
+        ));
+    };
+    Ok(e.request(g, |id| Frame::Evaluate(id, Source { text, url }), charge))
+});
+
+unsafe fn post(g: G, e: &Endpoint, args: &HostArgs) -> u64 {
+    unsafe {
+        let result = sequence(g, args.arg(1).0, "transfer").and_then(|roots| {
+            let transfer = roots.iter().map(|r| r.v).collect::<Vec<_>>();
+            protocol::pack(g, e, &[args.arg(0).0], false, &transfer)
+        });
+        match result {
+            Ok((p, c)) => {
+                e.send(Frame::Message(p), c);
+            }
+            Err(exc) => {
+                glue::rjs_throw(g, exc);
+            }
+        }
+        UNDEF
+    }
+}
+
+std_fn!(fn post_message(g, args) {
+    let e = match live(g, handle(g, &args, false)?) {
+        Ok(e) => e,
+        Err(err) => {
+            glue::rjs_throw(g, err);
+            return Ok(UNDEF);
+        }
+    };
+    Ok(post(g, &e, &args))
+});
+std_fn!(pub(super) fn plugin_post(g, args) {
+    Ok(current().map_or(UNDEF, |e| post(g, &e, &args)))
+});
+std_fn!(pub(super) fn plugin_close(_g, _args) {
+    if let Some(e) = current() {
+        e.backend.terminate(Exit::Closed);
+    }
+    Ok(UNDEF)
+});
+
+std_fn!(fn memory(g, args) {
+    let e = match live(g, handle(g, &args, false)?) {
+        Ok(e) => e,
+        Err(err) => return Ok(host::rejected_with(g, err)),
+    };
+    Ok(e.request(g, Frame::Memory, Charge::new(&e.budget)))
+});
+
+std_fn!(fn terminate(g, args) {
+    let (id, _, _) = handle(g, &args, false)?;
+    if let Some(e) = endpoint(id) {
+        e.backend.terminate(Exit::Terminated);
+    }
+    Ok(get(g, args.this().0, "exited"))
+});
+
+std_fn!(fn ignore(_g, _args) {
+    Ok(UNDEF)
+});
+std_fn!(fn dispose(g, args) {
+    let (id, _, _) = handle(g, &args, false)?;
+    if let Some(e) = endpoint(id) {
+        e.backend.terminate(Exit::Terminated);
+    }
+    Ok(glue::rjs_promise_chain(
+        g,
+        get(g, args.this().0, "exited"),
+        make_fn(g, "disposed", 0, ignore),
+        UNDEF,
+    ))
+});
+
+std_fn!(fn module_call(g, args) {
+    let h = handle(g, &args, true)?;
+    let key = h.2.clone().unwrap();
+    let e = match live(g, h) {
+        Ok(e) => e,
+        Err(err) => return Ok(host::rejected_with(g, err)),
+    };
+    let name = string(g, args.arg(0).0, "Export name")?;
+    let a = (1..args.argc()).map(|i| args.arg(i).0).collect::<Vec<_>>();
+    Ok(protocol::request_call(g, &e, &a, |id, p| {
+        Frame::Call(id, key, name, p)
+    }))
+});
+
+std_fn!(fn module_get(g, args) {
+    let h = handle(g, &args, true)?;
+    let key = h.2.clone().unwrap();
+    let e = match live(g, h) {
+        Ok(e) => e,
+        Err(err) => return Ok(host::rejected_with(g, err)),
+    };
+    let name = string(g, args.arg(0).0, "Export name")?;
+    let Some(charge) = e.charge(key.len() + name.len()) else {
+        return Ok(host::rejected_with(
+            g,
+            error(
+                g,
+                e.id,
+                &e.name,
+                "memory",
+                "The isolate's byte budget was exceeded",
+            ),
+        ));
+    };
+    Ok(e.request(g, |id| Frame::Get(id, key, name), charge))
+});
+
+std_fn!(fn construct_error(g, args) {
+    let msg = host::string_arg(g, args.arg(0).0).unwrap_or_default();
+    Ok(error(g, 0, "", "module", &msg))
+});
+
+pub(crate) fn terminate_all(cx: &Context) {
+    let entries = LIVE.with(|live| live.borrow().values().cloned().collect::<Vec<_>>());
+    for e in entries {
+        e.backend.terminate(Exit::Terminated);
+        unsafe {
+            finish(
+                cx.raw(),
+                &e,
+                e.backend.exit().unwrap_or(Exit::Terminated),
+                None,
+            );
+        }
+    }
+}
+
+pub(in crate::stdlib) unsafe fn install(g: G, std: u64) {
+    unsafe {
+        let global = glue::rjs_global(g);
+        let event_target = get(g, get(g, global, "EventTarget"), "prototype");
+        let error_proto = get(g, get(g, global, "Error"), "prototype");
+        let iso = class(
+            g,
+            &ClassSpec {
+                name: "Isolate",
+                arity: 0,
+                construct: None,
+                parent_proto: event_target,
+                methods: &[
+                    ("define", 2, define_module),
+                    ("import", 1, import),
+                    ("evaluate", 1, evaluate),
+                    ("postMessage", 1, post_message),
+                    ("memory", 0, memory),
+                    ("terminate", 0, terminate),
+                ],
+                getters: &[("state", state_get)],
+                accessors: &[],
+            },
+        );
+        symbol_method(
+            g,
+            iso.proto,
+            "asyncDispose",
+            "[Symbol.asyncDispose]",
+            dispose,
+        );
+        let module = class(
+            g,
+            &ClassSpec {
+                name: "IsolateModule",
+                arity: 0,
+                construct: None,
+                parent_proto: 0,
+                methods: &[("call", 1, module_call), ("get", 1, module_get)],
+                getters: &[],
+                accessors: &[],
+            },
+        );
+        let err = class(
+            g,
+            &ClassSpec {
+                name: "IsolateError",
+                arity: 1,
+                construct: Some(construct_error),
+                parent_proto: error_proto,
+                methods: &[],
+                getters: &[],
+                accessors: &[],
+            },
+        );
+        let levels = new_object(g, NULL);
+        for (k, v) in [("Low", "realm"), ("Moderate", "vm"), ("Max", "process")] {
+            define(g, levels, k, js_string(g, v), 1 | 4);
+        }
+        let api = namespace(
+            g,
+            "isolator",
+            &[
+                ("create", 1, create),
+                ("supports", 1, supports),
+                ("list", 0, list),
+            ],
+        );
+        let ns = new_object(g, NULL);
+        for (k, v) in [
+            ("isolator", api),
+            ("IsolateLevel", levels),
+            ("Isolate", iso.ctor),
+            ("IsolateModule", module.ctor),
+            ("IsolateError", err.ctor),
+        ] {
+            define(g, ns, k, v, 1 | 4);
+        }
+        define(g, std, "isolator", ns, 0);
+        crate::js::on_reload(terminate_all);
+        crate::js::on_shutdown(terminate_all);
+    }
+}
