@@ -2,11 +2,14 @@ import { resolve } from "node:path";
 import { EXE_SUFFIX, launch, REPO, TARGET } from "../../packages/test/src/index";
 
 const args = process.argv.slice(2);
-const listperf = args.includes("--listperf");
+const win32 = args.includes("--win32");
+if (win32 && process.platform !== "win32") throw Error("--win32 requires a Windows host");
+const listperf = win32 || args.includes("--listperf");
 const rows = listperf ? Number(process.env.SK_SCENARIO ?? "1000") : 1000;
 if (!Number.isSafeInteger(rows) || rows < 1) throw Error("Set SK_SCENARIO to a positive list row count");
 const exe =
-  args.find((arg) => arg !== "--listperf") ?? resolve(REPO, "target", TARGET, "release", `sk-app${EXE_SUFFIX}`);
+  args.find((arg) => arg !== "--listperf" && arg !== "--win32") ??
+  resolve(REPO, "target", TARGET, "release", `sk-app${EXE_SUFFIX}`);
 type Frame = {
   dur: number;
   build?: { ms: number };
@@ -58,7 +61,11 @@ function distribution(values: number[]) {
   return { p50: at(0.5), p95: at(0.95), p99: at(0.99), max: at(1) };
 }
 
-const modes = listperf ? ["both", "width", "height", "style"] : ["plain", "inline", "sheet", "dense"];
+const modes = win32
+  ? ["win32"]
+  : listperf
+    ? ["both", "width", "height", "style"]
+    : ["plain", "inline", "sheet", "dense"];
 for (const mode of modes) {
   const app = await launch({
     app: listperf ? "apps/listperf/src/main.ts" : "benches/comparison/app/src/resize.ts",
@@ -73,6 +80,29 @@ for (const mode of modes) {
       throw Error(`Expected ${rows} rows`);
     if (mode === "inline") await app.eval('document.querySelector(".button").style.width = "12vw"');
     if (listperf && mode !== "style") await app.eval('document.querySelector(".h1").style.width = "12vw"');
+    if (win32) {
+      await app.eval(
+        'addEventListener("resize", () => { resizeSweep.widths.add(innerWidth); resizeSweep.heights.add(innerHeight); }); "ok"',
+      );
+      const child = Bun.spawn(["python", resolve(import.meta.dir, "tools/resize-win32.py"), String(app.pid), "120"], {
+        stdout: "pipe",
+        stderr: "inherit",
+      });
+      const [status, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+      if (status !== 0) throw Error(`Win32 resize driver exited with status ${status}`);
+      const samples: unknown = JSON.parse(output);
+      if (
+        !Array.isArray(samples) ||
+        samples.length !== 120 ||
+        !samples.every((n): n is number => typeof n === "number" && Number.isFinite(n))
+      )
+        throw Error("Incomplete Win32 resize sample");
+      if (Number(await app.eval("Math.min(resizeSweep.widths.size, resizeSweep.heights.size)")) < 20)
+        throw Error("Window did not follow the native sweep");
+      console.log(JSON.stringify({ mode, rows, callMs: distribution([...samples]), samples }));
+      await app.expectNoErrors();
+      continue;
+    }
     const css = {
       sheet: ".button { width: 12vw }",
       dense: ".row { padding-left: 2vw }",

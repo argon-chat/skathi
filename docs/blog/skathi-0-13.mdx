@@ -47,4 +47,16 @@ We isolated this change in four runs per build on the same flex scene. During wi
 
 Resizing both dimensions still produced long frames. Painting fell from 11.5 to 9.8 ms at p95, but frame duration at p95 went from 71.0 to 73.1 ms. The slowest frame across the four runs on the new build took 120.6 ms. We’re tracking the remaining [layout and resize work](https://github.com/argon-chat/skathi/issues/364).
 
+### When offscreen rows return
+
+Two adjacent frames helped explain one of those spikes. The first built 1,159 elements. The next built all 5,007 as offscreen rows returned to layout. That 85.1 ms frame spent 21.5 ms reshaping 2,886 text lines. The following frame built the same 5,007 elements and shaped no new lines.
+
+Each window now keeps recently evicted, width-independent glyph layouts in two generations with an estimated 2 MiB of shaping data per generation. A returning row can reuse its glyphs at a different width and wrap them for the space it actually receives. Changing the available fonts clears the cache. Retained text also reuses its measured lines, baseline and minimum content size while its text, style, font metrics and scale still match.
+
+On the 1,000-row list, every both-axis run went from 2,907 shaping calls after warm-up to zero. Median run-level p95 for the Taffy phase fell from 22.0 to 11.9 ms. The full frame fell from 85.4 to 75.1 ms for both axes and from 87.8 to 70.8 ms for width alone. Height alone went from 43.0 to 46.2 ms. Changing only the heading’s opacity stayed near 6.3 ms.
+
+The longest both-axis frame still took 118.9 ms, up from 102.3 ms in this comparison. It shaped no text. A separate stress run with 3,000 rows also exceeded the shaping cache’s budget. Both-axis p95 fell from 244.7 to 178.0 ms, with 3,157 shaping calls across the measured frames. Those stress figures are from one run per build.
+
+We also timed synchronous Win32 resize calls from another process during the sizing loop. On 1,000 rows, the mean of two run-level p95s went from 174.0 to 141.3 ms per call. In a separate main-thread recording of the animation-frame sweep, a 93.1 ms frame spent 25.3 ms requesting layout, 15.8 ms painting, 12.8 ms building the native tree and 12.5 ms in Taffy. The D3D12 Present call accounted for 0.4 ms in that frame.
+
 The [benchmark results](https://github.com/argon-chat/skathi/tree/master/benches/comparison/results/2026-12-10) include the per-run percentiles and timing for each rendering phase.

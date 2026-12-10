@@ -30,5 +30,30 @@
     "runOrder": ["before1", "after1", "after2", "before2", "after3", "before3", "before4", "after4"],
     "sample": "The same benchmark driver and listperf scene for both executables, with the dimensions, warm-up and trace trimming described under listperf. frameMs is native draw-frame duration. intervalMs measures the interval between animation callbacks.",
     "frames": "listperf-paint-frames.jsonl is a separate diagnostic capture of both-axis resize on the after host. It contains each of the 77 retained draw frames and is excluded from the four-run aggregates."
+  },
+  "listperf-text": {
+    "before": "d4df41db2d423c7734642beae937cf7d6c6284b5",
+    "after": "ce3453716e23b3bc3824bf30b20c7dfe83426995",
+    "command": "bun benches/comparison/resize.ts --listperf <host-executable>",
+    "runOrder": [
+      "before1",
+      "after1",
+      "after2",
+      "before2",
+      "after3",
+      "before3",
+      "before4",
+      "after4",
+      "stress-before",
+      "stress-after"
+    ],
+    "sample": "Use the listperf window sweep, warm-up and trace trimming described above. SK_SCENARIO is 1000 for the four runs per build and 3000 for the final stress pair. Report the median of run-level p95s and the largest observed frame separately.",
+    "text": "shapedLines counts platform shaping calls across the sampled draw frames. slowestFrame reports phases and shaping from the single longest draw in that run. Shaping can occur inside the layout phases.",
+    "recording": "listperf-text-spans.json contains the four longest frames from a separate after-build recording of the both-axis animation-frame sweep. Values are sums of instrumented main-thread self time grouped by span name. The recording is excluded from all A/B comparisons."
+  },
+  "listperf-text-win32": {
+    "command": "bun benches/comparison/resize.ts --win32 <host-executable>",
+    "sample": "Same before and after builds as listperf-text. A separate Python 3 process drives SetWindowPos on the 1,000-row listperf window inside the Win32 sizing loop. Sweep both dimensions at up to 60 calls/s, warm up for 40 steps, then time 120 synchronous calls. samples are milliseconds in acquisition order.",
+    "runOrder": ["before1", "after1", "after2", "before2"]
   }
 }

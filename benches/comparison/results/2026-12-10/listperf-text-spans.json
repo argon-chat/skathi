@@ -1,0 +1,103 @@
+{
+  "status": {
+    "recording": false,
+    "sessionId": 1,
+    "startEpochMs": 1796908918201.8105,
+    "frameCount": 86,
+    "droppedFrames": 0,
+    "droppedSpans": 0,
+    "limits": {
+      "frames": 256,
+      "spansPerFrame": 2048,
+      "totalSpans": 50000
+    },
+    "timing": "instrumented main-thread elapsed time; not GPU timestamps or sampled CPU cycles",
+    "coverage": {
+      "javascript": "native-invoked callbacks and their host calls",
+      "microtasks": "checkpoint batches; individual Promise reactions are not sampled"
+    }
+  },
+  "sampledFrames": 81,
+  "slowFrames": [
+    {
+      "id": 72,
+      "durationMs": 93.095,
+      "droppedSpans": 0,
+      "spanCount": 32,
+      "largestSelfMs": [
+        ["layout / Layout requests", 25.345],
+        ["paint / Paint native tree", 15.81],
+        ["render / Build native element tree", 12.801],
+        ["layout / Taffy layout", 12.473],
+        ["paint / Prepaint native tree", 11.147],
+        ["native / set_content_bounds", 5.827],
+        ["native / GPUI clear previous frame", 3.822],
+        ["wait / D3D12 Present", 0.396],
+        ["native / D3D12 submit commands", 0.236],
+        ["native / GPUI finish layout and text", 0.216],
+        ["native / GPUI draw", 0.143],
+        ["style / Restyle DOM", 0.098]
+      ]
+    },
+    {
+      "id": 15,
+      "durationMs": 80.321,
+      "droppedSpans": 0,
+      "spanCount": 35,
+      "largestSelfMs": [
+        ["layout / Layout requests", 20.407],
+        ["layout / Taffy layout", 13.832],
+        ["paint / Paint native tree", 12.227],
+        ["render / Build native element tree", 11.781],
+        ["paint / Prepaint native tree", 9.738],
+        ["native / set_content_bounds", 5.914],
+        ["native / GPUI clear previous frame", 2.071],
+        ["wait / D3D12 Present", 0.212],
+        ["native / GPUI draw", 0.156],
+        ["native / D3D12 submit commands", 0.156],
+        ["native / JavaScript task pump", 0.092],
+        ["style / Restyle DOM", 0.068]
+      ]
+    },
+    {
+      "id": 73,
+      "durationMs": 78.94,
+      "droppedSpans": 0,
+      "spanCount": 35,
+      "largestSelfMs": [
+        ["layout / Layout requests", 18.355],
+        ["render / Build native element tree", 16.331],
+        ["layout / Taffy layout", 12.939],
+        ["paint / Paint native tree", 11.087],
+        ["paint / Prepaint native tree", 8.061],
+        ["native / set_content_bounds", 6.717],
+        ["native / GPUI clear previous frame", 2.226],
+        ["native / GPUI finish layout and text", 0.26],
+        ["wait / D3D12 Present", 0.212],
+        ["native / D3D12 submit commands", 0.163],
+        ["native / GPUI draw", 0.13],
+        ["style / Restyle DOM", 0.115]
+      ]
+    },
+    {
+      "id": 12,
+      "durationMs": 76.781,
+      "droppedSpans": 0,
+      "spanCount": 35,
+      "largestSelfMs": [
+        ["layout / Layout requests", 18.189],
+        ["paint / Paint native tree", 13.992],
+        ["layout / Taffy layout", 11.965],
+        ["render / Build native element tree", 11.654],
+        ["paint / Prepaint native tree", 8.888],
+        ["native / set_content_bounds", 4.599],
+        ["native / GPUI clear previous frame", 2.424],
+        ["wait / D3D12 Present", 0.239],
+        ["native / D3D12 submit commands", 0.176],
+        ["native / GPUI draw", 0.109],
+        ["native / JavaScript task pump", 0.089],
+        ["style / Restyle DOM", 0.071]
+      ]
+    }
+  ]
+}
