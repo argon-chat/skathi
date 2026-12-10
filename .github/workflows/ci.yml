@@ -503,11 +503,16 @@ jobs:
       - name: Nothing outside iot/ depends on it
         run: bun scripts/check-iot-deps.ts
 
+  source-realm:
+    uses: ./.github/workflows/sk-aot.yml
+    with:
+      source_realm_test: true
+
   # The one check the master ruleset and the merge queue require.
   passed:
     name: CI passed
     if: always()
-    needs: [js, packages, rust, e2e, e2e-iot, rustfmt, licenses]
+    needs: [js, packages, rust, e2e, e2e-iot, rustfmt, licenses, source-realm]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

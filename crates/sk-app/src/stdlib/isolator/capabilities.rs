@@ -36,12 +36,11 @@ pub(super) fn backend(
 }
 
 fn unavailable(level: &str) -> Option<&'static str> {
-    if cfg!(feature = "no-interpreter") {
+    if !redjs::module_loader::source_available() {
         return Some("This host was built without an interpreter and cannot run plugin source. Build it without no-interpreter to use isolates.");
     }
     match level {
-        "vm" if redjs::agent::source_realm_available() => None,
-        "vm" => Some("The host cannot evaluate source in a dedicated VM."),
+        "vm" => None,
         "realm" => Some("This host does not provide realm isolation."),
         "process" => Some("This host does not provide process isolation."),
         _ => Some("Unknown isolation level."),

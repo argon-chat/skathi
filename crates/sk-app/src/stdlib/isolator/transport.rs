@@ -211,7 +211,10 @@ mod tests {
         assert!(c.add(12));
         assert!(!c.add(1));
         assert!(!c.add(usize::MAX));
+        let pending = a.retain();
         drop(a);
+        assert!(!c.add(1));
+        drop(pending);
         assert!(c.grow(BYTE_LIMIT));
         assert!(c.grow(0));
         assert!(!c.add(1));

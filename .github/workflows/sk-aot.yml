@@ -1,13 +1,12 @@
 name: sk-aot
 
 on:
-  pull_request:
-    paths:
-      - "vendor/redjs"
-      - "crates/sk-app/src/stdlib/isolator/**"
-      - ".github/workflows/sk-aot.yml"
   workflow_call:
     inputs:
+      source_realm_test:
+        description: Run the Windows closed-image integration test
+        type: boolean
+        default: false
       ref:
         description: "The ref to build (default: the caller's)"
         type: string
@@ -28,27 +27,17 @@ env:
 
 jobs:
   build:
-    name: sk-aot (${{ matrix.name }})
-    runs-on: ${{ matrix.runner }}
+    name: sk-aot (${{ matrix.target }})
+    runs-on: ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'windows-2025' || 'macos-15' }}
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Windows x64
-            runner: windows-2025
-            target: x86_64-pc-windows-msvc
-            artifact: sk-aot-windows-x64
-            extension: .exe
-          - name: macOS arm64
-            runner: macos-15
-            target: aarch64-apple-darwin
-            artifact: sk-aot-macos-arm64
-            extension: ""
+        target: ${{ fromJSON(inputs.source_realm_test && '["x86_64-pc-windows-msvc"]' || '["x86_64-pc-windows-msvc","aarch64-apple-darwin"]') }}
     env:
       SK_AOT_TARGET: ${{ matrix.target }}
-      SK_AOT_ASSET: ${{ matrix.artifact }}
-      SK_AOT_EXT: ${{ matrix.extension }}
+      SK_AOT_ASSET: ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'sk-aot-windows-x64' || 'sk-aot-macos-arm64' }}
+      SK_AOT_EXT: ${{ matrix.target == 'x86_64-pc-windows-msvc' && '.exe' || '' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -136,16 +125,18 @@ jobs:
           Pop-Location
           cargo test --manifest-path vendor/redjs/redjs/Cargo.toml --target $env:SK_AOT_TARGET --features native-aot --test source_realm -- --ignored
 
-      - name: Package
+      - if: ${{ !inputs.source_realm_test }}
+        name: Package
         shell: bash
         run: |
           mkdir -p sk-aot-out
           gzip -9 -c "tools/sk-aot/target/$SK_AOT_TARGET/release/sk-aot$SK_AOT_EXT" > "sk-aot-out/$SK_AOT_ASSET$SK_AOT_EXT.gz"
           cp "$RUNNER_TEMP/sk-aot-info.json" "sk-aot-out/$SK_AOT_ASSET.info.json"
           ls -l sk-aot-out
-      - uses: actions/upload-artifact@v4
+      - if: ${{ !inputs.source_realm_test }}
+        uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
+          name: ${{ env.SK_AOT_ASSET }}
           path: sk-aot-out/
           if-no-files-found: error
 

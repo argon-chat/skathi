@@ -319,6 +319,25 @@ test("limits pending calls independently in both directions", async () => {
   ).toEqual(["RangeError", "RangeError", true]);
 }, 60_000);
 
+test("internal module keys stay private after the resolver supplies source", async () => {
+  expect(
+    await run(`
+    const requests=[];
+    const i=await create({resolve:(key,from)=>{requests.push([key,from]);return "export default 42"}});
+    try {
+      i.define("root",{url:"plugin:root",source:"export async function go(){return (await import('./math')).default}"});
+      const result=await (await i.import("root")).call("go");
+      const key="node:skathi-isolate/11:plugin:root./math";
+      const errors=[];
+      for(const call of [()=>i.import(key),()=>i.evaluate("import("+JSON.stringify(key)+")")]) {
+        try{await call()}catch(e){errors.push(e.name)}
+      }
+      return [result,requests,errors];
+    }finally{await i.terminate()}
+  `),
+  ).toEqual([42, [["./math", "plugin:root"]], ["IsolateError", "IsolateError"]]);
+});
+
 test("resolved module sources stay within the isolate lifetime byte budget", async () => {
   expect(
     await run(

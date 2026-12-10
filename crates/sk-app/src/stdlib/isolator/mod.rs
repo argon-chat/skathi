@@ -398,6 +398,13 @@ impl ModuleLoader for Loader {
         Ok(key.into())
     }
 
+    fn is_resolved_key(&self, key: &str) -> bool {
+        key.starts_with(RELATIVE_PREFIX)
+            && endpoint(self.0).is_some_and(
+                |e| matches!(&*e.local.borrow(), Local::Plugin(p) if p.registry.contains_key(key)),
+            )
+    }
+
     fn fetch(&self, key: &str, from: &str, request: Fetch) {
         let Some(e) = endpoint(self.0) else {
             request.reject("The isolate has closed");
@@ -451,7 +458,15 @@ impl ModuleLoader for Loader {
                 }
                 p.fetches.insert(id, (registry, request, charge.retain()));
                 drop(local);
-                e.send(Frame::Resolve(id, key, from), charge);
+                if !e.send(Frame::Resolve(id, key, from), charge) {
+                    let failed = match &mut *e.local.borrow_mut() {
+                        Local::Plugin(p) => p.fetches.remove(&id),
+                        _ => None,
+                    };
+                    if let Some((_, request, _)) = failed {
+                        request.reject("The isolate module request could not be delivered");
+                    }
+                }
             } else {
                 request.reject("The isolate's byte budget was exceeded");
             }
@@ -519,6 +534,28 @@ mod tests {
                 .as_deref(),
             Some("")
         );
+    }
+
+    #[test]
+    fn sdk_class_registration_preserves_main_global_names_and_html_image() {
+        sk_runtime::testing::on_js_thread(|| {
+            sk_runtime::JsRuntime::with(|rt| unsafe {
+                let c = rt.ctx();
+                let global_names = || {
+                    let v = c
+                        .eval("JSON.stringify(Object.getOwnPropertyNames(globalThis).sort())")
+                        .unwrap();
+                    c.read_string(v).unwrap()
+                };
+                let before = global_names();
+                let html = c.global_get("Image").unwrap();
+                let ns = Root::new(c.raw(), new_object(c.raw(), UNDEF));
+                binding::install(c.raw(), ns.v);
+                super::super::image::install(c.raw(), ns.v);
+                assert_eq!(global_names(), before);
+                assert_eq!(c.global_get("Image").unwrap(), html);
+            })
+        });
     }
 
     #[test]
