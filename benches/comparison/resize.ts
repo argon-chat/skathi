@@ -1,12 +1,53 @@
 import { resolve } from "node:path";
 import { EXE_SUFFIX, launch, REPO, TARGET } from "../../packages/test/src/index";
 
-const exe = process.argv[2] ?? resolve(REPO, "target", TARGET, "release", `sk-app${EXE_SUFFIX}`);
+const args = process.argv.slice(2);
+const listperf = args.includes("--listperf");
+const exe =
+  args.find((arg) => arg !== "--listperf") ?? resolve(REPO, "target", TARGET, "release", `sk-app${EXE_SUFFIX}`);
 type Frame = {
+  dur: number;
   build?: { ms: number };
   restyle?: { ms: number; nodes: number };
   draw?: { layoutReq: number; taffy: number; prepaint: number; paint: number };
 };
+
+function installResizeSweep(appWindow: { setContentBounds(bounds: { width?: number; height?: number }): void }) {
+  const sweep = {
+    done: false,
+    widths: new Set<number>(),
+    heights: new Set<number>(),
+    intervals: [] as number[],
+    run(steps: number, mode: string) {
+      this.done = false;
+      this.widths.clear();
+      this.heights.clear();
+      this.intervals.length = 0;
+      let previous: number | undefined;
+      let step = 0;
+      const header = mode === "style" ? document.querySelector(".h1") : null;
+      const advance = () => {
+        const now = performance.now();
+        if (previous !== undefined) this.intervals.push(now - previous);
+        previous = now;
+        this.widths.add(innerWidth);
+        this.heights.add(innerHeight);
+        if (step === steps) {
+          this.done = true;
+          return;
+        }
+        const offset = 20 - Math.abs(20 - (step++ % 40));
+        if (header) header.classList.toggle("pulse");
+        else if (mode === "width") appWindow.setContentBounds({ width: 760 + 4 * offset });
+        else if (mode === "height") appWindow.setContentBounds({ height: 520 + offset });
+        else appWindow.setContentBounds({ width: 760 + 4 * offset, height: 520 + offset });
+        requestAnimationFrame(advance);
+      };
+      requestAnimationFrame(advance);
+    },
+  };
+  Object.assign(globalThis, { resizeSweep: sweep });
+}
 
 function distribution(values: number[]) {
   values.sort((a, b) => a - b);
@@ -14,46 +55,64 @@ function distribution(values: number[]) {
   return { p50: at(0.5), p95: at(0.95), p99: at(0.99), max: at(1) };
 }
 
-for (const mode of ["plain", "inline", "sheet", "dense"] as const) {
+const modes = listperf ? ["both", "width", "height", "style"] : ["plain", "inline", "sheet", "dense"];
+for (const mode of modes) {
   const app = await launch({
-    app: "benches/comparison/app/src/resize.ts",
+    app: listperf ? "apps/listperf/src/main.ts" : "benches/comparison/app/src/resize.ts",
     exe,
     window: [760, 520],
     scale: 1,
     env: { SK_DEVTOOLS: "1" },
   });
   try {
+    await app.eval(`(${installResizeSweep.toString()})(__SK_WINDOW__.appWindow); "ok"`);
     if (Number(await app.eval('document.querySelectorAll(".row").length')) !== 1000) throw Error("Missing rows");
     if (mode === "inline") await app.eval('document.querySelector(".button").style.width = "12vw"');
-    if (mode === "sheet" || mode === "dense") {
-      const css = mode === "sheet" ? ".button { width: 12vw }" : ".row { padding-left: 2vw }";
+    if (listperf && mode !== "style") await app.eval('document.querySelector(".h1").style.width = "12vw"');
+    const css = {
+      sheet: ".button { width: 12vw }",
+      dense: ".row { padding-left: 2vw }",
+      style: ".h1.pulse { opacity: 0.75 }",
+    };
+    if (mode === "sheet" || mode === "dense" || mode === "style") {
       await app.eval(
-        `const sheet = document.createElement("style"); sheet.textContent = ${JSON.stringify(css)}; document.head.appendChild(sheet); "ok"`,
+        `const sheet = document.createElement("style"); sheet.textContent = ${JSON.stringify(css[mode])}; document.head.appendChild(sheet); "ok"`,
       );
     }
 
     async function sweep(steps: number) {
-      await app.eval(`resizeSweep.run(${steps}); "ok"`);
+      await app.eval(`resizeSweep.run(${steps}, ${JSON.stringify(mode)}); "ok"`);
       const until = Date.now() + 120_000;
       while ((await app.eval("String(resizeSweep.done)")) !== "true") {
         if (Date.now() >= until) throw Error("Resize sweep timed out");
         await Bun.sleep(200);
       }
-      if (Number(await app.eval("resizeSweep.widths.size")) < 20) throw Error("Window did not follow the sweep");
+      const widths = Number(await app.eval("resizeSweep.widths.size"));
+      const heights = Number(await app.eval("resizeSweep.heights.size"));
+      const minSizes = Math.min(steps - 2, 20);
+      if (
+        (mode === "height" || mode === "style" ? widths !== 1 : widths < minSizes) ||
+        (mode === "width" || mode === "style" ? heights !== 1 : heights < minSizes)
+      )
+        throw Error("Window did not follow the sweep");
     }
-    await sweep(40);
+    await sweep(listperf ? 16 : 40);
     await app.send("trace", { op: "start" });
-    await sweep(120);
+    const steps = listperf ? 80 : 120;
+    await sweep(steps);
     const trace: { frames: Frame[]; dropped: number } = await app.send("trace", { op: "stop", frames: true });
     const intervals: number[] = JSON.parse(await app.eval("JSON.stringify(resizeSweep.intervals)"));
-    const frames = trace.frames.filter((f) => f.draw);
-    if (intervals.length !== 120 || frames.length < 110 || trace.dropped) throw Error("Incomplete resize trace");
+    const drawn = trace.frames.filter((f) => f.draw);
+    if (intervals.length !== steps || drawn.length < steps - 10 || trace.dropped)
+      throw Error("Incomplete resize trace");
+    const frames = listperf ? drawn.slice(2, -2) : drawn;
     const stats = (read: (f: Frame) => number) => distribution(frames.map(read));
     console.log(
       JSON.stringify({
         mode,
         intervals: intervals.length,
         drawFrames: frames.length,
+        frameMs: stats((f) => f.dur),
         intervalMs: distribution(intervals),
         over16_67: intervals.filter((ms) => ms > 1000 / 60).length,
         restyledNodes: stats((f) => f.restyle?.nodes ?? 0),
