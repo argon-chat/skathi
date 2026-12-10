@@ -622,9 +622,10 @@ pub(crate) fn install(rt: &JsRuntime) {
     unsafe {
         let global = glue::rjs_global(g);
         let target = get(g, get(g, global, "EventTarget"), "prototype");
-        ONCHANGE.with(|s| s.set(atom_priv(g, "MediaQueryList onchange") as usize));
-        ONGEOMETRYCHANGE
-            .with(|s| s.set(atom_priv(g, "WindowControlsOverlay ongeometrychange") as usize));
+        ONCHANGE.with(|s| s.set(context_private_key(g, "MediaQueryList onchange") as usize));
+        ONGEOMETRYCHANGE.with(|s| {
+            s.set(context_private_key(g, "WindowControlsOverlay ongeometrychange") as usize)
+        });
 
         accessor(g, global, "screenX", screen_x, None);
         accessor(g, global, "screenY", screen_y, None);

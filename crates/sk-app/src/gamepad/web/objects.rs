@@ -347,7 +347,7 @@ pub(super) fn install(rt: &JsRuntime) {
             &ClassSpec {
                 name: "GamepadEvent",
                 arity: 1,
-                parent_proto: state(g).event.proto,
+                parent_proto: with_state(g, |s| s.event.proto),
                 construct: Some(event_construct),
                 methods: &[],
                 getters: &[("gamepad", event_gamepad)],
@@ -364,7 +364,7 @@ pub(super) fn install(rt: &JsRuntime) {
         for value in [navigator, pad, button, actuator, event, freeze, supported] {
             redjs_protect(g, value);
         }
-        let key = |name| atom_priv(g, name) as usize;
+        let key = |name| context_private_key(g, name) as usize;
         REALM.set(Realm {
             context: rt.ctx().id().0,
             navigator,

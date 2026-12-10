@@ -48,17 +48,23 @@ fn counters() -> (usize, i64) {
         let threads = std::fs::read_dir(format!("/proc/{pid}/task"))
             .unwrap()
             .count();
-        let status = std::fs::read_to_string("/proc/self/status").unwrap();
-        let bytes = status
+        let memory = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
+        let bytes = memory
             .lines()
-            .find_map(|line| line.strip_prefix("VmRSS:"))
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<i64>()
-            .unwrap()
-            * 1024;
+            .filter_map(|line| {
+                let (field, value) = line.split_once(':')?;
+                matches!(field, "Private_Clean" | "Private_Dirty" | "Private_Hugetlb").then(|| {
+                    value
+                        .split_whitespace()
+                        .next()
+                        .unwrap()
+                        .parse::<i64>()
+                        .unwrap()
+                        * 1024
+                })
+            })
+            .sum();
+        assert!(bytes > 0);
         (threads, bytes)
     }
     #[cfg(target_os = "macos")]
@@ -67,44 +73,94 @@ fn counters() -> (usize, i64) {
         let threads = output("ps", &["-M", "-p", &pid, "-o", "pid="])
             .lines()
             .count();
-        let bytes = output("ps", &["-p", &pid, "-o", "rss="])
-            .trim()
-            .parse::<i64>()
-            .unwrap()
-            * 1024;
+        use mach2::{task_info::task_vm_info, vm_types::natural_t};
+        let (info, count) = crate::gc::task_vm_info().unwrap();
+        assert!(
+            count as usize * size_of::<natural_t>()
+                >= std::mem::offset_of!(task_vm_info, phys_footprint) + 8
+        );
+        let bytes = info.phys_footprint as i64;
         (threads, bytes)
     }
 }
 
-fn idle_counters(expected: Option<usize>) -> (usize, i64) {
-    // Pool threads can retire well after a VM exits. Sample the whole process at quiescence.
-    let deadline = Instant::now() + Duration::from_secs(240);
-    let mut previous = counters();
-    let mut stable = Instant::now();
-    loop {
-        std::thread::sleep(Duration::from_secs(1));
-        let sample = counters();
-        if previous.0 != sample.0 {
-            stable = Instant::now();
-        }
-        let ready = match expected {
-            Some(count) => sample.0 == count && stable.elapsed() >= Duration::from_secs(3),
-            None => stable.elapsed() >= Duration::from_secs(75),
-        };
-        if ready {
-            return sample;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "thread count did not stabilize: expected {expected:?}, last {sample:?}"
-        );
-        previous = sample;
+fn collect_and_pump(rt: &JsRuntime) {
+    // Native finalizers enqueue work for the app's next pump.
+    // SAFETY: the live context belongs to this thread and its current task has returned.
+    unsafe { redjs::glue::rjs_release_memory(rt.ctx().raw()) };
+    rt.pump(redjs::web::PUMP_MICROTASKS | redjs::web::PUMP_TIMERS);
+}
+
+fn collect(rt: &JsRuntime) {
+    for _ in 0..3 {
+        collect_and_pump(rt);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    unsafe extern "C" {
+        fn mi_collect(force: bool);
+    }
+    // SAFETY: this is the calling thread's allocator and all agent threads own their heaps.
+    unsafe {
+        mi_collect(true);
     }
 }
 
-fn run(rt: &JsRuntime, kind: &str, count: usize) {
+#[cfg(windows)]
+fn trim_process_heaps() {
+    use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+    use windows::Win32::System::SystemServices::{
+        HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
+    };
+    let options = HEAP_OPTIMIZE_RESOURCES_INFORMATION {
+        Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
+        Flags: 0,
+    };
+    // SAFETY: the null heap selects this process's heaps and the options match the information class.
+    unsafe {
+        HeapSetInformation(
+            None,
+            HeapOptimizeResources,
+            Some((&raw const options).cast()),
+            size_of_val(&options),
+        )
+        .unwrap();
+    }
+}
+
+fn snapshot(rt: &JsRuntime, threads: Option<usize>) -> (usize, i64) {
+    collect(rt);
+    // Background pools retire independently of the VM threads. Match the process's idle count.
+    #[cfg(windows)]
+    trim_process_heaps();
+    let start = Instant::now();
+    let mut matched = None;
+    loop {
+        let sample = counters();
+        if start.elapsed() >= Duration::from_secs(5) {
+            let eligible = threads.map_or_else(
+                || matched.is_none_or(|(count, _)| sample.0 <= count),
+                |count| sample.0 == count,
+            );
+            if eligible {
+                matched = Some(sample);
+            }
+            if start.elapsed() >= Duration::from_secs(90) {
+                if let Some(idle) = matched {
+                    return idle;
+                }
+            }
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(240),
+            "idle thread count did not match {threads:?}: last {sample:?}"
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+fn run_batch(rt: &JsRuntime, kind: &str) {
     let c = rt.ctx();
-    let promise = c.eval(&format!("churn('{kind}',{count})")).unwrap();
+    let promise = c.eval(&format!("churn('{kind}',100)")).unwrap();
     c.protect(promise);
     let deadline = Instant::now() + Duration::from_secs(180);
     loop {
@@ -123,12 +179,17 @@ fn run(rt: &JsRuntime, kind: &str, count: usize) {
         std::thread::sleep(Duration::from_millis(1));
     }
     c.unprotect(promise);
-    c.gc();
+    collect_and_pump(rt);
 }
 
-#[test]
-#[ignore = "the end-to-end spec runs this alone to measure process-wide thread and callback counts"]
-fn agent_lifetimes() {
+fn run_thousand(rt: &JsRuntime, kind: &str) {
+    // Fixed collection intervals give the app's native audio graph the same high-water mark in every block.
+    for _ in 0..10 {
+        run_batch(rt, kind);
+    }
+}
+
+fn agent_lifetimes(kind: &str) {
     JsRuntime::init();
     JsRuntime::with(|rt| {
         let c = rt.ctx();
@@ -145,16 +206,88 @@ fn agent_lifetimes() {
             "../../../../../packages/test/apps/isolator/churn.js"
         ))
         .unwrap();
-        for kind in ["isolate", "worker"] {
-            run(rt, kind, 30);
-            let slots = redjs::trampoline::slots_used();
-            let (before, base_bytes) = idle_counters(None);
-            run(rt, kind, 1000);
-            let (threads, bytes) = idle_counters(Some(before));
-            let after_slots = redjs::trampoline::slots_used();
-            println!("{kind}: slots {slots} -> {after_slots}, threads {before} -> {threads}, {base_bytes} -> {bytes} bytes, {:.3} bytes per cycle",(bytes-base_bytes) as f64/1000.);
-            assert_eq!(after_slots, slots);
-            assert_eq!(threads, before);
+        let blocks =
+            std::env::var("SKATHI_CHURN_BLOCKS").map_or(1, |s| s.parse::<usize>().unwrap());
+        assert!(blocks > 0);
+        run_thousand(rt, kind);
+        let slots = redjs::trampoline::slots_used();
+        let (baseline_threads, baseline_bytes) = snapshot(rt, None);
+        println!("{kind} baseline {baseline_threads} threads and {baseline_bytes} private bytes");
+        let mut growth_samples = Vec::new();
+        for block in 1..=blocks {
+            run_thousand(rt, kind);
+            if block == 1 || block == blocks {
+                let (threads, bytes) = snapshot(rt, Some(baseline_threads));
+                let growth = bytes - baseline_bytes;
+                println!("{kind} after {} cycles: private bytes {baseline_bytes} -> {bytes}, delta {growth}, threads {baseline_threads} -> {threads}, callback slots {slots} -> {}", block * 1000, redjs::trampoline::slots_used());
+                assert_eq!(threads, baseline_threads, "{kind} threads");
+                assert_eq!(
+                    redjs::trampoline::slots_used(),
+                    slots,
+                    "{kind} callback slots"
+                );
+                growth_samples.push(growth);
+            } else {
+                collect(rt);
+                #[cfg(windows)]
+                trim_process_heaps();
+                println!("{kind} after {} cycles: {:?}", block * 1000, counters());
+            }
+        }
+        for growth in growth_samples {
+            assert!(
+                growth <= 4 * 1024 * 1024,
+                "{kind} private bytes grew by {growth}"
+            );
         }
     });
+}
+
+#[test]
+#[ignore = "the end-to-end spec runs each churn workload in its own process"]
+fn isolate_lifetimes() {
+    agent_lifetimes("isolate");
+}
+
+#[test]
+#[ignore = "the end-to-end spec runs each churn workload in its own process"]
+fn worker_lifetimes() {
+    agent_lifetimes("worker");
+}
+
+#[cfg(feature = "audio")]
+#[test]
+#[ignore = "the end-to-end spec runs each churn workload in its own process"]
+fn worklet_lifetimes() {
+    use redjs::webapi::audio::{
+        set_output_backend, OutputBackend, OutputOpen, OutputRequest, OutputStream, Renderer,
+    };
+
+    // Opening the physical device also starts driver-owned threads with independent idle timers.
+    struct Sink;
+    struct Stream(Renderer);
+    impl OutputStream for Stream {
+        fn poll(&mut self) -> Result<(), String> {
+            self.0.render(&mut [0.0; 256], 2, 128);
+            Ok(())
+        }
+    }
+    impl OutputBackend for Sink {
+        fn object_model(&self) -> &'static str {
+            "stereo"
+        }
+        fn open(&self, request: &OutputRequest, renderer: Renderer) -> Result<OutputOpen, String> {
+            Ok(OutputOpen {
+                stream: Box::new(Stream(renderer)),
+                sample_rate: request.sample_rate.unwrap_or(48_000),
+                channels: 2,
+                channel_mask: 3,
+                max_block_frames: 128,
+                max_objects: 0,
+                label: "stereo".into(),
+            })
+        }
+    }
+    assert!(set_output_backend(std::sync::Arc::new(Sink)));
+    agent_lifetimes("worklet");
 }

@@ -227,7 +227,7 @@ unsafe fn refresh(g: *mut c_void) {
     unsafe {
         let usb = USB.get().1;
         // What was added to `usb` itself, past these methods, never fires: it goes.
-        glue::rjs_define(g, usb, state(g).s_listeners, UNDEF, 0);
+        glue::rjs_define(g, usb, with_state(g, |s| s.s_listeners), UNDEF, 0);
         let inner = INNER.get();
         let wanted = inner != 0
             && !Rules::current().is_empty()
@@ -378,7 +378,7 @@ fn reset(again: bool) {
     let g = g as *mut c_void;
     // SAFETY: on the JS thread; `usb` and the functions taken at install are protected.
     unsafe {
-        glue::rjs_define(g, usb, state(g).s_listeners, UNDEF, 0);
+        glue::rjs_define(g, usb, with_state(g, |s| s.s_listeners), UNDEF, 0);
         let f = fns();
         if let Ok(keys) = call(g, f.own_keys, UNDEF, &[usb]) {
             for i in 0..array_len(g, keys) {

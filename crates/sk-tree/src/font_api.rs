@@ -554,7 +554,13 @@ unsafe fn new_set(g: *mut c_void, new_target: u64, document: bool) -> u64 {
         let _obj = Root::new(g, obj);
         let b = u::new_object(g, u::NULL);
         glue::rjs_define(g, obj, a.set as *mut c_void, b, 1 | 2 | 4);
-        glue::rjs_define(g, obj, u::state(g).s_listeners, u::new_array(g), 0);
+        glue::rjs_define(
+            g,
+            obj,
+            u::with_state(g, |s| s.s_listeners),
+            u::new_array(g),
+            0,
+        );
         for key in ["css", "added", "done", "failed"] {
             put(g, b, key, u::new_array(g));
         }
@@ -1086,7 +1092,7 @@ pub(crate) fn install(rt: &JsRuntime) {
                 name: "FontFaceSet",
                 arity: 1,
                 construct: Some(set_construct),
-                parent_proto: u::state(g).event_target.proto,
+                parent_proto: u::with_state(g, |s| s.event_target.proto),
                 methods: &[
                     ("add", 1, set_add),
                     ("delete", 1, set_delete),
@@ -1113,7 +1119,7 @@ pub(crate) fn install(rt: &JsRuntime) {
                 name: "FontFaceSetLoadEvent",
                 arity: 1,
                 construct: Some(load_event_construct),
-                parent_proto: u::state(g).event.proto,
+                parent_proto: u::with_state(g, |s| s.event.proto),
                 methods: &[],
                 getters: &[("fontfaces", event_faces)],
                 accessors: &[],
@@ -1125,7 +1131,7 @@ pub(crate) fn install(rt: &JsRuntime) {
         put(g, root, "sets", u::new_array(g));
         put(g, root, "active", u::new_array(g));
         let global = glue::rjs_global(g);
-        let root_atom = u::atom_priv(g, "sk#fontsRoot");
+        let root_atom = u::context_private_key(g, "sk#fontsRoot");
         glue::rjs_define(g, global, root_atom, root, 1 | 2 | 4);
         let iterator = glue::rjs_atom_wellknown(g, 0);
         glue::rjs_define(g, set.proto, iterator, u::get(g, set.proto, "values"), 2);
@@ -1134,9 +1140,9 @@ pub(crate) fn install(rt: &JsRuntime) {
         let weak_ctor = u::get(g, global, "WeakRef");
         let weak_deref = u::get(g, u::get(g, weak_ctor, "prototype"), "deref");
         let a = Api {
-            face: u::atom_priv(g, "sk#fontFace") as usize,
-            set: u::atom_priv(g, "sk#fontSet") as usize,
-            event: u::atom_priv(g, "sk#fontEvent") as usize,
+            face: u::context_private_key(g, "sk#fontFace") as usize,
+            set: u::context_private_key(g, "sk#fontSet") as usize,
+            event: u::context_private_key(g, "sk#fontEvent") as usize,
             root,
             face_proto: face.proto,
             set_proto: set.proto,
@@ -1230,7 +1236,7 @@ mod tests {
             glue::rjs_define(
                 rt.raw(),
                 set,
-                u::state(rt.raw()).s_listeners,
+                u::with_state(rt.raw(), |s| s.s_listeners),
                 u::new_array(rt.raw()),
                 0,
             );

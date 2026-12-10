@@ -402,7 +402,7 @@ pub(crate) fn install(rt: &JsRuntime) {
                 name: "VirtualKeyboard",
                 arity: 0,
                 construct: None,
-                parent_proto: state(g).event_target.proto,
+                parent_proto: with_state(g, |s| s.event_target.proto),
                 methods: &[("show", 0, show), ("hide", 0, hide)],
                 getters: &[("boundingRect", bounding_rect)],
                 accessors: &[

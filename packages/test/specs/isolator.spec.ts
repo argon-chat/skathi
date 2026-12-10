@@ -77,21 +77,23 @@ test("imports modules, resolves dependencies and clones data across the VM bound
   ]);
 }, 60_000);
 
-test("1000 isolate and worker lifecycles release their callback slots and OS threads", () => {
-  const name = "stdlib::isolator::churn::agent_lifetimes";
-  const result = spawnSync(
-    "cargo",
-    ["test", "--target", TARGET, "-p", "sk-app", "--lib", name, "--", "--ignored", "--exact", "--nocapture"],
-    {
-      cwd: REPO,
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 2_700_000,
-    },
-  );
-  expect(result.status, result.stdout + result.stderr).toBe(0);
-  expect(result.stdout).toContain("1 passed");
-  for (const line of result.stdout.split("\n").filter((line) => line.includes("bytes per cycle"))) console.log(line);
+test("1000 isolate, worker and worklet cycles bound private bytes, callback slots and threads", () => {
+  for (const kind of ["isolate", "worker", "worklet"]) {
+    const name = `stdlib::isolator::churn::${kind}_lifetimes`;
+    const result = spawnSync(
+      "cargo",
+      ["test", "--target", TARGET, "-p", "sk-app", "--lib", name, "--", "--ignored", "--exact", "--nocapture"],
+      {
+        cwd: REPO,
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 2_700_000,
+      },
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("1 passed");
+    for (const line of result.stdout.split("\n").filter((line) => line.includes("private bytes"))) console.log(line);
+  }
 }, 2_720_000);
 
 test("exports follows the module namespace across declarations, aliases, and star re-exports", async () => {

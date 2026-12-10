@@ -468,8 +468,8 @@ pub(super) unsafe fn install(g: *mut c_void) {
             dir_proto: d.proto,
             reader_proto: r.proto,
             fs_proto: fs.proto,
-            fs_slot: atom_priv(g, "skathi#dropFilesystem") as usize,
-            root_slot: atom_priv(g, "skathi#dropRoot") as usize,
+            fs_slot: context_private_key(g, "skathi#dropFilesystem") as usize,
+            root_slot: context_private_key(g, "skathi#dropRoot") as usize,
         });
         let proto = get(g, get(g, global(g), "DataTransferItem"), "prototype");
         host::method(g, proto, "webkitGetAsEntry", 0, from_item);

@@ -281,7 +281,15 @@ unsafe fn fire(g: *mut c_void, id: u32, name: &str, bubbles: bool, extra: Option
 }
 
 unsafe fn parse_json(g: *mut c_void, s: &str) -> u64 {
-    unsafe { call(g, state(g).json_parse, UNDEF, &[js_string(g, s)]).unwrap_or(UNDEF) }
+    unsafe {
+        call(
+            g,
+            with_state(g, |s| s.json_parse),
+            UNDEF,
+            &[js_string(g, s)],
+        )
+        .unwrap_or(UNDEF)
+    }
 }
 
 unsafe fn stringify(g: *mut c_void, v: u64) -> Option<String> {

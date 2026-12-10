@@ -1,8 +1,24 @@
 async function churn(kind, count) {
-  const url = URL.createObjectURL(new Blob(["postMessage(42)"], { type: "text/javascript" }));
+  const source =
+    kind === "worklet"
+      ? "registerProcessor('churn', class extends AudioWorkletProcessor { constructor() { super(); this.port.postMessage(42); } process() { return false; } })"
+      : "postMessage(42)";
+  const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
   try {
     for (let n = 0; n < count; n++) {
-      if (kind === "worker") {
+      if (kind === "worklet") {
+        const audio = new AudioContext();
+        try {
+          await audio.audioWorklet.addModule(url);
+          const node = new AudioWorkletNode(audio, "churn");
+          await new Promise((ok, fail) => {
+            node.port.onmessage = ok;
+            node.onprocessorerror = fail;
+          });
+        } finally {
+          await audio.close();
+        }
+      } else if (kind === "worker") {
         const w = new Worker(url);
         try {
           await new Promise((ok, fail) => {
@@ -13,7 +29,10 @@ async function churn(kind, count) {
           w.terminate();
         }
       } else {
-        const i = await isolator.create({ level: "vm", expose: { probe: { call: (callback) => callback(42) } } });
+        const i = await isolator.create({
+          level: "vm",
+          expose: { probe: { call: (callback) => callback(42) } },
+        });
         try {
           i.define("probe", "import {call} from 'host:probe'; export const check = () => call(x => x)");
           if ((await (await i.import("probe")).call("check")) !== 42) throw Error("Unexpected callback result");

@@ -347,7 +347,7 @@ unsafe fn slot(g: *mut c_void, name: &'static str) -> *mut c_void {
         SLOTS.with(|s| {
             *s.borrow_mut()
                 .entry((g as usize, name))
-                .or_insert_with(|| atom_priv(g, name) as usize)
+                .or_insert_with(|| context_private_key(g, name) as usize)
         }) as *mut c_void
     }
 }
