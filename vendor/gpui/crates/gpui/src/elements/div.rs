@@ -405,11 +405,14 @@ impl Interactivity {
 
     /// Bind the given callback to pinch gesture events during the bubble phase.
     ///
+    /// vue-native fork: hit-tested like a scroll, not by hover, which is off after any
+    /// key, a modifier held for the gesture included; a pinch does not move the pointer.
+    ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
     pub fn on_pinch(&mut self, listener: impl Fn(&PinchEvent, &mut Window, &mut App) + 'static) {
         self.pinch_listeners
             .push(Box::new(move |event, phase, hitbox, window, cx| {
-                if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+                if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                     (listener)(event, window, cx);
                 }
             }));
@@ -6704,5 +6707,57 @@ mod tests {
         assert_eq!(bounds("cell-0").origin.x, px(0.));
         assert_eq!(bounds("cell-1").origin.x, px(100.));
         assert_eq!(bounds("cell-2").origin.x, px(300.));
+    }
+
+    struct PinchTestView {
+        pinches: Rc<Cell<usize>>,
+    }
+
+    impl Render for PinchTestView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let pinches = self.pinches.clone();
+            div()
+                .size_full()
+                .on_pinch(move |_, _, _| pinches.set(pinches.get() + 1))
+        }
+    }
+
+    #[gpui::test]
+    fn pinch_reaches_the_box_under_the_pointer_after_a_key(cx: &mut TestAppContext) {
+        let pinches = Rc::new(Cell::new(0));
+        let window = cx.add_window({
+            let pinches = pinches.clone();
+            move |_, _| PinchTestView { pinches }
+        });
+        let window = AnyWindowHandle::from(window);
+        let position = point(px(20.), px(20.));
+        cx.update_window(window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_mouse_move(position, cx);
+        })
+        .unwrap();
+        let pinch = |cx: &mut TestAppContext, phase| {
+            cx.update_window(window, |_, window, cx| {
+                window.dispatch_event(
+                    PinchEvent {
+                        position,
+                        delta: 0.02,
+                        modifiers: Default::default(),
+                        phase,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            })
+            .unwrap();
+        };
+
+        pinch(cx, TouchPhase::Moved);
+        assert_eq!(pinches.get(), 1);
+
+        key_down(cx, window, "alt");
+        pinch(cx, TouchPhase::Started);
+        pinch(cx, TouchPhase::Moved);
+        assert_eq!(pinches.get(), 3);
     }
 }
