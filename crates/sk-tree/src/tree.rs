@@ -1822,6 +1822,10 @@ impl Tree {
                 continue;
             };
             if *old == states {
+                if !states.animations.is_empty() {
+                    // The commit pass can rebind keyframes even when the declarations match.
+                    stored.push((id, states));
+                }
                 continue;
             }
             let hands_down_the_same = old.vars == states.vars
@@ -4483,6 +4487,57 @@ mod tests {
             (motion_opacity_at(node, at).unwrap() - 0.4).abs() < 1e-5,
             "registering a font must not erase the running animation"
         );
+    }
+
+    #[test]
+    fn a_secondary_animation_rebinds_equal_declarations_on_viewport_resize() {
+        let before = sk_css::Env {
+            viewport_width: 800.0,
+            ..Default::default()
+        };
+        let after = sk_css::Env {
+            viewport_width: 1000.0,
+            ..before
+        };
+        set_env(before);
+        let (node, _) = motion_probe(
+            "@keyframes grow { from { width: var(--w) } to { width: var(--w) } } \
+             .motion { animation: grow 10s linear both }",
+        );
+        crate::windows::set_painted_root(9010, node);
+        crate::windows::set_env(
+            9010,
+            sk_css::Env {
+                viewport_width: 600.0,
+                ..before
+            },
+        );
+        with_tree(|t| {
+            let var = t.intern("--w");
+            t.set_style(node, var, "50vw".into());
+        });
+        restyle_all();
+        let width = || {
+            let base = read_tree(|t| {
+                t.node(node)
+                    .unwrap()
+                    .computed
+                    .as_ref()
+                    .unwrap()
+                    .base
+                    .clone()
+            });
+            animation_overlay(node, &base, std::time::Instant::now())
+                .unwrap()
+                .size
+                .width
+        };
+        assert_eq!(width(), Some(gpui::px(400.).into()));
+        assert!(rebase_for_resize(&before, &after));
+        set_env(after);
+        restyle_all();
+        assert_eq!(width(), Some(gpui::px(500.).into()));
+        crate::windows::forget(9010);
     }
 
     #[test]

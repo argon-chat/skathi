@@ -44,6 +44,7 @@ struct Entry {
 
 #[derive(Clone, Copy)]
 struct View {
+    ancestor_state_geometry: bool,
     clip: Option<[f32; 4]>,
     shift: (f32, f32),
     stable_width: bool,
@@ -149,7 +150,9 @@ fn node_blocks(t: &Tree, id: u32, node: &Node) -> bool {
     let Some(cs) = &node.computed else {
         return false;
     };
-    if crate::text_box::depends_on_metrics(&cs.extras, t.name(node.tag)) {
+    if cs.state_may_change_geometry
+        || crate::text_box::depends_on_metrics(&cs.extras, t.name(node.tag))
+    {
         return true;
     }
     // A sticky box never leaves its parent, so an ancestor wholly outside the clip hides it too;
@@ -189,6 +192,7 @@ fn view_of(t: &Tree, parent: u32, root: u32, win: WinKey) -> View {
         return view;
     }
     let window_view = View {
+        ancestor_state_geometry: false,
         clip: Some(WINDOW.with(Cell::get)),
         shift: (0.0, 0.0),
         stable_width: true,
@@ -274,6 +278,8 @@ fn view_of(t: &Tree, parent: u32, root: u32, win: WinKey) -> View {
                             })
                 });
             View {
+                ancestor_state_geometry: outer.ancestor_state_geometry
+                    || cs.is_some_and(|cs| cs.state_may_change_geometry),
                 clip,
                 shift,
                 stable_width,
@@ -380,6 +386,9 @@ pub(crate) fn placeholder(
     let cs = node.computed.as_ref()?;
     // Cheapest first: a box on screen costs one memo hit and one lookup.
     let view = view_of(t, node.parent, root, win);
+    if view.ancestor_state_geometry {
+        return None;
+    }
     let clip = view.clip?;
     let (rect, parent) = windows::peek(win, |w| {
         (

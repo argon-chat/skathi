@@ -299,6 +299,8 @@ pub struct ComputedStates {
     pub group_active: Option<(u64, Rc<StyleRefinement>)>,
     /// `:focus`, `:focus-visible` and `:focus-within` on an ancestor compound, folded at render.
     pub group_focus: Option<Rc<GroupFocus>>,
+    /// An interaction refinement contains more than paint-only background, color or opacity.
+    pub state_may_change_geometry: bool,
     pub transitions: Rc<Vec<TransitionSpec>>,
     pub starting_style: Option<Rc<ComputedStates>>,
     pub sibling_values: SiblingValues,
@@ -3289,6 +3291,34 @@ impl Engine {
         mapper::drop_static_insets(&mut before.0, &before.1);
         mapper::drop_static_insets(&mut after.0, &after.1);
 
+        let state_may_change_geometry = [
+            any_hover.then_some(&hover),
+            any_active.then_some(&active),
+            any_focus.then_some(&focus),
+            any_focus_visible.then_some(&focus_visible),
+            any_focus_within.then_some(&focus_within),
+            group.hover.as_ref().map(|(_, r)| r),
+            group.active.as_ref().map(|(_, r)| r),
+            group.focus.as_ref().map(|(_, r)| r),
+            group.focus_visible.as_ref().map(|(_, r)| r),
+            group.focus_within.as_ref().map(|(_, r)| r),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|r| {
+            *r != StyleRefinement {
+                background: r.background.clone(),
+                background_layers: r.background_layers.clone(),
+                border_color: r.border_color,
+                vn_border_colors: r.vn_border_colors.clone(),
+                opacity: r.opacity,
+                text: gpui::TextStyleRefinement {
+                    color: r.text.color,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        });
         let mut states = ComputedStates {
             base: Rc::new(base),
             generated_dependencies: (!generated_dependencies.is_empty())
@@ -3315,6 +3345,7 @@ impl Engine {
             group_hover: group.hover.map(|(key, r)| (key, Rc::new(r))),
             group_active: group.active.map(|(key, r)| (key, Rc::new(r))),
             group_focus: GroupFocus::of(group.focus, group.focus_visible, group.focus_within),
+            state_may_change_geometry,
             transitions: transitions.unwrap_or_default(),
             starting_style: None,
             sibling_values: SiblingValues::default(),
@@ -7906,6 +7937,34 @@ mod tests {
         rung.as_ref()
             .and_then(|r| r.vn_outline)
             .map(|o| f32::from(o.width))
+    }
+
+    #[test]
+    fn state_geometry_includes_group_dimensions_and_preserves_paint_only_hover() {
+        let doc = Doc {
+            nodes: vec![
+                ("", "", 0, vec![]),
+                ("div", "group", 0, vec![]),
+                ("div", "row", 1, vec![]),
+            ],
+        };
+        let states = |rule: &str| {
+            Engine::compile(rule).compute_node(
+                DocRef { doc: &doc, i: 2 },
+                None,
+                &Rc::default(),
+                None,
+                &Env::default(),
+                &mut Vec::new(),
+            )
+        };
+        for state in ["hover", "active", "focus", "focus-visible", "focus-within"] {
+            let sheet = format!(
+                ".row {{ height: 24px; flex-shrink: 0 }} .group:{state} .row {{ height: 14% }}"
+            );
+            assert!(states(&sheet).state_may_change_geometry, "{state}");
+        }
+        assert!(!states(".row:hover { background: #ffffff14 }").state_may_change_geometry);
     }
 
     #[test]
