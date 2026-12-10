@@ -2458,12 +2458,27 @@ pub fn reset_viewport_units_seen() {
     VIEWPORT_UNITS_SEEN.with(|c| c.set(false));
 }
 
-pub(crate) fn noting_viewport_units<R>(f: impl FnOnce() -> R) -> (R, bool) {
-    let before = VIEWPORT_UNITS_SEEN.with(|c| c.replace(false));
+pub(crate) struct ViewportUnitScope(bool);
+
+impl ViewportUnitScope {
+    pub(crate) fn enter() -> Self {
+        Self(VIEWPORT_UNITS_SEEN.replace(false))
+    }
+}
+
+impl Drop for ViewportUnitScope {
+    fn drop(&mut self) {
+        if self.0 {
+            VIEWPORT_UNITS_SEEN.set(true);
+        }
+    }
+}
+
+/// Reports whether resolving the declarations in `f` used the viewport basis.
+pub fn noting_viewport_units<R>(f: impl FnOnce() -> R) -> (R, bool) {
+    let _scope = ViewportUnitScope::enter();
     let out = f();
-    let seen = VIEWPORT_UNITS_SEEN.with(|c| c.get());
-    VIEWPORT_UNITS_SEEN.with(|c| c.set(before || seen));
-    (out, seen)
+    (out, uses_viewport_units())
 }
 
 pub fn set_viewport_basis(width: f32, height: f32) -> bool {

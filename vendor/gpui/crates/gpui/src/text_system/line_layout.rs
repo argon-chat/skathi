@@ -1026,7 +1026,7 @@ fn continues_cluster(prev: char, ch: char) -> bool {
 }
 
 /// A line of text that has been wrapped to fit a given width
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct WrappedLineLayout {
     /// The line layout, pre-wrapping.
     pub unwrapped_layout: Arc<LineLayout>,

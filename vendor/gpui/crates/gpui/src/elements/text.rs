@@ -814,12 +814,36 @@ impl TextMeasure {
         {
             return size;
         }
-        if let Some(text_layout) = element_state.0.borrow().as_ref()
-            && let Some(size) = text_layout.size
-            && wrap_width == text_layout.wrap_width
-            && truncate_width == text_layout.truncate_width
+        if let Some(layout) = element_state.0.borrow_mut().as_mut()
+            && let Some(size) = layout.size
         {
-            return size;
+            if wrap_width == layout.wrap_width && truncate_width == layout.truncate_width {
+                return size;
+            }
+            if text_style.text_overflow.is_none()
+                && text_style.line_clamp.is_none()
+                && let [line] = layout.lines.as_mut_slice()
+                && line.layout.wrap_boundaries.is_empty()
+                && line.layout.overflow_width == Pixels::ZERO
+            {
+                let shaped = &line.layout.unwrapped_layout;
+                // Glyph positions can extend beyond the advance width with negative spacing.
+                if layout.wrap_width.is_none_or(|old| old >= shaped.width)
+                    && wrap_width.is_none_or(|width| {
+                        width >= shaped.width
+                            && shaped
+                                .runs
+                                .iter()
+                                .all(|run| run.glyphs.iter().all(|glyph| glyph.position.x <= width))
+                    })
+                {
+                    if final_layout {
+                        Arc::make_mut(&mut line.layout).wrap_width = wrap_width;
+                        layout.wrap_width = wrap_width;
+                    }
+                    return size;
+                }
+            }
         }
 
         let (text, runs) = if let Some(truncate_width) = truncate_width {
@@ -1587,6 +1611,28 @@ mod tests {
                     fresh_size(space, window, cx)
                 );
             }
+
+            let previous_line = next_layout.line_layout_for_index(0).unwrap();
+            let resized = Size {
+                width: crate::AvailableSpace::Definite(crate::px(1000.)),
+                ..wide
+            };
+            assert_eq!(
+                next.measure(Size::default(), resized, true, window, cx),
+                wide_size
+            );
+            let line = next_layout.line_layout_for_index(0).unwrap();
+            assert_eq!(previous_line.wrap_width, Some(crate::px(2000.)));
+            assert_eq!(line.wrap_width, Some(crate::px(1000.)));
+            assert!(Arc::ptr_eq(
+                &previous_line.unwrapped_layout,
+                &line.unwrapped_layout
+            ));
+            assert_eq!(
+                next.measure(Size::default(), narrow, true, window, cx),
+                narrow_size
+            );
+            assert_eq!(painted_height(&next_layout), Some(narrow_size.height));
 
             let mut changed = TextLayout::default().measurement("Other text".into(), None, window);
             assert!(!changed.reuse_measurement(&mut next));

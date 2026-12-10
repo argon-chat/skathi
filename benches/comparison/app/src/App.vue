@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 
+const props = withDefaults(defineProps<{ autoScroll?: boolean }>(), { autoScroll: true });
 const count = ref(0);
 const rows = Array.from({ length: 1000 }, (_, i) => `Row ${i + 1}`);
 const list = ref<HTMLElement | null>(null);
@@ -27,7 +28,7 @@ onMounted(() => {
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
       signal("ready");
-      setTimeout(scroll, 20000);
+      if (props.autoScroll) setTimeout(scroll, 20000);
     }),
   );
 });
