@@ -35,6 +35,7 @@ struct Entry {
     ctx: Inherited,
     parent_size: (f32, f32),
     root_rev: u64,
+    ancestor_style_rev: u64,
     height_independent: bool,
     size: (f32, f32),
     ids: Vec<u32>,
@@ -46,6 +47,7 @@ struct View {
     clip: Option<[f32; 4]>,
     shift: (f32, f32),
     stable_width: bool,
+    ancestor_style_rev: u64,
 }
 
 thread_local! {
@@ -190,6 +192,7 @@ fn view_of(t: &Tree, parent: u32, root: u32, win: WinKey) -> View {
         clip: Some(WINDOW.with(Cell::get)),
         shift: (0.0, 0.0),
         stable_width: true,
+        ancestor_style_rev: 0,
     };
     let view = match t.node(parent) {
         None => window_view,
@@ -274,6 +277,7 @@ fn view_of(t: &Tree, parent: u32, root: u32, win: WinKey) -> View {
                 clip,
                 shift,
                 stable_width,
+                ancestor_style_rev: outer.ancestor_style_rev.max(node.computed_rev),
             }
         }
     };
@@ -431,6 +435,9 @@ pub(crate) fn placeholder(
             Some(e)
                 if e.sub_rev == sub_rev
                     && e.ctx == ctx
+                    // A descendant's old stretched size cannot supply its intrinsic size
+                    // when an ancestor switches to content sizing in this frame.
+                    && e.ancestor_style_rev == view.ancestor_style_rev
                     && ((!HEIGHT_CHANGED.with(Cell::get) && e.parent_size == parent_size)
                         || (e.parent_size.0 == parent_width
                             && view.stable_width
@@ -458,6 +465,7 @@ pub(crate) fn placeholder(
                 e.ctx = ctx;
                 e.parent_size = parent_size;
                 e.root_rev = root_rev;
+                e.ancestor_style_rev = view.ancestor_style_rev;
                 e.size = size;
                 false
             }
@@ -469,6 +477,7 @@ pub(crate) fn placeholder(
                         ctx,
                         parent_size,
                         root_rev,
+                        ancestor_style_rev: view.ancestor_style_rev,
                         height_independent: height_independent(t, node, cs),
                         size,
                         ids: Vec::new(),

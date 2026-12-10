@@ -216,6 +216,8 @@ pub struct Node {
     /// Bumped on the node and every ancestor by [`Tree::touch`]. Upwards only: a mutation cannot
     /// reach outside its subtree except through the cascade, which touches changed nodes itself.
     pub(crate) sub_rev: u64,
+    /// Tree-wide revision at which this node's computed style last changed.
+    pub(crate) computed_rev: u64,
     /// Restyle generation in which this node's own cascade inputs changed; see
     /// [`Tree::mark_restyle`].
     pub(crate) mark_gen: u32,
@@ -382,6 +384,7 @@ pub struct Tree {
     pub root: u32,
     dirty: bool,
     restyle_gen: u32,
+    computed_rev: u64,
     /// Parentless non-root nodes marked this generation: created but not yet inserted, or a
     /// `<KeepAlive>` cache container.
     detached_marks: Vec<u32>,
@@ -672,6 +675,7 @@ impl Tree {
             style_present: false,
             style_raw: None,
             sub_rev: 0,
+            computed_rev: 0,
             mark_gen: 0,
             desc_gen: 0,
             sel_flags: Cell::new(0),
@@ -2156,6 +2160,8 @@ impl Tree {
         // pop-out exists.
         let multiwindow = crate::windows::any_secondary();
         let mut display_flips: Vec<(u32, bool)> = Vec::new();
+        self.computed_rev += 1;
+        let computed_rev = self.computed_rev;
         ANIMATOR.with(|a| {
             let mut animator = a.borrow_mut();
             let mut revealed = std::collections::HashSet::new();
@@ -2247,6 +2253,7 @@ impl Tree {
                         );
                     }
                     if newly_attached || n.computed.as_ref() != Some(&states) {
+                        n.computed_rev = computed_rev;
                         let before = if newly_attached
                             || (track_layout && crate::containers::born_this_frame(id))
                         {
