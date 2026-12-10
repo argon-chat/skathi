@@ -12,10 +12,23 @@
     "sample": "40 warm-up steps then 120 animation-frame intervals per scenario per run. Chart values are means of the two per-run p95s."
   },
   "listperf": {
+    "command": "bun benches/comparison/resize.ts --listperf <host-executable>",
     "entry": "apps/listperf/src/main.ts",
     "rows": 1000,
     "sample": "16 warm-up steps then 80 steps, one per animation frame. Keep traced draw frames and trim two from each end. dur is host frame duration in milliseconds.",
     "resize": "Set .h1 width to 12vw. Sweep width from 760 to 840 by 4 and height from 520 to 540 by 1, reversing every 20 steps. For single-axis runs leave the other dimension unchanged.",
     "style": "Toggle .h1.pulse with opacity 0.75 each animation frame, keeping the window size fixed."
+  },
+  "win32-resize": {
+    "scene": "Comparison list with .button { width: 12vw }. The runs use the same hosts as resize.jsonl.",
+    "sample": "Wall time in milliseconds for synchronous SetWindowPos calls between WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE. An external process swept both dimensions at up to 60 calls/s, with 40 warm-up steps then 120 measured steps. Sorted samples measure call latency, including native resize handling."
+  },
+  "listperf-paint": {
+    "command": "bun benches/comparison/resize.ts --listperf <host-executable>",
+    "before": "38609c76709ce15920f7be64ed2e681a03cd19f4",
+    "after": "d4df41db2d423c7734642beae937cf7d6c6284b5",
+    "runOrder": ["before1", "after1", "after2", "before2", "after3", "before3", "before4", "after4"],
+    "sample": "The same benchmark driver and listperf scene for both executables, with the dimensions, warm-up and trace trimming described under listperf. frameMs is native draw-frame duration. intervalMs measures the interval between animation callbacks.",
+    "frames": "listperf-paint-frames.jsonl is a separate diagnostic capture of both-axis resize on the after host. It contains each of the 77 retained draw frames and is excluded from the four-run aggregates."
   }
 }

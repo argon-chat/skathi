@@ -39,4 +39,12 @@ Two other changes also help lists with no viewport units. Preparing a row for la
 
 The heavier flex scene has four text cells per row and 5,007 elements. With a viewport-relative heading, p95 frame duration in the native trace fell from 86.7 to 73.6 ms. The slowest frame in each capture was about 97 ms. That still exceeds the 16.7 ms available at 60 Hz.
 
+### Painting the text cells
+
+The glyph painter used to resolve the full text style for every glyph, even to find out that a cell had no background clipped to its text. It now looks up that brush and the clip once per line. A vertically clipped, single-run line with no wrapping or decorations can skip the foreground glyph walk. Shadows still get their own pass because an offscreen glyph can cast a visible shadow.
+
+We isolated this change in four runs per build on the same flex scene. During width-only resize, p95 paint time fell from 10.9 to 8.6 ms and p95 frame duration from 65.5 to 63.0 ms. Height-only resize fell from 35.9 to 33.0 ms per frame at p95. Each figure is the median of the four run-level p95s.
+
+Resizing both dimensions still produced long frames. Painting fell from 11.5 to 9.8 ms at p95, but frame duration at p95 went from 71.0 to 73.1 ms. The slowest frame across the four runs on the new build took 120.6 ms. We’re tracking the remaining [layout and resize work](https://github.com/argon-chat/skathi/issues/364).
+
 The [benchmark results](https://github.com/argon-chat/skathi/tree/master/benches/comparison/results/2026-12-10) include the per-run percentiles and timing for each rendering phase.
