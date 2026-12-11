@@ -1,4 +1,4 @@
-//! The Linux backend: GStreamer's `playbin3` (`playbin` before 1.22) with an appsink.
+//! The Linux backend: GStreamer's `playbin3` (`playbin` before 1.24.9) with an appsink.
 //!
 //! GStreamer is loaded with `dlopen` on first use ([`ffi`]), so the host neither links it nor needs
 //! it installed to start. playbin demuxes, decodes, plays the audio through the default sink
@@ -327,13 +327,8 @@ impl GstBackend {
                 codecs::Packages::Base.advice()
             ))
         };
-        let factory = std::env::var("SK_VIDEO_GST_PLAYBIN").unwrap_or_else(|_| {
-            if api.version >= (1, 22, 0) && api.has_factory("playbin3") {
-                "playbin3".into()
-            } else {
-                "playbin".into()
-            }
-        });
+        let factory =
+            std::env::var("SK_VIDEO_GST_PLAYBIN").unwrap_or_else(|_| api.default_playbin().into());
         let name = ffi::c(&factory);
         // SAFETY: element creation by factory name; the floating reference becomes ours.
         let playbin = unsafe { (core.gst_element_factory_make)(name.as_ptr(), std::ptr::null()) };
