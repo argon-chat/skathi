@@ -327,10 +327,12 @@ pub(super) fn install(rt: &JsRuntime) {
         let global = glue::rjs_global(g);
         let target = get(g, get(g, global, "EventTarget"), "prototype");
         let screen = get(g, get(g, global, "Screen"), "prototype");
-        ONCHANGE.with(|s| s.set(atom_priv(g, "ScreenDetailed onchange") as usize));
-        ONSCREENSCHANGE.with(|s| s.set(atom_priv(g, "ScreenDetails onscreenschange") as usize));
-        ONCURRENTSCREENCHANGE
-            .with(|s| s.set(atom_priv(g, "ScreenDetails oncurrentscreenchange") as usize));
+        ONCHANGE.with(|s| s.set(context_private_key(g, "ScreenDetailed onchange") as usize));
+        ONSCREENSCHANGE
+            .with(|s| s.set(context_private_key(g, "ScreenDetails onscreenschange") as usize));
+        ONCURRENTSCREENCHANGE.with(|s| {
+            s.set(context_private_key(g, "ScreenDetails oncurrentscreenchange") as usize)
+        });
         let detailed = define_class(
             g,
             &ClassSpec {

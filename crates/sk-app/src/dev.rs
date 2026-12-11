@@ -460,6 +460,7 @@ pub fn poll_frame(frame_no: u32) {
         if ids.is_empty() {
             return;
         }
+        crate::stdlib::isolator::terminate_all(rt.ctx());
         for id in &ids {
             // After the first frame, so boot accounting has closed and this
             // label is never charged.

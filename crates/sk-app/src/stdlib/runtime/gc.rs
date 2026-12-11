@@ -195,8 +195,8 @@ fn reset() {
     let g = g as *mut c_void;
     // SAFETY: on the JS thread; `gc` and the Reflect functions are protected.
     unsafe {
-        glue::rjs_define(g, gc, state(g).s_listeners, UNDEF, 0);
-        glue::rjs_define(g, gc, state(g).s_handler_entries, UNDEF, 0);
+        glue::rjs_define(g, gc, with_state(g, |s| s.s_listeners), UNDEF, 0);
+        glue::rjs_define(g, gc, with_state(g, |s| s.s_handler_entries), UNDEF, 0);
         support::slot_set(g, gc, "onpressure", NULL);
         let (own_keys, delete_property) = REFLECT.get();
         if let Ok(keys) = call(g, own_keys, UNDEF, &[gc]) {
@@ -241,6 +241,7 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64, profile: Profile) {
                 crate::js::on_shutdown(|_| GC.set((0, 0)));
             }
             Profile::Worker => WORKERS.lock().unwrap().push(tasks::owner(g)),
+            Profile::Isolate => unreachable!(),
         }
         pressure::watch(on_pressure);
     }

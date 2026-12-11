@@ -1,0 +1,88 @@
+---
+title: Plugin isolates
+label: Plugin isolates
+description: Run plugin modules in their own VM, grant access to host functions, and handle messages, resource limits and termination.
+section: Guides
+group: Performance
+order: 6.85
+---
+
+`skathi:isolator` lets the main app run source in a separate JavaScriptCore VM on a dedicated
+thread. Each isolate has its own globals, prototypes and module registry. Use
+`isolator.supports(level)` to check availability, JIT, WebAssembly and limit support.
+
+Max is a process boundary: crashes, memory and runaway code stay out of the app.
+Moderate is a robustness and API boundary. Low is an API boundary only.
+
+The available implementation is `IsolateLevel.Moderate` (`"vm"`). It shares the app process.
+`Low` (`"realm"`) and `Max` (`"process"`) report an availability reason. Hosts built with
+`no-interpreter` report all levels unavailable. Moderate uses the host's JIT configuration.
+`isolator.supports("vm").jit` reports it. Setting `jit` in the creation options rejects with `unsupported`.
+
+```ts
+import { IsolateLevel, isolator } from "skathi:isolator";
+
+const plugin = await isolator.create({
+  level: IsolateLevel.Moderate,
+  name: "formatter",
+  expose: { preferences: { locale: () => "en" } },
+  limits: { memory: 32 * 1024 * 1024, taskTime: 250 },
+});
+try {
+  plugin.define(
+    "format",
+    `
+    import { locale } from "host:preferences";
+    export async function format(n) {
+      return new Intl.NumberFormat(await locale()).format(n);
+    }
+  `,
+  );
+  const format = await plugin.import("format");
+  console.log(await format.call("format", 12345));
+} finally {
+  await plugin.terminate();
+}
+```
+
+### Modules and calls
+
+`define(specifier, source)` registers a string or `{ source, url }`. Supply a `resolve(specifier,
+referrer)` function to return source for another plugin module, synchronously or asynchronously.
+`import()` links the module and returns an `IsolateModule`. Its `exports` lists the string names
+exactly as `Object.keys` of the ECMAScript module namespace would, in UTF-16 code-unit order.
+It includes named re-exports, names contributed by `export *`, and `default` when present.
+Use `get(name)` to read a cloned value, `call(name, ...args)` to invoke an export, and
+`evaluate(source, { url })` to run a script and await its result.
+
+Grant pure standard modules by listing their full specifiers in `modules`. Moderate accepts
+`skathi:binary`, `skathi:collections`, `skathi:encoding`, `skathi:numeric`, `skathi:text`,
+`skathi:time`, `skathi:toml`, and `skathi:units`. An ungranted import fails during linking.
+Network and filesystem grants reject at creation with code `unsupported`. A prohibited module
+grant rejects with `denied`.
+
+Functions in `expose` become asynchronous exports of `host:<namespace>`. Grant a registered
+embedder module by listing `native:<name>`. Calls run through the app and carry the authority
+of the function you expose. Rust handlers can accept `skathi::Caller` to distinguish the app
+from an isolate and read its ID and name. Pass callbacks directly as arguments or return one
+directly from a call. Invoking a callback returns a promise. Each direction supports up to
+4,096 live callback handles and 1,024 pending calls. Repeated deliveries of a live callback preserve its identity. Nested functions cannot be cloned.
+
+### Messages and lifetime
+
+Both sides receive messages through `onmessage` and send them with `postMessage(value, transfer)`.
+An ordinary `ArrayBuffer` moves without a copy. Resizable and externally backed buffers are
+copied and then detached. The copied bytes count against the isolate's budget while the frame
+is in flight. A thrown error carries its name and message. Errors from the plugin also carry its
+stack. Listen for uncaught plugin errors with `onerror`.
+
+Up to 16 Moderate isolates can run concurrently. Each has one 64 MiB budget for data in transit
+and pending operations, defined sources and resolved modules. Exceeding it ends the isolate with reason `memory`. The optional
+`limits.memory` is a soft heap limit in bytes, checked by the collector. `memory()` reports heap
+size, capacity and external memory. `limits.taskTime` bounds one uninterrupted task in
+milliseconds. Console output carries the isolate's name. After 1,000 lines or 1 MiB in a second, the host receives one `output dropped` line.
+
+`isolator.list()` returns the app's live isolates. An isolate can call `close()` itself.
+The app can await `terminate()` or `exited` to read the exit reason. Pending calls reject
+with an `IsolateError` carrying that reason, including `closed` for voluntary closure. An exit settles when the VM is marked for termination. Its thread occupies a slot until teardown finishes.
+Calls after exit reject with `terminated`. Reloading the app terminates its isolates.

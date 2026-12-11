@@ -443,7 +443,7 @@ pub(crate) fn install(rt: &JsRuntime) {
         API.with(|a| {
             a.set(Api {
                 proto: class.proto,
-                bag: u::atom_priv(g, "sk#viewTransition") as usize,
+                bag: u::context_private_key(g, "sk#viewTransition") as usize,
                 promise,
                 promise_resolve,
                 set,

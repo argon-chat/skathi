@@ -322,7 +322,8 @@ pub(crate) fn install(rt: &JsRuntime) {
         let report_error = get(g, global, "reportError");
         redjs_protect(g, report_error);
         REPORT_ERROR.with(|slot| slot.set(report_error));
-        CALLBACK.with(|slot| slot.set(atom_priv(g, "PressureObserver callback") as usize));
+        CALLBACK
+            .with(|slot| slot.set(context_private_key(g, "PressureObserver callback") as usize));
         let record = define_class(
             g,
             &ClassSpec {

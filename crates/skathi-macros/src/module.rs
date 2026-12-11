@@ -88,6 +88,7 @@ struct Export {
     method: syn::Ident,
     task: bool,
     params: Vec<(String, Param)>,
+    caller_position: Option<usize>,
     ret: Bytes,
 }
 
@@ -128,6 +129,18 @@ fn argument_of<'t>(ty: &'t Type, name: &str) -> Option<&'t Type> {
 
 fn is_ident(ty: &Type, name: &str) -> bool {
     matches!(ty, Type::Path(p) if p.qself.is_none() && p.path.is_ident(name))
+}
+
+fn is_caller(ty: &Type, sdk: &syn::Path) -> bool {
+    let Type::Path(p) = ty else { return false };
+    let mut segments = p.path.segments.iter();
+    p.qself.is_none()
+        && segments
+            .next_back()
+            .is_some_and(|part| part.ident == "Caller" && part.arguments.is_none())
+        && segments
+            .map(|s| (&s.ident, s.arguments.is_none()))
+            .eq(sdk.segments.iter().map(|s| (&s.ident, true)))
 }
 
 pub(crate) fn is_vec_u8(ty: &Type) -> bool {
@@ -190,7 +203,7 @@ impl Borrowed {
     }
 }
 
-fn export(method: &syn::ImplItemFn, task: bool) -> syn::Result<Option<Export>> {
+fn export(method: &syn::ImplItemFn, task: bool, sdk: &syn::Path) -> syn::Result<Option<Export>> {
     let sig = &method.sig;
     let public = matches!(method.vis, Visibility::Public(_));
     let Some(receiver) = sig.receiver() else {
@@ -248,6 +261,7 @@ fn export(method: &syn::ImplItemFn, task: bool) -> syn::Result<Option<Export>> {
         }
     }
     let mut params = Vec::new();
+    let mut caller_position = None;
     for input in sig.inputs.iter().skip(1) {
         let FnArg::Typed(arg) = input else { continue };
         let Pat::Ident(pat) = &*arg.pat else {
@@ -261,6 +275,15 @@ fn export(method: &syn::ImplItemFn, task: bool) -> syn::Result<Option<Export>> {
                 pat,
                 "name the parameter with a plain identifier",
             ));
+        }
+        if is_caller(&arg.ty, sdk) {
+            if caller_position.replace(params.len()).is_some() {
+                return Err(syn::Error::new_spanned(
+                    &arg.ty,
+                    "a native handler takes at most one Caller",
+                ));
+            }
+            continue;
         }
         match &*arg.ty {
             Type::Reference(r) => {
@@ -321,6 +344,7 @@ fn export(method: &syn::ImplItemFn, task: bool) -> syn::Result<Option<Export>> {
         method: sig.ident.clone(),
         task,
         params,
+        caller_position,
         ret: match &sig.output {
             ReturnType::Type(_, ty) => Bytes::of(ty, true),
             ReturnType::Default => Bytes::None,
@@ -365,12 +389,13 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
         ));
     }
 
+    let krate = args.krate.unwrap_or_else(|| syn::parse_quote!(::skathi));
     let mut exports = Vec::new();
     for item in &mut block.items {
         let ImplItem::Fn(method) = item else { continue };
         let task = method.attrs.iter().any(is_task);
         method.attrs.retain(|a| !is_task(a));
-        match export(method, task) {
+        match export(method, task, &krate) {
             Ok(Some(e)) => exports.push(e),
             Ok(None) => {}
             Err(e) => errors.push(e),
@@ -385,7 +410,6 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
         return quote!(#error #block);
     }
 
-    let krate = crate::crate_path(args.krate);
     let ty = &block.self_ty;
     let this = Ident::new("this", Span::mixed_site());
     let module = Ident::new("module", Span::mixed_site());
@@ -395,6 +419,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
             method,
             task,
             params,
+            caller_position,
             ret,
         } = e;
         let names = params.iter().map(|(name, _)| name);
@@ -412,7 +437,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
                 Param::Borrowed(Borrowed::Bytes) => quote!(#krate::__private::SliceMut),
             })
             .collect();
-        let values: Vec<_> = params
+        let mut values: Vec<_> = params
             .iter()
             .zip(&args)
             .map(|((_, param), arg)| match param {
@@ -425,6 +450,10 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
             .collect();
         let positions = (1..=params.len() as u32).map(|p| quote!(#p));
         let names = (!params.is_empty()).then(|| quote!(.params([#(#names),*])));
+        let caller = Ident::new("_caller", Span::mixed_site());
+        if let Some(position) = caller_position {
+            values.insert(*position, quote!(#caller));
+        }
         let call = quote!(<#ty>::#method(&*#this, #(#values),*));
         let call = match ret {
             Bytes::None => call,
@@ -444,7 +473,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
         };
         let body = if *task {
             quote! {
-                #module.__task(#js, #signature, move |#cx: &#krate::__private::Context, #argv: &#krate::__private::HostArgs| {
+                #module.__task(#js, #signature, move |#cx: &#krate::__private::Context, #argv: &#krate::__private::HostArgs, #caller: #krate::Caller| {
                     #read
                     let #this = ::std::sync::Arc::clone(&#this);
                     ::core::result::Result::Ok(#krate::__private::work(move || {
@@ -455,7 +484,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         } else {
             quote! {
-                #module.__function(#js, #signature, move |#cx: &#krate::__private::Context, #argv: &#krate::__private::HostArgs| {
+                #module.__function(#js, #signature, move |#cx: &#krate::__private::Context, #argv: &#krate::__private::HostArgs, #caller: #krate::Caller| {
                     #read
                     let #out = #call;
                     (&&#krate::__private::Pick::of(&#out))
@@ -469,7 +498,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
                 let #this = ::std::sync::Arc::clone(&#this);
                 let #signature = {
                     let #this = ::std::sync::Arc::clone(&#this);
-                    move |#(#args: #types),*| #call
+                    move |#(#args: #types),*| { let #caller = #krate::Caller::App; #call }
                 };
                 #body #names;
             }
@@ -504,6 +533,15 @@ mod tests {
 
     fn fails(attr: TokenStream, item: TokenStream) -> bool {
         expand(attr, item).to_string().contains("compile_error")
+    }
+
+    #[test]
+    fn caller_uses_the_configured_sdk_path() {
+        let sdk = syn::parse_quote!(sk_app::embed);
+        assert!(is_caller(&syn::parse_quote!(::sk_app::embed::Caller), &sdk));
+        assert!(!is_caller(&syn::parse_quote!(Caller), &sdk));
+        assert!(!is_caller(&syn::parse_quote!(model::Caller), &sdk));
+        assert!(!is_caller(&syn::parse_quote!(skathi::Caller), &sdk));
     }
 
     #[test]

@@ -556,7 +556,7 @@ host_fn!(fn navigator_media_session(_g, _args) {
 pub(super) unsafe fn install(g: *mut c_void, nav: u64) {
     unsafe {
         CLASS.with(|c| c.set(make_host_class::<Metadata>("MediaMetadata") as usize));
-        ARTWORK.with(|a| a.set(atom_priv(g, "sk#artwork") as usize));
+        ARTWORK.with(|a| a.set(context_private_key(g, "sk#artwork") as usize));
         let meta = define_class(
             g,
             &ClassSpec {

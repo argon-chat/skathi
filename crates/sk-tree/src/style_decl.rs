@@ -670,7 +670,7 @@ pub(crate) fn install(rt: &JsRuntime) {
             *c.borrow_mut() = Classes {
                 cls: cls as usize,
                 proto: class.proto,
-                node: atom_priv(g, "node") as usize,
+                node: context_private_key(g, "node") as usize,
             }
         });
     }

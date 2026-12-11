@@ -31,7 +31,7 @@ unsafe fn sentinel<'a>(g: *mut c_void, v: u64) -> Option<&'a mut Sentinel> {
 }
 
 unsafe fn page_hidden(g: *mut c_void) -> bool {
-    unsafe { get(g, state(g).document, "hidden") == TRUE }
+    unsafe { get(g, with_state(g, |s| s.document), "hidden") == TRUE }
 }
 
 unsafe fn release(g: *mut c_void, obj: u64) {
@@ -160,7 +160,7 @@ pub(super) unsafe fn install(g: *mut c_void, nav: u64, event_target: u64) {
         redjs_protect(g, instance);
         WAKE_LOCK.with(|w| w.set(instance));
         super::define_getter(g, nav, "wakeLock", navigator_wake_lock);
-        let document = state(g).document;
+        let document = with_state(g, |s| s.document);
         let add = get(g, document, "addEventListener");
         let _ = call(
             g,

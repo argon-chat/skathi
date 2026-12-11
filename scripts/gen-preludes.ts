@@ -24,6 +24,7 @@ export interface Target {
   out: string;
   strict: boolean;
   what: string;
+  modules?: readonly string[];
 }
 
 export const TARGETS: Target[] = [
@@ -38,6 +39,13 @@ export const TARGETS: Target[] = [
     out: join(HOST, "window.prelude.js"),
     strict: true,
     what: "evaluated as `sk://window.js`, after the prelude and before the app bundle",
+  },
+  {
+    source: join(REPO, "packages/runtime/src/std"),
+    out: join(HOST, "isolate.prelude.js"),
+    strict: true,
+    what: "module sources for an isolate's granted standard library",
+    modules: ["binary", "collections", "encoding", "numeric", "text", "time", "toml", "units"],
   },
 ];
 
@@ -68,6 +76,13 @@ function header(t: Target): string {
 }
 
 export function render(t: Target): string {
+  if (t.modules) {
+    const sources = t.modules.map((name) => {
+      const js = transpiler.transformSync(readFileSync(join(t.source, name + ".ts"), "utf8"));
+      return [`skathi:${name}`, "const __sk_std = import.meta.std;\n" + js];
+    });
+    return header(t) + '"use strict";\n(' + JSON.stringify(Object.fromEntries(sources), null, 2) + ");\n";
+  }
   const js = transpiler.transformSync(readFileSync(t.source, "utf8"));
   // The directive goes after the header comment: a comment does not end the directive prologue.
   return header(t) + (t.strict ? `"use strict";\n` : "") + js;

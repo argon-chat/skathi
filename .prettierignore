@@ -9,6 +9,7 @@ scripts/aot/toolchain.lock.json
 # Generated, checked byte for byte against their generators.
 crates/sk-app/src/prelude.js
 crates/sk-app/src/window.prelude.js
+crates/sk-app/src/isolate.prelude.js
 crates/sk-effects/generated/
 apps/shadcn/tailwind.config.ts
 packages/cli/check/css-catalog.json

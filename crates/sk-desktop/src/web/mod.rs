@@ -280,7 +280,7 @@ pub(crate) unsafe fn install(g: *mut c_void) {
         if INSTALLED.with(|i| i.replace(g as usize)) == g as usize {
             return;
         }
-        HANDLERS.with(|h| h.set(atom_priv(g, "sk#handlers") as usize));
+        HANDLERS.with(|h| h.set(context_private_key(g, "sk#handlers") as usize));
         let event_target = get(g, get(g, global(g), "EventTarget"), "prototype");
         app_shell::install(g);
         app_launch::install(g, event_target);
@@ -312,7 +312,7 @@ pub(crate) unsafe fn install_worker(g: *mut c_void) {
         if INSTALLED.with(|i| i.replace(g as usize)) == g as usize {
             return;
         }
-        HANDLERS.with(|h| h.set(atom_priv(g, "sk#handlers") as usize));
+        HANDLERS.with(|h| h.set(context_private_key(g, "sk#handlers") as usize));
         #[cfg(feature = "network")]
         network::install(g, get(g, get(g, global(g), "EventTarget"), "prototype"));
     }

@@ -428,7 +428,7 @@ pub(crate) fn install(rt: &JsRuntime) {
             glue::rjs_atom_free(g, iterator);
         }
         RECT_LIST.set(list.proto);
-        LIST_LENGTH.set(atom_priv(g, "sk#rectListLength") as usize);
+        LIST_LENGTH.set(context_private_key(g, "sk#rectListLength") as usize);
 
         let el = proto(g, "HTMLElement");
         if !is_cell(el) {

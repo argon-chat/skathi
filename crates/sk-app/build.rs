@@ -14,6 +14,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
+    if let Some(header) = std::env::var_os("DEP_REDJS_MIMALLOC_HEADER") {
+        println!(
+            "cargo:rustc-env=SK_MIMALLOC_HEADER={}",
+            Path::new(&header).display()
+        );
+    }
     if std::env::var_os("CARGO_FEATURE_NATIVE_AOT").is_some() {
         let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
         let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();

@@ -68,6 +68,20 @@ declare var CustomEvent: {
   prototype: CustomEvent;
 };
 
+interface MessageEvent<T = unknown> extends Event {
+  readonly data: T;
+  readonly origin: string;
+  readonly lastEventId: string;
+}
+
+interface ErrorEvent extends Event {
+  readonly message: string;
+  readonly filename: string;
+  readonly lineno: number;
+  readonly colno: number;
+  readonly error: unknown;
+}
+
 interface EventListenerOptions {
   capture?: boolean;
 }

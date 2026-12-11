@@ -299,7 +299,7 @@ pub(super) unsafe fn install(g: *mut c_void, event_target: u64) {
                 single_instance: info["singleInstance"].as_bool().unwrap_or(false),
                 params_class: params_class as usize,
                 params_proto: params_cls.proto,
-                s_files: atom_priv(g, "sk#launchFiles") as usize,
+                s_files: context_private_key(g, "sk#launchFiles") as usize,
                 consumer: 0,
                 queued: Vec::new(),
             }

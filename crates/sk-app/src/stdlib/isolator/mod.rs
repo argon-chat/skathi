@@ -1,0 +1,607 @@
+mod binding;
+mod capabilities;
+#[cfg(test)]
+mod churn;
+mod protocol;
+mod transport;
+mod vm;
+
+use super::support::*;
+use redjs::api::{Context, HostArgs, Value};
+use redjs::module_loader::{Fetch, ModuleLoader};
+use redjs::webapi::{events, isolate, util::*};
+use sk_runtime::{host, redjs};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::c_void;
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+use transport::*;
+
+pub(super) use binding::install;
+#[cfg(not(feature = "prod"))]
+pub(crate) use binding::terminate_all;
+pub(crate) use protocol::callback_identity;
+type G = *mut c_void;
+
+struct Root {
+    g: G,
+    v: u64,
+}
+
+impl Root {
+    fn new(g: G, v: u64) -> Self {
+        unsafe { redjs::ffi::redjs_protect(g, v) };
+        Self { g, v }
+    }
+}
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        unsafe { redjs::ffi::redjs_unprotect(self.g, self.v) }
+    }
+}
+
+#[derive(Default)]
+struct Grants {
+    name: String,
+    modules: Vec<String>,
+    functions: BTreeMap<String, Vec<String>>,
+    resolve: bool,
+    wasm: bool,
+    memory: Option<u64>,
+    task_time: Option<Duration>,
+}
+
+struct App {
+    object: Root,
+    create: Option<host::Settler>,
+    exited: Option<host::Settler>,
+    expose: HashMap<(String, String), Root>,
+    modules: Vec<String>,
+    resolver: Option<Root>,
+}
+
+struct ConsoleRate {
+    since: Instant,
+    bytes: usize,
+    lines: usize,
+    dropped: bool,
+}
+
+impl Default for ConsoleRate {
+    fn default() -> Self {
+        Self {
+            since: Instant::now(),
+            bytes: 0,
+            lines: 0,
+            dropped: false,
+        }
+    }
+}
+
+impl ConsoleRate {
+    fn accept(&mut self, line: String, now: Instant) -> Option<String> {
+        if now.duration_since(self.since) >= Duration::from_secs(1) {
+            *self = Self {
+                since: now,
+                ..Self::default()
+            };
+        }
+        if self.dropped {
+            return None;
+        }
+        self.lines += 1;
+        self.bytes = self.bytes.saturating_add(line.len() + 1);
+        if self.lines > 1000 || self.bytes > 1 << 20 {
+            self.dropped = true;
+            return Some("output dropped".into());
+        }
+        Some(line)
+    }
+}
+
+struct Plugin {
+    sources: HashMap<String, (Source, Charge)>,
+    imports: HashMap<String, Root>,
+    registry: HashMap<String, (Option<String>, Charge)>,
+    fetches: HashMap<u64, (String, Fetch, Arc<Allocation>)>,
+    std: Root,
+    prelude: Root,
+    functions: BTreeMap<String, Vec<String>>,
+    resolve: bool,
+    modules: Vec<String>,
+    console: ConsoleRate,
+}
+
+enum Local {
+    App(App),
+    Plugin(Plugin),
+}
+
+struct Endpoint {
+    id: u64,
+    name: String,
+    app: bool,
+    backend: Arc<dyn Backend>,
+    budget: Arc<Budget>,
+    next: Cell<u64>,
+    local: RefCell<Local>,
+    pending: RefCell<HashMap<u64, (host::Settler, Option<Arc<Allocation>>)>>,
+    responses: RefCell<HashMap<u64, (protocol::Response, Charge)>>,
+    callbacks: RefCell<HashMap<u64, (Root, usize)>>,
+    proxies: RefCell<HashMap<u64, protocol::WeakCallable>>,
+}
+
+thread_local! {
+    static LIVE: RefCell<BTreeMap<u64, Rc<Endpoint>>> = RefCell::new(BTreeMap::new());
+    static CURRENT: Cell<Option<u64>> = const { Cell::new(None) };
+    static VM: RefCell<Option<Arc<vm::Vm>>> = const { RefCell::new(None) };
+}
+
+fn endpoint(id: u64) -> Option<Rc<Endpoint>> {
+    LIVE.with(|live| live.borrow().get(&id).cloned())
+}
+
+fn current() -> Option<Rc<Endpoint>> {
+    CURRENT.get().and_then(endpoint)
+}
+
+fn forget_plugin(id: u64) {
+    CURRENT.set(None);
+    VM.with(|vm| vm.take());
+    LIVE.with(|live| live.borrow_mut().remove(&id));
+}
+
+unsafe fn task_checkpoint(_: G) {
+    VM.with(|vm| {
+        if let Some(vm) = vm.borrow().as_ref() {
+            vm.running(true);
+        }
+    });
+}
+
+impl Endpoint {
+    fn new(
+        id: u64,
+        name: String,
+        backend: Arc<dyn Backend>,
+        budget: Arc<Budget>,
+        local: Local,
+    ) -> Rc<Self> {
+        let this = Rc::new(Self {
+            id,
+            name,
+            app: matches!(&local, Local::App(_)),
+            backend,
+            budget,
+            next: Cell::new(1),
+            local: RefCell::new(local),
+            pending: RefCell::new(HashMap::new()),
+            responses: RefCell::new(HashMap::new()),
+            callbacks: RefCell::new(HashMap::new()),
+            proxies: RefCell::default(),
+        });
+        LIVE.with(|live| live.borrow_mut().insert(id, this.clone()));
+        this
+    }
+
+    fn plugin(
+        c: &Context,
+        id: u64,
+        vm: Arc<vm::Vm>,
+        budget: Arc<Budget>,
+        grants: &Grants,
+    ) -> Result<Rc<Self>, String> {
+        let g = c.raw();
+        unsafe {
+            isolate::install_isolate(
+                g,
+                &isolate::ScopeSpec {
+                    name: &grants.name,
+                    wasm: grants.wasm,
+                    print: protocol::print,
+                    post_message: binding::plugin_post,
+                    close: binding::plugin_close,
+                    on_error: Some(protocol::uncaught),
+                },
+            )
+            .map_err(|why| format!("The isolate scope could not be installed: {why}"))?;
+            if let Some(bytes) = grants.memory {
+                if !redjs::agent::set_heap_limit(g, bytes) {
+                    return Err("The VM could not enforce the memory limit".into());
+                }
+            }
+            let std = Root::new(
+                g,
+                super::install_profile(g, super::Profile::Isolate, &grants.modules),
+            );
+            let prelude = c
+                .eval_named(
+                    include_str!("../../isolate.prelude.js"),
+                    "sk://isolate.prelude.js",
+                )
+                .map_err(|e| e.to_string())?;
+            let local = Local::Plugin(Plugin {
+                sources: HashMap::new(),
+                imports: HashMap::new(),
+                registry: HashMap::new(),
+                fetches: HashMap::new(),
+                std,
+                prelude: Root::new(g, prelude.0),
+                functions: grants.functions.clone(),
+                resolve: grants.resolve,
+                modules: grants.modules.clone(),
+                console: ConsoleRate::default(),
+            });
+            CURRENT.set(Some(id));
+            if grants.task_time.is_some() {
+                static CHECKPOINT: std::sync::Once = std::sync::Once::new();
+                CHECKPOINT.call_once(|| redjs::web::on_checkpoint(task_checkpoint));
+                VM.with(|active| active.replace(Some(vm.clone())));
+            }
+            Ok(Self::new(id, grants.name.clone(), vm, budget, local))
+        }
+    }
+
+    fn token(&self) -> u64 {
+        let id = self.next.get();
+        self.next
+            .set(id.checked_add(1).expect("isolate request id exhausted"));
+        id
+    }
+
+    fn charge(&self, n: usize) -> Option<Charge> {
+        let mut charge = Charge::new(&self.budget);
+        if charge.add(n) {
+            Some(charge)
+        } else {
+            self.backend.terminate(Exit::Memory);
+            None
+        }
+    }
+
+    fn send(&self, frame: Frame, charge: Charge) -> bool {
+        self.backend.send(!self.app, Envelope { frame, charge })
+    }
+
+    fn request(&self, g: G, frame: impl FnOnce(u64) -> Frame, charge: Charge) -> u64 {
+        self.build_request(g, |id| Ok((frame(id), charge)))
+    }
+
+    fn pending_count(&self) -> usize {
+        self.pending.borrow().len()
+            + match &*self.local.borrow() {
+                Local::Plugin(p) => p.fetches.len(),
+                Local::App(_) => 0,
+            }
+    }
+
+    fn build_request(&self, g: G, build: impl FnOnce(u64) -> Result<(Frame, Charge), u64>) -> u64 {
+        if self.pending_count() >= PENDING_LIMIT {
+            return unsafe {
+                host::rejected_with(
+                    g,
+                    error_value(g, 2, "The isolate has 1024 pending calls in this direction"),
+                )
+            };
+        }
+        let id = self.token();
+        let (promise, settler) = unsafe { host::deferred(g) };
+        self.pending.borrow_mut().insert(id, (settler, None));
+        let (frame, charge) = match build(id) {
+            Ok(built) => built,
+            Err(exc) => {
+                let pending = self.pending.borrow_mut().remove(&id);
+                if let Some((s, _)) = pending {
+                    unsafe {
+                        s.reject(g, exc);
+                    }
+                }
+                return promise;
+            }
+        };
+        if let Some((_, retained)) = self.pending.borrow_mut().get_mut(&id) {
+            *retained = Some(charge.retain());
+        }
+        if self.backend.exit().is_some() || !self.send(frame, charge) {
+            let removed = self.pending.borrow_mut().remove(&id);
+            if let Some((s, _)) = removed {
+                let why = self.backend.exit().unwrap_or(Exit::Terminated).code();
+                unsafe {
+                    s.reject(
+                        g,
+                        binding::error(
+                            g,
+                            self.id,
+                            &self.name,
+                            why,
+                            &format!("The isolate ended with reason {why}"),
+                        ),
+                    );
+                }
+            }
+        }
+        promise
+    }
+}
+
+fn reserved(key: &str) -> bool {
+    ["skathi:", "native:", "host:", "node:"]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+}
+
+const RELATIVE_PREFIX: &str = "node:skathi-isolate/";
+
+fn relative_parts(registry: &str) -> Option<(&str, &str)> {
+    let (length, rest) = registry.strip_prefix(RELATIVE_PREFIX)?.split_once(':')?;
+    let (from, key) = rest.split_at_checked(length.parse().ok()?)?;
+    Some((key, from))
+}
+
+impl Plugin {
+    fn register(&mut self, e: &Endpoint, key: &str) -> Result<(), String> {
+        if !self.registry.contains_key(key) {
+            // JSC retains registry entries, including failed module loads, until VM teardown.
+            let charge = e
+                .charge(key.len() + size_of::<(String, Option<String>, Charge)>())
+                .ok_or_else(|| "The isolate's byte budget was exceeded".to_owned())?;
+            self.registry.insert(key.into(), (None, charge));
+        }
+        Ok(())
+    }
+
+    fn referrer<'a>(&'a self, registry: &'a str) -> &'a str {
+        self.registry
+            .get(registry)
+            .and_then(|(url, _)| url.as_deref())
+            .unwrap_or_else(|| {
+                self.sources
+                    .get(registry)
+                    .map(|(src, _)| src.url.as_str())
+                    .unwrap_or(registry)
+            })
+    }
+}
+
+struct Loader(u64);
+
+impl ModuleLoader for Loader {
+    fn error(&self, c: &Context, message: &str) -> Value {
+        let name = endpoint(self.0).map(|e| e.name.clone()).unwrap_or_default();
+        Value(unsafe { binding::error(c.raw(), self.0, &name, "module", message) })
+    }
+    fn resolve(&self, key: &str, from: &str) -> Result<String, String> {
+        let Some(e) = endpoint(self.0) else {
+            return Err("The isolate has closed".into());
+        };
+        let mut local = e.local.borrow_mut();
+        let Local::Plugin(p) = &mut *local else {
+            return Err("Expected an isolate context".into());
+        };
+        if reserved(key) && !p.modules.iter().any(|m| m == key) && !p.functions.contains_key(key) {
+            return Err(format!("The isolate has no grant for {key}"));
+        }
+        if p.resolve
+            && !p.sources.contains_key(key)
+            && (key.starts_with("./") || key.starts_with("../"))
+            && !from.is_empty()
+        {
+            let from = p.referrer(from);
+            let registry = format!("{RELATIVE_PREFIX}{}:{from}{key}", from.len());
+            p.register(&e, &registry)?;
+            return Ok(registry);
+        }
+        p.register(&e, key)?;
+        Ok(key.into())
+    }
+
+    fn is_resolved_key(&self, key: &str) -> bool {
+        key.starts_with(RELATIVE_PREFIX)
+            && endpoint(self.0).is_some_and(
+                |e| matches!(&*e.local.borrow(), Local::Plugin(p) if p.registry.contains_key(key)),
+            )
+    }
+
+    fn fetch(&self, key: &str, from: &str, request: Fetch) {
+        let Some(e) = endpoint(self.0) else {
+            request.reject("The isolate has closed");
+            return;
+        };
+        let id = e.token();
+        let local = e.local.borrow();
+        let Local::Plugin(p) = &*local else {
+            return;
+        };
+        if key.starts_with("skathi:") && p.modules.iter().any(|m| m == key) {
+            let source = unsafe { read_string(p.prelude.g, get(p.prelude.g, p.prelude.v, key)) };
+            drop(local);
+            if let Some(source) = source {
+                request.source(&source, key);
+            } else {
+                request.reject(key);
+            }
+        } else if let Some(names) = p.functions.get(key) {
+            let source = protocol::module_source(names);
+            drop(local);
+            request.source(&source, key);
+        } else if let Some((source, _)) = p.sources.get(key) {
+            let text = source.text.clone();
+            let url = source.url.clone();
+            drop(local);
+            request.source(&text, &url);
+        } else if p.resolve
+            && (!reserved(key)
+                || (key.starts_with(RELATIVE_PREFIX) && p.registry.contains_key(key)))
+        {
+            let registry = key.to_owned();
+            let (key, from) = relative_parts(key).unwrap_or_else(|| (key, p.referrer(from)));
+            let (key, from) = (key.to_owned(), from.to_owned());
+            drop(local);
+            if e.pending_count() >= PENDING_LIMIT {
+                request.reject("The isolate has 1024 pending calls in this direction");
+                return;
+            }
+            if let Some(charge) =
+                e.charge(size_of::<Fetch>() + registry.len() + key.len() + from.len())
+            {
+                let mut local = e.local.borrow_mut();
+                let Local::Plugin(p) = &mut *local else {
+                    unreachable!()
+                };
+                if let Err(why) = p.register(&e, &registry) {
+                    drop(local);
+                    request.reject(&why);
+                    return;
+                }
+                p.fetches.insert(id, (registry, request, charge.retain()));
+                drop(local);
+                if !e.send(Frame::Resolve(id, key, from), charge) {
+                    let failed = match &mut *e.local.borrow_mut() {
+                        Local::Plugin(p) => p.fetches.remove(&id),
+                        _ => None,
+                    };
+                    if let Some((_, request, _)) = failed {
+                        request.reject("The isolate module request could not be delivered");
+                    }
+                }
+            } else {
+                request.reject("The isolate's byte budget was exceeded");
+            }
+        } else {
+            drop(local);
+            request.reject(&format!("Unknown isolate module {key}"));
+        }
+    }
+
+    fn import_meta(&self, c: &Context, key: &str, meta: Value) {
+        let Some(e) = endpoint(self.0) else { return };
+        let local = e.local.borrow();
+        let Local::Plugin(p) = &*local else {
+            return;
+        };
+        let g = c.raw();
+        unsafe {
+            if key.starts_with("skathi:") && p.modules.iter().any(|m| m == key) {
+                define(g, meta.0, "std", p.std.v, 0);
+            } else if let Some(names) = p.functions.get(key) {
+                for name in names {
+                    let f = protocol::function(
+                        g,
+                        &e,
+                        name,
+                        protocol::Operation::Host(key.into(), name.clone()),
+                    );
+                    define(g, meta.0, name, f, 0);
+                }
+            }
+        }
+    }
+}
+
+fn deliver(g: G, id: u64, envelope: Envelope) {
+    if let Some(e) = endpoint(id) {
+        unsafe { protocol::deliver(g, &e, envelope) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn console_limits_empty_and_large_lines_before_dispatch() {
+        let mut rate = ConsoleRate::default();
+        let mut now = rate.since;
+        for _ in 0..1000 {
+            assert_eq!(rate.accept(String::new(), now).as_deref(), Some(""));
+        }
+        assert_eq!(
+            rate.accept(String::new(), now).as_deref(),
+            Some("output dropped")
+        );
+        assert_eq!(rate.accept(String::new(), now), None);
+        now += Duration::from_secs(1);
+        assert_eq!(
+            rate.accept("x".repeat(1 << 20), now).as_deref(),
+            Some("output dropped")
+        );
+        assert_eq!(rate.accept(String::new(), now), None);
+        assert_eq!(
+            rate.accept(String::new(), now + Duration::from_secs(1))
+                .as_deref(),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn sdk_class_registration_preserves_main_global_names_and_html_image() {
+        sk_runtime::testing::on_js_thread(|| {
+            sk_runtime::JsRuntime::with(|rt| unsafe {
+                let c = rt.ctx();
+                let global_names = || {
+                    let v = c
+                        .eval("JSON.stringify(Object.getOwnPropertyNames(globalThis).sort())")
+                        .unwrap();
+                    c.read_string(v).unwrap()
+                };
+                let before = global_names();
+                let html = c.global_get("Image").unwrap();
+                let ns = Root::new(c.raw(), new_object(c.raw(), UNDEF));
+                binding::install(c.raw(), ns.v);
+                super::super::image::install(c.raw(), ns.v);
+                assert_eq!(global_names(), before);
+                assert_eq!(c.global_get("Image").unwrap(), html);
+            })
+        });
+    }
+
+    #[test]
+    fn startup_failure_rejects_creation_and_settles_exit_with_the_same_reason() {
+        sk_runtime::testing::on_js_thread(|| {
+            sk_runtime::JsRuntime::with(|rt| unsafe {
+                let c = rt.ctx();
+                let g = c.raw();
+                let (create, created) = host::deferred(g);
+                let (exit, exited) = host::deferred(g);
+                let create = Root::new(g, create);
+                let exit = Root::new(g, exit);
+                let budget = Arc::new(Budget::default());
+                let id = u64::MAX;
+                let vm = vm::Vm::new(id, c.id(), budget.clone(), None);
+                let e = Endpoint::new(
+                    id,
+                    "startup".into(),
+                    vm,
+                    budget,
+                    Local::App(App {
+                        object: Root::new(g, new_object(g, UNDEF)),
+                        create: Some(created),
+                        exited: Some(exited),
+                        expose: HashMap::new(),
+                        modules: Vec::new(),
+                        resolver: None,
+                    }),
+                );
+                deliver(
+                    g,
+                    id,
+                    Envelope {
+                        frame: Frame::Failed("The isolate thread could not start".into()),
+                        charge: Charge::new(&e.budget),
+                    },
+                );
+                for (p, state, key) in [(create, 2, "code"), (exit, 1, "reason")] {
+                    let (actual, value) = c.promise_info(Value(p.v)).unwrap();
+                    assert_eq!(actual, state);
+                    assert_eq!(
+                        c.read_string(c.get(value, &c.atom(key)).unwrap()).unwrap(),
+                        "crashed"
+                    );
+                }
+            })
+        });
+    }
+}

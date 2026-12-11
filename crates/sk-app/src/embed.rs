@@ -34,6 +34,7 @@ mod host_context;
 mod host_file;
 mod marshal;
 mod module;
+pub(crate) use module::{call_from_isolate, forget_isolate, isolate_exports};
 mod native_buffer;
 #[cfg(feature = "types")]
 mod types;
@@ -42,7 +43,7 @@ pub use bytes::Bytes;
 pub use host_context::{HostContext, HostCookie, SameSite};
 pub use host_file::HostFile;
 pub(crate) use module::pool_run;
-pub use module::{Declared, Function, IntoModule, Job, Module, Task, Typed};
+pub use module::{Caller, Declared, Function, IntoModule, Job, Module, Task, Typed};
 pub use native_buffer::NativeBuffer;
 pub use serde;
 

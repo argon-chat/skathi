@@ -88,11 +88,7 @@ mod tests {
 
     #[test]
     fn the_option_numbers_are_the_headers() {
-        let header = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../vendor/redjs/redjs/cpp/mimalloc/include/mimalloc.h"
-        );
-        let text = std::fs::read_to_string(header).expect("vendor/redjs/setup fetches mimalloc");
+        let text = include_str!(env!("SK_MIMALLOC_HEADER"));
         let body = text
             .split("typedef enum mi_option_e {")
             .nth(1)

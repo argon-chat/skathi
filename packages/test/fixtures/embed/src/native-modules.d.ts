@@ -11,6 +11,7 @@ declare module "native:demo" {
   };
   export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
   export const available: boolean;
+  export function caller(): Promise<string>;
   export function point(x: number, y: number): Point;
   export function refuse(): number;
   export function uiThread(): string;

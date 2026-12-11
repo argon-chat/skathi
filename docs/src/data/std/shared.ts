@@ -63,6 +63,7 @@ export interface Module {
   worker: boolean;
   /** What differs in a worker, when it can. */
   workerNote?: string;
+  unreleased?: boolean;
 }
 
 export function section(category: Category, module: Module, drafts: readonly Draft[]): StdEntry[] {
@@ -70,7 +71,7 @@ export function section(category: Category, module: Module, drafts: readonly Dra
     const platforms = d.platforms ?? all(OK);
     const status = overall(platforms);
     const e: StdEntry = { ...d, platforms, category, status, skathiOnly: true, worker: module };
-    if (status === OK || status === PART) e.since = d.since ?? FIRST_RELEASE;
+    if (!module.unreleased && (status === OK || status === PART)) e.since = d.since ?? FIRST_RELEASE;
     return e;
   });
 }

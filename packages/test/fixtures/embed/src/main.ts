@@ -1,6 +1,8 @@
 import { createApp, h, ref } from "@skathi-native/runtime";
 import { appHost } from "skathi:app";
 import { NativeBuffer } from "skathi:memory";
+import { isolator } from "skathi:isolator";
+import { caller } from "native:demo";
 import { available, checksum, crash, double, on, point, refuse, repeat, report, reversed } from "native:demo";
 import { addressOf, brighten, copy, gradient, invert, madeAt, total } from "native:demo";
 import { uiThread, worker, type Value } from "native:demo";
@@ -103,7 +105,30 @@ async function roundTrips(n: number): Promise<{ median: number; p95: number }> {
 }
 
 async function run(): Promise<void> {
+  const isolate = await isolator.create({ level: "vm", name: "embed", modules: ["native:demo"] });
+  isolate.define(
+    "probe",
+    `import { caller, double, refuse, on, off } from "native:demo";
+      let total = 0;
+      export const ticks = () => total;
+      export async function test() {
+        const keep = e => { total += e.n; };
+        const remove = () => { total += 10; };
+        await on("tick", keep);
+        await on("tick", keep);
+        await on("tick", remove);
+        await off("tick", remove);
+        const unsubscribe = await on("tick", () => { total += 100; });
+        await unsubscribe();
+        let failure;
+        try { await refuse(); } catch (e) { failure = [e.name, e.message, e.stack]; }
+        return [await caller(), await double(9), failure];
+      }`,
+  );
+  const probe = await isolate.import("probe");
+  const nativeCalls = { id: isolate.id, app: await caller(), plugin: await probe.call("test") };
   const seen = {
+    nativeCalls,
     available,
     point: attempt(() => point(2, 3)),
     refuse: attempt(() => refuse()),
@@ -124,9 +149,11 @@ async function run(): Promise<void> {
     },
     nativeBuffers: await nativeBuffers(),
   };
-  on("tick", (tick) => {
+  on("tick", async (tick) => {
     status.value = "ticked";
-    report({ tick });
+    const ticks = await probe.call("ticks");
+    await isolate.terminate();
+    report({ tick, pluginTicks: Number(ticks) });
   });
   appHost.on("legacy", (data) => report({ legacy: data as Value }));
   // After the window has gone idle, when it draws no frames.

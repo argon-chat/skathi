@@ -79,6 +79,7 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64, profile: super::Profile) 
         let is_aot: HostFn = match profile {
             super::Profile::Main => is_aot,
             super::Profile::Worker => is_aot_in_worker,
+            super::Profile::Isolate => unreachable!(),
         };
         let class = super::support::class(
             g,

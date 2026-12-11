@@ -866,7 +866,7 @@ pub(super) unsafe fn install(g: *mut c_void, nav: u64) {
                 pkc: pkc.proto,
                 attestation: attestation.proto,
                 assertion: assertion.proto,
-                s_response: atom_priv(g, "sk#response") as usize,
+                s_response: context_private_key(g, "sk#response") as usize,
             })
         });
         super::define_getter(g, nav, "credentials", navigator_credentials);
