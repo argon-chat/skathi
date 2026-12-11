@@ -77,7 +77,7 @@ test("imports modules, resolves dependencies and clones data across the VM bound
   ]);
 }, 60_000);
 
-test("1000 isolate, worker and worklet cycles bound private bytes, callback slots and threads", () => {
+test("isolate, worker and worklet churn bounds private bytes, callback slots and threads", () => {
   const result = spawnSync(
     "cargo",
     [
