@@ -49,11 +49,13 @@ fn counters() -> (usize, i64) {
             .unwrap()
             .count();
         let memory = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
+        // Each guest process has no forked children. Anonymous includes private copy-on-write pages,
+        // even in file mappings. Clean executable pages change ownership when a sibling exits.
         let bytes = memory
             .lines()
             .filter_map(|line| {
                 let (field, value) = line.split_once(':')?;
-                matches!(field, "Private_Clean" | "Private_Dirty" | "Private_Hugetlb").then(|| {
+                matches!(field, "Anonymous" | "Swap" | "Private_Hugetlb").then(|| {
                     value
                         .split_whitespace()
                         .next()
@@ -106,6 +108,11 @@ fn trim_allocators() {
     unsafe {
         mi_collect(true);
     }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: glibc trims free pages from its process-wide arenas and retains all live allocations.
+    unsafe {
+        libc::malloc_trim(0);
+    }
     #[cfg(windows)]
     trim_process_heaps();
 }
@@ -135,6 +142,8 @@ fn trim_process_heaps() {
 fn snapshot(rt: &JsRuntime, threads: Option<usize>) -> (usize, i64) {
     collect(rt);
     // Background pools retire independently of the VM threads. Release their unused pages at idle.
+    // Linux JSC retires the helper pool after 10 s and the prefault thread after two idle periods.
+    let idle_time = Duration::from_secs(if cfg!(target_os = "linux") { 25 } else { 90 });
     let start = Instant::now();
     let mut lowest = usize::MAX;
     let mut trimmed = false;
@@ -143,7 +152,7 @@ fn snapshot(rt: &JsRuntime, threads: Option<usize>) -> (usize, i64) {
         if start.elapsed() >= Duration::from_secs(5) {
             lowest = lowest.min(sample.0);
             let idle = threads.unwrap_or(lowest);
-            if start.elapsed() >= Duration::from_secs(90) && sample.0 == idle {
+            if start.elapsed() >= idle_time && sample.0 == idle {
                 if trimmed {
                     return sample;
                 }
@@ -191,7 +200,20 @@ fn run_thousand(rt: &JsRuntime, kind: &str) {
     }
 }
 
-fn agent_lifetimes(kind: &str) {
+fn agent_lifetimes(kind: &str, setup: impl FnOnce()) {
+    if std::env::var("SKATHI_CHURN_GUEST").as_deref() != Ok(kind) {
+        let test = std::thread::current();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test.name().unwrap(), "--exact", "--ignored", "--nocapture"])
+            .env("SKATHI_CHURN_GUEST", kind)
+            // Measure allocations in base pages, independently of transparent huge-page promotion.
+            .env("MIMALLOC_ALLOW_THP", "0")
+            .status()
+            .unwrap();
+        assert!(status.success(), "{kind} churn exited with {status}");
+        return;
+    }
+    setup();
     JsRuntime::init();
     JsRuntime::with(|rt| {
         let c = rt.ctx();
@@ -251,13 +273,13 @@ fn agent_lifetimes(kind: &str) {
 #[test]
 #[ignore = "the end-to-end spec runs each churn workload in its own process"]
 fn isolate_lifetimes() {
-    agent_lifetimes("isolate");
+    agent_lifetimes("isolate", || {});
 }
 
 #[test]
 #[ignore = "the end-to-end spec runs each churn workload in its own process"]
 fn worker_lifetimes() {
-    agent_lifetimes("worker");
+    agent_lifetimes("worker", || {});
 }
 
 #[cfg(feature = "audio")]
@@ -293,6 +315,7 @@ fn worklet_lifetimes() {
             })
         }
     }
-    assert!(set_output_backend(std::sync::Arc::new(Sink)));
-    agent_lifetimes("worklet");
+    agent_lifetimes("worklet", || {
+        assert!(set_output_backend(std::sync::Arc::new(Sink)));
+    });
 }
