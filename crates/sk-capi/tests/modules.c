@@ -130,6 +130,7 @@ static void SKATHI_CALL started(void *user, const skathi_handle *handle);
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
+    check(skathi_host_info(), SKATHI_OK, "\"mode\":\"prod\"");
     skathi_function functions[] = {
         {TEXT("echo"), 1, echo, &registration},
         {TEXT("identity"), 0, identity, NULL},

@@ -605,6 +605,10 @@ pub(crate) fn js_wave(window: &mut Window, cx: &mut App, wave: Wave) {
             });
             boot_mode::poll_frame(n);
         }
+        #[cfg(all(feature = "c_api", not(feature = "prod")))]
+        if wave == Wave::Background {
+            dev::poll_background();
+        }
         reload::pump();
         // Before `rt.pump` so `resize` handlers' DOM mutations drain this frame.
         sk_runtime::with_commit(|window, cx| window::pump(window, cx));
@@ -1130,6 +1134,8 @@ fn run_host(standalone: bool) {
 /// The exe's boot without the process-owned parts: the embedder owns the command line and is the
 /// instance; the end is reported rather than taken.
 pub(crate) fn run_embedded() {
+    #[cfg(all(feature = "c_api", not(feature = "prod")))]
+    owner::watch();
     let args = sk_desktop::args::process();
     if !embed::desktop_launch_prepared() {
         let _ = sk_desktop::launch::start_with_activation(

@@ -187,7 +187,11 @@ typedef struct skathi_options {
     size_t module_count;
 } skathi_options;
 
-/* Zero-initialize options and set exactly one payload. Inputs are copied during
+/* Return the engine's --sk-host-info JSON in message without starting the UI. */
+SKATHI_API skathi_result SKATHI_CALL skathi_host_info(void);
+
+/* Set one payload in production. For the dev engine set SK_DIST and leave
+   both payloads empty. Zero-initialize options. Inputs are copied during
    start. data_dir must be absolute. Desktop launch uses the process command line.
    If set, release(user) runs once on the calling or UI thread after setup or
    when it is discarded, even on failure. Start may succeed once per process. */

@@ -285,7 +285,7 @@ export function cli(run: Run): Command {
     .command("types")
     .summary("Types for the native modules of an embedding program")
     .description(
-      "Writes src/native-modules.d.ts: the `native:*` modules a program built with the skathi crate gives the app, as `<program> --sk-host-types` declares them. `sk dev --exe <program>` writes it too.",
+      "Writes src/native-modules.d.ts using declarations from a .NET host or a Rust embedder. `sk dev --exe <program>` writes it too.",
     )
     .argument("[app]")
     .requiredOption("--exe <program>", "The embedding program")

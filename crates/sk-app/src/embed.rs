@@ -95,6 +95,10 @@ const STACK: usize = 8 * 1024 * 1024;
 
 const DRAIN_CAP: usize = 16;
 
+#[cfg(feature = "c_api")]
+#[doc(hidden)]
+pub use crate::payload::host_info_json;
+
 pub(crate) const HOST_TYPES_FLAG: &str = "--sk-host-types";
 
 #[cfg(feature = "types")]

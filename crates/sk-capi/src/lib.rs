@@ -1,4 +1,4 @@
-#![cfg(feature = "c_api")]
+#![cfg(any(feature = "c_api", feature = "c_api_dev"))]
 
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -141,6 +141,11 @@ fn boundary(f: impl FnOnce() -> Result<Report, Report>) -> Report {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn skathi_host_info() -> Report {
+    boundary(|| Ok(Report::new(OK, 0, embed::host_info_json())))
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn skathi_result_free(report: Report) {
     let Slice { data, len } = report.message;
     if !data.is_null() {
@@ -239,9 +244,17 @@ impl Options {
                 input(self.args, self.arg_count)?,
             )
         };
-        let mut builder = match (file.is_empty(), bytes.is_empty()) {
-            (false, true) => Builder::new().payload_file(file),
-            (true, false) => Builder::new().payload_bytes(bytes),
+        let mut builder = match (cfg!(feature = "c_api"), file.is_empty(), bytes.is_empty()) {
+            (true, false, true) => Builder::new().payload_file(file),
+            (true, true, false) => Builder::new().payload_bytes(bytes),
+            (false, true, true) if std::env::var_os("SK_DIST").is_some_and(|s| !s.is_empty()) => {
+                Builder::new()
+            }
+            (false, ..) => {
+                return Err(Report::invalid(
+                    "the dev engine needs SK_DIST and no payload; start it with sk dev --exe",
+                ))
+            }
             _ => {
                 return Err(Report::invalid(
                     "supply exactly one payload file or byte buffer",

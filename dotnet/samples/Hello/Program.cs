@@ -3,7 +3,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Skathi;
 
-if (args.Length == 0)
+if (!SkathiApplication.IsDev && args.Length == 0)
 {
     Console.Error.WriteLine("Pass the path to an app.skpk followed by any application arguments.");
     return 1;
@@ -11,10 +11,9 @@ if (args.Length == 0)
 
 var builder = SkathiApplication.CreateBuilder(args);
 builder.Services.AddHostedService<StartupLog>();
-builder.Skathi
-    .PayloadFile(args[0])
-    .Args(args.AsMemory(1))
-    .Setup(static ctx => StartupLog.Storage(ctx.Services.GetRequiredService<ILogger<StartupLog>>(), ctx.StorageDirectory));
+if (!SkathiApplication.IsDev)
+    builder.Skathi.PayloadFile(args[0]).Args(args.AsMemory(1));
+builder.Skathi.Setup(static ctx => StartupLog.Storage(ctx.Services.GetRequiredService<ILogger<StartupLog>>(), ctx.StorageDirectory));
 
 var app = builder.Build();
 return await app.RunAsync();

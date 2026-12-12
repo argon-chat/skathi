@@ -410,6 +410,23 @@ fn poll_effects() {
     }
 }
 
+// An embedder may start hidden and never draw another frame after boot.
+#[cfg(feature = "c_api")]
+pub fn poll_background() {
+    use std::time::{Duration, Instant};
+    thread_local! {
+        static NEXT: std::cell::Cell<Instant> = std::cell::Cell::new(Instant::now());
+    }
+    NEXT.with(|next| {
+        let now = Instant::now();
+        if now >= next.get() {
+            next.set(now + Duration::from_millis(500));
+            poll_frame(0);
+        }
+        sk_runtime::frames::wake_at(next.get());
+    });
+}
+
 pub fn poll_frame(frame_no: u32) {
     if frame_no % POLL_EVERY_FRAMES != 0 {
         return;

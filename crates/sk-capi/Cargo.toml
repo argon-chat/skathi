@@ -13,7 +13,8 @@ publish = false
 name = "libskathi_0"
 
 [features]
-c_api = ["dep:sk-app"]
+c_api = ["dep:sk-app", "sk-app/prod"]
+c_api_dev = ["dep:sk-app"]
 
 [dependencies]
-sk-app = { path = "../sk-app", features = ["prod", "c_api"], optional = true }
+sk-app = { path = "../sk-app", features = ["c_api"], optional = true }

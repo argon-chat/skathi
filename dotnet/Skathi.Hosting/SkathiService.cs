@@ -17,6 +17,7 @@ public interface ISkathiHandle
     /// <exception cref="SkathiException">The engine rejected startup or a setup callback failed.</exception>
     /// <exception cref="PlatformNotSupportedException">The process is not Windows x64.</exception>
     /// <exception cref="DllNotFoundException">The engine or a dependency could not be loaded.</exception>
+    /// <exception cref="TypeInitializationException">The dev engine could not be loaded.</exception>
     /// <exception cref="BadImageFormatException">The engine is not a valid Windows x64 image.</exception>
     /// <exception cref="EntryPointNotFoundException">The engine lacks a required export.</exception>
     /// <exception cref="OverflowException">The encoded options exceed the maximum buffer size.</exception>
@@ -27,6 +28,7 @@ public interface ISkathiHandle
     /// <exception cref="SkathiException">Startup, a setup callback or the native wait operation failed.</exception>
     /// <exception cref="PlatformNotSupportedException">The process is not Windows x64.</exception>
     /// <exception cref="DllNotFoundException">The engine or a dependency could not be loaded.</exception>
+    /// <exception cref="TypeInitializationException">The dev engine could not be loaded.</exception>
     /// <exception cref="BadImageFormatException">The engine is not a valid Windows x64 image.</exception>
     /// <exception cref="EntryPointNotFoundException">The engine lacks a required export.</exception>
     /// <exception cref="OverflowException">The encoded options exceed the maximum buffer size.</exception>

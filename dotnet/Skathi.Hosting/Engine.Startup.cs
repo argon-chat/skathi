@@ -11,6 +11,7 @@ internal sealed unsafe partial class Engine
 
     /// <exception cref="PlatformNotSupportedException">The process is not Windows x64.</exception>
     /// <exception cref="DllNotFoundException">The engine or a dependency could not be loaded.</exception>
+    /// <exception cref="TypeInitializationException">The dev engine could not be loaded.</exception>
     /// <exception cref="BadImageFormatException">The library is not a valid Windows x64 image.</exception>
     /// <exception cref="EntryPointNotFoundException">The library lacks a required export.</exception>
     /// <exception cref="OverflowException">The encoded options exceed the maximum buffer size.</exception>
@@ -40,15 +41,16 @@ internal sealed unsafe partial class Engine
         for (int i = 0; i < args.Length; i++)
             argv[i] = writer.Write(args[i]);
 
-        var payload = builder.Payload.Span;
+        var payload = SkathiApplication.IsDev ? default : builder.Payload.Span;
         fixed (byte* bytes = payload)
         {
             var options = new Options
             {
-                PayloadFile = writer.Write(builder.PayloadPath),
+                PayloadFile = SkathiApplication.IsDev ? default : writer.Write(builder.PayloadPath),
                 PayloadBytes = new Slice(bytes, (nuint)payload.Length),
                 DataDir = writer.Write(builder.DataDirectory),
-                InspectorExe = writer.Write(builder.InspectorPath),
+                InspectorExe = writer.Write(builder.InspectorPath ?? (SkathiApplication.IsDev
+                    ? Environment.GetEnvironmentVariable("SK_DOTNET_INSPECTOR") : null)),
                 Args = argv,
                 ArgCount = (nuint)args.Length,
                 Flags = GetFlags(builder)
