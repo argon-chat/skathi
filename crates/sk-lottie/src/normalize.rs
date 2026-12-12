@@ -36,6 +36,8 @@ pub fn normalize(root: &mut Value) -> Normalization {
 fn walk(value: &mut Value, stats: &mut Normalization) {
     match value {
         Value::Object(map) => {
+            // ThorVG compares JSON member names as C strings.
+            map.retain(|name, _| !name.contains('\0'));
             fill_terminator_keyframes(map, stats);
             rewrite_solid_layer(map, stats);
             for (_, child) in map.iter_mut() {
