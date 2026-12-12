@@ -66,8 +66,7 @@ Use `get(name)` to read a cloned value, `call(name, ...args)` to invoke an expor
 Grant pure standard modules by listing their full specifiers in `modules`. Both levels accept
 `skathi:binary`, `skathi:collections`, `skathi:encoding`, `skathi:numeric`, `skathi:text`,
 `skathi:time`, `skathi:toml`, and `skathi:units`. An ungranted import fails during linking.
-Network and filesystem grants reject at creation with code `unsupported`. A prohibited module
-grant rejects with `denied`.
+A prohibited module grant rejects with `denied`.
 
 Functions in `expose` become asynchronous exports of `host:<namespace>`. Grant a registered
 embedder module by listing `native:<name>`. Calls run through the app and carry the authority
@@ -75,6 +74,43 @@ of the function you expose. Rust handlers can accept `skathi::Caller` to disting
 from an isolate and read its ID and name. Pass callbacks directly as arguments or return one
 directly from a call. Invoking a callback returns a promise. Each direction supports up to
 4,096 live callback handles and 1,024 pending calls. Repeated deliveries of a live callback preserve its identity. Nested functions cannot be cloned.
+
+### Files and network access
+
+List `skathi:fs` in `modules` and grant individual files or directory trees under `fs.read` and
+`fs.write`. For example, an app can pass `fs: { read: [dirs.data + "/settings.json"] }` to let
+a plugin read its settings. The app can explicitly delegate paths inside its own storage folders
+even with an empty manifest filesystem grant. Every other path needs matching manifest or
+embedder permission. Creation rejects a grant outside the app's authority with `denied`.
+Operations check resolved paths, including symbolic links and `..`, and a path must also lie
+under a grant as written, so a link elsewhere that leads into a grant is refused. The isolate
+imports `fs` and receives only the paths the app delegates. A `write` grant also allows reading,
+as the app's own `permissions.fs.write` does. An atomic write puts a temporary file beside its
+target, so it needs a `write` grant on the folder; with a grant on the file alone, write without
+`atomic`.
+
+Each isolate can have 64 file calls waiting, 32 open files, 8 watchers and 16 TCP sockets.
+Isolates together leave a share of the file workers, handles and watchers to the app. The data
+a call writes, the Blobs and bodies an isolate holds and the WebSocket messages it has not read
+count against its budget. Calls still waiting when the isolate ends are not run; a recursive
+copy or remove stops between entries and refuses trees more than 256 folders deep.
+
+At Max the helper makes the file calls and connections itself, under the same grants and limits
+per isolate. The app resolves the grants before the helper starts; the shares the app keeps for
+itself do not apply to a helper.
+
+Use `net.fetch` and `net.websocket` to enable their respective globals. Each list contains
+URLPattern strings such as `https://api.example.com/v1/*`. Name `http` or `ws` explicitly
+to allow plaintext connections. Every redirect must match. A connection to a private or
+loopback address requires a matching pattern naming the address literally, or `localhost`
+for loopback. Fetch uses a separate connection pool for each isolate, bypasses the HTTP cache
+and omits cookies. An isolate can have six active fetch or WebSocket requests, and isolates
+together 48.
+
+List `skathi:network` and grant `net.tcp` to import `TcpSocket`. Each rule must fit within
+the app's TCP permissions. DNS results are checked before connecting; a name that resolves
+only to addresses outside the grant fails as a name that does not resolve. Run `sk isolates` to
+inspect a running app's isolates, their grants, limits and state.
 
 ### Messages and lifetime
 
@@ -87,9 +123,10 @@ The copied bytes count against the isolate's budget while the frame
 is in flight. A thrown error carries its name and message. Errors from the plugin also carry its
 stack. Listen for uncaught plugin errors with `onerror`.
 
-Up to 16 Moderate isolates and eight Max helpers can run concurrently. Each isolate has a 64 MiB budget for data in transit
-and pending operations, defined sources and resolved modules. Exceeding it ends the isolate with reason `memory`. The optional
-`limits.memory` at Moderate is a soft heap limit in bytes, checked by the collector. `memory()` reports heap
+Up to 16 Moderate isolates and eight Max helpers can run concurrently. Each isolate has one 64 MiB
+budget for data in transit, pending operations, defined sources, resolved modules and buffered fetch
+responses. Exceeding it ends the isolate with reason `memory`. The optional `limits.memory` at
+Moderate is a soft heap limit in bytes, checked by the collector. `memory()` reports heap
 size, capacity and external memory. `limits.taskTime` bounds one uninterrupted task in
 milliseconds. Console output carries the isolate's name. After 1,000 lines or 1 MiB in a second, the host receives one `output dropped` line.
 

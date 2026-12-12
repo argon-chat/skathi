@@ -790,11 +790,45 @@ impl Backend for Guest {
     }
 }
 
+/// The helper's isolate runs until the process exits, which is how it ends.
+struct Hold(Arc<Budget>);
+impl isolate::ByteBudget for Hold {
+    fn reserve(&self, bytes: usize) -> bool {
+        if self.0.reserve(bytes) {
+            return true;
+        }
+        Guest.terminate(Exit::Memory);
+        false
+    }
+    fn release(&self, bytes: usize) {
+        self.0.release(bytes);
+    }
+}
+impl crate::permissions::Owner for Hold {
+    fn alive(&self) -> bool {
+        true
+    }
+    fn reserve(&self, bytes: usize) -> bool {
+        isolate::ByteBudget::reserve(self, bytes)
+    }
+    fn release(&self, bytes: usize) {
+        self.0.release(bytes);
+    }
+}
+
 pub(crate) fn helper() -> io::Result<()> {
     let budget = Arc::new(Budget::default());
     let first = read(&mut io::stdin().lock(), &budget)?;
     let (id, mut grants): (u64, Grants) = serde_json::from_slice(&first.bytes)?;
     drop(first);
+    #[cfg(feature = "fs")]
+    if let Some(app) = grants.fs.authority.take()
+        && !app.adopt()
+    {
+        return Err(io::Error::other(
+            "The helper could not take the app's folders",
+        ));
+    }
     // SAFETY: helper mode precedes all host initialization and creates the first VM below.
     if unsafe {
         redjs::ffi::redjs_init(if grants.jit {
@@ -816,8 +850,15 @@ pub(crate) fn helper() -> io::Result<()> {
     unsafe { agent::prepare(g) };
     let waker = web::set_own_loop(c.id());
     let guest = Arc::new(Guest);
-    let _endpoint = Endpoint::plugin(&c, id, guest.clone(), budget.clone(), &grants)
-        .map_err(io::Error::other)?;
+    let _endpoint = Endpoint::plugin(
+        &c,
+        id,
+        guest.clone(),
+        Arc::new(Hold(budget.clone())),
+        budget.clone(),
+        &mut grants,
+    )
+    .map_err(io::Error::other)?;
     web::set_thread_pump_budget_us(Some(0));
     let target = c.id();
     std::thread::Builder::new()

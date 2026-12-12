@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpSocket, TcpStream};
 
-use crate::{resolve, Allow, Code, Error, Result, Target};
+use crate::{resolve, Allow, Code, Error, Host, Result, Target};
 
 /// How long an attempt runs alone before the next address is tried beside it.
 pub(crate) const STAGGER: Duration = Duration::from_millis(250);
@@ -26,6 +26,8 @@ pub struct ConnectOptions {
     /// For resolving and connecting together; `None` waits as long as the system does. Default 30 s.
     pub timeout: Option<Duration>,
     pub local_address: Option<IpAddr>,
+    /// Filters each resolved address before any connection attempt.
+    pub allow_address: Option<fn(IpAddr) -> bool>,
 }
 
 impl ConnectOptions {
@@ -37,6 +39,7 @@ impl ConnectOptions {
             keep_alive: None,
             timeout: Some(Duration::from_secs(30)),
             local_address: None,
+            allow_address: None,
         }
     }
 }
@@ -157,6 +160,36 @@ pub async fn connect(options: ConnectOptions, allow: Allow) -> Result<Stream> {
     Ok(stream)
 }
 
+/// The resolved addresses `allow` keeps. For a name, every way of ending with none is the same
+/// error, so a caller cannot tell a name that does not resolve from one it may not reach.
+fn allowed(
+    resolved: Result<Vec<SocketAddr>>,
+    target: &Target,
+    allow: Option<fn(IpAddr) -> bool>,
+) -> Result<Vec<SocketAddr>> {
+    let Some(allow) = allow else {
+        return resolved;
+    };
+    let kept: Vec<SocketAddr> = match (&target.host, resolved) {
+        (_, Ok(addrs)) => addrs.into_iter().filter(|a| allow(a.ip())).collect(),
+        (Host::Name(_), Err(_)) => Vec::new(),
+        (Host::Ip(_), Err(e)) => return Err(e),
+    };
+    if !kept.is_empty() {
+        return Ok(kept);
+    }
+    Err(match &target.host {
+        Host::Name(name) => Error::new(
+            Code::NotFound,
+            format!("{name:?} does not resolve to an address this connection may use; check the name and the addresses the grant allows"),
+        ),
+        Host::Ip(ip) => Error::new(
+            Code::Forbidden,
+            format!("{ip} is outside the network grant; grant the address itself to reach it"),
+        ),
+    })
+}
+
 /// Resolves and races `attempt` over the addresses, all within `options.timeout`.
 async fn establish<T, F, Fut>(options: &ConnectOptions, target: &Target, attempt: F) -> Result<T>
 where
@@ -164,7 +197,11 @@ where
     Fut: Future<Output = Result<T>>,
 {
     let work = async {
-        let mut addrs = resolve::addresses(target).await?;
+        let mut addrs = allowed(
+            resolve::addresses(target).await,
+            target,
+            options.allow_address,
+        )?;
         if let Some(local) = options.local_address.map(|ip| ip.to_canonical()) {
             addrs.retain(|a| a.is_ipv4() == local.is_ipv4());
             if addrs.is_empty() {
@@ -372,6 +409,39 @@ mod tests {
             std::future::pending::<Result<()>>()
         }));
         assert_eq!(got.unwrap_err().code, Code::TimedOut);
+    }
+
+    #[test]
+    fn the_address_filter_runs_after_resolving_a_name_and_before_dialing() {
+        let mut options = ConnectOptions::new("localhost", 443);
+        options.allow_address = Some(|ip| !ip.to_canonical().is_loopback());
+        let target = Target::parse(&options.host, options.port).unwrap();
+        let got = rt().block_on(establish(&options, &target, |addr| async move {
+            panic!("attempted to dial {addr} after the address filter denied it");
+            #[allow(unreachable_code)]
+            Ok(())
+        }));
+        assert_eq!(got.unwrap_err().code, Code::NotFound);
+    }
+
+    #[test]
+    fn a_name_outside_the_grant_fails_as_a_name_that_does_not_resolve() {
+        let target = Target::parse("intranet.example", 443).unwrap();
+        let public: fn(IpAddr) -> bool = |ip| !ip.to_canonical().is_loopback();
+        let private = allowed(
+            Ok(vec!["127.0.0.1:443".parse().unwrap()]),
+            &target,
+            Some(public),
+        );
+        let missing = allowed(
+            Err(Error::new(
+                Code::NotFound,
+                "resolving \"intranet.example\": not known",
+            )),
+            &target,
+            Some(public),
+        );
+        assert_eq!(private.unwrap_err(), missing.unwrap_err());
     }
 
     #[test]

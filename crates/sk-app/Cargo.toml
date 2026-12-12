@@ -48,7 +48,7 @@ ffi = []
 process = ["dep:regex"]
 # `skathi:fs`: files and folders by path, in the app's own folders and what `"permissions.fs"` lists.
 # Off, the module is there and every call rejects with `NotSupportedError`.
-fs = ["dep:notify"]
+fs = ["dep:notify", "dep:cap-primitives", "dep:cap-fs-ext"]
 # `skathi:serial`: the serial ports `"permissions.serial"` lists. Off, the module is there and
 # `serial.open()` rejects with `NotSupportedError`.
 serial = ["dep:sk-serial"]
@@ -129,6 +129,8 @@ xdg-portal = ["gpui_platform/xdg-portal"]
 keyring = ["gpui_platform/keyring", "sk-storage?/keyring"]
 
 [dependencies]
+cap-primitives = { version = "4.0.3", optional = true }
+cap-fs-ext = { version = "4.0.3", default-features = false, optional = true }
 sk-isolate = { path = "../sk-isolate", version = "0.12.0" }
 # `stacker` makes `stacksafe` opt-in in gpui; an arbitrary-depth user DOM needs it for
 # `Div::{request_layout,prepaint,paint}`. Features are additive, so this one line enables it for

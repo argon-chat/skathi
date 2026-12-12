@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use sk_runtime::redjs::webapi::blob::{DiskFile, Range, Source as BlobSource};
 
@@ -47,6 +48,7 @@ fn grants(read: &[&Path], write: &[&Path]) -> Grants {
         read: read.iter().map(|p| p.to_path_buf()).collect(),
         write: write.iter().map(|p| p.to_path_buf()).collect(),
         embedded: false,
+        isolate: None,
     }
 }
 
@@ -62,6 +64,63 @@ fn reach(grants: &Grants, path: &Path, access: Access) -> Result<Resolved, Failu
 
 fn code<T>(r: Result<T, Failure>) -> Option<&'static str> {
     r.err().map(|f| f.code.unwrap_or(f.name))
+}
+
+/// The isolate behind a test scope: ended on demand, with a byte budget.
+#[derive(Default)]
+struct Plugin {
+    ended: AtomicBool,
+    held: AtomicUsize,
+    budget: usize,
+}
+
+impl Plugin {
+    fn with_budget(budget: usize) -> Arc<Plugin> {
+        Arc::new(Plugin {
+            budget,
+            ..Plugin::default()
+        })
+    }
+}
+
+impl crate::permissions::Owner for Plugin {
+    fn alive(&self) -> bool {
+        !self.ended.load(Ordering::Acquire)
+    }
+    fn reserve(&self, bytes: usize) -> bool {
+        let fits = self
+            .held
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                n.checked_add(bytes).filter(|&t| t <= self.budget)
+            })
+            .is_ok();
+        if !fits {
+            self.ended.store(true, Ordering::Release);
+        }
+        fits
+    }
+    fn release(&self, bytes: usize) {
+        self.held.fetch_sub(bytes, Ordering::AcqRel);
+    }
+}
+
+/// `ceiling` with an isolate granted `read` and `write` within it.
+fn isolated(ceiling: &mut Grants, read: &[&Path], write: &[&Path], owner: Arc<Plugin>) {
+    let list = |l: &[&Path]| -> Vec<String> {
+        l.iter().map(|p| p.to_string_lossy().into_owned()).collect()
+    };
+    let n = super::access::narrow(ceiling, &list(read), &list(write)).unwrap();
+    let permissions = crate::permissions::Permissions {
+        fs_read: n.read,
+        fs_write: n.write,
+        ..Default::default()
+    };
+    ceiling.isolate = Some(crate::permissions::Scope::new(
+        permissions,
+        n.spelled_read,
+        n.spelled_write,
+        owner,
+    ));
 }
 
 /// Links need a privilege on Windows that a test run may not have; such a test then checks nothing.
@@ -116,7 +175,93 @@ fn dir_link(kind: DirLink, target: &Path, at: &Path) -> bool {
     }
 }
 
+#[test]
+fn explicit_isolate_roots_fit_the_app_ceiling_after_resolution() {
+    let scratch = Scratch::new("isolate-roots");
+    let own = scratch.dir("storage/data");
+    let outside = scratch.dir("outside");
+    let mut ceiling = grants(&[], &[]);
+    ceiling.host.push(scratch.0.join("storage"));
+    ceiling.own.push(own.clone());
+    let ask = |p: &Path, write| {
+        let paths = [p.to_string_lossy().into_owned()];
+        if write {
+            super::access::narrow(&ceiling, &[], &paths)
+        } else {
+            super::access::narrow(&ceiling, &paths, &[])
+        }
+    };
+    assert_eq!(
+        super::access::narrow(&ceiling, &[], &[]).unwrap(),
+        super::Narrowed::default()
+    );
+    assert_eq!(
+        ask(&own, true)
+            .unwrap()
+            .write
+            .iter()
+            .map(Path::new)
+            .collect::<Vec<_>>(),
+        [own.as_path()]
+    );
+    assert!(ask(&own.join("plugin"), false).is_ok());
+    assert!(ask(&outside, false).is_err());
+    assert!(ask(&own.join("../../outside"), true).is_err());
+    for (i, &kind) in DIR_LINKS.iter().enumerate() {
+        let alias = own.join(format!("outside-{i}"));
+        if dir_link(kind, &outside, &alias) {
+            assert!(ask(&alias, false).is_err());
+            assert!(ask(&alias.join("new"), true).is_err());
+        }
+    }
+    ceiling.read.push(outside.clone());
+    let paths = [outside.to_string_lossy().into_owned()];
+    assert!(super::access::narrow(&ceiling, &paths, &[]).is_ok());
+    assert!(super::access::narrow(&ceiling, &[], &paths).is_err());
+}
+
 const FORBIDDEN: Option<&str> = Some("EFORBIDDEN");
+
+#[test]
+fn isolate_file_operations_use_the_delegated_mode_and_resolved_target() {
+    let scratch = Scratch::new("isolate-ops");
+    let own = scratch.dir("data");
+    let input = scratch.dir("data/input");
+    let output = scratch.dir("data/output");
+    let private = scratch.dir("data/private");
+    std::fs::write(input.join("value"), b"read").unwrap();
+    let mut ceiling = grants(&[], &[]);
+    ceiling.own.push(own);
+    isolated(&mut ceiling, &[&input], &[&output], Arc::default());
+    let check = check(&ceiling);
+    assert_eq!(
+        ops::read_bytes(&check, &input.join("value")).unwrap(),
+        b"read"
+    );
+    let write = |p: &Path| {
+        ops::write(
+            &check,
+            p,
+            Payload::Bytes(b"written".to_vec()),
+            WriteOptions::default(),
+        )
+    };
+    write(&output.join("value")).unwrap();
+    assert_eq!(
+        ops::read_bytes(&check, &output.join("value")).unwrap(),
+        b"written",
+        "a write grant reads too, as the app's does"
+    );
+    assert_eq!(code(write(&input.join("value"))), FORBIDDEN);
+    assert_eq!(code(ops::list(&check, &private)), FORBIDDEN);
+    for (i, &kind) in DIR_LINKS.iter().enumerate() {
+        let alias = output.join(format!("alias-{i}"));
+        if dir_link(kind, &private, &alias) {
+            assert_eq!(code(write(&alias.join("value"))), FORBIDDEN);
+            assert!(super::confined::Entry::at(&alias.join("value")).is_err());
+        }
+    }
+}
 
 #[test]
 fn a_path_outside_the_list_is_refused_and_one_inside_is_not() {
@@ -392,6 +537,7 @@ fn host_dirs_refused(profile: &Path, layout: &Layout, host: Vec<PathBuf>, grante
         read: vec![granted.to_path_buf()],
         write: vec![granted.to_path_buf()],
         embedded: false,
+        isolate: None,
     };
     let c = check(&g);
     for (path, refused) in [
@@ -1181,13 +1327,13 @@ fn slots() -> std::sync::MutexGuard<'static, ()> {
 fn handles_past_the_limit_are_refused_until_one_closes() {
     let _slots = slots();
     let mut held = Vec::new();
-    while let Some(slot) = handle::Slot::take() {
+    while let Some(slot) = handle::Slot::take_for(&None) {
         held.push(slot);
         assert!(held.len() <= handle::LIMIT);
     }
-    assert!(handle::Slot::take().is_none());
+    assert!(handle::Slot::take_for(&None).is_none());
     held.pop();
-    assert!(handle::Slot::take().is_some());
+    assert!(handle::Slot::take_for(&None).is_some());
 }
 
 #[test]
@@ -1891,4 +2037,318 @@ fn stale_flags_end_a_batch_as_the_disk_is() {
         Some(&present),
     );
     assert_eq!(folded, [ch(ChangeKind::Modified, "c")]);
+}
+
+fn isolate_scope(owner: Arc<Plugin>) -> super::live::Scope {
+    Some(crate::permissions::Scope::new(
+        Default::default(),
+        Vec::new(),
+        Vec::new(),
+        owner,
+    ))
+}
+
+#[test]
+fn a_call_of_an_isolate_that_has_ended_is_answered_without_running() {
+    let plugin = Arc::new(Plugin::default());
+    let scope = isolate_scope(plugin.clone());
+    plugin.ended.store(true, Ordering::Release);
+    let (sent, got) = std::sync::mpsc::channel();
+    let pool = sent.clone();
+    super::live::submit_for(&scope, Box::new(move |runs| pool.send(runs).unwrap()));
+    Lane::of(scope).push(Box::new(move |runs| sent.send(runs).unwrap()));
+    for _ in 0..2 {
+        let runs = got.recv_timeout(std::time::Duration::from_secs(10));
+        assert_eq!(runs, Ok(false));
+    }
+}
+
+#[test]
+fn isolates_busy_on_every_worker_leave_one_to_the_app() {
+    use std::time::{Duration, Instant};
+    let (release, hold) = std::sync::mpsc::channel::<()>();
+    let hold = Arc::new(std::sync::Mutex::new(hold));
+    let started = Arc::new(AtomicUsize::new(0));
+    let scopes = [isolate_scope(Arc::default()), isolate_scope(Arc::default())];
+    for scope in &scopes {
+        for _ in 0..3 {
+            let (hold, started) = (hold.clone(), started.clone());
+            super::live::submit_for(
+                scope,
+                Box::new(move |_| {
+                    started.fetch_add(1, Ordering::AcqRel);
+                    let _ = hold.lock().unwrap().recv();
+                }),
+            );
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while started.load(Ordering::Acquire) < 3 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let (sent, got) = std::sync::mpsc::channel();
+    super::live::submit(Box::new(move |runs| sent.send(runs).unwrap()));
+    let app = got.recv_timeout(Duration::from_secs(5));
+    for _ in 0..6 {
+        let _ = release.send(());
+    }
+    assert_eq!(app, Ok(true), "the app's call waited behind the isolates'");
+}
+
+#[test]
+fn an_isolate_has_a_bounded_number_of_calls_and_bytes_in_flight() {
+    let plugin = Plugin::with_budget(super::live::ISOLATE_JOBS + 10);
+    let scope = isolate_scope(plugin.clone());
+    let tickets = (0..super::live::ISOLATE_JOBS)
+        .map(|_| super::live::admit(&scope, "fs.test", 1).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        code(super::live::admit(&scope, "fs.test", 0)),
+        Some("EAGAIN")
+    );
+    assert!(super::live::admit(&None, "fs.test", 0).is_ok());
+    drop(tickets);
+    assert_eq!(plugin.held.load(Ordering::Acquire), 0);
+    assert_eq!(
+        code(super::live::admit(
+            &scope,
+            "fs.test",
+            super::live::ISOLATE_JOBS + 11
+        )),
+        Some("ENOMEM")
+    );
+    assert_eq!(plugin.held.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn an_isolate_holds_only_its_share_of_file_handles() {
+    let _slots = slots();
+    let scope = isolate_scope(Arc::default());
+    let held = std::iter::from_fn(|| handle::Slot::take_for(&scope))
+        .take(handle::LIMIT)
+        .collect::<Vec<_>>();
+    assert!(held.len() < handle::LIMIT / 2, "{}", held.len());
+    assert!(handle::Slot::take_for(&isolate_scope(Arc::default())).is_some());
+    assert!(handle::Slot::take_for(&None).is_some());
+    drop(held);
+    assert!(handle::Slot::take_for(&scope).is_some());
+}
+
+#[test]
+fn an_isolate_holds_only_its_share_of_watchers() {
+    let _w = watching();
+    let s = Scratch::new("isolate-watchers");
+    let data = s.dir("data");
+    let mut g = grants(&[], &[]);
+    g.own.push(data.clone());
+    isolated(&mut g, &[&data], &[], Arc::default());
+    let c = check(&g);
+    let mut open = Vec::new();
+    let refused = loop {
+        match watch::arm(&c, &data, false) {
+            Ok(w) => open.push(w),
+            Err(f) => break f,
+        }
+        assert!(open.len() < watch::LIMIT, "no isolate share");
+    };
+    assert_eq!(refused.code, Some("EMFILE"));
+    assert!(open.len() < watch::LIMIT / 2);
+    let app = grants(&[&data], &[]);
+    watch::arm(&check(&app), &data, false).unwrap().discard();
+    for w in open {
+        w.discard();
+    }
+}
+
+#[test]
+fn an_isolate_watch_hears_a_rewrite_that_keeps_size_and_time() {
+    let _w = watching();
+    let s = Scratch::new("isolate-rewrite");
+    let data = s.dir("data");
+    let file = data.join("state.bin");
+    std::fs::write(&file, b"aaaa").unwrap();
+    let mut g = grants(&[], &[]);
+    g.own.push(data.clone());
+    isolated(&mut g, &[&data], &[], Arc::default());
+    let w = watch::arm(&check(&g), &data, false).unwrap();
+    let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+    let next = data.join("next.bin");
+    std::fs::write(&next, b"bbbb").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&next)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    std::fs::rename(&next, &file).unwrap();
+    let got = seen(&w, |c| touched(c, &file));
+    assert!(touched(&got, &file), "{got:?}");
+    w.discard();
+}
+
+#[test]
+fn an_isolate_path_outside_its_roots_as_written_is_refused_even_through_a_link_in() {
+    for &kind in DIR_LINKS {
+        let s = Scratch::new("isolate-lexical");
+        let granted = s.dir("data/granted");
+        let elsewhere = s.dir("data/elsewhere");
+        std::fs::write(granted.join("f"), b"x").unwrap();
+        if !dir_link(kind, &granted, &elsewhere.join("in")) {
+            continue;
+        }
+        let mut g = grants(&[], &[]);
+        g.own.push(s.0.join("data"));
+        isolated(&mut g, &[&granted], &[], Arc::default());
+        let c = check(&g);
+        assert_eq!(ops::read_bytes(&c, &granted.join("f")).unwrap(), b"x");
+        assert_eq!(
+            code(ops::read_bytes(&c, &elsewhere.join("in/f"))),
+            FORBIDDEN,
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn an_atomic_write_needs_the_folder_its_temporary_file_goes_in() {
+    let s = Scratch::new("isolate-atomic");
+    let data = s.dir("data");
+    let folder = s.dir("data/folder");
+    let file = data.join("only.txt");
+    std::fs::write(&file, b"old").unwrap();
+    let mut g = grants(&[], &[]);
+    g.own.push(data.clone());
+    isolated(&mut g, &[], &[&file, &folder], Arc::default());
+    let c = check(&g);
+    let atomic = WriteOptions {
+        atomic: true,
+        ..WriteOptions::default()
+    };
+    assert_eq!(
+        code(ops::write(&c, &file, bytes(b"new"), atomic)),
+        FORBIDDEN
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), b"old");
+    assert_eq!(
+        std::fs::read_dir(&data).unwrap().count(),
+        2,
+        "a temporary file was left"
+    );
+    ops::write(&c, &file, bytes(b"new"), WriteOptions::default()).unwrap();
+    ops::write(&c, &folder.join("a.txt"), bytes(b"a"), atomic).unwrap();
+    assert_eq!(std::fs::read(folder.join("a.txt")).unwrap(), b"a");
+}
+
+fn nested(root: &Path, depth: usize) -> PathBuf {
+    let mut p = root.to_path_buf();
+    for _ in 0..depth {
+        p.push("d");
+    }
+    p
+}
+
+#[test]
+fn an_isolate_copies_and_removes_a_tree_one_level_at_a_time_up_to_a_depth() {
+    let s = Scratch::new("isolate-deep");
+    let data = s.dir("data");
+    let plugin = Arc::new(Plugin::default());
+    let mut g = grants(&[], &[]);
+    g.own.push(data.clone());
+    isolated(&mut g, &[], &[&data], plugin.clone());
+    let c = check(&g);
+    let shallow = data.join("shallow");
+    std::fs::create_dir_all(nested(&shallow, 20)).unwrap();
+    std::fs::write(nested(&shallow, 20).join("f"), b"x").unwrap();
+    ops::copy(&c, &shallow, &data.join("copy"), false, true).unwrap();
+    assert_eq!(
+        std::fs::read(nested(&data.join("copy"), 20).join("f")).unwrap(),
+        b"x"
+    );
+    ops::remove(&c, &data.join("copy"), true, false).unwrap();
+    assert!(!data.join("copy").exists());
+
+    let deep = data.join("deep");
+    let bottom = nested(&deep, super::confined::MOST_DEPTH + 8);
+    std::fs::create_dir_all(&bottom).unwrap();
+    assert_eq!(
+        code(ops::copy(&c, &deep, &data.join("deep-copy"), false, true)),
+        Some("ENAMETOOLONG")
+    );
+    assert_eq!(
+        code(ops::remove(&c, &deep, true, false)),
+        Some("ENAMETOOLONG")
+    );
+    assert!(bottom.exists());
+
+    plugin.ended.store(true, Ordering::Release);
+    assert_eq!(
+        code(ops::copy(&c, &shallow, &data.join("late"), false, true)),
+        Some("ECANCELED")
+    );
+}
+
+/// How an isolate opens a cloud or deduplicated file again for the system to fill in: relative to
+/// the folder it holds, never by a name that leaves it.
+#[cfg(windows)]
+#[test]
+fn an_entry_opened_with_its_reparse_point_processed_stays_in_its_folder() {
+    use std::io::{Read, Write};
+    let s = Scratch::new("processed");
+    let data = s.dir("data");
+    let file = data.join("f.txt");
+    std::fs::write(&file, b"content").unwrap();
+    std::fs::write(s.0.join("outside.txt"), b"secret").unwrap();
+    let entry = super::confined::Entry::at(&file).unwrap();
+    let mut text = String::new();
+    entry
+        .open_processed(ops::Open::Read)
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert_eq!(text, "content");
+    entry
+        .open_processed(ops::Open::Write { new: false })
+        .unwrap()
+        .write_all(b"new")
+        .unwrap();
+    entry
+        .open_processed(ops::Open::Append)
+        .unwrap()
+        .write_all(b"er")
+        .unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"newer");
+    for name in ["..\\outside.txt", "../outside.txt", "..", "data\\f.txt"] {
+        let escape = super::confined::Entry {
+            parent: entry.parent.try_clone().unwrap(),
+            name: name.into(),
+        };
+        assert!(escape.open_processed(ops::Open::Read).is_err(), "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rename_that_keeps_the_target_links_then_unlinks_where_there_is_no_exclusive_rename() {
+    let s = Scratch::new("link-rename");
+    let dir = s.dir("d");
+    std::fs::write(dir.join("a"), b"a").unwrap();
+    std::fs::write(dir.join("taken"), b"t").unwrap();
+    s.dir("d/folder");
+    let at = |n: &str| super::confined::Entry::at(&dir.join(n)).unwrap();
+    let swap = |from: &str, to: &str| {
+        let (from, to) = (at(from), at(to));
+        from.link_then_unlink(&from.c_name().unwrap(), &to, &to.c_name().unwrap())
+    };
+    assert_eq!(
+        swap("a", "taken").unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(std::fs::read(dir.join("a")).unwrap(), b"a");
+    assert_eq!(std::fs::read(dir.join("taken")).unwrap(), b"t");
+    swap("a", "free").unwrap();
+    assert!(!dir.join("a").exists());
+    assert_eq!(std::fs::read(dir.join("free")).unwrap(), b"a");
+    assert!(swap("folder", "moved").is_err());
+    assert!(dir.join("folder").is_dir());
 }

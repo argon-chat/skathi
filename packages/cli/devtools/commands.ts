@@ -950,6 +950,13 @@ export const COMMANDS: CommandSpec[] = [
     },
   },
   {
+    cmd: "isolates",
+    description: "List running plugin isolates with their levels, effective grants, exposed namespaces and limits.",
+    usage: ["  isolates                            running isolates and their grants"],
+    args: {},
+    cli: () => ({}),
+  },
+  {
     cmd: "permissions",
     description:
       "The app's permissions: every capability's state (granted / denied / prompt / unsupported), " +

@@ -13,6 +13,38 @@ use super::support::{self, *};
 
 #[cfg(feature = "fs")]
 mod access;
+#[cfg(feature = "fs")]
+pub(super) use access::{Authority, Narrowed};
+
+/// Checks an isolate's fs grants against the app's on a worker; `answer` runs on `g`'s thread.
+#[cfg(feature = "fs")]
+pub(super) unsafe fn narrow_grants(
+    g: *mut c_void,
+    read: Vec<String>,
+    write: Vec<String>,
+    answer: impl FnOnce(*mut c_void, Result<(Narrowed, Authority), String>) + Send + 'static,
+) {
+    let (owner, g) = (support::tasks::owner(g), g as usize);
+    live::submit(Box::new(move |runs| {
+        let narrowed = if runs {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let app = access::Grants::current();
+                access::narrow(&app, &read, &write).map(|n| (n, Authority::of(app)))
+            }))
+            .unwrap_or_else(|_| {
+                Err(
+                    "Checking the fs grant failed inside the host; try creating the isolate again"
+                        .into(),
+                )
+            })
+        } else {
+            Err("The host could not start a thread to check the fs grant; try creating the isolate again".into())
+        };
+        support::tasks::finish(owner, Box::new(move || answer(g as *mut c_void, narrowed)));
+    }));
+}
+#[cfg(feature = "fs")]
+mod confined;
 pub(super) mod dirs;
 #[cfg(feature = "fs")]
 mod handle;
@@ -141,6 +173,11 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64, profile: super::Profile) 
         }
         #[cfg(not(feature = "fs"))]
         let _ = profile;
+        define(g, module, "fs", super::frozen(g, functions), 0);
+        define(g, std, "fs", module, 0);
+        if profile == super::Profile::Isolate {
+            return;
+        }
         let class = support::class(
             g,
             &ClassSpec {
@@ -163,9 +200,7 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64, profile: super::Profile) 
                 accessors: &[],
             },
         );
-        define(g, module, "fs", super::frozen(g, functions), 0);
         define(g, module, "dirs", new_object(g, class.proto), 0);
-        define(g, std, "fs", module, 0);
     }
 }
 
@@ -193,12 +228,54 @@ mod live {
     };
 
     const WORKERS: usize = 4;
+    /// Workers all isolates together may hold, so the app's calls always have one.
+    const ISOLATE_WORKERS: usize = WORKERS - 1;
+    const PER_ISOLATE_WORKERS: usize = 2;
+    /// Calls one isolate may have waiting or running.
+    pub(super) const ISOLATE_JOBS: usize = 64;
+
+    pub(super) type Scope = Option<Arc<crate::permissions::Scope>>;
 
     #[derive(Default)]
     struct Pool {
         waiting: VecDeque<Job>,
+        /// Isolates' calls, taken in order among the isolates that are under their share.
+        isolated: VecDeque<(Arc<crate::permissions::Scope>, Job)>,
+        /// Workers held per isolate, by the address of its scope.
+        holding: std::collections::HashMap<usize, usize>,
         threads: usize,
         idle: usize,
+    }
+
+    impl Pool {
+        fn held(&self) -> usize {
+            self.holding.values().sum()
+        }
+
+        /// The app's calls first, then an isolate's that fits its share; a call of an isolate that
+        /// has ended is taken at once, to be answered without running.
+        fn next(&mut self) -> Option<(Job, Option<usize>)> {
+            if let Some(job) = self.waiting.pop_front() {
+                return Some((job, None));
+            }
+            let room = self.held() < ISOLATE_WORKERS;
+            let at = self.isolated.iter().position(|(scope, _)| {
+                !scope.alive()
+                    || (room
+                        && self.holding.get(&key(scope)).copied().unwrap_or(0)
+                            < PER_ISOLATE_WORKERS)
+            })?;
+            let (scope, job) = self.isolated.remove(at)?;
+            if !scope.alive() {
+                return Some((Box::new(move |_| job(false)), None));
+            }
+            *self.holding.entry(key(&scope)).or_default() += 1;
+            Some((job, Some(key(&scope))))
+        }
+    }
+
+    fn key(scope: &Arc<crate::permissions::Scope>) -> usize {
+        Arc::as_ptr(scope) as usize
     }
 
     static POOL: Mutex<Option<Pool>> = Mutex::new(None);
@@ -206,12 +283,12 @@ mod live {
 
     fn work() {
         loop {
-            let job = {
+            let (job, held) = {
                 let mut guard = POOL.lock().unwrap_or_else(|e| e.into_inner());
                 loop {
                     let pool = guard.get_or_insert_with(Pool::default);
-                    if let Some(job) = pool.waiting.pop_front() {
-                        break job;
+                    if let Some(next) = pool.next() {
+                        break next;
                     }
                     pool.idle += 1;
                     guard = WORK.wait(guard).unwrap_or_else(|e| e.into_inner());
@@ -221,14 +298,38 @@ mod live {
                 }
             };
             job(true);
+            if let Some(held) = held {
+                let mut guard = POOL.lock().unwrap_or_else(|e| e.into_inner());
+                let pool = guard.get_or_insert_with(Pool::default);
+                if let Some(n) = pool.holding.get_mut(&held) {
+                    *n -= 1;
+                    if *n == 0 {
+                        pool.holding.remove(&held);
+                    }
+                }
+                let more = !pool.isolated.is_empty();
+                drop(guard);
+                if more {
+                    WORK.notify_one();
+                }
+            }
         }
     }
 
     /// Calls past the four workers wait their turn: `Promise.all` over a big folder is ordinary code.
     pub(super) fn submit(job: Job) {
+        submit_for(&None, job);
+    }
+
+    /// [`submit`] for the context whose scope is `scope`: an isolate's call waits for its share of
+    /// the workers and is answered without running once the isolate has ended.
+    pub(super) fn submit_for(scope: &Scope, job: Job) {
         let mut guard = POOL.lock().unwrap_or_else(|e| e.into_inner());
         let pool = guard.get_or_insert_with(Pool::default);
-        pool.waiting.push_back(job);
+        match scope {
+            Some(scope) => pool.isolated.push_back((scope.clone(), job)),
+            None => pool.waiting.push_back(job),
+        }
         if pool.idle == 0 && pool.threads < WORKERS {
             let spawned = std::thread::Builder::new()
                 .name(format!("skathi-fs-{}", pool.threads))
@@ -237,8 +338,12 @@ mod live {
                 pool.threads += 1;
             } else if pool.threads == 0 {
                 let unserved = std::mem::take(&mut pool.waiting);
+                let isolated = std::mem::take(&mut pool.isolated);
                 drop(guard);
-                for job in unserved {
+                for job in unserved
+                    .into_iter()
+                    .chain(isolated.into_iter().map(|(_, j)| j))
+                {
                     job(false);
                 }
                 return;
@@ -253,6 +358,7 @@ mod live {
         busy: bool,
         waiting: VecDeque<Job>,
         own: Option<mpsc::Sender<Job>>,
+        scope: Scope,
     }
 
     /// The work of one stream, handle or walk: one job at a time in the order given, each answered
@@ -265,6 +371,17 @@ mod live {
             self.0.lock().unwrap_or_else(|e| e.into_inner())
         }
 
+        pub fn of(scope: Scope) -> Lane {
+            Lane(Arc::new(Mutex::new(LaneState {
+                scope,
+                ..LaneState::default()
+            })))
+        }
+
+        pub fn scope(&self) -> Scope {
+            self.lock().scope.clone()
+        }
+
         pub fn push(&self, job: Job) {
             let mut s = self.lock();
             if s.busy {
@@ -272,27 +389,28 @@ mod live {
                 return;
             }
             s.busy = true;
-            let own = s.own.clone();
+            let (own, scope) = (s.own.clone(), s.scope.clone());
             drop(s);
-            self.dispatch(job, own);
+            self.dispatch(job, own, scope);
         }
 
-        fn dispatch(&self, job: Job, own: Option<mpsc::Sender<Job>>) {
+        fn dispatch(&self, job: Job, own: Option<mpsc::Sender<Job>>, scope: Scope) {
             let lane = self.clone();
+            let alive = scope.clone();
             let job: Job = Box::new(move |runs| {
-                job(runs);
+                job(runs && alive.as_ref().is_none_or(|s| s.alive()));
                 let next = {
                     let mut s = lane.lock();
                     match s.waiting.pop_front() {
-                        Some(next) => Some((next, s.own.clone())),
+                        Some(next) => Some((next, s.own.clone(), s.scope.clone())),
                         None => {
                             s.busy = false;
                             None
                         }
                     }
                 };
-                if let Some((next, own)) = next {
-                    lane.dispatch(next, own);
+                if let Some((next, own, scope)) = next {
+                    lane.dispatch(next, own, scope);
                 }
             });
             match own {
@@ -303,7 +421,7 @@ mod live {
                         job(false);
                     }
                 }
-                None => submit(job),
+                None => submit_for(&scope, job),
             }
         }
 
@@ -343,15 +461,102 @@ mod live {
         work: impl FnOnce(&Check) -> Result<R, Failure> + Send + 'static,
         answer: impl FnOnce(*mut c_void, R) -> Js<u64> + Send + 'static,
     ) -> u64 {
+        unsafe { run_holding(g, what, lent, 0, work, answer) }
+    }
+
+    /// [`run`] for a call that carries `bytes` of data to the worker.
+    pub(super) unsafe fn run_holding<R: Send + 'static>(
+        g: *mut c_void,
+        what: &'static str,
+        lent: Option<u64>,
+        bytes: usize,
+        work: impl FnOnce(&Check) -> Result<R, Failure> + Send + 'static,
+        answer: impl FnOnce(*mut c_void, R) -> Js<u64> + Send + 'static,
+    ) -> u64 {
         unsafe {
-            let (promise, job) = task(g, what, lent, move || checked(what, work), answer);
-            submit(job);
+            let scope = scope_of(g);
+            let ticket = match admit(&scope, what, bytes) {
+                Ok(ticket) => ticket,
+                Err(f) => {
+                    crate::stdlib::support::tasks::returned(g, lent);
+                    return sk_runtime::host::rejected_with(g, f.to_js(g));
+                }
+            };
+            let held = scope.clone();
+            let (promise, job) = task(
+                g,
+                what,
+                lent,
+                move || {
+                    let _ticket = ticket;
+                    checked(held, what, work)
+                },
+                answer,
+            );
+            submit_for(&scope, job);
             promise
         }
     }
 
-    pub(super) fn checked<R>(what: &str, work: impl FnOnce(&Check) -> R) -> R {
-        let grants = Grants::current();
+    pub(super) fn scope_of(g: *mut c_void) -> Scope {
+        crate::permissions::of(owner(g))
+    }
+
+    /// A call of an isolate on its way to a worker: its place among the isolate's waiting calls
+    /// and the bytes it carries, both given back when the call is done or dropped.
+    pub(super) struct Ticket {
+        scope: Arc<crate::permissions::Scope>,
+        bytes: usize,
+    }
+
+    impl Drop for Ticket {
+        fn drop(&mut self) {
+            self.scope
+                .fs_jobs
+                .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            self.scope.release(self.bytes);
+        }
+    }
+
+    pub(super) fn admit(
+        scope: &Scope,
+        what: &str,
+        bytes: usize,
+    ) -> Result<Option<Ticket>, Failure> {
+        use std::sync::atomic::Ordering;
+        let Some(scope) = scope else { return Ok(None) };
+        if scope
+            .fs_jobs
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < ISOLATE_JOBS).then_some(n + 1)
+            })
+            .is_err()
+        {
+            return Err(Failure::new(
+                "QuotaExceededError",
+                "EAGAIN",
+                format!("{what}: the isolate already has {ISOLATE_JOBS} file calls waiting; await some before starting more"),
+            ));
+        }
+        if !scope.reserve(bytes) {
+            scope.fs_jobs.fetch_sub(1, Ordering::AcqRel);
+            return Err(Failure::new(
+                "QuotaExceededError",
+                "ENOMEM",
+                format!("{what}: the data is more than the isolate's byte budget has left; write it in smaller parts"),
+            ));
+        }
+        Ok(Some(Ticket {
+            scope: scope.clone(),
+            bytes,
+        }))
+    }
+
+    pub(super) fn checked<R>(scope: Scope, what: &str, work: impl FnOnce(&Check) -> R) -> R {
+        let grants = Grants {
+            isolate: scope,
+            ..Grants::current()
+        };
         work(&Check::new(what, &grants))
     }
 
@@ -377,7 +582,10 @@ mod live {
                 )
                 .into());
             };
-            let grants = Grants::listed();
+            let grants = Grants {
+                isolate: scope_of(g),
+                ..Grants::listed()
+            };
             Ok(Check::new(what, &grants).path(&text)?)
         }
     }
@@ -512,10 +720,11 @@ mod live {
                     sync: flag(g, bag, "sync")?,
                 };
                 let (payload, lent) = payload(g, data, bag, what)?;
-                Ok(run(
+                Ok(run_holding(
                     g,
                     what,
                     lent,
+                    payload.copied(),
                     move |c| {
                         if appending {
                             ops::append(c, &path, payload, options.sync)
@@ -708,6 +917,10 @@ mod live {
             let path = path_arg(g, v, what, "the path")?;
             Ok(run(g, what, None, move |c| ops::snapshot(c, &path), |g, s| unsafe {
                 let Some(bytes) = s.bytes else {
+                    if let Some(open) = s.opener {
+                        let disk = sk_runtime::redjs::webapi::blob::DiskFile { path: s.path, size: s.size, mtime: s.modified };
+                        return Ok(sk_runtime::redjs::webapi::file::create_scoped_file(g, disk, &s.name, open));
+                    }
                     return Ok(sk_runtime::redjs::webapi::file::create_file(g, &s.path, &s.name, None, s.size, s.modified, ""));
                 };
                 let parts = new_array(g);

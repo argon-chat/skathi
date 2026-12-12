@@ -79,26 +79,91 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
         if let Some(why) = unavailable(&level) {
             return Err(fail("unsupported", why));
         }
-        for key in ["net", "fs"] {
-            if get(key)? != UNDEF {
+        let list = |bag: u64, key: &str| -> Result<Option<Vec<String>>, u64> {
+            if bag == UNDEF {
+                return Ok(None);
+            }
+            if kind(g, bag) != KIND_OBJECT {
+                return Err(error_value(g, 1, "An isolate grant must be an object"));
+            }
+            let value = prop(&c, bag, key)?;
+            if value == UNDEF {
+                return Ok(None);
+            }
+            sequence(g, value, key)?
+                .into_iter()
+                .map(|root| text(g, root.v, key))
+                .collect::<Result<_, _>>()
+                .map(Some)
+        };
+        let net = get("net")?;
+        let net = NetGrant {
+            fetch: list(net, "fetch")?,
+            websocket: list(net, "websocket")?,
+            tcp: list(net, "tcp")?.unwrap_or_default(),
+        };
+        net.policy().map_err(|why| fail("denied", &why))?;
+        if !cfg!(feature = "sockets") && !net.tcp.is_empty() {
+            return Err(fail(
+                "unsupported",
+                "Build the host with the sockets feature to grant TCP access",
+            ));
+        }
+        for entry in &net.tcp {
+            let rule = crate::permissions::AddressRule::parse(entry).ok_or_else(|| {
+                fail(
+                    "denied",
+                    &format!("Invalid TCP grant {entry:?}. Use a host:port rule."),
+                )
+            })?;
+            if !rule.covered_by(&crate::permissions::current().tcp) {
                 return Err(fail(
-                    "unsupported",
-                    &format!("This host does not support the {key} option"),
+                    "denied",
+                    &format!("TCP grant {entry:?} exceeds the app's network permissions"),
                 ));
             }
+        }
+        let fs = get("fs")?;
+        let read = list(fs, "read")?.unwrap_or_default();
+        let write = list(fs, "write")?.unwrap_or_default();
+        if !cfg!(feature = "fs") && (!read.is_empty() || !write.is_empty()) {
+            return Err(fail(
+                "unsupported",
+                "Build the host with the fs feature to grant filesystem access",
+            ));
         }
         let mut modules = Vec::new();
         let mut functions = BTreeMap::new();
         for v in sequence(g, get("modules")?, "modules")? {
             let key = text(g, v.v, "Module specifier")?;
             if let Some(std) = key.strip_prefix("skathi:") {
-                if matches!(std, "fs" | "network") {
-                    return Err(fail(
-                        "unsupported",
-                        &format!("The {key} grant is unavailable"),
-                    ));
-                }
-                if !super::super::ISOLATE_MODULES.contains(&std) {
+                if std == "network" {
+                    if !cfg!(feature = "sockets") {
+                        return Err(fail(
+                            "unsupported",
+                            "Build the host with the sockets feature to grant skathi:network",
+                        ));
+                    }
+                    if net.tcp.is_empty() {
+                        return Err(fail(
+                            "denied",
+                            "Grant at least one net.tcp destination to import skathi:network",
+                        ));
+                    }
+                } else if std == "fs" {
+                    if !cfg!(feature = "fs") {
+                        return Err(fail(
+                            "unsupported",
+                            "Build the host with the fs feature to grant skathi:fs",
+                        ));
+                    }
+                    if read.is_empty() && write.is_empty() {
+                        return Err(fail(
+                            "denied",
+                            "Grant at least one fs.read or fs.write path to import skathi:fs",
+                        ));
+                    }
+                } else if !super::super::ISOLATE_MODULES.contains(&std) {
                     return Err(fail("denied", &format!("An isolate cannot import {key}")));
                 }
             } else if let Some(native) = key.strip_prefix("native:") {
@@ -171,6 +236,12 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
             _ => return Err(error_value(g, 1, "wasm must be a boolean")),
         };
         let grants = Grants {
+            fs: FsGrant {
+                read,
+                write,
+                ..FsGrant::default()
+            },
+            net,
             jit: match get("jit")? {
                 UNDEF => false,
                 _ if level != "process" => {

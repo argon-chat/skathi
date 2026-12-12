@@ -63,6 +63,20 @@ impl Account for Frame {
 #[derive(Default)]
 pub(super) struct Budget(AtomicUsize);
 
+impl Budget {
+    pub fn reserve(&self, bytes: usize) -> bool {
+        self.0
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                used.checked_add(bytes).filter(|total| *total <= BYTE_LIMIT)
+            })
+            .is_ok()
+    }
+
+    pub fn release(&self, bytes: usize) {
+        self.0.fetch_sub(bytes, Ordering::AcqRel);
+    }
+}
+
 pub(super) struct Charge(Arc<Allocation>);
 
 pub(super) struct Allocation {
@@ -90,15 +104,7 @@ impl Charge {
         if n == 0 {
             return true;
         }
-        if self
-            .0
-            .budget
-            .0
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(n).filter(|total| *total <= BYTE_LIMIT)
-            })
-            .is_err()
-        {
+        if !self.0.budget.reserve(n) {
             return false;
         }
         self.0.bytes.fetch_add(n, Ordering::Relaxed);
@@ -112,9 +118,7 @@ impl Charge {
 
 impl Drop for Allocation {
     fn drop(&mut self) {
-        self.budget
-            .0
-            .fetch_sub(*self.bytes.get_mut(), Ordering::AcqRel);
+        self.budget.release(*self.bytes.get_mut());
     }
 }
 
