@@ -10,7 +10,7 @@ import { time, units } from "./clock";
 import { fileStreams, fileWatch, files } from "./files";
 import { EXPECTED, gpu } from "./gpu";
 import { heap } from "./heap";
-import { image } from "./image";
+import { finishImage, image, imageProbes } from "./image";
 import { memory, memoryWorkers } from "./memory";
 import { connection, connectionChange } from "./network";
 import { callbacks, ffi, structs, threads, workers } from "./native";
@@ -101,6 +101,7 @@ Object.assign(globalThis, {
       );
     },
     imageResult: null as string | null,
+    finishImage,
     startImage() {
       void image().then(
         (result) => (this.imageResult = JSON.stringify({ result })),
@@ -227,4 +228,4 @@ Object.assign(globalThis, {
   },
 });
 
-createApp({ render: () => h("div", { id: "ready" }, `std ${app.getVersion()}`) }).mount();
+createApp({ render: () => h("div", { id: "ready" }, [`std ${app.getVersion()}`, ...imageProbes()]) }).mount();

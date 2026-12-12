@@ -186,13 +186,14 @@ impl Image {
                         (tile.size.height - fitted.height) / 2.,
                     );
                 let color = tint.unwrap_or_else(gpui::white);
-                let _ = window.paint_svg(
+                let _ = window.paint_svg_from(
                     Bounds {
                         origin: at,
                         size: fitted,
                     },
                     svg.key.clone(),
-                    Some(&svg.bytes),
+                    &svg.bytes,
+                    svg.source.as_ref(),
                     gpui::TransformationMatrix::unit(),
                     color,
                     cx,
@@ -213,19 +214,28 @@ impl Image {
 
 /// An SVG mask image: its bytes, the atlas key its rasters go under, and its natural size.
 pub(crate) struct SvgMask {
+    source: Option<Resource>,
     bytes: Vec<u8>,
     key: SharedString,
     natural: (f32, f32),
 }
 
 impl SvgMask {
-    fn parse(bytes: Vec<u8>) -> Option<Arc<SvgMask>> {
-        let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default()).ok()?;
+    fn parse(
+        bytes: Vec<u8>,
+        source: Option<Resource>,
+        assets: &dyn gpui::AssetSource,
+    ) -> Option<Arc<SvgMask>> {
+        let options = gpui::svg_options(|href| assets.read_svg_image(source.as_ref(), href));
+        let tree = usvg::Tree::from_data(&bytes, &options).ok()?;
+        drop(options);
         let natural = (tree.size().width(), tree.size().height());
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         bytes.hash(&mut hasher);
+        source.hash(&mut hasher);
         let key = format!("sk-mask:{:x}", hasher.finish()).into();
         Some(Arc::new(SvgMask {
+            source,
             bytes,
             key,
             natural,
@@ -251,7 +261,9 @@ fn svg_mask(source: &ImageSource, window: &mut Window, cx: &mut App) -> Load<Arc
                 m.clear();
             }
             m.entry(image.id)
-                .or_insert_with(|| SvgMask::parse(image.bytes.clone()))
+                .or_insert_with(|| {
+                    SvgMask::parse(image.bytes.clone(), None, cx.asset_source().as_ref())
+                })
                 .clone()
         }),
         _ => None,
@@ -275,12 +287,12 @@ impl gpui::Asset for SvgMaskLoader {
         let client = cx.resource_loader();
         let assets = cx.asset_source().clone();
         async move {
-            let bytes = match source {
+            let bytes = match &source {
                 Resource::Path(path) => std::fs::read(path.as_ref()).ok()?,
                 Resource::Uri(uri) => crate::fonts::http_bytes(client, uri.as_ref()).await.ok()?,
                 Resource::Embedded(key) => assets.load(&key).ok().flatten()?.to_vec(),
             };
-            SvgMask::parse(bytes)
+            SvgMask::parse(bytes, Some(source), assets.as_ref())
         }
     }
 }

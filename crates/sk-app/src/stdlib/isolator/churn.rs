@@ -15,29 +15,9 @@ fn output(program: &str, args: &[&str]) -> String {
 }
 
 fn counters() -> (usize, i64) {
-    let pid = std::process::id();
     #[cfg(windows)]
     {
-        use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::System::Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-            TH32CS_SNAPPROCESS,
-        };
-        let mut entry = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        // SAFETY: the snapshot stays open through enumeration and entry has the size the API expects.
-        let threads = unsafe {
-            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).unwrap();
-            let mut item = Process32FirstW(snapshot, &mut entry);
-            while item.is_ok() && entry.th32ProcessID != pid {
-                item = Process32NextW(snapshot, &mut entry);
-            }
-            CloseHandle(snapshot).unwrap();
-            item.unwrap();
-            entry.cntThreads as usize
-        };
+        let threads = win::list().iter().filter(|t| !t.system).count();
         (
             threads,
             crate::gc::process_counters().unwrap().private_usage as i64,
@@ -45,9 +25,7 @@ fn counters() -> (usize, i64) {
     }
     #[cfg(target_os = "linux")]
     {
-        let threads = std::fs::read_dir(format!("/proc/{pid}/task"))
-            .unwrap()
-            .count();
+        let threads = std::fs::read_dir("/proc/self/task").unwrap().count();
         let memory = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
         // Each guest process has no forked children. Anonymous includes private copy-on-write pages,
         // even in file mappings. Clean executable pages change ownership when a sibling exits.
@@ -71,7 +49,7 @@ fn counters() -> (usize, i64) {
     }
     #[cfg(target_os = "macos")]
     {
-        let pid = pid.to_string();
+        let pid = std::process::id().to_string();
         let threads = output("ps", &["-M", "-p", &pid, "-o", "pid="])
             .lines()
             .count();
@@ -83,6 +61,151 @@ fn counters() -> (usize, i64) {
         );
         let bytes = info.phys_footprint as i64;
         (threads, bytes)
+    }
+}
+
+/// Each thread of this process by name, or by the module its start address is in.
+fn threads() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        win::list()
+            .into_iter()
+            .map(|t| {
+                let system = if t.system { " (system)" } else { "" };
+                format!("{} {:?} {}{system}", t.id, t.name, t.module)
+            })
+            .collect()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .filter_map(|t| {
+                let t = t.ok()?;
+                let comm = std::fs::read_to_string(t.path().join("comm")).ok()?;
+                Some(format!(
+                    "{} {}",
+                    t.file_name().to_string_lossy(),
+                    comm.trim()
+                ))
+            })
+            .collect()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Vec::new()
+    }
+}
+
+/// Threads that start in ntdll are the system's own (thread-pool and loader workers): it starts
+/// and retires them on its own schedule, whoever queued the work, so the counts leave them out.
+#[cfg(windows)]
+mod win {
+    use std::ffi::c_void;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL, HMODULE};
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+    use windows::Win32::System::LibraryLoader::{
+        GetModuleFileNameW, GetModuleHandleExW, GetModuleHandleW,
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    };
+    use windows::Win32::System::Threading::{
+        GetThreadDescription, OpenThread, THREAD_QUERY_INFORMATION,
+    };
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationThread(
+            thread: HANDLE,
+            class: u32,
+            info: *mut c_void,
+            len: u32,
+            returned: *mut u32,
+        ) -> i32;
+    }
+
+    pub struct Thread {
+        pub id: u32,
+        pub name: String,
+        pub module: String,
+        pub system: bool,
+    }
+
+    /// SAFETY: `thread` is a handle with query access.
+    unsafe fn start_of(thread: HANDLE) -> usize {
+        const START_ADDRESS: u32 = 9;
+        let mut start = 0usize;
+        // SAFETY: the buffer is a usize, the size this class writes.
+        let status = unsafe {
+            NtQueryInformationThread(
+                thread,
+                START_ADDRESS,
+                (&raw mut start).cast(),
+                size_of::<usize>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if status == 0 {
+            start
+        } else {
+            0
+        }
+    }
+
+    pub fn list() -> Vec<Thread> {
+        let pid = std::process::id();
+        let mut out = Vec::new();
+        // SAFETY: the snapshot and each thread handle are closed before returning, and the
+        // description is freed with LocalFree as GetThreadDescription requires.
+        unsafe {
+            let ntdll = GetModuleHandleW(w!("ntdll.dll")).unwrap();
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).unwrap();
+            let mut entry = THREADENTRY32 {
+                dwSize: size_of::<THREADENTRY32>() as u32,
+                ..Default::default()
+            };
+            let mut item = Thread32First(snapshot, &mut entry);
+            while item.is_ok() {
+                if entry.th32OwnerProcessID == pid {
+                    let mut thread = Thread {
+                        id: entry.th32ThreadID,
+                        name: String::new(),
+                        module: String::new(),
+                        system: false,
+                    };
+                    if let Ok(handle) = OpenThread(THREAD_QUERY_INFORMATION, false, thread.id) {
+                        if let Ok(name) = GetThreadDescription(handle) {
+                            thread.name = name.to_string().unwrap_or_default();
+                            let _ = LocalFree(Some(HLOCAL(name.0.cast())));
+                        }
+                        let start = start_of(handle);
+                        let mut module = HMODULE::default();
+                        if GetModuleHandleExW(
+                            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                                | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            PCWSTR(start as *const u16),
+                            &mut module,
+                        )
+                        .is_ok()
+                        {
+                            thread.system = module == ntdll;
+                            let mut path = [0u16; 260];
+                            let n = GetModuleFileNameW(Some(module), &mut path) as usize;
+                            let path = String::from_utf16_lossy(&path[..n]);
+                            let file = path.rsplit('\\').next().unwrap_or(&path);
+                            thread.module = format!("{file}+{:#x}", start - module.0 as usize);
+                        }
+                        let _ = CloseHandle(handle);
+                    }
+                    out.push(thread);
+                }
+                item = Thread32Next(snapshot, &mut entry);
+            }
+            let _ = CloseHandle(snapshot);
+        }
+        out
     }
 }
 
@@ -162,7 +285,8 @@ fn snapshot(rt: &JsRuntime, threads: Option<usize>) -> (usize, i64) {
         }
         assert!(
             start.elapsed() < Duration::from_secs(240),
-            "idle thread count did not match {threads:?}: last {sample:?}"
+            "idle thread count did not match {threads:?}: last {sample:?}, threads {:?}",
+            self::threads()
         );
         std::thread::sleep(Duration::from_secs(1));
     }

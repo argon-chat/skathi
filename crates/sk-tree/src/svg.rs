@@ -811,7 +811,9 @@ pub(crate) fn rasterize(
     src: &[u8],
     key: &RasterKey,
 ) -> Option<Arc<RenderImage>> {
-    let parsed = renderer.parse_svg(src).ok()?;
+    let parsed = renderer
+        .parse_svg_from(src, &gpui::Resource::Embedded("".into()))
+        .ok()?;
     renderer
         .render_parsed(
             &parsed,
