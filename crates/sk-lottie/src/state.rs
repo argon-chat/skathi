@@ -1,6 +1,7 @@
 //! The persistent playback state behind one `<lottie>` node: the prepared animation, the transport
 //! and the rendered-frame cache. Free of `Window` so transport and events are testable without one.
 
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -383,33 +384,43 @@ pub(crate) fn prepare(backend: Backend, bytes: &[u8]) -> Result<Prepared, Lottie
     drop(json);
     let telegram_sticker = document.get("tgs").is_some();
     let normalization = normalize::normalize(&mut document);
-    prepare_assets(&mut document, backend)?;
+    let mut advisories = advisories_for(normalization);
+    prepare_assets(&mut document, backend, &mut advisories)?;
 
     let meta = read_meta(&document, telegram_sticker)?;
     let renderer = Rasteriser::load(backend, document, &meta)?;
     Ok(Prepared {
         renderer,
         meta,
-        advisories: advisories_for(normalization),
+        advisories,
         json_bytes,
     })
 }
 
-fn prepare_assets(document: &mut Value, backend: Backend) -> Result<(), LottieError> {
-    const ADVISORY: &str = "The animation references an external or unsupported asset. Embed its images and fonts as data: URLs.";
-    let refused = || LottieError::Unsupported(vec![ADVISORY.into()]);
+fn prepare_assets(
+    document: &mut Value,
+    backend: Backend,
+    advisories: &mut Vec<String>,
+) -> Result<(), LottieError> {
+    let mut skipped = HashSet::new();
+    let mut formats = BTreeSet::new();
     if let Some(assets) = document.get_mut("assets").and_then(Value::as_array_mut) {
-        for asset in assets {
-            if !embed_asset(asset, backend, true) {
-                return Err(refused());
+        for asset in assets.iter_mut() {
+            if let Some(id) = prepare_asset(asset, backend, true, &mut formats)? {
+                skipped.insert(id.to_owned());
             }
+        }
+        // Rasterlottie rejects image layers with a missing source. Null layers retain parenting and timing.
+        if backend == Backend::Rasterlottie && !skipped.is_empty() {
+            for precomp in assets {
+                skip_image_layers(precomp, &skipped);
+            }
+            skip_image_layers(document, &skipped);
         }
     }
     if let Some(slots) = document.get_mut("slots").and_then(Value::as_object_mut) {
         for asset in slots.values_mut().filter_map(|slot| slot.get_mut("p")) {
-            if !embed_asset(asset, backend, false) {
-                return Err(refused());
-            }
+            prepare_asset(asset, backend, false, &mut formats)?;
         }
     }
     if let Some(fonts) = document
@@ -423,42 +434,133 @@ fn prepare_assets(document: &mut Value, backend: Backend) -> Result<(), LottieEr
                     font.remove("fPath");
                 }
                 Some(path) if path.as_str().is_some_and(|p| p.starts_with("data:font/")) => {}
-                Some(_) => return Err(refused()),
+                Some(_) => return Err(external_asset()),
             }
         }
     }
+    advisories.extend(formats.into_iter().map(|format| format!("Skipped an unsupported embedded image ({format}). Use a base64-encoded PNG or JPEG with a matching media type.")));
     Ok(())
 }
 
-fn embed_asset(asset: &mut Value, backend: Backend, allow_audio: bool) -> bool {
+fn skip_image_layers(composition: &mut Value, skipped: &HashSet<String>) {
+    if let Some(layers) = composition.get_mut("layers").and_then(Value::as_array_mut) {
+        for layer in layers {
+            if layer["ty"].as_i64() == Some(2)
+                && layer["refId"]
+                    .as_str()
+                    .is_some_and(|id| skipped.contains(id))
+            {
+                layer["ty"] = Value::from(3);
+                layer.as_object_mut().unwrap().remove("refId");
+            }
+        }
+    }
+}
+
+fn external_asset() -> LottieError {
+    LottieError::Unsupported(vec![
+        "The animation references an external asset. Embed its images, fonts and audio as data: URLs."
+            .into(),
+    ])
+}
+
+/// Returns the id of an image whose source was omitted.
+fn prepare_asset<'a>(
+    asset: &'a mut Value,
+    backend: Backend,
+    allow_audio: bool,
+    formats: &mut BTreeSet<String>,
+) -> Result<Option<&'a str>, LottieError> {
     let Some(source) = asset.get("p") else {
-        return true;
+        return Ok(None);
     };
-    let Some(source) = source.as_str() else {
-        return false;
-    };
-    let embedded = if source.starts_with("data:audio/") {
-        allow_audio
-            && ["w", "h"]
-                .into_iter()
-                .all(|key| asset.get(key).is_none_or(|size| size.as_f64() == Some(0.0)))
-    } else if backend == Backend::ThorVg {
-        // ThorVG probes other document loaders if the specified image decoder fails.
-        source
-            .split_once(',')
-            .is_some_and(|(header, data)| match header.split_once(';') {
-                Some(("data:image/png", _)) => data.starts_with("iVBORw0KGgo"),
-                Some(("data:image/jpeg" | "data:image/jpg", _)) => data.starts_with("/9j/"),
-                _ => false,
-            })
-    } else {
-        source.starts_with("data:image/")
-    };
-    if embedded {
+    let source = source.as_str().ok_or_else(external_asset)?;
+    let (scheme, data) = source.split_once(':').ok_or_else(external_asset)?;
+    if !scheme.eq_ignore_ascii_case("data") {
+        return Err(external_asset());
+    }
+    if source.starts_with("data:audio/")
+        && allow_audio
+        && ["w", "h"]
+            .into_iter()
+            .all(|key| asset.get(key).is_none_or(|size| size.as_f64() == Some(0.0)))
+    {
+        asset["e"] = Value::from(1);
+        return Ok(None);
+    }
+
+    let mime = data.split([';', ',']).next().unwrap_or_default();
+    if supported_image(source, mime, backend) {
         // ThorVG interprets even a data URL as a filename if the embedded flag is absent.
         asset["e"] = Value::from(1);
+    } else {
+        let format = if mime.len() <= 64
+            && !mime.is_empty()
+            && mime
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/.+-".contains(&b))
+        {
+            mime
+        } else {
+            "unknown format"
+        };
+        formats.insert(format.to_owned());
+        asset.as_object_mut().unwrap().remove("p");
+        return Ok(asset["id"].as_str());
     }
-    embedded
+    Ok(None)
+}
+
+fn supported_image(source: &str, mime: &str, backend: Backend) -> bool {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use image::ImageFormat;
+
+    let Some((header, data)) = source.split_once(',') else {
+        return false;
+    };
+    if !header.starts_with("data:")
+        || !header
+            .split(';')
+            .skip(1)
+            .any(|parameter| parameter == "base64")
+    {
+        return false;
+    }
+    let data = match backend {
+        Backend::ThorVg => {
+            if !matches!(mime, "image/png" | "image/jpeg" | "image/jpg")
+                || !source.starts_with("data:image/")
+            {
+                return false;
+            }
+            data
+        }
+        Backend::Rasterlottie => data.trim(),
+    };
+
+    // ThorVG probes other document loaders if the specified image decoder fails.
+    let mut signature = [0; 12];
+    let Some(prefix) = data.as_bytes().get(..16) else {
+        return false;
+    };
+    if STANDARD.decode_slice(prefix, &mut signature).is_err() {
+        return false;
+    }
+    let declared = if mime.eq_ignore_ascii_case("image/jpg") {
+        Some(ImageFormat::Jpeg)
+    } else {
+        ImageFormat::from_mime_type(mime.to_ascii_lowercase())
+    };
+    matches!(
+        declared,
+        Some(
+            ImageFormat::Png
+                | ImageFormat::Jpeg
+                | ImageFormat::Gif
+                | ImageFormat::Bmp
+                | ImageFormat::WebP
+        )
+    ) && image::guess_format(&signature).ok() == declared
 }
 
 /// Reads [`LottieMeta`] straight out of the Bodymovin document, not from a backend: the engines
