@@ -16,6 +16,8 @@ use super::support::*;
 mod kernel;
 
 const METHOD: &str = "intrinsics.method";
+const SET_CTOR: &str = "intrinsics.Set";
+const SET_ADD: &str = "intrinsics.Set.add";
 
 #[derive(Clone, Copy)]
 enum Element {
@@ -289,12 +291,26 @@ std_fn!(fn supports(g, args) {
 });
 
 // Freezing a Set leaves its contents mutable. Hand each reader its own snapshot.
-std_fn!(fn features(g, _args) {
-    let names = new_array(g);
-    for (i, isa) in Isa::ALL.into_iter().filter(|isa| isa.is_supported()).enumerate() {
-        set_i(g, names, i as u32, js_string(g, isa.name()));
+std_fn!(fn features(g, args) {
+    let getter = args.callee().0;
+    let ctor = slot_get(g, getter, SET_CTOR);
+    let add = slot_get(g, getter, SET_ADD);
+    let mut set = UNDEF;
+    match glue::rjs_construct(g, ctor, ptr::null(), 0, &mut set) {
+        glue::OK => {}
+        glue::EXCEPTION => {
+            glue::rjs_throw(g, set);
+            return Err(Thrown);
+        }
+        _ => return type_error(g, "Cpu.features: cannot create a Set; use Cpu.supports instead"),
     }
-    construct(g, get(g, host::global(g), "Set"), &[names])
+    for isa in Isa::ALL.into_iter().filter(|isa| isa.is_supported()) {
+        call(g, add, set, &[js_string(g, isa.name())]).map_err(|error| {
+            glue::rjs_throw(g, error);
+            Thrown
+        })?;
+    }
+    Ok(set)
 });
 
 pub(super) unsafe fn install(g: *mut c_void, std: u64) {
@@ -302,7 +318,11 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64) {
         let module = new_object(g, UNDEF);
         let cpu = namespace(g, "Cpu", &[("supports", 1, supports)]);
         define(g, cpu, "arch", js_string(g, super::ARCH), 0);
-        host::getter(g, cpu, "features", features);
+        let getter = make_fn(g, "get features", 0, features);
+        let set = get(g, host::global(g), "Set");
+        slot_set(g, getter, SET_CTOR, set);
+        slot_set(g, getter, SET_ADD, get(g, get(g, set, "prototype"), "add"));
+        glue::rjs_define_accessor(g, cpu, key(g, "features"), getter, UNDEF, 0);
         define(g, module, "Cpu", super::frozen(g, cpu), 0);
         for isa in [Isa::Auto].into_iter().chain(Isa::ALL) {
             let object = namespace(g, isa.export(), &[]);

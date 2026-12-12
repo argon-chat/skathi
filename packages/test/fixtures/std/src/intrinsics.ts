@@ -49,12 +49,32 @@ function cpu() {
   });
   const count = snapshot.size;
   Set.prototype.clear.call(snapshot);
+  const ctor = Set;
+  const add = ctor.prototype.add;
+  const construct = Reflect.construct;
+  const trap = () => {
+    throw new Error("Cpu.features called a patched built-in");
+  };
+  let isolated: boolean;
+  try {
+    globalThis.Set = new Proxy(ctor, { construct: trap });
+    Reflect.construct = trap;
+    ctor.prototype.add = trap;
+    const fresh = Cpu.features;
+    isolated =
+      fresh !== snapshot && fresh.size === count && sets.every(([name]) => fresh.has(name) === Cpu.supports(name));
+  } finally {
+    ctor.prototype.add = add;
+    Reflect.construct = construct;
+    globalThis.Set = ctor;
+  }
   const denied = Cpu.arch === "x64" ? Neon : Avx;
   const dst = Float32Array.of(7);
   const unsupported = outcome(() => denied.addF32(dst, dst, dst));
   return {
     supported,
     snapshot: Cpu.features.size === count,
+    isolated,
     arch: Cpu.arch === os.arch,
     widths: [Sse.vectorBytes, Sse.lanesF32, Avx.lanesF64, Avx2.lanesI32, Avx2.lanesU8],
     unsupported,
@@ -329,6 +349,9 @@ function scalars() {
   const third = snapshot();
   adjust.run(dst, x, x, x);
   const fourth = snapshot();
+  const identity = Simd.kernelF32((v) => v);
+  identity.run(dst, x, 2, 3);
+  const extra = snapshot();
   const named = (v: F32Expr) => v.greaterThan(0).select(v.mul(2).add(0.5), -0);
   Simd.kernelF32(named).run(dst, x);
   const literals = [view[0], Object.is(view[1], -0), view[2]];
@@ -345,6 +368,8 @@ function scalars() {
     bad(x, 1, NaN),
     bad(x, 1, 3.5e38),
     bad(x, 2, new Float32Array(2)),
+    outcome(() => Reflect.apply(identity.run, identity, [dst, x, NaN])),
+    outcome(() => Reflect.apply(identity.run, identity, [dst, x, 1, 3.5e38])),
     outcome(() => Reflect.apply(wrap.run, wrap, [Int32Array.of(1), 0.5])),
     outcome(() => Reflect.apply(wrap.run, wrap, [Int32Array.of(1), 2147483648])),
     outcome(() => dynamic((v) => v.mul(Infinity))),
@@ -363,6 +388,7 @@ function scalars() {
     second,
     third,
     fourth,
+    extra,
     literals,
     total,
     unchanged,

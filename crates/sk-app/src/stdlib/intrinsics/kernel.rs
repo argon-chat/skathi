@@ -355,21 +355,24 @@ unsafe fn arguments(
 ) -> Js<(Buffers, [Option<u64>; 2])> {
     let writes = plan.fold().is_none();
     let first = usize::from(writes);
+    let required = first + plan.inputs();
     let mut scalars = [None; 2];
     let mut skip = 0;
     unsafe {
-        for i in 1..plan.inputs() {
-            let at = first + i;
+        for at in first + 1..args.argc() as usize {
             if let Some(n) = dec_f64(args.arg(at as u32).0) {
-                scalars[i - 1] = Some(scalar(g, plan.lane(), n)?);
-                skip |= 1 << at;
+                let bits = scalar(g, plan.lane(), n)?;
+                if at < required {
+                    scalars[at - first - 1] = Some(bits);
+                    skip |= 1 << at;
+                }
             }
         }
         let values = buffers(
             g,
             args,
             what,
-            &[element; 4][..first + plan.inputs()],
+            &[element; 4][..required],
             plan.lane().unit(),
             writes,
             skip,
