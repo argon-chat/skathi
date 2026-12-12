@@ -194,6 +194,15 @@ jobs:
           done
       - name: Tests
         run: cargo test --locked --workspace --target ${{ matrix.target }}
+      - if: matrix.key == 'windows-x64'
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - if: matrix.key == 'windows-x64'
+        name: C and .NET hosts with the shared Skathi engine
+        run: |
+          cargo test --locked -p sk-capi --lib --features c_api --target ${{ matrix.target }}
+          bun scripts/test-capi.ts
       - if: runner.os == 'Linux'
         name: CSS reference covers native property support
         shell: bash
@@ -269,6 +278,7 @@ jobs:
       - uses: ./.github/actions/native
         with:
           target: ${{ matrix.target }}
+          capi: "true"
       # Software Vulkan renders under a headless Wayland compositor.
       - if: runner.os == 'Linux'
         name: Display and runtime packages
@@ -313,15 +323,21 @@ jobs:
           echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
           echo "WAYLAND_DISPLAY=$socket" >> "$GITHUB_ENV"
       - if: runner.os == 'Linux'
+        name: C host and shared library
+        run: dbus-run-session -- bun scripts/test-capi.ts
+      - if: runner.os == 'macOS'
+        name: C host on the AppKit main thread
+        run: bun scripts/test-capi.ts
+      - if: runner.os == 'Linux'
         name: Specs
         working-directory: packages/test
-        run: dbus-run-session -- bun ci.ts ${{ matrix.specs }}
+        run: dbus-run-session -- bun ci.ts
       - if: runner.os != 'Linux'
         name: Specs
         working-directory: packages/test
         env:
           RUST_BACKTRACE: "1"
-        run: bun ci.ts ${{ matrix.specs }}
+        run: bun ci.ts
       - if: failure() && runner.os == 'macOS'
         name: Collect native test host crash reports
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -1701,6 +1701,7 @@ fn run_app() {
                 if devtools_mode {
                     inspector::watch_parent();
                 }
+                embed::ready();
             });
         }).detach();
     });

@@ -17,7 +17,11 @@ use crate::js::{Context, TaKind, Value};
 use crate::stdlib::memory::Region;
 
 mod direct;
+#[cfg(feature = "c_api")]
+mod dynamic;
 pub use direct::*;
+#[cfg(feature = "c_api")]
+pub use dynamic::Dynamic;
 
 #[derive(Debug)]
 #[doc(hidden)]
@@ -1140,20 +1144,25 @@ impl<'p, 'w, 'a> Map<'p, 'w, 'a> {
         })
     }
 
+    fn next_property(&mut self) -> Result<Option<(Value, Value)>, Error> {
+        if self.next == self.len {
+            return Ok(None);
+        }
+        let context = self.parent.context();
+        let key = context.get_index(self.keys, self.next).map_err(engine)?;
+        self.next += 1;
+        let mut out = 0u64;
+        // SAFETY: plain FFI on live values.
+        match unsafe { glue::rjs_get_v(context.raw(), self.object.0, key.0, &mut out) } {
+            glue::OK => Ok(Some((key, Value(out)))),
+            glue::EXCEPTION => Err(Error::Thrown(Value(out))),
+            _ => Err(Error::Message("not an object".into())),
+        }
+    }
+
     /// The next key whose value JSON.stringify writes.
     fn advance(&mut self) -> Result<bool, Error> {
-        let context = self.parent.context();
-        while self.next < self.len {
-            let key = context.get_index(self.keys, self.next).map_err(engine)?;
-            self.next += 1;
-            let mut out = 0u64;
-            // SAFETY: plain FFI on live values.
-            match unsafe { glue::rjs_get_v(context.raw(), self.object.0, key.0, &mut out) } {
-                glue::OK => {}
-                glue::EXCEPTION => return Err(Error::Thrown(Value(out))),
-                _ => return Err(Error::Message("not an object".into())),
-            }
-            let value = Value(out);
+        while let Some((key, value)) = self.next_property()? {
             let Some(node) = self.parent.child(Key::Name(key), value).node()? else {
                 continue;
             };

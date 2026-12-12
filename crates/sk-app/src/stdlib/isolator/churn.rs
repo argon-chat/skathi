@@ -230,8 +230,14 @@ fn agent_lifetimes(kind: &str, setup: impl FnOnce()) {
             "../../../../../packages/test/apps/isolator/churn.js"
         ))
         .unwrap();
-        let blocks =
-            std::env::var("SKATHI_CHURN_BLOCKS").map_or(1, |s| s.parse::<usize>().unwrap());
+        // A fixed byte budget over a longer interval separates page residency from a per-VM leak.
+        let (default_blocks, byte_limit) = if cfg!(target_os = "linux") && kind != "worklet" {
+            (10, 1536 * 1024)
+        } else {
+            (1, 4 * 1024 * 1024)
+        };
+        let blocks = std::env::var("SKATHI_CHURN_BLOCKS")
+            .map_or(default_blocks, |s| s.parse::<usize>().unwrap());
         assert!(blocks > 0);
         // The app's audio graph reaches its steady private footprint over the first 10,000 processors.
         let warmup_blocks = if kind == "worklet" { 10 } else { 1 };
@@ -263,8 +269,8 @@ fn agent_lifetimes(kind: &str, setup: impl FnOnce()) {
         }
         for growth in growth_samples {
             assert!(
-                growth <= 4 * 1024 * 1024,
-                "{kind} private bytes grew by {growth}"
+                growth <= byte_limit,
+                "{kind} private bytes grew by {growth} (limit {byte_limit})"
             );
         }
     });

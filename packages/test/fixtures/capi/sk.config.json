@@ -1,0 +1,11 @@
+{
+  "name": "sk-test-capi",
+  "singleInstance": true,
+  "raiseOnSecondInstance": false,
+  "window": {
+    "title": "Skathi — native host",
+    "width": 360,
+    "height": 200,
+    "backdrop": "none"
+  }
+}

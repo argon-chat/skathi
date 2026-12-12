@@ -15,6 +15,8 @@ name = "appkit_quit"
 harness = false
 
 [features]
+# Runtime-typed module callbacks used by the separate sk-capi library.
+c_api = []
 battery = ["sk-runtime/battery"]
 native-aot = ["sk-runtime/native-aot"]
 native-inspector = ["native-aot"]

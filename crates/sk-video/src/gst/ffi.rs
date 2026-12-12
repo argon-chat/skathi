@@ -198,6 +198,9 @@ table!(Core {
     gst_mini_object_unref: unsafe extern "C" fn(Ptr),
     gst_object_unref: unsafe extern "C" fn(Ptr),
     gst_object_ref_sink: unsafe extern "C" fn(Ptr) -> Ptr,
+    gst_registry_get: unsafe extern "C" fn() -> Ptr,
+    gst_registry_check_feature_version:
+        unsafe extern "C" fn(Ptr, *const c_char, c_uint, c_uint, c_uint) -> GBool,
     gst_element_factory_make: unsafe extern "C" fn(*const c_char, *const c_char) -> Ptr,
     gst_element_factory_find: unsafe extern "C" fn(*const c_char) -> Ptr,
     gst_element_get_factory: unsafe extern "C" fn(Ptr) -> Ptr,
@@ -411,6 +414,25 @@ impl Api {
             (self.core.gst_object_unref)(factory);
         }
         true
+    }
+
+    pub fn default_playbin(&self) -> &'static str {
+        // Earlier decodebin3 versions leave an event probe attached to a freed input stream.
+        // SAFETY: gst_init_check initialized the registry, which borrows the feature name.
+        let fixed = unsafe {
+            (self.core.gst_registry_check_feature_version)(
+                (self.core.gst_registry_get)(),
+                c"playbin3".as_ptr(),
+                1,
+                24,
+                9,
+            )
+        };
+        if fixed != FALSE {
+            "playbin3"
+        } else {
+            "playbin"
+        }
     }
 
     /// `gst_parse_bin_from_description` with ghost pads, owned (not floating).

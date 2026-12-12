@@ -222,7 +222,7 @@ test("reports the available level and rejects unavailable grants before creation
   ]);
 });
 
-test("1000 isolate, worker and worklet cycles bound private bytes, callback slots and threads", () => {
+test("isolate, worker and worklet churn bounds private bytes, callback slots and threads", () => {
   const result = spawnSync(
     "cargo",
     [
