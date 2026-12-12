@@ -214,19 +214,19 @@ fn doubles_use_qword_sign_masks_ordered_comparisons_and_pd_arithmetic() {
 #[test]
 fn wrapping_arithmetic_signed_comparisons_and_ordered_float_predicates() {
     use Op::*;
-    let cases: &[(Op, &[u8])] = &[
-        (AddI32, &[0xc5, 0xd5, 0xfe, 0xec]),
-        (SubI32, &[0xc5, 0xd5, 0xfa, 0xec]),
-        (MulI32, &[0xc4, 0xe2, 0x55, 0x40, 0xec]),
-        (EqualI32, &[0xc5, 0xd5, 0x76, 0xec]),
-        (GreaterThanI32, &[0xc5, 0xd5, 0x66, 0xec]),
-        (LessThanI32, &[0xc5, 0xdd, 0x66, 0xed]),
-        (EqualF32, &[0xc5, 0xd4, 0xc2, 0xec, 0x00]),
-        (GreaterThanF32, &[0xc5, 0xd4, 0xc2, 0xec, 0x1e]),
-        (LessThanF32, &[0xc5, 0xd4, 0xc2, 0xec, 0x11]),
+    let cases: &[(Lane, Op, &[u8])] = &[
+        (Lane::I32, AddI32, &[0xc5, 0xd5, 0xfe, 0xec]),
+        (Lane::I32, SubI32, &[0xc5, 0xd5, 0xfa, 0xec]),
+        (Lane::I32, MulI32, &[0xc4, 0xe2, 0x55, 0x40, 0xec]),
+        (Lane::I32, EqualI32, &[0xc5, 0xd5, 0x76, 0xec]),
+        (Lane::I32, GreaterThanI32, &[0xc5, 0xd5, 0x66, 0xec]),
+        (Lane::I32, LessThanI32, &[0xc5, 0xdd, 0x66, 0xed]),
+        (Lane::F32, EqualF32, &[0xc5, 0xd4, 0xc2, 0xec, 0x00]),
+        (Lane::F32, GreaterThanF32, &[0xc5, 0xd4, 0xc2, 0xec, 0x1e]),
+        (Lane::F32, LessThanF32, &[0xc5, 0xd4, 0xc2, 0xec, 0x11]),
     ];
-    for &(operation, expected) in cases {
-        let bytes = emit(&[op(operation, [0, 1, 0])], INPUTS).unwrap();
+    for &(lane, operation, expected) in cases {
+        let bytes = emit_plan(lane, &[op(operation, [0, 1, 0])], INPUTS, None, &[], 0).unwrap();
         assert!(
             bytes.windows(expected.len()).any(|w| w == expected),
             "{operation:?}"
@@ -237,10 +237,13 @@ fn wrapping_arithmetic_signed_comparisons_and_ordered_float_predicates() {
 #[test]
 fn blend_selects_true_lanes_with_the_high_bit_of_each_comparison() {
     use Op::*;
-    for (compare, select) in [(LessThanI32, SelectI32), (LessThanF32, SelectF32)] {
+    for (lane, compare, select) in [
+        (Lane::I32, LessThanI32, SelectI32),
+        (Lane::F32, LessThanF32, SelectF32),
+    ] {
         let mut code = vec![op(compare, [0, 1, 0]), op(select, [3, 0, 1])];
         let blend = |code: &[Step], rm| {
-            let bytes = emit(code, INPUTS + code.len() - 1).unwrap();
+            let bytes = emit_plan(lane, code, INPUTS + code.len() - 1, None, &[], 0).unwrap();
             assert!(bytes
                 .windows(6)
                 .any(|w| w == [0xc4, 0xe3, 0x5d, 0x4a, rm, 0x30]));

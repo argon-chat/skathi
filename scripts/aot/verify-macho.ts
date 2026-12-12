@@ -118,7 +118,12 @@ int main(int argc, char **argv) {
     const struct mach_header_64 *base = info.dli_fbase;
     unsigned long size = 0;
     const uint8_t *image = getsectiondata(base, "__SKHDR", "__aot_data", &size);
-    if (!image || !dladdr(image, &info) || info.dli_fbase != base) return 8;
+    void *owner = image && dladdr(image, &info) ? info.dli_fbase : NULL;
+    if (!owner || owner != base) {
+        fprintf(stderr, "__SKHDR,__aot_data at %p maps to %p, expected %p. "
+                "Check the packed data section and its mapping.\\n", (void *)image, owner, (void *)base);
+        return 8;
+    }
     const uint8_t *code = getsectiondata(base, "__SKCODE", "__aot_code", &size);
     if (!code || size != 16384) return 4;
     codeAddress = (uintptr_t)code;
@@ -127,13 +132,24 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Mach-O image unwind failed at check %d\\n", result);
         return 5;
     }
+    size = 0;
     const uint8_t *kernel = getsectiondata(base, "__TEXT", "__text", &size);
-    if (!kernel || size != 16 || (uintptr_t)kernel % 16) return 6;
+    if (!kernel || size != 16 || (uintptr_t)kernel % 16) {
+        fprintf(stderr, "__TEXT,__text at %p has size %lu. "
+                "Check that the packed NEON code is 16 bytes and 16-byte aligned.\\n", (void *)kernel, size);
+        return 6;
+    }
     const float input[4] = { 0.25f, -2.0f, 3.0f, 4.5f };
     float output[4] = { 0 };
     ((NeonLeaf)kernel)(output, input);
-    for (int i = 0; i < 4; ++i)
-        if (output[i] != input[i] * 2.0f) return 7;
+    for (int i = 0; i < 4; ++i) {
+        float expected = input[i] * 2.0f;
+        if (output[i] != expected) {
+            fprintf(stderr, "NEON lane %d returned %.9g for %.9g, expected %.9g. "
+                    "Check the packed NEON instructions.\\n", i, output[i], input[i], expected);
+            return 7;
+        }
+    }
     puts("Executed signed NEON code and unwound through the ARM64 image's compact unwind record");
     return 0;
 }

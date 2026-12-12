@@ -359,8 +359,12 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
         () => "",
         (e: unknown) => String(e),
       );
-      bunExpect(failure).toContain("SK7002");
-      bunExpect(failure).toContain("SK7003");
+      const errors = Array.from(
+        failure.matchAll(/error\[(SK700[23])\].*\n\s*--> src\/main\.ts:(\d+):\d+/g),
+        ([, code, line]) => [Number(line), code],
+      );
+      for (const line of [2, 5, 7, 9, 11]) bunExpect(errors).toContainEqual([line, "SK7002"]);
+      for (const line of [4, 6, 8, 10, 12]) bunExpect(errors).toContainEqual([line, "SK7003"]);
       bunExpect(failure).not.toContain("or build with --no-aot");
       bunExpect(messages.join("\n")).not.toContain("AOT toolchain");
     },
@@ -661,12 +665,7 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
       }
       const jit = await runKernels("jit");
       bunExpect(jit.log).toContain("kernel-spills passed");
-      bunExpect(jit.log).not.toMatch(boundKernel);
-      bunExpect(jit.log).not.toMatch(boundInteger);
-      bunExpect(jit.log).not.toMatch(boundDouble);
-      bunExpect(jit.log).not.toMatch(boundDoubleReduction);
-      bunExpect(jit.log).not.toMatch(boundFloatReduction);
-      bunExpect(jit.log).not.toMatch(boundIntReduction);
+      bunExpect(jit.log).not.toMatch(new RegExp(`bound ${kernelIsa} .* from the app image`));
       bunExpect(jit.status).toBe(0);
 
       if (!WINDOWS) return;

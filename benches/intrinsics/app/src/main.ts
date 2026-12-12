@@ -281,7 +281,9 @@ function time(dst: Float32Array | Int32Array, reference: () => void, methods: [s
   for (const [name, run] of methods) {
     if (dst instanceof Int32Array) {
       for (let i = 0; i < size; i++) dst[i] = ~expected[i]!;
-    } else dst.fill(NaN);
+    } else {
+      for (let i = 0; i < size; i++) dst[i] = Number.isNaN(expected[i]) ? 0 : NaN;
+    }
     run();
     for (let i = 0; i < dst.length; i++) {
       if (!Object.is(dst[i], expected[i])) throw Error(`${name} differs from JS at index ${i} of ${size}`);
