@@ -466,6 +466,83 @@ function local(Number: { MAX_VALUE: number }, Infinity: number) { k.run(a, a, Nu
   );
 });
 
+test("literal spreads supply exactly one kernel callback and preserve the plan for run", () => {
+  const diagnostics = check({
+    "factory-spreads.ts": `import { Simd, type F32Expr } from "skathi:intrinsics";
+Simd.kernelF32(...[(x: F32Expr) => x.abs()] as const);
+Simd.kernelF64(...[], ...[...[(x,y) => x.dot(y)]]).run(new Float64Array(2));
+Simd.kernelI32(...[x => x.abs()]);
+Simd.kernelF32(...[]);
+Simd.kernelF64(...[x => x, x => x]);
+Simd.kernelF32.call(...[Simd, x => x.abs()] as const);
+Simd.kernelF64.apply(...[Simd, [(x,y) => x.dot(y)]]).run(new Float64Array(2), 1);
+Simd.kernelI32.apply(Simd, [...[x => x.mul(2)]]);`,
+  });
+  expect(diagnostics.map((d) => [d.range.start.line + 1, d.code])).toEqual([
+    [3, "SK7003"],
+    [4, "SK7002"],
+    [5, "SK7002"],
+    [6, "SK7002"],
+  ]);
+});
+
+test("a named callback is checked at the point where its binding is read", () => {
+  const diagnostics = check({
+    "callback-writes.ts": `import { Simd, type F32Expr } from "skathi:intrinsics";
+function op(x: F32Expr) { x.abs(); return x; }
+op = x => x.abs();
+Simd.kernelF32(op);
+const keep = op;
+op = x => x * x;
+Simd.kernelF32(keep);
+Simd.kernelF32(op);
+function original(x: F32Expr) { return x * x; }
+Simd.kernelF32(original);
+original = x => x.abs();
+function unchanged(x: F32Expr) { return x * x; }
+function local(unchanged) { unchanged = x => x.abs(); }
+Simd.kernelF32(unchanged);
+function mutable(x: F32Expr) { return x * x; }
+({mutable} = callbacks);
+Simd.kernelF32(mutable);`,
+  });
+  expect(diagnostics.map((d) => [d.range.start.line + 1, d.code])).toEqual([
+    [6, "SK7002"],
+    [9, "SK7002"],
+    [12, "SK7002"],
+  ]);
+});
+
+test("only the current value of a factory property counts as SDK evidence", () => {
+  const diagnostics = check({
+    "factory-writes.js": `import { Simd } from "skathi:intrinsics";
+const factories = { make: Simd.kernelF32, other: Simd.kernelI32 };
+factories.make(() => 123);
+const saved = factories.make;
+factories.make = f => f;
+factories.make(() => 123);
+saved(() => 123);
+factories.other(x => x.sqrt());
+const alias = factories;
+alias["other"] = f => f;
+factories.other(() => 123);
+factories.make = Simd.kernelI32;
+factories.make(x => x.sqrt());
+function local(factories) { factories.make = Simd.kernelF32; }
+factories.make = f => ({run() { return f; }});
+factories.make(() => 123).run();
+const indirect = { make: Simd.kernelI32 };
+indirect[chooseKey()] = f => f;
+indirect.make(() => 123);`,
+  });
+  expect(diagnostics.map((d) => [d.range.start.line + 1, d.code])).toEqual([
+    [3, "SK7002"],
+    [7, "SK7002"],
+    [8, "SK7002"],
+    [13, "SK7002"],
+  ]);
+});
+
 test("factory references in object properties and call/apply preserve the SDK signature", () => {
   const diagnostics = check({
     "refs.ts": `import { Simd as sdk } from "skathi:intrinsics";
@@ -687,7 +764,15 @@ test("sk check reports invalid worker kernels and rejects check.allow for kernel
   );
   writeFileSync(
     join(src, "main.ts"),
-    `new Worker(new URL("./kernel.worker.ts", import.meta.url), { type: "module" });`,
+    `import { main } from "./shared";
+console.log(main());
+new Worker(new URL("./kernel.worker.ts", import.meta.url), { type: "module" });`,
+  );
+  writeFileSync(
+    join(src, "shared.ts"),
+    `import { Simd } from "skathi:intrinsics";
+export function main() { return Simd.kernelF32(x => x); }
+export function worker() { return Simd.kernelF32(x => x * x); }`,
   );
   writeFileSync(
     join(src, "kernel.worker.ts"),
@@ -699,7 +784,9 @@ const i = Simd.kernelI32((x,y) => x.equal(y).select(x,y));
 i.run(new Float32Array(2), new Int32Array(2), new Int32Array(2));
 Simd.kernelI32((x,y) => x.lessThan(y));
 Simd.kernelF64(x => x.mul(1e309));
-Simd.kernelF64(x => x.sum()).run(new Float32Array(2));`,
+Simd.kernelF64(x => x.sum()).run(new Float32Array(2));
+import { worker } from "./shared";
+console.log(worker());`,
   );
   const invalidConfig = await runCheck({ target: root, toolVersion: "test" });
   expect(invalidConfig.diagnostics.map((d) => d.code)).toEqual(["SK0003", "SK0003"]);
@@ -714,6 +801,7 @@ Simd.kernelF64(x => x.sum()).run(new Float32Array(2));`,
       ["SK7002", "src/kernel.worker.ts", 6],
       ["SK7002", "src/kernel.worker.ts", 7],
       ["SK7003", "src/kernel.worker.ts", 8],
+      ["SK7002", "src/shared.ts", 2],
     ]),
   );
   expect(exitCode(result, false)).toBe(1);

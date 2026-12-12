@@ -208,8 +208,9 @@ export function compileKernels(exe: string, plans: Uint8Array): Uint8Array | und
   });
   if (result.error || result.status !== 0) {
     const why = result.error?.message ?? result.signal ?? `exit ${result.status}`;
+    const help = result.pid ? "" : " Check the workload path or reinstall the workload.";
     throw new AotError(
-      `${exe} --sk-compile-kernels failed (${why}).\n${result.stderr?.toString().trim() ?? ""}`.trimEnd(),
+      `${exe} --sk-compile-kernels failed (${why}).${help}\n${result.stderr?.toString().trim() ?? ""}`.trimEnd(),
     );
   }
   if (result.stdout.length > maxBuffer)

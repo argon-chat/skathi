@@ -374,7 +374,7 @@ export function analyze(input: AnalyzeInput): CheckReport {
         findings.push(...found.filter((f) => !liveness || liveness.live(f.file, f.range)));
       }
     }
-    findings.push(...kernelFindings(typescript, program, analysed));
+    findings.push(...kernelFindings(typescript, program, analysed, liveness));
     progress.step("typing quality");
     const typing = new Typing(
       typescript,

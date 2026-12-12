@@ -312,7 +312,8 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
     if (info.renderedLength && FRAMEWORK_FILE.test(file) && !/[?&](?:raw|url)(?:&|$)/.test(id)) modules.add(file);
   }
   // Workers and worklet modules are bundled apart from the app, and checked as its code.
-  for (const script of scripts) for (const file of script.inputs) if (FRAMEWORK_FILE.test(file)) modules.add(file);
+  const scriptInputs = new Set(scripts.flatMap((script) => script.inputs));
+  for (const file of scriptInputs) if (FRAMEWORK_FILE.test(file)) modules.add(file);
   if (options.graphOut) {
     const map = chunk.map;
     const graph: ModuleGraph = {
@@ -334,7 +335,9 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
               mappings: map.mappings,
               sources: map.sources.map((id, i) => {
                 const file = sourceFile(resolve(outDir, dirname(chunk.fileName), id));
-                return file && readFileSync(file, "utf8").replace(/^\uFEFF/, "") === map.sourcesContent?.[i]
+                return file &&
+                  !scriptInputs.has(file) &&
+                  readFileSync(file, "utf8").replace(/^\uFEFF/, "") === map.sourcesContent?.[i]
                   ? file
                   : null;
               }),

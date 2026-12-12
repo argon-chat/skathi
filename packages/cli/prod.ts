@@ -31,7 +31,7 @@
 import { browserImportEntry, checkAppModules } from "./esm";
 import { createRequire } from "module";
 import { basename, resolve, dirname, join, relative, sep } from "path";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
 
 import { asciiOnly, checkAscii, nonAsciiCount } from "./ascii";
 import { preserveLiteralText } from "./ascii-literals";
@@ -887,9 +887,8 @@ async function writeGraph(out: string) {
       scriptError = e instanceof Error ? e.message : String(e);
     }
   }
-  for (const script of scripts) {
-    for (const input of script.inputs) if (/\.(?:[cm]?[jt]sx?|vue|svelte)$/i.test(input)) modules.add(input);
-  }
+  const scriptInputs = new Set(scripts.flatMap((script) => script.inputs));
+  for (const input of scriptInputs) if (FRAMEWORK_FILE.test(input)) modules.add(input);
   let bundle: ModuleGraph["bundle"];
   const code = result.outputs.find((o) => o.kind === "entry-point");
   const map = result.outputs.find((o) => o.kind === "sourcemap");
@@ -897,7 +896,8 @@ async function writeGraph(out: string) {
     const raw = JSON.parse(await map.text()) as { sources: string[]; sourcesContent?: string[]; mappings: string };
     const sources = raw.sources.map((key, i) => {
       const [loaded, ...others] = loadedPaths(key);
-      if (!loaded || others.length) return null;
+      // Code removed from the app may still run in a worker or worklet.
+      if (!loaded || others.length || scriptInputs.has(loaded.path)) return null;
       // Positions are the file's own only when the bundler read it as is (not a compiled .vue or .svelte).
       const text = readFileSync(loaded.path, "utf8").replace(/^\uFEFF/, "");
       return raw.sourcesContent?.[i] === text ? loaded.path : null;
@@ -1153,5 +1153,8 @@ await run().catch((e) => {
 if (SHAPES.intrinsics?.folded) console.log(`[prod] skathi:intrinsics checks folded: ${SHAPES.intrinsics.folded}`);
 if (SHAPES.intrinsics?.compiled)
   console.log(`[prod] skathi:intrinsics kernels compiled: ${SHAPES.intrinsics.compiled}`);
-if (kernelOut && SHAPES.intrinsics?.plans.size)
-  writeAtomic(kernelOut, [...SHAPES.intrinsics.plans].sort().join("\n") + "\n");
+if (kernelOut) {
+  const plans = SHAPES.intrinsics?.plans;
+  if (plans?.size) writeAtomic(kernelOut, [...plans].sort().join("\n") + "\n");
+  else rmSync(kernelOut, { force: true });
+}

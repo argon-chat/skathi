@@ -1,5 +1,6 @@
 import type ts from "typescript";
 import { stdModuleFile } from "../runtime-path";
+import type { BundleLiveness } from "./bundle";
 import { nodeRange, type Finding } from "./finding";
 import type { TypeScript, Unit } from "./program";
 
@@ -271,7 +272,22 @@ function declaration(t: TypeScript, checker: ts.TypeChecker, name: ts.Node) {
   return (symbol && symbol.flags & t.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol)?.valueDeclaration;
 }
 
-function binding(t: TypeScript, checker: ts.TypeChecker, expr: ts.Expression): ts.Expression | ts.FunctionDeclaration {
+type Replacement = (decl: ts.Declaration, read: ts.Expression) => ts.Expression | null | undefined;
+type Binding = ts.Expression | ts.FunctionDeclaration;
+
+function binding(t: TypeScript, checker: ts.TypeChecker, expr: ts.Expression): Binding;
+function binding(
+  t: TypeScript,
+  checker: ts.TypeChecker,
+  expr: ts.Expression,
+  replacement?: Replacement,
+): Binding | null;
+function binding(
+  t: TypeScript,
+  checker: ts.TypeChecker,
+  expr: ts.Expression,
+  replacement?: Replacement,
+): Binding | null {
   let node = unwrap(t, expr);
   const seen = new Set<ts.Node>();
   while (!seen.has(node)) {
@@ -285,7 +301,13 @@ function binding(t: TypeScript, checker: ts.TypeChecker, expr: ts.Expression): t
     } else if (!t.isIdentifier(node)) break;
     const decl = declaration(t, checker, name);
     if (!decl) break;
-    if (t.isFunctionDeclaration(decl)) return decl;
+    if (t.isFunctionDeclaration(decl)) {
+      const value = replacement?.(decl, node);
+      if (value === null) return null;
+      if (!value) return decl;
+      node = unwrap(t, value);
+      continue;
+    }
     if (!t.isVariableDeclaration(decl) || !decl.initializer || !(decl.parent.flags & t.NodeFlags.Const)) break;
     node = unwrap(t, decl.initializer);
   }
@@ -314,6 +336,78 @@ function member(t: TypeScript, checker: ts.TypeChecker, callee: ts.Node) {
   const key = decl.propertyName ?? decl.name;
   if (t.isIdentifier(key) || t.isStringLiteralLike(key)) return { receiver: owner.initializer, name: key.text };
   return;
+}
+
+// Only an unconditional assignment in the same statement list gives a known replacement.
+// Other writes leave the choice of callback or factory to the runtime.
+function replacements(t: TypeScript, checker: ts.TypeChecker, units: readonly Unit[]): Replacement {
+  const writes = new Map<ts.Declaration, ts.Expression[]>();
+  const add = (decl: ts.Declaration, node: ts.Expression) => {
+    const previous = writes.get(decl);
+    if (previous) previous.push(node);
+    else writes.set(decl, [node]);
+  };
+  const record = (expr: ts.Expression): void => {
+    const node = unwrap(t, expr);
+    if (t.isArrayLiteralExpression(node)) return node.elements.forEach(record);
+    if (t.isObjectLiteralExpression(node)) {
+      for (const p of node.properties) {
+        if (t.isPropertyAssignment(p)) record(p.initializer);
+        if (t.isShorthandPropertyAssignment(p)) record(p.name);
+        if (t.isSpreadAssignment(p)) record(p.expression);
+      }
+      return;
+    }
+    if (t.isSpreadElement(node)) return record(node.expression);
+    if (t.isIdentifier(node)) {
+      const decl = t.isShorthandPropertyAssignment(node.parent)
+        ? checker.getShorthandAssignmentValueSymbol(node.parent)?.valueDeclaration
+        : declaration(t, checker, node);
+      if (decl && t.isFunctionDeclaration(decl)) add(decl, node);
+    } else if (t.isPropertyAccessExpression(node) || t.isElementAccessExpression(node)) {
+      const owner = binding(t, checker, node.expression);
+      if (!t.isObjectLiteralExpression(owner)) return;
+      const key = member(t, checker, node)?.name;
+      if (key === undefined) return owner.properties.forEach((p) => add(p, node.expression));
+      const decl = checker.getTypeAtLocation(owner).getProperty(key)?.valueDeclaration;
+      if (decl) add(decl, node);
+    }
+  };
+  const visit = (node: ts.Node): void => {
+    if (
+      t.isBinaryExpression(node) &&
+      node.operatorToken.kind >= t.SyntaxKind.FirstAssignment &&
+      node.operatorToken.kind <= t.SyntaxKind.LastAssignment
+    )
+      record(node.left);
+    else if (t.isDeleteExpression(node)) record(node.expression);
+    else if ((t.isForOfStatement(node) || t.isForInStatement(node)) && !t.isVariableDeclarationList(node.initializer))
+      record(node.initializer);
+    t.forEachChild(node, visit);
+  };
+  let scanned = false;
+  return (decl, read) => {
+    if (!scanned) {
+      for (const unit of units) if (unit.sourceFile) visit(unit.sourceFile);
+      scanned = true;
+    }
+    const targets = writes.get(decl);
+    if (!targets) return;
+    const block = t.findAncestor(read, (n) => t.isBlock(n) || t.isSourceFile(n) || t.isFunctionLike(n));
+    let value: ts.Expression | undefined;
+    for (const target of targets) {
+      const write = target.parent;
+      if (
+        !t.isBinaryExpression(write) ||
+        write.operatorToken.kind !== t.SyntaxKind.EqualsToken ||
+        !t.isExpressionStatement(write.parent) ||
+        write.parent.parent !== block
+      )
+        return null;
+      if (write.end <= read.pos) value = write.right;
+    }
+    return value;
+  };
 }
 
 function spreadArgs(t: TypeScript, args: readonly ts.Expression[]): readonly ts.Expression[] {
@@ -394,8 +488,10 @@ export function resolveKernelFunction(
   t: TypeScript,
   checker: ts.TypeChecker,
   expr: ts.Expression,
-): KernelFunction | undefined {
-  const target = binding(t, checker, expr);
+  replacement?: Replacement,
+): KernelFunction | null | undefined {
+  const target = binding(t, checker, expr, replacement);
+  if (target === null) return null;
   if (t.isArrowFunction(target) || t.isFunctionExpression(target) || t.isFunctionDeclaration(target)) return target;
   return undefined;
 }
@@ -489,13 +585,24 @@ function knownBytes(
   return;
 }
 
-export function kernelFindings(t: TypeScript, program: ts.Program, units: readonly Unit[]): Finding[] {
+export function kernelFindings(
+  t: TypeScript,
+  program: ts.Program,
+  units: readonly Unit[],
+  liveness: BundleLiveness | null = null,
+): Finding[] {
   const sdk = program.getSourceFile(stdModuleFile("skathi:intrinsics"));
   if (!sdk) return [];
   const checker = program.getTypeChecker();
   const out: Finding[] = [];
+  const replacement = replacements(t, checker, units);
   const scalarValue = scalarEvaluator(t, program);
   const paths = new Map(units.map((u) => [u.sourceFile, u.path]));
+  const live = (call: ts.CallExpression) => {
+    if (!liveness) return true;
+    const source = call.getSourceFile();
+    return liveness.live(paths.get(source) ?? source.fileName, nodeRange(source, call), "call");
+  };
   const seen = new Set<ts.Node>();
   const report = (node: ts.Node, code: string, message: string, help: string) => {
     if (seen.has(node)) return;
@@ -515,7 +622,8 @@ export function kernelFindings(t: TypeScript, program: ts.Program, units: readon
     const saved = plans.get(call);
     if (saved) return saved;
     const arg = args[0];
-    const fn = arg && args.length === 1 && resolveKernelFunction(t, checker, arg);
+    const fn = arg && args.length === 1 && resolveKernelFunction(t, checker, arg, replacement);
+    if (fn === null) return;
     const parsed = fn
       ? parseKernel(t, fn, kernel)
       : problemFor(kernel, args[1] ?? arg ?? call, "requires one statically known callback", CALLBACK);
@@ -526,6 +634,7 @@ export function kernelFindings(t: TypeScript, program: ts.Program, units: readon
     let callee = binding(t, checker, call.expression);
     let args: readonly ts.Expression[] = call.arguments;
     if (t.isPropertyAccessExpression(callee) && (callee.name.text === "call" || callee.name.text === "apply")) {
+      args = spreadArgs(t, args);
       if (callee.name.text === "call") args = args.slice(1);
       else {
         const array = args[1] && unwrap(t, args[1]);
@@ -548,7 +657,13 @@ export function kernelFindings(t: TypeScript, program: ts.Program, units: readon
       const type = checker.getNonNullableType(checker.getTypeAtLocation(receiver));
       signature = type.getProperty(methodName)?.valueDeclaration;
       if (signature && (t.isPropertyAssignment(signature) || t.isShorthandPropertyAssignment(signature))) {
-        const init = binding(t, checker, t.isPropertyAssignment(signature) ? signature.initializer : signature.name);
+        const update = replacement(signature, access.receiver);
+        if (update === null) return;
+        const init = binding(
+          t,
+          checker,
+          update ?? (t.isPropertyAssignment(signature) ? signature.initializer : signature.name),
+        );
         signature = checker.getTypeAtLocation(init).getCallSignatures()[0]?.declaration;
       }
     } else signature = checker.getTypeAtLocation(callee).getCallSignatures()[0]?.declaration;
@@ -560,7 +675,7 @@ export function kernelFindings(t: TypeScript, program: ts.Program, units: readon
     )
       return;
     const name = signature.name.text;
-    if (isKernelName(name)) return { kernel: name, run: false, call, args };
+    if (isKernelName(name)) return { kernel: name, run: false, call, args: spreadArgs(t, args) };
     if (name !== "run" || !t.isInterfaceDeclaration(signature.parent)) return;
     const owner = signature.parent.name.text;
     if (owner === "KernelF32" || owner === "ReductionF32")
@@ -581,7 +696,7 @@ export function kernelFindings(t: TypeScript, program: ts.Program, units: readon
     let reduction: boolean;
     if ("source" in target) {
       const plan = parse(target.source, kind);
-      if (!plan.ok) return;
+      if (!plan?.ok) return;
       inputs = kernelInputs(plan);
       reduction = !!kernelReduction(plan);
     } else reduction = target.reduction;
@@ -666,10 +781,12 @@ export function kernelFindings(t: TypeScript, program: ts.Program, units: readon
   const visit = (node: ts.Node): void => {
     if (t.isCallExpression(node)) {
       const target = method(node);
-      if (target?.run) run(target);
-      else if (target) {
-        const parsed = parse(target, target.kernel);
-        if (!parsed.ok) report(parsed.node, "SK7002", parsed.message, parsed.help);
+      if (target && live(node)) {
+        if (target.run) run(target);
+        else {
+          const parsed = parse(target, target.kernel);
+          if (parsed && !parsed.ok) report(parsed.node, "SK7002", parsed.message, parsed.help);
+        }
       }
     }
     t.forEachChild(node, visit);

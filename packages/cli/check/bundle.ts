@@ -80,20 +80,20 @@ export class BundleLiveness {
     return this.t.sys.useCaseSensitiveFileNames ? resolve(path) : resolve(path).toLowerCase();
   }
 
-  /** False when the code at `range` of `path` is in the bundle but cannot run there. */
-  live(path: string, range: Range): boolean {
+  /** A whole call can be removed entirely, while a diagnostic span may only cover an unmapped token. */
+  live(path: string, range: Range, kind: "location" | "call" = "location"): boolean {
     this.segments ??= decode(this.bundle, (p) => this.key(p));
     const segments = this.segments.get(this.key(path));
     if (!segments) return true;
     if (!segments.length) return false;
-    const at = this.generated(segments, range);
-    if (!at) return true;
+    const at = this.generated(segments, range, kind);
+    if (!at) return kind !== "call";
     this.parse();
     const offset = this.file!.getPositionOfLineAndCharacter(at[0], at[1]);
     return !this.dead(this.nodeAt(offset), 0);
   }
 
-  private generated(segments: Segment[], range: Range): [number, number] | null {
+  private generated(segments: Segment[], range: Range, kind: "location" | "call"): [number, number] | null {
     const before = (s: Segment, line: number, character: number) => s[0] < line || (s[0] === line && s[1] < character);
     let lo = 0;
     let hi = segments.length;
@@ -103,7 +103,9 @@ export class BundleLiveness {
       else hi = mid;
     }
     const inside = segments[lo];
-    if (inside && before(inside, range.end.line, range.end.character + 1)) return [inside[2], inside[3]];
+    if (inside && before(inside, range.end.line, range.end.character + (kind === "call" ? 0 : 1)))
+      return [inside[2], inside[3]];
+    if (kind === "call") return null;
     // A position the bundler mapped only at the start of its line.
     const previous = segments[lo - 1];
     return previous && previous[0] === range.start.line ? [previous[2], previous[3]] : null;

@@ -465,7 +465,6 @@ test.each(["Bun", "Vite"])(
     const doubleAssets = JSON.parse(readFileSync(join(out, "assets.json"), "utf8")) as { path: string }[];
     expect(readFileSync(bundle, "utf8")).toContain(double);
     expect(readFileSync(doubleAssets[0]!.path, "utf8")).toContain(reduction);
-    rmSync(kernels);
     const portable = run(`--kernel-f32-out=${kernels}`);
     expect(portable.exitCode, portable.stderr.toString()).toBe(0);
     expect(existsSync(kernels)).toBe(false);

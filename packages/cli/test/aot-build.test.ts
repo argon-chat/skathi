@@ -199,7 +199,9 @@ describe("the host decides what an image is compiled against", () => {
     const missing = join(tmpdir(), `sk-missing-workload-${process.pid}.exe`);
     expect(compileKernels(missing, new Uint8Array())).toBeUndefined();
     expect(() => compileKernels(missing, new Uint8Array((4 << 20) + 1))).toThrow("4 MiB");
-    expect(() => compileKernels(missing, Buffer.from("3q0\n"))).toThrow("--sk-compile-kernels");
+    expect(() => compileKernels(missing, Buffer.from("3q0\n"))).toThrow(
+      /--sk-compile-kernels[\s\S]*Check the workload path or reinstall the workload/,
+    );
   });
 
   test("a host without the AOT loader is refused, saying what to use instead", () => {
