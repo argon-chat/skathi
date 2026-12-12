@@ -1,12 +1,14 @@
 ---
 title: Skathi 0.13
-description: What happens to styles, text and flex layout when you drag the edge of a Skathi window.
+description: What happens when you resize a window with 1,000 rows, and when native SIMD kernels beat a JavaScript loop.
 date: 2026-12-10
 draft: true
-tags: [release, css, performance]
+tags: [release, css, performance, simd]
 ---
 
 import BarChart from "../src/components/blog/BarChart.astro";
+import BatchChart from "../src/components/blog/BatchChart.astro";
+import timings from "../../benches/intrinsics/results/skathi-0-13.json";
 
 ## Resizing a window with 1,000 rows
 
@@ -72,3 +74,231 @@ Width changes exposed a stale rectangle. After narrowing the window, an offscree
 We also tried collecting pending native sizes on a Win32 timer when a frame exceeded the display budget. On the same layout implementation, p95 synchronous `SetWindowPos` latency was 170.7 ms with ordinary delivery and 145.4 ms with the timer. But the p95 interval between draws increased from 75.9 to 79.1 ms. The previous PR build had measured 127.2 ms per call and 75.5 ms between draws. These are medians of two run-level p95s per build. We dropped the timer experiment because fewer draws did not produce smoother frames.
 
 The [benchmark results](https://github.com/argon-chat/skathi/tree/master/benches/comparison/results/2026-12-10) include the per-run percentiles and timing for each rendering phase.
+
+## When does SIMD beat a JavaScript loop?
+
+For eight floats, a JavaScript loop did a multiply and an add in about 6 ns. The fastest native call in the same test took over 260 ns. At 1,048,579 floats under AOT, `Simd.mulAddF32` was about four times as fast as the loop, taking 131 µs against 520 µs.
+
+With [`skathi:intrinsics`](/std/simd/), JavaScript can hand a whole batch to a native loop in one call. Element-wise operations take the destination first. Reductions take only the inputs and return one number. `Simd` picks an implementation for the current machine. You can also [check support](/std/instruction-sets/) with `Avx.isSupported` or `Sse.isSupported` and choose one yourself. When the target guarantees an instruction set, the build can fold the check to `true`.
+
+```ts
+import { Simd } from "skathi:intrinsics";
+
+const samples = new Float32Array([0.25, 0.5, 0.75]);
+const gain = new Float32Array([2, 2, 2]);
+const bias = new Float32Array([-1, -1, -1]);
+
+Simd.mulAddF32(samples, samples, gain, bias); // [-0.5, 0, 0.5]
+```
+
+The product rounds to a 32-bit float before the addition. The reference loop uses `Math.fround(a[i] * b[i]) + c[i]` and stores the result in a `Float32Array`. If you want a single rounding at the end, use `Simd.fmaF32`. The two can give different answers.
+
+<BatchChart
+  id="mul-add-f32"
+  title="Multiply and add · a × b + c"
+  elements={timings.elements}
+  nsPerCall={timings.app.nsPerCall.mulAddF32}
+  caption="Windows x64, release. Rows marked NativeBuffer pass the buffers directly. The other rows use Float32Array views over the same memory."
+/>
+
+Every call into the host has to check the buffer ranges. Switch to 1,024 elements and the cost is already small enough for `Simd` to pull ahead of the loop here. Passing a [`NativeBuffer`](/std/native-buffer/) directly took longer than passing its view at that size. The gap nearly disappeared at the largest size.
+
+### Four operations in one pass
+
+To find the length of each 2D vector, you could square each coordinate, add the two squares and take the square root. Four calls to `Simd` make four passes over the data and need somewhere to put the intermediate results. With [`Simd.kernelF32`](/std/simd-kernel-f32/) you describe the expression once and reuse it.
+
+```ts
+import { Simd } from "skathi:intrinsics";
+
+const length2D = Simd.kernelF32((x, y) => x.mul(x).add(y.mul(y)).sqrt());
+
+const x = new Float32Array([3, 5]);
+const y = new Float32Array([4, 12]);
+const lengths = new Float32Array(x.length);
+length2D.run(lengths, x, y); // [5, 13]
+```
+
+The callback describes a calculation for the whole batch. Skathi can [compile it at build time](/guides/aot/#tight-loops) and pick a native loop when the app loads. The build [rejects invalid expressions](/sk-check/sk7002/) and [checks the arguments to `run`](/sk-check/sk7003/) in both JIT and AOT builds.
+
+<BatchChart
+  id="magnitude-f32"
+  title="Vector length · √(x² + y²)"
+  elements={timings.elements}
+  nsPerCall={timings.app.nsPerCall.magnitude}
+  caption="Windows x64, release. Four Simd calls use a scratch array. The kernel writes each length in one pass. The JS loop rounds to single precision after each operation."
+/>
+
+At the largest size under AOT, four calls took 320 µs. The kernel took 127 µs with typed arrays and 123 µs with native buffers. The latter was 2.6× as fast as the four calls and 7.7× as fast as the JavaScript loop. At 1,024 elements the loop beat the four calls in both modes, but the kernel still won.
+
+### How close is the kernel to handwritten AVX?
+
+We timed the same length calculation [directly in Rust](https://github.com/argon-chat/skathi/blob/master/crates/sk-intrinsics/benches/magnitude.rs) to take the JavaScript call out of the measurement. The first implementation took 269 µs on the largest input. Handwritten AVX took 117 µs in that run. Once the kernel could run the expression in a single native loop, both took 124.85 µs in a fresh run.
+
+<BatchChart
+  id="magnitude-rust"
+  title="Vector length in Rust"
+  elements={timings.elements}
+  nsPerCall={timings.rust.nsPerCall.magnitude}
+  caption="Windows x64, release. Each group is a separate run with its own AVX baseline. The plain Rust loop was timed in the second run. Five processes per run, nine rounds per process."
+/>
+
+At 1,024 elements the optimized kernel still took 118.8 ns against 106.5 ns for handwritten AVX. At eight elements it took 11.9 ns against 3.6 ns. Matching the large batch tells you little about the cost of a small one.
+
+### Compiling a new expression to AVX2 or NEON
+
+Skathi already has a native loop for vector length. What happens when your formula has no built-in loop? We compared two ways to compute the difference between samples as a fraction of their combined magnitudes.
+
+```ts
+import { Simd, type F32Expr } from "skathi:intrinsics";
+
+function difference(x: F32Expr, y: F32Expr) {
+  return x.sub(y).abs().div(x.abs().add(y.abs()));
+}
+
+const named = Simd.kernelF32(difference);
+const inline = Simd.kernelF32((x, y) => x.sub(y).abs().div(x.abs().add(y.abs())));
+```
+
+The named callback builds a plan once. It processes the inputs in blocks and saves intermediate results in scratch space. Under the JIT both versions use that plan. With `sk build --aot` on Windows x64, the inline expression gets its own AVX2 loop. It loads eight pairs, keeps the intermediate values in registers and writes eight results. The loop for two buffers and its lookup entry took 117 bytes in an otherwise empty kernel section. Including a second loop for a scalar `y` brought the section to 228 bytes before page alignment.
+
+On Apple silicon the same inline expression compiles to a NEON loop that handles four pairs at a time. Skathi puts the loop in the app image before macOS signs it. All timings below come from the Windows x64 build.
+
+<BatchChart
+  id="relative-difference-f32"
+  title="Relative difference · |x − y| / (|x| + |y|)"
+  elements={timings.elements}
+  nsPerCall={timings.app.nsPerCall.relativeDifference}
+  caption="Windows x64, release. The named and inline kernels take the same Float32Array views. The last row passes their NativeBuffer storage directly. Two zero inputs give NaN in every version."
+/>
+
+At 1,048,579 elements the named and inline versions were within 1% of each other under the JIT. Under AOT the inline version took 93.325 µs against 222.525 µs for the named kernel. That’s 2.38× as fast for the same arithmetic in the same process. At eight elements the JavaScript loop still won by a wide margin.
+
+### Choosing a result for each element
+
+Suppose each reading has a limit and a multiplier. We want to scale only the readings above their own limits. With [`Simd.kernelI32`](/std/simd-kernel-i32/) the comparison produces a mask. Its `select` method picks the product where the comparison is true and the original reading elsewhere.
+
+```ts
+import { Simd } from "skathi:intrinsics";
+
+const scaleAbove = Simd.kernelI32((v, limit, factor) => v.greaterThan(limit).select(v.mul(factor), v));
+const readings = Int32Array.of(-3, 10, 12);
+const limits = Int32Array.of(-5, 10, 10);
+const factors = Int32Array.of(2, 3, 4);
+scaleAbove.run(readings, readings, limits, factors); // [-6, 10, 48]
+```
+
+The comparison is signed, so −3 exceeds −5. The middle reading equals its limit and stays at 10. The loop computes both choices before selecting one. Multiplication keeps the low 32 bits, just like `Math.imul` in JavaScript. Float kernels also support comparisons and `select`.
+
+<BatchChart
+  id="select-i32"
+  title="Scale readings above a per-element limit"
+  elements={timings.elements}
+  nsPerCall={timings.app.nsPerCall.selectI32}
+  caption="Windows x64, release. All methods use the same pseudorandom signed 32-bit inputs. The three-call version writes a mask, multiplies every reading, then selects the result. The JavaScript loop uses Math.imul only above the limit."
+/>
+
+For 1,048,579 readings under AOT, the inline kernel took 129.850 µs. The named kernel took 169.225 µs and the three separate calls took 284.625 µs. The generated loop keeps the mask and product in registers, avoiding a trip through the output and mask arrays between operations.
+
+Batch size changes the answer. At eight readings the JavaScript loop took 5.5 ns, well below the 299.1 ns for the inline kernel. At 1,024 readings the inline kernel had pulled ahead, at 337.0 ns against 410.0 ns for JavaScript.
+
+### Getting one number back
+
+How far apart are two signals? One way to measure that is to add up the absolute differences between corresponding samples. The result is a single number, so we can end the [kernel](/std/simd-kernel-f32/) with `sum()` and leave the destination out of `run()`.
+
+```ts
+import { Simd } from "skathi:intrinsics";
+
+const distance = Simd.kernelF32((x, y) => x.sub(y).abs().sum());
+const a = Float32Array.of(1, 3, 6);
+const b = Float32Array.of(3, 6, 10);
+distance.run(a, b); // 9
+```
+
+In the chart, “Map + sumF32” writes all the differences to a reusable array, then reads them back to sum them. The inline AOT kernel keeps eight running sums in vector registers and combines them at the end. The JIT and named kernels use small blocks of scratch space. All six methods round each difference and addition to single precision and combine the eight sums in the [same order](/std/simd-reductions/).
+
+<BatchChart
+  id="sum-abs-difference"
+  title="Sum of absolute differences · Σ |x − y|"
+  elements={timings.elements}
+  nsPerCall={timings.app.nsPerCall.sumAbsDifference}
+  caption="Windows x64, Ryzen 9 9950X, release. Three Simd calls run subF32, absF32 and sumF32. The last two rows run the same inline kernel on Float32Array views and on the NativeBuffer objects that own their storage."
+/>
+
+For 1,048,579 samples under AOT, the kernel followed by `sumF32` took 140.100 µs. The inline reduction took 64.125 µs, a 2.18× speedup. At eight samples the JavaScript loop finished in 24.8 ns and the inline reduction took 218.4 ns.
+
+Both float and signed integer kernels also accept `min()`, `max()` and `dot(rhs)`. For the sum of squared differences, use `const d = x.sub(y)` and return `d.dot(d)`.
+
+### Passing a gain and an offset as numbers
+
+When every sample has the same gain and offset, two arrays of identical coefficients cost memory and time. A [float kernel](/std/simd-kernel-f32/) can take those two numbers directly.
+
+```ts
+import { Simd } from "skathi:intrinsics";
+
+const adjust = Simd.kernelF32((x, gain, bias) => x.mul(gain).add(bias));
+const fixed = Simd.kernelF32((x) => x.mul(2).add(0.5));
+const samples = Float32Array.of(3, 8);
+const dst = new Float32Array(samples.length);
+
+adjust.run(dst, samples, 2, 0.5); // [6.5, 16.5]
+adjust.run(dst, samples, 0.5, Float32Array.of(1, -1)); // [2.5, 3]
+fixed.run(dst, samples); // [6.5, 16.5]
+```
+
+The first input sets the length. The other two can each be a buffer or a number. The same rule works for [signed integers](/std/simd-kernel-i32/) and reductions. A scalar is broadcast across the vector lanes. You can change its value on each call and reuse the compiled loop.
+
+We measured the cost in the Windows x64 image by compiling each kernel on its own. The three scalar variants of `adjust` took 292 bytes including their lookup entries. With two coefficient buffers the host uses its built-in multiply-add loop. The single loop for `fixed` took 124 bytes including the two literals and its lookup entry.
+
+<BatchChart
+  id="scale-bias-f32"
+  title="Gain and offset · 2x + 0.5"
+  elements={timings.elements}
+  nsPerCall={timings.app.nsPerCall.scaleBias}
+  caption="Windows x64, Ryzen 9 9950X, release. We filled the two coefficient buffers before timing. The named and inline parameter versions receive two numbers at each call. The last row passes the input and destination as NativeBuffer objects. Other builds were running on this machine during this benchmark."
+/>
+
+For 1,048,579 samples under AOT, `adjust` took 257.600 µs with two coefficient arrays and 73.275 µs with two numbers. The scalar version avoids reading another 8 MiB per call. Both coefficients load before the loop, leaving one vector load, a multiply, an add and a store for every eight samples.
+
+The fixed version took 69.675 µs. Its timings overlapped with those of the adjustable version across the five processes. Use parameters when the values can change. For eight samples the JavaScript loop took 16.1 ns and the adjustable kernel took 316.5 ns.
+
+### Keeping small differences in large readings
+
+At 16,777,216 a single-precision float can no longer represent every integer. Store 16,777,217 in a `Float32Array` and it rounds down to 16,777,216. Subtracting the two readings now gives zero. [`Simd.kernelF64`](/std/simd-kernel-f64/) keeps the same precision as JavaScript numbers, from the input buffers through the final sum.
+
+```ts
+import { Simd } from "skathi:intrinsics";
+
+const squaredDistance = Simd.kernelF64((x, y) => {
+  const delta = x.sub(y);
+  return delta.dot(delta);
+});
+
+const a = Float64Array.of(16777217, 16777218);
+const b = Float64Array.of(16777216, 16777216);
+squaredDistance.run(a, b); // 5
+```
+
+Calling `Simd.subF64` followed by `Simd.dotF64` writes every difference to a temporary array, then reads it back. The inline AOT loop subtracts four pairs at a time on AVX2, squares the differences and adds them to four running sums. The JavaScript loop also uses four sums and combines them in the [same order](/std/simd-reductions/). We checked that all five methods returned exactly the same number before timing them.
+
+<BatchChart
+  id="squared-distance-f64"
+  title="Squared distance · sum of (x − y)²"
+  elements={timings.elements}
+  nsPerCall={timings.app.nsPerCall.squaredDistanceF64}
+  caption="Windows x64, Ryzen 9 9950X, release. Both inputs contain fractional readings near 16,777,216. The two-call version reuses a temporary Float64Array. The last row passes the same input storage as NativeBuffer objects."
+/>
+
+At 1,024 pairs under AOT the JavaScript loop took 203.3 ns and the inline kernel took 328.6 ns. At 1,048,579 pairs the kernel took 147.400 µs, a 1.46× speedup over the JavaScript loop at 215.075 µs and 2.48× over the two calls at 365.975 µs. At this size the temporary array alone occupies just over 8 MiB.
+
+### How we measured
+
+For each formula the [app benchmark](https://github.com/argon-chat/skathi/tree/master/benches/intrinsics) ran the same executable in five fresh processes per engine, alternating which engine went first. Each process checked every output against the JavaScript reference, warmed up for one round, then rotated the methods through five timed rounds. We allocated the buffers and built the kernels before timing. The extra three elements above a power of two exercise the tail of the vector loop.
+
+Each bar shows the median of the process medians. Each batch size has its own scale, with a minimum bar width of four pixels. We round small batches to 0.1 ns and the largest batch to 0.001 µs. See [the medians in nanoseconds](https://github.com/argon-chat/skathi/blob/master/benches/intrinsics/results/skathi-0-13.json) or follow [the intrinsics work in #399](https://github.com/argon-chat/skathi/issues/399).
+
+To repeat the scalar and double-precision benchmarks, pass the path to a release host with JIT and native AOT support. The other app benchmarks use `mulAddF32`, `magnitude`, `relativeDifference`, `selectI32` and `sumAbsDifference` as the value of `--kernel`.
+
+```sh
+bun benches/intrinsics/bench.ts --host target/x86_64-pc-windows-msvc/release/sk-app.exe --kernel scaleBias --runs 5
+bun benches/intrinsics/bench.ts --host target/x86_64-pc-windows-msvc/release/sk-app.exe --kernel squaredDistanceF64 --runs 5
+```
