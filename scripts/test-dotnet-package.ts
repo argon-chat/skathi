@@ -99,10 +99,12 @@ export async function testDotnetPackage(kit: string) {
     const dotnet = (...command: string[]) =>
       execFileSync("dotnet", [...command, ...args], { cwd: project, env, windowsHide: true, stdio: "inherit" });
     dotnet("restore");
+    const bin = join(project, "bin/host");
+    const buildArgs = ["build", "--no-restore", "--output", bin];
     const build = (name: string) => {
       const before = snapshot(project);
       const start = performance.now();
-      dotnet("build", "--no-restore");
+      dotnet(...buildArgs);
       const elapsed = Math.round(performance.now() - start);
       let bytes = 0;
       for (const [file, stat] of snapshot(project)) {
@@ -114,7 +116,6 @@ export async function testDotnetPackage(kit: string) {
       console.log(`Skathi ${rid} ${name} built in ${elapsed} ms, generated ${bytes} bytes`);
     };
     build("clean");
-    const bin = join(project, "bin/Debug/net10.0");
     const dev = hostInfo(join(bin, executable), { ...env, SK_DOTNET_DEV: "1" });
     if (dev.mode !== "dev" || dev.skathi !== CLI_VERSION) throw new Error("Unexpected packaged dev engine");
     const sourceFile = join(project, "Program.cs");
@@ -127,7 +128,7 @@ export async function testDotnetPackage(kit: string) {
       [`-p:SkathiEngineDir=${join(work, "missing")}`, "Skathi engine missing"],
       ["-p:SkathiRuntimeVersion=0.0.0", "Reference Skathi.Runtime."],
     ] as const) {
-      const result = spawnSync("dotnet", ["build", "--no-restore", ...args, property], {
+      const result = spawnSync("dotnet", [...buildArgs, ...args, property], {
         cwd: project,
         env,
         windowsHide: true,

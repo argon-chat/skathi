@@ -82,10 +82,10 @@ export async function testDotnetDev(kit: string, aot?: string) {
   const project = mkdtempSync(join(tests, "live-"));
   const app = join(project, "app");
   const source = join(project, "Program.cs");
-  const bin = join(project, "bin/Debug/net10.0");
+  const bin = join(project, "bin/host");
   const exe = join(bin, "Development.exe");
   const build = () =>
-    execFileSync("dotnet", ["build", project, `-p:SkathiEngineDir=${kit}`], {
+    execFileSync("dotnet", ["build", project, "--output", bin, `-p:SkathiEngineDir=${kit}`], {
       cwd: root,
       windowsHide: true,
       stdio: "inherit",

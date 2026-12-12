@@ -107,15 +107,17 @@ For `<sk-layer name="selection" />`, call `context.OpenLayer("selection")` in se
 
 ## Edit the app
 
-In the sample's `app` directory, use Bun to install the matching CLI and runtime. On Linux and macOS omit `.exe` from the following commands.
+From the sample's project directory, build the host into `bin/host`, then install the matching CLI and runtime in `app`. On Linux and macOS omit `.exe` from the following commands.
 
 ```sh
+dotnet build --no-restore --output bin/host
+cd app
 bun install
-bun run sk types . --exe ../bin/Debug/net10.0/Counter.exe
-bun run sk dev . --exe ../bin/Debug/net10.0/Counter.exe
+bun run sk types . --exe ../bin/host/Counter.exe
+bun run sk dev . --exe ../bin/host/Counter.exe
 ```
 
-Saving a Vue edit updates the running window. After a C# change, stop the app, run `dotnet build --no-restore` in the project directory and restart `sk dev`. This refreshes `src/native-modules.d.ts` and reuses the prebuilt engine. Keep `.skathi.json` and `.skathi.d.ts` beside the executable when using the CLI.
+Saving a Vue edit updates the running window. After a C# change, stop the app, repeat the build command in the project directory and restart `sk dev` from `app`. This refreshes `src/native-modules.d.ts` and reuses the prebuilt engine. Keep `.skathi.json` and `.skathi.d.ts` beside the executable when using the CLI.
 
 ## Publish
 

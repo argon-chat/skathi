@@ -58,7 +58,8 @@ export function packDotnet(kit: string, feed: string, includeSdk = true) {
       join(probeDir, "pack"),
       `-p:Version=${CLI_VERSION}`,
     ];
-    if (includeSdk) run("pack", "dotnet/Skathi.Hosting", ...options, "-p:SkathiPack=true");
+    // The Windows release job inherits Platform=x64 from MSVC and builds the SDK for all RIDs.
+    if (includeSdk) run("pack", "dotnet/Skathi.Hosting", ...options, "-p:SkathiPack=true", "-p:Platform=AnyCPU");
     run(
       "pack",
       "dotnet/Skathi.Runtime",
