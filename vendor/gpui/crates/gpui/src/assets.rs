@@ -11,7 +11,12 @@ use std::{
 
 /// A source of assets for this app to use.
 pub trait AssetSource: 'static + Send + Sync {
-    /// Reads an external image referenced by an SVG from the given resource.
+    /// Returns the cache key for an image in a project SVG, without reading its contents.
+    fn svg_image_key(&self, source: Option<&crate::Resource>, href: &str) -> Option<String> {
+        matches!(source, Some(crate::Resource::Embedded(_))).then(|| href.to_owned())
+    }
+
+    /// Reads an SVG image by the key returned by `svg_image_key`.
     fn read_svg_image(
         &self,
         _source: Option<&crate::Resource>,

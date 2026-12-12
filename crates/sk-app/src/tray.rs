@@ -283,16 +283,19 @@ impl<'a> Decoder<'a> {
                     Some(gpui::Resource::Embedded(key.into())),
                 )
             };
-            let bitmap =
-                redjs::webapi::image::decode_thumbnail_with_reader(&bytes, None, 128, &|href| {
-                    crate::stdlib::svg_image::read(origin.as_ref(), href)
-                })
-                .ok_or_else(|| {
-                    invalid(
-                        self.context,
-                        "tray icon cannot be decoded (2 MiB input, raster maximum 4096 per side)",
-                    )
-                })?;
+            let bitmap = redjs::webapi::image::decode_thumbnail_with_resolver(
+                &bytes,
+                None,
+                128,
+                &|href| crate::stdlib::svg_image::key(origin.as_ref(), href),
+                &crate::stdlib::svg_image::read,
+            )
+            .ok_or_else(|| {
+                invalid(
+                    self.context,
+                    "tray icon cannot be decoded (2 MiB input, raster maximum 4096 per side)",
+                )
+            })?;
             let mut icon = Icon::rgba(bitmap.width, bitmap.height, bitmap.rgba)
                 .map_err(|error| platform_error(self.context, error))?;
             // An SVG used as a tray glyph follows the taskbar foreground colour.

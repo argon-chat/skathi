@@ -724,6 +724,7 @@ describe.concurrent("skathi:* modules", () => {
             image: closed,
             bitmap: closed,
             dom: closed,
+            diskImage: closed,
             cachedFile: closed,
             project: [0, 255, 0, 255, 0, 255, 0, 255],
             projectImage: [0, 255, 0, 255, 0, 255, 0, 255],

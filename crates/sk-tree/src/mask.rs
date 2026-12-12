@@ -226,7 +226,7 @@ impl SvgMask {
         source: Option<Resource>,
         assets: &dyn gpui::AssetSource,
     ) -> Option<Arc<SvgMask>> {
-        let options = gpui::svg_options(|href| assets.read_svg_image(source.as_ref(), href));
+        let options = gpui::svg_asset_options(assets, source.as_ref());
         let tree = usvg::Tree::from_data(&bytes, &options).ok()?;
         drop(options);
         let natural = (tree.size().width(), tree.size().height());
