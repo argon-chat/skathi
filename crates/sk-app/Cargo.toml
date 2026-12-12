@@ -172,6 +172,7 @@ memmap2 = "0.9"
 self_cell = "1"
 sk-desktop = { path = "../sk-desktop", version = "0.12.0", default-features = false }
 sk-ffi = { path = "../sk-ffi", version = "0.12.0" }
+sk-intrinsics = { path = "../sk-intrinsics", version = "0.12.0" }
 sk-hotkeys = { path = "../sk-hotkeys", version = "0.12.0", optional = true }
 sk-gamepad = { path = "../sk-gamepad", version = "0.12.0", optional = true }
 sk-audio = { path = "../sk-audio", version = "0.12.0", optional = true }

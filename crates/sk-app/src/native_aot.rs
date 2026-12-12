@@ -15,6 +15,8 @@ use std::{io::Read, path::PathBuf};
 
 pub(crate) mod cache;
 mod container;
+#[cfg(sk_aot_kernels)]
+pub(crate) mod kernels;
 pub(crate) mod scripts;
 #[cfg(sk_devtools)]
 include!(concat!(env!("OUT_DIR"), "/devtools/native_inspector.rs"));
@@ -663,6 +665,8 @@ fn prepare_image(manifest: &Json, script: &str, beside: Option<&Path>) -> Result
         )));
     }
     let hashed = verify(&mut image, manifest, &description).map_err(damaged)?;
+    #[cfg(sk_aot_kernels)]
+    kernels::prepare(manifest, &image).map_err(damaged)?;
     select(image, hashed, plan, id, profile, &description).map_err(cannot_run)?;
     if let Some(offset) = positive_integer(manifest, "sourceLineOffset", u32::MAX as f64) {
         let _ = SOURCE_LINE_OFFSET.set(offset as u32);

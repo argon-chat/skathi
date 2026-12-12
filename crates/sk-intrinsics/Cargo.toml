@@ -1,0 +1,12 @@
+[package]
+name = "sk-intrinsics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Skathi SIMD kernels for native buffers and typed arrays"
+
+[[bench]]
+name = "magnitude"
+harness = false

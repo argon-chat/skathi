@@ -764,6 +764,12 @@ pub fn host_info_json() -> String {
         .chain(crate::embed::std_modules().iter().map(String::as_str))
         .map(Json::s)
         .collect();
+    // This metadata travels with the workload. Its builder's CPU may differ from the user's.
+    let guaranteed = sk_intrinsics::Isa::ALL
+        .into_iter()
+        .filter(|isa| isa.is_guaranteed())
+        .map(|isa| Json::s(isa.name()))
+        .collect();
     #[cfg(feature = "native-aot")]
     let aot = crate::native_aot::host_identity();
     #[cfg(not(feature = "native-aot"))]
@@ -786,6 +792,19 @@ pub fn host_info_json() -> String {
         ("devtools", Json::Bool(cfg!(sk_devtools))),
         ("features", Json::arr(features)),
         ("stdModules", Json::arr(std_modules)),
+        ("kernelF32Format", Json::n(1.0)),
+        ("kernel32Format", Json::n(5.0)),
+        #[cfg(all(sk_aot_kernels, windows))]
+        ("kernelF32Avx2", Json::n(1.0)),
+        #[cfg(all(sk_aot_kernels, target_os = "macos"))]
+        ("kernelF32Neon", Json::n(1.0)),
+        (
+            "cpu",
+            Json::obj(vec![
+                ("arch", Json::s(crate::stdlib::ARCH)),
+                ("guaranteed", Json::arr(guaranteed)),
+            ]),
+        ),
         ("jscPin", Json::s(env!("SK_JSC_PIN"))),
         (
             "payloadFormat",

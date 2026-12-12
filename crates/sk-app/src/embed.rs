@@ -1034,6 +1034,8 @@ impl Builder {
 
     fn answer_host_query(&self) {
         self.publish_identity();
+        #[cfg(sk_aot_kernels)]
+        crate::native_aot::kernels::answer_query();
         let Some(arg) = std::env::args_os().nth(1) else {
             return;
         };
