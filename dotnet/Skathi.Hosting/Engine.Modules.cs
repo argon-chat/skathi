@@ -113,11 +113,11 @@ internal sealed unsafe partial class Engine
         catch (Exception) { /* Cancellation can race with host disposal. */ }
     }
 
-    internal static void Return<T>(nint reply, Codec<T> codec, T result) => Complete(reply, 0, codec, result);
+    internal static void Return<T>(nint reply, SkathiCodec<T> codec, T result) => Complete(reply, 0, codec, result);
 
-    internal static void Resolve<T>(ulong id, Codec<T> codec, T result) => Complete(0, id, codec, result);
+    internal static void Resolve<T>(ulong id, SkathiCodec<T> codec, T result) => Complete(0, id, codec, result);
 
-    private static void Complete<T>(nint reply, ulong id, Codec<T> codec, T result)
+    private static void Complete<T>(nint reply, ulong id, SkathiCodec<T> codec, T result)
     {
         byte* storage = stackalloc byte[StackLimit];
         var buffer = new Buffer(storage, StackLimit);
@@ -169,14 +169,14 @@ internal sealed unsafe partial class Engine
         if (modules is null || !modules.Modules.TryGetValue(module, out var registration)
             || !registration.Events.TryGetValue(eventName, out var declared))
             throw new ArgumentException($"Declare event '{eventName}' on native:{module} before emitting it.", nameof(eventName));
-        if (declared != typeof(T))
-            throw new ArgumentException($"Event '{eventName}' expects {declared.Name}.", nameof(value));
+        if (declared is not SkathiCodec<T> codec)
+            throw new ArgumentException($"Event '{eventName}' expects {declared.Type.Name}.", nameof(value));
 
         byte* storage = stackalloc byte[StackLimit];
         var buffer = new Buffer(storage, StackLimit);
         try
         {
-            var data = registration.Codec<T>().Write(ref buffer, value);
+            var data = codec.Write(ref buffer, value);
             Report report;
             try { report = EmitNative(this, buffer.Write(module), buffer.Write(eventName), &data); }
             catch (ObjectDisposedException) when (IsClosed) { return false; }

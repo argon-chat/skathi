@@ -40,6 +40,27 @@ internal sealed unsafe partial class Engine(ModuleSet? modules) : SafeHandleZero
     private const string Library = "libskathi_0";
     private Exception? setupError;
 
+    static Engine()
+    {
+        if (SkathiApplication.IsDev)
+            NativeLibrary.SetDllImportResolver(typeof(Engine).Assembly, static (name, assembly, searchPath) =>
+                name == Library ? DevLibrary.Handle : 0);
+    }
+
+    private static class DevLibrary
+    {
+        internal static readonly nint Handle = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "dev", Library + ".dll"));
+    }
+
+    /// <inheritdoc cref="SkathiApplication.HostInfo"/>
+    internal static string HostInfo()
+    {
+        using var report = HostInfoNative();
+        if (report.Status != SkathiStatus.Ok)
+            throw new SkathiException(report.Status, report.Message.Decode());
+        return report.Message.Decode();
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     internal readonly struct Slice(byte* address, nuint size)
     {
@@ -121,6 +142,9 @@ internal sealed unsafe partial class Engine(ModuleSet? modules) : SafeHandleZero
 
     [LibraryImport(Library, EntryPoint = "skathi_start")]
     private static partial Report StartNative(Options* options, out nint handle);
+
+    [LibraryImport(Library, EntryPoint = "skathi_host_info")]
+    private static partial Report HostInfoNative();
 
     [LibraryImport(Library, EntryPoint = "skathi_result_free")]
     private static partial void FreeResult(Report result);

@@ -35,7 +35,7 @@ function linkOptions(release: boolean): string[] {
   }
 }
 
-export function buildEngine(out: string, release: boolean) {
+function buildLibrary(out: string, release: boolean, feature: "c_api" | "c_api_dev") {
   const hosts = hostsFor(platform);
   const args = [
     "rustc",
@@ -46,7 +46,7 @@ export function buildEngine(out: string, release: boolean) {
     "sk-capi",
     "--lib",
     "--features",
-    "c_api",
+    feature,
     "--crate-type=cdylib",
   ];
   if (release) args.push("--release");
@@ -56,6 +56,7 @@ export function buildEngine(out: string, release: boolean) {
   mkdirSync(out, { recursive: true });
   // Rust adds a lib prefix to Unix shared libraries. The SONAME and install name use the public filename.
   copyFileSync(join(dir, windows ? library : "lib" + library), join(out, library));
+  if (feature === "c_api_dev") return;
   copyFileSync(join(root, "crates/sk-capi/include/skathi.h"), join(out, "skathi.h"));
   if (windows) {
     copyFileSync(join(dir, "libskathi_0.dll.lib"), join(out, "libskathi_0.lib"));
@@ -64,7 +65,12 @@ export function buildEngine(out: string, release: boolean) {
       join(out, "gpui.manifest.xml"),
     );
   }
-  console.log(`Skathi engine and C header in ${out}`);
+}
+
+export function buildEngine(out: string, release: boolean) {
+  buildLibrary(join(out, "dev"), release, "c_api_dev");
+  buildLibrary(out, release, "c_api");
+  console.log(`Skathi production and dev engines and C header in ${out}`);
 }
 
 export function buildCaller(kit: string, name: "host" | "modules"): string {
@@ -91,7 +97,7 @@ export function packageEngine(out: string) {
   try {
     buildEngine(kit, true);
     execFileSync(buildCaller(kit, "modules"), ["--check"], run);
-    const files = [library, "skathi.h"];
+    const files = [library, "skathi.h", `dev/${library}`];
     if (windows) files.push("libskathi_0.lib", "gpui.manifest.xml");
     const archive = engineArchive(platform, process.arch);
     mkdirSync(out, { recursive: true });

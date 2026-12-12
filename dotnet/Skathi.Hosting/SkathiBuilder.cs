@@ -1,3 +1,6 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
 namespace Skathi;
 
 /// <summary>Services available on the UI thread during setup.</summary>
@@ -22,7 +25,9 @@ public sealed class SkathiBuilder
     private List<ModuleSetup>? modules;
     private bool started;
 
-    internal SkathiBuilder() { }
+    private readonly IServiceCollection services;
+
+    internal SkathiBuilder(IServiceCollection services) => this.services = services;
 
     internal string? PayloadPath { get; private set; }
     internal ReadOnlyMemory<byte> Payload { get; private set; }
@@ -36,6 +41,18 @@ public sealed class SkathiBuilder
     internal Action<SkathiHostContext>? OnSetup { get; private set; }
 
     internal readonly record struct ModuleSetup(string Name, Action<SkathiModuleBuilder, IServiceProvider> Configure);
+
+    /// <summary>Registers a generated module as a singleton in this host unless it already has a registration.</summary>
+    /// <exception cref="ArgumentNullException">The module supplies a null name.</exception>
+    /// <exception cref="ArgumentException">The module name is invalid or already registered.</exception>
+    /// <exception cref="InvalidOperationException">The host is built or the engine has already started.</exception>
+    public SkathiBuilder Module<T>() where T : class, ISkathiModule<T>
+    {
+        if (services.IsReadOnly) throw new InvalidOperationException("Register native modules before building the host.");
+        Module(T.ModuleName, static (module, provider) => provider.GetRequiredService<T>().Configure(module));
+        services.TryAddSingleton<T>(T.Create);
+        return this;
+    }
 
     /// <summary>Configures a native module once at startup. Captured state lives until shutdown.</summary>
     /// <exception cref="ArgumentNullException">The name or configuration callback is null.</exception>

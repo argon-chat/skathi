@@ -1,9 +1,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { currentPlatform, hostsFor } from "../packages/cli/cli/platform";
 import { buildCaller, buildEngine } from "./build-capi";
+import { testDotnetDev } from "./test-dotnet-dev";
 
 const root = resolve(import.meta.dir, "..");
 const fixture = "packages/test/fixtures/capi";
@@ -19,8 +20,8 @@ function checkDefaultFeatures() {
     encoding: "utf8",
     windowsHide: true,
   });
-  if (features.split(/[,\s]+/).includes("c_api"))
-    throw new Error("Keep c_api out of default host and embedder features");
+  if (features.split(/[,\s]+/).some((feature) => feature === "c_api" || feature === "c_api_dev"))
+    throw new Error("Keep C API features out of default host and embedder builds");
 }
 
 function build(command: string, ...args: string[]) {
@@ -66,15 +67,42 @@ try {
       run(host, ["--sk-host-info", mode, payload], 0, "C host returned");
   }
   if (process.platform === "win32") {
+    build("dotnet", "run", "--project", "dotnet/tests/Generators");
+    const generated = "dotnet/tests/Hosting/app";
+    build("bun", "packages/cli/cli/sk.ts", "build", generated, "--payload-only");
     build("bun", "packages/cli/cli/sk.ts", "build", fixture + "-managed", "--payload-only");
     for (const project of ["dotnet/tests/Hosting", "dotnet/samples/Hello"])
       build("dotnet", "build", project, "--output", work, `-p:SkathiEngineDir=${kit}`);
     const managed = join(work, "Hosting.exe");
+    const types = join(work, "Hosting.skathi.d.ts");
+    if (readFileSync(types, "utf8").includes("native:unregistered"))
+      throw new Error("Unregistered module leaked into the host's TypeScript declarations");
+    copyFileSync(types, join(root, generated, "dist/native-modules.d.ts"));
+    build("bun", "node_modules/typescript/bin/tsc", "-p", generated);
+    run(managed, ["generated", join(root, generated, "dist/debug/.sk/app.skpk")], 0, "Generated host returned");
     run(managed, ["modules", join(root, fixture + "-managed", "dist/debug/.sk/app.skpk")], 0, "Managed host returned");
     for (const mode of ["contracts", "stop", "fail", "invalid", "cancel", "primary", "dispose"])
       run(managed, [mode, payload], 0, "Managed host returned");
     run(managed, ["quit", payload, "", "я".repeat(1024), "quit", "привет"], 0, "Managed host returned");
     run(join(work, "Hello.exe"), [payload, "quit", "привет"], 42, "Storage directory");
+    const native = join(work, "native");
+    build(
+      "dotnet",
+      "publish",
+      "dotnet/tests/Hosting",
+      "-c",
+      "Release",
+      "-r",
+      "win-x64",
+      "-o",
+      native,
+      "-p:PublishAot=true",
+      "-p:IlcOptimizationPreference=Size",
+      `-p:SkathiEngineDir=${kit}`,
+    );
+    const aot = join(native, "Hosting.exe");
+    await testDotnetDev(kit, aot);
+    run(aot, ["generated", join(root, generated, "dist/debug/.sk/app.skpk")], 0, "Generated host returned");
   }
 } finally {
   rmSync(work, { recursive: true, force: true, maxRetries: 3 });

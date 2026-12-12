@@ -221,12 +221,12 @@ export function crossHostInfo(
   };
 }
 
-export function hostInfo(exe: string): HostInfo {
+export function hostInfo(exe: string, env: NodeJS.ProcessEnv = process.env): HostInfo {
   if (!existsSync(exe)) throw new HostError(`${exe} does not exist`);
   if (isStamped(exe)) {
     throw new HostError(`${exe} is a packaged app, not a bare workload (it already carries a SKPAYLOAD)`);
   }
-  const r = spawnSync(exe, ["--sk-host-info"], { encoding: "utf8", timeout: 30_000, windowsHide: true });
+  const r = spawnSync(resolve(exe), ["--sk-host-info"], { env, encoding: "utf8", timeout: 30_000, windowsHide: true });
   if (r.error) throw new HostError(`${exe} could not be run: ${r.error.message}`);
   const line = (r.stdout ?? "").trim().split(/\r?\n/).pop() ?? "";
   try {

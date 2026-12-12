@@ -55,6 +55,18 @@ public sealed class SkathiApplication : IHost, IAsyncDisposable
 
     internal SkathiApplication(IHost host) => this.host = host;
 
+    /// <summary>True when sk dev selected the dev engine and its SK_DIST slot instead of a payload.</summary>
+    public static bool IsDev { get; } = Environment.GetEnvironmentVariable("SK_DOTNET_DEV") == "1";
+
+    /// <summary>Reports the selected engine's host information as JSON without creating the application.</summary>
+    /// <exception cref="DllNotFoundException">The production engine or a dependency could not be loaded.</exception>
+    /// <exception cref="BadImageFormatException">The engine does not match the process architecture.</exception>
+    /// <exception cref="TypeInitializationException">The dev engine could not be loaded.</exception>
+    /// <exception cref="EntryPointNotFoundException">The engine lacks the host information export.</exception>
+    /// <exception cref="OverflowException">The returned data exceeds the maximum span length.</exception>
+    /// <exception cref="SkathiException">The engine failed to describe itself.</exception>
+    public static string HostInfo() => Engine.HostInfo();
+
     /// <summary>Creates a Generic Host and passes its arguments to Skathi. Keep them unchanged until startup completes.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="args"/> is null.</exception>
     /// <exception cref="FormatException">The command-line configuration is malformed.</exception>
@@ -82,6 +94,7 @@ public sealed class SkathiApplication : IHost, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">The host has been disposed.</exception>
     /// <exception cref="PlatformNotSupportedException">The process is not Windows x64.</exception>
     /// <exception cref="DllNotFoundException">The engine or a dependency could not be loaded.</exception>
+    /// <exception cref="TypeInitializationException">The dev engine could not be loaded.</exception>
     /// <exception cref="BadImageFormatException">The engine is not a valid Windows x64 image.</exception>
     /// <exception cref="EntryPointNotFoundException">The engine lacks a required export.</exception>
     /// <exception cref="OverflowException">The encoded options exceed the maximum buffer size.</exception>
@@ -101,6 +114,7 @@ public sealed class SkathiApplication : IHost, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">The host has been disposed.</exception>
     /// <exception cref="PlatformNotSupportedException">The process is not Windows x64.</exception>
     /// <exception cref="DllNotFoundException">The engine or a dependency could not be loaded.</exception>
+    /// <exception cref="TypeInitializationException">The dev engine could not be loaded.</exception>
     /// <exception cref="BadImageFormatException">The engine is not a valid Windows x64 image.</exception>
     /// <exception cref="EntryPointNotFoundException">The engine lacks a required export.</exception>
     /// <exception cref="OverflowException">The encoded options exceed the maximum buffer size.</exception>
@@ -141,7 +155,7 @@ public static class SkathiHostingExtensions
             return registered as SkathiBuilder
                 ?? throw new InvalidOperationException("The Skathi builder registration was replaced.");
 
-        var builder = new SkathiBuilder();
+        var builder = new SkathiBuilder(host.Services);
         host.Services.AddSingleton(builder);
         host.Services.AddSingleton<SkathiRuntime>();
         host.Services.AddSingleton<ISkathiHandle>(static sp => sp.GetRequiredService<SkathiRuntime>().Handle);

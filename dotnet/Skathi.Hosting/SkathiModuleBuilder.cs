@@ -16,7 +16,7 @@ public readonly record struct SkathiCaller(ulong IsolateId, string? IsolateName)
 /// <remarks>The service scope lasts until the handler finishes. Task tokens are cancelled on reload, isolate exit and shutdown.</remarks>
 public sealed class SkathiModuleBuilder
 {
-    private Dictionary<Type, object>? records;
+    private Dictionary<Type, SkathiCodec>? records;
     private bool configured;
 
     internal SkathiModuleBuilder(string name, IServiceProvider services)
@@ -28,7 +28,7 @@ public sealed class SkathiModuleBuilder
     internal string Name { get; }
     internal IServiceProvider Services { get; }
     internal List<Export> Exports { get; } = new();
-    internal Dictionary<string, Type> Events { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, SkathiCodec> Events { get; } = new(StringComparer.Ordinal);
     internal int TaskCount { get; private set; }
 
     internal void Seal() => configured = true;
@@ -48,8 +48,8 @@ public sealed class SkathiModuleBuilder
     }
 
     /// <exception cref="NotSupportedException">The type has no registered mapping.</exception>
-    internal Codec<T> Codec<T>() => ModuleValues.Scalar<T>()
-        ?? records?.GetValueOrDefault(typeof(T)) as Codec<T> ?? throw Unsupported(typeof(T));
+    internal SkathiCodec<T> Codec<T>() => ModuleValues.Scalar<T>()
+        ?? records?.GetValueOrDefault(typeof(T)) as SkathiCodec<T> ?? throw Unsupported(typeof(T));
 
     private NotSupportedException Unsupported(Type type) =>
         new($"Register a record mapping for {type.Name} before using it in native:{Name}.");
@@ -69,7 +69,7 @@ public sealed class SkathiModuleBuilder
             throw new ArgumentException($"A mapping for {typeof(T).Name} already exists.", nameof(read));
 
         var record = new SkathiRecordBuilder<T>(this);
-        records.Add(typeof(T), new Codec<T>(Kind.Record,
+        records.Add(typeof(T), new SkathiCodec<T>(Kind.Record,
             value => read(new SkathiFields(this, value.Properties)), record.Write));
         return record;
     }
@@ -79,16 +79,27 @@ public sealed class SkathiModuleBuilder
     /// <exception cref="ArgumentException">The name is blank, contains a NUL or is duplicated.</exception>
     /// <exception cref="InvalidOperationException">Module configuration has finished.</exception>
     /// <exception cref="NotSupportedException">The event type has no registered mapping.</exception>
-    public void Event<T>(string name)
+    public void Event<T>(string name) => AddEvent<T>(name, null);
+
+    /// <summary>Declares an event with an explicit payload mapping.</summary>
+    /// <exception cref="ArgumentNullException">The name or mapping is null.</exception>
+    /// <exception cref="ArgumentException">The name is blank, contains a NUL or is duplicated.</exception>
+    /// <exception cref="InvalidOperationException">Module configuration has finished.</exception>
+    public void Event<T>(string name, SkathiCodec<T> codec)
+    {
+        ArgumentNullException.ThrowIfNull(codec);
+        AddEvent(name, codec);
+    }
+
+    private void AddEvent<T>(string name, SkathiCodec<T>? codec)
     {
         EnsureConfiguring();
         CheckName(name);
-        Codec<T>();
-        if (!Events.TryAdd(name, typeof(T)))
+        if (!Events.TryAdd(name, codec ?? Codec<T>()))
             throw new ArgumentException($"Event '{name}' is already declared on native:{Name}.", nameof(name));
     }
 
-    private Signature Validate(string name, Delegate handler, bool task, ReadOnlySpan<Type> parameters)
+    private void ValidateExport(string name, Delegate handler)
     {
         EnsureConfiguring();
         ArgumentNullException.ThrowIfNull(handler);
@@ -96,7 +107,35 @@ public sealed class SkathiModuleBuilder
         foreach (var export in Exports)
             if (export.Name == name)
                 throw new ArgumentException($"Export '{name}' is already declared on native:{Name}.", nameof(name));
+    }
 
+    /// <summary>Registers a generated function. Arity counts only JavaScript arguments.</summary>
+    /// <exception cref="ArgumentNullException">The name, handler or mapping is null.</exception>
+    /// <exception cref="ArgumentException">The name is blank, contains a NUL or is duplicated.</exception>
+    /// <exception cref="InvalidOperationException">Module configuration has finished.</exception>
+    public void Function<T>(string name, uint arity, SkathiHandler<T> handler, SkathiCodec<T> result, bool scoped = false)
+    {
+        ValidateExport(name, handler);
+        ArgumentNullException.ThrowIfNull(result);
+        Exports.Add(new FunctionExport<T>(this, name, new Signature(arity, scoped, false), handler, result));
+    }
+
+    /// <summary>Registers a generated task. Arity counts only JavaScript arguments.</summary>
+    /// <exception cref="ArgumentNullException">The name, handler or mapping is null.</exception>
+    /// <exception cref="ArgumentException">The name is blank, contains a NUL or is duplicated.</exception>
+    /// <exception cref="InvalidOperationException">Module configuration has finished.</exception>
+    public void Task<T>(string name, uint arity, SkathiHandler<ValueTask<T>> handler, SkathiCodec<T> result,
+        bool scoped = false, bool cancellable = false)
+    {
+        ValidateExport(name, handler);
+        ArgumentNullException.ThrowIfNull(result);
+        Exports.Add(new TaskExport<T>(this, name, new Signature(arity, scoped, cancellable), handler, result));
+        TaskCount++;
+    }
+
+    private Signature Validate(string name, Delegate handler, bool task, ReadOnlySpan<Type> parameters)
+    {
+        ValidateExport(name, handler);
         uint arity = 0;
         bool scoped = false, cancellable = false;
         foreach (var type in parameters)
@@ -114,13 +153,13 @@ public sealed class SkathiModuleBuilder
         return new Signature(arity, scoped, cancellable);
     }
 
-    private void AddFunction<T>(string name, Delegate handler, Handler<T> invoke, params ReadOnlySpan<Type> parameters)
+    private void AddFunction<T>(string name, Delegate handler, SkathiHandler<T> invoke, params ReadOnlySpan<Type> parameters)
     {
         var signature = Validate(name, handler, false, parameters);
         Exports.Add(new FunctionExport<T>(this, name, signature, invoke, Codec<T>()));
     }
 
-    private void AddTask<T>(string name, Delegate handler, Handler<ValueTask<T>> invoke, params ReadOnlySpan<Type> parameters)
+    private void AddTask<T>(string name, Delegate handler, SkathiHandler<ValueTask<T>> invoke, params ReadOnlySpan<Type> parameters)
     {
         var signature = Validate(name, handler, true, parameters);
         Exports.Add(new TaskExport<T>(this, name, signature, invoke, Codec<T>()));
