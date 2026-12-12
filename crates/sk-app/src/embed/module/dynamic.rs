@@ -37,6 +37,12 @@ fn arguments(context: &Context, args: &HostArgs) -> Result<Vec<Dynamic>, Fail> {
 fn value(context: &Context, result: Outcome) -> Result<Value, Fail> {
     match result {
         Ok(Dynamic::Missing) => Ok(Value::undefined()),
+        Ok(Dynamic::NativeBuffer(bytes)) => {
+            let data = super::event_data_moved(bytes)
+                .ok_or_else(|| Failure::type_error("cannot transfer the native buffer"))?;
+            data.to_js(context)
+                .map_err(|error| private::fail(error.into()))
+        }
         Ok(value) => marshal::to_js(context, &value, false).map_err(private::fail),
         Err(DynamicError::Invalid(reason)) => Err(Failure::type_error(reason).into()),
         Err(DynamicError::Exception { message, data }) => {
@@ -59,10 +65,10 @@ pub fn dynamic_function(
     module: &mut Module,
     name: &str,
     arity: u32,
-    call: impl Fn(Caller, &[Dynamic]) -> Outcome + Send + Sync + 'static,
+    call: impl Fn(Caller, &mut [Dynamic]) -> Outcome + Send + Sync + 'static,
 ) {
     let invoke = move |context: &Context, args: &HostArgs, caller| {
-        value(context, call(caller, &arguments(context, args)?))
+        value(context, call(caller, &mut arguments(context, args)?))
     };
     module.add(
         name,
@@ -73,7 +79,7 @@ pub fn dynamic_function(
 }
 
 pub trait ExternalTask: Send + Sync + 'static {
-    fn start(&self, caller: Caller, args: &[Dynamic], token: u64) -> bool;
+    fn start(&self, caller: Caller, args: &mut [Dynamic], token: u64) -> bool;
     fn cancel(&self, token: u64);
 }
 
@@ -106,7 +112,7 @@ pub(super) fn task(
         module,
         entry,
         |context, args, caller| Ok((caller, arguments(context, args)?)),
-        move |(caller, args), token, _| {
+        move |(caller, mut args), token, _| {
             let isolate = match caller {
                 Caller::App => None,
                 Caller::Isolate { id, .. } => Some(id),
@@ -121,7 +127,8 @@ pub(super) fn task(
                     result: None,
                 },
             );
-            let accepted = catch_unwind(AssertUnwindSafe(|| handler.start(caller, &args, token)));
+            let accepted =
+                catch_unwind(AssertUnwindSafe(|| handler.start(caller, &mut args, token)));
             if !matches!(accepted, Ok(true)) {
                 complete_task(
                     token,

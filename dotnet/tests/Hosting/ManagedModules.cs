@@ -30,7 +30,6 @@ internal static class ManagedModules
         var exit = await ui.Completion;
         Check(exit is { Clean: true, ExitCode: 42 }, exit.Summary);
         await probe.AppCancelled.Task.WaitAsync(deadline.Token);
-        await probe.IsolateCancelled.Task.WaitAsync(deadline.Token);
         Check(probe.Created >= 4 && probe.Created == probe.Disposed, "per-call scope disposal");
         Check(!ui.EmitTo("users", "done", 0), "event after shutdown");
         try
@@ -93,7 +92,7 @@ internal static class ManagedModules
         module.Task("hold", (SkathiCaller caller, CancellationToken token) => users.HoldAsync(caller, token));
         module.Task("cancelled", async (CancellationToken token) =>
         {
-            await probe.IsolateCancelled.Task.WaitAsync(token);
+            await probe.IsolateCancelled.WaitAsync(token);
             return !probe.AppCancelled.Task.IsCompleted;
         });
         module.Task("immediate", static async (int id) =>
@@ -122,17 +121,19 @@ internal static class ManagedModules
     private sealed record User(int Id, string Name, ReadOnlyMemory<byte> Bytes);
     private sealed class Cycle;
 
-    private sealed class Probe
+    private sealed class Probe : IDisposable
     {
         internal readonly TaskCompletionSource Waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource Resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource AppCancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal readonly TaskCompletionSource IsolateCancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly SemaphoreSlim IsolateCancelled = new(0, 1);
         internal WeakReference? Count;
         internal WeakReference? Get;
         internal SkathiModuleBuilder? Registration;
         internal int Created;
         internal int Disposed;
+
+        public void Dispose() => IsolateCancelled.Dispose();
     }
 
     private sealed class Users(Probe probe)
@@ -159,7 +160,10 @@ internal static class ManagedModules
             finally
             {
                 if (token.IsCancellationRequested)
-                    (caller.IsApp ? probe.AppCancelled : probe.IsolateCancelled).TrySetResult();
+                {
+                    if (caller.IsApp) probe.AppCancelled.TrySetResult();
+                    else probe.IsolateCancelled.Release();
+                }
             }
         }
     }

@@ -2,11 +2,11 @@ use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use sk_app::embed::__private::{
-    complete_task, dynamic_function, dynamic_task, Dynamic, DynamicError, ExternalTask,
+    dynamic_function, dynamic_task, Dynamic, DynamicError, ExternalTask,
 };
 use sk_app::embed::{Builder, Caller, EmitError, Handle, Module};
 
-use crate::value::{Value, Views};
+use crate::value::{buffers, Value, Views};
 use crate::{boundary, input, Report, Slice, CLOSED};
 
 #[repr(C)]
@@ -49,7 +49,7 @@ struct Call {
 type Invoke = unsafe extern "C" fn(*mut c_void, *const Call, *mut Reply);
 type Start = unsafe extern "C" fn(*mut c_void, *const Call, u64) -> i32;
 type Cancel = unsafe extern "C" fn(*mut c_void, u64);
-type Outcome = Result<Dynamic, DynamicError>;
+pub(crate) type Outcome = Result<Dynamic, DynamicError>;
 struct Reply(Option<Outcome>);
 
 struct Callback {
@@ -63,8 +63,13 @@ unsafe impl Send for Callback {}
 unsafe impl Sync for Callback {}
 
 impl Call {
-    fn with<T>(caller: Caller, args: &[Dynamic], invoke: impl FnOnce(&Self) -> T) -> T {
-        let mut views = Views::default();
+    fn with<T>(
+        caller: Caller,
+        args: &mut [Dynamic],
+        task: Option<u64>,
+        invoke: impl FnOnce(&Self) -> T,
+    ) -> T {
+        let mut views = Views::new(task);
         let values = views.values(args);
         let (kind, isolate_id, isolate_name) = match &caller {
             Caller::App => (0, 0, Slice::default()),
@@ -82,8 +87,8 @@ impl Call {
 }
 
 impl Callback {
-    fn call(&self, caller: Caller, args: &[Dynamic]) -> Outcome {
-        Call::with(caller, args, |call| {
+    fn call(&self, caller: Caller, args: &mut [Dynamic]) -> Outcome {
+        Call::with(caller, args, None, |call| {
             let mut reply = Reply(None);
             // SAFETY: the call and reply outlive the synchronous callback.
             unsafe { (self.invoke)(self.user, call, &mut reply) };
@@ -104,14 +109,19 @@ unsafe impl Send for TaskCallback {}
 unsafe impl Sync for TaskCallback {}
 
 impl ExternalTask for TaskCallback {
-    fn start(&self, caller: Caller, args: &[Dynamic], token: u64) -> bool {
-        Call::with(caller, args, |call| {
-            // SAFETY: all views live through start, which may only retain the token.
+    fn start(&self, caller: Caller, args: &mut [Dynamic], token: u64) -> bool {
+        let accepted = Call::with(caller, args, Some(token), |call| {
+            // SAFETY: views last through start. Numeric buffer IDs live until completion.
             unsafe { (self.start)(self.user, call, token) == 0 }
-        })
+        });
+        if !accepted {
+            buffers::revoke(token);
+        }
+        accepted
     }
 
     fn cancel(&self, token: u64) {
+        buffers::revoke(token);
         if let Some(cancel) = self.cancel {
             // SAFETY: the UI thread still owns the registration during teardown.
             unsafe { cancel(self.user, token) };
@@ -230,7 +240,7 @@ fn finish(token: u64, read: impl FnOnce() -> Outcome) -> Report {
             Err(DynamicError::Invalid(reason)) => Some(*reason),
             _ => None,
         };
-        if !complete_task(token, result) {
+        if !buffers::finish(token, result) {
             return Err(Report::new(CLOSED, 0, "the native task has closed".into()));
         }
         Ok(invalid.map_or_else(Report::ok, Report::invalid))
@@ -277,7 +287,7 @@ unsafe extern "C" fn skathi_emit_to(
             return Err(Report::invalid("supply a value or null for event data"));
         }
         handle
-            .emit_to(module, event, &data)
+            .emit_into(module, event, data)
             .map_err(|error| match error {
                 EmitError::Closed => Report::new(CLOSED, 0, error.to_string()),
                 EmitError::NotDeclared => Report::invalid(&format!(

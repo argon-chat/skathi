@@ -1355,6 +1355,9 @@ fn run_app() {
             cx.quit();
             return;
         }
+        #[cfg(feature = "c_api")]
+        JsRuntime::init_with_modules(embed::page_loader());
+        #[cfg(not(feature = "c_api"))]
         JsRuntime::init();
         sk_tree::observe_layout(cx);
         #[cfg(target_os="windows")]

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -13,6 +13,8 @@ const library = `libskathi_0.${extension}`;
 const run = { cwd: root, stdio: "inherit", windowsHide: true } as const;
 
 export const engineArchive = (os: Platform, arch: string) => `sk-capi-${os}-${arch}.tar.gz`;
+export const capiHeaders = () =>
+  readdirSync(join(root, "crates/sk-capi/include")).filter((file) => /^skathi(?:_\w+)?\.h$/.test(file));
 
 function linkOptions(release: boolean): string[] {
   switch (platform) {
@@ -50,14 +52,19 @@ function buildLibrary(out: string, release: boolean, feature: "c_api" | "c_api_d
     "--crate-type=cdylib",
   ];
   if (release) args.push("--release");
+  const start = performance.now();
   execFileSync("cargo", [...args, "--", ...linkOptions(release)], run);
 
   const dir = dirname(repoHostExe(root, hosts, release ? "release" : "debug"));
   mkdirSync(out, { recursive: true });
   // Rust adds a lib prefix to Unix shared libraries. The SONAME and install name use the public filename.
-  copyFileSync(join(dir, windows ? library : "lib" + library), join(out, library));
+  const output = join(out, library);
+  copyFileSync(join(dir, windows ? library : "lib" + library), output);
+  console.log(
+    `Skathi ${feature} built in ${Math.round(performance.now() - start)} ms, library ${statSync(output).size} bytes`,
+  );
   if (feature === "c_api_dev") return;
-  copyFileSync(join(root, "crates/sk-capi/include/skathi.h"), join(out, "skathi.h"));
+  for (const header of capiHeaders()) copyFileSync(join(root, "crates/sk-capi/include", header), join(out, header));
   if (windows) {
     copyFileSync(join(dir, "libskathi_0.dll.lib"), join(out, "libskathi_0.lib"));
     copyFileSync(
@@ -70,10 +77,10 @@ function buildLibrary(out: string, release: boolean, feature: "c_api" | "c_api_d
 export function buildEngine(out: string, release: boolean) {
   buildLibrary(join(out, "dev"), release, "c_api_dev");
   buildLibrary(out, release, "c_api");
-  console.log(`Skathi production and dev engines and C header in ${out}`);
+  console.log(`Skathi production and dev engines and C headers in ${out}`);
 }
 
-export function buildCaller(kit: string, name: "host" | "modules"): string {
+export function buildCaller(kit: string, name: "host" | "modules" | "render"): string {
   const exe = join(kit, name + (windows ? ".exe" : ""));
   const link = windows
     ? [
@@ -97,7 +104,7 @@ export function packageEngine(out: string) {
   try {
     buildEngine(kit, true);
     execFileSync(buildCaller(kit, "modules"), ["--check"], run);
-    const files = [library, "skathi.h", `dev/${library}`];
+    const files = [library, ...capiHeaders(), `dev/${library}`];
     if (windows) files.push("libskathi_0.lib", "gpui.manifest.xml");
     const archive = engineArchive(platform, process.arch);
     mkdirSync(out, { recursive: true });

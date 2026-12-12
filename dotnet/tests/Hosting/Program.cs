@@ -6,6 +6,13 @@ using Skathi;
 
 var mode = args[0];
 var payload = args[1];
+if (mode == "context")
+{
+    await HostContextTests.RunAsync(payload);
+    Console.WriteLine("Context host returned");
+    return;
+}
+
 if (mode == "generated")
 {
     await Generated.GeneratedModules.RunAsync(payload);
@@ -33,6 +40,16 @@ if (mode == "contracts")
     Throws<ArgumentException>(() => options.InspectorExe(" "));
     Throws<ArgumentNullException>(() => options.Args(null!));
     Throws<ArgumentNullException>(() => options.Setup(null!));
+    Throws<ArgumentNullException>(() => options.OnFrame(null!));
+    Throws<ArgumentNullException>(() => options.OnReload(null!));
+    Throws<ArgumentNullException>(() => options.OnShutdown(null!));
+    Throws<NotSupportedException>(() => options.RequireFeature("unavailable-feature"));
+    Throws<ArgumentException>(() => options.AllowFsRead("bad\0path"));
+    Throws<ArgumentException>(() => options.AllowHid(new SkathiDevice(10, Usage: 1)));
+    Throws<ArgumentException>(() => options.AllowUsb(new SkathiDevice(10, Interface: 1)));
+    Throws<ArgumentException>(() => options.AllowSerialUsb(new SkathiDevice(10, SerialNumber: "")));
+    Throws<ArgumentException>(() => options.AllowUsb(new SkathiDevice(10, SerialNumber: "a\0b")));
+    Throws<InvalidOperationException>(static () => default(SkathiHostContext).ReadSecret("expired"));
     Throws<ArgumentNullException>(() => options.Module("users", (Action<SkathiModuleBuilder>)null!));
     Throws<ArgumentException>(() => options.Module("bad\0name", static module => { }));
     options.Module("users", static module => { });

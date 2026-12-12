@@ -385,6 +385,7 @@ function prepare(id: ModuleId, added: ModuleId[]): string {
   const existing = keys.get(id);
   if (existing) return existing;
   const definition = definitions.get(id);
+  if (!definition && id.startsWith("managed:") && !aliases.includes(id)) return id;
   if (!definition && !id.startsWith("native:") && !id.startsWith("skathi:") && !aliases.includes(id))
     throw new Error("[sk] module not found: " + id);
   const key = moduleKey(id);

@@ -18,6 +18,22 @@ import {
 const changed = (id: string, kind?: HmrChange["kind"]): HmrChange[] => [{ id, kind: kind || "reload" }];
 
 describe("external app module ids", () => {
+  test("passes managed module keys directly to the page registry", async () => {
+    const w = createLoader();
+    const loaded: string[] = [];
+    const exports = { value: 42 };
+    Object.assign(w.sandbox, {
+      async __sk_import_module(key: string) {
+        loaded.push(key);
+        return exports;
+      },
+    });
+    expect(await w.SK.importModule("managed:shared")).toBe(exports);
+    expect(w.SK.has("managed:shared")).toBe(false);
+    await expect(w.SK.importModule("other:missing")).rejects.toThrow("module not found");
+    expect(loaded).toEqual(["managed:shared"]);
+  });
+
   test("retains parents outside the SDK while resolving sibling modules", async () => {
     const w = createLoader();
     const entry = "../../client/packages/editor/main.ts";

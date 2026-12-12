@@ -2,6 +2,8 @@ use sk_app::embed::__private::Dynamic;
 
 use crate::{input, Slice};
 
+pub(super) mod buffers;
+
 const MISSING: u32 = 0;
 const NULL: u32 = 1;
 const BOOL: u32 = 2;
@@ -11,6 +13,8 @@ const BYTES: u32 = 5;
 const ARRAY: u32 = 6;
 const RECORD: u32 = 7;
 const INTEGER: u32 = 8;
+const NATIVE_BUFFER: u32 = 9;
+const HOST_FILE: u32 = 10;
 
 #[repr(C)]
 pub(super) struct Value {
@@ -29,6 +33,7 @@ union Payload {
     boolean: i32,
     number: f64,
     integer: i64,
+    buffer: u64,
     string: Slice,
     bytes: Slice,
     array: List<Value>,
@@ -60,18 +65,34 @@ impl<T> List<T> {
 }
 
 /// Strings and bytes point into the arguments. Each nested table keeps a stable allocation.
-#[derive(Default)]
 pub(super) struct Views {
     arrays: Vec<Vec<Value>>,
     records: Vec<Vec<Field>>,
+    task: Option<u64>,
+    borrowed: Vec<u64>,
+}
+
+impl Drop for Views {
+    fn drop(&mut self) {
+        buffers::end_call(&self.borrowed);
+    }
 }
 
 impl Views {
-    pub(super) fn values(&mut self, args: &[Dynamic]) -> Vec<Value> {
-        args.iter().map(|arg| self.view(arg)).collect()
+    pub(super) fn new(task: Option<u64>) -> Self {
+        Self {
+            arrays: Vec::new(),
+            records: Vec::new(),
+            task,
+            borrowed: Vec::new(),
+        }
     }
 
-    fn view(&mut self, value: &Dynamic) -> Value {
+    pub(super) fn values(&mut self, args: &mut [Dynamic]) -> Vec<Value> {
+        args.iter_mut().map(|arg| self.view(arg)).collect()
+    }
+
+    fn view(&mut self, value: &mut Dynamic) -> Value {
         let (kind, payload) = match value {
             Dynamic::Missing => (MISSING, Payload { integer: 0 }),
             Dynamic::Null => (NULL, Payload { integer: 0 }),
@@ -94,6 +115,23 @@ impl Views {
                     bytes: Slice::borrowed(b),
                 },
             ),
+            Dynamic::NativeBuffer(_) => {
+                let Dynamic::NativeBuffer(bytes) = std::mem::replace(value, Dynamic::Missing)
+                else {
+                    unreachable!()
+                };
+                let buffer = buffers::lend(bytes, self.task);
+                if self.task.is_none() {
+                    self.borrowed.push(buffer);
+                }
+                (NATIVE_BUFFER, Payload { buffer })
+            }
+            Dynamic::File(path) => (
+                HOST_FILE,
+                Payload {
+                    string: Slice::borrowed(path.as_bytes()),
+                },
+            ),
             Dynamic::Array(items) => {
                 let items = self.values(items);
                 (
@@ -105,7 +143,7 @@ impl Views {
             }
             Dynamic::Record(fields) => {
                 let items = fields
-                    .iter()
+                    .iter_mut()
                     .map(|(key, value)| Field {
                         key: Slice::borrowed(key.as_bytes()),
                         value: self.view(value),
@@ -153,6 +191,8 @@ impl Value {
                 INTEGER => Dynamic::number(self.payload.integer as f64)?,
                 STRING => Dynamic::String(self.payload.string.utf8()?.to_owned()),
                 BYTES => Dynamic::Bytes(self.payload.bytes.bytes()?.to_vec()),
+                NATIVE_BUFFER => Dynamic::NativeBuffer(buffers::take(self.payload.buffer)?),
+                HOST_FILE => return Err("a disk-backed File is input only"),
                 ARRAY => {
                     let list = self.payload.array;
                     Dynamic::Array(

@@ -7,8 +7,14 @@ use std::sync::Arc;
 
 use sk_app::embed::{self, Builder, Handle, HostContext};
 
+mod context;
+mod js;
 mod module;
+mod render;
+mod settings;
 mod value;
+
+use context::{context_generation, host_context, Context, Hooks};
 
 const OK: i32 = 0;
 const INVALID_ARGUMENT: i32 = 1;
@@ -19,6 +25,8 @@ const START_ERROR: i32 = 5;
 const UNCLEAN_EXIT: i32 = 6;
 const PANIC: i32 = 7;
 const CLOSED: i32 = 8;
+const QUEUE_FULL: i32 = 9;
+const JS_EXCEPTION: i32 = 10;
 
 const HIDDEN: u32 = 1;
 const NO_ACTIVATE: u32 = 2;
@@ -141,6 +149,13 @@ fn boundary(f: impl FnOnce() -> Result<Report, Report>) -> Report {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn skathi_run_isolate_helper_if_requested() {
+    if catch_unwind(sk_app::isolator::run_helper_if_requested).is_err() {
+        std::process::exit(1);
+    }
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn skathi_host_info() -> Report {
     boundary(|| Ok(Report::new(OK, 0, embed::host_info_json())))
 }
@@ -155,11 +170,6 @@ unsafe extern "C" fn skathi_result_free(report: Report) {
 }
 
 #[repr(C)]
-struct Context {
-    storage_dir: Slice,
-}
-
-#[repr(C)]
 struct Callbacks {
     setup: Option<unsafe extern "C" fn(*mut c_void, *const Context) -> i32>,
     release: Option<unsafe extern "C" fn(*mut c_void)>,
@@ -170,18 +180,15 @@ struct Callbacks {
 unsafe impl Send for Callbacks {}
 
 impl Callbacks {
-    fn run(self, host: &HostContext) -> Result<(), String> {
+    fn run(self, host: &HostContext, hooks: Hooks) -> Result<(), String> {
+        context::install(host, hooks);
         if let Some(setup) = self.setup {
-            let dir = host
-                .storage_dir()
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned());
-            let context = Context {
-                storage_dir: Slice::borrowed(dir.as_deref().unwrap_or_default().as_bytes()),
-            };
-            // SAFETY: the context and its text outlive the callback. Drop releases user afterwards.
-            let code = unsafe { setup(self.user, &context) };
+            let code = context::scoped(host, |context| {
+                // SAFETY: the registration and context outlive this callback.
+                unsafe { setup(self.user, context) }
+            });
             if code != 0 {
+                context::abort();
                 return Err(format!("the setup callback returned {code}"));
             }
         }
@@ -210,6 +217,9 @@ struct Options {
     callbacks: Callbacks,
     modules: *const module::Descriptor,
     module_count: usize,
+    hooks: Hooks,
+    settings: *const settings::Setting,
+    setting_count: usize,
 }
 
 impl Options {
@@ -270,6 +280,8 @@ impl Options {
         if self.flags & (ENCRYPT_STORAGE | PLAIN_STORAGE) != 0 {
             builder = builder.storage_encrypted(self.flags & ENCRYPT_STORAGE != 0);
         }
+        // SAFETY: the option descriptors are borrowed and copied before startup.
+        builder = unsafe { settings::apply(builder, self.settings, self.setting_count)? };
         let mut argv = Vec::with_capacity(args.len());
         for arg in args {
             // SAFETY: argument text is also borrowed until start returns.
@@ -282,8 +294,9 @@ impl Options {
             builder = unsafe { module.register(builder)? };
         }
         let callbacks = self.callbacks;
+        let hooks = self.hooks;
         Ok(builder
-            .setup(move |host| callbacks.run(host))
+            .setup(move |host| callbacks.run(host, hooks))
             .args(argv)
             .visible(self.flags & HIDDEN == 0)
             .activate(self.flags & NO_ACTIVATE == 0)
@@ -396,7 +409,9 @@ mod tests {
         assert_eq!(offset_of!(Options, flags), 80);
         assert_eq!(offset_of!(Options, callbacks), 88);
         assert_eq!(offset_of!(Options, modules), 112);
-        assert_eq!(size_of::<Options>(), 128);
+        assert_eq!(offset_of!(Options, hooks), 128);
+        assert_eq!(offset_of!(Options, settings), 168);
+        assert_eq!(size_of::<Options>(), 184);
         assert_eq!(size_of::<module::Descriptor>(), 64);
     }
 

@@ -9,7 +9,9 @@ _Static_assert(sizeof(skathi_result) == 24 && offsetof(skathi_result, message) =
 _Static_assert(offsetof(skathi_options, flags) == 80, "options.flags");
 _Static_assert(offsetof(skathi_options, setup) == 88, "options.setup");
 _Static_assert(offsetof(skathi_options, modules) == 112, "options.modules");
-_Static_assert(sizeof(skathi_options) == 128, "options layout");
+_Static_assert(offsetof(skathi_options, hooks) == 128, "options.hooks");
+_Static_assert(offsetof(skathi_options, settings) == 168, "options.settings");
+_Static_assert(sizeof(skathi_options) == 184, "options layout");
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "failed: %s\n", #expr); exit(1); } } while (0)
 
@@ -30,12 +32,15 @@ typedef struct {
     int setup;
     int released;
     int fail;
+    uintptr_t expired;
 } registration;
 
 static int32_t SKATHI_CALL setup(void *user, const skathi_context *context) {
     registration *reg = user;
     CHECK(!reg->released && !reg->setup);
     CHECK(context->storage_dir.len != 0);
+    CHECK(context->generation == 1);
+    reg->expired = (uintptr_t)context;
     reg->setup++;
     return reg->fail;
 }
@@ -59,19 +64,26 @@ int main(int argc, char **argv) {
     const char *mode = argv[2];
     registration reg = {.fail = !strcmp(mode, "fail")};
     skathi_options options = {.setup = setup, .release = release, .user = &reg};
+    CHECK(skathi_has_feature(text("fs")) && !skathi_has_feature(text("unknown-feature")));
     reject(options, SKATHI_INVALID_ARGUMENT);
     options.payload_file = text("\xff");
     reject(options, SKATHI_INVALID_ARGUMENT);
     options.payload_file = text(argv[3]);
+    skathi_setting feature = {.kind = SKATHI_REQUIRE_FEATURE, .value = text("unknown-feature")};
+    options.settings = &feature;
+    options.setting_count = 1;
+    reject(options, SKATHI_INVALID_ARGUMENT);
+    options.settings = NULL;
+    options.setting_count = 0;
     options.payload_bytes = text("broken");
     reject(options, SKATHI_INVALID_ARGUMENT);
     options.payload_file = (skathi_slice){0};
     reject(options, SKATHI_PAYLOAD_ERROR);
 
     int quit = !strcmp(mode, "quit");
-    skathi_slice args[] = {text("quit"), text("привет")};
+    skathi_slice args[] = {text("quit"), text("привет"), text("unrouted")};
     options.args = args;
-    options.arg_count = quit ? 2 : 0;
+    options.arg_count = quit ? 3 : 0;
     options.flags = SKATHI_NO_ACTIVATE | SKATHI_HIDDEN;
     uint8_t *buffer = NULL;
     if (quit) {
@@ -101,6 +113,7 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "early")) skathi_close(handle);
     check(skathi_wait_ready(handle), reg.fail ? SKATHI_START_ERROR : SKATHI_OK);
     CHECK(reg.setup == 1 && reg.released == 1);
+    check(skathi_read_secret((const skathi_context *)reg.expired, text("expired")), SKATHI_INVALID_ARGUMENT);
     if (!strcmp(mode, "close")) {
         CHECK(skathi_show(handle));
         skathi_close(handle);

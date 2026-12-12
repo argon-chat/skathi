@@ -3,24 +3,8 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Skathi;
 
-/// <summary>Services available on the UI thread during setup.</summary>
-public readonly ref struct SkathiHostContext
-{
-    internal SkathiHostContext(IServiceProvider services, string? storageDirectory)
-    {
-        Services = services;
-        StorageDirectory = storageDirectory;
-    }
-
-    /// <summary>The application's root service provider.</summary>
-    public IServiceProvider Services { get; }
-
-    /// <summary>The active storage directory, or null when storage is unavailable.</summary>
-    public string? StorageDirectory { get; }
-}
-
 /// <summary>Configures a single Skathi engine before the host starts.</summary>
-public sealed class SkathiBuilder
+public sealed partial class SkathiBuilder
 {
     private List<ModuleSetup>? modules;
     private bool started;

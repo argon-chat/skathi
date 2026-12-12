@@ -1420,7 +1420,7 @@ mod tests {
         }
 
         impl ExternalTask for Host {
-            fn start(&self, _: Caller, args: &[Dynamic], token: u64) -> bool {
+            fn start(&self, _: Caller, args: &mut [Dynamic], token: u64) -> bool {
                 if matches!(args, [Dynamic::Bool(false)]) {
                     panic!("before handoff");
                 }
@@ -1593,6 +1593,16 @@ mod tests {
                 m.function("nativePath", |f: crate::embed::HostFile| {
                     f.0.to_string_lossy().into_owned()
                 });
+                #[cfg(feature = "c_api")]
+                dynamic::dynamic_function(&mut m, "dynamicPath", 1, |_, args| {
+                    if let [marshal::Dynamic::File(path)] = args {
+                        Ok(marshal::Dynamic::String(path.clone()))
+                    } else {
+                        Err(dynamic::DynamicError::Invalid(
+                            "expected a disk-backed File",
+                        ))
+                    }
+                });
                 m.function("shout", |s: marshal::Str, n: u8| {
                     // SAFETY: used inside the call.
                     unsafe { s.get() }.to_uppercase().repeat(n as usize)
@@ -1643,6 +1653,18 @@ mod tests {
                     eval("try { __nm.nativePath({path:'/made-up'}); } catch(e) { 'denied' }"),
                     "denied"
                 );
+                #[cfg(feature = "c_api")]
+                {
+                    assert_eq!(
+                        eval("__nm.dynamicPath(__moduleFile)"),
+                        disk.to_string_lossy()
+                    );
+                    assert_eq!(eval("try { __nm.dynamicPath(new File([], 'made-up')); } catch(e) { 'denied' }"), "denied");
+                    assert_eq!(
+                        eval("try { __nm.dynamicPath({path:'/made-up'}); } catch(e) { 'denied' }"),
+                        "denied"
+                    );
+                }
                 let settle = || {
                     let deadline = std::time::Instant::now() + Duration::from_secs(10);
                     while TASKS.load(Ordering::Acquire) != 0 || QUEUED.load(Ordering::Acquire) != 0

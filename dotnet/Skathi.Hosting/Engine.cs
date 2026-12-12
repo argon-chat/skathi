@@ -24,7 +24,11 @@ public enum SkathiStatus
     /// <summary>The native engine caught an internal panic.</summary>
     Panic = 7,
     /// <summary>The application has closed.</summary>
-    Closed = 8
+    Closed = 8,
+    /// <summary>The VM dispatcher cannot accept more work until it drains.</summary>
+    QueueFull = 9,
+    /// <summary>A JavaScript operation threw on the current page.</summary>
+    JavaScriptException = 10
 }
 
 /// <summary>A failure reported by Skathi. Setup failures retain the callback exception as the inner exception.</summary>
@@ -37,7 +41,7 @@ public sealed class SkathiException(SkathiStatus status, string message, Excepti
 
 internal sealed unsafe partial class Engine(ModuleSet? modules) : SafeHandleZeroOrMinusOneIsInvalid(true)
 {
-    private const string Library = "libskathi_0";
+    internal const string Library = "libskathi_0";
     private Exception? setupError;
 
     static Engine()
@@ -49,7 +53,8 @@ internal sealed unsafe partial class Engine(ModuleSet? modules) : SafeHandleZero
 
     private static class DevLibrary
     {
-        internal static readonly nint Handle = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "dev", Library + ".dll"));
+        internal static readonly nint Handle = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "dev",
+            Library + (OperatingSystem.IsWindows() ? ".dll" : OperatingSystem.IsMacOS() ? ".dylib" : ".so")));
     }
 
     /// <inheritdoc cref="SkathiApplication.HostInfo"/>
@@ -64,6 +69,7 @@ internal sealed unsafe partial class Engine(ModuleSet? modules) : SafeHandleZero
     [StructLayout(LayoutKind.Sequential)]
     internal readonly struct Slice(byte* address, nuint size)
     {
+        internal bool IsNull => data == null;
         private readonly byte* data = address;
         private readonly nuint length = size;
 
@@ -75,7 +81,7 @@ internal sealed unsafe partial class Engine(ModuleSet? modules) : SafeHandleZero
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct Report : IDisposable
+    internal struct Report : IDisposable
     {
         public SkathiStatus Status;
         public int ExitCode;
@@ -106,12 +112,20 @@ internal sealed unsafe partial class Engine(ModuleSet? modules) : SafeHandleZero
         public nint User;
         public ModuleDescriptor* Modules;
         public nuint ModuleCount;
+        public delegate* unmanaged[Cdecl]<nint, Context*, void> Frame;
+        public delegate* unmanaged[Cdecl]<nint, Context*, void> Reload;
+        public delegate* unmanaged[Cdecl]<nint, Context*, void> Shutdown;
+        public delegate* unmanaged[Cdecl]<nint, void> ReleaseHooks;
+        public nint HookUser;
+        public Setting* Settings;
+        public nuint SettingCount;
     }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Context
     {
         public Slice StorageDir;
+        public ulong Generation;
     }
 
     /// <exception cref="SkathiException">The engine exited before application boot completed.</exception>
@@ -129,6 +143,8 @@ internal sealed unsafe partial class Engine(ModuleSet? modules) : SafeHandleZero
     {
         using var report = WaitNative(this);
         var message = report.Message.Decode();
+        if (setupError is { } error)
+            throw new SkathiException(SkathiStatus.StartError, "A Skathi lifecycle callback failed.", error);
         if (report.Status is not (SkathiStatus.Ok or SkathiStatus.UncleanExit))
             throw new SkathiException(report.Status, message);
         return new SkathiExit(report.ExitCode, report.Status == SkathiStatus.Ok, message);
@@ -145,6 +161,9 @@ internal sealed unsafe partial class Engine(ModuleSet? modules) : SafeHandleZero
 
     [LibraryImport(Library, EntryPoint = "skathi_host_info")]
     private static partial Report HostInfoNative();
+
+    [LibraryImport(Library, EntryPoint = "skathi_run_isolate_helper_if_requested")]
+    internal static partial void RunIsolateHelper();
 
     [LibraryImport(Library, EntryPoint = "skathi_result_free")]
     private static partial void FreeResult(Report result);

@@ -97,7 +97,13 @@ const DRAIN_CAP: usize = 16;
 
 #[cfg(feature = "c_api")]
 #[doc(hidden)]
-pub use crate::payload::host_info_json;
+pub use crate::payload::{host_info_json, FEATURES};
+
+#[cfg(feature = "c_api")]
+#[doc(hidden)]
+pub fn with_host_context<R>(callback: impl FnOnce(&HostContext<'_>) -> R) -> R {
+    sk_runtime::JsRuntime::with(|runtime| callback(&HostContext::installed(Some(runtime))))
+}
 
 pub(crate) const HOST_TYPES_FLAG: &str = "--sk-host-types";
 
@@ -117,6 +123,17 @@ fn host_types(modules: &[Module]) -> Result<String, String> {
 /// A host function: called with the [`Call`] on the Skathi thread.
 pub type Handler = Arc<dyn Fn(Call) + Send + Sync + 'static>;
 
+#[cfg(feature = "c_api")]
+type PageLoader = std::rc::Rc<dyn sk_runtime::redjs::module_loader::ModuleLoader>;
+
+#[cfg(feature = "c_api")]
+type Loader = fn() -> PageLoader;
+
+#[cfg(feature = "c_api")]
+pub(crate) fn page_loader() -> Option<PageLoader> {
+    CONFIG.get()?.page_loader.map(|create| create())
+}
+
 struct Config {
     data_dir: Option<PathBuf>,
     #[cfg(windows)]
@@ -127,6 +144,8 @@ struct Config {
     visible: bool,
     desktop_launch: bool,
     setup: SetupHook,
+    #[cfg(feature = "c_api")]
+    page_loader: Option<Loader>,
     functions: HashMap<String, Handler>,
     modules: Vec<Module>,
     executor: Option<module::Executor>,
@@ -466,6 +485,8 @@ pub struct Builder {
     desktop_launch: bool,
     instance_id: Option<String>,
     setup: Option<Setup>,
+    #[cfg(feature = "c_api")]
+    page_loader: Option<Loader>,
     payload: Option<PayloadSource>,
     args: Vec<String>,
     functions: HashMap<String, Handler>,
@@ -560,6 +581,8 @@ impl Builder {
             desktop_launch: false,
             instance_id: None,
             setup: None,
+            #[cfg(feature = "c_api")]
+            page_loader: None,
             payload: None,
             args: Vec::new(),
             functions: HashMap::new(),
@@ -644,6 +667,16 @@ impl Builder {
     {
         self.setup = Some(Box::new(setup));
         self
+    }
+
+    #[cfg(feature = "c_api")]
+    #[doc(hidden)]
+    pub fn page_loader(mut self, create: Loader) -> Result<Self, &'static str> {
+        if cfg!(feature = "native-aot") || !sk_runtime::redjs::module_loader::source_available() {
+            return Err("Use a source-capable Skathi engine to load managed ES modules");
+        }
+        self.page_loader = Some(create);
+        Ok(self)
     }
 
     /// The `.skpk` file `sk build` writes (`--features prod` only), mapped read-only for the app's
@@ -970,7 +1003,12 @@ impl Builder {
         self.publish_identity();
         self.run_main(move |handle| {
             started(&handle);
-            handle.wait().exit_code
+            let exit = handle.wait();
+            if !exit.clean && exit.exit_code == 0 {
+                1
+            } else {
+                exit.exit_code
+            }
         })
     }
 
@@ -1196,6 +1234,8 @@ impl Builder {
             visible: self.visible,
             desktop_launch: self.desktop_launch,
             setup: SetupHook(Mutex::new(self.setup)),
+            #[cfg(feature = "c_api")]
+            page_loader: self.page_loader,
             functions: self.functions,
             modules: self.modules,
             executor: self.executor,

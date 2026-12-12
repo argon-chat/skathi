@@ -234,6 +234,11 @@ internal sealed partial class ModuleWriter(INamedTypeSymbol module, Cancellation
         if (task && !empty) result = awaited!.TypeArguments[0];
         var output = empty ? new Mapping("global::Skathi.SkathiCodec.Void", "void") : Map(result, method);
         if (output is null) return;
+        if (output.InputOnly)
+        {
+            Error(Unsupported, method, "Use HostFile only in parameters. Return the file content or metadata.");
+            return;
+        }
 
         string target = method.IsStatic ? CSharp(module) : "this";
         string invoke = $"{target}.{Escape(method.Name)}({string.Join(", ", arguments)})";
@@ -273,6 +278,11 @@ internal sealed partial class ModuleWriter(INamedTypeSymbol module, Cancellation
             Error(Duplicate, module, $"Event '{name}' is declared twice. Remove one SkathiEvent attribute.", item);
         else if (Map(item.AttributeClass!.TypeArguments[0], module) is { } mapping)
         {
+            if (mapping.InputOnly)
+            {
+                Error(Unsupported, module, "Use HostFile only in parameters. Send file content or metadata in events.", item);
+                return;
+            }
             handlers.Append("        module.Event(").Append(Quote(name)).Append(", ").Append(mapping.Codec).Append(");\n");
             EventTypes(Quote(name), mapping.Type);
         }

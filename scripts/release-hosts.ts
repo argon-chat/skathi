@@ -64,7 +64,7 @@ import {
 } from "../packages/cli/cli/host";
 import { containerName } from "../packages/cli/cli/image-sections";
 import { currentPlatform } from "../packages/cli/cli/platform";
-import { engineArchive, packageEngine } from "./build-capi";
+import { capiHeaders, engineArchive, packageEngine } from "./build-capi";
 
 const ROOT = resolve(import.meta.dir, "..");
 const PUBLISHED = ["packages/runtime", "packages/cli", "packages/test", "packages/sentry", "packages/create-skathi"];
@@ -122,15 +122,17 @@ if (values.merge) {
     if (!existsSync(join(dir, file))) throw new Error(`${file} is listed but missing from ${dir}`);
   }
   if (readdirSync(dir).some((n) => n.startsWith("sk-capi-") && n.endsWith(".tar.gz"))) {
-    const header = readFileSync(join(ROOT, "crates/sk-capi/include/skathi.h"));
     const kits = new Set(
       hosts.filter((h) => hostEdition(h.info) === DESKTOP).map((h) => engineArchive(h.platform, h.arch)),
     );
-    for (const kit of kits) {
-      const archived = execFileSync("tar", ["-xOzf", join(dir, kit), "skathi.h"]);
-      if (!header.equals(archived)) throw new Error(`The skathi.h in ${kit} differs from the release header`);
+    for (const name of capiHeaders()) {
+      const header = readFileSync(join(ROOT, "crates/sk-capi/include", name));
+      for (const kit of kits) {
+        const archived = execFileSync("tar", ["-xOzf", join(dir, kit), name]);
+        if (!header.equals(archived)) throw new Error(`The ${name} in ${kit} differs from the release header`);
+      }
+      writeFileSync(join(dir, name), header);
     }
-    writeFileSync(join(dir, "skathi.h"), header);
   }
   // Two jobs may write an asset of one name; the download keeps one of them.
   const besideDigests = new Map<string, string>();

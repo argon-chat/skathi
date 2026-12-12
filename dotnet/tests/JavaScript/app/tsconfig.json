@@ -1,0 +1,13 @@
+{
+  "extends": "../../../../apps/tsconfig.json",
+  "files": ["dist/native-modules.d.ts"],
+  "include": [
+    "../../../../packages/runtime/src/engine.d.ts",
+    "../../../../packages/runtime/src/protocol.d.ts",
+    "../../../../packages/runtime/src/indexeddb.d.ts",
+    "../../../../packages/runtime/src/modules.d.ts",
+    "../../../../packages/runtime/src/std.d.ts",
+    "../../../../packages/runtime/env.d.ts",
+    "src/**/*.ts"
+  ]
+}

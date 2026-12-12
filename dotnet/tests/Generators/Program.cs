@@ -95,6 +95,13 @@ Reject("SKA005", Module("[SkathiTask] int Read() => 1;"), "Read");
 Reject("SKA005", Module("[SkathiFunction] int Read(CancellationToken token) => 1;"), "token");
 Reject("SKA006", Module("[SkathiFunction] int Read(System.DateTime time) => 1;"), "time");
 Reject("SKA006", Module("[SkathiFunction] object Read() => new();"), "Read");
+Reject("SKA006", Module("[SkathiFunction] HostFile Read(HostFile input) => input;"), "Read");
+Reject("SKA006", Module("[SkathiFunction] Item Read(Item input) => input;")
+    + "record Item(HostFile?[] Files);", "Read");
+Reject("SKA006", """
+    [SkathiModule("test"), SkathiEvent<HostFile>("changed")]
+    partial class Bad { }
+    """, "SkathiEvent");
 Reject("SKA006", Module("[SkathiFunction] int[,] Read() => new int[1, 1];"), "Read");
 Reject("SKA003", Module("[SkathiFunction] int Read(Item item) => 1;")
     + """record Item(int Id, [property: SkathiName("id")] string Key);""", "SkathiName");

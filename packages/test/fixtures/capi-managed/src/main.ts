@@ -79,19 +79,21 @@ async function test(): Promise<void> {
   await rejects(get(0), "AbortError");
   await rejects(update({ ...user, id: -1 }), "update failed");
   await rejects(update({ ...user, id: 0 }), "AbortError");
-  const guest = await isolator.create({ level: "vm", name: "гость", modules: ["native:users"] });
-  guest.define(
-    "probe",
-    `import { caller, callerId, hold, name } from "native:users";
+  for (const level of ["process", "vm"] as const) {
+    const guest = await isolator.create({ level, name: "гость", modules: ["native:users"] });
+    guest.define(
+      "probe",
+      `import { caller, callerId, hold, name } from "native:users";
     export async function inspect() {
       void hold();
       return [await caller(), await name(), await callerId()].join("/");
     }`,
-  );
-  const probe = await guest.import("probe");
-  check((await probe.call("inspect")) === `гость/гость/${guest.id}`, "isolate identity");
-  await guest.terminate();
-  check(await cancelled(), "terminating an isolate cancelled the page");
+    );
+    const probe = await guest.import("probe");
+    check((await probe.call("inspect")) === `гость/гость/${guest.id}`, `${level} isolate identity`);
+    await guest.terminate();
+    check(await cancelled(), `terminating a ${level} isolate cancelled the page`);
+  }
 }
 
 createApp({ render: () => h("div", "Managed modules") }).mount("#app");

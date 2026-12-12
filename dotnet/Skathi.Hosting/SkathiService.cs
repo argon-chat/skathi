@@ -10,15 +10,15 @@ namespace Skathi;
 public sealed record SkathiExit(int ExitCode, bool Clean, string Summary, bool LaunchExit = false);
 
 /// <summary>Controls the Skathi application from any thread.</summary>
-public interface ISkathiHandle
+public partial interface ISkathiHandle
 {
     /// <summary>Completes after boot, or returns false when desktop launch finished without a new window.</summary>
     /// <exception cref="OperationCanceledException">The host was disposed before startup.</exception>
     /// <exception cref="SkathiException">The engine rejected startup or a setup callback failed.</exception>
-    /// <exception cref="PlatformNotSupportedException">The process is not Windows x64.</exception>
+    /// <exception cref="PlatformNotSupportedException">The process has no matching desktop runtime.</exception>
     /// <exception cref="DllNotFoundException">The engine or a dependency could not be loaded.</exception>
     /// <exception cref="TypeInitializationException">The dev engine could not be loaded.</exception>
-    /// <exception cref="BadImageFormatException">The engine is not a valid Windows x64 image.</exception>
+    /// <exception cref="BadImageFormatException">The engine does not match the process architecture.</exception>
     /// <exception cref="EntryPointNotFoundException">The engine lacks a required export.</exception>
     /// <exception cref="OverflowException">The encoded options exceed the maximum buffer size.</exception>
     Task<bool> Ready { get; }
@@ -26,10 +26,10 @@ public interface ISkathiHandle
     /// <summary>Completes when the engine reports its exit. An unclean shutdown is returned as a result.</summary>
     /// <exception cref="OperationCanceledException">The host was disposed before startup.</exception>
     /// <exception cref="SkathiException">Startup, a setup callback or the native wait operation failed.</exception>
-    /// <exception cref="PlatformNotSupportedException">The process is not Windows x64.</exception>
+    /// <exception cref="PlatformNotSupportedException">The process has no matching desktop runtime.</exception>
     /// <exception cref="DllNotFoundException">The engine or a dependency could not be loaded.</exception>
     /// <exception cref="TypeInitializationException">The dev engine could not be loaded.</exception>
-    /// <exception cref="BadImageFormatException">The engine is not a valid Windows x64 image.</exception>
+    /// <exception cref="BadImageFormatException">The engine does not match the process architecture.</exception>
     /// <exception cref="EntryPointNotFoundException">The engine lacks a required export.</exception>
     /// <exception cref="OverflowException">The encoded options exceed the maximum buffer size.</exception>
     Task<SkathiExit> Completion { get; }
@@ -45,6 +45,9 @@ public interface ISkathiHandle
     /// <exception cref="OverflowException">The encoded data exceeds the buffer size limit.</exception>
     /// <exception cref="OutOfMemoryException">The native allocation failed.</exception>
     /// <exception cref="EntryPointNotFoundException">The engine lacks the event export.</exception>
+    /// <exception cref="ObjectDisposedException">A native buffer has already been released or transferred.</exception>
+    /// <exception cref="InvalidOperationException">A native buffer is borrowed or still in use.</exception>
+    /// <exception cref="NotSupportedException">HostFile can only be used as an argument.</exception>
     /// <exception cref="SkathiException">The engine rejected the event.</exception>
     bool EmitTo<T>(string module, string eventName, T value);
 
@@ -53,15 +56,21 @@ public interface ISkathiHandle
     void Close();
 }
 
-internal sealed class SkathiRuntime(SkathiBuilder builder, IServiceProvider services) : IDisposable
+internal sealed partial class SkathiRuntime(SkathiBuilder builder, IServiceProvider services) : IDisposable
 {
     internal SkathiHandle Handle { get; } = new();
     internal Task? Loop { get; private set; }
 
-    /// <exception cref="InvalidOperationException">The engine was already started.</exception>
+    /// <exception cref="InvalidOperationException">The engine was already started or AppKit must be entered from the main thread.</exception>
     /// <exception cref="TaskSchedulerException">The scheduler could not start the engine thread.</exception>
     internal void Start()
     {
+        if (OperatingSystem.IsMacOS())
+        {
+            if (Loop is null)
+                throw new InvalidOperationException("Call RunSkathiOnMainThread() on the process main thread for AppKit.");
+            return;
+        }
         if (Loop is not null)
             throw new InvalidOperationException("Skathi can only start once.");
 
@@ -78,13 +87,24 @@ internal sealed class SkathiRuntime(SkathiBuilder builder, IServiceProvider serv
     }
 }
 
-internal sealed class SkathiHandle : ISkathiHandle
+internal sealed partial class SkathiHandle : ISkathiHandle
 {
     private readonly Lock gate = new();
     private readonly TaskCompletionSource<bool> ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<SkathiExit> exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Engine? activeEngine;
     private bool closing;
+
+    /// <exception cref="InvalidOperationException">The engine is not running.</exception>
+    internal Engine ActiveEngine
+    {
+        get
+        {
+            lock (gate)
+                return !closing && activeEngine is not null ? activeEngine
+                    : throw new InvalidOperationException("Start Skathi and await Ready before using this handle.");
+        }
+    }
 
     public Task<bool> Ready => ready.Task;
     public Task<SkathiExit> Completion => exit.Task;
@@ -140,11 +160,13 @@ internal sealed class SkathiHandle : ISkathiHandle
     {
         using var modules = builder.BindModules(services);
         using var engine = new Engine(modules);
+        return engine.Start(builder, services) ?? Observe(engine);
+    }
+
+    internal SkathiExit Observe(Engine engine)
+    {
         try
         {
-            if (engine.Start(builder, services) is { } launch)
-                return launch;
-
             lock (gate)
             {
                 activeEngine = engine;
@@ -176,7 +198,7 @@ internal sealed class SkathiService(SkathiRuntime runtime, IHostApplicationLifet
     private CancellationTokenRegistration starting;
     private CancellationTokenRegistration stopping;
 
-    /// <exception cref="InvalidOperationException">The engine was already started.</exception>
+    /// <exception cref="InvalidOperationException">The engine was already started or AppKit must be entered from the main thread.</exception>
     /// <exception cref="TaskSchedulerException">The scheduler could not start the engine thread.</exception>
     public Task StartingAsync(CancellationToken cancellationToken)
     {

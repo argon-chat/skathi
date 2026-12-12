@@ -88,6 +88,11 @@ impl JsRuntime {
     /// Boots JSC and installs the web platform layer. Once per PROCESS: a second boot reapplies
     /// [`SK_JSC_OPTIONS`] after the first VM froze them and JSC fast-fails, so it panics instead.
     pub fn init() {
+        Self::init_with_modules(None);
+    }
+
+    #[doc(hidden)]
+    pub fn init_with_modules(loader: Option<std::rc::Rc<dyn redjs::module_loader::ModuleLoader>>) {
         static BOOTED: OnceLock<std::thread::ThreadId> = OnceLock::new();
         let here = std::thread::current().id();
         if BOOTED.set(here).is_err() {
@@ -110,7 +115,12 @@ impl JsRuntime {
         apply_pump_budget();
         #[cfg(feature = "webgpu")]
         redjs_webgpu::register();
-        let ctx = Context::new();
+        let ctx = match loader {
+            Some(loader) => {
+                redjs::module_loader::context(loader).expect("create the page module loader")
+            }
+            None => Context::new(),
+        };
         unsafe {
             let rc = ffi::redjs_web_install(ctx.raw());
             assert_eq!(rc, 0, "redjs_web_install failed: {rc}");

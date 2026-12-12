@@ -5,18 +5,19 @@ namespace Skathi.Generators;
 
 internal sealed partial class ModuleWriter
 {
-    private sealed class Mapping(string codec, string type, bool optional = false)
+    private sealed class Mapping(string codec, string type, bool optional = false, bool inputOnly = false)
     {
         internal string Codec => codec;
         internal string Type => type;
         internal bool Optional => optional;
+        internal bool InputOnly => inputOnly;
     }
 
     private readonly Dictionary<string, Mapping> values = new(StringComparer.Ordinal);
     private readonly HashSet<string> visiting = new(StringComparer.Ordinal);
     private readonly HashSet<string> aliases = new(StringComparer.Ordinal)
     {
-        "Promise", "Uint8Array", "any", "bigint", "boolean", "never", "number", "object", "string", "symbol", "undefined", "unknown"
+        "File", "Promise", "Uint8Array", "any", "bigint", "boolean", "never", "number", "object", "string", "symbol", "undefined", "unknown"
     };
 
     private Mapping? Map(ITypeSymbol type, ISymbol use)
@@ -35,7 +36,7 @@ internal sealed partial class ModuleWriter
             if (mapping is null) return null;
             string local = $"codec{values.Count}";
             mappings.Append("        var ").Append(local).Append(" = ").Append(mapping.Codec).Append(";\n");
-            var value = new Mapping(local, mapping.Type, mapping.Optional);
+            var value = new Mapping(local, mapping.Type, mapping.Optional, mapping.InputOnly);
             values.Add(key, value);
             return value;
         }
@@ -51,12 +52,12 @@ internal sealed partial class ModuleWriter
         if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
         {
             var value = Map(nullable.TypeArguments[0], use);
-            return value is null ? null : new Mapping($"{factory}.Nullable({value.Codec})", value.Type + " | null", true);
+            return value is null ? null : new Mapping($"{factory}.Nullable({value.Codec})", value.Type + " | null", true, value.InputOnly);
         }
         if (type.IsReferenceType && type.NullableAnnotation == NullableAnnotation.Annotated)
         {
             var value = Map(type.WithNullableAnnotation(NullableAnnotation.NotAnnotated), use);
-            return value is null ? null : new Mapping($"{factory}.Optional({value.Codec})", value.Type + " | null", true);
+            return value is null ? null : new Mapping($"{factory}.Optional({value.Codec})", value.Type + " | null", true, value.InputOnly);
         }
 
         string? primitive = type.SpecialType switch
@@ -71,15 +72,19 @@ internal sealed partial class ModuleWriter
         if (type is IArrayTypeSymbol { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte }
             || CSharp(type) == "global::System.ReadOnlyMemory<byte>")
             primitive = "Uint8Array";
+        if (CSharp(type) == "global::Skathi.NativeBuffer")
+            primitive = "import(\"skathi:memory\").NativeBuffer";
+        if (CSharp(type) == "global::Skathi.HostFile")
+            primitive = "File";
         if (primitive is not null)
-            return new Mapping($"{factory}.Scalar<{CSharp(type)}>()", primitive);
+            return new Mapping($"{factory}.Scalar<{CSharp(type)}>()", primitive, inputOnly: primitive == "File");
 
         if (type is IArrayTypeSymbol { IsSZArray: true } array)
         {
             var element = Map(array.ElementType, use);
             if (element is null) return null;
             string itemType = element.Optional ? $"({element.Type})" : element.Type;
-            return new Mapping($"{factory}.Array({element.Codec})", itemType + "[]");
+            return new Mapping($"{factory}.Array({element.Codec})", itemType + "[]", inputOnly: element.InputOnly);
         }
 
         if (type is INamedTypeSymbol
@@ -129,6 +134,7 @@ internal sealed partial class ModuleWriter
         var keys = new HashSet<string>(StringComparer.Ordinal);
         var reads = new Dictionary<string, string>(StringComparer.Ordinal);
         var fields = new StringBuilder();
+        bool inputOnly = false;
         var definition = new StringBuilder($"  export type {alias} = {{\n");
         foreach (var property in properties)
         {
@@ -146,6 +152,7 @@ internal sealed partial class ModuleWriter
             }
             var value = Map(property.Type, property);
             if (value is null) return null;
+            inputOnly |= value.InputOnly;
             string literal = Quote(key);
             reads.Add(property.Name, $"fields.Get({literal}, {value.Codec})");
             fields.Append("\n            .Field(").Append(literal).Append(", static item => item.")
@@ -161,7 +168,7 @@ internal sealed partial class ModuleWriter
         var setters = properties.Where(property => !parameters.Any(p => Matches(p, property)))
             .Select(property => $"{Escape(property.Name)} = {reads[property.Name]}").ToList();
         if (setters.Count != 0) create += " { " + string.Join(", ", setters) + " }";
-        return new Mapping($"module.Record<{name}>(fields => {create}){fields}\n            .Codec", alias);
+        return new Mapping($"module.Record<{name}>(fields => {create}){fields}\n            .Codec", alias, inputOnly: inputOnly);
     }
 
     private static bool Matches(IParameterSymbol parameter, IPropertySymbol property) =>

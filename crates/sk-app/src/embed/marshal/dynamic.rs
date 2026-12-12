@@ -1,6 +1,7 @@
 use serde::ser::{Serialize, Serializer};
 
 use super::{buffer, engine, read_str, Error, Js, Key, Map, Value};
+use crate::embed::{native_buffer, NativeBuffer};
 
 /// A module value whose type the host discovers at call time.
 #[derive(Debug)]
@@ -11,6 +12,8 @@ pub enum Dynamic {
     Number(f64),
     String(String),
     Bytes(Vec<u8>),
+    NativeBuffer(NativeBuffer),
+    File(String),
     Array(Vec<Self>),
     Record(Vec<(String, Self)>),
 }
@@ -32,6 +35,10 @@ impl Serialize for Dynamic {
             Self::Number(n) => serializer.serialize_f64(*n),
             Self::String(s) => serializer.serialize_str(s),
             Self::Bytes(b) => serializer.serialize_bytes(b),
+            Self::NativeBuffer(b) => b.serialize(serializer),
+            Self::File(_) => Err(serde::ser::Error::custom(
+                "a disk-backed File is input only",
+            )),
             Self::Array(a) => serializer.collect_seq(a),
             Self::Record(fields) => serializer.collect_map(fields.iter().map(|(k, v)| (k, v))),
         }
@@ -68,6 +75,21 @@ impl Js<'_, '_> {
             return Dynamic::number(n).map_err(|reason| Error::Message(reason.into()));
         }
         let context = self.context();
+        if v.is_cell() {
+            if let Some(buffer) = native_buffer::argument(context, v)? {
+                return Ok(Dynamic::NativeBuffer(buffer));
+            }
+            // SAFETY: v is a live argument. Only the runtime can attest the file's disk backing.
+            if let Some(path) =
+                unsafe { sk_runtime::redjs::webapi::file::path_of(context.raw(), v.0) }
+            {
+                return path
+                    .into_os_string()
+                    .into_string()
+                    .map(Dynamic::File)
+                    .map_err(|_| Error::Message("the native file path is not valid UTF-8".into()));
+            }
+        }
         match context.kind(v) {
             5 => Ok(Dynamic::String(self.copied_string(v)?)),
             8 => {

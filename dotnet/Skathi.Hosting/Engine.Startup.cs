@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Skathi;
@@ -6,20 +5,21 @@ namespace Skathi;
 internal sealed unsafe partial class Engine
 {
     private const int StackLimit = 1024;
-    private IServiceProvider? setupServices;
-    private Action<SkathiHostContext>? setup;
 
-    /// <exception cref="PlatformNotSupportedException">The process is not Windows x64.</exception>
+    /// <exception cref="PlatformNotSupportedException">The process has no matching desktop runtime.</exception>
     /// <exception cref="DllNotFoundException">The engine or a dependency could not be loaded.</exception>
     /// <exception cref="TypeInitializationException">The dev engine could not be loaded.</exception>
-    /// <exception cref="BadImageFormatException">The library is not a valid Windows x64 image.</exception>
+    /// <exception cref="BadImageFormatException">The library does not match the process architecture.</exception>
     /// <exception cref="EntryPointNotFoundException">The library lacks a required export.</exception>
     /// <exception cref="OverflowException">The encoded options exceed the maximum buffer size.</exception>
     /// <exception cref="SkathiException">The engine rejected the options, payload or startup request.</exception>
     internal SkathiExit? Start(SkathiBuilder builder, IServiceProvider services)
     {
-        if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
-            throw new PlatformNotSupportedException("The Skathi engine requires a Windows x64 process.");
+        var architecture = RuntimeInformation.ProcessArchitecture;
+        if (!(OperatingSystem.IsWindows() && architecture == Architecture.X64
+            || OperatingSystem.IsLinux() && architecture is Architecture.X64 or Architecture.Arm64
+            || OperatingSystem.IsMacOS() && architecture == Architecture.Arm64))
+            throw new PlatformNotSupportedException("Use a win-x64, linux-x64, linux-arm64 or osx-arm64 Skathi runtime.");
 
         ReadOnlySpan<string> args = builder.UseDesktopLaunch ? default : builder.Arguments.Span;
         byte* storage = stackalloc byte[StackLimit];
@@ -57,14 +57,8 @@ internal sealed unsafe partial class Engine
             };
             if (modules is not null)
                 WriteModules(modules, ref options, ref writer);
-            if (builder.OnSetup is { } callback)
-            {
-                setup = callback;
-                setupServices = services;
-                options.Setup = &Setup;
-                options.Release = &ReleaseRegistration;
-                options.User = GCHandle<Engine>.ToIntPtr(new GCHandle<Engine>(this));
-            }
+            WriteSettings(builder, ref options, ref writer);
+            RegisterHooks(ref options, builder, services);
 
             using var report = Launch(&options);
             if (report.Status == SkathiStatus.LaunchExit)
@@ -92,6 +86,7 @@ internal sealed unsafe partial class Engine
         nint native;
         try
         {
+            if (OperatingSystem.IsMacOS()) return LaunchOnMainThread(options);
             report = StartNative(options, out native);
         }
         catch
@@ -103,31 +98,5 @@ internal sealed unsafe partial class Engine
         }
         SetHandle(native);
         return report;
-    }
-
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static int Setup(nint user, Context* context)
-    {
-        var engine = GCHandle<Engine>.FromIntPtr(user).Target!;
-        try
-        {
-            var dir = context->StorageDir.Decode();
-            engine.setup!(new SkathiHostContext(engine.setupServices!, dir.Length == 0 ? null : dir));
-            return 0;
-        }
-        catch (Exception error)
-        {
-            engine.setupError = error;
-            return 1;
-        }
-    }
-
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static void ReleaseRegistration(nint user)
-    {
-        using var registration = GCHandle<Engine>.FromIntPtr(user);
-        var engine = registration.Target!;
-        engine.setup = null;
-        engine.setupServices = null;
     }
 }

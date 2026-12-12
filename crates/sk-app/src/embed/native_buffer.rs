@@ -320,8 +320,16 @@ pub(super) fn bytes_of(context: &Context, v: Value) -> Result<Option<Region>, Er
 
 /// Reads a `NativeBuffer` parameter from `v` into [`INCOMING`]; `false` for any other value.
 pub(super) fn read(context: &Context, v: Value) -> Result<bool, Error> {
-    if !v.is_cell() {
+    let Some(buffer) = argument(context, v)? else {
         return Ok(false);
+    };
+    INCOMING.with(|i| *i.borrow_mut() = Some(buffer));
+    Ok(true)
+}
+
+pub(super) fn argument(context: &Context, v: Value) -> Result<Option<NativeBuffer>, Error> {
+    if !v.is_cell() {
+        return Ok(None);
     }
     let g = context.raw();
     let kind = kind();
@@ -337,7 +345,7 @@ pub(super) fn read(context: &Context, v: Value) -> Result<bool, Error> {
         };
     let region = match region {
         Ok(Some(region)) => region,
-        Ok(None) => return Ok(false),
+        Ok(None) => return Ok(None),
         Err(problem) => return Err(invalid(context, problem)),
     };
     if kind == Some(Kind::Call) {
@@ -356,13 +364,10 @@ pub(super) fn read(context: &Context, v: Value) -> Result<bool, Error> {
             });
         }
     });
-    INCOMING.with(|i| {
-        *i.borrow_mut() = Some(NativeBuffer {
-            held: Held::new(region),
-            _lease: Some(lease),
-        })
-    });
-    Ok(true)
+    Ok(Some(NativeBuffer {
+        held: Held::new(region),
+        _lease: Some(lease),
+    }))
 }
 
 pub(super) fn discard_incoming() {

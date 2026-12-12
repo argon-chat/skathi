@@ -125,6 +125,13 @@ internal static class ModuleValues
         Add<ReadOnlyMemory<byte>>(Kind.Bytes, static value => value.Data.Bytes.ToArray(),
             static (ref Engine.Buffer buffer, ReadOnlyMemory<byte> value) =>
                 new Value { Kind = Kind.Bytes, Data = buffer.Write(value.Span) });
+        Scalars.Add(typeof(NativeBuffer), new SkathiCodec<NativeBuffer>(Kind.NativeBuffer,
+            static value => new NativeBuffer(value.BufferId),
+            static (ref Engine.Buffer buffer, NativeBuffer value) => buffer.Move(value)));
+        Scalars.Add(typeof(HostFile), new SkathiCodec<HostFile>(Kind.HostFile,
+            static value => new HostFile(value.Data.Decode()),
+            static (ref Engine.Buffer buffer, HostFile value) =>
+                throw new NotSupportedException("A disk-backed File is only available as a native module argument.")));
     }
 
     private static void Integer<T>() where T : struct, IBinaryInteger<T> =>

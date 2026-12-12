@@ -50,7 +50,7 @@ fn unavailable(level: &str) -> Option<&'static str> {
         "vm" => None,
         "realm" => Some("This host does not provide realm isolation."),
         "process" if !crate::isolator::enabled() => Some(if cfg!(feature = "c_api") {
-            "Process isolates need a host executable that routes its helper mode. Start the app from a Skathi host executable, or from a Rust main that calls skathi::isolator::run_helper_if_requested() first."
+            "Call skathi_run_isolate_helper_if_requested() first in main to enable process isolates."
         } else {
             "Call skathi::isolator::run_helper_if_requested() first in main to enable process isolates."
         }),

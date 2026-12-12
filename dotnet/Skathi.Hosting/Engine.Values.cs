@@ -7,7 +7,7 @@ internal sealed unsafe partial class Engine
 {
     internal enum Kind : uint
     {
-        Missing, Null, Boolean, Number, String, Bytes, Array, Record, Integer
+        Missing, Null, Boolean, Number, String, Bytes, Array, Record, Integer, NativeBuffer, HostFile
     }
 
     [StructLayout(LayoutKind.Explicit)]
@@ -16,6 +16,7 @@ internal sealed unsafe partial class Engine
         [FieldOffset(0)] internal Kind Kind;
         [FieldOffset(8)] internal int Boolean;
         [FieldOffset(8)] internal double Number;
+        [FieldOffset(8)] internal ulong BufferId;
         [FieldOffset(8)] internal Slice Data;
         [FieldOffset(8)] internal Value* Items;
         [FieldOffset(8)] internal Field* Fields;
@@ -38,7 +39,23 @@ internal sealed unsafe partial class Engine
         private byte* next = start;
         private int remaining = capacity;
         private void* blocks;
+        private Transfer* transfers;
         internal int Depth;
+
+        private struct Transfer
+        {
+            public ulong Id;
+            public Transfer* Next;
+        }
+
+        internal Value Move(NativeBuffer buffer)
+        {
+            var transfer = Allocate<Transfer>(1);
+            transfer->Id = buffer.Move();
+            transfer->Next = transfers;
+            transfers = transfer;
+            return new Value { Kind = Kind.NativeBuffer, BufferId = transfer->Id };
+        }
 
         /// <exception cref="ArgumentException">The value exceeds the native nesting limit.</exception>
         internal void EnterContainer()
@@ -91,6 +108,12 @@ internal sealed unsafe partial class Engine
 
         internal void Dispose()
         {
+            // A later field may have failed to encode before the engine consumed the IDs.
+            while (transfers != null)
+            {
+                ReleaseBuffer(transfers->Id);
+                transfers = transfers->Next;
+            }
             while (blocks != null)
             {
                 void* block = blocks;

@@ -67,6 +67,13 @@ public sealed class SkathiApplication : IHost, IAsyncDisposable
     /// <exception cref="SkathiException">The engine failed to describe itself.</exception>
     public static string HostInfo() => Engine.HostInfo();
 
+    /// <summary>Routes process-isolate invocations before user code. The SDK calls this at process entry.</summary>
+    /// <exception cref="DllNotFoundException">The engine or a dependency is unavailable.</exception>
+    /// <exception cref="BadImageFormatException">The engine does not match the process architecture.</exception>
+    /// <exception cref="TypeInitializationException">The dev engine could not be loaded.</exception>
+    /// <exception cref="EntryPointNotFoundException">The engine does not support process isolates.</exception>
+    public static void RunIsolateHelperIfRequested() => Engine.RunIsolateHelper();
+
     /// <summary>Creates a Generic Host and passes its arguments to Skathi. Keep them unchanged until startup completes.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="args"/> is null.</exception>
     /// <exception cref="FormatException">The command-line configuration is malformed.</exception>
@@ -90,12 +97,12 @@ public sealed class SkathiApplication : IHost, IAsyncDisposable
 
     /// <summary>Starts the hosted services and waits for Skathi startup.</summary>
     /// <exception cref="OperationCanceledException">Startup was canceled or timed out.</exception>
-    /// <exception cref="InvalidOperationException">The host was already started or a required service is missing.</exception>
+    /// <exception cref="InvalidOperationException">Already started, a required service is missing or macOS requires RunAsync on the main thread.</exception>
     /// <exception cref="ObjectDisposedException">The host has been disposed.</exception>
-    /// <exception cref="PlatformNotSupportedException">The process is not Windows x64.</exception>
+    /// <exception cref="PlatformNotSupportedException">The process has no matching desktop runtime.</exception>
     /// <exception cref="DllNotFoundException">The engine or a dependency could not be loaded.</exception>
     /// <exception cref="TypeInitializationException">The dev engine could not be loaded.</exception>
-    /// <exception cref="BadImageFormatException">The engine is not a valid Windows x64 image.</exception>
+    /// <exception cref="BadImageFormatException">The engine does not match the process architecture.</exception>
     /// <exception cref="EntryPointNotFoundException">The engine lacks a required export.</exception>
     /// <exception cref="OverflowException">The encoded options exceed the maximum buffer size.</exception>
     /// <exception cref="SkathiException">The engine rejected startup or a setup callback failed.</exception>
@@ -108,20 +115,21 @@ public sealed class SkathiApplication : IHost, IAsyncDisposable
     /// <exception cref="AggregateException">Multiple services failed during shutdown.</exception>
     public Task StopAsync(CancellationToken cancellationToken = default) => InnerHost.StopAsync(cancellationToken);
 
-    /// <summary>Runs and disposes the host, returning the application exit code or 1 for an unclean zero exit.</summary>
+    /// <summary>Runs and disposes the host. On macOS call this on the process main thread, which AppKit takes over.</summary>
     /// <exception cref="OperationCanceledException">Startup or shutdown was canceled or timed out.</exception>
-    /// <exception cref="InvalidOperationException">The host was already started or a required service is missing.</exception>
+    /// <exception cref="InvalidOperationException">Already started, a required service is missing or AppKit was called off the main thread.</exception>
     /// <exception cref="ObjectDisposedException">The host has been disposed.</exception>
-    /// <exception cref="PlatformNotSupportedException">The process is not Windows x64.</exception>
+    /// <exception cref="PlatformNotSupportedException">The process has no matching desktop runtime.</exception>
     /// <exception cref="DllNotFoundException">The engine or a dependency could not be loaded.</exception>
     /// <exception cref="TypeInitializationException">The dev engine could not be loaded.</exception>
-    /// <exception cref="BadImageFormatException">The engine is not a valid Windows x64 image.</exception>
+    /// <exception cref="BadImageFormatException">The engine does not match the process architecture.</exception>
     /// <exception cref="EntryPointNotFoundException">The engine lacks a required export.</exception>
     /// <exception cref="OverflowException">The encoded options exceed the maximum buffer size.</exception>
     /// <exception cref="SkathiException">Startup, a setup callback or the native wait operation failed.</exception>
     /// <exception cref="AggregateException">Multiple hosted services failed.</exception>
     public async Task<int> RunAsync(CancellationToken cancellationToken = default)
     {
+        if (OperatingSystem.IsMacOS()) return this.RunSkathiOnMainThread(cancellationToken);
         var completion = Skathi.Completion;
         await HostingAbstractionsHostExtensions.RunAsync(this, cancellationToken).ConfigureAwait(false);
         var exit = await completion.ConfigureAwait(false);
@@ -143,7 +151,7 @@ public sealed class SkathiApplication : IHost, IAsyncDisposable
 }
 
 /// <summary>Registers Skathi with an existing Generic Host.</summary>
-public static class SkathiHostingExtensions
+public static partial class SkathiHostingExtensions
 {
     /// <summary>Registers the engine once and returns its configuration builder.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="host"/> is null.</exception>
@@ -158,6 +166,8 @@ public static class SkathiHostingExtensions
         var builder = new SkathiBuilder(host.Services);
         host.Services.AddSingleton(builder);
         host.Services.AddSingleton<SkathiRuntime>();
+        host.Services.AddSingleton<SkathiDispatcher>();
+        host.Services.AddSingleton<ISkathiDispatcher>(static sp => sp.GetRequiredService<SkathiDispatcher>());
         host.Services.AddSingleton<ISkathiHandle>(static sp => sp.GetRequiredService<SkathiRuntime>().Handle);
         host.Services.AddHostedService<SkathiService>();
         host.Properties.Add(typeof(SkathiBuilder), builder);

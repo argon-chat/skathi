@@ -118,13 +118,26 @@ async function test(): Promise<void> {
   const caller = (await probe.call("caller")) as ReturnType<typeof identity>;
   check(!caller.app && caller.id === allowed.id && caller.name === "гость", "isolate caller");
   await allowed.terminate();
-  const denied = await isolator.create({ level: "vm", modules: [] });
-  const refused = await denied.import("native:contract").then(
-    () => false,
-    () => true,
+  check(isolator.supports("process").available, "C embedder did not enable helper routing");
+  const helper = await isolator.create({ level: "process", name: "child", modules: ["native:contract"] });
+  helper.define(
+    "probe",
+    `import { identity, immediate } from "native:contract";
+    export async function inspect() { return immediate(await identity()); }`,
   );
-  await denied.terminate();
-  check(refused, "isolate imported an ungranted module");
+  const module = await helper.import("probe");
+  const remote = (await module.call("inspect")) as ReturnType<typeof identity>;
+  check(!remote.app && remote.id === helper.id && remote.name === "child", "process isolate caller");
+  await helper.terminate();
+  for (const level of ["vm", "process"] as const) {
+    const denied = await isolator.create({ level, modules: [] });
+    const refused = await denied.import("native:contract").then(
+      () => false,
+      () => true,
+    );
+    await denied.terminate();
+    check(refused, `${level} isolate imported an ungranted module`);
+  }
 }
 
 Promise.all([tasks(), test(), events]).then(

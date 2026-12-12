@@ -20,6 +20,14 @@ Moderate is a robustness and API boundary. Low is an API boundary only.
 source independently of the app's AOT image. Its JIT is off, so `supports("process").jit` is false. Set
 `jit: true` at creation to turn it on; a host built without a JIT rejects that with `unsupported`.
 The helper runs with the user's OS permissions.
+
+In a C host, call `skathi_run_isolate_helper_if_requested()` at the start of `main`, before
+processing arguments or writing to standard output. It returns immediately in the parent and
+runs the helper to completion in a child. The .NET SDK routes this automatically for apphosts.
+The helper sends granted `native:` calls back to the original host, so the parent owns the
+module registrations and service instances. Without routing, `supports("process").available`
+is false.
+
 `Low` (`"realm"`) is reserved. Hosts built with `no-interpreter` report every level unavailable.
 
 The standalone host and `Builder::run_host_exe()` route helper invocations automatically.

@@ -129,6 +129,7 @@ static void *wrong_thread(void *options) {
 static void SKATHI_CALL started(void *user, const skathi_handle *handle);
 
 int main(int argc, char **argv) {
+    skathi_run_isolate_helper_if_requested();
     CHECK(argc == 2);
     check(skathi_host_info(), SKATHI_OK, "\"mode\":\"prod\"");
     skathi_function functions[] = {
