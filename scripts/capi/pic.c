@@ -42,6 +42,12 @@ int main(int argc, char **argv) {
     if (LLVMCreateMemoryBufferWithContentsOfFile(argv[1], &input, &err)) fail(argv[1], err);
     if (LLVMParseBitcode2(input, &module)) fail(argv[1], "cannot read WebKit bitcode");
     clear_pie(module);
+    // JSC bounds its fault handler's code range by the image base and etext.
+    // GNU ld provides __executable_start only for executables. Use this DSO's ELF header.
+    LLVMValueRef base = LLVMGetNamedGlobal(module, "__executable_start");
+    if (base && LLVMIsDeclaration(base)) {
+        LLVMSetValueName2(base, "__ehdr_start", sizeof("__ehdr_start") - 1);
+    }
     LLVMStripModuleDebugInfo(module);
     LLVMInitializeNativeTarget();
     LLVMInitializeNativeAsmPrinter();
