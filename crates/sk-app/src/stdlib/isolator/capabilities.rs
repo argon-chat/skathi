@@ -15,9 +15,15 @@ pub(super) fn support(level: &str) -> Support {
     let features = unsafe { glue::rjs_source_features() };
     Support {
         unavailable,
-        jit: available && !cfg!(feature = "no-jit") && features & 1 != 0,
+        jit: available && level != "process" && !cfg!(feature = "no-jit") && features & 1 != 0,
         wasm: available && !cfg!(feature = "no-wasm") && features & 2 != 0,
-        memory: if available { "soft" } else { "none" },
+        memory: if !available {
+            "none"
+        } else if level == "process" {
+            sk_isolate::process::memory_mode()
+        } else {
+            "soft"
+        },
         task_time: available,
     }
 }
@@ -28,9 +34,10 @@ pub(super) fn backend(
     app: redjs::context::ContextId,
     budget: Arc<Budget>,
     grants: &Grants,
-) -> Arc<dyn Backend> {
+) -> Result<Arc<dyn Backend>, &'static str> {
     match level {
-        "vm" => vm::Vm::new(id, app, budget, grants.task_time),
+        "vm" => Ok(vm::Vm::new(id, app, budget, grants.task_time)),
+        "process" => Ok(process::Process::reserve(id, app, budget)?),
         _ => unreachable!("validated available isolation level"),
     }
 }
@@ -42,7 +49,12 @@ fn unavailable(level: &str) -> Option<&'static str> {
     match level {
         "vm" => None,
         "realm" => Some("This host does not provide realm isolation."),
-        "process" => Some("This host does not provide process isolation."),
+        "process" if !crate::isolator::enabled() => Some(if cfg!(feature = "c_api") {
+            "Process isolates need a host executable that routes its helper mode. Start the app from a Skathi host executable, or from a Rust main that calls skathi::isolator::run_helper_if_requested() first."
+        } else {
+            "Call skathi::isolator::run_helper_if_requested() first in main to enable process isolates."
+        }),
+        "process" => sk_isolate::process::unavailable(),
         _ => Some("Unknown isolation level."),
     }
 }
@@ -67,26 +79,130 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
         if let Some(why) = unavailable(&level) {
             return Err(fail("unsupported", why));
         }
-        for key in ["net", "fs", "jit"] {
-            if get(key)? != UNDEF {
+        let list = |bag: u64, key: &str| -> Result<Option<Vec<String>>, u64> {
+            if bag == UNDEF {
+                return Ok(None);
+            }
+            if kind(g, bag) != KIND_OBJECT {
+                return Err(error_value(g, 1, "An isolate grant must be an object"));
+            }
+            let value = prop(&c, bag, key)?;
+            if value == UNDEF {
+                return Ok(None);
+            }
+            sequence(g, value, key)?
+                .into_iter()
+                .map(|root| text(g, root.v, key))
+                .collect::<Result<_, _>>()
+                .map(Some)
+        };
+        let bag = get("net")?;
+        let mut net = NetGrant {
+            fetch: list(bag, "fetch")?,
+            websocket: list(bag, "websocket")?,
+            tcp: list(bag, "tcp")?.unwrap_or_default(),
+            ..NetGrant::default()
+        };
+        if bag != UNDEF {
+            let mode = prop(&c, bag, "cookies")?;
+            if mode != UNDEF {
+                net.cookies = match text(g, mode, "net.cookies")?.as_str() {
+                    "none" => false,
+                    "own" => true,
+                    _ => return Err(fail("denied", "Set net.cookies to \"none\" or \"own\"")),
+                };
+            }
+        }
+        if net.cookies
+            && net.fetch.as_ref().is_none_or(Vec::is_empty)
+            && net.websocket.as_ref().is_none_or(Vec::is_empty)
+        {
+            return Err(fail(
+                "denied",
+                "Add at least one URLPattern to net.fetch or net.websocket to use net.cookies \"own\"",
+            ));
+        }
+        let mut jar: Option<Arc<dyn isolate::network::NetworkCookies>> = None;
+        let store = get("cookieStore")?;
+        if store != UNDEF {
+            if !net.cookies {
                 return Err(fail(
-                    "unsupported",
-                    &format!("Moderate does not support the {key} option"),
+                    "denied",
+                    "Set net.cookies to \"own\" to use cookieStore",
                 ));
             }
+            let key = text(g, store, "cookieStore")?;
+            jar = Some(
+                crate::embed::isolate_cookies(&key)
+                    .map_err(|why| fail("denied", &why))?
+                    .0,
+            );
+            net.cookie_store = Some(key);
+        } else if net.cookies {
+            jar = Some(Arc::new(redjs::webapi::cookies::CookieJar::new(None)));
+        }
+        net.compile(jar).map_err(|why| fail("denied", &why))?;
+        if !cfg!(feature = "sockets") && !net.tcp.is_empty() {
+            return Err(fail(
+                "unsupported",
+                "Build the host with the sockets feature to grant TCP access",
+            ));
+        }
+        for entry in &net.tcp {
+            let rule = crate::permissions::AddressRule::parse(entry).ok_or_else(|| {
+                fail(
+                    "denied",
+                    &format!("Invalid TCP grant {entry:?}. Use a host:port rule."),
+                )
+            })?;
+            if !rule.covered_by(&crate::permissions::current().tcp) {
+                return Err(fail(
+                    "denied",
+                    &format!("TCP grant {entry:?} exceeds the app's network permissions"),
+                ));
+            }
+        }
+        let fs = get("fs")?;
+        let read = list(fs, "read")?.unwrap_or_default();
+        let write = list(fs, "write")?.unwrap_or_default();
+        if !cfg!(feature = "fs") && (!read.is_empty() || !write.is_empty()) {
+            return Err(fail(
+                "unsupported",
+                "Build the host with the fs feature to grant filesystem access",
+            ));
         }
         let mut modules = Vec::new();
         let mut functions = BTreeMap::new();
         for v in sequence(g, get("modules")?, "modules")? {
             let key = text(g, v.v, "Module specifier")?;
             if let Some(std) = key.strip_prefix("skathi:") {
-                if matches!(std, "fs" | "network") {
-                    return Err(fail(
-                        "unsupported",
-                        &format!("The {key} grant is unavailable"),
-                    ));
-                }
-                if !super::super::ISOLATE_MODULES.contains(&std) {
+                if std == "network" {
+                    if !cfg!(feature = "sockets") {
+                        return Err(fail(
+                            "unsupported",
+                            "Build the host with the sockets feature to grant skathi:network",
+                        ));
+                    }
+                    if net.tcp.is_empty() {
+                        return Err(fail(
+                            "denied",
+                            "Grant at least one net.tcp destination to import skathi:network",
+                        ));
+                    }
+                } else if std == "fs" {
+                    if !cfg!(feature = "fs") {
+                        return Err(fail(
+                            "unsupported",
+                            "Build the host with the fs feature to grant skathi:fs",
+                        ));
+                    }
+                    if read.is_empty() && write.is_empty() {
+                        return Err(fail(
+                            "denied",
+                            "Grant at least one fs.read or fs.write path to import skathi:fs",
+                        ));
+                    }
+                } else if !super::super::ISOLATE_MODULES.contains(&std) {
                     return Err(fail("denied", &format!("An isolate cannot import {key}")));
                 }
             } else if let Some(native) = key.strip_prefix("native:") {
@@ -159,6 +275,27 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
             _ => return Err(error_value(g, 1, "wasm must be a boolean")),
         };
         let grants = Grants {
+            fs: FsGrant {
+                read,
+                write,
+                ..FsGrant::default()
+            },
+            net,
+            jit: match get("jit")? {
+                UNDEF => false,
+                _ if level != "process" => {
+                    return Err(fail(
+                        "unsupported",
+                        "Only process isolates support the jit option",
+                    ))
+                }
+                TRUE if cfg!(feature = "no-jit") => {
+                    return Err(fail("unsupported", "This host was built without a JIT"))
+                }
+                TRUE => true,
+                FALSE => false,
+                _ => return Err(error_value(g, 1, "jit must be a boolean")),
+            },
             memory: limit("memory")?,
             task_time: limit("taskTime")?.map(Duration::from_millis),
             wasm,

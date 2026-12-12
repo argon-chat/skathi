@@ -14,7 +14,7 @@ const PLATFORM: &str = if cfg!(target_os = "windows") {
     "linux"
 };
 
-const ARCH: &str = if cfg!(target_arch = "aarch64") {
+pub(crate) const ARCH: &str = if cfg!(target_arch = "aarch64") {
     "arm64"
 } else {
     "x64"

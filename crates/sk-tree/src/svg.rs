@@ -811,7 +811,9 @@ pub(crate) fn rasterize(
     src: &[u8],
     key: &RasterKey,
 ) -> Option<Arc<RenderImage>> {
-    let parsed = renderer.parse_svg(src).ok()?;
+    let parsed = renderer
+        .parse_svg_from(src, &gpui::Resource::Embedded("".into()))
+        .ok()?;
     renderer
         .render_parsed(
             &parsed,
@@ -1856,6 +1858,50 @@ mod tests {
         let src = raster_source(doc, css.0, css.1, key.color, None);
         let renderer = gpui::SvgRenderer::new(Arc::new(()));
         rasterize(&renderer, &src, &key).expect("resvg renders it")
+    }
+
+    #[test]
+    fn inline_svg_paints_project_images_and_skips_file_urls() {
+        struct Assets;
+        impl gpui::AssetSource for Assets {
+            fn svg_image_key(&self, source: Option<&gpui::Resource>, href: &str) -> Option<String> {
+                let Some(gpui::Resource::Embedded(doc)) = source else {
+                    return None;
+                };
+                sk_payload::svg_asset_key(doc, href)
+            }
+            fn read_svg_image(
+                &self,
+                _: Option<&gpui::Resource>,
+                key: &str,
+            ) -> Result<Vec<u8>, String> {
+                assert_eq!(key, "photo.svg");
+                Ok(br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="lime"/></svg>"#.to_vec())
+            }
+            fn load(&self, _: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+                Ok(None)
+            }
+            fn list(&self, _: &str) -> gpui::Result<Vec<gpui::SharedString>> {
+                Ok(Vec::new())
+            }
+        }
+        let doc = doc_of(|t| {
+            let svg = el(t, "svg", &[NS, ("viewBox", "0 0 2 1")], 0);
+            for (x, href) in [("0", "/photo.svg"), ("1", "file:///photo.svg")] {
+                el(
+                    t,
+                    "image",
+                    &[("x", x), ("width", "1"), ("height", "1"), ("href", href)],
+                    svg,
+                );
+            }
+            svg
+        });
+        let key = raster_key(&doc, gpui::size(gpui::px(2.), gpui::px(1.)), 1., None, None).unwrap();
+        let src = raster_source(&doc, 2., 1., key.color, None);
+        let image = rasterize(&gpui::SvgRenderer::new(Arc::new(Assets)), &src, &key).unwrap();
+        assert_eq!(pixel(&image, 0, 0), [0, 255, 0, 255]);
+        assert_eq!(pixel(&image, 1, 0), [0; 4]);
     }
 
     #[test]

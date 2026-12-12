@@ -5,12 +5,15 @@
 //!
 //! The folder is latched at [`install`]; a later `setStorageFolder` moves `localStorage`, not the jar.
 //!
-//! redjs calls `store` on every change, from any thread, with its jar lock held, so `store` only stages;
-//! [`pump`] seals and writes once per frame and [`flush`] writes now. Lock order: redjs's jar lock, then
-//! this module's.
+//! The app jar is pumped once per frame. A single background worker coalesces named stores.
+//! Shutdown flushes pending snapshots after any in-flight write.
 
+use std::collections::HashMap;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::mpsc;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use sk_runtime::redjs::webapi::cookies::{self as jar, Cookie, CookieHost, SameSite};
 
@@ -29,20 +32,124 @@ struct State {
     staged: Option<Vec<(String, String)>>,
     count: usize,
     error: Option<String>,
+    retry: Option<Instant>,
 }
 
 pub struct Host {
+    named: bool,
     state: Mutex<State>,
 }
 
+struct Store {
+    host: Arc<Host>,
+    jar: Arc<jar::CookieJar>,
+}
+
+static STORES: LazyLock<Mutex<HashMap<String, Store>>> = LazyLock::new(Mutex::default);
+static WRITING: Mutex<()> = Mutex::new(());
+const MAX_SEALED_BYTES: u64 = 16 << 20;
+const WRITE_INTERVAL: Duration = Duration::from_secs(2);
+const RETRY_INTERVAL: Duration = Duration::from_secs(15);
+
+fn schedule() {
+    static WRITER: OnceLock<mpsc::SyncSender<()>> = OnceLock::new();
+    let tx = WRITER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let result = std::thread::Builder::new()
+            .name("sk-isolate-cookies".into())
+            .spawn(move || {
+                while rx.recv().is_ok() {
+                    loop {
+                        std::thread::sleep(WRITE_INTERVAL);
+                        if flush_named(false).is_ok() {
+                            break;
+                        }
+                    }
+                }
+            });
+        if let Err(e) = result {
+            eprintln!("[storage] cannot start the isolate cookie writer: {e}. Pending cookies will be flushed at shutdown");
+        }
+        tx
+    });
+    let _ = tx.try_send(());
+}
+
+fn store_in(root: &Path, id: &str) -> Store {
+    // Hex keeps distinct IDs distinct even on case-insensitive filesystems.
+    let key: String = id.bytes().map(|b| format!("{b:02x}")).collect();
+    let host = Arc::new(Host {
+        named: true,
+        state: Mutex::new(State {
+            folder: Some(root.join("isolate-cookies").join(key)),
+            staged: None,
+            count: 0,
+            error: None,
+            retry: None,
+        }),
+    });
+    let jar = Arc::new(jar::CookieJar::new(Some(host.clone())));
+    Store { host, jar }
+}
+
+/// Named jars keep their session cookies until the app exits.
+pub fn isolate_jar(id: &str) -> Result<Arc<jar::CookieJar>, String> {
+    if !(1..=64).contains(&id.len())
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return Err(
+            "Use 1 to 64 ASCII letters, digits, dots, underscores or hyphens for cookieStore"
+                .into(),
+        );
+    }
+    let root = folder().ok_or("Install app storage before opening a cookieStore")?;
+    let mut stores = STORES.lock().unwrap();
+    Ok(stores
+        .entry(id.to_owned())
+        .or_insert_with(|| store_in(&root, id))
+        .jar
+        .clone())
+}
+
 static HOST: Host = Host {
+    named: false,
     state: Mutex::new(State {
         folder: None,
         staged: None,
         count: 0,
         error: None,
+        retry: None,
     }),
 };
+
+fn read_sealed(path: &Path) -> std::io::Result<Vec<u8>> {
+    let file = std::fs::File::open(path)?;
+    let oversized =
+        || std::io::Error::new(ErrorKind::InvalidData, "sealed cookie file exceeds 16 MiB");
+    if file.metadata()?.len() > MAX_SEALED_BYTES {
+        return Err(oversized());
+    }
+    let mut raw = Vec::new();
+    file.take(MAX_SEALED_BYTES + 1).read_to_end(&mut raw)?;
+    if raw.len() > MAX_SEALED_BYTES as usize {
+        return Err(oversized());
+    }
+    Ok(raw)
+}
+
+fn remove_store(folder: &Path) -> Result<(), String> {
+    let path = path_in(folder);
+    for result in [std::fs::remove_file(&path), std::fs::remove_dir(folder)] {
+        if let Err(e) = result
+            && e.kind() != ErrorKind::NotFound
+        {
+            return Err(format!("could not remove {}: {e}", folder.display()));
+        }
+    }
+    Ok(())
+}
 
 impl Host {
     fn note(&self, st: &mut State, what: String) {
@@ -55,8 +162,24 @@ impl Host {
             return Vec::new();
         };
         let path = path_in(&folder);
-        let Ok(raw) = std::fs::read(&path) else {
-            return Vec::new();
+        let raw = match if self.named {
+            read_sealed(&path)
+        } else {
+            std::fs::read(&path)
+        } {
+            Ok(raw) => raw,
+            Err(e) => {
+                if e.kind() != ErrorKind::NotFound {
+                    self.note(
+                        st,
+                        format!(
+                            "could not read {}: {e} — starting with no cookies",
+                            path.display()
+                        ),
+                    );
+                }
+                return Vec::new();
+            }
         };
         let Some(p) = crypt::provider() else {
             self.note(
@@ -122,22 +245,29 @@ impl Host {
             };
             (folder, entries)
         };
-        let Some(p) = crypt::provider() else {
-            return Ok(false);
-        };
         let path = path_in(&folder);
-        let r = file::seal(p, &file::encode_as(FORMAT, &entries)).and_then(|bytes| {
-            file::write_atomic(&path, &bytes)
-                .map_err(|e| format!("could not write {}: {e}", path.display()))
-        });
+        let r = if self.named && entries.is_empty() {
+            remove_store(&folder)
+        } else {
+            let Some(p) = crypt::provider() else {
+                return Ok(false);
+            };
+            file::seal(p, &file::encode_as(FORMAT, &entries)).and_then(|bytes| {
+                file::write_atomic(&path, &bytes)
+                    .map_err(|e| format!("could not write {}: {e}", path.display()))
+            })
+        };
         let mut st = self.state.lock().unwrap();
         match r {
             Ok(()) => {
                 st.error = None;
+                st.retry = None;
                 Ok(true)
             }
             Err(e) => {
-                // Put it back unless something newer was staged, so the next frame retries.
+                if self.named {
+                    st.retry = Some(Instant::now() + RETRY_INTERVAL);
+                }
                 if st.staged.is_none() {
                     st.staged = Some(entries);
                 }
@@ -158,7 +288,7 @@ impl CookieHost for Host {
     }
 
     fn store(&self, cookies: &[Cookie]) {
-        if crypt::provider().is_none() {
+        if crypt::provider().is_none() && !(self.named && cookies.is_empty()) {
             advise_memory_only();
             return;
         }
@@ -169,6 +299,10 @@ impl CookieHost for Host {
         }
         st.count = entries.len();
         st.staged = Some(entries);
+        drop(st);
+        if self.named {
+            schedule();
+        }
     }
 
     fn describe(&self) -> String {
@@ -247,8 +381,38 @@ pub fn pump() {
     let _ = HOST.write_staged();
 }
 
+fn write_stores(hosts: &[Arc<Host>], force: bool) -> Result<bool, String> {
+    let mut result = Ok(false);
+    for host in hosts {
+        let written = {
+            let st = host.state.lock().unwrap();
+            if !force && st.retry.is_some_and(|at| Instant::now() < at) {
+                Err(st.error.clone().unwrap_or_default())
+            } else {
+                drop(st);
+                host.write_staged()
+            }
+        };
+        result = result.and_then(|any| written.map(|w| any || w));
+    }
+    result
+}
+
+fn flush_named(force: bool) -> Result<bool, String> {
+    let _writer = WRITING.lock().unwrap();
+    let hosts: Vec<_> = STORES
+        .lock()
+        .unwrap()
+        .values()
+        .map(|s| s.host.clone())
+        .collect();
+    write_stores(&hosts, force)
+}
+
 pub fn flush() -> Result<bool, String> {
-    HOST.write_staged()
+    let app = HOST.write_staged();
+    let named = flush_named(true)?;
+    Ok(app? || named)
 }
 
 pub fn info_json() -> String {
@@ -288,11 +452,13 @@ mod tests {
 
     fn host_in(folder: &Path) -> Host {
         Host {
+            named: false,
             state: Mutex::new(State {
                 folder: Some(folder.to_path_buf()),
                 staged: None,
                 count: 0,
                 error: None,
+                retry: None,
             }),
         }
     }
@@ -326,6 +492,114 @@ mod tests {
                 last_access: 4,
             },
         ]
+    }
+
+    #[test]
+    fn oversized_store_is_rejected_before_decryption() {
+        let dir = temp("oversized");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::File::create(path_in(&dir))
+            .unwrap()
+            .set_len(MAX_SEALED_BYTES + 1)
+            .unwrap();
+        let mut host = host_in(&dir);
+        host.named = true;
+        assert!(host.load().is_empty());
+        assert!(host
+            .state
+            .lock()
+            .unwrap()
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("16 MiB"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn failed_named_writes_back_off_without_blocking_other_stores_and_shutdown_flushes() {
+        let root = temp("retry");
+        std::fs::create_dir_all(&root).unwrap();
+        let a = store_in(&root, "a");
+        let b = store_in(&root, "b");
+        let blocked = a.host.state.lock().unwrap().folder.clone().unwrap();
+        std::fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+        std::fs::write(&blocked, b"blocked").unwrap();
+        let hosts = [a.host.clone(), b.host.clone()];
+        a.host.store(&sample()[..1]);
+        b.host.store(&sample()[..1]);
+        assert!(write_stores(&hosts, false).is_err());
+        assert_eq!(b.host.load(), sample()[..1]);
+        std::fs::remove_file(&blocked).unwrap();
+        a.host.store(&sample());
+        assert!(write_stores(&hosts, false).is_err());
+        assert!(!blocked.exists());
+        let key = "test-shutdown-flush";
+        STORES.lock().unwrap().insert(
+            key.into(),
+            Store {
+                host: a.host.clone(),
+                jar: a.jar.clone(),
+            },
+        );
+        assert_eq!(flush(), Ok(true));
+        STORES.lock().unwrap().remove(key);
+        assert_eq!(a.host.load(), sample());
+        assert_eq!(write_stores(&hosts, true), Ok(false));
+        a.jar.clear();
+        assert_eq!(write_stores(&hosts, true), Ok(true));
+        assert!(!blocked.exists());
+        assert_eq!(b.host.load(), sample()[..1]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_invalid_store_ids_before_opening_storage() {
+        for id in ["", "a/b", "a\\b", "é", "a:b", &"a".repeat(65)] {
+            assert!(isolate_jar(id).err().unwrap().contains("1 to 64"));
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn named_jars_seal_separately_and_reload_only_persistent_cookies() {
+        let dir = temp("named");
+        let a = store_in(&dir, "Id");
+        let url = "https://example.test/";
+        for (name, expires) in [
+            (
+                "persistent",
+                Some(std::time::SystemTime::now() + std::time::Duration::from_secs(600)),
+            ),
+            ("session", None),
+        ] {
+            a.jar
+                .set(jar::HostCookie {
+                    url: url.into(),
+                    name: name.into(),
+                    value: "secret".into(),
+                    domain: None,
+                    path: None,
+                    secure: true,
+                    http_only: true,
+                    same_site: SameSite::Strict,
+                    expires,
+                })
+                .unwrap();
+        }
+        assert_eq!(a.host.write_staged(), Ok(true));
+        assert!(host_in(&dir).load().is_empty());
+        assert!(store_in(&dir, "id").jar.get(None).is_empty());
+        let restored = store_in(&dir, "Id");
+        let live = restored.jar.get(Some(url));
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].name, "persistent");
+        assert!(live[0].http_only);
+        restored.jar.clear();
+        assert_eq!(restored.host.write_staged(), Ok(true));
+        assert!(store_in(&dir, "Id").jar.get(None).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -394,11 +668,13 @@ mod tests {
         let dir = temp("none");
         assert!(host_in(&dir).load().is_empty());
         let h = Host {
+            named: false,
             state: Mutex::new(State {
                 folder: None,
                 staged: None,
                 count: 0,
                 error: None,
+                retry: None,
             }),
         };
         h.store(&sample());

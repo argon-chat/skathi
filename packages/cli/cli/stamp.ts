@@ -50,7 +50,7 @@ export interface StampOptions {
   versionInfo?: Uint8Array;
   subsystem?: "gui" | "console" | "keep";
   /** Native images to append as sections of the exe ("publishSingleFile"), after the resources. */
-  images?: { image: Uint8Array; names: ImageSectionNames }[];
+  images?: { image: Uint8Array; names: ImageSectionNames; kernels?: Uint8Array | undefined }[];
   log?: (line: string) => void;
 }
 
@@ -201,7 +201,7 @@ export function stamp(options: StampOptions): StampResult {
     // Last: a resource update rewrites the sections behind .rsrc.
     if (options.images?.length) {
       let bytes: Uint8Array = new Uint8Array(readFileSync(partial));
-      for (const { image, names } of options.images) bytes = appendImageSections(bytes, image, names);
+      for (const { image, names, kernels } of options.images) bytes = appendImageSections(bytes, image, names, kernels);
       bytes = withUnwindTable(
         bytes,
         options.images.map((i) => i.names),

@@ -1,13 +1,16 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { launch, readPng, SCREENSHOTS } from "../src/index";
+import { launch, type SkApp, readPng, SCREENSHOTS } from "../src/index";
 
 const W = 360;
-const app = await launch({
-  app: "packages/test/fixtures/broadcast-rope/src/main.ts",
-  window: [W, 420],
-  label: "broadcast-rope",
-});
-afterAll(() => app.close());
+let app: SkApp;
+if (SCREENSHOTS) {
+  app = await launch({
+    app: "packages/test/fixtures/broadcast-rope/src/main.ts",
+    window: [W, 420],
+    label: "broadcast-rope",
+  });
+  afterAll(() => app.close());
+}
 
 const T = 30_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

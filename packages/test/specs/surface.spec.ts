@@ -81,6 +81,15 @@ const call = (name: string, ...args: unknown[]) => callOn(app, name, ...args);
 
 const stats = (name: string) => call("stats", name) as Promise<Stats>;
 
+type WindowDisplay = Pick<Stats["display"], "known" | "hdr" | "potentialHeadroom" | "outputHdr">;
+const wantsHdr = (d: WindowDisplay | null) => !!d && d.hdr && d.potentialHeadroom > 1;
+const displayFor = (on: SkApp, id: number) => callOn(on, "displayFor", id) as Promise<WindowDisplay | null>;
+
+async function mainWindowId(on: SkApp) {
+  const { windows } = (await on.send("windows")) as { windows: { id: number; kind: string }[] };
+  return windows.find((w) => w.kind !== "popout")!.id;
+}
+
 async function until<V>(read: () => Promise<V>, ok: (v: V) => boolean, ms = 5_000): Promise<V> {
   const deadline = Date.now() + ms;
   let v = await read();
@@ -1040,15 +1049,14 @@ test.skipIf(!WINDOWS && !MACOS)(
     const asked = await open("surface-hdr-request");
     try {
       const display = () => (callOn(asked, "stats", "contain") as Promise<Stats>).then((s) => s.display);
-      const wanted = (d: Stats["display"]) => d.hdr && d.potentialHeadroom > 1;
       const known = await until(display, (d) => d.known);
       expect(known.known).toBe(true);
       expect(known.outputHdr).toBe(false);
       expect(await asked.eval("__SK_WINDOW__.appWindow.hdrOutput")).toBe(false);
       await asked.eval("__SK_WINDOW__.appWindow.hdrOutput = true; 0");
       expect(await asked.eval("__SK_WINDOW__.appWindow.hdrOutput")).toBe(true);
-      const on = await until(display, (d) => d.outputHdr === wanted(d));
-      expect(on.outputHdr).toBe(wanted(on));
+      const on = await until(display, (d) => d.outputHdr === wantsHdr(d));
+      expect(on.outputHdr).toBe(wantsHdr(on));
       await asked.eval("__SK_WINDOW__.appWindow.hdrOutput = false; 0");
       expect((await until(display, (d) => !d.outputHdr, 8_000)).outputHdr).toBe(false);
     } finally {
@@ -1072,11 +1080,15 @@ test.skipIf(!WINDOWS && !MACOS)(
     try {
       const switches = async () =>
         (await bare.logs(0)).entries.map((e) => /switched to (HDR|standard) output/.exec(e.text)?.[1]).filter(Boolean);
-      const can = (await until(
-        () => bare.eval("matchMedia('(dynamic-range: high)').matches") as Promise<boolean>,
-        (m) => m,
-        2_000,
-      )) as boolean;
+      await bare.eval("globalThis.hostCall = __SK_HOST__.call; 0");
+      const main = await mainWindowId(bare);
+      const display = await until(
+        () => displayFor(bare, main),
+        (d) => !!d?.known,
+      );
+      expect(display?.known).toBe(true);
+      expect(await bare.eval("matchMedia('(dynamic-range: high)').matches")).toBe(display!.hdr);
+      const can = wantsHdr(display);
       await bare.eval("__SK_WINDOW__.appWindow.hdrOutput = true; 0");
       const on = await until(switches, (s) => s.length > 0, can ? 5_000 : 1_500);
       expect(on).toEqual(can ? ["HDR"] : []);
@@ -1099,18 +1111,14 @@ test.skipIf(!WINDOWS && !MACOS)(
       label: "surface-hdr-request-popout",
       env: { SK_LOG: "info" },
     });
-    type Shown = { known: boolean; hdr: boolean; potentialHeadroom: number; outputHdr: boolean } | null;
     try {
       const id = (await until(
         () => idle.eval("popoutId()") as Promise<number>,
         (n) => n > 0,
       )) as number;
       expect(id).toBeGreaterThan(0);
-      const main = ((await idle.send("windows")) as { windows: { id: number; kind: string }[] }).windows.find(
-        (w) => w.kind !== "popout",
-      )!.id;
-      const display = (of: number) => callOn(idle, "displayFor", of) as Promise<Shown>;
-      const wanted = (d: Shown) => !!d && d.hdr && d.potentialHeadroom > 1;
+      const main = await mainWindowId(idle);
+      const display = (of: number) => displayFor(idle, of);
       const known = await until(
         () => display(id),
         (d) => !!d?.known,
@@ -1123,7 +1131,7 @@ test.skipIf(!WINDOWS && !MACOS)(
       // Read once, after the wait: asking in a loop would be the activity that draws the window.
       await Bun.sleep(3_000);
       const on = await display(id);
-      expect(on?.outputHdr).toBe(wanted(on));
+      expect(on?.outputHdr).toBe(wantsHdr(on));
       // The request named one window: the main one stays as it was.
       expect((await display(main))?.outputHdr).toBe(false);
       await Bun.sleep(1_500);

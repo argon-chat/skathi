@@ -40,7 +40,7 @@ mod native_buffer;
 mod types;
 pub use crate::permissions::{HidRule, ProcessArg, ProcessArgs, SerialUsb, UsbClass, UsbRule};
 pub use bytes::Bytes;
-pub use host_context::{HostContext, HostCookie, SameSite};
+pub use host_context::{isolate_cookies, HostContext, HostCookie, IsolateCookies, SameSite};
 pub use host_file::HostFile;
 pub(crate) use module::pool_run;
 pub use module::{Caller, Declared, Function, IntoModule, Job, Module, Task, Typed};
@@ -1003,6 +1003,7 @@ impl Builder {
     /// line, single instance, the app's sk.config.json permissions, F12 and the exit code. Only the
     /// builder's edition and modules apply. Returns only for a startup error or a host query.
     pub fn run_host_exe(mut self) -> Result<(), Error> {
+        crate::isolator::run_helper_if_requested();
         if let Some(problem) = self.module_problem() {
             return Err(Error::Module(problem));
         }
@@ -1037,6 +1038,8 @@ impl Builder {
 
     fn answer_host_query(&self) {
         self.publish_identity();
+        #[cfg(sk_aot_kernels)]
+        crate::native_aot::kernels::answer_query();
         let Some(arg) = std::env::args_os().nth(1) else {
             return;
         };

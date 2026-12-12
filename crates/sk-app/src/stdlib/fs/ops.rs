@@ -8,6 +8,7 @@ use sk_desktop::Fail;
 use sk_runtime::redjs::webapi::blob::{CopyError, Range, Source};
 
 use super::access::{covers, Check, Resolved};
+use super::confined::Entry;
 use super::dirs;
 use super::error::{self, Access, Failure};
 use crate::stdlib::memory::Region;
@@ -22,6 +23,14 @@ pub(crate) enum Payload {
 }
 
 impl Payload {
+    /// The bytes copied out of JS for the call.
+    pub fn copied(&self) -> usize {
+        match self {
+            Payload::Bytes(b) => b.len(),
+            Payload::Native(_) | Payload::Blob(_) => 0,
+        }
+    }
+
     pub fn write_to(&self, out: &mut dyn Write, what: &str, given: &Path) -> Result<(), Failure> {
         let io = |e: io::Error| error::from_io(&e, Access::Write, what, given);
         match self {
@@ -113,7 +122,7 @@ pub(crate) struct Space {
     pub available: u64,
 }
 
-fn millis(t: io::Result<SystemTime>) -> Option<f64> {
+pub(super) fn millis(t: io::Result<SystemTime>) -> Option<f64> {
     let t = t.ok()?;
     Some(match t.duration_since(SystemTime::UNIX_EPOCH) {
         Ok(d) => d.as_secs_f64() * 1000.0,
@@ -175,6 +184,9 @@ pub(super) fn from_desktop(check: &Check, f: Fail, access: Access, given: &Path)
 
 /// Makes the own folder `given` lands in, if it is not there yet.
 pub(super) fn land(check: &Check, given: &Path) -> Result<(), Failure> {
+    if check.grants.isolate.is_some() {
+        return Ok(());
+    }
     match dirs::layout() {
         Some(layout) => dirs::prepare(given, layout).map_err(io_err(check, Access::Write, given)),
         None => Ok(()),
@@ -278,7 +290,22 @@ fn open_with(
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         first.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let file = match first.open(path) {
+    let scoped = check.grants.isolate.is_some();
+    let (opened, entry) = if scoped {
+        let r = check.target(path, access)?;
+        if r.path != path {
+            return Err(link_in_place(check, access, given));
+        }
+        match Entry::at(path) {
+            Ok(e) => (e.open(how), Some(e)),
+            Err(e) => (Err(e), None),
+        }
+    } else {
+        (first.open(path), None)
+    };
+    #[cfg(not(windows))]
+    drop(entry);
+    let file = match opened {
         Ok(file) => file,
         #[cfg(unix)]
         Err(e) if e.raw_os_error() == Some(libc::ENXIO) => {
@@ -335,6 +362,9 @@ fn open_with(
                 "a link was put in its place",
             ));
         }
+        Some(tag) if scoped && tag & NAME_SURROGATE != 0 => {
+            return Err(link_in_place(check, access, given));
+        }
         Some(_) => {
             drop(file);
             let again = match how {
@@ -354,9 +384,11 @@ fn open_with(
                 },
                 other => other,
             };
-            options(again)
-                .open(path)
-                .map_err(io_err(check, access, given))?
+            match &entry {
+                Some(entry) => entry.open_processed(again),
+                None => options(again).open(path),
+            }
+            .map_err(io_err(check, access, given))?
         }
     };
     check.opened(&file, given, access)?;
@@ -415,6 +447,15 @@ pub(super) fn blob_source(
     data: &Payload,
     given: &Path,
 ) -> Result<Option<File>, Failure> {
+    if let Payload::Blob(Range {
+        source: Source::Scoped(f),
+        ..
+    }) = data
+    {
+        return (f.open)()
+            .map(Some)
+            .map_err(|e| error::from_io(&e, Access::Read, what, given));
+    }
     let Payload::Blob(Range {
         source: Source::Disk(disk),
         ..
@@ -574,6 +615,9 @@ fn file_id(file: &File) -> io::Result<(u32, u32, u32)> {
 
 #[cfg(windows)]
 const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+/// The tag bit of links and mount points, whose target is another name.
+#[cfg(windows)]
+const NAME_SURROGATE: u32 = 0x2000_0000;
 #[cfg(windows)]
 const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
 
@@ -616,17 +660,23 @@ fn reparse_tag(file: &File) -> Option<u32> {
     (info.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0).then_some(info.tag)
 }
 
+pub(super) fn kind_at(check: &Check, path: &Path) -> io::Result<Kind> {
+    if check.grants.isolate.is_some() {
+        return super::confined::stat(path, true).map(|s| s.kind);
+    }
+    std::fs::metadata(path).map(|m| Kind::of(m.file_type()))
+}
+
 pub(super) fn existing_file(
     check: &Check,
     r: &Resolved,
     access: Access,
     given: &Path,
-) -> Result<Metadata, Failure> {
+) -> Result<(), Failure> {
     if !r.exists() {
         return Err(missing(check, access, given));
     }
-    let m = std::fs::metadata(&r.path).map_err(io_err(check, access, given))?;
-    if m.is_dir() {
+    if kind_at(check, &r.path).map_err(io_err(check, access, given))? == Kind::Directory {
         return Err(coded(
             check,
             "EISDIR",
@@ -635,7 +685,7 @@ pub(super) fn existing_file(
             "it is a folder, not a file",
         ));
     }
-    Ok(m)
+    Ok(())
 }
 
 pub(crate) fn read_bytes(check: &Check, given: &Path) -> Result<Vec<u8>, Failure> {
@@ -671,6 +721,7 @@ pub(crate) fn read_bytes(check: &Check, given: &Path) -> Result<Vec<u8>, Failure
 }
 
 pub(crate) struct Snapshot {
+    pub opener: Option<sk_runtime::redjs::webapi::blob::FileOpener>,
     pub path: PathBuf,
     pub name: String,
     pub size: u64,
@@ -707,12 +758,28 @@ pub(crate) fn snapshot(check: &Check, given: &Path) -> Result<Snapshot, Failure>
         if out.len() as u64 > WHOLE_LIMIT {
             return Err(Failure::argument(
                 "RangeError",
-                format!("{}: the file reports no size and holds more than 1 GiB; read it with fs.readable()", check.what),
+                format!(
+                    "{}: the file reports no size and holds more than 1 GiB; read it with fs.readable()",
+                    check.what
+                ),
             ));
         }
         bytes = (!out.is_empty()).then_some(out);
     }
+    let opener = check.grants.isolate.as_ref().map(|policy| {
+        let policy = policy.clone();
+        let path = r.path.clone();
+        let reopen = move || {
+            super::live::checked(Some(policy.clone()), "fs.file", |c| {
+                let r = c.target(&path, Access::Read)?;
+                open(c, &r.path, Open::Read, &path, Access::Read)
+            })
+            .map_err(|e| io::Error::other(e.message))
+        };
+        std::sync::Arc::new(reopen) as sk_runtime::redjs::webapi::blob::FileOpener
+    });
     Ok(Snapshot {
+        opener,
         name: given
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -765,7 +832,7 @@ pub(crate) fn write(
                 "the file is already there",
             ));
         }
-        if std::fs::metadata(&r.path).is_ok_and(|m| m.is_dir()) {
+        if kind_at(check, &r.path).is_ok_and(|k| k == Kind::Directory) {
             return Err(coded(
                 check,
                 "EISDIR",
@@ -776,6 +843,12 @@ pub(crate) fn write(
         }
     }
     if options.atomic {
+        if check.grants.isolate.is_some() {
+            let mut w =
+                super::confined::AtomicWrite::new(check, &r.path, given, options.exclusive)?;
+            data.write_to(&mut w.file, check.what, given)?;
+            return w.close().map_err(io_err(check, Access::Write, given));
+        }
         let mut w = if options.exclusive {
             Writable::create_new(&r.path)
         } else {
@@ -813,7 +886,7 @@ pub(crate) fn append(
     land(check, given)?;
     blob_source(check.what, &data, given)?;
     let r = check.target(given, Access::Write)?;
-    if r.exists() && std::fs::metadata(&r.path).is_ok_and(|m| m.is_dir()) {
+    if r.exists() && kind_at(check, &r.path).is_ok_and(|k| k == Kind::Directory) {
         return Err(coded(
             check,
             "EISDIR",
@@ -872,11 +945,16 @@ fn link_in_place(check: &Check, access: Access, given: &Path) -> Failure {
 
 /// The folder at `path`, held open and checked as it is on disk; a link put there fails `ELOOP`.
 pub(super) fn open_dir(check: &Check, path: &Path, given: &Path) -> Result<File, Failure> {
-    let file = match open_dir_at(path) {
+    let opened = if check.grants.isolate.is_some() {
+        Entry::at(path).and_then(|e| e.dir())
+    } else {
+        open_dir_at(path)
+    };
+    let file = match opened {
         Ok(file) => file,
         #[cfg(unix)]
         Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
-            return Err(link_in_place(check, Access::Read, given))
+            return Err(link_in_place(check, Access::Read, given));
         }
         Err(e) => return Err(io_err(check, Access::Read, given)(e)),
     };
@@ -926,6 +1004,10 @@ pub(super) fn list_held(
     given: &Path,
 ) -> Result<(PathBuf, Vec<(std::ffi::OsString, Kind)>), Failure> {
     let held = open_dir(check, path, given)?;
+    if check.grants.isolate.is_some() {
+        let listing = super::confined::list(&held).map_err(io_err(check, Access::Read, given))?;
+        return Ok((path.to_owned(), listing));
+    }
     let listing = std::fs::read_dir(path).map_err(io_err(check, Access::Read, given))?;
     let now = open_dir_at(path).and_then(|f| identity(&f));
     if now.ok() != identity(&held).ok() {
@@ -954,10 +1036,7 @@ pub(crate) fn list(check: &Check, given: &Path) -> Result<Vec<(String, Kind)>, F
     if !r.exists() {
         return Err(missing(check, Access::Read, given));
     }
-    if !std::fs::metadata(&r.path)
-        .map_err(io_err(check, Access::Read, given))?
-        .is_dir()
-    {
+    if kind_at(check, &r.path).map_err(io_err(check, Access::Read, given))? != Kind::Directory {
         return Err(coded(
             check,
             "ENOTDIR",
@@ -974,6 +1053,9 @@ pub(crate) fn list(check: &Check, given: &Path) -> Result<Vec<(String, Kind)>, F
 pub(crate) fn create_dir(check: &Check, given: &Path, recursive: bool) -> Result<(), Failure> {
     land(check, given)?;
     let r = check.target(given, Access::Write)?;
+    if check.grants.isolate.is_some() {
+        return super::confined::create_dir(check, &r.path, recursive);
+    }
     let made = if recursive {
         std::fs::create_dir_all(&r.path)
     } else {
@@ -999,6 +1081,13 @@ pub(crate) fn create_temp(
         ));
     };
     let mut last = None;
+    if check.grants.isolate.is_some() && check.target(&layout.temp, Access::Write).is_err() {
+        return Err(Failure::new(
+            "NotAllowedError",
+            "EFORBIDDEN",
+            "fs.createTemp requires an explicit fs.write grant for the app's temporary folder",
+        ));
+    }
     for _ in 0..16 {
         let random = uuid::Uuid::new_v4().simple().to_string();
         let path = layout
@@ -1007,7 +1096,11 @@ pub(crate) fn create_temp(
         land(check, &path)?;
         let r = check.target(&path, Access::Write)?;
         let made = if directory {
-            std::fs::create_dir(&r.path).map_err(io_err(check, Access::Write, &path))
+            if check.grants.isolate.is_some() {
+                super::confined::create_dir(check, &r.path, false)
+            } else {
+                std::fs::create_dir(&r.path).map_err(io_err(check, Access::Write, &path))
+            }
         } else {
             open(
                 check,
@@ -1029,6 +1122,14 @@ pub(crate) fn create_temp(
 
 pub(crate) fn stat(check: &Check, given: &Path, follow: bool) -> Result<Info, Failure> {
     land(check, given)?;
+    if check.grants.isolate.is_some() {
+        let r = if follow {
+            check.target(given, Access::Read)?
+        } else {
+            check.entry(given, Access::Read)?
+        };
+        return super::confined::stat(&r.path, follow).map_err(io_err(check, Access::Read, given));
+    }
     let m = if follow {
         let r = check.target(given, Access::Read)?;
         if !r.exists() {
@@ -1050,6 +1151,12 @@ pub(crate) fn exists(check: &Check, given: &Path) -> Result<bool, Failure> {
 
 pub(crate) fn read_link(check: &Check, given: &Path) -> Result<PathBuf, Failure> {
     let r = check.entry(given, Access::Read)?;
+    if check.grants.isolate.is_some() {
+        return Entry::at(&r.path)
+            .and_then(|e| cap_primitives::fs::read_link_contents(&e.parent, &e.name))
+            .map(crate::permissions::plain)
+            .map_err(io_err(check, Access::Read, given));
+    }
     let m = std::fs::symlink_metadata(&r.path).map_err(io_err(check, Access::Read, given))?;
     if !m.file_type().is_symlink() {
         return Err(coded(
@@ -1078,7 +1185,80 @@ pub(crate) fn space(check: &Check, given: &Path) -> Result<Space, Failure> {
     land(check, given)?;
     let r = check.target(given, Access::Read)?;
     let on_disk: PathBuf = r.path.components().take(r.existing).collect();
+    if check.grants.isolate.is_some() {
+        let query = || {
+            let entry = Entry::at(&on_disk)?;
+            let folder = if entry.stat()?.is_dir() {
+                entry.dir()?
+            } else {
+                entry.parent
+            };
+            held_space(&folder)
+        };
+        return query().map_err(io_err(check, Access::Read, given));
+    }
     disk_space(&on_disk).map_err(io_err(check, Access::Read, given))
+}
+
+#[cfg(windows)]
+fn held_space(folder: &File) -> io::Result<Space> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    #[derive(Default)]
+    struct FullSize {
+        total: i64,
+        available: i64,
+        free: i64,
+        sectors: u32,
+        sector_size: u32,
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryVolumeInformationFile(
+            handle: *mut c_void,
+            status: *mut [usize; 2],
+            info: *mut FullSize,
+            length: u32,
+            class: u32,
+        ) -> i32;
+        fn RtlNtStatusToDosError(status: i32) -> u32;
+    }
+    const FILE_FS_FULL_SIZE_INFORMATION: u32 = 7;
+    let mut info = FullSize::default();
+    let mut iosb = [0; 2];
+    // SAFETY: the synchronous directory handle and both correctly sized output buffers remain live.
+    let status = unsafe {
+        NtQueryVolumeInformationFile(
+            folder.as_raw_handle(),
+            &mut iosb,
+            &mut info,
+            size_of::<FullSize>() as u32,
+            FILE_FS_FULL_SIZE_INFORMATION,
+        )
+    };
+    if status < 0 {
+        return Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(status) } as i32,
+        ));
+    }
+    let unit = u64::from(info.sectors) * u64::from(info.sector_size);
+    Ok(Space {
+        total: info.total as u64 * unit,
+        free: info.free as u64 * unit,
+        available: info.available as u64 * unit,
+    })
+}
+
+#[cfg(unix)]
+fn held_space(folder: &File) -> io::Result<Space> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the descriptor stays open and fstatvfs fills the output on success.
+    let mut stats = std::mem::MaybeUninit::uninit();
+    if unsafe { libc::fstatvfs(folder.as_raw_fd(), stats.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(space_from_stats(unsafe { stats.assume_init() }))
 }
 
 #[cfg(windows)]
@@ -1114,12 +1294,17 @@ fn disk_space(path: &Path) -> io::Result<Space> {
     if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(space_from_stats(s))
+}
+
+#[cfg(unix)]
+fn space_from_stats(s: libc::statvfs) -> Space {
     let unit = s.f_frsize as u64;
-    Ok(Space {
+    Space {
         total: s.f_blocks as u64 * unit,
         free: s.f_bfree as u64 * unit,
         available: s.f_bavail as u64 * unit,
-    })
+    }
 }
 
 /// A path for a direct Win32 call: `\\?\` in front of a long one, which std adds for its own calls.
@@ -1138,7 +1323,7 @@ fn wide(p: &Path) -> Vec<u16> {
 }
 
 #[cfg(windows)]
-fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     let (f, t) = (wide(from), wide(to));
     // SAFETY: two NUL-terminated paths that live across the call.
     if unsafe { sk_windows::raw::MoveFileExW(f.as_ptr(), t.as_ptr(), 0) } == 0 {
@@ -1209,6 +1394,11 @@ pub(crate) fn rename(
     }
     check.keeps_off_host(from, &a)?;
     check.keeps_off_host(to, &b)?;
+    if check.grants.isolate.is_some() {
+        return Entry::at(&a.path)
+            .and_then(|src| src.rename(&Entry::at(&b.path)?, overwrite))
+            .map_err(io_err(check, Access::Write, to));
+    }
     let moved = if overwrite {
         std::fs::rename(&a.path, &b.path)
     } else {
@@ -1248,7 +1438,11 @@ fn copy_file(
     if let Err(e) = copied {
         if !overwrite {
             drop(target);
-            let _ = std::fs::remove_file(to);
+            if check.grants.isolate.is_some() {
+                let _ = Entry::at(to).and_then(|e| e.remove());
+            } else {
+                let _ = std::fs::remove_file(to);
+            }
         }
         return Err(io_err(check, Access::Write, given_to)(e));
     }
@@ -1274,6 +1468,9 @@ fn no_link_at(check: &Check, path: &Path) -> Result<Option<Metadata>, Failure> {
 /// a link in the source would carry files from elsewhere into the copy, one in the target would
 /// write elsewhere.
 fn copy_tree(check: &Check, from: &Path, to: &Path, overwrite: bool) -> Result<(), Failure> {
+    if check.grants.isolate.is_some() {
+        return super::confined::copy_tree(check, from, to, overwrite);
+    }
     let fail = |at: &Path| io_err(check, Access::Write, at);
     match std::fs::create_dir(to) {
         Ok(()) => {}
@@ -1341,8 +1538,8 @@ pub(crate) fn copy(
         return Err(missing(check, Access::Read, from));
     }
     let b = check.target(to, Access::Write)?;
-    let m = std::fs::metadata(&a.path).map_err(io_err(check, Access::Read, from))?;
-    if m.is_dir() {
+    let kind = kind_at(check, &a.path).map_err(io_err(check, Access::Read, from))?;
+    if kind == Kind::Directory {
         if !recursive {
             return Err(coded(
                 check,
@@ -1365,7 +1562,7 @@ pub(crate) fn copy(
         check.keeps_off_host(to, &b)?;
         return copy_tree(check, &a.path, &b.path, overwrite);
     }
-    if !m.is_file() {
+    if kind != Kind::File {
         return Err(coded(
             check,
             "ENOTSUP",
@@ -1374,7 +1571,7 @@ pub(crate) fn copy(
             "only files and folders are copied",
         ));
     }
-    if b.exists() && b.path.is_dir() {
+    if b.exists() && kind_at(check, &b.path).is_ok_and(|k| k == Kind::Directory) {
         return Err(coded(
             check,
             "EISDIR",
@@ -1393,6 +1590,19 @@ pub(crate) fn remove(
     missing_ok: bool,
 ) -> Result<(), Failure> {
     let r = check.entry(given, Access::Write)?;
+    if check.grants.isolate.is_some() {
+        if recursive {
+            check.keeps_off_host(given, &r)?;
+        }
+        let (entry, meta) = match Entry::at(&r.path).and_then(|e| e.stat().map(|m| (e, m))) {
+            Err(e) if missing_ok && e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            found => found.map_err(io_err(check, Access::Write, given))?,
+        };
+        if recursive && meta.is_dir() {
+            return super::confined::remove_tree(check, entry, given);
+        }
+        return entry.remove().map_err(io_err(check, Access::Write, given));
+    }
     let m = match std::fs::symlink_metadata(&r.path) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound && missing_ok => return Ok(()),

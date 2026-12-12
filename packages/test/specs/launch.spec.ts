@@ -2,13 +2,14 @@
 // user's second double-click (or the shell, for a `myapp://` link) would start it.
 
 import { afterAll, describe, expect as bunExpect, test } from "bun:test";
-import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { stagedExe } from "../src/dist";
-import { expect, killTree, launch, REPO, WINDOWS } from "../src/index";
+import { expect, launch, REPO, WINDOWS } from "../src/index";
+import { withFirstFrame } from "./_first-frame";
 
 const T = 30_000;
 const appName = `sk-test-launch-${process.pid}`;
@@ -25,9 +26,7 @@ const scratch = join(realpathSync(tmpdir()), `sk-test-launch-${process.pid}`);
 mkdirSync(scratch, { recursive: true });
 const doc = join(scratch, "x.txt");
 writeFileSync(doc, "a document the second launch names\n");
-const extra: ChildProcess[] = [];
 afterAll(() => {
-  for (const child of extra) killTree(child);
   app.close();
   rmSync(scratch, { recursive: true, force: true });
 });
@@ -271,20 +270,10 @@ describe("opting out", () => {
     "SK_SINGLE_INSTANCE=0 runs a second copy side by side instead of forwarding",
     async () => {
       const before = (await rec()).events.length;
-      const child = spawn(exe, [], {
-        cwd: REPO,
-        env: secondEnv({ SK_SINGLE_INSTANCE: "0" }),
-        detached: true,
-        stdio: "ignore",
+      await withFirstFrame(exe, secondEnv({ SK_SINGLE_INSTANCE: "0" }), async (pid) => {
+        bunExpect(pid).not.toBe(app.pid);
+        bunExpect((await rec()).events.length).toBe(before);
       });
-      child.unref();
-      extra.push(child);
-      let exited: number | null = null;
-      child.on("exit", (code) => (exited = code ?? -1));
-      await new Promise((res) => setTimeout(res, 2_500));
-      bunExpect(exited).toBe(null);
-      const r = await rec();
-      bunExpect(r.events.length).toBe(before);
     },
     T,
   );

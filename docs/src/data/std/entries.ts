@@ -9,6 +9,7 @@ import { gpu } from "./gpu";
 import { gamepad } from "./gamepad";
 import { hid } from "./hid";
 import { image } from "./image";
+import { intrinsics } from "./intrinsics";
 import { isolator } from "./isolator";
 import { memory } from "./memory";
 import { network } from "./network";
@@ -42,6 +43,8 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
     "Whether there is a connection, whether it reaches the internet, what kind it is, and whether it is metered or roaming, with an event when any of that changes. TCP connections as web streams, to the hosts and ports sk.config.json allows under `permissions.network`.",
   "skathi:numeric":
     "Fixed-width integers and floats with the arithmetic of the width: wrapping, checked and saturating operations, bit operations and exact conversions.",
+  "skathi:intrinsics":
+    "Apply a single operation to a typed array or native buffer, or combine operations in a reusable [F32](/std/simd-kernel-f32/), [F64](/std/simd-kernel-f64/) or [I32](/std/simd-kernel-i32/) kernel. [Simd](/std/simd/) chooses the implementation for the processor. You can also check [CPU features](/std/cpu/) and select an instruction set yourself.",
   "skathi:toml": "TOML 1.1 to JS values and back, and `.toml` imports.",
   "skathi:binary":
     "Reading and writing binary formats: byte and bit cursors over a buffer, byte order, LEB128 integers, and CRC-32 and CRC-64 checksums.",
@@ -83,6 +86,7 @@ export const entries: readonly StdEntry[] = [
   ...os,
   ...network,
   ...numeric,
+  ...intrinsics,
   ...toml,
   ...binary,
   ...encoding,

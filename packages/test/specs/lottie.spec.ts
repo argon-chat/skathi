@@ -1,26 +1,31 @@
 import { afterAll, expect, test } from "bun:test";
-import { type Bounds, launch, ON_SCREEN, readPng, SCREENSHOTS } from "../src/index";
+import { type Bounds, launch, type SkApp, ON_SCREEN, readPng, SCREENSHOTS } from "../src/index";
 
 const W = 480;
-const app = await launch({
-  app: "packages/test/fixtures/lottie/src/main.ts",
-  window: [W, 240],
-  label: "lottie",
-});
+let app: SkApp;
+let stepsUrl: string;
+if (SCREENSHOTS) {
+  app = await launch({
+    app: "packages/test/fixtures/lottie/src/main.ts",
+    window: [W, 240],
+    label: "lottie",
+  });
 
-const steps = await Bun.file(new URL("../fixtures/lottie/src/steps.json", import.meta.url)).text();
-const server = Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  fetch(req) {
-    if (new URL(req.url).pathname !== "/steps.json") return new Response("no", { status: 404 });
-    return new Response(steps, { headers: { "content-type": "application/json" } });
-  },
-});
-afterAll(async () => {
-  server.stop(true);
-  await app.close();
-});
+  const steps = await Bun.file(new URL("../fixtures/lottie/src/steps.json", import.meta.url)).text();
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      if (new URL(req.url).pathname !== "/steps.json") return new Response("no", { status: 404 });
+      return new Response(steps, { headers: { "content-type": "application/json" } });
+    },
+  });
+  stepsUrl = `http://127.0.0.1:${server.port}/steps.json`;
+  afterAll(async () => {
+    server.stop(true);
+    await app.close();
+  });
+}
 
 const T = 60_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -53,6 +58,21 @@ async function until(what: string, ok: () => Promise<boolean>, ms = 15_000) {
   }
 }
 
+async function observeColors(selector: string, count: number) {
+  const b = await box(selector);
+  const seen = new Set<string>();
+  await until(
+    `${count} different frames on ${selector}`,
+    async () => {
+      const color = step((await centres([b]))[0]!);
+      if (color !== "?") seen.add(color);
+      return seen.size >= count;
+    },
+    5000,
+  );
+  return [...seen].sort().join("");
+}
+
 test.skipIf(!SCREENSHOTS)(
   "a <lottie> paints once its load, off the UI thread, lands",
   async () => {
@@ -64,18 +84,7 @@ test.skipIf(!SCREENSHOTS)(
 test.skipIf(!SCREENSHOTS)(
   "a playing <lottie> moves through its loop, by presents and not builds",
   async () => {
-    const b = await box("#play");
-    const seen = new Set<string>();
-    for (let i = 0; i < 12; i++) {
-      seen.add(step((await centres([b]))[0]!));
-      await sleep(270);
-    }
-    expect(
-      [...seen]
-        .filter((s) => s !== "?")
-        .sort()
-        .join(""),
-    ).toBe("bgr");
+    expect(await observeColors("#play", 3)).toBe("bgr");
 
     const a = (await app.send("perf")) as { builds: number; presents: number };
     const f0 = Number(await app.eval("__SK_TEST_LOTTIE__.frames.play"));
@@ -146,15 +155,8 @@ test.skipIf(!SCREENSHOTS)(
 test.skipIf(!SCREENSHOTS)(
   "an http(s) src loads, off the UI thread, and plays",
   async () => {
-    await app.eval(`__SK_TEST_LOTTIE__.add("net", "http://127.0.0.1:${server.port}/steps.json", 100); 'ok'`);
-    const b = await box("#net");
-    await until("#net painted", async () => step((await centres([b]))[0]!) !== "?", 10_000);
-    const seen = new Set<string>();
-    for (let i = 0; i < 12; i++) {
-      seen.add(step((await centres([b]))[0]!));
-      await sleep(270);
-    }
-    expect([...seen].filter((s) => s !== "?").length).toBeGreaterThanOrEqual(2);
+    await app.eval(`__SK_TEST_LOTTIE__.add("net", "${stepsUrl}", 100); 'ok'`);
+    expect(await observeColors("#net", 2)).toHaveLength(2);
   },
   T,
 );

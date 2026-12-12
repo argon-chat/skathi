@@ -549,15 +549,17 @@ describe.if(RUNS)("the draw template", () => {
     );
     await line(300, 500, 400, 500);
     await attrIs("strokes", "0");
-    await app.eval(
-      "globalThis.__fitStart=performance.now();window.__draw.play({fitTo:30,hideUi:true}).then(()=>{globalThis.__fitElapsed=performance.now()-globalThis.__fitStart})",
-    );
-    await Bun.sleep(29_000);
+    const fitSeconds = 3;
+    await app.eval(`{
+      const start = performance.now();
+      globalThis.__fitElapsed = 0;
+      window.__draw.play({fitTo: ${fitSeconds}, hideUi: true}).then(() => globalThis.__fitElapsed = performance.now() - start);
+    }`);
     const elapsed = await until(
       async () => Number(await app.eval("globalThis.__fitElapsed || 0")),
       (v) => v > 0,
     );
-    expect(Math.abs(elapsed - 30_000)).toBeLessThan(500);
+    expect(Math.abs(elapsed - fitSeconds * 1000)).toBeLessThan(500);
     await attrIs("strokes", "11");
     await press("Escape");
     await app.eval(`window.__draw.seek(${duration * 0.45})`);

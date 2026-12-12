@@ -33,7 +33,8 @@ const MAX_REMOTE_IMAGE_BYTES: u64 = 32 * 1024 * 1024; // 32 MiB
 /// The host enforces this budget while waiting for resource data.
 const REMOTE_IMAGE_TIMEOUT: Duration = Duration::from_secs(60);
 
-const MAX_LOCAL_IMAGE_BYTES: u64 = 128 * 1024 * 1024; // 128 MiB
+/// Maximum encoded size of a local image.
+pub const MAX_LOCAL_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// A type alias to the resource loader that the `img()` element uses.
 ///
@@ -732,7 +733,7 @@ impl Asset for ImageAssetLoader {
                 Resource::Embedded(path) => {
                     let data = asset_source.load(&path).ok().flatten();
                     if let Some(data) = data {
-                        data.to_vec()
+                        data.into_owned()
                     } else {
                         return Err(ImageCacheError::Asset(
                             format!("Embedded resource not found: {}", path).into(),
@@ -750,15 +751,16 @@ impl Asset for ImageAssetLoader {
 
                 Ok(Arc::new(RenderImage::new(data)))
             } else {
-                svg_renderer
-                    .render_single_frame(&bytes, 1.0)
-                    .map_err(Into::into)
+                let parsed = svg_renderer.parse_svg_from(&bytes, &source)?;
+                svg_renderer.render_parsed(&parsed, 1.0).map_err(Into::into)
             }
         }
     }
 }
 
-fn read_local_image(path: &Path, max_bytes: u64) -> Result<Vec<u8>, ImageCacheError> {
+/// Reads a regular image file within the caller's limit and the renderer's local image limit.
+pub fn read_local_image(path: &Path, max_bytes: u64) -> Result<Vec<u8>, ImageCacheError> {
+    let max_bytes = max_bytes.min(MAX_LOCAL_IMAGE_BYTES);
     let too_large = || {
         io::Error::new(
             io::ErrorKind::FileTooLarge,
@@ -955,6 +957,27 @@ mod tests {
                 });
             },
         )
+    }
+
+    #[gpui::test]
+    fn disk_svg_loaded_for_paint_skips_a_sibling_image(cx: &mut TestAppContext) {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let docs = root.join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        ImageBuffer::from_pixel(1, 1, Rgba([0u8, 255, 0, 255]))
+            .save(root.join("photo.png"))
+            .unwrap();
+        let file = docs.join("icon.svg");
+        std::fs::write(&file, br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1"><rect width="1" height="1" fill="red"/><image x="1" width="1" height="1" href="../photo.png"/></svg>"#).unwrap();
+        let image = cx
+            .update(|cx| {
+                futures::executor::block_on(ImageAssetLoader::load(Resource::Path(file.into()), cx))
+            })
+            .unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        let pixels = image.as_bytes(0).unwrap();
+        assert_eq!(&pixels[..4], &[0, 0, 255, 255]);
+        assert_eq!(&pixels[pixels.len() - 4..], &[0; 4]);
     }
 
     #[gpui::test]

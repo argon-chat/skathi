@@ -48,7 +48,7 @@ ffi = []
 process = ["dep:regex"]
 # `skathi:fs`: files and folders by path, in the app's own folders and what `"permissions.fs"` lists.
 # Off, the module is there and every call rejects with `NotSupportedError`.
-fs = ["dep:notify"]
+fs = ["dep:notify", "dep:cap-primitives", "dep:cap-fs-ext"]
 # `skathi:serial`: the serial ports `"permissions.serial"` lists. Off, the module is there and
 # `serial.open()` rejects with `NotSupportedError`.
 serial = ["dep:sk-serial"]
@@ -129,6 +129,9 @@ xdg-portal = ["gpui_platform/xdg-portal"]
 keyring = ["gpui_platform/keyring", "sk-storage?/keyring"]
 
 [dependencies]
+cap-primitives = { version = "4.0.3", optional = true }
+cap-fs-ext = { version = "4.0.3", default-features = false, optional = true }
+sk-isolate = { path = "../sk-isolate", version = "0.12.0" }
 # `stacker` makes `stacksafe` opt-in in gpui; an arbitrary-depth user DOM needs it for
 # `Div::{request_layout,prepaint,paint}`. Features are additive, so this one line enables it for
 # the whole binary.
@@ -169,6 +172,7 @@ memmap2 = "0.9"
 self_cell = "1"
 sk-desktop = { path = "../sk-desktop", version = "0.12.0", default-features = false }
 sk-ffi = { path = "../sk-ffi", version = "0.12.0" }
+sk-intrinsics = { path = "../sk-intrinsics", version = "0.12.0" }
 sk-hotkeys = { path = "../sk-hotkeys", version = "0.12.0", optional = true }
 sk-gamepad = { path = "../sk-gamepad", version = "0.12.0", optional = true }
 sk-audio = { path = "../sk-audio", version = "0.12.0", optional = true }
@@ -184,6 +188,7 @@ futures = "0.3"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 hex = "0.4"
 sha2 = "0.11.2"
+url = "2"
 uuid = { version = "1", features = ["v4"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -276,7 +281,6 @@ libc = "0.2"
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-core = "0.100"
 windows-registry = "0.100"
-url = "2"
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "dx12"], optional = true }
 pollster = { version = "0.4", optional = true }
 gpui_platform_windows = { package = "skathi-gpui-windows", path = "../../vendor/gpui/crates/gpui_platform_windows", version = "0.13.0", default-features = false }

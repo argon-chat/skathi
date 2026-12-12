@@ -32,9 +32,16 @@ async function churn(kind, count) {
         const i = await isolator.create({
           level: "vm",
           expose: { probe: { call: (callback) => callback(42) } },
+          net: {
+            fetch: ["https://example.test/*"],
+            websocket: ["wss://example.test/*"],
+          },
         });
         try {
-          i.define("probe", "import {call} from 'host:probe'; export const check = () => call(x => x)");
+          i.define(
+            "probe",
+            "import {call} from 'host:probe'; export const check = () => new Blob(['x']).size && new Response('y') && call(x => x)",
+          );
           if ((await (await i.import("probe")).call("check")) !== 42) throw Error("Unexpected callback result");
         } finally {
           await i.terminate();

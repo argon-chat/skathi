@@ -37,13 +37,23 @@ gh issue view <N> -R $R --comments
 
 Every issue gets labels from the repo's taxonomy (`gh label list -R $R`):
 
-- **Exactly one `type:`.** `bug`, `perf`, `feature`, `docs`, `question` or `security`.
-- **One or more `area:`.** `surface`, `css`, `cli`, `rendering`, `layout`, `text`, `input`, `window`, `runtime`, `embedding`, `media`, `devtools`, `aot`, `vue`, `svelte` or `templates`.
+- **Exactly one `type:`.** `bug`, `perf`, `feature`, `docs`, `question`, `security` or `epic` (a larger feature tracked through sub-issues or a checklist). GitHub's default `bug` and `enhancement` are not part of the taxonomy: replace them with the `type:` label.
+- **One or more `area:`.** `surface`, `css`, `cli`, `rendering`, `layout`, `text`, `input`, `window`, `runtime`, `embedding`, `media`, `audio`, `webgpu`, `devtools`, `aot`, `packaging`, `std` (the `skathi:*` modules), `isolator` (`skathi:isolator`: plugin isolates, grants, levels), `vue`, `svelte` or `templates`.
+- **A missing area.** When an issue belongs to a part of Skathi that has no `area:` label and more issues of that kind are likely, create the label, in the same colour and with a one-line description, and add it to the list above:
+
+  ```sh
+  gh label create "area: <name>" -R $R --color c5def5 --description "<what it covers>"
+  ```
+
+  Tell the owner which labels you created. A one-off topic takes the nearest existing area instead.
+
 - **`platform:`.** Only when the issue is platform-specific.
+- **`edition: iot`.** For issues that belong to Skathi IoT.
 - **`status:` and outcome labels.**
   - `status: confirmed` when the bug is reproduced or verified in code.
   - `status: needs repro` when it isn't.
   - `status: fixed in master` once the fix is pushed but not released.
+  - `status: blocked upstream` when it waits for a change in a dependency.
   - `wontfix`, `invalid` or `duplicate` when they apply.
 
 ```sh

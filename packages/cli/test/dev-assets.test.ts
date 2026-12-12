@@ -12,6 +12,9 @@ test("dev manifest maps external app and bundled npm asset URLs to canonical fil
   const shared = join(root, "shared");
   const npm = join(root, "node_modules", "sk-asset-fixture");
   for (const dir of [join(app, "src"), shared, npm]) mkdirSync(dir, { recursive: true });
+  mkdirSync(join(app, "assets"));
+  writeFileSync(join(app, "assets", "photo.svg"), "<svg/>");
+  writeFileSync(join(app, "private.txt"), "outside the project assets");
   writeFileSync(join(app, "sk.config.json"), "{}");
   writeFileSync(
     join(app, "package.json"),
@@ -34,6 +37,10 @@ test("dev manifest maps external app and bundled npm asset URLs to canonical fil
   const manifest = JSON.parse(readFileSync(join(dist, "manifest.json"), "utf8"));
   const entries = Object.entries(manifest.assetFiles) as [string, string][];
   expect(entries).toHaveLength(2);
+  expect(manifest.projectAssets).toEqual({
+    ...manifest.assetFiles,
+    "assets/photo.svg": realpathSync(join(app, "assets", "photo.svg")),
+  });
   expect(entries.every(([key]) => /^_vn\/fs\/[0-9a-f]+\//.test(key))).toBe(true);
   expect(entries.map(([, path]) => path).sort()).toEqual(
     [realpathSync(join(shared, "A Font[wght].ttf")), realpathSync(join(npm, "font.ttf"))].sort(),

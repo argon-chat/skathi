@@ -1,13 +1,16 @@
 import { afterAll, describe, expect as bunExpect, test } from "bun:test";
-import { type Bounds, launch, readPng, SCREENSHOTS } from "../src/index";
+import { type Bounds, launch, type SkApp, readPng, SCREENSHOTS } from "../src/index";
 
 const W = 360;
-const app = await launch({
-  app: "packages/test/fixtures/resample/src/main.ts",
-  window: [W, 100],
-  label: "resample",
-});
-afterAll(() => app.close());
+let app: SkApp;
+if (SCREENSHOTS) {
+  app = await launch({
+    app: "packages/test/fixtures/resample/src/main.ts",
+    window: [W, 100],
+    label: "resample",
+  });
+  afterAll(() => app.close());
+}
 
 const T = 30_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

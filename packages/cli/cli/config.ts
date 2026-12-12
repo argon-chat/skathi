@@ -1206,6 +1206,39 @@ const str = (v: unknown, where: string): string | undefined => {
   return v.trim() || undefined;
 };
 
+export function assetSettings(raw: Record<string, unknown>, appRoot: string, warnings: string[]) {
+  let assets = ["assets"];
+  const assetsDeclared = raw.assets !== undefined;
+  if (assetsDeclared) {
+    if (!Array.isArray(raw.assets) || raw.assets.some((a) => typeof a !== "string" || !a.trim())) {
+      throw new ConfigError('sk.config.json "assets" must be an array of non-empty strings (directories or globs)');
+    }
+    assets = (raw.assets as string[]).map((a) => a.trim());
+  }
+
+  // Vite's `publicDir`, opt-in here: on by default it would re-key a package that already ships a public/ directory.
+  let publicDir: string | null = null;
+  if (raw.publicDir !== undefined && raw.publicDir !== false) {
+    const p =
+      typeof raw.publicDir === "string"
+        ? raw.publicDir.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "")
+        : "";
+    if (!p || p.startsWith("/") || /^[a-zA-Z]:/.test(p) || p.split("/").includes("..")) {
+      throw new ConfigError(
+        'sk.config.json "publicDir" must be a directory relative to the app root, inside it (or false)',
+      );
+    }
+    const abs = join(appRoot, p);
+    if (!existsSync(abs) || !statSync(abs).isDirectory()) {
+      warnings.push(
+        `sk.config.json "publicDir": ${JSON.stringify(p)} is not a directory — nothing is packaged from it`,
+      );
+    }
+    publicDir = p;
+  }
+  return { assets, assetsDeclared, publicDir };
+}
+
 /** A config override changes configuration only; entry and relative assets keep the target's app root. */
 export function loadAppConfig(
   target: string,
@@ -1258,35 +1291,7 @@ export function loadAppConfig(
     throw new ConfigError(`${versionFrom} "version": ${(e as Error).message}`);
   }
 
-  let assets = ["assets"];
-  const assetsDeclared = raw.assets !== undefined;
-  if (assetsDeclared) {
-    if (!Array.isArray(raw.assets) || raw.assets.some((a) => typeof a !== "string" || !a.trim())) {
-      throw new ConfigError('sk.config.json "assets" must be an array of non-empty strings (directories or globs)');
-    }
-    assets = (raw.assets as string[]).map((a) => a.trim());
-  }
-
-  // Vite's `publicDir`, opt-in here: on by default it would re-key a package that already ships a public/ directory.
-  let publicDir: string | null = null;
-  if (raw.publicDir !== undefined && raw.publicDir !== false) {
-    const p =
-      typeof raw.publicDir === "string"
-        ? raw.publicDir.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "")
-        : "";
-    if (!p || p.startsWith("/") || /^[a-zA-Z]:/.test(p) || p.split("/").includes("..")) {
-      throw new ConfigError(
-        'sk.config.json "publicDir" must be a directory relative to the app root, inside it (or false)',
-      );
-    }
-    const abs = join(appRoot, p);
-    if (!existsSync(abs) || !statSync(abs).isDirectory()) {
-      warnings.push(
-        `sk.config.json "publicDir": ${JSON.stringify(p)} is not a directory — nothing is packaged from it`,
-      );
-    }
-    publicDir = p;
-  }
+  const { assets, assetsDeclared, publicDir } = assetSettings(raw, appRoot, warnings);
   const packs = parsePacks(raw.packs);
   if (raw.define !== undefined && (!raw.define || typeof raw.define !== "object" || Array.isArray(raw.define))) {
     throw new ConfigError('sk.config.json "define" must be an object of { "NAME": value }');

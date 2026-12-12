@@ -3,15 +3,18 @@
 // sk.config.json sets the scale to 2.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { launch, WINDOWS } from "../src/index";
+import { launch, type SkApp, WINDOWS } from "../src/index";
 
-const app = await launch({
-  app: "packages/test/fixtures/wheel-notch/src/main.ts",
-  window: [640, 420],
-  label: "wheel-notch",
-  env: { SK_WINDOW_FOCUS: "never" },
-});
-afterAll(() => app.close());
+let app: SkApp;
+if (WINDOWS) {
+  app = await launch({
+    app: "packages/test/fixtures/wheel-notch/src/main.ts",
+    window: [640, 420],
+    label: "wheel-notch",
+    env: { SK_WINDOW_FOCUS: "never" },
+  });
+  afterAll(() => app.close());
+}
 
 const T = 30_000;
 const W = "globalThis.__SK_TEST_WHEEL__";

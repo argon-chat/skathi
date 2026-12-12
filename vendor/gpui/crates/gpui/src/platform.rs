@@ -4670,6 +4670,26 @@ mod image_tests {
     }
 
     #[test]
+    fn memory_svg_rendering_ignores_external_images() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/test/exif-orientation-rotate-180.jpg");
+        assert!(fixture.is_file());
+        let bytes = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="2" height="1"><rect width="1" height="1"/><image x="1" width="1" height="1" xlink:href="{}"/></svg>"#, fixture.display()).into_bytes();
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let parsed = renderer.parse_svg(&bytes).unwrap();
+        let rendered = renderer
+            .render_parsed(&parsed, crate::SvgSize::ExactSize(size(2.into(), 1.into())))
+            .unwrap();
+        assert_eq!(rendered.as_bytes(0).unwrap(), &[0, 0, 0, 255, 0, 0, 0, 0]);
+        let image = Image::from_bytes(ImageFormat::Svg, bytes)
+            .to_image_data(renderer)
+            .unwrap();
+        let row = &image.as_bytes(0).unwrap()[..image.size(0).width.0 as usize * 4];
+        assert_eq!(row[3], 255);
+        assert_eq!(row.last(), Some(&0));
+    }
+
+    #[test]
     fn test_svg_image_to_image_data_converts_to_bgra() {
         let image = Image::from_bytes(
             ImageFormat::Svg,

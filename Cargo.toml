@@ -19,6 +19,7 @@ members = [
     "crates/sk-thorvg-sys", # ThorVG C++ submodule + checked-in FFI (sk-lottie's `thorvg` feature)
     "crates/sk-vpx-sys",    # vendored libvpx VP9 decoder (cc, no nasm) + a safe wrapper (sk-sticker's video)
     "crates/sk-yuv",        # I420 + alpha to straight BGRA at any size, SIMD (optimised in dev, below)
+    "crates/sk-intrinsics", # skathi:intrinsics SIMD kernels
     "crates/sk-payload",    # SKPK v1 (a packaged exe's app payload) + the one URL→asset-key normaliser
     "crates/sk-desktop",    # argv parser, shell (open/reveal/trash), single instance, custom protocols
     "crates/sk-hotkeys",    # system-wide hotkeys: Windows low-level hooks, macOS event tap, chord engine
@@ -31,6 +32,7 @@ members = [
     "crates/sk-usb",        # skathi:usb: USB devices without JS (nusb): descriptors, claims, control, bulk and interrupt transfers
     "crates/sk-net",        # skathi:network sockets without JS: TCP with system DNS, address racing, half-close, on one tokio thread
     "crates/sk-app",        # host binary shell
+    "crates/sk-isolate",    # process isolates: helper start, pipe frames, the decoder for helper data
     "crates/sk-capi",       # shared engine for C and .NET hosts
     "crates/skathi",        # the facade an embedder depends on
     "crates/skathi-macros", # #[skathi::module] and #[skathi::data]
@@ -83,7 +85,8 @@ skathi-gpui-macos.opt-level = 3
 skathi-gpui-linux.opt-level = 3
 skathi-gpui-wgpu.opt-level = 3
 skathi-taffy.opt-level = 3
-# Pixel and audio kernels: "s" turns off loop vectorisation.
+# "s" turns off loop vectorisation.
+sk-intrinsics.opt-level = 3
 sk-resample.opt-level = 3
 sk-yuv.opt-level = 3
 image.opt-level = 3
@@ -118,4 +121,7 @@ opt-level = 3
 
 # Same reason: SIMD intrinsics are function calls at opt-level 0.
 [profile.dev.package.sk-yuv]
+opt-level = 3
+
+[profile.dev.package.sk-intrinsics]
 opt-level = 3

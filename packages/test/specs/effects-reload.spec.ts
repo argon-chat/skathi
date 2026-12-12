@@ -5,11 +5,10 @@ import { afterAll, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Bounds, launch, readPng, SCREENSHOTS } from "../src/index";
+import { type Bounds, launch, type SkApp, readPng, SCREENSHOTS } from "../src/index";
 
 const REPO = join(import.meta.dir, "../../..");
 const FIXTURE = join(REPO, "packages/test/fixtures/layerfx");
-const work = mkdtempSync(join(tmpdir(), "sk-effects-reload-"));
 
 function compile(app: string, out: string) {
   const built = Bun.spawnSync(["bun", "scripts/shaders.ts", "--app", app, "--out", out], {
@@ -20,22 +19,27 @@ function compile(app: string, out: string) {
   if (built.exitCode !== 0) throw new Error(`compiling effects failed:\n${built.stderr.toString()}`);
 }
 
-const early = join(work, "early");
-mkdirSync(join(early, "shaders"), { recursive: true });
-copyFileSync(join(FIXTURE, "shaders/count.slang"), join(early, "shaders/count.slang"));
-compile(early, join(work, "first"));
-compile(FIXTURE, join(work, "second"));
+let app: SkApp;
+let work: string;
+if (SCREENSHOTS) {
+  work = mkdtempSync(join(tmpdir(), "sk-effects-reload-"));
+  const early = join(work, "early");
+  mkdirSync(join(early, "shaders"), { recursive: true });
+  copyFileSync(join(FIXTURE, "shaders/count.slang"), join(early, "shaders/count.slang"));
+  compile(early, join(work, "first"));
+  compile(FIXTURE, join(work, "second"));
 
-const app = await launch({
-  app: "packages/test/fixtures/layerfx/src/main.ts",
-  window: [360, 200],
-  label: "effects-reload",
-  env: { SK_EFFECTS_DIR: join(work, "first") },
-});
-afterAll(async () => {
-  await app.close();
-  rmSync(work, { recursive: true, force: true });
-});
+  app = await launch({
+    app: "packages/test/fixtures/layerfx/src/main.ts",
+    window: [360, 200],
+    label: "effects-reload",
+    env: { SK_EFFECTS_DIR: join(work, "first") },
+  });
+  afterAll(async () => {
+    await app.close();
+    rmSync(work, { recursive: true, force: true });
+  });
+}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

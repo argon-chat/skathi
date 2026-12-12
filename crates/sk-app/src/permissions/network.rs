@@ -66,6 +66,103 @@ impl AddressRule {
     }
 }
 
+impl HostRule {
+    fn contains(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Any, _) => true,
+            (Self::Under(parent), Self::Name(child) | Self::Under(child)) => {
+                (matches!(other, Self::Under(_)) && child == parent)
+                    || child
+                        .strip_suffix(parent.as_str())
+                        .is_some_and(|p| p.ends_with('.'))
+            }
+            (Self::Net(base, len), Self::Ip(ip)) => in_net(*base, *len, *ip),
+            (Self::Net(base, len), Self::Net(ip, bits)) => bits >= len && in_net(*base, *len, *ip),
+            _ => self == other,
+        }
+    }
+
+    fn ip_range(&self) -> Option<(bool, u128, u128)> {
+        let (ip, len) = match *self {
+            Self::Ip(ip) => (ip, if ip.is_ipv4() { 32 } else { 128 }),
+            Self::Net(ip, len) => (ip, len),
+            _ => return None,
+        };
+        let (base, bits) = match ip {
+            IpAddr::V4(v) => (u128::from(u32::from(v)), 32),
+            IpAddr::V6(v) => (u128::from(v), 128),
+        };
+        let mask = 1u128
+            .checked_shl(bits - u32::from(len))
+            .map_or(u128::MAX, |v| v - 1);
+        Some((ip.is_ipv4(), base, base | mask))
+    }
+}
+
+impl AddressRule {
+    pub fn covered_by(&self, ceiling: &[Self]) -> bool {
+        let mut boundaries = vec![self.port.0];
+        for rule in ceiling {
+            for cut in [Some(rule.port.0), rule.port.1.checked_add(1)]
+                .into_iter()
+                .flatten()
+            {
+                if cut > self.port.0 && cut <= self.port.1 {
+                    boundaries.push(cut);
+                }
+            }
+        }
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        boundaries.into_iter().all(|port| {
+            let at_port = ceiling
+                .iter()
+                .filter(|r| r.port.0 <= port && port <= r.port.1);
+            if at_port.clone().any(|r| r.host.contains(&self.host)) {
+                return true;
+            }
+            let Some((v4, mut next, end)) = self.host.ip_range() else {
+                return false;
+            };
+            let mut ranges: Vec<_> = at_port
+                .filter_map(|r| r.host.ip_range())
+                .filter(|r| r.0 == v4)
+                .collect();
+            ranges.sort_unstable();
+            for (_, lo, hi) in ranges {
+                if hi < next {
+                    continue;
+                }
+                if lo > next {
+                    return false;
+                }
+                if hi >= end {
+                    return true;
+                }
+                next = hi + 1;
+            }
+            false
+        })
+    }
+
+    #[cfg(feature = "sockets")]
+    pub fn explicitly_allows_address(&self, target: &sk_net::Target, address: IpAddr) -> bool {
+        let ip = address.to_canonical();
+        match &target.host {
+            sk_net::Host::Ip(literal) => {
+                matches!(self.host, HostRule::Ip(_))
+                    && self.allows(Dest::Ip(*literal), target.port)
+                    && ip == literal.to_canonical()
+            }
+            sk_net::Host::Name(name) => {
+                matches!(&self.host, HostRule::Name(n) if n == "localhost")
+                    && self.allows(Dest::Name(name), target.port)
+                    && ip.is_loopback()
+            }
+        }
+    }
+}
+
 fn v6_host(inside: &str) -> Option<HostRule> {
     let (addr, prefix) = match inside.split_once('/') {
         Some((a, p)) => (a, Some(p)),
@@ -188,6 +285,36 @@ mod tests {
             .iter()
             .map(|s| s.as_str().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn grants_are_subsets_of_the_union_of_app_rules() {
+        let rule = |s: &str| AddressRule::parse(s).unwrap();
+        let ceiling = [
+            "*.example.com:20-29",
+            "*.example.com:30-39",
+            "10.0.0.0/25:80",
+            "10.0.0.128/25:80",
+            "[fd00::/8]:42",
+        ]
+        .map(rule);
+        for grant in [
+            "x.example.com:25-33",
+            "*.x.example.com:20-39",
+            "10.0.0.0/24:80",
+            "[fd01::1]:42",
+        ] {
+            assert!(rule(grant).covered_by(&ceiling), "{grant}");
+        }
+        for grant in [
+            "example.com:25",
+            "*.example.com:20-40",
+            "badexample.com:29",
+            "10.0.0.0/23:80",
+            "*:42",
+        ] {
+            assert!(!rule(grant).covered_by(&ceiling), "{grant}");
+        }
     }
 
     #[test]

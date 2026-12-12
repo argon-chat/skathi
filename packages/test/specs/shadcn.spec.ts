@@ -12,15 +12,39 @@ import {
 } from "../src/index";
 import type { Rect } from "../src/index";
 
-const app = await launch({ app: "shadcn", window: [1400, 900], label: "shadcn" });
+const app = await launch({ app: "shadcn", window: [1400, 900], scale: 1, label: "shadcn" });
 afterAll(() => app.close());
+if (WINDOWS) await app.eval('__SK_WINDOW__.appWindow.theme = "dark"');
 
 const T = 30_000;
 
 const ROOT = ".h-full.bg-background";
+const dialog = app.locator("[role=dialog]");
+const triggers = app.locator("[aria-haspopup=dialog]");
 
-/** Waits out an overlay's enter/exit animation before a PIXEL assertion. */
-const settle = () => new Promise((r) => setTimeout(r, 400));
+async function paintedBox(selector: string): Promise<Rect> {
+  await expect(dialog).toHaveComputedStyle("opacity", "1");
+  // DOM rects include transforms. Screenshots also include the window's title bar.
+  const origin = await app.locator(ROOT).boundingBox();
+  const box: Rect = await app.eval(`(() => {
+    const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+    return { x: r.x, y: r.y, w: r.width, h: r.height };
+  })()`);
+  return { ...box, x: box.x + origin.x, y: box.y + origin.y };
+}
+
+async function checkConfirmPaint() {
+  const core = inset(await paintedBox("[role=dialog] button.bg-primary"), 8);
+  const shot = readPng(await app.screenshot(artifactPath("shadcn-dialog-confirm", "png")));
+  expect(
+    shot.count(core, (luma) => luma > 200),
+    "the button background",
+  ).toBeGreaterThan(core.w * core.h * 0.5);
+  expect(
+    shot.count(core, (luma) => luma < 120),
+    "the Confirm label",
+  ).toBeGreaterThan(30);
+}
 
 const rootBackground = async () => {
   const { computed } = await app.locator(ROOT).styles();
@@ -29,26 +53,22 @@ const rootBackground = async () => {
 
 describe("shadcn", () => {
   test(
-    "the dialog opens on click and closes on Escape",
+    "the dialog opens in a portal, shows Confirm and closes on Escape",
     async () => {
-      const dialog = app.locator("[role=dialog]");
       await expect(dialog).toHaveCount(0);
-
-      await app.locator("[aria-haspopup=dialog]").first().click();
-
-      await expect(dialog).toBeVisible();
-      // Teleported OUT of the column it is written in and INTO the app root — if the portal had not
-      // resolved, this text would still be inside a 3-column grid cell rather than over the whole
-      // window.
-      await expect(app.locator("[role=dialog] h2")).toHaveText("Portalled content");
-      const box = await dialog.boundingBox();
-      const root = await app.locator(ROOT).boundingBox();
-      expect(box.w).toBeGreaterThan(root.w / 4);
-
-      // A dialog that never took focus swallows this silently and stays open, so this asserts the
-      // trap too.
-      await app.press("Escape");
-      await expect(dialog).toHaveCount(0);
+      await triggers.first().click();
+      try {
+        await expect(dialog).toBeVisible();
+        await expect(app.locator("[role=dialog] h2")).toHaveText("Portalled content");
+        await expect(app.locator("[role=dialog] button.bg-primary")).toHaveText("Confirm");
+        const box = await dialog.boundingBox();
+        const root = await app.locator(ROOT).boundingBox();
+        expect(box.w).toBeGreaterThan(root.w / 4);
+        if (WINDOWS) await checkConfirmPaint();
+      } finally {
+        await app.press("Escape");
+        await expect(dialog).toHaveCount(0);
+      }
     },
     T,
   );
@@ -105,78 +125,38 @@ describe("shadcn", () => {
     T,
   );
 
-  // macOS CI: the dialog and popover pixels are not found where Windows paints them.
-  test.skipIf(!WINDOWS)(
-    "the dialog's Confirm label is painted, not buried under its own button",
+  test(
+    "the popover shows its body over the page and closes on Escape",
     async () => {
-      await app.locator("[aria-haspopup=dialog]").first().click();
+      const popover = app.locator("[role=dialog][data-side]");
+      const before = WINDOWS ? readPng(await app.screenshot(artifactPath("shadcn-popover-before", "png"))) : null;
+      await triggers.nth(1).click();
       try {
-        await expect(app.locator("[role=dialog]")).toBeVisible();
-        await settle();
-        const dialog = await app.locator("[role=dialog]").boundingBox();
-        const button = await app.locator("[role=dialog] button.bg-primary").boundingBox();
-        const shot = readPng(await app.screenshot(artifactPath("shadcn-dialog-confirm", "png")));
+        await expect(popover).toBeVisible();
+        await expect(popover).toHaveText("Popover body");
+        if (!before) return;
 
-        const candidates: Rect[] = [
-          { x: button.x, y: button.y, w: button.w, h: button.h },
-          { x: button.x - dialog.w / 2, y: button.y - dialog.h / 2, w: button.w, h: button.h },
-        ];
-        const pill = candidates.find((rect) => {
-          const core = inset(rect, 8);
-          return shot.count(core, (luma) => luma > 200) > core.w * core.h * 0.5;
-        });
-        expect(pill, `no white pill at ${JSON.stringify(candidates)}`).toBeDefined();
+        const panel = await paintedBox(popover.selector);
+        const after = readPng(await app.screenshot(artifactPath("shadcn-popover-after", "png")));
+        const changed = changedRegion(after, before, 24, panel);
+        expect(changed?.w ?? 0, "the popover did not paint its panel").toBeGreaterThan(100);
 
-        // `bg-primary` is `l: 0.98` and `text-primary-foreground` is `l: 0.1`, so the label is the
-        // only thing inside the pill that can be dark.
-        const glyphPixels = shot.count(inset(pill!, 8), (luma) => luma < 120);
-        expect(glyphPixels).toBeGreaterThan(30);
+        const core = inset(panel, 10);
+        let fresh = 0;
+        let survived = 0;
+        for (let y = Math.round(core.y); y < core.y + core.h; y++) {
+          for (let x = Math.round(core.x); x < core.x + core.w; x++) {
+            if (after.luma(x, y) <= 150) continue;
+            if (before.luma(x, y) > 150) survived++;
+            else fresh++;
+          }
+        }
+        expect(fresh, "the popover's body text was never painted").toBeGreaterThan(50);
+        expect(survived, "the page painted through an opaque panel").toBeLessThan(fresh / 4);
       } finally {
         await app.press("Escape");
-        await expect(app.locator("[role=dialog]")).toHaveCount(0);
+        await expect(popover).toHaveCount(0);
       }
-    },
-    T,
-  );
-
-  test.skipIf(!WINDOWS)(
-    "the popover paints its body text, not just its panel",
-    async () => {
-      const trigger = app.locator("[aria-haspopup=dialog]").nth(1);
-      const triggerBox = await trigger.boundingBox();
-      const before = readPng(await app.screenshot(artifactPath("shadcn-popover-before", "png")));
-      await trigger.click();
-      await expect(app.locator("[role=dialog][data-side]")).toBeVisible();
-      await settle();
-      const after = readPng(await app.screenshot(artifactPath("shadcn-popover-after", "png")));
-
-      // Below the trigger, opening the popover is the only thing that changed, so the changed region
-      // IS the panel — wherever @floating-ui put it.
-      const band: Rect = {
-        x: 0,
-        y: triggerBox.y + triggerBox.h + 2,
-        w: after.width,
-        h: after.height,
-      };
-      const panel = changedRegion(after, before, 24, band);
-      expect(panel, "the popover changed no pixels below its trigger").not.toBeNull();
-      expect(panel!.w).toBeGreaterThan(100);
-
-      const core = inset(panel!, 10);
-      let fresh = 0;
-      let survived = 0;
-      for (let y = core.y; y < core.y + core.h; y++) {
-        for (let x = core.x; x < core.x + core.w; x++) {
-          if (after.luma(x, y) <= 150) continue;
-          if (before.luma(x, y) > 150) survived++;
-          else fresh++;
-        }
-      }
-      expect(fresh, "the popover's body text was never painted").toBeGreaterThan(50);
-      expect(survived, "the page painted through an opaque panel").toBeLessThan(fresh / 4);
-
-      await app.press("Escape");
-      await expect(app.locator("[role=dialog][data-side]")).toHaveCount(0);
     },
     T,
   );

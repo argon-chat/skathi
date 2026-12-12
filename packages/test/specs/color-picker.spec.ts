@@ -18,12 +18,15 @@ import {
 } from "../src/index";
 
 const W = 460;
-const app = await launch({
-  app: "packages/test/fixtures/color-picker/src/main.ts",
-  window: [W, 720],
-  label: "color-picker",
-});
-afterAll(() => app.close());
+let app: SkApp;
+if (SCREENSHOTS) {
+  app = await launch({
+    app: "packages/test/fixtures/color-picker/src/main.ts",
+    window: [W, 720],
+    label: "color-picker",
+  });
+  afterAll(() => app.close());
+}
 
 const T = 30_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

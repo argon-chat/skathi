@@ -3,17 +3,25 @@ export type ModuleSource = string | { source: string; url?: string };
 export type HostFunction = (...args: never[]) => unknown;
 
 export interface NetGrant {
+  /** URLPattern strings for HTTP(S) requests, including redirect destinations. */
   fetch?: readonly string[];
+  /** A private jar for granted fetch and WebSocket requests. Defaults to "none". */
+  cookies?: "none" | "own";
+  /** URLPattern strings for WebSocket connections. */
   websocket?: readonly string[];
+  /** Host and port rules within the app's TCP permissions. */
   tcp?: readonly string[];
 }
 
 export interface FsGrant {
+  /** Files or directory trees the isolate may read. */
   read?: readonly string[];
+  /** Files or directory trees the isolate may modify, and read. */
   write?: readonly string[];
 }
 
 export interface IsolateLimits {
+  /** Bytes of VM heap at Moderate, or total helper process memory at Max. */
   memory?: number;
   taskTime?: number;
 }
@@ -24,11 +32,41 @@ export interface IsolateOptions {
   modules?: readonly string[];
   expose?: Readonly<Record<string, Readonly<Record<string, HostFunction>>>>;
   net?: NetGrant;
+  /** Share and persist a named jar. Requires net.cookies "own". */
+  cookieStore?: string;
   fs?: FsGrant;
   limits?: IsolateLimits;
   resolve?: (specifier: string, referrer: string) => ModuleSource | null | Promise<ModuleSource | null>;
+  /** Max only. The helper runs with JIT disabled by default. */
   jit?: boolean;
   wasm?: boolean;
+}
+
+export interface IsolateCookie {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  hostOnly: boolean;
+  secure: boolean;
+  httpOnly: boolean;
+  sameSite: "" | "Strict" | "Lax" | "None";
+  /** Unix milliseconds, or null for a session cookie. */
+  expires: number | null;
+}
+
+export interface IsolateCookieInit extends Partial<Omit<IsolateCookie, "hostOnly">> {
+  url: string;
+  name: string;
+  value: string;
+}
+
+export interface IsolateCookies {
+  get(url: string, name: string): IsolateCookie | null;
+  getAll(url: string): IsolateCookie[];
+  set(cookie: IsolateCookieInit): void;
+  delete(url: string, name: string): number;
+  clear(): void;
 }
 
 export interface IsolateSupport {
@@ -42,6 +80,7 @@ export interface IsolateSupport {
 
 export interface IsolateExit {
   reason: "closed" | "terminated" | "timeout" | "memory" | "crashed";
+  /** Helper exit status at Max. A Unix signal is reported as its negative number. */
   exitCode?: number;
 }
 
@@ -49,6 +88,7 @@ export interface IsolateMemory {
   heapSize: number;
   heapCapacity: number;
   external: number;
+  /** Most recent helper process memory sample, in bytes. */
   process?: number;
 }
 
@@ -94,9 +134,14 @@ declare const __sk_std: {
     Isolate: typeof NativeIsolate;
     IsolateModule: typeof NativeModule;
     IsolateError: { new (message?: string): IsolateError };
-    IsolateLevel: { readonly Low: "realm"; readonly Moderate: "vm"; readonly Max: "process" };
+    IsolateLevel: {
+      readonly Low: "realm";
+      readonly Moderate: "vm";
+      readonly Max: "process";
+    };
     isolator: {
       create(options: IsolateOptions): Promise<Isolate>;
+      cookies(id: string): IsolateCookies;
       supports(level: IsolateLevel): IsolateSupport;
       list(): readonly Isolate[];
     };

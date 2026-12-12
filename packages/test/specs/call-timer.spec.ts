@@ -9,26 +9,32 @@ const app = await launch({
 afterAll(() => app.close());
 
 const T = 30_000;
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 type Cell = { w: number; h: number; digit: string | null };
 const cells = async (): Promise<Cell[]> => JSON.parse(await app.eval(`JSON.stringify(__SK_TEST_TIMER__.cells())`));
-const digits = async (): Promise<string> => (await cells()).map((c) => c.digit ?? "?").join("");
-const settle = () => sleep(1300);
+
+async function settledDigits() {
+  const idle = `Array.from(document.querySelectorAll(".strip")).every(el => el.getAnimations().length === 0)`;
+  const deadline = Date.now() + 5_000;
+  while (!(await app.eval(idle))) {
+    if (Date.now() > deadline) throw new Error("The timer digits are still rolling");
+    await Bun.sleep(25);
+  }
+  return (await cells()).map((c) => c.digit ?? "?").join("");
+}
 
 describe("the call timer", () => {
   // macOS and Linux: 1ch is not the 0 glyph's advance.
   test.skipIf(!WINDOWS)(
     "each digit's `width: 1ch` cell is half an em of its 9px text, one 9px line high",
     async () => {
-      await sleep(400);
+      await app.locator("#timer").waitFor();
       const cs = await cells();
       expect(cs.length).toBe(4);
       for (const c of cs) {
         expect(Math.abs(c.w - 4.5)).toBeLessThanOrEqual(0.5);
         expect(c.h).toBeCloseTo(9, 1);
       }
-      expect(await digits()).toBe("0000");
+      expect(await settledDigits()).toBe("0000");
     },
     T,
   );
@@ -37,14 +43,11 @@ describe("the call timer", () => {
     "the digits show the time, after each place's roll",
     async () => {
       await app.eval(`__SK_TEST_TIMER__.set(83)`);
-      await settle();
-      expect(await digits()).toBe("0123");
+      expect(await settledDigits()).toBe("0123");
       await app.eval(`__SK_TEST_TIMER__.set(599)`);
-      await settle();
-      expect(await digits()).toBe("0959");
+      expect(await settledDigits()).toBe("0959");
       await app.eval(`__SK_TEST_TIMER__.set(0)`);
-      await settle();
-      expect(await digits()).toBe("0000");
+      expect(await settledDigits()).toBe("0000");
     },
     T,
   );
@@ -53,13 +56,16 @@ describe("the call timer", () => {
   test.skipIf(MACOS)(
     "startTimer's setInterval ticks it, and the seconds follow",
     async () => {
-      await app.eval(`__SK_TEST_TIMER__.start()`);
-      await sleep(2400);
-      await app.eval(`__SK_TEST_TIMER__.stop()`);
+      await app.eval(`__SK_TEST_TIMER__.set(0); __SK_TEST_TIMER__.start()`);
+      try {
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline && (await app.eval("__SK_TEST_TIMER__.seconds")) < 2) await Bun.sleep(50);
+      } finally {
+        await app.eval(`__SK_TEST_TIMER__.stop()`);
+      }
       const s = Number(await app.eval(`__SK_TEST_TIMER__.seconds`));
       expect(s).toBeGreaterThanOrEqual(2);
-      await settle();
-      expect(await digits()).toBe(`000${s % 10}`);
+      expect(await settledDigits()).toBe(String(s).padStart(4, "0"));
     },
     T,
   );
@@ -68,7 +74,7 @@ describe("the call timer", () => {
     "the timer is on screen: its digits put light ink on the dark bar",
     async () => {
       await app.eval(`__SK_TEST_TIMER__.set(83)`);
-      await settle();
+      await settledDigits();
       const box = JSON.parse(
         await app.eval(`JSON.stringify(document.getElementById("timer").getBoundingClientRect())`),
       );

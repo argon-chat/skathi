@@ -91,6 +91,8 @@ mod notifications {
     #[cfg(target_os = "linux")]
     pub(crate) fn set_display(_: &str) {}
 }
+#[path = "isolate_helper.rs"]
+pub mod isolator;
 mod occlusion;
 mod owner;
 mod payload;
@@ -1055,6 +1057,9 @@ pub fn run_standalone_exe() {
 }
 
 fn run_host(standalone: bool) {
+    isolator::run_helper_if_requested();
+    #[cfg(sk_aot_kernels)]
+    native_aot::kernels::answer_query();
     // The one parse of the command line; consumers never read `std::env::args()`.
     let args = sk_desktop::args::process();
     // `sk build`'s host check: a bare host prints one JSON line and exits. A packaged exe's argv belongs to its app.
@@ -1193,12 +1198,10 @@ fn run_app() {
     #[cfg(target_os = "macos")]
     app.on_open_urls(embed::open_urls);
     #[cfg(feature = "prod")]
-    let app = if payload::get().is_some() {
+    if payload::get().is_some() {
         payload::install_effects();
-        app.with_assets(payload::GpuiAssets)
-    } else {
-        app
-    };
+    }
+    let app = app.with_assets(payload::GpuiAssets);
     app.run(|cx: &mut App| {
         #[cfg(target_os = "linux")]
         notifications::set_display(cx.compositor_name());

@@ -16,6 +16,8 @@ export interface Unit {
   text: string;
   /** TypeScript rather than JavaScript. */
   typed: boolean;
+  /** A component's virtual .ts or .js path does not carry its JSX dialect. */
+  jsx?: boolean;
   owner: PackageInfo | null;
   sourceFile?: ts.SourceFile;
 }
@@ -30,7 +32,7 @@ const TS_FILE = /\.[cm]?tsx?$/i;
 const COMPONENT_FILE = /\.(vue|svelte)$/i;
 
 /** The scripts of an SFC at their own offsets, everything else replaced by spaces. */
-export function vueScripts(source: string, path: string): { text: string; typed: boolean } | null {
+export function vueScripts(source: string, path: string): { text: string; typed: boolean; jsx?: boolean } | null {
   const { descriptor } = sfcCompiler(dirname(path)).parse(source, { filename: path });
   const blocks = [descriptor.script, descriptor.scriptSetup].filter((b) => b !== null && !b.src);
   if (!blocks.length) return null;
@@ -39,7 +41,11 @@ export function vueScripts(source: string, path: string): { text: string; typed:
     const start = block!.loc.start.offset;
     for (let i = 0; i < block!.content.length; i++) chars[start + i] = block!.content[i]!;
   }
-  return { text: chars.join(""), typed: blocks.some((b) => /^tsx?$/.test(b!.lang ?? "")) };
+  return {
+    text: chars.join(""),
+    typed: blocks.some((b) => /^tsx?$/.test(b!.lang ?? "")),
+    jsx: blocks.some((b) => /^[jt]sx$/.test(b!.lang ?? "")),
+  };
 }
 
 const blank = (text: string) => text.replace(/[^\r\n]/g, " ");
@@ -94,6 +100,7 @@ export function readUnits(
         programPath: `${path}.${scripts.typed ? "ts" : "js"}`,
         text: scripts.text,
         typed: scripts.typed,
+        jsx: scripts.jsx ?? false,
         owner,
       });
     } else {
@@ -203,13 +210,8 @@ export function buildProgram(input: ProgramInput): BuiltProgram {
       return file;
     }
     input.onFile?.();
-    unit.sourceFile = typescript.createSourceFile(
-      path,
-      unit.text,
-      language,
-      true,
-      unit.typed ? typescript.ScriptKind.TS : /\.jsx$/i.test(path) ? typescript.ScriptKind.JSX : undefined,
-    );
+    const kind = unit.jsx ? (unit.typed ? typescript.ScriptKind.TSX : typescript.ScriptKind.JSX) : undefined;
+    unit.sourceFile = typescript.createSourceFile(path, unit.text, language, true, kind);
     return unit.sourceFile;
   };
   const directoryAliases = Object.entries(aliases).filter(([, path]) => typescript.sys.directoryExists(path));

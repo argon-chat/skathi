@@ -2,14 +2,17 @@
 // outweighs `:focus-visible { outline: 2px solid }` on a focused field, as in a browser.
 
 import { afterAll, expect, test } from "bun:test";
-import { type Bounds, launch, readPng, SCREENSHOTS } from "../src/index";
+import { type Bounds, launch, type SkApp, readPng, SCREENSHOTS } from "../src/index";
 
-const app = await launch({
-  app: "packages/test/fixtures/state-specificity/src/main.ts",
-  window: [360, 200],
-  label: "state-specificity",
-});
-afterAll(() => app.close());
+let app: SkApp;
+if (SCREENSHOTS) {
+  app = await launch({
+    app: "packages/test/fixtures/state-specificity/src/main.ts",
+    window: [360, 200],
+    label: "state-specificity",
+  });
+  afterAll(() => app.close());
+}
 
 const T = 30_000;
 

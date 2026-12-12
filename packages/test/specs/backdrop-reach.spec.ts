@@ -9,11 +9,11 @@ import { launch, readPng, SCREENSHOTS, type SkApp } from "../src/index";
 const W = 360;
 const T = 30_000;
 const fixture = resolve(import.meta.dir, "../fixtures/backdrop-reach");
-const compiler = (await resolveCompiler().catch(() => null))?.path ?? null;
+const compiler = SCREENSHOTS && (await resolveCompiler().catch(() => null))?.path;
 
 let app: SkApp | null = null;
-const effectsDir = mkdtempSync(join(tmpdir(), "sk-backdrop-reach-"));
 if (compiler) {
+  const effectsDir = mkdtempSync(join(tmpdir(), "sk-backdrop-reach-"));
   writeEffectFiles(effectsDir, (await compileAppEffects(fixture, compiler)).files);
   app = await launch({
     app: "packages/test/fixtures/backdrop-reach/src/main.ts",
@@ -21,11 +21,11 @@ if (compiler) {
     label: "backdrop-reach",
     env: { SK_EFFECTS_DIR: effectsDir, SK_WINDOW_FOCUS: "never" },
   });
+  afterAll(() => {
+    app?.close();
+    rmSync(effectsDir, { recursive: true, force: true });
+  });
 }
-afterAll(() => {
-  app?.close();
-  rmSync(effectsDir, { recursive: true, force: true });
-});
 
 type Rgb = [number, number, number];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -55,7 +55,7 @@ async function rows(): Promise<Record<string, Rgb[]>> {
   }
 }
 
-test.skipIf(!compiler || !SCREENSHOTS)(
+test.skipIf(!compiler)(
   "an effect reading within its declared reach draws what it draws unbounded",
   async () => {
     const { "within-reach": bounded, "within-free": free } = await rows();
@@ -65,7 +65,7 @@ test.skipIf(!compiler || !SCREENSHOTS)(
   T,
 );
 
-test.skipIf(!compiler || !SCREENSHOTS)(
+test.skipIf(!compiler)(
   "a read beyond the reach is the backdrop at its edge",
   async () => {
     const { "beyond-reach": bounded, "beyond-free": free } = await rows();

@@ -140,6 +140,88 @@ std_fn!(fn supports(g, args) {
     Ok(obj)
 });
 
+#[cfg(sk_devtools)]
+fn description(id: u64, level: &str, grants: &Grants) -> crate::json::Json {
+    use crate::json::Json;
+    let strings = |v: &[String]| Json::arr(v.iter().map(Json::s).collect());
+    let mut limits = Vec::new();
+    if let Some(bytes) = grants.memory {
+        limits.push(("memory", Json::n(bytes as f64)));
+    }
+    if let Some(duration) = grants.task_time {
+        limits.push(("taskTime", Json::n(duration.as_millis() as f64)));
+    }
+    Json::obj(vec![
+        ("id", Json::n(id as f64)),
+        ("name", Json::s(&grants.name)),
+        ("level", Json::s(level)),
+        ("state", Json::s("running")),
+        (
+            "cookieStore",
+            grants
+                .net
+                .cookie_store
+                .as_deref()
+                .map(Json::s)
+                .unwrap_or(Json::Null),
+        ),
+        ("wasm", Json::Bool(grants.wasm)),
+        ("modules", strings(&grants.modules)),
+        ("limits", Json::obj(limits)),
+        (
+            "expose",
+            Json::arr(
+                grants
+                    .functions
+                    .keys()
+                    .filter_map(|s| s.strip_prefix("host:"))
+                    .map(Json::s)
+                    .collect(),
+            ),
+        ),
+        (
+            "net",
+            Json::obj(vec![
+                (
+                    "fetch",
+                    strings(grants.net.fetch.as_deref().unwrap_or_default()),
+                ),
+                (
+                    "websocket",
+                    strings(grants.net.websocket.as_deref().unwrap_or_default()),
+                ),
+                ("tcp", strings(&grants.net.tcp)),
+                (
+                    "cookies",
+                    Json::s(if grants.net.cookies { "own" } else { "none" }),
+                ),
+            ]),
+        ),
+        (
+            "fs",
+            Json::obj(vec![
+                ("read", strings(&grants.fs.granted_read)),
+                ("write", strings(&grants.fs.granted_write)),
+            ]),
+        ),
+    ])
+}
+
+#[cfg(sk_devtools)]
+pub(crate) fn describe() -> crate::json::Json {
+    crate::json::Json::arr(LIVE.with(|live| {
+        live.borrow()
+            .values()
+            .filter_map(|e| match &*e.local.borrow() {
+                Local::App(a) if a.create.is_none() && e.backend.exit().is_none() => {
+                    Some(a.description.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }))
+}
+
 std_fn!(fn list(g, _args) {
     let items = LIVE.with(|live| {
         live.borrow()
@@ -167,6 +249,26 @@ std_fn!(fn create(g, args) {
         Err(err) => return Ok(host::rejected_with(g, err)),
     };
     let name = opts.grants.name.clone();
+    if RELOADING.get() {
+        return Ok(host::rejected_with(
+            g,
+            error(g, id, &name, "terminated", "The app is reloading and creates no isolates until it runs again"),
+        ));
+    }
+    let budget = Arc::new(Budget::default());
+    // Charge each user of a shared store for the full record limit.
+    if opts.grants.net.cookies && !budget.reserve(redjs::webapi::cookies::PRIVATE_JAR_BYTES) {
+        return Ok(host::rejected_with(
+            g,
+            error(g, id, &name, "memory", "The cookie jar exceeds the isolate byte budget"),
+        ));
+    }
+    let backend = match capabilities::backend(
+        &opts.level, id, Context::from_raw(g).id(), budget.clone(), &opts.grants,
+    ) {
+        Ok(backend) => backend,
+        Err(why) => return Ok(host::rejected_with(g, error(g, id, &name, "unsupported", why))),
+    };
     let obj = host_create(
         g,
         handle_class(),
@@ -190,14 +292,6 @@ std_fn!(fn create(g, args) {
         define(g, obj, key, NULL, 0);
     }
     let (promise, created) = host::deferred(g);
-    let budget = Arc::new(Budget::default());
-    let backend = capabilities::backend(
-        &opts.level,
-        id,
-        Context::from_raw(g).id(),
-        budget.clone(),
-        &opts.grants,
-    );
     let local = Local::App(App {
         object: Root::new(g, obj),
         create: Some(created),
@@ -205,13 +299,67 @@ std_fn!(fn create(g, args) {
         expose: opts.expose,
         modules: opts.grants.modules.clone(),
         resolver: opts.resolver,
+        #[cfg(sk_devtools)]
+        description: crate::json::Json::Null,
     });
-    let e = Endpoint::new(id, name, backend.clone(), budget, local);
-    if let Err(why) = backend.start(opts.grants) {
-        finish(g, &e, Exit::Crashed, Some(why));
+    let e = Endpoint::new(id, name, backend, budget, local);
+    let mut grants = opts.grants;
+    #[cfg(feature = "fs")]
+    if !grants.fs.read.is_empty() || !grants.fs.write.is_empty() {
+        let (read, write) = (grants.fs.read.clone(), grants.fs.write.clone());
+        NARROWING.with(|n| n.borrow_mut().insert(id, (opts.level, grants)));
+        super::super::fs::narrow_grants(g, read, write, move |g, narrowed| unsafe {
+            narrowed_fs(g, id, narrowed)
+        });
+        return Ok(promise);
     }
+    grants.fs = FsGrant::default();
+    launch(g, &e, &opts.level, grants);
     Ok(promise)
 });
+
+#[cfg(feature = "fs")]
+thread_local! {
+    /// Isolates whose fs grants a worker is checking, with the grants to start them with.
+    static NARROWING: RefCell<HashMap<u64, (String, Grants)>> = RefCell::new(HashMap::new());
+}
+
+#[cfg(feature = "fs")]
+unsafe fn narrowed_fs(
+    g: G,
+    id: u64,
+    narrowed: Result<(super::super::fs::Narrowed, super::super::fs::Authority), String>,
+) {
+    let Some((level, mut grants)) = NARROWING.with(|n| n.borrow_mut().remove(&id)) else {
+        return;
+    };
+    let Some(e) = endpoint(id) else { return };
+    match narrowed {
+        Ok((n, authority)) => {
+            if level == "process" {
+                grants.fs.authority = Some(authority);
+            }
+            grants.fs.granted_read = n.read;
+            grants.fs.granted_write = n.write;
+            grants.fs.spelled_read = n.spelled_read;
+            grants.fs.spelled_write = n.spelled_write;
+            unsafe { launch(g, &e, &level, grants) };
+        }
+        Err(why) => unsafe { end(g, &e, Exit::Crashed, "denied", Some(why)) },
+    }
+}
+
+unsafe fn launch(g: G, e: &Endpoint, level: &str, grants: Grants) {
+    #[cfg(sk_devtools)]
+    if let Local::App(a) = &mut *e.local.borrow_mut() {
+        a.description = description(e.id, level, &grants);
+    }
+    #[cfg(not(sk_devtools))]
+    let _ = level;
+    if let Err(why) = e.backend.clone().start(grants) {
+        unsafe { finish(g, e, Exit::Crashed, Some(why)) };
+    }
+}
 
 pub(super) unsafe fn ready(g: G, e: &Endpoint) {
     let ready = match &mut *e.local.borrow_mut() {
@@ -226,6 +374,11 @@ pub(super) unsafe fn ready(g: G, e: &Endpoint) {
 }
 
 pub(super) unsafe fn finish(g: G, e: &Endpoint, why: Exit, startup: Option<String>) {
+    unsafe { end(g, e, why, why.code(), startup) }
+}
+
+/// Ends `e` for `why`; a `create` still pending is rejected with `code`.
+unsafe fn end(g: G, e: &Endpoint, why: Exit, code: &str, startup: Option<String>) {
     unsafe {
         LIVE.with(|live| live.borrow_mut().remove(&e.id));
         crate::embed::forget_isolate(&Context::from_raw(g), e.id);
@@ -233,14 +386,15 @@ pub(super) unsafe fn finish(g: G, e: &Endpoint, why: Exit, startup: Option<Strin
             Local::App(a) => (a.create.take(), a.exited.take()),
             _ => return,
         };
-        let code = why.code();
-        let msg = format!("The isolate ended with reason {code}");
         if let Some(c) = created {
+            let msg = format!("The isolate ended with reason {code}");
             c.reject(
                 g,
                 error(g, e.id, &e.name, code, startup.as_deref().unwrap_or(&msg)),
             );
         }
+        let code = why.code();
+        let msg = format!("The isolate ended with reason {code}");
         let pending = e.pending.take();
         for (s, _charge) in pending.into_values() {
             s.reject(g, error(g, e.id, &e.name, code, &msg));
@@ -250,6 +404,9 @@ pub(super) unsafe fn finish(g: G, e: &Endpoint, why: Exit, startup: Option<Strin
         if let Some(s) = exit {
             let obj = new_object(g, UNDEF);
             define(g, obj, "reason", js_string(g, code), 1 | 4);
+            if let Some(status) = e.backend.exit_code() {
+                define(g, obj, "exitCode", enc_f64(status as f64), 1 | 4);
+            }
             s.resolve(g, obj);
         }
     }
@@ -465,7 +622,7 @@ std_fn!(fn terminate(g, args) {
     let (id, _, _) = handle(g, &args, false)?;
     if let Some(e) = endpoint(id) {
         e.backend.terminate(Exit::Terminated);
-        finish(g, &e, e.backend.exit().unwrap_or(Exit::Terminated), None);
+        if let Some(reason) = e.backend.finished() { finish(g, &e, reason, None); }
     }
     Ok(get(g, args.this().0, "exited"))
 });
@@ -477,7 +634,7 @@ std_fn!(fn dispose(g, args) {
     let (id, _, _) = handle(g, &args, false)?;
     if let Some(e) = endpoint(id) {
         e.backend.terminate(Exit::Terminated);
-        finish(g, &e, e.backend.exit().unwrap_or(Exit::Terminated), None);
+        if let Some(reason) = e.backend.finished() { finish(g, &e, reason, None); }
     }
     Ok(glue::rjs_promise_chain(
         g,
@@ -530,18 +687,31 @@ std_fn!(fn construct_error(g, args) {
 });
 
 pub(crate) fn terminate_all(cx: &Context) {
+    let _ = terminate_for_reload(cx);
+}
+
+thread_local! {
+    static RELOADING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Ends every isolate for a reload. Until it returns true, `create` rejects, so the old app graph
+/// cannot keep a deferred reload waiting by starting helpers.
+pub(crate) fn terminate_for_reload(cx: &Context) -> bool {
+    RELOADING.set(true);
     let entries = LIVE.with(|live| live.borrow().values().cloned().collect::<Vec<_>>());
+    let mut done = true;
     for e in entries {
         e.backend.terminate(Exit::Terminated);
-        unsafe {
-            finish(
-                cx.raw(),
-                &e,
-                e.backend.exit().unwrap_or(Exit::Terminated),
-                None,
-            );
+        if let Some(reason) = e.backend.finished() {
+            unsafe {
+                finish(cx.raw(), &e, reason, None);
+            }
+        } else {
+            done = false;
         }
     }
+    RELOADING.set(!done);
+    done
 }
 
 pub(in crate::stdlib) unsafe fn install(g: G, std: u64) {
@@ -608,6 +778,7 @@ pub(in crate::stdlib) unsafe fn install(g: G, std: u64) {
             "isolator",
             &[
                 ("create", 1, create),
+                ("cookies", 1, cookies::open),
                 ("supports", 1, supports),
                 ("list", 0, list),
             ],
@@ -617,6 +788,7 @@ pub(in crate::stdlib) unsafe fn install(g: G, std: u64) {
             ("isolator", api),
             ("IsolateLevel", levels),
             ("Isolate", iso.ctor),
+            ("IsolateCookies", cookies::install(g)),
             ("IsolateModule", module.ctor),
             ("IsolateError", err.ctor),
         ] {

@@ -9200,7 +9200,30 @@ impl Window {
         color: Hsla,
         cx: &App,
     ) -> Result<()> {
-        self.paint_animated_svg(bounds, path, data, transformation, None, color, cx)
+        self.paint_animated_svg(bounds, path, data, None, transformation, None, color, cx)
+    }
+
+    /// Paints SVG bytes with a source for relative references. The atlas key must identify both.
+    pub fn paint_svg_from(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        key: SharedString,
+        data: &[u8],
+        source: Option<&crate::Resource>,
+        transformation: TransformationMatrix,
+        color: Hsla,
+        cx: &App,
+    ) -> Result<()> {
+        self.paint_animated_svg(
+            bounds,
+            key,
+            Some(data),
+            source,
+            transformation,
+            None,
+            color,
+            cx,
+        )
     }
 
     /// Like [`Self::paint_svg`], with an `animation` the window applies before every
@@ -9210,6 +9233,7 @@ impl Window {
         bounds: Bounds<Pixels>,
         path: SharedString,
         data: Option<&[u8]>,
+        source: Option<&crate::Resource>,
         transformation: TransformationMatrix,
         animation: Option<SpriteAnimation>,
         color: Hsla,
@@ -9230,7 +9254,8 @@ impl Window {
         let Some(tile) =
             self.sprite_atlas
                 .get_or_insert_with(params.clone().into(), &mut || {
-                    let Some((size, bytes)) = cx.svg_renderer.render_alpha_mask(&params, data)?
+                    let Some((size, bytes)) =
+                        cx.svg_renderer.render_alpha_mask(&params, data, source)?
                     else {
                         return Ok(None);
                     };

@@ -20,6 +20,7 @@ impl Drop for ThreadSlot {
 
 #[derive(Default)]
 struct State {
+    policy: Option<Arc<super::isolate::network::NetworkPolicy>>,
     target: Option<ContextId>,
     handle: Option<agent::TerminationHandle>,
     exit: Option<Exit>,
@@ -33,6 +34,34 @@ pub(super) struct Vm {
     task_time: Option<Duration>,
     state: Mutex<State>,
     changed: Condvar,
+}
+
+impl sk_runtime::redjs::webapi::isolate::ByteBudget for Vm {
+    fn reserve(&self, bytes: usize) -> bool {
+        if self.budget.reserve(bytes) {
+            return true;
+        }
+        self.terminate(Exit::Memory);
+        false
+    }
+
+    fn release(&self, bytes: usize) {
+        self.budget.release(bytes);
+    }
+}
+
+impl crate::permissions::Owner for Vm {
+    fn alive(&self) -> bool {
+        self.exit().is_none()
+    }
+
+    fn reserve(&self, bytes: usize) -> bool {
+        sk_runtime::redjs::webapi::isolate::ByteBudget::reserve(self, bytes)
+    }
+
+    fn release(&self, bytes: usize) {
+        self.budget.release(bytes);
+    }
 }
 
 impl Vm {
@@ -59,6 +88,9 @@ impl Vm {
             })
             .map_err(|_| "The host already has 16 active Moderate isolates".to_string())?;
         let slot = ThreadSlot;
+        if grants.net.cookies {
+            self.state.lock().unwrap().policy = grants.net.policy.clone();
+        }
         let name = format!("skathi-isolate:{}", grants.name);
         agent::spawn(name, move || {
             let result =
@@ -85,7 +117,7 @@ impl Vm {
         );
     }
 
-    fn run(self: &Arc<Self>, grants: Grants) -> Result<(), String> {
+    fn run(self: &Arc<Self>, mut grants: Grants) -> Result<(), String> {
         let c = module_loader::context(Rc::new(super::Loader(self.id)))?;
         let g = c.raw();
         let handle = unsafe { agent::prepare(g) };
@@ -103,7 +135,14 @@ impl Vm {
             s.target = Some(c.id());
             s.handle = Some(handle);
         }
-        let endpoint = Endpoint::plugin(&c, self.id, self.clone(), self.budget.clone(), &grants)?;
+        let endpoint = Endpoint::plugin(
+            &c,
+            self.id,
+            self.clone(),
+            self.clone(),
+            self.budget.clone(),
+            &mut grants,
+        )?;
         web::set_thread_pump_budget_us(Some(0));
         if self.task_time.is_some() {
             let vm = Arc::clone(self);
@@ -166,6 +205,9 @@ impl Vm {
         if s.exit.is_some() {
             return;
         }
+        if let Some(policy) = s.policy.take() {
+            policy.revoke_cookies();
+        }
         s.exit = Some(reason);
         self.stop(&s);
         drop(s);
@@ -191,6 +233,9 @@ struct Cleanup {
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
+        crate::permissions::forget_isolate();
+        super::super::fs::forget_thread();
+        super::super::network::forget(super::super::support::tasks::owner(self.g));
         super::forget_plugin(self.id);
         web::set_thread_pump_budget_us(None);
         super::super::support::tasks::forget(super::super::support::tasks::owner(self.g));
@@ -201,6 +246,9 @@ impl Drop for Cleanup {
 }
 
 impl Backend for Vm {
+    fn running(&self, active: bool) {
+        Vm::running(self, active);
+    }
     unsafe fn decode(
         &self,
         g: *mut c_void,
@@ -296,6 +344,8 @@ mod tests {
                         expose: HashMap::new(),
                         modules: Vec::new(),
                         resolver: None,
+                        #[cfg(sk_devtools)]
+                        description: crate::json::Json::Null,
                     }),
                 );
                 vm.clone().start(Grants::default()).unwrap();

@@ -18,7 +18,7 @@ type Shot = {
 };
 
 for (const scale of WINDOWS ? [1, 1.25, 1.5] : [undefined]) {
-  describe(`at scale ${scale ?? "native"}`, () => {
+  describe.skipIf(!SCREENSHOTS)(`at scale ${scale ?? "native"}`, () => {
     let app: SkApp;
     beforeAll(async () => {
       app = await launch({
@@ -111,7 +111,7 @@ for (const scale of WINDOWS ? [1, 1.25, 1.5] : [undefined]) {
 
     const chat = async () => [await box(".channel"), await box(".messages")];
 
-    test.skipIf(!SCREENSHOTS)(
+    test(
       "static text keeps its device pixels while a sibling subtree starts and stops changing every frame",
       async () => {
         await sleep(800);
@@ -123,7 +123,7 @@ for (const scale of WINDOWS ? [1, 1.25, 1.5] : [undefined]) {
       T,
     );
 
-    test.skipIf(!SCREENSHOTS)(
+    test(
       "typing into the composer leaves the messages and avatars where they were",
       async () => {
         await sleep(300);
@@ -139,7 +139,7 @@ for (const scale of WINDOWS ? [1, 1.25, 1.5] : [undefined]) {
       T,
     );
 
-    test.skipIf(!SCREENSHOTS)(
+    test(
       "boxes sized by flex shares and percentages keep their pixels while a sibling changes",
       async () => {
         await show("fractions");
@@ -150,7 +150,7 @@ for (const scale of WINDOWS ? [1, 1.25, 1.5] : [undefined]) {
       T,
     );
 
-    test.skipIf(!SCREENSHOTS)(
+    test(
       "rows scrolled by fractional steps move as rigid blocks",
       async () => {
         await show("scroll");
@@ -170,7 +170,7 @@ for (const scale of WINDOWS ? [1, 1.25, 1.5] : [undefined]) {
       T,
     );
 
-    test.skipIf(!SCREENSHOTS)(
+    test(
       "an editor atom keeps its pixels while a sibling changes and text is typed after it",
       async () => {
         await show("atom");

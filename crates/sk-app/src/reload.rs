@@ -42,6 +42,10 @@ pub fn pump() {
 
 #[cfg(not(feature = "no-interpreter"))]
 fn run(rt: &JsRuntime) {
+    if !crate::stdlib::isolator::terminate_for_reload(rt.ctx()) {
+        REQUESTED.with(|r| r.set(true));
+        return;
+    }
     eprintln!("[sk] location.reload() — unloading the app and running it again (same JS realm)");
     // `__SK_UNLOAD__` runs the teardown itself, between `pagehide` and the
     // realm hygiene; a runtime without it (older bundle) is only torn down.

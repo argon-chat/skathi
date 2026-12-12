@@ -26,11 +26,26 @@ pub(crate) struct Grants {
     /// Also readable.
     pub write: Vec<PathBuf>,
     pub embedded: bool,
+    /// An isolate's grants, checked before the app's.
+    pub isolate: Option<std::sync::Arc<crate::permissions::Scope>>,
 }
 
 impl Grants {
     /// The roots as written: enough for the check that needs no disk.
     pub fn listed() -> Grants {
+        let own = dirs::layout()
+            .map(|l| l.all().map(Path::to_path_buf).to_vec())
+            .unwrap_or_default();
+        if let Some(app) = ADOPTED.get() {
+            return Grants {
+                own,
+                host: Vec::new(),
+                read: app.read.clone(),
+                write: app.write.clone(),
+                embedded: app.embedded,
+                isolate: None,
+            };
+        }
         let permissions = crate::permissions::current();
         let expand = |list: &[String]| {
             list.iter()
@@ -39,13 +54,12 @@ impl Grants {
                 .collect()
         };
         Grants {
-            own: dirs::layout()
-                .map(|l| l.all().map(Path::to_path_buf).to_vec())
-                .unwrap_or_default(),
+            own,
             host: Vec::new(),
             read: expand(&permissions.fs_read),
             write: expand(&permissions.fs_write),
             embedded: crate::embed::active(),
+            isolate: None,
         }
     }
 
@@ -60,6 +74,115 @@ impl Grants {
     fn written(&self) -> impl Iterator<Item = &PathBuf> {
         self.own.iter().chain(&self.read).chain(&self.write)
     }
+}
+
+/// The app's authority over files, for a helper process that checks an isolate's calls for it.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Authority {
+    layout: Option<dirs::Layout>,
+    user: dirs::User,
+    host: Vec<PathBuf>,
+    read: Vec<PathBuf>,
+    write: Vec<PathBuf>,
+    embedded: bool,
+}
+
+struct Adopted {
+    read: Vec<PathBuf>,
+    write: Vec<PathBuf>,
+    embedded: bool,
+}
+
+static ADOPTED: std::sync::OnceLock<Adopted> = std::sync::OnceLock::new();
+
+impl Authority {
+    pub fn of(app: Grants) -> Authority {
+        Authority {
+            layout: dirs::layout().cloned(),
+            user: dirs::user().clone(),
+            host: app.host,
+            read: app.read,
+            write: app.write,
+            embedded: app.embedded,
+        }
+    }
+
+    /// Checks this process's fs calls against the app's authority from now on.
+    pub fn adopt(self) -> bool {
+        let Authority {
+            layout,
+            user,
+            host,
+            read,
+            write,
+            embedded,
+        } = self;
+        dirs::adopt(layout, user, host)
+            && ADOPTED
+                .set(Adopted {
+                    read,
+                    write,
+                    embedded,
+                })
+                .is_ok()
+    }
+}
+
+/// An isolate's fs grants, checked against the app's.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Narrowed {
+    /// Canonical, as the checks compare them.
+    pub read: Vec<String>,
+    pub write: Vec<String>,
+    /// As the app wrote them, expanded, without `.` and `..`.
+    pub spelled_read: Vec<PathBuf>,
+    pub spelled_write: Vec<PathBuf>,
+}
+
+pub(super) fn narrow(app: &Grants, read: &[String], write: &[String]) -> Result<Narrowed, String> {
+    let check = Check::new("Isolate fs grant", app);
+    let resolve = |list: &[String], mode| {
+        list.iter()
+            .map(|s| {
+                let path = dirs::expand(s).ok_or_else(|| {
+                    format!("fs grant {s:?} starts with a folder name the host does not know; use an absolute path")
+                })?;
+                let path = check
+                    .path(path.to_str().ok_or_else(|| {
+                        format!("fs grant {s:?} is not valid Unicode; use a path that is")
+                    })?)
+                    .map_err(|e| e.message)?;
+                let root = check.target(&path, mode).map_err(|e| e.message)?;
+                let canonical = root.path.into_os_string().into_string().map_err(|_| {
+                    format!("fs grant {s:?} leads to a path that is not valid Unicode; grant a folder whose path is")
+                })?;
+                Ok((canonical, lexical(&path)))
+            })
+            .collect::<Result<(Vec<_>, Vec<_>), String>>()
+    };
+    let (read, spelled_read) = resolve(read, Access::Read)?;
+    let (write, spelled_write) = resolve(write, Access::Write)?;
+    for own in &check.roots().own {
+        if !own.exists()
+            && read
+                .iter()
+                .chain(&write)
+                .any(|p| Path::new(p).starts_with(&own.path))
+        {
+            super::confined::prepare_owned(&own.path).map_err(|e| {
+                format!(
+                    "Could not create the app storage folder {:?} for this grant ({e}); check that the app may write there",
+                    own.path
+                )
+            })?;
+        }
+    }
+    Ok(Narrowed {
+        read,
+        write,
+        spelled_read,
+        spelled_write,
+    })
 }
 
 /// A path with every link replaced: its first `existing` components are on disk as written there,
@@ -93,6 +216,31 @@ fn split(path: &Path) -> (PathBuf, Vec<Part>) {
         }
     }
     (base, parts)
+}
+
+/// `path` with `.` and `..` taken out by name alone.
+pub(crate) fn lexical(path: &Path) -> PathBuf {
+    let (mut out, parts) = split(path);
+    let root = out.components().count();
+    for part in parts {
+        match part {
+            Part::Name(name) => out.push(name),
+            Part::Up if out.components().count() > root => {
+                out.pop();
+            }
+            Part::Up => {}
+        }
+    }
+    out
+}
+
+/// Whether `path` is `root` or under it, names compared as the file system would.
+fn under(path: &Path, root: &Path) -> bool {
+    let mut p = path.components();
+    root.components().all(|r| {
+        p.next()
+            .is_some_and(|c| same_name(r.as_os_str(), c.as_os_str()))
+    })
 }
 
 fn same_name(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
@@ -158,6 +306,13 @@ fn shape(path: &Path, grants: &Grants) -> Shape {
                 Prefix::Disk(_) => true,
                 Prefix::UNC(server, _) if server != "?" && server != "." => {
                     let share = share_of(path);
+                    if grants
+                        .isolate
+                        .as_ref()
+                        .is_some_and(|s| !s.fs_roots(false).any(|r| share_of(r) == share))
+                    {
+                        return Shape::Network;
+                    }
                     if !grants
                         .written()
                         .any(|root| share.is_some() && share_of(root) == share)
@@ -266,6 +421,7 @@ fn settle(cur: &Path, mut tail: Vec<OsString>, rest: impl IntoIterator<Item = Pa
 
 #[derive(Debug, PartialEq, Eq)]
 enum Why {
+    Isolate,
     Host,
     NotListed,
 }
@@ -279,10 +435,16 @@ impl<'a> Check<'a> {
         }
     }
 
+    /// False once the isolate the call runs for has ended.
+    pub fn alive(&self) -> bool {
+        self.grants.isolate.as_ref().is_none_or(|s| s.alive())
+    }
+
     fn forbidden(&self, given: &Path, access: Access, why: Why) -> Failure {
         let what = self.what;
         let shown = given.to_string_lossy();
         let message = match why {
+            Why::Isolate => format!("{what}: {shown:?} is outside the isolate’s {access:?} grant"),
             Why::Host => format!(
                 "{what}: {shown:?} is in a folder the host keeps for itself (storage, caches, the WebView profile), which no permission opens; keep the app's files in dirs.data, dirs.config, dirs.cache, dirs.logs or dirs.temp"
             ),
@@ -453,7 +615,25 @@ impl<'a> Check<'a> {
     }
 
     fn decide(&self, p: &Resolved, access: Access) -> Result<(), Why> {
+        if let Some(scope) = &self.grants.isolate {
+            let granted = &scope.permissions;
+            let read = matches!(access, Access::Read).then_some(&granted.fs_read);
+            let mut roots = granted.fs_write.iter().chain(read.into_iter().flatten());
+            if !roots.any(|root| p.path.starts_with(root)) {
+                return Err(Why::Isolate);
+            }
+        }
         Self::decide_in(self.roots(), p, access)
+    }
+
+    /// For an isolate, a path that is under none of its roots even before links are followed is
+    /// refused before the disk is looked at, so how long the refusal takes tells nothing.
+    fn outside_isolate(&self, given: &Path, access: Access) -> Option<Failure> {
+        let scope = self.grants.isolate.as_ref()?;
+        let lexical = lexical(given);
+        let write = matches!(access, Access::Write);
+        (!scope.fs_roots(write).any(|root| under(&lexical, root)))
+            .then(|| self.forbidden(given, access, Why::Isolate))
     }
 
     fn decide_in(roots: &Roots, p: &Resolved, access: Access) -> Result<(), Why> {
@@ -491,6 +671,9 @@ impl<'a> Check<'a> {
     /// `given` resolved. A walk that stopped is refused as the path it was headed for, so a
     /// system error never tells about a path the call may not reach.
     fn reach(&self, given: &Path, access: Access) -> Result<Resolved, Failure> {
+        if let Some(refused) = self.outside_isolate(given, access) {
+            return Err(refused);
+        }
         match self.resolve(given) {
             Ok(r) => Ok(r),
             Err(u) => {
@@ -519,6 +702,9 @@ impl<'a> Check<'a> {
                 ),
             ));
         };
+        if let Some(refused) = self.outside_isolate(given, access) {
+            return Err(refused);
+        }
         let parent = given.parent().unwrap_or(given);
         let folder = match self.resolve(parent) {
             Ok(r) => r,
@@ -561,7 +747,10 @@ impl<'a> Check<'a> {
         // A root that was not there before the call may be the file the call just made, which
         // the roots resolved at the start do not show; they are resolved again for that.
         self.decide(&opened, access)
-            .or_else(|_| Self::decide_in(&self.resolve_roots(), &opened, access))
+            .or_else(|why| match why {
+                Why::Isolate => Err(why),
+                _ => Self::decide_in(&self.resolve_roots(), &opened, access),
+            })
             .map_err(|why| self.forbidden(given, access, why))
     }
 }

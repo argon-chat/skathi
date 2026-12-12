@@ -1,0 +1,157 @@
+---
+import { chartMarkdown } from "../../lib/charts";
+import BarChart from "./BarChart.astro";
+
+interface Props {
+  id: string;
+  title: string;
+  caption: string;
+  elements: number[];
+  nsPerCall: Record<string, Record<string, number[]>>;
+}
+
+const { id, title, caption, elements, nsPerCall } = Astro.props;
+const series = Object.values(nsPerCall).flatMap((methods) => Object.values(methods));
+if (
+  !elements.length ||
+  !series.length ||
+  series.some((times) => times.length !== elements.length || times.some((n) => !Number.isFinite(n) || n <= 0))
+)
+  throw new Error(`${title} needs one time per batch size for each method.`);
+
+const batches = elements.map((count, i) => {
+  const values = series.map((times) => times[i]!);
+  const micros = values.every((ns) => ns >= 1000);
+  const groups = Object.entries(nsPerCall).map(([label, methods], index) => ({
+    label,
+    highlight: index === 1,
+    bars: Object.entries(methods).map(([label, times]) => {
+      const ns = times[i]!;
+      const value = micros ? ns / 1000 : ns;
+      return { label, value, text: value.toFixed(micros ? 3 : 1) };
+    }),
+  }));
+  return {
+    key: `${id}-${count}`,
+    size: count.toLocaleString("en"),
+    widened: Math.min(...values) < Math.max(...values) * 0.02,
+    data: { unit: micros ? "µs" : "ns", groups },
+  };
+});
+const markdown = [
+  `# ${title}\n\n${caption}`,
+  ...batches.map(({ size, data }) => chartMarkdown(data, `${size} elements per call`)),
+].join("\n\n");
+---
+
+<figure class="chart" data-rail-bend aria-labelledby={id}>
+  <div class="chart-head">
+    <p class="chart-title" id={id}>{title}</p>
+    <p class="chart-key">Time per call · lower is better</p>
+  </div>
+  <fieldset>
+    <legend class="sr-only">Elements per call</legend>
+    <span aria-hidden="true">Elements</span>
+    {
+      batches.map(({ key, size, data, widened }, i) => (
+        <>
+          <input
+            class="sr-only"
+            type="radio"
+            name={id}
+            id={key}
+            aria-controls={`${key}-chart`}
+            checked={i === batches.length - 1}
+          />
+          <label for={key}>{size}</label>
+          <div class="batch" id={`${key}-chart`}>
+            <strong>{size} elements</strong>
+            <BarChart {...data} embedded />
+            {widened && <p class="chart-key">The shortest bars are widened to stay visible.</p>}
+          </div>
+        </>
+      ))
+    }
+  </fieldset>
+  <figcaption class="chart-foot">
+    <p>{caption}</p>
+    <a href={`data:text/markdown;charset=utf-8,${encodeURIComponent(markdown)}`} download={`${id}.md`}>
+      All sizes in Markdown
+    </a>
+  </figcaption>
+</figure>
+
+<style>
+  fieldset {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin: 0;
+    border: 0;
+    padding: 0;
+    color: var(--muted);
+    font-size: var(--fs-sm);
+  }
+  span {
+    margin-right: 6px;
+  }
+  label {
+    min-width: 44px;
+    text-align: center;
+    padding: 6px 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.5;
+  }
+  label:hover {
+    color: var(--text);
+    background: var(--surface-hover);
+  }
+  input:checked + label {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  input:focus-visible + label {
+    outline: 2px solid currentColor;
+    outline-offset: 3px;
+  }
+  .batch {
+    flex: 0 0 100%;
+    order: 1;
+    min-width: 0;
+    padding-top: 12px;
+  }
+  a {
+    align-self: flex-start;
+  }
+  @container chart (max-width: 340px) {
+    span {
+      flex-basis: 100%;
+    }
+    label {
+      padding-inline: 8px;
+    }
+  }
+  @media screen {
+    input:not(:checked) + label + .batch,
+    strong {
+      display: none;
+    }
+  }
+  @media print {
+    label,
+    span,
+    a {
+      display: none;
+    }
+    .batch {
+      break-inside: avoid;
+    }
+  }
+</style>

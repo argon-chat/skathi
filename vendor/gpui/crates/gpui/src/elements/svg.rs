@@ -181,6 +181,7 @@ impl Element for Svg {
                                 bounds,
                                 path.clone(),
                                 Some(&**data),
+                                None,
                                 transformation,
                                 animation,
                                 color.opacity(alpha),
@@ -203,6 +204,7 @@ impl Element for Svg {
                             bounds,
                             path.clone(),
                             Some(&bytes),
+                            Some(&crate::Resource::Path(Path::new(path.as_ref()).into())),
                             transformation,
                             animation,
                             color.opacity(alpha),
@@ -214,6 +216,7 @@ impl Element for Svg {
                         .paint_animated_svg(
                             bounds,
                             path.clone(),
+                            None,
                             None,
                             transformation,
                             animation,

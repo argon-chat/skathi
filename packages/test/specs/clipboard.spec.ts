@@ -1,14 +1,15 @@
 import { afterAll, describe, expect as bunExpect, test } from "bun:test";
-import { expect, launch, MACOS } from "../src/index";
+import { expect, launch, type SkApp, MACOS } from "../src/index";
 
-const app = await launch({
-  app: "packages/test/fixtures/clipboard/src/main.ts",
-  window: [420, 200],
-  label: "clipboard",
-});
-afterAll(async () => {
-  await app.close();
-});
+let app: SkApp;
+if (!MACOS) {
+  app = await launch({
+    app: "packages/test/fixtures/clipboard/src/main.ts",
+    window: [420, 200],
+    label: "clipboard",
+  });
+  afterAll(() => app.close());
+}
 
 const T = 30_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

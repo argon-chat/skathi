@@ -343,7 +343,30 @@ pub fn content_key_checked(url: &str) -> Result<String, KeyError> {
         s = &s[..cut];
     }
     let decoded = percent_decode(s).ok_or(KeyError::Invalid)?;
-    let decoded = decoded.replace('\\', "/");
+    normalize_key(&decoded.replace('\\', "/"))
+}
+
+/// Resolves a project SVG's reference against its already decoded bundle key.
+pub fn svg_asset_key(document: &str, href: &str) -> Option<String> {
+    let path = href.split(['?', '#']).next()?;
+    let path = percent_decode(path)?;
+    if path.is_empty()
+        || path.trim() != path
+        || path.starts_with("//")
+        || path.contains(['\\', ':'])
+        || path.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let dir = document.rsplit_once('/').map_or("", |(dir, _)| dir);
+    if path.starts_with('/') {
+        normalize_key(&path).ok()
+    } else {
+        normalize_key(&format!("{dir}/{path}")).ok()
+    }
+}
+
+fn normalize_key(decoded: &str) -> Result<String, KeyError> {
     let mut segs: Vec<&str> = Vec::new();
     for seg in decoded.split('/') {
         match seg {

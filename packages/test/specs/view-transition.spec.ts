@@ -73,8 +73,7 @@ describe("document.startViewTransition", () => {
       expect(await log()).toEqual(["updateCallbackDone", "ready"]);
       // Halfway: the root cross-fades black into white; the card's group is halfway from 200x100
       // at (300, 200) to 100x100 at (40, 40), its old image 2:1, its new one square.
-      await sleep(2700);
-      const at = await shoot();
+      const at = await until(shoot, (s) => near(s(10, 380), [128, 128, 128]));
       expect(near(at(10, 380), [128, 128, 128])).toBe(true);
       expect(near(at(60, 60), [128, 128, 128])).toBe(true);
       expect(near(at(450, 250), [128, 128, 128])).toBe(true);

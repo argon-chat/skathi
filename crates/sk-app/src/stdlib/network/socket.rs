@@ -29,22 +29,46 @@ const KIND_DOUBLE: u32 = 4;
 
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 static NEXT: AtomicU64 = AtomicU64::new(1);
+/// Sockets one isolate may have open, and all isolates together, so the app always keeps 64.
+const PER_ISOLATE: usize = 16;
+const ALL_ISOLATES: usize = LIMIT - 64;
+static ISOLATES_OPEN: AtomicUsize = AtomicUsize::new(0);
 
-struct Place;
+struct Place(Option<std::sync::Arc<crate::permissions::Scope>>);
 
 impl Place {
-    fn take() -> Option<Place> {
-        OPEN.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-            (n < LIMIT).then_some(n + 1)
-        })
-        .ok()
-        .map(|_| Place)
+    fn take(scope: Option<std::sync::Arc<crate::permissions::Scope>>) -> Option<Place> {
+        if let Some(s) = &scope {
+            if !crate::permissions::take_place(
+                &s.sockets,
+                PER_ISOLATE,
+                &ISOLATES_OPEN,
+                ALL_ISOLATES,
+            ) {
+                return None;
+            }
+        }
+        if OPEN
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < LIMIT).then_some(n + 1)
+            })
+            .is_err()
+        {
+            if let Some(s) = &scope {
+                crate::permissions::give_place(&s.sockets, &ISOLATES_OPEN);
+            }
+            return None;
+        }
+        Some(Place(scope))
     }
 }
 
 impl Drop for Place {
     fn drop(&mut self) {
         OPEN.fetch_sub(1, Ordering::AcqRel);
+        if let Some(s) = &self.0 {
+            crate::permissions::give_place(&s.sockets, &ISOLATES_OPEN);
+        }
     }
 }
 
@@ -643,22 +667,39 @@ std_fn!(fn tcp_connect(g, args) {
     let what = "TcpSocket.connect";
     let bag = args.arg(0).0;
     Ok(tasks::promised(g, || {
-        let Options { connect, target, signal } = options_from(g, bag, what)?;
+        let Options { mut connect, target, signal } = options_from(g, bag, what)?;
         if let Some(s) = signal && abort::is_aborted(g, s) {
             return Ok(host::rejected_with(g, get(g, s, "reason")));
         }
         let shown = format!("{}:{}", connect.host, connect.port);
-        let Some(place) = Place::take() else {
-            return Err(Failure::new(
-                "QuotaExceededError",
-                "EMFILE",
-                format!("{what}: {LIMIT} sockets are already open; close the ones you are done with (await using closes one at the end of its block)"),
-            )
-            .into());
+        let scope = crate::permissions::of(tasks::owner(g));
+        let Some(place) = Place::take(scope.clone()) else {
+            let message = match scope {
+                Some(_) => format!("{what}: the isolate already has {PER_ISOLATE} sockets open, or isolates together have the most the host allows them; close the ones you are done with"),
+                None => format!("{what}: {LIMIT} sockets are already open; close the ones you are done with (await using closes one at the end of its block)"),
+            };
+            return Err(Failure::new("QuotaExceededError", "EMFILE", message).into());
         };
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let page = PAGE.with(|p| p.get());
-        let allow = crate::embed::network_allow();
+        let allow = if let Some(scope) = scope {
+            use crate::permissions::Dest;
+            use sk_runtime::redjs::webapi::isolate::network::public_address;
+            let literal = match target.host {
+                sk_net::Host::Ip(ip) => ip,
+                sk_net::Host::Name(_) => IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            };
+            let explicit = scope.permissions.tcp.iter().any(|r| r.explicitly_allows_address(&target, literal));
+            connect.allow_address = match (&target.host, explicit) {
+                (sk_net::Host::Ip(_), true) => None,
+                (sk_net::Host::Name(_), true) => Some(|ip| ip.to_canonical().is_loopback() || public_address(ip)),
+                _ => Some(public_address),
+            };
+            Box::new(move |t: &sk_net::Target| {
+                let dest = match &t.host { sk_net::Host::Ip(ip) => Dest::Ip(*ip), sk_net::Host::Name(n) => Dest::Name(n) };
+                scope.permissions.tcp.iter().any(|r| r.allows(dest, t.port))
+            }) as sk_net::Allow
+        } else { crate::embed::network_allow() };
         let (gu, owner) = (g as usize, tasks::owner(g));
         let ended_shown = shown.clone();
         let ended: sk_net::Ended = Box::new(move |r| {

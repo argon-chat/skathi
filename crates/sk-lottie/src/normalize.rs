@@ -36,6 +36,8 @@ pub fn normalize(root: &mut Value) -> Normalization {
 fn walk(value: &mut Value, stats: &mut Normalization) {
     match value {
         Value::Object(map) => {
+            // ThorVG compares JSON member names as C strings.
+            map.retain(|name, _| !name.contains('\0'));
             fill_terminator_keyframes(map, stats);
             rewrite_solid_layer(map, stats);
             for (_, child) in map.iter_mut() {
@@ -163,6 +165,13 @@ fn parse_hex_color(text: &str) -> Option<[f64; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nul_suffixed_asset_keys_are_removed_before_native_parsing() {
+        let mut document = json!({"assets":[{"p\0ignored":"photo.png", "id":"photo"}]});
+        normalize(&mut document);
+        assert_eq!(document, json!({"assets":[{"id":"photo"}]}));
+    }
 
     #[test]
     fn fills_the_trailing_terminator_keyframe() {

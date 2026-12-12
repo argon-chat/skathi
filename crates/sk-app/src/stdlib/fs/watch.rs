@@ -27,6 +27,8 @@ use super::live;
 use super::ops::{self, Identity};
 use crate::stdlib::support::{self, *};
 
+mod scoped;
+
 const WINDOW: Duration = Duration::from_millis(50);
 /// Watchers open at once; past it `fs.watch` rejects with `EMFILE`.
 pub(crate) const LIMIT: usize = 64;
@@ -36,6 +38,10 @@ const MOST_CHANGES: usize = 4096;
 const MOST_BATCHES: usize = 64;
 
 static OPEN: AtomicUsize = AtomicUsize::new(0);
+/// Watchers one isolate may have open, and all isolates together, so the app always keeps 16.
+const PER_ISOLATE: usize = 8;
+const ALL_ISOLATES: usize = LIMIT - 16;
+static ISOLATES_OPEN: AtomicUsize = AtomicUsize::new(0);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -178,6 +184,9 @@ impl Watch {
         }
         lock(&ROUTES).retain(|w| w.id != self.id);
         OPEN.fetch_sub(1, Ordering::AcqRel);
+        if let Some(scope) = self.grants.as_ref().and_then(|g| g.isolate.as_ref()) {
+            crate::permissions::give_place(&scope.watchers, &ISOLATES_OPEN);
+        }
         true
     }
 
@@ -634,8 +643,14 @@ fn arm_with(
     if !r.exists() {
         return Err(ops::missing(check, Access::Read, given));
     }
-    let m = std::fs::metadata(&r.path).map_err(ops::io_err(check, Access::Read, given))?;
-    let (dir, name) = if m.is_dir() {
+    let scoped = check.grants.isolate.is_some();
+    let directory = if scoped {
+        super::confined::stat(&r.path, true).map(|s| s.kind == ops::Kind::Directory)
+    } else {
+        std::fs::metadata(&r.path).map(|m| m.is_dir())
+    }
+    .map_err(ops::io_err(check, Access::Read, given))?;
+    let (dir, name) = if directory {
         (r.path.clone(), None)
     } else {
         match (r.path.parent(), r.path.file_name()) {
@@ -643,17 +658,44 @@ fn arm_with(
             _ => return Err(ops::missing(check, Access::Read, given)),
         }
     };
-    let identity = match ops::folder_identity(&dir) {
+    let folder_id = if scoped {
+        super::confined::Entry::at(&dir)
+            .and_then(|e| e.dir())
+            .and_then(|f| ops::identity(&f))
+            .map(Some)
+    } else {
+        ops::folder_identity(&dir)
+    };
+    let identity = match folder_id {
         Ok(Some(identity)) => identity,
         Ok(None) => return Err(ops::missing(check, Access::Read, given)),
         Err(e) => return Err(ops::io_err(check, Access::Read, given)(e)),
     };
+    let isolate = grants.as_ref().and_then(|g| g.isolate.clone());
+    if let Some(scope) = &isolate {
+        if !crate::permissions::take_place(
+            &scope.watchers,
+            PER_ISOLATE,
+            &ISOLATES_OPEN,
+            ALL_ISOLATES,
+        ) {
+            return Err(Failure::new(
+                "QuotaExceededError",
+                "EMFILE",
+                format!("{what}: the isolate already has {PER_ISOLATE} watchers open, or isolates together have the most the host allows them; close the ones you are done with"),
+            )
+            .at(given));
+        }
+    }
     if OPEN
         .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
             (n < LIMIT).then_some(n + 1)
         })
         .is_err()
     {
+        if let Some(scope) = &isolate {
+            crate::permissions::give_place(&scope.watchers, &ISOLATES_OPEN);
+        }
         return Err(Failure::new(
             "QuotaExceededError",
             "EMFILE",
@@ -676,6 +718,13 @@ fn arm_with(
         ready: Mutex::new(VecDeque::new()),
         posted: AtomicBool::new(false),
     });
+    if scoped {
+        if let Err(e) = scoped::start(&watch, check) {
+            watch.shut();
+            return Err(e);
+        }
+        return Ok(watch);
+    }
     if let Err(e) = add(&watch) {
         OPEN.fetch_sub(1, Ordering::AcqRel);
         return Err(match e {
@@ -1607,7 +1656,7 @@ std_fn!(fn fs_watch(g, args) {
         let recursive = live::flag(g, bag, "recursive")?;
         let page = PAGE.with(|p| p.get());
         let owner = live::owner(g);
-        Ok(live::run(g, what, None, move |c| arm_with(c, &given, recursive, None, owner).map(|w| Armed(Some(w))), move |g, armed| unsafe {
+        Ok(live::run(g, what, None, move |c| arm_with(c, &given, recursive, c.grants.isolate.as_ref().map(|_| c.grants.clone()), owner).map(|w| Armed(Some(w))), move |g, armed| unsafe {
             let watch = armed.take();
             if PAGE.with(|p| p.get()) != page {
                 watch.close();

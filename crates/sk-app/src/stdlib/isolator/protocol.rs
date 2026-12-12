@@ -447,14 +447,15 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, env: Envelope) {
         let c = Context::from_raw(g);
         let Envelope { frame, charge } = env;
         match frame {
-            Frame::Ready if e.backend.exit().is_none() => binding::ready(g, e),
+            Frame::Ready if e.backend.accepts_inbound() => binding::ready(g, e),
             Frame::Ready => {}
             Frame::Exit(why) => binding::finish(g, e, why, None),
             Frame::Failed(why) => binding::finish(g, e, Exit::Crashed, Some(why)),
             ref frame
-                if e.backend.exit().is_some()
-                    && !(e.app
-                        && matches!(
+                if !e.backend.accepts_inbound()
+                    && (e.backend.revoked()
+                        || !e.app
+                        || !matches!(
                             frame,
                             Frame::Message(_) | Frame::Console(..) | Frame::Uncaught(_)
                         )) => {}
@@ -597,6 +598,9 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, env: Envelope) {
                             ("external", external),
                         ] {
                             define(g, object, k, enc_f64(v as f64), 0);
+                        }
+                        if let Some(bytes) = e.backend.resident() {
+                            define(g, object, "process", enc_f64(bytes as f64), 0);
                         }
                         Ok(object)
                     }

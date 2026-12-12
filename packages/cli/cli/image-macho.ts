@@ -67,7 +67,7 @@ function commands(bytes: Uint8Array): Uint8Array[] {
     if (offset + 8 > end) throw new Error("truncated Mach-O load command");
     const length = header.getUint32(offset + 4, true);
     if (length < 8 || length % 8 || offset + length > end) throw new Error("invalid Mach-O load command size");
-    const command = bytes.slice(offset, offset + length);
+    const command = new Uint8Array(bytes.subarray(offset, offset + length));
     if (view(command).getUint32(0, true) === SEGMENT && length < SEGMENT_SIZE) {
       throw new Error("truncated Mach-O segment command");
     }
@@ -244,7 +244,7 @@ function arm64Unwind(bytes: Uint8Array, code: number, executable: number) {
 }
 
 /** Returns a deterministic dylib. Sign the result after writing it. */
-export function appendMachOImage(template: Uint8Array, image: Uint8Array): Uint8Array {
+export function appendMachOImage(template: Uint8Array, image: Uint8Array, kernels?: Uint8Array): Uint8Array {
   const { code, executable } = layout(image);
   const loadCommands = commands(template);
   const segments = loadCommands.filter((c) => view(c).getUint32(0, true) === SEGMENT);
@@ -277,15 +277,41 @@ export function appendMachOImage(template: Uint8Array, image: Uint8Array): Uint8
   }
   const count = textFields.getUint32(64, true);
   if (text.length !== SEGMENT_SIZE + count * SECTION_SIZE) throw new Error("invalid Mach-O template section table");
+  const kernelSize = kernels?.length ?? 0;
+  if (kernelSize % 4) throw new Error("ARM64 SIMD code must contain whole four-byte instructions");
+  if (kernelSize && (textFields.getUint32(56, true) !== 5 || textFields.getUint32(60, true) !== 5))
+    throw new Error("SIMD kernels require a read-execute Mach-O __TEXT segment");
+  const sections = new Set<string>();
+  let kernelHeader: number | undefined;
   let sectionOffset = textSize;
   for (let i = 0; i < count; i++) {
     const at = SEGMENT_SIZE + i * SECTION_SIZE;
     if (textFields.getUint32(at + 64, true) & 0xff) throw new Error("unsupported Mach-O template section type");
-    if (textFields.getBigUint64(at + 40, true))
-      sectionOffset = Math.min(sectionOffset, textFields.getUint32(at + 48, true));
+    const size = textFields.getBigUint64(at + 40, true);
+    const offset = textFields.getUint32(at + 48, true);
+    if (size) sectionOffset = Math.min(sectionOffset, offset);
+    if (!kernelSize) continue;
+    const name = readName(text, at);
+    if (sections.has(name)) throw new Error(`duplicate Mach-O template section __TEXT,${name}`);
+    sections.add(name);
+    if (
+      readName(text, at + 16) !== "__TEXT" ||
+      textFields.getUint32(at + 60, true) ||
+      (size && textFields.getBigUint64(at + 32, true) !== BigInt(offset)) ||
+      BigInt(offset) + size > BigInt(textSize)
+    )
+      throw new Error("invalid Mach-O template __TEXT section");
+    if (name === "__text") {
+      // Reuse ld's empty slot in place. The anchor symbol indexes the original __const section.
+      if (size) throw new Error("SIMD kernels require an empty Mach-O __TEXT,__text section");
+      kernelHeader = at;
+    } else if (name !== "__const") {
+      throw new Error(`unexpected Mach-O template section __TEXT,${name}`);
+    }
   }
   const unwind = arm64Unwind(image, code, executable);
-  const imageOffset = align(textSize + unwind.length, PAGE);
+  const unwindOffset = textSize + kernelSize;
+  const imageOffset = align(unwindOffset + unwind.length, PAGE);
   const codeOffset = imageOffset + code;
   if (imageOffset + image.length > 0xffffffff)
     throw new Error("the native AOT image exceeds the Mach-O container size");
@@ -294,14 +320,17 @@ export function appendMachOImage(template: Uint8Array, image: Uint8Array): Uint8
   for (const offset of unwind.addresses) {
     unwindFields.setUint32(offset, unwindFields.getUint32(offset, true) + codeOffset, true);
   }
-  const unwindText = new Uint8Array(text.length + SECTION_SIZE);
+  const unwindHeader = text.length + (kernelSize && kernelHeader === undefined ? SECTION_SIZE : 0);
+  const unwindText = new Uint8Array(unwindHeader + SECTION_SIZE);
   unwindText.set(text);
   const unwindTextFields = view(unwindText);
   unwindTextFields.setUint32(4, unwindText.length, true);
   unwindTextFields.setBigUint64(32, BigInt(imageOffset), true);
   unwindTextFields.setBigUint64(48, BigInt(imageOffset), true);
-  unwindTextFields.setUint32(64, count + 1, true);
-  unwindText.set(section("__TEXT", "__unwind_info", textSize, unwind.length, 2), text.length);
+  unwindTextFields.setUint32(64, (unwindText.length - SEGMENT_SIZE) / SECTION_SIZE, true);
+  if (kernelSize)
+    unwindText.set(section("__TEXT", "__text", textSize, kernelSize, 4, 0x80000400), kernelHeader ?? text.length);
+  unwindText.set(section("__TEXT", "__unwind_info", unwindOffset, unwind.length, 2), unwindHeader);
   const dataOffset = code + executable;
   const imageCommands = [
     imageSegment("__SKHDR", imageOffset, code),
@@ -338,8 +367,9 @@ export function appendMachOImage(template: Uint8Array, image: Uint8Array): Uint8
         }
       }
       if (type === UUID) {
-        const hash = new Bun.CryptoHasher("sha256").update(template).update(image).digest();
-        command.set(hash.subarray(0, 16), 8);
+        const hash = new Bun.CryptoHasher("sha256").update(template).update(image);
+        if (kernels?.length) hash.update(kernels);
+        command.set(hash.digest().subarray(0, 16), 8);
         command[14] = (command[14]! & 0x0f) | 0x40;
         command[16] = (command[16]! & 0x3f) | 0x80;
       }
@@ -348,7 +378,7 @@ export function appendMachOImage(template: Uint8Array, image: Uint8Array): Uint8
   }
   linkFields.setBigUint64(48, BigInt(linkEnd - linkOffset), true);
   const commandsLength = rewritten.reduce((size, command) => size + command.length, 0);
-  if (HEADER_SIZE + commandsLength > sectionOffset)
+  if (HEADER_SIZE + commandsLength > Math.min(sectionOffset, PAGE))
     throw new Error("the Mach-O template lacks space for native AOT load commands");
 
   const bytes = new Uint8Array(newLinkOffset + linkEnd - linkOffset);
@@ -362,7 +392,8 @@ export function appendMachOImage(template: Uint8Array, image: Uint8Array): Uint8
     bytes.set(command, offset);
     offset += command.length;
   }
-  bytes.set(unwind.bytes, textSize);
+  if (kernels?.length) bytes.set(kernels, textSize);
+  bytes.set(unwind.bytes, unwindOffset);
   bytes.set(image, imageOffset);
   bytes.set(template.subarray(linkOffset, linkEnd), newLinkOffset);
   return bytes;

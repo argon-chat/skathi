@@ -9,11 +9,11 @@ import { launch, readPng, SCREENSHOTS, type SkApp } from "../src/index";
 const W = 360;
 const T = 30_000;
 const fixture = resolve(import.meta.dir, "../fixtures/effect-textures");
-const compiler = (await resolveCompiler().catch(() => null))?.path ?? null;
+const compiler = SCREENSHOTS && (await resolveCompiler().catch(() => null))?.path;
 
 let app: SkApp | null = null;
-const effectsDir = mkdtempSync(join(tmpdir(), "sk-effect-textures-"));
 if (compiler) {
+  const effectsDir = mkdtempSync(join(tmpdir(), "sk-effect-textures-"));
   writeEffectFiles(effectsDir, (await compileAppEffects(fixture, compiler)).files);
   app = await launch({
     app: "packages/test/fixtures/effect-textures/src/main.ts",
@@ -21,11 +21,11 @@ if (compiler) {
     label: "effect-textures",
     env: { SK_EFFECTS_DIR: effectsDir },
   });
+  afterAll(() => {
+    app?.close();
+    rmSync(effectsDir, { recursive: true, force: true });
+  });
 }
-afterAll(() => {
-  app?.close();
-  rmSync(effectsDir, { recursive: true, force: true });
-});
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 type Rgb = [number, number, number];
@@ -50,7 +50,7 @@ async function settle(selector: string, fx: number, want: Rgb): Promise<Rgb> {
   return got;
 }
 
-test.skipIf(!compiler || !SCREENSHOTS)(
+test.skipIf(!compiler)(
   "a colour image samples premultiplied, an [SkLinear] one as stored, a missing one as its default",
   async () => {
     expect(await settle("#colour", 0.1, [128, 0, 0])).toSatisfy((c) => near(c, [128, 0, 0]));

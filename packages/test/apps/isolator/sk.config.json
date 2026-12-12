@@ -1,4 +1,5 @@
 {
   "name": "sk-test-isolator",
+  "permissions": { "network": { "tcp": ["127.0.0.1:*"] } },
   "window": { "title": "Skathi isolates", "width": 360, "height": 200 }
 }

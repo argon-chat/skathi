@@ -1,13 +1,13 @@
 // `--features prod` — self-contained, no dist/, the thing you would actually ship — answers on the
 // devtools port and opens its inspector on F12.
 
-import { afterAll, describe, expect as bunExpect, test } from "bun:test";
-import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { describe, expect as bunExpect, test } from "bun:test";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { allocateSlot, ensureBuild, resolveEntry, stagedExe } from "../src/dist";
-import { EDITION, featureExe, fileContains, killTree, launch, packagedExe, REPO, WORK_DIR } from "../src/index";
+import { EDITION, featureExe, fileContains, launch, packagedExe, REPO, WORK_DIR } from "../src/index";
+import { withFirstFrame } from "./_first-frame";
 
 const T = 60_000;
 const BUILD_T = 15 * 60_000;
@@ -20,12 +20,6 @@ const OFF = "packages/test/fixtures/devtools-off/src/main.ts";
  * cannot be there by accident, because nothing else in the process spells it.
  */
 const MARKER = "Skathi devtools";
-
-const strays: ChildProcess[] = [];
-
-afterAll(() => {
-  for (const child of strays) killTree(child);
-});
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -98,25 +92,22 @@ function command(port: number, token: string, cmd: string, args: Record<string, 
   });
 }
 
-/**
- * A host started BY HAND on its own slot, for the two cases `launch()` cannot reach: it waits for
- * a handshake, and the whole point of these hosts is that they never write one.
- */
-async function spawnHost(
+async function expectNoHandshake(
   app: string,
   label: string,
   env: Record<string, string> = {},
   exe: string = stagedExe(),
-): Promise<{ slot: string; child: ChildProcess }> {
+) {
   const cache = await ensureBuild(resolveEntry(app));
   const slot = allocateSlot(cache, label);
-  const child = spawn(exe, [], {
-    env: { ...process.env, SK_DIST: slot, SK_WINDOW: "420x220", SK_DEVTOOLS_RAISE: "off", ...env },
-    stdio: "ignore",
-    detached: false,
-  });
-  strays.push(child);
-  return { slot, child };
+  const options = { ...process.env, SK_DIST: slot, SK_WINDOW: "420x220", SK_DEVTOOLS_RAISE: "off", ...env };
+  try {
+    await withFirstFrame(exe, options, () => {
+      bunExpect(existsSync(join(slot, "devtools.json"))).toBe(false);
+    });
+  } finally {
+    rmSync(slot, { recursive: true, force: true });
+  }
 }
 
 describe.skipIf(EDITION !== "desktop")("a shipped build carries its own devtools", () => {
@@ -171,10 +162,7 @@ describe.skipIf(EDITION !== "desktop")("a shipped build carries its own devtools
       // A bare host exits at once ("no app inside"), so the claim is made on a packaged one — the
       // thing that would actually ship.
       const packed = await packagedExe({ app: "hello", host: without, variant: "no-devtools", label: "dt-nodev" });
-      const { slot, child } = await spawnHost("hello", "dt-nodev", {}, packed.exe);
-      await sleep(8000);
-      bunExpect(child.exitCode).toBeNull();
-      bunExpect(existsSync(join(slot, "devtools.json"))).toBe(false);
+      await expectNoHandshake("hello", "dt-nodev", {}, packed.exe);
     },
     BUILD_T,
   );
@@ -190,10 +178,7 @@ describe.skipIf(EDITION !== "desktop")("a shipped build carries its own devtools
         variant: "no-devtools",
         payloadOnly: true,
       });
-      const { slot, child } = await spawnHost("hello", "dt-published-off", { SK_PAYLOAD: skpk }, host);
-      await sleep(8000);
-      bunExpect(child.exitCode).toBeNull();
-      bunExpect(existsSync(join(slot, "devtools.json"))).toBe(false);
+      await expectNoHandshake("hello", "dt-published-off", { SK_PAYLOAD: skpk }, host);
     },
     BUILD_T,
   );
@@ -262,10 +247,7 @@ describe("the app owns the switch", () => {
     '`"devtools": false` in sk.config.json means no port at all',
     async () => {
       // `launch()` cannot be used: it waits for a handshake this host is never going to write.
-      const { slot, child } = await spawnHost(OFF, "dt-cfgoff");
-      await sleep(8000);
-      bunExpect(child.exitCode).toBeNull();
-      bunExpect(existsSync(join(slot, "devtools.json"))).toBe(false);
+      await expectNoHandshake(OFF, "dt-cfgoff");
     },
     T,
   );

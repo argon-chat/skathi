@@ -19,6 +19,7 @@ mod fs;
 mod gpu;
 mod hid;
 mod image;
+mod intrinsics;
 pub(crate) mod isolator;
 pub(crate) mod memory;
 mod network;
@@ -27,6 +28,7 @@ mod process;
 mod runtime;
 mod serial;
 mod support;
+pub(crate) mod svg_image;
 mod text;
 mod time;
 mod toml;
@@ -35,6 +37,7 @@ mod usb;
 
 #[cfg(all(feature = "webgpu", feature = "storages"))]
 pub(crate) use gpu::apply_pipeline_cache;
+pub(crate) use os::ARCH;
 #[cfg(feature = "native-aot")]
 pub(crate) use runtime::set_app_native;
 
@@ -57,6 +60,7 @@ pub(crate) const MODULES: &[&str] = &[
     "gpu",
     "hid",
     "image",
+    "intrinsics",
     "isolator",
     "memory",
     "network",
@@ -97,6 +101,7 @@ pub(crate) const WORKER_MODULES: &[&str] = &[
     "fs",
     "gpu",
     "image",
+    "intrinsics",
     "memory",
     "network",
     "numeric",
@@ -190,6 +195,12 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile, grants: &
                     .iter()
                     .any(|grant| grant.strip_prefix("skathi:") == Some(name))
             };
+            if granted("fs") {
+                fs::install(g, std, profile);
+            }
+            if granted("network") {
+                network::install(g, std, profile);
+            }
             if granted("time") || granted("units") {
                 time::install(g, std);
             }
@@ -207,6 +218,11 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile, grants: &
             return std;
         }
         let std = host::install_object(g, "__sk_std", UNDEF);
+        sk_runtime::redjs::webapi::image::set_svg_image_resolver(
+            g,
+            svg_image::web_key,
+            |_, _, key| svg_image::read(key),
+        );
         if main {
             app::install(g, std);
             isolator::install(g, std);
@@ -226,6 +242,7 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile, grants: &
             hid::install(g, std);
         }
         image::install(g, std);
+        intrinsics::install(g, std);
         memory::install(g, std);
         network::install(g, std, profile);
         process::install(g, std);

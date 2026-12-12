@@ -698,6 +698,8 @@ export function cli(run: Run): Command {
     .helpOption(false)
     .allowUnknownOption();
 
+  program.command("isolates").summary("List the running app’s plugin isolates and their grants");
+
   program.command("version", { hidden: true }).action(() => console.log(CLI_VERSION));
 
   return program;
@@ -713,9 +715,10 @@ function usageError(e: CommanderError, at: string, color: boolean): void {
 }
 
 export async function main(argv: string[]): Promise<number> {
-  if (argv[0] === "ctl") {
+  if (argv[0] === "ctl" || argv[0] === "isolates") {
     const client = Bun.fileURLToPath(new URL("../devtools/ctl.ts", import.meta.url));
-    const done = Bun.spawnSync([process.execPath, client, ...argv.slice(1)], {
+    const args = argv[0] === "ctl" ? argv.slice(1) : argv;
+    const done = Bun.spawnSync([process.execPath, client, ...args], {
       stdio: ["inherit", "inherit", "inherit"],
     });
     return done.exitCode;

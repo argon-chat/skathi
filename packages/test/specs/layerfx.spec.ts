@@ -2,26 +2,29 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Bounds, launch, readPng, SCREENSHOTS } from "../src/index";
+import { type Bounds, launch, type SkApp, readPng, SCREENSHOTS } from "../src/index";
 
 const REPO = join(import.meta.dir, "../../..");
-const effectsDir = mkdtempSync(join(tmpdir(), "sk-layerfx-"));
-const built = Bun.spawnSync(
-  ["bun", "scripts/shaders.ts", "--app", "packages/test/fixtures/layerfx", "--out", effectsDir],
-  { cwd: REPO, stdout: "pipe", stderr: "pipe" },
-);
-if (built.exitCode !== 0) throw new Error(`compiling the fixture's effects failed:\n${built.stderr.toString()}`);
+let app: SkApp;
+if (SCREENSHOTS) {
+  const effectsDir = mkdtempSync(join(tmpdir(), "sk-layerfx-"));
+  const built = Bun.spawnSync(
+    ["bun", "scripts/shaders.ts", "--app", "packages/test/fixtures/layerfx", "--out", effectsDir],
+    { cwd: REPO, stdout: "pipe", stderr: "pipe" },
+  );
+  if (built.exitCode !== 0) throw new Error(`compiling the fixture's effects failed:\n${built.stderr.toString()}`);
 
-const app = await launch({
-  app: "packages/test/fixtures/layerfx/src/main.ts",
-  window: [360, 200],
-  label: "layerfx",
-  env: { SK_EFFECTS_DIR: effectsDir },
-});
-afterAll(async () => {
-  await app.close();
-  rmSync(effectsDir, { recursive: true, force: true });
-});
+  app = await launch({
+    app: "packages/test/fixtures/layerfx/src/main.ts",
+    window: [360, 200],
+    label: "layerfx",
+    env: { SK_EFFECTS_DIR: effectsDir },
+  });
+  afterAll(async () => {
+    await app.close();
+    rmSync(effectsDir, { recursive: true, force: true });
+  });
+}
 
 const T = 30_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

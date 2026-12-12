@@ -18,6 +18,7 @@ thorvg = ["dep:sk-thorvg-sys"]
 thorvg-default = ["thorvg"]
 
 [dependencies]
+base64 = "0.22.1"
 # Pure-Rust Lottie parser + rasteriser (tiny-skia). Always compiled in: the fallback with no C++,
 # and the only engine that gets `bell.json`'s Fill effect right.
 #

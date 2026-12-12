@@ -72,7 +72,12 @@ export async function flood(size: number): Promise<number> {
   return length;
 }
 
+// Held so that only the app's quit can end the child: a collected Process kills it.
+const held: Process[] = [];
+
 /** A child that would outlive the app if nothing ended it. */
 export function lingering(): number {
-  return Process.spawn("bun", ["-e", "setTimeout(() => {}, 120000)"], { stdout: "ignore", stderr: "ignore" }).pid;
+  const child = Process.spawn("bun", ["-e", "setTimeout(() => {}, 120000)"], { stdout: "ignore", stderr: "ignore" });
+  held.push(child);
+  return child.pid;
 }

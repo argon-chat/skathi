@@ -1348,6 +1348,7 @@ fn run(req: &Json, reply: &Sender<String>) -> Outcome {
             req.get("paths"),
             arg("button").or_else(|| num("button").map(|n| (n as i64).to_string())),
         ),
+        "isolates" => ok(crate::stdlib::isolator::describe()),
         "permissions" => cmd_permissions(arg("op").as_deref(), arg("name").as_deref()),
         "effects" => effects::command(arg("op").as_deref(), num("node"), arg("value").as_deref())
             .map_or_else(err, ok),
@@ -3288,7 +3289,13 @@ fn cmd_dialog(
 /// the answer for `name`, or all, so the next request asks again. Works on any host, unlike `dialog`.
 fn cmd_permissions(op: Option<&str>, name: Option<&str>) -> String {
     match op.unwrap_or("list") {
-        "list" => ok(Json::from(Raw(sk_permissions::describe_json()))),
+        "list" => {
+            let mut description = Json::from(Raw(sk_permissions::describe_json()));
+            if let Json::Obj(fields) = &mut description {
+                fields.push(("isolates".into(), crate::stdlib::isolator::describe()));
+            }
+            ok(description)
+        }
         "reset" => match sk_permissions::reset(name) {
             Ok(names) => ok(Json::obj(vec![
                 ("reset", Json::arr(names.into_iter().map(Json::s).collect())),

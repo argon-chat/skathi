@@ -92,8 +92,8 @@ mod pinch;
 
 pub use containers::settle_frame as settle_container_queries;
 pub use img::{
-    asset_base, asset_store, content_key, dev_asset_file, read_app_asset, set_asset_base,
-    set_asset_store, set_dev_asset_files, AssetLookup,
+    asset_base, asset_store, content_key, dev_asset_by_key, dev_asset_file, read_app_asset,
+    set_asset_base, set_asset_store, set_dev_asset_files, AssetLookup,
 };
 pub use inherit::dynamic_range_limit;
 pub use observe::update_layout_observers;

@@ -8,14 +8,16 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  readSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
 import { arch, homedir, hostname, platform, tmpdir } from "node:os";
 import { join } from "node:path";
-import { killTree, launch, needs, WINDOWS, type SkApp } from "../src/index";
+import { killTree, launch, needs, readPng, SCREENSHOTS, WINDOWS, type SkApp } from "../src/index";
 
 const T = 60_000;
 const [WEBGPU, NOTIFICATIONS, NETWORK] = await Promise.all([needs("webgpu"), needs("notifications"), needs("network")]);
@@ -641,6 +643,95 @@ describe.concurrent("skathi:* modules", () => {
   );
 
   test(
+    "skathi:intrinsics checks ranges before writing and runs native kernels in place",
+    async () => {
+      const app = await start();
+      const result = JSON.parse(String(await app.eval("__SK_TEST_STD__.intrinsics()")));
+      expect(result.cpu).toEqual({
+        supported: true,
+        snapshot: true,
+        isolated: true,
+        arch: true,
+        widths: [16, 4, 4, 8, 32],
+        unsupported: "NotSupportedError",
+        unchanged: 7,
+      });
+      expect(result.compute).toEqual({
+        separate: true,
+        fused: true,
+        sum: 17,
+        dot: 17,
+        mask: -1,
+        edges: [-1, -1],
+        shifted: [-1, 1, -1],
+        shuffled: [0, 1, 17, 33],
+        saturated: [250, 251, 255],
+        limits: [true, true, true, true, true],
+      });
+      expect(result.validation).toEqual({
+        shared: true,
+        results: [
+          "ok",
+          ...Array(3).fill("InvalidStateError"),
+          ...Array(4).fill("TypeError"),
+          ...Array(6).fill("RangeError"),
+        ],
+        dst: [1, 2, 3, 4],
+      });
+      expect(result.kernels).toEqual({
+        built: 1,
+        first: true,
+        second: true,
+        identity: true,
+        magnitude: true,
+        errors: ["TypeError", "TypeError", "TypeError", "SyntaxError", "RangeError"],
+      });
+      expect(result.predicates).toEqual({
+        equal: [0, -1, -1, 0, -1],
+        greater: [0, 0, 0, 0, -1],
+        less: [-1, 0, -1, 0, 0],
+        select: [-2147483648, 0x123400ff, 0, 0, 0],
+        integers: [2147483647, -1, 3, 1, 0],
+        floats: [3, true, true, true, 2],
+        errors: Array(7).fill("TypeError"),
+        untouched: [-2147483648, -1, 0, 1, 2147483647],
+      });
+      expect(result.reductions).toEqual({
+        results: [29, 29, 0],
+        untouched: [1, 3, 6, 10],
+        limits: Array(6).fill(true),
+        integers: [-2147483648, 2, 2147483647, -2147483648],
+        errors: [...Array(8).fill("TypeError"), "RangeError", "InvalidStateError"],
+      });
+      expect(result.doubles).toEqual({
+        fused: true,
+        precise: true,
+        selected: true,
+        cost: 19,
+        limits: Array(5).fill(true),
+        errors: ["TypeError", "RangeError", "RangeError", "RangeError", "RangeError", "TypeError", "RangeError"],
+        unchanged: true,
+        stale: "InvalidStateError",
+      });
+      expect(result.scalars).toEqual({
+        first: [2.5, -5.5, 10.5],
+        second: [0, 8, 24],
+        third: [0.5, -1.5, 2.5],
+        fourth: [2, 6, 30],
+        extra: [1, -3, 5],
+        literals: [2.5, true, 10.5],
+        total: -26,
+        unchanged: true,
+        errors: [...Array(4).fill("TypeError"), ...Array(10).fill("RangeError")],
+        empty: 0,
+        wrapped: -3,
+        stale: "InvalidStateError",
+      });
+    },
+    T,
+  );
+
+  test(
     "skathi:memory frees on demand, and nothing reads memory a freed buffer gave back",
     async () => {
       const app = await start();
@@ -693,6 +784,7 @@ describe.concurrent("skathi:* modules", () => {
       expect(w.failed).toBeUndefined();
       expect(w.result).toEqual({
         during: [0, false, 0],
+        simdDuring: "InvalidStateError",
         twice: "InvalidStateError",
         readDuring: "InvalidStateError",
         after: [4, 3, 2, 1],
@@ -708,36 +800,67 @@ describe.concurrent("skathi:* modules", () => {
     "skathi:image decodes, resizes and encodes on workers, from bytes, a NativeBuffer or a stream",
     async () => {
       const app = await start();
-      await app.eval("__SK_TEST_STD__.startImage(); 1");
-      let raw = "null";
-      for (const end = Date.now() + 20_000; raw === "null" && Date.now() < end; await Bun.sleep(50)) {
-        raw = String(await app.eval("String(__SK_TEST_STD__.imageResult)"));
+      try {
+        await app.eval("__SK_TEST_STD__.startImage(); 1");
+        let raw = "null";
+        for (const end = Date.now() + 20_000; raw === "null" && Date.now() < end; await Bun.sleep(50)) {
+          raw = String(await app.eval("String(__SK_TEST_STD__.imageResult)"));
+        }
+        const i = JSON.parse(raw);
+        expect(i.failed).toBeUndefined();
+        const closed = [255, 0, 0, 255, 0, 0, 0, 0];
+        expect(i.result).toEqual({
+          info: { width: 4, height: 2, orientation: 1 },
+          externalReads: {
+            decoder: closed,
+            image: closed,
+            bitmap: closed,
+            dom: closed,
+            diskImage: closed,
+            cachedFile: closed,
+            project: [0, 255, 0, 255, 0, 255, 0, 255],
+            projectImage: [0, 255, 0, 255, 0, 255, 0, 255],
+            readable: true,
+          },
+          streamed: [false, true, "image/png", 1, false],
+          decoded: [true, true, 32, true],
+          thumb: [2, 1, "image/png"],
+          small: [2, 1, 8],
+          jpeg: [0xff, 0xd8, 2, 1],
+          bitmap: [4, 2, "255,0,0,255"],
+          more: [true, true, "255,0,0,255,0,0,255,255"],
+          supported: [true, false, true, true],
+          errors: {
+            truncated: "EncodingError",
+            wrongType: "EncodingError",
+            noFrame: "RangeError",
+            enlarge: "RangeError",
+            unwritable: "NotSupportedError",
+            closed: "InvalidStateError",
+            aborted: "AbortError",
+            abortedInfo: "AbortError",
+            closedInfo: "InvalidStateError",
+            freed: "InvalidStateError",
+          },
+        });
+        if (SCREENSHOTS) {
+          const bounds = (await app.query("#svg-mask")).nodes[0]?.bounds;
+          if (!bounds) throw new Error("Missing SVG mask bounds");
+          const shot = readPng(await app.screenshot());
+          const scale = shot.width / 420;
+          const pixel = (offset: number) =>
+            shot.at(Math.floor((bounds.x + offset) * scale), Math.floor((bounds.y + 16) * scale));
+          expect(pixel(12)).toEqual([0, 0, 255]);
+          expect(pixel(52)).toEqual([255, 255, 255]);
+          const template = (await app.query("#template-svg")).nodes[0]?.bounds;
+          if (!template) throw new Error("Missing inline SVG bounds");
+          expect(shot.at(Math.floor((template.x + 8) * scale), Math.floor((template.y + 4) * scale))).toEqual([
+            0, 255, 0,
+          ]);
+        }
+      } finally {
+        await app.eval("__SK_TEST_STD__.finishImage()");
       }
-      const i = JSON.parse(raw);
-      expect(i.failed).toBeUndefined();
-      expect(i.result).toEqual({
-        info: { width: 4, height: 2, orientation: 1 },
-        streamed: [false, true, "image/png", 1, false],
-        decoded: [true, true, 32, true],
-        thumb: [2, 1, "image/png"],
-        small: [2, 1, 8],
-        jpeg: [0xff, 0xd8, 2, 1],
-        bitmap: [4, 2, "255,0,0,255"],
-        more: [true, true, "255,0,0,255,0,0,255,255"],
-        supported: [true, false, true, true],
-        errors: {
-          truncated: "EncodingError",
-          wrongType: "EncodingError",
-          noFrame: "RangeError",
-          enlarge: "RangeError",
-          unwritable: "NotSupportedError",
-          closed: "InvalidStateError",
-          aborted: "AbortError",
-          abortedInfo: "AbortError",
-          closedInfo: "InvalidStateError",
-          freed: "InvalidStateError",
-        },
-      });
       expect(app.child.exitCode).toBeNull();
     },
     T,
@@ -868,10 +991,24 @@ describe.concurrent("skathi:* modules", () => {
         const f = JSON.parse(raw);
         expect(f.failed).toBeUndefined();
         const r = f.result;
-        const copied = readFileSync(join(data, "streams", "copy.bin"));
-        const source = readFileSync(big).subarray(1000, size - 1000);
-        expect(copied.length).toBe(source.length);
-        expect(copied.equals(source)).toBe(true);
+        const copy = join(data, "streams", "copy.bin");
+        expect(statSync(copy).size).toBe(size - 2000);
+        const copied = openSync(copy, "r");
+        try {
+          // Compare against the repeated input pattern without loading two 384 MiB files into Bun.
+          const buffer = Buffer.allocUnsafe(piece.length);
+          for (let at = 1000; at < size - 1000;) {
+            const offset = at % piece.length;
+            const length = Math.min(piece.length - offset, size - 1000 - at);
+            const read = readSync(copied, buffer, 0, length, null);
+            if (!read || !buffer.subarray(0, read).equals(piece.subarray(offset, offset + read))) {
+              throw new Error(`The streamed copy differs at source offset ${at}`);
+            }
+            at += read;
+          }
+        } finally {
+          closeSync(copied);
+        }
         expect(peak - initial).toBeLessThan(size / 2);
         expect(existsSync(outside)).toBe(false);
         expect(r.refused).toEqual(["EFORBIDDEN", "EFORBIDDEN", "TypeError"]);

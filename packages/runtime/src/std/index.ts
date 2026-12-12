@@ -11,6 +11,7 @@ import * as gamepad from "./gamepad";
 import * as gpu from "./gpu";
 import * as hid from "./hid";
 import * as image from "./image";
+import * as intrinsics from "./intrinsics";
 import * as isolator from "./isolator";
 import * as memory from "./memory";
 import * as network from "./network";
@@ -48,6 +49,8 @@ export const stdModules: Readonly<Record<string, Record<string, unknown>>> = {
   hid,
   /** `ImageDecoder`, `ImageEncoder`, `Image` for metadata, frame decoding and encoding off-thread */
   image,
+  /** CPU features and SIMD operations on typed arrays and native buffers */
+  intrinsics,
   /** Runs plugin modules in a separate VM with explicit module and host-function grants. */
   isolator,
   /** `NativeBuffer`, `Arena`, `MemoryView` for native memory without a copy, freed on demand */

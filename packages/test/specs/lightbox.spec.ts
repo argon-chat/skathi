@@ -11,6 +11,7 @@ import {
   clipboardSnapshot,
   dibHeader,
   launch,
+  type SkApp,
   WINDOWS,
 } from "../src/index";
 import { png } from "../fixtures/http-images/server";
@@ -24,39 +25,43 @@ const body = (key: string, seed: number, size: number) => {
   if (!b) bodies.set(key, (b = png(seed, size)));
   return b;
 };
-const server = Bun.serve({
-  port: 0,
-  hostname: "127.0.0.1",
-  fetch(req) {
-    const m = /^\/(thumb|full|big)\/(\d+)\.png$/.exec(new URL(req.url).pathname);
-    if (!m) return new Response("not found", { status: 404 });
-    const seed = Number(m[2]);
-    const size = m[1] === "thumb" ? 160 : m[1] === "full" ? 1600 : 2400;
-    return new Response(body(`${m[1]}-${seed}`, seed, size), {
-      headers: { "content-type": "image/png", "cache-control": "max-age=3600" },
-    });
-  },
-});
-const base = `http://127.0.0.1:${server.port}`;
-for (let i = 0; i < 24; i++) body(`full-${i}`, i, 1600);
-for (const i of [1, 2]) body(`big-${i}`, i, 2400);
+let app: SkApp;
+let base: string;
+if (WINDOWS) {
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(req) {
+      const m = /^\/(thumb|full|big)\/(\d+)\.png$/.exec(new URL(req.url).pathname);
+      if (!m) return new Response("not found", { status: 404 });
+      const seed = Number(m[2]);
+      const size = m[1] === "thumb" ? 160 : m[1] === "full" ? 1600 : 2400;
+      return new Response(body(`${m[1]}-${seed}`, seed, size), {
+        headers: { "content-type": "image/png", "cache-control": "max-age=3600" },
+      });
+    },
+  });
+  base = `http://127.0.0.1:${server.port}`;
+  for (let i = 0; i < 24; i++) body(`full-${i}`, i, 1600);
+  for (const i of [1, 2]) body(`big-${i}`, i, 2400);
+
+  const exe = process.env.SK_LIGHTBOX_EXE;
+  app = await launch({
+    app: "packages/test/fixtures/lightbox/src/main.ts",
+    window: [480, 320],
+    label: "lightbox",
+    ...(exe ? { exe } : {}),
+  });
+  afterAll(() => {
+    app.close();
+    server.stop(true);
+  });
+}
 const RUN = process.pid;
 const item = (i: number) => ({
   thumb: `${base}/thumb/${i}.png?r=${RUN}`,
   full: `${base}/full/${i}.png?r=${RUN}`,
   messageId: `m-${i}`,
-});
-
-const exe = process.env.SK_LIGHTBOX_EXE;
-const app = await launch({
-  app: "packages/test/fixtures/lightbox/src/main.ts",
-  window: [480, 320],
-  label: "lightbox",
-  ...(exe ? { exe } : {}),
-});
-afterAll(() => {
-  app.close();
-  server.stop(true);
 });
 
 // reading the windows back
@@ -84,7 +89,7 @@ const popouts = (): Promise<Popout[]> => app.eval("JSON.parse(__sk_window_popout
 const viewer = async () => (await popouts()).find((p) => p.title === "Lightbox")!;
 const lb = <T>(expr: string): Promise<T> => app.eval(`JSON.parse(JSON.stringify(__SK_TEST_LB__.${expr}))`);
 
-async function until<V>(what: string, probe: () => Promise<V>, ms = 8000): Promise<NonNullable<V>> {
+async function until<V>(what: string, probe: () => Promise<V>, ms = 8000, interval = 20): Promise<NonNullable<V>> {
   const deadline = Date.now() + ms;
   let last: unknown;
   for (;;) {
@@ -92,7 +97,7 @@ async function until<V>(what: string, probe: () => Promise<V>, ms = 8000): Promi
     if (v) return v;
     last = v;
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what} (last: ${JSON.stringify(last)})`);
-    await sleep(20);
+    await sleep(interval);
   }
 }
 
@@ -188,7 +193,6 @@ describe.skipIf(!WINDOWS)("lightbox", () => {
       expect(r - l).toBe(64);
       expect(b - t).toBe(64);
       await until("the thumbnails to load", async () => (await app.query(".thumb")).count === 24);
-      await sleep(1500);
       report.warmHidden = await mem();
     },
     T,
@@ -289,7 +293,15 @@ describe.skipIf(!WINDOWS)("lightbox", () => {
     async () => {
       report.hiddenNow = await mem();
       const since = (await app.logs(0)).next;
-      await sleep(32_000);
+      await until(
+        "the hidden viewer to return to its warm size",
+        async () => {
+          const rect = (await viewer()).rect;
+          return rect && rect[2] - rect[0] === 64 && rect[3] - rect[1] === 64;
+        },
+        35_000,
+        250,
+      );
       const { entries } = await app.logs(since);
       report.shrinkLog = entries.filter((e) => /warm size/.test(e.text)).map((e) => e.text);
       const v = await viewer();
@@ -675,8 +687,8 @@ describe.skipIf(!WINDOWS)("lightbox", () => {
     T,
   );
 
-  test("report", () => {
-    console.log(JSON.stringify(report, null, 2));
+  afterAll(() => {
+    if (process.env.SK_LIGHTBOX_REPORT === "1") console.log(JSON.stringify(report, null, 2));
   });
 });
 

@@ -7,6 +7,7 @@
 //
 // The host checks the manifest against itself before it loads the image (crates/sk-app/src/native_aot.rs).
 
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -27,6 +28,7 @@ import type { CompilerInfo } from "../aot/pin";
 import { CLOSED_PRELUDES_TRANSFORM, TRANSFORM } from "../aot/transform";
 import { diagnosticLine } from "../check/finding";
 import { exitCode, formatPretty, runCheck, type CheckReport } from "../check/index";
+import type { KernelFormat } from "../intrinsics";
 import { ConfigError } from "./config";
 import { CLI_VERSION, HostError, REPO_ROOT, type HostAot, type ResolvedHost } from "./host";
 import { cachedAotCompiler, fetchAotCompiler, type OnBytes } from "./host-fetch";
@@ -154,7 +156,9 @@ export async function aotCheck(
   if (code !== 0) {
     throw new ConfigError(
       `sk check found what a native image cannot run, so the AOT build stops here:\n\n${formatPretty(report, { color })}\n\n` +
-        "Fix the errors (sk explain <CODE> says how), or build with --no-aot.",
+        (report.diagnostics.some((d) => d.code === "SK7002" || d.code === "SK7003")
+          ? "Fix the kernel errors before building. Run sk explain <CODE> for details."
+          : "Fix the errors (sk explain <CODE> says how), or build with --no-aot."),
     );
   }
   for (const d of report.diagnostics) progress.warn(diagnosticLine(d));
@@ -174,9 +178,57 @@ export interface NativeBuild {
   compiler: CompilerChoice;
 }
 
+export function kernelFormat(info: ResolvedHost["info"] | undefined): KernelFormat | undefined {
+  const version = info?.kernel32Format;
+  if (version === 2 || version === 3 || version === 4 || version === 5) return version;
+  return info?.kernelF32Format === 1 ? 1 : undefined;
+}
+
+export function kernel32Target(
+  platform: Platform,
+  info: ResolvedHost["info"],
+  arch: "arm64" | "x64" | undefined,
+): "AVX2" | "NEON" | undefined {
+  if (!kernelFormat(info)) return;
+  if (platform === "windows" && arch === "x64" && info.kernelF32Avx2 === 1) return "AVX2";
+  if (platform === "macos" && arch === "arm64" && info.kernelF32Neon === 1) return "NEON";
+  return undefined;
+}
+
+/** A bare workload compiles all plans together. An empty reply means its built-in loops cover them all. */
+export function compileKernels(exe: string, plans: Uint8Array): Uint8Array | undefined {
+  if (!plans.length) return;
+  if (plans.length > 4 << 20) throw new AotError("The SIMD kernel plans exceed 4 MiB. Reduce the number of kernels.");
+  const maxBuffer = 32 << 20;
+  const timeout = 30_000;
+  const result = spawnSync(exe, ["--sk-compile-kernels"], {
+    input: plans,
+    maxBuffer,
+    timeout,
+    windowsHide: true,
+  });
+  const command = `${exe} --sk-compile-kernels`;
+  const code = result.error && "code" in result.error ? result.error.code : undefined;
+  if (code === "ENOBUFS" || result.stdout?.length > maxBuffer || result.stderr?.length > maxBuffer)
+    throw new AotError(
+      `${command} exceeded the ${maxBuffer >> 20} MiB output limit. Reduce the number of kernels or check for excessive workload diagnostics.`,
+    );
+  if (code === "ETIMEDOUT")
+    throw new AotError(
+      `${command} timed out after ${timeout / 1000} seconds. Reduce the number of kernels or check the workload if the timeout persists.`,
+    );
+  if (result.error || result.status !== 0) {
+    const why = result.error?.message ?? result.signal ?? `exit ${result.status}`;
+    const help = result.pid ? "" : " Check the workload path or reinstall the workload.";
+    throw new AotError(`${command} failed (${why}).${help}\n${result.stderr?.toString().trim() ?? ""}`.trimEnd());
+  }
+  return result.stdout.length ? result.stdout : undefined;
+}
+
 /** The app's image and its manifest, written also to `work` for inspection. */
 export async function buildNative(options: {
   source: Uint8Array;
+  kernels?: Uint8Array | undefined;
   aot: HostAot;
   compilerPath: string | undefined;
   work: string;
@@ -210,6 +262,7 @@ export async function buildNative(options: {
       includesPreludes: !!preludes,
     }),
     place: options.place.place,
+    ...(options.kernels?.length ? { kernelF32Sha256: sha256(options.kernels) } : {}),
   };
   const text = JSON.stringify(manifest, null, 2);
   const manifestPath = join(work, "app.native.json");

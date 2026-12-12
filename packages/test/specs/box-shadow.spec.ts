@@ -2,14 +2,17 @@
 // shadow in its corners outside the radius; an inset one is clipped to that rounded box.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { type Bounds, launch, readPng, SCREENSHOTS } from "../src/index";
+import { type Bounds, launch, type SkApp, readPng, SCREENSHOTS } from "../src/index";
 
-const app = await launch({
-  app: "packages/test/fixtures/box-shadow/src/main.ts",
-  window: [640, 520],
-  label: "box-shadow",
-});
-afterAll(() => app.close());
+let app: SkApp;
+if (SCREENSHOTS) {
+  app = await launch({
+    app: "packages/test/fixtures/box-shadow/src/main.ts",
+    window: [640, 520],
+    label: "box-shadow",
+  });
+  afterAll(() => app.close());
+}
 
 const T = 30_000;
 type Rgb = [number, number, number];

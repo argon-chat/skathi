@@ -35,7 +35,8 @@ function prepare() {
   );
 }
 
-prepare();
+// ci.ts prepares the directory once so a later worker cannot clear an earlier failure.
+if (process.env.SK_TEST_ARTIFACTS_READY !== "1") prepare();
 
 /** A fresh, collision-free path inside the artifacts directory. */
 export function artifactPath(label: string, ext: string): string {

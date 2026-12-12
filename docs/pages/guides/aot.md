@@ -216,7 +216,7 @@ The start times stay within the spread of the runs, whose middle half spans abou
 
 ## Before the first AOT build: sk check
 
-Run `sk check` on the app before you turn AOT on. An AOT build runs the same check and stops on its errors. Its codes come in six ranges:
+Run `sk check` on the app before you turn AOT on. An AOT build runs the same check and stops on its errors. The code ranges below cover common diagnostics.
 
 | Codes    | Severity                   | Meaning                                                                                                                                                                     |
 | -------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -226,6 +226,7 @@ Run `sk check` on the app before you turn AOT on. An AOT build runs the same che
 | `SK4xxx` | Warning                    | CSS the renderer does not apply, in the app's stylesheets, `<style>` blocks and `style` attributes; one summary per package.                                                |
 | `SK5xxx` | Error or warning           | Vue and Svelte features that do not work or work differently. See [Vue support](/guides/vue-support/) and [Svelte support](/guides/svelte-support/).                        |
 | `SK6xxx` | Error or warning           | Permissions: a [`dlopen()`](/std/dlopen/) of a library that sk.config.json does not allow, or a dependency that imports `skathi:ffi`. `check.allow` cannot hide the errors. |
+| `SK7xxx` | Error                      | Numeric types and [SIMD kernels](/std/simd-kernel-f32/). [SK7002](/sk-check/sk7002/) and [SK7003](/sk-check/sk7003/) stop JIT and AOT builds.                               |
 
 Every code has a page in the [`sk check` reference](/sk-check/). `sk explain <code>` prints the same in the terminal, and `sk explain --list` lists them all. `sk check --deny-warnings` also fails on warnings, for CI.
 
@@ -303,6 +304,83 @@ Code that is not in the image runs in the interpreter too. Three more warnings p
 - **SK2011:** `new Worker()` or `audioWorklet.addModule()` with a URL the build cannot see, such as a string. Only a script named by `new URL("./file.ts", import.meta.url)` in the call, or by a `?worker` or `?worklet` import, is bundled and compiled into an image of its own.
 
 ### Tight loops
+
+For arithmetic on a whole typed array or [`NativeBuffer`](/std/native-buffer/), [`skathi:intrinsics`](/std/simd/) runs the loop in native code with one call from JavaScript. For example, `Simd.addF32(dst, a, b)` adds two ranges element by element. Combine several operations in a [single-precision](/std/simd-kernel-f32/), [double-precision](/std/simd-kernel-f64/) or [signed integer](/std/simd-kernel-i32/) kernel. All three work under the JIT and in workers. For an explicit instruction set, [check its availability](/std/instruction-sets/) first.
+
+For a workload that accepts compiled kernels, Bun and Vite turn a direct `Simd.kernelF32((x, y) => x.sub(y).abs())` into a compact plan before building the image. The build log reports how many kernels it compiled. The host validates each plan and selects native loops for the CPU running the app. A named callback or a build without a known workload can still construct the plan once at runtime.
+
+The workload has 30 seconds to compile the kernel plans. Each output stream is limited to 32 MiB. If the build hits either limit, reduce the number of distinct kernels. For an output limit, also check whether the workload writes excessive diagnostics.
+
+When the host has no built-in loop for an inline expression, `sk build --aot` can generate one. Each AVX2 vector on Windows x64 holds eight 32-bit elements or four doubles. Each NEON vector on macOS arm64 holds four 32-bit elements or two doubles. The following kernels read pairs of values and write one result per pair.
+
+```ts
+import { Simd } from "skathi:intrinsics";
+
+const difference = Simd.kernelF32((x, y) => x.sub(y).abs().div(x.abs().add(y.abs())));
+const out = new Float32Array(2);
+difference.run(out, Float32Array.of(3, -2), Float32Array.of(1, 2)); // [0.5, 1]
+
+const larger = Simd.kernelI32((x, y) => x.greaterThan(y).select(x, y));
+const peaks = Int32Array.of(-7, 10);
+larger.run(peaks, peaks, Int32Array.of(-2, 8)); // [-2, 10]
+```
+
+In every kernel, `equal`, `greaterThan` and `lessThan` return a mask. Use `mask.select(a, b)` to choose `a` where the comparison is true and `b` elsewhere. Both expressions run for every element. Integer arithmetic wraps at 32 bits and comparisons use the signed result. Float comparisons with NaN are false.
+
+For a fixed coefficient, put a numeric literal in the expression. For one that varies by batch, pass a number to `run()`. The first input buffer sets the batch length. The second and third inputs can each be a number or a buffer of the same byte length.
+
+```ts
+import { Simd } from "skathi:intrinsics";
+
+const fixed = Simd.kernelF32((x) => x.mul(2).add(0.5));
+const adjust = Simd.kernelF32((x, gain, bias) => x.mul(gain).add(bias));
+const samples = Float32Array.of(3, 8);
+const dst = new Float32Array(2);
+fixed.run(dst, samples); // [6.5, 16.5]
+adjust.run(dst, samples, 2, 0.5); // [6.5, 16.5]
+adjust.run(dst, samples, 0.5, Float32Array.of(1, -1)); // [2.5, 3]
+```
+
+Generated loops broadcast a scalar across the vector lanes. The build embeds literals in the loop. For `adjust`, it can generate separate loops for two scalar inputs, a scalar gain and a buffer of biases, and a buffer of gains and a scalar bias. Changing the value of a scalar reuses the same loop. Passing two buffers for gain and bias uses the built-in multiply-add loop.
+
+Float scalars must be finite in the chosen precision. Integer scalars must be whole numbers from −2147483648 through 2147483647. These rules apply to both literals and numbers passed to `run()`. The checker allows up to 16 distinct constants per kernel, separate from the limit of 64 operations.
+
+To get a single number for the batch, end a kernel with `sum()`, `min()`, `max()` or `dot(rhs)`. Pass just the inputs to `run()`. For example, this kernel sums the squared differences between two signals.
+
+```ts
+import { Simd } from "skathi:intrinsics";
+
+const squaredError = Simd.kernelF32((x, y) => {
+  const delta = x.sub(y);
+  return delta.dot(delta);
+});
+squaredError.run(Float32Array.of(4, 6), Float32Array.of(1, 2)); // 25
+squaredError.run(Float32Array.of(4, 6), 2); // 20
+```
+
+Use `Float64Array` or eight bytes per element of native storage when the calculation needs the full precision of JavaScript numbers. For example, converting 16,777,217 to single precision loses the unit that the following calculation measures.
+
+```ts
+import { Simd } from "skathi:intrinsics";
+
+const energy = Simd.kernelF64((value, center) => {
+  const delta = value.sub(center);
+  return delta.dot(delta);
+});
+energy.run(Float64Array.of(16777217, 16777218), 16777216); // 5
+```
+
+Generated loops keep four F64 or eight F32 or I32 accumulators in one AVX2 register or two NEON registers. The portable plan processes small blocks. Both avoid allocating an output array the size of the input. Float sums and dot products use the [same order](/std/simd-reductions/) across instruction sets for each precision. Integer products and sums wrap to signed 32 bits. A reduction counts as one of the 64 operations and must be the callback's result.
+
+The build log reports `SIMD kernel code`, the target instruction set and the number of bytes generated. Older workloads report `kernel32` or `kernelF32`. The app and its workers share the generated loops for identical plans. On Windows the code lives in the `.skf32` section of `app.image.dll` or the single executable. On macOS the packager puts it in `__TEXT,__text` before signing `app.image.dylib`. In both cases the section is executable and read-only. The host checks its SHA-256 against the app manifest before use.
+
+Set `SK_PERF=1` to see which loops the host selected. For example, `bound AVX2 kernelI32` identifies an integer loop and `bound NEON reductionF32` a float reduction. On x64 a loop with an explicit `fma()` also needs FMA support. On Apple silicon NEON includes the fused operation. Both targets round `mul().add()` twice and `fma()` once.
+
+In development, under the JIT or when the CPU cannot run the generated loop, the host uses the portable plan with bounded scratch space. Common formulas such as vector length, `x.sum()` and `x.dot(y)` on float buffers have built-in loops. The image can still include code for scalar inputs. For example, `x.dot(y)` gets a loop for a scalar `y`.
+
+Keep kernel definitions pure. Capturing a coefficient from outside the callback fails with [SK7002](/sk-check/sk7002/). Bind a literal with a local `const` or make the coefficient a kernel parameter. If a kernel uses its third parameter, pass all three inputs to `run()` to avoid [SK7003](/sk-check/sk7003/). The host checks dynamic scalar values, buffer lifetimes, lengths and overlap before writing.
+
+With a direct import from `skathi:intrinsics`, `sk build` can replace `Avx2.isSupported` or `Cpu.supports("avx2")` with a constant before it creates the image. For example, a Windows x64 workload that requires AVX2 gets `true`, and an ARM64 workload gets `false`. Optional features, universal macOS builds and workloads without CPU information keep the runtime check. The build log reports how many checks it replaced. To run SIMD instructions, call a buffer operation or kernel explicitly. The build leaves ordinary JavaScript loops alone.
 
 A JIT compiles a loop after watching it run, so it knows which numbers were always integers and which arrays stayed dense. An image is compiled before the app starts and assumes less. In most code that does not show. It shows in a loop whose body is only arithmetic and element access, such as an emulator's or a codec's inner loop, where these warnings point at the shapes that cost the most:
 

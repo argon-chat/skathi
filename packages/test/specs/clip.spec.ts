@@ -1,13 +1,17 @@
 import { afterAll, describe, expect as bunExpect, test } from "bun:test";
-import { type Bounds, launch, MACOS, readPng, SCREENSHOTS } from "../src/index";
+import { type Bounds, launch, type SkApp, MACOS, readPng, SCREENSHOTS } from "../src/index";
 
-const app = await launch({
-  app: "packages/test/fixtures/clip/src/main.ts",
-  window: [720, 520],
-  label: "clip",
-});
-afterAll(() => app.close());
-const scale = Number(await app.eval("devicePixelRatio"));
+let app: SkApp;
+let scale: number;
+if (SCREENSHOTS) {
+  app = await launch({
+    app: "packages/test/fixtures/clip/src/main.ts",
+    window: [720, 520],
+    label: "clip",
+  });
+  afterAll(() => app.close());
+  scale = Number(await app.eval("devicePixelRatio"));
+}
 
 const T = 30_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

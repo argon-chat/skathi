@@ -208,18 +208,45 @@ const TOKEN = /[\w$\u0080-\uffff]+|\S/g;
 const GRAM = 4;
 const RESYNC_LIMIT = 1 << 16;
 
+function undoEdits(before: string, edits: readonly Edit[]) {
+  let delta = 0;
+  return editForward(
+    edits.map((e) => {
+      const start = e.start + delta;
+      delta += e.text.length - (e.end - e.start);
+      return { start, end: start + e.text.length, text: before.slice(e.start, e.end) };
+    }),
+  );
+}
+
+/** A Vite transform must return a map or the bundler can drop the whole module's positions. */
+export function rewriteMap(file: string, before: string, after: string, edits?: readonly Edit[]) {
+  const back = edits ? undoEdits(before, edits) : alignTokens(before, after);
+  const source = new LineIndex(before);
+  const code = new LineIndex(after);
+  const lines: Segment[][] = code.starts.map(() => []);
+  for (const token of after.matchAll(TOKEN)) {
+    const offset = back(token.index);
+    if (offset === null) continue;
+    const at = code.position(token.index);
+    const original = source.position(offset);
+    lines[at.line]!.push([at.column, 0, original.line, original.column]);
+  }
+  return { version: 3 as const, names: [], sources: [file], sourcesContent: [before], mappings: encodeMappings(lines) };
+}
+
 /**
  * Maps positions in `after` back to `before`, for a rewrite that kept most of the code's tokens: a module whose
  * imports or `this` were rewritten, TypeScript stripped of its types, a template URL fixed up. Tokens are matched
  * in order, ignoring whitespace; past a change the walk resyncs on the nearest run of a few equal tokens.
  */
-export function alignment(before: string, after: string): Mapper<Position> {
+export function alignment(before: string, after: string, edits?: readonly Edit[]): Mapper<Position> {
   if (before === after) return (line, column) => ({ line, column });
   let lookup: ((offset: number) => number | null) | null = null;
   const beforeLines = new LineIndex(before);
   const afterLines = new LineIndex(after);
   return (line, column) => {
-    lookup ??= alignTokens(before, after);
+    lookup ??= edits ? undoEdits(before, edits) : alignTokens(before, after);
     const offset = afterLines.offset(line, column);
     const at = offset === null ? null : lookup(offset);
     return at === null ? null : beforeLines.position(at);

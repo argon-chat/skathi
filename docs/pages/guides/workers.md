@@ -139,9 +139,11 @@ When the worker ends, its device and everything made on it are released. [Comput
 
 A worker file imports [`skathi:` modules](/std/) as the page does, and `.toml` files too. The [module list](/std/) says which modules a worker has:
 
-| In a worker                                                                                                                                                          | Only on the page                                               |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| `skathi:binary`, `collections`, `encoding`, `ffi`, `fs`, `gpu`, `image`, `memory`, `network`, `numeric`, `os`, `process`, `runtime`, `text`, `time`, `toml`, `units` | `skathi:app`, `diagnostics`, `gamepad`, `hid`, `serial`, `usb` |
+| In a worker                                                                                                                                                                        | Only on the page                                               |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `skathi:binary`, `collections`, `encoding`, `ffi`, `fs`, `gpu`, `image`, `intrinsics`, `memory`, `network`, `numeric`, `os`, `process`, `runtime`, `text`, `time`, `toml`, `units` | `skathi:app`, `diagnostics`, `gamepad`, `hid`, `serial`, `usb` |
+
+[`skathi:intrinsics`](/std/simd/) runs synchronously on the calling thread. For a large batch, transfer the input `ArrayBuffer` to a worker, process it in place there, then transfer it back. If you only need a total, the worker can [reduce the batch](/std/simd-kernel-f32/) with `Simd.kernelF32(x => x.abs().sum())` and post the resulting number. For double-precision data, recreate a `Float64Array` over the transferred buffer and use [`Simd.kernelF64`](/std/simd-kernel-f64/). Transfer the buffer back as well if the caller needs to reuse it.
 
 In a worker, a promise settles in the worker that made the call, and an event goes to the worker that opened what fires it:
 

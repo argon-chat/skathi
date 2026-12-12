@@ -23,12 +23,22 @@ test("offscreen flex geometry matches full layout across axis changes", async ()
       document.head.appendChild(sheet); "ok"`);
   }
   async function snapshot(host: SkApp, size?: { width: number; height: number }) {
-    await host.eval(`globalThis.finished = false;
-      ${size ? `__SK_WINDOW__.appWindow.setContentBounds(${JSON.stringify(size)});` : ""}
-      requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => {finished=true;}))); "ok"`);
-    const deadline = Date.now() + 10000;
-    while ((await host.eval("String(finished)")) !== "true") {
-      if (Date.now() > deadline) throw Error("Resize did not complete");
+    await host.eval(`(() => {
+      globalThis.finished = false;
+      const size = ${JSON.stringify(size)};
+      if (size) __SK_WINDOW__.appWindow.setContentBounds(size);
+      requestAnimationFrame(function check() {
+        const bounds = __SK_WINDOW__.appWindow.getContentBounds();
+        if (size && (Math.round(bounds.width) !== size.width || Math.round(bounds.height) !== size.height)) {
+          requestAnimationFrame(check);
+          return;
+        }
+        requestAnimationFrame(() => { finished = true; });
+      });
+    })()`);
+    const deadline = Date.now() + 10_000;
+    while (!(await host.eval("finished"))) {
+      if (Date.now() > deadline) throw Error(`Resize to ${JSON.stringify(size)} did not complete`);
       await Bun.sleep(20);
     }
     return host.eval(`JSON.stringify([document.querySelector("#list").scrollHeight, ...[119,120,121,122].flatMap(i => {

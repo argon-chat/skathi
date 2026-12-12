@@ -173,6 +173,7 @@ pub use sk_app::embed::{
 pub use sk_app::embed::{MetalDevice, MetalEvent, MetalFrameSource, SurfaceDisplay, SurfaceFormat};
 #[cfg(feature = "hotkeys")]
 pub use sk_app::hotkeys;
+pub use sk_app::isolator;
 #[cfg(feature = "tray")]
 pub use sk_app::tray;
 pub use sk_app::{js, run_exe, HostAllocator};

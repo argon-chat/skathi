@@ -1,14 +1,15 @@
 import { afterAll, describe, expect as bunExpect, test } from "bun:test";
-import { launch, MACOS, parseHsla, styleValue } from "../src/index";
+import { launch, type SkApp, MACOS, parseHsla, styleValue } from "../src/index";
 
-const app = await launch({
-  app: "packages/test/fixtures/hover-target/src/main.ts",
-  window: [520, 440],
-  label: "hover-target",
-});
-afterAll(async () => {
-  await app.close();
-});
+let app: SkApp;
+if (!MACOS) {
+  app = await launch({
+    app: "packages/test/fixtures/hover-target/src/main.ts",
+    window: [520, 440],
+    label: "hover-target",
+  });
+  afterAll(() => app.close());
+}
 
 const T = 30_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

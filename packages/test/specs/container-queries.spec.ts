@@ -115,11 +115,10 @@ describe("container queries", () => {
     async () => {
       await js("__SK_TEST_CQ__.grow(true); 'ok'");
       await until(
-        () => box("grow"),
-        (b) => b.w === 600,
+        () => state<Sample | null>("sampled.at(-1)"),
+        (s) => s?.container === 600,
         3_000,
       );
-      await sleep(100);
       await js("__SK_TEST_CQ__.sampling = false; 'ok'");
       const samples = (await state<Sample[]>("sampled"))!;
       const between = samples.filter((s) => s.container > 200 && s.container < 600);
@@ -134,9 +133,13 @@ describe("container queries", () => {
   test(
     "frames that move no container do no container restyle",
     async () => {
-      await sleep(300);
       const before = (await app.send("perf")) as { containerRelayouts: number; containersMoved: number };
-      await sleep(1_000);
+      const start = await state<number>("frame");
+      const end = await until(
+        () => state<number>("frame"),
+        (frame) => frame >= start + 10,
+      );
+      expect(end - start).toBeGreaterThanOrEqual(10);
       const after = (await app.send("perf")) as { containerRelayouts: number; containersMoved: number };
       expect((await box("beat")).w).toBe(100);
       expect(after.containersMoved - before.containersMoved).toBe(0);

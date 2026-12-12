@@ -285,6 +285,7 @@ impl Drop for Attributes {
 
 pub(super) fn spawn(request: &Request<'_>) -> io::Result<Spawned> {
     let held = hold(request.program)?;
+    let _guard = sk_isolate::process::inherit_stdio_guard();
     let mut nul = None;
     let mut ends = |mode: Stdio, child_reads: bool| -> io::Result<(OwnedHandle, Option<File>)> {
         match mode {

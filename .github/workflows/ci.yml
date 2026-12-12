@@ -122,33 +122,15 @@ jobs:
           - name: Windows x64
             os: windows-2025
             target: x86_64-pc-windows-msvc
-          # Linux x64 alone runs the ONCE specs (packages/test/ci.ts), split in two by timings.json.
           - name: macOS arm64
-            key: macos-arm64
             os: ${{ inputs.macos_runner || 'macos-15' }}
             target: aarch64-apple-darwin
-            # The macOS VM drops an occasional input or frame; a test gets two more tries there.
-            specs: --skip-once --retry 2
-          - name: Linux x64, 1/2
-            key: linux-x64-1
+          - name: Linux x64
             os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            specs: --shard=1/2
-          - name: Linux x64, 2/2
-            key: linux-x64-2
-            os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            specs: --shard=2/2
           - name: Linux arm64
-            key: linux-arm64
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            specs: --skip-once
-          - name: Windows x64
-            key: windows-x64
-            os: windows-2025
-            target: x86_64-pc-windows-msvc
-            specs: --skip-once
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     env:
@@ -194,11 +176,20 @@ jobs:
           done
       - name: Tests
         run: cargo test --locked --workspace --target ${{ matrix.target }}
-      - if: matrix.key == 'windows-x64'
+      # Reuse the workspace test binaries. These measure sk-app itself, independent of the window and edition.
+      - if: runner.os != 'Windows'
+        name: Isolate, worker and worklet lifetimes
+        timeout-minutes: 45
+        shell: bash
+        run: |
+          cargo test --locked --workspace --lib --target ${{ matrix.target }} stdlib::isolator::churn:: \
+            -- --ignored --nocapture --test-threads=3 | tee "$RUNNER_TEMP/churn.log"
+          grep -q ' 3 passed;' "$RUNNER_TEMP/churn.log"
+      - if: runner.os == 'Windows'
         uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
-      - if: matrix.key == 'windows-x64'
+      - if: runner.os == 'Windows'
         name: C and .NET hosts with the shared Skathi engine
         run: |
           cargo test --locked -p sk-app --lib --features c_api --target ${{ matrix.target }} embed::module::
@@ -261,12 +252,15 @@ jobs:
           - name: macOS arm64
             os: ${{ inputs.macos_runner || 'macos-15' }}
             target: aarch64-apple-darwin
+            specs: --skip-once
+          # Only Linux x64 runs the platform-independent specs in packages/test/ci.ts.
           - name: Linux x64
             os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
           - name: Linux arm64
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+            specs: --skip-once
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     env:
@@ -304,7 +298,7 @@ jobs:
       - uses: ./.github/actions/css-checker
       - name: Host
         run: cargo build --locked -p sk-app --target ${{ matrix.target }}
-      - if: runner.os == 'Linux'
+      - if: matrix.target == 'x86_64-unknown-linux-gnu'
         name: The iot host
         run: cargo build --locked -p sk-iot-host --target ${{ matrix.target }}
       - if: runner.os == 'Linux'
@@ -334,13 +328,13 @@ jobs:
       - if: runner.os == 'Linux'
         name: Specs
         working-directory: packages/test
-        run: dbus-run-session -- bun ci.ts
+        run: dbus-run-session -- bun ci.ts --parallel=2 ${{ matrix.specs }}
       - if: runner.os != 'Linux'
         name: Specs
         working-directory: packages/test
         env:
           RUST_BACKTRACE: "1"
-        run: bun ci.ts
+        run: bun ci.ts --parallel=2 ${{ matrix.specs }}
       - if: failure() && runner.os == 'macOS'
         name: Collect native test host crash reports
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -451,12 +445,13 @@ jobs:
         working-directory: packages/test
         env:
           SK_TEST_EDITION: iot
-        run: bun ci.ts --skip-once
+        run: bun ci.ts --parallel=2 --skip-once
       - if: ${{ !cancelled() && steps.iot_specs.outcome != 'skipped' }}
         name: The desktop host finds no WebGPU adapter on this GPU
         working-directory: packages/test
         env:
           SK_TEST_GPU_BELOW_CORE: "1"
+          SK_TEST_ARTIFACTS_READY: "1"
         run: bun test specs/editions.spec.ts --timeout 30000
       # A software GL fallback would pass the specs too: every host must have drawn through the Vulkan 1.1 device.
       - if: ${{ !cancelled() && steps.iot_specs.outcome != 'skipped' }}

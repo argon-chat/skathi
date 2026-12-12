@@ -40,6 +40,7 @@ test(
           binary: 0xcbf43926,
           collections: 2,
           encoding: "AQID",
+          intrinsics: 15,
           memory: 4,
           numeric: 255,
           os: true,

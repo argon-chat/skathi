@@ -1,0 +1,41 @@
+[package]
+name = "sk-isolate-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+sk-isolate = { path = ".." }
+redjs = { path = "../../../vendor/redjs/redjs", default-features = false, optional = true }
+
+[features]
+differential = ["dep:redjs"]
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "peer"
+path = "fuzz_targets/peer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "serializer"
+path = "fuzz_targets/serializer.rs"
+required-features = ["differential"]
+test = false
+doc = false
+bench = false
+
+[workspace]

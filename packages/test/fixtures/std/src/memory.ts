@@ -1,6 +1,7 @@
 import { BinaryReader, BinaryWriter, CRC32 } from "skathi:binary";
 import { dlopen, NativeCallback, NativePointer } from "skathi:ffi";
 import { struct, wgsl } from "skathi:gpu";
+import { Simd } from "skathi:intrinsics";
 import { Arena, MemoryView, NativeBuffer } from "skathi:memory";
 
 const attempt = (run: () => unknown): string => {
@@ -183,6 +184,7 @@ export async function memoryWorkers() {
   const earlier = new Uint8Array(target.buffer);
   const call = crt.symbols.memcpy(target, new Uint8Array([4, 3, 2, 1]), 4);
   const during = [target.buffer.byteLength, target.freed, earlier.length];
+  const simdDuring = name(() => Simd.sumF32(target));
   const twice = await rejection(crt.symbols.memcpy(target, new Uint8Array(4), 4));
   const readDuring = name(() => new BinaryReader(target));
   await call;
@@ -192,6 +194,7 @@ export async function memoryWorkers() {
   await dropping;
   return {
     during,
+    simdDuring,
     twice,
     readDuring,
     after: [...new Uint8Array(target.buffer)],

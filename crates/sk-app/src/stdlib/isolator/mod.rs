@@ -2,7 +2,10 @@ mod binding;
 mod capabilities;
 #[cfg(test)]
 mod churn;
+mod cookies;
+mod process;
 mod protocol;
+pub(crate) use process::helper;
 mod transport;
 mod vm;
 
@@ -19,9 +22,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use transport::*;
 
+#[cfg(sk_devtools)]
+pub(crate) use binding::describe;
 pub(super) use binding::install;
-#[cfg(not(feature = "prod"))]
-pub(crate) use binding::terminate_all;
+pub(crate) use binding::terminate_for_reload;
 pub(crate) use protocol::callback_identity;
 type G = *mut c_void;
 
@@ -43,16 +47,66 @@ impl Drop for Root {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Grants {
     name: String,
+    fs: FsGrant,
+    net: NetGrant,
     modules: Vec<String>,
     functions: BTreeMap<String, Vec<String>>,
     resolve: bool,
     wasm: bool,
+    jit: bool,
     memory: Option<u64>,
     task_time: Option<Duration>,
 }
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct FsGrant {
+    /// As the app wrote them.
+    read: Vec<String>,
+    write: Vec<String>,
+    /// Resolved by the app before the isolate starts.
+    granted_read: Vec<String>,
+    granted_write: Vec<String>,
+    spelled_read: Vec<std::path::PathBuf>,
+    spelled_write: Vec<std::path::PathBuf>,
+    /// For a helper process, which checks the isolate's calls against it too.
+    #[cfg(feature = "fs")]
+    authority: Option<super::fs::Authority>,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct NetGrant {
+    fetch: Option<Vec<String>>,
+    websocket: Option<Vec<String>>,
+    tcp: Vec<String>,
+    cookies: bool,
+    #[serde(skip)]
+    cookie_store: Option<String>,
+    #[serde(skip)]
+    policy: Option<Arc<isolate::network::NetworkPolicy>>,
+}
+
+impl NetGrant {
+    fn compile(
+        &mut self,
+        jar: Option<Arc<dyn isolate::network::NetworkCookies>>,
+    ) -> Result<(), String> {
+        if self.fetch.is_some() || self.websocket.is_some() {
+            self.policy = Some(isolate::network::NetworkPolicy::with_cookies(
+                self.fetch.as_deref(),
+                self.websocket.as_deref(),
+                jar,
+            )?);
+        }
+        Ok(())
+    }
+}
+
+/// What an isolate's file, socket and network objects count against and ask whether it still runs.
+trait Held: crate::permissions::Owner + isolate::ByteBudget {}
+impl<T: crate::permissions::Owner + isolate::ByteBudget> Held for T {}
 
 struct App {
     object: Root,
@@ -61,6 +115,8 @@ struct App {
     expose: HashMap<(String, String), Root>,
     modules: Vec<String>,
     resolver: Option<Root>,
+    #[cfg(sk_devtools)]
+    description: crate::json::Json,
 }
 
 struct ConsoleRate {
@@ -137,7 +193,7 @@ struct Endpoint {
 thread_local! {
     static LIVE: RefCell<BTreeMap<u64, Rc<Endpoint>>> = RefCell::new(BTreeMap::new());
     static CURRENT: Cell<Option<u64>> = const { Cell::new(None) };
-    static VM: RefCell<Option<Arc<vm::Vm>>> = const { RefCell::new(None) };
+    static VM: RefCell<Option<Arc<dyn Backend>>> = const { RefCell::new(None) };
 }
 
 fn endpoint(id: u64) -> Option<Rc<Endpoint>> {
@@ -190,13 +246,32 @@ impl Endpoint {
     fn plugin(
         c: &Context,
         id: u64,
-        vm: Arc<vm::Vm>,
+        vm: Arc<dyn Backend>,
+        held: Arc<dyn Held>,
         budget: Arc<Budget>,
-        grants: &Grants,
+        grants: &mut Grants,
     ) -> Result<Rc<Self>, String> {
         let g = c.raw();
+        let network = grants.net.policy.take();
+        let permissions = crate::permissions::Permissions {
+            fs_read: std::mem::take(&mut grants.fs.granted_read),
+            fs_write: std::mem::take(&mut grants.fs.granted_write),
+            tcp: (grants.net.tcp.iter())
+                .filter_map(|rule| crate::permissions::AddressRule::parse(rule))
+                .collect(),
+            ..Default::default()
+        };
         unsafe {
-            isolate::install_isolate(
+            crate::permissions::set_isolate(
+                c.id(),
+                crate::permissions::Scope::new(
+                    permissions,
+                    std::mem::take(&mut grants.fs.spelled_read),
+                    std::mem::take(&mut grants.fs.spelled_write),
+                    held.clone(),
+                ),
+            );
+            isolate::install_with_grants(
                 g,
                 &isolate::ScopeSpec {
                     name: &grants.name,
@@ -205,6 +280,14 @@ impl Endpoint {
                     post_message: binding::plugin_post,
                     close: binding::plugin_close,
                     on_error: Some(protocol::uncaught),
+                },
+                &isolate::Io {
+                    network: network.as_ref(),
+                    streams: grants
+                        .modules
+                        .iter()
+                        .any(|m| matches!(m.as_str(), "skathi:fs" | "skathi:network")),
+                    budget: held,
                 },
             )
             .map_err(|why| format!("The isolate scope could not be installed: {why}"))?;
@@ -416,7 +499,13 @@ impl ModuleLoader for Loader {
             return;
         };
         if key.starts_with("skathi:") && p.modules.iter().any(|m| m == key) {
-            let source = unsafe { read_string(p.prelude.g, get(p.prelude.g, p.prelude.v, key)) };
+            let source = match key {
+                "skathi:network" => {
+                    Some("export const TcpSocket = import.meta.std.network.TcpSocket".into())
+                }
+                "skathi:fs" => Some("export const fs = import.meta.std.fs.fs".into()),
+                _ => unsafe { read_string(p.prelude.g, get(p.prelude.g, p.prelude.v, key)) },
+            };
             drop(local);
             if let Some(source) = source {
                 request.source(&source, key);
@@ -583,6 +672,8 @@ mod tests {
                         expose: HashMap::new(),
                         modules: Vec::new(),
                         resolver: None,
+                        #[cfg(sk_devtools)]
+                        description: crate::json::Json::Null,
                     }),
                 );
                 deliver(
