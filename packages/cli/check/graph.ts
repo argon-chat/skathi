@@ -1,6 +1,57 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { decodeMappings, encodeMappings, type Mapper, type Position, type RawSourceMap } from "../sourcemap";
+
+export interface BundlePart {
+  code: string;
+  sources: (string | null)[];
+  mappings: string;
+  /** Files this bundle can run but whose positions we cannot trust. */
+  unmapped?: string[];
+}
+
+export function bundlePart(
+  code: string,
+  map: Pick<RawSourceMap, "sources" | "sourcesContent" | "mappings"> | null,
+  inputs: Iterable<string>,
+  locate: (name: string) => string | null,
+  remap?: (file: string, original: string, source: string) => Mapper<Position>,
+): BundlePart {
+  const unmapped = new Set(inputs);
+  const rewrites = new Map<number, Mapper<Position>>();
+  const sources =
+    map?.sources.map((key, i) => {
+      const file = key && locate(key);
+      const source = map.sourcesContent?.[i];
+      if (!file || source == null || !unmapped.has(file)) return null;
+      const original = readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+      if (source !== original) {
+        // Bun maps to the text returned by our onLoad hooks, including worker URLs and lowered kernels.
+        if (!remap || !/\.[cm]?[jt]sx?$/i.test(file) || /\.svelte\.[jt]s$/.test(file)) return null;
+        rewrites.set(i, remap(file, original, source));
+      }
+      unmapped.delete(file);
+      return file;
+    }) ?? [];
+  let mappings = map?.mappings ?? "";
+  if (rewrites.size) {
+    const lines = decodeMappings(mappings);
+    for (const line of lines)
+      for (const [index, segment] of line.entries()) {
+        if (segment.length === 1) continue;
+        const back = rewrites.get(segment[1]);
+        if (!back) continue;
+        const at = back(segment[2], segment[3]);
+        if (at) {
+          segment[2] = at.line;
+          segment[3] = at.column;
+        } else line[index] = [segment[0]];
+      }
+    mappings = encodeMappings(lines);
+  }
+  return { code, sources, mappings, ...(unmapped.size && { unmapped: [...unmapped] }) };
+}
 
 /** What `bun prod.ts --graph <file>` writes: the files whose code reaches the bundle. */
 export interface ModuleGraph {
@@ -20,8 +71,8 @@ export interface ModuleGraph {
   compiledCss?: string;
   /** The build runs Tailwind over the app's CSS. */
   tailwind?: boolean;
-  /** The production bundle and its sourcemap; a source is null when its positions are not the file's own. */
-  bundle?: { code: string; sources: (string | null)[]; mappings: string };
+  /** The application and any independently bundled workers and worklets. */
+  bundle?: BundlePart & { scripts?: BundlePart[] };
   errors: GraphError[];
 }
 

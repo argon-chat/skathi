@@ -20,7 +20,7 @@ import {
 } from "../tailwind";
 import { composeBundleMap, withDebugId, type Edit } from "../sourcemap";
 import { htmlPreludeModule, liftIndexHtml, readPackageJson, scriptRecords, type CssPiece } from "../vitecompat";
-import { nativeVitePlugins, sourceFile, type HostStdModules, type ViteBuiltScript } from "./plugin";
+import { nativeVitePlugins, sourceFile, viteBundlePart, type HostStdModules, type ViteBuiltScript } from "./plugin";
 
 export interface NativeViteBuildOptions {
   appRoot: string;
@@ -42,6 +42,11 @@ export interface NativeViteBuildOptions {
   hostStdModules?: HostStdModules | undefined;
   /** `steps`, when given, receives the edit lists the rewrite applied, in order. */
   finishScript: (code: string, steps?: Edit[][]) => string;
+  checkKernels?: (
+    modules: ReadonlySet<string>,
+    aliases: Record<string, string>,
+    bundle: () => NonNullable<ModuleGraph["bundle"]>,
+  ) => void;
   signingGuard?: SigningSourceGuard | undefined;
   finishAot?: (code: string, defines: Record<string, string>) => void;
 }
@@ -92,7 +97,7 @@ function nativeBuildOptions(
     cssCodeSplit: false,
     cssMinify: false,
     minify: options.minify ? (user.minify ?? true) : false,
-    sourcemap: options.graphOut || options.sourceMapOut ? "hidden" : false,
+    sourcemap: options.graphOut || options.sourceMapOut || options.checkKernels ? "hidden" : false,
     rolldownOptions: {
       ...bundler,
       platform: "browser",
@@ -303,17 +308,21 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
     if (!appOwnsUtilities) css = (await generateTailwind(tailwind)) + "\n" + css;
   }
   css = pruneVendorPrefixes(css);
-  const modules = new Set<string>();
+  const app = new Set<string>();
   for (const [id, info] of Object.entries(chunk.modules)) {
     const file = sourceFile(id);
     if (!file) continue;
     if (STYLE.test(file) || COMPONENT.test(file)) styles.add(file);
-    if (info.renderedLength && FRAMEWORK_FILE.test(file) && !/[?&](?:raw|url)(?:&|$)/.test(id)) modules.add(file);
+    if (info.renderedLength && FRAMEWORK_FILE.test(file) && !/[?&](?:raw|url)(?:&|$)/.test(id)) app.add(file);
   }
   // Workers and worklet modules are bundled apart from the app, and checked as its code.
+  const modules = new Set(app);
   for (const script of scripts) for (const file of script.inputs) if (FRAMEWORK_FILE.test(file)) modules.add(file);
+  const bundle = () => ({
+    ...viteBundlePart(chunk, outDir, app),
+    scripts: scripts.flatMap((script) => script.bundle ?? []),
+  });
   if (options.graphOut) {
-    const map = chunk.map;
     const graph: ModuleGraph = {
       schema: "skathi.module-graph",
       version: 1,
@@ -326,24 +335,12 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
       tailwind: !!tailwind,
       compiledCss: css,
       errors: [],
-      ...(map
-        ? {
-            bundle: {
-              code: chunk.code,
-              mappings: map.mappings,
-              sources: map.sources.map((id, i) => {
-                const file = sourceFile(resolve(outDir, dirname(chunk.fileName), id));
-                return file && readFileSync(file, "utf8").replace(/^\uFEFF/, "") === map.sourcesContent?.[i]
-                  ? file
-                  : null;
-              }),
-            },
-          }
-        : {}),
+      bundle: bundle(),
     };
     atomicWrite(options.graphOut, JSON.stringify(graph) + "\n");
     return;
   }
+  options.checkKernels?.(modules, aliases, bundle);
   const head = css ? `(globalThis.__SK_CSS__ ??= []).push(${JSON.stringify(css)});\n` : "";
   const steps: Edit[][] | undefined = options.sourceMapOut ? [] : undefined;
   const code = options.finishScript(head + chunk.code, steps);

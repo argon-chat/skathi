@@ -139,6 +139,14 @@ describe("the sk CLI", () => {
     expect(
       report.diagnostics.filter((d) => d.code === "SK1001").map((d) => `${d.file}:${d.range.start.line + 1}`),
     ).toEqual(["node_modules/guarded/index.js:11"]);
+    expect(
+      report.diagnostics
+        .filter((d) => d.code === "SK7002" || d.code === "SK7003")
+        .map((d) => [d.code, d.file, d.range.start.line + 1]),
+    ).toEqual([
+      ["SK7002", "src/main.ts", 8],
+      ["SK7003", "src/main.ts", 18],
+    ]);
   }, 60_000);
 
   test("warnings exit 0, or 1 with --deny-warnings", () => {

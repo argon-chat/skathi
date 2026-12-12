@@ -641,6 +641,95 @@ describe.concurrent("skathi:* modules", () => {
   );
 
   test(
+    "skathi:intrinsics checks ranges before writing and runs native kernels in place",
+    async () => {
+      const app = await start();
+      const result = JSON.parse(String(await app.eval("__SK_TEST_STD__.intrinsics()")));
+      expect(result.cpu).toEqual({
+        supported: true,
+        snapshot: true,
+        isolated: true,
+        arch: true,
+        widths: [16, 4, 4, 8, 32],
+        unsupported: "NotSupportedError",
+        unchanged: 7,
+      });
+      expect(result.compute).toEqual({
+        separate: true,
+        fused: true,
+        sum: 17,
+        dot: 17,
+        mask: -1,
+        edges: [-1, -1],
+        shifted: [-1, 1, -1],
+        shuffled: [0, 1, 17, 33],
+        saturated: [250, 251, 255],
+        limits: [true, true, true, true, true],
+      });
+      expect(result.validation).toEqual({
+        shared: true,
+        results: [
+          "ok",
+          ...Array(3).fill("InvalidStateError"),
+          ...Array(4).fill("TypeError"),
+          ...Array(6).fill("RangeError"),
+        ],
+        dst: [1, 2, 3, 4],
+      });
+      expect(result.kernels).toEqual({
+        built: 1,
+        first: true,
+        second: true,
+        identity: true,
+        magnitude: true,
+        errors: ["TypeError", "TypeError", "TypeError", "SyntaxError", "RangeError"],
+      });
+      expect(result.predicates).toEqual({
+        equal: [0, -1, -1, 0, -1],
+        greater: [0, 0, 0, 0, -1],
+        less: [-1, 0, -1, 0, 0],
+        select: [-2147483648, 0x123400ff, 0, 0, 0],
+        integers: [2147483647, -1, 3, 1, 0],
+        floats: [3, true, true, true, 2],
+        errors: Array(7).fill("TypeError"),
+        untouched: [-2147483648, -1, 0, 1, 2147483647],
+      });
+      expect(result.reductions).toEqual({
+        results: [29, 29, 0],
+        untouched: [1, 3, 6, 10],
+        limits: Array(6).fill(true),
+        integers: [-2147483648, 2, 2147483647, -2147483648],
+        errors: [...Array(8).fill("TypeError"), "RangeError", "InvalidStateError"],
+      });
+      expect(result.doubles).toEqual({
+        fused: true,
+        precise: true,
+        selected: true,
+        cost: 19,
+        limits: Array(5).fill(true),
+        errors: ["TypeError", "RangeError", "RangeError", "RangeError", "RangeError", "TypeError", "RangeError"],
+        unchanged: true,
+        stale: "InvalidStateError",
+      });
+      expect(result.scalars).toEqual({
+        first: [2.5, -5.5, 10.5],
+        second: [0, 8, 24],
+        third: [0.5, -1.5, 2.5],
+        fourth: [2, 6, 30],
+        extra: [1, -3, 5],
+        literals: [2.5, true, 10.5],
+        total: -26,
+        unchanged: true,
+        errors: [...Array(4).fill("TypeError"), ...Array(10).fill("RangeError")],
+        empty: 0,
+        wrapped: -3,
+        stale: "InvalidStateError",
+      });
+    },
+    T,
+  );
+
+  test(
     "skathi:memory frees on demand, and nothing reads memory a freed buffer gave back",
     async () => {
       const app = await start();
@@ -693,6 +782,7 @@ describe.concurrent("skathi:* modules", () => {
       expect(w.failed).toBeUndefined();
       expect(w.result).toEqual({
         during: [0, false, 0],
+        simdDuring: "InvalidStateError",
         twice: "InvalidStateError",
         readDuring: "InvalidStateError",
         after: [4, 3, 2, 1],

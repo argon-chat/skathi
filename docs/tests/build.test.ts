@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import timings from "../../benches/intrinsics/results/skathi-0-13.json";
 import { entries } from "../src/data/css/entries";
 import type { SearchData } from "../src/lib/search";
 
@@ -97,6 +98,39 @@ describe("built documentation (run bun run build first)", () => {
     }
     expect(read("guides/memory.md").match(/^# Memory use$/gm)).toHaveLength(1);
     expect(read("comparison.md")).toContain("| On disk | Skathi, One exe | 73.8 MiB |");
+  });
+
+  const release = pagePath("blog/skathi-0-13");
+  test.skipIf(!existsSync(join(dist, release)))("every SIMD benchmark has matching bars and a Markdown table", () => {
+    const reports: Record<string, Record<string, number[]>>[] = [
+      ...Object.values(timings.app.nsPerCall),
+      ...Object.values(timings.rust.nsPerCall),
+    ];
+    const expected = reports.map((report) => {
+      const series = Object.values(report).flatMap((methods) => Object.values(methods));
+      return timings.elements.flatMap((_, i) => {
+        const micros = series.every((values) => values[i]! >= 1000);
+        return series.map((values) =>
+          micros ? `${(values[i]! / 1000).toFixed(3)} µs` : `${values[i]!.toFixed(1)} ns`,
+        );
+      });
+    });
+    const html = read(release);
+    for (const download of html.matchAll(/href="data:text\/markdown;charset=utf-8,([^"]+)" download="([^"]+)\.md"/g)) {
+      const start = html.indexOf(`aria-labelledby="${download[2]}"`);
+      expect(start, download[2]).toBeGreaterThanOrEqual(0);
+      const figure = html.slice(start, download.index);
+      const markdown = decodeURIComponent(download[1]!);
+      const bars = [...figure.matchAll(/class="chart-value">([\d.]+ (?:ns|µs))</g)].map((m) => m[1]);
+      const rows = [...markdown.matchAll(/\| ([\d.]+ (?:ns|µs)) \|/g)].map((m) => m[1]);
+      expect(rows, download[2]).toEqual(bars);
+      const index = expected.findIndex(
+        (values) => values.length === bars.length && values.every((v, i) => v === bars[i]),
+      );
+      expect(index, download[2]).toBeGreaterThanOrEqual(0);
+      expected.splice(index, 1);
+    }
+    expect(expected).toHaveLength(0);
   });
 
   test("keeps the module overview and finds SDK types on the pages that use them", () => {

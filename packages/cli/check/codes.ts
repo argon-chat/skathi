@@ -21,7 +21,7 @@ export const RANGES = [
   { from: 4000, to: 4999, what: "CSS support and rendering compatibility" },
   { from: 5000, to: 5999, what: "Vue and Svelte features that do not work, or work differently, in Skathi" },
   { from: 6000, to: 6999, what: "permissions and modules that reach outside the app" },
-  { from: 7000, to: 7999, what: "the number types of skathi:numeric" },
+  { from: 7000, to: 7999, what: "numeric types and SIMD kernels" },
   { from: 8000, to: 8999, what: 'installable packages: sk.config.json "package"' },
 ] as const;
 
@@ -623,6 +623,26 @@ const CODES: CodeInfo[] = [
     example:
       'import { i32, u8 } from "skathi:numeric";\n\nconst level = u8(200);\nconst offset = i32(-5);\nconst sum = level + offset;',
     fix: "Convert one side with the other type's function: `i32(level) + offset`, or `i32.add(i32(level), offset)` for a sum that wraps as an `i32`.",
+  },
+  {
+    code: "SK7002",
+    severity: "error",
+    firm: true,
+    title: "the Simd.kernelF32, Simd.kernelF64 or Simd.kernelI32 callback cannot be compiled",
+    explanation:
+      "A kernel describes one f32, f64 or i32 expression over up to three inputs. Use at most 64 operations and 16 distinct numeric constants. Numbers can be operands, including in select() or dot(). They must fit the lane type. Call methods on kernel expressions and return a kernel expression or a single final reduction. Captures, control flow, side effects, unknown operations and incorrect argument counts prevent compilation.",
+    example: "Simd.kernelF32((x, y) => Math.sqrt(x * x + y * y))",
+    fix: "Use a synchronous expression or local const bindings followed by a return. Write Simd.kernelF32(x => x.mul(2).add(0.5)) to apply a constant scale and offset. For a changing scale, write Simd.kernelF32((x, scale) => x.mul(scale)) and pass the number to run().",
+  },
+  {
+    code: "SK7003",
+    severity: "error",
+    firm: true,
+    title: "a SIMD kernel or reduction receives the wrong arguments in run()",
+    explanation:
+      "A pointwise kernel takes the destination buffer first. A reduction returns a number and takes only inputs. Pass the inputs in order through the last one used. The first input must be a buffer. The second and third inputs can each be a buffer or a number. Buffer byte lengths must match and hold whole values, four bytes each for f32 and i32 or eight for f64. Float scalars must stay finite at the chosen precision. Integer scalars must fit a signed i32.",
+    example: "const k = Simd.kernelF32((x, y) => x.add(y));\nk.run(dst, x);",
+    fix: "Call k.run(dst, x, 2) to add two to every element, or k.run(dst, x, y) to add two buffers. For a reduction over two inputs, call k.run(x, y). Pass Float32Array for f32, Float64Array for f64 or Int32Array for i32. All three accept NativeBuffer.",
   },
   {
     code: "SK8001",

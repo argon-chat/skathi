@@ -20,10 +20,17 @@ fn main() {
             Path::new(&header).display()
         );
     }
+    println!("cargo::rustc-check-cfg=cfg(sk_aot_kernels)");
     if std::env::var_os("CARGO_FEATURE_NATIVE_AOT").is_some() {
         let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
         let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
         println!("cargo:rustc-env=SK_AOT_TARGET={arch}-{os}");
+        if matches!(
+            (arch.as_str(), os.as_str()),
+            ("x86_64", "windows") | ("aarch64", "macos")
+        ) {
+            println!("cargo:rustc-cfg=sk_aot_kernels");
+        }
     }
     println!("cargo::rustc-check-cfg=cfg(sk_devtools)");
     println!("cargo:rerun-if-env-changed=SK_DEVTOOLS_BUNDLE");

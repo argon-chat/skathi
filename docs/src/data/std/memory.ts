@@ -47,6 +47,7 @@ export const memory = section("skathi:memory", { worker: true }, [
       "An FFI call takes a `NativeBuffer` for a `buffer` parameter. A callback that frees it during the call does not free it under the library: the memory goes back once the call returns.",
       "A nonblocking FFI call works on the memory in place, without the copy a typed array gets. Until it settles, `buffer` is detached, as after a transfer, and the buffer cannot be passed anywhere else; afterwards `buffer` is a new `ArrayBuffer` over the same memory. Make views again after the call.",
       "`buffer.transfer()` moves the memory to the new `ArrayBuffer`, and the `NativeBuffer` counts as freed.",
+      "Pass the buffer directly to [`Simd`](/std/simd/) to process all its elements without a copy. To work on part of it, pass a typed array over that range.",
       "A native module returns and takes them as `skathi::NativeBuffer`, without a copy: a buffer made in Rust is this class, and a task has the buffer the way a nonblocking FFI call does. See [native module values](/embedding/native-modules/values/#nativebuffer).",
       "`new NativeBuffer()` throws a `TypeError`: buffers come from `NativeBuffer.alloc()` or an [`Arena`](/std/arena/).",
       SAME_EVERYWHERE,
@@ -85,7 +86,7 @@ bytes.length; // 0
 scratch.freed; // true`,
       },
     ],
-    related: ["arena", "memory-view", "native-pointer", "binary-reader"],
+    related: ["arena", "memory-view", "native-pointer", "binary-reader", "simd"],
   },
   {
     slug: "arena",

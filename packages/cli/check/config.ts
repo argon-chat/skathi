@@ -47,7 +47,7 @@ export function parseCheckConfig(raw: unknown): CheckConfig {
     }
     if (info.firm) {
       problems.push({
-        message: `"check.allow": ${code} is an error in the app's permissions and cannot be allowed`,
+        message: `"check.allow": ${code} is a required check and cannot be allowed`,
         key: code,
       });
       continue;

@@ -12,8 +12,9 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync
 import type { SFCTemplateBlock } from "vue/compiler-sfc";
 import { VUE_RANGE, sfcCompiler, workerModuleFile } from "./runtime-path";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "path";
-import type { Edit } from "./sourcemap";
+import type { Edit, RawSourceMap } from "./sourcemap";
 import type { ShaderImports } from "./effects/gpu-shader";
+import type { IntrinsicsLowering } from "./intrinsics";
 
 const J = (v: unknown) => JSON.stringify(v);
 const posix = (p: string) => p.split(sep).join("/");
@@ -791,6 +792,7 @@ export interface ScriptOptions {
   /** The build's output directory: worklet bundles go to `worklets/` in it, worker bundles to `workers/`. */
   outDir: string;
   minify: boolean;
+  checkBundle?: boolean;
   define?: Record<string, string> | undefined;
   /** The file the app's build maps a bare module name to, for every importer; a script's bundle resolves it the same way. */
   alias?: ((spec: string) => string | undefined) | undefined;
@@ -806,6 +808,7 @@ export interface BuiltScript {
   file: string;
   path: string;
   inputs: string[];
+  mapped?: { code: string; map: RawSourceMap };
 }
 
 /** What a builder lists beside assets.json (`scripts.json`): the worker and worklet bundles among the assets. */
@@ -827,11 +830,12 @@ async function bundleScript(
   file: string,
   kind: ScriptKind,
   loaded: ((absPath: string, kind: ScriptKind) => void) | undefined,
-): Promise<{ code: string; inputs: string[] }> {
+): Promise<Pick<BuiltScript, "inputs" | "mapped"> & { code: string }> {
   const label = SCRIPT_LABEL[kind];
   const inputs = new Set<string>();
   const shapes: ShapesOptions = {
     ...o,
+    intrinsics: kind === "worklet" ? undefined : o.intrinsics,
     dev: false,
     sourceLoaded: undefined,
     svgDefault: "url",
@@ -858,6 +862,7 @@ async function bundleScript(
     entrypoints: [module ? SCRIPT_ENTRY : file],
     format: module ? "esm" : "iife",
     target: "browser",
+    sourcemap: o.scripts.checkBundle ? "external" : "none",
     minify: o.scripts.minify ? { whitespace: true, identifiers: true, syntax: true } : false,
     define: kind === "worklet" ? (o.scripts.define ?? {}) : workerDefines(o.scripts.define),
     plugins: [
@@ -901,14 +906,16 @@ async function bundleScript(
         `${withArticle(label, true)} is built into one self-contained script, so everything it imports must be inlinable.`,
     );
   if (!result.success) throw fail(result.logs.map(String).join("\n"));
-  const extra = result.outputs.filter((out) => out.kind !== "entry-point");
-  if (extra.length || result.outputs.length !== 1) {
+  const entry = result.outputs.find((out) => out.kind === "entry-point");
+  const map = result.outputs.find((out) => out.kind === "sourcemap");
+  const extra = result.outputs.filter((out) => out !== entry && out !== map);
+  if (extra.length || !entry) {
     throw fail(
       `it imports a file that is not script, JSON or a packed asset (${extra.map((out) => basename(out.path)).join(", ")}), ` +
         `and a script built apart from the app has nowhere to load one from`,
     );
   }
-  const text = await result.outputs[0]!.text();
+  const text = (await entry.text()).replace(/\n\/\/# debugId=[0-9A-Fa-f]+\n$/, "");
   const code = module ? moduleWorkerScript(text) : text;
   if (module) {
     try {
@@ -917,7 +924,11 @@ async function bundleScript(
       throw fail(`its bundle is not a script a worker can evaluate: ${(e as Error).message}`);
     }
   }
-  return { code, inputs: [...inputs] };
+  return {
+    code,
+    inputs: [...inputs],
+    ...(map && { mapped: { code: text, map: JSON.parse(await map.text()) as RawSourceMap } }),
+  };
 }
 
 /**
@@ -938,14 +949,14 @@ export async function bundleScripts(
     for (const [key, { file, kind }] of batch) {
       if (done.has(key)) continue;
       done.add(key);
-      const { code, inputs } = await bundleScript(o, file, kind, loaded);
+      const { code, ...script } = await bundleScript(o, file, kind, loaded);
       const path = join(o.scripts.outDir, kind === "worklet" ? "worklets" : "workers", ...key.split("/").slice(2));
       mkdirSync(dirname(path), { recursive: true });
       const tmp = `${path}.${process.pid}.tmp`;
       writeFileSync(tmp, code);
       renameSync(tmp, path);
       o.assets.set(key, path);
-      built.push({ kind, key, file, path, inputs });
+      built.push({ kind, key, file, path, ...script });
     }
   }
   return built;
@@ -981,6 +992,8 @@ export function svgAsSfc(svg: string): string {
 }
 
 export interface ShapesOptions {
+  intrinsics?: IntrinsicsLowering | undefined;
+  lowered?: (file: string, before: string, after: string, edits: Edit[]) => void;
   sourceLoaded?: ((file: string, source: string, transformed: string) => void) | undefined;
   /** The document root: where `sk.config.json` / `index.html` live. URLs and `/` globs start here. */
   docRoot: string;
@@ -1036,14 +1049,17 @@ export function loaderOf(path: string): "ts" | "tsx" | "js" | "jsx" {
 export function transformSource(
   code: string,
   file: string,
-  o: Pick<ShapesOptions, "docRoot" | "wsRoot" | "notes" | "dev" | "classicScript"> & {
+  o: Pick<ShapesOptions, "docRoot" | "wsRoot" | "notes" | "dev" | "classicScript" | "intrinsics" | "lowered"> & {
     assets?: Map<string, string> | undefined;
   },
 ): string | null {
   const classic = o.classicScript !== undefined && resolve(file) === resolve(o.classicScript);
   const esm = normalizeModuleThis(code, file, classic ? "globalThis" : undefined);
-  let changed = esm !== null;
-  if (esm !== null) code = esm;
+  const edits: Edit[] = [];
+  const lowered = o.intrinsics?.lower(file, esm ?? code, edits);
+  if (lowered != null) o.lowered?.(file, esm ?? code, lowered, edits);
+  let changed = esm !== null || lowered != null;
+  code = lowered ?? esm ?? code;
   const hot = o.dev ? preserveDevHot(code, file) : null;
   if (hot !== null) {
     changed = true;
@@ -1224,6 +1240,7 @@ export function viteShapesPlugin(o: ShapesOptions) {
           src.includes("import.meta.glob") ||
           src.includes("new URL") ||
           src.includes("this") ||
+          (o.intrinsics && src.includes("skathi:intrinsics")) ||
           (o.dev && src.includes("hot"))
             ? transformSource(src, args.path, o)
             : null;

@@ -45,7 +45,10 @@ import {
   aotPlatformProblem,
   buildNative,
   buildScriptImages,
+  compileKernels,
   hostAot,
+  kernel32Target,
+  kernelFormat,
   type NativeBuild,
   type ScriptImages,
   type ScriptSource,
@@ -80,6 +83,7 @@ import {
   PKG_DIR,
   resolveEmbedderHost,
   type ResolvedHost,
+  workloadCpu,
 } from "./host";
 import { resolveOrFetchHost } from "./host-fetch";
 import { runtimeStamp } from "./protocol";
@@ -91,7 +95,6 @@ import {
   INSPECTOR_SECTIONS,
   readImageSections,
   SCRIPT_CONTAINER,
-  type ImageSectionNames,
   withUnwindTable,
 } from "./image-sections";
 import { appendMachOImage } from "./image-macho";
@@ -112,7 +115,7 @@ import { currentPlatform, type Platform } from "./platform";
 import { readPayload } from "./payload";
 import { fileAssociationsOf } from "./package/config";
 import type { WindowsSigner } from "./package/types";
-import { stamp, type StampResult } from "./stamp";
+import { stamp, type StampOptions, type StampResult } from "./stamp";
 import { SYMBOL_FILES, writeSymbols } from "./symbols";
 import { lineProgress, logTo, paint, progressFor, seconds, type Progress } from "./term";
 import { buildVersionInfo, numericVersion } from "./versioninfo";
@@ -425,7 +428,7 @@ interface PackageInput {
   inputs: SkpkInput[];
   sidecars: Sidecars;
   /** Native images that go into the exe's own sections ("publishSingleFile"). */
-  images: { image: Uint8Array; names: ImageSectionNames }[];
+  images: NonNullable<StampOptions["images"]>;
   outDir: string;
   work: string;
   options: BuildOptions;
@@ -760,6 +763,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   const assetsJson = join(work, "assets.json");
   const stylesJson = join(work, "styles.json");
   const scriptsJson = join(work, "scripts.json");
+  const kernelPlans = join(work, "kernels.f32");
   const shadersJson = join(work, "shaders.json");
   const symbolsDir = options.mode === "release" ? join(work, "symbols") : null;
   const sourceMap = symbolsDir && join(symbolsDir, "app.prod.js.map");
@@ -767,12 +771,16 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   rmSync(assetsJson, { force: true });
   rmSync(stylesJson, { force: true });
   rmSync(scriptsJson, { force: true });
+  rmSync(kernelPlans, { force: true });
   rmSync(shadersJson, { force: true });
   rmSync(join(work, SHADERS_DIR), { recursive: true, force: true });
   if (symbolsDir) for (const file of SYMBOL_FILES) rmSync(join(symbolsDir, file), { force: true });
   const tb = performance.now();
   const defineArgs = (options.defines ?? []).map((d) => `--define=${d}`);
   const signingFiles = signingKeyPaths(config, signingOptions);
+  const cpu = host && workloadCpu(host, platform);
+  const formatKernels = kernelFormat(host?.info);
+  const kernelTarget = hostNative && host && kernel32Target(platform, host.info, cpu?.arch);
   const pathArgs = [
     `--app-root=${config.appRoot}`,
     ...signingFiles.map((path) => `--exclude-signing-file=${path}`),
@@ -781,6 +789,10 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     ...(options.mode === "debug" ? ["--no-minify"] : []),
     ...(sourceMap ? [`--source-map=${sourceMap}`] : []),
     ...(host?.info.stdModules ? [`--std-modules=${host.info.stdModules.join(",")}`] : []),
+    ...(cpu ? [`--host-cpu=${JSON.stringify(cpu)}`] : []),
+    ...(formatKernels ? [formatKernels === 1 ? "--kernel-f32=1" : `--kernel-32=${formatKernels}`] : []),
+    ...(kernelTarget ? [`--kernel-f32-out=${kernelPlans}`] : []),
+    ...(aot ? ["--aot-check"] : []),
     `--shader-platform=${platform}`,
     ...(options.shaderBlobs !== undefined ? [`--shader-backends=${options.shaderBlobs}`] : []),
   ];
@@ -934,8 +946,18 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   let scriptImages: ScriptImages | null = null;
   const tn = performance.now();
   if (hostNative) {
+    const kernels =
+      kernelTarget && existsSync(kernelPlans) ? compileKernels(host!.exe, readFileSync(kernelPlans)) : undefined;
+    if (kernels) {
+      const label =
+        formatKernels === 5
+          ? `SIMD kernel code · ${kernelTarget}`
+          : `${formatKernels === 1 ? "kernelF32" : "kernel32"} ${kernelTarget} code`;
+      progress.info(`${label} · ${kernels.length} bytes`);
+    }
     native = await buildNative({
       source: script,
+      kernels,
       aot: hostNative,
       compilerPath: options.aotCompiler,
       work: join(work, "aot"),
@@ -946,11 +968,11 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
       log,
     });
     inputs.push(...native.inputs);
-    if (singleFile) images.push({ image: native.image, names: APP_SECTIONS });
+    if (singleFile) images.push({ image: native.image, names: APP_SECTIONS, kernels });
     else if (platform === "macos") {
-      containers.set(appContainer, appendMachOImage(readTemplate(host!, platform), native.image));
+      containers.set(appContainer, appendMachOImage(readTemplate(host!, platform), native.image, kernels));
     } else {
-      const container = appendImageSections(readTemplate(host!, platform), native.image, APP_SECTIONS);
+      const container = appendImageSections(readTemplate(host!, platform), native.image, APP_SECTIONS, kernels);
       containers.set(appContainer, withUnwindTable(container, [APP_SECTIONS]));
     }
     const scripts = readBuilderScripts(scriptsJson);

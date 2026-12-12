@@ -1,4 +1,9 @@
 //! Native images in shared-library sections, or in the Windows executable with `publishSingleFile`.
+#[cfg(all(sk_aot_kernels, any(test, target_os = "macos")))]
+mod macho;
+#[cfg(all(sk_aot_kernels, target_os = "macos"))]
+pub(super) use macho::kernels;
+
 #[cfg(any(windows, test))]
 const PAGE: usize = 4096;
 /// The first of the image's sections: its header and tables. Code and the rest follow.
@@ -10,6 +15,8 @@ pub(super) const INSPECTOR_SECTION: &[u8] = b".skins";
 struct Section {
     virtual_address: u32,
     virtual_size: u32,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    flags: u32,
 }
 
 #[cfg(any(windows, test))]
@@ -56,16 +63,16 @@ fn section(headers: &[u8], name: &[u8]) -> Option<Section> {
         Some(Section {
             virtual_size: le32(headers, at + 8)?,
             virtual_address: le32(headers, at + 12)?,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            flags: le32(headers, at + 36)?,
         })
     })
 }
 
-/// The image whose first section is `name` in the module mapped at `base`.
-///
 /// # Safety
 /// `base` is a module the loader mapped, that stays mapped for the life of the process.
 #[cfg(any(windows, test))]
-unsafe fn mapped(base: *const u8, name: &[u8]) -> Option<&'static [u8]> {
+unsafe fn locate(base: *const u8, name: &[u8]) -> Option<(Section, usize)> {
     // SAFETY: a mapped module's headers fill at least its first page.
     let first = unsafe { std::slice::from_raw_parts(base, PAGE) };
     let (_, _, size_of_headers, size_of_image) = table(first)?;
@@ -76,17 +83,63 @@ unsafe fn mapped(base: *const u8, name: &[u8]) -> Option<&'static [u8]> {
     let headers = unsafe { std::slice::from_raw_parts(base, size_of_headers) };
     let found = section(headers, name)?;
     let start = found.virtual_address as usize;
-    if found.virtual_size < 40 || start >= size_of_image {
+    if start < size_of_headers
+        || start >= size_of_image
+        || found.virtual_size as usize > size_of_image - start
+    {
+        return None;
+    }
+    Some((found, size_of_image - start))
+}
+
+/// # Safety
+/// `base` must satisfy [locate].
+#[cfg(any(windows, test))]
+unsafe fn mapped(base: *const u8, name: &[u8]) -> Option<&'static [u8]> {
+    // SAFETY: the module remains loaded.
+    let (found, available) = unsafe { locate(base, name) }?;
+    let start = found.virtual_address as usize;
+    if found.virtual_size < 40 {
         return None;
     }
     // SAFETY: the section is mapped and at least 40 bytes long.
     let header = unsafe { std::slice::from_raw_parts(base.add(start), 40) };
     let size = image_size(header)? as usize;
-    if size == 0 || size > size_of_image - start {
+    if size == 0 || size > available {
         return None;
     }
     // SAFETY: [start, start + size) lies inside the mapped module.
     Some(unsafe { std::slice::from_raw_parts(base.add(start), size) })
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+unsafe fn mapped_kernels(base: *const u8) -> Option<&'static [u8]> {
+    // SAFETY: the app module stays loaded for the life of the process.
+    let (found, _) = unsafe { locate(base, b".skf32") }?;
+    let size = found.virtual_size as usize;
+    // IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ, never writable.
+    if found.flags != 0x6000_0020 || !(1..=sk_intrinsics::kernel::image::MAX_BYTES).contains(&size)
+    {
+        return None;
+    }
+    // SAFETY: locate checked the section's virtual extent against the mapped module.
+    Some(unsafe { std::slice::from_raw_parts(base.add(found.virtual_address as usize), size) })
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn kernels(image: &'static [u8]) -> Option<&'static [u8]> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::LibraryLoader::{
+        GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    };
+    let mut module = Default::default();
+    let flags =
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    // SAFETY: FROM_ADDRESS takes a pointer into the loaded module instead of a string.
+    unsafe { GetModuleHandleExW(flags, PCWSTR(image.as_ptr().cast()), &mut module) }.ok()?;
+    // SAFETY: the main image and its container are never unloaded.
+    unsafe { mapped_kernels(module.0.cast()) }
 }
 
 /// The image the Windows loader mapped from the sections of this executable, if it has them.
@@ -181,5 +234,23 @@ mod tests {
             load(&path, APP_SECTION).unwrap_err().kind(),
             std::io::ErrorKind::NotFound
         );
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn kernels_require_a_bounded_read_execute_section() {
+        let mut bytes = module(0, 0x2000);
+        let at = 0x80 + 24 + 240;
+        bytes[at..at + 6].copy_from_slice(b".skf32");
+        bytes[at + 8..at + 12].copy_from_slice(&123u32.to_le_bytes());
+        for flags in [0x4000_0040u32, 0xe000_0020, 0x6000_0020] {
+            bytes[at + 36..at + 40].copy_from_slice(&flags.to_le_bytes());
+            // SAFETY: the fixture models the PE mapping for the duration of this check.
+            let size = unsafe { mapped_kernels(bytes.as_ptr()) }.map(<[u8]>::len);
+            assert_eq!(size, (flags == 0x6000_0020).then_some(123));
+        }
+        bytes[at + 8..at + 12].copy_from_slice(&0x1001u32.to_le_bytes());
+        // SAFETY: the fixture's section overstates its size, the mapping itself is intact.
+        assert!(unsafe { mapped_kernels(bytes.as_ptr()) }.is_none());
     }
 }

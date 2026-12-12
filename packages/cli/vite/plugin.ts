@@ -11,8 +11,11 @@ import {
   type ConfigEnv,
   type Plugin,
   type PluginOption,
+  type Rolldown,
   type UserConfig,
 } from "vite";
+import { bundlePart, type BundlePart } from "../check/graph";
+import { rewriteMap, type Edit } from "../sourcemap";
 import type { AssetURLOptions, AssetURLTagConfig } from "vue/compiler-sfc";
 import { protectHapticPatterns } from "../haptic-patterns";
 import type { SigningSourceGuard } from "../cli/signing-files";
@@ -45,6 +48,7 @@ import {
   type ScriptKind,
 } from "../vitecompat";
 import type { ShaderImports } from "../effects/gpu-shader";
+import type { IntrinsicsLowering } from "../intrinsics";
 
 import type { NativeVitePluginOptions } from "./public";
 export type { NativeVitePluginOptions } from "./public";
@@ -56,6 +60,24 @@ const HOST_STD = "\0skathi:host-std:";
 export interface HostStdModules {
   edition: string;
   served: readonly string[] | "any";
+  intrinsics?: IntrinsicsLowering | undefined;
+}
+
+function foldIntrinsics(pass: IntrinsicsLowering): Plugin {
+  return {
+    name: "skathi:intrinsics",
+    enforce: "post",
+    async transform(code, id) {
+      if (!code.includes("skathi:intrinsics")) return null;
+      const file = sourceFile(id);
+      if (!file || !/\.(?:[cm]?[jt]sx?|vue|svelte)$/.test(file)) return null;
+      const target = await this.resolve("skathi:intrinsics", id);
+      if (!target || target.external || resolve(target.id) !== resolve(stdModuleFile("skathi:intrinsics"))) return null;
+      const edits: Edit[] = [];
+      const lowered = pass.lower(file, code, edits);
+      return lowered === null ? null : { code: lowered, map: rewriteMap(id, code, lowered, edits) };
+    },
+  };
 }
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -72,6 +94,11 @@ export interface ViteBuiltScript {
   key: string;
   file: string;
   inputs: string[];
+  bundle?: BundlePart;
+}
+
+export function viteBundlePart(chunk: Rolldown.OutputChunk, outDir: string, inputs: Iterable<string>): BundlePart {
+  return bundlePart(chunk.code, chunk.map, inputs, (id) => sourceFile(resolve(outDir, dirname(chunk.fileName), id)));
 }
 
 export function sourceFile(id: string): string | null {
@@ -257,18 +284,22 @@ function nativeModules(
       },
     };
   };
-  const jobs = new Map<string, { file: string; kind: ScriptKind; job: Promise<{ code: string; inputs: string[] }> }>();
-  let scriptBuild: Pick<UserConfig, "define"> & { minify: BuildOptions["minify"]; alias: Alias[] } = {
-    minify: true,
-    alias: [],
-  };
+  type Script = Pick<ViteBuiltScript, "inputs" | "bundle"> & { code: string };
+  const jobs = new Map<string, { file: string; kind: ScriptKind; job: Promise<Script> }>();
+  let scriptBuild: Pick<UserConfig, "define"> & { minify: BuildOptions["minify"]; alias: Alias[]; sourcemap: boolean } =
+    {
+      minify: true,
+      alias: [],
+      sourcemap: false,
+    };
   // A worker or worklet scope evaluates one classic script, so each is built on its own and emitted as an asset.
-  const bundleScript = async (file: string, kind: ScriptKind): Promise<{ code: string; inputs: string[] }> => {
+  const bundleScript = async (file: string, kind: ScriptKind): Promise<Script> => {
     const name = normalizePath(relative(options.appRoot, file));
     const { minify, define, alias: aliases } = scriptBuild;
     const module = kind === "module-worker";
     const worker = kind !== "worklet";
-    let chunk: { code: string; modules: Record<string, unknown> };
+    const outDir = join(options.appRoot, "dist");
+    let chunk: Rolldown.OutputChunk;
     try {
       const result = await viteBuild({
         // A worker resolves `skathi:` and `native:` itself: only some of them exist there.
@@ -279,10 +310,13 @@ function nativeModules(
         plugins: [
           ...(guard ? [signingSources(options.appRoot, guard)] : []),
           scriptPlugin(module ? file : null, kind === "worker" ? file : null, worker),
+          ...(worker && hostStd.intrinsics ? [foldIntrinsics(hostStd.intrinsics)] : []),
         ],
         logLevel: "silent",
         build: {
           write: false,
+          outDir,
+          sourcemap: scriptBuild.sourcemap ? "hidden" : false,
           minify: minify ?? true,
           copyPublicDir: false,
           rolldownOptions: {
@@ -292,15 +326,15 @@ function nativeModules(
         },
       });
       if (Array.isArray(result) || !("output" in result)) throw new Error("the build produced no script");
-      const assets = result.output.filter((out) => out.type !== "chunk");
+      const chunks = result.output.flatMap((out) => (out.type === "chunk" ? [out] : []));
+      if (chunks.length !== 1) throw new Error("it did not build into one script");
+      chunk = chunks[0]!;
+      const assets = result.output.filter((out) => out.type !== "chunk" && out.fileName !== chunk.sourcemapFileName);
       if (assets.length)
         throw new Error(
           `it imports a file that is not script or JSON (${assets.map((out) => out.fileName).join(", ")}), ` +
             `and a script built apart from the app has nowhere to load one from`,
         );
-      const chunks = result.output.flatMap((out) => (out.type === "chunk" ? [out] : []));
-      if (chunks.length !== 1) throw new Error("it did not build into one script");
-      chunk = chunks[0]!;
     } catch (error) {
       throw new Error(
         `${name}: the ${SCRIPT_LABEL[kind]} did not bundle: ${error instanceof Error ? error.message : String(error)}\n` +
@@ -321,7 +355,7 @@ function nativeModules(
       const source = sourceFile(id);
       return source ? [source] : [];
     });
-    return { code, inputs };
+    return { code, inputs, ...(built && { bundle: viteBundlePart(chunk, outDir, inputs) }) };
   };
   /** The URL of a script's bundle; the bundle is built in the background and emitted with the app's. */
   const scriptUrl = (file: string, kind: ScriptKind): string => {
@@ -411,8 +445,8 @@ function nativeModules(
     transform(code, id) {
       const file = id.split("?", 1)[0]!;
       const own = classic && resolve(file) === resolve(classic) ? normalizeModuleThis(code, file, "globalThis") : null;
-      const out = transformScripts(own ?? code, id);
-      return out ?? own;
+      const out = transformScripts(own ?? code, id) ?? own;
+      return out === null ? null : { code: out, map: rewriteMap(id, code, out) };
     },
   });
   return {
@@ -436,6 +470,7 @@ function nativeModules(
       handler(config) {
         scriptBuild = {
           minify: config.build.minify,
+          sourcemap: !!built && !!config.build.sourcemap,
           define: config.define ?? {},
           alias: [...config.resolve.alias],
         };
@@ -453,10 +488,10 @@ function nativeModules(
         const open = [...jobs].filter(([key]) => !emitted.has(key));
         if (!open.length) break;
         for (const [key, { file, kind, job }] of open) {
-          const { code, inputs } = await job;
+          const { code, ...script } = await job;
           emitted.add(key);
           this.emitFile({ type: "asset", fileName: key, source: code });
-          built?.push({ kind, key, file, inputs });
+          built?.push({ kind, key, file, ...script });
         }
       }
     },
@@ -495,7 +530,10 @@ function nativeModules(
       const name = id.slice(NATIVE.length, -".cjs".length);
       return `module.exports = require(${entry}).nativeModule(${JSON.stringify(name)});`;
     },
-    transform: transformScripts,
+    transform(code, id) {
+      const out = transformScripts(code, id);
+      return out === null ? null : { code: out, map: rewriteMap(id, code, out) };
+    },
   };
 }
 
@@ -615,6 +653,7 @@ export async function nativeVitePlugins(
     nativeModules(options, guard, hostStd, scripts, shaders),
     ...plugins,
     ...svelte,
+    ...(hostStd?.intrinsics ? [foldIntrinsics(hostStd.intrinsics)] : []),
     {
       name: "skathi:template-assets",
       enforce: "post",

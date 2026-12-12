@@ -52,9 +52,16 @@ describe("the code registry", () => {
     try {
       mkdirSync(join(native, "src"));
       writeFileSync(join(native, "sk.config.json"), '{"svelte":{"renderer":"native"}}');
+      writeFileSync(
+        join(native, "src/main.ts"),
+        `import { Simd } from "skathi:intrinsics";
+        console.log(Simd.kernelF32(x => 0));
+        Simd.kernelF32(x => x).run();`,
+      );
+      const check = () => runCheck({ target: native, toolVersion: "test" });
+      add((await check()).diagnostics);
       writeFileSync(join(native, "src/main.ts"), 'import App from "./App.svelte"; console.log(App)');
       writeFileSync(join(native, "src/App.svelte"), '<script>let x = $state("");</script>\n<input bind:value={x} />');
-      const check = () => runCheck({ target: native, toolVersion: "test" });
       const incompatible = (await check()).diagnostics;
       expect(incompatible).toContainEqual(
         expect.objectContaining({

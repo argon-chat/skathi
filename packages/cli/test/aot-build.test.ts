@@ -1,4 +1,5 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import * as childProcess from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,7 +21,17 @@ import { scriptContainerName } from "../cli/image-sections";
 import { moduleWorkerScript } from "../vitecompat";
 import { createContext, runInContext } from "node:vm";
 import { removedFeatures, type FeatureUse, type Uses } from "../aot/uses";
-import { aotCheck, aotFlags, aotPlatformProblem, hostAot, resolveAotCompiler } from "../cli/aot-build";
+import {
+  aotCheck,
+  aotFlags,
+  aotPlatformProblem,
+  buildNative,
+  compileKernels,
+  hostAot,
+  kernel32Target,
+  kernelFormat,
+  resolveAotCompiler,
+} from "../cli/aot-build";
 import { buildApp, PROD_TS } from "../cli/build-app";
 import { ConfigError, loadAppConfig } from "../cli/config";
 import { HostError, type HostInfo, type ResolvedHost } from "../cli/host";
@@ -158,6 +169,61 @@ describe("flags and config", () => {
 });
 
 describe("the host decides what an image is compiled against", () => {
+  test("kernel code requires a matching workload, architecture and graph version", () => {
+    const avx2 = host({ kernelF32Format: 1, kernelF32Avx2: 1 }).info;
+    const neon = host({ kernelF32Format: 1, kernelF32Neon: 1 }).info;
+    expect(kernel32Target("windows", avx2, "x64")).toBe("AVX2");
+    expect(kernel32Target("macos", neon, "arm64")).toBe("NEON");
+    const typed = host({ kernel32Format: 2, kernelF32Neon: 1 }).info;
+    expect(kernel32Target("macos", typed, "arm64")).toBe("NEON");
+    expect(kernel32Target("macos", { ...typed, kernel32Format: 3 }, "arm64")).toBe("NEON");
+    expect(kernel32Target("macos", { ...typed, kernel32Format: 4 }, "arm64")).toBe("NEON");
+    expect(kernel32Target("macos", { ...typed, kernel32Format: 5 }, "arm64")).toBe("NEON");
+    expect(kernel32Target("windows", { ...avx2, kernel32Format: 5 }, "x64")).toBe("AVX2");
+    expect(kernel32Target("macos", { ...typed, kernel32Format: 6 }, "arm64")).toBeUndefined();
+    expect(kernelFormat(undefined)).toBeUndefined();
+    expect(kernelFormat({ ...neon, kernel32Format: 6 })).toBe(1);
+    expect(kernelFormat({ ...neon, kernel32Format: 5 })).toBe(5);
+    expect(kernelFormat({ ...neon, kernel32Format: 4 })).toBe(4);
+    expect(kernelFormat({ ...neon, kernel32Format: 2 })).toBe(2);
+    expect(kernelFormat({ ...neon, kernel32Format: 3 })).toBe(3);
+    expect(kernel32Target("linux", avx2, "x64")).toBeUndefined();
+    expect(kernel32Target("windows", avx2, "arm64")).toBeUndefined();
+    expect(kernel32Target("macos", neon, "x64")).toBeUndefined();
+    expect(kernel32Target("macos", avx2, "arm64")).toBeUndefined();
+    expect(kernel32Target("macos", neon, undefined)).toBeUndefined();
+    expect(kernel32Target("macos", { ...neon, kernelF32Neon: 2 }, "arm64")).toBeUndefined();
+    expect(kernel32Target("macos", { ...neon, kernelF32Format: 2 }, "arm64")).toBeUndefined();
+  });
+
+  test("kernel compilation skips empty input, enforces the request limit and reports workload failures", () => {
+    const missing = join(tmpdir(), `sk-missing-workload-${process.pid}.exe`);
+    expect(compileKernels(missing, new Uint8Array())).toBeUndefined();
+    expect(() => compileKernels(missing, new Uint8Array((4 << 20) + 1))).toThrow("4 MiB");
+    expect(() => compileKernels(missing, Buffer.from("3q0\n"))).toThrow(
+      /--sk-compile-kernels[\s\S]*Check the workload path or reinstall the workload/,
+    );
+  });
+
+  test("kernel compilation reports the workload output and time limits and how to recover", () => {
+    const plans = Buffer.from("3q0\n");
+    const empty = Buffer.alloc(0);
+    const reply = { pid: 123, status: 0, signal: null, stdout: empty, stderr: empty, output: [] };
+    using spawn = spyOn(childProcess, "spawnSync");
+    const failure = (code: string) => {
+      const error = Object.assign(new Error(code), { code });
+      spawn.mockReturnValueOnce({ ...reply, status: null, error });
+      return () => compileKernels("sk-host", plans);
+    };
+    expect(failure("ENOBUFS")).toThrow(/32 MiB output limit.*Reduce the number of kernels.*diagnostics/);
+    expect(failure("ETIMEDOUT")).toThrow(/timed out after 30 seconds.*Reduce the number of kernels.*workload/);
+    spawn.mockReturnValueOnce(reply);
+    expect(compileKernels("sk-host", plans)).toBeUndefined();
+    const code = Buffer.from([1, 2, 3]);
+    spawn.mockReturnValueOnce({ ...reply, stdout: code });
+    expect(compileKernels("sk-host", plans)).toEqual(code);
+  });
+
   test("a host without the AOT loader is refused, saying what to use instead", () => {
     expect(hostAot(host({}))).toEqual(aot);
     expect(() => hostAot(host({ features: ["prod"], aot: null }))).toThrow(HostError);
@@ -197,17 +263,31 @@ describe("the host decides what an image is compiled against", () => {
   });
 
   test.skipIf(!existsSync(built))(
-    "the checkout's sk-aot compiles a bundle inside a package",
+    "the checkout's sk-aot builds an app inside a package with the same kernel digest on disk and in its payload",
     async () => {
       const root = app({});
       writeFileSync(join(root, "package.json"), '{"name":"aot-test","type":"module"}\n');
-      const native = await compileNative({
-        compiler: built,
-        source: "globalThis.answer = 6 * 7;\n",
+      const kernels = Uint8Array.of(0xff, 0, 0x80, 3);
+      const native = await buildNative({
+        aot,
+        compilerPath: built,
+        source: Buffer.from("globalThis.answer = 6 * 7;\n"),
+        kernels,
         work: join(root, "dist", ".sk", "aot"),
+        removed: [],
+        workload: "standard",
+        place: { place: "beside", file: "app.image.dll" },
+        progress: quietProgress,
+        log: () => {},
       });
       expect(native.entry).toBe(1);
       expect(native.image.length).toBeGreaterThan(0);
+      const manifest = readFileSync(native.manifestPath, "utf8");
+      expect(new TextDecoder().decode(native.inputs[0]!.data)).toBe(manifest);
+      expect(JSON.parse(manifest)).toMatchObject({
+        kernelF32Sha256: createHash("sha256").update(kernels).digest("hex"),
+        imageSha256: createHash("sha256").update(native.image).digest("hex"),
+      });
     },
     60_000,
   );
