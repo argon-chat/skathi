@@ -9,7 +9,8 @@
 
 _Static_assert(sizeof(skathi_value) == 24 && offsetof(skathi_value, as) == 8, "value layout");
 _Static_assert(sizeof(skathi_field) == 40, "field layout");
-_Static_assert(sizeof(skathi_module) == 48 && sizeof(skathi_function) == 40, "module layout");
+_Static_assert(sizeof(skathi_module) == 64 && sizeof(skathi_function) == 40, "module layout");
+_Static_assert(sizeof(skathi_task) == 48 && offsetof(skathi_task, start) == 24, "task layout");
 _Static_assert(sizeof(skathi_call) == 48 && offsetof(skathi_call, isolate_id) == 24, "call layout");
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "failed: %s\n", #expr); exit(1); } } while (0)
@@ -60,6 +61,54 @@ static void SKATHI_CALL invalid(void *user, const skathi_call *call, skathi_repl
     skathi_return(reply, &number);
 }
 
+static skathi_task_id replies[2];
+static skathi_task_id abandoned[2];
+static int cancellations[2];
+
+static int32_t SKATHI_CALL later(void *user, const skathi_call *call, skathi_task_id id) {
+    CHECK(user == &registration && call->caller == SKATHI_APP && id);
+    CHECK(call->arg_count == 1 && call->args->kind == SKATHI_NUMBER);
+    double index = call->args->as.number;
+    CHECK(index == 0 || index == 1);
+    replies[(size_t)index] = id;
+    return 0;
+}
+
+static int32_t SKATHI_CALL pending(void *user, const skathi_call *call, skathi_task_id id) {
+    CHECK(user == &registration && !call->arg_count && id);
+    CHECK(call->caller <= SKATHI_ISOLATE && !abandoned[call->caller]);
+    abandoned[call->caller] = id;
+    return 0;
+}
+
+static void SKATHI_CALL revoked(void *user, skathi_task_id id) {
+    CHECK(user == &registration);
+    size_t index = id == abandoned[SKATHI_APP] ? SKATHI_APP : SKATHI_ISOLATE;
+    CHECK(id == abandoned[index]);
+    CHECK(++cancellations[index] == 1);
+    check(skathi_task_cancel(id), SKATHI_CLOSED, "closed");
+}
+
+static int32_t SKATHI_CALL immediate(void *user, const skathi_call *call, skathi_task_id id) {
+    CHECK(!user && call->arg_count == 1 && id);
+    check(skathi_task_resolve(id, call->args), SKATHI_OK, NULL);
+    check(skathi_task_reject(id, TEXT("duplicate"), NULL), SKATHI_CLOSED, "closed");
+    return 0;
+}
+
+static int32_t SKATHI_CALL unsuccessful(void *user, const skathi_call *call, skathi_task_id id) {
+    CHECK(!user && call->arg_count <= 1);
+    if (!call->arg_count) return 1;
+    if (call->args->kind == SKATHI_NULL) {
+        check(skathi_task_cancel(id), SKATHI_OK, NULL);
+    } else {
+        skathi_value invalid = {.kind = SKATHI_STRING, .as.string = TEXT("\xff")};
+        check(skathi_task_resolve(id, &invalid), SKATHI_INVALID_ARGUMENT, "UTF-8");
+        check(skathi_task_cancel(id), SKATHI_CLOSED, "closed");
+    }
+    return 0;
+}
+
 static void reject(skathi_options *options, const char *reason) {
 #ifdef __APPLE__
     check(skathi_run_on_main_thread(options, NULL, NULL), SKATHI_INVALID_ARGUMENT, reason);
@@ -88,7 +137,13 @@ int main(int argc, char **argv) {
         {TEXT("invalid"), 0, invalid, NULL},
     };
     skathi_slice events[] = {TEXT("tick"), TEXT("done")};
-    skathi_module module = {TEXT("contract"), functions, 4, events, 2};
+    skathi_task tasks[] = {
+        {TEXT("later"), 1, later, NULL, &registration},
+        {TEXT("pending"), 0, pending, revoked, &registration},
+        {TEXT("immediate"), 1, immediate, NULL, NULL},
+        {TEXT("unsuccessful"), 1, unsuccessful, NULL, NULL},
+    };
+    skathi_module module = {TEXT("contract"), functions, 4, events, 2, tasks, 4};
     skathi_options options = {
         .payload_file = {(const uint8_t *)argv[1], strlen(argv[1])},
         .flags = SKATHI_NO_ACTIVATE | SKATHI_HIDDEN,
@@ -102,6 +157,12 @@ int main(int argc, char **argv) {
     functions[0].name = TEXT("identity");
     reject(&options, "twice");
     functions[0].name = TEXT("echo");
+    tasks[0].start = NULL;
+    reject(&options, "start callback");
+    tasks[0].start = later;
+    tasks[0].name = TEXT("echo");
+    reject(&options, "twice");
+    tasks[0].name = TEXT("later");
     events[1] = TEXT("tick");
     reject(&options, "twice");
     events[1] = TEXT("done");
@@ -124,6 +185,7 @@ int main(int argc, char **argv) {
     skathi_handle *handle = NULL;
     check(skathi_start(&options, &handle), SKATHI_OK, NULL);
     memset(functions, 0, sizeof(functions));
+    memset(tasks, 0, sizeof(tasks));
     memset(events, 0, sizeof(events));
     started(&module, handle);
     skathi_release(handle);
@@ -142,6 +204,10 @@ static void SKATHI_CALL started(void *user, const skathi_handle *handle) {
     check(skathi_emit_to(handle, module.name, TEXT("tick"), &broken), SKATHI_INVALID_ARGUMENT, "UTF-8");
     uint8_t bytes[] = {7, 42};
     skathi_value data = {.kind = SKATHI_BYTES, .as.bytes = {bytes, sizeof(bytes)}};
+    CHECK(replies[0] && replies[1] && replies[0] != replies[1]);
+    check(skathi_task_resolve(replies[1], &data), SKATHI_OK, NULL);
+    check(skathi_task_reject(replies[0], TEXT("ошибка\0native"), &data), SKATHI_OK, NULL);
+    check(skathi_task_cancel(replies[1]), SKATHI_CLOSED, "closed");
     check(skathi_emit_to(handle, module.name, TEXT("unknown"), &data), SKATHI_INVALID_ARGUMENT, "unknown");
     check(skathi_emit_to(handle, module.name, TEXT("tick"), &data), SKATHI_OK, NULL);
     bytes[1] = 0;
@@ -150,6 +216,8 @@ static void SKATHI_CALL started(void *user, const skathi_handle *handle) {
     skathi_result result = skathi_wait(handle);
     CHECK(result.exit_code == 42);
     check(result, SKATHI_OK, NULL);
+    CHECK(cancellations[SKATHI_APP] == 1 && cancellations[SKATHI_ISOLATE] == 1);
+    check(skathi_task_resolve(abandoned[SKATHI_APP], &data), SKATHI_CLOSED, "closed");
     check(skathi_emit_to(handle, module.name, TEXT("tick"), &data), SKATHI_CLOSED, "closed");
     puts("C modules returned");
 }

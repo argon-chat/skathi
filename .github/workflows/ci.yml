@@ -201,7 +201,10 @@ jobs:
       - if: matrix.key == 'windows-x64'
         name: C and .NET hosts with the shared Skathi engine
         run: |
+          cargo test --locked -p sk-app --lib --features c_api --target ${{ matrix.target }} embed::module::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p sk-capi --lib --features c_api --target ${{ matrix.target }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           bun scripts/test-capi.ts
       - if: runner.os == 'Linux'
         name: CSS reference covers native property support

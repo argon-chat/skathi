@@ -1,7 +1,9 @@
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use sk_app::embed::__private::{dynamic_function, Dynamic, DynamicError};
+use sk_app::embed::__private::{
+    complete_task, dynamic_function, dynamic_task, Dynamic, DynamicError, ExternalTask,
+};
 use sk_app::embed::{Builder, Caller, EmitError, Handle, Module};
 
 use crate::value::{Value, Views};
@@ -14,6 +16,8 @@ pub(super) struct Descriptor {
     function_count: usize,
     events: *const Slice,
     event_count: usize,
+    tasks: *const Task,
+    task_count: usize,
 }
 
 #[repr(C)]
@@ -21,6 +25,15 @@ struct Function {
     name: Slice,
     arity: u32,
     invoke: Option<Invoke>,
+    user: *mut c_void,
+}
+
+#[repr(C)]
+struct Task {
+    name: Slice,
+    arity: u32,
+    start: Option<Start>,
+    cancel: Option<Cancel>,
     user: *mut c_void,
 }
 
@@ -34,6 +47,8 @@ struct Call {
 }
 
 type Invoke = unsafe extern "C" fn(*mut c_void, *const Call, *mut Reply);
+type Start = unsafe extern "C" fn(*mut c_void, *const Call, u64) -> i32;
+type Cancel = unsafe extern "C" fn(*mut c_void, u64);
 type Outcome = Result<Dynamic, DynamicError>;
 struct Reply(Option<Outcome>);
 
@@ -47,8 +62,8 @@ unsafe impl Send for Callback {}
 // SAFETY: registration is immutable and calls run serially on the UI thread.
 unsafe impl Sync for Callback {}
 
-impl Callback {
-    fn call(&self, caller: Caller, args: &[Dynamic]) -> Outcome {
+impl Call {
+    fn with<T>(caller: Caller, args: &[Dynamic], invoke: impl FnOnce(&Self) -> T) -> T {
         let mut views = Views::default();
         let values = views.values(args);
         let (kind, isolate_id, isolate_name) = match &caller {
@@ -62,10 +77,45 @@ impl Callback {
             isolate_id,
             isolate_name,
         };
-        let mut reply = Reply(None);
-        // SAFETY: args, views, values, caller and reply outlive this synchronous call.
-        unsafe { (self.invoke)(self.user, &call, &mut reply) };
-        reply.0.unwrap_or(Ok(Dynamic::Missing))
+        invoke(&call)
+    }
+}
+
+impl Callback {
+    fn call(&self, caller: Caller, args: &[Dynamic]) -> Outcome {
+        Call::with(caller, args, |call| {
+            let mut reply = Reply(None);
+            // SAFETY: the call and reply outlive the synchronous callback.
+            unsafe { (self.invoke)(self.user, call, &mut reply) };
+            reply.0.unwrap_or(Ok(Dynamic::Missing))
+        })
+    }
+}
+
+struct TaskCallback {
+    start: Start,
+    cancel: Option<Cancel>,
+    user: *mut c_void,
+}
+
+// SAFETY: the host keeps the registration alive through shutdown.
+unsafe impl Send for TaskCallback {}
+// SAFETY: only the UI thread enters start and cancel. Other threads use numeric IDs.
+unsafe impl Sync for TaskCallback {}
+
+impl ExternalTask for TaskCallback {
+    fn start(&self, caller: Caller, args: &[Dynamic], token: u64) -> bool {
+        Call::with(caller, args, |call| {
+            // SAFETY: all views live through start, which may only retain the token.
+            unsafe { (self.start)(self.user, call, token) == 0 }
+        })
+    }
+
+    fn cancel(&self, token: u64) {
+        if let Some(cancel) = self.cancel {
+            // SAFETY: the UI thread still owns the registration during teardown.
+            unsafe { cancel(self.user, token) };
+        }
     }
 }
 
@@ -92,6 +142,8 @@ impl Descriptor {
         let functions = unsafe { input(self.functions, self.function_count)? };
         // SAFETY: same lifetime as the function table.
         let events = unsafe { input(self.events, self.event_count)? };
+        // SAFETY: the engine copies the task registrations before start returns.
+        let tasks = unsafe { input(self.tasks, self.task_count)? };
         for f in functions {
             // SAFETY: the module copies the name and keeps only the callback and user.
             let name = unsafe { f.name.text()? };
@@ -105,6 +157,18 @@ impl Descriptor {
             dynamic_function(module, name, f.arity, move |caller, args| {
                 callback.call(caller, args)
             });
+        }
+        for task in tasks {
+            // SAFETY: the module copies the name and keeps only the callbacks and user.
+            let name = unsafe { task.name.text()? };
+            let callback = TaskCallback {
+                start: task
+                    .start
+                    .ok_or("supply a start callback for every native task")?,
+                cancel: task.cancel,
+                user: task.user,
+            };
+            dynamic_task(module, name, task.arity, callback);
         }
         for event in events {
             // SAFETY: Module::event copies the name.
@@ -138,20 +202,58 @@ unsafe extern "C" fn skathi_return(reply: *mut Reply, value: *const Value) {
 unsafe extern "C" fn skathi_throw(reply: *mut Reply, message: Slice, data: *const Value) {
     // SAFETY: only the current callback uses reply.
     if let Some(reply) = unsafe { reply.as_mut() } {
-        reply.complete(|| {
-            // SAFETY: the callback lends both inputs until this function returns.
-            let message = unsafe { message.utf8() }
-                .map_err(DynamicError::Invalid)?
-                .to_owned();
-            let data = if data.is_null() {
-                None
-            } else {
-                // SAFETY: the optional value is non-null and borrowed through this call.
-                Some(unsafe { Value::read(data) }.map_err(DynamicError::Invalid)?)
-            };
-            Err(DynamicError::Exception { message, data })
-        });
+        // SAFETY: both inputs are borrowed through this call.
+        reply.complete(|| unsafe { exception(message, data) });
     }
+}
+
+unsafe fn exception(message: Slice, data: *const Value) -> Outcome {
+    // SAFETY: the caller lends both inputs until this function returns.
+    let message = unsafe { message.utf8() }
+        .map_err(DynamicError::Invalid)?
+        .to_owned();
+    let data = if data.is_null() {
+        None
+    } else {
+        // SAFETY: the optional value is non-null and borrowed through this call.
+        Some(unsafe { Value::read(data) }.map_err(DynamicError::Invalid)?)
+    };
+    Err(DynamicError::Exception { message, data })
+}
+
+fn finish(token: u64, read: impl FnOnce() -> Outcome) -> Report {
+    boundary(|| {
+        let result = catch_unwind(AssertUnwindSafe(read)).unwrap_or(Err(DynamicError::Invalid(
+            "could not read the native reply",
+        )));
+        let invalid = match &result {
+            Err(DynamicError::Invalid(reason)) => Some(*reason),
+            _ => None,
+        };
+        if !complete_task(token, result) {
+            return Err(Report::new(CLOSED, 0, "the native task has closed".into()));
+        }
+        Ok(invalid.map_or_else(Report::ok, Report::invalid))
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn skathi_task_resolve(token: u64, value: *const Value) -> Report {
+    // SAFETY: all output data is copied before returning to the host.
+    finish(token, || {
+        unsafe { Value::read(value) }.map_err(DynamicError::Invalid)
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn skathi_task_reject(token: u64, message: Slice, data: *const Value) -> Report {
+    // SAFETY: both inputs are borrowed through this call.
+    finish(token, || unsafe { exception(message, data) })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn skathi_task_cancel(token: u64) -> Report {
+    finish(token, || Err(DynamicError::Cancelled))
 }
 
 #[unsafe(no_mangle)]

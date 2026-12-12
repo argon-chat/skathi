@@ -128,7 +128,7 @@ impl Value {
         if ptr.is_null() || !ptr.is_aligned() {
             return Err("supply a value");
         }
-        // SAFETY: the C caller lends the complete tree through return, throw or emit.
+        // SAFETY: the C caller lends the complete tree until this call returns.
         unsafe { (*ptr).decode(0) }
     }
 

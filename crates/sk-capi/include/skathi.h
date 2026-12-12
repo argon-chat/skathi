@@ -132,15 +132,44 @@ typedef struct skathi_function {
     void *user;
 } skathi_function;
 
-/* Supply the bare name for native:<name>. Keep invoke and its user alive until
+typedef uint64_t skathi_task_id;
+
+/* JS receives a Promise. Start runs on the UI thread and must not block.
+   Copy any arguments needed after it returns, including bytes. No JS buffer
+   remains on loan. Return zero to accept or nonzero to reject a failed start. */
+typedef int32_t (SKATHI_CALL *skathi_task_fn)(void *user, const skathi_call *call, skathi_task_id id);
+/* Optional. The UI thread revokes unanswered tasks on reload, isolate exit
+   or shutdown, then calls cancel once per revoked ID. Never wait here. */
+typedef void (SKATHI_CALL *skathi_cancel_fn)(void *user, skathi_task_id id);
+
+typedef struct skathi_task {
+    skathi_slice name;
+    uint32_t arity;
+    skathi_task_fn start;
+    skathi_cancel_fn cancel;
+    void *user;
+} skathi_task;
+
+/* Answer once from any thread, including during start. Inputs are copied.
+   Invalid output consumes the ID, returns SKATHI_INVALID_ARGUMENT and rejects
+   with TypeError. A duplicate or late reply returns SKATHI_CLOSED. Explicit
+   cancellation rejects with AbortError without calling the host's cancel. */
+SKATHI_API skathi_result SKATHI_CALL skathi_task_resolve(skathi_task_id id, const skathi_value *value);
+SKATHI_API skathi_result SKATHI_CALL skathi_task_reject(skathi_task_id id, skathi_slice message,
+                                                       const skathi_value *data);
+SKATHI_API skathi_result SKATHI_CALL skathi_task_cancel(skathi_task_id id);
+
+/* Supply the bare name for native:<name>. Keep callbacks and users alive until
    clean shutdown, or for the process lifetime after an unclean exit or early
-   handle release. The setup release callback does not own function users. */
+   handle release. The setup release callback does not own module users. */
 typedef struct skathi_module {
     skathi_slice name;
     const skathi_function *functions;
     size_t function_count;
     const skathi_slice *events;
     size_t event_count;
+    const skathi_task *tasks;
+    size_t task_count;
 } skathi_module;
 
 typedef struct skathi_options {
