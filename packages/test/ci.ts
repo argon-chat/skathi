@@ -18,7 +18,7 @@ export const ONCE = [
 ];
 
 const SERIAL = new Set([
-  // Feature and example builds share Cargo outputs. A feature build temporarily replaces the dev host.
+  // Feature builds temporarily replace the dev host. Only layer-picture builds the surface example in parallel.
   "aot",
   "devtools-optout",
   "embed",
@@ -26,7 +26,6 @@ const SERIAL = new Set([
   "indexeddb-disk",
   "intl",
   "launch-packaged",
-  "layer-picture",
   "native-identity",
   "package",
   "startup-errors",
@@ -37,6 +36,9 @@ const SERIAL = new Set([
   "backdrop",
   "beforeinput",
   "clipboard",
+  "color-picker",
+  "context-menu",
+  "context-menu-reuse",
   "editor",
   "event-order",
   "fullscreen",
@@ -45,7 +47,9 @@ const SERIAL = new Set([
   "overlay",
   "popout-menu",
   "power",
+  "select",
   "selection",
+  "showcase-features",
   "window-controls",
   // Already launches up to four hosts concurrently.
   "std",

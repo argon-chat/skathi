@@ -28,6 +28,8 @@ if (compiler !== null && RUNS) {
   app = await launch({
     app: entry,
     window: [1440, 900],
+    // Compiling the first frame on software Vulkan can block the command loop.
+    timeout: 30_000,
     label: "fluidsim-template",
     env: { SK_EFFECTS_DIR: effectsDir, SK_APP_NAME: profile },
   });
@@ -74,7 +76,9 @@ describe.skipIf(!RUNS)("the fluidsim template", () => {
     "the water scene bakes, loads and puts its particles in the solver",
     async () => {
       await until(
-        () => attr("ready"),
+        () =>
+          app!.eval(`if (globalThis.fluidsim) fluidsim.view.renderScale = 0.5;
+            document.querySelector("#fluidsim")?.getAttribute("data-ready")`),
         (ready) => ready === "true",
         150_000,
       );
@@ -88,21 +92,18 @@ describe.skipIf(!RUNS)("the fluidsim template", () => {
   test(
     "Lava swaps in its own scene and seeds it",
     async () => {
+      // Stop rendering water while the worker bakes lava, so the water emitter cannot satisfy the count check.
+      await app!.eval("fluidsim.budget.frames = 0");
       const water = await particles();
       await app!.locator(".scenes .scene").nth(2).click();
       await until(
-        () => attr("scene"),
+        () => app!.eval("fluidsim.renderer.lastLoad?.scene"),
         (scene) => scene === "lava",
-        10_000,
+        150_000,
       );
-      await until(particles, (n) => n > 0 && n !== water, 150_000);
-    },
-    T,
-  );
-
-  test(
-    "nothing threw",
-    async () => {
+      bunExpect(await attr("scene")).toBe("lava");
+      await app!.eval("fluidsim.budget.frames = Infinity");
+      await until(particles, (n) => n > 0 && n !== water, 30_000);
       await app!.expectNoErrors();
     },
     T,

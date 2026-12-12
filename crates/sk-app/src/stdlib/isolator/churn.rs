@@ -226,6 +226,8 @@ fn collect(rt: &JsRuntime) {
 fn trim_allocators() {
     unsafe extern "C" {
         fn mi_collect(force: bool);
+        #[cfg(target_os = "macos")]
+        fn malloc_zone_pressure_relief(zone: *mut libc::malloc_zone_t, goal: usize) -> usize;
     }
     // SAFETY: this is the calling thread's allocator and all agent threads own their heaps.
     unsafe {
@@ -235,6 +237,11 @@ fn trim_allocators() {
     // SAFETY: glibc trims free pages from its process-wide arenas and retains all live allocations.
     unsafe {
         libc::malloc_trim(0);
+    }
+    #[cfg(target_os = "macos")]
+    // SAFETY: null selects every malloc zone and zero asks each to release all unused pages.
+    unsafe {
+        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
     }
     #[cfg(windows)]
     trim_process_heaps();

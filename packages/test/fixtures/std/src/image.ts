@@ -85,7 +85,8 @@ async function externalImageReads(png: Uint8Array) {
       projectImage: await load("/assets/svg/project.svg"),
       bitmap: pixels(bitmap),
       dom: await dom("#memory-svg"),
-      diskImage: await load(probe.value.disk),
+      // RedJS Image strips "file:///" before reading the native path. Keep the Unix root slash.
+      diskImage: await load(`file:///${svgFile.replaceAll("\\", "/")}`),
       cachedFile: await dom("#disk-svg"),
       project: await dom("#project-svg"),
       readable: (await fs.readBytes(photo)).length === png.length,
