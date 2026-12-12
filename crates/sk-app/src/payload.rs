@@ -629,12 +629,16 @@ pub fn advise_once(key: &str, msg: &str) {
 pub struct GpuiAssets;
 
 impl gpui::AssetSource for GpuiAssets {
+    fn svg_image_key(&self, source: Option<&gpui::Resource>, href: &str) -> Option<String> {
+        crate::stdlib::svg_image::key(source, href)
+    }
+
     fn read_svg_image(
         &self,
-        source: Option<&gpui::Resource>,
-        href: &str,
+        _source: Option<&gpui::Resource>,
+        key: &str,
     ) -> Result<Vec<u8>, String> {
-        crate::stdlib::svg_image::read(source, href)
+        crate::stdlib::svg_image::read(key)
     }
 
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {

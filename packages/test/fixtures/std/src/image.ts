@@ -85,6 +85,7 @@ async function externalImageReads(png: Uint8Array) {
       projectImage: await load("/assets/svg/project.svg"),
       bitmap: pixels(bitmap),
       dom: await dom("#memory-svg"),
+      diskImage: await load(probe.value.disk),
       cachedFile: await dom("#disk-svg"),
       project: await dom("#project-svg"),
       readable: (await fs.readBytes(photo)).length === png.length,

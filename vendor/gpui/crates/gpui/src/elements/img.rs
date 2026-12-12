@@ -960,6 +960,27 @@ mod tests {
     }
 
     #[gpui::test]
+    fn disk_svg_loaded_for_paint_skips_a_sibling_image(cx: &mut TestAppContext) {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let docs = root.join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        ImageBuffer::from_pixel(1, 1, Rgba([0u8, 255, 0, 255]))
+            .save(root.join("photo.png"))
+            .unwrap();
+        let file = docs.join("icon.svg");
+        std::fs::write(&file, br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1"><rect width="1" height="1" fill="red"/><image x="1" width="1" height="1" href="../photo.png"/></svg>"#).unwrap();
+        let image = cx
+            .update(|cx| {
+                futures::executor::block_on(ImageAssetLoader::load(Resource::Path(file.into()), cx))
+            })
+            .unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        let pixels = image.as_bytes(0).unwrap();
+        assert_eq!(&pixels[..4], &[0, 0, 255, 255]);
+        assert_eq!(&pixels[pixels.len() - 4..], &[0; 4]);
+    }
+
+    #[gpui::test]
     fn zero_frame_image_does_not_panic_on_paint(cx: &mut TestAppContext) {
         cx.add_empty_window()
             .draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, _| {

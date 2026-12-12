@@ -214,7 +214,11 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile, grants: &
             return std;
         }
         let std = host::install_object(g, "__sk_std", UNDEF);
-        sk_runtime::redjs::webapi::image::set_svg_image_reader(g, svg_image::web);
+        sk_runtime::redjs::webapi::image::set_svg_image_resolver(
+            g,
+            svg_image::web_key,
+            |_, _, key| svg_image::read(key),
+        );
         if main {
             app::install(g, std);
             isolator::install(g, std);

@@ -113,37 +113,54 @@ impl ParsedSvg {
 pub fn svg_options<'a>(
     read: impl Fn(&str) -> std::result::Result<Vec<u8>, String> + Send + Sync + 'a,
 ) -> usvg::Options<'a> {
+    svg_options_with_keys(|href| Some(href.to_owned()), read)
+}
+
+/// Uses the project's package resolver only for documents from the asset source.
+pub fn svg_asset_options<'a>(
+    assets: &'a dyn crate::AssetSource,
+    source: Option<&'a crate::Resource>,
+) -> usvg::Options<'a> {
+    svg_options_with_keys(
+        move |href| match source {
+            Some(crate::Resource::Embedded(_)) => assets.svg_image_key(source, href),
+            _ => None,
+        },
+        move |key| assets.read_svg_image(source, key),
+    )
+}
+
+fn svg_options_with_keys<'a>(
+    resolve: impl Fn(&str) -> Option<String> + Send + Sync + 'a,
+    read: impl Fn(&str) -> std::result::Result<Vec<u8>, String> + Send + Sync + 'a,
+) -> usvg::Options<'a> {
     let mut options = usvg::Options::default();
-    let state = std::sync::Mutex::new((
-        0usize,
-        std::collections::HashMap::<String, Option<usvg::ImageKind>>::new(),
-        false,
-    ));
+    let cache =
+        std::sync::Mutex::new(std::collections::HashMap::<String, Option<usvg::ImageKind>>::new());
     options.image_href_resolver.resolve_string = Box::new(move |href, opts| {
-        let mut state = state.lock().unwrap();
-        let (count, cache, reported) = &mut *state;
-        *count = count.saturating_add(1);
-        if *count <= 16 && href.len() <= 4096 {
-            if let Some(image) = cache.get(href) {
-                return image.clone();
-            }
-            let image = read(href)
+        static CLOSED: std::sync::Once = std::sync::Once::new();
+        static PACKAGE: std::sync::Once = std::sync::Once::new();
+        let Some(key) = (href.len() <= 4096).then(|| resolve(href)).flatten() else {
+            CLOSED.call_once(|| eprintln!("[svg] The SVG references an external file. Embed images inside the SVG as data: URLs."));
+            return None;
+        };
+        let mut cache = cache.lock().unwrap();
+        if let Some(image) = cache.get(&key) {
+            return image.clone();
+        }
+        if cache.len() < 16 {
+            let image = read(&key)
                 .ok()
                 .filter(|bytes| bytes.len() <= 2 * 1024 * 1024)
                 .and_then(|bytes| {
                     (opts.image_href_resolver.resolve_data)("text/plain", Arc::new(bytes), opts)
                 });
-            cache.insert(href.to_owned(), image.clone());
+            cache.insert(key, image.clone());
             if image.is_some() {
                 return image;
             }
         }
-        if !*reported {
-            *reported = true;
-            eprintln!(
-                "[svg] The SVG references an external file. Embed images inside the SVG as data: URLs."
-            );
-        }
+        PACKAGE.call_once(|| eprintln!("[svg] A referenced package image could not be loaded. Check that the asset is packaged and decodable, within 2 MiB, and among the first 16 distinct assets."));
         None
     });
     options
@@ -255,7 +272,7 @@ impl SvgRenderer {
                 select_font: font_resolver,
                 select_fallback: fallback_selection,
             },
-            ..svg_options(|_| Err(String::new()))
+            ..svg_asset_options(&(), None)
         };
         Self {
             asset_source,
@@ -289,12 +306,7 @@ impl SvgRenderer {
                 select_fallback: Box::new(|ch, used, db| (fonts.select_fallback)(ch, used, db)),
             },
             fontdb: self.usvg_options.fontdb.clone(),
-            ..svg_options(|href| match source {
-                Some(origin @ crate::Resource::Embedded(_)) => {
-                    self.asset_source.read_svg_image(Some(origin), href)
-                }
-                _ => Err(String::new()),
-            })
+            ..svg_asset_options(self.asset_source.as_ref(), source)
         };
         usvg::Tree::from_data(bytes, &options).map(ParsedSvg)
     }
@@ -677,7 +689,7 @@ mod tests {
             reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Err(String::new())
         });
-        let images = (0..20)
+        let images = (0..40)
             .map(|i| format!(r#"<image width="1" height="1" href="asset{}.svg"/>"#, i / 2))
             .collect::<String>();
         usvg::Tree::from_str(
@@ -686,7 +698,61 @@ mod tests {
             ),
             &options,
         )?;
-        assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), 8);
+        assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), 16);
+        Ok(())
+    }
+
+    #[test]
+    fn a_cached_key_survives_the_limit_and_oversized_images_are_omitted() {
+        let reads = Mutex::new(0);
+        let options = svg_options_with_keys(
+            |href| {
+                Some(
+                    href.trim_start_matches("./")
+                        .split('?')
+                        .next()
+                        .unwrap()
+                        .to_owned(),
+                )
+            },
+            |key| {
+                *reads.lock() += 1;
+                let mut bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>"#.to_vec();
+                if key == "large" {
+                    bytes.resize(2 * 1024 * 1024 + 1, b' ');
+                }
+                Ok(bytes)
+            },
+        );
+        let resolve = |href: &str| (options.image_href_resolver.resolve_string)(href, &options);
+        assert!(resolve("large").is_none());
+        assert!(resolve("sprite").is_some());
+        for i in 0..14 {
+            assert!(resolve(&format!("other{i}")).is_some());
+        }
+        assert!(resolve("past-limit").is_none());
+        for _ in 0..20 {
+            assert!(resolve("./sprite?v=1").is_some());
+        }
+        assert_eq!(*reads.lock(), 16);
+    }
+
+    #[test]
+    fn closed_svg_sources_render_only_the_inline_mask_pixels() -> Result<()> {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1"><rect width="1" height="1"/><image x="1" width="1" height="1" href="../photo.png"/></svg>"#;
+        let params = RenderSvgParams {
+            path: "mask.svg".into(),
+            size: Size::new(DevicePixels(2), DevicePixels(1)),
+        };
+        let path = crate::Resource::Path(std::path::Path::new("docs/mask.svg").into());
+        let uri = crate::Resource::Uri("https://example.test/mask.svg".into());
+        for source in [None, Some(&path), Some(&uri)] {
+            let (_, alpha) = renderer
+                .render_alpha_mask(&params, Some(svg), source)?
+                .unwrap();
+            assert_eq!(alpha, [255, 0]);
+        }
         Ok(())
     }
 
