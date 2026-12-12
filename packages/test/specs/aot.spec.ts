@@ -555,7 +555,7 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
            return high.select(product, sum).sub(high.select(sum, product));
          });
          createApp({ render: () => h("div", "Kernels") }).mount("#app");
-         requestAnimationFrame(() => {
+         setTimeout(() => {
            try {
              for (let n = 0; n <= 35; n++) {
                const raw = new Float32Array(n + 2).fill(-1);
@@ -608,7 +608,7 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
            } finally {
              setTimeout(() => window.close(), 50);
            }
-         });`,
+         }, 0);`,
       );
       const built = await buildApp({
         target: root,
@@ -630,6 +630,8 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
             SK_APP_ENGINE: engine,
             SK_DIALOGS: "scripted",
             SK_SINGLE_INSTANCE: "0",
+            SK_WINDOW_FOCUS: "never",
+            SK_LAUNCH_RAISE: "off",
           },
           stdout: "pipe",
           stderr: "pipe",
