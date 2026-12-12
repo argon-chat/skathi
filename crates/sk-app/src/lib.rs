@@ -91,6 +91,8 @@ mod notifications {
     #[cfg(target_os = "linux")]
     pub(crate) fn set_display(_: &str) {}
 }
+#[path = "isolate_helper.rs"]
+pub mod isolator;
 mod occlusion;
 mod owner;
 mod payload;
@@ -1051,6 +1053,7 @@ pub fn run_standalone_exe() {
 }
 
 fn run_host(standalone: bool) {
+    isolator::run_helper_if_requested();
     // The one parse of the command line; consumers never read `std::env::args()`.
     let args = sk_desktop::args::process();
     // `sk build`'s host check: a bare host prints one JSON line and exits. A packaged exe's argv belongs to its app.

@@ -420,14 +420,15 @@ pub fn poll_frame(frame_no: u32) {
     let moved = CHANGES_STAMP.with(|s| {
         let prev = s.get();
         if prev == current {
-            return false;
+            return None;
         }
+        let changed = prev.is_some() && current.is_some();
         s.set(current);
-        prev.is_some() && current.is_some()
+        changed.then_some(prev)
     });
-    if !moved {
+    let Some(previous) = moved else {
         return;
-    }
+    };
     let Ok(text) = std::fs::read_to_string(&changes_path) else {
         return;
     };
@@ -444,10 +445,7 @@ pub fn poll_frame(frame_no: u32) {
         sk_tree::set_dev_asset_files(manifest.asset_files);
     }
     JsRuntime::with(|rt| {
-        if VENDOR_REV.with(|v| v.get()) != vendor_rev {
-            cold_restart(rt);
-            return;
-        }
+        let restart = VENDOR_REV.with(|v| v.get()) != vendor_rev;
         let ids: Vec<String> = changes
             .get("changed")
             .and_then(json::Json::as_arr)
@@ -457,10 +455,17 @@ pub fn poll_frame(frame_no: u32) {
                     .collect()
             })
             .unwrap_or_default();
-        if ids.is_empty() {
+        if !restart && ids.is_empty() {
             return;
         }
-        crate::stdlib::isolator::terminate_all(rt.ctx());
+        if !crate::stdlib::isolator::terminate_for_reload(rt.ctx()) {
+            CHANGES_STAMP.with(|s| s.set(previous));
+            return;
+        }
+        if restart {
+            cold_restart(rt);
+            return;
+        }
         for id in &ids {
             // After the first frame, so boot accounting has closed and this
             // label is never charged.

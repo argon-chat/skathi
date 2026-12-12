@@ -15,9 +15,15 @@ pub(super) fn support(level: &str) -> Support {
     let features = unsafe { glue::rjs_source_features() };
     Support {
         unavailable,
-        jit: available && !cfg!(feature = "no-jit") && features & 1 != 0,
+        jit: available && level != "process" && !cfg!(feature = "no-jit") && features & 1 != 0,
         wasm: available && !cfg!(feature = "no-wasm") && features & 2 != 0,
-        memory: if available { "soft" } else { "none" },
+        memory: if !available {
+            "none"
+        } else if level == "process" {
+            sk_isolate::process::memory_mode()
+        } else {
+            "soft"
+        },
         task_time: available,
     }
 }
@@ -28,9 +34,10 @@ pub(super) fn backend(
     app: redjs::context::ContextId,
     budget: Arc<Budget>,
     grants: &Grants,
-) -> Arc<dyn Backend> {
+) -> Result<Arc<dyn Backend>, &'static str> {
     match level {
-        "vm" => vm::Vm::new(id, app, budget, grants.task_time),
+        "vm" => Ok(vm::Vm::new(id, app, budget, grants.task_time)),
+        "process" => Ok(process::Process::reserve(id, app, budget)?),
         _ => unreachable!("validated available isolation level"),
     }
 }
@@ -42,7 +49,12 @@ fn unavailable(level: &str) -> Option<&'static str> {
     match level {
         "vm" => None,
         "realm" => Some("This host does not provide realm isolation."),
-        "process" => Some("This host does not provide process isolation."),
+        "process" if !crate::isolator::enabled() => Some(if cfg!(feature = "c_api") {
+            "Process isolates need a host executable that routes its helper mode. Start the app from a Skathi host executable, or from a Rust main that calls skathi::isolator::run_helper_if_requested() first."
+        } else {
+            "Call skathi::isolator::run_helper_if_requested() first in main to enable process isolates."
+        }),
+        "process" => sk_isolate::process::unavailable(),
         _ => Some("Unknown isolation level."),
     }
 }
@@ -85,22 +97,12 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
                 .map(Some)
         };
         let net = get("net")?;
-        let fetch = list(net, "fetch")?;
-        let websocket = list(net, "websocket")?;
-        let network = if fetch.is_none() && websocket.is_none() {
-            None
-        } else {
-            Some(
-                isolate::network::NetworkPolicy::new(fetch.as_deref(), websocket.as_deref())
-                    .map_err(|why| fail("denied", &why))?,
-            )
-        };
         let net = NetGrant {
-            fetch: fetch.unwrap_or_default(),
-            websocket: websocket.unwrap_or_default(),
+            fetch: list(net, "fetch")?,
+            websocket: list(net, "websocket")?,
             tcp: list(net, "tcp")?.unwrap_or_default(),
         };
-        let mut permissions = crate::permissions::Permissions::default();
+        net.policy().map_err(|why| fail("denied", &why))?;
         if !cfg!(feature = "sockets") && !net.tcp.is_empty() {
             return Err(fail(
                 "unsupported",
@@ -120,7 +122,6 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
                     &format!("TCP grant {entry:?} exceeds the app's network permissions"),
                 ));
             }
-            permissions.tcp.push(rule);
         }
         let fs = get("fs")?;
         let read = list(fs, "read")?.unwrap_or_default();
@@ -129,12 +130,6 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
             return Err(fail(
                 "unsupported",
                 "Build the host with the fs feature to grant filesystem access",
-            ));
-        }
-        if get("jit")? != UNDEF {
-            return Err(fail(
-                "unsupported",
-                "Moderate uses the host's JIT configuration. Omit the jit option.",
             ));
         }
         let mut modules = Vec::new();
@@ -149,7 +144,7 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
                             "Build the host with the sockets feature to grant skathi:network",
                         ));
                     }
-                    if permissions.tcp.is_empty() {
+                    if net.tcp.is_empty() {
                         return Err(fail(
                             "denied",
                             "Grant at least one net.tcp destination to import skathi:network",
@@ -241,14 +236,27 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
             _ => return Err(error_value(g, 1, "wasm must be a boolean")),
         };
         let grants = Grants {
-            permissions,
             fs: FsGrant {
                 read,
                 write,
                 ..FsGrant::default()
             },
-            network,
             net,
+            jit: match get("jit")? {
+                UNDEF => false,
+                _ if level != "process" => {
+                    return Err(fail(
+                        "unsupported",
+                        "Only process isolates support the jit option",
+                    ))
+                }
+                TRUE if cfg!(feature = "no-jit") => {
+                    return Err(fail("unsupported", "This host was built without a JIT"))
+                }
+                TRUE => true,
+                FALSE => false,
+                _ => return Err(error_value(g, 1, "jit must be a boolean")),
+            },
             memory: limit("memory")?,
             task_time: limit("taskTime")?.map(Duration::from_millis),
             wasm,

@@ -14,7 +14,7 @@ use super::support::{self, *};
 #[cfg(feature = "fs")]
 mod access;
 #[cfg(feature = "fs")]
-pub(super) use access::Narrowed;
+pub(super) use access::{Authority, Narrowed};
 
 /// Checks an isolate's fs grants against the app's on a worker; `answer` runs on `g`'s thread.
 #[cfg(feature = "fs")]
@@ -22,13 +22,14 @@ pub(super) unsafe fn narrow_grants(
     g: *mut c_void,
     read: Vec<String>,
     write: Vec<String>,
-    answer: impl FnOnce(*mut c_void, Result<Narrowed, String>) + Send + 'static,
+    answer: impl FnOnce(*mut c_void, Result<(Narrowed, Authority), String>) + Send + 'static,
 ) {
     let (owner, g) = (support::tasks::owner(g), g as usize);
     live::submit(Box::new(move |runs| {
         let narrowed = if runs {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                access::narrow(&access::Grants::current(), &read, &write)
+                let app = access::Grants::current();
+                access::narrow(&app, &read, &write).map(|n| (n, Authority::of(app)))
             }))
             .unwrap_or_else(|_| {
                 Err(

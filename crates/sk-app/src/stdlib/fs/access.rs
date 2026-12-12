@@ -33,6 +33,19 @@ pub(crate) struct Grants {
 impl Grants {
     /// The roots as written: enough for the check that needs no disk.
     pub fn listed() -> Grants {
+        let own = dirs::layout()
+            .map(|l| l.all().map(Path::to_path_buf).to_vec())
+            .unwrap_or_default();
+        if let Some(app) = ADOPTED.get() {
+            return Grants {
+                own,
+                host: Vec::new(),
+                read: app.read.clone(),
+                write: app.write.clone(),
+                embedded: app.embedded,
+                isolate: None,
+            };
+        }
         let permissions = crate::permissions::current();
         let expand = |list: &[String]| {
             list.iter()
@@ -41,9 +54,7 @@ impl Grants {
                 .collect()
         };
         Grants {
-            own: dirs::layout()
-                .map(|l| l.all().map(Path::to_path_buf).to_vec())
-                .unwrap_or_default(),
+            own,
             host: Vec::new(),
             read: expand(&permissions.fs_read),
             write: expand(&permissions.fs_write),
@@ -62,6 +73,58 @@ impl Grants {
 
     fn written(&self) -> impl Iterator<Item = &PathBuf> {
         self.own.iter().chain(&self.read).chain(&self.write)
+    }
+}
+
+/// The app's authority over files, for a helper process that checks an isolate's calls for it.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Authority {
+    layout: Option<dirs::Layout>,
+    user: dirs::User,
+    host: Vec<PathBuf>,
+    read: Vec<PathBuf>,
+    write: Vec<PathBuf>,
+    embedded: bool,
+}
+
+struct Adopted {
+    read: Vec<PathBuf>,
+    write: Vec<PathBuf>,
+    embedded: bool,
+}
+
+static ADOPTED: std::sync::OnceLock<Adopted> = std::sync::OnceLock::new();
+
+impl Authority {
+    pub fn of(app: Grants) -> Authority {
+        Authority {
+            layout: dirs::layout().cloned(),
+            user: dirs::user().clone(),
+            host: app.host,
+            read: app.read,
+            write: app.write,
+            embedded: app.embedded,
+        }
+    }
+
+    /// Checks this process's fs calls against the app's authority from now on.
+    pub fn adopt(self) -> bool {
+        let Authority {
+            layout,
+            user,
+            host,
+            read,
+            write,
+            embedded,
+        } = self;
+        dirs::adopt(layout, user, host)
+            && ADOPTED
+                .set(Adopted {
+                    read,
+                    write,
+                    embedded,
+                })
+                .is_ok()
     }
 }
 

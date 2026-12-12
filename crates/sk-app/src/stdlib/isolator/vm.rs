@@ -131,8 +131,14 @@ impl Vm {
             s.target = Some(c.id());
             s.handle = Some(handle);
         }
-        let endpoint =
-            Endpoint::plugin(&c, self.id, self.clone(), self.budget.clone(), &mut grants)?;
+        let endpoint = Endpoint::plugin(
+            &c,
+            self.id,
+            self.clone(),
+            self.clone(),
+            self.budget.clone(),
+            &mut grants,
+        )?;
         web::set_thread_pump_budget_us(Some(0));
         if self.task_time.is_some() {
             let vm = Arc::clone(self);
@@ -233,6 +239,9 @@ impl Drop for Cleanup {
 }
 
 impl Backend for Vm {
+    fn running(&self, active: bool) {
+        Vm::running(self, active);
+    }
     unsafe fn decode(
         &self,
         g: *mut c_void,

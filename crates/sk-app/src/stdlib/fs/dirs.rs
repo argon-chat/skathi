@@ -6,6 +6,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Layout {
     pub data: PathBuf,
     pub config: PathBuf,
@@ -155,7 +156,6 @@ fn platform_layout(name: &str) -> Option<Layout> {
 
 /// The app's five folders; `None` without a home or a known-folder answer.
 pub(crate) fn layout() -> Option<&'static Layout> {
-    static LAYOUT: OnceLock<Option<Layout>> = OnceLock::new();
     LAYOUT
         .get_or_init(|| match crate::embed::data_dir() {
             Some(root) => Some(Layout::under(root)),
@@ -164,7 +164,7 @@ pub(crate) fn layout() -> Option<&'static Layout> {
         .as_ref()
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct User {
     pub home: Option<PathBuf>,
     pub documents: Option<PathBuf>,
@@ -233,8 +233,18 @@ fn user_folders() -> User {
 }
 
 pub(crate) fn user() -> &'static User {
-    static USER: OnceLock<User> = OnceLock::new();
     USER.get_or_init(user_folders)
+}
+
+static LAYOUT: OnceLock<Option<Layout>> = OnceLock::new();
+static USER: OnceLock<User> = OnceLock::new();
+static HOST: OnceLock<Vec<PathBuf>> = OnceLock::new();
+
+/// Takes the app's folders in a process that runs for the app; `false` when this process has
+/// already worked out folders of its own.
+#[cfg(feature = "fs")]
+pub(crate) fn adopt(layout: Option<Layout>, user: User, host: Vec<PathBuf>) -> bool {
+    LAYOUT.set(layout).is_ok() && USER.set(user).is_ok() && HOST.set(host).is_ok()
 }
 
 /// `$HOME/x`, `$DOCUMENTS` and the rest as a path; `None` for a prefix this system has no folder for.
@@ -263,6 +273,9 @@ pub(crate) fn expand(entry: &str) -> Option<PathBuf> {
 
 /// The folders the host itself writes, as the host computes them.
 pub(crate) fn host_roots() -> Vec<PathBuf> {
+    if let Some(host) = HOST.get() {
+        return host.clone();
+    }
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(root) = crate::embed::data_dir() {
         roots.push(root.to_path_buf());

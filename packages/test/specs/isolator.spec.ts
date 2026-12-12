@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,10 +10,12 @@ const app = await launch({
 });
 afterAll(() => app.close());
 
-async function run(source: string, timeout = 30_000): Promise<unknown> {
+type Level = "vm" | "process";
+
+async function runAt(level: Level, source: string, timeout = 30_000): Promise<unknown> {
   await app.eval(`globalThis.__skIsoResult = ""; (async () => {
-    const { isolator, Isolate, IsolateModule, IsolateError, IsolateLevel } = __SK_TEST_ISOLATION__;
-    const create = options => isolator.create({level: IsolateLevel.Moderate, ...options});
+    const { isolator, Isolate, IsolateModule, IsolateError } = __SK_TEST_ISOLATION__;
+    const create = options => isolator.create({level: ${JSON.stringify(level)}, ...options});
     ${source}
   })().then(v => globalThis.__skIsoResult = JSON.stringify({value:v}),
     e => globalThis.__skIsoResult = JSON.stringify({error:String(e), stack:String(e?.stack)})); "started"`);
@@ -34,11 +36,277 @@ async function run(source: string, timeout = 30_000): Promise<unknown> {
   throw new Error("The isolate operation did not settle");
 }
 
+const run = (source: string, timeout?: number) => runAt("vm", source, timeout);
+
+function helpers(): number[] {
+  const win = process.platform === "win32";
+  const result = win
+    ? spawnSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-Command",
+          `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${app.pid}' | Where-Object CommandLine -Match ' --sk-isolate$' | ForEach-Object ProcessId`,
+        ],
+        { encoding: "utf8", windowsHide: true },
+      )
+    : spawnSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" });
+  if (result.status !== 0) throw new Error(result.stderr || "Cannot inspect isolate helpers");
+  return result.stdout
+    .trim()
+    .split(/\r?\n/)
+    .flatMap((line) => {
+      if (win) return /^\d+$/.test(line.trim()) ? [Number(line.trim())] : [];
+      const match = /^\s*(\d+)\s+(\d+)\s+.* --sk-isolate$/.exec(line);
+      return match && Number(match[2]) === app.pid ? [Number(match[1])] : [];
+    });
+}
+
+function inspect(command: string, args: string[]): string {
+  const result = spawnSync(command, args, { encoding: "utf8", windowsHide: true });
+  if (result.error) throw result.error;
+  if (result.status !== 0 || !result.stdout.trim()) {
+    throw new Error(`${command} could not inspect the host: ${result.stderr}`);
+  }
+  return result.stdout.trim();
+}
+
+function hostResources(): { handles: number; threads: number } {
+  const pid = String(app.pid);
+  const lines = (text: string) => text.split("\n").length;
+  if (process.platform === "win32") {
+    const [handles = NaN, threads = NaN] = inspect("powershell.exe", [
+      "-NoProfile",
+      "-Command",
+      `$p=Get-Process -Id ${pid}; "$($p.HandleCount) $($p.Threads.Count)"`,
+    ])
+      .split(" ")
+      .map(Number);
+    if (!Number.isInteger(handles) || !Number.isInteger(threads)) throw new Error("Cannot read host handle counts");
+    return { handles, threads };
+  }
+  if (process.platform === "linux") {
+    return {
+      handles: lines(inspect("ls", [`/proc/${pid}/fd`])),
+      threads: lines(inspect("ls", [`/proc/${pid}/task`])),
+    };
+  }
+  return { handles: lines(inspect("lsof", ["-p", pid])), threads: lines(inspect("ps", ["-M", "-p", pid])) };
+}
+
+test("process isolate cycles leave no helper, handle, pipe or thread behind", async () => {
+  const cycles = (n: number) =>
+    runAt(
+      "process",
+      `for (let n=0;n<${n};n++){const i=await create({limits:{taskTime:1000}});try{if(await i.evaluate("1+1")!==2)throw Error("Unexpected result")}finally{await i.terminate()}}
+      return isolator.list().length;`,
+      120_000,
+    );
+  expect(await cycles(10)).toBe(0);
+  await Bun.sleep(500);
+  const before = hostResources();
+  expect(await cycles(60)).toBe(0);
+  await Bun.sleep(500);
+  const after = hostResources();
+  expect(helpers()).toEqual([]);
+  expect(after.handles - before.handles).toBeLessThan(32);
+  expect(after.threads - before.threads).toBeLessThan(3);
+}, 180_000);
+
+test("a helper crash rejects pending calls and the host can start another isolate", async () => {
+  await runAt(
+    "process",
+    `
+    globalThis.__crashGuest = await create({});
+    globalThis.__crashCall = __crashGuest.evaluate("new Promise(()=>{})").catch(e=>[e instanceof IsolateError,e.code]);
+    return __crashGuest.state;
+  `,
+  );
+  try {
+    const children = helpers();
+    expect(children).toHaveLength(1);
+    const [pid] = children;
+    if (pid === undefined) throw new Error("Missing helper process");
+    process.kill(pid, "SIGKILL");
+    expect(
+      await runAt(
+        "process",
+        `
+      const {reason,exitCode} = await __crashGuest.exited;
+      const next = await create({});
+      try { return [reason, Number.isInteger(exitCode), await __crashCall, await next.evaluate("42")]; }
+      finally { await next.terminate(); }
+    `,
+      ),
+    ).toEqual(["crashed", true, [true, "crashed"], 42]);
+  } finally {
+    await run("await __crashGuest.terminate(); delete globalThis.__crashGuest; delete globalThis.__crashCall;");
+  }
+}, 60_000);
+
+test("process clones reject unsupported values before detaching transferred buffers", async () => {
+  expect(
+    await runAt(
+      "process",
+      `
+    const i = await create({});
+    try {
+      const result = await i.evaluate("const b=new ArrayBuffer(16); let failed; try {postMessage([b,/x/],[b])} catch(e) {failed=e.name} [failed,b.byteLength]");
+      const err = await i.evaluate("new ArrayBuffer(2,{maxByteLength:32})").catch(e=>e.name);
+      return [...result, err, (await i.memory()).process > 0];
+    } finally { await i.terminate(); }
+  `,
+    ),
+  ).toEqual(["DataCloneError", 16, "DataCloneError", true]);
+});
+
+test("the app delivers a queued process result before voluntary close", async () => {
+  expect(
+    await runAt(
+      "process",
+      `
+    const i=await create({});
+    try {
+      const value=i.evaluate("setTimeout(close,20);42");
+      const until=performance.now()+150;
+      while(performance.now()<until){}
+      return [await value,(await i.exited).reason];
+    } finally {await i.terminate();}
+  `,
+    ),
+  ).toEqual([42, "closed"]);
+});
+
+test("terminating a process isolate stops its events before the helper exit is confirmed", async () => {
+  expect(
+    await runAt(
+      "process",
+      `
+    const i=await create({});
+    let ended=false,late=0,seen=0;
+    i.onmessage=()=>{seen++;if(ended)late++;};
+    try {
+      await i.evaluate("setInterval(()=>{for(let n=0;n<50;n++)postMessage(n)},1);0");
+      while(seen<200) await new Promise(r=>setTimeout(r,5));
+      const busy=performance.now()+50;
+      while(performance.now()<busy){}
+      ended=true;
+      const exit=await i.terminate();
+      await new Promise(r=>setTimeout(r,50));
+      return [exit.reason,late];
+    } finally {await i.terminate();}
+  `,
+    ),
+  ).toEqual(["terminated", 0]);
+});
+
+test("queued process calls behind long tasks start within task time of the helper going idle", async () => {
+  expect(
+    await runAt(
+      "process",
+      `
+    const i=await create({limits:{taskTime:400}});
+    try {
+      i.define("work","export function burn(){const t=performance.now()+150;while(performance.now()<t){} return 1}");
+      const m=await i.import("work");
+      const results=await Promise.all(Array.from({length:8},()=>m.call("burn")));
+      return [results.length,i.state];
+    } finally {await i.terminate();}
+  `,
+    ),
+  ).toEqual([8, "running"]);
+});
+
+test("an idle process call can await several task-time intervals", async () => {
+  expect(
+    await runAt(
+      "process",
+      `
+    const i=await create({limits:{taskTime:120}});
+    try{return await i.evaluate("new Promise(r=>setTimeout(()=>r(42),500))");}
+    finally{await i.terminate();}
+  `,
+    ),
+  ).toBe(42);
+});
+
+test("bounded process export lists keep the app timer responsive", async () => {
+  expect(
+    await runAt(
+      "process",
+      `
+    const i=await create({});
+    const source=Array.from({length:4096},(_,n)=>"export const e"+n+"=1;").join("");
+    try{
+      i.define("full",source);
+      i.define("over",source+"export const z=1;");
+      let prev=performance.now(),lag=0;
+      const clock=setInterval(()=>{const now=performance.now();lag=Math.max(lag,now-prev);prev=now;},5);
+      try{
+        const m=await i.import("full");
+        await new Promise(r=>setTimeout(r,10));
+        const code=await i.import("over").then(()=>null,e=>e.code);
+        return [m.exports.length,code,lag<300];
+      }finally{clearInterval(clock);}
+    }finally{await i.terminate();}
+  `,
+    ),
+  ).toEqual([4096, "module", true]);
+});
+
+test("the app can terminate a busy process and reuse the eighth helper slot", async () => {
+  expect(
+    await runAt(
+      "process",
+      `
+    const live=[];
+    try {
+      for (let n=0;n<8;n++) live.push(await create({}));
+      const refused=await create({}).then(()=>null,e=>[e.code,e.message.includes("8 active")]);
+      const i=live[0], started=new Promise(resolve=>i.onmessage=resolve);
+      const call=i.evaluate("postMessage(1); while(true){}").catch(e=>e.code);
+      await started;
+      const exit=await i.terminate();
+      live.push(await create({}));
+      return [refused,exit.reason,await call,await live[8].evaluate("42")];
+    } finally {await Promise.all(live.map(i=>i.terminate()));}
+  `,
+    ),
+  ).toEqual([["unsupported", true], "terminated", "terminated", 42]);
+}, 60_000);
+
+test("repeated process creation releases helpers and measures isolate calls", async () => {
+  for (const level of ["vm", "process"] as const) {
+    const samples = await runAt(
+      level,
+      `
+      const starts=[], calls=[];
+      for (let n=0; n<50; n++) {
+        const start=performance.now(), i=await create({});
+        try {
+          starts.push(performance.now()-start);
+          i.define("bench","export const echo=x=>x"); const m=await i.import("bench");
+          const begin=performance.now();
+          for(let k=0;k<20;k++) if(await m.call("echo",k)!==k) throw Error("Unexpected call result");
+          calls.push((performance.now()-begin)/20);
+        } finally { await i.terminate(); }
+      }
+      const median=values=>values.sort((a,b)=>a-b)[Math.floor(values.length/2)];
+      return {startMs:median(starts),roundTripMs:median(calls),live:isolator.list().length};
+    `,
+      300_000,
+    );
+    expect(samples).toMatchObject({ live: 0 });
+    console.log("Isolate timings", level, samples);
+  }
+  expect(helpers()).toEqual([]);
+}, 650_000);
+
 test("reports the available level and rejects unavailable grants before creation", async () => {
   expect(
     await run(`
     const codes=[];
-    for (const options of [{level:"realm"},{level:"process"},{jit:false},{modules:["skathi:fs"]},{modules:["skathi:network"]},{modules:["skathi:image"]},{modules:["skathi:process"]},{net:{tcp:["*:80"]}}]) {
+    for (const options of [{level:"realm"},{jit:false},{modules:["skathi:fs"]},{modules:["skathi:network"]},{modules:["skathi:image"]},{modules:["skathi:process"]},{net:{tcp:["*:80"]}}]) {
       try { await create(options); } catch(e) { codes.push([e instanceof IsolateError, e.code]); }
     }
     return [isolator.supports("vm").memoryLimit,isolator.supports("vm").available,
@@ -48,15 +316,19 @@ test("reports the available level and rejects unavailable grants before creation
     "soft",
     true,
     false,
-    false,
-    [...Array.from({ length: 3 }, () => [true, "unsupported"]), ...Array.from({ length: 5 }, () => [true, "denied"])],
+    true,
+    [...Array.from({ length: 2 }, () => [true, "unsupported"]), ...Array.from({ length: 5 }, () => [true, "denied"])],
     0,
   ]);
 });
 
-test("delegates an explicit app-owned file under an empty manifest filesystem grant", async () => {
-  expect(
-    await run(`
+test.each(["vm", "process"] as const)(
+  "%s delegates an explicit app-owned file under an empty manifest filesystem grant",
+  async (level) => {
+    expect(
+      await runAt(
+        level,
+        `
     const {dirs,fs} = __SK_TEST_FILES__;
     const path = dirs.data + "/isolate-" + Date.now();
     const own = dirs.config + "/other";
@@ -67,29 +339,35 @@ test("delegates an explicit app-owned file under an empty manifest filesystem gr
       i.define("files", "import * as mod from 'skathi:fs'; export async function check(path,own) { const fs=mod.fs; await fs.write(path,'delegated'); let denied; try { await fs.exists(own); } catch(e) { denied=e.code; } return [Object.keys(mod), await fs.readText(path), denied]; }");
       return [outside, await (await i.import("files")).call("check",path,own), await fs.readText(path)];
     } finally { await i.terminate(); await fs.remove(path,{missingOk:true}); }
-  `),
-  ).toEqual(["denied", [["fs"], "delegated", "EFORBIDDEN"], "delegated"]);
-});
+  `,
+      ),
+    ).toEqual(["denied", [["fs"], "delegated", "EFORBIDDEN"], "delegated"]);
+  },
+);
 
-test("applies fetch grants to redirects and DNS and keeps caches, connections and cookies private", async () => {
-  let hits = 0;
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(request, server) {
-      const path = new URL(request.url).pathname;
-      if (path === "/ok/redirect") return Response.redirect(new URL("/other", request.url));
-      hits++;
-      return Response.json([hits, request.headers.get("cookie"), server.requestIP(request)?.port], {
-        headers: {
-          "cache-control": "max-age=600",
-          "set-cookie": "scope=host; Path=/",
-        },
-      });
-    },
-  });
-  try {
-    const result = await run(`
+test.each(["vm", "process"] as const)(
+  "%s applies fetch grants to redirects and DNS and keeps caches, connections and cookies private",
+  async (level) => {
+    let hits = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request, server) {
+        const path = new URL(request.url).pathname;
+        if (path === "/ok/redirect") return Response.redirect(new URL("/other", request.url));
+        hits++;
+        return Response.json([hits, request.headers.get("cookie"), server.requestIP(request)?.port], {
+          headers: {
+            "cache-control": "max-age=600",
+            "set-cookie": "scope=host; Path=/",
+          },
+        });
+      },
+    });
+    try {
+      const result = await runAt(
+        level,
+        `
       const origin="http://127.0.0.1:${server.port}", url=origin+"/ok/body";
       const host=await (await fetch(url,{credentials:"include"})).json();
       const i=await create({net:{fetch:[origin+"/ok/*","http://*:${server.port}/by-name"]}});
@@ -98,79 +376,94 @@ test("applies fetch grants to redirects and DNS and keeps caches, connections an
         const [rows,errors]=await (await i.import("requests")).call("go",url,[origin+"/ok/redirect","http://localhost:${server.port}/by-name",origin+"/ok/%2F","/relative","file:///local","blob:missing"]);
         return [rows.map(r=>r.slice(0,2)),rows.every(r=>r[2]!==host[2]),errors];
       } finally { await i.terminate(); }
-    `);
-    expect(result).toEqual([
-      [
-        [2, null],
-        [3, null],
-      ],
-      true,
-      [true, true, true, true, true, true],
-    ]);
-    expect(hits).toBe(3);
-  } finally {
-    server.stop(true);
-  }
-});
+    `,
+      );
+      expect(result).toEqual([
+        [
+          [2, null],
+          [3, null],
+        ],
+        true,
+        [true, true, true, true, true, true],
+      ]);
+      expect(hits).toBe(3);
+    } finally {
+      server.stop(true);
+    }
+  },
+);
 
-test("grants TCP and WebSocket independently and exposes the running grants to devtools", async () => {
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(request, server) {
-      if (new URL(request.url).pathname === "/socket" && server.upgrade(request)) return;
-      return new Response(null, { status: 404 });
-    },
-    websocket: {
-      message(socket, message) {
-        socket.send(message);
+test.each(["vm", "process"] as const)(
+  "%s grants TCP and WebSocket independently and exposes the running grants to devtools",
+  async (level) => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request, server) {
+        if (new URL(request.url).pathname === "/socket" && server.upgrade(request)) return;
+        return new Response(null, { status: 404 });
       },
-    },
-  });
-  const port = server.port;
-  const tcp = `127.0.0.1:${port}`;
-  const ws = `ws://${tcp}/socket`;
-  try {
-    const id = await run(`
+      websocket: {
+        message(socket, message) {
+          socket.send(message);
+        },
+      },
+    });
+    const port = server.port;
+    const tcp = `127.0.0.1:${port}`;
+    const ws = `ws://${tcp}/socket`;
+    try {
+      const id = await runAt(
+        level,
+        `
       const i=await create({name:"sockets",modules:["skathi:network"],net:{tcp:[${JSON.stringify(tcp)}],websocket:[${JSON.stringify(ws)}]},limits:{taskTime:2000}});
       globalThis.__skSocketIsolate=i;
-      return i.id;`);
-    try {
-      expect(await app.send("isolates")).toContainEqual(
-        expect.objectContaining({
-          id,
-          name: "sockets",
-          level: "vm",
-          state: "running",
-          modules: ["skathi:network"],
-          net: { tcp: [tcp], websocket: [ws], fetch: [] },
-          limits: { taskTime: 2000 },
-        }),
+      return i.id;`,
       );
-      expect(
-        await run(`
+      try {
+        expect(await app.send("isolates")).toContainEqual(
+          expect.objectContaining({
+            id,
+            name: "sockets",
+            level,
+            state: "running",
+            modules: ["skathi:network"],
+            net: { tcp: [tcp], websocket: [ws], fetch: [] },
+            limits: { taskTime: 2000 },
+          }),
+        );
+        expect(
+          await runAt(
+            level,
+            `
         const i=globalThis.__skSocketIsolate;
         i.define("check","import * as net from 'skathi:network'; export async function go(url,port){const tcp=await net.TcpSocket.connect({host:'127.0.0.1',port}); await tcp.close(); let denied; try{await net.TcpSocket.connect({host:'localhost',port})}catch(e){denied=e.code} const echoed=await new Promise((resolve,reject)=>{const s=new WebSocket(url); s.onopen=()=>s.send('hello'); s.onmessage=e=>{resolve(e.data);s.close()};s.onerror=()=>reject(Error('WebSocket failed'));});return [Object.keys(net),typeof fetch,typeof WebSocketStream,denied,echoed]; }");
-        return (await i.import("check")).call("go",${JSON.stringify(ws)},${port});`),
-      ).toEqual([["TcpSocket"], "undefined", "undefined", "EFORBIDDEN", "hello"]);
+        return (await i.import("check")).call("go",${JSON.stringify(ws)},${port});`,
+          ),
+        ).toEqual([["TcpSocket"], "undefined", "undefined", "EFORBIDDEN", "hello"]);
+      } finally {
+        await runAt(level, "await globalThis.__skSocketIsolate.terminate(); delete globalThis.__skSocketIsolate;");
+      }
     } finally {
-      await run("await globalThis.__skSocketIsolate.terminate(); delete globalThis.__skSocketIsolate;");
+      server.stop(true);
     }
-  } finally {
-    server.stop(true);
-  }
-});
+  },
+);
 
-test("fs grants follow links to where they lead, let write grants read, and serve streams, handles, files and watches", async () => {
-  const data = String(await app.eval("__SK_TEST_FILES__.dirs.data"));
-  const root = join(data, `isolate-links-${Date.now()}`);
-  mkdirSync(join(root, "granted"), { recursive: true });
-  mkdirSync(join(root, "secret"));
-  writeFileSync(join(root, "secret", "key.txt"), "secret");
-  writeFileSync(join(root, "only.txt"), "only");
-  symlinkSync(join(root, "secret"), join(root, "granted", "out"), process.platform === "win32" ? "junction" : "dir");
-  try {
-    const result = await run(`
+test.each(["vm", "process"] as const)(
+  "%s fs grants follow links to where they lead, let write grants read, and serve streams, handles, files and watches",
+  async (level) => {
+    const data = String(await app.eval("__SK_TEST_FILES__.dirs.data"));
+    const root = join(data, `isolate-links-${Date.now()}`);
+    mkdirSync(join(root, "granted"), { recursive: true });
+    mkdirSync(join(root, "secret"));
+    writeFileSync(join(root, "secret", "key.txt"), "secret");
+    writeFileSync(join(root, "only.txt"), "only");
+    symlinkSync(join(root, "secret"), join(root, "granted", "out"), process.platform === "win32" ? "junction" : "dir");
+    try {
+      const result = await runAt(
+        level,
+        `
       const root=${JSON.stringify(root.replaceAll("\\", "/"))};
       const i=await create({modules:["skathi:fs"],fs:{write:[root+"/granted",root+"/only.txt"]}});
       try {
@@ -195,24 +488,27 @@ test("fs grants follow links to where they lead, let write grants read, and serv
           }\`);
         return await (await i.import("files")).call("go",root);
       } finally { await i.terminate(); }
-    `);
-    expect(result).toEqual([
-      "EFORBIDDEN",
-      "EFORBIDDEN",
-      "EFORBIDDEN",
-      "only",
-      "EFORBIDDEN",
-      "streamed",
-      "streamed",
-      "atomic",
-      true,
-    ]);
-    expect(readFileSync(join(root, "only.txt"), "utf8")).toBe("only");
-    expect(readdirSync(join(root, "secret"))).toEqual(["key.txt"]);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-}, 60_000);
+    `,
+      );
+      expect(result).toEqual([
+        "EFORBIDDEN",
+        "EFORBIDDEN",
+        "EFORBIDDEN",
+        "only",
+        "EFORBIDDEN",
+        "streamed",
+        "streamed",
+        "atomic",
+        true,
+      ]);
+      expect(readFileSync(join(root, "only.txt"), "utf8")).toBe("only");
+      expect(readdirSync(join(root, "secret"))).toEqual(["key.txt"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  60_000,
+);
 
 test("terminating an isolate drops its waiting file calls and the app's calls go on", async () => {
   const data = String(await app.eval("__SK_TEST_FILES__.dirs.data"));
@@ -240,25 +536,29 @@ test("terminating an isolate drops its waiting file calls and the app's calls go
   }
 }, 60_000);
 
-test("WebSocket grants keep their scheme, and unread messages and Blobs count against the budget", async () => {
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(request, server) {
-      if (server.upgrade(request)) return;
-      return new Response(null, { status: 404 });
-    },
-    websocket: {
-      backpressureLimit: 256 << 20,
-      message(socket, message) {
-        if (message === "flood") for (let n = 0; n < 6; n++) socket.send(new Uint8Array(16 << 20));
-        else socket.send(message);
+test.each(["vm", "process"] as const)(
+  "%s WebSocket grants keep their scheme, and unread messages and Blobs count against the budget",
+  async (level) => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request, server) {
+        if (server.upgrade(request)) return;
+        return new Response(null, { status: 404 });
       },
-    },
-  });
-  const base = `127.0.0.1:${server.port}`;
-  try {
-    const result = await run(`
+      websocket: {
+        backpressureLimit: 256 << 20,
+        message(socket, message) {
+          if (message === "flood") for (let n = 0; n < 6; n++) socket.send(new Uint8Array(16 << 20));
+          else socket.send(message);
+        },
+      },
+    });
+    const base = `127.0.0.1:${server.port}`;
+    try {
+      const result = await runAt(
+        level,
+        `
       const base=${JSON.stringify(base)};
       const opened=async (i,url)=>i.evaluate("new Promise(r=>{try{const s=new WebSocket("+JSON.stringify(url)+");s.onopen=()=>{s.close();r('open')};s.onerror=()=>r('error')}catch(e){r(e.name)}})");
       const plain=await create({net:{websocket:["ws://"+base+"/socket"]}});
@@ -277,75 +577,52 @@ test("WebSocket grants keep their scheme, and unread messages and Blobs count ag
         const made=blob.evaluate("new Blob([new Uint8Array(80<<20)]).size").catch(e=>e.code);
         return [checks,await ended(flooded),await waiting,await ended(blob),await made];
       } finally { await flooded.terminate(); await blob.terminate(); }
-    `);
-    expect(result).toEqual([
-      ["open", "open", "TypeError", "TypeError", "TypeError"],
-      "memory",
-      "memory",
-      "memory",
-      "memory",
-    ]);
-  } finally {
-    server.stop(true);
-  }
-}, 60_000);
+    `,
+      );
+      expect(result).toEqual([
+        ["open", "open", "TypeError", "TypeError", "TypeError"],
+        "memory",
+        "memory",
+        "memory",
+        "memory",
+      ]);
+    } finally {
+      server.stop(true);
+    }
+  },
+  60_000,
+);
 
-test("a wildcard fetch grant reaches no private address however the URL spells it", async () => {
-  let hits = 0;
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch() {
-      hits++;
-      return new Response("reached");
-    },
-  });
-  const port = server.port;
-  try {
-    const result = await run(`
+test.each(["vm", "process"] as const)(
+  "%s a wildcard fetch grant reaches no private address however the URL spells it",
+  async (level) => {
+    let hits = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        hits++;
+        return new Response("reached");
+      },
+    });
+    const port = server.port;
+    try {
+      const result = await runAt(
+        level,
+        `
       const i=await create({net:{fetch:["http://*:${port}/*"]}});
       try {
         return await i.evaluate(\`Promise.all(["http://0.0.0.0:${port}/","http://[::]:${port}/","http://[::ffff:127.0.0.1]:${port}/","http://2130706433:${port}/","http://0x7f.1:${port}/"].map(u=>fetch(u).then(()=>"reached",e=>e.name)))\`);
       } finally { await i.terminate(); }
-    `);
-    expect(result).toEqual(Array.from({ length: 5 }, () => "TypeError"));
-    expect(hits).toBe(0);
-  } finally {
-    server.stop(true);
-  }
-});
-
-test("imports modules, resolves dependencies and clones data across the VM boundary", async () => {
-  expect(
-    await run(`
-    const i=await create({name:"math",modules:["skathi:numeric"],resolve: (s, r) =>
-      s==="dep" ? {source:"export const a=3",url:"plugin:dep"} : null});
-    try {
-      i.define("main",{source:"import {a} from 'dep'; import {u8} from 'skathi:numeric'; export const z=4; export {a}; export default 1; export function value(x){return a+x}",url:"plugin:main"});
-      const m=await i.import("main");
-      let denied; try { await i.evaluate("import('skathi:os')"); } catch(e) { denied = String(e).includes("skathi:os"); }
-      i.define("bad","import 'skathi:fs'; export const ok = true");
-      let missing; try { await i.import("bad"); } catch(e) { missing=[e.code,e instanceof IsolateError]; }
-      return [i instanceof Isolate, m instanceof IsolateModule,i.name,i.level,i.state,
-        isolator.list().includes(i),m.exports,await m.get("z"),await m.call("value",2),
-        await i.evaluate("typeof Worker + '/' + typeof fetch"),denied,missing];
-    } finally { await i.terminate(); }
-  `),
-  ).toEqual([
-    true,
-    true,
-    "math",
-    "vm",
-    "running",
-    true,
-    ["a", "default", "value", "z"],
-    4,
-    5,
-    "undefined/undefined",
-    true,
-    ["module", true],
-  ]);
-}, 60_000);
+    `,
+      );
+      expect(result).toEqual(Array.from({ length: 5 }, () => "TypeError"));
+      expect(hits).toBe(0);
+    } finally {
+      server.stop(true);
+    }
+  },
+);
 
 test("isolate, worker and worklet churn bounds private bytes, callback slots and threads", () => {
   const result = spawnSync(
@@ -370,85 +647,11 @@ test("isolate, worker and worklet churn bounds private bytes, callback slots and
   for (const line of result.stdout.split("\n").filter((line) => line.includes("private bytes"))) console.log(line);
 }, 2_720_000);
 
-test("exports follows the module namespace across declarations, aliases, and star re-exports", async () => {
-  const result = await run(`
-    const i = await create({});
-    try {
-      i.define("dep", "export const z = 1, hidden = 2; export default 99;");
-      i.define("surface", "export default 3; export * from 'dep'; export {z as A} from 'dep'; export {z as '20', z as '3'} from 'dep'; export function then(){ throw Error('export called during import') }");
-      i.define("observer", "import * as ns from 'surface'; export const keys = Object.keys(ns)");
-      const m = await i.import("surface");
-      const keys = await (await i.import("observer")).get("keys");
-      return [m.exports, keys, await m.get("default"), await m.get("A")];
-    } finally { await i.terminate(); }
-  `);
-  const names = ["20", "3", "A", "default", "hidden", "then", "z"];
-  expect(result).toEqual([names, names, 3, 1]);
-});
-
-test("native pure modules and their TypeScript exports run inside the isolate", async () => {
+test.each(["vm", "process"] as const)("%s receives resizable app buffers and detaches the sender", async (level) => {
   expect(
-    await run(`
-    const names = ["binary","collections","encoding","numeric","text","time","toml","units"];
-    const i = await create({modules: names.map(x => "skathi:" + x)});
-    try {
-      i.define("check", [
-        "import {CRC32} from 'skathi:binary'; import {BitSet} from 'skathi:collections';",
-        "import {Base64} from 'skathi:encoding'; import {u8} from 'skathi:numeric';",
-        "import {TextDiff} from 'skathi:text'; import {TimeSpan} from 'skathi:time';",
-        "import {TOML} from 'skathi:toml'; import {DataSize} from 'skathi:units';",
-        "export async function test(){ return [CRC32.compute(new TextEncoder().encode('123456789')),",
-        "new BitSet(8).set(1).count(),Base64.encode(new Uint8Array([5])),u8.saturating(999),",
-        "(await TextDiff.changesAsync('foo','bar')).length,TimeSpan.fromSeconds(2).totalMilliseconds,",
-        "Number(TOML.parse('n = 9').n),DataSize.bytes(1536).to('KiB')]; }"
-      ].join(" "));
-      return await (await i.import("check")).call("test");
-    } finally { await i.terminate(); }
-  `),
-  ).toEqual([0xcbf43926, 1, "BQ==", 255, 1, 2000, 9, 1.5]);
-});
-
-test("relative requests carry their referrer and denied imports carry the module error code", async () => {
-  expect(
-    await run(`
-    const i = await create({resolve:(key,from)=> {
-      if(key === "./config") return {source:"export {default} from './leaf'",url:from+"/config"};
-      if(key === "./leaf") return "export default "+JSON.stringify(from);
-      return null;
-    }});
-    try {
-      for (const parent of ["first","second"]) i.define(parent,"export {default} from './config'");
-      const a=await (await i.import("first")).get("default"), b=await (await i.import("second")).get("default");
-      i.define("sk-isolate:1","export default 3");
-      return [a,b,await (await i.import("sk-isolate:1")).get("default"),await i.evaluate("import('skathi:os').catch(e => [e.name,e.code])"),await i.evaluate("import('./missing').catch(e => e.message.includes('./missing'))")];
-    } finally { await i.terminate(); }
-  `),
-  ).toEqual(["first/config", "second/config", 3, ["IsolateError", "module"], true]);
-});
-
-test("uncaught errors and messages queued before close reach the app as native events", async () => {
-  expect(
-    await run(`
-    const i=await create({});
-    try {
-      const result=[];
-      const errors = new Promise(ok=>i.onerror=e=>{
-        result.push([e instanceof ErrorEvent,e.error.name,e.message]);
-        if(result.length===3)ok();
-      });
-      await i.evaluate("setTimeout(()=>{throw Error('timer')},1); queueMicrotask(()=>{throw Error('microtask')}); Promise.reject(Error('rejection')); 0");
-      await errors;
-      const message = new Promise(ok=>i.onmessage=e=>ok([e instanceof MessageEvent,e.data]));
-      await i.evaluate("postMessage(42); close()").catch(()=>{});
-      return [result.sort((a,b)=>a[2].localeCompare(b[2])),await message];
-    } finally { await i.terminate(); }
-  `),
-  ).toEqual([["microtask", "rejection", "timer"].map((s) => [true, "Error", s]), [true, 42]]);
-}, 60_000);
-
-test("resizable buffers keep their bytes across transfer and detach at the sender", async () => {
-  expect(
-    await run(`
+    await runAt(
+      level,
+      `
     const i=await create({});
     try {
       await i.evaluate("onmessage=e=>postMessage([e.data.resizable,e.data.maxByteLength,new Uint8Array(e.data)[1]]); 0");
@@ -456,237 +659,10 @@ test("resizable buffers keep their bytes across transfer and detach at the sende
       const message=new Promise(ok=>i.onmessage=e=>ok(e.data));i.postMessage(original,[original]);
       return [original.byteLength,await message];
     } finally {await i.terminate();}
-  `),
+  `,
+    ),
   ).toEqual([0, [true, 32, 42]]);
 });
-
-test("the installed scope has exactly the allowed own string keys", async () => {
-  const names = (
-    "AbortController AbortSignal AggregateError Array ArrayBuffer AsyncDisposableStack Atomics BigInt BigInt64Array BigUint64Array " +
-    "Boolean DOMException DataView Date DisposableStack Error EvalError Event EventTarget FinalizationRegistry " +
-    "Float16Array Float32Array Float64Array Function Infinity Int16Array Int32Array Int8Array Intl Iterator " +
-    "JSON Map Math NaN Number Object Promise Proxy RangeError ReferenceError " +
-    "Reflect RegExp Set String SuppressedError Symbol SyntaxError Temporal TextDecoder TextEncoder " +
-    "TypeError URIError URL URLSearchParams Uint16Array Uint32Array Uint8Array Uint8ClampedArray WeakMap WeakRef " +
-    "WeakSet atob btoa clearInterval clearTimeout close console crypto decodeURI decodeURIComponent " +
-    "encodeURI encodeURIComponent escape eval globalThis isFinite isNaN name onmessage parseFloat " +
-    "parseInt performance postMessage queueMicrotask self setInterval setTimeout structuredClone undefined unescape "
-  )
-    .trim()
-    .split(" ");
-  const scope = async (wasm: boolean) =>
-    run(`
-    const i=await create({wasm:${wasm}});
-    try {return await i.evaluate("Object.getOwnPropertyNames(globalThis).sort()");} finally {await i.terminate();}
-  `);
-  expect(await scope(false)).toEqual(names);
-  if (await run('return isolator.supports("vm").wasm')) {
-    expect(await scope(true)).toEqual([...names, "WebAssembly"].sort());
-  }
-});
-
-test("the app's objects and prototypes stay in the app", async () => {
-  expect(
-    await run(`
-    const i=await create({wasm:false});
-    try {
-      const original={n:1}; globalThis.appSentinel=original;
-      i.define("local","export function update(o) { Object.prototype.localMarker=1; o.n=2; return [o.n,typeof globalThis.appSentinel,typeof globalThis.WebAssembly]; }");
-      const m=await i.import("local");
-      return [await m.call("update",original),original.n,Object.prototype.localMarker===undefined,await i.evaluate("Function('return this')()===self")];
-    } finally {delete globalThis.appSentinel; await i.terminate();}
-  `),
-  ).toEqual([[2, "undefined", "undefined"], 1, true, true]);
-});
-
-test("the byte budget accounts for copied transfers before detaching", async () => {
-  expect(
-    await run(`
-    const i=await create({});
-    const native=__SK_TEST_NATIVE_BUFFER__.alloc(2);
-    try {
-      await i.evaluate("onmessage=e=>postMessage(Array.from(new Uint8Array(e.data))); 0");
-      const b=native.buffer;new Uint8Array(b).set([7,9]);
-      const received=new Promise(ok=>i.onmessage=e=>ok(e.data));i.postMessage(b,[b]);
-      const values=await received;
-      const large = new ArrayBuffer(64*1024*1024,{maxByteLength:64*1024*1024});
-      let code;try{i.postMessage(large,[large])}catch(e){code=e.code;}
-      return [b.byteLength,values,code,large.byteLength,(await i.exited).reason];
-    } finally {native.free();await i.terminate();}
-  `),
-  ).toEqual([0, [7, 9], "memory", 64 * 1024 * 1024, "memory"]);
-});
-
-test("callbacks only cross in top-level positions and live handles have a per-direction limit", async () => {
-  expect(
-    await run(`
-    const i=await create({});
-    try {
-      i.define("retain", "const kept = []; export function hold(...fs) { kept.push(...fs); return kept.length; } export function make() { return () => 1; }");
-      const m = await i.import("retain");
-      let nested; try { await m.call("hold", {cb:()=>0}); } catch (e) { nested=e.name; }
-      const live = await m.call("hold",...Array.from({length:4096},()=>()=>0));
-      let over; try { await m.call("hold",()=>1); } catch (e) { over=e.name; }
-      const cb=await m.call("make");await i.terminate();
-      let ended;try { await cb(); } catch(e) { ended=e.code; }
-      return [nested,live,over,ended];
-    } finally { await i.terminate(); }
-  `),
-  ).toEqual(["DataCloneError", 4096, "RangeError", "terminated"]);
-}, 60_000);
-
-test("the main globals and HTML Image survive isolate creation and disposal", async () => {
-  expect(
-    await run(`
-    const names = () => Object.getOwnPropertyNames(globalThis).sort().join(" ");
-    const before = names(), html = Image;
-    const i = await create({});
-    const during = names(), m = await i.memory();
-    const disposed = await i[Symbol.asyncDispose]();
-    return [before === during && during === names(), html === Image, Image.name, Number.isSafeInteger(m.heapSize) && m.heapSize >= 0,
-      m.heapCapacity > 0 && m.heapCapacity >= m.heapSize, m.external >= 0, disposed === undefined, (await i.exited).reason];
-  `),
-  ).toEqual([true, true, "Image", true, true, true, true, "terminated"]);
-});
-
-test("reserved definitions and over-budget definitions throw synchronously", async () => {
-  expect(
-    await run(`
-    const i = await create({});
-    try {
-      const codes = [];
-      for (const prefix of ["skathi:", "node:", "host:", "native:"]) {
-        try { i.define(prefix+"example",""); } catch (e) { codes.push([e instanceof IsolateError,e.code]); }
-      }
-      try { i.define("large", " ".repeat(64*1024*1024)); } catch (e) { codes.push([e instanceof IsolateError,e.code]); }
-      return [codes, (await i.exited).reason];
-    } finally { await i.terminate(); }
-  `),
-  ).toEqual([[...Array.from({ length: 4 }, () => [true, "denied"]), [true, "memory"]], "memory"]);
-}, 60_000);
-
-test("the app services timers during a burst of empty console messages", async () => {
-  expect(
-    await run(`
-    const i=await create({name:"console-rate"});
-    try {
-      const started=new Promise(resolve=>i.onmessage=resolve);
-      const task=i.evaluate("postMessage('starting');const end=performance.now()+500;for(let n=0;n<5000;n++)console.log('');while(performance.now()<end){};42");
-      await started;
-      const first=await Promise.race([task.then(()=>"task"),new Promise(r=>setTimeout(()=>r("tick"),0))]);
-      return [first,await task];
-    }finally{await i.terminate()}
-  `),
-  ).toEqual(["tick", 42]);
-});
-
-test("limits pending calls independently in both directions", async () => {
-  expect(
-    await run(`
-    const i=await create({expose:{test:{wait:()=>new Promise(()=>{})}}});
-    try {
-      i.define("probe","import {wait} from 'host:test'; export async function fill(){ for(let n=0;n<1024;n++) wait().catch(()=>{}); try {await wait()} catch(e){return e.name} }");
-      const module=await i.import("probe");
-      const outbound=await module.call("fill");
-      const pending=Array.from({length:1024},()=>i.evaluate("new Promise(()=>{})").catch(e=>e.code));
-      let inbound;try{await i.memory()}catch(e){inbound=e.name}
-      await i.terminate();
-      return [outbound,inbound,(await Promise.all(pending)).every(x=>x==="terminated")];
-    }finally{await i.terminate()}
-  `),
-  ).toEqual(["RangeError", "RangeError", true]);
-}, 60_000);
-
-test("internal module keys stay private after the resolver supplies source", async () => {
-  expect(
-    await run(`
-    const requests=[];
-    const i=await create({resolve:(key,from)=>{requests.push([key,from]);return "export default 42"}});
-    try {
-      i.define("root",{url:"plugin:root",source:"export async function go(){return (await import('./math')).default}"});
-      const result=await (await i.import("root")).call("go");
-      const key="node:skathi-isolate/11:plugin:root./math";
-      const errors=[];
-      for(const call of [()=>i.import(key),()=>i.evaluate("import("+JSON.stringify(key)+")")]) {
-        try{await call()}catch(e){errors.push(e.name)}
-      }
-      return [result,requests,errors];
-    }finally{await i.terminate()}
-  `),
-  ).toEqual([42, [["./math", "plugin:root"]], ["IsolateError", "IsolateError"]]);
-});
-
-test("resolved module sources stay within the isolate lifetime byte budget", async () => {
-  expect(
-    await run(
-      `
-    const pad=" ".repeat(1 << 20);
-    const i=await create({resolve:s=>({source:"export default 1;"+pad,url:"plugin:"+s})});
-    try {
-      i.define("root","export async function load(){ for(let k=0;k<70;k++) await import('./m'+k); }");
-      const m=await i.import("root");
-      const outcome=await m.call("load").then(()=>"finished",e=>e.code);
-      return [outcome,outcome==="memory" ? (await i.exited).reason : i.state];
-    }finally{await i.terminate()}
-  `,
-      60_000,
-    ),
-  ).toEqual(["memory", "memory"]);
-}, 70_000);
-
-test("callback identity, receiver capacity and collection hold in both directions", async () => {
-  expect(
-    await run(
-      `
-    let keep=[], batches=0;
-    const i=await create({expose:{events:{hold:(...fs)=>{keep.push(...fs);return keep.length}}}});
-    try {
-      i.define("events", "import {hold} from 'host:events'; let last; const one=()=>1; export function receive(...fs){if(!last)last=fs[0];return fs.every(f=>f===last)} export async function fill(){return hold(...Array.from({length:4096},()=>()=>0))} export function unique(){return hold(()=>0)} export function same(){return one}");
-      const m=await i.import("events"), f=()=>0, fs=Array(1000).fill(f);
-      for(let n=0;n<1000;n++){if(await m.call("receive",...fs)) batches++;}
-      let a=await m.call("same"), b=await m.call("same");
-      const stable=a===b; a=null;b=null;
-      for(let n=0;n<3;n++){await new Promise(r=>setTimeout(r,10));__SK_TEST_GC__.collect();}
-      const full=await m.call("fill");
-      let over;try{await m.call("unique")}catch(e){over=e.name}
-      keep=[];
-      for(let n=0;n<10;n++){await new Promise(r=>setTimeout(r,10));__SK_TEST_GC__.collect();try{await m.call("unique");break}catch{}}
-      return [batches,stable,full,over,keep.length];
-    }finally{await i.terminate()}
-  `,
-      180_000,
-    ),
-  ).toEqual([1000, true, 4096, "RangeError", 1]);
-}, 190_000);
-
-test("deadline covers timers, message handlers, callback handles and chained microtasks", async () => {
-  expect(
-    await run(
-      `
-    const reasons=[];
-    const burn="const until=performance.now()+800; while(performance.now()<until){}";
-    for(const mode of ["timer","message","callback","microtask"]){
-      const i=await create({limits:{taskTime:120}});
-      try {
-        let pending;
-        if(mode==="timer") await i.evaluate("setTimeout(()=>{"+burn+"},20);0");
-        if(mode==="message"){await i.evaluate("onmessage=()=>{"+burn+"};0");i.postMessage(null)}
-        if(mode==="callback"){
-          i.define("cb","export function make(){return ()=>{"+burn+"}}");
-          pending=(await (await i.import("cb")).call("make"))().catch(e=>e.code);
-        }
-        if(mode==="microtask") pending=i.evaluate("let p=Promise.resolve(); for(let n=0;n<32;n++)p=p.then(()=>{const t=performance.now()+12;while(performance.now()<t){}});p").catch(e=>e.code);
-        const ticking=await new Promise(r=>setTimeout(()=>r(i.state==="running"),5));
-        reasons.push([mode,(await i.exited).reason,ticking]);
-        await pending;
-      }finally{await i.terminate()}
-    }
-    return reasons;
-  `,
-      30_000,
-    ),
-  ).toEqual(["timer", "message", "callback", "microtask"].map((kind) => [kind, "timeout", true]));
-}, 40_000);
 
 test("terminating a VM during an atomic wait releases its thread slot", async () => {
   expect(
@@ -715,58 +691,409 @@ test("terminating a VM during an atomic wait releases its thread slot", async ()
   ).toEqual([true, "terminated", "terminated", true, true]);
 }, 40_000);
 
-test("reload terminates live isolates and rejects pending calls", async () => {
-  await run(`
-    const i=await create({});globalThis.__SK_TEST_OLD__={i,pending:i.evaluate("new Promise(()=>{})").catch(e=>e.code)};
-    return i.state;
-  `);
-  await app.eval("location.reload(); 'asked'");
-  await app.locator("#ready").waitFor();
-  expect(
-    await run(`
-    const {i,pending}=__SK_TEST_OLD__;return [(await i.exited).reason,i.state,await pending,isolator.list().length];
-  `),
-  ).toEqual(["terminated", "closed", "terminated", 0]);
-}, 60_000);
+describe.each(["vm", "process"] as const)("%s isolates", (level) => {
+  const run = (source: string, timeout?: number) => runAt(level, source, timeout);
 
-test("messages transfer buffers in both directions and host calls carry callbacks and errors", async () => {
-  expect(
-    await run(`
-    const i=await create({expose:{test:{
-      async twice(callback) { return async x => (await callback(x))*2; },
-      fail(){throw new TypeError("host failure")}
-    }}});
-    try {
-      i.define("test", "import {twice,fail} from 'host:test'; export async function both(){ const f=await twice(x=>x+1); let err; try {await fail()} catch(e){err=[e.name,e.message,e.stack]} return [await f(5),err]; } export function bad(){throw new RangeError('plugin failure')}");
-      const m=await i.import("test");
-      const both=await m.call("both");
-      let pluginError; try { await m.call("bad") } catch(e) {pluginError=[e.name,e.message,Boolean(e.stack)];}
-      const received=new Promise(resolve=>i.onmessage=e=>resolve(Array.from(new Uint8Array(e.data))));
-      await i.evaluate("onmessage=e=>{ const a=new Uint8Array(e.data); a[0]++; postMessage(a.buffer,[a.buffer]); }; undefined");
-      const b=new Uint8Array([8,2]).buffer; i.postMessage(b,[b]);
-      return [both,pluginError,b.byteLength,await received];
-    } finally {await i.terminate()}
-  `),
-  ).toEqual([[12, ["TypeError", "host failure", ""]], ["RangeError", "plugin failure", true], 0, [9, 2]]);
-}, 60_000);
+  test("imports modules, resolves dependencies and clones data across the isolate boundary", async () => {
+    expect(
+      await run(`
+      const i=await create({name:"math",modules:["skathi:numeric"],resolve: (s, r) =>
+        s==="dep" ? {source:"export const a=3",url:"plugin:dep"} : null});
+      try {
+        i.define("main",{source:"import {a} from 'dep'; import {u8} from 'skathi:numeric'; export const z=4; export {a}; export default 1; export function value(x){return a+x}",url:"plugin:main"});
+        const m=await i.import("main");
+        let denied; try { await i.evaluate("import('skathi:os')"); } catch(e) { denied = String(e).includes("skathi:os"); }
+        i.define("bad","import 'skathi:fs'; export const ok = true");
+        let missing; try { await i.import("bad"); } catch(e) { missing=[e.code,e instanceof IsolateError]; }
+        return [i instanceof Isolate, m instanceof IsolateModule,i.name,i.level,i.state,
+          isolator.list().includes(i),m.exports,await m.get("z"),await m.call("value",2),
+          await i.evaluate("typeof Worker + '/' + typeof fetch"),denied,missing];
+      } finally { await i.terminate(); }
+    `),
+    ).toEqual([
+      true,
+      true,
+      "math",
+      level,
+      "running",
+      true,
+      ["a", "default", "value", "z"],
+      4,
+      5,
+      "undefined/undefined",
+      true,
+      ["module", true],
+    ]);
+  }, 60_000);
 
-test("voluntary closure, task and heap limits, and termination settle pending calls", async () => {
-  expect(
-    await run(`
-    const outcomes=[];
-    for(const [options,src,terminate] of [
-      [{},"close()",false],[{limits:{taskTime:150}},"while(true){}",false],
-      [{limits:{memory:8388608}},"const xs=[];while(true)xs.push(new Array(8192).fill(xs.length))",false],
-      [{},"new Promise(()=>{})",true]
-    ]) {
-      const i=await create(options); const pending=i.evaluate(src).catch(e=>[e instanceof IsolateError,e.code]);
-      if(terminate) await i.terminate();
-      const exit=await i.exited; outcomes.push([exit.reason,await pending,i.state,(await i.terminate())===exit]);
+  test("exports follows the module namespace across declarations, aliases, and star re-exports", async () => {
+    const result = await run(`
+      const i = await create({});
+      try {
+        i.define("dep", "export const z = 1, hidden = 2; export default 99;");
+        i.define("surface", "export default 3; export * from 'dep'; export {z as A} from 'dep'; export {z as '20', z as '3'} from 'dep'; export function then(){ throw Error('export called during import') }");
+        i.define("observer", "import * as ns from 'surface'; export const keys = Object.keys(ns)");
+        const m = await i.import("surface");
+        const keys = await (await i.import("observer")).get("keys");
+        return [m.exports, keys, await m.get("default"), await m.get("A")];
+      } finally { await i.terminate(); }
+    `);
+    const names = ["20", "3", "A", "default", "hidden", "then", "z"];
+    expect(result).toEqual([names, names, 3, 1]);
+  });
+
+  test("native pure modules and their TypeScript exports run inside the isolate", async () => {
+    expect(
+      await run(`
+      const names = ["binary","collections","encoding","numeric","text","time","toml","units"];
+      const i = await create({modules: names.map(x => "skathi:" + x)});
+      try {
+        i.define("check", [
+          "import {CRC32} from 'skathi:binary'; import {BitSet} from 'skathi:collections';",
+          "import {Base64} from 'skathi:encoding'; import {u8} from 'skathi:numeric';",
+          "import {TextDiff} from 'skathi:text'; import {TimeSpan} from 'skathi:time';",
+          "import {TOML} from 'skathi:toml'; import {DataSize} from 'skathi:units';",
+          "export async function test(){ return [CRC32.compute(new TextEncoder().encode('123456789')),",
+          "new BitSet(8).set(1).count(),Base64.encode(new Uint8Array([5])),u8.saturating(999),",
+          "(await TextDiff.changesAsync('foo','bar')).length,TimeSpan.fromSeconds(2).totalMilliseconds,",
+          "Number(TOML.parse('n = 9').n),DataSize.bytes(1536).to('KiB')]; }"
+        ].join(" "));
+        return await (await i.import("check")).call("test");
+      } finally { await i.terminate(); }
+    `),
+    ).toEqual([0xcbf43926, 1, "BQ==", 255, 1, 2000, 9, 1.5]);
+  });
+
+  test("relative requests carry their referrer and denied imports carry the module error code", async () => {
+    expect(
+      await run(`
+      const i = await create({resolve:(key,from)=> {
+        if(key === "./config") return {source:"export {default} from './leaf'",url:from+"/config"};
+        if(key === "./leaf") return "export default "+JSON.stringify(from);
+        return null;
+      }});
+      try {
+        for (const parent of ["first","second"]) i.define(parent,"export {default} from './config'");
+        const a=await (await i.import("first")).get("default"), b=await (await i.import("second")).get("default");
+        i.define("sk-isolate:1","export default 3");
+        return [a,b,await (await i.import("sk-isolate:1")).get("default"),await i.evaluate("import('skathi:os').catch(e => [e.name,e.code])"),await i.evaluate("import('./missing').catch(e => e.message.includes('./missing'))")];
+      } finally { await i.terminate(); }
+    `),
+    ).toEqual(["first/config", "second/config", 3, ["IsolateError", "module"], true]);
+  });
+
+  test("uncaught errors and messages queued before close reach the app as native events", async () => {
+    expect(
+      await run(`
+      const i=await create({});
+      try {
+        const result=[];
+        const errors = new Promise(ok=>i.onerror=e=>{
+          result.push([e instanceof ErrorEvent,e.error.name,e.message]);
+          if(result.length===3)ok();
+        });
+        await i.evaluate("setTimeout(()=>{throw Error('timer')},1); queueMicrotask(()=>{throw Error('microtask')}); Promise.reject(Error('rejection')); 0");
+        await errors;
+        const message = new Promise(ok=>i.onmessage=e=>ok([e instanceof MessageEvent,e.data]));
+        await i.evaluate("postMessage(42); close()").catch(()=>{});
+        return [result.sort((a,b)=>a[2].localeCompare(b[2])),await message];
+      } finally { await i.terminate(); }
+    `),
+    ).toEqual([["microtask", "rejection", "timer"].map((s) => [true, "Error", s]), [true, 42]]);
+  }, 60_000);
+
+  test("the installed scope has exactly the allowed own string keys", async () => {
+    const names = (
+      "AbortController AbortSignal AggregateError Array ArrayBuffer AsyncDisposableStack Atomics BigInt BigInt64Array BigUint64Array " +
+      "Boolean DOMException DataView Date DisposableStack Error EvalError Event EventTarget FinalizationRegistry " +
+      "Float16Array Float32Array Float64Array Function Infinity Int16Array Int32Array Int8Array Intl Iterator " +
+      "JSON Map Math NaN Number Object Promise Proxy RangeError ReferenceError " +
+      "Reflect RegExp Set String SuppressedError Symbol SyntaxError Temporal TextDecoder TextEncoder " +
+      "TypeError URIError URL URLSearchParams Uint16Array Uint32Array Uint8Array Uint8ClampedArray WeakMap WeakRef " +
+      "WeakSet atob btoa clearInterval clearTimeout close console crypto decodeURI decodeURIComponent " +
+      "encodeURI encodeURIComponent escape eval globalThis isFinite isNaN name onmessage parseFloat " +
+      "parseInt performance postMessage queueMicrotask self setInterval setTimeout structuredClone undefined unescape "
+    )
+      .trim()
+      .split(" ");
+    const scope = async (wasm: boolean) =>
+      run(`
+      const i=await create({wasm:${wasm}});
+      try {return await i.evaluate("Object.getOwnPropertyNames(globalThis).sort()");} finally {await i.terminate();}
+    `);
+    expect(await scope(false)).toEqual(names);
+    if (await run(`return isolator.supports("${level}").wasm`)) {
+      expect(await scope(true)).toEqual([...names, "WebAssembly"].sort());
     }
-    const survivor=await create({});try {return [outcomes,await survivor.evaluate("6*7")];}finally{await survivor.terminate();}
-  `),
-  ).toEqual([
-    [...["closed", "timeout", "memory", "terminated"].map((code) => [code, [true, code], "closed", true])],
-    42,
-  ]);
-}, 60_000);
+  });
+
+  test("the app's objects and prototypes stay in the app", async () => {
+    expect(
+      await run(`
+      const i=await create({wasm:false});
+      try {
+        const original={n:1}; globalThis.appSentinel=original;
+        i.define("local","export function update(o) { Object.prototype.localMarker=1; o.n=2; return [o.n,typeof globalThis.appSentinel,typeof globalThis.WebAssembly]; }");
+        const m=await i.import("local");
+        return [await m.call("update",original),original.n,Object.prototype.localMarker===undefined,await i.evaluate("Function('return this')()===self")];
+      } finally {delete globalThis.appSentinel; await i.terminate();}
+    `),
+    ).toEqual([[2, "undefined", "undefined"], 1, true, true]);
+  });
+
+  test("the byte budget accounts for copied transfers before detaching", async () => {
+    expect(
+      await run(`
+      const i=await create({});
+      const native=__SK_TEST_NATIVE_BUFFER__.alloc(2);
+      try {
+        await i.evaluate("onmessage=e=>postMessage(Array.from(new Uint8Array(e.data))); 0");
+        const b=native.buffer;new Uint8Array(b).set([7,9]);
+        const received=new Promise(ok=>i.onmessage=e=>ok(e.data));i.postMessage(b,[b]);
+        const values=await received;
+        const large = new ArrayBuffer(64*1024*1024);
+        let code;try{i.postMessage(large,[large])}catch(e){code=e.code;}
+        return [b.byteLength,values,code,large.byteLength,(await i.exited).reason];
+      } finally {native.free();await i.terminate();}
+    `),
+    ).toEqual([0, [7, 9], "memory", 64 * 1024 * 1024, "memory"]);
+  });
+
+  test("callbacks only cross in top-level positions and live handles have a per-direction limit", async () => {
+    expect(
+      await run(`
+      const i=await create({});
+      try {
+        i.define("retain", "const kept = []; export function hold(...fs) { kept.push(...fs); return kept.length; } export function make() { return () => 1; }");
+        const m = await i.import("retain");
+        let nested; try { await m.call("hold", {cb:()=>0}); } catch (e) { nested=e.name; }
+        const live = await m.call("hold",...Array.from({length:4096},()=>()=>0));
+        let over; try { await m.call("hold",()=>1); } catch (e) { over=e.name; }
+        const cb=await m.call("make");await i.terminate();
+        let ended;try { await cb(); } catch(e) { ended=e.code; }
+        return [nested,live,over,ended];
+      } finally { await i.terminate(); }
+    `),
+    ).toEqual(["DataCloneError", 4096, "RangeError", "terminated"]);
+  }, 60_000);
+
+  test("the main globals and HTML Image survive isolate creation and disposal", async () => {
+    expect(
+      await run(`
+      const names = () => Object.getOwnPropertyNames(globalThis).sort().join(" ");
+      const before = names(), html = Image;
+      const i = await create({});
+      const during = names(), m = await i.memory();
+      const disposed = await i[Symbol.asyncDispose]();
+      return [before === during && during === names(), html === Image, Image.name, Number.isSafeInteger(m.heapSize) && m.heapSize >= 0,
+        m.heapCapacity > 0 && m.heapCapacity >= m.heapSize, m.external >= 0, disposed === undefined, (await i.exited).reason];
+    `),
+    ).toEqual([true, true, "Image", true, true, true, true, "terminated"]);
+  });
+
+  test("reserved definitions and over-budget definitions throw synchronously", async () => {
+    expect(
+      await run(`
+      const i = await create({});
+      try {
+        const codes = [];
+        for (const prefix of ["skathi:", "node:", "host:", "native:"]) {
+          try { i.define(prefix+"example",""); } catch (e) { codes.push([e instanceof IsolateError,e.code]); }
+        }
+        try { i.define("large", " ".repeat(64*1024*1024)); } catch (e) { codes.push([e instanceof IsolateError,e.code]); }
+        return [codes, (await i.exited).reason];
+      } finally { await i.terminate(); }
+    `),
+    ).toEqual([[...Array.from({ length: 4 }, () => [true, "denied"]), [true, "memory"]], "memory"]);
+  }, 60_000);
+
+  test("the app services timers during a burst of empty console messages", async () => {
+    expect(
+      await run(`
+      const i=await create({name:"console-rate"});
+      try {
+        const started=new Promise(resolve=>i.onmessage=resolve);
+        const task=i.evaluate("postMessage('starting');const end=performance.now()+500;for(let n=0;n<5000;n++)console.log('');while(performance.now()<end){};42");
+        await started;
+        const first=await Promise.race([task.then(()=>"task"),new Promise(r=>setTimeout(()=>r("tick"),0))]);
+        return [first,await task];
+      }finally{await i.terminate()}
+    `),
+    ).toEqual(["tick", 42]);
+  });
+
+  test("limits pending calls independently in both directions", async () => {
+    expect(
+      await run(`
+      const i=await create({expose:{test:{wait:()=>new Promise(()=>{})}}});
+      try {
+        i.define("probe","import {wait} from 'host:test'; export async function fill(){ for(let n=0;n<1024;n++) wait().catch(()=>{}); try {await wait()} catch(e){return e.name} }");
+        const module=await i.import("probe");
+        const outbound=await module.call("fill");
+        const pending=Array.from({length:1024},()=>i.evaluate("new Promise(()=>{})").catch(e=>e.code));
+        let inbound;try{await i.memory()}catch(e){inbound=e.name}
+        await i.terminate();
+        return [outbound,inbound,(await Promise.all(pending)).every(x=>x==="terminated")];
+      }finally{await i.terminate()}
+    `),
+    ).toEqual(["RangeError", "RangeError", true]);
+  }, 60_000);
+
+  test("internal module keys stay private after the resolver supplies source", async () => {
+    expect(
+      await run(`
+      const requests=[];
+      const i=await create({resolve:(key,from)=>{requests.push([key,from]);return "export default 42"}});
+      try {
+        i.define("root",{url:"plugin:root",source:"export async function go(){return (await import('./math')).default}"});
+        const result=await (await i.import("root")).call("go");
+        const key="node:skathi-isolate/11:plugin:root./math";
+        const errors=[];
+        for(const call of [()=>i.import(key),()=>i.evaluate("import("+JSON.stringify(key)+")")]) {
+          try{await call()}catch(e){errors.push(e.name)}
+        }
+        return [result,requests,errors];
+      }finally{await i.terminate()}
+    `),
+    ).toEqual([42, [["./math", "plugin:root"]], ["IsolateError", "IsolateError"]]);
+  });
+
+  test("resolved module sources stay within the isolate lifetime byte budget", async () => {
+    expect(
+      await run(
+        `
+      const pad=" ".repeat(1 << 20);
+      const i=await create({resolve:s=>({source:"export default 1;"+pad,url:"plugin:"+s})});
+      try {
+        i.define("root","export async function load(){ for(let k=0;k<70;k++) await import('./m'+k); }");
+        const m=await i.import("root");
+        const outcome=await m.call("load").then(()=>"finished",e=>e.code);
+        return [outcome,outcome==="memory" ? (await i.exited).reason : i.state];
+      }finally{await i.terminate()}
+    `,
+        60_000,
+      ),
+    ).toEqual(["memory", "memory"]);
+  }, 70_000);
+
+  test("callback identity, receiver capacity and collection hold in both directions", async () => {
+    expect(
+      await run(
+        `
+      let keep=[], batches=0;
+      const i=await create({expose:{events:{hold:(...fs)=>{keep.push(...fs);return keep.length}}}});
+      try {
+        i.define("events", "import {hold} from 'host:events'; let last; const one=()=>1; export function receive(...fs){if(!last)last=fs[0];return fs.every(f=>f===last)} export async function fill(){return hold(...Array.from({length:4096},()=>()=>0))} export function unique(){return hold(()=>0)} export function same(){return one}");
+        const m=await i.import("events"), f=()=>0, fs=Array(1000).fill(f);
+        for(let n=0;n<1000;n++){if(await m.call("receive",...fs)) batches++;}
+        let a=await m.call("same"), b=await m.call("same");
+        const stable=a===b; a=null;b=null;
+        for(let n=0;n<3;n++){await new Promise(r=>setTimeout(r,10));__SK_TEST_GC__.collect();}
+        const full=await m.call("fill");
+        let over;try{await m.call("unique")}catch(e){over=e.name}
+        keep=[];
+        for(let n=0;n<10;n++){await new Promise(r=>setTimeout(r,10));__SK_TEST_GC__.collect();try{await m.call("unique");break}catch{}}
+        return [batches,stable,full,over,keep.length];
+      }finally{await i.terminate()}
+    `,
+        180_000,
+      ),
+    ).toEqual([1000, true, 4096, "RangeError", 1]);
+  }, 190_000);
+
+  test("deadline covers timers, message handlers, callback handles and chained microtasks", async () => {
+    expect(
+      await run(
+        `
+      const reasons=[];
+      const burn="const until=performance.now()+800; while(performance.now()<until){}";
+      for(const mode of ["timer","message","callback","microtask"]){
+        const i=await create({limits:{taskTime:120}});
+        try {
+          let pending;
+          if(mode==="timer") await i.evaluate("setTimeout(()=>{"+burn+"},20);0");
+          if(mode==="message"){await i.evaluate("onmessage=()=>{"+burn+"};0");i.postMessage(null)}
+          if(mode==="callback"){
+            i.define("cb","export function make(){return ()=>{"+burn+"}}");
+            pending=(await (await i.import("cb")).call("make"))().catch(e=>e.code);
+          }
+          if(mode==="microtask") pending=i.evaluate("let p=Promise.resolve(); for(let n=0;n<32;n++)p=p.then(()=>{const t=performance.now()+12;while(performance.now()<t){}});p").catch(e=>e.code);
+          const ticking=await new Promise(r=>setTimeout(()=>r(i.state==="running"),5));
+          reasons.push([mode,(await i.exited).reason,ticking]);
+          await pending;
+        }finally{await i.terminate()}
+      }
+      return reasons;
+    `,
+        30_000,
+      ),
+    ).toEqual(["timer", "message", "callback", "microtask"].map((kind) => [kind, "timeout", true]));
+  }, 40_000);
+
+  test("reload terminates live isolates and rejects pending calls", async () => {
+    const boot = Number(await app.eval("__SK_TEST_ISOLATOR_BOOT__"));
+    await run(`
+      const i=await create({});globalThis.__SK_TEST_OLD__={i,pending:i.evaluate("new Promise(()=>{})").catch(e=>e.code)};
+      return i.state;
+    `);
+    await app.eval("location.reload(); 'asked'");
+    const until = Date.now() + 20_000;
+    while (Number(await app.eval("__SK_TEST_ISOLATOR_BOOT__")) === boot) {
+      if (Date.now() > until) throw new Error("The new isolate test graph did not start");
+      await Bun.sleep(20);
+    }
+    if (level === "process") expect(helpers()).toEqual([]);
+    expect(
+      await run(`
+      const {i,pending}=__SK_TEST_OLD__,exit=await i.exited;
+      const remaining=isolator.list().length, live=[];
+      try{
+        for(let n=0;n<${level === "process" ? 8 : 1};n++) live.push(await create({}));
+        return [exit.reason,i.state,await pending,remaining,Number.isInteger(exit.exitCode)];
+      }finally{await Promise.all(live.map(i=>i.terminate()));}
+    `),
+    ).toEqual(["terminated", "closed", "terminated", 0, level === "process"]);
+  }, 60_000);
+
+  test("messages transfer buffers in both directions and host calls carry callbacks and errors", async () => {
+    expect(
+      await run(`
+      const i=await create({expose:{test:{
+        async twice(callback) { return async x => (await callback(x))*2; },
+        fail(){throw new TypeError("host failure")}
+      }}});
+      try {
+        i.define("test", "import {twice,fail} from 'host:test'; export async function both(){ const f=await twice(x=>x+1); let err; try {await fail()} catch(e){err=[e.name,e.message,e.stack]} return [await f(5),err]; } export function bad(){throw new RangeError('plugin failure')}");
+        const m=await i.import("test");
+        const both=await m.call("both");
+        let pluginError; try { await m.call("bad") } catch(e) {pluginError=[e.name,e.message,Boolean(e.stack)];}
+        const received=new Promise(resolve=>i.onmessage=e=>resolve(Array.from(new Uint8Array(e.data))));
+        await i.evaluate("onmessage=e=>{ const a=new Uint8Array(e.data); a[0]++; postMessage(a.buffer,[a.buffer]); }; undefined");
+        const b=new Uint8Array([8,2]).buffer; i.postMessage(b,[b]);
+        return [both,pluginError,b.byteLength,await received];
+      } finally {await i.terminate()}
+    `),
+    ).toEqual([[12, ["TypeError", "host failure", ""]], ["RangeError", "plugin failure", true], 0, [9, 2]]);
+  }, 60_000);
+
+  test("voluntary closure, task and heap limits, and termination settle pending calls", async () => {
+    expect(
+      await run(`
+      const outcomes=[];
+      for(const [options,src,terminate] of [
+        [{},"close()",false],[{limits:{taskTime:150}},"while(true){}",false],
+        [{limits:{memory:${level === "vm" ? 8 << 20 : 192 << 20}}},"const xs=[];while(true)xs.push(new Array(8192).fill(xs.length))",false],
+        [{},"new Promise(()=>{})",true]
+      ]) {
+        const i=await create(options); const pending=i.evaluate(src).catch(e=>[e instanceof IsolateError,e.code]);
+        if(terminate) await i.terminate();
+        const exit=await i.exited; outcomes.push([exit.reason,await pending,i.state,(await i.terminate())===exit]);
+      }
+      const survivor=await create({});try {return [outcomes,await survivor.evaluate("6*7")];}finally{await survivor.terminate();}
+    `),
+    ).toEqual([
+      [...["closed", "timeout", "memory", "terminated"].map((code) => [code, [true, code], "closed", true])],
+      42,
+    ]);
+  }, 60_000);
+});

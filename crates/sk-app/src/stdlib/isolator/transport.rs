@@ -3,78 +3,18 @@ use std::sync::Arc;
 
 use sk_runtime::redjs::webapi::serialize::Serialized;
 
-pub(super) const BYTE_LIMIT: usize = 64 << 20;
-pub(super) const PENDING_LIMIT: usize = 1024;
-pub(super) const HANDLE_LIMIT: usize = 4096;
+pub(super) use sk_isolate::{Exit, Source, Thrown, BYTE_LIMIT, HANDLE_LIMIT, PENDING_LIMIT};
+pub(super) type Packet = sk_isolate::Packet<Serialized>;
+pub(super) type Answer = sk_isolate::Answer<Serialized>;
+pub(super) type Frame = sk_isolate::Frame<Serialized>;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Exit {
-    Closed,
-    Terminated,
-    Timeout,
-    Memory,
-    Crashed,
+pub(super) trait Account {
+    fn strings(&self) -> usize;
+    fn carries_packet(&self) -> bool;
+    fn account(&self, charge: &mut Charge) -> bool;
 }
 
-impl Exit {
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Closed => "closed",
-            Self::Terminated => "terminated",
-            Self::Timeout => "timeout",
-            Self::Memory => "memory",
-            Self::Crashed => "crashed",
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(super) struct Source {
-    pub text: String,
-    pub url: String,
-}
-
-pub(super) struct Packet {
-    pub clone: Serialized,
-    pub handles: Vec<(u32, u64)>,
-}
-
-pub(super) struct Thrown {
-    pub name: String,
-    pub message: String,
-    pub stack: String,
-}
-
-pub(super) enum Answer {
-    Value(Packet),
-    Module(String, Vec<String>),
-    Memory(u64, u64, u64),
-    Error(Thrown),
-    ModuleError(String),
-}
-
-pub(super) enum Frame {
-    Ready,
-    Failed(String),
-    Define(String, Source),
-    Import(u64, String),
-    Evaluate(u64, Source),
-    Call(u64, String, String, Packet),
-    Get(u64, String, String),
-    HostCall(u64, String, String, Packet),
-    Resolve(u64, String, String),
-    Resolved(u64, Result<Source, String>),
-    Invoke(u64, u64, Packet),
-    Release(u64, usize),
-    Settled(u64, Answer),
-    Message(Packet),
-    Console(u8, String),
-    Uncaught(Thrown),
-    Memory(u64),
-    Exit(Exit),
-}
-
-impl Frame {
+impl Account for Frame {
     fn strings(&self) -> usize {
         let src_len = |s: &Source| s.url.len() + s.text.len();
         let err_len = |e: &Thrown| e.name.len() + e.message.len() + e.stack.len();
@@ -110,7 +50,7 @@ impl Frame {
         )
     }
 
-    pub fn account(&self, charge: &mut Charge) -> bool {
+    fn account(&self, charge: &mut Charge) -> bool {
         let metadata = size_of::<Frame>() + self.strings();
         if self.carries_packet() {
             charge.add(self.strings())
@@ -188,6 +128,13 @@ pub(super) struct Envelope {
 }
 
 pub(super) trait Backend: Send + Sync {
+    fn running(&self, _active: bool) {}
+    fn resident(&self) -> Option<u64> {
+        None
+    }
+    fn exit_code(&self) -> Option<i64> {
+        None
+    }
     fn start(self: Arc<Self>, grants: super::Grants) -> Result<(), String>;
     unsafe fn encode(
         &self,
@@ -200,6 +147,16 @@ pub(super) trait Backend: Send + Sync {
     fn send(&self, to_app: bool, envelope: Envelope) -> bool;
     fn terminate(&self, reason: Exit);
     fn exit(&self) -> Option<Exit>;
+    fn finished(&self) -> Option<Exit> {
+        self.exit()
+    }
+    fn accepts_inbound(&self) -> bool {
+        self.exit().is_none()
+    }
+    /// The app ended the isolate and its exit is not settled yet: nothing more reaches the app.
+    fn revoked(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

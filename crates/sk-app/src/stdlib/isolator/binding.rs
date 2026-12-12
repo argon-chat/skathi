@@ -173,16 +173,22 @@ fn description(id: u64, level: &str, grants: &Grants) -> crate::json::Json {
         (
             "net",
             Json::obj(vec![
-                ("fetch", strings(&grants.net.fetch)),
-                ("websocket", strings(&grants.net.websocket)),
+                (
+                    "fetch",
+                    strings(grants.net.fetch.as_deref().unwrap_or_default()),
+                ),
+                (
+                    "websocket",
+                    strings(grants.net.websocket.as_deref().unwrap_or_default()),
+                ),
                 ("tcp", strings(&grants.net.tcp)),
             ]),
         ),
         (
             "fs",
             Json::obj(vec![
-                ("read", strings(&grants.permissions.fs_read)),
-                ("write", strings(&grants.permissions.fs_write)),
+                ("read", strings(&grants.fs.granted_read)),
+                ("write", strings(&grants.fs.granted_write)),
             ]),
         ),
     ])
@@ -230,6 +236,19 @@ std_fn!(fn create(g, args) {
         Err(err) => return Ok(host::rejected_with(g, err)),
     };
     let name = opts.grants.name.clone();
+    if RELOADING.get() {
+        return Ok(host::rejected_with(
+            g,
+            error(g, id, &name, "terminated", "The app is reloading and creates no isolates until it runs again"),
+        ));
+    }
+    let budget = Arc::new(Budget::default());
+    let backend = match capabilities::backend(
+        &opts.level, id, Context::from_raw(g).id(), budget.clone(), &opts.grants,
+    ) {
+        Ok(backend) => backend,
+        Err(why) => return Ok(host::rejected_with(g, error(g, id, &name, "unsupported", why))),
+    };
     let obj = host_create(
         g,
         handle_class(),
@@ -253,14 +272,6 @@ std_fn!(fn create(g, args) {
         define(g, obj, key, NULL, 0);
     }
     let (promise, created) = host::deferred(g);
-    let budget = Arc::new(Budget::default());
-    let backend = capabilities::backend(
-        &opts.level,
-        id,
-        Context::from_raw(g).id(),
-        budget.clone(),
-        &opts.grants,
-    );
     let local = Local::App(App {
         object: Root::new(g, obj),
         create: Some(created),
@@ -294,15 +305,22 @@ thread_local! {
 }
 
 #[cfg(feature = "fs")]
-unsafe fn narrowed_fs(g: G, id: u64, narrowed: Result<super::super::fs::Narrowed, String>) {
+unsafe fn narrowed_fs(
+    g: G,
+    id: u64,
+    narrowed: Result<(super::super::fs::Narrowed, super::super::fs::Authority), String>,
+) {
     let Some((level, mut grants)) = NARROWING.with(|n| n.borrow_mut().remove(&id)) else {
         return;
     };
     let Some(e) = endpoint(id) else { return };
     match narrowed {
-        Ok(n) => {
-            grants.permissions.fs_read = n.read;
-            grants.permissions.fs_write = n.write;
+        Ok((n, authority)) => {
+            if level == "process" {
+                grants.fs.authority = Some(authority);
+            }
+            grants.fs.granted_read = n.read;
+            grants.fs.granted_write = n.write;
             grants.fs.spelled_read = n.spelled_read;
             grants.fs.spelled_write = n.spelled_write;
             unsafe { launch(g, &e, &level, grants) };
@@ -366,6 +384,9 @@ unsafe fn end(g: G, e: &Endpoint, why: Exit, code: &str, startup: Option<String>
         if let Some(s) = exit {
             let obj = new_object(g, UNDEF);
             define(g, obj, "reason", js_string(g, code), 1 | 4);
+            if let Some(status) = e.backend.exit_code() {
+                define(g, obj, "exitCode", enc_f64(status as f64), 1 | 4);
+            }
             s.resolve(g, obj);
         }
     }
@@ -581,7 +602,7 @@ std_fn!(fn terminate(g, args) {
     let (id, _, _) = handle(g, &args, false)?;
     if let Some(e) = endpoint(id) {
         e.backend.terminate(Exit::Terminated);
-        finish(g, &e, e.backend.exit().unwrap_or(Exit::Terminated), None);
+        if let Some(reason) = e.backend.finished() { finish(g, &e, reason, None); }
     }
     Ok(get(g, args.this().0, "exited"))
 });
@@ -593,7 +614,7 @@ std_fn!(fn dispose(g, args) {
     let (id, _, _) = handle(g, &args, false)?;
     if let Some(e) = endpoint(id) {
         e.backend.terminate(Exit::Terminated);
-        finish(g, &e, e.backend.exit().unwrap_or(Exit::Terminated), None);
+        if let Some(reason) = e.backend.finished() { finish(g, &e, reason, None); }
     }
     Ok(glue::rjs_promise_chain(
         g,
@@ -646,18 +667,31 @@ std_fn!(fn construct_error(g, args) {
 });
 
 pub(crate) fn terminate_all(cx: &Context) {
+    let _ = terminate_for_reload(cx);
+}
+
+thread_local! {
+    static RELOADING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Ends every isolate for a reload. Until it returns true, `create` rejects, so the old app graph
+/// cannot keep a deferred reload waiting by starting helpers.
+pub(crate) fn terminate_for_reload(cx: &Context) -> bool {
+    RELOADING.set(true);
     let entries = LIVE.with(|live| live.borrow().values().cloned().collect::<Vec<_>>());
+    let mut done = true;
     for e in entries {
         e.backend.terminate(Exit::Terminated);
-        unsafe {
-            finish(
-                cx.raw(),
-                &e,
-                e.backend.exit().unwrap_or(Exit::Terminated),
-                None,
-            );
+        if let Some(reason) = e.backend.finished() {
+            unsafe {
+                finish(cx.raw(), &e, reason, None);
+            }
+        } else {
+            done = false;
         }
     }
+    RELOADING.set(!done);
+    done
 }
 
 pub(in crate::stdlib) unsafe fn install(g: G, std: u64) {

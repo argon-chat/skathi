@@ -2,7 +2,9 @@ mod binding;
 mod capabilities;
 #[cfg(test)]
 mod churn;
+mod process;
 mod protocol;
+pub(crate) use process::helper;
 mod transport;
 mod vm;
 
@@ -22,8 +24,7 @@ use transport::*;
 #[cfg(sk_devtools)]
 pub(crate) use binding::describe;
 pub(super) use binding::install;
-#[cfg(not(feature = "prod"))]
-pub(crate) use binding::terminate_all;
+pub(crate) use binding::terminate_for_reload;
 pub(crate) use protocol::callback_identity;
 type G = *mut c_void;
 
@@ -45,36 +46,55 @@ impl Drop for Root {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Grants {
     name: String,
-    permissions: crate::permissions::Permissions,
-    /// The fs grants as the app wrote them; `permissions` holds them resolved.
     fs: FsGrant,
-    network: Option<Arc<isolate::network::NetworkPolicy>>,
     net: NetGrant,
     modules: Vec<String>,
     functions: BTreeMap<String, Vec<String>>,
     resolve: bool,
     wasm: bool,
+    jit: bool,
     memory: Option<u64>,
     task_time: Option<Duration>,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct FsGrant {
+    /// As the app wrote them.
     read: Vec<String>,
     write: Vec<String>,
+    /// Resolved by the app before the isolate starts.
+    granted_read: Vec<String>,
+    granted_write: Vec<String>,
     spelled_read: Vec<std::path::PathBuf>,
     spelled_write: Vec<std::path::PathBuf>,
+    /// For a helper process, which checks the isolate's calls against it too.
+    #[cfg(feature = "fs")]
+    authority: Option<super::fs::Authority>,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct NetGrant {
-    fetch: Vec<String>,
-    websocket: Vec<String>,
+    fetch: Option<Vec<String>>,
+    websocket: Option<Vec<String>>,
     tcp: Vec<String>,
 }
+
+impl NetGrant {
+    fn policy(&self) -> Result<Option<Arc<isolate::network::NetworkPolicy>>, String> {
+        if self.fetch.is_none() && self.websocket.is_none() {
+            return Ok(None);
+        }
+        isolate::network::NetworkPolicy::new(self.fetch.as_deref(), self.websocket.as_deref())
+            .map(Some)
+    }
+}
+
+/// What an isolate's file, socket and network objects count against and ask whether it still runs.
+trait Held: crate::permissions::Owner + isolate::ByteBudget {}
+impl<T: crate::permissions::Owner + isolate::ByteBudget> Held for T {}
 
 struct App {
     object: Root,
@@ -161,7 +181,7 @@ struct Endpoint {
 thread_local! {
     static LIVE: RefCell<BTreeMap<u64, Rc<Endpoint>>> = RefCell::new(BTreeMap::new());
     static CURRENT: Cell<Option<u64>> = const { Cell::new(None) };
-    static VM: RefCell<Option<Arc<vm::Vm>>> = const { RefCell::new(None) };
+    static VM: RefCell<Option<Arc<dyn Backend>>> = const { RefCell::new(None) };
 }
 
 fn endpoint(id: u64) -> Option<Rc<Endpoint>> {
@@ -214,19 +234,29 @@ impl Endpoint {
     fn plugin(
         c: &Context,
         id: u64,
-        vm: Arc<vm::Vm>,
+        vm: Arc<dyn Backend>,
+        held: Arc<dyn Held>,
         budget: Arc<Budget>,
         grants: &mut Grants,
     ) -> Result<Rc<Self>, String> {
         let g = c.raw();
+        let network = grants.net.policy()?;
+        let permissions = crate::permissions::Permissions {
+            fs_read: std::mem::take(&mut grants.fs.granted_read),
+            fs_write: std::mem::take(&mut grants.fs.granted_write),
+            tcp: (grants.net.tcp.iter())
+                .filter_map(|rule| crate::permissions::AddressRule::parse(rule))
+                .collect(),
+            ..Default::default()
+        };
         unsafe {
             crate::permissions::set_isolate(
                 c.id(),
                 crate::permissions::Scope::new(
-                    std::mem::take(&mut grants.permissions),
+                    permissions,
                     std::mem::take(&mut grants.fs.spelled_read),
                     std::mem::take(&mut grants.fs.spelled_write),
-                    vm.clone(),
+                    held.clone(),
                 ),
             );
             isolate::install_with_grants(
@@ -240,12 +270,12 @@ impl Endpoint {
                     on_error: Some(protocol::uncaught),
                 },
                 &isolate::Io {
-                    network: grants.network.as_ref(),
+                    network: network.as_ref(),
                     streams: grants
                         .modules
                         .iter()
                         .any(|m| matches!(m.as_str(), "skathi:fs" | "skathi:network")),
-                    budget: vm.clone(),
+                    budget: held,
                 },
             )
             .map_err(|why| format!("The isolate scope could not be installed: {why}"))?;
