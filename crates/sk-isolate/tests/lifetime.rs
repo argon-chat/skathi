@@ -26,6 +26,21 @@ fn resources() -> usize {
     }
 }
 
+fn watchdog(limit: Duration) -> impl Fn(&'static str) {
+    use std::sync::{Arc, Mutex};
+    let current = Arc::new(Mutex::new(("start", Instant::now())));
+    let watched = current.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(100));
+        let (name, since) = *watched.lock().unwrap();
+        if since.elapsed() > limit {
+            eprintln!("The lifetime test is stuck in phase: {name}");
+            std::process::exit(101);
+        }
+    });
+    move |name| *current.lock().unwrap() = (name, Instant::now())
+}
+
 fn wait(child: &mut Child) -> i64 {
     let until = Instant::now() + Duration::from_secs(5);
     loop {
@@ -35,6 +50,32 @@ fn wait(child: &mut Child) -> i64 {
         assert!(Instant::now() < until, "Helper did not exit");
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+#[cfg(target_os = "linux")]
+fn hard_limit_holds_from_exec() {
+    if process::memory_mode() != "hard" {
+        return;
+    }
+    let process::Spawned {
+        mut child,
+        mut input,
+        mut output,
+    } = process::spawn(Some(256 << 20)).unwrap();
+    wire::write_frame(&mut input, b"cgroup").unwrap();
+    let len = wire::read_length(&mut output).unwrap();
+    let mut own = vec![0; len];
+    output.read_exact(&mut own).unwrap();
+    let own = String::from_utf8(own).unwrap();
+    let group = own.trim().strip_prefix("0::").expect("unified cgroup");
+    assert!(
+        group.rsplit('/').next().unwrap().starts_with("sk-isolate-"),
+        "{own}"
+    );
+    let max = std::fs::read_to_string(format!("/sys/fs/cgroup{group}/memory.max")).unwrap();
+    assert_eq!(max.trim(), (256u64 << 20).to_string());
+    wire::write_frame(&mut input, b"close").unwrap();
+    assert_eq!(wait(&mut child), 0);
 }
 
 fn cycle(kill: bool) {
@@ -202,6 +243,11 @@ fn main() {
             if data == b"close" {
                 break;
             }
+            if data == b"cgroup" {
+                let own = std::fs::read("/proc/self/cgroup").unwrap_or_default();
+                wire::write_frame(&mut output, &own).unwrap();
+                continue;
+            }
             if data == b"park" {
                 output.write_all(&std::process::id().to_le_bytes()).unwrap();
                 output.flush().unwrap();
@@ -214,14 +260,30 @@ fn main() {
         return;
     }
     io::stdout().flush().unwrap();
+    // Helpers die with this process, so exiting on a stuck phase leaves none behind.
+    let phase = watchdog(Duration::from_secs(60));
+    phase("helper dies with its owner");
     dies_with_owner();
+    #[cfg(target_os = "linux")]
+    {
+        phase("hard memory limit");
+        hard_limit_holds_from_exec();
+    }
     #[cfg(unix)]
-    embedder_reaps_first();
+    {
+        phase("embedder reaps the helper first");
+        embedder_reaps_first();
+    }
     #[cfg(windows)]
-    held_pipe_endpoints_do_not_block_shutdown();
+    {
+        phase("held pipe endpoints do not block shutdown");
+        held_pipe_endpoints_do_not_block_shutdown();
+    }
+    phase("first start and close");
     cycle(false);
     let before = resources();
     for i in 0..100 {
+        phase("repeated start and teardown");
         cycle(i % 2 == 0);
     }
     assert_eq!(

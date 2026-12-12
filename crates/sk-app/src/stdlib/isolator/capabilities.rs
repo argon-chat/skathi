@@ -54,10 +54,7 @@ fn unavailable(level: &str) -> Option<&'static str> {
         } else {
             "Call skathi::isolator::run_helper_if_requested() first in main to enable process isolates."
         }),
-        "process" if !sk_isolate::process::available() => {
-            Some("Process isolates are unavailable under the macOS App Sandbox.")
-        }
-        "process" => None,
+        "process" => sk_isolate::process::unavailable(),
         _ => Some("Unknown isolation level."),
     }
 }

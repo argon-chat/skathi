@@ -16,14 +16,20 @@ pub struct Child {
     group: Option<Cgroup>,
 }
 
+/// A cgroup beside the host's own, with the helper's memory limit set before the helper joins it.
 #[cfg(target_os = "linux")]
-struct Cgroup(std::path::PathBuf);
+struct Cgroup {
+    dir: std::path::PathBuf,
+    procs: File,
+}
 
 #[cfg(target_os = "linux")]
 impl Cgroup {
-    fn create() -> io::Result<Self> {
+    fn create(limit: Option<u64>) -> io::Result<Self> {
         use std::{
+            ffi::CString,
             fs,
+            os::unix::ffi::OsStrExt,
             sync::atomic::{AtomicU64, Ordering},
         };
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -40,42 +46,85 @@ impl Cgroup {
                 "The cgroup is outside the delegated subtree",
             ));
         }
-        let base = Path::new("/sys/fs/cgroup").join(relative);
+        // The host's cgroup holds processes, so a child of it gets no memory controller.
+        let own = Path::new("/sys/fs/cgroup").join(relative);
+        let base = own
+            .parent()
+            .filter(|_| !relative.is_empty())
+            .unwrap_or(&own);
+        // Moving the helper needs write access to the common ancestor's process list.
+        let ancestor = CString::new(base.join("cgroup.procs").as_os_str().as_bytes())?;
+        // SAFETY: the path is a valid C string.
+        if unsafe { libc::access(ancestor.as_ptr(), libc::W_OK) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
         let dir = base.join(format!(
             "sk-isolate-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&dir)?;
-        let group = Self(dir);
-        fs::OpenOptions::new()
-            .write(true)
-            .open(group.0.join("memory.max"))?;
-        Ok(group)
+        let made = |dir: &Path| -> io::Result<File> {
+            let max = fs::OpenOptions::new()
+                .write(true)
+                .open(dir.join("memory.max"));
+            match (max, limit) {
+                (Ok(mut max), Some(n)) => io::Write::write_all(&mut max, n.to_string().as_bytes())?,
+                (Ok(_), None) => (),
+                (Err(e), _) => return Err(e),
+            }
+            fs::OpenOptions::new()
+                .write(true)
+                .open(dir.join("cgroup.procs"))
+        };
+        match made(&dir) {
+            Ok(procs) => Ok(Self { dir, procs }),
+            Err(e) => {
+                let _ = fs::remove_dir(&dir);
+                Err(e)
+            }
+        }
     }
 }
 #[cfg(target_os = "linux")]
 impl Drop for Cgroup {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir(&self.0);
+        let _ = std::fs::remove_dir(&self.dir);
     }
 }
 
 pub fn memory_mode() -> &'static str {
     #[cfg(target_os = "linux")]
-    if Cgroup::create().is_ok() {
+    if Cgroup::create(None).is_ok() {
         return "hard";
     }
     "polled"
 }
-pub fn available() -> bool {
+
+/// Why this host cannot start helpers, if it cannot.
+pub fn unavailable() -> Option<&'static str> {
     #[cfg(target_os = "macos")]
     {
-        static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *AVAILABLE.get_or_init(outside_app_sandbox)
+        static OUTSIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        (!*OUTSIDE.get_or_init(outside_app_sandbox))
+            .then_some("Process isolates are unavailable under the macOS App Sandbox.")
     }
     #[cfg(target_os = "linux")]
-    true
+    {
+        static CLOEXEC_RANGE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        // SAFETY: the range holds no descriptor, so a supporting kernel changes nothing.
+        let supported = *CLOEXEC_RANGE.get_or_init(|| unsafe {
+            libc::syscall(
+                libc::SYS_close_range,
+                u32::MAX - 1,
+                u32::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            ) == 0
+        });
+        (!supported).then_some(
+            "Process isolates need Linux 5.11 or later to keep the app's descriptors out of the helper.",
+        )
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -113,9 +162,17 @@ fn outside_app_sandbox() -> bool {
             CFRelease(task);
             return false;
         }
-        let value = SecTaskCopyValueForEntitlement(task, key, std::ptr::null_mut());
+        let mut error = null();
+        let value = SecTaskCopyValueForEntitlement(task, key, &mut error);
         CFRelease(key);
         CFRelease(task);
+        if !error.is_null() {
+            CFRelease(error);
+            if !value.is_null() {
+                CFRelease(value);
+            }
+            return false;
+        }
         if value.is_null() {
             return true;
         }
@@ -129,9 +186,13 @@ pub(super) fn launch(exe: &Path, memory: Option<u64>) -> io::Result<Spawned> {
     let (parent, guest) = UnixStream::pair()?;
     let input = File::from(OwnedFd::from(parent.try_clone()?));
     let output = File::from(OwnedFd::from(parent));
+    #[cfg(target_os = "linux")]
+    let group = memory.and_then(|limit| Cgroup::create(Some(limit)).ok());
+    #[cfg(target_os = "linux")]
+    let pid = start(exe, guest, group.as_ref().map(|g| g.procs.as_raw_fd()))?;
+    #[cfg(target_os = "macos")]
     let pid = start(exe, guest)?;
-    #[allow(unused_mut)]
-    let mut child = Child {
+    let child = Child {
         pid,
         status: None,
         reaped_elsewhere: false,
@@ -142,16 +203,8 @@ pub(super) fn launch(exe: &Path, memory: Option<u64>) -> io::Result<Spawned> {
             (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd as i32) })
         },
         #[cfg(target_os = "linux")]
-        group: None,
+        group,
     };
-    #[cfg(target_os = "linux")]
-    if let Some(limit) = memory
-        && let Ok(group) = Cgroup::create()
-    {
-        std::fs::write(group.0.join("memory.max"), limit.to_string())?;
-        std::fs::write(group.0.join("cgroup.procs"), pid.to_string())?;
-        child.group = Some(group);
-    }
     #[cfg(target_os = "macos")]
     let _ = memory;
     Ok(Spawned {
@@ -162,7 +215,11 @@ pub(super) fn launch(exe: &Path, memory: Option<u64>) -> io::Result<Spawned> {
 }
 
 #[cfg(target_os = "linux")]
-fn start(exe: &Path, guest: UnixStream) -> io::Result<libc::pid_t> {
+fn start(
+    exe: &Path,
+    guest: UnixStream,
+    cgroup: Option<std::os::fd::RawFd>,
+) -> io::Result<libc::pid_t> {
     use std::{
         os::unix::process::CommandExt,
         process::{Command, Stdio},
@@ -181,6 +238,12 @@ fn start(exe: &Path, guest: UnixStream) -> io::Result<libc::pid_t> {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
                 || libc::getppid() != parent
                 || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            // Joining before exec charges every page of the helper image to its limited cgroup.
+            if let Some(fd) = cgroup
+                && libc::write(fd, b"0".as_ptr().cast(), 1) != 1
             {
                 return Err(io::Error::last_os_error());
             }
@@ -419,7 +482,7 @@ impl Child {
     pub fn memory_exceeded(&self) -> bool {
         #[cfg(target_os = "linux")]
         if let Some(group) = &self.group {
-            return std::fs::read_to_string(group.0.join("memory.events")).is_ok_and(|s| {
+            return std::fs::read_to_string(group.dir.join("memory.events")).is_ok_and(|s| {
                 s.lines()
                     .any(|l| l.strip_prefix("oom ").is_some_and(|n| n != "0"))
             });

@@ -9,21 +9,23 @@ order: 6.85
 
 `skathi:isolator` lets the main app run plugin source in a dedicated JavaScriptCore VM.
 Each isolate has its own globals, prototypes and module registry. Use
-`isolator.supports(level)` to check availability, JIT, WebAssembly and limit support.
+`isolator.supports(level)` to check availability, WebAssembly and limit support, and whether code at
+that level runs under a JIT by default.
 
 Max is a process boundary: crashes, memory and runaway code stay out of the app.
 Moderate is a robustness and API boundary. Low is an API boundary only.
 
 `IsolateLevel.Moderate` (`"vm"`) runs on a thread in the app process and uses its JIT settings.
 `IsolateLevel.Max` (`"process"`) starts another copy of the host executable. The helper loads plugin
-source independently of the app's AOT image. Its JIT defaults to off. Set `jit: true` at creation
-to enable it on a JIT-capable build. The helper runs with the user's OS permissions.
+source independently of the app's AOT image. Its JIT is off, so `supports("process").jit` is false. Set
+`jit: true` at creation to turn it on; a host built without a JIT rejects that with `unsupported`.
+The helper runs with the user's OS permissions.
 `Low` (`"realm"`) is reserved. Hosts built with `no-interpreter` report every level unavailable.
 
 The standalone host and `Builder::run_host_exe()` route helper invocations automatically.
 In an embedder with a custom entry point, call `skathi::isolator::run_helper_if_requested();`
-as the first statement of `main`. On macOS, Max is unavailable inside App Sandbox, and an app
-embedded through the C interface reports it unavailable.
+as the first statement of `main`. Max needs Linux 5.11 or later. On macOS it is unavailable inside
+App Sandbox, and an app embedded through the C interface reports it unavailable.
 
 ```ts
 import { IsolateLevel, isolator } from "skathi:isolator";

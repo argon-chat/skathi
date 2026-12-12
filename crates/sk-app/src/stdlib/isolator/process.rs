@@ -565,10 +565,12 @@ impl Process {
                         s.ready.then(|| s.activity.quiet())
                     };
                     if let Some(quiet) = quiet {
+                        let at = Instant::now();
                         let cpu = child.cpu_time();
+                        let quiet = quiet && !self.state.lock().unwrap().activity.stirred;
                         timeout = missed_cpu.exceeded(&cpu);
                         if let Ok(cpu) = cpu {
-                            timeout = cpu_watch.exceeded(now, cpu, quiet, t);
+                            timeout = cpu_watch.exceeded(at, cpu, quiet, t);
                         }
                     }
                 }

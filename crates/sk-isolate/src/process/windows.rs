@@ -290,8 +290,9 @@ impl Child {
 pub fn memory_mode() -> &'static str {
     "hard"
 }
-pub fn available() -> bool {
-    true
+/// Why this host cannot start helpers, if it cannot.
+pub fn unavailable() -> Option<&'static str> {
+    None
 }
 pub fn watch_parent() -> io::Result<()> {
     Ok(())

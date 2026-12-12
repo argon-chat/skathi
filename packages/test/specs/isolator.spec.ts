@@ -53,24 +53,36 @@ function helpers(): number[] {
     });
 }
 
+function inspect(command: string, args: string[]): string {
+  const result = spawnSync(command, args, { encoding: "utf8", windowsHide: true });
+  if (result.error) throw result.error;
+  if (result.status !== 0 || !result.stdout.trim()) {
+    throw new Error(`${command} could not inspect the host: ${result.stderr}`);
+  }
+  return result.stdout.trim();
+}
+
 function hostResources(): { handles: number; threads: number } {
   const pid = String(app.pid);
+  const lines = (text: string) => text.split("\n").length;
   if (process.platform === "win32") {
-    const result = spawnSync(
-      "powershell.exe",
-      ["-NoProfile", "-Command", `$p=Get-Process -Id ${pid}; "$($p.HandleCount) $($p.Threads.Count)"`],
-      { encoding: "utf8", windowsHide: true },
-    );
-    const [handles = NaN, threads = NaN] = result.stdout.trim().split(" ").map(Number);
+    const [handles = NaN, threads = NaN] = inspect("powershell.exe", [
+      "-NoProfile",
+      "-Command",
+      `$p=Get-Process -Id ${pid}; "$($p.HandleCount) $($p.Threads.Count)"`,
+    ])
+      .split(" ")
+      .map(Number);
+    if (!Number.isInteger(handles) || !Number.isInteger(threads)) throw new Error("Cannot read host handle counts");
     return { handles, threads };
   }
   if (process.platform === "linux") {
-    const count = (dir: string) => spawnSync("ls", [dir], { encoding: "utf8" }).stdout.trim().split("\n").length;
-    return { handles: count(`/proc/${pid}/fd`), threads: count(`/proc/${pid}/task`) };
+    return {
+      handles: lines(inspect("ls", [`/proc/${pid}/fd`])),
+      threads: lines(inspect("ls", [`/proc/${pid}/task`])),
+    };
   }
-  const lsof = spawnSync("lsof", ["-p", pid], { encoding: "utf8" }).stdout.trim().split("\n").length;
-  const threads = spawnSync("ps", ["-M", "-p", pid], { encoding: "utf8" }).stdout.trim().split("\n").length;
-  return { handles: lsof, threads };
+  return { handles: lines(inspect("lsof", ["-p", pid])), threads: lines(inspect("ps", ["-M", "-p", pid])) };
 }
 
 test("process isolate cycles leave no helper, handle, pipe or thread behind", async () => {
@@ -88,7 +100,6 @@ test("process isolate cycles leave no helper, handle, pipe or thread behind", as
   await Bun.sleep(500);
   const after = hostResources();
   expect(helpers()).toEqual([]);
-  expect(Number.isFinite(before.handles) && Number.isFinite(before.threads)).toBe(true);
   expect(after.handles - before.handles).toBeLessThan(32);
   expect(after.threads - before.threads).toBeLessThan(3);
 }, 180_000);

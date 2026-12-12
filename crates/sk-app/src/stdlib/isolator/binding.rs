@@ -167,6 +167,12 @@ std_fn!(fn create(g, args) {
         Err(err) => return Ok(host::rejected_with(g, err)),
     };
     let name = opts.grants.name.clone();
+    if RELOADING.get() {
+        return Ok(host::rejected_with(
+            g,
+            error(g, id, &name, "terminated", "The app is reloading and creates no isolates until it runs again"),
+        ));
+    }
     let budget = Arc::new(Budget::default());
     let backend = match capabilities::backend(
         &opts.level, id, Context::from_raw(g).id(), budget.clone(), &opts.grants,
@@ -535,7 +541,14 @@ pub(crate) fn terminate_all(cx: &Context) {
     let _ = terminate_for_reload(cx);
 }
 
+thread_local! {
+    static RELOADING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Ends every isolate for a reload. Until it returns true, `create` rejects, so the old app graph
+/// cannot keep a deferred reload waiting by starting helpers.
 pub(crate) fn terminate_for_reload(cx: &Context) -> bool {
+    RELOADING.set(true);
     let entries = LIVE.with(|live| live.borrow().values().cloned().collect::<Vec<_>>());
     let mut done = true;
     for e in entries {
@@ -548,6 +561,7 @@ pub(crate) fn terminate_for_reload(cx: &Context) -> bool {
             done = false;
         }
     }
+    RELOADING.set(!done);
     done
 }
 
