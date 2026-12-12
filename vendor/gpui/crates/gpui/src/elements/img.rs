@@ -33,7 +33,8 @@ const MAX_REMOTE_IMAGE_BYTES: u64 = 32 * 1024 * 1024; // 32 MiB
 /// The host enforces this budget while waiting for resource data.
 const REMOTE_IMAGE_TIMEOUT: Duration = Duration::from_secs(60);
 
-const MAX_LOCAL_IMAGE_BYTES: u64 = 128 * 1024 * 1024; // 128 MiB
+/// Maximum encoded size of a local image.
+pub const MAX_LOCAL_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// A type alias to the resource loader that the `img()` element uses.
 ///
@@ -732,7 +733,7 @@ impl Asset for ImageAssetLoader {
                 Resource::Embedded(path) => {
                     let data = asset_source.load(&path).ok().flatten();
                     if let Some(data) = data {
-                        data.to_vec()
+                        data.into_owned()
                     } else {
                         return Err(ImageCacheError::Asset(
                             format!("Embedded resource not found: {}", path).into(),
@@ -757,7 +758,9 @@ impl Asset for ImageAssetLoader {
     }
 }
 
-fn read_local_image(path: &Path, max_bytes: u64) -> Result<Vec<u8>, ImageCacheError> {
+/// Reads a regular image file within the caller's limit and the renderer's local image limit.
+pub fn read_local_image(path: &Path, max_bytes: u64) -> Result<Vec<u8>, ImageCacheError> {
+    let max_bytes = max_bytes.min(MAX_LOCAL_IMAGE_BYTES);
     let too_large = || {
         io::Error::new(
             io::ErrorKind::FileTooLarge,

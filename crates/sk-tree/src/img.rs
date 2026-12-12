@@ -19,20 +19,18 @@ use sk_runtime::JsRuntime;
 /// A packaged app's asset store: app-root-relative key → bytes (mapped in the exe for the process's life).
 pub type AssetLookup = fn(&str) -> Option<&'static [u8]>;
 
-/// Explicit imported files outside a dev app's root.
+/// The dev manifest's project assets, also available on loader threads.
 fn dev_asset_files() -> &'static RwLock<HashMap<String, PathBuf>> {
     static FILES: OnceLock<RwLock<HashMap<String, PathBuf>>> = OnceLock::new();
     FILES.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-/// Replaces the dev manifest's imported-file map, also visible to fetch's background threads. Only
-/// canonical generated keys and absolute paths pass.
+/// Publishes the manifest's canonical asset keys and absolute file paths.
 pub fn set_dev_asset_files(files: HashMap<String, PathBuf>) {
     let files = files
         .into_iter()
         .filter(|(key, path)| {
-            key.starts_with("_vn/fs/")
-                && path.is_absolute()
+            path.is_absolute()
                 && !key.contains(['\\', '\0'])
                 && key
                     .split('/')
@@ -46,7 +44,12 @@ pub fn set_dev_asset_files(files: HashMap<String, PathBuf>) {
 /// fetch. Unknown keys never escape the app root.
 pub fn dev_asset_file(src: &str) -> Option<PathBuf> {
     let key = content_key(src)?;
-    dev_asset_files().read().unwrap().get(&key).cloned()
+    dev_asset_by_key(&key)
+}
+
+/// Looks up an already normalized key in the development manifest.
+pub fn dev_asset_by_key(key: &str) -> Option<PathBuf> {
+    dev_asset_files().read().unwrap().get(key).cloned()
 }
 
 thread_local! {
@@ -676,9 +679,11 @@ pub(crate) fn probe(id: u32, src: &str, cx: &mut gpui::App) -> Probe {
             file_natural_size(path, &|href| assets.read_svg_image(Some(r), href))
         }
         Some(ImageSource::Resource(ref r @ Resource::Embedded(ref key))) => {
-            match asset_store().and_then(|store| store(key.as_ref())) {
-                Some(bytes) => natural_size(bytes, &|href| assets.read_svg_image(Some(r), href)),
-                None => Probe::Failed,
+            let read = |href: &str| assets.read_svg_image(Some(r), href);
+            if let Some(store) = asset_store() {
+                store(key).map_or(Probe::Failed, |bytes| natural_size(bytes, &read))
+            } else {
+                dev_asset_by_key(key).map_or(Probe::Failed, |path| file_natural_size(&path, &read))
             }
         }
         Some(ImageSource::Image(image)) => {
@@ -832,19 +837,11 @@ pub(crate) fn pixels(id: u32, cx: Option<&mut gpui::App>) -> Pixels {
         let assets = cx.asset_source();
         redjs::webapi::image::decode_with_reader(&bytes, None, &|href| {
             let src = own_origin(src);
-            let source = match scheme_of(src).as_str() {
-                "data" => None,
-                "blob" => match blob_target(src) {
-                    Some(BlobTarget::Path {
-                        path, range: None, ..
-                    }) => Some(Resource::from(path)),
-                    _ => None,
-                },
-                "" if asset_store().is_some() => {
-                    content_key(src).map(|key| Resource::Embedded(key.into()))
-                }
-                _ => resolve_path("img", src).ok().map(Resource::from),
-            };
+            let source = (scheme_of(src).is_empty()
+                && (asset_store().is_some() || dev_asset_file(src).is_some()))
+            .then(|| content_key(src))
+            .flatten()
+            .map(|key| Resource::Embedded(key.into()));
             assets.read_svg_image(source.as_ref(), href)
         })
     } else {
@@ -1120,6 +1117,9 @@ pub(crate) fn resolve(src: &str) -> Option<ImageSource> {
             Some(Err(msg)) => {
                 warn(msg);
                 None
+            }
+            None if dev_asset_file(src).is_some() => {
+                content_key(src).map(|key| ImageSource::Resource(Resource::Embedded(key.into())))
             }
             None => Some(path_source(relative_to_base("img", src))),
         },

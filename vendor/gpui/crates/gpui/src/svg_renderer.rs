@@ -114,12 +114,37 @@ pub fn svg_options<'a>(
     read: impl Fn(&str) -> std::result::Result<Vec<u8>, String> + Send + Sync + 'a,
 ) -> usvg::Options<'a> {
     let mut options = usvg::Options::default();
-    options.image_href_resolver.resolve_string = Box::new(move |href, opts| match read(href) {
-        Ok(bytes) => (opts.image_href_resolver.resolve_data)("text/plain", Arc::new(bytes), opts),
-        Err(reason) => {
-            eprintln!("[svg] Skipped image {href:?}. {reason}");
-            None
+    let state = std::sync::Mutex::new((
+        0usize,
+        std::collections::HashMap::<String, Option<usvg::ImageKind>>::new(),
+        false,
+    ));
+    options.image_href_resolver.resolve_string = Box::new(move |href, opts| {
+        let mut state = state.lock().unwrap();
+        let (count, cache, reported) = &mut *state;
+        *count = count.saturating_add(1);
+        if *count <= 16 && href.len() <= 4096 {
+            if let Some(image) = cache.get(href) {
+                return image.clone();
+            }
+            let image = read(href)
+                .ok()
+                .filter(|bytes| bytes.len() <= 2 * 1024 * 1024)
+                .and_then(|bytes| {
+                    (opts.image_href_resolver.resolve_data)("text/plain", Arc::new(bytes), opts)
+                });
+            cache.insert(href.to_owned(), image.clone());
+            if image.is_some() {
+                return image;
+            }
         }
+        if !*reported {
+            *reported = true;
+            eprintln!(
+                "[svg] The SVG references an external file. Embed images inside the SVG as data: URLs."
+            );
+        }
+        None
     });
     options
 }
@@ -230,10 +255,7 @@ impl SvgRenderer {
                 select_font: font_resolver,
                 select_fallback: fallback_selection,
             },
-            ..svg_options({
-                let source = asset_source.clone();
-                move |href| source.read_svg_image(None, href)
-            })
+            ..svg_options(|_| Err(String::new()))
         };
         Self {
             asset_source,
@@ -243,7 +265,7 @@ impl SvgRenderer {
 
     /// Parses SVG data into a [`ParsedSvg`] that can be rasterized at any scale.
     pub fn parse_svg(&self, bytes: &[u8]) -> Result<ParsedSvg, usvg::Error> {
-        usvg::Tree::from_data(bytes, &self.usvg_options).map(ParsedSvg)
+        self.parse_document(bytes, None)
     }
 
     /// Parses a named SVG with the asset source resolving references relative to its origin.
@@ -252,6 +274,14 @@ impl SvgRenderer {
         bytes: &[u8],
         source: &crate::Resource,
     ) -> Result<ParsedSvg, usvg::Error> {
+        self.parse_document(bytes, Some(source))
+    }
+
+    fn parse_document(
+        &self,
+        bytes: &[u8],
+        source: Option<&crate::Resource>,
+    ) -> Result<ParsedSvg, usvg::Error> {
         let fonts = &self.usvg_options.font_resolver;
         let options = usvg::Options {
             font_resolver: usvg::FontResolver {
@@ -259,7 +289,12 @@ impl SvgRenderer {
                 select_fallback: Box::new(|ch, used, db| (fonts.select_fallback)(ch, used, db)),
             },
             fontdb: self.usvg_options.fontdb.clone(),
-            ..svg_options(|href| self.asset_source.read_svg_image(Some(source), href))
+            ..svg_options(|href| match source {
+                Some(origin @ crate::Resource::Embedded(_)) => {
+                    self.asset_source.read_svg_image(Some(origin), href)
+                }
+                _ => Err(String::new()),
+            })
         };
         usvg::Tree::from_data(bytes, &options).map(ParsedSvg)
     }
@@ -632,6 +667,26 @@ mod tests {
         )?;
         seen.lock().sort();
         assert_eq!(&*seen.lock(), &["filter.svg", "picture.svg"]);
+        Ok(())
+    }
+
+    #[test]
+    fn external_images_share_a_per_document_read_budget() -> Result<()> {
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let options = svg_options(|_| {
+            reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err(String::new())
+        });
+        let images = (0..20)
+            .map(|i| format!(r#"<image width="1" height="1" href="asset{}.svg"/>"#, i / 2))
+            .collect::<String>();
+        usvg::Tree::from_str(
+            &format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">{images}</svg>"#
+            ),
+            &options,
+        )?;
+        assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), 8);
         Ok(())
     }
 

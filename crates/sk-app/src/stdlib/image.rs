@@ -260,7 +260,7 @@ static SVG_RENDERER: LazyLock<gpui::SvgRenderer> =
 
 /// The SVG's own size in pixels, read as `<img>` reads it.
 fn svg_size(bytes: &[u8]) -> Result<(u32, u32), Failure> {
-    let options = gpui::svg_options(|href| super::svg_image::read(None, None, href));
+    let options = gpui::svg_options(|_| Err(String::new()));
     let tree = usvg::Tree::from_data(bytes, &options)
         .map_err(|e| Failure::Encoding(format!("the SVG could not be read: {e}")))?;
     svg_dimensions(tree.size())

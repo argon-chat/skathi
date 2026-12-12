@@ -634,11 +634,19 @@ impl gpui::AssetSource for GpuiAssets {
         source: Option<&gpui::Resource>,
         href: &str,
     ) -> Result<Vec<u8>, String> {
-        crate::stdlib::svg_image::read(None, source, href)
+        crate::stdlib::svg_image::read(source, href)
     }
 
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        Ok(lookup(path).map(Cow::Borrowed))
+        if get().is_some() {
+            Ok(lookup(path).map(Cow::Borrowed))
+        } else {
+            sk_tree::dev_asset_by_key(path)
+                .map(|file| gpui::read_local_image(&file, gpui::MAX_LOCAL_IMAGE_BYTES))
+                .transpose()
+                .map(|bytes| bytes.map(Cow::Owned))
+                .map_err(Into::into)
+        }
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<gpui::SharedString>> {

@@ -50,32 +50,6 @@ pub(super) mod dirs;
 mod handle;
 #[cfg(feature = "fs")]
 mod ops;
-
-pub(super) fn read_svg_image(
-    scope: Option<std::sync::Arc<crate::permissions::Scope>>,
-    path: &std::path::Path,
-) -> Result<Vec<u8>, String> {
-    #[cfg(feature = "fs")]
-    {
-        live::checked(scope, "SVG image", |check| svg_bytes(check, path))
-    }
-    #[cfg(not(feature = "fs"))]
-    {
-        let _ = (scope, path);
-        Err("Build the host with the fs feature or embed the image as a data: URL.".into())
-    }
-}
-
-#[cfg(feature = "fs")]
-fn svg_bytes(check: &access::Check, path: &std::path::Path) -> Result<Vec<u8>, String> {
-    let path = check
-        .path(
-            path.to_str()
-                .ok_or_else(|| "Use a UTF-8 image path.".to_string())?,
-        )
-        .map_err(|e| e.message)?;
-    ops::read_bytes(check, &path).map_err(|e| e.message)
-}
 #[cfg(feature = "fs")]
 mod stream;
 #[cfg(all(test, feature = "fs"))]

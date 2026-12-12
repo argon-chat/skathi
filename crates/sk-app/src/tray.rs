@@ -285,7 +285,7 @@ impl<'a> Decoder<'a> {
             };
             let bitmap =
                 redjs::webapi::image::decode_thumbnail_with_reader(&bytes, None, 128, &|href| {
-                    crate::stdlib::svg_image::tray(origin.as_ref(), href)
+                    crate::stdlib::svg_image::read(origin.as_ref(), href)
                 })
                 .ok_or_else(|| {
                     invalid(
