@@ -19,6 +19,7 @@ const kernelBuild =
 const kernelAot =
   "[AOT builds](/guides/aot/#tight-loops) can generate a dedicated AVX2 loop on Windows x64 or a NEON loop on macOS arm64 for an inline expression. These loops broadcast scalars across vector lanes. The app and its workers share the code. Without a matching loop the host uses bounded temporary storage to process the plan in blocks.";
 const kernelErrors = [
+  "Call the factory directly or keep a `const` reference such as `const make = Simd.kernelF32` for reliable build checks. If a helper can replace a factory stored on an object, the checker may no longer know which function you call. The host still validates every kernel it creates.",
   "[SK7002](/sk-check/sk7002/) stops the build for captures, invalid constants, side effects, branches, loops, an unknown callback or operation, a wrong operand count or a kernel over either limit. Use a mask only with `select`. A kernel may have one reduction and must return it. Each reduction, including `dot`, counts as one operation.",
   "[SK7003](/sk-check/sk7003/) stops the build when it can prove that `run()` has the wrong number of inputs, a scalar in a buffer slot, an invalid scalar value, incompatible types or unequal buffer sizes. Both checks run for JIT and AOT builds. Neither can be suppressed with `check.allow`.",
   "`TypeError` for an expression from another callback, an invalid return value, a missing input or an incompatible argument type. The host does not coerce strings or boxed numbers.",

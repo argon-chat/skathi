@@ -1,5 +1,6 @@
 import type ts from "typescript";
 import { stdModuleFile } from "../runtime-path";
+import { Builtins } from "./builtins";
 import type { BundleLiveness } from "./bundle";
 import { nodeRange, type Finding } from "./finding";
 import type { TypeScript, Unit } from "./program";
@@ -338,14 +339,82 @@ function member(t: TypeScript, checker: ts.TypeChecker, callee: ts.Node) {
   return;
 }
 
-// Only an unconditional assignment in the same statement list gives a known replacement.
-// Other writes leave the choice of callback or factory to the runtime.
-function replacements(t: TypeScript, checker: ts.TypeChecker, units: readonly Unit[]): Replacement {
-  const writes = new Map<ts.Declaration, ts.Expression[]>();
-  const add = (decl: ts.Declaration, node: ts.Expression) => {
+function invocation(t: TypeScript, checker: ts.TypeChecker, call: ts.CallExpression) {
+  let callee = binding(t, checker, call.expression);
+  let args = spreadArgs(t, call.arguments);
+  if (t.isPropertyAccessExpression(callee) && (callee.name.text === "call" || callee.name.text === "apply")) {
+    if (callee.name.text === "call") args = args.slice(1);
+    else {
+      const array = args[1] && unwrap(t, args[1]);
+      if (array && !t.isArrayLiteralExpression(array)) return;
+      args = spreadArgs(t, array?.elements ?? []);
+    }
+    callee = binding(t, checker, callee.expression);
+  }
+  return { callee, args };
+}
+
+// Only an unconditional write in the same statement list gives a known replacement.
+function replacements(t: TypeScript, program: ts.Program, units: readonly Unit[]): Replacement {
+  const checker = program.getTypeChecker();
+  const builtins = new Builtins(t, program, checker);
+  const writes = new Map<ts.Declaration, { site: ts.Node; value: ts.Expression | null }[]>();
+  const add = (decl: ts.Declaration, site: ts.Node, value: ts.Expression | null = null) => {
     const previous = writes.get(decl);
-    if (previous) previous.push(node);
-    else writes.set(decl, [node]);
+    if (previous) previous.push({ site, value });
+    else writes.set(decl, [{ site, value }]);
+  };
+  const property = (owner: ts.ObjectLiteralExpression, name: string | null, site: ts.Node, value?: ts.Expression) => {
+    if (name === null) return owner.properties.forEach((p) => add(p, site));
+    const decl = checker.getTypeAtLocation(owner).getProperty(name)?.valueDeclaration;
+    if (decl) add(decl, site, value);
+  };
+  const key = (expr: ts.Expression | undefined) => {
+    const name = expr && binding(t, checker, expr);
+    return name && t.isStringLiteralLike(name) ? name.text : null;
+  };
+  const call = (node: ts.CallExpression) => {
+    if (!node.arguments.length) return;
+    const target = invocation(t, checker, node);
+    if (!target) return;
+    const { callee, args } = target;
+    for (const [i, arg] of args.entries()) {
+      const ref = unwrap(t, arg);
+      if (!t.isIdentifier(ref) && !t.isPropertyAccessExpression(ref) && !t.isElementAccessExpression(ref)) continue;
+      const owner = binding(t, checker, ref);
+      if (!t.isObjectLiteralExpression(owner)) continue;
+      const method = t.isFunctionDeclaration(callee) ? null : builtins.path(callee);
+      if (method === "Object.assign" || method === "Object.defineProperties") {
+        if (i !== 0) continue;
+        for (const source of args.slice(1)) {
+          const obj = unwrap(t, source);
+          if (!t.isObjectLiteralExpression(obj)) {
+            property(owner, null, node);
+            continue;
+          }
+          for (const p of obj.properties) {
+            const name = !p.name
+              ? null
+              : t.isComputedPropertyName(p.name)
+                ? key(p.name.expression)
+                : builtins.memberName(p.name);
+            const value = method === "Object.assign" && t.isPropertyAssignment(p) ? p.initializer : undefined;
+            property(owner, name, node, value);
+          }
+        }
+      } else if (method === "Reflect.set") {
+        if (i === (args.length > 3 ? 3 : 0)) property(owner, key(args[1]), node, args[2]);
+      } else if (
+        method === "Object.defineProperty" ||
+        method === "Reflect.defineProperty" ||
+        method === "Reflect.deleteProperty"
+      ) {
+        if (i === 0) property(owner, key(args[1]), node);
+      } else if (!method || !/^(?:Object|Reflect|console)\.\w+$/.test(method)) {
+        // A helper that receives this object can change any of its properties.
+        property(owner, null, node);
+      }
+    }
   };
   const record = (expr: ts.Expression): void => {
     const node = unwrap(t, expr);
@@ -359,18 +428,18 @@ function replacements(t: TypeScript, checker: ts.TypeChecker, units: readonly Un
       return;
     }
     if (t.isSpreadElement(node)) return record(node.expression);
+    const site = node.parent;
+    const value =
+      t.isBinaryExpression(site) && site.operatorToken.kind === t.SyntaxKind.EqualsToken ? site.right : undefined;
     if (t.isIdentifier(node)) {
       const decl = t.isShorthandPropertyAssignment(node.parent)
         ? checker.getShorthandAssignmentValueSymbol(node.parent)?.valueDeclaration
         : declaration(t, checker, node);
-      if (decl && t.isFunctionDeclaration(decl)) add(decl, node);
+      if (decl && t.isFunctionDeclaration(decl)) add(decl, site, value);
     } else if (t.isPropertyAccessExpression(node) || t.isElementAccessExpression(node)) {
       const owner = binding(t, checker, node.expression);
       if (!t.isObjectLiteralExpression(owner)) return;
-      const key = member(t, checker, node)?.name;
-      if (key === undefined) return owner.properties.forEach((p) => add(p, node.expression));
-      const decl = checker.getTypeAtLocation(owner).getProperty(key)?.valueDeclaration;
-      if (decl) add(decl, node);
+      property(owner, member(t, checker, node)?.name ?? null, site, value);
     }
   };
   const visit = (node: ts.Node): void => {
@@ -380,6 +449,7 @@ function replacements(t: TypeScript, checker: ts.TypeChecker, units: readonly Un
       node.operatorToken.kind <= t.SyntaxKind.LastAssignment
     )
       record(node.left);
+    else if (t.isCallExpression(node)) call(node);
     else if (t.isDeleteExpression(node)) record(node.expression);
     else if ((t.isForOfStatement(node) || t.isForInStatement(node)) && !t.isVariableDeclarationList(node.initializer))
       record(node.initializer);
@@ -393,18 +463,14 @@ function replacements(t: TypeScript, checker: ts.TypeChecker, units: readonly Un
     }
     const targets = writes.get(decl);
     if (!targets) return;
-    const block = t.findAncestor(read, (n) => t.isBlock(n) || t.isSourceFile(n) || t.isFunctionLike(n));
-    let value: ts.Expression | undefined;
-    for (const target of targets) {
-      const write = target.parent;
-      if (
-        !t.isBinaryExpression(write) ||
-        write.operatorToken.kind !== t.SyntaxKind.EqualsToken ||
-        !t.isExpressionStatement(write.parent) ||
-        write.parent.parent !== block
-      )
-        return null;
-      if (write.end <= read.pos) value = write.right;
+    const scope = (node: ts.Node) => t.isBlock(node) || t.isSourceFile(node) || t.isFunctionLike(node);
+    const block = t.findAncestor(read, scope);
+    let value: ts.Expression | null | undefined;
+    for (const write of targets) {
+      if (write.site.end > read.pos && t.findAncestor(write.site, scope) === block) continue;
+      const statement = write.site.parent;
+      if (!t.isExpressionStatement(statement) || statement.parent !== block) return null;
+      value = write.value;
     }
     return value;
   };
@@ -595,7 +661,7 @@ export function kernelFindings(
   if (!sdk) return [];
   const checker = program.getTypeChecker();
   const out: Finding[] = [];
-  const replacement = replacements(t, checker, units);
+  const replacement = replacements(t, program, units);
   const scalarValue = scalarEvaluator(t, program);
   const paths = new Map(units.map((u) => [u.sourceFile, u.path]));
   const live = (call: ts.CallExpression) => {
@@ -631,18 +697,9 @@ export function kernelFindings(
     return parsed;
   };
   const method = (call: ts.CallExpression, resolveSource = true): KernelMethod | undefined => {
-    let callee = binding(t, checker, call.expression);
-    let args: readonly ts.Expression[] = call.arguments;
-    if (t.isPropertyAccessExpression(callee) && (callee.name.text === "call" || callee.name.text === "apply")) {
-      args = spreadArgs(t, args);
-      if (callee.name.text === "call") args = args.slice(1);
-      else {
-        const array = args[1] && unwrap(t, args[1]);
-        if (array && !t.isArrayLiteralExpression(array)) return;
-        args = array?.elements ?? [];
-      }
-      callee = binding(t, checker, callee.expression);
-    }
+    const target = invocation(t, checker, call);
+    if (!target) return;
+    const { callee, args } = target;
     const access = member(t, checker, callee);
     let signature: ts.Declaration | undefined;
     if (access) {
@@ -675,7 +732,7 @@ export function kernelFindings(
     )
       return;
     const name = signature.name.text;
-    if (isKernelName(name)) return { kernel: name, run: false, call, args: spreadArgs(t, args) };
+    if (isKernelName(name)) return { kernel: name, run: false, call, args };
     if (name !== "run" || !t.isInterfaceDeclaration(signature.parent)) return;
     const owner = signature.parent.name.text;
     if (owner === "KernelF32" || owner === "ReductionF32")
@@ -687,8 +744,7 @@ export function kernelFindings(
     return;
   };
   const run = (target: Extract<KernelMethod, { run: true }>) => {
-    const { call } = target;
-    const args = spreadArgs(t, target.args);
+    const { call, args } = target;
     const kind = target.kernel;
     const { array, lane } = kernelTypes[kind];
     const unit = array.BYTES_PER_ELEMENT;

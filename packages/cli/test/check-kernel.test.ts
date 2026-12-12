@@ -543,6 +543,56 @@ indirect.make(() => 123);`,
   ]);
 });
 
+test("calls can replace one factory without changing earlier reads or unrelated properties", () => {
+  const diagnostics = check({
+    "factory-calls.js": `import { Simd } from "skathi:intrinsics";
+const factories = { make: Simd.kernelF32, other: Simd.kernelI32 };
+const saved = factories.make;
+factories.make(() => 123);
+Object.assign(factories, { make: f => f });
+console.log(factories.make(() => 123));
+saved(() => 123);
+factories.other(x => x.sqrt());
+const alias = factories;
+const { assign } = Object;
+assign(alias, { make: Simd.kernelI32 });
+factories.make(x => x.sqrt());
+Reflect.set(alias, "make", f => f);
+factories.make(() => 123);
+Object.defineProperty(alias, "other", { value: f => f });
+factories.other(() => 123);
+const dynamic = { make: Simd.kernelF32 };
+Object.assign(dynamic, changes);
+dynamic.make(() => 123);
+const escaped = { make: Simd.kernelF32 };
+function patch(obj) { obj.make = f => f; }
+patch(escaped);
+escaped.make(() => 123);
+const source = { make: Simd.kernelF32 };
+Object.assign({}, source);
+source.make(() => 123);
+const nested = { make: Simd.kernelF32 };
+nested.make(() => 123);
+const updated = Object.assign(nested, { make: f => ({ run() { return f(); } }) });
+nested.make(() => 123).run();
+Object.assign.call(null, source, { make: f => f });
+source.make(() => 123);
+const unchanged = { make: Simd.kernelF32 };
+Object.assign(unchanged, { other: f => f });
+console.log(unchanged);
+unchanged.make(() => 123);`,
+  });
+  expect(diagnostics.map((d) => [d.range.start.line + 1, d.code])).toEqual([
+    [4, "SK7002"],
+    [7, "SK7002"],
+    [8, "SK7002"],
+    [12, "SK7002"],
+    [26, "SK7002"],
+    [28, "SK7002"],
+    [36, "SK7002"],
+  ]);
+});
+
 test("factory references in object properties and call/apply preserve the SDK signature", () => {
   const diagnostics = check({
     "refs.ts": `import { Simd as sdk } from "skathi:intrinsics";
