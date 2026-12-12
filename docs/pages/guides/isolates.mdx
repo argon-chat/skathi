@@ -7,17 +7,22 @@ group: Performance
 order: 6.85
 ---
 
-`skathi:isolator` lets the main app run source in a separate JavaScriptCore VM on a dedicated
-thread. Each isolate has its own globals, prototypes and module registry. Use
+`skathi:isolator` lets the main app run plugin source in a dedicated JavaScriptCore VM.
+Each isolate has its own globals, prototypes and module registry. Use
 `isolator.supports(level)` to check availability, JIT, WebAssembly and limit support.
 
 Max is a process boundary: crashes, memory and runaway code stay out of the app.
 Moderate is a robustness and API boundary. Low is an API boundary only.
 
-The available implementation is `IsolateLevel.Moderate` (`"vm"`). It shares the app process.
-`Low` (`"realm"`) and `Max` (`"process"`) report an availability reason. Hosts built with
-`no-interpreter` report all levels unavailable. Moderate uses the host's JIT configuration.
-`isolator.supports("vm").jit` reports it. Setting `jit` in the creation options rejects with `unsupported`.
+`IsolateLevel.Moderate` (`"vm"`) runs on a thread in the app process and uses its JIT settings.
+`IsolateLevel.Max` (`"process"`) starts another copy of the host executable. The helper loads plugin
+source independently of the app's AOT image. Its JIT defaults to off. Set `jit: true` at creation
+to enable it on a JIT-capable build. The helper runs with the user's OS permissions.
+`Low` (`"realm"`) is reserved. Hosts built with `no-interpreter` report every level unavailable.
+
+The standalone host and `Builder::run_host_exe()` route helper invocations automatically.
+In an embedder with a custom entry point, call `skathi::isolator::run_helper_if_requested();`
+as the first statement of `main`. On macOS, Max is unavailable inside App Sandbox.
 
 ```ts
 import { IsolateLevel, isolator } from "skathi:isolator";
@@ -55,7 +60,7 @@ It includes named re-exports, names contributed by `export *`, and `default` whe
 Use `get(name)` to read a cloned value, `call(name, ...args)` to invoke an export, and
 `evaluate(source, { url })` to run a script and await its result.
 
-Grant pure standard modules by listing their full specifiers in `modules`. Moderate accepts
+Grant pure standard modules by listing their full specifiers in `modules`. Both levels accept
 `skathi:binary`, `skathi:collections`, `skathi:encoding`, `skathi:numeric`, `skathi:text`,
 `skathi:time`, `skathi:toml`, and `skathi:units`. An ungranted import fails during linking.
 Network and filesystem grants reject at creation with code `unsupported`. A prohibited module
@@ -71,14 +76,17 @@ directly from a call. Invoking a callback returns a promise. Each direction supp
 ### Messages and lifetime
 
 Both sides receive messages through `onmessage` and send them with `postMessage(value, transfer)`.
-An ordinary `ArrayBuffer` moves without a copy. Resizable and externally backed buffers are
-copied and then detached. The copied bytes count against the isolate's budget while the frame
+At Moderate, an ordinary `ArrayBuffer` moves without a copy. Resizable and externally backed buffers are
+copied and then detached. At Max, buffers travel over a private pipe. Transferring one
+detaches the sender's buffer. The app can send a regular expression or resizable buffer to a
+helper. Sending either back to the app raises `DataCloneError` in the helper.
+The copied bytes count against the isolate's budget while the frame
 is in flight. A thrown error carries its name and message. Errors from the plugin also carry its
 stack. Listen for uncaught plugin errors with `onerror`.
 
-Up to 16 Moderate isolates can run concurrently. Each has one 64 MiB budget for data in transit
+Up to 16 Moderate isolates and eight Max helpers can run concurrently. Each isolate has a 64 MiB budget for data in transit
 and pending operations, defined sources and resolved modules. Exceeding it ends the isolate with reason `memory`. The optional
-`limits.memory` is a soft heap limit in bytes, checked by the collector. `memory()` reports heap
+`limits.memory` at Moderate is a soft heap limit in bytes, checked by the collector. `memory()` reports heap
 size, capacity and external memory. `limits.taskTime` bounds one uninterrupted task in
 milliseconds. Console output carries the isolate's name. After 1,000 lines or 1 MiB in a second, the host receives one `output dropped` line.
 
@@ -86,3 +94,16 @@ milliseconds. Console output carries the isolate's name. After 1,000 lines or 1 
 The app can await `terminate()` or `exited` to read the exit reason. Pending calls reject
 with an `IsolateError` carrying that reason, including `closed` for voluntary closure. An exit settles when the VM is marked for termination. Its thread occupies a slot until teardown finishes.
 Calls after exit reject with `terminated`. Reloading the app terminates its isolates.
+
+At Max, the memory limit covers the whole helper, including engine startup. Windows enforces
+it with a job object. Linux uses a delegated cgroup v2 memory controller when available and
+otherwise polls resident bytes. macOS polls the process's physical footprint. `memory().process`
+reports the most recent sample in bytes. A process isolate's exit settles after the helper exits.
+A helper crash gives reason `crashed` and an `exitCode`. On Unix a signal produces its negative
+signal number. The app can create another helper after any exit.
+
+At Max, `taskTime` also bounds how long a submitted request can wait to start. An async call can
+stay pending while the helper waits for a timer or a host promise. The host checks task activity
+and samples CPU time across all helper threads to catch sustained computation independently.
+Windows runs the helper in a one-process job. Linux and macOS account for the helper process.
+Process-tree containment on Unix belongs to a sandboxed isolation level.

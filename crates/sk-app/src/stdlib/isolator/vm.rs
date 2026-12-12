@@ -201,6 +201,9 @@ impl Drop for Cleanup {
 }
 
 impl Backend for Vm {
+    fn running(&self, active: bool) {
+        Vm::running(self, active);
+    }
     unsafe fn decode(
         &self,
         g: *mut c_void,

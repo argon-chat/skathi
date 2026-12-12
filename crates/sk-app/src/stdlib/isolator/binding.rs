@@ -167,6 +167,13 @@ std_fn!(fn create(g, args) {
         Err(err) => return Ok(host::rejected_with(g, err)),
     };
     let name = opts.grants.name.clone();
+    let budget = Arc::new(Budget::default());
+    let backend = match capabilities::backend(
+        &opts.level, id, Context::from_raw(g).id(), budget.clone(), &opts.grants,
+    ) {
+        Ok(backend) => backend,
+        Err(why) => return Ok(host::rejected_with(g, error(g, id, &name, "unsupported", why))),
+    };
     let obj = host_create(
         g,
         handle_class(),
@@ -190,14 +197,6 @@ std_fn!(fn create(g, args) {
         define(g, obj, key, NULL, 0);
     }
     let (promise, created) = host::deferred(g);
-    let budget = Arc::new(Budget::default());
-    let backend = capabilities::backend(
-        &opts.level,
-        id,
-        Context::from_raw(g).id(),
-        budget.clone(),
-        &opts.grants,
-    );
     let local = Local::App(App {
         object: Root::new(g, obj),
         create: Some(created),
@@ -250,6 +249,9 @@ pub(super) unsafe fn finish(g: G, e: &Endpoint, why: Exit, startup: Option<Strin
         if let Some(s) = exit {
             let obj = new_object(g, UNDEF);
             define(g, obj, "reason", js_string(g, code), 1 | 4);
+            if let Some(status) = e.backend.exit_code() {
+                define(g, obj, "exitCode", enc_f64(status as f64), 1 | 4);
+            }
             s.resolve(g, obj);
         }
     }
@@ -465,7 +467,7 @@ std_fn!(fn terminate(g, args) {
     let (id, _, _) = handle(g, &args, false)?;
     if let Some(e) = endpoint(id) {
         e.backend.terminate(Exit::Terminated);
-        finish(g, &e, e.backend.exit().unwrap_or(Exit::Terminated), None);
+        if let Some(reason) = e.backend.finished() { finish(g, &e, reason, None); }
     }
     Ok(get(g, args.this().0, "exited"))
 });
@@ -477,7 +479,7 @@ std_fn!(fn dispose(g, args) {
     let (id, _, _) = handle(g, &args, false)?;
     if let Some(e) = endpoint(id) {
         e.backend.terminate(Exit::Terminated);
-        finish(g, &e, e.backend.exit().unwrap_or(Exit::Terminated), None);
+        if let Some(reason) = e.backend.finished() { finish(g, &e, reason, None); }
     }
     Ok(glue::rjs_promise_chain(
         g,
@@ -530,18 +532,23 @@ std_fn!(fn construct_error(g, args) {
 });
 
 pub(crate) fn terminate_all(cx: &Context) {
+    let _ = terminate_for_reload(cx);
+}
+
+pub(crate) fn terminate_for_reload(cx: &Context) -> bool {
     let entries = LIVE.with(|live| live.borrow().values().cloned().collect::<Vec<_>>());
+    let mut done = true;
     for e in entries {
         e.backend.terminate(Exit::Terminated);
-        unsafe {
-            finish(
-                cx.raw(),
-                &e,
-                e.backend.exit().unwrap_or(Exit::Terminated),
-                None,
-            );
+        if let Some(reason) = e.backend.finished() {
+            unsafe {
+                finish(cx.raw(), &e, reason, None);
+            }
+        } else {
+            done = false;
         }
     }
+    done
 }
 
 pub(in crate::stdlib) unsafe fn install(g: G, std: u64) {
