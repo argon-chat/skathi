@@ -294,8 +294,16 @@ impl Child {
         }
         #[cfg(target_os = "macos")]
         {
+            #[repr(C)]
+            struct Timebase {
+                numer: u32,
+                denom: u32,
+            }
+            unsafe extern "C" {
+                fn mach_timebase_info(info: *mut Timebase) -> libc::c_int;
+            }
             let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::uninit();
-            let mut base = libc::mach_timebase_info { numer: 0, denom: 0 };
+            let mut base = Timebase { numer: 0, denom: 0 };
             // SAFETY: the flavor selects the layout of info; the timebase output is writable.
             unsafe {
                 if libc::proc_pid_rusage(self.pid, libc::RUSAGE_INFO_V2, info.as_mut_ptr().cast())
@@ -303,7 +311,7 @@ impl Child {
                 {
                     return Err(io::Error::last_os_error());
                 }
-                if libc::mach_timebase_info(&mut base) != 0 || base.denom == 0 {
+                if mach_timebase_info(&mut base) != 0 || base.denom == 0 {
                     return Err(io::Error::other("Missing the Mach timebase"));
                 }
                 let info = info.assume_init();
