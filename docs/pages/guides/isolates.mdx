@@ -7,17 +7,25 @@ group: Performance
 order: 6.85
 ---
 
-`skathi:isolator` lets the main app run source in a separate JavaScriptCore VM on a dedicated
-thread. Each isolate has its own globals, prototypes and module registry. Use
-`isolator.supports(level)` to check availability, JIT, WebAssembly and limit support.
+`skathi:isolator` lets the main app run plugin source in a dedicated JavaScriptCore VM.
+Each isolate has its own globals, prototypes and module registry. Use
+`isolator.supports(level)` to check availability, WebAssembly and limit support, and whether code at
+that level runs under a JIT by default.
 
 Max is a process boundary: crashes, memory and runaway code stay out of the app.
 Moderate is a robustness and API boundary. Low is an API boundary only.
 
-The available implementation is `IsolateLevel.Moderate` (`"vm"`). It shares the app process.
-`Low` (`"realm"`) and `Max` (`"process"`) report an availability reason. Hosts built with
-`no-interpreter` report all levels unavailable. Moderate uses the host's JIT configuration.
-`isolator.supports("vm").jit` reports it. Setting `jit` in the creation options rejects with `unsupported`.
+`IsolateLevel.Moderate` (`"vm"`) runs on a thread in the app process and uses its JIT settings.
+`IsolateLevel.Max` (`"process"`) starts another copy of the host executable. The helper loads plugin
+source independently of the app's AOT image. Its JIT is off, so `supports("process").jit` is false. Set
+`jit: true` at creation to turn it on; a host built without a JIT rejects that with `unsupported`.
+The helper runs with the user's OS permissions.
+`Low` (`"realm"`) is reserved. Hosts built with `no-interpreter` report every level unavailable.
+
+The standalone host and `Builder::run_host_exe()` route helper invocations automatically.
+In an embedder with a custom entry point, call `skathi::isolator::run_helper_if_requested();`
+as the first statement of `main`. Max needs Linux 5.11 or later. On macOS it is unavailable inside
+App Sandbox, and an app embedded through the C interface reports it unavailable.
 
 ```ts
 import { IsolateLevel, isolator } from "skathi:isolator";
@@ -55,7 +63,7 @@ It includes named re-exports, names contributed by `export *`, and `default` whe
 Use `get(name)` to read a cloned value, `call(name, ...args)` to invoke an export, and
 `evaluate(source, { url })` to run a script and await its result.
 
-Grant pure standard modules by listing their full specifiers in `modules`. Moderate accepts
+Grant pure standard modules by listing their full specifiers in `modules`. Both levels accept
 `skathi:binary`, `skathi:collections`, `skathi:encoding`, `skathi:numeric`, `skathi:text`,
 `skathi:time`, `skathi:toml`, and `skathi:units`. An ungranted import fails during linking.
 Network and filesystem grants reject at creation with code `unsupported`. A prohibited module
@@ -71,14 +79,17 @@ directly from a call. Invoking a callback returns a promise. Each direction supp
 ### Messages and lifetime
 
 Both sides receive messages through `onmessage` and send them with `postMessage(value, transfer)`.
-An ordinary `ArrayBuffer` moves without a copy. Resizable and externally backed buffers are
-copied and then detached. The copied bytes count against the isolate's budget while the frame
+At Moderate, an ordinary `ArrayBuffer` moves without a copy. Resizable and externally backed buffers are
+copied and then detached. At Max, buffers travel over a private pipe. Transferring one
+detaches the sender's buffer. The app can send a regular expression or resizable buffer to a
+helper. Sending either back to the app raises `DataCloneError` in the helper.
+The copied bytes count against the isolate's budget while the frame
 is in flight. A thrown error carries its name and message. Errors from the plugin also carry its
 stack. Listen for uncaught plugin errors with `onerror`.
 
-Up to 16 Moderate isolates can run concurrently. Each has one 64 MiB budget for data in transit
+Up to 16 Moderate isolates and eight Max helpers can run concurrently. Each isolate has a 64 MiB budget for data in transit
 and pending operations, defined sources and resolved modules. Exceeding it ends the isolate with reason `memory`. The optional
-`limits.memory` is a soft heap limit in bytes, checked by the collector. `memory()` reports heap
+`limits.memory` at Moderate is a soft heap limit in bytes, checked by the collector. `memory()` reports heap
 size, capacity and external memory. `limits.taskTime` bounds one uninterrupted task in
 milliseconds. Console output carries the isolate's name. After 1,000 lines or 1 MiB in a second, the host receives one `output dropped` line.
 
@@ -86,3 +97,25 @@ milliseconds. Console output carries the isolate's name. After 1,000 lines or 1 
 The app can await `terminate()` or `exited` to read the exit reason. Pending calls reject
 with an `IsolateError` carrying that reason, including `closed` for voluntary closure. An exit settles when the VM is marked for termination. Its thread occupies a slot until teardown finishes.
 Calls after exit reject with `terminated`. Reloading the app terminates its isolates.
+
+### Max
+
+The app reads everything the helper sends as untrusted data. A value from the helper holds at
+most 16,384 nodes nested at most 96 deep; a larger one raises `DataCloneError` in the helper.
+Importing a module with more than 4,096 exports rejects with code `module`. A crash, an out-of-memory or a kill ends only the
+helper: `exited` settles after the helper process is gone, with reason `crashed` and its
+`exitCode` for a crash (a Unix signal as its negative number). The app can start another helper
+after any exit.
+
+The memory limit covers the whole helper, engine startup included, and `memory().process` reports
+the latest sample in bytes. `taskTime` bounds each task the helper runs, and a request the app
+sends must start within `taskTime` of the helper having nothing to run. An async call can still
+stay pending while the helper waits for a timer or a host promise. The host also measures the
+helper's CPU time itself and ends a helper that computes while it reports no task.
+
+|                          | Windows                                                    | Linux                                                           | macOS                       |
+| ------------------------ | ---------------------------------------------------------- | --------------------------------------------------------------- | --------------------------- |
+| Memory limit             | hard: job object                                           | hard with a delegated cgroup v2, otherwise polled resident size | polled physical footprint   |
+| Helper ends with the app | job object kill on close; the job admits no second process | parent-death signal and pipe close                              | parent watch and pipe close |
+| Inherited from the app   | the two pipe ends                                          | the socket pair                                                 | the socket pair             |
+| Environment              | `SystemRoot` only                                          | empty                                                           | empty                       |

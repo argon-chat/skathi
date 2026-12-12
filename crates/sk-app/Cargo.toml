@@ -129,6 +129,7 @@ xdg-portal = ["gpui_platform/xdg-portal"]
 keyring = ["gpui_platform/keyring", "sk-storage?/keyring"]
 
 [dependencies]
+sk-isolate = { path = "../sk-isolate", version = "0.12.0" }
 # `stacker` makes `stacksafe` opt-in in gpui; an arbitrary-depth user DOM needs it for
 # `Div::{request_layout,prepaint,paint}`. Features are additive, so this one line enables it for
 # the whole binary.

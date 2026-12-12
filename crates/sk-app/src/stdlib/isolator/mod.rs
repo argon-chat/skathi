@@ -2,7 +2,9 @@ mod binding;
 mod capabilities;
 #[cfg(test)]
 mod churn;
+mod process;
 mod protocol;
+pub(crate) use process::helper;
 mod transport;
 mod vm;
 
@@ -20,8 +22,7 @@ use std::time::{Duration, Instant};
 use transport::*;
 
 pub(super) use binding::install;
-#[cfg(not(feature = "prod"))]
-pub(crate) use binding::terminate_all;
+pub(crate) use binding::terminate_for_reload;
 pub(crate) use protocol::callback_identity;
 type G = *mut c_void;
 
@@ -43,13 +44,14 @@ impl Drop for Root {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Grants {
     name: String,
     modules: Vec<String>,
     functions: BTreeMap<String, Vec<String>>,
     resolve: bool,
     wasm: bool,
+    jit: bool,
     memory: Option<u64>,
     task_time: Option<Duration>,
 }
@@ -137,7 +139,7 @@ struct Endpoint {
 thread_local! {
     static LIVE: RefCell<BTreeMap<u64, Rc<Endpoint>>> = RefCell::new(BTreeMap::new());
     static CURRENT: Cell<Option<u64>> = const { Cell::new(None) };
-    static VM: RefCell<Option<Arc<vm::Vm>>> = const { RefCell::new(None) };
+    static VM: RefCell<Option<Arc<dyn Backend>>> = const { RefCell::new(None) };
 }
 
 fn endpoint(id: u64) -> Option<Rc<Endpoint>> {
@@ -190,7 +192,7 @@ impl Endpoint {
     fn plugin(
         c: &Context,
         id: u64,
-        vm: Arc<vm::Vm>,
+        vm: Arc<dyn Backend>,
         budget: Arc<Budget>,
         grants: &Grants,
     ) -> Result<Rc<Self>, String> {

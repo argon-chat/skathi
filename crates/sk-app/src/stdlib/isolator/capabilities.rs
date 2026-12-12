@@ -15,9 +15,15 @@ pub(super) fn support(level: &str) -> Support {
     let features = unsafe { glue::rjs_source_features() };
     Support {
         unavailable,
-        jit: available && !cfg!(feature = "no-jit") && features & 1 != 0,
+        jit: available && level != "process" && !cfg!(feature = "no-jit") && features & 1 != 0,
         wasm: available && !cfg!(feature = "no-wasm") && features & 2 != 0,
-        memory: if available { "soft" } else { "none" },
+        memory: if !available {
+            "none"
+        } else if level == "process" {
+            sk_isolate::process::memory_mode()
+        } else {
+            "soft"
+        },
         task_time: available,
     }
 }
@@ -28,9 +34,10 @@ pub(super) fn backend(
     app: redjs::context::ContextId,
     budget: Arc<Budget>,
     grants: &Grants,
-) -> Arc<dyn Backend> {
+) -> Result<Arc<dyn Backend>, &'static str> {
     match level {
-        "vm" => vm::Vm::new(id, app, budget, grants.task_time),
+        "vm" => Ok(vm::Vm::new(id, app, budget, grants.task_time)),
+        "process" => Ok(process::Process::reserve(id, app, budget)?),
         _ => unreachable!("validated available isolation level"),
     }
 }
@@ -42,7 +49,12 @@ fn unavailable(level: &str) -> Option<&'static str> {
     match level {
         "vm" => None,
         "realm" => Some("This host does not provide realm isolation."),
-        "process" => Some("This host does not provide process isolation."),
+        "process" if !crate::isolator::enabled() => Some(if cfg!(feature = "c_api") {
+            "Process isolates need a host executable that routes its helper mode. Start the app from a Skathi host executable, or from a Rust main that calls skathi::isolator::run_helper_if_requested() first."
+        } else {
+            "Call skathi::isolator::run_helper_if_requested() first in main to enable process isolates."
+        }),
+        "process" => sk_isolate::process::unavailable(),
         _ => Some("Unknown isolation level."),
     }
 }
@@ -67,11 +79,11 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
         if let Some(why) = unavailable(&level) {
             return Err(fail("unsupported", why));
         }
-        for key in ["net", "fs", "jit"] {
+        for key in ["net", "fs"] {
             if get(key)? != UNDEF {
                 return Err(fail(
                     "unsupported",
-                    &format!("Moderate does not support the {key} option"),
+                    &format!("This host does not support the {key} option"),
                 ));
             }
         }
@@ -159,6 +171,21 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
             _ => return Err(error_value(g, 1, "wasm must be a boolean")),
         };
         let grants = Grants {
+            jit: match get("jit")? {
+                UNDEF => false,
+                _ if level != "process" => {
+                    return Err(fail(
+                        "unsupported",
+                        "Only process isolates support the jit option",
+                    ))
+                }
+                TRUE if cfg!(feature = "no-jit") => {
+                    return Err(fail("unsupported", "This host was built without a JIT"))
+                }
+                TRUE => true,
+                FALSE => false,
+                _ => return Err(error_value(g, 1, "jit must be a boolean")),
+            },
             memory: limit("memory")?,
             task_time: limit("taskTime")?.map(Duration::from_millis),
             wasm,

@@ -31,6 +31,7 @@ members = [
     "crates/sk-usb",        # skathi:usb: USB devices without JS (nusb): descriptors, claims, control, bulk and interrupt transfers
     "crates/sk-net",        # skathi:network sockets without JS: TCP with system DNS, address racing, half-close, on one tokio thread
     "crates/sk-app",        # host binary shell
+    "crates/sk-isolate",    # process isolates: helper start, pipe frames, the decoder for helper data
     "crates/sk-capi",       # shared engine for C and .NET hosts
     "crates/skathi",        # the facade an embedder depends on
     "crates/skathi-macros", # #[skathi::module] and #[skathi::data]

@@ -14,6 +14,7 @@ export interface FsGrant {
 }
 
 export interface IsolateLimits {
+  /** Bytes of VM heap at Moderate, or total helper process memory at Max. */
   memory?: number;
   taskTime?: number;
 }
@@ -27,6 +28,7 @@ export interface IsolateOptions {
   fs?: FsGrant;
   limits?: IsolateLimits;
   resolve?: (specifier: string, referrer: string) => ModuleSource | null | Promise<ModuleSource | null>;
+  /** Max only. The helper runs with JIT disabled by default. */
   jit?: boolean;
   wasm?: boolean;
 }
@@ -42,6 +44,7 @@ export interface IsolateSupport {
 
 export interface IsolateExit {
   reason: "closed" | "terminated" | "timeout" | "memory" | "crashed";
+  /** Helper exit status at Max. A Unix signal is reported as its negative number. */
   exitCode?: number;
 }
 
@@ -49,6 +52,7 @@ export interface IsolateMemory {
   heapSize: number;
   heapCapacity: number;
   external: number;
+  /** Most recent helper process memory sample, in bytes. */
   process?: number;
 }
 
