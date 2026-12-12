@@ -33,6 +33,10 @@ fn file_assets_are_refused_before_rendering() {
         ),
         (
             "assets",
+            json!([{ "id": "sound", "e": 0, "u": "audio/", "p": "sound.ogg" }]),
+        ),
+        (
+            "assets",
             json!([{ "w": 8, "h": 8, "e": 1, "p": "../photo.png" }]),
         ),
         (
@@ -52,6 +56,54 @@ fn file_assets_are_refused_before_rendering() {
                 matches!(Animation::load_with(backend, &json),
                 Err(LottieError::Unsupported(issues)) if issues.iter().any(|issue| issue.contains("data:"))),
                 "{field} on {backend}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unsupported_embedded_image_leaves_the_other_layers_visible() {
+    let template: serde_json::Value = serde_json::from_slice(&bytes("rectangle.json")).unwrap();
+    for backend in backends() {
+        let mut baseline = load(backend, "rectangle.json");
+        let expected = baseline.render(0, 100, 50).unwrap().to_vec();
+        assert!(expected.chunks_exact(4).any(|p| p[3] != 0));
+        let mut cases = vec![
+            (
+                "image/png",
+                "data:image/png;base64,dGhpcyBpcyBub3QgYSBwbmc=",
+            ),
+            ("image/svg+xml", "data:image/svg+xml,%3Csvg%2F%3E"),
+        ];
+        if backend == Backend::ThorVg {
+            cases.extend([
+                (
+                    "image/gif",
+                    "data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs=",
+                ),
+                ("IMAGE/PNG", "data:IMAGE/PNG;base64,iVBORw0KGgoAAAAN"),
+                ("image/png", "data:image/png;base64, iVBORw0KGgoAAAAN"),
+            ]);
+        }
+        for (mime, source) in cases {
+            let mut document = template.clone();
+            document["assets"] = json!([{ "id": "photo", "w": 8, "h": 8, "e": 1, "p": source }]);
+            let mut layer = document["layers"][0].clone();
+            layer["ty"] = json!(2);
+            layer["ind"] = json!(2);
+            layer["refId"] = json!("photo");
+            layer.as_object_mut().unwrap().remove("shapes");
+            document["layers"].as_array_mut().unwrap().insert(0, layer);
+            let mut animation =
+                Animation::load_with(backend, &serde_json::to_vec(&document).unwrap()).unwrap();
+            assert!(
+                animation.advisories().iter().any(|a| a.contains(mime)),
+                "{backend}"
+            );
+            assert_eq!(
+                animation.render(0, 100, 50).unwrap(),
+                expected.as_slice(),
+                "{backend}"
             );
         }
     }

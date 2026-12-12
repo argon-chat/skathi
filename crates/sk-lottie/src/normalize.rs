@@ -167,6 +167,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nul_suffixed_asset_keys_are_removed_before_native_parsing() {
+        let mut document = json!({"assets":[{"p\0ignored":"photo.png", "id":"photo"}]});
+        normalize(&mut document);
+        assert_eq!(document, json!({"assets":[{"id":"photo"}]}));
+    }
+
+    #[test]
     fn fills_the_trailing_terminator_keyframe() {
         let mut document = json!({
             "position": { "a": 1, "k": [
