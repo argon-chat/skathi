@@ -74,7 +74,8 @@ import { CssWarnings } from "./check/css";
 import { FrameworkWarnings } from "./check/frameworks";
 import { diagnosticLine } from "./check/finding";
 import { SVELTE_SOURCE, compileSvelte } from "./svelte";
-import { nativeSvelteRenderer, readPermissions, SHADER_MODELS, type ShaderModel } from "./cli/config";
+import { assetSettings, nativeSvelteRenderer, readPermissions, SHADER_MODELS, type ShaderModel } from "./cli/config";
+import { collectAssets } from "./cli/assets";
 import { currentPlatform } from "./cli/platform";
 import { runtimeStamp } from "./cli/protocol";
 import { protectHapticPatterns } from "./haptic-patterns";
@@ -1358,6 +1359,15 @@ function scanSources(dir: string, out: string[] = []): string[] {
 let rev = 0;
 let vendorRev = 0; // content hash of vendor.js, set by buildVendor()
 
+function projectAssets(): Record<string, string> {
+  const { assets, assetsDeclared, publicDir } = assetSettings(readSkConfig() ?? {}, SK_CONFIG_DIR, []);
+  const paths = new Map(
+    collectAssets(SK_CONFIG_DIR, assets, assetsDeclared, publicDir).files.map(({ key, path }) => [key, path]),
+  );
+  for (const [key, path] of DEV_ASSET_FILES) if (existsSync(path)) paths.set(key, path);
+  return Object.fromEntries([...paths].map(([key, path]) => [key, realpathSync(path)]));
+}
+
 function writeManifest(files: string[]) {
   // Order matters: the host evals modules in order and cssOrder is first-setCss-wins. Tailwind
   // utilities, npm modules, app stylesheets, then component styles; an app stylesheet carrying
@@ -1390,6 +1400,7 @@ function writeManifest(files: string[]) {
         shaderModel: readShaderModel(),
         ...(devPermissions() && { permissions: devPermissions() }),
         modules: ids,
+        projectAssets: projectAssets(),
         assetFiles: Object.fromEntries(
           [...DEV_ASSET_FILES]
             .filter(([key, path]) => key.startsWith("_vn/fs/") && existsSync(path))

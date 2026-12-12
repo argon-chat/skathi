@@ -1192,12 +1192,10 @@ fn run_app() {
     #[cfg(target_os = "macos")]
     app.on_open_urls(embed::open_urls);
     #[cfg(feature = "prod")]
-    let app = if payload::get().is_some() {
+    if payload::get().is_some() {
         payload::install_effects();
-        app.with_assets(payload::GpuiAssets)
-    } else {
-        app
-    };
+    }
+    let app = app.with_assets(payload::GpuiAssets);
     app.run(|cx: &mut App| {
         #[cfg(target_os = "linux")]
         notifications::set_display(cx.compositor_name());

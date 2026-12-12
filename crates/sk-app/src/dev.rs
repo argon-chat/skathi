@@ -82,7 +82,7 @@ fn read_manifest() -> Option<Manifest> {
     let v = json::parse(&text)?;
     Some(Manifest {
         runtime_mismatch: v.get("runtime").and_then(crate::payload::runtime_mismatch),
-        asset_files: match v.get("assetFiles") {
+        asset_files: match v.get("projectAssets").or_else(|| v.get("assetFiles")) {
             Some(json::Json::Obj(files)) => files
                 .iter()
                 .filter_map(|(key, value)| {

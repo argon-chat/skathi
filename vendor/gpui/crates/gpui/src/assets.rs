@@ -11,6 +11,15 @@ use std::{
 
 /// A source of assets for this app to use.
 pub trait AssetSource: 'static + Send + Sync {
+    /// Reads an external image referenced by an SVG from the given resource.
+    fn read_svg_image(
+        &self,
+        _source: Option<&crate::Resource>,
+        _href: &str,
+    ) -> std::result::Result<Vec<u8>, String> {
+        Err("External SVG images are disabled here. Embed the image as a data: URL.".into())
+    }
+
     /// Load the given asset from the source path.
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>>;
 

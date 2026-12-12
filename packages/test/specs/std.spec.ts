@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { arch, homedir, hostname, platform, tmpdir } from "node:os";
 import { join } from "node:path";
-import { killTree, launch, needs, WINDOWS, type SkApp } from "../src/index";
+import { killTree, launch, needs, readPng, SCREENSHOTS, WINDOWS, type SkApp } from "../src/index";
 
 const T = 60_000;
 const [WEBGPU, NOTIFICATIONS, NETWORK] = await Promise.all([needs("webgpu"), needs("notifications"), needs("network")]);
@@ -798,36 +798,66 @@ describe.concurrent("skathi:* modules", () => {
     "skathi:image decodes, resizes and encodes on workers, from bytes, a NativeBuffer or a stream",
     async () => {
       const app = await start();
-      await app.eval("__SK_TEST_STD__.startImage(); 1");
-      let raw = "null";
-      for (const end = Date.now() + 20_000; raw === "null" && Date.now() < end; await Bun.sleep(50)) {
-        raw = String(await app.eval("String(__SK_TEST_STD__.imageResult)"));
+      try {
+        await app.eval("__SK_TEST_STD__.startImage(); 1");
+        let raw = "null";
+        for (const end = Date.now() + 20_000; raw === "null" && Date.now() < end; await Bun.sleep(50)) {
+          raw = String(await app.eval("String(__SK_TEST_STD__.imageResult)"));
+        }
+        const i = JSON.parse(raw);
+        expect(i.failed).toBeUndefined();
+        const closed = [255, 0, 0, 255, 0, 0, 0, 0];
+        expect(i.result).toEqual({
+          info: { width: 4, height: 2, orientation: 1 },
+          externalReads: {
+            decoder: closed,
+            image: closed,
+            bitmap: closed,
+            dom: closed,
+            cachedFile: closed,
+            project: [0, 255, 0, 255, 0, 255, 0, 255],
+            projectImage: [0, 255, 0, 255, 0, 255, 0, 255],
+            readable: true,
+          },
+          streamed: [false, true, "image/png", 1, false],
+          decoded: [true, true, 32, true],
+          thumb: [2, 1, "image/png"],
+          small: [2, 1, 8],
+          jpeg: [0xff, 0xd8, 2, 1],
+          bitmap: [4, 2, "255,0,0,255"],
+          more: [true, true, "255,0,0,255,0,0,255,255"],
+          supported: [true, false, true, true],
+          errors: {
+            truncated: "EncodingError",
+            wrongType: "EncodingError",
+            noFrame: "RangeError",
+            enlarge: "RangeError",
+            unwritable: "NotSupportedError",
+            closed: "InvalidStateError",
+            aborted: "AbortError",
+            abortedInfo: "AbortError",
+            closedInfo: "InvalidStateError",
+            freed: "InvalidStateError",
+          },
+        });
+        if (SCREENSHOTS) {
+          const bounds = (await app.query("#svg-mask")).nodes[0]?.bounds;
+          if (!bounds) throw new Error("Missing SVG mask bounds");
+          const shot = readPng(await app.screenshot());
+          const scale = shot.width / 420;
+          const pixel = (offset: number) =>
+            shot.at(Math.floor((bounds.x + offset) * scale), Math.floor((bounds.y + 16) * scale));
+          expect(pixel(12)).toEqual([0, 0, 255]);
+          expect(pixel(52)).toEqual([255, 255, 255]);
+          const template = (await app.query("#template-svg")).nodes[0]?.bounds;
+          if (!template) throw new Error("Missing inline SVG bounds");
+          expect(shot.at(Math.floor((template.x + 8) * scale), Math.floor((template.y + 4) * scale))).toEqual([
+            0, 255, 0,
+          ]);
+        }
+      } finally {
+        await app.eval("__SK_TEST_STD__.finishImage()");
       }
-      const i = JSON.parse(raw);
-      expect(i.failed).toBeUndefined();
-      expect(i.result).toEqual({
-        info: { width: 4, height: 2, orientation: 1 },
-        streamed: [false, true, "image/png", 1, false],
-        decoded: [true, true, 32, true],
-        thumb: [2, 1, "image/png"],
-        small: [2, 1, 8],
-        jpeg: [0xff, 0xd8, 2, 1],
-        bitmap: [4, 2, "255,0,0,255"],
-        more: [true, true, "255,0,0,255,0,0,255,255"],
-        supported: [true, false, true, true],
-        errors: {
-          truncated: "EncodingError",
-          wrongType: "EncodingError",
-          noFrame: "RangeError",
-          enlarge: "RangeError",
-          unwritable: "NotSupportedError",
-          closed: "InvalidStateError",
-          aborted: "AbortError",
-          abortedInfo: "AbortError",
-          closedInfo: "InvalidStateError",
-          freed: "InvalidStateError",
-        },
-      });
       expect(app.child.exitCode).toBeNull();
     },
     T,
