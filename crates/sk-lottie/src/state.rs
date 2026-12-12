@@ -383,6 +383,7 @@ pub(crate) fn prepare(backend: Backend, bytes: &[u8]) -> Result<Prepared, Lottie
     drop(json);
     let telegram_sticker = document.get("tgs").is_some();
     let normalization = normalize::normalize(&mut document);
+    prepare_assets(&mut document, backend)?;
 
     let meta = read_meta(&document, telegram_sticker)?;
     let renderer = Rasteriser::load(backend, document, &meta)?;
@@ -392,6 +393,72 @@ pub(crate) fn prepare(backend: Backend, bytes: &[u8]) -> Result<Prepared, Lottie
         advisories: advisories_for(normalization),
         json_bytes,
     })
+}
+
+fn prepare_assets(document: &mut Value, backend: Backend) -> Result<(), LottieError> {
+    const ADVISORY: &str = "The animation references an external or unsupported asset. Embed its images and fonts as data: URLs.";
+    let refused = || LottieError::Unsupported(vec![ADVISORY.into()]);
+    if let Some(assets) = document.get_mut("assets").and_then(Value::as_array_mut) {
+        for asset in assets {
+            if !embed_asset(asset, backend, true) {
+                return Err(refused());
+            }
+        }
+    }
+    if let Some(slots) = document.get_mut("slots").and_then(Value::as_object_mut) {
+        for asset in slots.values_mut().filter_map(|slot| slot.get_mut("p")) {
+            if !embed_asset(asset, backend, false) {
+                return Err(refused());
+            }
+        }
+    }
+    if let Some(fonts) = document
+        .pointer_mut("/fonts/list")
+        .and_then(Value::as_array_mut)
+    {
+        for font in fonts.iter_mut().filter_map(Value::as_object_mut) {
+            match font.get("fPath") {
+                None => {}
+                Some(path) if path.as_str() == Some("") => {
+                    font.remove("fPath");
+                }
+                Some(path) if path.as_str().is_some_and(|p| p.starts_with("data:font/")) => {}
+                Some(_) => return Err(refused()),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn embed_asset(asset: &mut Value, backend: Backend, allow_audio: bool) -> bool {
+    let Some(source) = asset.get("p") else {
+        return true;
+    };
+    let Some(source) = source.as_str() else {
+        return false;
+    };
+    let embedded = if source.starts_with("data:audio/") {
+        allow_audio
+            && ["w", "h"]
+                .into_iter()
+                .all(|key| asset.get(key).is_none_or(|size| size.as_f64() == Some(0.0)))
+    } else if backend == Backend::ThorVg {
+        // ThorVG probes other document loaders if the specified image decoder fails.
+        source
+            .split_once(',')
+            .is_some_and(|(header, data)| match header.split_once(';') {
+                Some(("data:image/png", _)) => data.starts_with("iVBORw0KGgo"),
+                Some(("data:image/jpeg" | "data:image/jpg", _)) => data.starts_with("/9j/"),
+                _ => false,
+            })
+    } else {
+        source.starts_with("data:image/")
+    };
+    if embedded {
+        // ThorVG interprets even a data URL as a filename if the embedded flag is absent.
+        asset["e"] = Value::from(1);
+    }
+    embedded
 }
 
 /// Reads [`LottieMeta`] straight out of the Bodymovin document, not from a backend: the engines

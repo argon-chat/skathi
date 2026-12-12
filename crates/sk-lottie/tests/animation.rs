@@ -1,7 +1,8 @@
 //! [`Animation`]: the sticker engine's transport-free Lottie. Whole frames,
 //! straight alpha, any size, any thread.
 
-use sk_lottie::{Animation, Backend, LottieState};
+use serde_json::json;
+use sk_lottie::{Animation, Backend, LottieError, LottieState};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
@@ -20,6 +21,67 @@ fn backends() -> Vec<Backend> {
         .into_iter()
         .filter(|b| b.is_available())
         .collect()
+}
+
+#[test]
+fn file_assets_are_refused_before_rendering() {
+    let template: serde_json::Value = serde_json::from_slice(&bytes("rectangle.json")).unwrap();
+    for (field, value) in [
+        (
+            "assets",
+            json!([{ "w": 8, "h": 8, "e": 0, "u": "images/", "p": "photo.png" }]),
+        ),
+        (
+            "assets",
+            json!([{ "w": 8, "h": 8, "e": 1, "p": "../photo.png" }]),
+        ),
+        (
+            "fonts",
+            json!({ "list": [{ "fPath": "fonts/sample.ttf" }] }),
+        ),
+        (
+            "slots",
+            json!({ "photo": { "p": { "e": 0, "w": 8, "p": "photo.png" } } }),
+        ),
+    ] {
+        let mut document = template.clone();
+        document[field] = value;
+        let json = serde_json::to_vec(&document).unwrap();
+        for backend in backends() {
+            assert!(
+                matches!(Animation::load_with(backend, &json),
+                Err(LottieError::Unsupported(issues)) if issues.iter().any(|issue| issue.contains("data:"))),
+                "{field} on {backend}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_embedded_image_renders() {
+    const PHOTO: &str = concat!("data:image/png;base64,",
+        "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAEklEQVR4nGP4z8DwHx9mGBkKAMLXf4EvceABAAAAAElFTkSuQmCC");
+    let document = json!({
+        "v": "5.7.4", "w": 8, "h": 8, "fr": 30, "ip": 0, "op": 2,
+        "assets": [{ "id": "photo", "w": 8, "h": 8, "p": PHOTO }],
+        "layers": [{
+            "ty": 2, "ind": 1, "refId": "photo", "ip": 0, "op": 2, "st": 0, "sr": 1,
+            "ks": {
+                "o": { "a": 0, "k": 100 }, "r": { "a": 0, "k": 0 },
+                "p": { "a": 0, "k": [0, 0] }, "a": { "a": 0, "k": [0, 0] },
+                "s": { "a": 0, "k": [100, 100] }
+            }
+        }]
+    });
+    for backend in backends() {
+        let mut animation =
+            Animation::load_with(backend, &serde_json::to_vec(&document).unwrap()).unwrap();
+        let frame = animation.render(0, 8, 8).unwrap();
+        assert!(
+            frame.chunks_exact(4).any(|pixel| pixel == [0, 0, 255, 255]),
+            "{backend}"
+        );
+    }
 }
 
 const ALL: &[&str] = &[
