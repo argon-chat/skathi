@@ -263,13 +263,13 @@ impl<'a> Decoder<'a> {
             if source.len() > 3 * 1024 * 1024 {
                 return Err(invalid(self.context, "tray icon source exceeds 3 MiB"));
             }
-            let bytes = if source.starts_with("data:") {
+            let (bytes, origin) = if source.starts_with("data:") {
                 // data: only: no synchronous network or filesystem work on the VM.
                 let fetched = redjs::webapi::fsutil::fetch_url(self.context.raw(), &source);
                 if !fetched.ok {
                     return Err(invalid(self.context, "invalid tray icon data URL"));
                 }
-                std::borrow::Cow::Owned(fetched.bytes)
+                (std::borrow::Cow::Owned(fetched.bytes), None)
             } else {
                 let key = sk_payload::content_key(&source).ok_or_else(|| {
                     invalid(
@@ -277,10 +277,17 @@ impl<'a> Decoder<'a> {
                         "tray icon must be a packaged asset, data URL or RGBA pixels",
                     )
                 })?;
-                std::borrow::Cow::Borrowed(crate::payload::lookup(&key).ok_or_else(|| invalid(self.context, "tray icon asset is not packaged; load it asynchronously and pass RGBA pixels in development"))?)
+                let bytes = crate::payload::lookup(&key).ok_or_else(|| invalid(self.context, "tray icon asset is not packaged; load it asynchronously and pass RGBA pixels in development"))?;
+                (
+                    std::borrow::Cow::Borrowed(bytes),
+                    Some(gpui::Resource::Embedded(key.into())),
+                )
             };
             let bitmap =
-                redjs::webapi::image::decode_thumbnail(&bytes, None, 128).ok_or_else(|| {
+                redjs::webapi::image::decode_thumbnail_with_reader(&bytes, None, 128, &|href| {
+                    crate::stdlib::svg_image::tray(origin.as_ref(), href)
+                })
+                .ok_or_else(|| {
                     invalid(
                         self.context,
                         "tray icon cannot be decoded (2 MiB input, raster maximum 4096 per side)",

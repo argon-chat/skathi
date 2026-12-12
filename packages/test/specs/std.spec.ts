@@ -717,6 +717,7 @@ describe.concurrent("skathi:* modules", () => {
       expect(i.failed).toBeUndefined();
       expect(i.result).toEqual({
         info: { width: 4, height: 2, orientation: 1 },
+        referencedPixels: true,
         streamed: [false, true, "image/png", 1, false],
         decoded: [true, true, 32, true],
         thumb: [2, 1, "image/png"],

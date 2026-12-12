@@ -653,6 +653,7 @@ pub(crate) fn probe(id: u32, src: &str, cx: &mut gpui::App) -> Probe {
         return Probe::Failed;
     }
     let svg_named = names_svg(src);
+    let assets = cx.asset_source().clone();
     match source_for(id, src) {
         None => Probe::Failed,
         Some(ImageSource::Resource(Resource::Uri(uri))) => {
@@ -671,14 +672,18 @@ pub(crate) fn probe(id: u32, src: &str, cx: &mut gpui::App) -> Probe {
                 }
             }
         }
-        Some(ImageSource::Resource(Resource::Path(path))) => file_natural_size(path.as_ref()),
-        Some(ImageSource::Resource(Resource::Embedded(key))) => {
+        Some(ImageSource::Resource(ref r @ Resource::Path(ref path))) => {
+            file_natural_size(path, &|href| assets.read_svg_image(Some(r), href))
+        }
+        Some(ImageSource::Resource(ref r @ Resource::Embedded(ref key))) => {
             match asset_store().and_then(|store| store(key.as_ref())) {
-                Some(bytes) => natural_size(bytes),
+                Some(bytes) => natural_size(bytes, &|href| assets.read_svg_image(Some(r), href)),
                 None => Probe::Failed,
             }
         }
-        Some(ImageSource::Image(image)) => natural_size(&image.bytes),
+        Some(ImageSource::Image(image)) => {
+            natural_size(&image.bytes, &|href| assets.read_svg_image(None, href))
+        }
         Some(_) => Probe::Failed,
     }
 }
@@ -692,7 +697,7 @@ pub(crate) fn names_svg(src: &str) -> bool {
 
 /// A file's natural size: only the header of a raster (a picked photo is measured, not loaded); an
 /// SVG is read whole.
-fn file_natural_size(path: &Path) -> Probe {
+fn file_natural_size(path: &Path, read: &redjs::webapi::image::ImageReader<'_>) -> Probe {
     let Ok(reader) = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()) else {
         return Probe::Failed;
     };
@@ -700,20 +705,20 @@ fn file_natural_size(path: &Path) -> Probe {
         return upright_size(reader);
     }
     match std::fs::read(path) {
-        Ok(bytes) => svg_size(&bytes),
+        Ok(bytes) => svg_size(&bytes, read),
         Err(_) => Probe::Failed,
     }
 }
 
 /// The natural size a format's header declares: the raster formats gpui decodes (sniffed through the
 /// same `image` crate, so the set cannot drift), or an SVG's own size.
-pub(crate) fn natural_size(bytes: &[u8]) -> Probe {
+fn natural_size(bytes: &[u8], read: &redjs::webapi::image::ImageReader<'_>) -> Probe {
     if let Ok(reader) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format() {
         if reader.format().is_some() {
             return upright_size(reader);
         }
     }
-    svg_size(bytes)
+    svg_size(bytes, read)
 }
 
 /// A raster's natural size as painted: EXIF orientation applied (`image-orientation: from-image`, as
@@ -742,8 +747,8 @@ fn upright_size<R: std::io::BufRead + std::io::Seek>(reader: image::ImageReader<
     }
 }
 
-fn svg_size(bytes: &[u8]) -> Probe {
-    match usvg::Tree::from_data(bytes, &usvg::Options::default()) {
+fn svg_size(bytes: &[u8], read: &redjs::webapi::image::ImageReader<'_>) -> Probe {
+    match usvg::Tree::from_data(bytes, &gpui::svg_options(read)) {
         Ok(tree) => Probe::Loaded(tree.size().width() as f64, tree.size().height() as f64),
         Err(_) => Probe::Failed,
     }
@@ -823,7 +828,29 @@ pub(crate) fn pixels(id: u32, cx: Option<&mut gpui::App>) -> Pixels {
         Ok(b) => b,
         Err(why) => return Pixels::Broken(why),
     };
-    match redjs::webapi::image::decode(&bytes, None) {
+    let decoded = if let Some(cx) = cx {
+        let assets = cx.asset_source();
+        redjs::webapi::image::decode_with_reader(&bytes, None, &|href| {
+            let src = own_origin(src);
+            let source = match scheme_of(src).as_str() {
+                "data" => None,
+                "blob" => match blob_target(src) {
+                    Some(BlobTarget::Path {
+                        path, range: None, ..
+                    }) => Some(Resource::from(path)),
+                    _ => None,
+                },
+                "" if asset_store().is_some() => {
+                    content_key(src).map(|key| Resource::Embedded(key.into()))
+                }
+                _ => resolve_path("img", src).ok().map(Resource::from),
+            };
+            assets.read_svg_image(source.as_ref(), href)
+        })
+    } else {
+        redjs::webapi::image::decode(&bytes, None)
+    };
+    match decoded {
         Some(b) => Pixels::Ready {
             width: b.width,
             height: b.height,
@@ -1565,8 +1592,14 @@ mod tests {
         }
         let turned = dir.join("c.jpg");
         std::fs::write(&turned, sideways_jpeg()).unwrap();
-        assert_eq!(file_natural_size(&turned), Probe::Loaded(16.0, 32.0));
-        assert_eq!(natural_size(&sideways_jpeg()), Probe::Loaded(16.0, 32.0));
+        assert_eq!(
+            file_natural_size(&turned, &|_| unreachable!()),
+            Probe::Loaded(16.0, 32.0)
+        );
+        assert_eq!(
+            natural_size(&sideways_jpeg(), &|_| unreachable!()),
+            Probe::Loaded(16.0, 32.0)
+        );
         assert!(matches!(
             pixels(node(Some("c.jpg")), None),
             Pixels::Ready {
@@ -1626,11 +1659,23 @@ mod tests {
 
     #[test]
     fn the_probe_reads_the_natural_size_off_the_header() {
-        assert_eq!(natural_size(&png(7, 3)), Probe::Loaded(7.0, 3.0));
+        assert_eq!(
+            natural_size(&png(7, 3), &|_| unreachable!()),
+            Probe::Loaded(7.0, 3.0)
+        );
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="24"></svg>"#;
-        assert_eq!(natural_size(svg), Probe::Loaded(40.0, 24.0));
-        assert_eq!(natural_size(b"not an image"), Probe::Failed);
-        assert_eq!(natural_size(&png(4, 4)[..12]), Probe::Failed);
+        assert_eq!(
+            natural_size(svg, &|_| unreachable!()),
+            Probe::Loaded(40.0, 24.0)
+        );
+        assert_eq!(
+            natural_size(b"not an image", &|_| unreachable!()),
+            Probe::Failed
+        );
+        assert_eq!(
+            natural_size(&png(4, 4)[..12], &|_| unreachable!()),
+            Probe::Failed
+        );
     }
 
     #[test]
@@ -1639,15 +1684,24 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let raster = dir.join("a.png");
         std::fs::write(&raster, png(9, 4)).unwrap();
-        assert_eq!(file_natural_size(&raster), Probe::Loaded(9.0, 4.0));
+        assert_eq!(
+            file_natural_size(&raster, &|_| unreachable!()),
+            Probe::Loaded(9.0, 4.0)
+        );
         let svg = dir.join("b.svg");
         std::fs::write(
             &svg,
             br#"<svg xmlns="http://www.w3.org/2000/svg" width="3" height="2"/>"#,
         )
         .unwrap();
-        assert_eq!(file_natural_size(&svg), Probe::Loaded(3.0, 2.0));
-        assert_eq!(file_natural_size(&dir.join("missing.png")), Probe::Failed);
+        assert_eq!(
+            file_natural_size(&svg, &|_| unreachable!()),
+            Probe::Loaded(3.0, 2.0)
+        );
+        assert_eq!(
+            file_natural_size(&dir.join("missing.png"), &|_| unreachable!()),
+            Probe::Failed
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

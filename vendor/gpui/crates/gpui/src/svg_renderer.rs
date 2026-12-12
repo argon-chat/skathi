@@ -102,6 +102,28 @@ pub struct SvgRenderer {
 /// scales should retain this value to avoid re-paying the parse cost.
 pub struct ParsedSvg(usvg::Tree);
 
+impl ParsedSvg {
+    /// The document's intrinsic size in pixels.
+    pub fn size(&self) -> usvg::Size {
+        self.0.size()
+    }
+}
+
+/// SVG options with external image bytes supplied by the caller.
+pub fn svg_options<'a>(
+    read: impl Fn(&str) -> std::result::Result<Vec<u8>, String> + Send + Sync + 'a,
+) -> usvg::Options<'a> {
+    let mut options = usvg::Options::default();
+    options.image_href_resolver.resolve_string = Box::new(move |href, opts| match read(href) {
+        Ok(bytes) => (opts.image_href_resolver.resolve_data)("text/plain", Arc::new(bytes), opts),
+        Err(reason) => {
+            eprintln!("[svg] Skipped image {href:?}. {reason}");
+            None
+        }
+    });
+    options
+}
+
 /// The font of an SVG `<text>` element, as the values of its presentation attributes.
 #[derive(Clone, Copy, Debug)]
 pub struct SvgTextFont<'a> {
@@ -208,7 +230,10 @@ impl SvgRenderer {
                 select_font: font_resolver,
                 select_fallback: fallback_selection,
             },
-            ..Default::default()
+            ..svg_options({
+                let source = asset_source.clone();
+                move |href| source.read_svg_image(None, href)
+            })
         };
         Self {
             asset_source,
@@ -219,6 +244,24 @@ impl SvgRenderer {
     /// Parses SVG data into a [`ParsedSvg`] that can be rasterized at any scale.
     pub fn parse_svg(&self, bytes: &[u8]) -> Result<ParsedSvg, usvg::Error> {
         usvg::Tree::from_data(bytes, &self.usvg_options).map(ParsedSvg)
+    }
+
+    /// Parses a named SVG with the asset source resolving references relative to its origin.
+    pub fn parse_svg_from(
+        &self,
+        bytes: &[u8],
+        source: &crate::Resource,
+    ) -> Result<ParsedSvg, usvg::Error> {
+        let fonts = &self.usvg_options.font_resolver;
+        let options = usvg::Options {
+            font_resolver: usvg::FontResolver {
+                select_font: Box::new(|font, db| (fonts.select_font)(font, db)),
+                select_fallback: Box::new(|ch, used, db| (fonts.select_fallback)(ch, used, db)),
+            },
+            fontdb: self.usvg_options.fontdb.clone(),
+            ..svg_options(|href| self.asset_source.read_svg_image(Some(source), href))
+        };
+        usvg::Tree::from_data(bytes, &options).map(ParsedSvg)
     }
 
     /// Returns the advance of `text` drawn by this renderer as a single line of SVG `<text>`.
@@ -285,11 +328,16 @@ impl SvgRenderer {
         &self,
         params: &RenderSvgParams,
         bytes: Option<&[u8]>,
+        source: Option<&crate::Resource>,
     ) -> Result<Option<(Size<DevicePixels>, Vec<u8>)>> {
         anyhow::ensure!(!params.size.is_zero(), "can't render at a zero size");
 
-        let render_pixmap = |bytes| {
-            let pixmap = self.render_pixmap(bytes, SvgSize::Size(params.size))?;
+        let render_pixmap = |bytes: &[u8], source: Option<&crate::Resource>| {
+            let parsed = match source {
+                Some(source) => self.parse_svg_from(bytes, source),
+                None => self.parse_svg(bytes),
+            }?;
+            let pixmap = rasterize_tree(&parsed.0, SvgSize::Size(params.size))?;
 
             // Convert the pixmap's pixels into an alpha mask.
             let size = Size::new(
@@ -306,14 +354,18 @@ impl SvgRenderer {
         };
 
         if let Some(bytes) = bytes {
-            render_pixmap(bytes)
+            render_pixmap(bytes, source)
         } else if let Some(bytes) = self.asset_source.load(&params.path)? {
-            render_pixmap(&bytes)
+            render_pixmap(
+                &bytes,
+                Some(&crate::Resource::Embedded(params.path.clone())),
+            )
         } else {
             Ok(None)
         }
     }
 
+    #[cfg(test)]
     fn render_pixmap(&self, bytes: &[u8], size: SvgSize) -> Result<Pixmap, usvg::Error> {
         let tree = usvg::Tree::from_data(bytes, &self.usvg_options)?;
         rasterize_tree(&tree, size)
@@ -560,6 +612,26 @@ mod tests {
         let image = renderer.render_parsed(&svg, SvgSize::ExactSize(requested_size))?;
 
         assert_eq!(image.size(0), requested_size);
+        Ok(())
+    }
+
+    #[test]
+    fn image_and_filter_image_use_the_document_reader() -> Result<()> {
+        let seen = Mutex::new(Vec::new());
+        let options = svg_options(|href| {
+            seen.lock().push(href.to_string());
+            Ok(br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>"#.to_vec())
+        });
+        usvg::Tree::from_str(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="4" height="4">
+            <filter id="f"><feImage xlink:href="filter.svg"/></filter><rect width="1" height="1" filter="url(#f)"/>
+            <image xlink:href="picture.svg" width="1" height="1"/>
+            <image href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='1'%20height='1'/%3E" width="1" height="1"/>
+        </svg>"##,
+            &options,
+        )?;
+        seen.lock().sort();
+        assert_eq!(&*seen.lock(), &["filter.svg", "picture.svg"]);
         Ok(())
     }
 

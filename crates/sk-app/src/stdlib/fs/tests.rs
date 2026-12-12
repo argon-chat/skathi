@@ -56,6 +56,44 @@ fn check(grants: &Grants) -> Check<'_> {
     Check::new("fs.test", grants)
 }
 
+#[test]
+fn svg_images_read_only_files_within_the_resolved_grant() {
+    let scratch = Scratch::new("svg-image");
+    let allowed = scratch.dir("allowed");
+    let other = scratch.dir("other");
+    std::fs::write(allowed.join("sample.png"), b"fixture").unwrap();
+    std::fs::write(other.join("sample.png"), b"other").unwrap();
+    let grants = grants(&[&allowed], &[]);
+    let check = check(&grants);
+    let source = gpui::Resource::from(allowed.join("document.svg"));
+    let read = |href: &str| {
+        super::super::svg_image::resolve(
+            Some(&source),
+            href,
+            &scratch.0,
+            |path| super::svg_bytes(&check, path),
+            |_| panic!("unexpected package lookup"),
+        )
+    };
+    assert_eq!(read("sample.png").unwrap(), b"fixture");
+    assert_eq!(
+        read(
+            url::Url::from_file_path(allowed.join("sample.png"))
+                .unwrap()
+                .as_str()
+        )
+        .unwrap(),
+        b"fixture"
+    );
+    assert!(read("../other/sample.png").is_err());
+    for (index, kind) in DIR_LINKS.iter().enumerate() {
+        let name = format!("link-{index}");
+        if dir_link(*kind, &other, &allowed.join(&name)) {
+            assert!(read(&format!("{name}/sample.png")).is_err());
+        }
+    }
+}
+
 fn reach(grants: &Grants, path: &Path, access: Access) -> Result<Resolved, Failure> {
     let c = check(grants);
     let path = c.path(&path.to_string_lossy())?;

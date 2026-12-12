@@ -750,9 +750,8 @@ impl Asset for ImageAssetLoader {
 
                 Ok(Arc::new(RenderImage::new(data)))
             } else {
-                svg_renderer
-                    .render_single_frame(&bytes, 1.0)
-                    .map_err(Into::into)
+                let parsed = svg_renderer.parse_svg_from(&bytes, &source)?;
+                svg_renderer.render_parsed(&parsed, 1.0).map_err(Into::into)
             }
         }
     }

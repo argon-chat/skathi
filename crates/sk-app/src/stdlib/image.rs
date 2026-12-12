@@ -260,9 +260,13 @@ static SVG_RENDERER: LazyLock<gpui::SvgRenderer> =
 
 /// The SVG's own size in pixels, read as `<img>` reads it.
 fn svg_size(bytes: &[u8]) -> Result<(u32, u32), Failure> {
-    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default())
+    let options = gpui::svg_options(|href| super::svg_image::read(None, None, href));
+    let tree = usvg::Tree::from_data(bytes, &options)
         .map_err(|e| Failure::Encoding(format!("the SVG could not be read: {e}")))?;
-    let size = tree.size();
+    svg_dimensions(tree.size())
+}
+
+fn svg_dimensions(size: usvg::Size) -> Result<(u32, u32), Failure> {
     let size = (size.width().round() as u32, size.height().round() as u32);
     admit(size)?;
     Ok(size)
@@ -303,10 +307,10 @@ fn svg(bytes: &[u8], index: usize, max_side: Option<u32>) -> Result<Pixels, Fail
     if index != 0 {
         return Err(no_frame(index, 1));
     }
-    let (width, height) = svg_size(bytes)?;
-    let (width, height) = max_side.map_or((width, height), |side| fitted(width, height, side));
     let failed = |e: usvg::Error| Failure::Encoding(format!("the SVG could not be drawn: {e}"));
     let parsed = SVG_RENDERER.parse_svg(bytes).map_err(failed)?;
+    let (width, height) = svg_dimensions(parsed.size())?;
+    let (width, height) = max_side.map_or((width, height), |side| fitted(width, height, side));
     let size = gpui::size(
         gpui::DevicePixels(width as i32),
         gpui::DevicePixels(height as i32),

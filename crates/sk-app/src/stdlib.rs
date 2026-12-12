@@ -27,6 +27,7 @@ mod process;
 mod runtime;
 mod serial;
 mod support;
+pub(crate) mod svg_image;
 mod text;
 mod time;
 mod toml;
@@ -213,6 +214,7 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile, grants: &
             return std;
         }
         let std = host::install_object(g, "__sk_std", UNDEF);
+        sk_runtime::redjs::webapi::image::set_svg_image_reader(g, svg_image::web);
         if main {
             app::install(g, std);
             isolator::install(g, std);

@@ -629,6 +629,14 @@ pub fn advise_once(key: &str, msg: &str) {
 pub struct GpuiAssets;
 
 impl gpui::AssetSource for GpuiAssets {
+    fn read_svg_image(
+        &self,
+        source: Option<&gpui::Resource>,
+        href: &str,
+    ) -> Result<Vec<u8>, String> {
+        crate::stdlib::svg_image::read(None, source, href)
+    }
+
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         Ok(lookup(path).map(Cow::Borrowed))
     }
