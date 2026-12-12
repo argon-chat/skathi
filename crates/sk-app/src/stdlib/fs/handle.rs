@@ -23,22 +23,55 @@ pub(crate) const LIMIT: usize = 256;
 static OPEN_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// One of the [`LIMIT`] places, given back when the file closes or never opens.
-pub(crate) struct Slot(());
+pub(crate) struct Slot(live::Scope);
+
+/// Handles one isolate may have open, and all isolates together, so the app always keeps 64.
+const PER_ISOLATE: usize = 32;
+const ALL_ISOLATES: usize = LIMIT - 64;
+static ISOLATES_OPEN: AtomicUsize = AtomicUsize::new(0);
 
 impl Slot {
-    pub fn take() -> Option<Slot> {
-        OPEN_COUNT
+    /// A place for the context whose scope is `scope`, within an isolate's share.
+    pub fn take_for(scope: &live::Scope) -> Option<Slot> {
+        if let Some(s) = scope {
+            if !crate::permissions::take_place(
+                &s.handles,
+                PER_ISOLATE,
+                &ISOLATES_OPEN,
+                ALL_ISOLATES,
+            ) {
+                return None;
+            }
+        }
+        if OPEN_COUNT
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < LIMIT).then_some(n + 1)
             })
-            .ok()
-            .map(|_| Slot(()))
+            .is_err()
+        {
+            if let Some(s) = scope {
+                crate::permissions::give_place(&s.handles, &ISOLATES_OPEN);
+            }
+            return None;
+        }
+        Some(Slot(scope.clone()))
+    }
+
+    /// Why [`Slot::take_for`] found no place, for `what`.
+    pub fn exhausted(scope: &live::Scope, what: &str) -> String {
+        match scope {
+            Some(_) => format!("{what}: the isolate already has {PER_ISOLATE} files, devices and pipes open, or isolates together have the most the host allows them; close the ones you are done with"),
+            None => format!("{what}: {LIMIT} files, devices and pipes are already open; close the ones you are done with (await using closes one at the end of its block)"),
+        }
     }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
         OPEN_COUNT.fetch_sub(1, Ordering::AcqRel);
+        if let Some(s) = &self.0 {
+            crate::permissions::give_place(&s.handles, &ISOLATES_OPEN);
+        }
     }
 }
 
@@ -74,6 +107,9 @@ pub(crate) fn open(check: &Check, given: &Path, mode: Mode) -> Result<Opened, Fa
     };
     ops::land(check, given)?;
     let r = check.target(given, access)?;
+    if mode.read && mode.writes() {
+        check.allow(given, &r, Access::Read)?;
+    }
     if r.exists() {
         if mode.exclusive {
             return Err(ops::coded(
@@ -84,7 +120,7 @@ pub(crate) fn open(check: &Check, given: &Path, mode: Mode) -> Result<Opened, Fa
                 "the file is already there",
             ));
         }
-        if std::fs::metadata(&r.path).is_ok_and(|m| m.is_dir()) {
+        if ops::kind_at(check, &r.path).is_ok_and(|k| k == ops::Kind::Directory) {
             return Err(ops::coded(
                 check,
                 "EISDIR",
@@ -290,15 +326,13 @@ std_fn!(fn fs_open(g, args) {
     Ok(live::promised(g, || {
         let given = live::path_arg(g, v, what, "the path")?;
         let mode = mode(g, bag, what)?;
-        let Some(slot) = Slot::take() else {
-            return Err(Failure::new(
-                "QuotaExceededError",
-                "EMFILE",
-                format!("{what}: {LIMIT} files are already open; close the handles you are done with (await using closes one at the end of its block)"),
-            ).at(&given).into());
+        let scope = live::scope_of(g);
+        let Some(slot) = Slot::take_for(&scope) else {
+            return Err(Failure::new("QuotaExceededError", "EMFILE", Slot::exhausted(&scope, what)).at(&given).into());
         };
+        let ticket = live::admit(&scope, what, 0)?;
         let shared = Arc::new(Shared {
-            lane: Lane::default(),
+            lane: Lane::of(scope.clone()),
             given: given.clone(),
             stop: AtomicBool::new(false),
             inner: Mutex::new(Inner { file: None }),
@@ -309,7 +343,8 @@ std_fn!(fn fs_open(g, args) {
             what,
             None,
             move || {
-                let opened = live::checked(what, |c| open(c, &given, mode))?;
+                let _ticket = ticket;
+                let opened = live::checked(scope, what, |c| open(c, &given, mode))?;
                 if opened.blocking {
                     live::detach(&s.lane, what)?;
                 }
@@ -332,7 +367,7 @@ unsafe fn queue<R: Send + 'static>(
     this: u64,
     what: &'static str,
     needs: Option<Access>,
-    start: impl FnOnce(*mut c_void) -> Result<(Option<u64>, Work<R>), Bad>,
+    start: impl FnOnce(*mut c_void) -> Result<(Option<u64>, usize, Work<R>), Bad>,
     answer: impl FnOnce(*mut c_void, R) -> Js<u64> + Send + 'static,
 ) -> Js<u64> {
     unsafe {
@@ -366,13 +401,17 @@ unsafe fn queue<R: Send + 'static>(
                 }
                 _ => {}
             }
-            let (lent, work) = start(g)?;
+            let (lent, bytes, work) = start(g)?;
+            let ticket = live::admit(&shared.lane.scope(), what, bytes).inspect_err(|_| {
+                support::tasks::returned(g, lent);
+            })?;
             let s = shared.clone();
             let (promise, job) = live::task(
                 g,
                 what,
                 lent,
                 move || {
+                    let _ticket = ticket;
                     let closed = || {
                         Failure::new(
                             "InvalidStateError",
@@ -420,7 +459,7 @@ std_fn!(fn handle_read(g, args) {
             return Err(Failure::argument("RangeError", format!("{what}: length is more than the 1 GiB one read takes; read in parts")).into());
         }
         let at = at(g, bag, what)?;
-        Ok((None, Box::new(move |file: &mut File, given: &Path, stop: &AtomicBool| {
+        Ok((None, 0, Box::new(move |file: &mut File, given: &Path, stop: &AtomicBool| {
             read(file, length, at, stop).map_err(|e| error::from_io(&e, Access::Read, what, given))
         }) as Work<Vec<u8>>))
     }, |g, bytes| unsafe { live::uint8_array(g, bytes) })
@@ -436,7 +475,7 @@ std_fn!(fn handle_write(g, args) {
             return Err(Failure::argument("TypeError", format!("{what}: a handle opened with append writes at the end; leave out at, or open it without append")).into());
         }
         let (data, lent) = live::payload(g, data, UNDEF, what)?;
-        Ok((lent, Box::new(move |file: &mut File, given: &Path, stop: &AtomicBool| write(file, &data, at, what, given, stop))
+        Ok((lent, data.copied(), Box::new(move |file: &mut File, given: &Path, stop: &AtomicBool| write(file, &data, at, what, given, stop))
             as Work<u64>))
     }, |_, n| Ok(enc_f64(n as f64)))
 });
@@ -450,7 +489,7 @@ std_fn!(fn handle_truncate(g, args) {
             return Err(Failure::argument("TypeError", format!("{what}: a handle opened with append only adds to the end; open it with write to truncate")).into());
         }
         let size = support::count(g, size, &format!("{what}: size"))? as u64;
-        Ok((None, Box::new(move |file: &mut File, given: &Path, _: &AtomicBool| {
+        Ok((None, 0, Box::new(move |file: &mut File, given: &Path, _: &AtomicBool| {
             file.set_len(size).map_err(|e| error::from_io(&e, Access::Write, what, given))
         }) as Work<()>))
     }, live::resolved_undefined)
@@ -460,7 +499,7 @@ std_fn!(fn handle_sync(g, args) {
     let what = "FileHandle.sync";
     let writes = handle(g, args.this().0)?.mode.writes();
     queue(g, args.this().0, what, None, |_| {
-        Ok((None, Box::new(move |file: &mut File, given: &Path, _: &AtomicBool| {
+        Ok((None, 0, Box::new(move |file: &mut File, given: &Path, _: &AtomicBool| {
             if !writes {
                 return Ok(());
             }
@@ -472,7 +511,7 @@ std_fn!(fn handle_sync(g, args) {
 std_fn!(fn handle_stat(g, args) {
     let what = "FileHandle.stat";
     queue(g, args.this().0, what, None, |_| {
-        Ok((None, Box::new(move |file: &mut File, given: &Path, _: &AtomicBool| {
+        Ok((None, 0, Box::new(move |file: &mut File, given: &Path, _: &AtomicBool| {
             file.metadata().map(|m| ops::info(&m)).map_err(|e| error::from_io(&e, Access::Read, what, given))
         }) as Work<Info>))
     }, |g, info| unsafe { live::info_object(g, info) })

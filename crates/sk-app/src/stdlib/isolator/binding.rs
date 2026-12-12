@@ -140,6 +140,69 @@ std_fn!(fn supports(g, args) {
     Ok(obj)
 });
 
+#[cfg(sk_devtools)]
+fn description(id: u64, level: &str, grants: &Grants) -> crate::json::Json {
+    use crate::json::Json;
+    let strings = |v: &[String]| Json::arr(v.iter().map(Json::s).collect());
+    let mut limits = Vec::new();
+    if let Some(bytes) = grants.memory {
+        limits.push(("memory", Json::n(bytes as f64)));
+    }
+    if let Some(duration) = grants.task_time {
+        limits.push(("taskTime", Json::n(duration.as_millis() as f64)));
+    }
+    Json::obj(vec![
+        ("id", Json::n(id as f64)),
+        ("name", Json::s(&grants.name)),
+        ("level", Json::s(level)),
+        ("state", Json::s("running")),
+        ("wasm", Json::Bool(grants.wasm)),
+        ("modules", strings(&grants.modules)),
+        ("limits", Json::obj(limits)),
+        (
+            "expose",
+            Json::arr(
+                grants
+                    .functions
+                    .keys()
+                    .filter_map(|s| s.strip_prefix("host:"))
+                    .map(Json::s)
+                    .collect(),
+            ),
+        ),
+        (
+            "net",
+            Json::obj(vec![
+                ("fetch", strings(&grants.net.fetch)),
+                ("websocket", strings(&grants.net.websocket)),
+                ("tcp", strings(&grants.net.tcp)),
+            ]),
+        ),
+        (
+            "fs",
+            Json::obj(vec![
+                ("read", strings(&grants.permissions.fs_read)),
+                ("write", strings(&grants.permissions.fs_write)),
+            ]),
+        ),
+    ])
+}
+
+#[cfg(sk_devtools)]
+pub(crate) fn describe() -> crate::json::Json {
+    crate::json::Json::arr(LIVE.with(|live| {
+        live.borrow()
+            .values()
+            .filter_map(|e| match &*e.local.borrow() {
+                Local::App(a) if a.create.is_none() && e.backend.exit().is_none() => {
+                    Some(a.description.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }))
+}
+
 std_fn!(fn list(g, _args) {
     let items = LIVE.with(|live| {
         live.borrow()
@@ -205,13 +268,60 @@ std_fn!(fn create(g, args) {
         expose: opts.expose,
         modules: opts.grants.modules.clone(),
         resolver: opts.resolver,
+        #[cfg(sk_devtools)]
+        description: crate::json::Json::Null,
     });
-    let e = Endpoint::new(id, name, backend.clone(), budget, local);
-    if let Err(why) = backend.start(opts.grants) {
-        finish(g, &e, Exit::Crashed, Some(why));
+    let e = Endpoint::new(id, name, backend, budget, local);
+    let mut grants = opts.grants;
+    #[cfg(feature = "fs")]
+    if !grants.fs.read.is_empty() || !grants.fs.write.is_empty() {
+        let (read, write) = (grants.fs.read.clone(), grants.fs.write.clone());
+        NARROWING.with(|n| n.borrow_mut().insert(id, (opts.level, grants)));
+        super::super::fs::narrow_grants(g, read, write, move |g, narrowed| unsafe {
+            narrowed_fs(g, id, narrowed)
+        });
+        return Ok(promise);
     }
+    grants.fs = FsGrant::default();
+    launch(g, &e, &opts.level, grants);
     Ok(promise)
 });
+
+#[cfg(feature = "fs")]
+thread_local! {
+    /// Isolates whose fs grants a worker is checking, with the grants to start them with.
+    static NARROWING: RefCell<HashMap<u64, (String, Grants)>> = RefCell::new(HashMap::new());
+}
+
+#[cfg(feature = "fs")]
+unsafe fn narrowed_fs(g: G, id: u64, narrowed: Result<super::super::fs::Narrowed, String>) {
+    let Some((level, mut grants)) = NARROWING.with(|n| n.borrow_mut().remove(&id)) else {
+        return;
+    };
+    let Some(e) = endpoint(id) else { return };
+    match narrowed {
+        Ok(n) => {
+            grants.permissions.fs_read = n.read;
+            grants.permissions.fs_write = n.write;
+            grants.fs.spelled_read = n.spelled_read;
+            grants.fs.spelled_write = n.spelled_write;
+            unsafe { launch(g, &e, &level, grants) };
+        }
+        Err(why) => unsafe { end(g, &e, Exit::Crashed, "denied", Some(why)) },
+    }
+}
+
+unsafe fn launch(g: G, e: &Endpoint, level: &str, grants: Grants) {
+    #[cfg(sk_devtools)]
+    if let Local::App(a) = &mut *e.local.borrow_mut() {
+        a.description = description(e.id, level, &grants);
+    }
+    #[cfg(not(sk_devtools))]
+    let _ = level;
+    if let Err(why) = e.backend.clone().start(grants) {
+        unsafe { finish(g, e, Exit::Crashed, Some(why)) };
+    }
+}
 
 pub(super) unsafe fn ready(g: G, e: &Endpoint) {
     let ready = match &mut *e.local.borrow_mut() {
@@ -226,6 +336,11 @@ pub(super) unsafe fn ready(g: G, e: &Endpoint) {
 }
 
 pub(super) unsafe fn finish(g: G, e: &Endpoint, why: Exit, startup: Option<String>) {
+    unsafe { end(g, e, why, why.code(), startup) }
+}
+
+/// Ends `e` for `why`; a `create` still pending is rejected with `code`.
+unsafe fn end(g: G, e: &Endpoint, why: Exit, code: &str, startup: Option<String>) {
     unsafe {
         LIVE.with(|live| live.borrow_mut().remove(&e.id));
         crate::embed::forget_isolate(&Context::from_raw(g), e.id);
@@ -233,14 +348,15 @@ pub(super) unsafe fn finish(g: G, e: &Endpoint, why: Exit, startup: Option<Strin
             Local::App(a) => (a.create.take(), a.exited.take()),
             _ => return,
         };
-        let code = why.code();
-        let msg = format!("The isolate ended with reason {code}");
         if let Some(c) = created {
+            let msg = format!("The isolate ended with reason {code}");
             c.reject(
                 g,
                 error(g, e.id, &e.name, code, startup.as_deref().unwrap_or(&msg)),
             );
         }
+        let code = why.code();
+        let msg = format!("The isolate ended with reason {code}");
         let pending = e.pending.take();
         for (s, _charge) in pending.into_values() {
             s.reject(g, error(g, e.id, &e.name, code, &msg));

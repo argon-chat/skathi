@@ -3,13 +3,18 @@ export type ModuleSource = string | { source: string; url?: string };
 export type HostFunction = (...args: never[]) => unknown;
 
 export interface NetGrant {
+  /** URLPattern strings for HTTP(S) requests, including redirect destinations. */
   fetch?: readonly string[];
+  /** URLPattern strings for WebSocket connections. */
   websocket?: readonly string[];
+  /** Host and port rules within the app's TCP permissions. */
   tcp?: readonly string[];
 }
 
 export interface FsGrant {
+  /** Files or directory trees the isolate may read. */
   read?: readonly string[];
+  /** Files or directory trees the isolate may modify, and read. */
   write?: readonly string[];
 }
 
@@ -94,7 +99,11 @@ declare const __sk_std: {
     Isolate: typeof NativeIsolate;
     IsolateModule: typeof NativeModule;
     IsolateError: { new (message?: string): IsolateError };
-    IsolateLevel: { readonly Low: "realm"; readonly Moderate: "vm"; readonly Max: "process" };
+    IsolateLevel: {
+      readonly Low: "realm";
+      readonly Moderate: "vm";
+      readonly Max: "process";
+    };
     isolator: {
       create(options: IsolateOptions): Promise<Isolate>;
       supports(level: IsolateLevel): IsolateSupport;

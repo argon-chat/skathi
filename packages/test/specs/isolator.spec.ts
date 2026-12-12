@@ -1,8 +1,13 @@
 import { afterAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { launch, REPO, TARGET } from "../src/index";
 
-const app = await launch({ app: "packages/test/apps/isolator/src/main.ts", label: "isolator" });
+const app = await launch({
+  app: "packages/test/apps/isolator/src/main.ts",
+  label: "isolator",
+});
 afterAll(() => app.close());
 
 async function run(source: string, timeout = 30_000): Promise<unknown> {
@@ -16,7 +21,11 @@ async function run(source: string, timeout = 30_000): Promise<unknown> {
   while (Date.now() < until) {
     const raw = await app.eval("globalThis.__skIsoResult || ''");
     if (raw) {
-      const result = JSON.parse(String(raw)) as { error?: string; stack?: string; value?: unknown };
+      const result = JSON.parse(String(raw)) as {
+        error?: string;
+        stack?: string;
+        value?: unknown;
+      };
       if (result.error) throw new Error(result.error + "\n" + result.stack);
       return result.value;
     }
@@ -29,7 +38,7 @@ test("reports the available level and rejects unavailable grants before creation
   expect(
     await run(`
     const codes=[];
-    for (const options of [{level:"realm"},{level:"process"},{net:{}},{fs:{}},{modules:["skathi:fs"]},{modules:["skathi:process"]}]) {
+    for (const options of [{level:"realm"},{level:"process"},{jit:false},{modules:["skathi:fs"]},{modules:["skathi:network"]},{modules:["skathi:image"]},{modules:["skathi:process"]},{net:{tcp:["*:80"]}}]) {
       try { await create(options); } catch(e) { codes.push([e instanceof IsolateError, e.code]); }
     }
     return [isolator.supports("vm").memoryLimit,isolator.supports("vm").available,
@@ -40,9 +49,270 @@ test("reports the available level and rejects unavailable grants before creation
     true,
     false,
     false,
-    [...Array.from({ length: 5 }, () => [true, "unsupported"]), [true, "denied"]],
+    [...Array.from({ length: 3 }, () => [true, "unsupported"]), ...Array.from({ length: 5 }, () => [true, "denied"])],
     0,
   ]);
+});
+
+test("delegates an explicit app-owned file under an empty manifest filesystem grant", async () => {
+  expect(
+    await run(`
+    const {dirs,fs} = __SK_TEST_FILES__;
+    const path = dirs.data + "/isolate-" + Date.now();
+    const own = dirs.config + "/other";
+    let outside;
+    try { await create({fs:{read:[dirs.home]}}); } catch (e) { outside=e.code; }
+    const i=await create({modules:["skathi:fs"],fs:{read:[path],write:[path]}});
+    try {
+      i.define("files", "import * as mod from 'skathi:fs'; export async function check(path,own) { const fs=mod.fs; await fs.write(path,'delegated'); let denied; try { await fs.exists(own); } catch(e) { denied=e.code; } return [Object.keys(mod), await fs.readText(path), denied]; }");
+      return [outside, await (await i.import("files")).call("check",path,own), await fs.readText(path)];
+    } finally { await i.terminate(); await fs.remove(path,{missingOk:true}); }
+  `),
+  ).toEqual(["denied", [["fs"], "delegated", "EFORBIDDEN"], "delegated"]);
+});
+
+test("applies fetch grants to redirects and DNS and keeps caches, connections and cookies private", async () => {
+  let hits = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request, server) {
+      const path = new URL(request.url).pathname;
+      if (path === "/ok/redirect") return Response.redirect(new URL("/other", request.url));
+      hits++;
+      return Response.json([hits, request.headers.get("cookie"), server.requestIP(request)?.port], {
+        headers: {
+          "cache-control": "max-age=600",
+          "set-cookie": "scope=host; Path=/",
+        },
+      });
+    },
+  });
+  try {
+    const result = await run(`
+      const origin="http://127.0.0.1:${server.port}", url=origin+"/ok/body";
+      const host=await (await fetch(url,{credentials:"include"})).json();
+      const i=await create({net:{fetch:[origin+"/ok/*","http://*:${server.port}/by-name"]}});
+      try {
+        i.define("requests", "export async function go(url,denied){const rows=[]; for(let n=0;n<2;n++) rows.push(await (await fetch(url,{credentials:'include',headers:{Cookie:'scope=explicit'}})).json()); const errors=[]; for(const path of denied) { try { await fetch(path); errors.push(false); } catch(e){ errors.push(e instanceof TypeError); } } return [rows,errors];}");
+        const [rows,errors]=await (await i.import("requests")).call("go",url,[origin+"/ok/redirect","http://localhost:${server.port}/by-name",origin+"/ok/%2F","/relative","file:///local","blob:missing"]);
+        return [rows.map(r=>r.slice(0,2)),rows.every(r=>r[2]!==host[2]),errors];
+      } finally { await i.terminate(); }
+    `);
+    expect(result).toEqual([
+      [
+        [2, null],
+        [3, null],
+      ],
+      true,
+      [true, true, true, true, true, true],
+    ]);
+    expect(hits).toBe(3);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("grants TCP and WebSocket independently and exposes the running grants to devtools", async () => {
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request, server) {
+      if (new URL(request.url).pathname === "/socket" && server.upgrade(request)) return;
+      return new Response(null, { status: 404 });
+    },
+    websocket: {
+      message(socket, message) {
+        socket.send(message);
+      },
+    },
+  });
+  const port = server.port;
+  const tcp = `127.0.0.1:${port}`;
+  const ws = `ws://${tcp}/socket`;
+  try {
+    const id = await run(`
+      const i=await create({name:"sockets",modules:["skathi:network"],net:{tcp:[${JSON.stringify(tcp)}],websocket:[${JSON.stringify(ws)}]},limits:{taskTime:2000}});
+      globalThis.__skSocketIsolate=i;
+      return i.id;`);
+    try {
+      expect(await app.send("isolates")).toContainEqual(
+        expect.objectContaining({
+          id,
+          name: "sockets",
+          level: "vm",
+          state: "running",
+          modules: ["skathi:network"],
+          net: { tcp: [tcp], websocket: [ws], fetch: [] },
+          limits: { taskTime: 2000 },
+        }),
+      );
+      expect(
+        await run(`
+        const i=globalThis.__skSocketIsolate;
+        i.define("check","import * as net from 'skathi:network'; export async function go(url,port){const tcp=await net.TcpSocket.connect({host:'127.0.0.1',port}); await tcp.close(); let denied; try{await net.TcpSocket.connect({host:'localhost',port})}catch(e){denied=e.code} const echoed=await new Promise((resolve,reject)=>{const s=new WebSocket(url); s.onopen=()=>s.send('hello'); s.onmessage=e=>{resolve(e.data);s.close()};s.onerror=()=>reject(Error('WebSocket failed'));});return [Object.keys(net),typeof fetch,typeof WebSocketStream,denied,echoed]; }");
+        return (await i.import("check")).call("go",${JSON.stringify(ws)},${port});`),
+      ).toEqual([["TcpSocket"], "undefined", "undefined", "EFORBIDDEN", "hello"]);
+    } finally {
+      await run("await globalThis.__skSocketIsolate.terminate(); delete globalThis.__skSocketIsolate;");
+    }
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("fs grants follow links to where they lead, let write grants read, and serve streams, handles, files and watches", async () => {
+  const data = String(await app.eval("__SK_TEST_FILES__.dirs.data"));
+  const root = join(data, `isolate-links-${Date.now()}`);
+  mkdirSync(join(root, "granted"), { recursive: true });
+  mkdirSync(join(root, "secret"));
+  writeFileSync(join(root, "secret", "key.txt"), "secret");
+  writeFileSync(join(root, "only.txt"), "only");
+  symlinkSync(join(root, "secret"), join(root, "granted", "out"), process.platform === "win32" ? "junction" : "dir");
+  try {
+    const result = await run(`
+      const root=${JSON.stringify(root.replaceAll("\\", "/"))};
+      const i=await create({modules:["skathi:fs"],fs:{write:[root+"/granted",root+"/only.txt"]}});
+      try {
+        i.define("files", \`import * as mod from 'skathi:fs';
+          const fs=mod.fs, code=p=>p.then(()=>"ok",e=>e.code);
+          export async function go(root){
+            const g=root+"/granted", out=[];
+            out.push(await code(fs.readText(g+"/out/key.txt")), await code(fs.write(g+"/out/new.txt","x")),
+              await code(fs.readText(root+"/secret/key.txt")), await fs.readText(root+"/only.txt"),
+              await code(fs.write(root+"/only.txt","y",{atomic:true})));
+            await fs.write(g+"/a.txt","atomic",{atomic:true});
+            const writer=fs.writable(g+"/s.txt").getWriter(); await writer.write("streamed"); await writer.close();
+            const bytes=[]; for await (const chunk of fs.readable(g+"/s.txt")) bytes.push(...chunk);
+            const handle=await fs.open(g+"/s.txt",{read:true}); const read=await handle.read(8); await handle.close();
+            const file=await fs.file(g+"/a.txt");
+            out.push(new TextDecoder().decode(new Uint8Array(bytes)), new TextDecoder().decode(read), await file.text());
+            const watcher=await fs.watch(g);
+            const heard=(async()=>{ for await (const batch of watcher) if (batch.some(c=>c.path.endsWith("w.txt"))) return true; return false; })();
+            await fs.write(g+"/w.txt","w");
+            out.push(await heard); watcher.close();
+            return out;
+          }\`);
+        return await (await i.import("files")).call("go",root);
+      } finally { await i.terminate(); }
+    `);
+    expect(result).toEqual([
+      "EFORBIDDEN",
+      "EFORBIDDEN",
+      "EFORBIDDEN",
+      "only",
+      "EFORBIDDEN",
+      "streamed",
+      "streamed",
+      "atomic",
+      true,
+    ]);
+    expect(readFileSync(join(root, "only.txt"), "utf8")).toBe("only");
+    expect(readdirSync(join(root, "secret"))).toEqual(["key.txt"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("terminating an isolate drops its waiting file calls and the app's calls go on", async () => {
+  const data = String(await app.eval("__SK_TEST_FILES__.dirs.data"));
+  const root = join(data, `isolate-pending-${Date.now()}`);
+  mkdirSync(root, { recursive: true });
+  try {
+    const result = await run(`
+      const {fs}=__SK_TEST_FILES__;
+      const root=${JSON.stringify(root.replaceAll("\\", "/"))};
+      const i=await create({modules:["skathi:fs"],fs:{write:[root]}});
+      i.define("queue","import * as mod from 'skathi:fs'; export function go(root){const block=new Uint8Array(1<<20); for(let n=0;n<48;n++) mod.fs.write(root+'/f'+n,block).catch(()=>{}); return 'queued';}");
+      await (await i.import("queue")).call("go",root);
+      const exit=await i.terminate();
+      const settled=Date.now();
+      await fs.write(root+"/app.txt","app");
+      const appTook=Date.now()-settled;
+      await new Promise(r=>setTimeout(r,100));
+      const soon=(await fs.list(root)).length;
+      await new Promise(r=>setTimeout(r,700));
+      return [exit.reason,appTook<2000,soon===(await fs.list(root)).length];
+    `);
+    expect(result).toEqual(["terminated", true, true]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("WebSocket grants keep their scheme, and unread messages and Blobs count against the budget", async () => {
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request, server) {
+      if (server.upgrade(request)) return;
+      return new Response(null, { status: 404 });
+    },
+    websocket: {
+      backpressureLimit: 256 << 20,
+      message(socket, message) {
+        if (message === "flood") for (let n = 0; n < 6; n++) socket.send(new Uint8Array(16 << 20));
+        else socket.send(message);
+      },
+    },
+  });
+  const base = `127.0.0.1:${server.port}`;
+  try {
+    const result = await run(`
+      const base=${JSON.stringify(base)};
+      const opened=async (i,url)=>i.evaluate("new Promise(r=>{try{const s=new WebSocket("+JSON.stringify(url)+");s.onopen=()=>{s.close();r('open')};s.onerror=()=>r('error')}catch(e){r(e.name)}})");
+      const plain=await create({net:{websocket:["ws://"+base+"/socket"]}});
+      const secure=await create({net:{websocket:["wss://"+base+"/*"],fetch:["http://"+base+"/*"]}});
+      let checks;
+      try {
+        checks=[await opened(plain,"ws://"+base+"/socket"),await opened(plain,"http://"+base+"/socket"),
+          await opened(plain,"ws://"+base+"/other"),await opened(secure,"ws://"+base+"/socket"),
+          await opened(secure,"http://"+base+"/socket")];
+      } finally { await plain.terminate(); await secure.terminate(); }
+      const ended=i=>Promise.race([i.exited.then(e=>e.reason),new Promise(r=>setTimeout(()=>r("running"),15000))]);
+      const flooded=await create({net:{websocket:["ws://"+base+"/*"]}});
+      const blob=await create({modules:["skathi:fs"],fs:{read:[__SK_TEST_FILES__.dirs.data]}});
+      try {
+        const waiting=flooded.evaluate("new Promise(r=>{const s=new WebSocket('ws://"+base+"/flood');s.onopen=()=>{s.send('flood');const until=performance.now()+8000;while(performance.now()<until){}r('survived')}})").catch(e=>e.code);
+        const made=blob.evaluate("new Blob([new Uint8Array(80<<20)]).size").catch(e=>e.code);
+        return [checks,await ended(flooded),await waiting,await ended(blob),await made];
+      } finally { await flooded.terminate(); await blob.terminate(); }
+    `);
+    expect(result).toEqual([
+      ["open", "open", "TypeError", "TypeError", "TypeError"],
+      "memory",
+      "memory",
+      "memory",
+      "memory",
+    ]);
+  } finally {
+    server.stop(true);
+  }
+}, 60_000);
+
+test("a wildcard fetch grant reaches no private address however the URL spells it", async () => {
+  let hits = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      hits++;
+      return new Response("reached");
+    },
+  });
+  const port = server.port;
+  try {
+    const result = await run(`
+      const i=await create({net:{fetch:["http://*:${port}/*"]}});
+      try {
+        return await i.evaluate(\`Promise.all(["http://0.0.0.0:${port}/","http://[::]:${port}/","http://[::ffff:127.0.0.1]:${port}/","http://2130706433:${port}/","http://0x7f.1:${port}/"].map(u=>fetch(u).then(()=>"reached",e=>e.name)))\`);
+      } finally { await i.terminate(); }
+    `);
+    expect(result).toEqual(Array.from({ length: 5 }, () => "TypeError"));
+    expect(hits).toBe(0);
+  } finally {
+    server.stop(true);
+  }
 });
 
 test("imports modules, resolves dependencies and clones data across the VM boundary", async () => {

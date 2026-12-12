@@ -38,11 +38,11 @@ fn ahead(chunk: usize) -> usize {
     (AHEAD / chunk).clamp(2, 64)
 }
 
-fn emfile(what: &str, given: &Path) -> Failure {
+fn emfile(check: &Check, given: &Path) -> Failure {
     Failure::new(
         "QuotaExceededError",
         "EMFILE",
-        format!("{what}: {} devices, pipes and handles are already open; close the ones you are done with", handle::LIMIT),
+        handle::Slot::exhausted(&check.grants.isolate, check.what),
     )
     .at(given)
 }
@@ -107,7 +107,10 @@ impl Source {
             .map_err(ops::io_err(check, Access::Read, &given))?;
         self.regular = m.is_file();
         if !self.regular {
-            self.slot = Some(handle::Slot::take().ok_or_else(|| emfile(self.what, &given))?);
+            self.slot = Some(
+                handle::Slot::take_for(&check.grants.isolate)
+                    .ok_or_else(|| emfile(check, &given))?,
+            );
         }
         if self.start > 0 {
             file.seek(SeekFrom::Start(self.start)).map_err(ops::io_err(
@@ -186,6 +189,7 @@ struct Queue {
 }
 
 struct ReadShared {
+    scope: live::Scope,
     id: u64,
     owner: ContextId,
     ahead: AtomicUsize,
@@ -226,7 +230,9 @@ impl ReadShared {
         self.lane.push(Box::new(move |runs| {
             let read = live::guarded("fs.readable", runs, || {
                 let mut source = lock(&shared.source);
-                if !source.opened && !live::checked("fs.readable", |c| source.open(c))? {
+                if !source.opened
+                    && !live::checked(shared.scope.clone(), "fs.readable", |c| source.open(c))?
+                {
                     shared.ahead.store(DEVICE_AHEAD, Ordering::Relaxed);
                     live::detach(&shared.lane, "fs.readable")?;
                     return Ok(Step::Moved);
@@ -430,11 +436,12 @@ std_fn!(fn readable(g, args) {
         }
         let source = Source::new(path, start, end, chunk as usize);
         let shared = Arc::new(ReadShared {
+            scope: live::scope_of(g),
             id: source.id,
             owner: live::owner(g),
             ahead: AtomicUsize::new(ahead(chunk as usize)),
             stop: AtomicBool::new(false),
-            lane: Lane::default(),
+            lane: Lane::of(live::scope_of(g)),
             source: Mutex::new(source),
             queue: Mutex::new(Queue::default()),
         });
@@ -460,12 +467,14 @@ enum Target {
     Plain {
         file: File,
         path: PathBuf,
+        confined: Option<super::confined::Entry>,
         made: bool,
         regular: bool,
         emptied: bool,
         _slot: Option<handle::Slot>,
     },
     Atomic(Writable),
+    ConfinedAtomic(super::confined::AtomicWrite),
     Done,
 }
 
@@ -515,7 +524,7 @@ impl Sink {
                     "the file is already there",
                 ));
             }
-            if std::fs::metadata(&r.path).is_ok_and(|m| m.is_dir()) {
+            if ops::kind_at(check, &r.path).is_ok_and(|k| k == ops::Kind::Directory) {
                 return Err(ops::coded(
                     check,
                     "EISDIR",
@@ -526,6 +535,12 @@ impl Sink {
             }
         }
         if self.mode.atomic {
+            if check.grants.isolate.is_some() {
+                let w =
+                    super::confined::AtomicWrite::new(check, &r.path, &given, self.mode.exclusive)?;
+                self.target = Target::ConfinedAtomic(w);
+                return Ok(true);
+            }
             let w = if self.mode.exclusive {
                 Writable::create_new(&r.path)
             } else {
@@ -550,10 +565,18 @@ impl Sink {
         let slot = if regular {
             None
         } else {
-            Some(handle::Slot::take().ok_or_else(|| emfile(self.what, &given))?)
+            Some(
+                handle::Slot::take_for(&check.grants.isolate)
+                    .ok_or_else(|| emfile(check, &given))?,
+            )
         };
         let made = !r.exists();
         self.target = Target::Plain {
+            confined: if check.grants.isolate.is_some() {
+                Some(super::confined::Entry::at(&r.path).map_err(self.io())?)
+            } else {
+                None
+            },
             file,
             path: r.path,
             made,
@@ -604,6 +627,7 @@ impl Sink {
                     r => r,
                 }
             }
+            Target::ConfinedAtomic(w) => data.write_to(&mut w.file, what, &given),
             Target::Atomic(w) => w.write(None, &data.into_data()).map_err(|f| {
                 error::from_os(f.os_error, "EIO", Access::Write, what, &given, &f.message)
             }),
@@ -615,6 +639,7 @@ impl Sink {
         self.empty(None)?;
         let (what, given) = (self.what, self.given.clone());
         match std::mem::replace(&mut self.target, Target::Done) {
+            Target::ConfinedAtomic(w) => w.close().map_err(self.io()),
             Target::Atomic(w) => w.close().map_err(|f| {
                 error::from_os(f.os_error, "EIO", Access::Write, what, &given, &f.message)
             }),
@@ -631,17 +656,26 @@ impl Sink {
             Target::Plain {
                 file,
                 path,
+                confined,
                 made,
                 regular: true,
                 emptied,
                 ..
             } if !self.mode.append => {
                 if made {
-                    let there = ops::probe(&path).and_then(|f| ops::identity(&f));
+                    let there = match &confined {
+                        Some(entry) => entry.open(Open::Read),
+                        None => ops::probe(&path),
+                    }
+                    .and_then(|f| ops::identity(&f));
                     let same = there.ok() == ops::identity(&file).ok();
                     drop(file);
                     if same {
-                        let _ = std::fs::remove_file(&path);
+                        if let Some(entry) = confined {
+                            let _ = entry.remove();
+                        } else {
+                            let _ = std::fs::remove_file(&path);
+                        }
                     }
                 } else if emptied {
                     let _ = file.set_len(0);
@@ -681,6 +715,7 @@ impl Backlog {
 }
 
 pub(crate) struct WriteShared {
+    scope: live::Scope,
     lane: Lane,
     /// Set when the first write or `close()` queues the open: until then nothing is on disk.
     opening: AtomicBool,
@@ -692,6 +727,7 @@ pub(crate) struct WriteShared {
 impl WriteShared {
     pub fn new(sink: Sink) -> WriteShared {
         WriteShared {
+            scope: None,
             lane: Lane::default(),
             opening: AtomicBool::new(false),
             stop: AtomicBool::new(false),
@@ -708,7 +744,7 @@ impl WriteShared {
             if let Some(data) = data {
                 ops::blob_source(sink.what, data, &sink.given)?;
             }
-            if !live::checked("fs.writable", |c| sink.open(c))? {
+            if !live::checked(self.scope.clone(), "fs.writable", |c| sink.open(c))? {
                 live::detach(&self.lane, "fs.writable").inspect_err(|_| sink.abort())?;
             }
             Ok(())
@@ -754,7 +790,12 @@ unsafe fn written(g: *mut c_void, shared: &WriteShared, n: usize) {
 }
 
 /// Queues `data` behind the writes before it and answers at once while the backlog is small.
-unsafe fn write_behind(g: *mut c_void, shared: &Arc<WriteShared>, data: Payload) -> u64 {
+unsafe fn write_behind(
+    g: *mut c_void,
+    shared: &Arc<WriteShared>,
+    data: Payload,
+    ticket: Option<live::Ticket>,
+) -> u64 {
     unsafe {
         let n = data.len() as usize;
         let waits = {
@@ -765,6 +806,7 @@ unsafe fn write_behind(g: *mut c_void, shared: &Arc<WriteShared>, data: Payload)
         let s = shared.clone();
         let (gu, owner) = (g as usize, live::owner(g));
         shared.lane.push(Box::new(move |runs| {
+            let _ticket = ticket;
             let wrote = live::guarded("fs.writable", runs, || s.write(data));
             if let Err(f) = wrote {
                 let mut b = lock(&s.backlog);
@@ -823,6 +865,9 @@ std_fn!(fn sink_write(g, args) {
             return Err(f.into());
         }
         let (data, lent) = live::payload(g, chunk, UNDEF, "fs.writable")?;
+        let ticket = live::admit(&shared.scope, "fs.writable", data.copied()).inspect_err(|_| {
+            support::tasks::returned(g, lent);
+        })?;
         if !shared.opening.swap(true, Ordering::AcqRel) {
             // A job of its own: a device moves the lane to its thread, and the write must run there.
             let first = Arc::new(Mutex::new(Some(data)));
@@ -839,6 +884,7 @@ std_fn!(fn sink_write(g, args) {
                 }
             }));
             return Ok(on_lane(g, &shared, lent, move |s| {
+                let _ticket = ticket;
                 if let Some(f) = lock(&s.backlog).refusal() {
                     return Err(f);
                 }
@@ -850,13 +896,14 @@ std_fn!(fn sink_write(g, args) {
         }
         if lent.is_some() {
             return Ok(on_lane(g, &shared, lent, move |s| {
+                let _ticket = ticket;
                 if let Some(f) = lock(&s.backlog).refusal() {
                     return Err(f);
                 }
                 s.write(data)
             }, live::resolved_undefined));
         }
-        Ok(write_behind(g, &shared, data))
+        Ok(write_behind(g, &shared, data, ticket))
     }))
 });
 
@@ -896,7 +943,8 @@ std_fn!(fn writable(g, args) {
         if mode.append && (mode.atomic || mode.exclusive) {
             return Err(Failure::argument("TypeError", format!("{what}: append adds to the file as it is, so it takes neither atomic nor exclusive")).into());
         }
-        let shared = Arc::new(WriteShared::new(Sink::new(path, mode)));
+        let scope = live::scope_of(g);
+        let shared = Arc::new(WriteShared { lane: Lane::of(scope.clone()), scope, ..WriteShared::new(Sink::new(path, mode)) });
         let this = write_state_new(g, WriteState { shared });
         let underlying = new_object(g, UNDEF);
         for (name, arity, f) in [
@@ -987,9 +1035,8 @@ impl Walk {
         if !r.exists() {
             return Err(ops::missing(check, Access::Read, &given));
         }
-        if !std::fs::metadata(&r.path)
-            .map_err(ops::io_err(check, Access::Read, &given))?
-            .is_dir()
+        if ops::kind_at(check, &r.path).map_err(ops::io_err(check, Access::Read, &given))?
+            != ops::Kind::Directory
         {
             return Err(ops::coded(
                 check,
@@ -1140,37 +1187,42 @@ unsafe fn fetch(g: *mut c_void, this: u64, it: &mut WalkState) {
         it.fetching = true;
         redjs_protect(g, this);
         let walk = it.walk.clone();
+        let scope = live::scope_of(g);
         let (gu, obj, owner) = (g as usize, this, live::owner(g));
-        live::submit(Box::new(move |runs| {
-            let result = live::guarded("fs.walk", runs, || {
-                live::checked("fs.walk", |c| lock(&walk).batch(c))
-            });
-            // On the thread of `g`'s context; `obj` stayed protected while the batch was read.
-            let done: Done = Box::new(move || {
-                let g = gu as *mut c_void;
-                if let Ok(it) = walk_state(g, obj) {
-                    it.fetching = false;
-                    if !it.done {
-                        match result {
-                            Ok((entries, done)) => {
-                                it.buffer.extend(entries);
-                                it.done = done;
-                            }
-                            Err(f) => {
-                                it.failure = Some(f);
-                                it.done = true;
+        let held = scope.clone();
+        live::submit_for(
+            &held,
+            Box::new(move |runs| {
+                let result = live::guarded("fs.walk", runs, || {
+                    live::checked(scope, "fs.walk", |c| lock(&walk).batch(c))
+                });
+                // On the thread of `g`'s context; `obj` stayed protected while the batch was read.
+                let done: Done = Box::new(move || {
+                    let g = gu as *mut c_void;
+                    if let Ok(it) = walk_state(g, obj) {
+                        it.fetching = false;
+                        if !it.done {
+                            match result {
+                                Ok((entries, done)) => {
+                                    it.buffer.extend(entries);
+                                    it.done = done;
+                                }
+                                Err(f) => {
+                                    it.failure = Some(f);
+                                    it.done = true;
+                                }
                             }
                         }
+                        if it.done {
+                            end_walk(it);
+                        }
+                        answer(g, obj, it);
                     }
-                    if it.done {
-                        end_walk(it);
-                    }
-                    answer(g, obj, it);
-                }
-                redjs_unprotect(g, obj);
-            });
-            live::finish(owner, done);
-        }));
+                    redjs_unprotect(g, obj);
+                });
+                live::finish(owner, done);
+            }),
+        );
     }
 }
 

@@ -19,6 +19,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use transport::*;
 
+#[cfg(sk_devtools)]
+pub(crate) use binding::describe;
 pub(super) use binding::install;
 #[cfg(not(feature = "prod"))]
 pub(crate) use binding::terminate_all;
@@ -46,12 +48,32 @@ impl Drop for Root {
 #[derive(Default)]
 struct Grants {
     name: String,
+    permissions: crate::permissions::Permissions,
+    /// The fs grants as the app wrote them; `permissions` holds them resolved.
+    fs: FsGrant,
+    network: Option<Arc<isolate::network::NetworkPolicy>>,
+    net: NetGrant,
     modules: Vec<String>,
     functions: BTreeMap<String, Vec<String>>,
     resolve: bool,
     wasm: bool,
     memory: Option<u64>,
     task_time: Option<Duration>,
+}
+
+#[derive(Default)]
+struct FsGrant {
+    read: Vec<String>,
+    write: Vec<String>,
+    spelled_read: Vec<std::path::PathBuf>,
+    spelled_write: Vec<std::path::PathBuf>,
+}
+
+#[derive(Default)]
+struct NetGrant {
+    fetch: Vec<String>,
+    websocket: Vec<String>,
+    tcp: Vec<String>,
 }
 
 struct App {
@@ -61,6 +83,8 @@ struct App {
     expose: HashMap<(String, String), Root>,
     modules: Vec<String>,
     resolver: Option<Root>,
+    #[cfg(sk_devtools)]
+    description: crate::json::Json,
 }
 
 struct ConsoleRate {
@@ -192,11 +216,20 @@ impl Endpoint {
         id: u64,
         vm: Arc<vm::Vm>,
         budget: Arc<Budget>,
-        grants: &Grants,
+        grants: &mut Grants,
     ) -> Result<Rc<Self>, String> {
         let g = c.raw();
         unsafe {
-            isolate::install_isolate(
+            crate::permissions::set_isolate(
+                c.id(),
+                crate::permissions::Scope::new(
+                    std::mem::take(&mut grants.permissions),
+                    std::mem::take(&mut grants.fs.spelled_read),
+                    std::mem::take(&mut grants.fs.spelled_write),
+                    vm.clone(),
+                ),
+            );
+            isolate::install_with_grants(
                 g,
                 &isolate::ScopeSpec {
                     name: &grants.name,
@@ -205,6 +238,14 @@ impl Endpoint {
                     post_message: binding::plugin_post,
                     close: binding::plugin_close,
                     on_error: Some(protocol::uncaught),
+                },
+                &isolate::Io {
+                    network: grants.network.as_ref(),
+                    streams: grants
+                        .modules
+                        .iter()
+                        .any(|m| matches!(m.as_str(), "skathi:fs" | "skathi:network")),
+                    budget: vm.clone(),
                 },
             )
             .map_err(|why| format!("The isolate scope could not be installed: {why}"))?;
@@ -416,7 +457,13 @@ impl ModuleLoader for Loader {
             return;
         };
         if key.starts_with("skathi:") && p.modules.iter().any(|m| m == key) {
-            let source = unsafe { read_string(p.prelude.g, get(p.prelude.g, p.prelude.v, key)) };
+            let source = match key {
+                "skathi:network" => {
+                    Some("export const TcpSocket = import.meta.std.network.TcpSocket".into())
+                }
+                "skathi:fs" => Some("export const fs = import.meta.std.fs.fs".into()),
+                _ => unsafe { read_string(p.prelude.g, get(p.prelude.g, p.prelude.v, key)) },
+            };
             drop(local);
             if let Some(source) = source {
                 request.source(&source, key);
@@ -583,6 +630,8 @@ mod tests {
                         expose: HashMap::new(),
                         modules: Vec::new(),
                         resolver: None,
+                        #[cfg(sk_devtools)]
+                        description: crate::json::Json::Null,
                     }),
                 );
                 deliver(

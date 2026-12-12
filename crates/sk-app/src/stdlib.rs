@@ -190,6 +190,12 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile, grants: &
                     .iter()
                     .any(|grant| grant.strip_prefix("skathi:") == Some(name))
             };
+            if granted("fs") {
+                fs::install(g, std, profile);
+            }
+            if granted("network") {
+                network::install(g, std, profile);
+            }
             if granted("time") || granted("units") {
                 time::install(g, std);
             }
