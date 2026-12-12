@@ -65,6 +65,34 @@ function decode(bundle: Bundle, key: (path: string) => string): Map<string, Segm
 }
 
 export class BundleLiveness {
+  private readonly copies = new Map<string, BundleScope[]>();
+
+  constructor(
+    private readonly t: TypeScript,
+    bundle: Bundle,
+  ) {
+    for (const part of [bundle, ...(bundle.scripts ?? [])]) {
+      const scope = new BundleScope(t, part, this.key);
+      for (const path of new Set([...part.sources, ...(part.unmapped ?? [])])) {
+        if (!path) continue;
+        const key = this.key(path);
+        const copies = this.copies.get(key) ?? [];
+        copies.push(scope);
+        this.copies.set(key, copies);
+      }
+    }
+  }
+
+  private readonly key = (path: string) =>
+    this.t.sys.useCaseSensitiveFileNames ? resolve(path) : resolve(path).toLowerCase();
+
+  live(path: string, range: Range, kind: "location" | "call" = "location"): boolean {
+    const key = this.key(path);
+    return this.copies.get(key)?.some((scope) => scope.live(key, range, kind)) ?? true;
+  }
+}
+
+class BundleScope {
   private segments: Map<string, Segment[]> | null = null;
   private file: ts.SourceFile | null = null;
   private checker: ts.TypeChecker | null = null;
@@ -74,16 +102,13 @@ export class BundleLiveness {
   constructor(
     private readonly t: TypeScript,
     private readonly bundle: Bundle,
+    private readonly key: (path: string) => string,
   ) {}
 
-  private key(path: string): string {
-    return this.t.sys.useCaseSensitiveFileNames ? resolve(path) : resolve(path).toLowerCase();
-  }
-
   /** A whole call can be removed entirely, while a diagnostic span may only cover an unmapped token. */
-  live(path: string, range: Range, kind: "location" | "call" = "location"): boolean {
-    this.segments ??= decode(this.bundle, (p) => this.key(p));
-    const segments = this.segments.get(this.key(path));
+  live(key: string, range: Range, kind: "location" | "call"): boolean {
+    this.segments ??= decode(this.bundle, this.key);
+    const segments = this.segments.get(key);
     if (!segments) return true;
     if (!segments.length) return false;
     const at = this.generated(segments, range, kind);

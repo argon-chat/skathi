@@ -37,7 +37,8 @@ import { asciiOnly, checkAscii, nonAsciiCount } from "./ascii";
 import { preserveLiteralText } from "./ascii-literals";
 import { AotInputs, aotEngineIdentity } from "./aot-inputs";
 import { opaqueGlobals } from "./aot/transform";
-import type { BuildStyles, ModuleGraph } from "./check/graph";
+import { BundleLiveness } from "./check/bundle";
+import { bundlePart, type BuildStyles, type ModuleGraph } from "./check/graph";
 import { FRAMEWORK_FILE } from "./check/frameworks";
 import { diagnosticLine, diagnosticsOf } from "./check/finding";
 import { kernelFindings } from "./check/kernel";
@@ -582,6 +583,21 @@ const AOT_INPUTS = aotInputsDir
 const GRAPH_LOADED = new Set<string>();
 /** `--source-map`: how each module a plugin rewrote maps back to its file, by absolute path. */
 const MODULE_MAPS = new Map<string, Mapper>();
+const LOWERED = new Map<string, { before: string; after: string; edits: Edit[] }>();
+
+function moduleAlignment(file: string, source: string, transformed: string) {
+  const lowered = LOWERED.get(resolve(file));
+  if (!lowered) return alignment(source, transformed);
+  const original = alignment(source, lowered.before);
+  const kernel = alignment(lowered.before, lowered.after, lowered.edits);
+  const final = alignment(lowered.after, transformed);
+  return (line: number, column: number) => {
+    const at = final(line, column);
+    const input = at && kernel(at.line, at.column);
+    return input && original(input.line, input.column);
+  };
+}
+
 const RENDERER_ERRORS: ModuleGraph["errors"] = [];
 const SHAPE_NOTES = new Map<string, number>();
 const SHADER_SETS = new Map<string, SetFiles>();
@@ -592,6 +608,9 @@ const SHADER_BLOBS: BlobBackends =
     : { backends: [], asked: false };
 const SHAPES = {
   intrinsics: !graphOut && (hostCpu || kernelPlans) ? new IntrinsicsLowering(hostCpu, kernelPlans) : undefined,
+  lowered: (file: string, before: string, after: string, edits: Edit[]) => {
+    LOWERED.set(resolve(file), { before, after, edits });
+  },
   shaders: shaderImports({
     appRoot: SK_CONFIG_DIR,
     outDir: join(dirname(graphOut ?? OUT_FILE), SHADERS_DIR),
@@ -609,7 +628,7 @@ const SHAPES = {
           GRAPH_LOADED.add(file);
           AOT_INPUTS?.source(file, source, transformed);
           if (sourceMapOut && transformed !== source) {
-            const back = alignment(source, transformed);
+            const back = moduleAlignment(file, source, transformed);
             MODULE_MAPS.set(resolve(file), (line, column) => {
               const at = back(line, column);
               return at && { source: resolve(file), ...at };
@@ -626,6 +645,7 @@ const SHAPES = {
   scripts: {
     outDir: dirname(OUT_FILE),
     minify,
+    checkBundle: !!graphOut || !aotCheck,
     define: DEFINES,
     alias: (spec: string) => APP_ALIASES.get(spec),
     pending: new Map<string, { file: string; kind: ScriptKind }>(),
@@ -856,6 +876,38 @@ function writeBundleMap(o: { map: RawSourceMap; code: string; prefix: number; st
   writeAtomic(out, JSON.stringify(withDebugId(map, o.output)));
 }
 
+function appModules(result: Bun.BuildOutput): Set<string> {
+  const loadedPaths = loadedPathsOf(GRAPH_LOADED);
+  const modules = new Set<string>();
+  for (const output of Object.values(result.metafile?.outputs ?? {})) {
+    for (const [key, input] of Object.entries(output.inputs)) {
+      if (input.bytesInOutput <= 0) continue;
+      for (const loaded of loadedPaths(key)) modules.add(loaded.path);
+    }
+  }
+  return modules;
+}
+
+function bunBundle(code: string, map: RawSourceMap | null, app: ReadonlySet<string>, scripts: BuiltScript[]) {
+  const part = (text: string, raw: RawSourceMap | null, inputs: Iterable<string>) => {
+    const loadedPaths = loadedPathsOf(inputs);
+    return bundlePart(
+      text,
+      raw,
+      inputs,
+      (key) => {
+        const [loaded, ...others] = loadedPaths(key);
+        return loaded && !others.length ? loaded.path : null;
+      },
+      moduleAlignment,
+    );
+  };
+  return {
+    ...part(code, map, app),
+    scripts: scripts.map(({ mapped, inputs }) => part(mapped?.code ?? "", mapped?.map ?? null, inputs)),
+  };
+}
+
 async function writeGraph(out: string) {
   const result = await Bun.build({
     entrypoints: [ENTRY_ID],
@@ -869,14 +921,8 @@ async function writeGraph(out: string) {
     metafile: true,
     throw: false,
   });
-  const loadedPaths = loadedPathsOf(GRAPH_LOADED);
-  const modules = new Set<string>();
-  for (const output of Object.values(result.metafile?.outputs ?? {})) {
-    for (const [key, input] of Object.entries(output.inputs)) {
-      if (input.bytesInOutput <= 0) continue;
-      for (const loaded of loadedPaths(key)) modules.add(loaded.path);
-    }
-  }
+  const app = appModules(result);
+  const modules = new Set(app);
   // Workers and worklet modules are bundled apart from the app, and checked as its code.
   let scripts: BuiltScript[] = [];
   let scriptError: string | null = null;
@@ -887,22 +933,12 @@ async function writeGraph(out: string) {
       scriptError = e instanceof Error ? e.message : String(e);
     }
   }
-  const scriptInputs = new Set(scripts.flatMap((script) => script.inputs));
-  for (const input of scriptInputs) if (FRAMEWORK_FILE.test(input)) modules.add(input);
+  for (const script of scripts) for (const input of script.inputs) if (FRAMEWORK_FILE.test(input)) modules.add(input);
   let bundle: ModuleGraph["bundle"];
   const code = result.outputs.find((o) => o.kind === "entry-point");
   const map = result.outputs.find((o) => o.kind === "sourcemap");
   if (result.success && code && map) {
-    const raw = JSON.parse(await map.text()) as { sources: string[]; sourcesContent?: string[]; mappings: string };
-    const sources = raw.sources.map((key, i) => {
-      const [loaded, ...others] = loadedPaths(key);
-      // Code removed from the app may still run in a worker or worklet.
-      if (!loaded || others.length || scriptInputs.has(loaded.path)) return null;
-      // Positions are the file's own only when the bundler read it as is (not a compiled .vue or .svelte).
-      const text = readFileSync(loaded.path, "utf8").replace(/^\uFEFF/, "");
-      return raw.sourcesContent?.[i] === text ? loaded.path : null;
-    });
-    bundle = { code: await code.text(), sources, mappings: raw.mappings };
+    bundle = bunBundle(await code.text(), JSON.parse(await map.text()) as RawSourceMap, app, scripts);
   }
   for (const piece of LIFTED ? [...LIFTED.headCss, ...LIFTED.bodyCss] : []) {
     if (inlinePage(piece)) continue;
@@ -939,8 +975,11 @@ async function writeGraph(out: string) {
 }
 
 // AOT already checks the original graph. JIT builds need just the kernel rules.
-function checkKernels(modules: ReadonlySet<string>, aliases: Record<string, string>) {
-  if (aotCheck) return;
+function checkKernels(
+  modules: ReadonlySet<string>,
+  aliases: Record<string, string>,
+  bundle: () => NonNullable<ModuleGraph["bundle"]>,
+) {
   const sdk = stdModuleFile("skathi:intrinsics");
   if (![...modules].some((path) => resolve(path) === sdk)) return;
   const packages = new Packages(SK_CONFIG_DIR);
@@ -958,7 +997,7 @@ function checkKernels(modules: ReadonlySet<string>, aliases: Record<string, stri
     entry: ENTRY_ABS,
     declarations: [...new Bun.Glob("*.d.ts").scanSync({ cwd: RUNTIME_SRC_DIR, absolute: true })],
   });
-  const findings = kernelFindings(typescript, program, units);
+  const findings = kernelFindings(typescript, program, units, new BundleLiveness(typescript, bundle()));
   const { diagnostics } = diagnosticsOf(findings, SK_CONFIG_DIR, packages, new Map());
   if (diagnostics.length) throw new Error(diagnostics.map((d) => `${diagnosticLine(d)}\n${d.help}`).join("\n"));
 }
@@ -980,7 +1019,7 @@ async function build() {
     plugins: [...sourceGuard, numericPlugin, viteShapesPlugin(SHAPES), vuePlugin, entryPlugin],
     conditions: PROD_CONDITIONS,
     minify: minify ? { whitespace: true, identifiers: true, syntax: true } : false,
-    sourcemap: sourceMapOut ? "external" : "none",
+    sourcemap: sourceMapOut || !aotCheck ? "external" : "none",
   });
   if (!result.success) {
     for (const log of result.logs) console.error(log);
@@ -988,15 +1027,17 @@ async function build() {
   }
   checkAppModules(result.metafile!.inputs);
   const scripts = await bundleScripts(SHAPES, scriptLoaded);
-  if (!aotCheck) {
-    const modules = new Set(GRAPH_LOADED);
-    for (const script of scripts) for (const input of script.inputs) modules.add(input);
-    checkKernels(modules, buildAliases());
-  }
   const entry = result.outputs.find((o) => o.kind === "entry-point")!;
   const mapOutput = result.outputs.find((o) => o.kind === "sourcemap");
   // With a map, Bun appends its own debug ID comment; the shipped bytes stay those of a build without one.
   const bundled = (await entry.text()).replace(/\n\/\/# debugId=[0-9A-Fa-f]+\n$/, "");
+  const map = mapOutput ? (JSON.parse(await mapOutput.text()) as RawSourceMap) : null;
+  if (!aotCheck) {
+    const app = appModules(result);
+    const modules = new Set(app);
+    for (const script of scripts) for (const input of script.inputs) modules.add(input);
+    checkKernels(modules, buildAliases(), () => bunBundle(bundled, map, app, scripts));
+  }
   const tagged: Edit[] | undefined = sourceMapOut ? [] : undefined;
   const body = tagModuleNamespaces(bundled, tagged).code;
 
@@ -1048,10 +1089,10 @@ async function build() {
   const out = asciiBundle(head + body, steps);
   writeAtomic(OUT_FILE, out);
   if (steps && tagged) {
-    if (!mapOutput) throw new Error("Bun wrote no source map for the bundle");
+    if (!map) throw new Error("Bun wrote no source map for the bundle");
     const prefix = head.length;
     writeBundleMap({
-      map: JSON.parse(await mapOutput.text()) as RawSourceMap,
+      map,
       code: bundled,
       prefix,
       steps: [tagged.map((e) => ({ ...e, start: e.start + prefix, end: e.end + prefix })), ...steps],
@@ -1141,7 +1182,7 @@ async function run(): Promise<void> {
       served: EDITION === "desktop" ? [...(hostStdModules ?? [])].filter((name) => !STD_MODULES.includes(name)) : "any",
     },
     finishScript: asciiBundle,
-    checkKernels,
+    ...(!aotCheck && { checkKernels }),
     finishAot: writeAotInputs,
   });
 }

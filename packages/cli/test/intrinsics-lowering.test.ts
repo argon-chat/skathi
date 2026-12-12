@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runCheck } from "../check";
 import { buildApp } from "../cli/build-app";
 import { crossHostInfo } from "../cli/host";
 import { IntrinsicsLowering, readHostCpu, type HostCpu } from "../intrinsics";
@@ -243,6 +244,72 @@ test("multiline checks preserve subsequent line and column numbers", () => {
 
 const root = mkdtempSync(join(tmpdir(), "sk-intrinsics-"));
 afterAll(() => rmSync(root, { force: true, recursive: true }));
+
+test.each(["Bun", "Vite"])(
+  "%s checks kernel calls that survive in the app or any worker",
+  async (builder) => {
+    const target = join(root, builder + "-liveness");
+    const src = join(target, "src");
+    const out = join(target, "out");
+    mkdirSync(src, { recursive: true });
+    writeFileSync(join(target, "sk.config.json"), '{"name":"kernels","version":"1.0.0"}');
+    if (builder === "Vite") writeFileSync(join(target, "vite.config.mjs"), "export default {}");
+    const build = () => buildApp({ target, out, payloadOnly: true, aot: false, log: () => {} });
+    const findings = async () => {
+      const report = await runCheck({ target, toolVersion: "test" });
+      return report.diagnostics
+        .filter((d) => d.code === "SK7002" || d.code === "SK7003")
+        .map((d) => [d.file, d.range.start.line + 1, d.code]);
+    };
+    const worker = join(src, "probe.worker.ts");
+    const main = join(src, "main.ts");
+    writeFileSync(
+      main,
+      `import { Simd } from "skathi:intrinsics";
+import { shared } from "./shared";
+new Worker(new URL("./probe.worker.ts", import.meta.url), { type: "module" });
+console.log(shared(), Simd.kernelF32(x => x.abs()));
+if (__DEV__) Simd.kernelF32(x => x.mul(1e40));`,
+    );
+    writeFileSync(
+      join(src, "shared.ts"),
+      `import { Simd } from "skathi:intrinsics";
+export function shared() {
+  if (__DEV__) Simd.kernelF32(x => x.mul(1e40));
+  return Simd.kernelI32(x => x);
+}
+export function bad() { return Simd.kernelF32(x => x.mul(1e40)); }`,
+    );
+    writeFileSync(
+      worker,
+      `import { shared } from "./shared";
+console.log(shared());
+if (__DEV__) shared().run();`,
+    );
+    expect(await findings()).toEqual([]);
+    expect(existsSync((await build()).skpk)).toBe(true);
+
+    writeFileSync(worker, 'import { shared, bad } from "./shared"; console.log(shared(), bad());');
+    expect(await findings()).toEqual([["src/shared.ts", 6, "SK7002"]]);
+    await expect(build()).rejects.toThrow(/src\/shared.ts:6:\d+ SK7002/);
+
+    const lowered = () =>
+      Bun.spawnSync([process.execPath, "prod.ts", main, join(out, "app.js"), "--kernel-32=5"], {
+        cwd: join(import.meta.dir, ".."),
+      });
+    const source = (guard: string) => `import { Simd } from "skathi:intrinsics";
+console.log(Simd.kernelF32(x => x.abs()));
+${guard}console.log(Simd.kernelF32(x => x.mul(1e40)));`;
+    writeFileSync(main, source("if (__DEV__) "));
+    const removed = lowered();
+    expect(removed.exitCode, removed.stderr.toString()).toBe(0);
+    writeFileSync(main, source(""));
+    const live = lowered();
+    expect(live.exitCode).not.toBe(0);
+    expect(live.stderr.toString()).toMatch(/src\/main.ts:3:\d+ SK7002/);
+  },
+  30_000,
+);
 
 test.each(["Bun", "Vite"])(
   "%s refuses invalid kernel definitions and invocations in ordinary builds",

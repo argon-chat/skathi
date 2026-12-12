@@ -174,7 +174,7 @@ export class IntrinsicsLowering {
     }
   }
 
-  lower(path: string, source: string): string | null {
+  lower(path: string, source: string, edits: Edit[] = []): string | null {
     if (!source.includes("skathi:intrinsics")) return null;
     const file = ts.createSourceFile(
       /\.[cm]?[jt]sx?$/.test(path) ? path : path + ".ts",
@@ -210,7 +210,6 @@ export class IntrinsicsLowering {
       }
       return undefined;
     };
-    const edits: Edit[] = [];
     const format = this.kernels === true ? 1 : this.kernels;
     const visit = (node: ts.Node): void => {
       if (format && ts.isCallExpression(node)) {
