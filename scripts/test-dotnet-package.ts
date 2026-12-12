@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   copyFileSync,
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { testJavaScriptPackage } from "../dotnet/tests/JavaScript/package";
 import { CLI_VERSION, hostInfo } from "../packages/cli/cli/host";
+import { AD_HOC, signBundle, stageDotnetFiles } from "../packages/cli/cli/macos-bundle";
 import { buildCounter, defaultKit, library, packDotnet, rid } from "./pack-dotnet";
 
 const root = resolve(import.meta.dir, "..");
@@ -55,8 +56,10 @@ function run(exe: string, work: string, mode: string, code: number, ...markers: 
 function macBundle(output: string, work: string) {
   const bundle = join(work, `Counter-${basename(output)}.app`);
   const contents = join(bundle, "Contents");
-  mkdirSync(contents, { recursive: true });
-  cpSync(output, join(contents, "MacOS"), { recursive: true });
+  stageDotnetFiles({ source: output, contents, dev: false, codesign: "codesign" });
+  const host = join(contents, "MacOS", executable);
+  copyFileSync(join(output, executable), host);
+  chmodSync(host, 0o755);
   writeFileSync(
     join(contents, "Info.plist"),
     `<?xml version="1.0" encoding="UTF-8"?>
@@ -67,8 +70,8 @@ function macBundle(output: string, work: string) {
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>`,
   );
-  execFileSync("codesign", ["--force", "--sign", "-", bundle]);
-  return join(contents, "MacOS", executable);
+  signBundle("codesign", bundle, AD_HOC, null);
+  return host;
 }
 
 export async function testDotnetPackage(kit: string) {

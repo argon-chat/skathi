@@ -4,20 +4,11 @@
 // when it changed; a new copy is a new code identity, and TCC asks again.
 
 import { spawnSync } from "node:child_process";
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { macInfoFor } from "./build-app";
 import type { AppConfig } from "./config";
-import { AD_HOC, codesignArgs, ICON_NAME, icnsFrom, infoPlist, plistXml } from "./macos-bundle";
+import { AD_HOC, codesignArgs, ICON_NAME, icnsFrom, infoPlist, plistXml, stageDotnetFiles } from "./macos-bundle";
 
 export interface DevBundle {
   app: string;
@@ -61,27 +52,22 @@ export function devBundle(options: {
   try {
     stamps = JSON.parse(readFileSync(stampsPath, "utf8")) as Record<string, string>;
   } catch {}
-  let changed = false;
   const copy = (from: string, to: string) => {
     const stamp = `${from}|${stampOf(from)}`;
-    if (existsSync(to) && stamps[to] === stamp) return;
+    if (existsSync(to) && stamps[to] === stamp) return false;
     rmSync(to, { force: true });
     copyFileSync(from, to);
     stamps[to] = stamp;
-    changed = true;
+    return true;
   };
-  copy(host, exe);
+  let changed = copy(host, exe);
   if (options.managed) {
-    const dir = dirname(host);
-    for (const file of readdirSync(dir, { withFileTypes: true })) {
-      if (file.isFile() && /\.(dll|dylib|deps\.json|runtimeconfig\.json)$/.test(file.name))
-        copy(join(dir, file.name), join(contents, "MacOS", file.name));
-    }
-    mkdirSync(join(contents, "MacOS", "dev"), { recursive: true });
-    copy(join(dir, "dev/libskathi_0.dylib"), join(contents, "MacOS", "dev/libskathi_0.dylib"));
+    changed =
+      stageDotnetFiles({ source: dirname(host), contents, dev: true, copy, codesign: options.codesign ?? null }) ||
+      changed;
   }
   for (const file of options.frameworks ?? []) {
-    if (existsSync(file)) copy(file, join(contents, "Frameworks", basename(file)));
+    if (existsSync(file) && copy(file, join(contents, "Frameworks", basename(file)))) changed = true;
   }
 
   let icon: ReturnType<typeof icnsFrom> | null = null;

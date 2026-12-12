@@ -16,17 +16,20 @@ import {
   closeSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   readSync,
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, dirname, extname, join, relative } from "node:path";
 import { decodePng, encodePng, isPng, parseIco, resizeRgba } from "./icon";
 
 export type PlistValue = string | number | boolean | PlistValue[] | { [key: string]: PlistValue };
@@ -408,6 +411,56 @@ export function writeAppBundle(options: AppBundleOptions): AppBundleResult {
 
 /** `-` is ad hoc: no certificate, no hardened runtime, nothing to notarise. */
 export const AD_HOC = "-";
+
+/** Stage the files the .NET apphost resolves relative to itself or its managed entry assembly. */
+export function stageDotnetFiles(options: {
+  source: string;
+  contents: string;
+  dev: boolean;
+  codesign?: string | null;
+  copy?: (from: string, to: string) => boolean;
+}): boolean {
+  const { source, contents, dev, codesign } = options;
+  const mac = join(contents, "MacOS");
+  const resources = join(contents, "Resources");
+  const frameworks = join(contents, "Frameworks");
+  const copy =
+    options.copy ??
+    ((from: string, to: string) => {
+      copyFileSync(from, to);
+      return true;
+    });
+  for (const dir of [mac, resources, frameworks]) mkdirSync(dir, { recursive: true });
+  let changed = false;
+  const link = (at: string, file: string) => {
+    const target = relative(dirname(at), file);
+    const current = lstatSync(at, { throwIfNoEntry: false });
+    if (current?.isSymbolicLink() && readlinkSync(at) === target) return;
+    if (current) rmSync(at);
+    mkdirSync(dirname(at), { recursive: true });
+    symlinkSync(target, at, "file");
+    changed = true;
+  };
+  const stage = (name: string) => {
+    const native = name.endsWith(".dylib");
+    const dest = join(native ? frameworks : resources, basename(name));
+    if (copy(join(source, name), dest)) {
+      if (native && codesign) signBundle(codesign, dest, AD_HOC, null);
+      changed = true;
+    }
+    // codesign treats regular files in MacOS as nested code. Managed DLLs are resources.
+    link(join(mac, name), dest);
+    if (native) link(join(resources, name), dest);
+  };
+  const engine = "libskathi_0.dylib";
+  for (const file of readdirSync(source, { withFileTypes: true })) {
+    if (!file.isFile() || file.name === engine) continue;
+    if (/\.(dll|dylib|deps\.json|runtimeconfig\.json)$/.test(file.name) || (!dev && file.name.endsWith(".skpk")))
+      stage(file.name);
+  }
+  stage(dev ? join("dev", engine) : engine);
+  return changed;
+}
 
 export function codesignArgs(app: string, identity: string, entitlementsPath: string | null): string[] {
   if (identity === AD_HOC) return ["--force", "--sign", AD_HOC, app];
