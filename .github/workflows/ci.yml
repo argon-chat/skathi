@@ -194,6 +194,13 @@ jobs:
           done
       - name: Tests
         run: cargo test --locked --workspace --target ${{ matrix.target }}
+      - if: matrix.key == 'windows-x64'
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - if: matrix.key == 'windows-x64'
+        name: C and .NET hosts with the shared Skathi engine
+        run: bun scripts/test-capi.ts
       - if: runner.os == 'Linux'
         name: CSS reference covers native property support
         shell: bash

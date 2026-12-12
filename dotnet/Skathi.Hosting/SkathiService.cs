@@ -1,0 +1,185 @@
+using Microsoft.Extensions.Hosting;
+
+namespace Skathi;
+
+/// <summary>Reports how the application or desktop launch ended.</summary>
+/// <param name="ExitCode">Native exit code.</param>
+/// <param name="Clean">Whether shutdown completed within its deadline without an engine failure.</param>
+/// <param name="Summary">The engine's shutdown or launch diagnostic.</param>
+/// <param name="LaunchExit">Whether desktop launch finished before a new UI was started.</param>
+public sealed record SkathiExit(int ExitCode, bool Clean, string Summary, bool LaunchExit = false);
+
+/// <summary>Controls the Skathi application from any thread.</summary>
+public interface ISkathiHandle
+{
+    /// <summary>Completes after boot, or returns false when desktop launch finished without a new window.</summary>
+    /// <exception cref="OperationCanceledException">The host was disposed before startup.</exception>
+    /// <exception cref="SkathiException">The engine rejected startup or a setup callback failed.</exception>
+    /// <exception cref="PlatformNotSupportedException">The process is not Windows x64.</exception>
+    /// <exception cref="DllNotFoundException">The engine or a dependency could not be loaded.</exception>
+    /// <exception cref="BadImageFormatException">The engine is not a valid Windows x64 image.</exception>
+    /// <exception cref="EntryPointNotFoundException">The engine lacks a required export.</exception>
+    /// <exception cref="OverflowException">The encoded options exceed the maximum buffer size.</exception>
+    Task<bool> Ready { get; }
+
+    /// <summary>Completes when the engine reports its exit. An unclean shutdown is returned as a result.</summary>
+    /// <exception cref="OperationCanceledException">The host was disposed before startup.</exception>
+    /// <exception cref="SkathiException">Startup, a setup callback or the native wait operation failed.</exception>
+    /// <exception cref="PlatformNotSupportedException">The process is not Windows x64.</exception>
+    /// <exception cref="DllNotFoundException">The engine or a dependency could not be loaded.</exception>
+    /// <exception cref="BadImageFormatException">The engine is not a valid Windows x64 image.</exception>
+    /// <exception cref="EntryPointNotFoundException">The engine lacks a required export.</exception>
+    /// <exception cref="OverflowException">The encoded options exceed the maximum buffer size.</exception>
+    Task<SkathiExit> Completion { get; }
+
+    /// <summary>Queues a request to show the window. Returns false if the engine cannot accept it.</summary>
+    /// <exception cref="EntryPointNotFoundException">The engine lacks the show export.</exception>
+    bool Show();
+
+    /// <summary>Requests closure without waiting for shutdown, including during startup.</summary>
+    /// <exception cref="EntryPointNotFoundException">The engine lacks the close export.</exception>
+    void Close();
+}
+
+internal sealed class SkathiRuntime(SkathiBuilder builder, IServiceProvider services) : IDisposable
+{
+    internal SkathiHandle Handle { get; } = new();
+    internal Task? Loop { get; private set; }
+
+    /// <exception cref="InvalidOperationException">The engine was already started.</exception>
+    /// <exception cref="TaskSchedulerException">The scheduler could not start the engine thread.</exception>
+    internal void Start()
+    {
+        if (Loop is not null)
+            throw new InvalidOperationException("Skathi can only start once.");
+
+        Loop = Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+    }
+
+    private void Run() => Handle.Run(builder, services);
+
+    public void Dispose()
+    {
+        Handle.Close();
+        if (Loop is null)
+            Handle.Cancel();
+    }
+}
+
+internal sealed class SkathiHandle : ISkathiHandle
+{
+    private readonly Lock gate = new();
+    private readonly TaskCompletionSource<bool> ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<SkathiExit> exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private Engine? activeEngine;
+    private bool closing;
+
+    public Task<bool> Ready => ready.Task;
+    public Task<SkathiExit> Completion => exit.Task;
+
+    /// <inheritdoc/>
+    public bool Show()
+    {
+        lock (gate)
+            return !closing && activeEngine is not null && Engine.Show(activeEngine) != 0;
+    }
+
+    /// <inheritdoc/>
+    public void Close()
+    {
+        lock (gate)
+        {
+            closing = true;
+            if (activeEngine is not null)
+                Engine.RequestClose(activeEngine);
+        }
+    }
+
+    internal void Run(SkathiBuilder builder, IServiceProvider services)
+    {
+        using var engine = new Engine();
+        try
+        {
+            if (engine.Start(builder, services) is { } launch)
+            {
+                exit.SetResult(launch);
+                ready.SetResult(false);
+                return;
+            }
+
+            lock (gate)
+            {
+                activeEngine = engine;
+                if (closing)
+                    Engine.RequestClose(engine);
+            }
+
+            engine.WaitReady();
+            ready.SetResult(true);
+            exit.SetResult(engine.Wait());
+        }
+        catch (Exception error)
+        {
+            exit.TrySetException(error);
+            ready.TrySetException(error);
+        }
+        finally
+        {
+            lock (gate)
+                activeEngine = null;
+        }
+    }
+
+    internal void Cancel()
+    {
+        exit.TrySetCanceled();
+        ready.TrySetCanceled();
+    }
+}
+
+internal sealed class SkathiService(SkathiRuntime runtime, IHostApplicationLifetime lifetime)
+    : IHostedLifecycleService, IDisposable
+{
+    private CancellationTokenRegistration starting;
+    private CancellationTokenRegistration stopping;
+
+    /// <exception cref="InvalidOperationException">The engine was already started.</exception>
+    /// <exception cref="TaskSchedulerException">The scheduler could not start the engine thread.</exception>
+    public Task StartingAsync(CancellationToken cancellationToken)
+    {
+        // Start before any hosted service waits for the UI in StartAsync.
+        Action close = runtime.Handle.Close;
+        starting = cancellationToken.Register(close);
+        stopping = lifetime.ApplicationStopping.Register(close);
+        runtime.Start();
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc cref="SkathiApplication.StartAsync"/>
+    public Task StartAsync(CancellationToken cancellationToken) => runtime.Handle.Ready.WaitAsync(cancellationToken);
+
+    public Task StartedAsync(CancellationToken cancellationToken)
+    {
+        starting.Dispose();
+        runtime.Loop!.ConfigureAwait(false).GetAwaiter().OnCompleted(lifetime.StopApplication);
+        return Task.CompletedTask;
+    }
+
+    public Task StoppingAsync(CancellationToken cancellationToken)
+    {
+        runtime.Handle.Close();
+        return Task.CompletedTask;
+    }
+
+    /// <exception cref="OperationCanceledException">Shutdown was canceled or timed out.</exception>
+    public Task StopAsync(CancellationToken cancellationToken) =>
+        runtime.Loop?.WaitAsync(cancellationToken) ?? Task.CompletedTask;
+
+    public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public void Dispose()
+    {
+        starting.Dispose();
+        stopping.Dispose();
+    }
+}

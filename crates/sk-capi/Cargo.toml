@@ -1,0 +1,16 @@
+[package]
+name = "sk-capi"
+description = "Skathi's C embedding interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[lib]
+name = "libskathi_0"
+crate-type = ["cdylib"]
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+sk-app = { path = "../sk-app", features = ["prod"] }

@@ -5776,6 +5776,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sk-capi"
+version = "0.12.0"
+dependencies = [
+ "sk-app",
+]
+
+[[package]]
 name = "sk-clipboard"
 version = "0.12.0"
 dependencies = [

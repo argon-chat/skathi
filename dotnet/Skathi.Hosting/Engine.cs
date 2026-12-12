@@ -1,0 +1,135 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace Skathi;
+
+/// <summary>Outcome reported by the native engine.</summary>
+public enum SkathiStatus
+{
+    /// <summary>The operation succeeded.</summary>
+    Ok = 0,
+    /// <summary>The engine rejected the supplied options.</summary>
+    InvalidArgument = 1,
+    /// <summary>The engine could not open or validate the payload.</summary>
+    PayloadError = 2,
+    /// <summary>Skathi already started in this process.</summary>
+    AlreadyStarted = 3,
+    /// <summary>Desktop launch completed without opening a new window.</summary>
+    LaunchExit = 4,
+    /// <summary>Startup failed before the application was ready.</summary>
+    StartError = 5,
+    /// <summary>The application stopped unexpectedly or exceeded its shutdown deadline.</summary>
+    UncleanExit = 6,
+    /// <summary>The native engine caught an internal panic.</summary>
+    Panic = 7
+}
+
+/// <summary>A failure reported by Skathi. Setup failures retain the callback exception as the inner exception.</summary>
+public sealed class SkathiException(SkathiStatus status, string message, Exception? inner = null)
+    : Exception(message, inner)
+{
+    /// <summary>The native operation's status.</summary>
+    public SkathiStatus Status { get; } = status;
+}
+
+internal sealed unsafe partial class Engine() : SafeHandleZeroOrMinusOneIsInvalid(true)
+{
+    private const string Library = "libskathi_0";
+    private Exception? setupError;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly struct Slice(byte* address, nuint size)
+    {
+        private readonly byte* data = address;
+        private readonly nuint length = size;
+
+        /// <exception cref="OverflowException">The native text exceeds the maximum span length.</exception>
+        public string Decode() => Encoding.UTF8.GetString(new ReadOnlySpan<byte>(data, checked((int)length)));
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Report : IDisposable
+    {
+        public SkathiStatus Status;
+        public int ExitCode;
+        public Slice Message;
+
+        public readonly void Dispose() => FreeResult(this);
+    }
+
+    [Flags]
+    private enum Flags : uint
+    {
+        Hidden = 1,
+        NoActivate = 2,
+        DesktopLaunch = 4,
+        EncryptStorage = 8,
+        PlainStorage = 16
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Options
+    {
+        public Slice PayloadFile, PayloadBytes, DataDir, InspectorExe;
+        public Slice* Args;
+        public nuint ArgCount;
+        public Flags Flags;
+        public delegate* unmanaged[Cdecl]<nint, Context*, int> Setup;
+        public delegate* unmanaged[Cdecl]<nint, void> Release;
+        public nint User;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Context
+    {
+        public Slice StorageDir;
+    }
+
+    /// <exception cref="SkathiException">The engine exited before application boot completed.</exception>
+    /// <exception cref="EntryPointNotFoundException">The engine lacks the readiness export.</exception>
+    internal void WaitReady()
+    {
+        using var report = WaitReadyNative(this);
+        if (report.Status != SkathiStatus.Ok)
+            throw new SkathiException(report.Status, report.Message.Decode(), setupError);
+    }
+
+    /// <exception cref="SkathiException">The engine could not report its exit.</exception>
+    /// <exception cref="EntryPointNotFoundException">The engine lacks the wait export.</exception>
+    internal SkathiExit Wait()
+    {
+        using var report = WaitNative(this);
+        var message = report.Message.Decode();
+        if (report.Status is not (SkathiStatus.Ok or SkathiStatus.UncleanExit))
+            throw new SkathiException(report.Status, message);
+        return new SkathiExit(report.ExitCode, report.Status == SkathiStatus.Ok, message);
+    }
+
+    protected override bool ReleaseHandle()
+    {
+        Release(handle);
+        return true;
+    }
+
+    [LibraryImport(Library, EntryPoint = "skathi_start")]
+    private static partial Report StartNative(Options* options, out nint handle);
+
+    [LibraryImport(Library, EntryPoint = "skathi_result_free")]
+    private static partial void FreeResult(Report result);
+
+    [LibraryImport(Library, EntryPoint = "skathi_wait_ready")]
+    private static partial Report WaitReadyNative(Engine handle);
+
+    [LibraryImport(Library, EntryPoint = "skathi_wait")]
+    private static partial Report WaitNative(Engine handle);
+
+    [LibraryImport(Library, EntryPoint = "skathi_show")]
+    internal static partial int Show(Engine handle);
+
+    [LibraryImport(Library, EntryPoint = "skathi_close")]
+    internal static partial void RequestClose(Engine handle);
+
+    [LibraryImport(Library, EntryPoint = "skathi_release")]
+    private static partial void Release(nint handle);
+}
