@@ -1,7 +1,7 @@
 // What goes into the package: `sk.config.json` `"assets"`, resolved to files. The KEY of each file
 // is its path relative to the app root, `/`-separated, case-preserved: what dev resolves a
 // relative URL to. Vite's `publicDir` is the one remapping (`public/favicon.ico` -> `favicon.ico`),
-// only when declared; the dev host does not remap it yet, a known dev/exe difference.
+// only when declared. The development manifest publishes the same keys.
 // Never packaged: `src/`, `node_modules/`, `dist/`, dotfiles and dot-directories, `sk.config.json`.
 // Files an import pulled in (`?url`) are listed by the builder in assets.json and packed by build-app.ts.
 
