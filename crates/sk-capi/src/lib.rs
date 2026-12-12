@@ -384,6 +384,7 @@ mod tests {
         assert_eq!(offset_of!(Options, callbacks), 88);
         assert_eq!(offset_of!(Options, modules), 112);
         assert_eq!(size_of::<Options>(), 128);
+        assert_eq!(size_of::<module::Descriptor>(), 64);
     }
 
     #[test]
