@@ -1,8 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { buildEngine } from "./build-capi";
+import { basename, join, resolve } from "node:path";
+import { currentPlatform, hostsFor } from "../packages/cli/cli/platform";
+import { buildCaller, buildEngine } from "./build-capi";
 
 const root = resolve(import.meta.dir, "..");
 const fixture = "packages/test/fixtures/capi";
@@ -10,14 +11,25 @@ const payload = join(root, fixture, "dist/debug/.sk/app.skpk");
 const work = mkdtempSync(join(tmpdir(), "skathi-host-"));
 const kit = join(work, "engine");
 
-function build(command: string, ...args: string[]) {
-  const result = spawnSync(command, args, { cwd: root, stdio: "inherit", windowsHide: true });
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`${command} ${args.join(" ")} failed (${result.status})`);
+function checkDefaultFeatures() {
+  const { triple } = hostsFor(currentPlatform());
+  const args = ["tree", "--locked", "--target", triple, "--depth", "0", "--format", "{f}"];
+  const features = execFileSync("cargo", [...args, "-p", "sk-app", "-p", "skathi", "-p", "sk-capi"], {
+    cwd: root,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  if (features.split(/[,\s]+/).includes("c_api"))
+    throw new Error("Keep c_api out of default host and embedder features");
 }
 
-function run(name: string, args: string[], code: number, marker: string) {
-  const result = spawnSync(join(work, name), args, {
+function build(command: string, ...args: string[]) {
+  execFileSync(command, args, { cwd: root, stdio: "inherit", windowsHide: true });
+}
+
+function run(exe: string, args: string[], code: number, marker: string) {
+  const name = basename(exe);
+  const result = spawnSync(exe, args, {
     cwd: root,
     env: {
       ...process.env,
@@ -33,43 +45,35 @@ function run(name: string, args: string[], code: number, marker: string) {
   if (result.error) throw result.error;
   if (result.status !== code || !result.stdout.includes(marker))
     throw new Error(`${name} ${args.join(" ")} exited with ${result.status}\n${result.stderr}\n${result.stdout}`);
-  console.log(`${name} ${name === "host.exe" ? args[1] : args[0]} passed`);
-}
-
-function buildCaller(name: string) {
-  build(
-    "clang",
-    "-std=c11",
-    "-Wall",
-    "-Wextra",
-    "-Werror",
-    "-I" + kit,
-    `crates/sk-capi/tests/${name}.c`,
-    join(kit, "libskathi_0.lib"),
-    "-o",
-    join(work, name + ".exe"),
-    "-Xlinker",
-    "/MANIFEST:EMBED",
-    "-Xlinker",
-    "/MANIFESTINPUT:" + join(kit, "gpui.manifest.xml"),
-  );
+  console.log(`${name} ${args[0] === "--sk-host-info" ? args[1] : args[0]} passed`);
 }
 
 try {
+  checkDefaultFeatures();
   buildEngine(kit, false);
-  build("bun", "packages/cli/cli/sk.ts", "build", fixture, "--payload-only");
   build("bun", "packages/cli/cli/sk.ts", "build", fixture + "-modules", "--payload-only");
-  buildCaller("host");
-  buildCaller("modules");
-  for (const project of ["dotnet/tests/Hosting", "dotnet/samples/Hello"])
-    build("dotnet", "build", project, "--output", work, `-p:SkathiEngineDir=${kit}`);
-  for (const mode of ["close", "early", "quit", "fail"])
-    run("host.exe", ["--sk-host-info", mode, payload], 0, "C host returned");
-  run("modules.exe", [join(root, fixture + "-modules", "dist/debug/.sk/app.skpk")], 0, "C modules returned");
-  for (const mode of ["contracts", "stop", "fail", "invalid", "cancel", "primary", "dispose"])
-    run("Hosting.exe", [mode, payload], 0, "Managed host returned");
-  run("Hosting.exe", ["quit", payload, "", "я".repeat(1024), "quit", "привет"], 0, "Managed host returned");
-  run("Hello.exe", [payload, "quit", "привет"], 42, "Storage directory");
+  const modules = buildCaller(kit, "modules");
+  run(
+    modules,
+    [join(root, fixture + "-modules", "dist/debug/.sk/app.skpk")],
+    process.platform === "darwin" ? 42 : 0,
+    "C modules returned",
+  );
+  if (process.platform !== "darwin") {
+    build("bun", "packages/cli/cli/sk.ts", "build", fixture, "--payload-only");
+    const host = buildCaller(kit, "host");
+    for (const mode of ["close", "early", "quit", "fail"])
+      run(host, ["--sk-host-info", mode, payload], 0, "C host returned");
+  }
+  if (process.platform === "win32") {
+    for (const project of ["dotnet/tests/Hosting", "dotnet/samples/Hello"])
+      build("dotnet", "build", project, "--output", work, `-p:SkathiEngineDir=${kit}`);
+    const managed = join(work, "Hosting.exe");
+    for (const mode of ["contracts", "stop", "fail", "invalid", "cancel", "primary", "dispose"])
+      run(managed, [mode, payload], 0, "Managed host returned");
+    run(managed, ["quit", payload, "", "я".repeat(1024), "quit", "привет"], 0, "Managed host returned");
+    run(join(work, "Hello.exe"), [payload, "quit", "привет"], 42, "Storage directory");
+  }
 } finally {
   rmSync(work, { recursive: true, force: true, maxRetries: 3 });
 }

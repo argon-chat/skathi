@@ -953,20 +953,44 @@ impl Builder {
         F: FnOnce(Exit) -> i32 + Send + 'static,
     {
         self.answer_host_query();
+        self.run_main(|handle| on_exit(handle.wait()))
+    }
+
+    /// AppKit entry point for an external host that owns its command line.
+    #[cfg(all(target_os = "macos", feature = "c_api"))]
+    #[doc(hidden)]
+    pub fn run_in_process_on_main_thread(
+        self,
+        started: impl FnOnce(&Handle) + Send + 'static,
+    ) -> Result<(), Error> {
+        self.publish_identity();
+        self.run_main(move |handle| {
+            started(&handle);
+            handle.wait().exit_code
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn run_main(self, lifecycle: impl FnOnce(Handle) -> i32 + Send + 'static) -> Result<(), Error> {
         require_main_thread()?;
         let handle = self.prepare()?;
         std::thread::Builder::new()
             .name("skathi-lifecycle".into())
             .spawn(move || {
-                let exit = handle.wait();
-                let code = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_exit(exit)))
-                    .unwrap_or_else(|_| {
-                        eprintln!("[embed] the application shutdown callback panicked");
-                        1
-                    });
+                let code =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lifecycle(handle)))
+                        .unwrap_or_else(|_| {
+                            eprintln!("[embed] the application shutdown callback panicked");
+                            1
+                        });
                 std::process::exit(code);
             })
-            .map_err(Error::Spawn)?;
+            .map_err(|error| {
+                if let Some(config) = CONFIG.get() {
+                    config.setup.discard();
+                }
+                Error::Spawn(error)
+            })?;
         run_thread();
         Ok(())
     }

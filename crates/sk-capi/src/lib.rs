@@ -1,4 +1,4 @@
-#![cfg(all(windows, target_arch = "x86_64"))]
+#![cfg(feature = "c_api")]
 
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -116,6 +116,13 @@ impl Report {
     fn start_error(error: embed::Error) -> Self {
         use embed::Error;
         let (status, code) = match error {
+            Error::MainThreadRequired => {
+                return Self::new(
+                    START_ERROR,
+                    0,
+                    "on macOS call skathi_run_on_main_thread from the process main thread".into(),
+                )
+            }
             Error::AlreadyStarted => (ALREADY_STARTED, 0),
             Error::Module(_) => (INVALID_ARGUMENT, 0),
             Error::Payload(_) | Error::NoPayload => (PAYLOAD_ERROR, 0),
@@ -201,7 +208,15 @@ struct Options {
 }
 
 impl Options {
-    unsafe fn builder(&self) -> Result<Builder, Report> {
+    unsafe fn take(options: *const Self) -> Result<Self, Report> {
+        if options.is_null() || !options.is_aligned() {
+            return Err(Report::invalid("supply Skathi options"));
+        }
+        // SAFETY: the caller passes initialized options and transfers the setup registration.
+        Ok(unsafe { options.read() })
+    }
+
+    unsafe fn builder(self) -> Result<Builder, Report> {
         if self.flags & !FLAGS != 0
             || self.flags & (ENCRYPT_STORAGE | PLAIN_STORAGE) == (ENCRYPT_STORAGE | PLAIN_STORAGE)
         {
@@ -253,7 +268,9 @@ impl Options {
             // SAFETY: every nested descriptor remains valid until start returns.
             builder = unsafe { module.register(builder)? };
         }
+        let callbacks = self.callbacks;
         Ok(builder
+            .setup(move |host| callbacks.run(host))
             .args(argv)
             .visible(self.flags & HIDDEN == 0)
             .activate(self.flags & NO_ACTIVATE == 0)
@@ -268,23 +285,39 @@ unsafe extern "C" fn skathi_start(options: *const Options, out: *mut *const Hand
             // SAFETY: out points to a writable handle slot when provided.
             unsafe { out.write(ptr::null()) };
         }
-        if options.is_null() {
-            return Err(Report::invalid("supply Skathi options"));
-        }
-        // SAFETY: the caller passes initialized options and transfers the callback registration.
-        let options = unsafe { options.read() };
+        // SAFETY: start takes the setup registration even if the caller omitted out.
+        let options = unsafe { Options::take(options)? };
         if out.is_null() {
             return Err(Report::invalid("supply an output handle"));
         }
         // SAFETY: no input views escape this call.
         let builder = unsafe { options.builder()? };
-        let callbacks = options.callbacks;
-        let handle = builder
-            .setup(move |host| callbacks.run(host))
-            .spawn_in_process()
-            .map_err(Report::start_error)?;
+        let handle = builder.spawn_in_process().map_err(Report::start_error)?;
         // SAFETY: the output slot was checked above. The caller owns one strong reference.
         unsafe { out.write(Arc::into_raw(Arc::new(handle))) };
+        Ok(Report::ok())
+    })
+}
+
+#[cfg(target_os = "macos")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn skathi_run_on_main_thread(
+    options: *const Options,
+    started: Option<unsafe extern "C" fn(*mut c_void, *const Handle)>,
+    user: *mut c_void,
+) -> Report {
+    boundary(|| {
+        // SAFETY: the same inputs and setup transfer as skathi_start.
+        let builder = unsafe { Options::take(options)?.builder()? };
+        let user = user.expose_provenance();
+        builder
+            .run_in_process_on_main_thread(move |handle| {
+                if let Some(started) = started {
+                    // SAFETY: the host lends user to the lifecycle thread. The handle is borrowed.
+                    unsafe { started(ptr::with_exposed_provenance_mut(user), handle) };
+                }
+            })
+            .map_err(Report::start_error)?;
         Ok(Report::ok())
     })
 }

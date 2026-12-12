@@ -13,6 +13,7 @@
 //     With --no-jit too (the directory of scripts/aot/no-jit.ts --out), the aot-nojit workload is built.
 //     Link maps for Windows and macOS AOT hosts enforce exclusion of the image compiler and of the
 //     entry points in the JIT and WebAssembly inventories for the no-JIT workload.
+//     A full desktop build also packages the shared engine and C header for this architecture.
 //   bun scripts/release-hosts.ts --check-no-interpreter <exe> --map <link.map>
 //     verify a Windows x64 experimental no-interpreter build locally.
 //   bun scripts/release-hosts.ts --merge <dir>
@@ -20,7 +21,7 @@
 //   bun scripts/release-hosts.ts --check-tag <tag>
 //     fails unless <tag> is v<version> of every npm package the release publishes
 
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -63,6 +64,7 @@ import {
 } from "../packages/cli/cli/host";
 import { containerName } from "../packages/cli/cli/image-sections";
 import { currentPlatform } from "../packages/cli/cli/platform";
+import { engineArchive, packageEngine } from "./build-capi";
 
 const ROOT = resolve(import.meta.dir, "..");
 const PUBLISHED = ["packages/runtime", "packages/cli", "packages/test", "packages/sentry", "packages/create-skathi"];
@@ -118,6 +120,17 @@ if (values.merge) {
   const beside = hosts.flatMap((h) => [h.icu, h.imageTemplate, h.inspector].filter((a) => a !== undefined));
   for (const { file } of [...hosts, ...beside, ...aot]) {
     if (!existsSync(join(dir, file))) throw new Error(`${file} is listed but missing from ${dir}`);
+  }
+  if (readdirSync(dir).some((n) => n.startsWith("sk-capi-") && n.endsWith(".tar.gz"))) {
+    const header = readFileSync(join(ROOT, "crates/sk-capi/include/skathi.h"));
+    const kits = new Set(
+      hosts.filter((h) => hostEdition(h.info) === DESKTOP).map((h) => engineArchive(h.platform, h.arch)),
+    );
+    for (const kit of kits) {
+      const archived = execFileSync("tar", ["-xOzf", join(dir, kit), "skathi.h"]);
+      if (!header.equals(archived)) throw new Error(`The skathi.h in ${kit} differs from the release header`);
+    }
+    writeFileSync(join(dir, "skathi.h"), header);
   }
   // Two jobs may write an asset of one name; the download keeps one of them.
   const besideDigests = new Map<string, string>();
@@ -340,6 +353,7 @@ for (const variant of variants) {
   console.log(`[release] ${file}: ${(bytes.length / 1048576).toFixed(1)} MB, cargo ${(ms / 1000).toFixed(0)} s`);
 }
 writeFileSync(join(out, `hosts-${platform}-${arch}-${edition}.json`), JSON.stringify(entries, null, 2) + "\n");
+if (edition === DESKTOP && !values.variant) packageEngine(out);
 if (aotCompiler) {
   const bytes = new Uint8Array(readFileSync(aotCompiler.path));
   const file = aotCompilerAssetName(platform, arch);

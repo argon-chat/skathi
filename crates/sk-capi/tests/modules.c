@@ -3,6 +3,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <pthread.h>
+#endif
 
 _Static_assert(sizeof(skathi_value) == 24 && offsetof(skathi_value, as) == 8, "value layout");
 _Static_assert(sizeof(skathi_field) == 40, "field layout");
@@ -58,10 +61,23 @@ static void SKATHI_CALL invalid(void *user, const skathi_call *call, skathi_repl
 }
 
 static void reject(skathi_options *options, const char *reason) {
+#ifdef __APPLE__
+    check(skathi_run_on_main_thread(options, NULL, NULL), SKATHI_INVALID_ARGUMENT, reason);
+#else
     skathi_handle *handle = NULL;
     check(skathi_start(options, &handle), SKATHI_INVALID_ARGUMENT, reason);
     CHECK(!handle);
+#endif
 }
+
+#ifdef __APPLE__
+static void *wrong_thread(void *options) {
+    check(skathi_run_on_main_thread(options, NULL, NULL), SKATHI_START_ERROR, "main thread");
+    return NULL;
+}
+#endif
+
+static void SKATHI_CALL started(void *user, const skathi_handle *handle);
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
@@ -92,10 +108,31 @@ int main(int argc, char **argv) {
     module.name = TEXT("skathi:app");
     reject(&options, "bare native module");
     module.name = TEXT("contract");
+#ifdef __APPLE__
+    pthread_t thread;
+    CHECK(!pthread_create(&thread, NULL, wrong_thread, &options));
+    CHECK(!pthread_join(thread, NULL));
+#endif
+    if (!strcmp(argv[1], "--check")) {
+        puts("C ABI loaded");
+        return 0;
+    }
+#ifdef __APPLE__
+    check(skathi_run_on_main_thread(&options, started, &module), SKATHI_OK, NULL);
+    return 1;
+#else
     skathi_handle *handle = NULL;
     check(skathi_start(&options, &handle), SKATHI_OK, NULL);
     memset(functions, 0, sizeof(functions));
     memset(events, 0, sizeof(events));
+    started(&module, handle);
+    skathi_release(handle);
+    return 0;
+#endif
+}
+
+static void SKATHI_CALL started(void *user, const skathi_handle *handle) {
+    skathi_module module = *(const skathi_module *)user;
     check(skathi_wait_ready(handle), SKATHI_OK, NULL);
     skathi_value broken = {.kind = SKATHI_ARRAY, .as.array = {NULL, 1}};
     check(skathi_emit_to(handle, module.name, TEXT("tick"), &broken), SKATHI_INVALID_ARGUMENT, "buffer");
@@ -114,7 +151,5 @@ int main(int argc, char **argv) {
     CHECK(result.exit_code == 42);
     check(result, SKATHI_OK, NULL);
     check(skathi_emit_to(handle, module.name, TEXT("tick"), &data), SKATHI_CLOSED, "closed");
-    skathi_release(handle);
     puts("C modules returned");
-    return 0;
 }

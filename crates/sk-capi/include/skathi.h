@@ -164,6 +164,17 @@ typedef struct skathi_options {
    when it is discarded, even on failure. Start may succeed once per process. */
 SKATHI_API skathi_result SKATHI_CALL skathi_start(const skathi_options *options, skathi_handle **out);
 
+#ifdef __APPLE__
+/* Use this instead of start on macOS, from the process main thread. The optional
+   callback runs on a lifecycle thread and may wait for readiness and shutdown.
+   The handle is borrowed until the callback returns. On success the process
+   exits with the app's code after both shutdown and the callback complete.
+   Only a startup error returns to the caller. */
+typedef void (SKATHI_CALL *skathi_started_fn)(void *user, const skathi_handle *handle);
+SKATHI_API skathi_result SKATHI_CALL skathi_run_on_main_thread(const skathi_options *options,
+                                                              skathi_started_fn started, void *user);
+#endif
+
 /* Handle operations are thread-safe. Wait off the UI thread. A successful wait
    means clean shutdown. Both clean and unclean exits include a summary and code. */
 SKATHI_API skathi_result SKATHI_CALL skathi_wait_ready(const skathi_handle *handle);

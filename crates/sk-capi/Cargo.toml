@@ -8,9 +8,12 @@ repository.workspace = true
 homepage.workspace = true
 publish = false
 
+# scripts/build-capi.ts requests a cdylib explicitly. Workspace builds need no C engine.
 [lib]
 name = "libskathi_0"
-crate-type = ["cdylib"]
 
-[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
-sk-app = { path = "../sk-app", features = ["prod", "c_api"] }
+[features]
+c_api = ["dep:sk-app"]
+
+[dependencies]
+sk-app = { path = "../sk-app", features = ["prod", "c_api"], optional = true }
