@@ -2,6 +2,7 @@ mod binding;
 mod capabilities;
 #[cfg(test)]
 mod churn;
+mod cookies;
 mod process;
 mod protocol;
 pub(crate) use process::helper;
@@ -80,15 +81,26 @@ struct NetGrant {
     fetch: Option<Vec<String>>,
     websocket: Option<Vec<String>>,
     tcp: Vec<String>,
+    cookies: bool,
+    #[serde(skip)]
+    cookie_store: Option<String>,
+    #[serde(skip)]
+    policy: Option<Arc<isolate::network::NetworkPolicy>>,
 }
 
 impl NetGrant {
-    fn policy(&self) -> Result<Option<Arc<isolate::network::NetworkPolicy>>, String> {
-        if self.fetch.is_none() && self.websocket.is_none() {
-            return Ok(None);
+    fn compile(
+        &mut self,
+        jar: Option<Arc<dyn isolate::network::NetworkCookies>>,
+    ) -> Result<(), String> {
+        if self.fetch.is_some() || self.websocket.is_some() {
+            self.policy = Some(isolate::network::NetworkPolicy::with_cookies(
+                self.fetch.as_deref(),
+                self.websocket.as_deref(),
+                jar,
+            )?);
         }
-        isolate::network::NetworkPolicy::new(self.fetch.as_deref(), self.websocket.as_deref())
-            .map(Some)
+        Ok(())
     }
 }
 
@@ -240,7 +252,7 @@ impl Endpoint {
         grants: &mut Grants,
     ) -> Result<Rc<Self>, String> {
         let g = c.raw();
-        let network = grants.net.policy()?;
+        let network = grants.net.policy.take();
         let permissions = crate::permissions::Permissions {
             fs_read: std::mem::take(&mut grants.fs.granted_read),
             fs_write: std::mem::take(&mut grants.fs.granted_write),

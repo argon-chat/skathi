@@ -20,6 +20,7 @@ impl Drop for ThreadSlot {
 
 #[derive(Default)]
 struct State {
+    policy: Option<Arc<super::isolate::network::NetworkPolicy>>,
     target: Option<ContextId>,
     handle: Option<agent::TerminationHandle>,
     exit: Option<Exit>,
@@ -87,6 +88,9 @@ impl Vm {
             })
             .map_err(|_| "The host already has 16 active Moderate isolates".to_string())?;
         let slot = ThreadSlot;
+        if grants.net.cookies {
+            self.state.lock().unwrap().policy = grants.net.policy.clone();
+        }
         let name = format!("skathi-isolate:{}", grants.name);
         agent::spawn(name, move || {
             let result =
@@ -200,6 +204,9 @@ impl Vm {
         let mut s = self.state.lock().unwrap();
         if s.exit.is_some() {
             return;
+        }
+        if let Some(policy) = s.policy.take() {
+            policy.revoke_cookies();
         }
         s.exit = Some(reason);
         self.stop(&s);

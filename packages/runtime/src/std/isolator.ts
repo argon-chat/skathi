@@ -5,6 +5,8 @@ export type HostFunction = (...args: never[]) => unknown;
 export interface NetGrant {
   /** URLPattern strings for HTTP(S) requests, including redirect destinations. */
   fetch?: readonly string[];
+  /** A private jar for granted fetch and WebSocket requests. Defaults to "none". */
+  cookies?: "none" | "own";
   /** URLPattern strings for WebSocket connections. */
   websocket?: readonly string[];
   /** Host and port rules within the app's TCP permissions. */
@@ -30,12 +32,41 @@ export interface IsolateOptions {
   modules?: readonly string[];
   expose?: Readonly<Record<string, Readonly<Record<string, HostFunction>>>>;
   net?: NetGrant;
+  /** Share and persist a named jar. Requires net.cookies "own". */
+  cookieStore?: string;
   fs?: FsGrant;
   limits?: IsolateLimits;
   resolve?: (specifier: string, referrer: string) => ModuleSource | null | Promise<ModuleSource | null>;
   /** Max only. The helper runs with JIT disabled by default. */
   jit?: boolean;
   wasm?: boolean;
+}
+
+export interface IsolateCookie {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  hostOnly: boolean;
+  secure: boolean;
+  httpOnly: boolean;
+  sameSite: "" | "Strict" | "Lax" | "None";
+  /** Unix milliseconds, or null for a session cookie. */
+  expires: number | null;
+}
+
+export interface IsolateCookieInit extends Partial<Omit<IsolateCookie, "hostOnly">> {
+  url: string;
+  name: string;
+  value: string;
+}
+
+export interface IsolateCookies {
+  get(url: string, name: string): IsolateCookie | null;
+  getAll(url: string): IsolateCookie[];
+  set(cookie: IsolateCookieInit): void;
+  delete(url: string, name: string): number;
+  clear(): void;
 }
 
 export interface IsolateSupport {
@@ -110,6 +141,7 @@ declare const __sk_std: {
     };
     isolator: {
       create(options: IsolateOptions): Promise<Isolate>;
+      cookies(id: string): IsolateCookies;
       supports(level: IsolateLevel): IsolateSupport;
       list(): readonly Isolate[];
     };

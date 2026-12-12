@@ -19,6 +19,8 @@ const ACTIVE: u8 = 18;
 const IDLE: u8 = 19;
 const STARTED: u8 = 20;
 const DELIVERED: u8 = 21;
+const COOKIE: u8 = 22;
+const COOKIE_REPLY: u8 = 23;
 static CHILDREN: AtomicUsize = AtomicUsize::new(0);
 
 struct Slot;
@@ -174,11 +176,17 @@ fn read(input: &mut impl Read, budget: &Arc<Budget>) -> io::Result<Block> {
     })
 }
 
+enum Outbound {
+    Frame(Envelope),
+    Cookie(Block),
+}
+
 #[derive(Default)]
 struct State {
+    cookie_policy: Option<Arc<isolate::network::NetworkPolicy>>,
     revoked: bool,
     slot: Option<Slot>,
-    sender: Option<mpsc::Sender<Envelope>>,
+    sender: Option<mpsc::Sender<Outbound>>,
     stop: Option<Exit>,
     exit: Option<Exit>,
     status: Option<i64>,
@@ -188,6 +196,29 @@ struct State {
     reader_done: bool,
     disconnected: bool,
     deliveries: std::collections::VecDeque<Arc<Allocation>>,
+}
+
+impl State {
+    fn configure(&mut self, grants: &Grants, tx: mpsc::Sender<Outbound>) {
+        self.activity.limit = grants.task_time;
+        if grants.net.cookies {
+            self.cookie_policy = grants.net.policy.clone();
+        }
+        self.sender = Some(tx);
+    }
+
+    fn cookie_access(&self) -> io::Result<Arc<isolate::network::NetworkPolicy>> {
+        self.cookie_policy
+            .clone()
+            .filter(|_| self.ready && self.stop.is_none())
+            .ok_or_else(|| io::Error::other(wire::Invalid))
+    }
+
+    fn revoke_cookies(&mut self) {
+        if let Some(policy) = self.cookie_policy.take() {
+            policy.revoke_cookies();
+        }
+    }
 }
 
 /// What the helper reports about its event loop, checked against the host's own clock.
@@ -368,12 +399,7 @@ impl Process {
         self.wake.notify_one();
     }
 
-    fn listen(
-        &self,
-        mut output: std::fs::File,
-        peer: &Mutex<Peer>,
-        grants: &Grants,
-    ) -> io::Result<()> {
+    fn listen(&self, mut output: impl Read, peer: &Mutex<Peer>, grants: &Grants) -> io::Result<()> {
         let mut console = ConsoleRate::default();
         loop {
             if self.state.lock().unwrap().disconnected {
@@ -381,6 +407,19 @@ impl Process {
             }
             let block = read(&mut output, &self.budget)?;
             let bytes = &block.bytes;
+            if bytes.first() == Some(&COOKIE) {
+                let s = self.state.lock().unwrap();
+                let policy = s.cookie_access()?;
+                let tx = s
+                    .sender
+                    .clone()
+                    .ok_or_else(|| io::Error::other(wire::Invalid))?;
+                drop(s);
+                let reply = cookie_reply(&bytes[1..], &policy, &self.budget)?;
+                tx.send(Outbound::Cookie(reply))
+                    .map_err(|_| io::ErrorKind::BrokenPipe)?;
+                continue;
+            }
             if bytes.as_slice() == [DELIVERED] {
                 self.state
                     .lock()
@@ -446,7 +485,7 @@ impl Process {
         }
     }
 
-    fn supervise(self: &Arc<Self>, grants: Grants, rx: mpsc::Receiver<Envelope>) -> io::Result<()> {
+    fn supervise(self: &Arc<Self>, grants: Grants, rx: mpsc::Receiver<Outbound>) -> io::Result<()> {
         let os::Spawned {
             mut child,
             mut input,
@@ -482,6 +521,13 @@ impl Process {
                         if sender.state.lock().unwrap().disconnected {
                             break;
                         }
+                        let env = match env {
+                            Outbound::Frame(env) => env,
+                            Outbound::Cookie(reply) => {
+                                wire::write_frame(&mut input, &reply.bytes)?;
+                                continue;
+                            }
+                        };
                         let block = encode_for_pipe(&env.frame, &sender.budget)?;
                         sending
                             .lock()
@@ -592,6 +638,7 @@ impl Process {
                     break;
                 }
             } else if s.stop.is_some() && !killed {
+                s.revoke_cookies();
                 drop(s);
                 child.kill()?;
                 killed = true;
@@ -656,11 +703,7 @@ impl Backend for Process {
             .take()
             .expect("reserved process slot");
         let (tx, rx) = mpsc::channel();
-        {
-            let mut s = self.state.lock().unwrap();
-            s.activity.limit = grants.task_time;
-            s.sender = Some(tx);
-        }
+        self.state.lock().unwrap().configure(&grants, tx);
         std::thread::Builder::new()
             .name("sk-isolate-supervisor".into())
             .spawn(move || {
@@ -691,7 +734,7 @@ impl Backend for Process {
         let Some(tx) = s.sender.as_ref() else {
             return false;
         };
-        if tx.send(envelope).is_err() {
+        if tx.send(Outbound::Frame(envelope)).is_err() {
             drop(s);
             self.peer_exit(Exit::Crashed);
             return false;
@@ -700,6 +743,7 @@ impl Backend for Process {
     }
     fn terminate(&self, reason: Exit) {
         let mut s = self.state.lock().unwrap();
+        s.revoke_cookies();
         s.revoked = true;
         s.stop.get_or_insert(reason);
         self.wake.notify_one();
@@ -734,6 +778,87 @@ impl Backend for Process {
     }
     unsafe fn decode(&self, g: G, data: Serialized) -> Result<u64, u64> {
         unsafe { serialize::deserialize(g, data) }
+    }
+}
+
+fn cookie_reply(
+    request: &[u8],
+    policy: &isolate::network::NetworkPolicy,
+    budget: &Arc<Budget>,
+) -> io::Result<Block> {
+    let invalid = || io::Error::other(wire::Invalid);
+    let raw = std::str::from_utf8(request).map_err(|_| invalid())?;
+    let (url, fields) = raw
+        .split_once('\0')
+        .map_or((raw, None), |(url, values)| (url, Some(values)));
+    let values = match fields {
+        None => None,
+        Some(fields) => {
+            if fields.len() > 256 * 1024 {
+                return Err(invalid());
+            }
+            let values: Vec<_> = fields
+                .split('\0')
+                .take(isolate::network::MAX_COOKIE_FIELDS + 1)
+                .collect();
+            Some(values)
+        }
+    };
+    let value = policy
+        .cookie_request(url, values.as_deref())
+        .map_err(|_| invalid())?
+        .unwrap_or_default();
+    let mut charge = Charge::new(budget);
+    if !charge.add(1 + value.len() + size_of::<Outbound>()) {
+        return Err(io::ErrorKind::OutOfMemory.into());
+    }
+    let mut bytes = Vec::with_capacity(1 + value.len());
+    bytes.push(COOKIE_REPLY);
+    bytes.extend_from_slice(value.as_bytes());
+    Ok(Block {
+        bytes,
+        _charge: charge,
+    })
+}
+
+// One outstanding exchange per helper. Only network threads wait for the pipe reader.
+struct GuestCookies {
+    replies: Mutex<mpsc::Receiver<Block>>,
+    budget: Arc<Budget>,
+}
+
+impl GuestCookies {
+    fn exchange(&self, url: &str, fields: &[&str]) -> Option<String> {
+        let replies = self.replies.lock().unwrap();
+        let len = 1 + url.len() + fields.iter().map(|f| f.len() + 1).sum::<usize>();
+        let mut charge = Charge::new(&self.budget);
+        if !charge.add(len) {
+            Guest.terminate(Exit::Memory);
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(len);
+        bytes.push(COOKIE);
+        bytes.extend_from_slice(url.as_bytes());
+        for field in fields {
+            if !field.contains('\0') {
+                bytes.push(0);
+                bytes.extend_from_slice(field.as_bytes());
+            }
+        }
+        if !Guest.write(&bytes) {
+            std::process::exit(1);
+        }
+        let reply = replies.recv().ok()?;
+        (reply.bytes.len() > 1).then(|| String::from_utf8_lossy(&reply.bytes[1..]).into_owned())
+    }
+}
+
+impl isolate::network::NetworkCookies for GuestCookies {
+    fn header(&self, url: &str) -> Option<String> {
+        self.exchange(url, &[])
+    }
+    fn store(&self, url: &str, values: &[&str], _: &isolate::network::NetworkPolicy) {
+        self.exchange(url, values);
     }
 }
 
@@ -850,6 +975,19 @@ pub(crate) fn helper() -> io::Result<()> {
     unsafe { agent::prepare(g) };
     let waker = web::set_own_loop(c.id());
     let guest = Arc::new(Guest);
+    let (reply_tx, replies) = mpsc::sync_channel(1);
+    let jar: Option<Arc<dyn isolate::network::NetworkCookies>> = if grants.net.cookies {
+        if !budget.reserve(redjs::webapi::cookies::PRIVATE_JAR_BYTES) {
+            return Err(io::ErrorKind::OutOfMemory.into());
+        }
+        Some(Arc::new(GuestCookies {
+            replies: Mutex::new(replies),
+            budget: budget.clone(),
+        }))
+    } else {
+        None
+    };
+    grants.net.compile(jar).map_err(io::Error::other)?;
     let _endpoint = Endpoint::plugin(
         &c,
         id,
@@ -874,6 +1012,12 @@ pub(crate) fn helper() -> io::Result<()> {
                     }
                     Err(_) => break,
                 };
+                if block.bytes.first() == Some(&COOKIE_REPLY) {
+                    if reply_tx.try_send(block).is_err() {
+                        break;
+                    }
+                    continue;
+                }
                 let Envelope { frame, charge } =
                     match decode(&block.bytes, wire::Sender::App, &budget) {
                         Ok(env) => env,
@@ -922,6 +1066,78 @@ mod tests {
 
     const fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    #[test]
+    fn a_cookie_frame_without_a_grant_or_before_ready_ends_the_reader() {
+        let mut frame = vec![COOKIE];
+        frame.extend_from_slice(b"https://example.test/\0sid=1");
+        let mut pipe = Vec::new();
+        wire::write_frame(&mut pipe, &frame).unwrap();
+        for ready in [true, false] {
+            let jar = Arc::new(redjs::webapi::cookies::CookieJar::new(None));
+            let mut grants = Grants::default();
+            grants.net.fetch = Some(vec!["https://example.test/*".into()]);
+            grants.net.cookies = !ready;
+            grants
+                .net
+                .compile(if ready { None } else { Some(jar.clone()) })
+                .unwrap();
+            let process = Process::reserve(1, ContextId(0), Arc::default()).unwrap();
+            let (tx, rx) = mpsc::channel();
+            {
+                let mut s = process.state.lock().unwrap();
+                s.ready = ready;
+                s.configure(&grants, tx);
+            }
+            let error = process
+                .listen(pipe.as_slice(), &Mutex::default(), &grants)
+                .unwrap_err();
+            assert!(error.get_ref().is_some_and(|e| e.is::<wire::Invalid>()));
+            assert!(rx.try_recv().is_err());
+            assert!(jar.get(None).is_empty());
+        }
+    }
+
+    #[test]
+    fn cookie_pipe_rechecks_both_grants_and_never_sends_the_store_id() {
+        let jar = Arc::new(redjs::webapi::cookies::CookieJar::new(None));
+        let mut net = NetGrant {
+            fetch: Some(vec!["https://example.test/ok/*".into()]),
+            websocket: Some(vec!["wss://example.test/socket".into()]),
+            cookie_store: Some("private-id".into()),
+            cookies: true,
+            ..NetGrant::default()
+        };
+        assert!(!serde_json::to_string(&net).unwrap().contains("private-id"));
+        net.compile(Some(jar.clone())).unwrap();
+        let mut state = State {
+            ready: true,
+            cookie_policy: net.policy,
+            ..State::default()
+        };
+        let policy = state.cookie_access().unwrap();
+        let budget = Arc::new(Budget::default());
+        let reply = |request: &[u8]| cookie_reply(request, &policy, &budget);
+        assert!(reply(b"https://example.test/no\0bad=1; Path=/").is_err());
+        assert!(reply(b"wss://example.test/ok/x").is_err());
+        assert!(reply(b"https://example.test/socket").is_err());
+        assert!(jar.get(None).is_empty());
+        reply(b"https://example.test/ok/login\0sid=1; Path=/\0b=2; Path=/").unwrap();
+        assert_eq!(
+            &reply(b"wss://example.test/socket").unwrap().bytes[1..],
+            b"sid=1; b=2"
+        );
+        assert!(reply(b"https://example.test/no").is_err());
+        let oversized = format!(
+            "https://example.test/ok/x{}",
+            "\0x=1".repeat(isolate::network::MAX_COOKIE_FIELDS + 1)
+        );
+        assert!(reply(oversized.as_bytes()).is_err());
+        state.revoke_cookies();
+        jar.clear();
+        assert!(reply(b"https://example.test/ok/x\0late=1").is_err());
+        assert!(jar.get(None).is_empty());
     }
 
     #[test]

@@ -156,6 +156,15 @@ fn description(id: u64, level: &str, grants: &Grants) -> crate::json::Json {
         ("name", Json::s(&grants.name)),
         ("level", Json::s(level)),
         ("state", Json::s("running")),
+        (
+            "cookieStore",
+            grants
+                .net
+                .cookie_store
+                .as_deref()
+                .map(Json::s)
+                .unwrap_or(Json::Null),
+        ),
         ("wasm", Json::Bool(grants.wasm)),
         ("modules", strings(&grants.modules)),
         ("limits", Json::obj(limits)),
@@ -182,6 +191,10 @@ fn description(id: u64, level: &str, grants: &Grants) -> crate::json::Json {
                     strings(grants.net.websocket.as_deref().unwrap_or_default()),
                 ),
                 ("tcp", strings(&grants.net.tcp)),
+                (
+                    "cookies",
+                    Json::s(if grants.net.cookies { "own" } else { "none" }),
+                ),
             ]),
         ),
         (
@@ -243,6 +256,13 @@ std_fn!(fn create(g, args) {
         ));
     }
     let budget = Arc::new(Budget::default());
+    // Charge each user of a shared store for the full record limit.
+    if opts.grants.net.cookies && !budget.reserve(redjs::webapi::cookies::PRIVATE_JAR_BYTES) {
+        return Ok(host::rejected_with(
+            g,
+            error(g, id, &name, "memory", "The cookie jar exceeds the isolate byte budget"),
+        ));
+    }
     let backend = match capabilities::backend(
         &opts.level, id, Context::from_raw(g).id(), budget.clone(), &opts.grants,
     ) {
@@ -758,6 +778,7 @@ pub(in crate::stdlib) unsafe fn install(g: G, std: u64) {
             "isolator",
             &[
                 ("create", 1, create),
+                ("cookies", 1, cookies::open),
                 ("supports", 1, supports),
                 ("list", 0, list),
             ],
@@ -767,6 +788,7 @@ pub(in crate::stdlib) unsafe fn install(g: G, std: u64) {
             ("isolator", api),
             ("IsolateLevel", levels),
             ("Isolate", iso.ctor),
+            ("IsolateCookies", cookies::install(g)),
             ("IsolateModule", module.ctor),
             ("IsolateError", err.ctor),
         ] {
