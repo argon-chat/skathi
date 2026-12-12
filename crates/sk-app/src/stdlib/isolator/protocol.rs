@@ -453,8 +453,9 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, env: Envelope) {
             Frame::Failed(why) => binding::finish(g, e, Exit::Crashed, Some(why)),
             ref frame
                 if !e.backend.accepts_inbound()
-                    && !(e.app
-                        && matches!(
+                    && (e.backend.revoked()
+                        || !e.app
+                        || !matches!(
                             frame,
                             Frame::Message(_) | Frame::Console(..) | Frame::Uncaught(_)
                         )) => {}

@@ -295,16 +295,23 @@ impl Child {
         #[cfg(target_os = "macos")]
         {
             let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::uninit();
-            // SAFETY: this flavor supplies the initialized rusage_info_v2 fields in nanoseconds.
+            let mut base = libc::mach_timebase_info { numer: 0, denom: 0 };
+            // SAFETY: the flavor selects the layout of info; the timebase output is writable.
             unsafe {
                 if libc::proc_pid_rusage(self.pid, libc::RUSAGE_INFO_V2, info.as_mut_ptr().cast())
                     != 0
                 {
                     return Err(io::Error::last_os_error());
                 }
+                if libc::mach_timebase_info(&mut base) != 0 || base.denom == 0 {
+                    return Err(io::Error::other("Missing the Mach timebase"));
+                }
                 let info = info.assume_init();
+                // The times are in Mach absolute time units, which are not nanoseconds on Apple silicon.
+                let ticks = u128::from(info.ri_user_time) + u128::from(info.ri_system_time);
+                let nanos = ticks * u128::from(base.numer) / u128::from(base.denom);
                 Ok(std::time::Duration::from_nanos(
-                    info.ri_user_time.saturating_add(info.ri_system_time),
+                    u64::try_from(nanos).unwrap_or(u64::MAX),
                 ))
             }
         }

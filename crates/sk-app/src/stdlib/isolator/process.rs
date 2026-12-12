@@ -183,13 +183,96 @@ struct State {
     exit: Option<Exit>,
     status: Option<i64>,
     failure: Option<String>,
-    deadline: Option<Instant>,
-    task_time: Option<Duration>,
-    awaiting_start: std::collections::VecDeque<Instant>,
+    activity: Activity,
     ready: bool,
     reader_done: bool,
     disconnected: bool,
     deliveries: std::collections::VecDeque<Arc<Allocation>>,
+}
+
+/// What the helper reports about its event loop, checked against the host's own clock.
+#[derive(Default)]
+struct Activity {
+    limit: Option<Duration>,
+    deadline: Option<Instant>,
+    idle_from: Option<Instant>,
+    stirred: bool,
+    /// Task-starting requests the helper has not started, with the time each was written.
+    queued: std::collections::VecDeque<Option<Instant>>,
+    started_unwritten: usize,
+    front_since: Option<Instant>,
+    /// Idle time the oldest unstarted request waited in idle periods that have ended.
+    waited: Duration,
+}
+
+impl Activity {
+    fn front_start(&self) -> Option<Instant> {
+        let written = (*self.queued.front()?)?;
+        Some(self.front_since.map_or(written, |s| s.max(written)))
+    }
+
+    fn active(&mut self, now: Instant) {
+        if let Some(idle) = self.idle_from.take()
+            && let Some(start) = self.front_start()
+        {
+            self.waited += now.saturating_duration_since(idle.max(start));
+        }
+        self.stirred = true;
+        self.deadline = self.limit.and_then(|t| now.checked_add(t));
+    }
+
+    fn idle(&mut self, now: Instant) {
+        self.idle_from.get_or_insert(now);
+        self.deadline = None;
+    }
+
+    fn queue(&mut self) -> bool {
+        if self.limit.is_none() {
+            return true;
+        }
+        if self.queued.len() >= sk_isolate::PENDING_LIMIT {
+            return false;
+        }
+        self.queued.push_back(None);
+        true
+    }
+
+    fn written(&mut self, now: Instant) {
+        if self.started_unwritten > 0 {
+            self.started_unwritten -= 1;
+        } else if let Some(slot) = self.queued.iter_mut().find(|w| w.is_none()) {
+            *slot = Some(now);
+        }
+    }
+
+    fn started(&mut self, now: Instant) -> bool {
+        match self.queued.pop_front() {
+            None => return false,
+            Some(None) => self.started_unwritten += 1,
+            Some(Some(_)) => (),
+        }
+        self.front_since = Some(now);
+        self.waited = Duration::ZERO;
+        true
+    }
+
+    fn expired(&self, now: Instant) -> bool {
+        let Some(limit) = self.limit else {
+            return false;
+        };
+        let open = match (self.idle_from, self.front_start()) {
+            (Some(idle), Some(start)) => now.saturating_duration_since(idle.max(start)),
+            _ => Duration::ZERO,
+        };
+        self.deadline.is_some_and(|at| now >= at) || self.waited + open >= limit
+    }
+
+    /// Whether the helper reported no task during the whole interval since the previous call.
+    fn quiet(&mut self) -> bool {
+        let quiet = !self.stirred && self.idle_from.is_some();
+        self.stirred = self.idle_from.is_none();
+        quiet
+    }
 }
 
 fn starts_task(frame: &Frame) -> bool {
@@ -212,14 +295,18 @@ struct CpuWatch {
 }
 
 impl CpuWatch {
-    fn exceeded(&mut self, now: Instant, cpu: Duration, limit: Duration) -> bool {
-        if let Some((prev, time)) = self.last.replace((now, cpu)) {
+    /// Counts CPU time the helper spends while it reports no running task. Time on several
+    /// threads counts once, so a collector finishing on helper threads is not mistaken for a task.
+    fn exceeded(&mut self, now: Instant, cpu: Duration, quiet: bool, limit: Duration) -> bool {
+        if let Some((prev, time)) = self.last.replace((now, cpu))
+            && quiet
+        {
             let elapsed = now.duration_since(prev);
-            let used = cpu.saturating_sub(time);
+            let used = cpu.saturating_sub(time).min(elapsed);
             self.busy = self
                 .busy
                 .saturating_add(used)
-                .saturating_sub(elapsed.saturating_sub(used));
+                .saturating_sub(elapsed - used);
         }
         self.busy >= limit
     }
@@ -303,32 +390,23 @@ impl Process {
                     .ok_or_else(|| io::Error::other(wire::Invalid))?;
                 continue;
             }
-            if bytes.as_slice() == [STARTED] {
-                let mut s = self.state.lock().unwrap();
-                let due = s
-                    .awaiting_start
-                    .pop_front()
-                    .ok_or_else(|| io::Error::other(wire::Invalid))?;
-                if Instant::now() >= due {
-                    s.stop.get_or_insert(Exit::Timeout);
+            if matches!(bytes.as_slice(), [STARTED] | [ACTIVE] | [IDLE]) {
+                if grants.task_time.is_none() {
+                    return Err(io::Error::other(wire::Invalid));
                 }
-                self.wake.notify_one();
-                continue;
-            }
-            if matches!(bytes.as_slice(), [ACTIVE] | [IDLE]) {
-                let limit = grants
-                    .task_time
-                    .ok_or_else(|| io::Error::other(wire::Invalid))?;
                 let now = Instant::now();
                 let mut s = self.state.lock().unwrap();
-                if s.deadline.is_some_and(|at| now >= at) {
+                if s.activity.expired(now) {
                     s.stop.get_or_insert(Exit::Timeout);
-                } else {
-                    s.deadline = if bytes[0] == ACTIVE {
-                        s.deadline.or_else(|| now.checked_add(limit))
-                    } else {
-                        None
-                    };
+                }
+                match bytes[0] {
+                    ACTIVE => s.activity.active(now),
+                    IDLE => s.activity.idle(now),
+                    _ => {
+                        if !s.activity.started(now) {
+                            return Err(io::Error::other(wire::Invalid));
+                        }
+                    }
                 }
                 self.wake.notify_one();
                 continue;
@@ -340,7 +418,11 @@ impl Process {
                 .receive(&frame, &grants.functions, grants.resolve)
                 .map_err(io::Error::other)?;
             match frame {
-                Frame::Ready => self.state.lock().unwrap().ready = true,
+                Frame::Ready => {
+                    let mut s = self.state.lock().unwrap();
+                    s.ready = true;
+                    s.activity.idle(Instant::now());
+                }
                 Frame::Failed(message) => {
                     self.state.lock().unwrap().failure = Some(message);
                     self.terminate(Exit::Crashed);
@@ -421,6 +503,14 @@ impl Process {
                             .deliveries
                             .push_back(env.charge.retain());
                         wire::write_frame(&mut input, &block.bytes)?;
+                        if starts_task(&env.frame) {
+                            sender
+                                .state
+                                .lock()
+                                .unwrap()
+                                .activity
+                                .written(Instant::now());
+                        }
                     }
                     Ok(())
                 })();
@@ -469,13 +559,17 @@ impl Process {
                     self.resident.store(n, Ordering::Release);
                     memory = limit.is_some_and(|max| n > max);
                 }
-                if let Some(t) = task_time
-                    && self.state.lock().unwrap().ready
-                {
-                    let cpu = child.cpu_time();
-                    timeout = missed_cpu.exceeded(&cpu);
-                    if let Ok(cpu) = cpu {
-                        timeout = cpu_watch.exceeded(now, cpu, t);
+                if let Some(t) = task_time {
+                    let quiet = {
+                        let mut s = self.state.lock().unwrap();
+                        s.ready.then(|| s.activity.quiet())
+                    };
+                    if let Some(quiet) = quiet {
+                        let cpu = child.cpu_time();
+                        timeout = missed_cpu.exceeded(&cpu);
+                        if let Ok(cpu) = cpu {
+                            timeout = cpu_watch.exceeded(now, cpu, quiet, t);
+                        }
                     }
                 }
                 sampled = Some(now);
@@ -484,10 +578,7 @@ impl Process {
             if exceeded || memory {
                 s.stop = Some(Exit::Memory);
             }
-            if timeout
-                || s.awaiting_start.front().is_some_and(|at| now >= *at)
-                || s.deadline.is_some_and(|at| now >= at)
-            {
+            if timeout || s.activity.expired(now) {
                 s.stop.get_or_insert(Exit::Timeout);
             }
             if let Some(code) = status {
@@ -505,6 +596,7 @@ impl Process {
                 continue;
             }
             let delay = s
+                .activity
                 .deadline
                 .and_then(|at| at.checked_duration_since(now))
                 .unwrap_or(Duration::from_millis(10))
@@ -562,8 +654,11 @@ impl Backend for Process {
             .take()
             .expect("reserved process slot");
         let (tx, rx) = mpsc::channel();
-        self.state.lock().unwrap().task_time = grants.task_time;
-        self.state.lock().unwrap().sender = Some(tx);
+        {
+            let mut s = self.state.lock().unwrap();
+            s.activity.limit = grants.task_time;
+            s.sender = Some(tx);
+        }
         std::thread::Builder::new()
             .name("sk-isolate-supervisor".into())
             .spawn(move || {
@@ -586,16 +681,10 @@ impl Backend for Process {
         if s.stop.is_some() {
             return false;
         }
-        if starts_task(&envelope.frame)
-            && let Some(at) = s.task_time.and_then(|t| Instant::now().checked_add(t))
-        {
-            if s.awaiting_start.len() >= sk_isolate::PENDING_LIMIT {
-                drop(s);
-                self.terminate(Exit::Memory);
-                return false;
-            }
-            s.awaiting_start.push_back(at);
-            self.wake.notify_one();
+        if starts_task(&envelope.frame) && !s.activity.queue() {
+            drop(s);
+            self.terminate(Exit::Memory);
+            return false;
         }
         let Some(tx) = s.sender.as_ref() else {
             return false;
@@ -614,7 +703,10 @@ impl Backend for Process {
         self.wake.notify_one();
     }
     fn accepts_inbound(&self) -> bool {
-        !self.state.lock().unwrap().revoked
+        !self.revoked()
+    }
+    fn revoked(&self) -> bool {
+        self.state.lock().unwrap().revoked
     }
     fn exit(&self) -> Option<Exit> {
         let s = self.state.lock().unwrap();
@@ -785,15 +877,77 @@ pub(crate) fn helper() -> io::Result<()> {
 mod tests {
     use super::*;
 
+    const fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
     #[test]
-    fn cpu_sampling_tracks_parallel_work_and_idle_waits() {
-        let mut watch = CpuWatch::default();
+    fn cpu_while_reported_idle_is_capped_and_task_cpu_is_not() {
         let start = Instant::now();
-        let ms = Duration::from_millis;
-        assert!(!watch.exceeded(start, ms(20), ms(100)));
-        assert!(!watch.exceeded(start + ms(500), ms(21), ms(100)));
-        assert!(!watch.exceeded(start + ms(520), ms(80), ms(100)));
-        assert!(watch.exceeded(start + ms(540), ms(140), ms(100)));
+        let mut busy = CpuWatch::default();
+        assert!(!busy.exceeded(start, ms(0), true, ms(100)));
+        for n in 1..=20 {
+            assert!(!busy.exceeded(start + ms(20 * n), ms(20 * n), false, ms(100)));
+        }
+        let mut lying = CpuWatch::default();
+        assert!(!lying.exceeded(start, ms(0), true, ms(100)));
+        assert!(!lying.exceeded(start + ms(20), ms(80), true, ms(100)));
+        assert!(!lying.exceeded(start + ms(500), ms(81), true, ms(100)));
+        let spun = (1..=6)
+            .any(|n| lying.exceeded(start + ms(500 + 20 * n), ms(81 + 20 * n), true, ms(100)));
+        assert!(spun);
+    }
+
+    #[test]
+    fn queued_requests_wait_only_while_the_helper_reports_idle() {
+        let start = Instant::now();
+        let mut a = Activity {
+            limit: Some(ms(100)),
+            ..Activity::default()
+        };
+        a.idle(start);
+        for _ in 0..3 {
+            assert!(a.queue());
+        }
+        for _ in 0..3 {
+            a.written(start + ms(1));
+        }
+        a.active(start + ms(2));
+        assert!(a.started(start + ms(2)));
+        for n in 0..4u64 {
+            let at = start + ms(2 + 90 * n);
+            assert!(!a.expired(at + ms(89)));
+            a.active(at + ms(89));
+        }
+        a.idle(start + ms(400));
+        assert!(a.started(start + ms(401)));
+        assert!(!a.expired(start + ms(500)));
+        assert!(a.expired(start + ms(502)));
+        let mut silent = Activity {
+            limit: Some(ms(100)),
+            ..Activity::default()
+        };
+        silent.active(start);
+        assert!(silent.expired(start + ms(100)));
+    }
+
+    #[test]
+    fn a_start_report_before_the_write_is_recorded_keeps_later_requests_unstarted() {
+        let start = Instant::now();
+        let mut a = Activity {
+            limit: Some(ms(100)),
+            ..Activity::default()
+        };
+        a.idle(start);
+        assert!(a.queue() && a.queue());
+        assert!(a.started(start));
+        a.written(start);
+        assert_eq!(a.front_start(), None);
+        a.written(start + ms(5));
+        assert!(!a.expired(start + ms(104)));
+        assert!(a.expired(start + ms(105)));
+        assert!(a.started(start + ms(110)));
+        assert!(!a.started(start + ms(110)));
     }
 
     #[test]

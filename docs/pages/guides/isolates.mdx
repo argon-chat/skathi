@@ -22,7 +22,8 @@ to enable it on a JIT-capable build. The helper runs with the user's OS permissi
 
 The standalone host and `Builder::run_host_exe()` route helper invocations automatically.
 In an embedder with a custom entry point, call `skathi::isolator::run_helper_if_requested();`
-as the first statement of `main`. On macOS, Max is unavailable inside App Sandbox.
+as the first statement of `main`. On macOS, Max is unavailable inside App Sandbox, and an app
+embedded through the C interface reports it unavailable.
 
 ```ts
 import { IsolateLevel, isolator } from "skathi:isolator";
@@ -95,15 +96,24 @@ The app can await `terminate()` or `exited` to read the exit reason. Pending cal
 with an `IsolateError` carrying that reason, including `closed` for voluntary closure. An exit settles when the VM is marked for termination. Its thread occupies a slot until teardown finishes.
 Calls after exit reject with `terminated`. Reloading the app terminates its isolates.
 
-At Max, the memory limit covers the whole helper, including engine startup. Windows enforces
-it with a job object. Linux uses a delegated cgroup v2 memory controller when available and
-otherwise polls resident bytes. macOS polls the process's physical footprint. `memory().process`
-reports the most recent sample in bytes. A process isolate's exit settles after the helper exits.
-A helper crash gives reason `crashed` and an `exitCode`. On Unix a signal produces its negative
-signal number. The app can create another helper after any exit.
+### Max
 
-At Max, `taskTime` also bounds how long a submitted request can wait to start. An async call can
-stay pending while the helper waits for a timer or a host promise. The host checks task activity
-and samples CPU time across all helper threads to catch sustained computation independently.
-Windows runs the helper in a one-process job. Linux and macOS account for the helper process.
-Process-tree containment on Unix belongs to a sandboxed isolation level.
+The app reads everything the helper sends as untrusted data. A value from the helper holds at
+most 16,384 nodes nested at most 96 deep; a larger one raises `DataCloneError` in the helper.
+Importing a module with more than 4,096 exports rejects with code `module`. A crash, an out-of-memory or a kill ends only the
+helper: `exited` settles after the helper process is gone, with reason `crashed` and its
+`exitCode` for a crash (a Unix signal as its negative number). The app can start another helper
+after any exit.
+
+The memory limit covers the whole helper, engine startup included, and `memory().process` reports
+the latest sample in bytes. `taskTime` bounds each task the helper runs, and a request the app
+sends must start within `taskTime` of the helper having nothing to run. An async call can still
+stay pending while the helper waits for a timer or a host promise. The host also measures the
+helper's CPU time itself and ends a helper that computes while it reports no task.
+
+|                          | Windows                                                    | Linux                                                           | macOS                       |
+| ------------------------ | ---------------------------------------------------------- | --------------------------------------------------------------- | --------------------------- |
+| Memory limit             | hard: job object                                           | hard with a delegated cgroup v2, otherwise polled resident size | polled physical footprint   |
+| Helper ends with the app | job object kill on close; the job admits no second process | parent-death signal and pipe close                              | parent watch and pipe close |
+| Inherited from the app   | the two pipe ends                                          | the socket pair                                                 | the socket pair             |
+| Environment              | `SystemRoot` only                                          | empty                                                           | empty                       |

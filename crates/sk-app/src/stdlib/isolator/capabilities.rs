@@ -49,8 +49,14 @@ fn unavailable(level: &str) -> Option<&'static str> {
     match level {
         "vm" => None,
         "realm" => Some("This host does not provide realm isolation."),
-        "process" if !crate::isolator::enabled() => Some("Call skathi::isolator::run_helper_if_requested() first in main to enable process isolates."),
-        "process" if !sk_isolate::process::available() => Some("Process isolates are unavailable under the macOS App Sandbox."),
+        "process" if !crate::isolator::enabled() => Some(if cfg!(feature = "c_api") {
+            "Process isolates need a host executable that routes its helper mode. Start the app from a Skathi host executable, or from a Rust main that calls skathi::isolator::run_helper_if_requested() first."
+        } else {
+            "Call skathi::isolator::run_helper_if_requested() first in main to enable process isolates."
+        }),
+        "process" if !sk_isolate::process::available() => {
+            Some("Process isolates are unavailable under the macOS App Sandbox.")
+        }
         "process" => None,
         _ => Some("Unknown isolation level."),
     }

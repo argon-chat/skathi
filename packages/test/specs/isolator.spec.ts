@@ -53,6 +53,46 @@ function helpers(): number[] {
     });
 }
 
+function hostResources(): { handles: number; threads: number } {
+  const pid = String(app.pid);
+  if (process.platform === "win32") {
+    const result = spawnSync(
+      "powershell.exe",
+      ["-NoProfile", "-Command", `$p=Get-Process -Id ${pid}; "$($p.HandleCount) $($p.Threads.Count)"`],
+      { encoding: "utf8", windowsHide: true },
+    );
+    const [handles = NaN, threads = NaN] = result.stdout.trim().split(" ").map(Number);
+    return { handles, threads };
+  }
+  if (process.platform === "linux") {
+    const count = (dir: string) => spawnSync("ls", [dir], { encoding: "utf8" }).stdout.trim().split("\n").length;
+    return { handles: count(`/proc/${pid}/fd`), threads: count(`/proc/${pid}/task`) };
+  }
+  const lsof = spawnSync("lsof", ["-p", pid], { encoding: "utf8" }).stdout.trim().split("\n").length;
+  const threads = spawnSync("ps", ["-M", "-p", pid], { encoding: "utf8" }).stdout.trim().split("\n").length;
+  return { handles: lsof, threads };
+}
+
+test("process isolate cycles leave no helper, handle, pipe or thread behind", async () => {
+  const cycles = (n: number) =>
+    runAt(
+      "process",
+      `for (let n=0;n<${n};n++){const i=await create({limits:{taskTime:1000}});try{if(await i.evaluate("1+1")!==2)throw Error("Unexpected result")}finally{await i.terminate()}}
+      return isolator.list().length;`,
+      120_000,
+    );
+  expect(await cycles(10)).toBe(0);
+  await Bun.sleep(500);
+  const before = hostResources();
+  expect(await cycles(60)).toBe(0);
+  await Bun.sleep(500);
+  const after = hostResources();
+  expect(helpers()).toEqual([]);
+  expect(Number.isFinite(before.handles) && Number.isFinite(before.threads)).toBe(true);
+  expect(after.handles - before.handles).toBeLessThan(32);
+  expect(after.threads - before.threads).toBeLessThan(3);
+}, 180_000);
+
 test("a helper crash rejects pending calls and the host can start another isolate", async () => {
   await runAt(
     "process",
@@ -115,6 +155,46 @@ test("the app delivers a queued process result before voluntary close", async ()
   `,
     ),
   ).toEqual([42, "closed"]);
+});
+
+test("terminating a process isolate stops its events before the helper exit is confirmed", async () => {
+  expect(
+    await runAt(
+      "process",
+      `
+    const i=await create({});
+    let ended=false,late=0,seen=0;
+    i.onmessage=()=>{seen++;if(ended)late++;};
+    try {
+      await i.evaluate("setInterval(()=>{for(let n=0;n<50;n++)postMessage(n)},1);0");
+      while(seen<200) await new Promise(r=>setTimeout(r,5));
+      const busy=performance.now()+50;
+      while(performance.now()<busy){}
+      ended=true;
+      const exit=await i.terminate();
+      await new Promise(r=>setTimeout(r,50));
+      return [exit.reason,late];
+    } finally {await i.terminate();}
+  `,
+    ),
+  ).toEqual(["terminated", 0]);
+});
+
+test("queued process calls behind long tasks start within task time of the helper going idle", async () => {
+  expect(
+    await runAt(
+      "process",
+      `
+    const i=await create({limits:{taskTime:400}});
+    try {
+      i.define("work","export function burn(){const t=performance.now()+150;while(performance.now()<t){} return 1}");
+      const m=await i.import("work");
+      const results=await Promise.all(Array.from({length:8},()=>m.call("burn")));
+      return [results.length,i.state];
+    } finally {await i.terminate();}
+  `,
+    ),
+  ).toEqual([8, "running"]);
 });
 
 test("an idle process call can await several task-time intervals", async () => {

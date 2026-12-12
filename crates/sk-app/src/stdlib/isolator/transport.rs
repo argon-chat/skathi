@@ -149,6 +149,10 @@ pub(super) trait Backend: Send + Sync {
     fn accepts_inbound(&self) -> bool {
         self.exit().is_none()
     }
+    /// The app ended the isolate and its exit is not settled yet: nothing more reaches the app.
+    fn revoked(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
