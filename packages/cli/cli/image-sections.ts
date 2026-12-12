@@ -22,6 +22,7 @@ export interface ImageSectionNames {
 /** The host finds an image by its first section's name. */
 export const APP_SECTIONS: ImageSectionNames = { header: ".skapp", code: ".skappx", data: ".skappd" };
 export const INSPECTOR_SECTIONS: ImageSectionNames = { header: ".skins", code: ".skinsx", data: ".skinsd" };
+const KERNEL_SECTION = ".skf32";
 
 /** The empty container a workload carries beside its host. */
 export const TEMPLATE_NAME = "skimage.dll";
@@ -243,13 +244,12 @@ function withoutCertificate(pe: Pe): Pe {
 
 interface Part {
   name: string;
-  start: number;
-  end: number;
+  data: Uint8Array;
   flags: number;
 }
 
-/** A copy of `pe` with `content` appended, page-aligned in the file and in memory, as the sections `parts` (ranges of it). */
-function appendSections(pe: Pe, content: Uint8Array, parts: Part[]): Pe {
+/** A copy of `pe` with `parts` appended, page-aligned in the file and in memory. */
+function appendSections(pe: Pe, parts: Part[]): Pe {
   pe = makeRoom(pe, parts.length);
   const sections = pe.sections();
   const rawStart = alignUp(pe.bytes.length, PAGE);
@@ -257,29 +257,31 @@ function appendSections(pe: Pe, content: Uint8Array, parts: Part[]): Pe {
     Math.max(...sections.map((s) => s.virtualAddress + Math.max(s.virtualSize, s.rawSize))),
     PAGE,
   );
-  const file = new Uint8Array(rawStart + alignUp(content.length, PAGE));
+  const total = parts.reduce((n, part) => n + alignUp(part.data.length, PAGE), 0);
+  const file = new Uint8Array(rawStart + total);
   file.set(pe.bytes);
-  file.set(content, rawStart);
   const out = new Pe(file);
   let code = 0;
   let data = 0;
+  let start = 0;
   parts.forEach((part, index) => {
     const at = out.table + (out.count + index) * SECTION_HEADER;
-    const size = part.end - part.start;
-    const rawSize = index === parts.length - 1 ? alignUp(content.length, PAGE) - part.start : size;
+    const rawSize = alignUp(part.data.length, PAGE);
+    file.set(part.data, rawStart + start);
     out.bytes.set(sectionName(part.name), at);
-    out.set32(at + 8, size);
-    out.set32(at + 12, addressStart + part.start);
+    out.set32(at + 8, part.data.length);
+    out.set32(at + 12, addressStart + start);
     out.set32(at + 16, rawSize);
-    out.set32(at + 20, rawStart + part.start);
+    out.set32(at + 20, rawStart + start);
     out.set32(at + 36, part.flags);
     if (part.flags & SCN_CODE) code += rawSize;
     else data += rawSize;
+    start += rawSize;
   });
   out.set16(out.coff + 2, out.count + parts.length);
   out.set32(out.optional + 4, out.u32(out.optional + 4) + code);
   out.set32(out.optional + 8, out.u32(out.optional + 8) + data);
-  out.set32(out.optional + 56, addressStart + alignUp(content.length, PAGE));
+  out.set32(out.optional + 56, addressStart + total);
   return out;
 }
 
@@ -297,30 +299,28 @@ function checkAlignment(pe: Pe) {
   }
 }
 
-/** A copy of the PE file `bytes` with `image` appended as the three sections `names`. */
-export function appendImageSections(bytes: Uint8Array, image: Uint8Array, names: ImageSectionNames): Uint8Array {
+/** A copy of the PE file with the image and any application-wide SIMD leaf functions appended. */
+export function appendImageSections(
+  bytes: Uint8Array,
+  image: Uint8Array,
+  names: ImageSectionNames,
+  kernels?: Uint8Array,
+): Uint8Array {
   const layout = imageLayout(image);
   const pe = withoutCertificate(new Pe(bytes.slice()));
   checkAlignment(pe);
-  if (pe.sections().some((s) => s.name === names.header)) {
-    throw new Error(`the PE file already has a ${names.header} section`);
-  }
-  const parts = [
-    { name: names.header, start: 0, end: layout.codeOffset, flags: SCN_INITIALIZED_DATA | SCN_READ },
-    {
-      name: names.code,
-      start: layout.codeOffset,
-      end: layout.codeOffset + layout.executableSize,
-      flags: SCN_CODE | SCN_EXECUTE | SCN_READ,
-    },
-    {
-      name: names.data,
-      start: layout.codeOffset + layout.executableSize,
-      end: layout.size,
-      flags: SCN_INITIALIZED_DATA | SCN_READ,
-    },
-  ].filter((p) => p.end > p.start);
-  return withChecksum(appendSections(pe, image, parts));
+  const end = layout.codeOffset + layout.executableSize;
+  const rx = SCN_CODE | SCN_EXECUTE | SCN_READ;
+  const ro = SCN_INITIALIZED_DATA | SCN_READ;
+  const parts: Part[] = [
+    { name: names.header, data: image.subarray(0, layout.codeOffset), flags: ro },
+    { name: names.code, data: image.subarray(layout.codeOffset, end), flags: rx },
+  ];
+  if (end < layout.size) parts.push({ name: names.data, data: image.subarray(end), flags: ro });
+  if (kernels?.length) parts.push({ name: KERNEL_SECTION, data: kernels, flags: rx });
+  const duplicate = pe.sections().find((s) => parts.some((p) => p.name === s.name));
+  if (duplicate) throw new Error(`the PE file already has a ${duplicate.name} section`);
+  return withChecksum(appendSections(pe, parts));
 }
 
 /** The file's exception directory: its RUNTIME_FUNCTION entries, sorted by address. */
@@ -379,11 +379,10 @@ export function withUnwindTable(bytes: Uint8Array, images: ImageSectionNames[]):
   table.set([1, 4, 2, 5], unwindAt);
   view.setUint16(unwindAt + 4, 4 | (3 << 8), true);
   view.setUint16(unwindAt + 6, 1 | ((0 | (5 << 4)) << 8), true);
-  const out = appendSections(pe, table, [
+  const out = appendSections(pe, [
     {
       name: existing.length ? ".skpdata" : ".pdata",
-      start: 0,
-      end: table.length,
+      data: table,
       flags: SCN_INITIALIZED_DATA | SCN_READ,
     },
   ]);

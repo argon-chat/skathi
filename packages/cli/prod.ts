@@ -2,6 +2,14 @@
 // Usage: bun prod.ts [app-entry.js] [out-file] [--config <path>] [--app-root <path>] [--define=KEY=VALUE ...]
 //        [--graph <path>]: write the bundle's module graph as JSON (for `sk check`) instead of the bundle
 //        [--std-modules=<name,...>]: the `skathi:*` modules the target host serves; another one is an advisory
+//        [--host-cpu=<json>]: the target workload's architecture and required CPU features
+//        [--kernel-f32=1]: the workload can load version 1 f32 kernel plans
+//        [--kernel-32=2]: the workload also supports i32 and comparison masks
+//        [--kernel-32=3]: the workload also supports scalar reductions
+//        [--kernel-32=4]: the workload also supports scalar operands
+//        [--kernel-32=5]: the workload also supports f64 kernels
+//        [--kernel-f32-out <path>]: unique plans from the app and its workers, for the workload's AOT compiler
+//        [--aot-check]: the packager runs the full source checks after bundling
 //        [--source-map <path>]: also write the bundle's source map there, back to the .vue/.svelte/.ts sources
 //        [--shader-backends=<spirv,dxil,metallib>]: the blobs window.gpu shaders get (SK_SHADER_BLOBS without it)
 //        [--shader-platform=<platform>]: whose default blobs they get otherwise; this machine's by default
@@ -30,6 +38,11 @@ import { preserveLiteralText } from "./ascii-literals";
 import { AotInputs, aotEngineIdentity } from "./aot-inputs";
 import { opaqueGlobals } from "./aot/transform";
 import type { BuildStyles, ModuleGraph } from "./check/graph";
+import { FRAMEWORK_FILE } from "./check/frameworks";
+import { diagnosticLine, diagnosticsOf } from "./check/finding";
+import { kernelFindings } from "./check/kernel";
+import { Packages } from "./check/packages";
+import { buildProgram, readUnits, type TypeScript } from "./check/program";
 import { pruneVendorPrefixes } from "./css-prefixes";
 import {
   alignment,
@@ -54,6 +67,7 @@ import {
 } from "./effects/gpu-shader";
 import { currentPlatform } from "./cli/platform";
 import { protectHapticPatterns } from "./haptic-patterns";
+import { IntrinsicsLowering, readHostCpu, type HostCpu, type KernelFormat } from "./intrinsics";
 import { importsNumeric, NumericLowering } from "./numeric";
 import {
   DOM_ENTRY,
@@ -106,6 +120,10 @@ let graphOut: string | undefined;
 let sourceMapOut: string | undefined;
 /** The `skathi:*` names the target host serves (its `--sk-host-info` "stdModules"); null when no host was asked. */
 let hostStdModules: Set<string> | null = null;
+let hostCpu: HostCpu | undefined;
+let kernelPlans: KernelFormat | false = false;
+let kernelOut: string | undefined;
+let aotCheck = false;
 let minify = true;
 let shaderPlatform: string = currentPlatform();
 let shaderBackendsFlag: string | undefined;
@@ -115,6 +133,13 @@ for (let i = 0; i < argv.length; i++) {
   const arg = argv[i]!;
   const flag = arg.split("=", 1)[0];
   if (arg === "--no-minify") minify = false;
+  else if (arg === "--kernel-f32=1") kernelPlans = 1;
+  else if (arg === "--kernel-32=2") kernelPlans = 2;
+  else if (arg === "--kernel-32=3") kernelPlans = 3;
+  else if (arg === "--kernel-32=4") kernelPlans = 4;
+  else if (arg === "--kernel-32=5") kernelPlans = 5;
+  else if (arg === "--aot-check") aotCheck = true;
+  else if (arg.startsWith("--host-cpu=")) hostCpu = readHostCpu(JSON.parse(arg.slice("--host-cpu=".length)));
   else if (arg.startsWith("--shader-backends=")) shaderBackendsFlag = arg.slice("--shader-backends=".length) || "0";
   else if (arg.startsWith("--shader-platform=")) shaderPlatform = arg.slice("--shader-platform=".length);
   else if (arg.startsWith("--std-modules="))
@@ -124,6 +149,7 @@ for (let i = 0; i < argv.length; i++) {
     flag === "--config" ||
     flag === "--app-root" ||
     flag === "--aot-inputs" ||
+    flag === "--kernel-f32-out" ||
     flag === "--graph" ||
     flag === "--source-map"
   ) {
@@ -131,6 +157,7 @@ for (let i = 0; i < argv.length; i++) {
     if (!value?.trim() || value.startsWith("--")) throw new Error(`${flag} needs a path`);
     if (flag === "--config") configOverride = resolve(value);
     else if (flag === "--aot-inputs") aotInputsDir = resolve(value);
+    else if (flag === "--kernel-f32-out") kernelOut = resolve(value);
     else if (flag === "--graph") graphOut = resolve(value);
     else if (flag === "--source-map") sourceMapOut = resolve(value);
     else appRootOverride = resolve(value);
@@ -551,7 +578,7 @@ const AOT_INPUTS = aotInputsDir
     })
   : null;
 
-/** `--graph`: every .js/.ts/.vue/.svelte file the build loaded, by absolute path. */
+/** Every .js/.ts/.vue/.svelte file the build loaded, by absolute path. */
 const GRAPH_LOADED = new Set<string>();
 /** `--source-map`: how each module a plugin rewrote maps back to its file, by absolute path. */
 const MODULE_MAPS = new Map<string, Mapper>();
@@ -564,6 +591,7 @@ const SHADER_BLOBS: BlobBackends =
     ? shaderBackends(platformBackends(shaderPlatform), shaderBackendsFlag ?? process.env.SK_SHADER_BLOBS)
     : { backends: [], asked: false };
 const SHAPES = {
+  intrinsics: !graphOut && (hostCpu || kernelPlans) ? new IntrinsicsLowering(hostCpu, kernelPlans) : undefined,
   shaders: shaderImports({
     appRoot: SK_CONFIG_DIR,
     outDir: join(dirname(graphOut ?? OUT_FILE), SHADERS_DIR),
@@ -576,7 +604,7 @@ const SHAPES = {
   }),
   inlined: checkSource,
   sourceLoaded:
-    AOT_INPUTS || graphOut || sourceMapOut
+    AOT_INPUTS || graphOut || sourceMapOut || !aotCheck
       ? (file: string, source: string, transformed: string) => {
           GRAPH_LOADED.add(file);
           AOT_INPUTS?.source(file, source, transformed);
@@ -699,12 +727,12 @@ const vuePlugin = {
     });
     build.onLoad({ filter: /\.vue$/ }, async (args: Bun.OnLoadArgs) => {
       const source = await Bun.file(args.path).text();
-      if (graphOut || sourceMapOut) GRAPH_LOADED.add(args.path);
+      GRAPH_LOADED.add(args.path);
       return compileVue(args.path, source);
     });
     build.onLoad({ filter: SVELTE_SOURCE }, async (args: Bun.OnLoadArgs) => {
       const id = toId(args.path);
-      if (graphOut || sourceMapOut) GRAPH_LOADED.add(args.path);
+      GRAPH_LOADED.add(args.path);
       const source = await Bun.file(args.path).text();
       const out = await compileSvelte(APP_ROOT, args.path, source, {
         dev: false,
@@ -910,6 +938,31 @@ async function writeGraph(out: string) {
   writeAtomic(out, JSON.stringify(graph) + "\n");
 }
 
+// AOT already checks the original graph. JIT builds need just the kernel rules.
+function checkKernels(modules: ReadonlySet<string>, aliases: Record<string, string>) {
+  if (aotCheck) return;
+  const sdk = stdModuleFile("skathi:intrinsics");
+  if (![...modules].some((path) => resolve(path) === sdk)) return;
+  const packages = new Packages(SK_CONFIG_DIR);
+  const { units, unreadable } = readUnits(
+    [...modules].filter((path) => FRAMEWORK_FILE.test(path)),
+    packages,
+  );
+  if (unreadable.length) throw new Error(`Cannot check kernels in ${unreadable[0]!.path}: ${unreadable[0]!.message}`);
+  const typescript: TypeScript = cliRequire("typescript");
+  const { program } = buildProgram({
+    typescript,
+    units,
+    aliases,
+    appRoot: SK_CONFIG_DIR,
+    entry: ENTRY_ABS,
+    declarations: [...new Bun.Glob("*.d.ts").scanSync({ cwd: RUNTIME_SRC_DIR, absolute: true })],
+  });
+  const findings = kernelFindings(typescript, program, units);
+  const { diagnostics } = diagnosticsOf(findings, SK_CONFIG_DIR, packages, new Map());
+  if (diagnostics.length) throw new Error(diagnostics.map((d) => `${diagnosticLine(d)}\n${d.help}`).join("\n"));
+}
+
 async function build() {
   const t0 = Date.now();
   let tailwindMs = 0;
@@ -935,6 +988,11 @@ async function build() {
   }
   checkAppModules(result.metafile!.inputs);
   const scripts = await bundleScripts(SHAPES, scriptLoaded);
+  if (!aotCheck) {
+    const modules = new Set(GRAPH_LOADED);
+    for (const script of scripts) for (const input of script.inputs) modules.add(input);
+    checkKernels(modules, buildAliases());
+  }
   const entry = result.outputs.find((o) => o.kind === "entry-point")!;
   const mapOutput = result.outputs.find((o) => o.kind === "sourcemap");
   // With a map, Bun appends its own debug ID comment; the shipped bytes stay those of a build without one.
@@ -1078,10 +1136,12 @@ async function run(): Promise<void> {
     sourceMapOut,
     aotInputs: AOT_INPUTS ?? undefined,
     hostStdModules: {
+      intrinsics: SHAPES.intrinsics,
       edition: EDITION,
       served: EDITION === "desktop" ? [...(hostStdModules ?? [])].filter((name) => !STD_MODULES.includes(name)) : "any",
     },
     finishScript: asciiBundle,
+    checkKernels,
     finishAot: writeAotInputs,
   });
 }
@@ -1090,3 +1150,8 @@ await run().catch((e) => {
   console.error(e);
   process.exit(1);
 });
+if (SHAPES.intrinsics?.folded) console.log(`[prod] skathi:intrinsics checks folded: ${SHAPES.intrinsics.folded}`);
+if (SHAPES.intrinsics?.compiled)
+  console.log(`[prod] skathi:intrinsics kernels compiled: ${SHAPES.intrinsics.compiled}`);
+if (kernelOut && SHAPES.intrinsics?.plans.size)
+  writeAtomic(kernelOut, [...SHAPES.intrinsics.plans].sort().join("\n") + "\n");

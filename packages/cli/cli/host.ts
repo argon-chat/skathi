@@ -33,6 +33,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { CompilerInfo } from "../aot/pin";
+import type { HostCpu } from "../intrinsics";
 import {
   cargoFeatureArgs,
   DESKTOP,
@@ -101,6 +102,15 @@ export interface HostInfo {
   features: string[];
   /** Every `skathi:*` module name it serves, its embedder's included; absent on older hosts. */
   stdModules?: string[];
+  cpu?: HostCpu;
+  /** The version of the serialized f32 kernel graph understood by this workload. */
+  kernelF32Format?: number;
+  /** Version 2 adds i32 and masks, 3 adds reductions, 4 adds scalars, 5 adds f64. */
+  kernel32Format?: number;
+  /** The version of the Windows AVX2 kernel section this workload emits and loads. */
+  kernelF32Avx2?: number;
+  /** The version of the macOS NEON kernel section this workload emits and loads. */
+  kernelF32Neon?: number;
   jscPin: string;
   payloadFormat: number;
   profile: string;
@@ -149,6 +159,22 @@ export interface ResolvedHost {
   info: HostInfo;
   source: "--workload" | "SK_HOST" | "repo" | "cache";
   unverified?: string;
+}
+
+export function workloadCpu({ exe, info: { cpu }, unverified }: ResolvedHost, platform: Platform): HostCpu | undefined {
+  if (!cpu) return;
+  // A universal binary answers for one slice, but all slices share the same bundle.
+  if (platform === "macos") {
+    const slices = machOArchs(exe);
+    return slices?.length === 1 && slices[0] === (cpu.arch === "x64" ? "x86_64" : "arm64") ? cpu : undefined;
+  }
+  if (!unverified) return cpu;
+  if (platform === "linux") return elfMachineOf(exe) === (cpu.arch === "x64" ? "x86_64" : "aarch64") ? cpu : undefined;
+  try {
+    return readPe(exe).machine === (cpu.arch === "x64" ? 0x8664 : 0xaa64) ? cpu : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export class HostError extends Error {}

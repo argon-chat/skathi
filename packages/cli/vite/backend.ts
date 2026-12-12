@@ -42,6 +42,7 @@ export interface NativeViteBuildOptions {
   hostStdModules?: HostStdModules | undefined;
   /** `steps`, when given, receives the edit lists the rewrite applied, in order. */
   finishScript: (code: string, steps?: Edit[][]) => string;
+  checkKernels?: (modules: ReadonlySet<string>, aliases: Record<string, string>) => void;
   signingGuard?: SigningSourceGuard | undefined;
   finishAot?: (code: string, defines: Record<string, string>) => void;
 }
@@ -344,6 +345,7 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
     atomicWrite(options.graphOut, JSON.stringify(graph) + "\n");
     return;
   }
+  options.checkKernels?.(modules, aliases);
   const head = css ? `(globalThis.__SK_CSS__ ??= []).push(${JSON.stringify(css)});\n` : "";
   const steps: Edit[][] | undefined = options.sourceMapOut ? [] : undefined;
   const code = options.finishScript(head + chunk.code, steps);

@@ -21,6 +21,7 @@ import { allowedOf, PermissionRules, type Allowed } from "./permissions";
 import { buildProgram, readUnits, type TypeScript } from "./program";
 import { Rules } from "./rules";
 import { NumericRules } from "./numeric";
+import { kernelFindings } from "./kernel";
 import { NUMERIC_MODULE } from "../numeric";
 import { stdModuleFile } from "../runtime-path";
 import type { CheckReport } from "./schema";
@@ -373,6 +374,7 @@ export function analyze(input: AnalyzeInput): CheckReport {
         findings.push(...found.filter((f) => !liveness || liveness.live(f.file, f.range)));
       }
     }
+    findings.push(...kernelFindings(typescript, program, analysed));
     progress.step("typing quality");
     const typing = new Typing(
       typescript,

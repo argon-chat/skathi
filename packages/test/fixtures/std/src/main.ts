@@ -11,6 +11,7 @@ import { fileStreams, fileWatch, files } from "./files";
 import { EXPECTED, gpu } from "./gpu";
 import { heap } from "./heap";
 import { image } from "./image";
+import { intrinsics } from "./intrinsics";
 import { memory, memoryWorkers } from "./memory";
 import { connection, connectionChange } from "./network";
 import { callbacks, ffi, structs, threads, workers } from "./native";
@@ -79,6 +80,7 @@ Object.assign(globalThis, {
     toml: () => JSON.stringify(toml()),
     binary: () => JSON.stringify(binary()),
     encoding: () => JSON.stringify(encoding()),
+    intrinsics: () => JSON.stringify(intrinsics()),
     units: () => JSON.stringify(units()),
     collections: () => JSON.stringify(collections()),
     text: () => JSON.stringify(text()),

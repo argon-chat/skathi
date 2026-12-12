@@ -14,6 +14,7 @@ import { VUE_RANGE, sfcCompiler, workerModuleFile } from "./runtime-path";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "path";
 import type { Edit } from "./sourcemap";
 import type { ShaderImports } from "./effects/gpu-shader";
+import type { IntrinsicsLowering } from "./intrinsics";
 
 const J = (v: unknown) => JSON.stringify(v);
 const posix = (p: string) => p.split(sep).join("/");
@@ -832,6 +833,7 @@ async function bundleScript(
   const inputs = new Set<string>();
   const shapes: ShapesOptions = {
     ...o,
+    intrinsics: kind === "worklet" ? undefined : o.intrinsics,
     dev: false,
     sourceLoaded: undefined,
     svgDefault: "url",
@@ -981,6 +983,7 @@ export function svgAsSfc(svg: string): string {
 }
 
 export interface ShapesOptions {
+  intrinsics?: IntrinsicsLowering | undefined;
   sourceLoaded?: ((file: string, source: string, transformed: string) => void) | undefined;
   /** The document root: where `sk.config.json` / `index.html` live. URLs and `/` globs start here. */
   docRoot: string;
@@ -1036,14 +1039,15 @@ export function loaderOf(path: string): "ts" | "tsx" | "js" | "jsx" {
 export function transformSource(
   code: string,
   file: string,
-  o: Pick<ShapesOptions, "docRoot" | "wsRoot" | "notes" | "dev" | "classicScript"> & {
+  o: Pick<ShapesOptions, "docRoot" | "wsRoot" | "notes" | "dev" | "classicScript" | "intrinsics"> & {
     assets?: Map<string, string> | undefined;
   },
 ): string | null {
   const classic = o.classicScript !== undefined && resolve(file) === resolve(o.classicScript);
   const esm = normalizeModuleThis(code, file, classic ? "globalThis" : undefined);
-  let changed = esm !== null;
-  if (esm !== null) code = esm;
+  const lowered = o.intrinsics?.lower(file, esm ?? code);
+  let changed = esm !== null || lowered != null;
+  code = lowered ?? esm ?? code;
   const hot = o.dev ? preserveDevHot(code, file) : null;
   if (hot !== null) {
     changed = true;
@@ -1224,6 +1228,7 @@ export function viteShapesPlugin(o: ShapesOptions) {
           src.includes("import.meta.glob") ||
           src.includes("new URL") ||
           src.includes("this") ||
+          (o.intrinsics && src.includes("skathi:intrinsics")) ||
           (o.dev && src.includes("hot"))
             ? transformSource(src, args.path, o)
             : null;

@@ -45,6 +45,7 @@ import {
   type ScriptKind,
 } from "../vitecompat";
 import type { ShaderImports } from "../effects/gpu-shader";
+import type { IntrinsicsLowering } from "../intrinsics";
 
 import type { NativeVitePluginOptions } from "./public";
 export type { NativeVitePluginOptions } from "./public";
@@ -56,6 +57,23 @@ const HOST_STD = "\0skathi:host-std:";
 export interface HostStdModules {
   edition: string;
   served: readonly string[] | "any";
+  intrinsics?: IntrinsicsLowering | undefined;
+}
+
+function foldIntrinsics(pass: IntrinsicsLowering): Plugin {
+  return {
+    name: "skathi:intrinsics",
+    enforce: "post",
+    async transform(code, id) {
+      if (!code.includes("skathi:intrinsics")) return null;
+      const file = sourceFile(id);
+      if (!file || !/\.(?:[cm]?[jt]sx?|vue|svelte)$/.test(file)) return null;
+      const target = await this.resolve("skathi:intrinsics", id);
+      if (!target || target.external || resolve(target.id) !== resolve(stdModuleFile("skathi:intrinsics"))) return null;
+      const lowered = pass.lower(file, code);
+      return lowered === null ? null : { code: lowered, map: null };
+    },
+  };
 }
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -279,6 +297,7 @@ function nativeModules(
         plugins: [
           ...(guard ? [signingSources(options.appRoot, guard)] : []),
           scriptPlugin(module ? file : null, kind === "worker" ? file : null, worker),
+          ...(worker && hostStd.intrinsics ? [foldIntrinsics(hostStd.intrinsics)] : []),
         ],
         logLevel: "silent",
         build: {
@@ -615,6 +634,7 @@ export async function nativeVitePlugins(
     nativeModules(options, guard, hostStd, scripts, shaders),
     ...plugins,
     ...svelte,
+    ...(hostStd?.intrinsics ? [foldIntrinsics(hostStd.intrinsics)] : []),
     {
       name: "skathi:template-assets",
       enforce: "post",

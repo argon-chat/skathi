@@ -2,6 +2,7 @@ export interface Report {
   binary: number;
   collections: number;
   encoding: string;
+  intrinsics: number;
   memory: number;
   numeric: number;
   os: boolean;
