@@ -116,7 +116,7 @@ pub(super) fn resolve(
     let document;
     let dir = match source {
         Some(Resource::Path(path)) => {
-            document = std::path::absolute(path.as_path()).map_err(|_| invalid())?;
+            document = std::path::absolute(path.as_ref()).map_err(|_| invalid())?;
             document.parent().ok_or_else(invalid)?
         }
         _ => app_dir,
