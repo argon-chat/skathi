@@ -8,7 +8,8 @@ _Static_assert(sizeof(skathi_slice) == 16 && _Alignof(skathi_slice) == 8, "slice
 _Static_assert(sizeof(skathi_result) == 24 && offsetof(skathi_result, message) == 8, "result layout");
 _Static_assert(offsetof(skathi_options, flags) == 80, "options.flags");
 _Static_assert(offsetof(skathi_options, setup) == 88, "options.setup");
-_Static_assert(sizeof(skathi_options) == 112, "options layout");
+_Static_assert(offsetof(skathi_options, modules) == 112, "options.modules");
+_Static_assert(sizeof(skathi_options) == 128, "options layout");
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "failed: %s\n", #expr); exit(1); } } while (0)
 
@@ -74,8 +75,13 @@ int main(int argc, char **argv) {
     options.flags = SKATHI_NO_ACTIVATE | SKATHI_HIDDEN;
     uint8_t *buffer = NULL;
     if (quit) {
+#ifdef _WIN32
         FILE *file = NULL;
         CHECK(!fopen_s(&file, argv[3], "rb"));
+#else
+        FILE *file = fopen(argv[3], "rb");
+        CHECK(file);
+#endif
         CHECK(!fseek(file, 0, SEEK_END));
         long length = ftell(file);
         CHECK(length > 0);

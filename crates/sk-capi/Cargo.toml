@@ -13,4 +13,4 @@ name = "libskathi_0"
 crate-type = ["cdylib"]
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
-sk-app = { path = "../sk-app", features = ["prod"] }
+sk-app = { path = "../sk-app", features = ["prod", "c_api"] }

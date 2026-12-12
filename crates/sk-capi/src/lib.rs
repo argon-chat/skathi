@@ -7,6 +7,9 @@ use std::sync::Arc;
 
 use sk_app::embed::{self, Builder, Handle, HostContext};
 
+mod module;
+mod value;
+
 const OK: i32 = 0;
 const INVALID_ARGUMENT: i32 = 1;
 const PAYLOAD_ERROR: i32 = 2;
@@ -15,6 +18,7 @@ const LAUNCH_EXIT: i32 = 4;
 const START_ERROR: i32 = 5;
 const UNCLEAN_EXIT: i32 = 6;
 const PANIC: i32 = 7;
+const CLOSED: i32 = 8;
 
 const HIDDEN: u32 = 1;
 const NO_ACTIVATE: u32 = 2;
@@ -38,31 +42,34 @@ impl Slice {
         }
     }
 
-    unsafe fn bytes(&self) -> Result<&[u8], Report> {
-        // SAFETY: the C caller lends all input buffers until start returns.
+    unsafe fn bytes(&self) -> Result<&[u8], &'static str> {
+        // SAFETY: the C caller lends all input buffers for the duration of this call.
         unsafe { input(self.data, self.len) }
+    }
+
+    unsafe fn utf8(&self) -> Result<&str, &'static str> {
+        // SAFETY: same input lifetime as bytes.
+        std::str::from_utf8(unsafe { self.bytes()? }).map_err(|_| "use UTF-8 for text")
     }
 
     unsafe fn text(&self) -> Result<&str, Report> {
         // SAFETY: same input lifetime as bytes.
-        let bytes = unsafe { self.bytes()? };
-        let text = std::str::from_utf8(bytes)
-            .map_err(|_| Report::invalid("use UTF-8 for paths and arguments"))?;
+        let text = unsafe { self.utf8()? };
         if text.contains('\0') {
             return Err(Report::invalid(
-                "remove embedded NULs from paths and arguments",
+                "remove embedded NULs from names, paths and arguments",
             ));
         }
         Ok(text)
     }
 }
 
-unsafe fn input<'a, T>(data: *const T, len: usize) -> Result<&'a [T], Report> {
+unsafe fn input<'a, T>(data: *const T, len: usize) -> Result<&'a [T], &'static str> {
     if len == 0 {
         return Ok(&[]);
     }
     if data.is_null() || !data.is_aligned() || len > isize::MAX as usize / size_of::<T>() {
-        return Err(Report::invalid("pass a valid buffer and length"));
+        return Err("pass a valid buffer and length");
     }
     // SAFETY: the caller guarantees len initialized elements for the duration of the call.
     Ok(unsafe { std::slice::from_raw_parts(data, len) })
@@ -73,6 +80,12 @@ struct Report {
     status: i32,
     exit_code: i32,
     message: Slice,
+}
+
+impl From<&'static str> for Report {
+    fn from(reason: &'static str) -> Self {
+        Self::invalid(reason)
+    }
 }
 
 impl Report {
@@ -104,6 +117,7 @@ impl Report {
         use embed::Error;
         let (status, code) = match error {
             Error::AlreadyStarted => (ALREADY_STARTED, 0),
+            Error::Module(_) => (INVALID_ARGUMENT, 0),
             Error::Payload(_) | Error::NoPayload => (PAYLOAD_ERROR, 0),
             Error::LaunchExit(code) => (LAUNCH_EXIT, code),
             _ => (START_ERROR, 0),
@@ -182,6 +196,8 @@ struct Options {
     arg_count: usize,
     flags: u32,
     callbacks: Callbacks,
+    modules: *const module::Descriptor,
+    module_count: usize,
 }
 
 impl Options {
@@ -230,6 +246,12 @@ impl Options {
         for arg in args {
             // SAFETY: argument text is also borrowed until start returns.
             argv.push(unsafe { arg.text()? }.to_owned());
+        }
+        // SAFETY: module descriptors are copied during start. The callbacks have app lifetime.
+        let modules = unsafe { input(self.modules, self.module_count)? };
+        for module in modules {
+            // SAFETY: every nested descriptor remains valid until start returns.
+            builder = unsafe { module.register(builder)? };
         }
         Ok(builder
             .args(argv)
@@ -322,12 +344,13 @@ mod tests {
     use std::mem::offset_of;
 
     #[test]
-    fn windows_x64_layout() {
+    fn desktop_layout() {
         assert_eq!((size_of::<Slice>(), align_of::<Slice>()), (16, 8));
         assert_eq!((size_of::<Report>(), offset_of!(Report, message)), (24, 8));
         assert_eq!(offset_of!(Options, flags), 80);
         assert_eq!(offset_of!(Options, callbacks), 88);
-        assert_eq!(size_of::<Options>(), 112);
+        assert_eq!(offset_of!(Options, modules), 112);
+        assert_eq!(size_of::<Options>(), 128);
     }
 
     #[test]

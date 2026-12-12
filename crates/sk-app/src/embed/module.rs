@@ -300,6 +300,8 @@ fn worker_outcome(
 
 /// What `#[skathi::module]` expands to; not an API.
 pub mod private {
+    #[cfg(feature = "c_api")]
+    pub use super::super::marshal::Dynamic;
     pub use super::super::marshal::{
         answer_compound, encode_bytes, encode_serde, missing, owned_compound, read_struct,
         unit_variant, Element, Error, Fields, FromJs, IntoJs, Js, Keys, Open, OutError, Owned,
@@ -309,6 +311,59 @@ pub mod private {
     pub use crate::js::{Context, HostArgs, Value};
 
     use super::{marshal, Failure};
+
+    #[cfg(feature = "c_api")]
+    pub enum DynamicError {
+        Invalid(&'static str),
+        Exception {
+            message: String,
+            data: Option<Dynamic>,
+        },
+    }
+
+    /// A synchronous export with a runtime arity and no static argument types.
+    #[cfg(feature = "c_api")]
+    pub fn dynamic_function(
+        module: &mut super::Module,
+        name: &str,
+        arity: u32,
+        call: impl Fn(super::Caller, &[Dynamic]) -> Result<Dynamic, DynamicError>
+            + Send
+            + Sync
+            + 'static,
+    ) {
+        #[cfg(feature = "types")]
+        let signature: super::Signature = |types, arity| {
+            let unknown = types.define::<Dynamic>();
+            (vec![unknown.clone(); arity], unknown)
+        };
+        #[cfg(not(feature = "types"))]
+        let signature = ();
+        let invoke = move |context: &Context, args: &HostArgs, caller| {
+            let values = (1..=args.argc())
+                .map(|i| argument(context, args, i, |js| js.dynamic()))
+                .collect::<Result<Vec<_>, _>>()?;
+            match call(caller, &values) {
+                Ok(Dynamic::Missing) => Ok(Value::undefined()),
+                Ok(value) => marshal::to_js(context, &value, false).map_err(fail),
+                Err(DynamicError::Invalid(reason)) => Err(Failure::type_error(reason).into()),
+                Err(DynamicError::Exception { message, data }) => {
+                    let error = context.error(0, &message);
+                    if let Some(data) = data {
+                        let value = marshal::to_js(context, &data, false).map_err(fail)?;
+                        let _ = context.set(error, &context.atom("data"), value);
+                    }
+                    Err(Fail::Thrown(error))
+                }
+            }
+        };
+        module.add(
+            name,
+            arity as usize,
+            super::Invoke::Function(Box::new(invoke)),
+            signature,
+        );
+    }
 
     /// Argument `position` (from 1), read by `read`; a wrong one is a TypeError that names it.
     #[inline]
@@ -372,7 +427,7 @@ pub(crate) struct Entry {
 }
 
 #[cfg(feature = "types")]
-type Signature = fn(&mut Types) -> (Vec<DataType>, DataType);
+type Signature = fn(&mut Types, usize) -> (Vec<DataType>, DataType);
 #[cfg(not(feature = "types"))]
 type Signature = ();
 
@@ -516,7 +571,7 @@ impl Module {
         let signature: Signature;
         #[cfg(feature = "types")]
         {
-            signature = H::signature;
+            signature = |types, _| H::signature(types);
         }
         #[cfg(not(feature = "types"))]
         {
@@ -537,7 +592,7 @@ impl Module {
         let signature: Signature;
         #[cfg(feature = "types")]
         {
-            signature = H::signature;
+            signature = |types, _| H::signature(types);
         }
         #[cfg(not(feature = "types"))]
         {
@@ -566,7 +621,7 @@ impl Module {
         let signature: Signature;
         #[cfg(feature = "types")]
         {
-            signature = H::signature;
+            signature = |types, _| H::signature(types);
         }
         #[cfg(not(feature = "types"))]
         {
@@ -593,7 +648,7 @@ impl Module {
         let signature: Signature;
         #[cfg(feature = "types")]
         {
-            signature = H::signature;
+            signature = |types, _| H::signature(types);
         }
         #[cfg(not(feature = "types"))]
         {

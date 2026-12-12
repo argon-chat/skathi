@@ -1,0 +1,120 @@
+#include "skathi.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+_Static_assert(sizeof(skathi_value) == 24 && offsetof(skathi_value, as) == 8, "value layout");
+_Static_assert(sizeof(skathi_field) == 40, "field layout");
+_Static_assert(sizeof(skathi_module) == 48 && sizeof(skathi_function) == 40, "module layout");
+_Static_assert(sizeof(skathi_call) == 48 && offsetof(skathi_call, isolate_id) == 24, "call layout");
+
+#define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "failed: %s\n", #expr); exit(1); } } while (0)
+#define TEXT(literal) ((skathi_slice){(const uint8_t *)(literal), sizeof(literal) - 1})
+
+static void check(skathi_result result, int status, const char *reason) {
+    if (result.message.len) {
+        fprintf(stderr, "%.*s\n", (int)result.message.len, (const char *)result.message.data);
+    }
+    CHECK(result.status == status);
+    if (reason) {
+        size_t len = strlen(reason);
+        size_t i = 0;
+        while (i + len <= result.message.len && memcmp(result.message.data + i, reason, len)) i++;
+        CHECK(i + len <= result.message.len);
+    }
+    skathi_result_free(result);
+}
+
+static int registration;
+
+static void SKATHI_CALL echo(void *user, const skathi_call *call, skathi_reply *reply) {
+    CHECK(user == &registration && call->caller == SKATHI_APP);
+    CHECK(call->arg_count <= 1);
+    if (call->arg_count) skathi_return(reply, call->args);
+}
+
+static void SKATHI_CALL identity(void *user, const skathi_call *call, skathi_reply *reply) {
+    CHECK(!user && !call->arg_count);
+    skathi_field fields[] = {
+        {TEXT("id"), {.kind = SKATHI_INTEGER, .as.integer = (int64_t)call->isolate_id}},
+        {TEXT("name"), {.kind = SKATHI_STRING, .as.string = call->isolate_name}},
+        {TEXT("app"), {.kind = SKATHI_BOOL, .as.boolean = call->caller == SKATHI_APP}},
+    };
+    skathi_value record = {.kind = SKATHI_RECORD, .as.record = {fields, 3}};
+    skathi_return(reply, &record);
+    memset(fields, 0, sizeof(fields));
+}
+
+static void SKATHI_CALL fail(void *user, const skathi_call *call, skathi_reply *reply) {
+    CHECK(!user && call->arg_count == 1);
+    skathi_throw(reply, TEXT("ошибка\0native"), call->args);
+}
+
+static void SKATHI_CALL invalid(void *user, const skathi_call *call, skathi_reply *reply) {
+    CHECK(!user && !call->arg_count);
+    skathi_value number = {.kind = SKATHI_INTEGER, .as.integer = INT64_MAX};
+    skathi_return(reply, &number);
+}
+
+static void reject(skathi_options *options, const char *reason) {
+    skathi_handle *handle = NULL;
+    check(skathi_start(options, &handle), SKATHI_INVALID_ARGUMENT, reason);
+    CHECK(!handle);
+}
+
+int main(int argc, char **argv) {
+    CHECK(argc == 2);
+    skathi_function functions[] = {
+        {TEXT("echo"), 1, echo, &registration},
+        {TEXT("identity"), 0, identity, NULL},
+        {TEXT("fail"), 1, fail, NULL},
+        {TEXT("invalid"), 0, invalid, NULL},
+    };
+    skathi_slice events[] = {TEXT("tick"), TEXT("done")};
+    skathi_module module = {TEXT("contract"), functions, 4, events, 2};
+    skathi_options options = {
+        .payload_file = {(const uint8_t *)argv[1], strlen(argv[1])},
+        .flags = SKATHI_NO_ACTIVATE | SKATHI_HIDDEN,
+        .modules = &module, .module_count = 1,
+    };
+    functions[0].invoke = NULL;
+    reject(&options, "invoke");
+    functions[0].invoke = echo;
+    functions[0].name = TEXT("on");
+    reject(&options, "usable export");
+    functions[0].name = TEXT("identity");
+    reject(&options, "twice");
+    functions[0].name = TEXT("echo");
+    events[1] = TEXT("tick");
+    reject(&options, "twice");
+    events[1] = TEXT("done");
+    module.name = TEXT("skathi:app");
+    reject(&options, "bare native module");
+    module.name = TEXT("contract");
+    skathi_handle *handle = NULL;
+    check(skathi_start(&options, &handle), SKATHI_OK, NULL);
+    memset(functions, 0, sizeof(functions));
+    memset(events, 0, sizeof(events));
+    check(skathi_wait_ready(handle), SKATHI_OK, NULL);
+    skathi_value broken = {.kind = SKATHI_ARRAY, .as.array = {NULL, 1}};
+    check(skathi_emit_to(handle, module.name, TEXT("tick"), &broken), SKATHI_INVALID_ARGUMENT, "buffer");
+    broken.as.array.data = &broken;
+    check(skathi_emit_to(handle, module.name, TEXT("tick"), &broken), SKATHI_INVALID_ARGUMENT, "cycles");
+    broken = (skathi_value){.kind = SKATHI_STRING, .as.string = TEXT("\xff")};
+    check(skathi_emit_to(handle, module.name, TEXT("tick"), &broken), SKATHI_INVALID_ARGUMENT, "UTF-8");
+    uint8_t bytes[] = {7, 42};
+    skathi_value data = {.kind = SKATHI_BYTES, .as.bytes = {bytes, sizeof(bytes)}};
+    check(skathi_emit_to(handle, module.name, TEXT("unknown"), &data), SKATHI_INVALID_ARGUMENT, "unknown");
+    check(skathi_emit_to(handle, module.name, TEXT("tick"), &data), SKATHI_OK, NULL);
+    bytes[1] = 0;
+    check(skathi_emit_to(handle, module.name, TEXT("tick"), &data), SKATHI_OK, NULL);
+    check(skathi_emit_to(handle, module.name, TEXT("done"), &data), SKATHI_OK, NULL);
+    skathi_result result = skathi_wait(handle);
+    CHECK(result.exit_code == 42);
+    check(result, SKATHI_OK, NULL);
+    check(skathi_emit_to(handle, module.name, TEXT("tick"), &data), SKATHI_CLOSED, "closed");
+    skathi_release(handle);
+    puts("C modules returned");
+    return 0;
+}

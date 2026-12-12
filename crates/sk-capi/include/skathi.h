@@ -34,7 +34,8 @@ enum {
     SKATHI_LAUNCH_EXIT = 4,
     SKATHI_START_ERROR = 5,
     SKATHI_UNCLEAN_EXIT = 6,
-    SKATHI_PANIC = 7
+    SKATHI_PANIC = 7,
+    SKATHI_CLOSED = 8
 };
 
 typedef struct skathi_result {
@@ -63,6 +64,85 @@ typedef struct skathi_context {
 typedef int32_t (SKATHI_CALL *skathi_setup_fn)(void *user, const skathi_context *context);
 typedef void (SKATHI_CALL *skathi_release_fn)(void *user);
 
+typedef struct skathi_value skathi_value;
+typedef struct skathi_field skathi_field;
+typedef struct skathi_reply skathi_reply;
+
+enum {
+    SKATHI_MISSING = 0,
+    SKATHI_NULL = 1,
+    SKATHI_BOOL = 2,
+    SKATHI_NUMBER = 3,
+    SKATHI_STRING = 4,
+    SKATHI_BYTES = 5,
+    SKATHI_ARRAY = 6,
+    SKATHI_RECORD = 7,
+    SKATHI_INTEGER = 8
+};
+
+/* JS numbers arrive as doubles. Both numeric kinds require finite values in
+   [-(2^53-1), 2^53-1]. Use strings for larger integers. INTEGER is output only.
+   Strings and keys can contain NUL. Unshared buffers and views become bytes,
+   returned as Uint8Array. Records contain enumerable own string properties. */
+struct skathi_value {
+    uint32_t kind;
+    union {
+        int32_t boolean;
+        double number;
+        int64_t integer;
+        skathi_slice string;
+        skathi_slice bytes;
+        struct { const skathi_value *data; size_t len; } array;
+        struct { const skathi_field *data; size_t len; } record;
+    } as;
+};
+
+struct skathi_field {
+    skathi_slice key;
+    skathi_value value;
+};
+
+enum { SKATHI_APP = 0, SKATHI_ISOLATE = 1 };
+
+/* arg_count is the actual JS argument count. An omitted trailing argument is
+   outside it. Explicit undefined is MISSING, distinct from NULL. Within JS
+   records undefined is omitted, within arrays it becomes NULL. */
+typedef struct skathi_call {
+    const skathi_value *args;
+    size_t arg_count;
+    uint32_t caller;
+    uint64_t isolate_id;
+    skathi_slice isolate_name;
+} skathi_call;
+
+/* The call, its entire value tree and reply are borrowed on the UI thread
+   until the callback returns. Never unwind across the ABI or block the UI. */
+typedef void (SKATHI_CALL *skathi_invoke_fn)(void *user, const skathi_call *call, skathi_reply *reply);
+
+/* Complete at most once, on the callback thread. Values are copied immediately.
+   No reply or a top-level MISSING result returns undefined. Invalid output
+   throws TypeError. throw creates Error(message) with optional error.data. */
+SKATHI_API void SKATHI_CALL skathi_return(skathi_reply *reply, const skathi_value *value);
+SKATHI_API void SKATHI_CALL skathi_throw(skathi_reply *reply, skathi_slice message, const skathi_value *data);
+
+typedef struct skathi_function {
+    skathi_slice name;
+    uint32_t arity;
+    skathi_invoke_fn invoke;
+    void *user;
+} skathi_function;
+
+/* Supply the bare name for native:<name>. Keep invoke and its user alive until
+   clean shutdown, or for the process lifetime after an unclean exit or early
+   handle release. The setup release callback does not own function users. */
+typedef struct skathi_module {
+    skathi_slice name;
+    const skathi_function *functions;
+    size_t function_count;
+    const skathi_slice *events;
+    size_t event_count;
+} skathi_module;
+
 typedef struct skathi_options {
     skathi_slice payload_file;
     skathi_slice payload_bytes;
@@ -74,6 +154,8 @@ typedef struct skathi_options {
     skathi_setup_fn setup;
     skathi_release_fn release;
     void *user;
+    const skathi_module *modules;
+    size_t module_count;
 } skathi_options;
 
 /* Zero-initialize options and set exactly one payload. Inputs are copied during
@@ -86,6 +168,9 @@ SKATHI_API skathi_result SKATHI_CALL skathi_start(const skathi_options *options,
    means clean shutdown. Both clean and unclean exits include a summary and code. */
 SKATHI_API skathi_result SKATHI_CALL skathi_wait_ready(const skathi_handle *handle);
 SKATHI_API skathi_result SKATHI_CALL skathi_wait(const skathi_handle *handle);
+/* Queue a declared event from any thread. All inputs are copied during this call. */
+SKATHI_API skathi_result SKATHI_CALL skathi_emit_to(const skathi_handle *handle, skathi_slice module,
+                                                   skathi_slice event, const skathi_value *data);
 /* Show returns 1 when accepted, 0 during shutdown. Close is asynchronous. */
 SKATHI_API int32_t SKATHI_CALL skathi_show(const skathi_handle *handle);
 SKATHI_API void SKATHI_CALL skathi_close(const skathi_handle *handle);

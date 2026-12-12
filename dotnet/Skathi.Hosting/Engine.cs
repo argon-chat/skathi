@@ -22,7 +22,9 @@ public enum SkathiStatus
     /// <summary>The application stopped unexpectedly or exceeded its shutdown deadline.</summary>
     UncleanExit = 6,
     /// <summary>The native engine caught an internal panic.</summary>
-    Panic = 7
+    Panic = 7,
+    /// <summary>The application has closed.</summary>
+    Closed = 8
 }
 
 /// <summary>A failure reported by Skathi. Setup failures retain the callback exception as the inner exception.</summary>
@@ -78,6 +80,8 @@ internal sealed unsafe partial class Engine() : SafeHandleZeroOrMinusOneIsInvali
         public delegate* unmanaged[Cdecl]<nint, Context*, int> Setup;
         public delegate* unmanaged[Cdecl]<nint, void> Release;
         public nint User;
+        public nint Modules;
+        public nuint ModuleCount;
     }
 
     [StructLayout(LayoutKind.Sequential)]

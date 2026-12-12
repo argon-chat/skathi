@@ -243,7 +243,7 @@ fn module(module: &Module) -> Result<String, String> {
     let functions: Vec<_> = module
         .functions
         .iter()
-        .map(|entry| (entry, (entry.signature)(&mut raw)))
+        .map(|entry| (entry, (entry.signature)(&mut raw, entry.arity)))
         .collect();
     let events: Vec<_> = module
         .events

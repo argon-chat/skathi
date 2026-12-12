@@ -36,9 +36,7 @@ function run(name: string, args: string[], code: number, marker: string) {
   console.log(`${name} ${name === "host.exe" ? args[1] : args[0]} passed`);
 }
 
-try {
-  buildEngine(kit, false);
-  build("bun", "packages/cli/cli/sk.ts", "build", fixture, "--payload-only");
+function buildCaller(name: string) {
   build(
     "clang",
     "-std=c11",
@@ -46,19 +44,28 @@ try {
     "-Wextra",
     "-Werror",
     "-I" + kit,
-    "crates/sk-capi/tests/host.c",
+    `crates/sk-capi/tests/${name}.c`,
     join(kit, "libskathi_0.lib"),
     "-o",
-    join(work, "host.exe"),
+    join(work, name + ".exe"),
     "-Xlinker",
     "/MANIFEST:EMBED",
     "-Xlinker",
     "/MANIFESTINPUT:" + join(kit, "gpui.manifest.xml"),
   );
+}
+
+try {
+  buildEngine(kit, false);
+  build("bun", "packages/cli/cli/sk.ts", "build", fixture, "--payload-only");
+  build("bun", "packages/cli/cli/sk.ts", "build", fixture + "-modules", "--payload-only");
+  buildCaller("host");
+  buildCaller("modules");
   for (const project of ["dotnet/tests/Hosting", "dotnet/samples/Hello"])
     build("dotnet", "build", project, "--output", work, `-p:SkathiEngineDir=${kit}`);
   for (const mode of ["close", "early", "quit", "fail"])
     run("host.exe", ["--sk-host-info", mode, payload], 0, "C host returned");
+  run("modules.exe", [join(root, fixture + "-modules", "dist/debug/.sk/app.skpk")], 0, "C modules returned");
   for (const mode of ["contracts", "stop", "fail", "invalid", "cancel", "primary", "dispose"])
     run("Hosting.exe", [mode, payload], 0, "Managed host returned");
   run("Hosting.exe", ["quit", payload, "", "я".repeat(1024), "quit", "привет"], 0, "Managed host returned");
