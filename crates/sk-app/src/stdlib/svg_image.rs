@@ -76,6 +76,9 @@ pub(super) fn resolve(
 ) -> Result<Vec<u8>, String> {
     let href = href.trim();
     let invalid = || "Use a local image path, a packaged asset or a data: URL.".to_string();
+    if matches!(source, Some(Resource::Uri(_))) {
+        return Err("Remote SVG subresources are disabled. Embed the image as a data: URL.".into());
+    }
     if href.is_empty()
         || href.starts_with(['#', '?'])
         || href.starts_with("//")
@@ -107,14 +110,15 @@ pub(super) fn resolve(
         let key = sk_payload::content_key(&joined).ok_or_else(invalid)?;
         return asset(&key);
     }
-    if matches!(source, Some(Resource::Uri(_))) {
-        return Err("Remote SVG subresources are disabled. Embed the image as a data: URL.".into());
-    }
     if path.is_absolute() {
         return file(path);
     }
+    let document;
     let dir = match source {
-        Some(Resource::Path(path)) => path.parent().ok_or_else(invalid)?,
+        Some(Resource::Path(path)) => {
+            document = std::path::absolute(path.as_path()).map_err(|_| invalid())?;
+            document.parent().ok_or_else(invalid)?
+        }
         _ => app_dir,
     };
     let base = Url::from_directory_path(dir).map_err(|_| invalid())?;
@@ -149,6 +153,23 @@ mod tests {
     }
 
     #[test]
+    fn relative_document_paths_resolve_siblings_from_the_working_directory() {
+        let source = Resource::from(std::path::PathBuf::from("icons/menu.svg"));
+        let expected = std::env::current_dir().unwrap().join("icons/photo.png");
+        resolve(
+            Some(&source),
+            "photo.png",
+            Path::new("unused"),
+            |path| {
+                assert_eq!(path, expected);
+                Ok(Vec::new())
+            },
+            |_| panic!("unexpected package lookup"),
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn remote_svg_urls_never_supply_a_local_base() {
         let source = Resource::Uri("https://example.org/icons/menu.svg".into());
         for href in [
@@ -156,6 +177,8 @@ mod tests {
             "/photo.png",
             "//example.org/photo.png",
             "https://example.org/photo.png",
+            "file:///image.png",
+            r"C:\icons\photo.png",
         ] {
             assert!(resolve(
                 Some(&source),
