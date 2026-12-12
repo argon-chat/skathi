@@ -269,8 +269,17 @@ export function kernelInputs(plan: KernelPlan): number {
 }
 
 function declaration(t: TypeScript, checker: ts.TypeChecker, name: ts.Node) {
-  const symbol = checker.getSymbolAtLocation(name);
+  const symbol =
+    t.isShorthandPropertyAssignment(name.parent) && name.parent.name === name
+      ? checker.getShorthandAssignmentValueSymbol(name.parent)
+      : checker.getSymbolAtLocation(name);
   return (symbol && symbol.flags & t.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol)?.valueDeclaration;
+}
+
+function propertyValue(t: TypeScript, decl: ts.Declaration) {
+  if (t.isPropertyAssignment(decl)) return decl.initializer;
+  if (t.isShorthandPropertyAssignment(decl)) return decl.name;
+  return;
 }
 
 type Replacement = (decl: ts.Declaration, read: ts.Expression) => ts.Expression | null | undefined;
@@ -339,19 +348,39 @@ function member(t: TypeScript, checker: ts.TypeChecker, callee: ts.Node) {
   return;
 }
 
+function nullish(t: TypeScript, checker: ts.TypeChecker, expr: ts.Expression) {
+  const value = binding(t, checker, expr);
+  if (value.kind === t.SyntaxKind.NullKeyword || t.isVoidExpression(value)) return true;
+  const symbol = checker.getSymbolAtLocation(value);
+  return symbol && checker.isUndefinedSymbol(symbol);
+}
+
 function invocation(t: TypeScript, checker: ts.TypeChecker, call: ts.CallExpression) {
   let callee = binding(t, checker, call.expression);
   let args = spreadArgs(t, call.arguments);
   if (t.isPropertyAccessExpression(callee) && (callee.name.text === "call" || callee.name.text === "apply")) {
+    if (args[0] && t.isSpreadElement(args[0])) return;
     if (callee.name.text === "call") args = args.slice(1);
     else {
       const array = args[1] && unwrap(t, args[1]);
-      if (array && !t.isArrayLiteralExpression(array)) return;
-      args = spreadArgs(t, array?.elements ?? []);
+      if (array && t.isArrayLiteralExpression(array)) args = spreadArgs(t, array.elements);
+      else if (!array || nullish(t, checker, array)) args = [];
+      else return;
     }
     callee = binding(t, checker, callee.expression);
   }
   return { callee, args };
+}
+
+function loopCarriesWrite(t: TypeScript, decl: ts.Declaration, read: ts.Expression, write: ts.Node) {
+  return t.findAncestor(read, (loop) => {
+    if (t.isFunctionLike(loop)) return "quit";
+    if (!t.isIterationStatement(loop, false) || write.end > loop.end) return false;
+    if (t.isForStatement(loop) && loop.initializer && read.end <= loop.initializer.end) return false;
+    if ((t.isForInStatement(loop) || t.isForOfStatement(loop)) && read.end <= loop.expression.end) return false;
+    // A literal in the loop body creates a fresh object on every iteration.
+    return !t.findAncestor(decl, (node) => node === loop.statement);
+  });
 }
 
 // Only an unconditional write in the same statement list gives a known replacement.
@@ -398,12 +427,12 @@ function replacements(t: TypeScript, program: ts.Program, units: readonly Unit[]
               : t.isComputedPropertyName(p.name)
                 ? key(p.name.expression)
                 : builtins.memberName(p.name);
-            const value = method === "Object.assign" && t.isPropertyAssignment(p) ? p.initializer : undefined;
+            const value = method === "Object.assign" ? propertyValue(t, p) : undefined;
             property(owner, name, node, value);
           }
         }
       } else if (method === "Reflect.set") {
-        if (i === (args.length > 3 ? 3 : 0)) property(owner, key(args[1]), node, args[2]);
+        if (i === (args.length > 3 ? 3 : 0)) property(owner, key(args[1]), node);
       } else if (
         method === "Object.defineProperty" ||
         method === "Reflect.defineProperty" ||
@@ -432,9 +461,7 @@ function replacements(t: TypeScript, program: ts.Program, units: readonly Unit[]
     const value =
       t.isBinaryExpression(site) && site.operatorToken.kind === t.SyntaxKind.EqualsToken ? site.right : undefined;
     if (t.isIdentifier(node)) {
-      const decl = t.isShorthandPropertyAssignment(node.parent)
-        ? checker.getShorthandAssignmentValueSymbol(node.parent)?.valueDeclaration
-        : declaration(t, checker, node);
+      const decl = declaration(t, checker, node);
       if (decl && t.isFunctionDeclaration(decl)) add(decl, site, value);
     } else if (t.isPropertyAccessExpression(node) || t.isElementAccessExpression(node)) {
       const owner = binding(t, checker, node.expression);
@@ -467,7 +494,10 @@ function replacements(t: TypeScript, program: ts.Program, units: readonly Unit[]
     const block = t.findAncestor(read, scope);
     let value: ts.Expression | null | undefined;
     for (const write of targets) {
-      if (write.site.end > read.pos && t.findAncestor(write.site, scope) === block) continue;
+      if (write.site.end > read.pos && t.findAncestor(write.site, scope) === block) {
+        if (value === undefined && loopCarriesWrite(t, decl, read, write.site)) return null;
+        continue;
+      }
       const statement = write.site.parent;
       if (!t.isExpressionStatement(statement) || statement.parent !== block) return null;
       value = write.value;
@@ -713,14 +743,12 @@ export function kernelFindings(
       }
       const type = checker.getNonNullableType(checker.getTypeAtLocation(receiver));
       signature = type.getProperty(methodName)?.valueDeclaration;
-      if (signature && (t.isPropertyAssignment(signature) || t.isShorthandPropertyAssignment(signature))) {
+      const property = signature && propertyValue(t, signature);
+      if (signature && property) {
         const update = replacement(signature, access.receiver);
         if (update === null) return;
-        const init = binding(
-          t,
-          checker,
-          update ?? (t.isPropertyAssignment(signature) ? signature.initializer : signature.name),
-        );
+        const init = binding(t, checker, update ?? property, replacement);
+        if (init === null) return;
         signature = checker.getTypeAtLocation(init).getCallSignatures()[0]?.declaration;
       }
     } else signature = checker.getTypeAtLocation(callee).getCallSignatures()[0]?.declaration;

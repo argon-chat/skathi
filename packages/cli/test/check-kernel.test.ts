@@ -486,6 +486,33 @@ Simd.kernelI32.apply(Simd, [...[x => x.mul(2)]]);`,
   ]);
 });
 
+test("apply distinguishes a missing or nullish list from a spread that can supply it", () => {
+  const diagnostics = check({
+    "apply-list.ts": `import { Simd } from "skathi:intrinsics";
+const args = [Simd, [x => x.abs()]];
+Simd.kernelF32.apply(...args);
+Simd.kernelF32.apply(...args, []);
+Simd.kernelF32.apply(Simd, ...args.slice(1));
+Simd.kernelF32.apply(Simd, args[1]);
+function shadowed(undefined: unknown) { Simd.kernelF32.apply(Simd, undefined); }
+Simd.kernelF32.apply(Simd);
+Simd.kernelF32.apply(Simd, []);
+Simd.kernelF32.apply(Simd, null);
+Simd.kernelF32.apply(Simd, undefined);
+Simd.kernelF32.apply(Simd, void 0);
+const missing = undefined;
+Simd.kernelF32.apply(Simd, missing);
+Simd.kernelF32.apply(Simd, null, ...args);
+Simd.kernelF32(x => x).run.apply(null, undefined);
+const callArgs = [Simd, x => x.abs()];
+Simd.kernelF32.call(...callArgs);`,
+  });
+  expect(diagnostics.map((d) => [d.range.start.line + 1, d.code])).toEqual([
+    ...[8, 9, 10, 11, 12, 14, 15].map((n) => [n, "SK7002"]),
+    [16, "SK7003"],
+  ]);
+});
+
 test("a named callback is checked at the point where its binding is read", () => {
   const diagnostics = check({
     "callback-writes.ts": `import { Simd, type F32Expr } from "skathi:intrinsics";
@@ -590,6 +617,82 @@ unchanged.make(() => 123);`,
     [26, "SK7002"],
     [28, "SK7002"],
     [36, "SK7002"],
+  ]);
+});
+
+test("Reflect.set can fail without replacing a factory or changing other properties", () => {
+  const diagnostics = check({
+    "factory-reflect.js": `import { Simd } from "skathi:intrinsics";
+const f = { make: Simd.kernelF32, other: Simd.kernelI32 };
+Object.freeze(f);
+Reflect.set(f, "make", Simd.kernelI32);
+f.make(x => x.abs());
+f.other(x => x.abs());
+const g = { make: Simd.kernelI32 };
+Reflect.set(g, "make", Simd.kernelF32);
+g.make(x => x.mul(1.5));
+g.make = Simd.kernelI32;
+g.make(x => x.abs());`,
+  });
+  expect(diagnostics.map((d) => [d.range.start.line + 1, d.code])).toEqual([
+    [6, "SK7002"],
+    [11, "SK7002"],
+  ]);
+});
+
+test("a later write can reach a read on the next loop iteration unless the factory is reset", () => {
+  const diagnostics = check({
+    "factory-loop.js": `import { Simd } from "skathi:intrinsics";
+const f = { make: Simd.kernelI32 };
+for (let i = 0; i < 2; i++) {
+  f.make(x => x.abs());
+  f.make = Simd.kernelF32;
+}
+const g = { make: Simd.kernelF32 };
+while (next()) {
+  g.make = Simd.kernelI32;
+  g.make(x => x.abs());
+  g.make = Simd.kernelF32;
+}
+for (const item of items) {
+  const local = { make: Simd.kernelI32 };
+  local.make(x => x.abs());
+  local.make = Simd.kernelF32;
+}
+const straight = { make: Simd.kernelI32 };
+straight.make(x => x.abs());
+straight.make = Simd.kernelF32;`,
+  });
+  expect(diagnostics.map((d) => [d.range.start.line + 1, d.code])).toEqual([10, 15, 19].map((n) => [n, "SK7002"]));
+});
+
+test("shorthand factory properties capture the value behind a cast until overwritten", () => {
+  const diagnostics = check({
+    "factory-shorthand.ts": `import { Simd } from "skathi:intrinsics";
+const make = Simd.kernelF32 as unknown as typeof Simd.kernelI32;
+const f = { make };
+const a = new Float32Array(2);
+f.make(x => x.abs()).run(a, a);
+f.make = Simd.kernelI32;
+f.make(x => x.abs());
+const integer = Simd.kernelI32 as unknown as typeof Simd.kernelF32;
+const g = { integer };
+g.integer(x => x.abs());
+function factory() {}
+factory = Simd.kernelI32;
+const h = { factory };
+factory = Simd.kernelF32;
+h.factory(x => x.abs());
+Object.assign(h, { factory });
+h.factory(x => x.abs());
+Object.assign(g, { integer });
+g.integer(x => x.abs());`,
+  });
+  expect(diagnostics.map((d) => [d.range.start.line + 1, d.code])).toEqual([
+    [7, "SK7002"],
+    [10, "SK7002"],
+    [15, "SK7002"],
+    [19, "SK7002"],
   ]);
 });
 
