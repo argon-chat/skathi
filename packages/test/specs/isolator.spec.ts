@@ -394,6 +394,139 @@ test.each(["vm", "process"] as const)(
 );
 
 test.each(["vm", "process"] as const)(
+  "%s shares only the selected cookie store with the app and follows grants on every hop",
+  async (level) => {
+    let deniedHits = 0;
+    const handshakes: (string | null)[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request, server) {
+        const path = new URL(request.url).pathname;
+        if (path === "/socket") {
+          handshakes.push(request.headers.get("cookie"));
+          if (server.upgrade(request, { headers: { "set-cookie": "socket=ok; Path=/" } })) return;
+        }
+        if (path === "/app") return new Response(null, { headers: { "set-cookie": "appOnly=secret; Path=/" } });
+        if (path === "/ok/login") {
+          return new Response(null, {
+            status: 302,
+            headers: { location: "/ok/me", "set-cookie": "sid=signed; HttpOnly; Max-Age=600; Path=/" },
+          });
+        }
+        if (path === "/ok/escape") return Response.redirect(new URL("/denied", request.url));
+        if (path === "/denied") deniedHits++;
+        return Response.json([request.headers.get("cookie"), request.headers.get("cookie2")], {
+          headers: { "set-cookie": path === "/ok/me" ? "private=1; Path=/hidden" : "ignored=1; Path=/" },
+        });
+      },
+      websocket: { message() {} },
+    });
+    try {
+      const result = await runAt(
+        level,
+        `
+        const origin="http://127.0.0.1:${server.port}", url=origin+"/ok/me", ws="ws://127.0.0.1:${server.port}/socket";
+        const net={fetch:[origin+"/ok/*"], websocket:[ws], cookies:"own"};
+        const id="cookie-${level}", options={net,cookieStore:id};
+        await fetch(origin+"/app",{credentials:"include"});
+        const jar=isolator.cookies(id);
+        jar.clear();
+        const rows=[];
+        const request=(i,path="/ok/me",credentials)=>i.evaluate("fetch("+JSON.stringify(origin+path)+","+JSON.stringify({credentials,headers:{Cookie:'forged=1',Cookie2:'forged=2'}})+").then(async r=>[...await r.json(),r.headers.get('set-cookie'),r.headers.getSetCookie().length])");
+        for (const bad of [{net:{cookies:"own"}},{net:{cookies:"own",fetch:[]}},{net:{cookies:"bad"}},{cookieStore:id},{net,cookieStore:"../bad"}]) {
+          try { const i=await create(bad);await i.terminate();rows.push(false); } catch(e) { rows.push(e.message); }
+        }
+        let i=await create(options);
+        try {
+          const none=await create({net:{fetch:net.fetch}});
+          try { rows.push(await request(none,"/ok/me","include")); } finally { await none.terminate(); }
+          rows.push(await i.evaluate("typeof cookieStore"));
+          rows.push(await request(i,"/ok/login"));
+          rows.push(await request(i,"/ok/ignore","omit"));
+          rows.push(await request(i,"/ok/escape").catch(()=> "denied"));
+          rows.push(jar.get(url,"sid").httpOnly,jar.getAll(url).map(c=>c.name));
+          await i.evaluate("new Promise((resolve,reject)=>{const s=new WebSocket("+JSON.stringify(ws)+");s.onopen=()=>{s.close();resolve(true)};s.onerror=()=>reject(Error('handshake'))})");
+          rows.push(jar.get(url,"socket").value,jar.delete(url,"socket"));
+          const sibling=await create({...options,level:"${level === "vm" ? "process" : "vm"}"});
+          try { rows.push(await request(sibling)); } finally { await sibling.terminate(); }
+          const fresh=await create({net});
+          try { rows.push(await request(fresh)); } finally { await fresh.terminate(); }
+          rows.push(isolator.cookies(id+"-other").get(url,"sid"));
+          const appCookies=(await (await fetch(url,{credentials:"include"})).json())[0];
+          rows.push(appCookies.includes("appOnly=secret"),appCookies.includes("sid=signed"));
+          await i.terminate();
+          rows.push(jar.get(url,"sid").value);
+          jar.set({url,name:"offline",value:"ready",path:"/"});
+          i=await create(options);
+          rows.push(await request(i,"/ok/me","include"));
+          jar.delete(url,"offline");
+          jar.set({url,name:"seed",value:"yes",httpOnly:true});
+          rows.push(await request(i));
+          jar.clear();
+          rows.push(await request(i));
+        } finally { await i.terminate(); jar.clear(); }
+        return rows;
+      `,
+      );
+      const signed = ["sid=signed", null, null, 0];
+      const empty = [null, null, null, 0];
+      expect(result).toEqual([
+        expect.stringContaining("net.fetch"),
+        expect.stringContaining("net.fetch"),
+        expect.stringContaining("net.cookies"),
+        expect.stringContaining("net.cookies"),
+        expect.stringContaining("1 to 64"),
+        empty,
+        "undefined",
+        signed,
+        empty,
+        "denied",
+        true,
+        ["sid"],
+        "ok",
+        1,
+        signed,
+        empty,
+        null,
+        true,
+        false,
+        "signed",
+        ["sid=signed; offline=ready", null, null, 0],
+        ["seed=yes; sid=signed", null, null, 0],
+        empty,
+      ]);
+      expect(handshakes).toEqual(["sid=signed"]);
+      expect(deniedHits).toBe(0);
+    } finally {
+      server.stop(true);
+    }
+  },
+  60_000,
+);
+
+test("devtools reports a named jar without its contents", async () => {
+  const id = await run(`
+    isolator.cookies("report-jar").set({url:"wss://example.test/",name:"test",value:"private-cookie-value"});
+    globalThis.__cookieGuest = await create({
+      net:{websocket:["wss://example.test/*"],cookies:"own"},cookieStore:"report-jar"
+    });
+    return __cookieGuest.id;
+  `);
+  try {
+    const report = await app.send("isolates");
+    expect(JSON.stringify(report)).not.toContain("private-cookie-value");
+    expect(report).toContainEqual(
+      expect.objectContaining({ id, cookieStore: "report-jar", net: expect.objectContaining({ cookies: "own" }) }),
+    );
+  } finally {
+    await run(
+      'await __cookieGuest.terminate();isolator.cookies("report-jar").clear();delete globalThis.__cookieGuest;',
+    );
+  }
+});
+
+test.each(["vm", "process"] as const)(
   "%s grants TCP and WebSocket independently and exposes the running grants to devtools",
   async (level) => {
     const server = Bun.serve({
@@ -428,7 +561,8 @@ test.each(["vm", "process"] as const)(
             level,
             state: "running",
             modules: ["skathi:network"],
-            net: { tcp: [tcp], websocket: [ws], fetch: [] },
+            net: { tcp: [tcp], websocket: [ws], fetch: [], cookies: "none" },
+            cookieStore: null,
             limits: { taskTime: 2000 },
           }),
         );

@@ -96,13 +96,52 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
                 .collect::<Result<_, _>>()
                 .map(Some)
         };
-        let net = get("net")?;
-        let net = NetGrant {
-            fetch: list(net, "fetch")?,
-            websocket: list(net, "websocket")?,
-            tcp: list(net, "tcp")?.unwrap_or_default(),
+        let bag = get("net")?;
+        let mut net = NetGrant {
+            fetch: list(bag, "fetch")?,
+            websocket: list(bag, "websocket")?,
+            tcp: list(bag, "tcp")?.unwrap_or_default(),
+            ..NetGrant::default()
         };
-        net.policy().map_err(|why| fail("denied", &why))?;
+        if bag != UNDEF {
+            let mode = prop(&c, bag, "cookies")?;
+            if mode != UNDEF {
+                net.cookies = match text(g, mode, "net.cookies")?.as_str() {
+                    "none" => false,
+                    "own" => true,
+                    _ => return Err(fail("denied", "Set net.cookies to \"none\" or \"own\"")),
+                };
+            }
+        }
+        if net.cookies
+            && net.fetch.as_ref().is_none_or(Vec::is_empty)
+            && net.websocket.as_ref().is_none_or(Vec::is_empty)
+        {
+            return Err(fail(
+                "denied",
+                "Add at least one URLPattern to net.fetch or net.websocket to use net.cookies \"own\"",
+            ));
+        }
+        let mut jar: Option<Arc<dyn isolate::network::NetworkCookies>> = None;
+        let store = get("cookieStore")?;
+        if store != UNDEF {
+            if !net.cookies {
+                return Err(fail(
+                    "denied",
+                    "Set net.cookies to \"own\" to use cookieStore",
+                ));
+            }
+            let key = text(g, store, "cookieStore")?;
+            jar = Some(
+                crate::embed::isolate_cookies(&key)
+                    .map_err(|why| fail("denied", &why))?
+                    .0,
+            );
+            net.cookie_store = Some(key);
+        } else if net.cookies {
+            jar = Some(Arc::new(redjs::webapi::cookies::CookieJar::new(None)));
+        }
+        net.compile(jar).map_err(|why| fail("denied", &why))?;
         if !cfg!(feature = "sockets") && !net.tcp.is_empty() {
             return Err(fail(
                 "unsupported",

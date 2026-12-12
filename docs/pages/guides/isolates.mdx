@@ -104,13 +104,84 @@ URLPattern strings such as `https://api.example.com/v1/*`. Name `http` or `ws` e
 to allow plaintext connections. Every redirect must match. A connection to a private or
 loopback address requires a matching pattern naming the address literally, or `localhost`
 for loopback. Fetch uses a separate connection pool for each isolate, bypasses the HTTP cache
-and omits cookies. An isolate can have six active fetch or WebSocket requests, and isolates
+and omits cookies by default. An isolate can have six active fetch or WebSocket requests, and isolates
 together 48.
 
 List `skathi:network` and grant `net.tcp` to import `TcpSocket`. Each rule must fit within
 the app's TCP permissions. DNS results are checked before connecting; a name that resolves
 only to addresses outside the grant fails as a name that does not resolve. Run `sk isolates` to
 inspect a running app's isolates, their grants, limits and state.
+
+### Cookies
+
+To let a plugin sign in, grant at least one `net.fetch` or `net.websocket` pattern and set `net.cookies` to
+`"own"`. The default, `"none"`, ignores cookies even with `credentials: "include"`.
+Neither mode gives the plugin access to the app's jar. The host drops script-supplied
+`Cookie` and `Cookie2` headers and hides `Set-Cookie` from the plugin.
+
+```ts
+const plugin = await isolator.create({
+  level: "process",
+  net: {
+    fetch: ["https://api.example.com/*"],
+    websocket: ["wss://api.example.com/events"],
+    cookies: "own",
+  },
+  cookieStore: "account-1",
+});
+```
+
+With `"own"`, each granted redirect hop and WebSocket handshake sends and stores cookies
+for its own URL. Fetch uses the jar for `"same-origin"` (the default) and `"include"`.
+Use `"omit"` to skip both sending and storing. There is no top-level page. Requests
+count as first-party for SameSite, and `SameSite=None` requires `Secure`.
+
+A response can set a domain cookie only within the literal host suffix of a fetch or
+WebSocket grant, ignoring leading wildcard labels. A parent outside that scope or on
+the engine's public suffix list yields a host-only cookie.
+
+Omit `cookieStore` for a fresh in-memory jar that lasts until the isolate exits. A store ID
+is case-sensitive and accepts 1–64 ASCII letters, digits, dots, underscores or hyphens.
+The isolate's `name` has no effect. Use distinct IDs for independent sessions. All isolates
+with one ID share a live jar, including session cookies, until the app exits. The host needs
+the `storages` feature for named stores. It seals persistent cookies in the app's storage
+folder. Without an encryption provider they stay in memory.
+
+The app can open a named jar before, during or after a plugin's lifetime. Changes apply
+to the next request. Only the app can use these methods, which include HttpOnly cookies.
+Seed only credentials meant for the plugin. Its requests carry every matching cookie
+for a granted URL, and a Max helper can read and write cookies for those URLs.
+
+```ts
+const cookies = isolator.cookies("account-1");
+const url = "https://api.example.com/";
+cookies.set({ url, name: "theme", value: "dark", secure: true, path: "/" });
+const theme = cookies.get(url, "theme");
+const matches = cookies.getAll(url);
+cookies.delete(url, "theme");
+await plugin.terminate();
+cookies.clear();
+```
+
+Before signing out, terminate all isolates using the store so an in-flight response
+cannot restore the session. `clear()` removes the store's sealed file and folder on the
+next background write or when the app quits.
+
+`getAll` returns matches in request order. `get` returns the first matching name or
+`null`. Omit `domain` for a host-only cookie and `expires` for a session cookie.
+Supply `expires` in Unix milliseconds. `delete` returns the number removed.
+In Rust, `sk_app::embed::isolate_cookies(id)?` returns a handle with `header_for(url)`,
+`get_all(url)`, `set(HostCookie)`, `remove(url, name)` and `clear()`.
+
+At Max the app checks each cookie operation against the helper's URL grants over the
+private pipe. The jar, store ID and storage files stay with the app, so there is one
+copy to update across both levels. `sk isolates` shows the mode and store ID.
+
+The host processes up to 256 Set-Cookie fields per response.
+Each jar holds up to 180 cookies per domain and 3,300 in total. The name and value
+together can use 4,096 bytes and a record can use 8,192 bytes. Each isolate using a jar
+reserves 4 MiB of its byte budget for records. Expired cookies go first, then the least
+recently used.
 
 ### Messages and lifetime
 
