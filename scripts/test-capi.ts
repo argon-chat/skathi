@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { currentPlatform, hostsFor } from "../packages/cli/cli/platform";
@@ -66,10 +66,19 @@ try {
       run(host, ["--sk-host-info", mode, payload], 0, "C host returned");
   }
   if (process.platform === "win32") {
+    build("dotnet", "run", "--project", "dotnet/tests/Generators");
+    const generated = "dotnet/tests/Hosting/app";
+    build("bun", "packages/cli/cli/sk.ts", "build", generated, "--payload-only");
     build("bun", "packages/cli/cli/sk.ts", "build", fixture + "-managed", "--payload-only");
     for (const project of ["dotnet/tests/Hosting", "dotnet/samples/Hello"])
       build("dotnet", "build", project, "--output", work, `-p:SkathiEngineDir=${kit}`);
     const managed = join(work, "Hosting.exe");
+    const types = join(work, "Hosting.skathi.d.ts");
+    if (readFileSync(types, "utf8").includes("native:unregistered"))
+      throw new Error("Unregistered module leaked into the host's TypeScript declarations");
+    copyFileSync(types, join(root, generated, "dist/native-modules.d.ts"));
+    build("bun", "node_modules/typescript/bin/tsc", "-p", generated);
+    run(managed, ["generated", join(root, generated, "dist/debug/.sk/app.skpk")], 0, "Generated host returned");
     run(managed, ["modules", join(root, fixture + "-managed", "dist/debug/.sk/app.skpk")], 0, "Managed host returned");
     for (const mode of ["contracts", "stop", "fail", "invalid", "cancel", "primary", "dispose"])
       run(managed, [mode, payload], 0, "Managed host returned");

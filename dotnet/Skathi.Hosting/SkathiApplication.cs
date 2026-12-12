@@ -141,7 +141,7 @@ public static class SkathiHostingExtensions
             return registered as SkathiBuilder
                 ?? throw new InvalidOperationException("The Skathi builder registration was replaced.");
 
-        var builder = new SkathiBuilder();
+        var builder = new SkathiBuilder(host.Services);
         host.Services.AddSingleton(builder);
         host.Services.AddSingleton<SkathiRuntime>();
         host.Services.AddSingleton<ISkathiHandle>(static sp => sp.GetRequiredService<SkathiRuntime>().Handle);

@@ -1,0 +1,30 @@
+<Project>
+  <PropertyGroup>
+    <SkathiHostProperties>PublishAot;PublishTrimmed;SelfContained;RuntimeIdentifier;RuntimeFrameworkVersion;OutputPath;OutDir</SkathiHostProperties>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(MSBuildThisFileDirectory)Skathi.Generators/Skathi.Generators.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" Private="false"
+                      GlobalPropertiesToRemove="$(SkathiHostProperties)" />
+    <ProjectReference Include="$(MSBuildThisFileDirectory)Skathi.Metadata/Skathi.Metadata.csproj"
+                      OutputItemType="SkathiMetadataTool" ReferenceOutputAssembly="false" PrivateAssets="all" Private="false"
+                      GlobalPropertiesToRemove="$(SkathiHostProperties)" />
+  </ItemGroup>
+
+  <Target Name="SkathiModuleOutput" BeforeTargets="AssignTargetPaths">
+    <PropertyGroup>
+      <SkathiTypesFile>$(IntermediateOutputPath)$(TargetName).skathi.d.ts</SkathiTypesFile>
+    </PropertyGroup>
+    <ItemGroup>
+      <None Include="$(SkathiTypesFile)" Link="$(TargetName).skathi.d.ts" CopyToOutputDirectory="PreserveNewest"
+            CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+      <FileWrites Include="$(SkathiTypesFile)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Supply declarations for imperative registrations with <SkathiModuleTypes Include="custom.d.ts" />. -->
+  <Target Name="WriteSkathiModuleTypes" AfterTargets="CoreCompile" DependsOnTargets="SkathiModuleOutput"
+          Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="dotnet &quot;@(SkathiMetadataTool)&quot; &quot;@(IntermediateAssembly)&quot; &quot;$(SkathiTypesFile)&quot; @(SkathiModuleTypes->'&quot;%(FullPath)&quot;', ' ')" />
+  </Target>
+</Project>

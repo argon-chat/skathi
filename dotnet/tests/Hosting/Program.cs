@@ -6,6 +6,13 @@ using Skathi;
 
 var mode = args[0];
 var payload = args[1];
+if (mode == "generated")
+{
+    await Generated.GeneratedModules.RunAsync(payload);
+    Console.WriteLine("Generated host returned");
+    return;
+}
+
 if (mode == "modules")
 {
     await ManagedModules.RunAsync(payload);

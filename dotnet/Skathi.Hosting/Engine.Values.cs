@@ -17,6 +17,7 @@ internal sealed unsafe partial class Engine
         [FieldOffset(8)] internal int Boolean;
         [FieldOffset(8)] internal double Number;
         [FieldOffset(8)] internal Slice Data;
+        [FieldOffset(8)] internal Value* Items;
         [FieldOffset(8)] internal Field* Fields;
         [FieldOffset(16)] internal nuint Length;
 
@@ -38,6 +39,14 @@ internal sealed unsafe partial class Engine
         private int remaining = capacity;
         private void* blocks;
         internal int Depth;
+
+        /// <exception cref="ArgumentException">The value exceeds the native nesting limit.</exception>
+        internal void EnterContainer()
+        {
+            if (Depth >= 126)
+                throw new ArgumentException("Reduce array or record nesting or remove cycles from the value.");
+            Depth++;
+        }
 
         /// <exception cref="OverflowException">The table exceeds the maximum span length.</exception>
         /// <exception cref="OutOfMemoryException">The native allocation failed.</exception>

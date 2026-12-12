@@ -1,4 +1,5 @@
 <Project>
+  <Import Project="Skathi.Modules.targets" />
   <PropertyGroup>
     <SkathiEngineDir Condition="'$(SkathiEngineDir)' == ''">$(MSBuildThisFileDirectory)..\dist\skathi-win-x64</SkathiEngineDir>
     <ApplicationManifest>$(SkathiEngineDir)\gpui.manifest.xml</ApplicationManifest>

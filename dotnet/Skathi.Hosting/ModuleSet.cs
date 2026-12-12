@@ -60,10 +60,43 @@ internal sealed class ModuleSet : IDisposable
 
 internal readonly record struct Signature(uint Arity, bool Scoped, bool Cancellable);
 
-internal unsafe ref struct Invocation(SkathiModuleBuilder module, Engine.Call input,
-    IServiceProvider? services, CancellationToken cancellation)
+/// <summary>Arguments borrowed by a generated handler until it returns a value or task.</summary>
+public unsafe ref struct SkathiCall
 {
+    private readonly SkathiModuleBuilder module;
+    private readonly Engine.Call input;
+    private readonly IServiceProvider? services;
+    private readonly CancellationToken cancellation;
     private nuint index;
+
+    internal SkathiCall(SkathiModuleBuilder module, Engine.Call input, IServiceProvider? services, CancellationToken cancellation)
+    {
+        this.module = module;
+        this.input = input;
+        this.services = services;
+        this.cancellation = cancellation;
+    }
+
+    /// <summary>The calling page or isolate.</summary>
+    /// <exception cref="OverflowException">The isolate name exceeds the maximum span length.</exception>
+    public readonly SkathiCaller Caller => input.Caller == 0 ? default : new(input.IsolateId, input.IsolateName.Decode());
+
+    /// <summary>The service provider for this call.</summary>
+    /// <exception cref="InvalidOperationException">The handler did not request a scope.</exception>
+    public readonly IServiceProvider Services => services ?? throw new InvalidOperationException("Request a scoped handler to access services.");
+
+    /// <summary>Cancelled on page reload, isolate exit or shutdown for cancellable tasks.</summary>
+    public readonly CancellationToken CancellationToken => cancellation;
+
+    /// <summary>Decodes the next JavaScript argument.</summary>
+    /// <exception cref="ArgumentNullException">The codec is null.</exception>
+    /// <exception cref="ArgumentException">The argument is missing or has the wrong type.</exception>
+    /// <exception cref="OverflowException">The value exceeds the target type's range.</exception>
+    public T Next<T>(SkathiCodec<T> codec)
+    {
+        ArgumentNullException.ThrowIfNull(codec);
+        return codec.Read(index < input.Count ? input.Args[index++] : default);
+    }
 
     /// <exception cref="ArgumentException">The supplied argument does not match the declared type.</exception>
     /// <exception cref="OverflowException">An argument exceeds the target type's range.</exception>
@@ -71,19 +104,26 @@ internal unsafe ref struct Invocation(SkathiModuleBuilder module, Engine.Call in
     internal T Next<T>()
     {
         if (typeof(T) == typeof(CancellationToken))
-            return Unsafe.As<CancellationToken, T>(ref cancellation);
+        {
+            var token = cancellation;
+            return Unsafe.As<CancellationToken, T>(ref token);
+        }
         if (typeof(T) == typeof(IServiceProvider))
-            return Unsafe.As<IServiceProvider?, T>(ref services);
+        {
+            var provider = Services;
+            return Unsafe.As<IServiceProvider, T>(ref provider);
+        }
         if (typeof(T) == typeof(SkathiCaller))
         {
-            var caller = input.Caller == 0 ? default : new SkathiCaller(input.IsolateId, input.IsolateName.Decode());
+            var caller = Caller;
             return Unsafe.As<SkathiCaller, T>(ref caller);
         }
-        return module.Codec<T>().Read(index < input.Count ? input.Args[index++] : default);
+        return Next(module.Codec<T>());
     }
 }
 
-internal delegate T Handler<out T>(Invocation call);
+/// <summary>Invokes a generated native export with its statically known argument mappings.</summary>
+public delegate T SkathiHandler<out T>(SkathiCall call);
 
 internal abstract class Export(SkathiModuleBuilder module, string name, Signature signature)
 {
@@ -97,14 +137,14 @@ internal abstract class Export(SkathiModuleBuilder module, string name, Signatur
     internal virtual void Cancel(ulong id) { }
     internal virtual void CancelAll() { }
 
-    protected Invocation Arguments(Engine.Call input, IServiceScope? scope, CancellationToken token) =>
+    protected SkathiCall Arguments(Engine.Call input, IServiceScope? scope, CancellationToken token) =>
         new(module, input, scope?.ServiceProvider, token);
 
     protected IServiceScope? OpenScope() => signature.Scoped ? module.Services.CreateScope() : null;
 }
 
 internal sealed class FunctionExport<T>(SkathiModuleBuilder module, string name, Signature signature,
-    Handler<T> invoke, Codec<T> codec) : Export(module, name, signature)
+    SkathiHandler<T> invoke, SkathiCodec<T> codec) : Export(module, name, signature)
 {
     internal override bool IsTask => false;
 
@@ -118,7 +158,7 @@ internal sealed class FunctionExport<T>(SkathiModuleBuilder module, string name,
 }
 
 internal sealed class TaskExport<T>(SkathiModuleBuilder module, string name, Signature signature,
-    Handler<ValueTask<T>> invoke, Codec<T> codec) : Export(module, name, signature)
+    SkathiHandler<ValueTask<T>> invoke, SkathiCodec<T> codec) : Export(module, name, signature)
 {
     private readonly ModuleTasks tasks = new();
     internal override bool IsTask => true;
@@ -154,7 +194,7 @@ internal sealed class TaskExport<T>(SkathiModuleBuilder module, string name, Sig
     }
 
     private static async Task CompleteAsync(ValueTask<T> task, ulong id, IServiceScope? scope,
-        Codec<T> codec, ModuleTasks tasks, ModuleTasks.Request request)
+        SkathiCodec<T> codec, ModuleTasks tasks, ModuleTasks.Request request)
     {
         try
         {
