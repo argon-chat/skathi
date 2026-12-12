@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace Skathi;
 
@@ -22,61 +21,22 @@ internal sealed unsafe partial class Engine
             throw new PlatformNotSupportedException("The Skathi engine requires a Windows x64 process.");
 
         ReadOnlySpan<string> args = builder.UseDesktopLaunch ? default : builder.Arguments.Span;
-        int size = BufferSize(builder, args);
-        if (size <= StackLimit)
-        {
-            byte* buffer = stackalloc byte[size];
-            return Start(builder, services, args, buffer, size);
-        }
-
-        var allocation = (byte*)NativeMemory.Alloc((nuint)size);
+        byte* storage = stackalloc byte[StackLimit];
+        var buffer = new Buffer(storage, StackLimit);
         try
         {
-            return Start(builder, services, args, allocation, size);
+            return Start(builder, services, args, ref buffer);
         }
         finally
         {
-            NativeMemory.Free(allocation);
-        }
-    }
-
-    /// <exception cref="OverflowException">The descriptors and UTF-8 data exceed the maximum span length.</exception>
-    private static int BufferSize(SkathiBuilder builder, ReadOnlySpan<string> args)
-    {
-        checked
-        {
-            int size = args.Length * sizeof(Slice)
-                + Encoding.UTF8.GetByteCount(builder.PayloadPath.AsSpan())
-                + Encoding.UTF8.GetByteCount(builder.DataDirectory.AsSpan())
-                + Encoding.UTF8.GetByteCount(builder.InspectorPath.AsSpan());
-            foreach (string arg in args)
-                size += Encoding.UTF8.GetByteCount(arg.AsSpan());
-            return size;
-        }
-    }
-
-    private ref struct Utf8Writer(byte* next, int remaining)
-    {
-        /// <exception cref="ArgumentException">The source text grew after measuring the buffer.</exception>
-        public Slice Write(string? text)
-        {
-            if (string.IsNullOrEmpty(text))
-                return default;
-
-            int length = Encoding.UTF8.GetBytes(text.AsSpan(), new Span<byte>(next, remaining));
-            var slice = new Slice(next, (nuint)length);
-            next += length;
-            remaining -= length;
-            return slice;
+            buffer.Dispose();
         }
     }
 
     private SkathiExit? Start(SkathiBuilder builder, IServiceProvider services, ReadOnlySpan<string> args,
-        byte* buffer, int size)
+        ref Buffer writer)
     {
-        // The engine copies the argument descriptors and their UTF-8 data before returning.
-        var argv = (Slice*)buffer;
-        var writer = new Utf8Writer(buffer + args.Length * sizeof(Slice), size - args.Length * sizeof(Slice));
+        var argv = writer.Allocate<Slice>(args.Length);
         for (int i = 0; i < args.Length; i++)
             argv[i] = writer.Write(args[i]);
 
@@ -93,6 +53,8 @@ internal sealed unsafe partial class Engine
                 ArgCount = (nuint)args.Length,
                 Flags = GetFlags(builder)
             };
+            if (modules is not null)
+                WriteModules(modules, ref options, ref writer);
             if (builder.OnSetup is { } callback)
             {
                 setup = callback;

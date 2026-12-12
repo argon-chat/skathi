@@ -6,6 +6,13 @@ using Skathi;
 
 var mode = args[0];
 var payload = args[1];
+if (mode == "modules")
+{
+    await ManagedModules.RunAsync(payload);
+    Console.WriteLine("Managed host returned");
+    return;
+}
+
 if (mode == "contracts")
 {
     var configuration = SkathiApplication.CreateBuilder();
@@ -19,6 +26,10 @@ if (mode == "contracts")
     Throws<ArgumentException>(() => options.InspectorExe(" "));
     Throws<ArgumentNullException>(() => options.Args(null!));
     Throws<ArgumentNullException>(() => options.Setup(null!));
+    Throws<ArgumentNullException>(() => options.Module("users", (Action<SkathiModuleBuilder>)null!));
+    Throws<ArgumentException>(() => options.Module("bad\0name", static module => { }));
+    options.Module("users", static module => { });
+    Throws<ArgumentException>(() => options.Module("users", static module => { }));
     Throws<ArgumentOutOfRangeException>(() => options.PayloadBytes(default));
     var app = configuration.Build();
     Throws<InvalidOperationException>(() => configuration.Build());

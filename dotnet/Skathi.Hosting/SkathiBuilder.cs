@@ -19,6 +19,9 @@ public readonly ref struct SkathiHostContext
 /// <summary>Configures a single Skathi engine before the host starts.</summary>
 public sealed class SkathiBuilder
 {
+    private List<ModuleSetup>? modules;
+    private bool started;
+
     internal SkathiBuilder() { }
 
     internal string? PayloadPath { get; private set; }
@@ -31,6 +34,44 @@ public sealed class SkathiBuilder
     internal bool UseDesktopLaunch { get; private set; }
     internal bool? Encrypted { get; private set; }
     internal Action<SkathiHostContext>? OnSetup { get; private set; }
+
+    internal readonly record struct ModuleSetup(string Name, Action<SkathiModuleBuilder, IServiceProvider> Configure);
+
+    /// <summary>Configures a native module once at startup. Captured state lives until shutdown.</summary>
+    /// <exception cref="ArgumentNullException">The name or configuration callback is null.</exception>
+    /// <exception cref="ArgumentException">The module name is blank, contains a NUL or is duplicated.</exception>
+    /// <exception cref="InvalidOperationException">The engine has already started.</exception>
+    public SkathiBuilder Module(string name, Action<SkathiModuleBuilder> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        return Module(name, (module, services) => configure(module));
+    }
+
+    /// <summary>Configures a module once with the host's root provider. Inject IServiceProvider into a handler for a per-call scope.</summary>
+    /// <exception cref="ArgumentNullException">The name or configuration callback is null.</exception>
+    /// <exception cref="ArgumentException">The module name is blank, contains a NUL or is duplicated.</exception>
+    /// <exception cref="InvalidOperationException">The engine has already started.</exception>
+    public SkathiBuilder Module(string name, Action<SkathiModuleBuilder, IServiceProvider> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        SkathiModuleBuilder.CheckName(name);
+        if (started) throw new InvalidOperationException("Register native modules before starting the host.");
+        modules ??= new();
+        foreach (var existing in modules)
+            if (existing.Name == name)
+                throw new ArgumentException($"The native module '{name}' is already registered.", nameof(name));
+        modules.Add(new ModuleSetup(name, configure));
+        return this;
+    }
+
+    /// <exception cref="SkathiException">A module configuration callback failed.</exception>
+    internal ModuleSet? BindModules(IServiceProvider services)
+    {
+        started = true;
+        var registrations = modules;
+        modules = null;
+        return registrations is null ? null : new ModuleSet(registrations, services);
+    }
 
     /// <summary>Selects a payload file. The engine opens it at startup.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="path"/> is null.</exception>

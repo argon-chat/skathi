@@ -36,6 +36,16 @@ public interface ISkathiHandle
     /// <exception cref="EntryPointNotFoundException">The engine lacks the show export.</exception>
     bool Show();
 
+    /// <summary>Queues a declared event from any thread. Returns false before readiness and during shutdown.</summary>
+    /// <exception cref="ArgumentNullException">The module or event name is null.</exception>
+    /// <exception cref="ArgumentException">A name or event is invalid, the type differs or the payload is nested too deeply.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A number is not finite or exceeds the JS safe integer range.</exception>
+    /// <exception cref="OverflowException">The encoded data exceeds the buffer size limit.</exception>
+    /// <exception cref="OutOfMemoryException">The native allocation failed.</exception>
+    /// <exception cref="EntryPointNotFoundException">The engine lacks the event export.</exception>
+    /// <exception cref="SkathiException">The engine rejected the event.</exception>
+    bool EmitTo<T>(string module, string eventName, T value);
+
     /// <summary>Requests closure without waiting for shutdown, including during startup.</summary>
     /// <exception cref="EntryPointNotFoundException">The engine lacks the close export.</exception>
     void Close();
@@ -85,6 +95,20 @@ internal sealed class SkathiHandle : ISkathiHandle
     }
 
     /// <inheritdoc/>
+    public bool EmitTo<T>(string module, string eventName, T value)
+    {
+        SkathiModuleBuilder.CheckName(module);
+        SkathiModuleBuilder.CheckName(eventName);
+        Engine current;
+        lock (gate)
+        {
+            if (closing || activeEngine is null || !Ready.IsCompletedSuccessfully) return false;
+            current = activeEngine;
+        }
+        return current.Emit(module, eventName, value);
+    }
+
+    /// <inheritdoc/>
     public void Close()
     {
         lock (gate)
@@ -97,15 +121,27 @@ internal sealed class SkathiHandle : ISkathiHandle
 
     internal void Run(SkathiBuilder builder, IServiceProvider services)
     {
-        using var engine = new Engine();
+        try
+        {
+            var result = RunEngine(builder, services);
+            exit.SetResult(result);
+            if (result.LaunchExit) ready.SetResult(false);
+        }
+        catch (Exception error)
+        {
+            exit.TrySetException(error);
+            ready.TrySetException(error);
+        }
+    }
+
+    private SkathiExit RunEngine(SkathiBuilder builder, IServiceProvider services)
+    {
+        using var modules = builder.BindModules(services);
+        using var engine = new Engine(modules);
         try
         {
             if (engine.Start(builder, services) is { } launch)
-            {
-                exit.SetResult(launch);
-                ready.SetResult(false);
-                return;
-            }
+                return launch;
 
             lock (gate)
             {
@@ -116,12 +152,7 @@ internal sealed class SkathiHandle : ISkathiHandle
 
             engine.WaitReady();
             ready.SetResult(true);
-            exit.SetResult(engine.Wait());
-        }
-        catch (Exception error)
-        {
-            exit.TrySetException(error);
-            ready.TrySetException(error);
+            return engine.Wait();
         }
         finally
         {

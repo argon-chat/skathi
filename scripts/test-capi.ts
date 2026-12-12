@@ -66,9 +66,11 @@ try {
       run(host, ["--sk-host-info", mode, payload], 0, "C host returned");
   }
   if (process.platform === "win32") {
+    build("bun", "packages/cli/cli/sk.ts", "build", fixture + "-managed", "--payload-only");
     for (const project of ["dotnet/tests/Hosting", "dotnet/samples/Hello"])
       build("dotnet", "build", project, "--output", work, `-p:SkathiEngineDir=${kit}`);
     const managed = join(work, "Hosting.exe");
+    run(managed, ["modules", join(root, fixture + "-managed", "dist/debug/.sk/app.skpk")], 0, "Managed host returned");
     for (const mode of ["contracts", "stop", "fail", "invalid", "cancel", "primary", "dispose"])
       run(managed, [mode, payload], 0, "Managed host returned");
     run(managed, ["quit", payload, "", "я".repeat(1024), "quit", "привет"], 0, "Managed host returned");

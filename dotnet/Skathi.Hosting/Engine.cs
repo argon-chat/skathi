@@ -35,19 +35,22 @@ public sealed class SkathiException(SkathiStatus status, string message, Excepti
     public SkathiStatus Status { get; } = status;
 }
 
-internal sealed unsafe partial class Engine() : SafeHandleZeroOrMinusOneIsInvalid(true)
+internal sealed unsafe partial class Engine(ModuleSet? modules) : SafeHandleZeroOrMinusOneIsInvalid(true)
 {
     private const string Library = "libskathi_0";
     private Exception? setupError;
 
     [StructLayout(LayoutKind.Sequential)]
-    private readonly struct Slice(byte* address, nuint size)
+    internal readonly struct Slice(byte* address, nuint size)
     {
         private readonly byte* data = address;
         private readonly nuint length = size;
 
+        /// <exception cref="OverflowException">The native buffer exceeds the maximum span length.</exception>
+        internal ReadOnlySpan<byte> Bytes => new(data, checked((int)length));
+
         /// <exception cref="OverflowException">The native text exceeds the maximum span length.</exception>
-        public string Decode() => Encoding.UTF8.GetString(new ReadOnlySpan<byte>(data, checked((int)length)));
+        internal string Decode() => Encoding.UTF8.GetString(Bytes);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -80,7 +83,7 @@ internal sealed unsafe partial class Engine() : SafeHandleZeroOrMinusOneIsInvali
         public delegate* unmanaged[Cdecl]<nint, Context*, int> Setup;
         public delegate* unmanaged[Cdecl]<nint, void> Release;
         public nint User;
-        public nint Modules;
+        public ModuleDescriptor* Modules;
         public nuint ModuleCount;
     }
 
