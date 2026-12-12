@@ -84,7 +84,7 @@ describe("text-shadow", () => {
   test.skipIf(!SCREENSHOTS)(
     "a sharp shadow is the text drawn again, offset exactly",
     async () => {
-      await sleep(500);
+      await app.locator("#hard").waitFor();
       const b = await box("#hard");
       const s = await shoot();
       const dx = Math.round(60 * s.k);
@@ -209,13 +209,20 @@ describe("text-shadow", () => {
       const before = await stem();
       expect(before.g).toBeGreaterThan(250);
       await app.eval(`(document.getElementById("trans").classList.add("on"), 0)`);
-      await sleep(1500);
-      const mid = await stem();
+      const sample = async (reached: (green: number) => boolean) => {
+        const deadline = Date.now() + 3000;
+        let pixel = await stem();
+        while (!reached(pixel.g) && Date.now() < deadline) {
+          await sleep(40);
+          pixel = await stem();
+        }
+        return pixel;
+      };
+      const mid = await sample((g) => g < 215);
       expect(mid.r).toBeGreaterThan(250);
       expect(mid.g).toBeGreaterThan(40);
       expect(mid.g).toBeLessThan(215);
-      await sleep(2000);
-      const after = await stem();
+      const after = await sample((g) => g === 0);
       expect(after.g).toBe(0);
     },
     T,

@@ -1,13 +1,16 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { launch, type Png, readPng, SCREENSHOTS } from "../src/index";
+import { launch, type SkApp, type Png, readPng, SCREENSHOTS } from "../src/index";
 
 const W = 600;
-const app = await launch({
-  app: "packages/test/fixtures/transformed-text/src/main.ts",
-  window: [W, 300],
-  label: "transformed-text",
-});
-afterAll(() => app.close());
+let app: SkApp;
+if (SCREENSHOTS) {
+  app = await launch({
+    app: "packages/test/fixtures/transformed-text/src/main.ts",
+    window: [W, 300],
+    label: "transformed-text",
+  });
+  afterAll(() => app.close());
+}
 
 const T = 30_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

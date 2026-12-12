@@ -1,13 +1,16 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { type Bounds, launch, readPng, SCREENSHOTS } from "../src/index";
+import { type Bounds, launch, type SkApp, readPng, SCREENSHOTS } from "../src/index";
 
 const W = 560;
-const app = await launch({
-  app: "packages/test/fixtures/mask/src/main.ts",
-  window: [W, 400],
-  label: "mask",
-});
-afterAll(() => app.close());
+let app: SkApp;
+if (SCREENSHOTS) {
+  app = await launch({
+    app: "packages/test/fixtures/mask/src/main.ts",
+    window: [W, 400],
+    label: "mask",
+  });
+  afterAll(() => app.close());
+}
 
 const T = 30_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

@@ -2,16 +2,17 @@
 // its own, captured where it went down; the first of a sequence is primary and alone gets the mouse events and click.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { launch, MACOS } from "../src/index";
+import { launch, type SkApp, MACOS } from "../src/index";
 
-const app = await launch({
-  app: "packages/test/fixtures/touch/src/main.ts",
-  window: [420, 520],
-  label: "touch",
-});
-afterAll(async () => {
-  await app.close();
-});
+let app: SkApp;
+if (!MACOS) {
+  app = await launch({
+    app: "packages/test/fixtures/touch/src/main.ts",
+    window: [420, 520],
+    label: "touch",
+  });
+  afterAll(() => app.close());
+}
 
 const T = 30_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

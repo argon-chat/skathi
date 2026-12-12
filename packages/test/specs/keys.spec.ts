@@ -90,7 +90,7 @@ describe("one key, one keydown", () => {
         "suggest:keydown:ArrowUp active=suggest",
         "suggest:keydown:Enter active=suggest",
       ]);
-      bunExpect(await app.eval("1 + 1")).toBe(2);
+      bunExpect(await app.eval("document.activeElement?.id")).toBe("suggest");
     },
     T,
   );

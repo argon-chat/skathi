@@ -150,7 +150,7 @@ describe("F12", () => {
 
       await sleep(700);
       await app.press("F12");
-      await sleep(1500);
+      await until("F12 to raise the existing inspector", raisings);
       const two = await app.send("windows");
       bunExpect(two.inspectors.length).toBe(1);
       bunExpect(two.inspectors[0].pid).toBe(pid);
@@ -192,11 +192,11 @@ describe("F12", () => {
       });
       try {
         await optOut.press("F12");
-        await sleep(1500);
+        await until("F12 to be declined", async () =>
+          (await optOut.logs(0)).entries.some((e) => /SK_DEVTOOLS_KEY=off.*inspector is not opened/.test(e.text)),
+        );
         const w = await optOut.send("windows");
         bunExpect(w.inspectors).toEqual([]);
-        const { entries } = await optOut.logs(0);
-        bunExpect(entries.some((e) => /SK_DEVTOOLS_KEY=off.*inspector is not opened/.test(e.text))).toBe(true);
         bunExpect((await optOut.send("ping")).pid).toBeGreaterThan(0);
       } finally {
         await optOut.close();

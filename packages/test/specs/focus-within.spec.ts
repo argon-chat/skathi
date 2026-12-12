@@ -1,13 +1,16 @@
 import { afterAll, describe, expect as bunExpect, test } from "bun:test";
-import { launch, readPng, SCREENSHOTS } from "../src/index";
+import { launch, type SkApp, readPng, SCREENSHOTS } from "../src/index";
 
-const app = await launch({
-  app: "packages/test/fixtures/focus-within/src/main.ts",
-  window: [360, 240],
-  label: "focus-within",
-  env: { SK_WINDOW_FOCUS: "never" },
-});
-afterAll(() => app.close());
+let app: SkApp;
+if (SCREENSHOTS) {
+  app = await launch({
+    app: "packages/test/fixtures/focus-within/src/main.ts",
+    window: [360, 240],
+    label: "focus-within",
+    env: { SK_WINDOW_FOCUS: "never" },
+  });
+  afterAll(() => app.close());
+}
 
 const T = 30_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

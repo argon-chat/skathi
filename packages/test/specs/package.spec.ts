@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, sep } from "node:path";
@@ -7,7 +7,6 @@ import {
   bareHost,
   EDITION,
   fileContains,
-  killTree,
   launch,
   MACOS,
   packagedSlot,
@@ -23,6 +22,7 @@ import { PAYLOAD_NAME, stamp } from "../../cli/cli/stamp";
 import { readPayload } from "../../cli/cli/payload";
 import { writeSkpk, type SkpkInput } from "../../cli/cli/skpk";
 import { buildApp } from "../../cli/cli/build-app";
+import { withFirstFrame } from "./_first-frame";
 
 const T = 60_000;
 const HOST_T = 20 * 60_000;
@@ -35,14 +35,12 @@ const DESKTOP = EDITION === "desktop";
 let standardHost = "";
 let noDevtoolsHost = "";
 const built: Record<string, { exe: string; json: any; ms: number }> = {};
-const strays: ChildProcess[] = [];
 const opened: SkApp[] = [];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 afterAll(async () => {
   for (const app of opened) await app.close();
-  for (const child of strays) killTree(child);
   await sleep(300);
   rmSync(OUT, { recursive: true, force: true });
 });
@@ -358,23 +356,17 @@ describe.skipIf(!DESKTOP)("the no-devtools host", () => {
       bunExpect(await fileContains(nd.exe, MARKER)).toBe(false);
 
       const exe = runnable(nd.exe, "hello-nodev");
-      const env: Record<string, string> = {
-        ...(process.env as Record<string, string>),
-        SK_OWNER_PID: String(process.pid),
-      };
+      const env = { ...process.env };
       for (const k of ["SK_DIST", "SK_APP_ROOT", "SK_PAYLOAD"]) delete env[k];
-      const child = spawn(exe, [], { env, stdio: "ignore" });
-      strays.push(child);
-      await sleep(8000);
-      bunExpect(child.exitCode).toBeNull();
-      const slot = packagedSlot("hello", child.pid!);
-      bunExpect(existsSync(join(slot, "devtools.json"))).toBe(false);
-      const net = spawnSync("netstat", ["-ano", "-p", "TCP"], { encoding: "utf8" }).stdout ?? "";
-      const listening = net
-        .split(/\r?\n/)
-        .filter((l) => /LISTENING/.test(l) && l.trim().split(/\s+/).pop() === String(child.pid));
-      bunExpect(listening).toEqual([]);
-      killTree(child);
+      await withFirstFrame(exe, env, (pid) => {
+        const slot = packagedSlot("hello", pid);
+        bunExpect(existsSync(join(slot, "devtools.json"))).toBe(false);
+        const net = spawnSync("netstat", ["-ano", "-p", "TCP"], { encoding: "utf8" }).stdout ?? "";
+        const listening = net
+          .split(/\r?\n/)
+          .filter((l) => /LISTENING/.test(l) && l.trim().split(/\s+/).pop() === String(pid));
+        bunExpect(listening).toEqual([]);
+      });
     },
     T,
   );

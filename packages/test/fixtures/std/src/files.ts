@@ -87,7 +87,7 @@ export async function fileStreams(big: string, size: number, outside: string) {
   await fs.createDir(root, { recursive: true });
 
   const copy = Path.join(root, "copy.bin");
-  await fs.readable(big, { start: 1000, end: size - 1000, chunkSize: 256 * 1024 }).pipeTo(fs.writable(copy));
+  await fs.readable(big, { start: 1000, end: size - 1000, chunkSize: 1024 * 1024 }).pipeTo(fs.writable(copy));
 
   const refusedRead = await code(async () => {
     await fs.readable(outside).getReader().read();

@@ -8,7 +8,9 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  readSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
   writeSync,
@@ -989,10 +991,24 @@ describe.concurrent("skathi:* modules", () => {
         const f = JSON.parse(raw);
         expect(f.failed).toBeUndefined();
         const r = f.result;
-        const copied = readFileSync(join(data, "streams", "copy.bin"));
-        const source = readFileSync(big).subarray(1000, size - 1000);
-        expect(copied.length).toBe(source.length);
-        expect(copied.equals(source)).toBe(true);
+        const copy = join(data, "streams", "copy.bin");
+        expect(statSync(copy).size).toBe(size - 2000);
+        const copied = openSync(copy, "r");
+        try {
+          // Compare against the repeated input pattern without loading two 384 MiB files into Bun.
+          const buffer = Buffer.allocUnsafe(piece.length);
+          for (let at = 1000; at < size - 1000;) {
+            const offset = at % piece.length;
+            const length = Math.min(piece.length - offset, size - 1000 - at);
+            const read = readSync(copied, buffer, 0, length, null);
+            if (!read || !buffer.subarray(0, read).equals(piece.subarray(offset, offset + read))) {
+              throw new Error(`The streamed copy differs at source offset ${at}`);
+            }
+            at += read;
+          }
+        } finally {
+          closeSync(copied);
+        }
         expect(peak - initial).toBeLessThan(size / 2);
         expect(existsSync(outside)).toBe(false);
         expect(r.refused).toEqual(["EFORBIDDEN", "EFORBIDDEN", "TypeError"]);

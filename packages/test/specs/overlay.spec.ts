@@ -55,13 +55,13 @@ if (process.platform === "win32") {
     mainMonitor: [number, number, number, number] | null;
   };
   const popouts = (): Promise<Popout[]> => app.eval("JSON.parse(__sk_window_popouts())");
-  const win = async (title: string) => {
+  const win = async (title: string, shown = true) => {
     for (let i = 0; i < 100; i++) {
       const w = (await popouts()).find((p) => p.title === title);
-      if (w && w.hwnd) return w;
+      if (w?.hwnd && w.shown === shown) return w;
       await sleep(100);
     }
-    throw new Error(`no ${title} window`);
+    throw new Error(`Timed out waiting for ${title} to be ${shown ? "shown" : "hidden"}`);
   };
   const set = async (js: string) => {
     await app.eval(`(() => { const S = __SK_TEST_OV__.S; ${js}; return "ok"; })()`);
@@ -116,8 +116,6 @@ if (process.platform === "win32") {
       "a nonactivating HUD keeps its taskbar policy and opens as an unowned tool window",
       async () => {
         const hud = await win("HUD");
-        await sleep(500);
-        expect(hud.shown).toBe(true);
         expect(hud.focusable).toBe(false);
         expect(hud.toolWindow).toBe(true);
         expect(hud.appWindow).toBe(false);
@@ -267,9 +265,7 @@ if (process.platform === "win32") {
         const all = monitors();
         expect(all.length).toBeGreaterThan(0);
         await set("S.monitor = 0; S.coverVisible = true");
-        await sleep(500);
         let cover = await win("Cover");
-        expect(cover.shown).toBe(true);
         expect(cover.rect).toEqual(all[0]!);
         expect(cover.toolWindow).toBe(true);
         expect(cover.nonRude).toBe(false);
@@ -291,7 +287,7 @@ if (process.platform === "win32") {
         expect(cover.rect).toEqual(cover.mainMonitor);
 
         await set("S.coverVisible = false");
-        expect((await win("Cover")).shown).toBe(false);
+        await win("Cover", false);
         expect(await overlayInForeground()).toBeNull();
       },
       T,

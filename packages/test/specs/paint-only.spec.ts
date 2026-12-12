@@ -1,13 +1,16 @@
 import { afterAll, expect, test } from "bun:test";
-import { type Bounds, launch, ON_SCREEN, readPng, SCREENSHOTS, WINDOWS } from "../src/index";
+import { type Bounds, launch, type SkApp, ON_SCREEN, readPng, SCREENSHOTS, WINDOWS } from "../src/index";
 
 const W = 360;
-const app = await launch({
-  app: "packages/test/fixtures/paint-only/src/main.ts",
-  window: [W, 140],
-  label: "paint-only",
-});
-afterAll(() => app.close());
+let app: SkApp;
+if (WINDOWS) {
+  app = await launch({
+    app: "packages/test/fixtures/paint-only/src/main.ts",
+    window: [W, 140],
+    label: "paint-only",
+  });
+  afterAll(() => app.close());
+}
 
 const T = 60_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

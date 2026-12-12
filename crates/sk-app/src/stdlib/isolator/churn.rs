@@ -401,20 +401,20 @@ fn agent_lifetimes(kind: &str, setup: impl FnOnce()) {
 }
 
 #[test]
-#[ignore = "the end-to-end spec runs each churn workload in its own process"]
+#[ignore = "long-running memory and thread checks run separately in CI"]
 fn isolate_lifetimes() {
     agent_lifetimes("isolate", || {});
 }
 
 #[test]
-#[ignore = "the end-to-end spec runs each churn workload in its own process"]
+#[ignore = "long-running memory and thread checks run separately in CI"]
 fn worker_lifetimes() {
     agent_lifetimes("worker", || {});
 }
 
 #[cfg(feature = "audio")]
 #[test]
-#[ignore = "the end-to-end spec runs each churn workload in its own process"]
+#[ignore = "long-running memory and thread checks run separately in CI"]
 fn worklet_lifetimes() {
     use redjs::webapi::audio::{
         set_output_backend, OutputBackend, OutputOpen, OutputRequest, OutputStream, Renderer,

@@ -41,13 +41,9 @@ describe("#1 group-hover that changes `display`", () => {
 
       for (let step = 1; step <= 6; step++) {
         await app.locator("#msgs").scroll(40);
-        await sleep(120);
-        bunExpect(await app.eval("1 + 1")).toBe(2);
+        const timestamp = await until(() => box(`#ts-${step + 2}`), shown);
+        bunExpect(timestamp?.w).toBe(36);
       }
-
-      const under = await until(() => box("#ts-8"), shown);
-      bunExpect(shown(under)).toBe(true);
-      bunExpect(under?.w).toBe(36);
       bunExpect(
         shown(
           await until(

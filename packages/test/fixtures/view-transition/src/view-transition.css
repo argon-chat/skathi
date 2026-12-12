@@ -38,8 +38,7 @@ body {
   animation-duration: 0.3s;
 }
 
-/* Halfway from 2s to 4s. */
 :active-view-transition-type(hold)::view-transition-group(*) {
-  animation-duration: 6s;
+  animation-duration: 1.5s;
   animation-timing-function: steps(3, jump-none);
 }
