@@ -200,21 +200,28 @@ export function compileKernels(exe: string, plans: Uint8Array): Uint8Array | und
   if (!plans.length) return;
   if (plans.length > 4 << 20) throw new AotError("The SIMD kernel plans exceed 4 MiB. Reduce the number of kernels.");
   const maxBuffer = 32 << 20;
+  const timeout = 30_000;
   const result = spawnSync(exe, ["--sk-compile-kernels"], {
     input: plans,
     maxBuffer,
-    timeout: 30_000,
+    timeout,
     windowsHide: true,
   });
+  const command = `${exe} --sk-compile-kernels`;
+  const code = result.error && "code" in result.error ? result.error.code : undefined;
+  if (code === "ENOBUFS" || result.stdout?.length > maxBuffer || result.stderr?.length > maxBuffer)
+    throw new AotError(
+      `${command} exceeded the ${maxBuffer >> 20} MiB output limit. Reduce the number of kernels or check for excessive workload diagnostics.`,
+    );
+  if (code === "ETIMEDOUT")
+    throw new AotError(
+      `${command} timed out after ${timeout / 1000} seconds. Reduce the number of kernels or check the workload if the timeout persists.`,
+    );
   if (result.error || result.status !== 0) {
     const why = result.error?.message ?? result.signal ?? `exit ${result.status}`;
     const help = result.pid ? "" : " Check the workload path or reinstall the workload.";
-    throw new AotError(
-      `${exe} --sk-compile-kernels failed (${why}).${help}\n${result.stderr?.toString().trim() ?? ""}`.trimEnd(),
-    );
+    throw new AotError(`${command} failed (${why}).${help}\n${result.stderr?.toString().trim() ?? ""}`.trimEnd());
   }
-  if (result.stdout.length > maxBuffer)
-    throw new AotError("The compiled SIMD kernel code exceeds 32 MiB. Reduce the number of kernels.");
   return result.stdout.length ? result.stdout : undefined;
 }
 

@@ -309,6 +309,8 @@ For arithmetic on a whole typed array or [`NativeBuffer`](/std/native-buffer/), 
 
 For a workload that accepts compiled kernels, Bun and Vite turn a direct `Simd.kernelF32((x, y) => x.sub(y).abs())` into a compact plan before building the image. The build log reports how many kernels it compiled. The host validates each plan and selects native loops for the CPU running the app. A named callback or a build without a known workload can still construct the plan once at runtime.
 
+The workload has 30 seconds to compile the kernel plans. Each output stream is limited to 32 MiB. If the build hits either limit, reduce the number of distinct kernels. For an output limit, also check whether the workload writes excessive diagnostics.
+
 When the host has no built-in loop for an inline expression, `sk build --aot` can generate one. Each AVX2 vector on Windows x64 holds eight 32-bit elements or four doubles. Each NEON vector on macOS arm64 holds four 32-bit elements or two doubles. The following kernels read pairs of values and write one result per pair.
 
 ```ts

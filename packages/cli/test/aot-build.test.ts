@@ -1,4 +1,5 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import * as childProcess from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -202,6 +203,25 @@ describe("the host decides what an image is compiled against", () => {
     expect(() => compileKernels(missing, Buffer.from("3q0\n"))).toThrow(
       /--sk-compile-kernels[\s\S]*Check the workload path or reinstall the workload/,
     );
+  });
+
+  test("kernel compilation reports the workload output and time limits and how to recover", () => {
+    const plans = Buffer.from("3q0\n");
+    const empty = Buffer.alloc(0);
+    const reply = { pid: 123, status: 0, signal: null, stdout: empty, stderr: empty, output: [] };
+    using spawn = spyOn(childProcess, "spawnSync");
+    const failure = (code: string) => {
+      const error = Object.assign(new Error(code), { code });
+      spawn.mockReturnValueOnce({ ...reply, status: null, error });
+      return () => compileKernels("sk-host", plans);
+    };
+    expect(failure("ENOBUFS")).toThrow(/32 MiB output limit.*Reduce the number of kernels.*diagnostics/);
+    expect(failure("ETIMEDOUT")).toThrow(/timed out after 30 seconds.*Reduce the number of kernels.*workload/);
+    spawn.mockReturnValueOnce(reply);
+    expect(compileKernels("sk-host", plans)).toBeUndefined();
+    const code = Buffer.from([1, 2, 3]);
+    spawn.mockReturnValueOnce({ ...reply, stdout: code });
+    expect(compileKernels("sk-host", plans)).toEqual(code);
   });
 
   test("a host without the AOT loader is refused, saying what to use instead", () => {
