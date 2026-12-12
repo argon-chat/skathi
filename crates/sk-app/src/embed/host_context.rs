@@ -1,5 +1,6 @@
 //! Bootstrap services and direct, thread-confined JSC access for an embedding application.
 
+use sk_runtime::redjs::webapi::cookies as jar;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -25,6 +26,95 @@ pub struct HostCookie {
     pub same_site: SameSite,
     /// `None` makes this a session cookie.
     pub expires: Option<SystemTime>,
+}
+
+impl From<HostCookie> for jar::HostCookie {
+    fn from(cookie: HostCookie) -> Self {
+        Self {
+            url: cookie.url,
+            name: cookie.name,
+            value: cookie.value,
+            domain: cookie.domain,
+            path: cookie.path,
+            secure: cookie.secure,
+            http_only: cookie.http_only,
+            same_site: match cookie.same_site {
+                SameSite::None => jar::SameSite::None,
+                SameSite::Lax => jar::SameSite::Lax,
+                SameSite::Strict => jar::SameSite::Strict,
+                SameSite::Unspecified => jar::SameSite::Unspecified,
+            },
+            expires: cookie.expires,
+        }
+    }
+}
+
+/// A shared handle to an app-selected isolate store.
+#[derive(Clone)]
+pub struct IsolateCookies(pub(crate) std::sync::Arc<jar::CookieJar>);
+
+/// Opens the same named jar used by an isolate's cookieStore, even while no isolate is running.
+pub fn isolate_cookies(id: &str) -> Result<IsolateCookies, String> {
+    #[cfg(feature = "storages")]
+    {
+        sk_storage::cookies::isolate_jar(id).map(IsolateCookies)
+    }
+    #[cfg(not(feature = "storages"))]
+    {
+        let _ = id;
+        Err("Build the host with the storages feature to use cookieStore".into())
+    }
+}
+
+impl IsolateCookies {
+    /// The Cookie header for an HTTP or WebSocket URL, including HttpOnly cookies.
+    pub fn header_for(&self, url: &str) -> Option<String> {
+        self.0
+            .header_for(&url::Url::parse(url).ok()?, jar::Api::Http)
+    }
+
+    /// Matching cookies in request order.
+    pub fn get_all(&self, url: &str) -> Vec<HostCookie> {
+        self.records(url)
+            .into_iter()
+            .map(|cookie| HostCookie {
+                url: url.to_owned(),
+                name: cookie.name,
+                value: cookie.value,
+                domain: (!cookie.host_only).then_some(cookie.domain),
+                path: Some(cookie.path),
+                secure: cookie.secure,
+                http_only: cookie.http_only,
+                same_site: match cookie.same_site {
+                    jar::SameSite::None => SameSite::None,
+                    jar::SameSite::Lax => SameSite::Lax,
+                    jar::SameSite::Strict => SameSite::Strict,
+                    jar::SameSite::Unspecified => SameSite::Unspecified,
+                },
+                expires: cookie.expires.and_then(|s| {
+                    std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(s as u64))
+                }),
+            })
+            .collect()
+    }
+
+    pub(crate) fn records(&self, url: &str) -> Vec<jar::Cookie> {
+        let mut cookies = self.0.get(Some(url));
+        cookies.sort_by_key(|c| (std::cmp::Reverse(c.path.len()), c.creation));
+        cookies
+    }
+
+    pub fn set(&self, cookie: HostCookie) -> Result<(), String> {
+        self.0.set(cookie.into())
+    }
+
+    pub fn remove(&self, url: &str, name: &str) -> usize {
+        self.0.remove(url, name)
+    }
+
+    pub fn clear(&self) {
+        self.0.clear();
+    }
 }
 
 /// Services available after storage is installed and before any application JS runs.
@@ -138,23 +228,7 @@ impl<'a> HostContext<'a> {
         self.storage_dir()?;
         #[cfg(feature = "storages")]
         {
-            use sk_runtime::redjs::webapi::cookies as jar;
-            jar::set(jar::HostCookie {
-                url: cookie.url,
-                name: cookie.name,
-                value: cookie.value,
-                domain: cookie.domain,
-                path: cookie.path,
-                secure: cookie.secure,
-                http_only: cookie.http_only,
-                same_site: match cookie.same_site {
-                    SameSite::None => jar::SameSite::None,
-                    SameSite::Lax => jar::SameSite::Lax,
-                    SameSite::Strict => jar::SameSite::Strict,
-                    SameSite::Unspecified => jar::SameSite::Unspecified,
-                },
-                expires: cookie.expires,
-            })
+            jar::set(cookie.into())
         }
         #[cfg(not(feature = "storages"))]
         {
@@ -254,6 +328,37 @@ fn validate_secret_name(name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolate_cookie_snapshots_can_seed_another_jar() {
+        let jar = || IsolateCookies(std::sync::Arc::new(jar::CookieJar::new(None)));
+        let a = jar();
+        let b = jar();
+        let url = "https://a.example.test/path";
+        for (name, domain) in [("local", None), ("shared", Some("example.test".into()))] {
+            a.set(HostCookie {
+                url: url.into(),
+                name: name.into(),
+                value: "1".into(),
+                domain,
+                path: Some("/".into()),
+                secure: true,
+                http_only: true,
+                same_site: SameSite::Strict,
+                expires: Some(SystemTime::now() + std::time::Duration::from_secs(600)),
+            })
+            .unwrap();
+        }
+        for cookie in a.get_all(url) {
+            assert!(cookie.http_only && cookie.expires.unwrap() > SystemTime::now());
+            b.set(cookie).unwrap();
+        }
+        assert_eq!(b.header_for(url).as_deref(), Some("local=1; shared=1"));
+        assert_eq!(
+            b.header_for("https://b.example.test/").as_deref(),
+            Some("shared=1")
+        );
+    }
 
     #[test]
     fn secret_names_cannot_escape_the_storage_directory_or_name_windows_devices() {

@@ -40,7 +40,7 @@ mod native_buffer;
 mod types;
 pub use crate::permissions::{HidRule, ProcessArg, ProcessArgs, SerialUsb, UsbClass, UsbRule};
 pub use bytes::Bytes;
-pub use host_context::{HostContext, HostCookie, SameSite};
+pub use host_context::{isolate_cookies, HostContext, HostCookie, IsolateCookies, SameSite};
 pub use host_file::HostFile;
 pub(crate) use module::pool_run;
 pub use module::{Caller, Declared, Function, IntoModule, Job, Module, Task, Typed};
