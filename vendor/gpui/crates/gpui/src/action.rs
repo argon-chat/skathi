@@ -58,7 +58,8 @@ macro_rules! actions {
 ///
 /// ```
 /// use gpui::Action;
-/// #[derive(Clone, PartialEq, serde::Deserialize, schemars::JsonSchema, Action)]
+/// #[derive(Clone, PartialEq, serde::Deserialize, Action)]
+/// #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 /// #[action(namespace = editor)]
 /// pub struct SelectNext {
 ///     pub replace_newest: bool,
@@ -66,8 +67,8 @@ macro_rules! actions {
 /// ```
 ///
 /// The derive macro for `Action` requires that the type implement `Clone` and `PartialEq`. It also
-/// requires `serde::Deserialize` and `schemars::JsonSchema` unless `#[action(no_json)]` is
-/// specified. In Zed these trait impls are used to load keymaps from JSON.
+/// requires `serde::Deserialize` for JSON actions and `schemars::JsonSchema` when the
+/// `schemars` feature is enabled. Use `#[action(no_json)]` to opt out of both.
 ///
 /// Multiple arguments separated by commas may be specified in `#[action(...)]`:
 ///
@@ -97,7 +98,7 @@ macro_rules! actions {
 ///
 /// ```
 /// use gpui::{SharedString, register_action};
-/// #[derive(Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+/// #[derive(Clone, PartialEq, Eq, serde::Deserialize)]
 /// pub struct Paste {
 ///     pub content: SharedString,
 /// }
