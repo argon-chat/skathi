@@ -4,8 +4,17 @@
 // when it changed; a new copy is a new code identity, and TCC asks again.
 
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { macInfoFor } from "./build-app";
 import type { AppConfig } from "./config";
 import { AD_HOC, codesignArgs, ICON_NAME, icnsFrom, infoPlist, plistXml } from "./macos-bundle";
@@ -31,6 +40,7 @@ function writeIfChanged(path: string, body: string | Uint8Array): boolean {
 export function devBundle(options: {
   config: AppConfig;
   host: string;
+  managed?: boolean;
   /** Files the host expects beside itself, copied to Contents/Frameworks (the native inspector image). */
   frameworks?: string[];
   codesign?: string | null;
@@ -61,6 +71,15 @@ export function devBundle(options: {
     changed = true;
   };
   copy(host, exe);
+  if (options.managed) {
+    const dir = dirname(host);
+    for (const file of readdirSync(dir, { withFileTypes: true })) {
+      if (file.isFile() && /\.(dll|dylib|deps\.json|runtimeconfig\.json)$/.test(file.name))
+        copy(join(dir, file.name), join(contents, "MacOS", file.name));
+    }
+    mkdirSync(join(contents, "MacOS", "dev"), { recursive: true });
+    copy(join(dir, "dev/libskathi_0.dylib"), join(contents, "MacOS", "dev/libskathi_0.dylib"));
+  }
   for (const file of options.frameworks ?? []) {
     if (existsSync(file)) copy(file, join(contents, "Frameworks", basename(file)));
   }

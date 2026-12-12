@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <PackageId>Skathi.Runtime.$(SkathiRid)</PackageId>
+    <Description>Prebuilt Skathi desktop and development engines for $(SkathiRid).</Description>
+    <Authors>Skathi</Authors>
+    <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/argon-chat/skathi</RepositoryUrl>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <EnableDefaultItems>false</EnableDefaultItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="Skathi.Runtime.props" Pack="true" PackagePath="build/$(PackageId).props" />
+    <None Include="$(BaseIntermediateOutputPath)skathi.version" Pack="true" PackagePath="tools/" />
+    <None Include="$(SkathiEngineDir)/$(SkathiLibrary)" Pack="true" PackagePath="tools/native/" />
+    <None Include="$(SkathiEngineDir)/dev/$(SkathiLibrary)" Pack="true" PackagePath="tools/native/dev/" />
+    <None Include="$(SkathiEngineDir)/gpui.manifest.xml" Condition="'$(SkathiRid)' == 'win-x64'" Pack="true" PackagePath="tools/native/" />
+  </ItemGroup>
+  <Target Name="PrepareSkathiRuntime" BeforeTargets="GenerateNuspec">
+    <Error Condition="'$(SkathiEngineDir)' == '' or '$(SkathiRid)' == '' or '$(SkathiLibrary)' == ''"
+           Text="Run bun scripts/pack-dotnet.ts with a matching Skathi engine kit." />
+    <WriteLinesToFile File="$(BaseIntermediateOutputPath)skathi.version" Lines="$(PackageVersion)" Overwrite="true" />
+  </Target>
+</Project>

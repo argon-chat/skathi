@@ -5,6 +5,7 @@ import { basename, join, resolve } from "node:path";
 import { currentPlatform, hostsFor } from "../packages/cli/cli/platform";
 import { buildCaller, buildEngine } from "./build-capi";
 import { testDotnetDev } from "./test-dotnet-dev";
+import { testDotnetPackage } from "./test-dotnet-package";
 
 const root = resolve(import.meta.dir, "..");
 const fixture = "packages/test/fixtures/capi";
@@ -67,10 +68,12 @@ try {
       run(host, ["--sk-host-info", mode, payload], 0, "C host returned");
   }
   if (process.platform === "win32") {
+    run(buildCaller(kit, "render"), [payload], 0, "C surface host returned");
     build("dotnet", "run", "--project", "dotnet/tests/Generators");
     const generated = "dotnet/tests/Hosting/app";
     build("bun", "packages/cli/cli/sk.ts", "build", generated, "--payload-only");
     build("bun", "packages/cli/cli/sk.ts", "build", fixture + "-managed", "--payload-only");
+    build("bun", "packages/cli/cli/sk.ts", "build", fixture + "-context", "--payload-only");
     for (const project of ["dotnet/tests/Hosting", "dotnet/samples/Hello"])
       build("dotnet", "build", project, "--output", work, `-p:SkathiEngineDir=${kit}`);
     const managed = join(work, "Hosting.exe");
@@ -81,6 +84,8 @@ try {
     build("bun", "node_modules/typescript/bin/tsc", "-p", generated);
     run(managed, ["generated", join(root, generated, "dist/debug/.sk/app.skpk")], 0, "Generated host returned");
     run(managed, ["modules", join(root, fixture + "-managed", "dist/debug/.sk/app.skpk")], 0, "Managed host returned");
+    const context = join(root, fixture + "-context", "dist/debug/.sk/app.skpk");
+    run(managed, ["context", context], 0, "Context host returned");
     for (const mode of ["contracts", "stop", "fail", "invalid", "cancel", "primary", "dispose"])
       run(managed, [mode, payload], 0, "Managed host returned");
     run(managed, ["quit", payload, "", "я".repeat(1024), "quit", "привет"], 0, "Managed host returned");
@@ -103,7 +108,41 @@ try {
     const aot = join(native, "Hosting.exe");
     await testDotnetDev(kit, aot);
     run(aot, ["generated", join(root, generated, "dist/debug/.sk/app.skpk")], 0, "Generated host returned");
+    run(aot, ["modules", join(root, fixture + "-managed", "dist/debug/.sk/app.skpk")], 0, "Managed host returned");
+    run(aot, ["context", context], 0, "Context host returned");
+    const buffers = "dotnet/tests/BufferHost/app";
+    build("dotnet", "build", "dotnet/tests/BufferHost", "--output", work, `-p:SkathiEngineDir=${kit}`);
+    build("bun", "packages/cli/cli/sk.ts", "build", buffers, "--payload-only");
+    copyFileSync(join(work, "BufferHost.skathi.d.ts"), join(root, buffers, "dist/native-modules.d.ts"));
+    build("bun", "node_modules/typescript/bin/tsc", "-p", buffers);
+    run(join(work, "BufferHost.exe"), [join(root, buffers, "dist/debug/.sk/app.skpk")], 0, "Buffer host returned");
+    const js = "dotnet/tests/JavaScript";
+    build("bun", "packages/cli/cli/sk.ts", "build", js + "/app", "--payload-only");
+    const jsPayload = join(root, js, "app/dist/debug/.sk/app.skpk");
+    for (const mode of ["jit", "aot"]) {
+      const output = join(work, "js-" + mode);
+      const args =
+        mode === "jit"
+          ? ["build", js]
+          : [
+              "publish",
+              js,
+              "-c",
+              "Release",
+              "-r",
+              "win-x64",
+              "-p:PublishAot=true",
+              "-p:IlcOptimizationPreference=Size",
+            ];
+      build("dotnet", ...args, "--output", output, `-p:SkathiEngineDir=${kit}`);
+      if (mode === "jit") {
+        copyFileSync(join(output, "JavaScript.skathi.d.ts"), join(root, js, "app/dist/native-modules.d.ts"));
+        build("bun", "node_modules/typescript/bin/tsc", "-p", js + "/app");
+      }
+      run(join(output, "JavaScript.exe"), [jsPayload], 0, "Live JavaScript bindings passed");
+    }
   }
+  if (process.env.SK_TEST_DOTNET_PACKAGE === "1") await testDotnetPackage(kit);
 } finally {
   rmSync(work, { recursive: true, force: true, maxRetries: 3 });
 }

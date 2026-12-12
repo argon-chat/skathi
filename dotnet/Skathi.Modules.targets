@@ -2,13 +2,16 @@
   <PropertyGroup>
     <SkathiHostProperties>PublishAot;PublishTrimmed;SelfContained;RuntimeIdentifier;RuntimeFrameworkVersion;OutputPath;OutDir</SkathiHostProperties>
   </PropertyGroup>
-  <ItemGroup>
+  <ItemGroup Condition="'$(SkathiSdkVersion)' == ''">
     <ProjectReference Include="$(MSBuildThisFileDirectory)Skathi.Generators/Skathi.Generators.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" Private="false"
                       GlobalPropertiesToRemove="$(SkathiHostProperties)" />
     <ProjectReference Include="$(MSBuildThisFileDirectory)Skathi.Metadata/Skathi.Metadata.csproj"
                       OutputItemType="SkathiMetadataTool" ReferenceOutputAssembly="false" PrivateAssets="all" Private="false"
                       GlobalPropertiesToRemove="$(SkathiHostProperties)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SkathiSdkVersion)' != ''">
+    <SkathiMetadataTool Include="$(MSBuildThisFileDirectory)Skathi.Metadata.dll" />
   </ItemGroup>
 
   <Target Name="SkathiModuleOutput" BeforeTargets="AssignTargetPaths">

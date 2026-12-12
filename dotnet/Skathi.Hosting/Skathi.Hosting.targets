@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <SkathiSdkVersion>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../tools/skathi.version').Trim())</SkathiSdkVersion>
+  </PropertyGroup>
+  <Import Project="$(MSBuildThisFileDirectory)../tools/Skathi.Engine.targets" Condition="'$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe'" />
+</Project>

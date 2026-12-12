@@ -5,9 +5,27 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <IsPackable>false</IsPackable>
+    <Description>Skathi Generic Host integration, native module generator and build targets.</Description>
+    <Authors>Skathi</Authors>
+    <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/argon-chat/skathi</RepositoryUrl>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.12" />
   </ItemGroup>
+  <ItemGroup Condition="'$(SkathiPack)' == 'true'">
+    <ProjectReference Include="../Skathi.Generators/Skathi.Generators.csproj;../Skathi.Metadata/Skathi.Metadata.csproj"
+                      ReferenceOutputAssembly="false" PrivateAssets="all" Private="false" />
+    <None Include="$(ArtifactsPath)/bin/Skathi.Generators/$(ArtifactsPivots)/Skathi.Generators.dll"
+          Pack="true" PackagePath="analyzers/dotnet/cs/" />
+    <None Include="$(ArtifactsPath)/bin/Skathi.Metadata/$(ArtifactsPivots)/Skathi.Metadata.dll;$(ArtifactsPath)/bin/Skathi.Metadata/$(ArtifactsPivots)/Skathi.Metadata.deps.json;$(ArtifactsPath)/bin/Skathi.Metadata/$(ArtifactsPivots)/Skathi.Metadata.runtimeconfig.json"
+          Pack="true" PackagePath="tools/" />
+    <None Include="../Skathi.HostQueries.cs;../Skathi.Engine.targets;../Skathi.Modules.targets" Pack="true" PackagePath="tools/" />
+    <None Include="Skathi.Hosting.targets" Pack="true" PackagePath="build/" />
+    <None Include="$(BaseIntermediateOutputPath)skathi.version" Pack="true" PackagePath="tools/" />
+  </ItemGroup>
+  <Target Name="PrepareSkathiPackage" BeforeTargets="GenerateNuspec">
+    <Error Condition="'$(SkathiPack)' != 'true'" Text="Run bun scripts/pack-dotnet.ts with a matching Skathi engine kit." />
+    <WriteLinesToFile File="$(BaseIntermediateOutputPath)skathi.version" Lines="$(PackageVersion)" Overwrite="true" />
+  </Target>
 </Project>

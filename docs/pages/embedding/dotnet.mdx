@@ -1,0 +1,139 @@
+---
+title: Run a Skathi app from .NET
+label: .NET host
+description: Restore the Generic Host SDK and prebuilt runtime, run the counter example, edit a typed C# module and publish a desktop app.
+section: Embedding
+order: 1.1
+---
+
+The .NET host runs Vue or Svelte in the same process as your services. The SDK includes the module generator and MSBuild targets. The runtime package contains the production engine and a separate development build. Both use the JavaScriptCore already linked into Skathi.
+
+## Run the sample
+
+Install the .NET 10 SDK. From the same [Skathi release](https://github.com/argon-chat/skathi/releases) get `Skathi.Hosting`, the `Skathi.Runtime` package for your platform and the `skathi-dotnet-counter` archive. Put the two `.nupkg` files in a folder named `feed` beside the directory where you extract the sample. In the directory containing `Counter.csproj`, run
+
+```sh
+dotnet restore --source ../feed --source https://api.nuget.org/v3/index.json
+dotnet run --no-restore
+```
+
+Click **Add one**. The C# handler increments the count and emits a typed event. A hosted service updates the clock. The archive includes a prebuilt UI, so this first run needs no JavaScript tools, Rust installation or separate WebKit runtime.
+
+For your own application, reference `Skathi.Hosting` and `Skathi.Runtime.<rid>` at the same release. Set the MSBuild property `SkathiPayload` to the path of your UI's `app.skpk`. Its sibling asset packs travel with it. For additional files use `<SkathiCompanion Include="..." />`. On Windows the targets also apply the DPI and Common Controls 6 manifest.
+
+```csharp
+using Skathi;
+
+var builder = SkathiApplication.CreateBuilder(args);
+builder.Skathi.Module<Counter>()
+    .PayloadFile(Path.Combine(AppContext.BaseDirectory, "app.skpk"));
+return await builder.Build().RunAsync();
+
+[SkathiModule("counter")]
+sealed partial class Counter
+{
+    [SkathiFunction]
+    public static int Twice(int value) => checked(value * 2);
+}
+```
+
+This registers `import { twice } from "native:counter"`. The generator emits the C# callbacks and TypeScript declarations from one signature. Add `<SkathiModuleTypes Include="custom.d.ts" />` for registrations configured at runtime.
+
+Use [Working with live JavaScript objects](/embedding/dotnet-javascript/) when a module needs a page callback, a class or a retained object.
+
+## Configure the host
+
+The host decides which files, processes, network destinations and devices the UI can access. An embedded app gets no extra grants from the payload. Keep grants narrow. For example, give the app read access to a single file and provision a cookie in the active profile before the page starts.
+
+```csharp
+builder.Skathi
+    .RequireFeature("fs")
+    .RequireFeature("storages")
+    .AllowFsRead(Path.Combine(AppContext.BaseDirectory, "catalog.json"))
+    .Setup(context => context.SetCookie("https://example.org/", "locale", "en"));
+```
+
+Use `SkathiBuilder.HasFeature("fs")` for optional services. `ReadSecret` and `WriteSecret` require an OS encryption provider. With `DesktopLaunch()`, Skathi reads the process command line for activation and single-instance handling. Otherwise `Args` sets the arguments seen by the page.
+
+## Post work to the VM
+
+Inject `ISkathiDispatcher` and `ISkathiHandle` into a hosted service. After readiness, post a synchronous callback with owned data. Await the returned task from the worker.
+
+```csharp
+if (await handle.Ready.WaitAsync(stoppingToken))
+{
+    await dispatcher.InvokeAsync(context =>
+    {
+        Console.WriteLine($"Page {context.Generation} uses {context.StorageDirectory}");
+    }, stoppingToken);
+}
+```
+
+`SkathiHostContext` expires when the callback returns. Keep the dispatcher for later work. Reload and shutdown cancel queued callbacks. A full queue raises `SkathiException` with `Status == SkathiStatus.QueueFull`. Coalesce updates or retry from the worker. Waiting on the VM thread would prevent the queue from draining.
+
+`OnFrame` runs on the VM thread before a frame drains. Use `OnReload` to install page-specific objects after teardown and `OnShutdown` to release them during an orderly exit. Keep these callbacks short.
+
+## Pass buffers and files
+
+Use `byte[]` or `ReadOnlyMemory<byte>` for a copy. For a large in-place edit, pass a `NativeBuffer` from `skathi:memory` to a handler like this one.
+
+```csharp
+[SkathiFunction]
+public static void Clear(NativeBuffer buffer) =>
+    buffer.Access(static bytes => bytes.Clear());
+```
+
+The span lasts for the `Access` callback. Use it without waiting or entering JavaScript. A synchronous argument expires when the handler returns. A task may use the buffer between awaits. The page loses access until the task settles, including on failure or cancellation. Read `buffer.buffer` again afterwards because previous views stay detached. Reload and shutdown invalidate outstanding loans.
+
+Create owned storage with `NativeBuffer.Allocate(length)`. Return it from a handler or pass it to a declared `SkathiEvent<NativeBuffer>` through `ISkathiHandle.EmitTo` to transfer the bytes. A transferred buffer is no longer accessible from C#. Dispose any untransferred allocation. Disposing twice is harmless.
+
+Use `HostFile` as a parameter to receive the native `Path` of a disk-backed DOM `File`. Only the engine can supply this argument. Plain objects and script-created files are rejected.
+
+## Deliver frames and follow a layer
+
+After `ISkathiHandle.Ready`, a producer can submit pixels to a matching `<sk-surface name="video" />` from a worker thread.
+
+```csharp
+using var surface = handle.OpenSurface("video");
+Span<byte> pixel = stackalloc byte[] { 0, 0, 255, 255 };
+ulong frame = surface.PresentBgra(pixel, 1, 1);
+```
+
+The engine copies straight-alpha BGRA8 rows before returning. Reuse the memory immediately. `surface.Info` reports the painted size, visibility and frame feedback. `Clear()` withdraws the image. A reload clears the image and keeps the producer available for the next page.
+
+Check `surface.Capabilities` after the first paint and again after a device change before allocating shared textures. On Windows, pass an NT texture handle and keyed mutex keys or a shared fence to `PresentShared`. Wait for the release key or fence signal before writing again. On macOS, supply a Mach send right to an immutable IOSurface. The producer owns the OS handles and can close them after the call.
+
+For `<sk-layer name="selection" />`, call `context.OpenLayer("selection")` in setup and retain the result. Drain `layer.TryRead(out var change)` from your producer. Each change identifies the element instance and window, with bounds, clipping, radii and stack position in paint order. Geometry is in physical pixels. A hidden or removed instance stops drawing. The queue retains the latest 64 changes, so paint never waits for a slow producer. Dispose the layer subscription when done.
+
+## Edit the app
+
+In the sample's `app` directory, use Bun to install the matching CLI and runtime. On Linux and macOS omit `.exe` from the following commands.
+
+```sh
+bun install
+bun run sk types . --exe ../bin/Debug/net10.0/Counter.exe
+bun run sk dev . --exe ../bin/Debug/net10.0/Counter.exe
+```
+
+Saving a Vue edit updates the running window. After a C# change, stop the app, run `dotnet build --no-restore` in the project directory and restart `sk dev`. This refreshes `src/native-modules.d.ts` and reuses the prebuilt engine. Keep `.skathi.json` and `.skathi.d.ts` beside the executable when using the CLI.
+
+## Publish
+
+Run these commands from the sample's project directory, changing the RID as needed. The first publish uses an installed .NET 10 runtime. The second compiles the managed app with NativeAOT. Both load the same native Skathi library.
+
+```sh
+dotnet publish -c Release -r win-x64 --self-contained false --source ../feed --source https://api.nuget.org/v3/index.json -o output/jit
+dotnet publish -c Release -r win-x64 -p:PublishAot=true --source ../feed --source https://api.nuget.org/v3/index.json -o output/aot
+```
+
+Rebuild a changed UI with `bun run sk publish . --payload-only` from `app` and set `-p:SkathiPayload=app/dist/release/.sk/app.skpk` on publish. Distribute the complete publish directory. For a development publish add `-p:SkathiPublishDevEngine=true`.
+
+| Runtime package suffix     | Desktop requirements                                | NativeAOT build tools                              |
+| -------------------------- | --------------------------------------------------- | -------------------------------------------------- |
+| `win-x64`                  | Windows x64                                         | Visual Studio C++ desktop workload and Windows SDK |
+| `linux-x64`, `linux-arm64` | glibc 2.35 or later, a graphical session and Vulkan | Clang and zlib development headers                 |
+| `osx-arm64`                | Apple silicon, AppKit main thread                   | Xcode command line tools                           |
+
+Use the native RID for each build. Linux kits link position-independent JavaScriptCore and WTF objects from the pinned WebKit archive. The release tooling verifies that both libraries load into .NET. The package tests run the same UI with the framework-dependent apphost and NativeAOT for each RID.
+
+On macOS call `SkathiApplication.RunAsync()` on the process main thread before any other await. With an existing Generic Host, use `host.RunSkathiOnMainThread()`. AppKit owns that thread after a successful launch. When the UI closes, the lifecycle thread gives managed services up to 15 seconds to stop and dispose before native process exit. The app supplies the exit code. A startup or cleanup failure yields a nonzero exit. Put the publish directory's contents in `Contents/MacOS` when making an application bundle and set `CFBundleExecutable` to the apphost name.

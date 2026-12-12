@@ -6,13 +6,19 @@ using System.Text.Json;
 
 try
 {
+    if (args[0] == "--check-engine")
+    {
+        EngineProbe.Check(args[1], args[2], args[3]);
+        return 0;
+    }
+
     if (args[0] == "--host")
     {
         string host = args[1];
         WriteChanged(host + ".skathi.json", JsonSerializer.Serialize(new
         {
             kind = "skathi-dotnet",
-            executable = Hash(host + ".exe"),
+            executable = Hash(host + args[3]),
             assembly = args[2] == "managed" ? Hash(host + ".dll") : null,
             types = Hash(host + ".skathi.d.ts")
         }));
@@ -45,9 +51,13 @@ try
     WriteChanged(args[1], types.ToString());
     return 0;
 }
-catch (Exception error) when (error is IOException or BadImageFormatException or UnauthorizedAccessException)
+catch (Exception error) when (error is IOException or InvalidDataException or DllNotFoundException
+    or BadImageFormatException or EntryPointNotFoundException or JsonException or UnauthorizedAccessException)
 {
-    Console.Error.WriteLine($"Cannot write Skathi metadata. Check the host and SkathiModuleTypes paths. {error.Message}");
+    string reason = args[0] == "--check-engine"
+        ? "Cannot load a matching Skathi runtime. Check the engine kit and its platform dependencies."
+        : "Cannot write Skathi metadata. Check the host and SkathiModuleTypes paths.";
+    Console.Error.WriteLine($"{reason} {error.Message}");
     return 1;
 }
 

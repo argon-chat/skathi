@@ -190,7 +190,9 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - if: runner.os == 'Windows'
-        name: C and .NET hosts with the shared Skathi engine
+        name: C and .NET hosts with the shared Skathi engine and NuGet packages
+        env:
+          SK_TEST_DOTNET_PACKAGE: "1"
         run: |
           cargo test --locked -p sk-app --lib --features c_api --target ${{ matrix.target }} embed::module::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -319,11 +321,18 @@ jobs:
           [ -n "$socket" ] || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
           echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
           echo "WAYLAND_DISPLAY=$socket" >> "$GITHUB_ENV"
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
       - if: runner.os == 'Linux'
-        name: C host and shared library
+        name: C and packaged .NET hosts with the shared library
+        env:
+          SK_TEST_DOTNET_PACKAGE: "1"
         run: dbus-run-session -- bun scripts/test-capi.ts
       - if: runner.os == 'macOS'
-        name: C host on the AppKit main thread
+        name: C and packaged .NET hosts on the AppKit main thread
+        env:
+          SK_TEST_DOTNET_PACKAGE: "1"
         run: bun scripts/test-capi.ts
       - if: runner.os == 'Linux'
         name: Specs

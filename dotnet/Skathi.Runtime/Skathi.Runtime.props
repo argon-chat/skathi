@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <SkathiRuntimeRid>$(MSBuildThisFileName.Replace('Skathi.Runtime.', ''))</SkathiRuntimeRid>
+    <SkathiRuntimeVersion>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../tools/skathi.version').Trim())</SkathiRuntimeVersion>
+    <SkathiEngineDir>$(MSBuildThisFileDirectory)../tools/native</SkathiEngineDir>
+  </PropertyGroup>
+</Project>

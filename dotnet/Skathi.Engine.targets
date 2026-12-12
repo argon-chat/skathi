@@ -1,35 +1,59 @@
 <Project>
   <Import Project="Skathi.Modules.targets" />
   <PropertyGroup>
-    <SkathiEngineDir Condition="'$(SkathiEngineDir)' == ''">$(MSBuildThisFileDirectory)..\dist\skathi-win-x64</SkathiEngineDir>
-    <ApplicationManifest>$(SkathiEngineDir)\gpui.manifest.xml</ApplicationManifest>
+    <SkathiRid>$(RuntimeIdentifier)</SkathiRid>
+    <SkathiRid Condition="'$(SkathiRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</SkathiRid>
+    <SkathiLibrary Condition="'$(SkathiRid)' == 'win-x64'">libskathi_0.dll</SkathiLibrary>
+    <SkathiLibrary Condition="'$(SkathiRid)' == 'osx-arm64'">libskathi_0.dylib</SkathiLibrary>
+    <SkathiLibrary Condition="'$(SkathiRid)' == 'linux-x64' or '$(SkathiRid)' == 'linux-arm64'">libskathi_0.so</SkathiLibrary>
+    <SkathiExeSuffix Condition="'$(SkathiRid)' == 'win-x64'">.exe</SkathiExeSuffix>
+    <SkathiPackDirectory Condition="'$(SkathiPayload)' != ''">$([System.IO.Path]::GetDirectoryName('$(SkathiPayload)'))</SkathiPackDirectory>
+    <SkathiPackDirectory Condition="'$(SkathiPackDirectory)' == ''">.</SkathiPackDirectory>
+    <SkathiEngineDir Condition="'$(SkathiEngineDir)' == '' and '$(SkathiSdkVersion)' == ''">$(MSBuildThisFileDirectory)../dist/skathi-$(SkathiRid.Replace('osx-', 'macos-'))</SkathiEngineDir>
+    <ApplicationManifest Condition="'$(SkathiRid)' == 'win-x64'">$(SkathiEngineDir)/gpui.manifest.xml</ApplicationManifest>
   </PropertyGroup>
+  <!-- glibc must reserve the C++ runtime's static TLS before dlopen loads the engine. -->
+  <ItemGroup Condition="'$(PublishAot)' == 'true' and '$(SkathiLibrary)' == 'libskathi_0.so'">
+    <LinkerArg Include="-Wl,--push-state,--no-as-needed,-l:libstdc++.so.6,--pop-state" />
+  </ItemGroup>
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)Skathi.HostQueries.cs" Link="Skathi.HostQueries.g.cs"
              Condition="'$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe'" />
-    <None Include="$(SkathiEngineDir)\libskathi_0.dll" Link="libskathi_0.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="$(SkathiEngineDir)\dev\libskathi_0.dll" Link="dev\libskathi_0.dll" Condition="Exists('$(SkathiEngineDir)\dev\libskathi_0.dll')"
+    <None Include="$(SkathiPayload)" Condition="'$(SkathiPayload)' != ''" Link="app.skpk"
+          ExcludeFromSingleFile="true" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <SkathiCompanion Include="$(SkathiPackDirectory)/*.skpk" Exclude="$(SkathiPayload)" Condition="'$(SkathiPayload)' != ''" />
+    <None Include="@(SkathiCompanion)" Link="%(Filename)%(Extension)" ExcludeFromSingleFile="true"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(SkathiEngineDir)/$(SkathiLibrary)" Link="$(SkathiLibrary)" ExcludeFromSingleFile="true"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(SkathiEngineDir)/dev/$(SkathiLibrary)" Link="dev/$(SkathiLibrary)" ExcludeFromSingleFile="true"
+          Condition="Exists('$(SkathiEngineDir)/dev/$(SkathiLibrary)')"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never">
       <CopyToPublishDirectory Condition="'$(SkathiPublishDevEngine)' == 'true'">PreserveNewest</CopyToPublishDirectory>
     </None>
   </ItemGroup>
   <Target Name="CheckSkathiEngine" BeforeTargets="PrepareForBuild">
-    <Error Condition="!Exists('$(SkathiEngineDir)\libskathi_0.dll') or !Exists('$(ApplicationManifest)')"
-           Text="Skathi engine missing. Set SkathiEngineDir to the folder containing libskathi_0.dll and gpui.manifest.xml." />
-    <Error Condition="'$(SkathiPublishDevEngine)' == 'true' and !Exists('$(SkathiEngineDir)\dev\libskathi_0.dll')"
+    <Error Condition="'$(SkathiLibrary)' == ''" Text="Skathi has no desktop engine for $(SkathiRid). Choose win-x64, linux-x64, linux-arm64 or osx-arm64." />
+    <Error Condition="'$(SkathiSdkVersion)' != '' and ('$(SkathiRuntimeRid)' != '$(SkathiRid)' or '$(SkathiRuntimeVersion)' != '$(SkathiSdkVersion)')"
+           Text="Reference Skathi.Runtime.$(SkathiRid) version $(SkathiSdkVersion) alongside Skathi.Hosting. Found runtime $(SkathiRuntimeRid) $(SkathiRuntimeVersion)." />
+    <Error Condition="!Exists('$(SkathiEngineDir)/$(SkathiLibrary)') or ('$(SkathiRid)' == 'win-x64' and !Exists('$(ApplicationManifest)'))"
+           Text="Skathi engine missing. Restore the matching runtime package or set SkathiEngineDir to the complete $(SkathiRid) kit." />
+    <Error Condition="'$(SkathiPayload)' != '' and !Exists('$(SkathiPayload)')"
+           Text="Payload $(SkathiPayload) is missing. Build your UI with sk build --payload-only or correct SkathiPayload." />
+    <Error Condition="'$(SkathiPublishDevEngine)' == 'true' and !Exists('$(SkathiEngineDir)/dev/$(SkathiLibrary)')"
            Text="Missing dev engine. Set SkathiEngineDir to the complete engine kit or disable SkathiPublishDevEngine." />
   </Target>
-  <Target Name="SkathiBuildMetadata" AfterTargets="Build" Condition="'$(UseAppHost)' == 'true' and '$(DesignTimeBuild)' != 'true' and Exists('$(TargetDir)$(TargetName).exe')">
-    <Exec Command="dotnet &quot;@(SkathiMetadataTool)&quot; --host &quot;$(TargetDir)$(TargetName)&quot; managed" />
+  <Target Name="SkathiBuildMetadata" AfterTargets="Build" Condition="'$(UseAppHost)' == 'true' and '$(DesignTimeBuild)' != 'true' and Exists('$(TargetDir)$(TargetName)$(SkathiExeSuffix)')">
+    <Exec Command="dotnet &quot;@(SkathiMetadataTool)&quot; --host &quot;$(TargetDir)$(TargetName)&quot; managed &quot;$(SkathiExeSuffix)&quot;" />
     <ItemGroup>
       <FileWrites Include="$(TargetDir)$(TargetName).skathi.json" />
     </ItemGroup>
   </Target>
-  <Target Name="SkathiPublishMetadata" AfterTargets="Publish" Condition="Exists('$(PublishDir)$(TargetName).exe')">
+  <Target Name="SkathiPublishMetadata" AfterTargets="Publish" Condition="Exists('$(PublishDir)$(TargetName)$(SkathiExeSuffix)')">
     <PropertyGroup>
       <SkathiHostKind>managed</SkathiHostKind>
       <SkathiHostKind Condition="'$(PublishAot)' == 'true' or '$(PublishSingleFile)' == 'true'">native</SkathiHostKind>
     </PropertyGroup>
-    <Exec Command="dotnet &quot;@(SkathiMetadataTool)&quot; --host &quot;$(PublishDir)$(TargetName)&quot; $(SkathiHostKind)" />
+    <Exec Command="dotnet &quot;@(SkathiMetadataTool)&quot; --host &quot;$(PublishDir)$(TargetName)&quot; $(SkathiHostKind) &quot;$(SkathiExeSuffix)&quot;" />
   </Target>
 </Project>

@@ -1,0 +1,195 @@
+---
+title: Use the live JavaScript page from C#
+label: JavaScript from C#
+description: Call the page's functions, expose managed classes and exchange Promises, typed arrays and ES modules from a Skathi .NET host.
+section: Embedding
+order: 1.2
+---
+
+Use a [typed native module](/embedding/dotnet/) for service calls, data records and events.
+The generator gives the UI TypeScript declarations and the host can use ordinary .NET types.
+Use `SkathiHostContext.Js` when you need the identity of a particular page object, a callback
+passed from JS, a constructor or an in-memory ES module. Both APIs can run together in one app.
+The engine package supplies JavaScriptCore, its scheduler and the page's only VM.
+
+## Install a function
+
+Register the same setup routine for startup and full page reload. A component update that keeps the
+page running also keeps its bindings.
+
+```csharp
+using Skathi;
+
+var builder = SkathiApplication.CreateBuilder(args);
+if (!SkathiApplication.IsDev)
+    builder.Skathi.PayloadFile(Path.Combine(AppContext.BaseDirectory, "app.skpk"));
+builder.Skathi.Setup(Install).OnReload(Install);
+return await builder.Build().RunAsync();
+
+static void Install(SkathiHostContext host)
+{
+    var js = host.Js;
+    var tools = js.CreateObject();
+    js.SetFunction(tools, "sum", (int a, int b) => checked(a + b));
+    host.Expose("tools", tools);
+}
+```
+
+The page now sees `tools.sum(20, 22) === 42`. Typed handlers accept `int`, `double`, `bool` and
+`string`. Invalid arguments and managed exceptions become catchable JavaScript errors. For an
+object, write a callback with an explicit arity and use its receiver and argument handles.
+
+```csharp
+js.SetFunction(tools, "visit", 1, static call =>
+{
+    call.Require(1);
+    return call.Js.Call(call.Arguments[0], call.This, call.Js.Number(42));
+});
+```
+
+A nested call receives fresh locals. Property getters, calls and constructors can throw
+`JsException`. Its `Message` and `JavaScriptStack` describe the original page failure.
+After handling the exception you can keep using the same context.
+
+```csharp
+try
+{
+    js.Get(tools, "status");
+}
+catch (JsException error)
+{
+    Console.Error.WriteLine(error.Message);
+    Console.Error.WriteLine(error.JavaScriptStack);
+}
+```
+
+## Keep a reference across callbacks
+
+Local `JsValue` handles expire on return. Retain the ones you need later. Capture only the reference
+and owned .NET data when posting to the dispatcher. Use a fresh `host.Js` in the dispatched work.
+
+```csharp
+static async Task NotifyAsync(ISkathiDispatcher dispatcher, JsReference callback, string text)
+{
+    await using (callback)
+    {
+        await dispatcher.InvokeAsync(host =>
+        {
+            var js = host.Js;
+            js.Call(js.Restore(callback), js.Undefined, js.String(text));
+        });
+    }
+}
+```
+
+Create the reference inside the original callback with `call.Js.Retain(call.Arguments[0])`.
+`Dispose()` releases it immediately in a VM callback and queues release from other threads.
+Await `DisposeAsync()` when the caller must observe completion. Page replacement and shutdown release
+remaining references and cancel `js.Lifetime`. Use `OnShutdown` to stop producers and avoid waiting
+for queued work on the VM thread.
+
+```csharp
+using var stop = new CancellationTokenSource();
+builder.Skathi.OnShutdown(host => stop.Cancel());
+```
+
+Pass `stop.Token` to application-wide work. Use `js.Lifetime` for operations tied to a single page.
+
+## Tasks, classes and binary data
+
+An async function receives owned input and the page's cancellation token. The engine schedules
+settlement on the VM thread. The reverse bridge also observes reload and shutdown.
+
+```csharp
+js.SetAsyncFunction(tools, "delay", async (int value, CancellationToken stop) =>
+{
+    await Task.Delay(20, stop);
+    return value;
+});
+js.SetFunction(tools, "roundtrip", 1, static call =>
+    call.Js.Promise(call.Js.AwaitAsync<int>(call.Arguments[0])));
+```
+
+`SetValueTaskFunction` accepts a `ValueTask<T>` handler. A rejection faults the returned task
+with a `JsException`. To read an object, use the decoder overload of `AwaitAsync` and copy the
+fields you need before its callback returns.
+
+A class shares its prototype methods across instances and checks the receiver before retrieving
+managed state. Here `Counter` is a C# class with an integer constructor and a mutable `Value`.
+
+```csharp
+var counter = js.CreateClass("Counter", 1, static call => new Counter(call.Argument<int>(0)));
+counter.Property("value", static c => c.Value, static (c, value) => c.Value = value);
+counter.Method("add", 1, static (c, call) => call.Js.Number(c.Value += call.Argument<int>(0)));
+counter.CloseMethod();
+host.Expose("Counter", counter.Constructor);
+```
+
+For an `IDisposable` instance, explicit `close()`, collection or the end of the page releases
+ownership once. The JS collector only schedules cleanup. Keep the managed disposal routine short.
+
+```csharp
+var buffer = js.CreateExternalBuffer(64);
+js.UseBytes(buffer, static (bytes, kind, offset) => bytes[0] = 17);
+js.Set(tools, "buffer", buffer);
+```
+
+The page can read or write the same bytes with `new Uint8Array(tools.buffer)`.
+`UseBytes` lends only the chosen view, with its element kind and offset. Finish using the span
+before returning, calling JS or awaiting a task. Use `CopyBytesTo` for later work, and
+`CopyBytes` to create a fresh Uint8Array from .NET data. Copy shared storage into a private
+view in JS first. Detached and oversized views are rejected. The engine owns external storage and
+reclaims it on detachment, collection or page reset.
+
+## Load an in-memory module
+
+Opt into source modules with `builder.Skathi.EnableJavaScriptModules()` before building the host.
+This selects the page's loader when Skathi creates its VM. Supply the modules in `Install`.
+
+```csharp
+js.ProvideModule("managed:values", "export let count = 42;");
+js.ProvideModule("managed:example", """
+    import { count } from "managed:values";
+    export const values = await import("managed:values");
+    export { count };
+    """);
+js.SetFunction(tools, "load", 0, static call => call.Js.ImportModule("managed:example"));
+```
+
+The page can now run `const example = await tools.load()`. A computed import in the app
+uses the same registry in development and production.
+
+```ts
+function load(key: string): Promise<unknown> {
+  return import(key);
+}
+const example = await load("managed:example");
+```
+
+After evaluation,
+`js.ModuleNamespace("managed:values")` returns the object in `example.values`.
+For a module exporting a callable `then`, use `LoadModule` and read the namespace after
+evaluation. Duplicate keys fail. During development, `ForgetModule` releases the registry entry.
+Existing importers keep their original bindings, so replace those importers too or reload the page.
+
+Use unique `managed:` names made of plain path segments. The loader only links sources supplied
+for this page. It never fetches a file or URL. Keep `native:` and `skathi:` imports in app code,
+where the Skathi compiler resolves them through the app's normal registrations and permissions.
+
+## Run the integration example
+
+The [JavaScript consumer](https://github.com/argon-chat/skathi/tree/master/dotnet/tests/JavaScript)
+uses a typed native module alongside the APIs above. Follow the [host setup](/embedding/dotnet/)
+for package and platform prerequisites. Place the matching packages in a local feed configured in
+NuGet and pass their release number as `SkathiVersion`. From a checkout with the CLI installed,
+build the UI and run the test consumer.
+
+```sh
+bun packages/cli/cli/sk.ts build dotnet/tests/JavaScript/app --payload-only
+dotnet run --project dotnet/tests/JavaScript -p:SkathiVersion=0.12.0 -- dotnet/tests/JavaScript/app/dist/debug/.sk/app.skpk
+```
+
+The Windows x64 package test runs both framework-dependent .NET and NativeAOT through two page
+reloads with work in flight. The same API ships in the Linux x64 and arm64 and macOS arm64 engines.
+On macOS, start the host on the process main thread before the first `await`. NativeAOT here compiles
+the managed app. Source modules still require a Skathi engine with an interpreter.

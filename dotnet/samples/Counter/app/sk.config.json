@@ -1,0 +1,4 @@
+{
+  "name": "skathi-counter",
+  "window": { "title": "Skathi Counter", "width": 400, "height": 320, "backdrop": "none" }
+}

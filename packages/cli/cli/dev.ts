@@ -78,7 +78,8 @@ async function resolveWorkload(options: DevHostOptions): Promise<DevWorkload> {
     if (!existsSync(named)) throw new HostError(`no dev workload at ${named}`);
     const types = managedTypes(named);
     if (types !== null) {
-      const library = join(dirname(named), "dev", "libskathi_0.dll");
+      const extension = { windows: "dll", macos: "dylib", linux: "so" }[currentPlatform()];
+      const library = join(dirname(named), "dev", `libskathi_0.${extension}`);
       if (!existsSync(library))
         throw new HostError(
           `Missing ${library}. Run dotnet build with a complete Skathi engine kit and pass the build output to sk dev --exe.`,
@@ -159,7 +160,7 @@ function inspectorForManagedHost(): string | undefined {
 }
 
 /** The host inside a dev `.app`, so TCC finds the app's usage descriptions; the bare host when that cannot be written. */
-function macDevApp(config: AppConfig, exe: string): string {
+function macDevApp(config: AppConfig, exe: string, managed: boolean): string {
   let inspector: string | null = null;
   try {
     inspector = inspectorContainerPath({ exe, info: hostInfo(exe) });
@@ -168,6 +169,7 @@ function macDevApp(config: AppConfig, exe: string): string {
     return devBundle({
       config,
       host: exe,
+      managed,
       frameworks: inspector ? [inspector] : [],
       codesign: Bun.which("codesign"),
       log: (line) => console.error(line),
@@ -286,7 +288,7 @@ export async function dev(
     }
     await Bun.sleep(100);
   }
-  const run = process.platform === "darwin" ? macDevApp(config, exe) : exe;
+  const run = process.platform === "darwin" ? macDevApp(config, exe, !!managed) : exe;
   const inspector = managed && inspectorForManagedHost();
   console.log(`${c.green("▶")} ${c.bold(config.name)} ${c.dim(`dist ${dist}, workload ${exe}`)}`);
   let dxcArrived = false;
