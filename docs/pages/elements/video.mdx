@@ -350,11 +350,11 @@ The element has no default size. Until the video's dimensions are known it is si
 
 ## Codecs and platforms
 
-| Platform | Player                                       | `canPlayType` asks                                                        |
-| -------- | -------------------------------------------- | ------------------------------------------------------------------------- |
-| Windows  | Media Foundation                             | the installed decoders, for H.264, HEVC, AV1, VP8, VP9, MPEG-2 and Theora |
-| macOS    | AVFoundation (`AVPlayer`)                    | `AVURLAsset.isPlayableExtendedMIMEType`                                   |
-| Linux    | GStreamer `playbin3` (`playbin` before 1.22) | the GStreamer registry for a demuxer, parser and decoder                  |
+| Platform | Player                                      | `canPlayType` asks                                                        |
+| -------- | ------------------------------------------- | ------------------------------------------------------------------------- |
+| Windows  | Media Foundation                            | the installed decoders, for H.264, HEVC, AV1, VP8, VP9, MPEG-2 and Theora |
+| macOS    | AVFoundation (`AVPlayer`)                   | `AVURLAsset.isPlayableExtendedMIMEType`                                   |
+| Linux    | GStreamer `playbin3` (1.24.9+) or `playbin` | the GStreamer registry for a demuxer, parser and decoder                  |
 
 Sound goes to the system's default output device.
 

@@ -5,6 +5,9 @@ inputs:
   target:
     description: The Rust target triple
     required: true
+  capi:
+    description: Include the LLVM C headers for the Linux shared engine
+    default: "false"
 
 runs:
   using: composite
@@ -48,6 +51,8 @@ runs:
     - if: runner.os == 'Linux'
       name: Build packages
       shell: bash
+      env:
+        C_API: ${{ inputs.capi }}
       run: |
         echo "CC=clang-20" >> "$GITHUB_ENV"
         echo "CXX=clang++-20" >> "$GITHUB_ENV"
@@ -58,6 +63,9 @@ runs:
           libzstd-dev)
         check() {
           missing=()
+          if [[ "$C_API" == "true" ]] && ! command -v llvm-config-20 >/dev/null; then
+            missing+=(llvm-config-20)
+          fi
           for tool in clang-20 clang++-20 pkg-config cmake; do
             command -v "$tool" >/dev/null || missing+=("$tool")
           done
@@ -80,12 +88,19 @@ runs:
           sudo -n bash "$RUNNER_TEMP/llvm.sh" 20
         fi
         stdcxx=$(apt-cache search --names-only '^libstdc\+\+-1[2-9]-dev$' | awk '{print $1}' | sort -V | tail -n1)
+        if [[ "$C_API" == "true" ]]; then packages+=(llvm-20-dev); fi
         sudo -n apt-get install -y -q --no-install-recommends clang-20 ${stdcxx:+"$stdcxx"} "${packages[@]}"
         check
         if (( ${#missing[@]} )); then
           echo "::error::Still missing after the install: ${missing[*]}"
           exit 1
         fi
+
+    - if: runner.os == 'Linux' && inputs.capi == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/skathi/pic-*
+        key: capi-pic-${{ inputs.target }}-${{ hashFiles('rust-toolchain.toml', 'scripts/capi/*', 'vendor/redjs/redjs/pins.txt') }}
 
     - name: JS dependencies
       shell: bash

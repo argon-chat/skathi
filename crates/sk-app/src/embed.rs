@@ -72,6 +72,11 @@ type PrepareDataDir = Box<dyn FnOnce(&Path) -> Result<(), String> + Send + 'stat
 struct SetupHook(Mutex<Option<Setup>>);
 
 impl SetupHook {
+    fn discard(&self) {
+        let unused = self.0.lock().unwrap_or_else(|p| p.into_inner()).take();
+        drop(unused);
+    }
+
     fn run(&self, context: &HostContext) -> Result<(), String> {
         let setup = self
             .0
@@ -906,6 +911,16 @@ impl Builder {
     /// `Self::run_on_main_thread` instead.
     pub fn spawn(self) -> Result<Handle, Error> {
         self.answer_host_query();
+        self.spawn_thread()
+    }
+
+    /// Like `spawn`, leaving process arguments and host queries entirely to the caller.
+    pub fn spawn_in_process(self) -> Result<Handle, Error> {
+        self.publish_identity();
+        self.spawn_thread()
+    }
+
+    fn spawn_thread(self) -> Result<Handle, Error> {
         #[cfg(target_os = "macos")]
         {
             Err(Error::MainThreadRequired)
@@ -917,7 +932,12 @@ impl Builder {
                 .name("skathi".into())
                 .stack_size(STACK)
                 .spawn(run_thread)
-                .map_err(Error::Spawn)?;
+                .map_err(|error| {
+                    if let Some(config) = CONFIG.get() {
+                        config.setup.discard();
+                    }
+                    Error::Spawn(error)
+                })?;
             Ok(handle)
         }
     }
@@ -933,20 +953,44 @@ impl Builder {
         F: FnOnce(Exit) -> i32 + Send + 'static,
     {
         self.answer_host_query();
+        self.run_main(|handle| on_exit(handle.wait()))
+    }
+
+    /// AppKit entry point for an external host that owns its command line.
+    #[cfg(all(target_os = "macos", feature = "c_api"))]
+    #[doc(hidden)]
+    pub fn run_in_process_on_main_thread(
+        self,
+        started: impl FnOnce(&Handle) + Send + 'static,
+    ) -> Result<(), Error> {
+        self.publish_identity();
+        self.run_main(move |handle| {
+            started(&handle);
+            handle.wait().exit_code
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn run_main(self, lifecycle: impl FnOnce(Handle) -> i32 + Send + 'static) -> Result<(), Error> {
         require_main_thread()?;
         let handle = self.prepare()?;
         std::thread::Builder::new()
             .name("skathi-lifecycle".into())
             .spawn(move || {
-                let exit = handle.wait();
-                let code = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_exit(exit)))
-                    .unwrap_or_else(|_| {
-                        eprintln!("[embed] the application shutdown callback panicked");
-                        1
-                    });
+                let code =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lifecycle(handle)))
+                        .unwrap_or_else(|_| {
+                            eprintln!("[embed] the application shutdown callback panicked");
+                            1
+                        });
                 std::process::exit(code);
             })
-            .map_err(Error::Spawn)?;
+            .map_err(|error| {
+                if let Some(config) = CONFIG.get() {
+                    config.setup.discard();
+                }
+                Error::Spawn(error)
+            })?;
         run_thread();
         Ok(())
     }
@@ -1234,21 +1278,42 @@ pub struct Exit {
     pub exit_code: i32,
 }
 
-static EXIT: Mutex<Option<Exit>> = Mutex::new(None);
-static EXIT_CV: Condvar = Condvar::new();
+struct Lifecycle {
+    ready: bool,
+    exit: Option<Exit>,
+}
+
+static LIFECYCLE: Mutex<Lifecycle> = Mutex::new(Lifecycle {
+    ready: false,
+    exit: None,
+});
+static CHANGED: Condvar = Condvar::new();
 static CLOSE: AtomicBool = AtomicBool::new(false);
 static SHOW: AtomicBool = AtomicBool::new(false);
 
+pub(crate) fn ready() {
+    if active() {
+        let mut state = LIFECYCLE.lock().unwrap_or_else(|p| p.into_inner());
+        if state.exit.is_none() {
+            state.ready = true;
+            CHANGED.notify_all();
+        }
+    }
+}
+
 /// The first report wins.
 pub(crate) fn finished(clean: bool, summary: String) {
-    let Ok(mut exit) = EXIT.lock() else { return };
-    if exit.is_none() {
-        *exit = Some(Exit {
+    if let Some(config) = CONFIG.get() {
+        config.setup.discard();
+    }
+    let mut state = LIFECYCLE.lock().unwrap_or_else(|p| p.into_inner());
+    if state.exit.is_none() {
+        state.exit = Some(Exit {
             clean,
             summary,
             exit_code: crate::shutdown::exit_code(),
         });
-        EXIT_CV.notify_all();
+        CHANGED.notify_all();
     }
 }
 
@@ -1405,26 +1470,38 @@ impl Handle {
     }
 
     pub fn is_closed(&self) -> bool {
-        EXIT.lock().is_ok_and(|e| e.is_some())
+        LIFECYCLE.lock().is_ok_and(|state| state.exit.is_some())
+    }
+
+    /// Waits for the initial application boot or returns the exit that prevented it. Never call on the UI thread.
+    pub fn wait_ready(&self) -> Result<(), Exit> {
+        let mut state = LIFECYCLE.lock().unwrap_or_else(|p| p.into_inner());
+        while !state.ready {
+            if let Some(exit) = &state.exit {
+                return Err(exit.clone());
+            }
+            state = CHANGED.wait(state).unwrap_or_else(|p| p.into_inner());
+        }
+        Ok(())
     }
 
     pub fn wait(&self) -> Exit {
-        let mut exit = EXIT.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = LIFECYCLE.lock().unwrap_or_else(|p| p.into_inner());
         loop {
-            if let Some(e) = exit.as_ref() {
+            if let Some(e) = state.exit.as_ref() {
                 return e.clone();
             }
-            exit = EXIT_CV.wait(exit).unwrap_or_else(|p| p.into_inner());
+            state = CHANGED.wait(state).unwrap_or_else(|p| p.into_inner());
         }
     }
 
     /// [`Handle::wait`], for at most `timeout`.
     pub fn wait_timeout(&self, timeout: Duration) -> Option<Exit> {
-        let exit = EXIT.lock().unwrap_or_else(|p| p.into_inner());
-        let (exit, _) = EXIT_CV
-            .wait_timeout_while(exit, timeout, |e| e.is_none())
+        let state = LIFECYCLE.lock().unwrap_or_else(|p| p.into_inner());
+        let (state, _) = CHANGED
+            .wait_timeout_while(state, timeout, |s| s.exit.is_none())
             .unwrap_or_else(|p| p.into_inner());
-        exit.clone()
+        state.exit.clone()
     }
 }
 

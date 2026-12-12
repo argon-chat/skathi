@@ -2,13 +2,13 @@
 //!
 //! Arguments are read from the engine's values straight into serde types and results built
 //! straight into engine values, with the meaning a JSON round trip gives them (`marshal`). A
-//! function runs inside the JS call; a task reads its arguments in the call, runs on a worker
-//! and settles a promise in a later frame.
+//! function runs inside the JS call. A task reads its arguments there and settles a promise
+//! in a later frame, once the worker or the embedding host responds.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -19,6 +19,9 @@ use sk_runtime::JsRuntime;
 
 use super::{marshal, native_buffer};
 use crate::js::{self, Context, HostArgs, Value};
+
+#[cfg(feature = "c_api")]
+mod dynamic;
 
 #[cfg(feature = "types")]
 use specta::{datatype::DataType, Types};
@@ -300,10 +303,16 @@ fn worker_outcome(
 
 /// What `#[skathi::module]` expands to; not an API.
 pub mod private {
+    #[cfg(feature = "c_api")]
+    pub use super::super::marshal::Dynamic;
     pub use super::super::marshal::{
         answer_compound, encode_bytes, encode_serde, missing, owned_compound, read_struct,
         unit_variant, Element, Error, Fields, FromJs, IntoJs, Js, Keys, Open, OutError, Owned,
         Pick, ReadDirect, ReadSerde, Slice, SliceMut, Str, Tree, WriteDirect, WriteSerde,
+    };
+    #[cfg(feature = "c_api")]
+    pub use super::dynamic::{
+        complete_task, dynamic_function, dynamic_task, DynamicError, ExternalTask,
     };
     pub use super::{Fail, Work};
     pub use crate::js::{Context, HostArgs, Value};
@@ -356,6 +365,8 @@ pub(crate) fn event_data_moved<T: Serialize>(data: T) -> Option<marshal::Owned> 
 enum Invoke {
     Function(Box<Handler<Value>>),
     Task(Box<Handler<Work>>),
+    #[cfg(feature = "c_api")]
+    External(Box<dyn dynamic::ExternalTask>),
 }
 
 type Handler<T> = dyn Fn(&Context, &HostArgs, Caller) -> Result<T, Fail> + Send + Sync;
@@ -372,7 +383,7 @@ pub(crate) struct Entry {
 }
 
 #[cfg(feature = "types")]
-type Signature = fn(&mut Types) -> (Vec<DataType>, DataType);
+type Signature = fn(&mut Types, usize) -> (Vec<DataType>, DataType);
 #[cfg(not(feature = "types"))]
 type Signature = ();
 
@@ -498,7 +509,7 @@ impl Module {
         self.functions.push(Entry {
             name: name.to_owned(),
             #[cfg(feature = "types")]
-            task: matches!(invoke, Invoke::Task(_)),
+            task: !matches!(invoke, Invoke::Function(_)),
             arity,
             params: Vec::new(),
             invoke,
@@ -516,7 +527,7 @@ impl Module {
         let signature: Signature;
         #[cfg(feature = "types")]
         {
-            signature = H::signature;
+            signature = |types, _| H::signature(types);
         }
         #[cfg(not(feature = "types"))]
         {
@@ -537,7 +548,7 @@ impl Module {
         let signature: Signature;
         #[cfg(feature = "types")]
         {
-            signature = H::signature;
+            signature = |types, _| H::signature(types);
         }
         #[cfg(not(feature = "types"))]
         {
@@ -566,7 +577,7 @@ impl Module {
         let signature: Signature;
         #[cfg(feature = "types")]
         {
-            signature = H::signature;
+            signature = |types, _| H::signature(types);
         }
         #[cfg(not(feature = "types"))]
         {
@@ -593,7 +604,7 @@ impl Module {
         let signature: Signature;
         #[cfg(feature = "types")]
         {
-            signature = H::signature;
+            signature = |types, _| H::signature(types);
         }
         #[cfg(not(feature = "types"))]
         {
@@ -733,9 +744,11 @@ pub(crate) fn pool_run(job: Job) {
 
 enum Item {
     Task {
-        token: u32,
+        token: u64,
         result: Result<marshal::Owned, Failure>,
     },
+    #[cfg(feature = "c_api")]
+    External(u64),
     Event {
         module: &'static str,
         event: &'static str,
@@ -743,33 +756,54 @@ enum Item {
     },
 }
 
-static QUEUE: Mutex<VecDeque<Item>> = Mutex::new(VecDeque::new());
+struct Queue {
+    items: VecDeque<Item>,
+    #[cfg(feature = "c_api")]
+    external: BTreeMap<u64, dynamic::Active>,
+}
+
+static QUEUE: Mutex<Queue> = Mutex::new(Queue {
+    items: VecDeque::new(),
+    #[cfg(feature = "c_api")]
+    external: BTreeMap::new(),
+});
 static QUEUED: AtomicUsize = AtomicUsize::new(0);
 static TASKS: AtomicUsize = AtomicUsize::new(0);
-static NEXT_TOKEN: AtomicU32 = AtomicU32::new(1);
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn queued() -> bool {
     QUEUED.load(Ordering::Acquire) != 0
 }
 
+fn queue() -> std::sync::MutexGuard<'static, Queue> {
+    QUEUE.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 // Only the first item wakes the JS thread: it drains until the queue is empty, and wakes itself
 // again when it stops early.
 fn push(item: Item) {
-    let first = match QUEUE.lock() {
-        Ok(mut queue) => {
-            queue.push_back(item);
-            QUEUED.fetch_add(1, Ordering::AcqRel) == 0
-        }
-        Err(_) => false,
-    };
+    let first = queue().push(item);
     if first {
         super::wake();
     }
 }
 
+impl Queue {
+    fn push(&mut self, item: Item) -> bool {
+        self.items.push_back(item);
+        QUEUED.fetch_add(1, Ordering::AcqRel) == 0
+    }
+
+    fn retain(&mut self, keep: impl FnMut(&Item) -> bool) {
+        let before = self.items.len();
+        self.items.retain(keep);
+        QUEUED.fetch_sub(before - self.items.len(), Ordering::AcqRel);
+    }
+}
+
 /// Settles one task's promise; dropped without settling (an executor that discards the job), it rejects.
 struct TaskReply {
-    token: u32,
+    token: u64,
     settled: bool,
 }
 
@@ -808,6 +842,14 @@ struct Pending {
     lent: Vec<native_buffer::Lent>,
 }
 
+impl Pending {
+    fn abandon(self, context: &Context) {
+        context.unprotect(self.resolve);
+        context.unprotect(self.reject);
+        native_buffer::abandon(context, self.lent);
+    }
+}
+
 #[derive(Default)]
 struct State {
     executor: Option<Executor>,
@@ -815,7 +857,7 @@ struct State {
     isolate_exports: HashMap<String, BTreeMap<String, Value>>,
     isolate_listeners: HashMap<u64, Vec<(&'static str, &'static str, Value)>>,
     listeners: HashMap<(&'static str, &'static str), Vec<Value>>,
-    pending: HashMap<u32, Pending>,
+    pending: HashMap<u64, Pending>,
 }
 
 thread_local! {
@@ -864,11 +906,12 @@ fn sync_function(
     )
 }
 
-fn task_function(
+fn task_function<T>(
     context: &Context,
     module: &'static Module,
     entry: &'static Entry,
-    prepare: &'static Handler<Work>,
+    prepare: impl Fn(&Context, &HostArgs, Caller) -> Result<T, Fail> + 'static,
+    start: impl Fn(T, u64, Option<Executor>) + 'static,
 ) -> js::Result<Value> {
     js::function(
         context,
@@ -908,14 +951,17 @@ fn task_function(
                     return Ok(promise);
                 }
             };
+            let Ok(token) =
+                NEXT_TOKEN.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            else {
+                drop(work);
+                native_buffer::settle(context, lent, || ());
+                return Err(js::Error::Exception(
+                    context.error(0, "native task IDs exhausted"),
+                ));
+            };
             context.protect(resolve);
             context.protect(reject);
-            let token = loop {
-                let t = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
-                if t != 0 {
-                    break t;
-                }
-            };
             let executor = STATE.with(|s| {
                 let mut s = s.borrow_mut();
                 s.pending.insert(
@@ -929,40 +975,47 @@ fn task_function(
                 s.executor.clone()
             });
             TASKS.fetch_add(1, Ordering::AcqRel);
-            // Fields drop in order: a job dropped unrun lets go of its arguments, NativeBuffers
-            // included, before its promise settles, so that they come back to the app.
-            struct Run {
-                work: Work,
-                reply: TaskReply,
-            }
-            let run = Run {
-                work,
-                reply: TaskReply {
-                    token,
-                    settled: false,
-                },
-            };
-            let job: Job = Box::new(move || {
-                let Run { work, reply } = run;
-                let result = native_buffer::moving(true, || {
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-                })
-                .unwrap_or_else(|payload| Err(panicked(module, entry, payload.as_ref())));
-                reply.settle(result)
-            });
-            match executor {
-                Some(executor) => {
-                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| executor(job)))
-                        .is_err()
-                    {
-                        eprintln!("[embed] the task executor panicked");
-                    }
-                }
-                None => pool_run(job),
-            }
+            start(work, token, executor);
             Ok(promise)
         },
     )
+}
+
+fn start_worker(
+    module: &'static Module,
+    entry: &'static Entry,
+    work: Work,
+    token: u64,
+    executor: Option<Executor>,
+) {
+    // Drop the arguments before rejecting an unrun job so its NativeBuffers come back to the app.
+    struct Run {
+        work: Work,
+        reply: TaskReply,
+    }
+    let run = Run {
+        work,
+        reply: TaskReply {
+            token,
+            settled: false,
+        },
+    };
+    let job: Job = Box::new(move || {
+        let Run { work, reply } = run;
+        let result = native_buffer::moving(true, || {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        })
+        .unwrap_or_else(|payload| Err(panicked(module, entry, payload.as_ref())));
+        reply.settle(result)
+    });
+    match executor {
+        Some(executor) => {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| executor(job))).is_err() {
+                eprintln!("[embed] the task executor panicked");
+            }
+        }
+        None => pool_run(job),
+    }
 }
 
 fn event_name(
@@ -1093,6 +1146,8 @@ pub(crate) fn call_from_isolate(
 }
 
 pub(crate) fn forget_isolate(cx: &Context, id: u64) {
+    #[cfg(feature = "c_api")]
+    dynamic::discard(cx, Some(id));
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         for (m, e, v) in s.isolate_listeners.remove(&id).unwrap_or_default() {
@@ -1110,7 +1165,15 @@ fn build(context: &Context, module: &'static Module) -> js::Result<Value> {
     context.set(object, &context.atom("available"), Value::boolean(true))?;
     for entry in &module.functions {
         let f = match &entry.invoke {
-            Invoke::Task(prepare) => task_function(context, module, entry, &**prepare)?,
+            Invoke::Task(prepare) => task_function(
+                context,
+                module,
+                entry,
+                &**prepare,
+                move |work, token, executor| start_worker(module, entry, work, token, executor),
+            )?,
+            #[cfg(feature = "c_api")]
+            Invoke::External(handler) => dynamic::task(context, module, entry, &**handler)?,
             Invoke::Function(invoke) => sync_function(context, module, entry, &**invoke)?,
         };
         context.set(object, &context.atom(&entry.name), f)?;
@@ -1172,17 +1235,16 @@ fn deliver_event(context: &Context, module: &str, event: &'static str, data: mar
     more.iter().for_each(|&c| context.unprotect(c));
 }
 
-fn settle_task(context: &Context, token: u32, result: Result<marshal::Owned, Failure>) {
+fn settle_task(context: &Context, token: u64, value: impl FnOnce() -> Result<Value, Fail>) {
     TASKS.fetch_sub(1, Ordering::AcqRel);
     let Some(pending) = STATE.with(|s| s.borrow_mut().pending.remove(&token)) else {
         return;
     };
     native_buffer::settle(context, pending.lent, || {
-        let (callback, value) = match result.map(|data| data.to_js(context)) {
-            Ok(Ok(value)) => (pending.resolve, value),
-            Ok(Err(marshal::Error::Thrown(e))) => (pending.reject, e),
-            Ok(Err(other)) => (pending.reject, context.error(0, &other.to_string())),
-            Err(failure) => (pending.reject, error_value(context, &failure)),
+        let (callback, value) = match value() {
+            Ok(value) => (pending.resolve, value),
+            Err(Fail::Thrown(e)) => (pending.reject, e),
+            Err(Fail::Failure(failure)) => (pending.reject, error_value(context, &failure)),
         };
         let _ = context.call(callback, Value::undefined(), &[value]);
     });
@@ -1215,9 +1277,10 @@ fn drain() -> usize {
     let mut n = 0;
     let mut batch = Vec::with_capacity(DRAIN_CAP);
     while n < DRAIN_CAP {
-        if let Ok(mut queue) = QUEUE.lock() {
-            let take = queue.len().min(DRAIN_CAP - n);
-            batch.extend(queue.drain(..take));
+        {
+            let mut queue = queue();
+            let take = queue.items.len().min(DRAIN_CAP - n);
+            batch.extend(queue.items.drain(..take));
         }
         if batch.is_empty() {
             break;
@@ -1228,7 +1291,14 @@ fn drain() -> usize {
             let context = rt.ctx();
             for item in batch.drain(..) {
                 match item {
-                    Item::Task { token, result } => settle_task(context, token, result),
+                    Item::Task { token, result } => settle_task(context, token, || {
+                        result?.to_js(context).map_err(|error| match error {
+                            marshal::Error::Thrown(e) => Fail::Thrown(e),
+                            other => Failure::new(other.to_string()).into(),
+                        })
+                    }),
+                    #[cfg(feature = "c_api")]
+                    Item::External(token) => dynamic::settle(context, token),
                     Item::Event {
                         module,
                         event,
@@ -1249,11 +1319,9 @@ fn drain() -> usize {
 
 /// Page reload: the old page's subscriptions, unsettled promises and undelivered events are dropped.
 fn reset(context: &Context) {
-    if let Ok(mut queue) = QUEUE.lock() {
-        let before = queue.len();
-        queue.retain(|item| matches!(item, Item::Task { .. }));
-        QUEUED.fetch_sub(before - queue.len(), Ordering::AcqRel);
-    }
+    #[cfg(feature = "c_api")]
+    dynamic::discard(context, None);
+    queue().retain(|item| matches!(item, Item::Task { .. }));
     let (listeners, pending) = STATE.with(|s| {
         let mut s = s.borrow_mut();
         (
@@ -1265,9 +1333,7 @@ fn reset(context: &Context) {
         context.unprotect(callback);
     }
     for p in pending.into_values() {
-        context.unprotect(p.resolve);
-        context.unprotect(p.reject);
-        native_buffer::abandon(context, p.lent);
+        p.abandon(context);
     }
 }
 
@@ -1321,6 +1387,8 @@ pub(crate) fn install(
         context.global_set(global, lookup)?;
     }
     js::on_reload(reset);
+    #[cfg(feature = "c_api")]
+    js::on_shutdown(|context| dynamic::discard(context, None));
     sk_runtime::redjs::web::register_pump_source(sk_runtime::redjs::web::PumpSource {
         inflight: src_inflight,
         ready: src_ready,
@@ -1338,6 +1406,137 @@ mod tests {
     struct Point {
         x: i32,
         y: i32,
+    }
+
+    #[cfg(feature = "c_api")]
+    #[test]
+    fn external_tasks_leave_workers_free_and_revoke_old_page_replies() {
+        use dynamic::{complete_task, dynamic_task, ExternalTask};
+        use marshal::Dynamic;
+
+        struct Host {
+            started: mpsc::Sender<u64>,
+            revoked: mpsc::Sender<u64>,
+        }
+
+        impl ExternalTask for Host {
+            fn start(&self, _: Caller, args: &[Dynamic], token: u64) -> bool {
+                if matches!(args, [Dynamic::Bool(false)]) {
+                    panic!("before handoff");
+                }
+                self.started.send(token).is_ok()
+            }
+
+            fn cancel(&self, token: u64) {
+                self.revoked.send(token).unwrap();
+            }
+        }
+
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|runtime| {
+                let context = runtime.ctx();
+                let (started, calls) = mpsc::channel();
+                let (revoked, cancellations) = mpsc::channel();
+                let mut m = Module::new("deferred".into());
+                dynamic_task(&mut m, "wait", 0, Host { started, revoked });
+                m.task("worker", || 42);
+                install(context, Box::leak(Box::new([m])), None).unwrap();
+                let eval = |src: &str| context.read_string(context.eval(src).unwrap()).unwrap();
+                let counts = |active, queued| {
+                    assert_eq!(TASKS.load(Ordering::Acquire), active);
+                    assert_eq!(QUEUED.load(Ordering::Acquire), queued);
+                    assert_eq!(STATE.with(|s| s.borrow().pending.len()), active);
+                    assert_eq!(queue().external.len(), active);
+                };
+                let n = POOL_THREADS * 2;
+                eval(&format!(
+                    "globalThis.__defer = __sk_native_module('deferred');
+                     globalThis.__answers = [];
+                     for (let i = 0; i < {n}; ++i) __defer.wait().then(v => __answers.push(v));
+                     __defer.worker().then(v => __answers.push(v)); ''"
+                ));
+                let tokens: Vec<_> = calls.try_iter().collect();
+                assert_eq!(tokens.len(), n);
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while TASKS.load(Ordering::Acquire) > n {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "native worker starved"
+                    );
+                    drain();
+                    std::thread::yield_now();
+                }
+                context.drain_microtasks();
+                assert_eq!(eval("__answers.join()"), "42");
+                counts(n, 0);
+
+                let race = tokens[0];
+                let ready = Arc::new(std::sync::Barrier::new(n));
+                let replies: Vec<_> = (0..n)
+                    .map(|_| {
+                        let ready = ready.clone();
+                        std::thread::spawn(move || {
+                            ready.wait();
+                            complete_task(race, Ok(Dynamic::Number(7.0)))
+                        })
+                    })
+                    .collect();
+                assert_eq!(
+                    replies
+                        .into_iter()
+                        .map(|t| t.join().unwrap())
+                        .filter(|&won| won)
+                        .count(),
+                    1
+                );
+                counts(n, 1);
+                drain();
+                context.drain_microtasks();
+                assert_eq!(eval("__answers.join()"), "42,7");
+
+                let isolate = Caller::Isolate {
+                    id: 8,
+                    name: "test".into(),
+                };
+                call_from_isolate(context, isolate, "deferred", "wait", &[]).unwrap();
+                let isolated = calls.try_recv().unwrap();
+                forget_isolate(context, 8);
+                assert_eq!(cancellations.try_recv().unwrap(), isolated);
+                assert!(!complete_task(isolated, Ok(Dynamic::Null)));
+                counts(n - 1, 0);
+
+                assert!(complete_task(tokens[1], Ok(Dynamic::Number(9.0))));
+                let during_reload = tokens[2];
+                let racing =
+                    std::thread::spawn(move || complete_task(during_reload, Ok(Dynamic::Null)));
+                reset(context);
+                let accepted = racing.join().unwrap();
+                counts(0, 0);
+                let unanswered = if accepted { &tokens[3..] } else { &tokens[2..] };
+                assert_eq!(cancellations.try_iter().collect::<Vec<_>>(), unanswered);
+                eval("__defer.wait().then(v => __answers.push(v)); ''");
+                let fresh = calls.try_recv().unwrap();
+                for token in tokens {
+                    assert!(!complete_task(token, Ok(Dynamic::Null)));
+                }
+                assert!(complete_task(fresh, Ok(Dynamic::Number(11.0))));
+                drain();
+                context.drain_microtasks();
+                assert_eq!(eval("__answers.join()"), "42,7,11");
+                counts(0, 0);
+
+                eval("__defer.wait(false).catch(e => __answers.push(e.message)); ''");
+                counts(1, 1);
+                drain();
+                context.drain_microtasks();
+                assert_eq!(
+                    eval("__answers.at(-1)"),
+                    "the host could not start the native task"
+                );
+                counts(0, 0);
+                assert!(cancellations.try_recv().is_err());
+            })
+        });
     }
 
     #[test]
