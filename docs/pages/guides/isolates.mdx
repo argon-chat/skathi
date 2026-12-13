@@ -239,8 +239,10 @@ affected kinds. A value too large for a helper message rejects the operation.
 
 Writes are batched in the background. The host waits for a final flush when
 the isolate exits, including on a time or memory limit. Check `storageError`
-on the result of `terminate()` or `exited` for a failed flush. A helper crash
-can lose pending writes.
+on the result of `terminate()` or `exited` for a failed or unconfirmed flush.
+Reload and quit wait up to two seconds across all isolates. While the app is running,
+a slow writer continues in the background and keeps the partition claimed.
+A crash or forced process exit can lose pending writes.
 
 ```ts
 const area = isolator.partition("markdown-table").local;
@@ -265,6 +267,10 @@ The quota covers database files, metadata, keys, values, index entries and
 space for the SQLite write-ahead log. A transaction over quota fails with `QuotaExceededError` carrying `quota` and
 `requested`. Each isolate can have 64 connections, 128 live transactions and
 256 cursors across live transactions. Each encoded key or serialized value can be up to 16 MiB.
+A write transaction reserves 20 MiB of the isolate's byte budget for the page cache,
+savepoint and bookkeeping. Keep record and index growth below 8 MiB per transaction,
+including SQLite page overhead. Split larger imports into smaller transactions.
+Deletes and clears still work after a quota reduction.
 
 `indexedDB.databases()` lists only this partition. Connections on the same
 partition coordinate upgrades through `versionchange` and `blocked`. Termination
@@ -333,8 +339,9 @@ after any exit.
 
 The memory limit covers the whole helper, engine startup included, and `memory().process` reports
 the latest sample in bytes. With local storage, the collector also limits the
-JavaScript heap to leave room for a final snapshot and encryption. It reserves
-up to 96 MiB or two thirds of the process limit, whichever is smaller.
+JavaScript heap to leave up to 112 MiB for native data, the engine and the final
+flush, keeping at least 4 MiB for JavaScript if the process limit permits.
+Storage writes stream the encoded data and seal it in chunks.
 `taskTime` bounds each task the helper runs, and a request the app
 sends must start within `taskTime` of the helper having nothing to run. An async call can still
 stay pending while the helper waits for a timer or a host promise. The host also measures the

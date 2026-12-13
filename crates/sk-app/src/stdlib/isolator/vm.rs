@@ -115,7 +115,9 @@ impl Vm {
                 let error = crate::embed::PartitionClaim::finish_vm(self.id, &disk).err();
                 drop(disk);
                 let mut s = self.state.lock().unwrap();
-                s.storage_error = error;
+                if error.is_some() {
+                    s.storage_error = error;
+                }
                 s.flushing = false;
                 let reason = *s.exit.get_or_insert(Exit::Crashed);
                 self.changed.notify_all();
@@ -331,12 +333,20 @@ impl Backend for Vm {
             s.exit
         }
     }
-    fn wait_for_storage(&self) {
-        drop(
-            self.changed
-                .wait_while(self.state.lock().unwrap(), |s| s.flushing)
-                .unwrap(),
-        );
+    fn wait_for_storage(&self, until: Instant) {
+        let (mut s, _) = self
+            .changed
+            .wait_timeout_while(
+                self.state.lock().unwrap(),
+                until.saturating_duration_since(Instant::now()),
+                |s| s.flushing,
+            )
+            .unwrap();
+        if s.flushing {
+            s.storage_error.get_or_insert_with(|| {
+                "The partition flush is still pending after the shutdown deadline".into()
+            });
+        }
     }
     fn exit(&self) -> Option<Exit> {
         self.state.lock().unwrap().exit
@@ -373,6 +383,28 @@ mod tests {
     };
     use std::collections::HashMap;
     use std::sync::mpsc;
+
+    #[test]
+    fn reload_waits_only_until_the_shared_deadline_for_a_slow_vm_flush() {
+        let vm = Vm::new(1, ContextId(0), Arc::new(Budget::default()), None);
+        vm.state.lock().unwrap().flushing = true;
+        vm.terminate(Exit::Terminated);
+        let slow = vm.clone();
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _ = rx.recv_timeout(Duration::from_secs(4));
+            slow.state.lock().unwrap().flushing = false;
+            slow.changed.notify_all();
+        });
+        let start = Instant::now();
+        vm.wait_for_storage(start + Duration::from_millis(40));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(vm.storage_error().is_some());
+        assert!(vm.finished().is_none());
+        tx.send(()).unwrap();
+        worker.join().unwrap();
+        assert_eq!(vm.finished(), Some(Exit::Terminated));
+    }
 
     #[test]
     fn exit_and_pending_calls_settle_while_a_native_function_is_still_on_stack() {

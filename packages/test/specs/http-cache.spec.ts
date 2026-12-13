@@ -29,7 +29,14 @@ afterAll(async () => {
 });
 
 async function relaunch(label: string) {
-  await app?.close();
+  if (app) {
+    await app.close();
+    const until = Date.now() + 10_000;
+    while (app.child.exitCode === null && app.child.signalCode === null) {
+      if (Date.now() >= until) throw new Error("The previous cache owner did not exit");
+      await Bun.sleep(10);
+    }
+  }
   app = await launch({
     app: "packages/test/fixtures/http-images/src/main.ts",
     window: [640, 300],
@@ -134,6 +141,10 @@ test(
     srv.reset();
     expect((await round(urls("r=stale"))).loads.length).toBe(N);
     expect(srv.seen.bodies).toBe(N);
+    // close() force-kills the host. Drain the asynchronous writer before that cut.
+    const persisted = await cache();
+    expect(persisted.writable).toBe(true);
+    expect(persisted.entries).toBe(4 * N);
     srv.reset();
     await relaunch("http-cache-3");
     const st = await round(urls("r=stale"));

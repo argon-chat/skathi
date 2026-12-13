@@ -1833,10 +1833,11 @@ test.each(["vm", "process"] as const)(
    const i=globalThis.__skWriting;
    try{await i.evaluate("localStorage.k='saved'")}finally{await i.terminate()}
    const part=isolator.partition("${id}");
-   return [Boolean((await i.exited).storageError),await part.local.get("k").then(()=>false,()=>true)]
+   const failed=await part.clear().then(()=>false,()=>true);
+   return [Boolean((await i.exited).storageError),failed,await part.local.get("k").then(()=>false,()=>true)]
   `,
         ),
-      ).toEqual([true, true]);
+      ).toEqual([true, true, true]);
     } finally {
       await run(
         `await globalThis.__skWriting?.terminate();delete globalThis.__skWriting;await isolator.partition("${id}").delete()`,
@@ -1902,3 +1903,119 @@ test.each(["vm", "process"] as const)(
   },
   45000,
 );
+
+test("native buffers exhaust the helper budget with a full escaped area", async () => {
+  expect(
+    await runAt(
+      "process",
+      `
+    const partition="native-exit",part=isolator.partition(partition);
+    await part.delete();
+    const i=await create({partition,storage:{local:{quota:16<<20}},net:{fetch:["https://example.test/*"]},limits:{memory:128<<20}});
+    try{
+      await i.evaluate("localStorage.k=String.fromCharCode(1).repeat((8<<20)-1);const block=new Uint8Array(512<<10);const blobs=[];while(true) blobs.push(new Blob([block]))").catch(()=>{});
+      const exit=await i.exited;
+      const value=await part.local.get("k");
+      return [exit.reason,exit.storageError??null,value===String.fromCharCode(1).repeat((8<<20)-1)]
+    }finally{await i.terminate();await part.delete()}
+  `,
+      60000,
+    ),
+  ).toEqual(["memory", null, true]);
+}, 75000);
+
+test("a large VM grant still bounds one transaction and releases its pages on abort", async () => {
+  const program = `(async()=>{
+    const r=indexedDB.open("tx");
+    r.onupgradeneeded=()=>r.result.createObjectStore("r");
+    const db=await request(r);
+    const write=n=>new Promise((resolve,reject)=>{
+      const tx=db.transaction("r","readwrite"),s=tx.objectStore("r");
+      tx.oncomplete=()=>resolve(true);tx.onabort=()=>reject(tx.error);
+      let i=0;
+      const put=()=>{if(i<n)s.put(new Uint8Array(1<<20),i++).onsuccess=put};
+      put();
+    });
+    const denied=await write(32).then(()=>false,e=>e.name==="QuotaExceededError");
+    const count=await request(db.transaction("r").objectStore("r").count());
+    return [denied,count,await write(1)];
+  })()`;
+  expect(
+    await run(
+      `
+    const partition="bounded-tx",part=isolator.partition(partition);
+    await part.delete();
+    const i=await create({partition,storage:{indexedDB:{quota:1<<30}}});
+    try{
+      await i.evaluate(${JSON.stringify(databaseSource)});
+      return await i.evaluate(${JSON.stringify(program)});
+    }finally{await i.terminate();await part.delete()}
+  `,
+      60000,
+    ),
+  ).toEqual([true, 0, true]);
+}, 75000);
+
+test("the helper refuses oversized storage frames and remains available through handoff", async () => {
+  expect(
+    await runAt(
+      "process",
+      `
+    const partition="pipe-bound",part=isolator.partition(partition);
+    await part.delete();
+    const starting=create({partition,storage:{local:true}});
+    const during=part.local.get("k").then(v=>v==null,()=>true);
+    const i=await starting;
+    try{
+      await i.evaluate("localStorage.k='before'");
+      const refused=await part.local.set("k",String.fromCharCode(1).repeat(12<<20)).then(()=>false,()=>true);
+      const old=await i.evaluate("localStorage.k");
+      const stopping=i.terminate();
+      const landed=await part.local.set("k","after").then(()=>true,()=>false);
+      await stopping;
+      return [await during,refused,old,(await part.local.get("k"))===(landed?"after":"before")];
+    }finally{await i.terminate();await part.delete()}
+  `,
+      60000,
+    ),
+  ).toEqual([true, true, "before", true]);
+}, 75000);
+
+test("quit flushes every live partition before the app exits", async () => {
+  const host = await launch({
+    app: "packages/test/apps/isolator/src/main.ts",
+    label: "isolator-quit",
+    env: { SK_APP_NAME: "sk-quit-" + process.pid },
+  });
+  const root = String(await host.eval("__SK_TEST_STORAGE__.folder"));
+  try {
+    for (const level of ["vm", "process"] as const) {
+      await runAt(
+        level,
+        `
+        const id="quit-${level}";
+        await isolator.partition(id).delete();
+        const i=await create({partition:id,storage:{local:true}});
+        globalThis[id]=i;
+        await i.evaluate("localStorage.last='done'");
+        return true;
+      `,
+        30000,
+        host,
+      );
+    }
+    const start = performance.now();
+    void host.eval("__SK_TEST_QUIT__();1").catch(() => {});
+    while (host.child.exitCode === null && performance.now() - start < 10000) await Bun.sleep(5);
+    expect(host.child.exitCode).toBe(0);
+    for (const level of ["vm", "process"]) {
+      const key = Buffer.from("quit-" + level).toString("hex");
+      const data = JSON.parse(readFileSync(join(root, "isolates", key, "localStorage.json"), "utf8")) as {
+        entries: [string, string][];
+      };
+      expect(data.entries).toContainEqual(["last", "done"]);
+    }
+  } finally {
+    await host.close();
+  }
+}, 45000);

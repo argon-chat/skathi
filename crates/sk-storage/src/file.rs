@@ -286,6 +286,9 @@ pub fn unseal(p: &dyn SecretProvider, bytes: &[u8]) -> Result<String, String> {
     if bytes.len() < HEADER_LEN || &bytes[..6] != MAGIC {
         return Err(format!("not a {SEALED_NAME} file (bad magic)"));
     }
+    if bytes[6] == CHUNKED && bytes[7] == p.id() {
+        return unseal_chunks(p, &bytes[HEADER_LEN..]);
+    }
     if bytes[6] != FORMAT_VERSION {
         return Err(format!(
             "storage file format version {} — this build writes version {FORMAT_VERSION}",
@@ -305,22 +308,145 @@ pub fn unseal(p: &dyn SecretProvider, bytes: &[u8]) -> Result<String, String> {
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic(path, |f| f.write_all(bytes))
+}
+
+fn atomic(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir)?;
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    {
+    let save = || {
         let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        // Rename is atomic but the content reaching disk is not: power loss between would leave an empty file.
+        write(&mut f)?;
         f.sync_all()?;
-    }
-    match std::fs::rename(&tmp, path) {
+        drop(f);
+        std::fs::rename(&tmp, path)
+    };
+    match save() {
         Ok(()) => Ok(()),
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
             Err(e)
         }
     }
+}
+
+const CHUNKED: u8 = 2;
+const CHUNK: usize = 256 << 10;
+type Entry = (std::sync::Arc<str>, std::sync::Arc<str>);
+
+pub(crate) fn write_partition(
+    folder: &Path,
+    encrypted: bool,
+    entries: &[Entry],
+) -> Result<(), String> {
+    use std::io::{BufWriter, Error};
+    let path = if encrypted {
+        sealed_path(folder)
+    } else {
+        plain_path(folder)
+    };
+    let encode = |out: &mut dyn Write| -> std::io::Result<()> {
+        out.write_all(br#"{"format":"vue-native/storage","version":1,"entries":["#)?;
+        for (i, (key, value)) in entries.iter().enumerate() {
+            if i != 0 {
+                out.write_all(b",")?;
+            }
+            serde_json::to_writer(&mut *out, &(key.as_ref(), value.as_ref()))?;
+        }
+        out.write_all(b"]}\n")?;
+        out.flush()
+    };
+    atomic(&path, |file| {
+        if !encrypted {
+            return encode(&mut BufWriter::with_capacity(CHUNK, file));
+        }
+        let provider =
+            crate::crypt::provider().ok_or_else(|| Error::other("No encryption provider"))?;
+        file.write_all(MAGIC)?;
+        file.write_all(&[CHUNKED, provider.id()])?;
+        let mut id = [0; 16];
+        crate::crypt::random_bytes(&mut id).map_err(Error::other)?;
+        let mut out = SealedWriter {
+            file,
+            provider,
+            id,
+            seq: 0,
+            plain: Vec::with_capacity(CHUNK + 21),
+        };
+        encode(&mut out)?;
+        out.emit(true)
+    })
+    .map_err(|e| format!("Could not write {}: {e}", path.display()))
+}
+
+// The protected stream id, sequence and final marker bind the chunks to one complete snapshot.
+struct SealedWriter<'a> {
+    file: &'a mut std::fs::File,
+    provider: &'a dyn SecretProvider,
+    id: [u8; 16],
+    seq: u32,
+    plain: Vec<u8>,
+}
+impl SealedWriter<'_> {
+    fn emit(&mut self, last: bool) -> std::io::Result<()> {
+        self.plain.extend_from_slice(&self.id);
+        self.plain.extend_from_slice(&self.seq.to_le_bytes());
+        self.plain.push(u8::from(last));
+        let sealed = self
+            .provider
+            .protect(&self.plain)
+            .map_err(std::io::Error::other)?;
+        self.file.write_all(&(sealed.len() as u32).to_le_bytes())?;
+        self.file.write_all(&sealed)?;
+        self.seq += 1;
+        self.plain.clear();
+        Ok(())
+    }
+}
+impl Write for SealedWriter<'_> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        if self.plain.len() == CHUNK {
+            self.emit(false)?;
+        }
+        let n = b.len().min(CHUNK - self.plain.len());
+        self.plain.extend_from_slice(&b[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn unseal_chunks(p: &dyn SecretProvider, mut bytes: &[u8]) -> Result<String, String> {
+    const BAD: &str = "Invalid sealed storage stream";
+    let mut id = None;
+    let mut out = Vec::new();
+    for seq in 0u32.. {
+        let (len, rest) = bytes.split_first_chunk::<4>().ok_or(BAD)?;
+        let (sealed, next) = rest
+            .split_at_checked(u32::from_le_bytes(*len) as usize)
+            .ok_or(BAD)?;
+        let plain = p.unprotect(sealed)?;
+        let (data, meta) = plain.split_last_chunk::<21>().ok_or(BAD)?;
+        let stream: [u8; 16] = meta[..16].try_into().unwrap();
+        if *id.get_or_insert(stream) != stream
+            || meta[16..20] != seq.to_le_bytes()
+            || meta[20] != u8::from(next.is_empty())
+            || data.len() > CHUNK
+        {
+            return Err(BAD.into());
+        }
+        out.extend_from_slice(data);
+        if next.is_empty() {
+            return String::from_utf8(out).map_err(|e| e.to_string());
+        }
+        bytes = next;
+    }
+    Err(BAD.into())
 }
 
 #[cfg(test)]
@@ -418,6 +544,28 @@ mod tests {
             "scratch files left behind: {leftovers:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn escaped_partition_chunks_require_a_complete_ordered_stream() {
+        let p = crate::crypt::provider().unwrap();
+        let dir = std::env::temp_dir().join(format!("sk-storage-chunks-{}", std::process::id()));
+        let value = "\u{1}".repeat(128 << 10);
+        write_partition(&dir, true, &[("key".into(), value.clone().into())]).unwrap();
+        let sealed = std::fs::read(sealed_path(&dir)).unwrap();
+        assert_eq!(
+            decode(&unseal(p, &sealed).unwrap()).unwrap(),
+            [("key".to_string(), value)]
+        );
+        let first = HEADER_LEN
+            + 4
+            + u32::from_le_bytes(sealed[HEADER_LEN..HEADER_LEN + 4].try_into().unwrap()) as usize;
+        assert!(unseal(p, &sealed[..first]).is_err());
+        let mut missing = sealed.clone();
+        missing.drain(HEADER_LEN..first);
+        assert!(unseal(p, &missing).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

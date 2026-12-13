@@ -698,21 +698,35 @@ std_fn!(fn construct_error(g, args) {
     Ok(error(g, 0, "", "module", &msg))
 });
 
-pub(crate) fn terminate_all(cx: &Context) {
-    if !terminate_for_reload(cx) {
-        let entries = LIVE.with(|live| live.borrow().values().cloned().collect::<Vec<_>>());
-        for e in entries {
-            e.backend.wait_for_storage();
-        }
-        terminate_for_reload(cx);
-        // This hook runs after the old graph has been discarded. Deferred reloads
-        // keep the gate set until their own terminate_for_reload succeeds.
-        RELOADING.set(false);
-    }
-}
-
 thread_local! {
     static RELOADING: Cell<bool> = const { Cell::new(false) };
+    static DEADLINE: Cell<Option<std::time::Instant>>=const{Cell::new(None)};
+}
+
+fn reload_deadline() -> std::time::Instant {
+    DEADLINE.get().unwrap_or_else(|| {
+        let at = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        DEADLINE.set(Some(at));
+        at
+    })
+}
+
+pub(crate) fn terminate_all(cx: &Context) {
+    let until = reload_deadline();
+    let done = terminate_for_reload(cx);
+    #[cfg(feature = "storages")]
+    if let Err(e) = sk_storage::partition::flush_until(until) {
+        eprintln!("[storage] {e}");
+    }
+    if !done {
+        let entries = LIVE.with(|live| live.borrow().values().cloned().collect::<Vec<_>>());
+        for e in entries {
+            e.backend.wait_for_storage(until);
+        }
+        terminate_for_reload(cx);
+    }
+    DEADLINE.set(None);
+    RELOADING.set(false);
 }
 
 /// Ends every isolate for a reload. Until it returns true, `create` rejects, so the old app graph
@@ -728,11 +742,18 @@ pub(crate) fn terminate_for_reload(cx: &Context) -> bool {
                 finish(cx.raw(), &e, reason, None);
             }
         } else {
+            if std::time::Instant::now() >= reload_deadline() {
+                e.backend.wait_for_storage(reload_deadline());
+            }
             done = false;
         }
     }
-    RELOADING.set(!done);
-    done
+    let expired = !done && std::time::Instant::now() >= reload_deadline();
+    if done {
+        DEADLINE.set(None);
+    }
+    RELOADING.set(!done && !expired);
+    done || expired
 }
 
 pub(in crate::stdlib) unsafe fn install(g: G, std: u64) {

@@ -794,6 +794,11 @@ impl Process {
         #[cfg(feature = "storages")]
         s.pending.take();
         let reason = s.stop.unwrap_or(Exit::Crashed);
+        if s.disk && !s.flushed {
+            s.storage_error.get_or_insert_with(|| {
+                "The helper exited without confirming the partition flush".into()
+            });
+        }
         s.exit = Some(reason);
         self.wake.notify_all();
         let frame = s
@@ -829,7 +834,7 @@ impl RemoteStorage for Process {
         let (tx, rx) = mpsc::sync_channel(1);
         {
             let mut s = self.state.lock().unwrap();
-            if s.stop.is_some() || !s.ready {
+            if s.stop.is_some() || !s.ready || s.pending.is_some() {
                 return Err("The partition helper is unavailable".into());
             }
             s.sender
@@ -843,8 +848,15 @@ impl RemoteStorage for Process {
             s.pending = Some(tx);
         }
         let block = rx
-            .recv()
-            .map_err(|_| "The partition helper exited before answering")?;
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|e| match e {
+                mpsc::RecvTimeoutError::Disconnected => {
+                    "The partition helper exited before answering"
+                }
+                mpsc::RecvTimeoutError::Timeout => {
+                    "The partition operation timed out and may still finish"
+                }
+            })?;
         if block.bytes.len() == 1 {
             return Err("Partition reply exceeds the byte budget".into());
         }
@@ -924,12 +936,20 @@ impl Backend for Process {
     fn storage_error(&self) -> Option<String> {
         self.state.lock().unwrap().storage_error.clone()
     }
-    fn wait_for_storage(&self) {
-        drop(
-            self.wake
-                .wait_while(self.state.lock().unwrap(), |s| s.disk && s.exit.is_none())
-                .unwrap(),
-        )
+    fn wait_for_storage(&self, until: Instant) {
+        let (mut s, _) = self
+            .wake
+            .wait_timeout_while(
+                self.state.lock().unwrap(),
+                until.saturating_duration_since(Instant::now()),
+                |s| s.disk && s.exit.is_none(),
+            )
+            .unwrap();
+        if s.disk && s.exit.is_none() {
+            s.storage_error.get_or_insert_with(|| {
+                "The partition flush is still pending after the shutdown deadline".into()
+            });
+        }
     }
     fn finished(&self) -> Option<Exit> {
         self.state.lock().unwrap().exit
@@ -1163,12 +1183,16 @@ pub(crate) fn helper() -> io::Result<()> {
         ));
     }
     let deadline = grants.task_time.is_some();
-    // Leave room under the process limit for a final snapshot and encryption.
+    // Keep the native budget, runtime and streaming writer outside the JS heap.
     #[cfg(feature = "storages")]
     let heap = grants
         .memory
         .filter(|_| grants.storage.quotas.local.is_some())
-        .map(|n| n.saturating_sub(96 << 20).max(n / 3));
+        .map(|n| {
+            n.saturating_sub(BYTE_LIMIT as u64 + (48 << 20))
+                .max(4 << 20)
+                .min(n)
+        });
     #[cfg(not(feature = "storages"))]
     let heap = None;
     grants.memory = heap;
@@ -1313,6 +1337,20 @@ pub(crate) fn helper() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unconfirmed_disk_exits_report_failure_even_after_a_memory_stop() {
+        let p = Process::reserve(1, ContextId(0), Arc::new(Budget::default())).unwrap();
+        {
+            let mut s = p.state.lock().unwrap();
+            s.disk = true;
+            s.ready = true;
+            s.stop = Some(Exit::Memory);
+        }
+        p.finish(Ok(()));
+        assert_eq!(p.finished(), Some(Exit::Memory));
+        assert!(p.storage_error().is_some());
+    }
 
     const fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
