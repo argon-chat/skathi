@@ -259,6 +259,8 @@ pub struct SurfaceDisplay {
     pub known: bool,
     /// The display is in HDR: Windows' HDR (PQ) mode, or a macOS screen with EDR headroom.
     pub hdr: bool,
+    /// Whether this display supports HDR, even when it is off. `None` if the platform cannot tell.
+    pub hdr_capable: Option<bool>,
     /// The brightest value it shows now; 1.0 on an SDR display. On macOS it follows the brightness,
     /// and is 1.0 until a window on the screen asks for EDR.
     pub headroom: f32,
@@ -293,6 +295,7 @@ impl Default for SurfaceDisplay {
         Self {
             known: false,
             hdr: false,
+            hdr_capable: None,
             headroom: 1.0,
             potential_headroom: 1.0,
             output_headroom: 1.0,
@@ -314,6 +317,14 @@ impl SurfaceDisplay {
         self.sdr_white_nits.map(|white| value * white)
     }
 
+    fn flags_differ(&self, other: &Self) -> bool {
+        self.known != other.known
+            || self.hdr != other.hdr
+            || self.hdr_capable != other.hdr_capable
+            || self.output_hdr != other.output_hdr
+            || self.variable_refresh != other.variable_refresh
+    }
+
     /// Whether `other` differs enough to report: a flag, or a level by more than 1 %.
     fn differs(&self, other: &SurfaceDisplay) -> bool {
         let level = |a: f32, b: f32| (a - b).abs() > 0.01 * a.abs().max(b.abs()).max(1.0);
@@ -321,10 +332,7 @@ impl SurfaceDisplay {
             (Some(a), Some(b)) => level(a, b),
             (a, b) => a.is_some() != b.is_some(),
         };
-        self.known != other.known
-            || self.hdr != other.hdr
-            || self.output_hdr != other.output_hdr
-            || self.variable_refresh != other.variable_refresh
+        self.flags_differ(other)
             || level(self.headroom, other.headroom)
             || level(self.potential_headroom, other.potential_headroom)
             || level(self.output_headroom, other.output_headroom)

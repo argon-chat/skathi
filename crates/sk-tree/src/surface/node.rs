@@ -926,8 +926,6 @@ fn refused(node: &mut Node, why: String) {
     node.refused = Some(why);
 }
 
-/// `surfacedisplaychange`'s `key`: "hdr" when the display is in HDR, "output-hdr" when the window
-/// draws HDR, and "vrr" or "fixed" when its refresh is known to be variable or not.
 fn display_flags(on: &SurfaceDisplay) -> String {
     let refresh = match on.variable_refresh {
         None => None,
@@ -936,6 +934,8 @@ fn display_flags(on: &SurfaceDisplay) -> String {
     };
     [
         on.hdr.then_some("hdr"),
+        on.hdr_capable
+            .map(|yes| if yes { "hdr-capable" } else { "sdr-only" }),
         on.output_hdr.then_some("output-hdr"),
         refresh,
     ]

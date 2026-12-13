@@ -30,6 +30,7 @@ windows_link::link!("crypt32.dll" "system" fn CryptUnprotectData(pdatain : *cons
 windows_link::link!("kernel32.dll" "system" fn DeleteProcThreadAttributeList(lpattributelist : LPPROC_THREAD_ATTRIBUTE_LIST));
 windows_link::link!("kernel32.dll" "system" fn DisconnectNamedPipe(hnamedpipe : HANDLE) -> BOOL);
 windows_link::link!("user32.dll" "system" fn DispatchMessageW(lpmsg : *const MSG) -> LRESULT);
+windows_link::link!("user32.dll" "system" fn DisplayConfigGetDeviceInfo(requestpacket : *mut DISPLAYCONFIG_DEVICE_INFO_HEADER) -> i32);
 windows_link::link!("kernel32.dll" "system" fn DuplicateHandle(hsourceprocesshandle : HANDLE, hsourcehandle : HANDLE, htargetprocesshandle : HANDLE, lptargethandle : *mut HANDLE, dwdesiredaccess : u32, binherithandle : BOOL, dwoptions : DUPLICATE_HANDLE_OPTIONS) -> BOOL);
 windows_link::link!("user32.dll" "system" fn EmptyClipboard() -> BOOL);
 windows_link::link!("kernel32.dll" "system" fn FlushFileBuffers(hfile : HANDLE) -> BOOL);
@@ -430,15 +431,57 @@ pub struct CRYPT_INTEGER_BLOB {
     pub pbData: *mut u8,
 }
 pub const ComputerNameDnsHostname: COMPUTER_NAME_FORMAT = 1;
+pub type DISPLAYCONFIG_COLOR_ENCODING = i32;
+pub const DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO: DISPLAYCONFIG_DEVICE_INFO_TYPE = 9;
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct DISPLAYCONFIG_DEVICE_INFO_HEADER {
+    pub r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE,
+    pub size: u32,
+    pub adapterId: LUID,
+    pub id: u32,
+}
+pub type DISPLAYCONFIG_DEVICE_INFO_TYPE = i32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
+    pub header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    pub Anonymous: DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_0,
+    pub colorEncoding: DISPLAYCONFIG_COLOR_ENCODING,
+    pub bitsPerColorChannel: u32,
+}
+impl Default for DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_0 {
+    pub Anonymous: DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_0_0,
+    pub value: u32,
+}
+impl Default for DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_0 {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_0_0 {
+    pub _bitfield: u32,
+}
 pub type DUPLICATE_HANDLE_OPTIONS = u32;
 pub const DUPLICATE_SAME_ACCESS: DUPLICATE_HANDLE_OPTIONS = 2;
 pub const ERROR_ACCESS_DENIED: WIN32_ERROR = 5;
 pub const ERROR_ALREADY_EXISTS: WIN32_ERROR = 183;
 pub const ERROR_FILE_NOT_FOUND: WIN32_ERROR = 2;
 pub const ERROR_INSUFFICIENT_BUFFER: WIN32_ERROR = 122;
+pub const ERROR_INVALID_PARAMETER: WIN32_ERROR = 87;
 pub const ERROR_IO_INCOMPLETE: WIN32_ERROR = 996;
 pub const ERROR_IO_PENDING: WIN32_ERROR = 997;
 pub const ERROR_MORE_DATA: WIN32_ERROR = 234;
+pub const ERROR_NOT_SUPPORTED: WIN32_ERROR = 50;
 pub const ERROR_NO_MORE_ITEMS: WIN32_ERROR = 259;
 pub const ERROR_PIPE_BUSY: WIN32_ERROR = 231;
 pub const ERROR_PIPE_CONNECTED: WIN32_ERROR = 535;
@@ -1030,6 +1073,12 @@ pub type LPPROC_THREAD_ATTRIBUTE_LIST = *mut core::ffi::c_void;
 pub type LPTOP_LEVEL_EXCEPTION_FILTER =
     Option<unsafe extern "system" fn(exceptioninfo: *const EXCEPTION_POINTERS) -> i32>;
 pub type LRESULT = isize;
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct LUID {
+    pub LowPart: u32,
+    pub HighPart: i32,
+}
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct M128A {

@@ -42,6 +42,7 @@ thread_local! {
 /// What, when it moves, means the displays must be read again.
 fn fingerprint(window: &Window, cx: &gpui::App) -> Vec<f64> {
     let mut print = vec![
+        f64::from(cx.display_revision()),
         f64::from(window.scale_factor()),
         window
             .display(cx)
@@ -104,6 +105,7 @@ fn read(window: &Window, cx: &gpui::App) -> (Vec<Screen>, Option<String>) {
                 label: String::new(),
                 primary: Some(d.id()) == primary,
                 internal: false,
+                hdr_capable: None,
             }
         })
         .collect();
@@ -246,6 +248,7 @@ field!(device_pixel_ratio, |g, s| enc_f64(s.scale));
 field!(label, |g, s| unsafe { js_string(g, &s.label) });
 field!(is_primary, |g, s| enc_bool(s.primary));
 field!(is_internal, |g, s| enc_bool(s.internal));
+field!(hdr_capable, |g, s| s.hdr_capable.map_or(NULL, enc_bool));
 
 host_fn!(fn onchange_get(g, args) { unsafe { handler(g, args.this().0, &ONCHANGE) } });
 host_fn!(fn onchange_set(g, args) {
@@ -354,6 +357,7 @@ pub(super) fn install(rt: &JsRuntime) {
                     ("label", label),
                     ("isPrimary", is_primary),
                     ("isInternal", is_internal),
+                    ("hdrCapable", hdr_capable),
                 ],
                 accessors: &[("onchange", onchange_get, onchange_set)],
             },
@@ -421,6 +425,7 @@ mod tests {
             label: String::new(),
             primary: left == 0.0,
             internal: false,
+            hdr_capable: None,
         }
     }
 
@@ -453,6 +458,7 @@ mod tests {
             };
             let (a, b) = (screen("A", 0.0), screen("B", 1920.0));
             fill(vec![a.clone(), b.clone()], "B", 1.0);
+            assert_eq!(eval("d.currentScreen.hdrCapable === null"), "true");
             assert_eq!(
                 eval(
                     "[d.screens.length, Object.isFrozen(d.screens), d.currentScreen.left, d.screens[1] === d.currentScreen,
@@ -462,11 +468,16 @@ mod tests {
             );
             let mut lower = a.clone();
             lower.avail_height = 1000.0;
-            fill(vec![lower, b.clone()], "A", 2.0);
-            fill(vec![b], "B", 3.0);
+            lower.hdr_capable = Some(false);
+            fill(vec![lower.clone(), b.clone()], "A", 2.0);
+            assert_eq!(eval("d.currentScreen.hdrCapable"), "false");
+            lower.hdr_capable = Some(true);
+            fill(vec![lower, b.clone()], "A", 3.0);
+            assert_eq!(eval("d.currentScreen.hdrCapable"), "true");
+            fill(vec![b], "B", 4.0);
             assert_eq!(
                 eval("log.join()"),
-                "changed:1000,current:0,screens:1,current:1920"
+                "changed:1000,current:0,changed:1000,current:0,screens:1,current:1920"
             );
         });
     }

@@ -6,6 +6,8 @@
 pub use windows_core as core;
 
 #[cfg(feature = "raw")]
+pub mod display;
+#[cfg(feature = "raw")]
 #[rustfmt::skip]
 pub mod raw;
 #[cfg(feature = "win32")]

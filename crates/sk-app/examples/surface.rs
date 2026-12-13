@@ -354,6 +354,7 @@ fn main() {
                 json!(display.map(|d| json!({
                     "known": d.known,
                     "hdr": d.hdr,
+                    "hdrCapable": d.hdr_capable,
                     "potentialHeadroom": d.potential_headroom,
                     "outputHdr": d.output_hdr,
                 })))
@@ -375,6 +376,7 @@ fn main() {
                     "display": {
                         "known": info.display.known,
                         "hdr": info.display.hdr,
+                        "hdrCapable": info.display.hdr_capable,
                         "headroom": info.display.headroom,
                         "potentialHeadroom": info.display.potential_headroom,
                         "outputHeadroom": info.display.output_headroom,

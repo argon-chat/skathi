@@ -1003,6 +1003,7 @@ pub struct App {
     /// The connected displays, as of the platform's last display change
     /// notification.
     displays: FxHashMap<DisplayId, DisplayState>,
+    display_revision: u32,
     pub(crate) system_sleep_observers: SingleSubscriberSet<Handler>,
     pub(crate) system_wake_observers: SingleSubscriberSet<Handler>,
     app_lifecycle_observers: SingleSubscriberSet<AppLifecycleHandler>,
@@ -1158,6 +1159,7 @@ impl App {
                 thermal_state_observers: SingleSubscriberSet::new(),
                 display_observers: SingleSubscriberSet::new(),
                 displays: read_displays(platform.as_ref()),
+                display_revision: 0,
                 system_sleep_observers: SingleSubscriberSet::new(),
                 system_wake_observers: SingleSubscriberSet::new(),
                 app_lifecycle_observers: SingleSubscriberSet::new(),
@@ -1974,6 +1976,7 @@ impl App {
     }
 
     pub(crate) fn displays_changed(&mut self) {
+        self.display_revision = self.display_revision.wrapping_add(1);
         let current = read_displays(self.platform.as_ref());
         let events = display_events(&self.displays, &current);
         self.displays = current;
@@ -1995,6 +1998,11 @@ impl App {
                 .clone()
                 .retain(|callback| (callback)(event, self));
         }
+    }
+
+    /// Includes platform display notifications that leave bounds and refresh intervals unchanged.
+    pub fn display_revision(&self) -> u32 {
+        self.display_revision
     }
 
     pub(crate) fn knows_display(&self, id: DisplayId) -> bool {

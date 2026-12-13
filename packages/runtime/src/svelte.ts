@@ -130,6 +130,7 @@ type SurfaceDisplayEvent = Event & {
   readonly refreshRate: number | null;
   readonly sdrWhiteNits: number | null;
   readonly hdr: boolean;
+  readonly hdrCapable: boolean | null;
   readonly outputHdr: boolean;
   readonly variableRefresh: boolean | null;
 };

@@ -146,14 +146,10 @@ impl Reported {
         } else {
             self.refresh = None;
         }
-        let flag = read.known != shown.known
-            || read.hdr != shown.hdr
-            || read.output_hdr != shown.output_hdr
-            || read.variable_refresh != shown.variable_refresh;
         let due = self
             .at
             .is_none_or(|at| now.duration_since(at) >= LEVEL_EVERY);
-        if flag || (due && read.differs(&shown)) {
+        if read.flags_differ(&shown) || (due && read.differs(&shown)) {
             self.display = read;
             self.at = Some(now);
         }
@@ -528,6 +524,7 @@ fn sdr_white_nits(level: u32) -> f32 {
 #[cfg_attr(not(windows), allow(dead_code))]
 fn windows_display(
     hdr: bool,
+    hdr_capable: Option<bool>,
     peak_nits: f32,
     full_frame_nits: f32,
     white_level: Option<u32>,
@@ -542,6 +539,7 @@ fn windows_display(
     SurfaceDisplay {
         known: true,
         hdr,
+        hdr_capable,
         headroom,
         potential_headroom: headroom,
         sdr_white_nits,
@@ -567,6 +565,7 @@ fn macos_display(
     SurfaceDisplay {
         known: true,
         hdr: potential_headroom > 1.0,
+        hdr_capable: Some(potential_headroom > 1.0),
         headroom,
         potential_headroom,
         refresh_hz: (max_fps > 0).then_some(max_fps as f32),
@@ -586,11 +585,10 @@ mod platform {
     use windows::core::Interface;
     use windows::Win32::Devices::Display::{
         DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig,
-        DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
         DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-        DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_DEVICE_INFO_TYPE,
-        DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
-        DISPLAYCONFIG_SDR_WHITE_LEVEL, DISPLAYCONFIG_SOURCE_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS,
+        DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_DEVICE_INFO_TYPE, DISPLAYCONFIG_MODE_INFO,
+        DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SDR_WHITE_LEVEL, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+        QDC_ONLY_ACTIVE_PATHS,
     };
     use windows::Win32::Foundation::{HWND, LUID};
     use windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
@@ -623,7 +621,7 @@ mod platform {
     #[derive(Clone, Copy, Default, PartialEq)]
     struct Config {
         white_level: Option<u32>,
-        advanced_color: bool,
+        hdr: Option<sk_windows::display::Hdr>,
         refresh_hz: Option<f32>,
     }
 
@@ -665,11 +663,10 @@ mod platform {
             polled::take(state.monitor, &mut state.seen)
         };
         if let Some(config) = config {
-            flipped = config.advanced_color != state.config.advanced_color;
+            flipped = config.hdr != state.config.hdr;
             state.config = config;
         }
-        // Some drivers leave the factory current across an HDR switch; the advanced-colour flag
-        // flipping catches those.
+        // Some drivers leave the factory current across an HDR switch.
         if moved || stale || flipped {
             if stale {
                 state.factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.ok();
@@ -683,6 +680,7 @@ mod platform {
         let (hdr, peak, full_frame) = state.output;
         Some(super::windows_display(
             hdr,
+            state.config.hdr.map(|h| h.capable),
             peak,
             full_frame,
             state.config.white_level,
@@ -839,23 +837,13 @@ mod platform {
             };
             let white_level = (unsafe { DisplayConfigGetDeviceInfo(&mut white.header) } == 0)
                 .then_some(white.SDRWhiteLevel);
-            let mut color = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
-                header: header::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>(
-                    DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
-                    adapter,
-                    id,
-                ),
-                ..Default::default()
-            };
-            // Bit 1 of the flags is advancedColorEnabled.
-            let advanced_color = unsafe { DisplayConfigGetDeviceInfo(&mut color.header) } == 0
-                && unsafe { color.Anonymous.value } & 0x2 != 0;
+            let hdr = sk_windows::display::hdr(adapter.LowPart, adapter.HighPart, id);
             let rate = path.targetInfo.refreshRate;
             let refresh_hz = (rate.Denominator > 0 && rate.Numerator > 0)
                 .then(|| (f64::from(rate.Numerator) / f64::from(rate.Denominator)) as f32);
             return Some(Config {
                 white_level,
-                advanced_color,
+                hdr,
                 refresh_hz,
             });
         }
@@ -986,10 +974,10 @@ mod tests {
     fn a_watched_display_is_told_when_known_and_again_only_when_it_changes() {
         let key: WinKey = 0x47_0001;
         assert!(!tell(key, SurfaceDisplay::default()), "unknown");
-        let sdr = windows_display(false, 0.0, 0.0, None, Some(60.0));
+        let sdr = windows_display(false, Some(false), 0.0, 0.0, None, Some(60.0));
         assert!(tell(key, sdr));
         assert!(!tell(key, sdr));
-        let hdr = windows_display(true, 960.0, 600.0, Some(3000), Some(60.0));
+        let hdr = windows_display(true, Some(true), 960.0, 600.0, Some(3000), Some(60.0));
         assert!(tell(key, hdr));
         assert_eq!(told(Some(key)).map(|d| d.headroom), Some(4.0));
         forget(key);
@@ -997,10 +985,27 @@ mod tests {
     }
 
     #[test]
+    fn a_capability_change_is_reported_at_once_without_enabling_hdr() {
+        let key = 0x47_0003;
+        let mut probe = Probe::default();
+        let now = Instant::now();
+        for capable in [Some(false), Some(true), None] {
+            let display = windows_display(false, capable, 300.0, 300.0, Some(1000), Some(60.0));
+            probe.take(Some(display), now);
+            assert!(!probe.capable());
+            assert_eq!(probe.reported.display.hdr_capable, capable);
+            assert_eq!(probe.reported.display.output_headroom, 1.0);
+            assert!(tell(key, probe.reported.display));
+            assert!(!tell(key, probe.reported.display));
+        }
+        forget(key);
+    }
+
+    #[test]
     fn windows_values_are_relative_to_sdr_white_and_scrgb_one_is_80_nits() {
         assert_eq!(sdr_white_nits(1000), 80.0);
         assert_eq!(sdr_white_nits(3000), 240.0);
-        let hdr = windows_display(true, 960.0, 600.0, Some(3000), Some(144.0));
+        let hdr = windows_display(true, Some(true), 960.0, 600.0, Some(3000), Some(144.0));
         assert_eq!((hdr.headroom, hdr.potential_headroom), (4.0, 4.0));
         assert_eq!(hdr.sdr_white_nits, Some(240.0));
         assert_eq!(hdr.nits(1.0), Some(240.0), "1.0 is SDR white");
@@ -1020,12 +1025,13 @@ mod tests {
         );
         assert_eq!((hdr.refresh_hz, hdr.variable_refresh), (Some(144.0), None));
 
-        let sdr = windows_display(false, 300.0, 300.0, Some(1000), Some(60.0));
+        let sdr = windows_display(false, Some(false), 300.0, 300.0, Some(1000), Some(60.0));
         assert_eq!(
             (sdr.hdr, sdr.headroom, sdr.sdr_white_nits),
             (false, 1.0, None)
         );
-        let no_edid = windows_display(true, 0.0, 0.0, Some(1000), None);
+        let no_edid = windows_display(true, None, 0.0, 0.0, Some(1000), None);
+        assert_eq!(no_edid.hdr_capable, None);
         assert_eq!((no_edid.headroom, no_edid.peak_nits), (1.0, None));
     }
 
@@ -1033,6 +1039,7 @@ mod tests {
     fn macos_edr_values_are_taken_as_they_are() {
         let edr = macos_display(2.5, 16.0, 120, 1.0 / 120.0, 1.0 / 24.0);
         assert!(edr.known && edr.hdr);
+        assert_eq!(edr.hdr_capable, Some(true));
         assert_eq!(
             (edr.headroom, edr.potential_headroom, edr.sdr_white_nits),
             (2.5, 16.0, None)
@@ -1042,6 +1049,7 @@ mod tests {
             (Some(120.0), Some(true))
         );
         let sdr = macos_display(1.0, 1.0, 60, 1.0 / 60.0, 1.0 / 60.0);
+        assert_eq!(sdr.hdr_capable, Some(false));
         assert_eq!((sdr.hdr, sdr.variable_refresh), (false, Some(false)));
     }
 

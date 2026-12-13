@@ -185,6 +185,8 @@ declare global {
     readonly label: string;
     readonly isPrimary: boolean;
     readonly isInternal: boolean;
+    /** Whether the display supports HDR, even when disabled. `null` if unknown. */
+    readonly hdrCapable: boolean | null;
     onchange: ((ev: Event) => unknown) | null;
   }
   interface ScreenDetails extends EventTarget {
@@ -978,6 +980,8 @@ declare global {
     /** SDR white in nits: Windows in HDR mode, `null` elsewhere. */
     readonly sdrWhiteNits: number | null;
     readonly hdr: boolean;
+    /** Whether the display supports HDR, even when disabled. `null` if unknown. */
+    readonly hdrCapable: boolean | null;
     /** The window draws HDR now (half-float output), as it does while it shows a half-float surface brighter than SDR white. */
     readonly outputHdr: boolean;
     /** `null` where the platform does not say (Windows, Linux). */

@@ -126,6 +126,7 @@ type EventName =
   | "complete"
   | "loopComplete"
   | "enterFrame"
+  | "surfacedisplaychange"
   | "mousemove"
   | "mouseenter"
   | "mouseleave"

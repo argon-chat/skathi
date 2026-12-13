@@ -606,6 +606,7 @@ function surfaceDetail(name: string, a: number, b: number, c: number, d: number,
       refreshRate: c > 0 ? c : null,
       sdrWhiteNits: d > 0 ? d : null,
       hdr: flags.includes("hdr"),
+      hdrCapable: flags.includes("hdr-capable") ? true : flags.includes("sdr-only") ? false : null,
       outputHdr: flags.includes("output-hdr"),
       variableRefresh: flags.includes("vrr") ? true : flags.includes("fixed") ? false : null,
     };

@@ -1635,13 +1635,15 @@ interface ScreenDetailed extends Screen {
   readonly label: string;
   readonly isPrimary: boolean;
   readonly isInternal: boolean;
+  readonly hdrCapable: boolean | null;
   onchange;
 }`,
     returns: "A promise for the `ScreenDetails`, the same object on every call.",
     notes: [
       "Every rectangle is in the coordinates of `appWindow.getBounds()` and `setBounds()`, so a display's `left`/`top` and `availLeft`/`availTop` place a window on it directly. As in a browser, `0, 0` is the top-left corner of the primary display and y grows downward; a display left of or above it has negative `left` or `top`. On Windows the values are physical pixels divided by the main window's scale; on macOS they are points.",
       "`currentScreen` is the display the main window is on. `devicePixelRatio` is each display's own scale.",
-      "`screenschange` fires when a display is connected or removed, `currentscreenchange` when the main window moves to another display or that display changes, and a `ScreenDetailed`'s `change` when its own values do: a new resolution, scale or work area.",
+      "`hdrCapable` is a Skathi extension. It says whether the display supports HDR, even if Windows HDR is off. On macOS it reflects the screen's potential EDR headroom. It is `null` on Linux and wherever the platform cannot tell.",
+      "`screenschange` fires when a display is connected or removed, `currentscreenchange` when the main window moves to another display or that display changes, and a `ScreenDetailed`'s `change` when its own values change, including HDR support.",
       "`label` is the monitor's name (Windows: its EDID name, as in Display settings; macOS: `NSScreen.localizedName`). `isInternal` is `true` for a laptop's built-in panel.",
       "There is no permission prompt: a desktop app may read its displays.",
     ],

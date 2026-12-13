@@ -6157,6 +6157,7 @@ dependencies = [
  "sk-runtime",
  "sk-sticker",
  "sk-video",
+ "sk-windows",
  "skathi-gpui",
  "skathi-gpui-apple",
  "skathi-gpui-wgpu",

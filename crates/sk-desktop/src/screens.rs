@@ -17,6 +17,7 @@ pub struct Screen {
     pub label: String,
     pub primary: bool,
     pub internal: bool,
+    pub hdr_capable: Option<bool>,
 }
 
 #[cfg(target_os = "windows")]
@@ -62,8 +63,14 @@ mod win {
             .then_some(info)
     }
 
-    /// The GDI device name (`\\.\DISPLAY1`) → the monitor's name and whether it is built in.
-    fn targets() -> HashMap<String, (String, bool)> {
+    #[derive(Default)]
+    struct Target {
+        label: String,
+        internal: bool,
+        hdr_capable: Option<bool>,
+    }
+
+    fn targets() -> HashMap<String, Target> {
         let mut out = HashMap::new();
         let (mut np, mut nm) = (0u32, 0u32);
         // SAFETY: the buffers are sized by GetDisplayConfigBufferSizes and the counts updated in place.
@@ -95,20 +102,29 @@ mod win {
                 if DisplayConfigGetDeviceInfo(&mut source.header) != 0 {
                     continue;
                 }
+                let adapter = p.targetInfo.adapterId;
+                let mut info = Target {
+                    hdr_capable: sk_windows::display::hdr(
+                        adapter.LowPart,
+                        adapter.HighPart,
+                        p.targetInfo.id,
+                    )
+                    .map(|h| h.capable),
+                    ..Default::default()
+                };
                 let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
                 target.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
                 target.header.size = std::mem::size_of_val(&target) as u32;
                 target.header.adapterId = p.targetInfo.adapterId;
                 target.header.id = p.targetInfo.id;
-                if DisplayConfigGetDeviceInfo(&mut target.header) != 0 {
-                    continue;
+                if DisplayConfigGetDeviceInfo(&mut target.header) == 0 {
+                    let tech = target.outputTechnology;
+                    info.internal = tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
+                        || tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
+                        || tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED;
+                    info.label = wide(&target.monitorFriendlyDeviceName);
                 }
-                let tech = target.outputTechnology;
-                let internal = tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
-                    || tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
-                    || tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED;
-                out.entry(wide(&source.viewGdiDeviceName))
-                    .or_insert((wide(&target.monitorFriendlyDeviceName), internal));
+                out.entry(wide(&source.viewGdiDeviceName)).or_insert(info);
             }
         }
         out
@@ -136,7 +152,7 @@ mod win {
                 LPARAM(&mut monitors as *mut Vec<HMONITOR> as isize),
             )
         };
-        let names = targets();
+        let mut targets = targets();
         let scale = if scale > 0.0 { scale } else { 1.0 };
         let mut out: Vec<Screen> = monitors
             .into_iter()
@@ -148,7 +164,7 @@ mod win {
                 let dpi = unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) }
                     .map_or(96, |_| dx.max(1));
                 let key = wide(&i.szDevice);
-                let (label, internal) = names.get(&key).cloned().unwrap_or_default();
+                let target = targets.remove(&key).unwrap_or_default();
                 let px = |v: i32| f64::from(v) / scale;
                 Some(Screen {
                     left: px(r.left),
@@ -160,9 +176,10 @@ mod win {
                     avail_width: px(w.right - w.left),
                     avail_height: px(w.bottom - w.top),
                     scale: f64::from(dpi) / 96.0,
-                    label,
+                    label: target.label,
                     primary: i.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
-                    internal,
+                    internal: target.internal,
+                    hdr_capable: target.hdr_capable,
                     key,
                 })
             })
@@ -225,6 +242,9 @@ mod mac {
                     scale: s.backingScaleFactor(),
                     label: s.localizedName().to_string(),
                     primary: i == 0,
+                    hdr_capable: Some(
+                        s.maximumPotentialExtendedDynamicRangeColorComponentValue() > 1.0,
+                    ),
                     // SAFETY: a plain CoreGraphics query; an unknown id answers false.
                     internal: id != 0 && unsafe { CGDisplayIsBuiltin(id) } != 0,
                 }

@@ -41,6 +41,22 @@ describe("patchProp: on* props", () => {
   });
 });
 
+test("surfacedisplaychange distinguishes HDR support, mode and window output", () => {
+  const rt = createRuntime();
+  const node = rt.nodeOps.createElement("sk-surface");
+  const seen: Event[] = [];
+  node.addEventListener("surfacedisplaychange", (e) => seen.push(e));
+  for (const flags of ["hdr-capable", "sdr-only", "", "hdr-capable hdr output-hdr"]) {
+    rt.host.dispatcher(node.__skId, rt.EV_CODES.surfacedisplaychange, 1, 1, 60, 0, flags);
+  }
+  expect(seen).toMatchObject([
+    { hdrCapable: true, hdr: false, outputHdr: false },
+    { hdrCapable: false, hdr: false, outputHdr: false },
+    { hdrCapable: null, hdr: false, outputHdr: false },
+    { hdrCapable: true, hdr: true, outputHdr: true },
+  ]);
+});
+
 describe("<lottie> event names", () => {
   test("a failed animation receives one non-bubbling error with the host's detail", () => {
     const rt = createRuntime();

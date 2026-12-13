@@ -50,6 +50,7 @@ type Stats = {
   display: {
     known: boolean;
     hdr: boolean;
+    hdrCapable: boolean | null;
     headroom: number;
     potentialHeadroom: number;
     outputHeadroom: number;
@@ -81,7 +82,7 @@ const call = (name: string, ...args: unknown[]) => callOn(app, name, ...args);
 
 const stats = (name: string) => call("stats", name) as Promise<Stats>;
 
-type WindowDisplay = Pick<Stats["display"], "known" | "hdr" | "potentialHeadroom" | "outputHdr">;
+type WindowDisplay = Pick<Stats["display"], "known" | "hdr" | "hdrCapable" | "potentialHeadroom" | "outputHdr">;
 const wantsHdr = (d: WindowDisplay | null) => !!d && d.hdr && d.potentialHeadroom > 1;
 const displayFor = (on: SkApp, id: number) => callOn(on, "displayFor", id) as Promise<WindowDisplay | null>;
 
@@ -427,9 +428,17 @@ test.skipIf(!WINDOWS && !MACOS)(
       () => app.eval("globalThis.surfaceEvents.join('|')") as Promise<string>,
       (e) => e.includes("contain:display:"),
     );
-    const [, headroom, refresh] = /contain:display:([\d.]+):([\d.]+):/.exec(events)!;
+    const [, headroom, refresh, capable] = /contain:display:([\d.]+):([\d.]+):(true|false|null):/.exec(events)!;
     expect(Number(headroom)).toBeCloseTo(s.display.headroom, 2);
     expect(Number(refresh)).toBeCloseTo(s.display.refreshHz!, 2);
+    expect(capable).toBe(String(s.display.hdrCapable));
+    await app.eval("getScreenDetails().then(d => { globalThis.surfaceScreens = d; }); 0");
+    const current = await until(
+      () => app.eval("globalThis.surfaceScreens ? String(surfaceScreens.currentScreen.hdrCapable) : ''"),
+      (v) => v !== "",
+    );
+    expect(current).toBe(capable);
+    if (MACOS) expect(s.display.hdrCapable).toBe(s.display.potentialHeadroom > 1);
   },
   T,
 );
