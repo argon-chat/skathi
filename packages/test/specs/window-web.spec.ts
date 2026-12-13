@@ -3,6 +3,7 @@
 
 import { afterAll, describe, expect, test } from "bun:test";
 import { launch, LINUX } from "../src/index";
+import { collectGarbage } from "./_gc";
 
 const app = await launch({
   app: "packages/test/fixtures/fullscreen/src/main.ts",
@@ -14,7 +15,6 @@ afterAll(() => app.close());
 const T = 30_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const js = async <V>(src: string): Promise<V> => JSON.parse(await app.eval(`JSON.stringify(${src})`)) as V;
-const gc = () => app.send("mem", { gc: true });
 
 async function until<V>(read: () => Promise<V>, ok: (v: V) => boolean, what: string): Promise<V> {
   const deadline = Date.now() + 10_000;
@@ -27,17 +27,15 @@ async function until<V>(read: () => Promise<V>, ok: (v: V) => boolean, what: str
   return v;
 }
 
-// JavaScriptCore's conservative stack scan can keep individual queries alive across full collections.
 const QUERIES = 32;
-const MIN_COLLECTED = QUERIES - 2;
 const collected = (group: "unheld" | "aborted" | "once") =>
   until(
     async () => {
-      await gc();
+      await collectGarbage(app);
       return js<number>(`__mq.${group}.filter(ref => ref.deref() === undefined).length`);
     },
-    (count) => count >= MIN_COLLECTED,
-    `at least ${MIN_COLLECTED} of ${QUERIES} ${group} queries to be collected`,
+    (count) => count === QUERIES,
+    `all ${QUERIES} ${group} queries to be collected`,
   );
 
 const setTheme = (theme: string) => app.eval(`__SK_WINDOW__.appWindow.theme = ${JSON.stringify(theme)}; "ok"`);

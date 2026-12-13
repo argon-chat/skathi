@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { launch } from "../src/index";
+import { collectGarbage } from "./_gc";
 
 const app = await launch({
   app: "packages/test/fixtures/events/src/main.ts",
@@ -236,7 +237,7 @@ test(
     let collections = 0;
     const until = Date.now() + 20_000;
     while (!raw && Date.now() < until) {
-      await app.send("mem", { gc: true });
+      await collectGarbage(app);
       collections++;
       await Bun.sleep(60);
       raw = String((await app.eval("globalThis.__dial ?? ''")) ?? "");
