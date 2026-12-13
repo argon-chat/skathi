@@ -156,15 +156,6 @@ fn description(id: u64, level: &str, grants: &Grants) -> crate::json::Json {
         ("name", Json::s(&grants.name)),
         ("level", Json::s(level)),
         ("state", Json::s("running")),
-        (
-            "cookieStore",
-            grants
-                .net
-                .cookie_store
-                .as_deref()
-                .map(Json::s)
-                .unwrap_or(Json::Null),
-        ),
         ("wasm", Json::Bool(grants.wasm)),
         ("modules", strings(&grants.modules)),
         ("limits", Json::obj(limits)),
@@ -214,7 +205,11 @@ pub(crate) fn describe() -> crate::json::Json {
             .values()
             .filter_map(|e| match &*e.local.borrow() {
                 Local::App(a) if a.create.is_none() && e.backend.exit().is_none() => {
-                    Some(a.description.clone())
+                    let mut description = a.description.clone();
+                    if let crate::json::Json::Obj(fields) = &mut description {
+                        partition::describe(fields, a.partition.as_ref());
+                    }
+                    Some(description)
                 }
                 _ => None,
             })
@@ -293,6 +288,7 @@ std_fn!(fn create(g, args) {
     }
     let (promise, created) = host::deferred(g);
     let local = Local::App(App {
+        partition: opts.partition,
         object: Root::new(g, obj),
         create: Some(created),
         exited: Some(exit),
@@ -383,7 +379,10 @@ unsafe fn end(g: G, e: &Endpoint, why: Exit, code: &str, startup: Option<String>
         LIVE.with(|live| live.borrow_mut().remove(&e.id));
         crate::embed::forget_isolate(&Context::from_raw(g), e.id);
         let (created, exit) = match &mut *e.local.borrow_mut() {
-            Local::App(a) => (a.create.take(), a.exited.take()),
+            Local::App(a) => {
+                a.partition.take();
+                (a.create.take(), a.exited.take())
+            }
             _ => return,
         };
         if let Some(c) = created {
@@ -778,7 +777,8 @@ pub(in crate::stdlib) unsafe fn install(g: G, std: u64) {
             "isolator",
             &[
                 ("create", 1, create),
-                ("cookies", 1, cookies::open),
+                ("partition", 1, partition::open),
+                ("partitions", 0, partition::list),
                 ("supports", 1, supports),
                 ("list", 0, list),
             ],
@@ -789,6 +789,7 @@ pub(in crate::stdlib) unsafe fn install(g: G, std: u64) {
             ("IsolateLevel", levels),
             ("Isolate", iso.ctor),
             ("IsolateCookies", cookies::install(g)),
+            ("IsolatePartition", partition::install(g)),
             ("IsolateModule", module.ctor),
             ("IsolateError", err.ctor),
         ] {

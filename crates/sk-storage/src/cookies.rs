@@ -29,10 +29,24 @@ pub fn path_in(folder: &Path) -> PathBuf {
 
 struct State {
     folder: Option<PathBuf>,
+    loaded: bool,
     staged: Option<Vec<(String, String)>>,
     count: usize,
     error: Option<String>,
     retry: Option<Instant>,
+}
+
+impl State {
+    const fn new(folder: Option<PathBuf>) -> Self {
+        Self {
+            folder,
+            loaded: false,
+            staged: None,
+            count: 0,
+            error: None,
+            retry: None,
+        }
+    }
 }
 
 pub struct Host {
@@ -40,13 +54,14 @@ pub struct Host {
     state: Mutex<State>,
 }
 
-struct Store {
+#[derive(Clone)]
+pub(crate) struct Store {
     host: Arc<Host>,
-    jar: Arc<jar::CookieJar>,
+    pub(crate) jar: Arc<jar::CookieJar>,
 }
 
-static STORES: LazyLock<Mutex<HashMap<String, Store>>> = LazyLock::new(Mutex::default);
-static WRITING: Mutex<()> = Mutex::new(());
+static STORES: LazyLock<Mutex<HashMap<PathBuf, Store>>> = LazyLock::new(Mutex::default);
+pub(crate) static WRITING: Mutex<()> = Mutex::new(());
 const MAX_SEALED_BYTES: u64 = 16 << 20;
 const WRITE_INTERVAL: Duration = Duration::from_secs(2);
 const RETRY_INTERVAL: Duration = Duration::from_secs(15);
@@ -75,53 +90,59 @@ fn schedule() {
     let _ = tx.try_send(());
 }
 
-fn store_in(root: &Path, id: &str) -> Store {
-    // Hex keeps distinct IDs distinct even on case-insensitive filesystems.
-    let key: String = id.bytes().map(|b| format!("{b:02x}")).collect();
+fn store_in(folder: &Path) -> Store {
     let host = Arc::new(Host {
         named: true,
-        state: Mutex::new(State {
-            folder: Some(root.join("isolate-cookies").join(key)),
-            staged: None,
-            count: 0,
-            error: None,
-            retry: None,
-        }),
+        state: Mutex::new(State::new(Some(folder.to_owned()))),
     });
     let jar = Arc::new(jar::CookieJar::new(Some(host.clone())));
     Store { host, jar }
 }
 
-/// Named jars keep their session cookies until the app exits.
-pub fn isolate_jar(id: &str) -> Result<Arc<jar::CookieJar>, String> {
-    if !(1..=64).contains(&id.len())
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-    {
-        return Err(
-            "Use 1 to 64 ASCII letters, digits, dots, underscores or hyphens for cookieStore"
-                .into(),
-        );
-    }
-    let root = folder().ok_or("Install app storage before opening a cookieStore")?;
+pub(crate) fn named(folder: &Path) -> Store {
     let mut stores = STORES.lock().unwrap();
-    Ok(stores
-        .entry(id.to_owned())
-        .or_insert_with(|| store_in(&root, id))
-        .jar
-        .clone())
+    if stores.len() == stores.capacity() && !stores.contains_key(folder) {
+        stores.retain(|_, store| store.in_use());
+    }
+    stores
+        .entry(folder.to_owned())
+        .or_insert_with(|| store_in(folder))
+        .clone()
+}
+
+impl Store {
+    fn in_use(&self) -> bool {
+        if Arc::strong_count(&self.jar) > 1 {
+            return true;
+        }
+        let state = self.host.state.lock().unwrap();
+        if state.staged.is_some() {
+            return true;
+        }
+        let loaded = state.loaded;
+        drop(state);
+        // Session cookies never reach the host's staged snapshot.
+        loaded && !self.jar.get(None).is_empty()
+    }
+
+    pub(crate) fn discard(&self) {
+        self.jar.clear();
+        let mut state = self.host.state.lock().unwrap();
+        if state.staged.as_ref().is_some_and(Vec::is_empty) {
+            state.staged = None;
+            state.retry = None;
+            state.error = None;
+        }
+    }
+
+    pub(crate) fn flush(&self) -> Result<bool, String> {
+        self.host.write_staged()
+    }
 }
 
 static HOST: Host = Host {
     named: false,
-    state: Mutex::new(State {
-        folder: None,
-        staged: None,
-        count: 0,
-        error: None,
-        retry: None,
-    }),
+    state: Mutex::new(State::new(None)),
 };
 
 fn read_sealed(path: &Path) -> std::io::Result<Vec<u8>> {
@@ -141,12 +162,10 @@ fn read_sealed(path: &Path) -> std::io::Result<Vec<u8>> {
 
 fn remove_store(folder: &Path) -> Result<(), String> {
     let path = path_in(folder);
-    for result in [std::fs::remove_file(&path), std::fs::remove_dir(folder)] {
-        if let Err(e) = result
-            && e.kind() != ErrorKind::NotFound
-        {
-            return Err(format!("could not remove {}: {e}", folder.display()));
-        }
+    if let Err(e) = std::fs::remove_file(&path)
+        && e.kind() != ErrorKind::NotFound
+    {
+        return Err(format!("could not remove {}: {e}", path.display()));
     }
     Ok(())
 }
@@ -284,6 +303,7 @@ impl Host {
 impl CookieHost for Host {
     fn load(&self) -> Vec<Cookie> {
         let mut st = self.state.lock().unwrap();
+        st.loaded = true;
         self.read(&mut st)
     }
 
@@ -400,6 +420,10 @@ fn write_stores(hosts: &[Arc<Host>], force: bool) -> Result<bool, String> {
 
 fn flush_named(force: bool) -> Result<bool, String> {
     let _writer = WRITING.lock().unwrap();
+    flush_pending(force)
+}
+
+pub(crate) fn flush_pending(force: bool) -> Result<bool, String> {
     let hosts: Vec<_> = STORES
         .lock()
         .unwrap()
@@ -453,13 +477,7 @@ mod tests {
     fn host_in(folder: &Path) -> Host {
         Host {
             named: false,
-            state: Mutex::new(State {
-                folder: Some(folder.to_path_buf()),
-                staged: None,
-                count: 0,
-                error: None,
-                retry: None,
-            }),
+            state: Mutex::new(State::new(Some(folder.to_path_buf()))),
         }
     }
 
@@ -495,6 +513,32 @@ mod tests {
     }
 
     #[test]
+    fn unused_jars_can_be_reclaimed_without_losing_sessions_or_live_handles() {
+        let store = store_in(&temp("unused"));
+        assert!(!store.in_use());
+        let handle = store.jar.clone();
+        assert!(store.in_use());
+        handle
+            .set(jar::HostCookie {
+                url: "https://example.test/".into(),
+                name: "session".into(),
+                value: "private".into(),
+                domain: None,
+                path: None,
+                secure: true,
+                http_only: true,
+                same_site: SameSite::Strict,
+                expires: None,
+            })
+            .unwrap();
+        drop(handle);
+        store.flush().unwrap();
+        assert!(store.in_use());
+        store.discard();
+        assert!(!store.in_use());
+    }
+
+    #[test]
     fn oversized_store_is_rejected_before_decryption() {
         let dir = temp("oversized");
         std::fs::create_dir_all(&dir).unwrap();
@@ -521,8 +565,8 @@ mod tests {
     fn failed_named_writes_back_off_without_blocking_other_stores_and_shutdown_flushes() {
         let root = temp("retry");
         std::fs::create_dir_all(&root).unwrap();
-        let a = store_in(&root, "a");
-        let b = store_in(&root, "b");
+        let a = store_in(&root.join("61"));
+        let b = store_in(&root.join("62"));
         let blocked = a.host.state.lock().unwrap().folder.clone().unwrap();
         std::fs::create_dir_all(blocked.parent().unwrap()).unwrap();
         std::fs::write(&blocked, b"blocked").unwrap();
@@ -535,7 +579,7 @@ mod tests {
         a.host.store(&sample());
         assert!(write_stores(&hosts, false).is_err());
         assert!(!blocked.exists());
-        let key = "test-shutdown-flush";
+        let key = Path::new("test-shutdown-flush");
         STORES.lock().unwrap().insert(
             key.into(),
             Store {
@@ -549,23 +593,17 @@ mod tests {
         assert_eq!(write_stores(&hosts, true), Ok(false));
         a.jar.clear();
         assert_eq!(write_stores(&hosts, true), Ok(true));
-        assert!(!blocked.exists());
+        assert!(!path_in(&blocked).exists());
         assert_eq!(b.host.load(), sample()[..1]);
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn rejects_invalid_store_ids_before_opening_storage() {
-        for id in ["", "a/b", "a\\b", "é", "a:b", &"a".repeat(65)] {
-            assert!(isolate_jar(id).err().unwrap().contains("1 to 64"));
-        }
     }
 
     #[test]
     #[cfg(target_os = "windows")]
     fn named_jars_seal_separately_and_reload_only_persistent_cookies() {
         let dir = temp("named");
-        let a = store_in(&dir, "Id");
+        let old = dir.join("isolate-cookies").join("4964");
+        let a = store_in(&old);
         let url = "https://example.test/";
         for (name, expires) in [
             (
@@ -590,15 +628,22 @@ mod tests {
         }
         assert_eq!(a.host.write_staged(), Ok(true));
         assert!(host_in(&dir).load().is_empty());
-        assert!(store_in(&dir, "id").jar.get(None).is_empty());
-        let restored = store_in(&dir, "Id");
-        let live = restored.jar.get(Some(url));
+        let roots = crate::partition::Roots {
+            storage: dir.clone(),
+            cache: dir.join("cache"),
+        };
+        assert!(roots.open("id").unwrap().cookies().get(None).is_empty());
+        let restored = roots.open("Id").unwrap();
+        let live = restored.cookies().get(Some(url));
         assert_eq!(live.len(), 1);
         assert_eq!(live[0].name, "persistent");
         assert!(live[0].http_only);
-        restored.jar.clear();
-        assert_eq!(restored.host.write_staged(), Ok(true));
-        assert!(store_in(&dir, "Id").jar.get(None).is_empty());
+        assert!(!path_in(&old).exists());
+        restored.clear_cookies().unwrap();
+        assert!(store_in(&dir.join("isolates/4964"))
+            .jar
+            .get(None)
+            .is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -669,13 +714,7 @@ mod tests {
         assert!(host_in(&dir).load().is_empty());
         let h = Host {
             named: false,
-            state: Mutex::new(State {
-                folder: None,
-                staged: None,
-                count: 0,
-                error: None,
-                retry: None,
-            }),
+            state: Mutex::new(State::new(None)),
         };
         h.store(&sample());
         assert_eq!(h.write_staged(), Ok(false));

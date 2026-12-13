@@ -32,8 +32,8 @@ export interface IsolateOptions {
   modules?: readonly string[];
   expose?: Readonly<Record<string, Readonly<Record<string, HostFunction>>>>;
   net?: NetGrant;
-  /** Share and persist a named jar. Requires net.cookies "own". */
-  cookieStore?: string;
+  /** Select a named partition. Access to its cookies requires net.cookies "own". */
+  partition?: string;
   fs?: FsGrant;
   limits?: IsolateLimits;
   resolve?: (specifier: string, referrer: string) => ModuleSource | null | Promise<ModuleSource | null>;
@@ -67,6 +67,25 @@ export interface IsolateCookies {
   set(cookie: IsolateCookieInit): void;
   delete(url: string, name: string): number;
   clear(): void;
+}
+
+/** Bytes on disk for each kind of partition data. */
+export interface PartitionUsage {
+  cookies: number;
+  local: number;
+  indexedDB: number;
+  cache: number;
+}
+
+export type PartitionKind = keyof PartitionUsage;
+
+export interface IsolatePartition {
+  readonly cookies: IsolateCookies;
+  usage(): Promise<PartitionUsage>;
+  /** Omit kinds to clear everything, including data in live isolates. */
+  clear(kinds?: readonly PartitionKind[]): Promise<void>;
+  /** Rejects while any isolate holds this partition. */
+  delete(): Promise<void>;
 }
 
 export interface IsolateSupport {
@@ -141,7 +160,9 @@ declare const __sk_std: {
     };
     isolator: {
       create(options: IsolateOptions): Promise<Isolate>;
-      cookies(id: string): IsolateCookies;
+      partition(id: string): IsolatePartition;
+      /** IDs of partitions with data on disk. */
+      partitions(): Promise<string[]>;
       supports(level: IsolateLevel): IsolateSupport;
       list(): readonly Isolate[];
     };

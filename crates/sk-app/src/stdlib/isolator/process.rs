@@ -1100,16 +1100,14 @@ mod tests {
     }
 
     #[test]
-    fn cookie_pipe_rechecks_both_grants_and_never_sends_the_store_id() {
+    fn cookie_pipe_rechecks_both_grants() {
         let jar = Arc::new(redjs::webapi::cookies::CookieJar::new(None));
         let mut net = NetGrant {
             fetch: Some(vec!["https://example.test/ok/*".into()]),
             websocket: Some(vec!["wss://example.test/socket".into()]),
-            cookie_store: Some("private-id".into()),
             cookies: true,
             ..NetGrant::default()
         };
-        assert!(!serde_json::to_string(&net).unwrap().contains("private-id"));
         net.compile(Some(jar.clone())).unwrap();
         let mut state = State {
             ready: true,

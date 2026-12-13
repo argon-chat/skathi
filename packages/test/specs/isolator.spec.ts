@@ -396,7 +396,7 @@ test.each(["vm", "process"] as const)(
 );
 
 test.each(["vm", "process"] as const)(
-  "%s shares only the selected cookie store with the app and follows grants on every hop",
+  "%s shares only the selected partition with the app and follows grants on every hop",
   async (level) => {
     let deniedHits = 0;
     const handshakes: (string | null)[] = [];
@@ -430,21 +430,21 @@ test.each(["vm", "process"] as const)(
         `
         const origin="http://127.0.0.1:${server.port}", url=origin+"/ok/me", ws="ws://127.0.0.1:${server.port}/socket";
         const net={fetch:[origin+"/ok/*"], websocket:[ws], cookies:"own"};
-        const id="cookie-${level}", options={net,cookieStore:id};
+        const id="cookie-${level}", options={net,partition:id};
         await fetch(origin+"/app",{credentials:"include"});
-        const jar=isolator.cookies(id);
-        jar.clear();
+        const part=isolator.partition(id), jar=part.cookies;
+        await part.clear();
         const rows=[];
         const request=(i,path="/ok/me",credentials)=>i.evaluate("fetch("+JSON.stringify(origin+path)+","+JSON.stringify({credentials,headers:{Cookie:'forged=1',Cookie2:'forged=2'}})+").then(async r=>[...await r.json(),r.headers.get('set-cookie'),r.headers.getSetCookie().length])");
-        for (const bad of [{net:{cookies:"own"}},{net:{cookies:"own",fetch:[]}},{net:{cookies:"bad"}},{cookieStore:id},{net,cookieStore:"../bad"}]) {
-          try { const i=await create(bad);await i.terminate();rows.push(false); } catch(e) { rows.push(e.message); }
+        for (const bad of [{net:{cookies:"own"}},{net:{cookies:"own",fetch:[]}},{net:{cookies:"bad"}},{partition:""},{net,partition:"../bad"}]) {
+          try { const i=await create(bad);await i.terminate();rows.push(false); } catch(e) { rows.push(e.code); }
         }
         let i=await create(options);
         try {
-          const none=await create({net:{fetch:net.fetch}});
-          try { rows.push(await request(none,"/ok/me","include")); } finally { await none.terminate(); }
-          rows.push(await i.evaluate("typeof cookieStore"));
+          rows.push(await i.evaluate("typeof partition"));
           rows.push(await request(i,"/ok/login"));
+          const none=await create({partition:id,net:{fetch:net.fetch}});
+          try { rows.push(await request(none,"/ok/me","include")); } finally { await none.terminate(); }
           rows.push(await request(i,"/ok/ignore","omit"));
           rows.push(await request(i,"/ok/escape").catch(()=> "denied"));
           rows.push(jar.get(url,"sid").httpOnly,jar.getAll(url).map(c=>c.name));
@@ -452,9 +452,18 @@ test.each(["vm", "process"] as const)(
           rows.push(jar.get(url,"socket").value,jar.delete(url,"socket"));
           const sibling=await create({...options,level:"${level === "vm" ? "process" : "vm"}"});
           try { rows.push(await request(sibling)); } finally { await sibling.terminate(); }
+          const same=await create(options);
+          try {
+            rows.push(await request(same));
+            const other=await create({...options,partition:id+"-other"});
+            try { rows.push(await request(other)); } finally { await other.terminate(); }
+            await part.clear(["cookies"]);
+            rows.push(await request(same),await request(i));
+          } finally { await same.terminate(); }
+          await request(i,"/ok/login");
           const fresh=await create({net});
           try { rows.push(await request(fresh)); } finally { await fresh.terminate(); }
-          rows.push(isolator.cookies(id+"-other").get(url,"sid"));
+          rows.push(isolator.partition(id+"-other").cookies.get(url,"sid"));
           const appCookies=(await (await fetch(url,{credentials:"include"})).json())[0];
           rows.push(appCookies.includes("appOnly=secret"),appCookies.includes("sid=signed"));
           await i.terminate();
@@ -467,21 +476,17 @@ test.each(["vm", "process"] as const)(
           rows.push(await request(i));
           jar.clear();
           rows.push(await request(i));
-        } finally { await i.terminate(); jar.clear(); }
+        } finally { await i.terminate(); await part.delete(); await isolator.partition(id+"-other").delete(); }
         return rows;
       `,
       );
       const signed = ["sid=signed", null, null, 0];
       const empty = [null, null, null, 0];
       expect(result).toEqual([
-        expect.stringContaining("net.fetch"),
-        expect.stringContaining("net.fetch"),
-        expect.stringContaining("net.cookies"),
-        expect.stringContaining("net.cookies"),
-        expect.stringContaining("1 to 64"),
-        empty,
+        ...Array<string>(5).fill("denied"),
         "undefined",
         signed,
+        empty,
         empty,
         "denied",
         true,
@@ -489,6 +494,10 @@ test.each(["vm", "process"] as const)(
         "ok",
         1,
         signed,
+        signed,
+        empty,
+        empty,
+        empty,
         empty,
         null,
         true,
@@ -507,23 +516,78 @@ test.each(["vm", "process"] as const)(
   60_000,
 );
 
-test("devtools reports a named jar without its contents", async () => {
-  const id = await run(`
-    isolator.cookies("report-jar").set({url:"wss://example.test/",name:"test",value:"private-cookie-value"});
-    globalThis.__cookieGuest = await create({
-      net:{websocket:["wss://example.test/*"],cookies:"own"},cookieStore:"report-jar"
+test.each(["vm", "process"] as const)(
+  "%s holds a partition until the last isolate exits",
+  async (level) => {
+    const result = await runAt(
+      level,
+      `
+        const id = "lifecycle-${level}", part = isolator.partition(id);
+        const url = "https://example.test/";
+        const seed = () => part.cookies.set({url, name:"theme", value:"dark", expires:Date.now()+600000});
+        const listed = async () => (await isolator.partitions()).includes(id);
+        const busy = () => part.delete().then(() => false, () => true);
+        await part.delete();
+        const first = await create({partition:id});
+        const second = await create({partition:id});
+        try {
+          seed();
+          const before = await part.usage();
+          const live = [await listed(), await busy()];
+          await first.terminate();
+          live.push(await busy());
+          await part.clear(["cache","local","indexedDB"]);
+          const kept = part.cookies.get(url,"theme")?.value;
+          const after = await part.usage();
+          await part.clear();
+          const cleared = [part.cookies.get(url,"theme"), await listed(), (await part.usage()).cookies];
+          await second.terminate();
+          seed();
+          await part.clear(["cookies"]);
+          const offline = [await listed(), part.cookies.get(url,"theme")];
+          seed();
+          await part.delete();
+          return {live,usage:after,keptBytes:before.cookies > 0 && before.cookies === after.cookies,kept,cleared,offline,deleted:[await listed(),isolator.partition(id).cookies.get(url,"theme")]};
+        } finally {
+          await first.terminate();
+          await second.terminate();
+          await part.delete();
+        }
+      `,
+    );
+    const usage = { cookies: expect.any(Number), local: 0, indexedDB: 0, cache: 0 };
+    expect(result).toEqual({
+      live: [true, true, true],
+      usage,
+      keptBytes: true,
+      kept: "dark",
+      cleared: [null, false, 0],
+      offline: [false, null],
+      deleted: [false, null],
     });
+  },
+  60_000,
+);
+
+test("devtools reports current partition usage without cookie contents", async () => {
+  const id = await run(`
+    globalThis.__cookieGuest = await create({
+      net:{websocket:["wss://example.test/*"],cookies:"own"},partition:"report-jar"
+    });
+    const part=isolator.partition("report-jar");
+    part.cookies.set({url:"wss://example.test/",name:"test",value:"private-cookie-value",expires:Date.now()+600000});
     return __cookieGuest.id;
   `);
   try {
     const report = await app.send("isolates");
+    const usage = await run('return isolator.partition("report-jar").usage();');
     expect(JSON.stringify(report)).not.toContain("private-cookie-value");
     expect(report).toContainEqual(
-      expect.objectContaining({ id, cookieStore: "report-jar", net: expect.objectContaining({ cookies: "own" }) }),
+      expect.objectContaining({ id, partition: "report-jar", usage, net: expect.objectContaining({ cookies: "own" }) }),
     );
   } finally {
     await run(
-      'await __cookieGuest.terminate();isolator.cookies("report-jar").clear();delete globalThis.__cookieGuest;',
+      'await __cookieGuest.terminate();await isolator.partition("report-jar").delete();delete globalThis.__cookieGuest;',
     );
   }
 });
@@ -564,7 +628,7 @@ test.each(["vm", "process"] as const)(
             state: "running",
             modules: ["skathi:network"],
             net: { tcp: [tcp], websocket: [ws], fetch: [], cookies: "none" },
-            cookieStore: null,
+            partition: null,
             limits: { taskTime: 2000 },
           }),
         );

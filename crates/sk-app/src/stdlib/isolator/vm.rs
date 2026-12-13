@@ -338,6 +338,7 @@ mod tests {
                     vm.clone(),
                     budget,
                     Local::App(App {
+                        partition: None,
                         object: Root::new(g, new_object(g, UNDEF)),
                         create: Some(created),
                         exited: Some(settler),

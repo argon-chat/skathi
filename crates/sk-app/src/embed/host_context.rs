@@ -49,22 +49,9 @@ impl From<HostCookie> for jar::HostCookie {
     }
 }
 
-/// A shared handle to an app-selected isolate store.
+/// A shared handle to a partition’s cookie jar.
 #[derive(Clone)]
 pub struct IsolateCookies(pub(crate) std::sync::Arc<jar::CookieJar>);
-
-/// Opens the same named jar used by an isolate's cookieStore, even while no isolate is running.
-pub fn isolate_cookies(id: &str) -> Result<IsolateCookies, String> {
-    #[cfg(feature = "storages")]
-    {
-        sk_storage::cookies::isolate_jar(id).map(IsolateCookies)
-    }
-    #[cfg(not(feature = "storages"))]
-    {
-        let _ = id;
-        Err("Build the host with the storages feature to use cookieStore".into())
-    }
-}
 
 impl IsolateCookies {
     /// The Cookie header for an HTTP or WebSocket URL, including HttpOnly cookies.

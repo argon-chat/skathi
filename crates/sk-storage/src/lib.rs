@@ -28,6 +28,7 @@ pub mod folders;
 pub mod http_cache;
 #[cfg(feature = "indexeddb")]
 pub mod idb;
+pub mod partition;
 
 pub use folders::{user_folder, KINDS};
 

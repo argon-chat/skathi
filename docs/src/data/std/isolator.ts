@@ -5,7 +5,15 @@ const entries: Draft[] = [
     slug: "isolator",
     name: "isolator",
     kind: "namespace",
-    summary: "Checks available isolation levels, creates isolates and lists those running in the app.",
+    summary:
+      "Checks available levels and manages isolates. Use partition(id) to open a partition and partitions() to list IDs with data on disk.",
+  },
+  {
+    slug: "isolate-partition",
+    name: "IsolatePartition",
+    kind: "type",
+    summary:
+      "Provides the partition’s cookies, reports bytes by kind with usage(), clears live data with clear(kinds?) and removes unused partitions with delete().",
   },
   {
     slug: "isolate-level",

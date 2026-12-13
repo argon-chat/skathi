@@ -1,5 +1,5 @@
 use super::*;
-use crate::embed::{isolate_cookies, HostCookie, IsolateCookies, SameSite};
+use crate::embed::{HostCookie, IsolateCookies, SameSite};
 use redjs::webapi::cookies::Cookie;
 use std::time::UNIX_EPOCH;
 
@@ -54,13 +54,9 @@ unsafe fn record(g: G, cookie: &Cookie) -> u64 {
     }
 }
 
-std_fn!(pub(super) fn open(g, args) {
-    let key = string(g, args.arg(0).0, "cookieStore")?;
-    match isolate_cookies(&key) {
-        Ok(jar) => Ok(host_create(g, brand(), prototype(g, "IsolateCookies"), jar)),
-        Err(why) => type_error(g, &why),
-    }
-});
+pub(super) unsafe fn object(g: G, jar: IsolateCookies) -> u64 {
+    unsafe { host_create(g, brand(), prototype(g, "IsolateCookies"), jar) }
+}
 
 std_fn!(fn get_cookie(g, args) {
     let jar = receiver(g, &args)?;

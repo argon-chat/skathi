@@ -3,6 +3,7 @@ mod capabilities;
 #[cfg(test)]
 mod churn;
 mod cookies;
+mod partition;
 mod process;
 mod protocol;
 pub(crate) use process::helper;
@@ -83,8 +84,6 @@ struct NetGrant {
     tcp: Vec<String>,
     cookies: bool,
     #[serde(skip)]
-    cookie_store: Option<String>,
-    #[serde(skip)]
     policy: Option<Arc<isolate::network::NetworkPolicy>>,
 }
 
@@ -109,6 +108,7 @@ trait Held: crate::permissions::Owner + isolate::ByteBudget {}
 impl<T: crate::permissions::Owner + isolate::ByteBudget> Held for T {}
 
 struct App {
+    partition: Option<partition::HeldPartition>,
     object: Root,
     create: Option<host::Settler>,
     exited: Option<host::Settler>,
@@ -666,6 +666,7 @@ mod tests {
                     vm,
                     budget,
                     Local::App(App {
+                        partition: None,
                         object: Root::new(g, new_object(g, UNDEF)),
                         create: Some(created),
                         exited: Some(exited),

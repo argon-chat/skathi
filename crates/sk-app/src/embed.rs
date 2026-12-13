@@ -36,15 +36,20 @@ mod marshal;
 mod module;
 pub(crate) use module::{call_from_isolate, forget_isolate, isolate_exports};
 mod native_buffer;
+mod partition;
 #[cfg(feature = "types")]
 mod types;
 pub use crate::permissions::{HidRule, ProcessArg, ProcessArgs, SerialUsb, UsbClass, UsbRule};
 pub use bytes::Bytes;
-pub use host_context::{isolate_cookies, HostContext, HostCookie, IsolateCookies, SameSite};
+pub use host_context::{HostContext, HostCookie, IsolateCookies, SameSite};
 pub use host_file::HostFile;
 pub(crate) use module::pool_run;
 pub use module::{Caller, Declared, Function, IntoModule, Job, Module, Task, Typed};
 pub use native_buffer::NativeBuffer;
+pub(crate) use partition::PartitionClaim;
+pub use partition::{
+    isolate_partition, isolate_partitions, IsolatePartition, PartitionKind, PartitionUsage,
+};
 pub use serde;
 
 /// What `#[skathi::module]` and `#[skathi::data]` expand to; not an API.

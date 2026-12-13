@@ -951,8 +951,9 @@ export const COMMANDS: CommandSpec[] = [
   },
   {
     cmd: "isolates",
-    description: "List running plugin isolates with their levels, effective grants, exposed namespaces and limits.",
-    usage: ["  isolates                            running isolates and their grants"],
+    description:
+      "List running plugin isolates with their levels, effective grants, exposed namespaces, limits and partition usage.",
+    usage: ["  isolates                            running isolates, grants and partition usage"],
     args: {},
     cli: () => ({}),
   },

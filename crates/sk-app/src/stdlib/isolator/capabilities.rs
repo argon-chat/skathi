@@ -60,6 +60,7 @@ fn unavailable(level: &str) -> Option<&'static str> {
 }
 
 pub(super) struct Options {
+    pub partition: Option<partition::HeldPartition>,
     pub level: String,
     pub grants: Grants,
     pub expose: HashMap<(String, String), Root>,
@@ -122,25 +123,25 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
                 "Add at least one URLPattern to net.fetch or net.websocket to use net.cookies \"own\"",
             ));
         }
-        let mut jar: Option<Arc<dyn isolate::network::NetworkCookies>> = None;
-        let store = get("cookieStore")?;
-        if store != UNDEF {
-            if !net.cookies {
+        let key = match get("partition")? {
+            UNDEF => None,
+            _ if !cfg!(feature = "storages") => {
                 return Err(fail(
-                    "denied",
-                    "Set net.cookies to \"own\" to use cookieStore",
-                ));
+                    "unsupported",
+                    "Build the host with the storages feature to use isolate partitions",
+                ))
             }
-            let key = text(g, store, "cookieStore")?;
-            jar = Some(
-                crate::embed::isolate_cookies(&key)
-                    .map_err(|why| fail("denied", &why))?
-                    .0,
-            );
-            net.cookie_store = Some(key);
-        } else if net.cookies {
-            jar = Some(Arc::new(redjs::webapi::cookies::CookieJar::new(None)));
-        }
+            value => Some(text(g, value, "partition")?),
+        };
+        let partition = partition::HeldPartition::open(key.as_deref(), id, &level, false)
+            .map_err(|why| fail("denied", &why))?;
+        let jar = net.cookies.then(|| {
+            let jar = match &partition {
+                Some(p) => p.data.cookies.0.clone(),
+                None => Arc::new(redjs::webapi::cookies::CookieJar::new(None)),
+            };
+            jar as Arc<dyn isolate::network::NetworkCookies>
+        });
         net.compile(jar).map_err(|why| fail("denied", &why))?;
         if !cfg!(feature = "sockets") && !net.tcp.is_empty() {
             return Err(fail(
@@ -305,10 +306,27 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
             functions,
         };
         Ok(Options {
+            partition,
             level,
             grants,
             resolver,
             expose,
         })
     }
+}
+
+#[cfg(all(test, not(feature = "storages")))]
+#[test]
+fn named_partition_needs_storage_even_without_cookie_access() {
+    sk_runtime::testing::on_js_thread(|| {
+        sk_runtime::JsRuntime::with(|rt| unsafe {
+            let c = rt.ctx();
+            let ns = Root::new(c.raw(), new_object(c.raw(), UNDEF));
+            binding::install(c.raw(), ns.v);
+            let input = c.eval("({level:'vm',partition:'example'})").unwrap();
+            let err = options(c.raw(), 1, input.0).err().unwrap();
+            let code = c.get(Value(err), &c.atom("code")).unwrap();
+            assert_eq!(c.read_string(code).unwrap(), "unsupported");
+        })
+    });
 }
