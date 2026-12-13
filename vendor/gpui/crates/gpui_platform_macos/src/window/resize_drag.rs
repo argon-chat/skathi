@@ -92,10 +92,10 @@ pub(super) fn handle_event(state: &Rc<Mutex<MacWindowState>>, kind: NSEventType)
         || (!up && !dragged && NSEvent::pressedMouseButtons() & 1 == 0)
         || lock.is_fullscreen()
         || lock.simple_fullscreen_state.is_some()
+        || window.isZoomed()
     {
-        lock.resize_drag = None;
         drop(lock);
-        ended(state);
+        cancel(state);
         return false;
     }
     if !up && !dragged {

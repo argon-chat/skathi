@@ -58,8 +58,10 @@ fn query(adapter: LUID, id: u32, mut get: impl FnMut(&mut ColorInfo2) -> i32) ->
             }
             // SAFETY: the older packet exposes advancedColorSupported and advancedColorEnabled in bits 0 and 1.
             let flags = unsafe { packet.info.Anonymous.value };
+            // SDR displays with automatic colour management also report advanced colour support.
+            let wide_color_enforced = flags & (1 << 2) != 0;
             Some(Hdr {
-                capable: flags & 1 != 0,
+                capable: flags & 1 != 0 && !wide_color_enforced,
                 active: flags & 2 != 0,
             })
         }
@@ -110,21 +112,28 @@ mod tests {
 
     #[test]
     fn older_targets_report_support_separately_and_a_failed_query_is_unknown() {
-        let result = query(LUID::default(), 0, |p| {
-            if p.info.header.r#type == 15 {
-                return ERROR_INVALID_PARAMETER as i32;
-            }
-            assert_eq!((p.info.header.r#type, p.info.header.size), (9, 32));
-            p.info.Anonymous.value = 1;
-            0
-        });
+        let read = |flags| {
+            query(LUID::default(), 0, |p| {
+                if p.info.header.r#type == 15 {
+                    return ERROR_INVALID_PARAMETER as i32;
+                }
+                assert_eq!((p.info.header.r#type, p.info.header.size), (9, 32));
+                p.info.Anonymous.value = flags;
+                0
+            })
+            .unwrap()
+        };
         assert_eq!(
-            result,
-            Some(Hdr {
+            read(1),
+            Hdr {
                 capable: true,
                 active: false
-            })
+            }
         );
+        assert!(read(0b011).capable);
+        assert!(!read(0).capable);
+        assert!(!read(0b101).capable);
+        assert!(!read(0b111).capable);
         assert_eq!(
             query(LUID::default(), 0, |_| ERROR_NOT_SUPPORTED as i32),
             None

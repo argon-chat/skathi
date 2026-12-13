@@ -2759,7 +2759,16 @@ fn fit_window_position(
     } else {
         WMSZ_BOTTOM
     };
-    let limit = monitor(&rect);
+    let limit = monitor(&rect).map(|mut work| {
+        // Keep existing overhang on each anchored axis, without carrying it to a new monitor.
+        if left == current.left {
+            work.right = work.right.max(current.right);
+        }
+        if top == current.top {
+            work.bottom = work.bottom.max(current.bottom);
+        }
+        work
+    });
     fit_sizing_rect(&mut rect, edge, non_client, scale, constraints, limit);
     pos.cx = rect.right.saturating_sub(left);
     pos.cy = rect.bottom.saturating_sub(top);
@@ -2892,6 +2901,47 @@ mod sizing_tests {
             panic!("already fitted")
         });
         assert_eq!((pos.cx, pos.cy), (1625, 912));
+    }
+
+    #[test]
+    fn a_size_change_preserves_existing_overhang_without_extending_it() {
+        let border = size(16, 10);
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let constraints = WindowSizeConstraints {
+            aspect: Some(2.),
+            ..Default::default()
+        };
+        for (left, top, cx, cy) in [(1850, 100, 416, 250), (100, 990, 496, 210)] {
+            let current = RECT {
+                left,
+                top,
+                right: left + 416,
+                bottom: top + 210,
+            };
+            let mut pos = WINDOWPOS {
+                flags: SWP_NOMOVE,
+                cx,
+                cy,
+                ..Default::default()
+            };
+            fit_window_position(&mut pos, current, border, 1., constraints, |_| Some(work));
+            assert_eq!((pos.cx, pos.cy), (416, 210));
+
+            pos = WINDOWPOS {
+                x: 1450,
+                y: 200,
+                cx: 496,
+                cy: 310,
+                ..Default::default()
+            };
+            fit_window_position(&mut pos, current, border, 1., constraints, |_| Some(work));
+            assert_eq!((pos.cx, pos.cy), (470, 237));
+        }
     }
 
     #[test]

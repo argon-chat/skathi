@@ -2517,6 +2517,7 @@ impl PlatformWindow for MacWindow {
             .spawn(async move {
                 let window = state.lock().native_window;
                 if_window_not_closed(closed, || unsafe {
+                    resize_drag::cancel(&state);
                     let _: () = msg_send![window, zoom: ptr::null_mut::<AnyObject>()];
                 })
             })
@@ -2613,6 +2614,7 @@ impl PlatformWindow for MacWindow {
                 if_window_not_closed(closed, || unsafe {
                     let zoomed: bool = msg_send![window, isZoomed];
                     if zoomed != maximized {
+                        resize_drag::cancel(&state);
                         let _: () = msg_send![window, zoom: ptr::null_mut::<AnyObject>()];
                     }
                 })
