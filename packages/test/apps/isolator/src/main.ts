@@ -1,4 +1,4 @@
-import { createApp, h } from "@skathi-native/runtime";
+import { appStorage, createApp, h } from "@skathi-native/runtime";
 import { gc } from "skathi:runtime";
 import * as isolation from "skathi:isolator";
 import { NativeBuffer } from "skathi:memory";
@@ -9,6 +9,7 @@ Object.assign(globalThis, {
   __SK_TEST_ISOLATOR_BOOT__: typeof previousBoot === "number" ? previousBoot + 1 : 1,
   __SK_TEST_GC__: gc,
   __SK_TEST_ISOLATION__: isolation,
+  __SK_TEST_STORAGE__: appStorage,
   __SK_TEST_NATIVE_BUFFER__: NativeBuffer,
   __SK_TEST_FILES__: { dirs, fs },
 });

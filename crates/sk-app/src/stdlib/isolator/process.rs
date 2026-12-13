@@ -22,6 +22,8 @@ const STORAGE: u8 = 24;
 #[cfg(feature = "storages")]
 const STORAGE_REPLY: u8 = 25;
 const STOP: u8 = 26;
+const STORAGE_FAILED: u8 = 27;
+const FLUSHED: u8 = 28;
 const ACTIVE: u8 = 18;
 const IDLE: u8 = 19;
 const STARTED: u8 = 20;
@@ -173,6 +175,26 @@ fn read(input: &mut impl Read, budget: &Arc<Budget>) -> io::Result<Block> {
     let n = wire::read_length(input)?;
     let mut charge = Charge::new(budget);
     if !charge.add(n + size_of::<Envelope>()) {
+        let mut tag = [0];
+        input.read_exact(&mut tag)?;
+        if matches!(tag[0], STOP | FLUSHED) && n == 1 {
+            return Ok(Block {
+                bytes: tag.to_vec(),
+                _charge: charge,
+            });
+        }
+        #[cfg(feature = "storages")]
+        if matches!(tag[0], STORAGE | STORAGE_REPLY | STORAGE_FAILED) {
+            let count = (n - 1) as u64;
+            if io::copy(&mut input.take(count), &mut io::sink())? != count {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            return Ok(Block {
+                bytes: tag.to_vec(),
+                _charge: charge,
+            });
+        }
+        io::copy(&mut input.take((n - 1) as u64), &mut io::sink())?;
         return Err(io::Error::from(io::ErrorKind::OutOfMemory));
     }
     let mut bytes = vec![0; n];
@@ -202,6 +224,8 @@ struct State {
     exit: Option<Exit>,
     status: Option<i64>,
     failure: Option<String>,
+    storage_error: Option<String>,
+    flushed: bool,
     activity: Activity,
     ready: bool,
     reader_done: bool,
@@ -424,8 +448,26 @@ impl Process {
             if self.state.lock().unwrap().disconnected {
                 return Ok(());
             }
-            let block = read(&mut output, &self.budget)?;
+            let block = match read(&mut output, &self.budget) {
+                Err(error) if error.kind() == io::ErrorKind::OutOfMemory => {
+                    self.terminate(Exit::Memory);
+                    continue;
+                }
+                result => result?,
+            };
             let bytes = &block.bytes;
+            if bytes.as_slice() == [FLUSHED] {
+                self.state.lock().unwrap().flushed = true;
+                continue;
+            }
+            if bytes.first() == Some(&STORAGE_FAILED) {
+                self.state.lock().unwrap().storage_error = Some(if bytes.len() == 1 {
+                    "Partition flush failed".into()
+                } else {
+                    String::from_utf8_lossy(&bytes[1..]).into_owned()
+                });
+                continue;
+            }
             #[cfg(feature = "storages")]
             if bytes.first() == Some(&STORAGE_REPLY) {
                 let pending = self
@@ -440,6 +482,9 @@ impl Process {
             }
             if bytes.first() == Some(&COOKIE) {
                 let s = self.state.lock().unwrap();
+                if s.stop.is_some() && s.disk {
+                    continue;
+                }
                 let policy = s.cookie_access()?;
                 let tx = s
                     .sender
@@ -481,7 +526,14 @@ impl Process {
                 self.wake.notify_one();
                 continue;
             }
-            let Envelope { mut frame, charge } = decode(bytes, wire::Sender::Helper, &self.budget)?;
+            let Envelope { mut frame, charge } =
+                match decode(bytes, wire::Sender::Helper, &self.budget) {
+                    Err(error) if error.kind() == io::ErrorKind::OutOfMemory => {
+                        self.terminate(Exit::Memory);
+                        continue;
+                    }
+                    result => result?,
+                };
             drop(block);
             peer.lock()
                 .unwrap()
@@ -517,6 +569,10 @@ impl Process {
     }
 
     fn supervise(self: &Arc<Self>, grants: Grants, rx: mpsc::Receiver<Outbound>) -> io::Result<()> {
+        #[cfg(feature = "storages")]
+        if let Some(disk) = &grants.storage.disk {
+            drop(disk.gate.lock().unwrap());
+        }
         let os::Spawned {
             mut child,
             mut input,
@@ -563,7 +619,13 @@ impl Process {
                                 continue;
                             }
                         };
-                        let block = encode_for_pipe(&env.frame, &sender.budget)?;
+                        let block = match encode_for_pipe(&env.frame, &sender.budget) {
+                            Err(error) if error.kind() == io::ErrorKind::OutOfMemory => {
+                                sender.terminate(Exit::Memory);
+                                continue;
+                            }
+                            result => result?,
+                        };
                         sending
                             .lock()
                             .unwrap()
@@ -675,14 +737,14 @@ impl Process {
                 }
             } else if s.stop.is_some() && !killed {
                 s.revoke_cookies();
-                if s.disk && s.stop == Some(Exit::Terminated) && s.ready && !s.reader_done {
+                if s.disk && s.ready && !s.reader_done && !s.flushed {
                     let started = stopping.get_or_insert_with(|| {
                         if let Some(tx) = &s.sender {
                             let _ = tx.send(Outbound::Stop);
                         }
                         now
                     });
-                    if now.duration_since(*started) < Duration::from_secs(2) {
+                    if now.duration_since(*started) < Duration::from_secs(10) {
                         drop(
                             self.wake
                                 .wait_timeout(s, Duration::from_millis(10))
@@ -690,6 +752,9 @@ impl Process {
                         );
                         continue;
                     }
+                    s.storage_error = Some(
+                        "The partition writer did not finish before the helper stopped".into(),
+                    );
                 }
                 drop(s);
                 child.kill()?;
@@ -754,6 +819,9 @@ impl RemoteStorage for Process {
         let _one = self.requests.lock().unwrap();
         let mut bytes = vec![STORAGE];
         serde_json::to_writer(&mut bytes, &op).map_err(|e| e.to_string())?;
+        if bytes.len() > BYTE_LIMIT {
+            return Err("The partition request is too large for the helper".into());
+        }
         let mut charge = Charge::new(&self.budget);
         if !charge.add(bytes.len()) {
             return Err("Partition request exceeds the byte budget".into());
@@ -774,10 +842,12 @@ impl RemoteStorage for Process {
                 .map_err(|_| "The partition helper exited")?;
             s.pending = Some(tx);
         }
-        let block = rx.recv_timeout(Duration::from_secs(10)).map_err(|_| {
-            self.terminate(Exit::Crashed);
-            "The partition helper did not answer"
-        })?;
+        let block = rx
+            .recv()
+            .map_err(|_| "The partition helper exited before answering")?;
+        if block.bytes.len() == 1 {
+            return Err("Partition reply exceeds the byte budget".into());
+        }
         serde_json::from_slice(&block.bytes[1..]).map_err(|e| e.to_string())?
     }
 }
@@ -851,17 +921,15 @@ impl Backend for Process {
         let s = self.state.lock().unwrap();
         s.stop.or(s.exit)
     }
-    fn wait_for_storage(&self, until: Instant) {
-        let s = self.state.lock().unwrap();
-        if s.disk {
-            drop(
-                self.wake
-                    .wait_timeout_while(s, until.saturating_duration_since(Instant::now()), |s| {
-                        s.exit.is_none()
-                    })
-                    .unwrap(),
-            );
-        }
+    fn storage_error(&self) -> Option<String> {
+        self.state.lock().unwrap().storage_error.clone()
+    }
+    fn wait_for_storage(&self) {
+        drop(
+            self.wake
+                .wait_while(self.state.lock().unwrap(), |s| s.disk && s.exit.is_none())
+                .unwrap(),
+        )
     }
     fn finished(&self) -> Option<Exit> {
         self.state.lock().unwrap().exit
@@ -973,7 +1041,15 @@ static GUEST_DISK: OnceLock<Arc<crate::embed::Disk>> = OnceLock::new();
 fn flush_guest() {
     #[cfg(feature = "storages")]
     if let Some(disk) = GUEST_DISK.get() {
-        disk.flush();
+        static FLUSH: OnceLock<()> = OnceLock::new();
+        FLUSH.get_or_init(|| {
+            if let Err(why) = disk.close_helper() {
+                let mut frame = vec![STORAGE_FAILED];
+                frame.extend_from_slice(why.as_bytes());
+                Guest.write(&frame);
+            }
+            Guest.write(&[FLUSHED]);
+        });
     }
 }
 
@@ -1008,9 +1084,7 @@ impl Backend for Guest {
         encode(&env.frame).is_ok_and(|bytes| self.write(&bytes))
     }
     fn terminate(&self, why: Exit) {
-        if why == Exit::Closed {
-            flush_guest();
-        }
+        flush_guest();
         if let Ok(bytes) = encode(&Frame::Exit(why)) {
             self.write(&bytes);
         }
@@ -1042,6 +1116,9 @@ impl isolate::ByteBudget for Hold {
         }
         Guest.terminate(Exit::Memory);
         false
+    }
+    fn try_reserve(&self, bytes: usize) -> bool {
+        self.0.reserve(bytes)
     }
     fn release(&self, bytes: usize) {
         self.0.release(bytes);
@@ -1086,11 +1163,19 @@ pub(crate) fn helper() -> io::Result<()> {
         ));
     }
     let deadline = grants.task_time.is_some();
-    grants.memory = None;
+    // Leave room under the process limit for a final snapshot and encryption.
+    #[cfg(feature = "storages")]
+    let heap = grants
+        .memory
+        .filter(|_| grants.storage.quotas.local.is_some())
+        .map(|n| n.saturating_sub(96 << 20).max(n / 3));
+    #[cfg(not(feature = "storages"))]
+    let heap = None;
+    grants.memory = heap;
     let c = module_loader::context(Rc::new(super::Loader(id))).map_err(io::Error::other)?;
     let g = c.raw();
     // SAFETY: this thread owns the fresh source VM until process exit.
-    unsafe { agent::prepare(g) };
+    let termination = unsafe { agent::prepare(g) };
     let waker = web::set_own_loop(c.id());
     let guest = Arc::new(Guest);
     let (reply_tx, replies) = mpsc::sync_channel(1);
@@ -1108,7 +1193,7 @@ pub(crate) fn helper() -> io::Result<()> {
     grants.net.compile(jar).map_err(io::Error::other)?;
     #[cfg(feature = "storages")]
     let storage = grants.storage.folders.take().map(|folders| {
-        let disk = Arc::new(crate::embed::Disk::new(folders));
+        let disk = Arc::new(crate::embed::Disk::new(folders, Default::default()));
         let _ = GUEST_DISK.set(disk.clone());
         grants.storage.disk = Some(disk.clone());
         (disk, grants.storage.quotas)
@@ -1138,6 +1223,8 @@ pub(crate) fn helper() -> io::Result<()> {
                     Err(_) => break,
                 };
                 if block.bytes == [STOP] {
+                    termination.terminate();
+                    web::wake(target);
                     flush_guest();
                     std::process::exit(0);
                 }
@@ -1146,13 +1233,27 @@ pub(crate) fn helper() -> io::Result<()> {
                     let Some((disk, quotas)) = &storage else {
                         break;
                     };
-                    let Ok(op) = serde_json::from_slice(&block.bytes[1..]) else {
-                        break;
+                    let reply = if block.bytes.len() == 1 {
+                        Err("Partition request exceeds the helper byte budget".into())
+                    } else {
+                        let Ok(op) = serde_json::from_slice(&block.bytes[1..]) else {
+                            break;
+                        };
+                        disk.run(op, *quotas)
                     };
-                    let reply = disk.run(op, *quotas);
-                    disk.pump();
                     let mut bytes = vec![STORAGE_REPLY];
-                    if serde_json::to_writer(&mut bytes, &reply).is_err() || !Guest.write(&bytes) {
+                    if serde_json::to_writer(&mut bytes, &reply).is_err()
+                        || bytes.len() > BYTE_LIMIT
+                    {
+                        bytes.truncate(1);
+                        let _ = serde_json::to_writer(
+                            &mut bytes,
+                            &Err::<StorageReply, _>(
+                                "The partition reply is too large for the pipe",
+                            ),
+                        );
+                    }
+                    if !Guest.write(&bytes) {
                         break;
                     }
                     continue;
@@ -1199,15 +1300,13 @@ pub(crate) fn helper() -> io::Result<()> {
                 if deadline {
                     guest.running(active)
                 }
-                #[cfg(feature = "storages")]
-                if !active {
-                    if let Some(disk) = GUEST_DISK.get() {
-                        disk.pump();
-                    }
-                }
             },
         );
+        if agent::exceeded_heap_limit(g) {
+            Guest.terminate(Exit::Memory);
+        }
     }
+    flush_guest();
     Ok(())
 }
 

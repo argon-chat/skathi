@@ -24,6 +24,8 @@ struct State {
     target: Option<ContextId>,
     handle: Option<agent::TerminationHandle>,
     exit: Option<Exit>,
+    flushing: bool,
+    storage_error: Option<String>,
     deadline: Option<Instant>,
 }
 
@@ -45,6 +47,9 @@ impl sk_runtime::redjs::webapi::isolate::ByteBudget for Vm {
         false
     }
 
+    fn try_reserve(&self, bytes: usize) -> bool {
+        self.budget.reserve(bytes)
+    }
     fn release(&self, bytes: usize) {
         self.budget.release(bytes);
     }
@@ -88,6 +93,12 @@ impl Vm {
             })
             .map_err(|_| "The host already has 16 active Moderate isolates".to_string())?;
         let slot = ThreadSlot;
+        #[cfg(feature = "storages")]
+        let disk = grants.storage.disk.clone();
+        #[cfg(feature = "storages")]
+        {
+            self.state.lock().unwrap().flushing = disk.is_some();
+        }
         self.state.lock().unwrap().policy = grants.net.policy.clone();
         let name = format!("skathi-isolate:{}", grants.name);
         agent::spawn(name, move || {
@@ -98,8 +109,21 @@ impl Vm {
                 Ok(Err(message)) => Some(message),
                 Err(_) => Some("The isolate thread panicked".into()),
             };
-            self.end(Exit::Crashed, failure);
             drop(slot);
+            #[cfg(feature = "storages")]
+            if let Some(disk) = disk {
+                let error = crate::embed::PartitionClaim::finish_vm(self.id, &disk).err();
+                drop(disk);
+                let mut s = self.state.lock().unwrap();
+                s.storage_error = error;
+                s.flushing = false;
+                let reason = *s.exit.get_or_insert(Exit::Crashed);
+                self.changed.notify_all();
+                drop(s);
+                self.notify(failure.map_or(Frame::Exit(reason), Frame::Failed));
+                return;
+            }
+            self.end(Exit::Crashed, failure);
         })
         .map(|_| ())
         .map_err(|e| format!("The isolate thread could not start: {e}"))
@@ -133,6 +157,10 @@ impl Vm {
             s.target = Some(c.id());
             s.handle = Some(handle);
         }
+        #[cfg(feature = "storages")]
+        let gate = grants.storage.disk.as_ref().map(|d| d.gate.clone());
+        #[cfg(feature = "storages")]
+        let guard = gate.as_ref().map(|g| g.lock().unwrap());
         let endpoint = Endpoint::plugin(
             &c,
             self.id,
@@ -141,6 +169,8 @@ impl Vm {
             self.budget.clone(),
             &mut grants,
         )?;
+        #[cfg(feature = "storages")]
+        drop(guard);
         web::set_thread_pump_budget_us(Some(0));
         if self.task_time.is_some() {
             let vm = Arc::clone(self);
@@ -208,6 +238,9 @@ impl Vm {
         }
         s.exit = Some(reason);
         self.stop(&s);
+        if s.flushing {
+            return;
+        }
         #[cfg(feature = "indexeddb")]
         let target = s.target;
         drop(s);
@@ -287,6 +320,24 @@ impl Backend for Vm {
         self.end(reason, None);
     }
 
+    fn storage_error(&self) -> Option<String> {
+        self.state.lock().unwrap().storage_error.clone()
+    }
+    fn finished(&self) -> Option<Exit> {
+        let s = self.state.lock().unwrap();
+        if s.flushing {
+            None
+        } else {
+            s.exit
+        }
+    }
+    fn wait_for_storage(&self) {
+        drop(
+            self.changed
+                .wait_while(self.state.lock().unwrap(), |s| s.flushing)
+                .unwrap(),
+        );
+    }
     fn exit(&self) -> Option<Exit> {
         self.state.lock().unwrap().exit
     }

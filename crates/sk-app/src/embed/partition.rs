@@ -27,18 +27,19 @@ pub struct IsolatePartition {
     #[cfg(feature = "storages")]
     data: sk_storage::partition::Partition,
     pub cookies: IsolateCookies,
-    pub local: IsolateLocal,
+    local: IsolateLocal,
 }
 
 /// Opens the app's handle to a partition, even while no isolate holds it.
 pub fn isolate_partition(id: &str) -> Result<IsolatePartition, String> {
     #[cfg(feature = "storages")]
     {
-        let data = sk_storage::partition::Roots::installed(super::data_dir())?.open(id)?;
+        let data = sk_storage::partition::Roots::installed(super::data_dir())?.handle(id)?;
         Ok(IsolatePartition {
             id: id.into(),
             cookies: IsolateCookies(data.cookies()),
             local: IsolateLocal {
+                gate: gate(id),
                 id: id.into(),
                 data: data.clone(),
             },
@@ -61,6 +62,10 @@ pub fn isolate_partitions() -> Result<Vec<String>, String> {
 }
 
 impl IsolatePartition {
+    pub fn local(&self) -> &IsolateLocal {
+        &self.local
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -82,31 +87,47 @@ impl IsolatePartition {
 
     /// Pass None to clear all kinds, including data in live isolates.
     pub fn clear(&self, kinds: Option<&[PartitionKind]>) -> Result<(), String> {
-        if kinds.is_none_or(|k| k.contains(&PartitionKind::Cookies)) {
-            #[cfg(feature = "storages")]
-            self.data.clear_cookies()?;
-            #[cfg(not(feature = "storages"))]
-            return Err(UNSUPPORTED.into());
-        }
-        #[cfg(all(feature = "storages", feature = "indexeddb"))]
-        if kinds.is_none_or(|k| k.contains(&PartitionKind::IndexedDB)) {
-            self.local.run(StorageOp::ClearDatabases)?;
-        }
         #[cfg(feature = "storages")]
-        if kinds.is_none_or(|k| k.contains(&PartitionKind::Cache)) {
-            self.local.run(StorageOp::ClearCache)?;
+        {
+            let wants = |kind| kinds.is_none_or(|k| k.contains(&kind));
+            let (local, idb, cache) = (
+                wants(PartitionKind::Local),
+                cfg!(feature = "indexeddb") && wants(PartitionKind::IndexedDB),
+                wants(PartitionKind::Cache),
+            );
+            if local || idb || cache {
+                self.local
+                    .run(StorageOp::ClearSelected { local, idb, cache })
+                    .map_err(|why| {
+                        if wants(PartitionKind::Cookies) {
+                            format!("{why}. Cookies were left unchanged")
+                        } else {
+                            why
+                        }
+                    })?;
+            }
+            if wants(PartitionKind::Cookies) {
+                self.data
+                    .clear_cookies()
+                    .map_err(|e| format!("cookies: {e}"))?;
+            }
+            Ok(())
         }
-        if kinds.is_none_or(|k| k.contains(&PartitionKind::Local)) {
-            self.local.clear()?;
+        #[cfg(not(feature = "storages"))]
+        {
+            let _ = kinds;
+            Err(UNSUPPORTED.into())
         }
-        Ok(())
     }
 
     pub fn delete(&self) -> Result<(), String> {
+        #[cfg(feature = "storages")]
+        let _guard = self.local.gate.lock().unwrap();
         let holders = HOLDERS.lock().unwrap();
         if holders.contains_key(&self.id) {
             return Err("Terminate all isolates using the partition before deleting it".into());
         }
+        drop(holders);
         #[cfg(feature = "storages")]
         return self.data.delete();
         #[cfg(not(feature = "storages"))]
@@ -117,6 +138,8 @@ impl IsolatePartition {
 #[derive(Clone)]
 pub struct IsolateLocal {
     #[cfg(feature = "storages")]
+    gate: std::sync::Arc<Mutex<()>>,
+    #[cfg(feature = "storages")]
     id: String,
     #[cfg(feature = "storages")]
     data: sk_storage::partition::Partition,
@@ -124,6 +147,11 @@ pub struct IsolateLocal {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) enum StorageOp {
+    ClearSelected {
+        local: bool,
+        idb: bool,
+        cache: bool,
+    },
     #[cfg(feature = "indexeddb")]
     DatabaseUsage,
     #[cfg(feature = "indexeddb")]
@@ -165,6 +193,7 @@ pub(crate) trait RemoteStorage: Send + Sync {
 
 #[cfg(feature = "storages")]
 pub(crate) struct Disk {
+    pub gate: std::sync::Arc<Mutex<()>>,
     pub folders: Folders,
     local: std::sync::OnceLock<Result<sk_storage::partition::Local, String>>,
     cache: Mutex<Option<std::sync::Arc<sk_runtime::redjs::webapi::http::cache::Cache>>>,
@@ -174,8 +203,9 @@ pub(crate) struct Disk {
 
 #[cfg(feature = "storages")]
 impl Disk {
-    pub fn new(folders: Folders) -> Self {
+    pub fn new(folders: Folders, gate: std::sync::Arc<Mutex<()>>) -> Self {
         Self {
+            gate,
             folders,
             local: Default::default(),
             cache: Mutex::default(),
@@ -184,10 +214,13 @@ impl Disk {
         }
     }
 
+    fn encrypted(&self) -> Option<bool> {
+        sk_storage::partition::encryption(&self.folders.0, self.folders.2)
+    }
     pub fn local(&self) -> Result<&sk_storage::partition::Local, String> {
         self.local
             .get_or_init(|| {
-                sk_storage::partition::Local::open(self.folders.0.clone(), self.folders.2)
+                sk_storage::partition::Local::open(self.folders.0.clone(), self.encrypted())
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -205,7 +238,7 @@ impl Disk {
         }
         let db = sk_storage::idb::partition(
             &self.folders.0,
-            self.folders.2,
+            self.encrypted(),
             quota.unwrap_or(64 << 20) as u64,
         )?;
         if quota.is_some() {
@@ -226,26 +259,54 @@ impl Disk {
         let cache = sk_storage::http_cache::partition(
             self.folders.1.join("http"),
             quota as u64,
-            self.folders.2,
+            self.encrypted(),
         )?;
         Ok(slot.insert(cache).clone())
     }
 
-    pub fn pump(&self) {
+    pub(crate) fn close_helper(&self) -> Result<(), String> {
         if let Some(Ok(local)) = self.local.get() {
-            local.pump();
+            local.area.close();
         }
+        self.flush()
     }
-    pub fn flush(&self) {
-        if let Some(Ok(local)) = self.local.get() {
-            let _ = local.flush();
-        }
+
+    pub fn flush(&self) -> Result<(), String> {
         if let Some(cache) = self.cache.lock().unwrap().as_ref() {
             cache.flush();
         }
+        if let Some(Ok(local)) = self.local.get() {
+            local.flush()?;
+        }
+        Ok(())
     }
 
     pub fn run(&self, op: StorageOp, quotas: Quotas) -> Result<StorageReply, String> {
+        if let StorageOp::ClearSelected { local, idb, cache } = op {
+            let mut failed = Vec::new();
+            let mut clear = |kind: &str, op| {
+                if let Err(why) = self.run(op, quotas) {
+                    failed.push(format!("{kind}: {why}"))
+                }
+            };
+            #[cfg(feature = "indexeddb")]
+            if idb {
+                clear("indexedDB", StorageOp::ClearDatabases);
+            }
+            #[cfg(not(feature = "indexeddb"))]
+            let _ = idb;
+            if cache {
+                clear("cache", StorageOp::ClearCache);
+            }
+            if local {
+                clear("local", StorageOp::Clear);
+            }
+            return if failed.is_empty() {
+                Ok(StorageReply::Done)
+            } else {
+                Err(failed.join(", "))
+            };
+        }
         #[cfg(feature = "indexeddb")]
         if matches!(op, StorageOp::DatabaseUsage | StorageOp::ClearDatabases) {
             let clear = matches!(op, StorageOp::ClearDatabases);
@@ -277,7 +338,7 @@ impl Disk {
             let cache = if let Some(quota) = quotas.cache {
                 self.cache(quota)?
             } else if dir.try_exists().map_err(|e| e.to_string())? {
-                sk_storage::http_cache::partition(dir, u64::MAX, self.folders.2)?
+                sk_storage::http_cache::partition(dir, u64::MAX, self.encrypted())?
             } else {
                 return Ok(if clear {
                     StorageReply::Done
@@ -294,14 +355,22 @@ impl Disk {
         let local = self.local()?;
         let area = &local.area;
         Ok(match op {
-            StorageOp::CacheUsage | StorageOp::ClearCache => unreachable!(),
+            StorageOp::CacheUsage | StorageOp::ClearCache | StorageOp::ClearSelected { .. } => {
+                unreachable!()
+            }
             #[cfg(feature = "indexeddb")]
             StorageOp::DatabaseUsage | StorageOp::ClearDatabases => unreachable!(),
             StorageOp::Get(k) => StorageReply::Value(area.get(&k)),
             StorageOp::Keys => StorageReply::Keys(area.keys()),
             StorageOp::Usage => StorageReply::Bytes(area.usage() as u64),
             StorageOp::Set(k, v) => {
-                area.set(&k, v, quotas.local.unwrap_or(64 << 20))?;
+                area.set(
+                    &k,
+                    v,
+                    quotas
+                        .local
+                        .unwrap_or(sk_runtime::redjs::webapi::storage::MAX_AREA_BYTES),
+                )?;
                 StorageReply::Done
             }
             StorageOp::Delete(k) => StorageReply::Deleted(area.delete(&k)),
@@ -320,6 +389,7 @@ impl IsolateLocal {
     fn run(&self, op: StorageOp) -> Result<StorageReply, String> {
         #[cfg(feature = "storages")]
         {
+            let _guard = self.gate.lock().unwrap();
             let holders = HOLDERS.lock().unwrap();
             let live = holders.get(&self.id);
             let mut quotas = Quotas::default();
@@ -334,16 +404,17 @@ impl IsolateLocal {
                     return remote.run(op);
                 }
                 if let Some(d) = &holder.disk {
-                    disk = Some(d.as_ref());
+                    disk = Some(d.clone());
                 }
                 quotas.local = quotas.local.or(holder.quotas.local);
                 quotas.idb = quotas.idb.or(holder.quotas.idb);
                 quotas.cache = quotas.cache.or(holder.quotas.cache);
             }
+            drop(holders);
             if let Some(disk) = disk {
                 return disk.run(op, quotas);
             }
-            let disk = Disk::new(self.data.folders());
+            let disk = Disk::new(self.data.folders(), self.gate.clone());
             let result = disk.run(op, quotas)?;
             if let Some(Ok(local)) = disk.local.get() {
                 local.flush()?;
@@ -413,6 +484,19 @@ enum Access {
     Helper,
 }
 
+#[cfg(feature = "storages")]
+fn gate(id: &str) -> std::sync::Arc<Mutex<()>> {
+    static GATES: Mutex<BTreeMap<String, std::sync::Weak<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let mut gates = GATES.lock().unwrap();
+    if let Some(gate) = gates.get(id).and_then(|g| g.upgrade()) {
+        return gate;
+    }
+    gates.retain(|_, g| g.strong_count() > 0);
+    let gate = std::sync::Arc::new(Mutex::new(()));
+    gates.insert(id.into(), std::sync::Arc::downgrade(&gate));
+    gate
+}
+
 static HOLDERS: Mutex<BTreeMap<String, BTreeMap<u64, Holder>>> = Mutex::new(BTreeMap::new());
 
 pub(crate) struct PartitionClaim {
@@ -427,6 +511,7 @@ impl PartitionClaim {
         data: &IsolatePartition,
         quotas: Quotas,
     ) -> Result<std::sync::Arc<Disk>, String> {
+        let folders = data.data.folders();
         let mut holders = HOLDERS.lock().unwrap();
         let live = holders.get_mut(&self.id).unwrap();
         for other in live.values() {
@@ -445,7 +530,7 @@ impl PartitionClaim {
         let disk = live
             .values()
             .find_map(|h| h.disk.clone())
-            .unwrap_or_else(|| std::sync::Arc::new(Disk::new(data.data.folders())));
+            .unwrap_or_else(|| std::sync::Arc::new(Disk::new(folders, data.local.gate.clone())));
         let holder = live.get_mut(&self.isolate).unwrap();
         holder.quotas = quotas;
         holder.disk = Some(disk.clone());
@@ -512,33 +597,54 @@ impl PartitionClaim {
     }
 }
 
+#[cfg(feature = "storages")]
+impl PartitionClaim {
+    pub(crate) fn finish_vm(isolate: u64, disk: &Disk) -> Result<(), String> {
+        let _guard = disk.gate.lock().unwrap();
+        let (cache, idb) = {
+            let mut holders = HOLDERS.lock().unwrap();
+            let Some(live) = holders.values_mut().find(|h| h.contains_key(&isolate)) else {
+                return Ok(());
+            };
+            let holder = live.get_mut(&isolate).unwrap();
+            holder.quotas = Quotas::default();
+            holder.disk.take();
+            (
+                live.values().any(|h| h.quotas.cache.is_some()),
+                live.values().any(|h| h.quotas.idb.is_some()),
+            )
+        };
+        let result = disk.flush();
+        if !cache {
+            disk.cache.lock().unwrap().take();
+        }
+        #[cfg(feature = "indexeddb")]
+        if !idb {
+            disk.idb.lock().unwrap().take();
+        }
+        #[cfg(not(feature = "indexeddb"))]
+        let _ = idb;
+        result
+    }
+}
+
 impl Drop for PartitionClaim {
     fn drop(&mut self) {
         let mut holders = HOLDERS.lock().unwrap();
-        let id = &self.id;
-        if let Some(live) = holders.get_mut(id) {
+        if let Some(live) = holders.get_mut(&self.id) {
+            let removed = live.remove(&self.isolate);
+            if live.is_empty() {
+                holders.remove(&self.id);
+            }
+            drop(holders);
             #[cfg(feature = "storages")]
-            if let Some(holder) = live.remove(&self.isolate) {
-                if let Some(disk) = holder.disk {
-                    if !live.values().any(|h| h.quotas.cache.is_some()) {
-                        disk.cache.lock().unwrap().take();
-                    }
-                    if !live.values().any(|h| h.quotas.local.is_some()) {
-                        if let Some(Ok(local)) = disk.local.get() {
-                            let _ = local.flush();
-                        }
-                    }
-                    #[cfg(feature = "indexeddb")]
-                    if !live.values().any(|h| h.quotas.idb.is_some()) {
-                        disk.idb.lock().unwrap().take();
-                    }
+            if let Some(disk) = removed.and_then(|h| h.disk) {
+                if std::sync::Arc::strong_count(&disk) == 1 {
+                    super::pool_run(Box::new(move || drop(disk)));
                 }
             }
             #[cfg(not(feature = "storages"))]
-            live.remove(&self.isolate);
-            if live.is_empty() {
-                holders.remove(id);
-            }
+            drop(removed);
         }
     }
 }

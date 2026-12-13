@@ -180,6 +180,12 @@ impl Host {
         let Some(folder) = st.folder.clone() else {
             return Vec::new();
         };
+        if self.named
+            && let Err(e) = crate::partition::migrate_cookies(&folder)
+        {
+            self.note(st, format!("Could not migrate isolate cookies: {e}"));
+            return Vec::new();
+        }
         let path = path_in(&folder);
         let raw = match if self.named {
             read_sealed(&path)

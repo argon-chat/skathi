@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 pub struct Roots {
     pub(crate) storage: PathBuf,
@@ -79,6 +79,12 @@ impl Roots {
     }
 
     pub fn open(&self, id: &str) -> Result<Partition, String> {
+        let p = self.handle(id)?;
+        p.migrate()?;
+        Ok(p)
+    }
+
+    pub fn handle(&self, id: &str) -> Result<Partition, String> {
         if !valid(id) {
             return Err(
                 "Use 1 to 64 ASCII letters, digits, dots, underscores or hyphens for partition"
@@ -88,10 +94,6 @@ impl Roots {
         let key = key(id);
         let storage = self.storage.join("isolates").join(&key);
         let cache = self.cache.join("isolates").join(&key);
-        let old = self.storage.join("isolate-cookies").join(&key);
-        let _writer = cookies::WRITING.lock().unwrap();
-        migrate(&old, &storage)
-            .map_err(|e| format!("Could not move the cookies for partition {id}: {e}"))?;
         let store = cookies::named(&storage);
         Ok(Partition {
             storage,
@@ -131,7 +133,20 @@ impl Roots {
     }
 }
 
-fn migrate(old: &Path, storage: &Path) -> io::Result<()> {
+pub(crate) fn migrate_cookies(storage: &Path) -> io::Result<()> {
+    let Some(parent) = storage.parent().filter(|p| p.ends_with("isolates")) else {
+        return Ok(());
+    };
+    let Some(root) = parent.parent() else {
+        return Ok(());
+    };
+    let Some(key) = storage.file_name() else {
+        return Ok(());
+    };
+    let old = root.join("isolate-cookies").join(key);
+    static MIGRATION: Mutex<()> = Mutex::new(());
+    let _guard = MIGRATION.lock().unwrap();
+    let old = &old;
     let src = cookies::path_in(old);
     if src.try_exists()? {
         let dest = cookies::path_in(storage);
@@ -148,19 +163,34 @@ fn migrate(old: &Path, storage: &Path) -> io::Result<()> {
     Ok(())
 }
 
+pub fn encryption(dir: &Path, intent: Option<bool>) -> Option<bool> {
+    intent.or_else(|| {
+        dir.parent()?
+            .parent()
+            .filter(|root| crate::http_cache::storage_is_encrypted(root))
+            .map(|_| true)
+    })
+}
+
 impl Partition {
     pub fn folders(&self) -> (PathBuf, PathBuf, Option<bool>) {
-        let encrypted = crate::encryption_intent().or_else(|| {
-            crate::http_cache::storage_is_encrypted(&crate::current_folder()).then_some(true)
-        });
-        (self.storage.clone(), self.cache.clone(), encrypted)
+        (
+            self.storage.clone(),
+            self.cache.clone(),
+            crate::encryption_intent(),
+        )
     }
 
     pub fn cookies(&self) -> Arc<CookieJar> {
         self.store.jar.clone()
     }
 
+    fn migrate(&self) -> Result<(), String> {
+        migrate_cookies(&self.storage)
+            .map_err(|e| format!("Could not migrate isolate cookies: {e}"))
+    }
     pub fn cookie_bytes(&self) -> Result<u64, String> {
+        self.migrate()?;
         let _writer = cookies::WRITING.lock().unwrap();
         self.store.flush()?;
         optional(fs::metadata(cookies::path_in(&self.storage)))
@@ -169,6 +199,7 @@ impl Partition {
     }
 
     pub fn clear_cookies(&self) -> Result<(), String> {
+        self.migrate()?;
         let _writer = cookies::WRITING.lock().unwrap();
         self.store.jar.clear();
         self.store.flush()?;
@@ -176,6 +207,7 @@ impl Partition {
     }
 
     pub fn delete(&self) -> Result<(), String> {
+        self.migrate()?;
         let _writer = cookies::WRITING.lock().unwrap();
         self.store.discard();
         for dir in [&self.storage, &self.cache] {
@@ -186,60 +218,114 @@ impl Partition {
     }
 }
 
-static WRITERS: Mutex<Vec<Weak<crate::FileStorage>>> = Mutex::new(Vec::new());
-
-pub(crate) fn flush(force: bool) -> Result<(), String> {
-    let mut writers = WRITERS.lock().unwrap();
-    writers.retain(|w| w.strong_count() > 0);
-    let mut result = Ok(());
-    for writer in writers.iter().filter_map(Weak::upgrade) {
-        let mut st = writer.state.lock().unwrap();
-        if let Err(e) = if force {
-            writer.write_now(&mut st)
-        } else {
-            writer.write_due(&mut st, std::time::Instant::now())
-        } {
-            result = Err(e);
-        }
-    }
-    result
+enum Write {
+    Dirty,
+    Flush(std::sync::mpsc::SyncSender<Result<(), String>>),
+    Stop,
 }
 
 pub struct Local {
     pub area: Arc<StorageArea>,
-    writer: Arc<crate::FileStorage>,
+    tx: std::sync::mpsc::SyncSender<Write>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Local {
     pub fn open(folder: PathBuf, encrypted: Option<bool>) -> Result<Self, String> {
-        let writer = Arc::new(crate::FileStorage {
+        let file = crate::FileStorage {
             state: Mutex::new(crate::State {
                 folder,
                 encrypted: encrypted.unwrap_or_default(),
                 encryption_explicit: encrypted.is_some(),
                 ..Default::default()
             }),
-        });
-        let area = Arc::new(StorageArea::new(Some(writer.clone())));
-        if let Some(error) = writer.state.lock().unwrap().error.clone() {
-            return Err(error);
-        }
-        let mut writers = WRITERS.lock().unwrap();
-        writers.retain(|w| w.strong_count() > 0);
-        writers.push(Arc::downgrade(&writer));
-        Ok(Self { area, writer })
+        };
+        let (entries, migrate) = {
+            let mut state = file.state.lock().unwrap();
+            let loaded = file.read_folder(&mut state);
+            if let Some(error) = state.error.take() {
+                return Err(error);
+            }
+            loaded
+        };
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let dirty = tx.clone();
+        let area = Arc::new(StorageArea::from_entries(entries, move || {
+            let _ = dirty.try_send(Write::Dirty);
+        })?);
+        let source = area.clone();
+        let thread = std::thread::Builder::new()
+            .name("sk-isolate-storage".into())
+            .spawn(move || {
+                use std::time::{Duration, Instant};
+                let mut pending = migrate;
+                let mut due = Instant::now() + Duration::from_secs(1);
+                let write = || {
+                    let snapshot = source.snapshot();
+                    let mut st = file.state.lock().unwrap();
+                    st.snapshot = snapshot
+                        .into_iter()
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .collect();
+                    st.dirty = true;
+                    let result = file.write_now(&mut st).map(|_| ());
+                    st.snapshot = Vec::new();
+                    result
+                };
+                loop {
+                    let command = if pending {
+                        match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                            Ok(msg) => Some(msg),
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(_) => None,
+                        }
+                    } else {
+                        rx.recv().ok()
+                    };
+                    let reply = match command {
+                        Some(Write::Dirty) => {
+                            if !pending {
+                                due = Instant::now() + Duration::from_secs(1)
+                            }
+                            pending = true;
+                            if Instant::now() < due {
+                                continue;
+                            }
+                            None
+                        }
+                        Some(Write::Flush(reply)) => Some(reply),
+                        Some(Write::Stop) => break,
+                        None if !pending => break,
+                        None => None,
+                    };
+                    let mut result = if pending { write() } else { Ok(()) };
+                    if result.is_err() && reply.is_some() {
+                        std::thread::sleep(Duration::from_millis(50));
+                        result = write();
+                    }
+                    pending = result.is_err();
+                    due = Instant::now() + Duration::from_secs(1);
+                    if let Some(tx) = reply {
+                        let _ = tx.send(result);
+                    } else if let Err(e) = result {
+                        eprintln!("[storage] {e}")
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            area,
+            tx,
+            thread: Some(thread),
+        })
     }
 
-    pub fn pump(&self) {
-        let mut st = self.writer.state.lock().unwrap();
-        if let Err(e) = self.writer.write_due(&mut st, std::time::Instant::now()) {
-            eprintln!("[storage] {e}")
-        }
-    }
     pub fn flush(&self) -> Result<(), String> {
-        self.writer
-            .write_now(&mut self.writer.state.lock().unwrap())
-            .map(|_| ())
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.tx
+            .send(Write::Flush(tx))
+            .map_err(|_| "Partition writer stopped")?;
+        rx.recv().map_err(|_| "Partition writer stopped")?
     }
 }
 
@@ -247,6 +333,10 @@ impl Drop for Local {
     fn drop(&mut self) {
         if let Err(e) = self.flush() {
             eprintln!("[storage] {e}")
+        }
+        let _ = self.tx.send(Write::Stop);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
 }
@@ -263,6 +353,33 @@ mod tests {
         for id in ["..", "a.B-c_9", &"x".repeat(64)] {
             assert_eq!(decode(&key(id)).as_deref(), Some(id));
         }
+    }
+
+    #[test]
+    fn a_failed_flush_retries_the_latest_snapshot() {
+        let dir = std::env::temp_dir().join(format!("sk-storage-retry-{}", std::process::id()));
+        let local = Local::open(dir.clone(), Some(false)).unwrap();
+        let path = crate::file::plain_path(&dir);
+        fs::create_dir_all(&path).unwrap();
+        local.area.set("k", "first".into(), 128).unwrap();
+        local.area.set("k", "second".into(), 128).unwrap();
+        assert!(local.flush().is_err());
+        fs::remove_dir(&path).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !path.is_file() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(path.is_file());
+        drop(local);
+        assert_eq!(
+            Local::open(dir.clone(), None)
+                .unwrap()
+                .area
+                .get("k")
+                .as_deref(),
+            Some("second")
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(windows)]

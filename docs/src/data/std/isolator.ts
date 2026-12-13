@@ -20,21 +20,21 @@ const entries: Draft[] = [
     name: "IsolateLocal",
     kind: "type",
     summary:
-      "Read or edit partition localStorage with asynchronous get, set, delete, keys and clear methods. A missing key returns null.",
+      "Read or edit partition localStorage with asynchronous get, set, delete, keys and clear methods. A missing key returns null. A failed final write is reported in storageError on the isolate exit.",
   },
   {
     slug: "storage-grant",
     name: "StorageGrant",
     kind: "type",
     summary:
-      "Grant localStorage with local, sessionStorage with session and IndexedDB with indexedDB. Use true for 5 MiB per Storage area or 64 MiB for IndexedDB, or { quota } in bytes. Web Storage accepts up to 64 MiB. Only session works without a partition.",
+      "Grant localStorage with local, sessionStorage with session and IndexedDB with indexedDB. Use true for 5 MiB per Storage area or 64 MiB for IndexedDB, or { quota } in bytes. Each Web Storage area accepts up to 16 MiB and 16,384 entries. Exceeding these limits or the writer's byte budget throws QuotaExceededError. IndexedDB charges for keys, values, indexes, metadata and database files. Only session works without a partition.",
   },
   {
     slug: "net-grant",
     name: "NetGrant",
     kind: "type",
     summary:
-      "Use cache with a partition and at least one fetch pattern. Grant true for 32 MiB or { quota } in bytes. Every redirect and cache hit requires a permitted URL and address.",
+      "Use cache with a partition and at least one fetch pattern. Grant true for 32 MiB or { quota } in bytes. The cache holds up to 4,096 entries. Each hop requires a permitted URL. Cache hits need no DNS lookup. Resolved addresses are checked before connecting.",
   },
   {
     slug: "isolate-level",

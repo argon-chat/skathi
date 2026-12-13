@@ -154,8 +154,8 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
                 }
             };
         let storage = get("storage")?;
-        let local = quota(storage, "local", 5 << 20, 64 << 20)?;
-        let session = quota(storage, "session", 5 << 20, 64 << 20)?;
+        let local = quota(storage, "local", 5 << 20, 16 << 20)?;
+        let session = quota(storage, "session", 5 << 20, 16 << 20)?;
         let idb = quota(storage, "indexedDB", 64 << 20, 9_007_199_254_740_991)?;
         if idb.is_some() && !cfg!(feature = "indexeddb") {
             return Err(fail(

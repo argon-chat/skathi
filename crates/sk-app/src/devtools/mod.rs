@@ -997,6 +997,7 @@ pub fn pump() {
     let response = run(&req, &reply);
     TARGET_WINDOW.with(|c| c.set(None));
     match response {
+        Outcome::Background => {}
         Outcome::Done(text) => {
             let _ = reply.send(text);
         }
@@ -1008,6 +1009,7 @@ pub fn pump() {
 }
 
 enum Outcome {
+    Background,
     Done(String),
     Parked(Pending),
 }
@@ -1348,7 +1350,25 @@ fn run(req: &Json, reply: &Sender<String>) -> Outcome {
             req.get("paths"),
             arg("button").or_else(|| num("button").map(|n| (n as i64).to_string())),
         ),
-        "isolates" => ok(crate::stdlib::isolator::describe()),
+        "isolates" | "permissions"
+            if cmd == "isolates" || arg("op").as_deref().unwrap_or("list") == "list" =>
+        {
+            let describe = crate::stdlib::isolator::describe();
+            let permissions =
+                (cmd == "permissions").then(|| Json::from(Raw(sk_permissions::describe_json())));
+            let reply = reply.clone();
+            crate::embed::pool_run(Box::new(move || {
+                let isolates = describe();
+                let data = if let Some(Json::Obj(mut fields)) = permissions {
+                    fields.push(("isolates".into(), isolates));
+                    Json::Obj(fields)
+                } else {
+                    isolates
+                };
+                let _ = reply.send(ok(data));
+            }));
+            return Outcome::Background;
+        }
         "permissions" => cmd_permissions(arg("op").as_deref(), arg("name").as_deref()),
         "effects" => effects::command(arg("op").as_deref(), num("node"), arg("value").as_deref())
             .map_or_else(err, ok),
@@ -3289,13 +3309,6 @@ fn cmd_dialog(
 /// the answer for `name`, or all, so the next request asks again. Works on any host, unlike `dialog`.
 fn cmd_permissions(op: Option<&str>, name: Option<&str>) -> String {
     match op.unwrap_or("list") {
-        "list" => {
-            let mut description = Json::from(Raw(sk_permissions::describe_json()));
-            if let Json::Obj(fields) = &mut description {
-                fields.push(("isolates".into(), crate::stdlib::isolator::describe()));
-            }
-            ok(description)
-        }
         "reset" => match sk_permissions::reset(name) {
             Ok(names) => ok(Json::obj(vec![
                 ("reset", Json::arr(names.into_iter().map(Json::s).collect())),

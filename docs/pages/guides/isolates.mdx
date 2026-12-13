@@ -225,13 +225,22 @@ on the handle returned by `sk_app::embed::isolate_partition(id)?`.
 
 Grant `storage: { local: true, session: true }` to expose both Storage objects.
 Omitting either key leaves that global absent. Each area defaults to 5 MiB. Replace
-`true` with `{ quota: bytes }` to choose a positive limit up to 64 MiB. Keys and values
-cost two bytes per UTF-16 code unit. A write over quota throws `QuotaExceededError`.
+`true` with `{ quota: bytes }` to choose a positive limit up to 16 MiB. Each area holds up to
+16,384 entries. Keys and values cost two bytes per UTF-16 code unit. A write
+that exceeds either limit or the writer's remaining byte budget throws
+`QuotaExceededError` and leaves the area unchanged.
 Named properties and enumeration work as in the app. No `storage` events fire.
 
 `sessionStorage` starts empty, needs no partition and ends with the isolate.
 `localStorage` requires a partition and follows the app's encryption setting.
-The app can read and edit the same area even while a helper holds it.
+The app can read and edit the same area even while a helper holds it. Calls
+can reject while the helper starts or stops. A failed `clear()` reports the
+affected kinds. A value too large for a helper message rejects the operation.
+
+Writes are batched in the background. The host waits for a final flush when
+the isolate exits, including on a time or memory limit. Check `storageError`
+on the result of `terminate()` or `exited` for a failed flush. A helper crash
+can lose pending writes.
 
 ```ts
 const area = isolator.partition("markdown-table").local;
@@ -242,7 +251,7 @@ await area.delete("theme");
 await area.clear();
 ```
 
-Rust hosts use the same methods on `sk_app::embed::isolate_partition(id)?.local`
+Rust hosts use the same methods on `sk_app::embed::isolate_partition(id)?.local()`
 and receive synchronous results. Concurrent Moderate isolates share disk data
 and must agree on each shared quota. A Max helper needs exclusive use of disk
 storage and cache until it exits. Cookie access alone takes no disk claim.
@@ -252,9 +261,10 @@ storage and cache until it exits. Cookie access alone takes no disk claim.
 `storage: { indexedDB: true }` grants the partition's databases with a 64 MiB quota.
 Use `{ quota: bytes }` for a different limit. The host needs both `storages` and
 `indexeddb`. Omitting the grant leaves `indexedDB` and the IDB interfaces absent.
-A transaction over quota fails with `QuotaExceededError` carrying `quota` and
+The quota covers database files, metadata, keys, values, index entries and
+space for the SQLite write-ahead log. A transaction over quota fails with `QuotaExceededError` carrying `quota` and
 `requested`. Each isolate can have 64 connections, 128 live transactions and
-256 cursors across live transactions. A serialized value can be up to 16 MiB.
+256 cursors across live transactions. Each encoded key or serialized value can be up to 16 MiB.
 
 `indexedDB.databases()` lists only this partition. Connections on the same
 partition coordinate upgrades through `versionchange` and `blocked`. Termination
@@ -273,10 +283,12 @@ const plugin = await isolator.create({
 ```
 
 `net.cache` requires at least one fetch pattern and a partition. Use `true` for
-32 MiB. The cache evicts older entries and limits each entry to one eighth of
-the quota. It follows the app's encryption setting with a separate key.
-The host checks URL patterns and addresses on every hop before looking up an
-entry, including redirects. The app and other partitions keep separate caches.
+32 MiB. The cache evicts older entries to stay within the byte quota and
+4,096 entries. Each entry can use up to one eighth of the quota. It follows
+the app's encryption setting with a separate key.
+The host checks the URL against the current patterns on every hop, including
+cached redirects. A cache hit works offline without DNS. The host checks
+resolved addresses before connecting, including for background revalidation. The app and other partitions keep separate caches.
 
 With the grant, fetch supports `default`, `no-store`, `reload`, `no-cache`,
 `force-cache` and `only-if-cached` (with `mode: "same-origin"`). Without it,
@@ -296,14 +308,18 @@ stack. Listen for uncaught plugin errors with `onerror`.
 
 Up to 16 Moderate isolates and eight Max helpers can run concurrently. Each isolate has one 64 MiB
 budget for data in transit, pending operations, defined sources, resolved modules and buffered fetch
-responses. Exceeding it ends the isolate with reason `memory`. The optional `limits.memory` at
+responses. Web Storage also uses this budget. A Web Storage write that cannot
+fit throws `QuotaExceededError`. Optional cache writes are skipped if space
+runs out. Other operations that exceed the budget end the isolate with reason `memory`. The optional `limits.memory` at
 Moderate is a soft heap limit in bytes, checked by the collector. `memory()` reports heap
 size, capacity and external memory. `limits.taskTime` bounds one uninterrupted task in
 milliseconds. Console output carries the isolate's name. After 1,000 lines or 1 MiB in a second, the host receives one `output dropped` line.
 
 `isolator.list()` returns the app's live isolates. An isolate can call `close()` itself.
 The app can await `terminate()` or `exited` to read the exit reason. Pending calls reject
-with an `IsolateError` carrying that reason, including `closed` for voluntary closure. An exit settles when the VM is marked for termination. Its thread occupies a slot until teardown finishes.
+with an `IsolateError` carrying that reason, including `closed` for voluntary closure. With disk grants, the exit settles after the VM has stopped and the final
+flush has finished. Without disk grants, the VM can report termination while
+its thread still occupies a slot during teardown.
 Calls after exit reject with `terminated`. Reloading the app terminates its isolates.
 
 ### Max
@@ -316,7 +332,10 @@ helper: `exited` settles after the helper process is gone, with reason `crashed`
 after any exit.
 
 The memory limit covers the whole helper, engine startup included, and `memory().process` reports
-the latest sample in bytes. `taskTime` bounds each task the helper runs, and a request the app
+the latest sample in bytes. With local storage, the collector also limits the
+JavaScript heap to leave room for a final snapshot and encryption. It reserves
+up to 96 MiB or two thirds of the process limit, whichever is smaller.
+`taskTime` bounds each task the helper runs, and a request the app
 sends must start within `taskTime` of the helper having nothing to run. An async call can still
 stay pending while the helper waits for a timer or a host promise. The host also measures the
 helper's CPU time itself and ends a helper that computes while it reports no task.

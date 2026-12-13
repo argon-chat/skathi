@@ -5,7 +5,9 @@ export type HostFunction = (...args: never[]) => unknown;
 export type QuotaGrant = true | { quota: number };
 
 export interface StorageGrant {
+  /** Partition storage. Defaults to 5 MiB, up to 16 MiB and 16,384 entries. */
   local?: QuotaGrant;
+  /** Per-isolate storage. Defaults to 5 MiB, up to 16 MiB and 16,384 entries. */
   session?: QuotaGrant;
   indexedDB?: QuotaGrant;
 }
@@ -120,6 +122,8 @@ export interface IsolateExit {
   reason: "closed" | "terminated" | "timeout" | "memory" | "crashed";
   /** Helper exit status at Max. A Unix signal is reported as its negative number. */
   exitCode?: number;
+  /** Present when the host could not persist the last partition writes. */
+  storageError?: string;
 }
 
 export interface IsolateMemory {

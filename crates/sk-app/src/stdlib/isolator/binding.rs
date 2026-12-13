@@ -199,22 +199,32 @@ fn description(id: u64, level: &str, grants: &Grants) -> crate::json::Json {
 }
 
 #[cfg(sk_devtools)]
-pub(crate) fn describe() -> crate::json::Json {
-    crate::json::Json::arr(LIVE.with(|live| {
+pub(crate) fn describe() -> impl FnOnce() -> crate::json::Json + Send + 'static {
+    let items = LIVE.with(|live| {
         live.borrow()
             .values()
             .filter_map(|e| match &*e.local.borrow() {
-                Local::App(a) if a.create.is_none() && e.backend.exit().is_none() => {
-                    let mut description = a.description.clone();
-                    if let crate::json::Json::Obj(fields) = &mut description {
-                        partition::describe(fields, a.partition.as_ref());
-                    }
-                    Some(description)
-                }
+                Local::App(a) if a.create.is_none() && e.backend.exit().is_none() => Some((
+                    a.description.clone(),
+                    a.partition.as_ref().map(|p| p.data.clone()),
+                )),
                 _ => None,
             })
-            .collect()
-    }))
+            .collect::<Vec<_>>()
+    });
+    move || {
+        crate::json::Json::arr(
+            items
+                .into_iter()
+                .map(|(mut description, part)| {
+                    if let crate::json::Json::Obj(fields) = &mut description {
+                        partition::describe(fields, part.as_ref());
+                    }
+                    description
+                })
+                .collect(),
+        )
+    }
 }
 
 std_fn!(fn list(g, _args) {
@@ -403,6 +413,9 @@ unsafe fn end(g: G, e: &Endpoint, why: Exit, code: &str, startup: Option<String>
         if let Some(s) = exit {
             let obj = new_object(g, UNDEF);
             define(g, obj, "reason", js_string(g, code), 1 | 4);
+            if let Some(message) = e.backend.storage_error() {
+                define(g, obj, "storageError", js_string(g, &message), 1 | 4);
+            }
             if let Some(status) = e.backend.exit_code() {
                 define(g, obj, "exitCode", enc_f64(status as f64), 1 | 4);
             }
@@ -687,12 +700,14 @@ std_fn!(fn construct_error(g, args) {
 
 pub(crate) fn terminate_all(cx: &Context) {
     if !terminate_for_reload(cx) {
-        let until = Instant::now() + Duration::from_secs(2);
         let entries = LIVE.with(|live| live.borrow().values().cloned().collect::<Vec<_>>());
         for e in entries {
-            e.backend.wait_for_storage(until);
+            e.backend.wait_for_storage();
         }
-        let _ = terminate_for_reload(cx);
+        terminate_for_reload(cx);
+        // This hook runs after the old graph has been discarded. Deferred reloads
+        // keep the gate set until their own terminate_for_reload succeeds.
+        RELOADING.set(false);
     }
 }
 

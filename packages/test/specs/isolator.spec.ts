@@ -71,6 +71,12 @@ function inspect(command: string, args: string[]): string {
   return result.stdout.trim();
 }
 
+function privateBytes(): number {
+  return Number(
+    inspect("powershell.exe", ["-NoProfile", "-Command", `(Get-Process -Id ${app.pid}).PrivateMemorySize64`]),
+  );
+}
+
 function hostResources(): { handles: number; threads: number } {
   const pid = String(app.pid);
   const lines = (text: string) => text.split("\n").length;
@@ -116,9 +122,15 @@ test("process isolate cycles leave no helper, handle, pipe or thread behind", as
   expect(await cycles(10)).toBe(0);
   await Bun.sleep(500);
   const before = hostResources();
+  const startBytes = process.platform === "win32" ? privateBytes() : 0;
   expect(await cycles(60)).toBe(0);
   await Bun.sleep(500);
   const after = hostResources();
+  if (process.platform === "win32") {
+    const growth = privateBytes() - startBytes;
+    console.log("process churn private byte delta", growth, before, after);
+    expect(growth).toBeLessThan(12 << 20);
+  }
   expect(helpers()).toEqual([]);
   expect(after.handles - before.handles).toBeLessThan(32);
   expect(after.threads - before.threads).toBeLessThan(3);
@@ -1304,7 +1316,7 @@ test.each(["vm", "process"] as const)("%s scopes both Web Storage areas and hand
  await part.delete();await other.delete();
  localStorage.test="app";
  try {
-   rows.push(await refused({storage:{local:true}}),await refused({storage:{session:{quota:67108865}}}));
+   rows.push(await refused({storage:{local:true}}),await refused({storage:{session:{quota:(16<<20)+1}}}));
    let i=await create({partition:id});
    try{
     rows.push(await i.evaluate("['localStorage','sessionStorage','Storage','indexedDB','IDBFactory','IDBKeyRange'].every(name=>!(name in globalThis))"));
@@ -1390,7 +1402,7 @@ test.each(["vm", "process"] as const)(
    try{rows.push(await j.evaluate("openDb().then(readRow).then(v=>v===null)"));await j.evaluate("writeRow('other')")}finally{await j.terminate()}
    rows.push(await i.evaluate("writeRow(new Uint8Array(2<<20)).then(()=>false,e=>e.name==='QuotaExceededError' && e.requested>0 && e.quota>0)"));
    rows.push(await i.evaluate("readRow().then(v=>v==='first')"));
-   rows.push(await i.evaluate("(()=>{const t=db.transaction('rows','readwrite'),s=t.objectStore('rows'); try{s.put({key:2,value:new Uint8Array(17<<20)});return false}catch(e){return e instanceof TypeError}finally{t.abort()}})()"));
+   rows.push(await i.evaluate("(()=>{const t=db.transaction('rows','readwrite'),s=t.objectStore('rows'); try{s.put({key:2,value:new Uint8Array(17<<20)});return false}catch(e){return e.name==='QuotaExceededError'}finally{t.abort()}})()"));
    rows.push(await i.evaluate("(()=>{const t=db.transaction('rows'),s=t.objectStore('rows'); try{for(let n=0;n<300;n++)s.openCursor();return false}catch(e){return e.name==='QuotaExceededError'}finally{t.abort()}})()"));
    const used=(await part.usage()).indexedDB;
    rows.push(used>0,!(await indexedDB.databases()).some(d=>d.name==='shared'));
@@ -1605,6 +1617,14 @@ test.each(["vm", "process"] as const)(
           env: { SK_APP_NAME: "sk-isolate-restart-" + process.pid },
         });
         try {
+          const sealed = process.platform === "win32";
+          const folder = String(
+            await host.eval(
+              sealed
+                ? "__SK_TEST_STORAGE__.setStorageFolder(__SK_TEST_STORAGE__.folder,{encrypted:true})"
+                : "__SK_TEST_STORAGE__.folder",
+            ),
+          );
           const result = await runAt(
             level,
             `
@@ -1623,6 +1643,17 @@ test.each(["vm", "process"] as const)(
             host,
           );
           expect(result).toEqual(["1", "yes", "kept", first ? "temp" : null]);
+          if (first && sealed) {
+            const key = Buffer.from("restart-" + level).toString("hex");
+            const data = join(folder, "isolates", key);
+            const http = join(folder, "..", "cache", "isolates", key, "http");
+            expect(readFileSync(join(data, "localStorage.sealed")).includes("saved")).toBeFalse();
+            const files = readdirSync(join(data, "idb")).filter((n) => n.endsWith(".sqlite3"));
+            expect(files.length).toBeGreaterThan(0);
+            for (const f of files) expect(readFileSync(join(data, "idb", f)).includes("SQLite format 3")).toBeFalse();
+            expect(readFileSync(join(http, "mode"), "utf8").startsWith("sealed ")).toBeTrue();
+            expect(readdirSync(http).some((n) => n.endsWith(".e"))).toBeTrue();
+          }
         } finally {
           await host.close();
         }
@@ -1633,4 +1664,241 @@ test.each(["vm", "process"] as const)(
     }
   },
   60000,
+);
+
+test.each(["vm", "process"] as const)(
+  "%s can reopen a full local area after a rejected write",
+  async (level) => {
+    expect(
+      await runAt(
+        level,
+        `
+ const partition="at-limit-"+${JSON.stringify(level)},part=isolator.partition(partition);
+ const quota=16<<20,opts={partition,storage:{local:{quota}}};
+ await part.delete();
+ let i;
+ try{
+   i=await create(opts);
+   await i.evaluate("localStorage.k='漢'.repeat((16<<19)-1);0");
+   const denied=await i.evaluate("(()=>{try{localStorage.z='over'}catch(e){return e.name==='QuotaExceededError' && !localStorage.z}return false})()");
+   await i.terminate();
+   i=await create(opts);
+   return [denied,await i.evaluate("localStorage.length===1 && localStorage.k.length===(16<<19)-1")];
+ }finally{await i?.terminate();await part.delete()}
+ `,
+        60000,
+      ),
+    ).toEqual([true, true]);
+  },
+  75000,
+);
+
+test("a stopped VM hands its last completed write to the next holder", async () => {
+  expect(
+    await run(`
+ const partition="last-write",part=isolator.partition(partition),opts={partition,storage:{local:true}};
+ let i;await part.delete();
+ try{
+   for(let n=0;n<12;n++){
+    i=await create(opts);
+    const started=new Promise(resolve=>i.onmessage=resolve);
+    const pending=i.evaluate("localStorage.k='"+n+"';postMessage(1);while(true)localStorage.k='"+n+"'").catch(()=>{});
+    await started;
+    await i.terminate();
+    i=await create(opts);
+    if(await i.evaluate("localStorage.k")!==String(n))return false;
+    await i.terminate();await pending;
+   }
+   return true;
+ }finally{await i?.terminate();await part.delete()}
+ `),
+  ).toBe(true);
+}, 45000);
+
+test("a process writes through on timeout and memory exits", async () => {
+  expect(
+    await runAt(
+      "process",
+      `
+ const partition="last-process-write",part=isolator.partition(partition);
+ const rows=[];await part.delete();
+ try{
+  for(const [reason,limits,src] of [["timeout",{taskTime:150},"while(true){}"],["memory",{memory:192<<20},"const xs=[];while(true)xs.push(new Array(8192).fill(xs.length))"]]){
+   const i=await create({partition,storage:{local:true},limits});
+   await i.evaluate("localStorage.k='"+reason+"';"+src).catch(()=>{});
+   const exit=await i.exited;
+   rows.push([exit.reason,exit.storageError??null,await part.local.get("k")]);
+  }
+  return rows
+ }finally{await part.delete()}
+ `,
+      60000,
+    ),
+  ).toEqual([
+    ["timeout", null, "timeout"],
+    ["memory", null, "memory"],
+  ]);
+}, 75000);
+
+const quotaCases = `
+(async()=>{
+ const open=(name,upgrade)=>new Promise((resolve,reject)=>{
+  const r=indexedDB.open(name);r.onupgradeneeded=()=>upgrade?.(r.result);
+  r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+ });
+ const denied=work=>work().then(()=>false,e=>e.name==='QuotaExceededError');
+ const db=await open('test',db=>db.createObjectStore('r').createIndex('tags','tags',{multiEntry:true}));
+ const keyLimit=await denied(async()=>{
+   const tx=db.transaction("r","readwrite");
+   try{tx.objectStore("r").add("v","漢".repeat(9<<20))}
+   finally{tx.abort()}
+ });
+ const indexed=await denied(()=>new Promise((ok,fail)=>{
+   const tx=db.transaction("r","readwrite");
+   tx.oncomplete=()=>ok(false);tx.onabort=()=>fail(tx.error);
+   tx.objectStore("r").put({tags:Array.from({length:400},(_,n)=>n)},"x".repeat(4096));
+ }));
+ const empty=await request(db.transaction('r').objectStore('r').count())===0;
+ db.close();
+ const schema=await denied(()=>open("schema",db=>{
+   for(let n=0;n<80;n++)db.createObjectStore('s'.repeat(4096)+n);
+ }));
+ const absent=!(await indexedDB.databases()).some(x=>x.name==="schema");
+ const many=await denied(async()=>{for(let n=0;n<32;n++)(await open("more"+n)).close()});
+ return [keyLimit,indexed,empty,schema,absent,many];
+})()`;
+
+test.each(["vm", "process"] as const)(
+  "%s budgets index rows, schema and new database files",
+  async (level) => {
+    expect(
+      await runAt(
+        level,
+        `
+ const partition="db-limits",part=isolator.partition(partition),quota=256<<10;
+ await part.delete();
+ const i=await create({partition,storage:{indexedDB:{quota}}});
+ try{
+  await i.evaluate(${JSON.stringify(databaseSource)});
+  const checks=await i.evaluate(${JSON.stringify(quotaCases)});
+  return [...checks,(await part.usage()).indexedDB<=quota]
+ }finally{await i.terminate();await part.delete()}
+ `,
+      ),
+    ).toEqual([true, true, true, true, true, true, true]);
+  },
+  45000,
+);
+
+test.each(["vm", "process"] as const)(
+  "%s hides the IndexedDB folder from plugin errors",
+  async (level) => {
+    const id = "locked-" + level;
+    const folder = String(await app.eval("__SK_TEST_STORAGE__.folder"));
+    const key = Buffer.from(id).toString("hex");
+    await run(`await isolator.partition("${id}").delete()`);
+    try {
+      mkdirSync(join(folder, "isolates", key, "idb", "lock"), { recursive: true });
+      const result = await runAt(
+        level,
+        `
+   const i=await create({partition:"${id}",storage:{indexedDB:true}});
+   try{
+    return await i.evaluate("new Promise(resolve=>{const r=indexedDB.open('db');r.onerror=()=>resolve([r.error.name,String(r.error),r.error.stack]);r.onsuccess=()=>resolve(null)})")
+   }finally{await i.terminate()}`,
+      );
+      expect(result).not.toBeNull();
+      expect(JSON.stringify(result)).not.toContain(key);
+      expect(JSON.stringify(result)).not.toContain(JSON.stringify(folder).slice(1, -1));
+    } finally {
+      await run(`await isolator.partition("${id}").delete()`);
+    }
+  },
+  45000,
+);
+
+test.each(["vm", "process"] as const)(
+  "%s reports the final local write failure and refuses unreadable data",
+  async (level) => {
+    const id = "write-failed-" + level;
+    const dir = join(String(await app.eval("__SK_TEST_STORAGE__.folder")), "isolates", Buffer.from(id).toString("hex"));
+    await run(`await isolator.partition("${id}").delete()`);
+    try {
+      await runAt(level, `globalThis.__skWriting=await create({partition:"${id}",storage:{local:true}})`);
+      mkdirSync(join(dir, "localStorage.json"), { recursive: true });
+      expect(
+        await runAt(
+          level,
+          `
+   const i=globalThis.__skWriting;
+   try{await i.evaluate("localStorage.k='saved'")}finally{await i.terminate()}
+   const part=isolator.partition("${id}");
+   return [Boolean((await i.exited).storageError),await part.local.get("k").then(()=>false,()=>true)]
+  `,
+        ),
+      ).toEqual([true, true]);
+    } finally {
+      await run(
+        `await globalThis.__skWriting?.terminate();delete globalThis.__skWriting;await isolator.partition("${id}").delete()`,
+      );
+    }
+  },
+  45000,
+);
+
+test.each(["vm", "process"] as const)(
+  "%s stores only Vary digests and applies the current grant to stale hits",
+  async (level) => {
+    let hits = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        return new Response(String(++hits), {
+          headers: {
+            "cache-control": "public,max-age=0,stale-while-revalidate=600",
+            vary: "Authorization, Cookie",
+            "set-cookie": "secret=network-only",
+            etag: '"v1"',
+          },
+        });
+      },
+    });
+    const id = "stale-" + level;
+    const folder = String(await app.eval("__SK_TEST_STORAGE__.folder"));
+    try {
+      const result = await runAt(
+        level,
+        `
+   const partition="${id}",part=isolator.partition(partition),root="http://127.0.0.1:${server.port}";
+   await part.delete();
+   const opts=pattern=>({partition,net:{fetch:[root+pattern],cache:true}});
+   const source=(token,mode)=>"fetch('"+root+"/private',{mode:'same-origin',cache:'"+mode+"',headers:{Authorization:'"+token+"'}}).then(r=>r.text())";
+   let i=await create(opts("/*"));
+   try{
+     const first=await i.evaluate(source("wide-secret","default"));
+     const hit=await i.evaluate(source("wide-secret","only-if-cached"));
+     const miss=await i.evaluate(source("another","only-if-cached")).then(()=>false,()=>true);
+     await i.terminate();
+     i=await create(opts("/allowed/*"));
+     return [first===hit,miss,await i.evaluate(source("wide-secret","default")).then(()=>false,()=>true),await i.evaluate(source("wide-secret","force-cache")).then(()=>false,()=>true)]
+   }finally{await i.terminate()}
+  `,
+      );
+      expect(result).toEqual([true, true, true, true]);
+      expect(hits).toBe(1);
+      const dir = join(folder, "..", "cache", "isolates", Buffer.from(id).toString("hex"), "http");
+      const files = readdirSync(dir).filter((name) => name.endsWith(".e"));
+      expect(files.length).toBeGreaterThan(0);
+      for (const name of files) {
+        const data = readFileSync(join(dir, name));
+        expect(data.includes("wide-secret")).toBeFalse();
+        expect(data.includes("network-only")).toBeFalse();
+      }
+    } finally {
+      server.stop(true);
+      await run(`await isolator.partition("${id}").delete()`);
+    }
+  },
+  45000,
 );

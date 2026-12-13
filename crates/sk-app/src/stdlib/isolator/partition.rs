@@ -45,7 +45,7 @@ std_fn!(pub(super) fn open(g, args) {
         Err(why) => return type_error(g, &why),
     };
     let jar = cookies::object(g, part.cookies.clone());
-    let local = host_create(g, local_brand(), prototype(g, "IsolateLocal"), part.local.clone());
+    let local = host_create(g, local_brand(), prototype(g, "IsolateLocal"), part.local().clone());
     let obj = host_create(g, brand(), prototype(g, "IsolatePartition"), part);
     define(g, obj, "local", local, 1 | 4);
     define(g, obj, "cookies", jar, 1 | 4);
@@ -90,10 +90,13 @@ fn fields(usage: PartitionUsage) -> [(&'static str, u64); 4] {
 }
 
 #[cfg(sk_devtools)]
-pub(super) fn describe(out: &mut Vec<(String, crate::json::Json)>, part: Option<&HeldPartition>) {
+pub(super) fn describe(
+    out: &mut Vec<(String, crate::json::Json)>,
+    part: Option<&IsolatePartition>,
+) {
     use crate::json::Json;
-    let id = part.map(|p| Json::s(p.data.id())).unwrap_or(Json::Null);
-    let usage = part.and_then(|p| p.data.usage().ok()).map(|usage| {
+    let id = part.map(|p| Json::s(p.id())).unwrap_or(Json::Null);
+    let usage = part.and_then(|p| p.usage().ok()).map(|usage| {
         Json::obj(
             fields(usage)
                 .into_iter()

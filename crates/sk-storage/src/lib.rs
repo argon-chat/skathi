@@ -40,6 +40,7 @@ struct State {
     encryption_explicit: bool,
     snapshot: Vec<(String, String)>,
     loaded: bool,
+    unreadable: bool,
     dirty: bool,
     retry_after: Option<Instant>,
     error: Option<String>,
@@ -60,6 +61,7 @@ fn storage() -> &'static FileStorage {
 impl FileStorage {
     fn note(&self, st: &mut State, what: String) {
         eprintln!("[storage] {what}");
+        st.unreadable = true;
         st.error = Some(what);
     }
 
@@ -107,7 +109,14 @@ impl FileStorage {
 
     fn read_one(&self, st: &mut State, path: &Path) -> Option<Vec<(String, String)>> {
         let sealed = path.extension().is_some_and(|e| e == "sealed");
-        let raw = std::fs::read(path).ok()?;
+        let raw = match std::fs::read(path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(e) => {
+                self.note(st, format!("Could not read {}: {e}", path.display()));
+                return Some(Vec::new());
+            }
+        };
         let text = if sealed {
             match crypt::provider() {
                 None => {
@@ -168,6 +177,12 @@ impl FileStorage {
     }
 
     fn write_now(&self, st: &mut State) -> Result<bool, String> {
+        if st.unreadable {
+            return Err(st
+                .error
+                .clone()
+                .unwrap_or_else(|| "Storage could not be read".into()));
+        }
         if !st.dirty {
             return Ok(false);
         }
@@ -207,7 +222,11 @@ impl StorageHost for FileStorage {
         if st.folder.as_os_str().is_empty() {
             st.folder = default_folder(None);
         }
+        st.unreadable = false;
         let (entries, migrate) = self.read_folder(&mut st);
+        if st.unreadable {
+            return st.snapshot.clone();
+        }
         st.snapshot = entries.clone();
         st.loaded = true;
         st.dirty = migrate;
@@ -216,6 +235,9 @@ impl StorageHost for FileStorage {
 
     fn store(&self, entries: &[(String, String)]) {
         let mut st = self.state.lock().unwrap();
+        if st.unreadable {
+            return;
+        }
         st.snapshot = entries.to_vec();
         st.loaded = true;
         st.dirty = true;
@@ -348,7 +370,12 @@ fn relocate(folder: &Path, encrypted: Option<bool>) -> Result<(), String> {
         st.retry_after = None;
     }
     st.encrypted = encrypted;
-    st.error = None;
+    if !same_folder {
+        st.unreadable = false;
+    }
+    if !st.unreadable {
+        st.error = None;
+    }
     if moved && st.loaded {
         // Flipping encryption in place retires the old-format file; a move leaves the old one.
         if same_folder && was_encrypted != encrypted {
@@ -454,21 +481,17 @@ fn encrypt_local_storage_with(
 }
 
 pub fn flush() -> Result<bool, String> {
-    let partitions = partition::flush(true);
     let s = storage();
     let mut st = s.state.lock().unwrap();
     let r = s.write_now(&mut st);
     if let Err(e) = &r {
         st.error = Some(e.clone());
     }
-    partitions.and(r)
+    r
 }
 
 pub fn pump() {
     cookies::pump();
-    if let Err(e) = partition::flush(false) {
-        eprintln!("[storage] {e}")
-    }
     let s = storage();
     let mut st = s.state.lock().unwrap();
     if !st.dirty {
