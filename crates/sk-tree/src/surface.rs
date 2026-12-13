@@ -1931,6 +1931,12 @@ mod tests {
         lock(&PAGE)
     }
 
+    /// An HDR request advances the wait round for every window, even on other test threads.
+    pub(super) fn output_request_lock() -> MutexGuard<'static, ()> {
+        static REQUESTS: Mutex<()> = Mutex::new(());
+        lock(&REQUESTS)
+    }
+
     #[test]
     fn one_name_is_one_surface() {
         let a = surface("tests:one-name");

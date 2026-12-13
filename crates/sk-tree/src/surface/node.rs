@@ -1100,6 +1100,7 @@ mod tests {
 
     #[test]
     fn a_window_asked_to_draw_hdr_wants_its_display_reach_without_a_surface() {
+        let _requests = super::super::tests::output_request_lock();
         let (win, other) = (0x7ffb, 0x7ffa);
         assert_eq!(wanted_headroom(win, 4.0), 1.0);
         display::ask_output(Some(win), true);
@@ -1117,6 +1118,7 @@ mod tests {
 
     #[test]
     fn an_asked_window_that_is_not_drawing_keeps_the_pump_ticking_until_it_switched() {
+        let _requests = super::super::tests::output_request_lock();
         let (main, popout) = (0x7ff9, 0x7ff8);
         let now = std::time::Instant::now();
         display::sample_edr(popout, 1.0, now);

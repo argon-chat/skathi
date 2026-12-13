@@ -251,8 +251,13 @@ describe('behavior: "smooth"', () => {
       await reset();
       expect(await onList('(l.scrollTo({ top: 2000, behavior: "smooth" }), l.scrollTop)')).toBe(0);
       expect(await onList('(l.scrollBy({ top: 100, behavior: "smooth" }), l.scrollTop)')).toBeLessThan(2100);
-      await settle(800);
-      expect(await onList("l.scrollTop")).toBe(2100);
+      const deadline = Date.now() + 5_000;
+      let top: unknown = await onList("l.scrollTop");
+      while (top !== 2100 && Date.now() < deadline) {
+        await settle(50);
+        top = await onList("l.scrollTop");
+      }
+      expect(top).toBe(2100);
     },
     T,
   );

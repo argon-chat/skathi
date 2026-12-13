@@ -39,11 +39,17 @@ test(
     const meter = ctx.createAnalyser();
     tone.connect(meter);
     const answers = [await fixture.ask(tone, 'ping'), await fixture.ask(echo, 'pong')];
-    await new Promise(r => setTimeout(r, 500));
-    const moved = ctx.currentTime > 0;
     const b = new Float32Array(1024);
-    meter.getFloatTimeDomainData(b);
-    const rms = Math.sqrt(b.reduce((a, v) => a + v * v, 0) / b.length);
+    const deadline = Date.now() + 3000;
+    let heard = false;
+    for (;;) {
+      meter.getFloatTimeDomainData(b);
+      const rms = Math.sqrt(b.reduce((a, v) => a + v * v, 0) / b.length);
+      heard = Math.abs(rms - 0.25) < 1e-3;
+      if (heard || Date.now() >= deadline) break;
+      await new Promise(r => setTimeout(r, 20));
+    }
+    const moved = ctx.currentTime > 0;
     const rate = answers[0].rate === ctx.sampleRate;
     await ctx.close();
     return {
@@ -51,7 +57,7 @@ test(
       answers: answers.map(a => a.answer),
       rate,
       moved,
-      heard: moved ? Math.abs(rms - 0.25) < 1e-3 : true,
+      heard: !moved || heard,
     };
   `);
     console.log(`[audio-worklet] ${JSON.stringify(got)}`);

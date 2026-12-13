@@ -1073,6 +1073,7 @@ mod tests {
     /// [`HDR_LINGER`] from there.
     #[test]
     fn the_wait_for_a_window_on_its_way_back_reaches_the_end_of_its_linger() {
+        let _requests = super::super::tests::output_request_lock();
         let (main, popout) = (0x7fe1, 0x7fe2);
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
