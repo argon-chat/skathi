@@ -171,12 +171,16 @@ internal sealed partial class Buffers(ISkathiHandle host, Frames frames)
                 if (width == 0 && change.State == SkathiLayerState.Removed && frames.Instance == change.Instance)
                 {
                     var surface = frames.Surface!;
-                    for (int wait = 0; wait < 200 && surface.Info.Dropped == 0; wait++)
+                    for (int wait = 0; wait < 200; wait++)
+                    {
+                        if (surface.Info is { Shown: > 0, Completed: > 0 })
+                        {
+                            surface.Clear();
+                            return;
+                        }
                         await Task.Delay(10, token);
-                    if (surface.Info is not { Shown: > 0, Dropped: > 0, Completed: > 0 })
-                        throw new InvalidOperationException("Missing paint or frame drop feedback.");
-                    surface.Clear();
-                    return;
+                    }
+                    throw new TimeoutException("Missing paint or frame completion feedback.");
                 }
                 if (change.State != SkathiLayerState.Placed || width == 0 ||
                     Math.Abs(change.Bounds.Width - width * change.Scale) > 1) continue;

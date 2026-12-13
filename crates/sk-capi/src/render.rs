@@ -260,9 +260,11 @@ unsafe extern "C" fn skathi_surface_present_shared(
             WINDOWS_FENCE if texture.fence != 0 && texture.release > texture.acquire => {
                 SharedTexture::open(texture.handle).and_then(|t| t.with_fence(texture.fence))
             }
-            IOSURFACE => SharedTexture::from_mach_port(
-                u32::try_from(texture.handle).map_err(|_| "invalid Mach port")?,
-            ),
+            IOSURFACE => {
+                SharedTexture::from_mach_port(u32::try_from(texture.handle).map_err(|_| {
+                    "invalid Mach port. Supply a Mach send right that fits in 32 bits"
+                })?)
+            }
             _ => {
                 return Err(Report::invalid(
                     "supply a supported texture type and an increasing fence signal",
