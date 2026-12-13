@@ -3365,6 +3365,14 @@ impl Window {
                 handle
                     .update(&mut cx, |_, window, cx| {
                         window.dispatch_cancelled_releases(&deferred_releases, cx);
+                        // Desktop hover can reach a background test window between a scripted
+                        // Tab and its next paint. Scripted pointer input goes straight to dispatch_event.
+                        if window.assume_active
+                            && window.last_input_was_keyboard()
+                            && matches!(&event, PlatformInput::MouseMove(e) if e.pressed_button.is_none())
+                        {
+                            return DispatchEventResult::default();
+                        }
                         window.dispatch_event(event, cx)
                     })
                     .with_context(|| {
@@ -5123,8 +5131,8 @@ impl Window {
     /// the operating system says. That covers [`Window::is_window_active`],
     /// the focus paths a frame's focus events carry (with no OS activation
     /// they are empty, so `on_focus` never fires), and the inactive-window
-    /// frame throttle. The platform's activation changes are ignored while it
-    /// is set.
+    /// frame throttle. Platform activation changes are ignored, and passive
+    /// desktop pointer motion leaves scripted keyboard focus intact.
     ///
     /// Nothing at the OS level changes: the window is not raised, activated
     /// or given keyboard focus. vue-native's test hosts open their windows
@@ -17464,8 +17472,8 @@ mod inspector_tests {
 #[cfg(test)]
 mod vn_assume_active_tests {
     use crate::{
-        Context, FocusHandle, Render, Subscription, TestAppContext, Window, div, prelude::*, px,
-        size,
+        Context, EmptyView, FocusHandle, Keystroke, MouseMoveEvent, PlatformInput, Render,
+        Subscription, TestAppContext, Window, div, point, prelude::*, px, size,
     };
     use std::{cell::Cell, rc::Rc};
 
@@ -17477,6 +17485,37 @@ mod vn_assume_active_tests {
     impl Render for Focusable {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             div().size_full().track_focus(&self.handle)
+        }
+    }
+
+    #[gpui::test]
+    fn desktop_motion_cannot_steal_scripted_keyboard_focus(cx: &mut TestAppContext) {
+        let window: crate::AnyWindowHandle = cx
+            .open_window(size(px(200.), px(200.)), |_, _| EmptyView)
+            .into();
+        let mut platform = cx.test_window(window);
+        let motion = || {
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(50.), px(40.)),
+                ..Default::default()
+            })
+        };
+        for quiet in [true, false] {
+            window
+                .update(cx, |_, window, cx| {
+                    window.set_assume_active(quiet);
+                    window.dispatch_keystroke(Keystroke::parse("tab").unwrap(), cx);
+                    assert!(window.last_input_was_keyboard());
+                })
+                .unwrap();
+            platform.simulate_input(motion());
+            window
+                .update(cx, |_, window, cx| {
+                    assert_eq!(window.last_input_was_keyboard(), quiet);
+                    window.dispatch_event(motion(), cx);
+                    assert!(!window.last_input_was_keyboard());
+                })
+                .unwrap();
         }
     }
 

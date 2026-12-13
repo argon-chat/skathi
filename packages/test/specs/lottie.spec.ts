@@ -86,13 +86,22 @@ test.skipIf(!SCREENSHOTS)(
   async () => {
     expect(await observeColors("#play", 3)).toBe("bgr");
 
-    const a = (await app.send("perf")) as { builds: number; presents: number };
+    type Perf = { frames: number; uptimeMs: number; builds: number; presents: number };
+    const perf = async () => (await app.send("perf")) as Perf;
+    const a = await perf();
     const f0 = Number(await app.eval("__SK_TEST_LOTTIE__.frames.play"));
+    // At most one enterFrame can fire per host tick. Only the host clock can extend the sample.
+    const deadline = performance.now() + 5000;
     await sleep(1000);
-    const z = (await app.send("perf")) as { builds: number; presents: number };
+    let z = await perf();
+    while (z.frames - a.frames < 30 && performance.now() < deadline) {
+      await sleep(100);
+      z = await perf();
+    }
     const f1 = Number(await app.eval("__SK_TEST_LOTTIE__.frames.play"));
     console.log(
-      `[lottie] 1 s: ${z.presents - a.presents} presents, ${z.builds - a.builds} builds, ${f1 - f0} enterFrame`,
+      `[lottie] ${z.uptimeMs - a.uptimeMs} ms, ${z.frames - a.frames} host frames, ` +
+        `${z.presents - a.presents} presents, ${z.builds - a.builds} builds, ${f1 - f0} enterFrame`,
     );
     expect(z.presents - a.presents).toBeGreaterThanOrEqual(10);
     expect(z.builds - a.builds).toBeLessThanOrEqual(1);
