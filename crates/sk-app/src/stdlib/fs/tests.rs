@@ -1566,7 +1566,8 @@ fn a_watched_file_outlives_an_atomic_save_and_hears_only_itself() {
     let s = Scratch::new("watchfile");
     let dir = s.dir("dir");
     let file = dir.join("settings.json");
-    std::fs::write(&file, b"{}").unwrap();
+    let mut previous = String::from("{}");
+    std::fs::write(&file, &previous).unwrap();
     let g = grants(&[], &[&dir]);
     let c = check(&g);
     let w = watch::arm(&c, &file, false).unwrap();
@@ -1575,13 +1576,19 @@ fn a_watched_file_outlives_an_atomic_save_and_hears_only_itself() {
         ..WriteOptions::default()
     };
     for round in 0..3 {
-        ops::write(
-            &c,
-            &file,
-            bytes(format!("{{\"n\":{round}}}").as_bytes()),
-            atomic,
-        )
-        .unwrap();
+        let next = format!("{{\"n\":{round}}}");
+        let save = || ops::write(&c, &file, bytes(next.as_bytes()), atomic);
+        let mut saved = save();
+        // ReplaceFileW error 1175 leaves the original and the swap under their own names.
+        for ms in [10, 20, 40] {
+            if !matches!(&saved, Err(e) if cfg!(windows) && e.os_error == Some(1175)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), previous);
+            saved = save();
+        }
+        saved.unwrap();
         let got = seen(&w, |c| !c.is_empty());
         let replaced = |c: &Change| {
             c.kind == ChangeKind::Modified
@@ -1592,6 +1599,8 @@ fn a_watched_file_outlives_an_atomic_save_and_hears_only_itself() {
             "round {round}: {got:?}"
         );
         assert!(!got.is_empty(), "round {round}: the watch went quiet");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), next);
+        previous = next;
     }
     std::fs::write(dir.join("other.json"), b"{}").unwrap();
     std::fs::write(&file, b"last").unwrap();
