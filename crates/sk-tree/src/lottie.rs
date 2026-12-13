@@ -226,6 +226,10 @@ fn draw_on_worker(job: &Job) {
     if slot.gone {
         return;
     }
+    if let Some(err) = animation.error() {
+        slot.loaded = Some(Err(("lottie-expression", err.to_string())));
+        return;
+    }
     slot.animation = Some(animation);
     if let Some(bytes) = bytes {
         slot.drawn = Some(((frame.to_bits(), w, h), bytes));
@@ -507,6 +511,8 @@ pub fn tick(window: &mut Window, cx: &mut App) -> bool {
                     entry.transport = Some(Transport::new(meta.clone()));
                     touch.push(id);
                     draw = true;
+                } else {
+                    entry.transport = None;
                 }
                 landed.push((id, entry.src.clone(), loaded, advisories));
             }
@@ -524,8 +530,15 @@ pub fn tick(window: &mut Window, cx: &mut App) -> bool {
                 }
             })
         });
-        for (_, src, loaded, advisories) in &landed {
+        for (id, src, loaded, advisories) in &landed {
             report_load(src, loaded, advisories);
+            if loaded.is_err() {
+                let payload = EventPayload {
+                    key: Some(src),
+                    ..Default::default()
+                };
+                crate::render::js_dispatch_app(*id, tree::EV_ERROR, &payload, window, cx);
+            }
         }
     }
     let fresh: Vec<u32> = landed.iter().map(|(id, ..)| *id).collect();

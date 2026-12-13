@@ -116,7 +116,7 @@ jobs:
           } | Add-Content (Join-Path $work 'Cargo.toml')
           Set-Location $work
           $start = Get-Date
-          cargo build --release --target ${{ matrix.target }}
+          cargo test --lib --release --target ${{ matrix.target }}
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "::notice title=${{ matrix.key }}::built in $([int]((Get-Date) - $start).TotalSeconds) s"
 

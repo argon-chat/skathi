@@ -1,6 +1,4 @@
-//! The ThorVG backend: the C++ engine behind `sk-thorvg-sys`. Unlike `rasterlottie` it has
-//! no support-profile check: it renders what it understands and skips the rest, so `load` fails
-//! only when the document is not a Lottie at all.
+//! ThorVG renders supported features and skips the rest. An expression timeout stops the document.
 //!
 //! # Safety
 //!
@@ -70,6 +68,7 @@ pub(crate) struct ThorVg {
     /// `Picture::size` dirties the scene, so it is only re-applied when the size moves.
     applied_size: (f32, f32),
     in_point: f32,
+    pub(super) timed_out: bool,
 }
 
 impl ThorVg {
@@ -101,6 +100,10 @@ impl ThorVg {
                 ptr::null(),
                 true,
             );
+            if tvg::sk_take_expression_timeout() {
+                tvg::tvg_animation_del(animation);
+                return Err(LottieError::ExpressionTimeout);
+            }
             if let Err(error) = loaded.ok() {
                 tvg::tvg_animation_del(animation);
                 return Err(LottieError::Parse(format!(
@@ -126,7 +129,13 @@ impl ThorVg {
                 )));
             }
 
+            if tvg::sk_take_expression_timeout() {
+                tvg::tvg_canvas_destroy(canvas);
+                tvg::tvg_animation_del(animation);
+                return Err(LottieError::ExpressionTimeout);
+            }
             Ok(Self {
+                timed_out: false,
                 animation,
                 picture,
                 canvas,
@@ -178,7 +187,7 @@ impl ThorVg {
         straight: bool,
     ) -> Option<&[u32]> {
         let (width, height) = target;
-        if width == 0 || height == 0 {
+        if self.timed_out || width == 0 || height == 0 {
             return None;
         }
         let _engine = engine().ok()?;
@@ -211,17 +220,25 @@ impl ThorVg {
             // `Animation::frame` reports InsufficientCondition when the playhead is already there
             // (diff below 0.0009): a no-op, common when only the raster size changed.
             let result = tvg::tvg_animation_set_frame(self.animation, frame - self.in_point);
-            if !matches!(
-                result,
-                tvg::Tvg_Result::TVG_RESULT_SUCCESS
-                    | tvg::Tvg_Result::TVG_RESULT_INSUFFICIENT_CONDITION
-            ) {
+            self.timed_out = tvg::sk_take_expression_timeout();
+            if self.timed_out
+                || !matches!(
+                    result,
+                    tvg::Tvg_Result::TVG_RESULT_SUCCESS
+                        | tvg::Tvg_Result::TVG_RESULT_INSUFFICIENT_CONDITION
+                )
+            {
                 return None;
             }
 
-            ok(tvg::tvg_canvas_update(self.canvas))?;
-            ok(tvg::tvg_canvas_draw(self.canvas, true))?;
-            ok(tvg::tvg_canvas_sync(self.canvas))?;
+            let synced = ok(tvg::tvg_canvas_update(self.canvas))
+                .and_then(|_| ok(tvg::tvg_canvas_draw(self.canvas, true)))
+                .and_then(|_| ok(tvg::tvg_canvas_sync(self.canvas)));
+            self.timed_out = tvg::sk_take_expression_timeout();
+            if self.timed_out {
+                return None;
+            }
+            synced?;
         }
         Some(&self.buffer)
     }

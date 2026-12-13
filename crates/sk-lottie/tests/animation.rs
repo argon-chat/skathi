@@ -311,3 +311,33 @@ fn the_estimate_counts_the_document_and_the_raster() {
     a.render(0, 100, 100).unwrap();
     assert!(a.estimated_bytes() >= before + 100 * 100 * 4);
 }
+
+#[cfg(feature = "thorvg")]
+#[test]
+fn expression_budget_stops_one_animation_and_releases_the_engine() {
+    use std::time::Duration;
+    let (done, wait) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut good = load(Backend::ThorVg, "rectangle.json");
+        assert!(good.render(0, 32, 16).is_some());
+        let mut doc: serde_json::Value = serde_json::from_slice(&bytes("rectangle.json")).unwrap();
+        doc["layers"][0]["ks"]["o"]["x"] = json!("while (true) {}");
+        let started = std::time::Instant::now();
+        let bad = Animation::load_with(Backend::ThorVg, &serde_json::to_vec(&doc).unwrap());
+        assert!(matches!(bad, Err(LottieError::ExpressionTimeout)));
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert!(good.render(10, 32, 16).is_some());
+        doc["layers"][0]["ks"]["o"]["x"] = json!("if(time > 0) { while(true){} } $bm_rt = 100;");
+        let mut later =
+            Animation::load_with(Backend::ThorVg, &serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert!(later.render(30, 32, 16).is_none());
+        assert!(matches!(
+            later.error(),
+            Some(LottieError::ExpressionTimeout)
+        ));
+        assert!(good.render(60, 32, 16).is_some());
+        done.send(()).unwrap();
+    });
+    wait.recv_timeout(Duration::from_secs(2)).unwrap();
+    worker.join().unwrap();
+}

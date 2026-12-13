@@ -43,6 +43,7 @@ fn main() {
         .clang_arg("-DTVG_STATIC")
         .clang_arg(format!("--target={target}"))
         .allowlist_function("tvg_.*")
+        .blocklist_function("tvg_(picture|font)_load")
         .allowlist_type("Tvg_.*")
         .allowlist_var("TVG_.*")
         .rustified_enum("Tvg_Result")

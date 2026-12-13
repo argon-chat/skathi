@@ -18,6 +18,7 @@ pub enum LottieError {
     Decompress(std::io::Error),
     Json(serde_json::Error),
     Parse(String),
+    ExpressionTimeout,
     Unsupported(Vec<String>),
 }
 
@@ -35,6 +36,7 @@ impl std::fmt::Display for LottieError {
         match self {
             Self::Decompress(error) => write!(f, "gzip decode failed: {error}"),
             Self::Json(error) => write!(f, "not valid JSON: {error}"),
+            Self::ExpressionTimeout => f.write_str("A Lottie expression exceeded its time budget"),
             Self::Parse(detail) => write!(f, "not a valid Lottie animation: {detail}"),
             Self::Unsupported(issues) => {
                 write!(f, "animation uses {} unsupported feature(s)", issues.len())?;
@@ -193,12 +195,18 @@ impl LottieState {
         self.renderer.backend()
     }
 
+    pub fn error(&self) -> Option<LottieError> {
+        self.renderer.error()
+    }
+
     pub fn advisories(&self) -> &[String] {
         &self.advisories
     }
 
     pub fn play(&mut self) {
-        self.transport.play()
+        if self.error().is_none() {
+            self.transport.play()
+        }
     }
 
     pub fn pause(&mut self) {
@@ -305,7 +313,11 @@ impl LottieState {
         let (raster_width, raster_height) = backend::raster_size(intrinsic, raster_scale);
         let raster = self
             .renderer
-            .render(frame, raster_scale, raster_width, raster_height)?;
+            .render(frame, raster_scale, raster_width, raster_height);
+        if self.error().is_some() {
+            self.pause();
+        }
+        let raster = raster?;
 
         let buffer = RgbaImage::from_raw(raster.width, raster.height, raster.bgra)?;
         let image = Arc::new(RenderImage::new(vec![Frame::new(buffer)]).dynamic());

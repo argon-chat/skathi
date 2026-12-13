@@ -107,6 +107,14 @@ impl Rasteriser {
         }
     }
 
+    pub fn error(&self) -> Option<LottieError> {
+        #[cfg(feature = "thorvg")]
+        if matches!(self, Self::ThorVg(inner) if inner.timed_out) {
+            return Some(LottieError::ExpressionTimeout);
+        }
+        None
+    }
+
     pub fn backend(&self) -> Backend {
         match self {
             Self::Rasterlottie(_) => Backend::Rasterlottie,

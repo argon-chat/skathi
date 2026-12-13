@@ -298,6 +298,9 @@ fn compile(out_dir: &Path, is_msvc: bool) {
     // JerryScript's `JERRY_VLA` fallback calls alloca() without <alloca.h>, which MSVC lacks; C99
     // VLAs are what the macro stands in for.
     if cfg!(feature = "expressions") {
+        build.define("JERRY_VM_HALT", "1");
+        build.file("src/expression_budget.cpp");
+        println!("cargo:rerun-if-changed=src/expression_budget.cpp");
         build.define("JERRY_VLA(type,name,size)", "type name[size]");
     }
 
@@ -305,9 +308,90 @@ fn compile(out_dir: &Path, is_msvc: bool) {
         build.include(dir);
     }
     for file in sources(&src) {
-        build.file(file);
+        build.file(memory_only(&file, out_dir));
     }
     build.compile("thorvg");
+}
+
+// The public filename overloads and bundled JPEG reader survive a file-I/O-disabled build.
+fn memory_only(file: &Path, out: &Path) -> PathBuf {
+    let name = file.file_name().unwrap().to_str().unwrap();
+    let cuts: &[(&str, &str)] = match name {
+        "tvgCapi.cpp" => &[
+            (
+                "TVG_API Tvg_Result tvg_picture_load(",
+                "TVG_API Tvg_Result tvg_picture_load_raw(",
+            ),
+            (
+                "TVG_API Tvg_Result tvg_font_load(",
+                "TVG_API Tvg_Result tvg_font_load_data(",
+            ),
+        ],
+        "tvgPicture.cpp" => &[(
+            "Result Picture::load(const char* filename)",
+            "Result Picture::load(const char* data,",
+        )],
+        "tvgText.cpp" => &[(
+            "Result Text::load(const char* filename)",
+            "Result Text::load(const char* name,",
+        )],
+        "tvgLottieModel.cpp" => &[(
+            "else if (asset.external) result = picture->load(asset.path);",
+            "picture->size(asset.width",
+        )],
+        "tvgJpgd.cpp" => &[
+            ("// stdio FILE stream class.", "// Memory stream class."),
+            (
+                "void jpeg_decoder_file_stream::close()",
+                "bool jpeg_decoder_mem_stream::open(",
+            ),
+            (
+                "jpeg_decoder* jpgdHeader(const char* filename,",
+                "void jpgdDelete(",
+            ),
+        ],
+        "tvgLottieLoader.cpp" | "tvgLottieParser.cpp" | "tvgLottieExpressions.cpp" => &[],
+        _ => return file.to_owned(),
+    };
+    let mut source = fs::read_to_string(file).unwrap();
+    for &(from, until) in cuts {
+        let start = source
+            .find(from)
+            .unwrap_or_else(|| panic!("missing {from} in {name}"));
+        let end = source[start..]
+            .find(until)
+            .unwrap_or_else(|| panic!("missing {until} in {name}"));
+        source.replace_range(start..start + end, "");
+    }
+    let mut replace = |hook: &str, replacement: &str| {
+        assert_eq!(source.matches(hook).count(), 1, "{name}: expected {hook}");
+        source = source.replace(hook, replacement);
+    };
+    match name {
+        "tvgLottieLoader.cpp" => replace(
+            "frameRate = comp->frameRate;",
+            "frameRate = comp->frameRate; if (comp->expressions) sync();",
+        ),
+        "tvgLottieParser.cpp" => replace(
+            "font->prepare();",
+            "if (!font->path) TextImpl::load(font->name, font->b64src, font->size, font->mime, Ownership::Transfer);",
+        ),
+        "tvgLottieExpressions.cpp" => {
+            replace("buildGlobal(context, frameNo, exp);", concat!(
+                "extern bool sk_begin_expression();\n",
+                "    if (!sk_begin_expression()) return jerry_undefined();\n",
+                "    buildGlobal(context, frameNo, exp);",
+            ));
+            replace("if (jerry_value_is_exception(eval))", concat!(
+                "extern bool sk_expression_expired();\n",
+                "    if (sk_expression_expired() || jerry_value_is_exception(eval))",
+            ));
+        }
+        _ => {}
+    }
+    let path = out.join(name);
+    fs::write(&path, source).unwrap();
+    path
 }
 
 /// The `.cpp` set for the enabled cargo features. GPU engines are never compiled.
@@ -393,7 +477,6 @@ fn write_config_h(out_dir: &Path) {
          #define THORVG_CAPI_BINDING_SUPPORT 1\n\
          #define THORVG_CPU_ENGINE_SUPPORT 1\n\
          #define THORVG_LOTTIE_LOADER_SUPPORT 1\n\
-         #define THORVG_FILE_IO_SUPPORT 1\n\
          #define THORVG_PARTIAL_RENDER_SUPPORT 1\n",
     );
     if cfg!(feature = "threads") {

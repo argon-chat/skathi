@@ -47,6 +47,10 @@ impl Animation {
         self.renderer.backend()
     }
 
+    pub fn error(&self) -> Option<LottieError> {
+        self.renderer.error()
+    }
+
     pub fn advisories(&self) -> &[String] {
         &self.advisories
     }

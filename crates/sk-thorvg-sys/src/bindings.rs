@@ -782,9 +782,6 @@ unsafe extern "C" {
     pub fn tvg_picture_new() -> Tvg_Paint;
 }
 unsafe extern "C" {
-    pub fn tvg_picture_load(picture: Tvg_Paint, path: *const ::core::ffi::c_char) -> Tvg_Result;
-}
-unsafe extern "C" {
     pub fn tvg_picture_load_raw(
         picture: Tvg_Paint,
         data: *const u32,
@@ -958,9 +955,6 @@ unsafe extern "C" {
         metrics: *mut Tvg_Glyph_Metrics,
         next: *mut *const ::core::ffi::c_char,
     ) -> Tvg_Result;
-}
-unsafe extern "C" {
-    pub fn tvg_font_load(path: *const ::core::ffi::c_char) -> Tvg_Result;
 }
 unsafe extern "C" {
     pub fn tvg_font_load_data(

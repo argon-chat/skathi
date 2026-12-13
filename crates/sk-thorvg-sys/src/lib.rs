@@ -10,6 +10,11 @@
 
 include!("bindings.rs");
 
+#[cfg(feature = "expressions")]
+unsafe extern "C" {
+    pub fn sk_take_expression_timeout() -> bool;
+}
+
 /// The ThorVG release the bindings were generated from, as `(major, minor, micro)`.
 pub const THORVG_VERSION: (u32, u32, u32) =
     (TVG_VERSION_MAJOR, TVG_VERSION_MINOR, TVG_VERSION_MICRO);
@@ -40,6 +45,33 @@ impl Tvg_Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_loads_only_memory() {
+        let name = if cfg!(target_env = "msvc") {
+            "thorvg.lib"
+        } else {
+            "libthorvg.a"
+        };
+        let archive = std::fs::read(std::path::Path::new(env!("OUT_DIR")).join(name)).unwrap();
+        // The first ar member is the linker index. Object debug info also names unused declarations.
+        let len: usize = std::str::from_utf8(&archive[56..66])
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let symbols = String::from_utf8_lossy(&archive[68..68 + len]);
+        assert!(symbols.contains("tvg_picture_load_data"));
+        for symbol in [
+            "tvg_picture_load\0",
+            "tvg_font_load\0",
+            "jpeg_decoder_file_stream",
+        ] {
+            assert!(!symbols.contains(symbol), "file loading symbol {symbol}");
+        }
+        #[cfg(feature = "expressions")]
+        assert!(symbols.contains("sk_take_expression_timeout"));
+    }
 
     /// A stale `src/bindings.rs` after a version bump fails here rather than at a wrong struct offset.
     #[test]
