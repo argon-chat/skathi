@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct Roots {
@@ -226,7 +227,7 @@ enum Write {
 
 pub struct Local {
     pub area: Arc<StorageArea>,
-    tx: std::sync::mpsc::SyncSender<Write>,
+    tx: std::sync::mpsc::Sender<Write>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -248,10 +249,15 @@ impl Local {
             }
             loaded
         };
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let queued = Arc::new(AtomicBool::new(false));
         let dirty = tx.clone();
+        let notified = queued.clone();
         let area = Arc::new(StorageArea::from_entries(entries, move || {
-            let _ = dirty.try_send(Write::Dirty);
+            // A queued flush must never displace a later dirty notification.
+            if !notified.swap(true, Ordering::AcqRel) {
+                let _ = dirty.send(Write::Dirty);
+            }
         })?);
         let source = area.clone();
         let thread = std::thread::Builder::new()
@@ -284,6 +290,7 @@ impl Local {
                     };
                     let reply = match command {
                         Some(Write::Dirty) => {
+                            queued.store(false, Ordering::Release);
                             if !pending {
                                 due = Instant::now() + Duration::from_secs(1)
                             }
