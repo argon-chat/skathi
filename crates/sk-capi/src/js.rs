@@ -179,7 +179,9 @@ unsafe extern "C" fn skathi_js_open(
 ) -> u64 {
     std::panic::catch_unwind(|| {
         active(|scope| {
-            let Some(scope) = scope.filter(|s| s.generation == generation) else {
+            let Some(scope) = scope.filter(|s| {
+                s.generation == generation && super::context::generation_is_live(generation)
+            }) else {
                 return 0;
             };
             let global = scope.cx.raw();
@@ -352,7 +354,7 @@ unsafe extern "C" fn skathi_js_apply(token: u64, request: *mut Request) -> Repor
                 if key.is_empty()
                     || key.contains('\0')
                     || key.to_ascii_lowercase().starts_with("__sk")
-                    || !s.checked(cx.global_get(key))?.is_undefined()
+                    || has_global(cx, key)?
                 {
                     return Err(Report::invalid(
                         "Choose a free global name outside the __sk namespace",
@@ -441,9 +443,27 @@ unsafe extern "C" fn skathi_js_apply(token: u64, request: *mut Request) -> Repor
     })
 }
 
+fn has_global(cx: &Context, key: &str) -> Result<bool, Report> {
+    // SAFETY: the atom belongs to this live VM and the presence check does not read the property.
+    let status = unsafe {
+        let atom = redjs::webapi::util::atom(cx.raw(), key);
+        if atom.is_null() {
+            return Err("Cannot intern the global name. Choose a shorter name".into());
+        }
+        let status = redjs::glue::rjs_has(cx.raw(), cx.global().0, atom);
+        redjs::glue::rjs_atom_free(cx.raw(), atom);
+        status
+    };
+    match status {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err("Cannot check the JavaScript global property. Choose another name".into()),
+    }
+}
+
 fn modules(s: &Scope<'_>, req: &mut Request) -> Result<Report, Report> {
     if !loader::enabled() {
-        return Err("Call EnableJavaScriptModules before starting the host".into());
+        return Err("Enable SKATHI_MANAGED_MODULES before starting the host".into());
     }
     // SAFETY: the caller lends the module key and source for the synchronous request.
     let key = unsafe { req.text.text() }?;

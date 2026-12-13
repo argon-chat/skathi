@@ -33,6 +33,9 @@ declare const tools: {
   throw(value: number): Promise<never>;
   roundtrip(task: Promise<number>): Promise<number>;
   rejection(task: Promise<number>): Promise<boolean>;
+  cancelDecode(task: Promise<object>): Promise<never>;
+  released(): boolean;
+  expose(name: string): void;
   waitForever(task: Promise<number>): Promise<number>;
   collect(): number;
   register(): void;
@@ -88,6 +91,16 @@ async function test(): Promise<void> {
   check(fails(tools.failure), "managed exception");
   check(tools.unicode("Я\0😺") === "Я\0😺", "UTF-8");
   check(tools.invoke(tools.sum) === 42, "nested callbacks");
+  let getterCalls = 0;
+  Object.defineProperties(globalThis, {
+    reservedValue: { configurable: true, writable: true, value: undefined },
+    reservedGetter: { configurable: true, get: () => ++getterCalls },
+  });
+  check(
+    fails(() => tools.expose("reservedValue")),
+    "existing undefined global",
+  );
+  check(fails(() => tools.expose("reservedGetter")) && getterCalls === 0, "global getter must not run");
   tools.number = 41;
   check((await tools.dispatch((value) => value + 1)) === 42, "retained callback");
   check(
@@ -122,6 +135,13 @@ async function test(): Promise<void> {
   bytes[3] = 20;
   const view = bytes.subarray(2, 5);
   check(tools.views(view) === 42 && bytes[4] === 42, "view slice and native write");
+  const resizable = new ArrayBuffer(8, { maxByteLength: 16 });
+  const tracking = new Uint8Array(resizable, 2);
+  resizable.resize(1);
+  check(tools.views(tracking) === 0, "length-tracking view after shrink");
+  resizable.resize(5);
+  tracking.set([17, 20]);
+  check(tools.views(tracking) === 42 && tracking[2] === 42, "length-tracking view after regrowth");
   tools.detach(tools.native);
   check(
     fails(() => tools.views(view)),
@@ -134,6 +154,13 @@ async function test(): Promise<void> {
   check((await tools.immediate(41)) === 42 && (await tools.later(41)) === 42, "ValueTask delivery");
   check((await tools.roundtrip(Promise.resolve(42))) === 42, "promise round trip");
   check(await tools.rejection(Promise.reject(new Error("page rejection"))), "JS rejection stack");
+  check(
+    await tools.cancelDecode(Promise.resolve({})).then(
+      () => false,
+      () => tools.released(),
+    ),
+    "canceled decoder leaked a retained reference",
+  );
   for (const reject of [tools.reject, tools.throw]) {
     check(
       await reject(0).then(

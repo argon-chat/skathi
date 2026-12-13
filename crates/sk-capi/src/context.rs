@@ -84,6 +84,10 @@ pub(super) unsafe fn context_generation(context: *const Context) -> u64 {
     }
 }
 
+pub(super) fn generation_is_live(generation: u64) -> bool {
+    generation != 0 && GENERATION.load(Ordering::Acquire) == generation
+}
+
 pub(super) fn scoped<R>(host: &HostContext<'_>, invoke: impl FnOnce(*const Context) -> R) -> R {
     let context = Context {
         storage_dir: Slice::borrowed(STATE.get().expect("installed").directory.as_bytes()),
@@ -126,9 +130,9 @@ pub(super) fn install(host: &HostContext<'_>, hooks: Hooks) {
     }
     let reload = hooks.clone();
     host.on_reload(move |_| {
+        GENERATION.fetch_add(1, Ordering::AcqRel);
         super::render::clear_frames();
         js::reset();
-        GENERATION.fetch_add(1, Ordering::AcqRel);
         if let Some(hook) = reload.reload {
             invoke(hook, reload.user);
         }
@@ -159,7 +163,7 @@ unsafe impl Send for Work {}
 
 impl Work {
     fn deliver(mut self, generation: u64) {
-        if GENERATION.load(Ordering::Acquire) == generation {
+        if generation_is_live(generation) {
             embed::with_host_context(|host| {
                 scoped(host, |context| {
                     let callback = self.callback.take().expect("single delivery");
@@ -193,7 +197,7 @@ unsafe extern "C" fn skathi_dispatch(
         }
         let closed = || Report::new(CLOSED, 0, "the page is no longer active".into());
         let state = STATE.get().ok_or_else(closed)?;
-        if generation == 0 || GENERATION.load(Ordering::Acquire) != generation {
+        if !generation_is_live(generation) {
             return Err(closed());
         }
         state
@@ -245,7 +249,10 @@ unsafe extern "C" fn skathi_set_cookie(context: *const Context, cookie: *const C
                     } else {
                         time.checked_sub(seconds)
                     }
-                    .ok_or("cookie expiry is out of range")?,
+                    .ok_or(
+                        "cookie expiry is out of range. Supply a valid Unix timestamp in seconds \
+                         or omit SKATHI_COOKIE_EXPIRES for a session cookie",
+                    )?,
                 )
             };
             (

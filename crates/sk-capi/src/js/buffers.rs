@@ -116,17 +116,21 @@ pub(super) fn operation(s: &Scope<'_>, req: &mut Request) -> Result<Report, Repo
                     9..=11 => 8,
                     _ => return Err("Unsupported typed-array view".into()),
                 };
-                let size = if info.flags & glue::brand::F_LENGTH_TRACKING != 0 {
+                let mut size = info.length.saturating_mul(width);
+                if info.flags & glue::brand::F_RESIZABLE != 0 {
                     let mut backing = 0;
                     // SAFETY: this is a branded view and its buffer stays reachable through it.
                     if unsafe { glue::rjs_view_buffer(cx.raw(), value.0, &mut backing) } != 0 {
                         return Err("Cannot inspect the backing store".into());
                     }
                     let buffer = s.checked(cx.arraybuffer_info(Value(backing)))?;
-                    buffer.byte_length.saturating_sub(info.byte_offset) / width * width
-                } else {
-                    info.length.saturating_mul(width)
-                };
+                    if info.flags & glue::brand::F_LENGTH_TRACKING != 0 {
+                        size = buffer.byte_length.saturating_sub(info.byte_offset) / width * width;
+                    }
+                    if info.byte_offset > buffer.byte_length {
+                        info.byte_offset = 0;
+                    }
+                }
                 let view = s.checked(cx.typedarray_info(value))?;
                 let length = checked_length(size, view.detached != 0, view.shared != 0)?;
                 if length != view.byte_length as usize {

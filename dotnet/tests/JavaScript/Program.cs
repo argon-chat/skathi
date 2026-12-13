@@ -96,6 +96,29 @@ internal sealed class Example
             call.Js.Promise(call.Js.AwaitAsync<int>(call.Arguments[0])));
         js.SetFunction(tools, "rejection", 1, static call =>
             call.Js.Promise(RejectionAsync(call.Js.AwaitAsync<int>(call.Arguments[0]))));
+        JsReference? canceled = null;
+        js.SetFunction(tools, "cancelDecode", 1, call =>
+        {
+            var source = new CancellationTokenSource();
+            return call.Js.Promise(call.Js.AwaitAsync(call.Arguments[0], (context, value) =>
+            {
+                canceled = context.Retain(value);
+                using (source) source.Cancel();
+                return canceled;
+            }, source.Token));
+        });
+        js.SetFunction(tools, "released", 0, call =>
+        {
+            if (canceled is null) throw new Exception("Decoder did not run.");
+            try { call.Js.Restore(canceled); }
+            catch (ObjectDisposedException) { return call.Js.Boolean(true); }
+            return call.Js.Boolean(false);
+        });
+        js.SetFunction(tools, "expose", 1, static call =>
+        {
+            call.Js.Expose(call.Argument<string>(0), call.Js.Number(42));
+            return call.Js.Undefined;
+        });
         js.SetFunction(tools, "waitForever", 1, call =>
         {
             pending = call.Js.AwaitAsync<int>(call.Arguments[0]);
@@ -194,7 +217,11 @@ internal sealed class Example
         var view = call.Arguments[0];
         call.Js.UseBytes(view, static (bytes, kind, offset) =>
         {
-            if (bytes.IsEmpty) return;
+            if (bytes.IsEmpty)
+            {
+                Check(offset == 0, "empty or out-of-bounds view offset");
+                return;
+            }
             Check(kind == JsBufferKind.Uint8 && offset == 2 && bytes.Length == 3 && bytes[0] == 17 && bytes[1] == 20,
                 "typed subarray");
             bytes[2] = 42;

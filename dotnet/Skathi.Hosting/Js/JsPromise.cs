@@ -106,7 +106,7 @@ public readonly ref partial struct JsContext
     public Task<T> AwaitAsync<T>(JsValue promise, CancellationToken cancellationToken = default) =>
         AwaitAsync<T>(promise, static (js, value) => js.Read<T>(value), cancellationToken);
 
-    /// <summary>Decodes a JS Promise result in a fresh VM callback and returns only owned data.</summary>
+    /// <summary>Decodes an owned result on the VM thread. Cancellation disposes an undelivered <see cref="IDisposable"/> result.</summary>
     /// <exception cref="ArgumentNullException">The decoder is null.</exception>
     /// <exception cref="InvalidOperationException">The callback, Promise or result type is invalid.</exception>
     /// <exception cref="JsException">The Promise rejected or handler registration threw.</exception>
@@ -124,7 +124,11 @@ public readonly ref partial struct JsContext
         {
             if (!completion.Task.IsCompleted)
             {
-                try { completion.TrySetResult(decode(call.Js, call.Arguments[0])); }
+                try
+                {
+                    var result = decode(call.Js, call.Arguments[0]);
+                    if (!completion.TrySetResult(result) && result is IDisposable owned) owned.Dispose();
+                }
                 catch (Exception error) { completion.TrySetException(error); }
             }
             return call.Js.Undefined;
