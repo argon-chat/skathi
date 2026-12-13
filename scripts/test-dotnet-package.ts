@@ -162,6 +162,7 @@ export async function testDotnetPackage(kit: string) {
         run(exe, work, "--verify", 42, ...markers);
         run(exe, work, "--service", 0, ...markers);
         run(exe, work, "--quit", 0, ...markers);
+        run(exe, work, "--shutdown-error", 1, ...markers, "shutdown rejected");
         run(exe, work, "--setup-error", 1, "Aborting setup");
       } else run(exe, work, "--verify", 42, "Counter service stopped");
       console.log(`Skathi ${rid} ${mode} loaded the prebuilt library, called native:counter and shut down`);

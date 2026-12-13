@@ -47,7 +47,8 @@ internal sealed partial class SkathiRuntime
             try
             {
                 Handle.ObserveAppKit(engine);
-                lifecycle.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
+                lifecycle.GetAwaiter().GetResult();
+                Handle.Completion.GetAwaiter().GetResult();
             }
             finally
             {

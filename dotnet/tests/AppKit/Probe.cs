@@ -14,7 +14,9 @@ internal static class Probe
                 Console.WriteLine("Aborting setup");
                 throw new InvalidOperationException("setup rejected");
             });
-        if (mode is "--service" or "--quit")
+        if (mode == "--shutdown-error")
+            builder.Skathi.OnShutdown(static context => throw new InvalidOperationException("shutdown rejected"));
+        if (mode is "--service" or "--quit" or "--shutdown-error")
         {
             builder.Services.AddSingleton(new Request(mode == "--quit"));
             builder.Services.AddHostedService<StopRequest>();
