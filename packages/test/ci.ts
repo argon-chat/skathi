@@ -49,6 +49,8 @@ const SERIAL = new Set([
   "overlay",
   "popout-menu",
   "power",
+  // On Wayland, a focus change can restore the old size during a resize.
+  "resize-offscreen-flex",
   "select",
   "selection",
   "showcase-features",
