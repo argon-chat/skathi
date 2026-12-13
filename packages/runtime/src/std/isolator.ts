@@ -2,9 +2,18 @@ export type IsolateLevel = "realm" | "vm" | "process";
 export type ModuleSource = string | { source: string; url?: string };
 export type HostFunction = (...args: never[]) => unknown;
 
+export type QuotaGrant = true | { quota: number };
+
+export interface StorageGrant {
+  local?: QuotaGrant;
+  session?: QuotaGrant;
+  indexedDB?: QuotaGrant;
+}
+
 export interface NetGrant {
   /** URLPattern strings for HTTP(S) requests, including redirect destinations. */
   fetch?: readonly string[];
+  cache?: QuotaGrant;
   /** A private jar for granted fetch and WebSocket requests. Defaults to "none". */
   cookies?: "none" | "own";
   /** URLPattern strings for WebSocket connections. */
@@ -32,6 +41,7 @@ export interface IsolateOptions {
   modules?: readonly string[];
   expose?: Readonly<Record<string, Readonly<Record<string, HostFunction>>>>;
   net?: NetGrant;
+  storage?: StorageGrant;
   /** Select a named partition. Access to its cookies requires net.cookies "own". */
   partition?: string;
   fs?: FsGrant;
@@ -79,7 +89,16 @@ export interface PartitionUsage {
 
 export type PartitionKind = keyof PartitionUsage;
 
+export interface IsolateLocal {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string): Promise<void>;
+  delete(key: string): Promise<boolean>;
+  keys(): Promise<string[]>;
+  clear(): Promise<void>;
+}
+
 export interface IsolatePartition {
+  readonly local: IsolateLocal;
   readonly cookies: IsolateCookies;
   usage(): Promise<PartitionUsage>;
   /** Omit kinds to clear everything, including data in live isolates. */

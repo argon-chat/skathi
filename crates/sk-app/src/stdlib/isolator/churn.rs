@@ -348,6 +348,14 @@ fn agent_lifetimes(kind: &str, setup: impl FnOnce()) {
     JsRuntime::init();
     JsRuntime::with(|rt| {
         let c = rt.ctx();
+        #[cfg(all(feature = "storages", feature = "indexeddb"))]
+        if kind == "isolate" {
+            let folder =
+                std::env::temp_dir().join(format!("sk-storage-churn-{}", std::process::id()));
+            sk_storage::set_storage_folder(&folder, Some(false)).unwrap();
+            sk_storage::install(rt, Some(format!("sk-storage-churn-{}", std::process::id())));
+            c.global_set("storageChurn", Value(TRUE)).unwrap();
+        }
         unsafe {
             let std = new_object(c.raw(), UNDEF);
             binding::install(c.raw(), std);
@@ -397,6 +405,13 @@ fn agent_lifetimes(kind: &str, setup: impl FnOnce()) {
                 trim_allocators();
                 println!("{kind} after {} cycles: {:?}", block * 1000, counters());
             }
+        }
+        #[cfg(all(feature = "storages", feature = "indexeddb"))]
+        if kind == "isolate" {
+            crate::embed::isolate_partition("churn")
+                .unwrap()
+                .delete()
+                .unwrap();
         }
         for growth in growth_samples {
             assert!(

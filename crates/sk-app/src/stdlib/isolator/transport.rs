@@ -147,6 +147,7 @@ pub(super) trait Backend: Send + Sync {
     fn send(&self, to_app: bool, envelope: Envelope) -> bool;
     fn terminate(&self, reason: Exit);
     fn exit(&self) -> Option<Exit>;
+    fn wait_for_storage(&self, _until: std::time::Instant) {}
     fn finished(&self) -> Option<Exit> {
         self.exit()
     }

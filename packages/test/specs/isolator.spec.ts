@@ -12,8 +12,8 @@ afterAll(() => app.close());
 
 type Level = "vm" | "process";
 
-async function runAt(level: Level, source: string, timeout = 30_000): Promise<unknown> {
-  await app.eval(`globalThis.__skIsoResult = ""; (async () => {
+async function runAt(level: Level, source: string, timeout = 30_000, host = app): Promise<unknown> {
+  await host.eval(`globalThis.__skIsoResult = ""; (async () => {
     const { isolator, Isolate, IsolateModule, IsolateError } = __SK_TEST_ISOLATION__;
     const create = options => isolator.create({level: ${JSON.stringify(level)}, ...options});
     ${source}
@@ -21,7 +21,7 @@ async function runAt(level: Level, source: string, timeout = 30_000): Promise<un
     e => globalThis.__skIsoResult = JSON.stringify({error:String(e), stack:String(e?.stack)})); "started"`);
   const until = Date.now() + timeout;
   while (Date.now() < until) {
-    const raw = await app.eval("globalThis.__skIsoResult || ''");
+    const raw = await host.eval("globalThis.__skIsoResult || ''");
     if (raw) {
       const result = JSON.parse(String(raw)) as {
         error?: string;
@@ -98,8 +98,19 @@ test("process isolate cycles leave no helper, handle, pipe or thread behind", as
   const cycles = (n: number) =>
     runAt(
       "process",
-      `for (let n=0;n<${n};n++){const i=await create({limits:{taskTime:1000}});try{if(await i.evaluate("1+1")!==2)throw Error("Unexpected result")}finally{await i.terminate()}}
-      return isolator.list().length;`,
+      `const partition="process-cycles";
+      try {
+        for(let n=0;n<${n};n++){
+          const i=await create({
+            limits:{taskTime:1000},partition,storage:{local:true,session:true,indexedDB:true},
+            net:{fetch:["https://example.test/*"],cache:true}
+          });
+          try {
+            await i.evaluate("localStorage.probe='saved'; sessionStorage.probe='tmp'; indexedDB.databases().then(d=>d.length)");
+          } finally {await i.terminate()}
+        }
+        return isolator.list().length;
+      } finally {await isolator.partition(partition).delete()}`,
       120_000,
     );
   expect(await cycles(10)).toBe(0);
@@ -1277,3 +1288,349 @@ describe.each(["vm", "process"] as const)("%s isolates", (level) => {
     ]);
   }, 60_000);
 });
+
+test.each(["vm", "process"] as const)("%s scopes both Web Storage areas and hands off a partition", async (level) => {
+  expect(
+    await runAt(
+      level,
+      `
+ const id="areas-${level}", part=isolator.partition(id),other=isolator.partition(id+"-other");
+ const opts={partition:id,storage:{local:{quota:16},session:{quota:16}}};
+ const rows=[];
+ const refused=async options=>{
+   let i;
+   try {i=await create(options);return false} catch(e){return e.code==="denied"}finally{await i?.terminate()}
+ };
+ await part.delete();await other.delete();
+ localStorage.test="app";
+ try {
+   rows.push(await refused({storage:{local:true}}),await refused({storage:{session:{quota:67108865}}}));
+   let i=await create({partition:id});
+   try{
+    rows.push(await i.evaluate("['localStorage','sessionStorage','Storage','indexedDB','IDBFactory','IDBKeyRange'].every(name=>!(name in globalThis))"));
+   }finally{await i.terminate()}
+   i=await create({storage:{session:true}});
+   try{rows.push(await i.evaluate("typeof localStorage==='undefined' && (sessionStorage.a='one')==='one'"))}finally{await i.terminate()}
+   await part.local.set("test","ok");
+   i=await create(opts);
+   try {
+    rows.push(await i.evaluate("Object.keys(localStorage).join()==='test' && localStorage.test==='ok' && !sessionStorage.length"));
+    rows.push(await i.evaluate("([localStorage,sessionStorage]).every(s=>{s.clear();s.abcdef='😀';try{s.setItem('z','')}catch(e){return e.name==='QuotaExceededError' && s.length===1 && s.key(0)==='abcdef'}return false})"));
+    rows.push((await part.usage()).local>0,(await part.local.keys()).join()==="abcdef",await part.local.delete("abcdef"));
+    await part.local.set("test","one");
+    rows.push(await i.evaluate("localStorage.getItem('test')==='one' && delete localStorage.test"));
+    rows.push(await part.local.get("test")===null);
+    const sibling=await create({...opts,partition:id+"-other"});
+    try{rows.push(await sibling.evaluate("localStorage.length===0 && sessionStorage.length===0"))}finally{await sibling.terminate()}
+    rows.push(await refused({...opts,level:"process"}));
+    if("${level}"==="vm"){
+      const same=await create(opts);
+      try{await same.evaluate("localStorage.test='vm'");rows.push(await i.evaluate("localStorage.test==='vm'"))}finally{await same.terminate()}
+      rows.push(await refused({...opts,storage:{local:true}}));
+    }else rows.push(await refused({...opts,level:"vm"}));
+    await part.clear(["local"]);
+    rows.push(await i.evaluate("!localStorage.length && sessionStorage.length===1"));
+    await i.evaluate("localStorage.test='next'");
+   }finally{await i.terminate()}
+   i=await create({...opts,level:"${level === "vm" ? "process" : "vm"}"});
+   try{rows.push(await i.evaluate("localStorage.test==='next' && !sessionStorage.length"))}finally{await i.terminate()}
+   rows.push(await part.local.get("test")==="next",localStorage.test==="app");
+   await part.local.clear();
+   rows.push((await part.usage()).local===0);
+   return rows.map((ok,n)=>ok?null:n).filter(n=>n!==null);
+ }finally{delete localStorage.test;await part.delete();await other.delete()}
+ `,
+    ),
+  ).toEqual([]);
+});
+
+const databaseSource = `
+globalThis.request = r => new Promise((ok,fail) => {
+ r.onsuccess = () => ok(r.result); r.onerror = () => fail(r.error)
+});
+globalThis.openDb = async (version=1) => {
+ const r=indexedDB.open("shared",version);
+ r.onupgradeneeded=event=>{
+   if(event.oldVersion===0) r.result.createObjectStore("rows",{keyPath:"key"}).createIndex("value","value");
+ };
+ return globalThis.db=await request(r);
+};
+globalThis.writeRow=value=>new Promise((ok,fail)=>{
+ const tx=db.transaction("rows","readwrite");
+ tx.oncomplete=()=>ok(true);tx.onabort=()=>fail(tx.error);
+ tx.objectStore("rows").put({key:1,value});
+});
+globalThis.readRow=async()=> (await request(db.transaction("rows").objectStore("rows").get(1)))?.value ?? null;
+0`;
+
+test.each(["vm", "process"] as const)(
+  "%s isolates IndexedDB connections, transactions and disk quota",
+  async (level) => {
+    const result = await runAt(
+      level,
+      `
+ const id="databases-${level}",part=isolator.partition(id),other=isolator.partition(id+"-other");
+ const opts={partition:id,storage:{indexedDB:{quota:1<<20}}};
+ const open=async options=>{
+   const i=await create(options);
+   await i.evaluate(${JSON.stringify(databaseSource)});
+   return i;
+ };
+ await part.delete();await other.delete();
+ const rows=[];
+ const appDb=await new Promise((ok,fail)=>{const r=indexedDB.open("only-app");r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error)});
+ let i;
+ try{
+   rows.push(await create({storage:{indexedDB:true}}).then(async i=>{await i.terminate();return false},e=>e.code==="denied"));
+   i=await open(opts);
+   rows.push(await i.evaluate("indexedDB.databases().then(d=>!d.length)"));
+   rows.push(await i.evaluate("openDb().then(()=>writeRow('first'))"));
+   rows.push(await i.evaluate("request(db.transaction('rows').objectStore('rows').index('value').openCursor(IDBKeyRange.only('first'))).then(c=>c.primaryKey===1 && c.value.value==='first')"));
+   const j=await open({...opts,partition:id+"-other"});
+   try{rows.push(await j.evaluate("openDb().then(readRow).then(v=>v===null)"));await j.evaluate("writeRow('other')")}finally{await j.terminate()}
+   rows.push(await i.evaluate("writeRow(new Uint8Array(2<<20)).then(()=>false,e=>e.name==='QuotaExceededError' && e.requested>0 && e.quota>0)"));
+   rows.push(await i.evaluate("readRow().then(v=>v==='first')"));
+   rows.push(await i.evaluate("(()=>{const t=db.transaction('rows','readwrite'),s=t.objectStore('rows'); try{s.put({key:2,value:new Uint8Array(17<<20)});return false}catch(e){return e instanceof TypeError}finally{t.abort()}})()"));
+   rows.push(await i.evaluate("(()=>{const t=db.transaction('rows'),s=t.objectStore('rows'); try{for(let n=0;n<300;n++)s.openCursor();return false}catch(e){return e.name==='QuotaExceededError'}finally{t.abort()}})()"));
+   const used=(await part.usage()).indexedDB;
+   rows.push(used>0,!(await indexedDB.databases()).some(d=>d.name==='shared'));
+   await new Promise((ok,fail)=>{
+     i.onmessage=()=>ok();
+     i.evaluate("(()=>{const t=db.transaction('rows','readwrite'),s=t.objectStore('rows');s.put({key:1,value:'lost'}).onsuccess=()=>{postMessage(true);for(;;){}}})()").catch(fail)
+   });
+   await i.terminate();
+   i=await open({...opts,level:"${level === "vm" ? "process" : "vm"}"});
+   rows.push(await i.evaluate("openDb().then(readRow).then(v=>v==='first')"));
+   await i.evaluate("globalThis.closedDb=new Promise(ok=>{let changed=false;db.onversionchange=e=>changed=e.newVersion===null;db.onclose=()=>ok(changed)});0");
+   await part.clear(["indexedDB"]);
+   rows.push(await i.evaluate("closedDb"),await i.evaluate("indexedDB.databases().then(d=>!d.length)"));
+   await i.evaluate("openDb().then(()=>writeRow('second')).then(()=>db.close())");
+   await i.evaluate("request(indexedDB.deleteDatabase('shared'))");
+   rows.push((await part.usage()).indexedDB<used);
+   return rows.map((ok,n)=>ok?null:n).filter(n=>n!==null);
+ } finally{appDb.close();indexedDB.deleteDatabase("only-app");await i?.terminate();await part.delete();await other.delete()}
+ `,
+    );
+    expect(result).toEqual([]);
+  },
+  45000,
+);
+
+test.each(["vm", "process"] as const)(
+  "%s clones IndexedDB values, rolls back constraints and bounds live handles",
+  async (level) => {
+    expect(
+      await runAt(
+        level,
+        `
+ const id="idb-api-${level}",part=isolator.partition(id);
+ await part.delete();
+ const i=await create({partition:id,storage:{indexedDB:true}});
+ try{
+   await i.evaluate(${JSON.stringify(databaseSource)});
+   return await i.evaluate(${JSON.stringify(`(async()=>{
+     await openDb();
+     const value={date:new Date(100),map:new Map([["a",42]]),bytes:new Uint8Array([9,8]),blob:new Blob(["cloned"])};
+     const written=writeRow(value);
+     value.bytes.fill(0);
+     await written;
+     const copy=await readRow();
+     const cloned=copy.date.getTime()===100 && copy.map.get('a')===42 && copy.bytes[0]===9 && await copy.blob.text()==='cloned';
+     const aborted=await new Promise(ok=>{
+       const tx=db.transaction("rows","readwrite"),s=tx.objectStore("rows");
+       tx.oncomplete=()=>ok(false);
+       tx.onabort=()=>ok(tx.error?.name==="ConstraintError");
+       s.add({key:2});s.add({key:1});
+     });
+     const rows=db.transaction("rows").objectStore("rows");
+     const keys=await request(rows.getAllKeys());
+     const rollback=aborted && keys.length===1 && keys[0]===1 && await request(rows.count())===1;
+     const connections=[];
+     let limited=false;
+     try{for(let n=0;n<80;n++)connections.push(await request(indexedDB.open("shared")))}
+     catch(e){limited=e.name==="QuotaExceededError" && connections.length>0}
+     finally{for(const conn of connections)conn.close()}
+     const txs=[];
+     let bounded=false;
+     try{for(let n=0;n<150;n++)txs.push(db.transaction("rows"))}
+     catch(e){bounded=e.name==="QuotaExceededError" && txs.length>0}
+     finally{for(const tx of txs)tx.abort()}
+     return {cloned,rollback,limited,bounded};
+   })()`)});
+ }finally{await i.terminate();await part.delete()}
+ `,
+      ),
+    ).toEqual({ cloned: true, rollback: true, limited: true, bounded: true });
+  },
+  45000,
+);
+
+test("two VM clients coordinate a blocked upgrade on one partition", async () => {
+  expect(
+    await run(`
+ const options={partition:"blocked-db",storage:{indexedDB:true}};
+ const part=isolator.partition(options.partition);await part.delete();
+ const a=await create(options),b=await create(options);
+ try{
+  await a.evaluate(${JSON.stringify(databaseSource)});
+  await a.evaluate("openDb().then(()=>{globalThis.changed=new Promise(ok=>db.onversionchange=e=>ok(e.newVersion))})");
+  await b.evaluate("globalThis.upgrade=indexedDB.open('shared',2);globalThis.blocked=new Promise(ok=>upgrade.onblocked=e=>ok(e.oldVersion));globalThis.opened=new Promise(ok=>upgrade.onsuccess=()=>ok(upgrade.result.version));0");
+  const values=await Promise.all([a.evaluate("changed"),b.evaluate("blocked")]);
+  await a.evaluate("db.close()");
+  return [...values,await b.evaluate("opened")];
+ }finally{await a.terminate();await b.terminate();await part.delete()}
+ `),
+  ).toEqual([2, 1, 2]);
+}, 45000);
+
+test.each(["vm", "process"] as const)(
+  "%s keeps fetch modes, redirects and eviction inside the granted cache",
+  async (level) => {
+    let hits = 0,
+      validated = 0;
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === "/allowed/jump")
+          return new Response(null, { status: 301, headers: { location: "/private", "cache-control": "max-age=600" } });
+        if (path === "/wait") {
+          started.resolve();
+          await release.promise;
+        }
+        if (path === "/started") {
+          await started.promise;
+          return new Response(null);
+        }
+        if (path === "/release") {
+          release.resolve();
+          return new Response(null);
+        }
+        if (req.headers.get("if-none-match") === '"entry"') {
+          validated++;
+          return new Response(null, { status: 304, headers: { "cache-control": "max-age=600" } });
+        }
+        const value = String(++hits);
+        return new Response(path.startsWith("/large") ? value.repeat(1700) : value, {
+          headers: { "cache-control": "max-age=600", etag: '"entry"', "set-cookie": "test=only-network" },
+        });
+      },
+    });
+    try {
+      const result = await runAt(
+        level,
+        `
+ const root="http://127.0.0.1:${server.port}",id="http-${level}",part=isolator.partition(id),other=isolator.partition(id+"-other");
+ const opts={partition:id,net:{fetch:[root+"/*"],cache:{quota:32768}}};
+ let i;
+ const read=(path,cache="default")=>i.evaluate("fetch("+JSON.stringify(root+path)+",{mode:'same-origin',cache:"+JSON.stringify(cache)+"}).then(r=>r.text())");
+ const miss=async(path,cache="only-if-cached")=>read(path,cache).then(()=>false,e=>e.name==="TypeError");
+ const rows=[];
+ await part.delete();await other.delete();
+ try{
+   for(const o of [{net:opts.net},{partition:id,net:{cache:true,fetch:[]}}]){
+     rows.push(await create(o).then(async i=>{await i.terminate();return false},e=>e.code==="denied"))
+   }
+   const appValue=await (await fetch(root+"/value")).text();
+   i=await create({partition:id,net:{fetch:opts.net.fetch}});
+   rows.push(await miss("/value"),await read("/value")!==appValue,(await part.usage()).cache===0);
+   await i.terminate();
+   i=await create(opts);
+   rows.push(await miss("/value"));
+   const value=await read("/value");
+   rows.push(value!==appValue,(await part.usage()).cache>0);
+   rows.push(await read("/value")===value,await read("/value","force-cache")===value,await read("/value","only-if-cached")===value);
+   rows.push(await read("/value","no-cache")===value,await read("/value","no-store")!==value);
+   const replaced=await read("/value","reload");
+   rows.push(replaced!==value,await (await fetch(root+"/value",{cache:"force-cache"})).text()===appValue);
+   await read("/allowed/jump");
+   await i.terminate();
+   i=await create({...opts,partition:id+"-other"});
+   rows.push(await miss("/value"),await read("/value")!==replaced);
+   await i.terminate();
+   i=await create({...opts,net:{...opts.net,fetch:[root+"/allowed/*","http://*:${server.port}/value"]}});
+   rows.push(await miss("/private"),await miss("/allowed/jump"),await miss("/value"));
+   await i.terminate();
+   i=await create(opts);
+   rows.push(await read("/value","only-if-cached")===replaced);
+   for(let n=0;n<21;n++)await read("/large/"+n);
+   const bytes=(await part.usage()).cache;
+   rows.push(bytes>0 && bytes<=opts.net.cache.quota,await miss("/large/0"));
+   await i.terminate();
+   i=await create({...opts,net:{...opts.net,cache:{quota:8192}}});
+   rows.push(await miss("/large/20"));
+   const waiting=read("/wait");
+   await fetch(root+"/started",{cache:"no-store"});
+   await part.clear(["cache"]);
+   await fetch(root+"/release",{cache:"no-store"});
+   await waiting;
+   rows.push((await part.usage()).cache===0,await miss("/wait"));
+   await i.terminate();
+   rows.push((await other.usage()).cache>0);
+   await other.clear(["cache"]);
+   rows.push((await other.usage()).cache===0);
+   return rows.map((ok,n)=>ok?null:n).filter(n=>n!==null);
+ }finally{await i?.terminate();await part.delete();await other.delete()}
+ `,
+      );
+      expect(result).toEqual([]);
+      expect(validated).toBe(1);
+    } finally {
+      release.resolve();
+      server.stop(true);
+    }
+  },
+  45000,
+);
+
+test.each(["vm", "process"] as const)(
+  "%s reopens all disk grants after a host restart",
+  async (level) => {
+    let hits = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        return new Response(String(++hits), { headers: { "cache-control": "max-age=600" } });
+      },
+    });
+    try {
+      for (const first of [true, false]) {
+        const host = await launch({
+          app: "packages/test/apps/isolator/src/main.ts",
+          label: "storage-restart-" + level,
+          env: { SK_APP_NAME: "sk-isolate-restart-" + process.pid },
+        });
+        try {
+          const result = await runAt(
+            level,
+            `
+ const id="restart-${level}",part=isolator.partition(id),url="http://127.0.0.1:${server.port}/restart";
+ if(${first})await part.delete();
+ const i=await create({partition:id,storage:{local:true,session:true,indexedDB:true},net:{fetch:[url],cache:true}});
+ try{
+ await i.evaluate(${JSON.stringify(databaseSource)});
+ await i.evaluate("openDb().then(()=>true)");
+ if(${first})await i.evaluate("localStorage.saved='yes';sessionStorage.tmp='temp';writeRow('kept')");
+ const body=await i.evaluate("fetch("+JSON.stringify(url)+").then(r=>r.text())");
+ return [body,await i.evaluate("localStorage.saved"),await i.evaluate("readRow()"),await i.evaluate("sessionStorage.getItem('tmp')")];
+ }finally{await i.terminate();if(!${first})await part.delete()}
+ `,
+            30000,
+            host,
+          );
+          expect(result).toEqual(["1", "yes", "kept", first ? "temp" : null]);
+        } finally {
+          await host.close();
+        }
+      }
+      expect(hits).toBe(1);
+    } finally {
+      server.stop(true);
+    }
+  },
+  60000,
+);

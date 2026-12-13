@@ -111,7 +111,7 @@ Use `net.fetch` and `net.websocket` to enable their respective globals. Each lis
 URLPattern strings such as `https://api.example.com/v1/*`. Name `http` or `ws` explicitly
 to allow plaintext connections. Every redirect must match. A connection to a private or
 loopback address requires a matching pattern naming the address literally, or `localhost`
-for loopback. Fetch uses a separate connection pool for each isolate, bypasses the HTTP cache
+for loopback. Fetch uses a separate connection pool for each isolate, bypasses the HTTP cache by default
 and omits cookies by default. An isolate can have six active fetch or WebSocket requests, and isolates
 together 48.
 
@@ -206,9 +206,8 @@ await account.clear();
 await account.delete();
 ```
 
-`partitions()` lists IDs with data on disk. `usage()` reports bytes on disk for
-`cookies`, `local`, `indexedDB` and `cache`. Only cookies currently use disk space.
-The other kinds report zero and clearing them has no effect. `sk isolates` shows
+`partitions()` lists IDs with data on disk. `usage()` reports bytes for
+`cookies`, `local`, `indexedDB` and `cache`. Local usage counts UTF-16 bytes. `sk isolates` shows
 the cookie mode, partition ID and usage for each running isolate.
 
 `clear(kinds)` empties the selected kinds for all live isolates. Omit the argument
@@ -221,6 +220,68 @@ jar from `<storage>/isolate-cookies/<hex>/cookies.sealed` to the partition.
 Rust hosts can call `sk_app::embed::isolate_partitions()?` to list IDs and use
 `usage()?`, `clear(None)?`, `clear(Some(&[PartitionKind::Cookies]))?` and `delete()?`
 on the handle returned by `sk_app::embed::isolate_partition(id)?`.
+
+### Web Storage
+
+Grant `storage: { local: true, session: true }` to expose both Storage objects.
+Omitting either key leaves that global absent. Each area defaults to 5 MiB. Replace
+`true` with `{ quota: bytes }` to choose a positive limit up to 64 MiB. Keys and values
+cost two bytes per UTF-16 code unit. A write over quota throws `QuotaExceededError`.
+Named properties and enumeration work as in the app. No `storage` events fire.
+
+`sessionStorage` starts empty, needs no partition and ends with the isolate.
+`localStorage` requires a partition and follows the app's encryption setting.
+The app can read and edit the same area even while a helper holds it.
+
+```ts
+const area = isolator.partition("markdown-table").local;
+await area.set("theme", "dark");
+const theme = await area.get("theme"); // null for a missing key
+const keys = await area.keys();
+await area.delete("theme");
+await area.clear();
+```
+
+Rust hosts use the same methods on `sk_app::embed::isolate_partition(id)?.local`
+and receive synchronous results. Concurrent Moderate isolates share disk data
+and must agree on each shared quota. A Max helper needs exclusive use of disk
+storage and cache until it exits. Cookie access alone takes no disk claim.
+
+### IndexedDB
+
+`storage: { indexedDB: true }` grants the partition's databases with a 64 MiB quota.
+Use `{ quota: bytes }` for a different limit. The host needs both `storages` and
+`indexeddb`. Omitting the grant leaves `indexedDB` and the IDB interfaces absent.
+A transaction over quota fails with `QuotaExceededError` carrying `quota` and
+`requested`. Each isolate can have 64 connections, 128 live transactions and
+256 cursors across live transactions. A serialized value can be up to 16 MiB.
+
+`indexedDB.databases()` lists only this partition. Connections on the same
+partition coordinate upgrades through `versionchange` and `blocked`. Termination
+aborts outstanding transactions and closes connections. Calling
+`await part.clear(["indexedDB"])` sends `versionchange`, closes connections
+and removes the databases.
+
+### HTTP cache
+
+```ts
+const plugin = await isolator.create({
+  level: IsolateLevel.Moderate,
+  partition: "markdown-table",
+  net: { fetch: ["https://cdn.example.com/*"], cache: { quota: 16 * 1024 * 1024 } },
+});
+```
+
+`net.cache` requires at least one fetch pattern and a partition. Use `true` for
+32 MiB. The cache evicts older entries and limits each entry to one eighth of
+the quota. It follows the app's encryption setting with a separate key.
+The host checks URL patterns and addresses on every hop before looking up an
+entry, including redirects. The app and other partitions keep separate caches.
+
+With the grant, fetch supports `default`, `no-store`, `reload`, `no-cache`,
+`force-cache` and `only-if-cached` (with `mode: "same-origin"`). Without it,
+requests bypass all caches and `only-if-cached` rejects. Use
+`await part.clear(["cache"])` to clear the partition's cache.
 
 ### Messages and lifetime
 

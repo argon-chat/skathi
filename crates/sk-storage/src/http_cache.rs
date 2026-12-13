@@ -69,7 +69,7 @@ pub fn install_at(max_mb: u64, dir: PathBuf) {
     apply(dir, max_mb.saturating_mul(1 << 20), sealed);
 }
 
-fn storage_is_encrypted(storage: &Path) -> bool {
+pub(crate) fn storage_is_encrypted(storage: &Path) -> bool {
     file::sealed_path(storage).exists() || storage.join("indexeddb").join("key.sealed").exists()
 }
 
@@ -99,6 +99,27 @@ pub fn info_json() -> String {
             .as_deref()
             .map_or("null".into(), crate::json_escape)
     )
+}
+
+pub fn partition(
+    dir: PathBuf,
+    max_bytes: u64,
+    encrypted: Option<bool>,
+) -> Result<Arc<cache::Cache>, String> {
+    let sealed = encrypted.unwrap_or_else(|| dir.join(KEY_NAME).exists());
+    let sealer = if sealed {
+        Some(gcm::sealer(&dir)?)
+    } else {
+        if encrypted == Some(false) {
+            let _ = std::fs::remove_file(dir.join(KEY_NAME));
+        }
+        None
+    };
+    cache::Cache::open(Config {
+        dir,
+        max_bytes,
+        sealer,
+    })
 }
 
 fn apply(dir: PathBuf, max_bytes: u64, sealed: bool) {

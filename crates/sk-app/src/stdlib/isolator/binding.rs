@@ -686,7 +686,14 @@ std_fn!(fn construct_error(g, args) {
 });
 
 pub(crate) fn terminate_all(cx: &Context) {
-    let _ = terminate_for_reload(cx);
+    if !terminate_for_reload(cx) {
+        let until = Instant::now() + Duration::from_secs(2);
+        let entries = LIVE.with(|live| live.borrow().values().cloned().collect::<Vec<_>>());
+        for e in entries {
+            e.backend.wait_for_storage(until);
+        }
+        let _ = terminate_for_reload(cx);
+    }
 }
 
 thread_local! {
@@ -789,6 +796,7 @@ pub(in crate::stdlib) unsafe fn install(g: G, std: u64) {
             ("IsolateLevel", levels),
             ("Isolate", iso.ctor),
             ("IsolateCookies", cookies::install(g)),
+            ("IsolateLocal", partition::install_local(g)),
             ("IsolatePartition", partition::install(g)),
             ("IsolateModule", module.ctor),
             ("IsolateError", err.ctor),

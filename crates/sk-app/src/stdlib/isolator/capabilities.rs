@@ -123,6 +123,60 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
                 "Add at least one URLPattern to net.fetch or net.websocket to use net.cookies \"own\"",
             ));
         }
+        let quota =
+            |bag: u64, key: &str, default: usize, max: usize| -> Result<Option<usize>, u64> {
+                if bag == UNDEF {
+                    return Ok(None);
+                }
+                if kind(g, bag) != KIND_OBJECT {
+                    return Err(fail("denied", "Use an object for storage grants"));
+                }
+                let value = prop(&c, bag, key)?;
+                match value {
+                    UNDEF => Ok(None),
+                    TRUE => Ok(Some(default)),
+                    _ => {
+                        if kind(g, value) == KIND_OBJECT {
+                            if let Some(n) = Value(prop(&c, value, "quota")?)
+                                .as_number()
+                                .filter(|n| n.fract() == 0. && (1.0..=max as f64).contains(n))
+                            {
+                                return Ok(Some(n as usize));
+                            }
+                        }
+                        Err(fail(
+                            "denied",
+                            &format!(
+                                "Set {key} to true or an object with a quota from 1 to {max} bytes"
+                            ),
+                        ))
+                    }
+                }
+            };
+        let storage = get("storage")?;
+        let local = quota(storage, "local", 5 << 20, 64 << 20)?;
+        let session = quota(storage, "session", 5 << 20, 64 << 20)?;
+        let idb = quota(storage, "indexedDB", 64 << 20, 9_007_199_254_740_991)?;
+        if idb.is_some() && !cfg!(feature = "indexeddb") {
+            return Err(fail(
+                "unsupported",
+                "Build the host with the indexeddb feature to grant IndexedDB",
+            ));
+        }
+        let cache = quota(bag, "cache", 32 << 20, 9_007_199_254_740_991)?;
+        if cache.is_some() && net.fetch.as_ref().is_none_or(Vec::is_empty) {
+            return Err(fail(
+                "denied",
+                "Add at least one URLPattern to net.fetch to grant net.cache",
+            ));
+        }
+        let disk = local.is_some() || idb.is_some() || cache.is_some();
+        if (disk || session.is_some()) && !cfg!(feature = "storages") {
+            return Err(fail(
+                "unsupported",
+                "Build the host with the storages feature to grant storage",
+            ));
+        }
         let key = match get("partition")? {
             UNDEF => None,
             _ if !cfg!(feature = "storages") => {
@@ -133,8 +187,28 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
             }
             value => Some(text(g, value, "partition")?),
         };
-        let partition = partition::HeldPartition::open(key.as_deref(), id, &level, false)
+        let partition = partition::HeldPartition::open(key.as_deref(), id, &level, disk)
             .map_err(|why| fail("denied", &why))?;
+        #[cfg(feature = "storages")]
+        let storage = {
+            let quotas = crate::embed::Quotas { local, idb, cache };
+            let disk = if disk {
+                let p = partition.as_ref().unwrap();
+                Some(
+                    p.claim
+                        .configure(&p.data, quotas)
+                        .map_err(|why| fail("denied", &why))?,
+                )
+            } else {
+                None
+            };
+            StorageGrants {
+                session,
+                quotas,
+                folders: disk.as_ref().map(|d| d.folders.clone()),
+                disk,
+            }
+        };
         let jar = net.cookies.then(|| {
             let jar = match &partition {
                 Some(p) => p.data.cookies.0.clone(),
@@ -276,6 +350,8 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
             _ => return Err(error_value(g, 1, "wasm must be a boolean")),
         };
         let grants = Grants {
+            #[cfg(feature = "storages")]
+            storage,
             fs: FsGrant {
                 read,
                 write,

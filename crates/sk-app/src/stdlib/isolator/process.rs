@@ -15,6 +15,13 @@ use std::sync::{
     mpsc, Condvar, Mutex,
 };
 
+#[cfg(feature = "storages")]
+use crate::embed::{PartitionClaim, RemoteStorage, StorageOp, StorageReply};
+#[cfg(feature = "storages")]
+const STORAGE: u8 = 24;
+#[cfg(feature = "storages")]
+const STORAGE_REPLY: u8 = 25;
+const STOP: u8 = 26;
 const ACTIVE: u8 = 18;
 const IDLE: u8 = 19;
 const STARTED: u8 = 20;
@@ -178,12 +185,16 @@ fn read(input: &mut impl Read, budget: &Arc<Budget>) -> io::Result<Block> {
 
 enum Outbound {
     Frame(Envelope),
-    Cookie(Block),
+    Control(Block),
+    Stop,
 }
 
 #[derive(Default)]
 struct State {
+    #[cfg(feature = "storages")]
+    pending: Option<mpsc::SyncSender<Block>>,
     cookie_policy: Option<Arc<isolate::network::NetworkPolicy>>,
+    disk: bool,
     revoked: bool,
     slot: Option<Slot>,
     sender: Option<mpsc::Sender<Outbound>>,
@@ -200,6 +211,10 @@ struct State {
 
 impl State {
     fn configure(&mut self, grants: &Grants, tx: mpsc::Sender<Outbound>) {
+        #[cfg(feature = "storages")]
+        {
+            self.disk = grants.storage.folders.is_some();
+        }
         self.activity.limit = grants.task_time;
         if grants.net.cookies {
             self.cookie_policy = grants.net.policy.clone();
@@ -363,6 +378,8 @@ pub(super) struct Process {
     budget: Arc<Budget>,
     state: Mutex<State>,
     wake: Condvar,
+    #[cfg(feature = "storages")]
+    requests: Mutex<()>,
     resident: AtomicU64,
 }
 
@@ -386,6 +403,8 @@ impl Process {
                 ..State::default()
             }),
             wake: Condvar::new(),
+            #[cfg(feature = "storages")]
+            requests: Mutex::new(()),
             resident: AtomicU64::new(0),
         }))
     }
@@ -407,6 +426,18 @@ impl Process {
             }
             let block = read(&mut output, &self.budget)?;
             let bytes = &block.bytes;
+            #[cfg(feature = "storages")]
+            if bytes.first() == Some(&STORAGE_REPLY) {
+                let pending = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .pending
+                    .take()
+                    .ok_or_else(|| io::Error::other(wire::Invalid))?;
+                let _ = pending.try_send(block);
+                continue;
+            }
             if bytes.first() == Some(&COOKIE) {
                 let s = self.state.lock().unwrap();
                 let policy = s.cookie_access()?;
@@ -416,7 +447,7 @@ impl Process {
                     .ok_or_else(|| io::Error::other(wire::Invalid))?;
                 drop(s);
                 let reply = cookie_reply(&bytes[1..], &policy, &self.budget)?;
-                tx.send(Outbound::Cookie(reply))
+                tx.send(Outbound::Control(reply))
                     .map_err(|_| io::ErrorKind::BrokenPipe)?;
                 continue;
             }
@@ -523,7 +554,11 @@ impl Process {
                         }
                         let env = match env {
                             Outbound::Frame(env) => env,
-                            Outbound::Cookie(reply) => {
+                            Outbound::Stop => {
+                                wire::write_frame(&mut input, &[STOP])?;
+                                continue;
+                            }
+                            Outbound::Control(reply) => {
                                 wire::write_frame(&mut input, &reply.bytes)?;
                                 continue;
                             }
@@ -585,6 +620,7 @@ impl Process {
                 receiver.wake.notify_one();
             })?;
         let mut killed = false;
+        let mut stopping = None;
         let mut sampled = None;
         let mut natural_exit = None;
         let mut missed_memory = SampleFailures::default();
@@ -639,6 +675,22 @@ impl Process {
                 }
             } else if s.stop.is_some() && !killed {
                 s.revoke_cookies();
+                if s.disk && s.stop == Some(Exit::Terminated) && s.ready && !s.reader_done {
+                    let started = stopping.get_or_insert_with(|| {
+                        if let Some(tx) = &s.sender {
+                            let _ = tx.send(Outbound::Stop);
+                        }
+                        now
+                    });
+                    if now.duration_since(*started) < Duration::from_secs(2) {
+                        drop(
+                            self.wake
+                                .wait_timeout(s, Duration::from_millis(10))
+                                .unwrap(),
+                        );
+                        continue;
+                    }
+                }
                 drop(s);
                 child.kill()?;
                 killed = true;
@@ -674,8 +726,11 @@ impl Process {
     fn finish(&self, result: io::Result<()>) {
         let mut s = self.state.lock().unwrap();
         s.sender.take();
+        #[cfg(feature = "storages")]
+        s.pending.take();
         let reason = s.stop.unwrap_or(Exit::Crashed);
         s.exit = Some(reason);
+        self.wake.notify_all();
         let frame = s
             .failure
             .take()
@@ -693,6 +748,40 @@ impl Process {
     }
 }
 
+#[cfg(feature = "storages")]
+impl RemoteStorage for Process {
+    fn run(&self, op: StorageOp) -> Result<StorageReply, String> {
+        let _one = self.requests.lock().unwrap();
+        let mut bytes = vec![STORAGE];
+        serde_json::to_writer(&mut bytes, &op).map_err(|e| e.to_string())?;
+        let mut charge = Charge::new(&self.budget);
+        if !charge.add(bytes.len()) {
+            return Err("Partition request exceeds the byte budget".into());
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        {
+            let mut s = self.state.lock().unwrap();
+            if s.stop.is_some() || !s.ready {
+                return Err("The partition helper is unavailable".into());
+            }
+            s.sender
+                .as_ref()
+                .ok_or("The partition helper exited")?
+                .send(Outbound::Control(Block {
+                    bytes,
+                    _charge: charge,
+                }))
+                .map_err(|_| "The partition helper exited")?;
+            s.pending = Some(tx);
+        }
+        let block = rx.recv_timeout(Duration::from_secs(10)).map_err(|_| {
+            self.terminate(Exit::Crashed);
+            "The partition helper did not answer"
+        })?;
+        serde_json::from_slice(&block.bytes[1..]).map_err(|e| e.to_string())?
+    }
+}
+
 impl Backend for Process {
     fn start(self: Arc<Self>, grants: Grants) -> Result<(), String> {
         let slot = self
@@ -704,6 +793,10 @@ impl Backend for Process {
             .expect("reserved process slot");
         let (tx, rx) = mpsc::channel();
         self.state.lock().unwrap().configure(&grants, tx);
+        #[cfg(feature = "storages")]
+        if grants.storage.folders.is_some() {
+            PartitionClaim::attach(self.id, self.clone());
+        }
         std::thread::Builder::new()
             .name("sk-isolate-supervisor".into())
             .spawn(move || {
@@ -757,6 +850,18 @@ impl Backend for Process {
     fn exit(&self) -> Option<Exit> {
         let s = self.state.lock().unwrap();
         s.stop.or(s.exit)
+    }
+    fn wait_for_storage(&self, until: Instant) {
+        let s = self.state.lock().unwrap();
+        if s.disk {
+            drop(
+                self.wake
+                    .wait_timeout_while(s, until.saturating_duration_since(Instant::now()), |s| {
+                        s.exit.is_none()
+                    })
+                    .unwrap(),
+            );
+        }
     }
     fn finished(&self) -> Option<Exit> {
         self.state.lock().unwrap().exit
@@ -862,6 +967,16 @@ impl isolate::network::NetworkCookies for GuestCookies {
     }
 }
 
+#[cfg(feature = "storages")]
+static GUEST_DISK: OnceLock<Arc<crate::embed::Disk>> = OnceLock::new();
+
+fn flush_guest() {
+    #[cfg(feature = "storages")]
+    if let Some(disk) = GUEST_DISK.get() {
+        disk.flush();
+    }
+}
+
 struct Guest;
 impl Guest {
     fn write(&self, data: &[u8]) -> bool {
@@ -893,6 +1008,9 @@ impl Backend for Guest {
         encode(&env.frame).is_ok_and(|bytes| self.write(&bytes))
     }
     fn terminate(&self, why: Exit) {
+        if why == Exit::Closed {
+            flush_guest();
+        }
         if let Ok(bytes) = encode(&Frame::Exit(why)) {
             self.write(&bytes);
         }
@@ -988,6 +1106,13 @@ pub(crate) fn helper() -> io::Result<()> {
         None
     };
     grants.net.compile(jar).map_err(io::Error::other)?;
+    #[cfg(feature = "storages")]
+    let storage = grants.storage.folders.take().map(|folders| {
+        let disk = Arc::new(crate::embed::Disk::new(folders));
+        let _ = GUEST_DISK.set(disk.clone());
+        grants.storage.disk = Some(disk.clone());
+        (disk, grants.storage.quotas)
+    });
     let _endpoint = Endpoint::plugin(
         &c,
         id,
@@ -1012,6 +1137,26 @@ pub(crate) fn helper() -> io::Result<()> {
                     }
                     Err(_) => break,
                 };
+                if block.bytes == [STOP] {
+                    flush_guest();
+                    std::process::exit(0);
+                }
+                #[cfg(feature = "storages")]
+                if block.bytes.first() == Some(&STORAGE) {
+                    let Some((disk, quotas)) = &storage else {
+                        break;
+                    };
+                    let Ok(op) = serde_json::from_slice(&block.bytes[1..]) else {
+                        break;
+                    };
+                    let reply = disk.run(op, *quotas);
+                    disk.pump();
+                    let mut bytes = vec![STORAGE_REPLY];
+                    if serde_json::to_writer(&mut bytes, &reply).is_err() || !Guest.write(&bytes) {
+                        break;
+                    }
+                    continue;
+                }
                 if block.bytes.first() == Some(&COOKIE_REPLY) {
                     if reply_tx.try_send(block).is_err() {
                         break;
@@ -1053,6 +1198,12 @@ pub(crate) fn helper() -> io::Result<()> {
             |active| {
                 if deadline {
                     guest.running(active)
+                }
+                #[cfg(feature = "storages")]
+                if !active {
+                    if let Some(disk) = GUEST_DISK.get() {
+                        disk.pump();
+                    }
                 }
             },
         );

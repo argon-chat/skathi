@@ -3,7 +3,8 @@ use crate::embed::{self, IsolatePartition, PartitionClaim, PartitionKind, Partit
 
 pub(super) struct HeldPartition {
     pub data: IsolatePartition,
-    _claim: PartitionClaim,
+    #[cfg_attr(not(feature = "storages"), allow(dead_code))]
+    pub claim: PartitionClaim,
 }
 
 impl HeldPartition {
@@ -17,10 +18,7 @@ impl HeldPartition {
             return Ok(None);
         };
         let data = claim.open()?;
-        Ok(Some(Self {
-            data,
-            _claim: claim,
-        }))
+        Ok(Some(Self { data, claim }))
     }
 }
 
@@ -47,7 +45,9 @@ std_fn!(pub(super) fn open(g, args) {
         Err(why) => return type_error(g, &why),
     };
     let jar = cookies::object(g, part.cookies.clone());
+    let local = host_create(g, local_brand(), prototype(g, "IsolateLocal"), part.local.clone());
     let obj = host_create(g, brand(), prototype(g, "IsolatePartition"), part);
+    define(g, obj, "local", local, 1 | 4);
     define(g, obj, "cookies", jar, 1 | 4);
     Ok(obj)
 });
@@ -168,6 +168,83 @@ pub(super) unsafe fn install(g: G) -> u64 {
                     ("usage", 0, usage),
                     ("clear", 0, clear),
                     ("delete", 0, delete),
+                ],
+                getters: &[],
+                accessors: &[],
+            },
+        )
+        .ctor
+    }
+}
+
+fn local_brand() -> redjs::capi::JSClassRef {
+    static CLASS: OnceLock<usize> = OnceLock::new();
+    *CLASS
+        .get_or_init(|| unsafe { make_host_class::<embed::IsolateLocal>("IsolateLocal") as usize })
+        as _
+}
+
+unsafe fn local(g: G, args: &HostArgs) -> Js<embed::IsolateLocal> {
+    unsafe {
+        match host_data::<embed::IsolateLocal>(g, local_brand(), args.this().0) {
+            Some(area) => Ok(area.clone()),
+            None => type_error(g, "Call this method on a partition's local storage"),
+        }
+    }
+}
+
+std_fn!(fn local_get(g, args) {
+    let area = local(g, &args)?;
+    let key = string(g, args.arg(0).0, "key")?;
+    Ok(run(g, move || area.get(&key), |g, value| {
+        Ok(value.map_or(NULL, |v| js_string(g, &v)))
+    }))
+});
+
+std_fn!(fn local_set(g, args) {
+    let area = local(g, &args)?;
+    let key = string(g, args.arg(0).0, "key")?;
+    let value = string(g, args.arg(1).0, "value")?;
+    Ok(run(g, move || area.set(&key, &value), |_, ()| Ok(UNDEF)))
+});
+
+std_fn!(fn local_delete(g, args) {
+    let area = local(g, &args)?;
+    let key = string(g, args.arg(0).0, "key")?;
+    Ok(run(g, move || area.delete(&key), |_, removed| Ok(enc_bool(removed))))
+});
+
+std_fn!(fn local_keys(g, args) {
+    let area = local(g, &args)?;
+    Ok(run(g, move || area.keys(), |g, keys| {
+        let arr = new_array(g);
+        for (i, key) in keys.iter().enumerate() {
+            set_i(g, arr, i as u32, js_string(g, key));
+        }
+        Ok(arr)
+    }))
+});
+
+std_fn!(fn local_clear(g, args) {
+    let area = local(g, &args)?;
+    Ok(run(g, move || area.clear(), |_, ()| Ok(UNDEF)))
+});
+
+pub(super) unsafe fn install_local(g: G) -> u64 {
+    unsafe {
+        class(
+            g,
+            &ClassSpec {
+                name: "IsolateLocal",
+                arity: 0,
+                construct: None,
+                parent_proto: 0,
+                methods: &[
+                    ("get", 1, local_get),
+                    ("set", 2, local_set),
+                    ("delete", 1, local_delete),
+                    ("keys", 0, local_keys),
+                    ("clear", 0, local_clear),
                 ],
                 getters: &[],
                 accessors: &[],

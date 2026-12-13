@@ -454,17 +454,21 @@ fn encrypt_local_storage_with(
 }
 
 pub fn flush() -> Result<bool, String> {
+    let partitions = partition::flush(true);
     let s = storage();
     let mut st = s.state.lock().unwrap();
     let r = s.write_now(&mut st);
     if let Err(e) = &r {
         st.error = Some(e.clone());
     }
-    r
+    partitions.and(r)
 }
 
 pub fn pump() {
     cookies::pump();
+    if let Err(e) = partition::flush(false) {
+        eprintln!("[storage] {e}")
+    }
     let s = storage();
     let mut st = s.state.lock().unwrap();
     if !st.dirty {

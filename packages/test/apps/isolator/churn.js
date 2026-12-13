@@ -31,13 +31,21 @@ async function churn(kind, count) {
       } else {
         const i = await isolator.create({
           level: "vm",
+          ...(globalThis.storageChurn
+            ? { partition: "churn", storage: { local: true, session: true, indexedDB: true } }
+            : {}),
           expose: { probe: { call: (callback) => callback(42) } },
           net: {
             fetch: ["https://example.test/*"],
+            ...(globalThis.storageChurn ? { cache: true } : {}),
             websocket: ["wss://example.test/*"],
           },
         });
         try {
+          if (globalThis.storageChurn)
+            await i.evaluate(
+              "localStorage.keyName='test'; sessionStorage.keyName='temp'; indexedDB.databases().then(d=>d.length)",
+            );
           i.define(
             "probe",
             "import {call} from 'host:probe'; export const check = () => new Blob(['x']).size && new Response('y') && call(x => x)",

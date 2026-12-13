@@ -48,8 +48,11 @@ pub use module::{Caller, Declared, Function, IntoModule, Job, Module, Task, Type
 pub use native_buffer::NativeBuffer;
 pub(crate) use partition::PartitionClaim;
 pub use partition::{
-    isolate_partition, isolate_partitions, IsolatePartition, PartitionKind, PartitionUsage,
+    isolate_partition, isolate_partitions, IsolateLocal, IsolatePartition, PartitionKind,
+    PartitionUsage,
 };
+#[cfg(feature = "storages")]
+pub(crate) use partition::{Disk, Folders, Quotas, RemoteStorage, StorageOp, StorageReply};
 pub use serde;
 
 /// What `#[skathi::module]` and `#[skathi::data]` expand to; not an API.

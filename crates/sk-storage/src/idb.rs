@@ -151,6 +151,32 @@ impl IndexedDbHost for Host {
     }
 }
 
+pub fn partition(
+    storage: &Path,
+    intent: Option<bool>,
+    quota: u64,
+) -> Result<api::Partition, String> {
+    let folder = storage.join("idb");
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let (mode, encryption) = decide(&folder, storage, intent, crypt::provider())?;
+    Ok(api::Partition::new(Box::new(move || {
+        let dir = folder.clone();
+        Box::new(api::sqlite::SqliteBackend::new(api::sqlite::SqliteConfig {
+            folder,
+            encryption,
+            quota: std::sync::Arc::new(move |_| quota),
+            migrated: Some(Box::new(move || {
+                if mode == Mode::Decrypting {
+                    let _ = std::fs::remove_file(dir.join(KEY_NAME));
+                }
+                if mode != Mode::Plaintext {
+                    let _ = std::fs::remove_file(dir.join(RETIRE_NAME));
+                }
+            })),
+        }))
+    })))
+}
+
 fn decide(
     dir: &Path,
     storage: &Path,

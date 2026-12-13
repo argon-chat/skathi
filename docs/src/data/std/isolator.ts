@@ -13,7 +13,28 @@ const entries: Draft[] = [
     name: "IsolatePartition",
     kind: "type",
     summary:
-      "Provides the partition’s cookies, reports bytes by kind with usage(), clears live data with clear(kinds?) and removes unused partitions with delete().",
+      "Provides the partition’s cookies and local storage, reports bytes by kind with usage(), clears live data with clear(kinds?) and removes unused partitions with delete().",
+  },
+  {
+    slug: "isolate-local",
+    name: "IsolateLocal",
+    kind: "type",
+    summary:
+      "Read or edit partition localStorage with asynchronous get, set, delete, keys and clear methods. A missing key returns null.",
+  },
+  {
+    slug: "storage-grant",
+    name: "StorageGrant",
+    kind: "type",
+    summary:
+      "Grant localStorage with local, sessionStorage with session and IndexedDB with indexedDB. Use true for 5 MiB per Storage area or 64 MiB for IndexedDB, or { quota } in bytes. Web Storage accepts up to 64 MiB. Only session works without a partition.",
+  },
+  {
+    slug: "net-grant",
+    name: "NetGrant",
+    kind: "type",
+    summary:
+      "Use cache with a partition and at least one fetch pattern. Grant true for 32 MiB or { quota } in bytes. Every redirect and cache hit requires a permitted URL and address.",
   },
   {
     slug: "isolate-level",

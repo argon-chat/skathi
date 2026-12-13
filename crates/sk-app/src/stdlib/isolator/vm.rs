@@ -88,9 +88,7 @@ impl Vm {
             })
             .map_err(|_| "The host already has 16 active Moderate isolates".to_string())?;
         let slot = ThreadSlot;
-        if grants.net.cookies {
-            self.state.lock().unwrap().policy = grants.net.policy.clone();
-        }
+        self.state.lock().unwrap().policy = grants.net.policy.clone();
         let name = format!("skathi-isolate:{}", grants.name);
         agent::spawn(name, move || {
             let result =
@@ -210,7 +208,13 @@ impl Vm {
         }
         s.exit = Some(reason);
         self.stop(&s);
+        #[cfg(feature = "indexeddb")]
+        let target = s.target;
         drop(s);
+        #[cfg(feature = "indexeddb")]
+        if let Some(target) = target {
+            sk_runtime::redjs::webapi::indexeddb::context_gone(target);
+        }
         self.notify(failure.map_or(Frame::Exit(reason), Frame::Failed));
     }
 

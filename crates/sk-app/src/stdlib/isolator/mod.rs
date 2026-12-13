@@ -51,6 +51,8 @@ impl Drop for Root {
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Grants {
     name: String,
+    #[cfg(feature = "storages")]
+    storage: StorageGrants,
     fs: FsGrant,
     net: NetGrant,
     modules: Vec<String>,
@@ -60,6 +62,16 @@ struct Grants {
     jit: bool,
     memory: Option<u64>,
     task_time: Option<Duration>,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[cfg(feature = "storages")]
+struct StorageGrants {
+    session: Option<usize>,
+    quotas: crate::embed::Quotas,
+    folders: Option<crate::embed::Folders>,
+    #[serde(skip)]
+    disk: Option<Arc<crate::embed::Disk>>,
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -253,6 +265,18 @@ impl Endpoint {
     ) -> Result<Rc<Self>, String> {
         let g = c.raw();
         let network = grants.net.policy.take();
+        #[cfg(feature = "storages")]
+        if let Some(quota) = grants.storage.quotas.cache {
+            let disk = grants
+                .storage
+                .disk
+                .as_ref()
+                .ok_or("Missing partition for the HTTP cache")?;
+            network
+                .as_ref()
+                .ok_or("Missing fetch grant")?
+                .bind_cache(&disk.cache(quota)?)?;
+        }
         let permissions = crate::permissions::Permissions {
             fs_read: std::mem::take(&mut grants.fs.granted_read),
             fs_write: std::mem::take(&mut grants.fs.granted_write),
@@ -291,6 +315,33 @@ impl Endpoint {
                 },
             )
             .map_err(|why| format!("The isolate scope could not be installed: {why}"))?;
+            #[cfg(feature = "storages")]
+            {
+                let storage = &grants.storage;
+                let local = storage
+                    .quotas
+                    .local
+                    .map(|quota| -> Result<_, String> {
+                        let disk = storage
+                            .disk
+                            .as_ref()
+                            .ok_or("Missing partition for local storage")?;
+                        Ok((disk.local()?.area.clone(), quota))
+                    })
+                    .transpose()?;
+                redjs::webapi::storage::install_scoped(g, local, storage.session)?;
+                #[cfg(feature = "indexeddb")]
+                if let Some(quota) = storage.quotas.idb {
+                    storage
+                        .disk
+                        .as_ref()
+                        .ok_or("Missing partition for IndexedDB")?
+                        .databases(Some(quota), |db| {
+                            redjs::webapi::indexeddb::install_partition(g, db).map_err(String::from)
+                        })?;
+                }
+                grants.storage.disk.take();
+            }
             if let Some(bytes) = grants.memory {
                 if !redjs::agent::set_heap_limit(g, bytes) {
                     return Err("The VM could not enforce the memory limit".into());

@@ -1,10 +1,11 @@
 use crate::cookies;
 use sk_runtime::redjs::webapi::cookies::CookieJar;
+use sk_runtime::redjs::webapi::storage::StorageArea;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 pub struct Roots {
     pub(crate) storage: PathBuf,
@@ -148,6 +149,13 @@ fn migrate(old: &Path, storage: &Path) -> io::Result<()> {
 }
 
 impl Partition {
+    pub fn folders(&self) -> (PathBuf, PathBuf, Option<bool>) {
+        let encrypted = crate::encryption_intent().or_else(|| {
+            crate::http_cache::storage_is_encrypted(&crate::current_folder()).then_some(true)
+        });
+        (self.storage.clone(), self.cache.clone(), encrypted)
+    }
+
     pub fn cookies(&self) -> Arc<CookieJar> {
         self.store.jar.clone()
     }
@@ -178,6 +186,71 @@ impl Partition {
     }
 }
 
+static WRITERS: Mutex<Vec<Weak<crate::FileStorage>>> = Mutex::new(Vec::new());
+
+pub(crate) fn flush(force: bool) -> Result<(), String> {
+    let mut writers = WRITERS.lock().unwrap();
+    writers.retain(|w| w.strong_count() > 0);
+    let mut result = Ok(());
+    for writer in writers.iter().filter_map(Weak::upgrade) {
+        let mut st = writer.state.lock().unwrap();
+        if let Err(e) = if force {
+            writer.write_now(&mut st)
+        } else {
+            writer.write_due(&mut st, std::time::Instant::now())
+        } {
+            result = Err(e);
+        }
+    }
+    result
+}
+
+pub struct Local {
+    pub area: Arc<StorageArea>,
+    writer: Arc<crate::FileStorage>,
+}
+
+impl Local {
+    pub fn open(folder: PathBuf, encrypted: Option<bool>) -> Result<Self, String> {
+        let writer = Arc::new(crate::FileStorage {
+            state: Mutex::new(crate::State {
+                folder,
+                encrypted: encrypted.unwrap_or_default(),
+                encryption_explicit: encrypted.is_some(),
+                ..Default::default()
+            }),
+        });
+        let area = Arc::new(StorageArea::new(Some(writer.clone())));
+        if let Some(error) = writer.state.lock().unwrap().error.clone() {
+            return Err(error);
+        }
+        let mut writers = WRITERS.lock().unwrap();
+        writers.retain(|w| w.strong_count() > 0);
+        writers.push(Arc::downgrade(&writer));
+        Ok(Self { area, writer })
+    }
+
+    pub fn pump(&self) {
+        let mut st = self.writer.state.lock().unwrap();
+        if let Err(e) = self.writer.write_due(&mut st, std::time::Instant::now()) {
+            eprintln!("[storage] {e}")
+        }
+    }
+    pub fn flush(&self) -> Result<(), String> {
+        self.writer
+            .write_now(&mut self.writer.state.lock().unwrap())
+            .map(|_| ())
+    }
+}
+
+impl Drop for Local {
+    fn drop(&mut self) {
+        if let Err(e) = self.flush() {
+            eprintln!("[storage] {e}")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,6 +263,34 @@ mod tests {
         for id in ["..", "a.B-c_9", &"x".repeat(64)] {
             assert_eq!(decode(&key(id)).as_deref(), Some(id));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_storage_keeps_its_seal_on_reopen_and_retires_plaintext() {
+        let dir = std::env::temp_dir().join(format!("sk-partition-local-{}", std::process::id()));
+        {
+            let local = Local::open(dir.clone(), Some(false)).unwrap();
+            local
+                .area
+                .set("key", "partition value".into(), 128)
+                .unwrap();
+        }
+        assert!(crate::file::plain_path(&dir).exists());
+        {
+            let local = Local::open(dir.clone(), Some(true)).unwrap();
+            assert_eq!(local.area.get("key").as_deref(), Some("partition value"));
+        }
+        assert!(!crate::file::plain_path(&dir).exists());
+        let sealed = fs::read(crate::file::sealed_path(&dir)).unwrap();
+        assert!(!sealed.windows(15).any(|w| w == b"partition value"));
+        {
+            let local = Local::open(dir.clone(), None).unwrap();
+            assert_eq!(local.area.get("key").as_deref(), Some("partition value"));
+            local.area.set("key", "updated".into(), 128).unwrap();
+        }
+        assert!(!crate::file::plain_path(&dir).exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
