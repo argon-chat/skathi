@@ -20,6 +20,9 @@ pub const UNBOUND: WinKey = 0;
 /// A rectangle in ONE window's client space, CSS px: `(x, y, width, height)`.
 pub type Rect = (f32, f32, f32, f32);
 
+/// Receives the cumulative pinch scale and phase until the gesture ends or is cancelled.
+pub type PinchResize = Box<dyn FnMut(f64, gpui::TouchPhase, &mut Window, &mut gpui::App)>;
+
 #[derive(Default)]
 pub struct PressFocus {
     pub pending: bool,
@@ -33,6 +36,7 @@ pub struct PressFocus {
 #[derive(Default)]
 pub struct WindowState {
     pub(crate) pinch: Option<crate::pinch::Gesture>,
+    pub start_pinch_resize: Option<fn(&Window, &gpui::App) -> Option<PinchResize>>,
     pub(crate) file_drop: Option<crate::file_drop::Session>,
     /// The node this window paints as its root: `0` for the primary window, the popped-out node for a pop-out.
     pub painted_root: u32,

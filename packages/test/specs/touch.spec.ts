@@ -347,4 +347,46 @@ describe("touch gestures", () => {
     },
     T,
   );
+
+  test.skipIf(MACOS)(
+    "a two-finger pinchResize keeps a stationary finger fixed on screen",
+    async () => {
+      const read = async (): Promise<{ x: number; y: number; width: number }> =>
+        JSON.parse(
+          await app.eval(`(() => {
+          __SK_WINDOW__.refresh();
+          const w = __SK_WINDOW__.appWindow;
+          const {x,y} = w.getBounds();
+          return JSON.stringify({x,y,width:w.chrome.client.width});
+        })()`),
+        );
+      const waitWidth = async (target: number) => {
+        const deadline = Date.now() + 5000;
+        let r = await read();
+        while (Math.abs(r.width - target) > 1 && Date.now() < deadline) {
+          await sleep(30);
+          r = await read();
+        }
+        expect(Math.abs(r.width - target)).toBeLessThanOrEqual(1);
+        return r;
+      };
+      await log();
+      const start = await read();
+      await app.eval("__SK_WINDOW__.appWindow.pinchResize = {}");
+      try {
+        await touch("start", 1, 240, 380);
+        await touch("start", 2, 360, 380);
+        await touch("move", 2, 336, 380);
+        const next = await waitWidth(start.width * 0.8);
+        await touch("move", 2, 360 + start.x - next.x, 380 + start.y - next.y);
+        await waitWidth(start.width);
+        await touch("end", 2, 360, 380);
+        await touch("end", 1, 240, 380);
+        expect((await log()).some((line) => line.startsWith("wheel@"))).toBe(false);
+      } finally {
+        await app.eval("__SK_WINDOW__.appWindow.pinchResize = null");
+      }
+    },
+    T,
+  );
 });

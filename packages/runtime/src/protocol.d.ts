@@ -522,6 +522,8 @@ interface SkAppWindow extends EventTarget {
   setMinSize(size: { width: number; height: number } | null): void;
   setMaxSize(size: { width: number; height: number } | null): void;
   setAspectRatio(ratio: number | null): void;
+  /** Resize from the start of a pinch. Defaults to null. Cancel gesturestart to leave a pinch to the page. */
+  pinchResize: { keepAspect?: boolean } | null;
   setTrafficLightPosition(position: { x: number; y: number } | null): void;
   setWindowButtonsVisible(visible: boolean, options?: { fade?: number }): void;
   getWindowButtonsRect(): SkWindowRect | null;

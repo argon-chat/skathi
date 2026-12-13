@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { launch } from "../src/index";
+import { launch, WAYLAND } from "../src/index";
 
 const app = await launch({
   app: "packages/test/fixtures/pinch/src/main.ts",
@@ -139,3 +139,71 @@ test("a moving pinch tracks its centre and keeps each window's gesture independe
   ]);
   for (const index of [2, 3, 7]) expect(routes[index]!.slice(3)).toEqual([moved.x, moved.y]);
 });
+
+test("pinchResize takes a whole gesture unless gesturestart is cancelled", async () => {
+  const at = { selector: "#probe" };
+  await app.locator(at.selector).waitFor();
+  await app.locator("#child").waitFor();
+  const run = (body: string) => app.eval(`(() => { const w = __SK_WINDOW__.appWindow; ${body} })()`);
+  const until = async (condition: string) => {
+    const deadline = Date.now() + 8000;
+    while (!(await run(`__SK_WINDOW__.refresh(); return !!(${condition})`))) {
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for ${condition}`);
+      await Bun.sleep(25);
+    }
+  };
+  expect(await run("return w.pinchResize === null")).toBe(true);
+  try {
+    expect(await run("w.pinchResize = {keepAspect:false}; return w.pinchResize.keepAspect")).toBe(false);
+    for (const invalid of ["true", "[]", "{keepAspect: 1}"]) {
+      expect(await run(`try { w.pinchResize = ${invalid} } catch(e) { return e.name }`)).toBe("TypeError");
+    }
+    await run(`
+      w.pinchResize = {};
+      globalThis.startClient = w.chrome.client;
+      globalThis.startOuter = w.getBounds();
+      globalThis.pinchSizes = [];
+      globalThis.pinchWheels = 0;
+      for (const type of ["resizestart", "resize", "resizeend"])
+        w.addEventListener(type, () => pinchSizes.push(type));
+      const target = document.getElementById("probe");
+      target.addEventListener("gesturestart", e => { if (e.altKey) e.preventDefault() });
+      target.addEventListener("wheel", e => { if (e.ctrlKey) pinchWheels++ });`);
+    expect(await run("return w.pinchResize.keepAspect")).toBe(true);
+    await app.send("pinch", { ...at, scale: 1.2, alt: true });
+    await app.send("wheel", { ...at, dy: 20, ctrl: true });
+    await app.send("pinch", { selector: "#child", scale: 1.5 });
+    expect(await run("return pinchWheels")).toBe(2);
+    expect(await run("return pinchSizes.length")).toBe(0);
+
+    await app.send("pinch", { ...at, kind: "start" });
+    await app.send("pinch", { ...at, kind: "change", scale: 0.75 });
+    await until(`pinchSizes.includes("resize") && Math.abs(w.chrome.client.width - startClient.width * .75) <= 1
+      && Math.abs(w.chrome.client.height - startClient.height * .75) <= 1`);
+    if (!WAYLAND) {
+      expect(
+        await run(`const next = w.getBounds();
+        return Math.abs(next.x + next.width/2 - startOuter.x - startOuter.width/2) <= 1 &&
+          Math.abs(next.y + next.height/2 - startOuter.y - startOuter.height/2) <= 1`),
+      ).toBe(true);
+    }
+    await app.send("pinch", { kind: "end", x: -100, y: -100, scale: 4 / 3 });
+    await until(`pinchSizes.includes("resizeend") && Math.abs(w.chrome.client.width - startClient.width) <= 1
+      && Math.abs(w.chrome.client.height - startClient.height) <= 1`);
+    expect(await run("return pinchWheels")).toBe(2);
+    expect(await run("return pinchSizes[0]")).toBe("resizestart");
+    expect(await run('return pinchSizes.filter(e => e !== "resize").join(",")')).toBe("resizestart,resizeend");
+    await app.send("pinch", { ...at, kind: "start", alt: true, scale: 1.2 });
+    await app.send("pinch", { ...at, kind: "end", alt: true });
+    expect(await run("return pinchWheels")).toBe(3);
+
+    await run("pinchSizes.length = 0");
+    await app.send("pinch", { ...at, kind: "start", scale: 0.8 });
+    await app.send("pinch", { kind: "cancel", x: -100, y: -100 });
+    await until(`pinchSizes.includes("resizeend") && Math.abs(w.chrome.client.width - startClient.width * .8) <= 1`);
+    expect(await run('return pinchSizes.filter(e => e !== "resize").join(",")')).toBe("resizestart,resizeend");
+    expect(await run("return pinchWheels")).toBe(3);
+  } finally {
+    await run("w.pinchResize = null");
+  }
+}, 30_000);

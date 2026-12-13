@@ -2702,6 +2702,22 @@ impl PlatformWindow for MacWindow {
         true
     }
 
+    fn vn_set_gesture_frame(&self, frame: Bounds<Pixels>) {
+        // AppKit sends resize and move notifications synchronously. Release the lock first.
+        let window = self.0.lock().native_window().retain();
+        let Some(screen) = window.screen() else {
+            return;
+        };
+        let screen = screen.frame();
+        let left = screen.origin.x + frame.origin.x.to_f64();
+        let top = screen.origin.y + screen.size.height - frame.origin.y.to_f64();
+        let size = NSSize::new(frame.size.width.to_f64(), frame.size.height.to_f64());
+        window.setFrame_display(
+            NSRect::new(NSPoint::new(left, top - size.height), size),
+            false,
+        );
+    }
+
     fn vn_traffic_light_position(&self) -> Option<Point<Pixels>> {
         let state = self.0.lock();
         if state.is_fullscreen() {

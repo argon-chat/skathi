@@ -1686,6 +1686,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn vn_set_frame(&self, _origin: Option<Point<Pixels>>, _size: Option<Size<Pixels>>) -> bool {
         false
     }
+    /// Apply a complete gesture frame during input dispatch, in the coordinates of `bounds()`.
+    #[cfg(target_os = "macos")]
+    fn vn_set_gesture_frame(&self, _frame: Bounds<Pixels>) {}
     /// vue-native fork: keeps the window above normal windows. False where unsupported.
     fn vn_traffic_light_position(&self) -> Option<Point<Pixels>> {
         None

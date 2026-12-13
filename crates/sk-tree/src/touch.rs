@@ -927,7 +927,17 @@ fn pinch(phase: TouchPhase, delta: f32, at: Point<Pixels>, window: &mut Window, 
         modifiers: window.modifiers(),
         phase,
     };
+    let before = window.bounds().origin;
     window.vn_dispatch_off_pointer(PlatformInput::Pinch(event), cx);
+    let shift = before - window.bounds().origin;
+    if shift != Point::default() {
+        // A stationary finger sends no new sample when a pinch moves the window under it.
+        windows::here(window, |w| {
+            for contact in &mut w.touch.contacts {
+                contact.sample.position += shift;
+            }
+        });
+    }
 }
 
 /// A finger held still long enough: `contextmenu` where it is, as a right click's, and no click

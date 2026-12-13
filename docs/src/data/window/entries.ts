@@ -132,6 +132,34 @@ const mainWindow = section("Main window", [
     ],
   },
   {
+    slug: "pinch-resize",
+    name: "appWindow.pinchResize",
+    kind: "property",
+    summary: "Lets a pinch resize the main window about its centre.",
+    platforms: os(OK, OK, PART),
+    since: "Unreleased",
+    syntax: "appWindow.pinchResize: { keepAspect?: boolean } | null",
+    notes: [
+      "The default is `null`. Set `{}` to resize from the gesture’s starting frame and cumulative scale. The client keeps its starting aspect ratio and stops at size limits or the work area. With `keepAspect: false`, each axis can reach its limit independently. A ratio set with `setAspectRatio()` always applies.",
+      "Cancel `gesturestart` with `preventDefault()` to leave a gesture to the page. A pinch that resizes the window still fires gesture events and skips the synthetic Ctrl+wheel. A Ctrl+mouse wheel always goes to the page.",
+      "The window fires `resizestart`, `resize` as its size changes and `resizeend` when the pinch ends or is cancelled. A fixed-size, maximized or fullscreen window leaves pinches to the page.",
+      "Skathi uses macOS trackpad magnification, Windows precision touchpad and two-finger touch gestures, and Linux pinch events where available. Wayland keeps control of the window’s position.",
+    ],
+    examples: [
+      {
+        title: "Reserve Alt or Option plus pinch for page zoom",
+        lang: "ts",
+        code: `${IMPORT}
+
+appWindow.pinchResize = {};
+addEventListener("gesturestart", event => {
+  if (event.altKey) event.preventDefault();
+});`,
+      },
+    ],
+    related: ["set-aspect-ratio", "set-min-size", "set-max-size", "event-movestart", "event-moveend"],
+  },
+  {
     slug: "set-window-buttons-visible",
     name: "appWindow.setWindowButtonsVisible()",
     kind: "method",

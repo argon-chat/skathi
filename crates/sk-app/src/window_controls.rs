@@ -7,6 +7,9 @@ use sk_runtime::{
 use std::ffi::c_void;
 use std::time::Instant;
 
+#[path = "window_pinch.rs"]
+mod pinch;
+
 type Global = *mut c_void;
 type Rect = [f32; 4];
 
@@ -575,7 +578,8 @@ pub(super) const METHODS: [(&str, u32, HostFn); 9] = [
     ("show", 1, show),
     ("hide", 1, hide),
 ];
-pub(super) const ACCESSORS: [(&str, HostFn, HostFn); 2] = [
+pub(super) const ACCESSORS: [(&str, HostFn, HostFn); 3] = [
     ("opacity", get_opacity, set_opacity),
+    ("pinchResize", pinch::get_options, pinch::set_options),
     ("visibleOnAllWorkspaces", get_spaces, set_spaces),
 ];

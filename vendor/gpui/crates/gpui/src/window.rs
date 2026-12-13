@@ -4413,6 +4413,12 @@ impl Window {
         self.platform_window.vn_set_frame(origin, size)
     }
 
+    /// Apply a gesture frame before returning to AppKit's event loop.
+    #[cfg(target_os = "macos")]
+    pub fn vn_set_gesture_frame(&self, frame: Bounds<Pixels>) {
+        self.platform_window.vn_set_gesture_frame(frame);
+    }
+
     /// Actual lower-left origin of the AppKit close button in its title-bar container.
     pub fn vn_traffic_light_position(&self) -> Option<Point<Pixels>> {
         self.platform_window.vn_traffic_light_position()

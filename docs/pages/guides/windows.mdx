@@ -410,10 +410,13 @@ Set the minimum and aspect ratio on the native content area, in CSS pixels. Pass
 ```ts
 appWindow.setMinSize({ width: 240, height: 135 });
 appWindow.setAspectRatio(16 / 9);
+appWindow.pinchResize = {};
 appWindow.alwaysOnTop = true;
 appWindow.visibleOnAllWorkspaces = true;
 appWindow.setBounds({ width: 420 }, { animate: { duration: 180, easing: "ease-out" } });
 ```
+
+[`pinchResize`](/window-api/pinch-resize/) scales the player about its centre from the frame where the pinch began. Cancel `gesturestart` when `event.altKey` is set to reserve Alt or Option plus pinch for [zooming the picture](/guides/pen-input/#trackpad-zoom). Assign `null` to leave every pinch to the page.
 
 On macOS both pinning properties together move the existing content into a nonactivating panel above other apps’ fullscreen Spaces. Clicking a field can give it keyboard focus while the other app keeps its menu bar. Clearing either property returns the content to its original window. Windows keeps the player above ordinary borderless fullscreen windows on its current desktop. Exclusive display modes, secure desktops and other topmost windows have their own ordering. Wayland assigns stacking and workspace membership itself.
 
