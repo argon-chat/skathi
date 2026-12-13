@@ -994,7 +994,7 @@ pub fn pump() {
         let _ = reply.send(err("the app revoked this devtools session"));
         return;
     }
-    let response = run(&req, &reply);
+    let response = run(&req, &reply, generation);
     TARGET_WINDOW.with(|c| c.set(None));
     match response {
         Outcome::Background => {}
@@ -1077,7 +1077,7 @@ fn resume_pending(mut p: Pending) -> Option<Pending> {
     None
 }
 
-fn run(req: &Json, reply: &Sender<String>) -> Outcome {
+fn run(req: &Json, reply: &Sender<String>, generation: u64) -> Outcome {
     let cmd = req.get("cmd").and_then(Json::as_str).unwrap_or("");
     let window_arg = req.get("window").and_then(Json::as_f64).map(|w| w as u64);
     TARGET_WINDOW.with(|c| c.set(window_arg));
@@ -1365,7 +1365,14 @@ fn run(req: &Json, reply: &Sender<String>) -> Outcome {
                 } else {
                     isolates
                 };
-                let _ = reply.send(ok(data));
+                let response = ok(data);
+                let _ = reply.send(
+                    if enabled() && generation == ACCEPT_GEN.load(Ordering::SeqCst) {
+                        response
+                    } else {
+                        err("the app revoked this devtools session")
+                    },
+                );
             }));
             return Outcome::Background;
         }

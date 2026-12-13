@@ -30,6 +30,7 @@ pub fn path_in(folder: &Path) -> PathBuf {
 struct State {
     folder: Option<PathBuf>,
     loaded: bool,
+    migration_pending: bool,
     staged: Option<Vec<(String, String)>>,
     count: usize,
     error: Option<String>,
@@ -41,6 +42,7 @@ impl State {
         Self {
             folder,
             loaded: false,
+            migration_pending: false,
             staged: None,
             count: 0,
             error: None,
@@ -183,9 +185,11 @@ impl Host {
         if self.named
             && let Err(e) = crate::partition::migrate_cookies(&folder)
         {
+            st.migration_pending = true;
             self.note(st, format!("Could not migrate isolate cookies: {e}"));
             return Vec::new();
         }
+        st.migration_pending = false;
         let path = path_in(&folder);
         let raw = match if self.named {
             read_sealed(&path)
@@ -262,6 +266,23 @@ impl Host {
     fn write_staged(&self) -> Result<bool, String> {
         let (folder, entries) = {
             let mut st = self.state.lock().unwrap();
+            if st.migration_pending && st.staged.is_some() {
+                st.error = None;
+                let existing = self.read(&mut st);
+                if let Some(why) = st.error.clone() {
+                    st.migration_pending = true;
+                    st.retry = Some(Instant::now() + RETRY_INTERVAL);
+                    return Err(why);
+                }
+                let pending = st.staged.as_mut().unwrap();
+                for cookie in existing {
+                    if !pending.iter().filter_map(|(k, v)| unpack(k, v)).any(|c| {
+                        c.name == cookie.name && c.domain == cookie.domain && c.path == cookie.path
+                    }) {
+                        pending.push(pack(&cookie));
+                    }
+                }
+            }
             let Some(entries) = st.staged.take() else {
                 return Ok(false);
             };
@@ -311,6 +332,13 @@ impl CookieHost for Host {
         let mut st = self.state.lock().unwrap();
         st.loaded = true;
         self.read(&mut st)
+    }
+
+    fn try_load(&self) -> Option<Vec<Cookie>> {
+        let mut st = self.state.lock().unwrap();
+        let cookies = self.read(&mut st);
+        st.loaded = !st.migration_pending;
+        st.loaded.then_some(cookies)
     }
 
     fn store(&self, cookies: &[Cookie]) {
@@ -673,6 +701,30 @@ mod tests {
             None,
             "no expiry"
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn migration_retries_before_a_staged_change_can_replace_a_jar() {
+        let root = temp("migration-retry");
+        let folder = root.join("isolates/61");
+        let old = root.join("isolate-cookies/61");
+        let original = sample();
+        for dir in [&folder, &old] {
+            let h = host_in(dir);
+            h.store(&original[..1]);
+            h.write_staged().unwrap();
+        }
+        let h = store_in(&folder).host;
+        assert!(h.try_load().is_none());
+        h.store(&original[1..]);
+        assert!(h.write_staged().is_err());
+        assert_eq!(host_in(&folder).load(), original[..1]);
+        std::fs::remove_file(path_in(&folder)).unwrap();
+        assert!(h.write_staged().unwrap());
+        let saved = host_in(&folder).load();
+        assert!(original.iter().all(|c| saved.contains(c)));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

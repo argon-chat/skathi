@@ -225,14 +225,49 @@ enum Write {
     Stop,
 }
 
+static WRITERS: Mutex<Vec<std::sync::Weak<std::sync::mpsc::Sender<Write>>>> =
+    Mutex::new(Vec::new());
+
+pub fn flush_until(deadline: std::time::Instant) -> Result<(), String> {
+    let pending: Vec<_> = WRITERS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|w| {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            w.upgrade()?.send(Write::Flush(tx)).ok()?;
+            Some(rx)
+        })
+        .collect();
+    let mut result = Ok(());
+    for reply in pending {
+        match reply.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            Ok(Err(e)) => result = Err(e),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                return Err("Partition flush still pending".into())
+            }
+            _ => {}
+        }
+    }
+    result
+}
+
 pub struct Local {
     pub area: Arc<StorageArea>,
-    tx: std::sync::mpsc::Sender<Write>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    tx: Arc<std::sync::mpsc::Sender<Write>>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl Local {
     pub fn open(folder: PathBuf, encrypted: Option<bool>) -> Result<Self, String> {
+        Self::open_with(folder, encrypted, || {})
+    }
+
+    fn open_with(
+        folder: PathBuf,
+        encrypted: Option<bool>,
+        before_write: impl Fn() + Send + 'static,
+    ) -> Result<Self, String> {
         let file = crate::FileStorage {
             state: Mutex::new(crate::State {
                 folder,
@@ -268,15 +303,10 @@ impl Local {
                 let mut due = Instant::now() + Duration::from_secs(1);
                 let write = || {
                     let snapshot = source.snapshot();
+                    before_write();
                     let mut st = file.state.lock().unwrap();
-                    st.snapshot = snapshot
-                        .into_iter()
-                        .map(|(k, v)| (k.to_string(), v.to_string()))
-                        .collect();
-                    st.dirty = true;
-                    let result = file.write_now(&mut st).map(|_| ());
-                    st.snapshot = Vec::new();
-                    result
+                    crate::file::write_partition(&st.folder, st.encrypted, &snapshot)?;
+                    crate::retire(&mut st)
                 };
                 loop {
                     let command = if pending {
@@ -320,11 +350,22 @@ impl Local {
                 }
             })
             .map_err(|e| e.to_string())?;
+        let tx = Arc::new(tx);
+        let mut writers = WRITERS.lock().unwrap();
+        writers.retain(|w| w.strong_count() > 0);
+        writers.push(Arc::downgrade(&tx));
         Ok(Self {
             area,
             tx,
-            thread: Some(thread),
+            thread: Mutex::new(Some(thread)),
         })
+    }
+
+    pub fn stop(&self) {
+        if let Some(thread) = self.thread.lock().unwrap().take() {
+            let _ = self.tx.send(Write::Stop);
+            let _ = thread.join();
+        }
     }
 
     pub fn flush(&self) -> Result<(), String> {
@@ -338,12 +379,11 @@ impl Local {
 
 impl Drop for Local {
     fn drop(&mut self) {
-        if let Err(e) = self.flush() {
-            eprintln!("[storage] {e}")
-        }
-        let _ = self.tx.send(Write::Stop);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if self.thread.get_mut().unwrap().is_some() {
+            if let Err(e) = self.flush() {
+                eprintln!("[storage] {e}");
+            }
+            self.stop();
         }
     }
 }
@@ -360,6 +400,39 @@ mod tests {
         for id in ["..", "a.B-c_9", &"x".repeat(64)] {
             assert_eq!(decode(&key(id)).as_deref(), Some(id));
         }
+    }
+
+    #[test]
+    fn a_write_during_a_slow_flush_survives_the_shutdown_deadline() {
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("sk-storage-in-flight-{}", std::process::id()));
+        let (entered, inside) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let first = AtomicBool::new(true);
+        let local = Local::open_with(dir.clone(), Some(false), move || {
+            if first.swap(false, Ordering::Relaxed) {
+                entered.send(()).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(5));
+            }
+        })
+        .unwrap();
+        local.area.set("first", "value".into(), 128).unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        local.tx.send(Write::Flush(tx)).unwrap();
+        inside.recv_timeout(Duration::from_secs(3)).unwrap();
+        local.area.set("second", "later".into(), 128).unwrap();
+        let start = Instant::now();
+        assert!(flush_until(start + Duration::from_millis(50)).is_err());
+        assert!(start.elapsed() < Duration::from_secs(1));
+        release.send(()).unwrap();
+        rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+        local.flush().unwrap();
+        let entries =
+            crate::file::decode(&fs::read_to_string(crate::file::plain_path(&dir)).unwrap())
+                .unwrap();
+        assert!(entries.contains(&("second".into(), "later".into())));
+        drop(local);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

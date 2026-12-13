@@ -40,7 +40,6 @@ struct State {
     encryption_explicit: bool,
     snapshot: Vec<(String, String)>,
     loaded: bool,
-    unreadable: bool,
     dirty: bool,
     retry_after: Option<Instant>,
     error: Option<String>,
@@ -61,7 +60,6 @@ fn storage() -> &'static FileStorage {
 impl FileStorage {
     fn note(&self, st: &mut State, what: String) {
         eprintln!("[storage] {what}");
-        st.unreadable = true;
         st.error = Some(what);
     }
 
@@ -177,12 +175,6 @@ impl FileStorage {
     }
 
     fn write_now(&self, st: &mut State) -> Result<bool, String> {
-        if st.unreadable {
-            return Err(st
-                .error
-                .clone()
-                .unwrap_or_else(|| "Storage could not be read".into()));
-        }
         if !st.dirty {
             return Ok(false);
         }
@@ -196,24 +188,29 @@ impl FileStorage {
         };
         file::write_atomic(&path, &bytes)
             .map_err(|e| format!("could not write {}: {e}", path.display()))?;
-        if let Some(old) = &st.retire {
-            match std::fs::remove_file(old) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(format!(
-                        "could not retire migrated {}: {error}",
-                        old.display()
-                    ))
-                }
-            }
-            st.retire = None;
-        }
+        retire(st)?;
         st.dirty = false;
         st.retry_after = None;
         st.error = None;
         Ok(true)
     }
+}
+
+fn retire(st: &mut State) -> Result<(), String> {
+    if let Some(old) = &st.retire {
+        match std::fs::remove_file(old) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "could not retire migrated {}: {error}",
+                    old.display()
+                ))
+            }
+        }
+        st.retire = None;
+    }
+    Ok(())
 }
 
 impl StorageHost for FileStorage {
@@ -222,11 +219,7 @@ impl StorageHost for FileStorage {
         if st.folder.as_os_str().is_empty() {
             st.folder = default_folder(None);
         }
-        st.unreadable = false;
         let (entries, migrate) = self.read_folder(&mut st);
-        if st.unreadable {
-            return st.snapshot.clone();
-        }
         st.snapshot = entries.clone();
         st.loaded = true;
         st.dirty = migrate;
@@ -235,9 +228,6 @@ impl StorageHost for FileStorage {
 
     fn store(&self, entries: &[(String, String)]) {
         let mut st = self.state.lock().unwrap();
-        if st.unreadable {
-            return;
-        }
         st.snapshot = entries.to_vec();
         st.loaded = true;
         st.dirty = true;
@@ -370,12 +360,7 @@ fn relocate(folder: &Path, encrypted: Option<bool>) -> Result<(), String> {
         st.retry_after = None;
     }
     st.encrypted = encrypted;
-    if !same_folder {
-        st.unreadable = false;
-    }
-    if !st.unreadable {
-        st.error = None;
-    }
+    st.error = None;
     if moved && st.loaded {
         // Flipping encryption in place retires the old-format file; a move leaves the old one.
         if same_folder && was_encrypted != encrypted {
@@ -893,6 +878,20 @@ mod tests {
         cold();
         storage().state.lock().unwrap().folder = folder.to_path_buf();
         storage().load()
+    }
+
+    #[test]
+    fn unreadable_app_storage_recovers_but_a_partition_refuses_to_open() {
+        let _g = serial();
+        let t = Temp::new("unreadable");
+        std::fs::create_dir_all(&t.0).unwrap();
+        std::fs::write(file::plain_path(&t.0), [0xff]).unwrap();
+        assert!(partition::Local::open(t.0.clone(), Some(false)).is_err());
+        assert!(read_back(&t.0, false).is_empty());
+        let next = vec![("key".into(), "new".into())];
+        storage().store(&next);
+        flush().unwrap();
+        assert_eq!(read_back(&t.0, false), next);
     }
 
     #[test]

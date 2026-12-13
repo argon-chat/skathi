@@ -27,7 +27,7 @@ const entries: Draft[] = [
     name: "StorageGrant",
     kind: "type",
     summary:
-      "Grant localStorage with local, sessionStorage with session and IndexedDB with indexedDB. Use true for 5 MiB per Storage area or 64 MiB for IndexedDB, or { quota } in bytes. Each Web Storage area accepts up to 16 MiB and 16,384 entries. Exceeding these limits or the writer's byte budget throws QuotaExceededError. IndexedDB charges for keys, values, indexes, metadata and database files. Only session works without a partition.",
+      "Grant localStorage with local, sessionStorage with session and IndexedDB with indexedDB. Use true for 5 MiB per Storage area or 64 MiB for IndexedDB, or { quota } in bytes. Each Web Storage area accepts up to 16 MiB and 16,384 entries. Exceeding these limits or the writer's byte budget throws QuotaExceededError. IndexedDB charges for keys, values, indexes, metadata and database files. A write transaction reserves 20 MiB of the isolate budget and allows up to 8 MiB of growth including page overhead. Only session works without a partition.",
   },
   {
     slug: "net-grant",

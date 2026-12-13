@@ -373,9 +373,9 @@ impl Disk {
                 )?;
                 StorageReply::Done
             }
-            StorageOp::Delete(k) => StorageReply::Deleted(area.delete(&k)),
+            StorageOp::Delete(k) => StorageReply::Deleted(area.delete(&k)?),
             StorageOp::Clear => {
-                area.clear();
+                area.clear()?;
                 local.flush()?;
                 StorageReply::Done
             }
@@ -601,7 +601,7 @@ impl PartitionClaim {
 impl PartitionClaim {
     pub(crate) fn finish_vm(isolate: u64, disk: &Disk) -> Result<(), String> {
         let _guard = disk.gate.lock().unwrap();
-        let (cache, idb) = {
+        let (cache, idb, last) = {
             let mut holders = HOLDERS.lock().unwrap();
             let Some(live) = holders.values_mut().find(|h| h.contains_key(&isolate)) else {
                 return Ok(());
@@ -612,9 +612,13 @@ impl PartitionClaim {
             (
                 live.values().any(|h| h.quotas.cache.is_some()),
                 live.values().any(|h| h.quotas.idb.is_some()),
+                !live.values().any(|h| h.disk.is_some()),
             )
         };
         let result = disk.flush();
+        if last && let Some(Ok(local)) = disk.local.get() {
+            local.stop();
+        }
         if !cache {
             disk.cache.lock().unwrap().take();
         }
@@ -639,9 +643,7 @@ impl Drop for PartitionClaim {
             drop(holders);
             #[cfg(feature = "storages")]
             if let Some(disk) = removed.and_then(|h| h.disk) {
-                if std::sync::Arc::strong_count(&disk) == 1 {
-                    super::pool_run(Box::new(move || drop(disk)));
-                }
+                super::pool_run(Box::new(move || drop(disk)));
             }
             #[cfg(not(feature = "storages"))]
             drop(removed);
