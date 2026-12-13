@@ -400,6 +400,10 @@ export function synthesize(
     if ((name === "copy" || name === "cut" || name === "paste") && ClipboardEventClass)
       return new ClipboardEventClass(name, { ...common, composed: true, clipboardData: data ?? null });
     if (tag === "img" && (name === "load" || name === "error")) return new Event(name, common);
+    if (tag === "lottie" && name === "error") {
+      const detail = { message: key ?? "" };
+      return withProps(new CustomEvent(name, { ...common, detail }), detail);
+    }
     if (POINTER_EVENTS.has(name)) {
       const { button, buttons } = penButtons(src, buttonFor(name, c), buttonsFor(name, c));
       const fields = readingInit(src, src.readings[src.readings.length - 1], buttons);

@@ -110,6 +110,9 @@ impl Engine for LottieEngine {
             .render(frame, width, height)
             .map(<[u8]>::to_vec)
             .ok_or_else(|| {
+                if let Some(error) = self.animation.error() {
+                    return error.to_string();
+                }
                 format!(
                     "the {} renderer could not draw frame {frame}",
                     self.animation.backend()

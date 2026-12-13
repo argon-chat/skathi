@@ -51,13 +51,18 @@ impl Animation {
         &self.advisories
     }
 
+    /// A terminal rendering failure. Subsequent frames return `None`.
+    pub fn error(&self) -> Option<&LottieError> {
+        self.renderer.error()
+    }
+
     /// Whole frames in one loop, at least 1: the source frames from `in_point` up to `out_point`.
     pub fn frame_count(&self) -> u32 {
         self.frame_count
     }
 
     /// Draws whole frame `n` (wrapped by [`Self::frame_count`]) filling `width × height`: straight-alpha
-    /// BGRA, rows packed, borrowed until the next call. `None` for a zero-sized target or an engine failure.
+    /// BGRA, rows packed, borrowed until the next call. `None` on zero size or failure. See [`Self::error`].
     pub fn render(&mut self, n: u32, width: u32, height: u32) -> Option<&[u8]> {
         let frame = self.meta.in_point + (n % self.frame_count) as f32;
         let intrinsic = (self.meta.width.max(1), self.meta.height.max(1));

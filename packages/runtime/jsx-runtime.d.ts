@@ -64,6 +64,7 @@ interface SkElements {
     enterFrame: SkLottieFrameEvent;
     loopComplete: SkLottieLoopEvent;
     complete: SkLottieCompleteEvent;
+    error: CustomEvent<{ message: string }> & { readonly message: string };
   }> &
     SizeHints & {
       src?: string | undefined;

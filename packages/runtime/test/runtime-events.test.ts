@@ -42,6 +42,18 @@ describe("patchProp: on* props", () => {
 });
 
 describe("<lottie> event names", () => {
+  test("a failed animation receives one non-bubbling error with the host's detail", () => {
+    const rt = createRuntime();
+    const node = rt.nodeOps.createElement("lottie");
+    const seen: CustomEvent<unknown>[] = [];
+    node.addEventListener("error", (e) => seen.push(e as CustomEvent<unknown>));
+    const reason = crypto.randomUUID();
+    rt.host.dispatcher(node.__skId, rt.EV_CODES.error, 0, 0, 0, 0, reason);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.bubbles).toBe(false);
+    expect(seen[0]?.detail).toEqual({ message: reason });
+  });
+
   test("the `on:` form the compiler emits for a custom element keeps its case", () => {
     const rt = createRuntime();
     rt.patchProp(stub(rt, 4), "on:loopComplete", null, () => {});

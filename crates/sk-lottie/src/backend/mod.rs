@@ -141,6 +141,14 @@ impl Rasteriser {
         }
     }
 
+    pub fn error(&self) -> Option<&LottieError> {
+        match self {
+            Self::Rasterlottie(_) => None,
+            #[cfg(feature = "thorvg")]
+            Self::ThorVg(inner) => inner.error.as_ref(),
+        }
+    }
+
     pub fn buffer_bytes(&self) -> usize {
         match self {
             Self::Rasterlottie(inner) => inner.buffer_bytes(),

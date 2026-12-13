@@ -160,3 +160,28 @@ test.skipIf(!SCREENSHOTS)(
   },
   T,
 );
+
+test.skipIf(!SCREENSHOTS)(
+  "an expression timeout fires error once and stops only the affected element",
+  async () => {
+    const steps = await Bun.file(new URL("../fixtures/lottie/src/steps.json", import.meta.url)).text();
+    const doc = JSON.parse(steps) as { layers: [{ ks: { o: { x?: string } } }] };
+    for (const [id, left, code] of [
+      ["immediate", 180, "while (true) {}"],
+      ["delayed", 260, "if (time > 0.3) { for (;;) {} } var $bm_rt = 100;"],
+    ] as const) {
+      doc.layers[0].ks.o.x = code;
+      const src = "data:application/json;base64," + Buffer.from(JSON.stringify(doc)).toString("base64");
+      await app.eval(`__SK_TEST_LOTTIE__.add("${id}", "${src}", ${left}); 'ok'`);
+    }
+    const failures = async () => (await events()).filter((e) => e.startsWith("error:")).sort();
+    await until("both errors", async () => (await failures()).length >= 2);
+    const entered = async () => Number(await app.eval("__SK_TEST_LOTTIE__.frames.delayed"));
+    const stopped = await entered();
+    expect(stopped).toBeGreaterThan(0);
+    expect(await observeColors("#play", 2)).toHaveLength(2);
+    expect(await entered()).toBe(stopped);
+    expect(await failures()).toEqual(["error:delayed", "error:immediate"]);
+  },
+  T,
+);

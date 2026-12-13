@@ -1,6 +1,5 @@
 //! The ThorVG backend: the C++ engine behind `sk-thorvg-sys`. Unlike `rasterlottie` it has
-//! no support-profile check: it renders what it understands and skips the rest, so `load` fails
-//! only when the document is not a Lottie at all.
+//! no support-profile check: it renders what it understands and skips the rest.
 //!
 //! # Safety
 //!
@@ -59,6 +58,7 @@ fn ok(result: tvg::Tvg_Result) -> Option<()> {
 }
 
 pub(crate) struct ThorVg {
+    pub(super) error: Option<LottieError>,
     animation: tvg::Tvg_Animation,
     picture: tvg::Tvg_Paint,
     canvas: tvg::Tvg_Canvas,
@@ -101,6 +101,10 @@ impl ThorVg {
                 ptr::null(),
                 true,
             );
+            if tvg::sk_thorvg_take_timeout() {
+                tvg::tvg_animation_del(animation);
+                return Err(LottieError::ExpressionTimeout);
+            }
             if let Err(error) = loaded.ok() {
                 tvg::tvg_animation_del(animation);
                 return Err(LottieError::Parse(format!(
@@ -127,6 +131,7 @@ impl ThorVg {
             }
 
             Ok(Self {
+                error: None,
                 animation,
                 picture,
                 canvas,
@@ -178,7 +183,7 @@ impl ThorVg {
         straight: bool,
     ) -> Option<&[u32]> {
         let (width, height) = target;
-        if width == 0 || height == 0 {
+        if self.error.is_some() || width == 0 || height == 0 {
             return None;
         }
         let _engine = engine().ok()?;
@@ -211,6 +216,10 @@ impl ThorVg {
             // `Animation::frame` reports InsufficientCondition when the playhead is already there
             // (diff below 0.0009): a no-op, common when only the raster size changed.
             let result = tvg::tvg_animation_set_frame(self.animation, frame - self.in_point);
+            if tvg::sk_thorvg_take_timeout() {
+                self.error = Some(LottieError::ExpressionTimeout);
+                return None;
+            }
             if !matches!(
                 result,
                 tvg::Tvg_Result::TVG_RESULT_SUCCESS

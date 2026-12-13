@@ -299,15 +299,152 @@ fn compile(out_dir: &Path, is_msvc: bool) {
     // VLAs are what the macro stands in for.
     if cfg!(feature = "expressions") {
         build.define("JERRY_VLA(type,name,size)", "type name[size]");
+        build.define("JERRY_VM_HALT", "1");
+        if cfg!(feature = "threads") {
+            build.define("JERRY_EXTERNAL_CONTEXT", "1");
+        }
     }
 
     for dir in include_dirs(&thorvg, &src, out_dir) {
         build.include(dir);
     }
-    for file in sources(&src) {
-        build.file(file);
-    }
+    let mut files = sources(&src);
+    prepare_sources(&src, out_dir, &mut files);
+    build.files(files);
     build.compile("thorvg");
+}
+
+// Quoted includes resolve beside the including file first. Keep the Lottie translation units
+// together with their edited headers, outside the pinned submodule.
+fn prepare_sources(src: &Path, out: &Path, files: &mut [PathBuf]) {
+    let lottie = src.join("loaders/lottie");
+    for entry in fs::read_dir(&lottie).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "h") {
+            overlay(&path, out);
+        }
+    }
+    if cfg!(feature = "expressions") {
+        println!("cargo:rerun-if-changed=src/budget.h");
+        fs::copy("src/budget.h", out.join("budget.h")).unwrap();
+    }
+    for path in files {
+        if path.parent() == Some(&lottie)
+            || matches!(
+                path.file_name().unwrap().to_str().unwrap(),
+                "tvgCapi.cpp"
+                    | "tvgPicture.cpp"
+                    | "tvgText.cpp"
+                    | "tvgJpgd.cpp"
+                    | "tvgLoaderMgr.cpp"
+            )
+        {
+            *path = overlay(path, out);
+        }
+    }
+}
+
+fn overlay(path: &Path, out: &Path) -> PathBuf {
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let mut code = fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+    let mut replace = |from: &str, to: &str| {
+        assert!(code.contains(from), "{name}: missing {from}");
+        code = code.replace(from, to);
+    };
+    // Disabling FILE_IO leaves the path overloads and the JPEG file stream in the archive.
+    match name {
+        "tvgCapi.cpp" => {
+            remove_function(&mut code, "TVG_API Tvg_Result tvg_picture_load(");
+            remove_function(&mut code, "TVG_API Tvg_Result tvg_font_load(");
+        }
+        "tvgPicture.cpp" => {
+            remove_function(&mut code, "Result Picture::load(const char* filename)")
+        }
+        "tvgText.cpp" => remove_function(&mut code, "Result Text::load(const char* filename)"),
+        "tvgLoaderMgr.cpp" => remove_function(
+            &mut code,
+            "tvg::Loader* LoaderMgr::loader(const char* filename,",
+        ),
+        "tvgJpgd.cpp" => {
+            remove_function(&mut code, "void jpeg_decoder_file_stream::close()");
+            remove_function(
+                &mut code,
+                "jpeg_decoder_file_stream::~jpeg_decoder_file_stream()",
+            );
+            remove_function(&mut code, "bool jpeg_decoder_file_stream::open(");
+            remove_function(&mut code, "int jpeg_decoder_file_stream::read(");
+            remove_function(&mut code, "jpeg_decoder* jpgdHeader(const char* filename,");
+        }
+        "tvgLottieModel.cpp" => replace(
+            "else if (asset.external) result = picture->load(asset.path);",
+            "",
+        ),
+        "tvgLottieModel.h" => replace(
+            "if (path) Text::load(b64src);\n        else TextImpl::load(",
+            "if (!path) TextImpl::load(",
+        ),
+        "tvgLottieLoader.cpp" if cfg!(feature = "expressions") => {
+            // The synchronous loader normally defers the first evaluation to the first paint.
+            replace(
+                "frameRate = comp->frameRate;",
+                "frameRate = comp->frameRate;\n            if (comp->expressions) run(0);",
+            );
+        }
+        "tvgLottieExpressions.h" if cfg!(feature = "expressions") => {
+            replace(
+                "struct LottieExpressions\n{\n    static LottieExpressions* instance();",
+                r#"extern "C" bool sk_thorvg_take_timeout();
+struct LottieExpressions
+{
+    friend bool sk_thorvg_take_timeout();
+    static LottieExpressions* instance();"#,
+            );
+        }
+        "tvgLottieExpressions.cpp" => {
+            replace(
+                "static Key _lockKey;",
+                "static Key _lockKey;\n#include \"budget.h\"",
+            );
+            replace("jerry_object_set_sz(", "writeProperty(");
+            replace("jerry_object_get_sz(", "readProperty(");
+            replace("jerry_object_set_index(", "writeIndex(");
+            replace("jerry_object_get_index(", "readIndex(");
+            // The native wiggle functions can loop without hitting a VM back edge.
+            replace("o < octaves;", "o < octaves && !expired();");
+            replace("i < repeat;", "i < repeat && !expired();");
+            replace("if (exp->disabled)", "if (exp->disabled || timedOut)");
+            replace(
+                "auto& context = this->context();",
+                "auto& context = this->context();\n    beginEvaluation();",
+            );
+            replace(
+                "jerry_init(JERRY_INIT_EMPTY);",
+                "jerry_init(JERRY_INIT_EMPTY);\n    installHalt();",
+            );
+            // A recycled thread id can find a context without its TLS pointer.
+            replace("if (context->tid == tid) return *context;", "if (context->tid == tid) { jerry_port_context_set(context->ctx); return *context; }");
+            let start = code
+                .find("auto eval = jerry_eval(")
+                .expect("expression evaluation");
+            let end = code[start..].find("\n}").unwrap();
+            code.replace_range(
+                start..start + end,
+                "return evaluateCode(exp, context.global);",
+            );
+        }
+        _ => {}
+    }
+    let copy = out.join(name);
+    fs::write(&copy, code).unwrap();
+    copy
+}
+
+fn remove_function(code: &mut String, signature: &str) {
+    let start = code
+        .find(signature)
+        .unwrap_or_else(|| panic!("missing {signature}"));
+    let end = code[start..].find("\n}").unwrap();
+    code.replace_range(start..start + end + 2, "");
 }
 
 /// The `.cpp` set for the enabled cargo features. GPU engines are never compiled.
@@ -393,7 +530,6 @@ fn write_config_h(out_dir: &Path) {
          #define THORVG_CAPI_BINDING_SUPPORT 1\n\
          #define THORVG_CPU_ENGINE_SUPPORT 1\n\
          #define THORVG_LOTTIE_LOADER_SUPPORT 1\n\
-         #define THORVG_FILE_IO_SUPPORT 1\n\
          #define THORVG_PARTIAL_RENDER_SUPPORT 1\n",
     );
     if cfg!(feature = "threads") {

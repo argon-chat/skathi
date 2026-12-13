@@ -32,6 +32,7 @@ use crate::EventPayload;
 struct Entry {
     src: String,
     transport: Option<Transport>,
+    failed: bool,
     /// Last `autoplay` value seen, so play/pause is edge-triggered off the *prop* (a `v-bind` that
     /// never changes must not restart a paused animation every frame).
     autoplay: bool,
@@ -47,6 +48,7 @@ impl Entry {
         Self {
             src,
             transport: None,
+            failed: false,
             autoplay,
             window,
             boxed: None,
@@ -57,6 +59,9 @@ impl Entry {
     }
 
     fn want(&self) -> Option<((u32, u32, u32), f32)> {
+        if self.failed {
+            return None;
+        }
         let transport = self.transport.as_ref()?;
         let (size, scale) = self.boxed?;
         let (w, h) = sk_lottie::raster_size_for(transport.meta(), size, scale)?;
@@ -226,6 +231,11 @@ fn draw_on_worker(job: &Job) {
     if slot.gone {
         return;
     }
+    if let Some(error) = animation.error() {
+        slot.loaded = Some(Err(("lottie-render", error.to_string())));
+        slot.drawn = None;
+        return;
+    }
     slot.animation = Some(animation);
     if let Some(bytes) = bytes {
         slot.drawn = Some(((frame.to_bits(), w, h), bytes));
@@ -353,7 +363,7 @@ pub(crate) fn sync(t: &Tree, id: u32, win: WinKey, cx: &mut App) -> Option<(u32,
             // An absent `src` is not worth an error (a `v-if`'d binding hits it on its first frame).
             if !src.trim().is_empty() {
                 if let Err(msg) = start_load(&entry.job, &src, cx) {
-                    crate::render::warn_compat(&format!("lottie-src:{src}"), &msg);
+                    entry.job.slot().loaded = Some(Err(("lottie-src", msg)));
                 }
             }
             map.insert(id, entry);
@@ -370,6 +380,9 @@ pub(crate) fn sync(t: &Tree, id: u32, win: WinKey, cx: &mut App) -> Option<(u32,
 }
 
 fn apply_props(t: &Tree, id: u32, entry: &mut Entry, loaded: bool, autoplay: bool) {
+    if entry.failed {
+        return;
+    }
     let Some(state) = entry.transport.as_mut() else {
         entry.autoplay = autoplay;
         return;
@@ -507,6 +520,9 @@ pub fn tick(window: &mut Window, cx: &mut App) -> bool {
                     entry.transport = Some(Transport::new(meta.clone()));
                     touch.push(id);
                     draw = true;
+                } else if let Some(transport) = &mut entry.transport {
+                    transport.pause();
+                    entry.failed = true;
                 }
                 landed.push((id, entry.src.clone(), loaded, advisories));
             }
@@ -524,8 +540,21 @@ pub fn tick(window: &mut Window, cx: &mut App) -> bool {
                 }
             })
         });
-        for (_, src, loaded, advisories) in &landed {
+        for (id, src, loaded, advisories) in &landed {
             report_load(src, loaded, advisories);
+            if let Err((_, message)) = loaded {
+                let listens = tree::read_tree(|t| {
+                    t.node(*id)
+                        .is_some_and(|n| n.listeners & (1u128 << tree::EV_ERROR) != 0)
+                });
+                if listens {
+                    let payload = EventPayload {
+                        key: Some(message),
+                        ..Default::default()
+                    };
+                    crate::render::js_dispatch_app(*id, tree::EV_ERROR, &payload, window, cx);
+                }
+            }
         }
     }
     let fresh: Vec<u32> = landed.iter().map(|(id, ..)| *id).collect();

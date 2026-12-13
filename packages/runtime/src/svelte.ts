@@ -177,7 +177,7 @@ declare module "svelte/elements" {
     /** A transparent box the embedding program shows its native layer `name` under. */
     "sk-layer": HTMLAttributes<HTMLElement> & { name?: string | undefined };
     /** Plays a Lottie animation (`.json` or `.lottie`). */
-    lottie: HTMLAttributes<HTMLElement> &
+    lottie: Omit<HTMLAttributes<HTMLElement>, "onerror"> &
       SizeHints & {
         src?: string | undefined;
         autoplay?: Booleanish | undefined;
@@ -192,6 +192,7 @@ declare module "svelte/elements" {
         onenterframe?: ((event: LottieEvent<{ elapsed: number; progress: number }>) => void) | undefined;
         onloopcomplete?: ((event: LottieEvent<{ currentLoop: number }>) => void) | undefined;
         oncomplete?: ((event: LottieEvent<{ loops: number }>) => void) | undefined;
+        onerror?: ((event: CustomEvent<{ message: string }> & { readonly message: string }) => void) | undefined;
       };
     /** An animated sticker from Lottie (`.json`, `.tgs`) or WebM with alpha; copies of one source share a decode. */
     "sk-sticker": HTMLAttributes<HTMLElement> &

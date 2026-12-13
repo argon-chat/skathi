@@ -18,6 +18,7 @@ pub enum LottieError {
     Decompress(std::io::Error),
     Json(serde_json::Error),
     Parse(String),
+    ExpressionTimeout,
     Unsupported(Vec<String>),
 }
 
@@ -36,6 +37,9 @@ impl std::fmt::Display for LottieError {
             Self::Decompress(error) => write!(f, "gzip decode failed: {error}"),
             Self::Json(error) => write!(f, "not valid JSON: {error}"),
             Self::Parse(detail) => write!(f, "not a valid Lottie animation: {detail}"),
+            Self::ExpressionTimeout => f.write_str(
+                "a Lottie expression exceeded its time limit. Simplify the expression or export keyframes instead.",
+            ),
             Self::Unsupported(issues) => {
                 write!(f, "animation uses {} unsupported feature(s)", issues.len())?;
                 if let Some(first) = issues.first() {
@@ -197,8 +201,15 @@ impl LottieState {
         &self.advisories
     }
 
+    /// A terminal rendering failure that stopped playback.
+    pub fn error(&self) -> Option<&LottieError> {
+        self.renderer.error()
+    }
+
     pub fn play(&mut self) {
-        self.transport.play()
+        if self.error().is_none() {
+            self.transport.play()
+        }
     }
 
     pub fn pause(&mut self) {
@@ -279,11 +290,11 @@ impl LottieState {
 
     /// Rasterises the current frame for a CSS box of `size` logical pixels on a display of `scale`,
     /// at physical size, scaled by `min(width_px / w, height_px / h)`. Memoised on `(frame, width_px,
-    /// height_px)`. `None` for a zero-area box.
+    /// height_px)`. `None` for a zero-area box or rendering failure. See [`Self::error`].
     pub fn render_frame(&mut self, size: (f32, f32), scale: f32) -> Option<Arc<RenderImage>> {
         let width_px = (size.0 * scale).round().max(0.0) as u32;
         let height_px = (size.1 * scale).round().max(0.0) as u32;
-        if width_px == 0 || height_px == 0 {
+        if self.error().is_some() || width_px == 0 || height_px == 0 {
             return None;
         }
 
@@ -305,7 +316,11 @@ impl LottieState {
         let (raster_width, raster_height) = backend::raster_size(intrinsic, raster_scale);
         let raster = self
             .renderer
-            .render(frame, raster_scale, raster_width, raster_height)?;
+            .render(frame, raster_scale, raster_width, raster_height);
+        if self.error().is_some() {
+            self.pause();
+        }
+        let raster = raster?;
 
         let buffer = RgbaImage::from_raw(raster.width, raster.height, raster.bgra)?;
         let image = Arc::new(RenderImage::new(vec![Frame::new(buffer)]).dynamic());

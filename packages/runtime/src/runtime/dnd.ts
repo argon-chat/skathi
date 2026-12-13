@@ -457,7 +457,8 @@ const dispatchHostEvent: SkDispatcher = (nodeId, evCode, a, b, c, d, key, data, 
     (target as MirrorElement)._value = key;
   // An image's answer is recorded BEFORE the event so `onload` sees the size; one for a `src` the element no
   // longer has is stale and dropped.
-  const isImg = target.kind === 1 && (target as MirrorElement).tag === "img";
+  const tag = target.kind === 1 ? (target as MirrorElement).tag : undefined;
+  const isImg = tag === "img";
   if (isImg && (name === "load" || name === "error")) {
     const img = target as MirrorElement;
     if (key == null || key !== img.attrs.src) return true;
@@ -496,7 +497,7 @@ const dispatchHostEvent: SkDispatcher = (nodeId, evCode, a, b, c, d, key, data, 
   // must be built regardless: a `preventDefault()` on the path cancels the activation.
   const link = name === "click" && activatableOnPath(target);
   if (!suppressed && (link || hasListener(target, name))) {
-    const ev = relate(synthesize(name, a, b, c, d, key, data, isImg || isFrameEl(target) ? "img" : undefined, src));
+    const ev = relate(synthesize(name, a, b, c, d, key, data, isFrameEl(target) ? "img" : tag, src));
     if (focusChange) withRelatedTarget(ev, focusRelated);
     if (!proceed && ev.preventDefault) ev.preventDefault();
     proceed = (name === "click" ? propagateClick(target, ev) : propagate(target, name, ev)) && proceed;

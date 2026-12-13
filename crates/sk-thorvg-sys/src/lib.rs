@@ -10,6 +10,12 @@
 
 include!("bindings.rs");
 
+#[cfg(feature = "expressions")]
+unsafe extern "C" {
+    /// Consume the calling thread's timeout after a synchronous Lottie load or frame update.
+    pub fn sk_thorvg_take_timeout() -> bool;
+}
+
 /// The ThorVG release the bindings were generated from, as `(major, minor, micro)`.
 pub const THORVG_VERSION: (u32, u32, u32) =
     (TVG_VERSION_MAJOR, TVG_VERSION_MINOR, TVG_VERSION_MICRO);
@@ -40,6 +46,47 @@ impl Tvg_Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linked_archive_only_loads_from_memory() {
+        use object::{read::archive::ArchiveFile, Object, ObjectSymbol};
+
+        let lib = if cfg!(target_env = "msvc") {
+            "thorvg.lib"
+        } else {
+            "libthorvg.a"
+        };
+        let bytes = std::fs::read(std::path::Path::new(env!("OUT_DIR")).join(lib)).unwrap();
+        let archive = ArchiveFile::parse(&*bytes).unwrap();
+        let mut memory_loader = false;
+        for member in archive.members() {
+            let file = object::File::parse(member.unwrap().data(&*bytes).unwrap()).unwrap();
+            for symbol in file.symbols().filter(|s| s.is_global()) {
+                let raw = symbol.name().unwrap();
+                let name = raw
+                    .strip_prefix("__imp_")
+                    .unwrap_or(raw)
+                    .trim_start_matches('_');
+                memory_loader |= name == "tvg_picture_load_data" && symbol.is_definition();
+                assert!(
+                    !matches!(
+                        name,
+                        "tvg_picture_load"
+                            | "tvg_font_load"
+                            | "fopen"
+                            | "fopen_s"
+                            | "fopen64"
+                            | "wfopen"
+                            | "wfopen_s"
+                    ) && !name.contains("jpeg_decoder_file_stream")
+                        && !name.ends_with("4loadEPKc")
+                        && !(name.starts_with("?load@") && name.ends_with("PEBD@Z")),
+                    "file loader in {lib}: {raw}"
+                );
+            }
+        }
+        assert!(memory_loader);
+    }
 
     /// A stale `src/bindings.rs` after a version bump fails here rather than at a wrong struct offset.
     #[test]

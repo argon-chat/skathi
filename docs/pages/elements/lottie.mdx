@@ -159,7 +159,7 @@ Segment values are source frame numbers, not seconds or a 0 to 1 progress, and a
 ## Things to watch for
 
 - **Frames, not seconds.** `currentTime` and `totalTime` on the events count source frames, as in lottie-web.
-- **No `load` or `error` event.** A file that fails to load or parse prints a console warning, and the element stays empty. Check the console when nothing shows.
+- **Load failures.** A file that fails to load or parse fires `error`, prints a console warning and leaves the element empty.
 - **Size it in CSS.** An unsized `<lottie>` is 0 × 0 until the file loads, so the layout jumps when it does.
 - **Reduced motion is yours to honor.** `<lottie>` does not read `prefers-reduced-motion`. Bind `autoplay` to `matchMedia("(prefers-reduced-motion: reduce)")` when the animation is decorative.
 - **Off-screen animations keep their clock.** A hidden or scrolled-away element draws nothing, but its playhead advances and its events fire. Turn `autoplay` off when that matters.
@@ -189,6 +189,7 @@ These lottie-web and `<lottie-player>` attributes are not supported and print an
 | `enterFrame`   | every frame in which the playhead moved                  | `currentTime`, `totalTime`, `elapsed`, `progress` (0 to 1) |
 | `loopComplete` | at each loop boundary, except the one that ends playback | `currentTime`, `totalTime`, `currentLoop`                  |
 | `complete`     | playback finishes                                        | `currentTime`, `totalTime`, `loops`                        |
+| `error`        | loading fails or an expression times out                 | `message`                                                  |
 
 The values are on the event and on `detail`. `currentTime` is the fractional source frame and `totalTime` the animation's length in frames. The events do not bubble, and they are only dispatched to an element with a listener.
 
@@ -216,6 +217,8 @@ A path that is not in the package fails with a warning that says so. Svelte temp
 
 ## How it is drawn
 
+ThorVG reads images and fonts from the animation's embedded data. Each expression gets 8 ms to run. If it runs too long on the first frame, loading fails. On a later frame, playback stops and the last drawn frame stays visible. In either case, listen for `@error` in Vue or `onerror` in Svelte and read `event.detail.message`. Other animations keep playing.
+
 Each `<lottie>` loads and parses its own copy of the animation. File reads, parsing and drawing run on one dedicated `sk-lottie` thread; in-memory sources (`data:`, `blob:`, packaged files) are copied on the UI thread first. The renderer is ThorVG, with a pure-Rust fallback. ThorVG draws what it understands, including expressions, and skips the rest. Two Bodymovin idioms ThorVG does not draw are rewritten before parsing, and the rewrite is reported as an advisory.
 
 The playhead lives on the UI thread. Each frame, it advances by the real time elapsed, times the animation's frame rate, times `speed`, and it is never snapped to whole frames. A pause longer than 250 ms counts as 250 ms. The element then asks the worker for that frame at the box's size in device pixels; one request per element is in flight, and a newer one replaces an older one.
@@ -240,7 +243,7 @@ Before the animation loads the element has no natural size. After it loads, an u
 - Playback is controlled by attributes only; there is no animation object with methods.
 - A negative `speed` stops the animation instead of reversing it. Use `direction`.
 - `loopComplete` does not fire on the boundary that ends playback.
-- There are no `load`, `error`, `DOMLoaded` or `data_ready` events.
+- There are no `load`, `DOMLoaded` or `data_ready` events.
 - Rendering is always raster: there is no SVG, canvas or HTML renderer to choose, and dotLottie files are not read.
 
 ## See also
