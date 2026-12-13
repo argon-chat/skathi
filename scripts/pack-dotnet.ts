@@ -15,8 +15,11 @@ export const defaultKit = join(root, "dist", `skathi-${rid.replace("osx-", "maco
 export const library = `libskathi_0.${{ windows: "dll", macos: "dylib", linux: "so" }[platform]}`;
 
 export function packDotnet(kit: string, feed: string, includeSdk = true) {
-  if (!["win-x64", "linux-x64", "linux-arm64", "osx-arm64"].includes(rid))
-    throw new Error(`Skathi has no desktop engine for ${rid}.`);
+  const supported = ["win-x64", "linux-x64", "linux-arm64", "osx-arm64"];
+  if (!supported.includes(rid))
+    throw new Error(
+      `Skathi has no desktop engine for ${rid}. Run packaging on a supported host (${supported.join(", ")}).`,
+    );
   const files = [library, join("dev", library)];
   if (platform === "windows") files.push("gpui.manifest.xml");
   for (const file of files) {
