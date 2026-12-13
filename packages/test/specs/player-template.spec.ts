@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { afterAll, describe, expect as bunExpect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { create } from "../../cli/cli/create";
 import { compileAppEffects, writeEffectFiles } from "../../cli/effects/compile";
 import { resolveCompiler } from "../../cli/effects/redslangc";
@@ -68,11 +68,14 @@ function tone(): Uint8Array {
 }
 
 describe("the player template", () => {
+  beforeAll(async () => {
+    // Likes, volume and repeat mode persist across launches.
+    await app.eval("localStorage.clear(); location.reload()");
+  }, T);
+
   test(
     "mounts with the demo playlist on the first track",
     async () => {
-      // Likes and volume persist per app; start from none, as a fresh install does.
-      await app.eval("localStorage.clear(); location.reload()");
       await expect(app.locator(".title")).toHaveText("Neon Petals!!");
       await expect(app.locator(".row")).toHaveCount(6);
       await expect(app.locator(".row.current .name")).toHaveText("Neon Petals!!");
@@ -145,6 +148,10 @@ describe("the player template", () => {
     async () => {
       const file = join(dir, "a tone.wav");
       writeFileSync(file, tone());
+      // Keep the last track selected even if the one-second tone ends between assertions.
+      await app.locator('[title="Repeat: all"]').click();
+      await app.locator('[title="Repeat: one"]').click();
+      await app.locator('[title="Repeat: off"]').waitFor();
       await app.locator(".add").click();
       const dialog = await app.waitForDialog();
       bunExpect(dialog.multiple).toBe(true);
