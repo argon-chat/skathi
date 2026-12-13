@@ -413,7 +413,7 @@ fn encode(
         _ => {
             return Err(Failure::Encoding(format!(
                 "the image could not be encoded as {mime}"
-            )))
+            )));
         }
     }
     let quality = if mime == "image/jpeg" { quality } else { None };
@@ -490,7 +490,7 @@ fn encode_still(
         _ => {
             return Err(Failure::Encoding(format!(
                 "the image could not be encoded as {format:?}"
-            )))
+            )));
         }
     }
     Ok(out)
@@ -1276,6 +1276,37 @@ mod tests {
         0x4D, 0x4D, 0, 0x2A, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0,
     ];
 
+    #[test]
+    #[ignore = "image performance measurement"]
+    fn measure_app_image_cost() {
+        let data = RgbaImage::from_fn(512, 512, |x, y| {
+            image::Rgba([x as u8, y as u8, (x ^ y) as u8, 255])
+        });
+        let png = file(&data, ImageFormat::Png);
+        for _ in 0..8 {
+            let time = std::time::Instant::now();
+            for _ in 0..6 {
+                std::hint::black_box(decode(&png, Raster(ImageFormat::Png), 0, None).unwrap());
+            }
+            let decode_us = time.elapsed().as_micros() / 6;
+            let time = std::time::Instant::now();
+            for _ in 0..6 {
+                std::hint::black_box(sk_resample::downscale(
+                    data.as_raw(),
+                    512,
+                    512,
+                    256,
+                    256,
+                    false,
+                ));
+            }
+            eprintln!(
+                "app image decode {decode_us} resize {}",
+                time.elapsed().as_micros() / 6
+            );
+        }
+    }
+
     fn file(img: &RgbaImage, format: ImageFormat) -> Vec<u8> {
         let mut out = Cursor::new(Vec::new());
         img.write_to(&mut out, format).unwrap();
@@ -1784,14 +1815,23 @@ mod tests {
                     len = png.len()
                 ));
                 assert_eq!(
-                    eval("(() => { const b = __sk_std.memory.NativeBuffer.alloc(4); b.free(); try { new __sk_std.image.ImageDecoder({ data: b, type: 'image/png' }); return 'ok'; } catch (e) { return e.name; } })()"),
+                    eval(
+                        "(() => { const b = __sk_std.memory.NativeBuffer.alloc(4); b.free(); try { new __sk_std.image.ImageDecoder({ data: b, type: 'image/png' }); return 'ok'; } catch (e) { return e.name; } })()"
+                    ),
                     "InvalidStateError"
                 );
                 assert_eq!(
-                    eval("(() => { try { new __sk_std.image.ImageDecoder({ data: new Uint8Array(1), type: 'image/avif' }); return 'ok'; } catch (e) { return e.name; } })()"),
+                    eval(
+                        "(() => { try { new __sk_std.image.ImageDecoder({ data: new Uint8Array(1), type: 'image/avif' }); return 'ok'; } catch (e) { return e.name; } })()"
+                    ),
                     "NotSupportedError"
                 );
-                assert_eq!(eval("typeof Image === 'function' && Image !== __sk_std.image.Image ? 'html' : 'lost'"), "html");
+                assert_eq!(
+                    eval(
+                        "typeof Image === 'function' && Image !== __sk_std.image.Image ? 'html' : 'lost'"
+                    ),
+                    "html"
+                );
                 // Nothing runs on this thread while it waits, so the decode finishing proves a worker did it.
                 let deadline = Instant::now() + Duration::from_secs(10);
                 while crate::stdlib::support::tasks::queued_for(rt.ctx().id()) == 0 {
