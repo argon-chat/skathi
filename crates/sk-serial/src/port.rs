@@ -1159,8 +1159,13 @@ impl<D: Device> Worker<D> {
         Ok(())
     }
 
-    /// Fails everything waiting with `error`, and every call made after it.
+    /// Publish the final state before any reply can submit another call.
     fn end(&mut self, error: fn() -> Error, state: State) {
+        let late = {
+            let mut inbox = self.shared.lock();
+            inbox.state = state;
+            std::mem::take(&mut inbox.ops)
+        };
         if let Some(mut r) = self.reading.take() {
             self.end_device_read(&mut r);
             (r.done)(Err(error()));
@@ -1177,11 +1182,6 @@ impl<D: Device> Worker<D> {
         for job in self.writes.drain(..) {
             fail_job(job, error());
         }
-        let late = {
-            let mut inbox = self.shared.lock();
-            inbox.state = state;
-            std::mem::take(&mut inbox.ops)
-        };
         for op in late {
             refuse_with(op, error);
         }

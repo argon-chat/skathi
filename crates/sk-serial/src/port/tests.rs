@@ -668,13 +668,25 @@ fn a_drain_that_fails_fails_the_configure_and_changes_nothing() {
 fn a_panic_on_the_port_thread_fails_what_waits_and_closes_the_port() {
     let line = Line::default();
     let (port, _) = open_line(&line);
-    let pending = later(|done| {
-        port.read(8, ReadOptions::default(), done);
+    let port = Arc::new(port);
+    let (tx, pending) = mpsc::channel();
+    let after = later(|done| {
+        let next = port.clone();
+        port.read(
+            8,
+            ReadOptions::default(),
+            Box::new(move |r| {
+                let _ = tx.send(r);
+                next.signals(done);
+            }),
+        );
     });
+    until(|| line.state().reads_begun > 0);
     line.state().panic = true;
-    let got = pending.recv_timeout(Duration::from_secs(5)).unwrap();
+    let wait = Duration::from_secs(5);
+    let got = pending.recv_timeout(wait).unwrap();
     assert_eq!(got.map_err(|e| e.code), Err(Code::System));
-    let after = answer(|done| port.signals(done));
+    let after = after.recv_timeout(wait).unwrap();
     assert_eq!(after.map_err(|e| e.code), Err(Code::Closed));
 }
 
