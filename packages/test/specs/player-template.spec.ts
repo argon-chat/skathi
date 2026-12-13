@@ -70,7 +70,12 @@ function tone(): Uint8Array {
 describe("the player template", () => {
   beforeAll(async () => {
     // Likes, volume and repeat mode persist across launches.
-    await app.eval("localStorage.clear(); location.reload()");
+    await app.eval("localStorage.clear(); globalThis.oldPlayerPage = true; location.reload()");
+    await until(
+      () => app.eval("globalThis.oldPlayerPage === undefined && !!document.querySelector('.app')"),
+      (ready) => ready === true,
+      "the player to remount after clearing settings",
+    );
   }, T);
 
   test(
