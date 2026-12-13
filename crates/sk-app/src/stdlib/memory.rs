@@ -31,6 +31,7 @@ const BUFFER: &str = "skathi.buffer";
 const ISSUED: &str = "skathi.issued";
 
 struct Chunk {
+    charge: Option<super::image::Charge>,
     ptr: NonNull<u8>,
     layout: Layout,
     /// The `skathi::NativeBuffer`s of Rust code over this chunk.
@@ -54,6 +55,7 @@ impl Chunk {
         };
         NonNull::new(raw).map(|ptr| Chunk {
             ptr,
+            charge: None,
             layout,
             rust: AtomicUsize::new(0),
         })
@@ -67,6 +69,7 @@ impl Chunk {
         unsafe {
             Chunk {
                 ptr: NonNull::new_unchecked(v.as_mut_ptr()),
+                charge: None,
                 layout: Layout::from_size_align_unchecked(v.capacity(), 1),
                 rust: AtomicUsize::new(0),
             }
@@ -98,9 +101,15 @@ pub(crate) struct Region {
 impl Region {
     /// `v`'s own memory, without a copy.
     pub(crate) fn from_vec(v: Vec<u8>) -> Region {
+        Self::charged(v, None)
+    }
+
+    pub(super) fn charged(v: Vec<u8>, charge: Option<super::image::Charge>) -> Region {
         let len = v.len();
+        let mut chunk = Chunk::from_vec(v);
+        chunk.charge = charge;
         Region {
-            chunk: Arc::new(Chunk::from_vec(v)),
+            chunk: Arc::new(chunk),
             offset: 0,
             len,
         }
@@ -141,7 +150,8 @@ impl Region {
         }
         let len = self.len;
         match Arc::try_unwrap(self.chunk) {
-            Ok(chunk) => {
+            Ok(mut chunk) => {
+                drop(chunk.charge.take());
                 let chunk = ManuallyDrop::new(chunk);
                 // SAFETY: the chunk is ours alone, and its memory came from the global allocator
                 // with alignment 1 and `layout.size()` bytes, as a `Vec<u8>` of that capacity holds;

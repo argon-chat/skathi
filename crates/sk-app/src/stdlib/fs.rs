@@ -44,6 +44,30 @@ pub(super) unsafe fn narrow_grants(
     }));
 }
 #[cfg(feature = "fs")]
+pub(super) fn image_reference(
+    scope: &std::sync::Arc<crate::permissions::Scope>,
+    href: &str,
+    limit: usize,
+) -> Option<Vec<u8>> {
+    use error::Access;
+    use std::io::Read;
+    live::checked(Some(scope.clone()), "ImageDecoder", |check| {
+        let path = check.path(href).ok()?;
+        ops::land(check, &path).ok()?;
+        let target = check.target(&path, Access::Read).ok()?;
+        ops::existing_file(check, &target, Access::Read, &path).ok()?;
+        let mut file = ops::open(check, &target.path, ops::Open::Read, &path, Access::Read).ok()?;
+        let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+        if len == 0 || len > limit {
+            return None;
+        }
+        let mut bytes = vec![0; len];
+        file.read_exact(&mut bytes).ok()?;
+        Some(bytes)
+    })
+}
+
+#[cfg(feature = "fs")]
 mod confined;
 pub(super) mod dirs;
 #[cfg(feature = "fs")]

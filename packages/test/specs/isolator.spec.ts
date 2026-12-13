@@ -108,10 +108,11 @@ test("process isolate cycles leave no helper, handle, pipe or thread behind", as
       try {
         for(let n=0;n<${n};n++){
           const i=await create({
-            limits:{taskTime:1000},partition,storage:{local:true,session:true,indexedDB:true},
+            modules:["skathi:image"],limits:{taskTime:1000},partition,storage:{local:true,session:true,indexedDB:true},
             net:{fetch:["https://example.test/*"],cache:true}
           });
           try {
+            await i.evaluate("import('skathi:image').then(async m=>{const d=new m.ImageDecoder({type:'image/x-portable-pixmap',data:new TextEncoder().encode('P3 1 1 255 255 0 0')});(await d.decode()).image.close();d.close()})");
             await i.evaluate("localStorage.probe='saved'; sessionStorage.probe='tmp'; indexedDB.databases().then(d=>d.length)");
           } finally {await i.terminate()}
         }
@@ -327,11 +328,132 @@ test("repeated process creation releases helpers and measures isolate calls", as
   expect(helpers()).toEqual([]);
 }, 650_000);
 
+const imagePlugin = `
+import {ImageDecoder, ImageEncoder} from "skathi:image";
+function svg(width,height,body="") {
+  return new ImageDecoder({type:"image/svg+xml", data:new TextEncoder().encode(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="'+width+'" height="'+height+'">'+body+'</svg>')});
+}
+async function outcome(job) {
+  try { const r=await job; r.image?.close(); return "ok"; } catch(e) {return e.name;}
+}
+export async function limits(){
+  const tooWide = svg(5000,1);
+  const large = svg(4096,4096);
+  const image = (await svg(2048,2048).decode()).image;
+  try {
+    const results=[await outcome(tooWide.decode({maxSide:2})),await outcome(large.decode()),
+      await outcome(image.resize(16,16)),await outcome(ImageEncoder.encode(image,{type:"image/png"}))];
+    const small=(await svg(8,8,'<rect width="8" height="8" fill="red"/>').decode()).image;
+    const scaled=await small.resize(4,4);
+    const png=await ImageEncoder.encode(scaled,{type:"image/png"});
+    const decoded=await new ImageDecoder({type:"image/png",data:png}).decode();
+    results.push(decoded.image.width,decoded.image.pixels[0],image.pixels.length>0);
+    return results;
+  } finally {image.close()}
+}
+export async function references(hrefs) {
+  const values=[];
+  for(const href of hrefs) {
+    const {image}=await svg(1,1,'<image width="1" height="1" href="'+href+'"/>').decode();
+    values.push(image.pixels[3]); image.close();
+  }
+  return values;
+}
+export async function jobs(){
+  const decoder=svg(8,8);
+  const results=await Promise.all(Array.from({length:10},()=>outcome(decoder.decode())));
+  return [results.includes("ok"),results.includes("QuotaExceededError"),await outcome(decoder.decode())];
+}
+export function queue(){
+  const decoder=svg(1024,1024,'<rect width="1024" height="1024" fill="red"/>');
+  for(let n=0;n<4;n++) void outcome(decoder.decode());
+  return true;
+}
+`;
+
+for (const level of ["vm", "process"] as const) {
+  test(`${level} image dimensions, native memory and job limits reject individual calls`, async () => {
+    expect(
+      await runAt(
+        level,
+        `
+      const i=await create({modules:["skathi:image"]});
+      try{
+        i.define("images",${JSON.stringify(imagePlugin)});
+        const m=await i.import("images");
+        return [await m.call("limits"),await m.call("jobs")];
+      }finally{await i.terminate()}
+    `,
+      ),
+    ).toEqual([
+      ["RangeError", "QuotaExceededError", "QuotaExceededError", "QuotaExceededError", 4, 255, true],
+      [true, true, "ok"],
+    ]);
+  });
+
+  test(`${level} image references use only the isolate's file grants and embedded data`, async () => {
+    const root = String(await app.eval("__SK_TEST_FILES__.dirs.data"));
+    const path = join(root, "image-ref.png");
+    const other = join(root, "image-other.png");
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    mkdirSync(root, { recursive: true });
+    try {
+      for (const file of [path, other]) writeFileSync(file, Buffer.from(png, "base64"));
+      const hrefs = [path, other, "data:image/png;base64," + png];
+      expect(
+        await runAt(
+          level,
+          `
+        const results=[];
+        for(const fs of [undefined,{read:[${JSON.stringify(path)}]}]){
+          const i=await create({modules:["skathi:image"],fs});
+          try{
+            i.define("images",${JSON.stringify(imagePlugin)});
+            results.push(await (await i.import("images")).call("references",${JSON.stringify(hrefs)}));
+          }finally{await i.terminate()}
+        }
+        return results;
+      `,
+        ),
+      ).toEqual([
+        [0, 0, 255],
+        [255, 0, 255],
+      ]);
+    } finally {
+      for (const file of [path, other]) rmSync(file, { force: true });
+    }
+  });
+
+  test(`${level} queued image work can be terminated while app images keep decoding`, async () => {
+    expect(
+      await runAt(
+        level,
+        `
+      const decoder=new __SK_TEST_IMAGE__({type:"image/svg+xml",data:new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>')});
+      const all=[];
+      try{
+        for(let n=0;n<3;n++) {
+          const i=await create({modules:["skathi:image"]});all.push(i);
+          i.define("images",${JSON.stringify(imagePlugin)});
+        }
+        const mods=await Promise.all(all.map(i=>i.import("images")));
+        await Promise.all(mods.map(m=>m.call("queue")));
+        const first=await decoder.decode();
+        await Promise.all(all.map(i=>i.terminate()));
+        return [first.image.width,(await decoder.decode()).image.width,isolator.list().length];
+      } finally {await Promise.all(all.map(i=>i.terminate())); decoder.close()}
+    `,
+      ),
+    ).toEqual([2, 2, 0]);
+  });
+}
+
 test("reports the available level and rejects unavailable grants before creation", async () => {
   expect(
     await run(`
     const codes=[];
-    for (const options of [{level:"realm"},{jit:false},{modules:["skathi:fs"]},{modules:["skathi:network"]},{modules:["skathi:image"]},{modules:["skathi:process"]},{net:{tcp:["*:80"]}}]) {
+    for (const options of [{level:"realm"},{jit:false},{modules:["skathi:fs"]},{modules:["skathi:network"]},{modules:["skathi:process"]},{net:{tcp:["*:80"]}}]) {
       try { await create(options); } catch(e) { codes.push([e instanceof IsolateError, e.code]); }
     }
     return [isolator.supports("vm").memoryLimit,isolator.supports("vm").available,
@@ -342,7 +464,7 @@ test("reports the available level and rejects unavailable grants before creation
     true,
     false,
     true,
-    [...Array.from({ length: 2 }, () => [true, "unsupported"]), ...Array.from({ length: 5 }, () => [true, "denied"])],
+    [...Array.from({ length: 2 }, () => [true, "unsupported"]), ...Array.from({ length: 4 }, () => [true, "denied"])],
     0,
   ]);
 });

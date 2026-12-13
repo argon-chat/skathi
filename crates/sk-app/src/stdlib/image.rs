@@ -25,6 +25,10 @@ use sk_runtime::redjs::webapi::util::*;
 use super::memory::{self, Region};
 use super::support::{self, *};
 
+mod scoped;
+pub(super) use scoped::Charge;
+use scoped::{Held, Input, Ticket};
+
 const MAX_SIDE: u32 = 16384;
 const MAX_PIXELS: u64 = 1 << 26;
 const MAX_ENCODED: usize = 256 << 20;
@@ -87,6 +91,7 @@ const ICO_SIDE: u32 = 256;
 
 #[derive(Debug)]
 enum Failure {
+    Quota,
     Encoding(String),
     Range(String),
 }
@@ -413,7 +418,7 @@ fn encode(
         _ => {
             return Err(Failure::Encoding(format!(
                 "the image could not be encoded as {mime}"
-            )))
+            )));
         }
     }
     let quality = if mime == "image/jpeg" { quality } else { None };
@@ -490,29 +495,68 @@ fn encode_still(
         _ => {
             return Err(Failure::Encoding(format!(
                 "the image could not be encoded as {format:?}"
-            )))
+            )));
         }
     }
     Ok(out)
 }
 
-/// Runs `work` on the native-module task pool; `done` runs in `g`'s context at its next pump.
 fn on_worker<R: Send + 'static>(
     g: *mut c_void,
-    work: impl FnOnce() -> Result<R, Failure> + Send + 'static,
+    ticket: Option<Ticket>,
+    work: impl FnOnce(Option<&Arc<crate::permissions::Scope>>) -> Result<R, Failure> + Send + 'static,
     done: impl FnOnce(*mut c_void, Result<R, Failure>) + Send + 'static,
 ) {
-    let (owner, g) = (super::support::tasks::owner(g), g as usize);
-    crate::embed::pool_run(Box::new(move || {
-        let result = std::panic::catch_unwind(AssertUnwindSafe(work))
-            .unwrap_or_else(|_| Err(Failure::Encoding("the image could not be processed".into())));
-        super::support::tasks::finish(owner, Box::new(move || done(g as *mut c_void, result)));
-    }));
+    let (owner, g) = (support::tasks::owner(g), g as usize);
+    let isolated = ticket.as_ref().map(|t| t.scope().clone());
+    let run = move |started: bool| {
+        let scope = ticket.as_ref().map(Ticket::scope);
+        let result = if started {
+            std::panic::catch_unwind(AssertUnwindSafe(|| work(scope))).unwrap_or_else(|_| {
+                Err(Failure::Encoding("the image could not be processed".into()))
+            })
+        } else {
+            Err(Failure::Quota)
+        };
+        support::tasks::finish(
+            owner,
+            Box::new(move || {
+                if ticket.as_ref().is_some_and(|t| !t.scope().alive()) {
+                    return;
+                }
+                drop(ticket);
+                done(g as *mut c_void, result)
+            }),
+        );
+    };
+    if let Some(scope) = isolated {
+        scoped::schedule(scope, Box::new(run));
+    } else {
+        crate::embed::pool_run(Box::new(move || run(true)));
+    }
+}
+
+unsafe fn admitted<T>(g: *mut c_void, result: Result<T, Failure>) -> Js<T> {
+    result.map_err(|_| {
+        unsafe {
+            host::throw(
+                g,
+                "QuotaExceededError",
+                "The isolate image job or byte limit was reached",
+            )
+        };
+        Thrown
+    })
 }
 
 unsafe fn failure(g: *mut c_void, f: &Failure) -> u64 {
     unsafe {
         match f {
+            Failure::Quota => host::error(
+                g,
+                "QuotaExceededError",
+                "The isolate has too many image jobs or too little memory left for this image",
+            ),
             Failure::Encoding(m) => host::error(g, "EncodingError", m),
             Failure::Range(m) => host::error(g, "RangeError", m),
         }
@@ -579,9 +623,9 @@ struct ImageState {
 
 host_state!(image_state, image_create, ImageState, IMAGE, "Image");
 
-unsafe fn make_image(g: *mut c_void, pixels: Pixels) -> Js<u64> {
+unsafe fn make_image(g: *mut c_void, (pixels, charge): Held<Pixels>) -> Js<u64> {
     unsafe {
-        let region = Region::from_vec(pixels.rgba);
+        let region = Region::charged(pixels.rgba, charge);
         let Some(buffer) = memory::array_buffer(g, &region, true) else {
             return range_error(g, "the decoded pixels are more than an ArrayBuffer holds");
         };
@@ -689,6 +733,9 @@ std_fn!(fn image_close(g, args) {
 std_fn!(fn image_to_bitmap(g, args) {
     let this = args.this().0;
     let what = "Image.toImageBitmap";
+    if scoped::scope(g).is_some() {
+        return dom(g, "NotSupportedError", "ImageBitmap is unavailable in isolates");
+    }
     let state = current(g, this)?;
     if state.busy != 0 {
         return dom(g, "InvalidStateError", &format!("{what}: a resize or an encode is reading the pixels; await it first"));
@@ -728,20 +775,21 @@ std_fn!(fn image_resize(g, args) {
         let (from_w, from_h) = (state.width, state.height);
         let width = side(g, w, from_w, "Image.resize: the width")?;
         let height = side(g, h, from_h, "Image.resize: the height")?;
+        let ticket = admitted(g, Ticket::take(g))?;
         let (region, from_w, from_h) = lend(g, this, "Image.resize")?;
         redjs_protect(g, this);
         let (promise, settler) = host::deferred(g);
         on_worker(
-            g,
-            move || {
+            g, ticket,
+            move |scope| {
                 // SAFETY: `region` holds the bytes, and JS cannot reach them while they are lent.
                 let bytes = unsafe { region.bytes() };
-                Ok(sk_resample::downscale(bytes, from_w, from_h, width, height, false))
+                scoped::resize(scope, bytes, from_w, from_h, width, height)
             },
             move |g, result| unsafe {
                 give_back(g, this);
                 redjs_unprotect(g, this);
-                let made = result.map(|rgba| make_image(g, Pixels { width, height, rgba }));
+                let made = result.map(|pixels| make_image(g, pixels));
                 match made {
                     Ok(Ok(image)) => settler.resolve(g, image),
                     Ok(Err(Thrown)) => settler.reject(g, pending_exception(g)),
@@ -754,8 +802,8 @@ std_fn!(fn image_resize(g, args) {
 });
 
 enum Data {
-    Streaming(Vec<u8>),
-    Ready(Arc<[u8]>),
+    Streaming(Input),
+    Ready(Arc<Input>),
     /// The stream failed with this value, kept protected.
     Failed(u64),
     Closed,
@@ -772,7 +820,7 @@ struct DecoderState {
     format: Codec,
     data: Data,
     /// What was asked for before the stream ended.
-    waiting: Vec<(Want, host::Settler)>,
+    waiting: Vec<(Want, host::Settler, Option<Ticket>)>,
 }
 
 host_state!(
@@ -818,7 +866,8 @@ unsafe fn complete_request<R>(
 unsafe fn submit(
     g: *mut c_void,
     this: u64,
-    data: Arc<[u8]>,
+    data: Arc<Input>,
+    ticket: Option<Ticket>,
     format: Codec,
     want: Want,
     settler: host::Settler,
@@ -827,7 +876,8 @@ unsafe fn submit(
     match want {
         Want::Frame { index, max_side } => on_worker(
             g,
-            move || decode(&data, format, index, max_side),
+            ticket,
+            move |scope| scoped::frame(scope, &data.bytes, format, index, max_side),
             move |g, result| unsafe {
                 complete_request(g, this, settler, "decode", result, |pixels| {
                     let image = make_image(g, pixels)?;
@@ -840,7 +890,8 @@ unsafe fn submit(
         ),
         Want::Info => on_worker(
             g,
-            move || image_info(&data, format),
+            ticket,
+            move |scope| scoped::info(scope, &data.bytes, format),
             move |g, result| unsafe {
                 complete_request(g, this, settler, "info", result, |info| {
                     let out = new_object(g, UNDEF);
@@ -853,7 +904,8 @@ unsafe fn submit(
         ),
         Want::Tracks => on_worker(
             g,
-            move || probe(&data, format),
+            ticket,
+            move |scope| scoped::tracks(scope, &data.bytes, format),
             move |g, result| unsafe {
                 complete_request(g, this, settler, "tracks", result, |(frames, animated)| {
                     let tracks = slot_get(g, this, TRACKS);
@@ -870,9 +922,16 @@ unsafe fn submit(
 unsafe fn ask(g: *mut c_void, this: u64, want: Want, settler: host::Settler) -> Js<()> {
     unsafe {
         let state = decoder_state(g, this)?;
+        let ticket = match Ticket::take(g) {
+            Ok(ticket) => ticket,
+            Err(e) => {
+                settler.reject(g, failure(g, &e));
+                return Ok(());
+            }
+        };
         match &state.data {
-            Data::Ready(data) => submit(g, this, data.clone(), state.format, want, settler),
-            Data::Streaming(_) => state.waiting.push((want, settler)),
+            Data::Ready(data) => submit(g, this, data.clone(), ticket, state.format, want, settler),
+            Data::Streaming(_) => state.waiting.push((want, settler, ticket)),
             Data::Failed(error) => settler.reject(g, *error),
             Data::Closed => settler.reject(
                 g,
@@ -897,7 +956,7 @@ unsafe fn stream_failed(g: *mut c_void, this: u64, error: u64) {
         }
         redjs_protect(g, error);
         state.data = Data::Failed(error);
-        for (_, settler) in std::mem::take(&mut state.waiting) {
+        for (_, settler, _) in std::mem::take(&mut state.waiting) {
             settler.reject(g, error);
         }
     }
@@ -947,10 +1006,10 @@ std_fn!(fn stream_chunk(g, args) {
         let Data::Streaming(data) = &mut state.data else {
             return Ok(false);
         };
-        if data.len() + bytes.len() > MAX_ENCODED {
+        if data.bytes.len() + bytes.len() > MAX_ENCODED {
             return range_error(g, &format!("ImageDecoder: the stream is longer than {MAX_ENCODED} bytes"));
         }
-        data.extend_from_slice(bytes);
+        admitted(g, data.append(bytes))?;
         Ok(false)
     })();
     match outcome {
@@ -960,11 +1019,11 @@ std_fn!(fn stream_chunk(g, args) {
             let Data::Streaming(data) = std::mem::replace(&mut state.data, Data::Closed) else {
                 return Ok(UNDEF);
             };
-            let data: Arc<[u8]> = data.into();
+            let data = Arc::new(data);
             state.data = Data::Ready(data.clone());
             let format = state.format;
-            for (want, settler) in std::mem::take(&mut state.waiting) {
-                submit(g, this, data.clone(), format, want, settler);
+            for (want, settler, ticket) in std::mem::take(&mut state.waiting) {
+                submit(g, this, data.clone(), ticket, format, want, settler);
             }
         }
         Ok(false) => {
@@ -1007,7 +1066,7 @@ std_fn!(fn decoder_new(g, args) {
     let mime = canonical(format);
     let stream = is_cell(data) && kind(g, get(g, data, "getReader")) == KIND_FUNCTION;
     let bytes = if stream {
-        Data::Streaming(Vec::new())
+        Data::Streaming(admitted(g, Input::new(g, &[]))?)
     } else {
         let bytes = bytes_arg(g, data, "ImageDecoder: data")?;
         if bytes.is_empty() {
@@ -1016,7 +1075,7 @@ std_fn!(fn decoder_new(g, args) {
         if bytes.len() > MAX_ENCODED {
             return range_error(g, &format!("{what}: data is longer than {MAX_ENCODED} bytes"));
         }
-        Data::Ready(bytes.into())
+        Data::Ready(Arc::new(admitted(g, Input::new(g, bytes))?))
     };
     let object = decoder_create(g, DecoderState { mime, format, data: bytes, waiting: Vec::new() });
     if stream {
@@ -1096,7 +1155,7 @@ std_fn!(fn decoder_close(g, args) {
         Data::Failed(error) => redjs_unprotect(g, error),
         _ => {}
     }
-    for (_, settler) in waiting {
+    for (_, settler, _) in waiting {
         settler.reject(g, host::error(g, "AbortError", "ImageDecoder: the decoder was closed"));
     }
     Ok(UNDEF)
@@ -1139,15 +1198,16 @@ std_fn!(fn encoder_encode(g, args) {
                 Some(q)
             }
         };
-        let (promise, settler) = host::deferred(g);
+        let ticket = admitted(g, Ticket::take(g))?;
         if host_data::<ImageState>(g, host_class::<ImageState>(&IMAGE, "Image"), source).is_some() {
             let (region, width, height) = lend(g, source, what)?;
+            let (promise, settler) = host::deferred(g);
             redjs_protect(g, source);
             on_worker(
-                g,
-                move || {
+                g, ticket,
+                move |scope| {
                     // SAFETY: `region` holds the bytes, and JS cannot reach them while they are lent.
-                    encode(unsafe { region.bytes() }, width, height, mime, quality)
+                    scoped::encoded(scope, unsafe { region.bytes() }, width, height, mime, quality)
                 },
                 move |g, result| unsafe {
                     give_back(g, source);
@@ -1157,22 +1217,30 @@ std_fn!(fn encoder_encode(g, args) {
             );
             return Ok(promise);
         }
+        if ticket.is_some() {
+            return type_error(g, "ImageEncoder.encode expects an Image in an isolate");
+        }
         let Some((rgba, width, height)) = web_image::source_pixels(g, source) else {
             return type_error(g, &format!("{what}: the image must be an Image or an ImageBitmap"));
         };
         if width == 0 || height == 0 {
             return dom(g, "InvalidStateError", &format!("{what}: the image has no pixels (an ImageBitmap that was closed?)"));
         }
-        on_worker(g, move || encode(&rgba, width, height, mime, quality), move |g, result| unsafe {
+        let (promise, settler) = host::deferred(g);
+        on_worker(g, None, move |scope| scoped::encoded(scope, &rgba, width, height, mime, quality), move |g, result| unsafe {
             settle_bytes(g, settler, result);
         });
         Ok(promise)
     }))
 });
 
-unsafe fn settle_bytes(g: *mut c_void, settler: host::Settler, result: Result<Vec<u8>, Failure>) {
+unsafe fn settle_bytes(
+    g: *mut c_void,
+    settler: host::Settler,
+    result: Result<Held<Vec<u8>>, Failure>,
+) {
     unsafe {
-        match result.map(|bytes| bytes_out(g, &Region::from_vec(bytes), true)) {
+        match result.map(|(bytes, charge)| bytes_out(g, &Region::charged(bytes, charge), true)) {
             Ok(Ok(array)) => settler.resolve(g, array),
             Ok(Err(Thrown)) => settler.reject(g, pending_exception(g)),
             Err(f) => settler.reject(g, failure(g, &f)),
@@ -1784,14 +1852,23 @@ mod tests {
                     len = png.len()
                 ));
                 assert_eq!(
-                    eval("(() => { const b = __sk_std.memory.NativeBuffer.alloc(4); b.free(); try { new __sk_std.image.ImageDecoder({ data: b, type: 'image/png' }); return 'ok'; } catch (e) { return e.name; } })()"),
+                    eval(
+                        "(() => { const b = __sk_std.memory.NativeBuffer.alloc(4); b.free(); try { new __sk_std.image.ImageDecoder({ data: b, type: 'image/png' }); return 'ok'; } catch (e) { return e.name; } })()"
+                    ),
                     "InvalidStateError"
                 );
                 assert_eq!(
-                    eval("(() => { try { new __sk_std.image.ImageDecoder({ data: new Uint8Array(1), type: 'image/avif' }); return 'ok'; } catch (e) { return e.name; } })()"),
+                    eval(
+                        "(() => { try { new __sk_std.image.ImageDecoder({ data: new Uint8Array(1), type: 'image/avif' }); return 'ok'; } catch (e) { return e.name; } })()"
+                    ),
                     "NotSupportedError"
                 );
-                assert_eq!(eval("typeof Image === 'function' && Image !== __sk_std.image.Image ? 'html' : 'lost'"), "html");
+                assert_eq!(
+                    eval(
+                        "typeof Image === 'function' && Image !== __sk_std.image.Image ? 'html' : 'lost'"
+                    ),
+                    "html"
+                );
                 // Nothing runs on this thread while it waits, so the decode finishing proves a worker did it.
                 let deadline = Instant::now() + Duration::from_secs(10);
                 while crate::stdlib::support::tasks::queued_for(rt.ctx().id()) == 0 {

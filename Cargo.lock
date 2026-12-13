@@ -5812,6 +5812,7 @@ dependencies = [
  "raw-window-handle",
  "redjs",
  "regex",
+ "resvg 0.49.0",
  "self_cell",
  "serde",
  "serde_json",

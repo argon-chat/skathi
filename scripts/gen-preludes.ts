@@ -45,7 +45,7 @@ export const TARGETS: Target[] = [
     out: join(HOST, "isolate.prelude.js"),
     strict: true,
     what: "module sources for an isolate's granted standard library",
-    modules: ["binary", "collections", "encoding", "numeric", "text", "time", "toml", "units"],
+    modules: ["binary", "collections", "encoding", "image", "numeric", "text", "time", "toml", "units"],
   },
 ];
 

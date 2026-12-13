@@ -35,7 +35,7 @@ export interface Image {
   readonly pixels: Uint8Array;
   /** A smaller copy, filtered on a worker. Neither side may be larger than the image's own. */
   resize(width: number, height: number): Promise<Image>;
-  /** Hands the pixels to a new `ImageBitmap` without a copy; the image is closed afterwards. */
+  /** Hands off the pixels and closes the image. Throws `NotSupportedError` inside isolates. */
   toImageBitmap(): ImageBitmap;
   /** Frees the pixels and detaches `pixels`. A second call does nothing. */
   close(): void;

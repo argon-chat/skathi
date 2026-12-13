@@ -14,6 +14,9 @@ pub(crate) trait Owner: Send + Sync + std::panic::RefUnwindSafe {
     fn alive(&self) -> bool;
     /// `false` when `bytes` do not fit; the isolate is then ended.
     fn reserve(&self, bytes: usize) -> bool;
+    fn try_reserve(&self, bytes: usize) -> bool {
+        self.reserve(bytes)
+    }
     fn release(&self, bytes: usize);
 }
 
@@ -25,6 +28,7 @@ pub(crate) struct Scope {
     #[cfg_attr(not(feature = "fs"), allow(dead_code))]
     pub spelled_write: Vec<PathBuf>,
     owner: Arc<dyn Owner>,
+    pub image_jobs: AtomicUsize,
     #[cfg_attr(not(feature = "fs"), allow(dead_code))]
     pub fs_jobs: AtomicUsize,
     #[cfg_attr(not(feature = "fs"), allow(dead_code))]
@@ -47,6 +51,7 @@ impl Scope {
             spelled_read,
             spelled_write,
             owner,
+            image_jobs: AtomicUsize::new(0),
             fs_jobs: AtomicUsize::new(0),
             watchers: AtomicUsize::new(0),
             handles: AtomicUsize::new(0),
@@ -61,6 +66,10 @@ impl Scope {
             Vec::new(),
             self.owner.clone(),
         )
+    }
+
+    pub fn try_reserve(&self, bytes: usize) -> bool {
+        self.owner.try_reserve(bytes)
     }
 
     pub fn alive(&self) -> bool {

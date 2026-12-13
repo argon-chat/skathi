@@ -1,0 +1,421 @@
+use super::*;
+use crate::permissions::{self, Scope};
+use std::sync::{atomic::AtomicUsize, mpsc, Mutex};
+
+const SIDE: u32 = 4096;
+const PER_ISOLATE: usize = 4;
+static JOBS: AtomicUsize = AtomicUsize::new(0);
+
+pub(super) fn scope(g: *mut c_void) -> Option<Arc<Scope>> {
+    permissions::of(support::tasks::owner(g))
+}
+
+pub(in crate::stdlib) struct Charge {
+    scope: Arc<Scope>,
+    bytes: usize,
+}
+
+impl Charge {
+    pub(super) fn new(scope: &Arc<Scope>, bytes: usize) -> Result<Self, Failure> {
+        if !scope.alive() || !scope.try_reserve(bytes) {
+            return Err(Failure::Quota);
+        }
+        Ok(Self {
+            scope: scope.clone(),
+            bytes,
+        })
+    }
+
+    fn keep(&mut self, bytes: usize) -> Result<(), Failure> {
+        let released = self.bytes.checked_sub(bytes).ok_or(Failure::Quota)?;
+        self.scope.release(released);
+        self.bytes = bytes;
+        Ok(())
+    }
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        self.scope.release(self.bytes);
+    }
+}
+
+pub(super) struct Ticket(Arc<Scope>);
+
+impl Ticket {
+    pub(super) fn take(g: *mut c_void) -> Result<Option<Self>, Failure> {
+        let Some(scope) = scope(g) else {
+            return Ok(None);
+        };
+        if !scope.alive() || !permissions::take_place(&scope.image_jobs, PER_ISOLATE, &JOBS, 64) {
+            return Err(Failure::Quota);
+        }
+        Ok(Some(Self(scope)))
+    }
+
+    pub(super) fn scope(&self) -> &Arc<Scope> {
+        &self.0
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        permissions::give_place(&self.0.image_jobs, &JOBS);
+    }
+}
+
+type Job = Box<dyn FnOnce(bool) + Send>;
+
+pub(super) fn schedule(scope: Arc<Scope>, job: Job) {
+    static QUEUE: LazyLock<mpsc::Sender<Job>> = LazyLock::new(|| {
+        let (tx, rx) = mpsc::channel::<Job>();
+        let rx = Arc::new(Mutex::new(rx));
+        for n in 0..2 {
+            let rx = rx.clone();
+            let _ = std::thread::Builder::new()
+                .name(format!("sk-image-{n}"))
+                .spawn(move || loop {
+                    let next = rx.lock().unwrap().recv();
+                    let Ok(job) = next else { break };
+                    job(true);
+                });
+        }
+        tx
+    });
+    let job: Job = Box::new(move |started| {
+        if scope.alive() {
+            job(started);
+        }
+    });
+    if let Err(e) = QUEUE.send(job) {
+        (e.0)(false);
+    }
+}
+
+pub(super) struct Input {
+    pub bytes: Vec<u8>,
+    held: Option<Charge>,
+}
+
+impl Input {
+    pub(super) fn new(g: *mut c_void, data: &[u8]) -> Result<Self, Failure> {
+        let held = scope(g).map(|s| Charge::new(&s, data.len())).transpose()?;
+        Ok(Self {
+            bytes: data.to_vec(),
+            held,
+        })
+    }
+
+    pub(super) fn append(&mut self, data: &[u8]) -> Result<(), Failure> {
+        let len = self.bytes.len() + data.len();
+        if let Some(held) = &mut self.held
+            && len > self.bytes.capacity()
+        {
+            let mut next = Charge::new(&held.scope, len.max(self.bytes.capacity() * 2))
+                .or_else(|_| Charge::new(&held.scope, len))?;
+            self.bytes.reserve_exact(next.bytes - self.bytes.len());
+            next.keep(self.bytes.capacity())?;
+            *held = next;
+        }
+        self.bytes.extend_from_slice(data);
+        Ok(())
+    }
+}
+
+fn pixels(w: u32, h: u32) -> Result<usize, Failure> {
+    if w.max(h) > SIDE {
+        return Err(Failure::Range(format!(
+            "Images in an isolate must be at most {SIDE} pixels per side"
+        )));
+    }
+    Ok(w as usize * h as usize * 4)
+}
+
+pub(super) type Held<T> = (T, Option<Charge>);
+
+fn retain(p: Pixels, mut charge: Charge) -> Result<Held<Pixels>, Failure> {
+    charge.keep(p.rgba.capacity())?;
+    Ok((p, Some(charge)))
+}
+
+pub(super) fn resize(
+    scope: Option<&Arc<Scope>>,
+    bytes: &[u8],
+    w: u32,
+    h: u32,
+    width: u32,
+    height: u32,
+) -> Result<Held<Pixels>, Failure> {
+    // The filter holds a float source, intermediate and target, plus a row of sums.
+    let mut held = scope
+        .map(|s| {
+            Charge::new(
+                s,
+                pixels(w, h)? * 12 + pixels(width, height)? + w as usize * 16,
+            )
+        })
+        .transpose()?;
+    let rgba = sk_resample::downscale(bytes, w, h, width, height, false);
+    if let Some(charge) = &mut held {
+        charge.keep(rgba.capacity())?;
+    }
+    Ok((
+        Pixels {
+            width,
+            height,
+            rgba,
+        },
+        held,
+    ))
+}
+
+pub(super) fn encoded(
+    scope: Option<&Arc<Scope>>,
+    bytes: &[u8],
+    w: u32,
+    h: u32,
+    mime: &'static str,
+    quality: Option<f64>,
+) -> Result<Held<Vec<u8>>, Failure> {
+    // Include conversion to float RGB or wide RGBA, growable output and codec framing.
+    let mut held = scope
+        .map(|s| Charge::new(s, pixels(w, h)? * 8 + (128 << 10)))
+        .transpose()?;
+    let out = encode(bytes, w, h, mime, quality)?;
+    if let Some(charge) = &mut held {
+        charge.keep(out.capacity())?;
+    }
+    Ok((out, held))
+}
+
+fn raster_charge(scope: &Arc<Scope>, data: &[u8], format: ImageFormat) -> Result<Charge, Failure> {
+    let decoder = raster_decoder(data, format)?;
+    let (w, h) = decoder.dimensions();
+    let rgba = pixels(w, h)?;
+    let raw = usize::try_from(decoder.total_bytes()).map_err(|_| Failure::Quota)?;
+    // Orientation may require two native frames. Animation also keeps a compositing canvas.
+    Charge::new(scope, (raw * 2 + rgba).max(rgba * 4))
+}
+
+pub(super) fn frame(
+    scope: Option<&Arc<Scope>>,
+    data: &[u8],
+    codec: Codec,
+    index: usize,
+    side: Option<u32>,
+) -> Result<Held<Pixels>, Failure> {
+    let Some(scope) = scope else {
+        return decode(data, codec, index, side).map(|p| (p, None));
+    };
+    let Raster(format) = codec else {
+        if index != 0 {
+            return Err(no_frame(index, 1));
+        }
+        return svg_frame(scope, data, side);
+    };
+    let charge = raster_charge(scope, data, format)?;
+    let (p, held) = retain(decode(data, codec, index, None)?, charge)?;
+    if let Some(side) = side {
+        let (w, h) = fitted(p.width, p.height, side);
+        if (w, h) != (p.width, p.height) {
+            return resize(Some(scope), &p.rgba, p.width, p.height, w, h);
+        }
+    }
+    Ok((p, held))
+}
+
+pub(super) fn tracks(
+    scope: Option<&Arc<Scope>>,
+    data: &[u8],
+    codec: Codec,
+) -> Result<(usize, bool), Failure> {
+    let _hold = match (scope, codec) {
+        (Some(scope), Raster(format)) => Some(raster_charge(scope, data, format)?),
+        (Some(_), Svg) => {
+            let (w, h) = svg_size(data)?;
+            pixels(w, h)?;
+            return Ok((1, false));
+        }
+        _ => None,
+    };
+    probe(data, codec)
+}
+
+pub(super) fn info(
+    scope: Option<&Arc<Scope>>,
+    data: &[u8],
+    codec: Codec,
+) -> Result<ImageInfo, Failure> {
+    let info = image_info(data, codec)?;
+    if scope.is_some() {
+        pixels(info.width, info.height)?;
+    }
+    Ok(info)
+}
+
+fn svg_frame(scope: &Arc<Scope>, data: &[u8], side: Option<u32>) -> Result<Held<Pixels>, Failure> {
+    use resvg::tiny_skia;
+    const MAX_REFERENCE: usize = 2 << 20;
+    let refs = Mutex::new(Vec::new());
+    let resolver = usvg::ImageHrefResolver::default_data_resolver();
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let mut options = gpui::svg_options(|href| {
+        #[cfg(feature = "fs")]
+        if scope.alive() && scope.fs_roots(false).next().is_some() {
+            let mut charge = Charge::new(scope, MAX_REFERENCE).map_err(|_| {
+                failed.store(true, std::sync::atomic::Ordering::Release);
+                String::new()
+            })?;
+            if let Some(bytes) = super::super::fs::image_reference(scope, href, MAX_REFERENCE) {
+                charge.keep(bytes.capacity()).map_err(|_| String::new())?;
+                refs.lock().unwrap().push(charge);
+                return Ok(bytes);
+            }
+        }
+        let _ = href;
+        Err(String::new())
+    });
+    options.image_href_resolver.resolve_data = Box::new(|mime, bytes, opts| {
+        if bytes.len() > MAX_REFERENCE {
+            return None;
+        }
+        if let Ok(format) = image::guess_format(&bytes) {
+            match raster_charge(scope, &bytes, format) {
+                Ok(charge) => refs.lock().unwrap().push(charge),
+                Err(_) => {
+                    failed.store(true, std::sync::atomic::Ordering::Release);
+                    return None;
+                }
+            }
+        }
+        resolver(mime, bytes, opts)
+    });
+    let tree = usvg::Tree::from_data(data, &options)
+        .map_err(|_| Failure::Encoding("Invalid SVG".into()))?;
+    if failed.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(Failure::Quota);
+    }
+    let (w, h) = svg_dimensions(tree.size())?;
+    pixels(w, h)?;
+    let (width, height) = side.map_or((w, h), |s| fitted(w, h, s));
+    let charge = Charge::new(scope, pixels(width, height)? * 2)?;
+    let mut out = tiny_skia::Pixmap::new(width, height).ok_or(Failure::Quota)?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(
+            width as f32 / tree.size().width(),
+            height as f32 / tree.size().height(),
+        ),
+        &mut out.as_mut(),
+    );
+    let mut rgba = out.take();
+    for p in rgba.chunks_exact_mut(4) {
+        let a = p[3] as u32;
+        if a > 0 && a < 255 {
+            for c in &mut p[..3] {
+                *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    retain(
+        Pixels {
+            width,
+            height,
+            rgba,
+        },
+        charge,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    #[derive(Default)]
+    struct Plugin {
+        ended: AtomicBool,
+        bytes: AtomicUsize,
+    }
+
+    impl permissions::Owner for Plugin {
+        fn alive(&self) -> bool {
+            !self.ended.load(Ordering::Acquire)
+        }
+        fn reserve(&self, bytes: usize) -> bool {
+            self.bytes
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                    n.checked_add(bytes).filter(|n| *n <= 1 << 20)
+                })
+                .is_ok()
+        }
+        fn release(&self, bytes: usize) {
+            self.bytes.fetch_sub(bytes, Ordering::AcqRel);
+        }
+    }
+
+    fn plugin() -> (Arc<Plugin>, Arc<Scope>) {
+        let p = Arc::new(Plugin::default());
+        let scope = Scope::new(Default::default(), vec![], vec![], p.clone());
+        (p, scope)
+    }
+
+    #[test]
+    fn a_buffer_keeps_its_charge_until_its_last_reader_leaves() {
+        let (p, scope) = plugin();
+        let data = vec![0; 64 * 64 * 4];
+        let (out, charge) = encoded(Some(&scope), &data, 64, 64, "image/png", None).unwrap();
+        let retained = out.capacity();
+        let region = Region::charged(out, charge);
+        let reader = region.clone();
+        drop(region);
+        assert_eq!(p.bytes.load(Ordering::Acquire), retained);
+        assert!(matches!(
+            resize(Some(&scope), &[], 512, 512, 256, 256),
+            Err(Failure::Quota)
+        ));
+        assert_eq!(p.bytes.load(Ordering::Acquire), retained);
+        drop(reader);
+        assert_eq!(p.bytes.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn saturated_isolate_workers_leave_the_app_free_and_skip_cancelled_jobs() {
+        let (p, scope) = plugin();
+        let wait = Duration::from_secs(8);
+        let (ready, started) = mpsc::channel();
+        let mut blockers = Vec::new();
+        for _ in 0..2 {
+            let (resume, paused) = mpsc::channel::<()>();
+            blockers.push(resume);
+            let ready = ready.clone();
+            schedule(
+                scope.clone(),
+                Box::new(move |_| {
+                    ready.send(()).unwrap();
+                    let _ = paused.recv_timeout(wait);
+                }),
+            );
+        }
+        for _ in &blockers {
+            started.recv_timeout(wait).unwrap();
+        }
+        let (tx, rx) = mpsc::channel();
+        schedule(
+            scope,
+            Box::new(move |_| {
+                let _ = tx.send(());
+            }),
+        );
+        let (app, done) = mpsc::channel();
+        crate::embed::pool_run(Box::new(move || app.send(()).unwrap()));
+        done.recv_timeout(wait).unwrap();
+        p.ended.store(true, Ordering::Release);
+        drop(blockers);
+        assert!(matches!(
+            rx.recv_timeout(wait),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
+}

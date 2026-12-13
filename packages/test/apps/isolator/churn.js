@@ -31,6 +31,7 @@ async function churn(kind, count) {
       } else {
         const i = await isolator.create({
           level: "vm",
+          modules: ["skathi:image"],
           ...(globalThis.storageChurn
             ? { partition: "churn", storage: { local: true, session: true, indexedDB: true } }
             : {}),
@@ -42,6 +43,9 @@ async function churn(kind, count) {
           },
         });
         try {
+          await i.evaluate(
+            "import('skathi:image').then(async m=>{const d=new m.ImageDecoder({type:'image/x-portable-pixmap',data:new TextEncoder().encode('P3 1 1 255 255 0 0')});(await d.decode()).image.close();d.close()})",
+          );
           if (globalThis.storageChurn)
             await i.evaluate(
               "localStorage.keyName='test'; sessionStorage.keyName='temp'; indexedDB.databases().then(d=>d.length)",

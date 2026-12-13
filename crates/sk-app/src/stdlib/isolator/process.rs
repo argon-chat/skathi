@@ -1038,7 +1038,10 @@ impl isolate::network::NetworkCookies for GuestCookies {
 #[cfg(feature = "storages")]
 static GUEST_DISK: OnceLock<Arc<crate::embed::Disk>> = OnceLock::new();
 
+static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn flush_guest() {
+    STOPPING.store(true, Ordering::Release);
     #[cfg(feature = "storages")]
     if let Some(disk) = GUEST_DISK.get() {
         static FLUSH: OnceLock<()> = OnceLock::new();
@@ -1126,10 +1129,13 @@ impl isolate::ByteBudget for Hold {
 }
 impl crate::permissions::Owner for Hold {
     fn alive(&self) -> bool {
-        true
+        !STOPPING.load(Ordering::Acquire)
     }
     fn reserve(&self, bytes: usize) -> bool {
         isolate::ByteBudget::reserve(self, bytes)
+    }
+    fn try_reserve(&self, bytes: usize) -> bool {
+        sk_runtime::redjs::webapi::isolate::ByteBudget::try_reserve(self, bytes)
     }
     fn release(&self, bytes: usize) {
         self.0.release(bytes);

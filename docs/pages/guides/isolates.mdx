@@ -83,6 +83,22 @@ from an isolate and read its ID and name. Pass callbacks directly as arguments o
 directly from a call. Invoking a callback returns a promise. Each direction supports up to
 4,096 live callback handles and 1,024 pending calls. Repeated deliveries of a live callback preserve its identity. Nested functions cannot be cloned.
 
+### Images
+
+Grant `skathi:image` in `modules` to decode, resize and encode images at either level.
+An isolate can have four image calls in flight. Two dedicated workers per process run
+isolate jobs, leaving the app's workers available. When the isolate exits, queued jobs are dropped.
+
+Each side of the source image must be at most 4,096 pixels, even with `maxSide`.
+The decoder input, pixel buffers, encoder output and temporary work space share the
+isolate's 64 MiB byte budget. An operation that cannot fit rejects with `QuotaExceededError`.
+Close decoders and images when finished. `ImageBitmap` is unavailable inside isolates,
+so pass an `Image` to `ImageEncoder.encode()`.
+
+An SVG can embed images with `data:` URLs. File references need a matching `fs.read`
+or `fs.write` grant and use the same path checks as `fs.readBytes()`. The renderer
+loads at most 16 distinct file references of up to 2 MiB each.
+
 ### Files and network access
 
 List `skathi:fs` in `modules` and grant individual files or directory trees under `fs.read` and
@@ -308,7 +324,7 @@ stack. Listen for uncaught plugin errors with `onerror`.
 
 Up to 16 Moderate isolates and eight Max helpers can run concurrently. Each isolate has one 64 MiB
 budget for data in transit, pending operations, defined sources, resolved modules and buffered fetch
-responses. Web Storage also uses this budget. A Web Storage write that cannot
+responses. Web Storage and image buffers also use this budget. An image call or Web Storage write that cannot
 fit throws `QuotaExceededError`. Optional cache writes are skipped if space
 runs out. Other operations that exceed the budget end the isolate with reason `memory`. The optional `limits.memory` at
 Moderate is a soft heap limit in bytes, checked by the collector. `memory()` reports heap

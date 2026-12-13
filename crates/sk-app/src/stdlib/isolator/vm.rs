@@ -64,6 +64,9 @@ impl crate::permissions::Owner for Vm {
         sk_runtime::redjs::webapi::isolate::ByteBudget::reserve(self, bytes)
     }
 
+    fn try_reserve(&self, bytes: usize) -> bool {
+        sk_runtime::redjs::webapi::isolate::ByteBudget::try_reserve(self, bytes)
+    }
     fn release(&self, bytes: usize) {
         self.budget.release(bytes);
     }
