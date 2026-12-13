@@ -969,6 +969,42 @@ test.each(["vm", "process"] as const)(
   },
 );
 
+test("process clone errors identify the limit or value and leave pending transfers attached", async () => {
+  expect(
+    await runAt(
+      "process",
+      `
+      const i = await create({});
+      try {
+        const failures = [];
+        for (const source of [
+          "Array.from({ length: 16384 }, (_, k) => k)",
+          "Array.from({ length: 100 }).reduce(v => ({ child: v }), null)",
+          "new ArrayBuffer(8, { maxByteLength: 16 })",
+          "/app/i",
+          "({ get bad() { throw new RangeError('getter'); } })",
+        ]) {
+          try { await i.evaluate(source); } catch (e) { failures.push([e.name, e.message]); }
+        }
+        failures.push(await i.evaluate(\`
+          const bytes = new ArrayBuffer(8);
+          try { postMessage({ bytes, items: Array(16384).fill(0) }, [bytes]); }
+          catch (e) { [e.name, e.code, bytes.byteLength]; }
+        \`));
+        return failures;
+      } finally { await i.terminate(); }
+    `,
+    ),
+  ).toEqual([
+    ["DataCloneError", expect.stringContaining("16384 nodes")],
+    ["DataCloneError", expect.stringContaining("96 levels")],
+    ["DataCloneError", expect.stringContaining("resizable ArrayBuffer")],
+    ["DataCloneError", expect.stringContaining("RegExp")],
+    ["RangeError", "getter"],
+    ["DataCloneError", 25, 8],
+  ]);
+});
+
 test.each(["vm", "process"] as const)("%s receives resizable app buffers and detaches the sender", async (level) => {
   expect(
     await runAt(

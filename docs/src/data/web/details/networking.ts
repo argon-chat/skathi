@@ -56,6 +56,7 @@ watch(query, async (q) => {
       },
     ],
     edgeCases: [
+      "Network requests connect directly in the app and in isolates. System proxy settings and the `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` environment variables have no effect.",
       "An HTTP error status such as `404` or `503` resolves with `ok: false`. Only a request that fails rejects, with a `TypeError` whose message starts with `Failed to fetch`.",
       "A relative path that is not in the app's package resolves with status `404` and logs an advisory. It never falls through to the working directory.",
       'Cookies are sent and stored only with `credentials: "include"`. The default, `same-origin`, sends none to any network URL, because the app\'s origin (`app://redjs`) is opaque. `Set-Cookie` never appears in `res.headers`.',
@@ -229,6 +230,7 @@ connect();`,
       },
     ],
     edgeCases: [
+      "WebSocket connections go directly to the server in the app and in isolates. They ignore system proxy settings and the `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` environment variables.",
       "`send()` while `CONNECTING` throws `InvalidStateError`. While `CLOSING` or `CLOSED` it sends nothing but still adds to `bufferedAmount`.",
       "`close(code)` throws `InvalidAccessError` unless the code is 1000 or in 3000–4999, and `SyntaxError` for a reason over 123 UTF-8 bytes.",
       '`binaryType` defaults to `"blob"`. A message over 64 MiB closes the connection with code 1009.',

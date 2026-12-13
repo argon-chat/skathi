@@ -45,6 +45,50 @@ pub trait CloneData {
 }
 
 pub fn validate_clone(bytes: &[u8], buffers: &[usize]) -> Result<(usize, usize)> {
+    validate_clone_detailed(bytes, buffers).map_err(|_| Invalid)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloneError {
+    Nodes(usize),
+    Depth(usize),
+    ResizableBuffer,
+    RegExp,
+    Invalid,
+}
+
+impl fmt::Display for CloneError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Nodes(limit) => write!(
+                f,
+                "The value exceeds the process isolate limit of {limit} nodes, including primitives. \
+                 Send fewer values or use a string or ArrayBuffer."
+            ),
+            Self::Depth(limit) => write!(
+                f,
+                "The value is nested more than {limit} levels deep. \
+                 Flatten it before sending it from a process isolate."
+            ),
+            Self::ResizableBuffer => f.write_str(
+                "A process isolate cannot send a resizable ArrayBuffer to the app. \
+                 Send a fixed-length buffer instead.",
+            ),
+            Self::RegExp => f.write_str(
+                "A process isolate cannot send a RegExp to the app. Send its source and flags instead.",
+            ),
+            Self::Invalid => f.write_str("Invalid process isolate clone"),
+        }
+    }
+}
+
+impl std::error::Error for CloneError {}
+
+/// Checks a helper's outgoing clone before its transfers are committed.
+pub fn validate_clone_detailed(
+    bytes: &[u8],
+    buffers: &[usize],
+) -> std::result::Result<(usize, usize), CloneError> {
     plain::validate(bytes, buffers, &[], &mut |_| Ok(()))
 }
 
@@ -387,7 +431,8 @@ impl<'a> Reader<'a, '_> {
         if self.sender == Sender::Helper {
             self.charge(n * size_of::<usize>())?;
             let sizes = buffers.iter().map(|b| b.bytes.len()).collect::<Vec<_>>();
-            let (arity, _) = plain::validate(bytes, &sizes, &handles, &mut |n| self.charge(n))?;
+            let (arity, _) = plain::validate(bytes, &sizes, &handles, &mut |n| self.charge(n))
+                .map_err(|_| Invalid)?;
             if single && arity != 1 {
                 return Err(Invalid);
             }

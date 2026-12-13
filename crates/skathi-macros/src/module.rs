@@ -545,6 +545,20 @@ mod tests {
     }
 
     #[test]
+    fn a_user_type_named_caller_remains_a_js_argument() {
+        let method = syn::parse_quote! {
+            pub fn process(&self, data: Caller, origin: skathi::Caller) {}
+        };
+        let handler = export(&method, false, &syn::parse_quote!(::skathi))
+            .unwrap()
+            .unwrap();
+        assert_eq!(handler.caller_position, Some(1));
+        assert!(matches!(&handler.params[..],
+            [(name, Param::Owned(ty))] if name == "data" && is_ident(ty, "Caller")
+        ));
+    }
+
+    #[test]
     fn names_become_camel_case() {
         assert_eq!(camel_case("fetch_all"), "fetchAll");
         assert_eq!(camel_case("get"), "get");

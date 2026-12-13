@@ -123,13 +123,23 @@ unsafe fn clone_value(
     unsafe {
         match sender {
             wire::Sender::App => serialize::serialize_isolate(g, v, transfer, &mut account),
-            wire::Sender::Helper => serialize::serialize_isolate_checked(
-                g,
-                v,
-                transfer,
-                &mut account,
-                &mut |bytes, sizes| wire::validate_clone(bytes, sizes).is_ok(),
-            ),
+            wire::Sender::Helper => {
+                let mut rejection = None;
+                let result = serialize::serialize_isolate_checked(
+                    g,
+                    v,
+                    transfer,
+                    &mut account,
+                    &mut |bytes, sizes| {
+                        rejection = wire::validate_clone_detailed(bytes, sizes).err();
+                        rejection.is_none()
+                    },
+                );
+                result.map_err(|error| match rejection {
+                    None | Some(wire::CloneError::Invalid) => error,
+                    Some(reason) => host::error(g, "DataCloneError", &reason.to_string()),
+                })
+            }
         }
     }
 }

@@ -114,6 +114,31 @@ fn rejects_invalid_lengths_keys_views_references_depth_and_types() {
 }
 
 #[test]
+fn clone_rejections_distinguish_limits_from_unsupported_values() {
+    use wire::CloneError::*;
+    let check = |value: &[u8]| {
+        let mut bytes = b"RJS\x01\x00\x12\x01\x0a\x00".to_vec();
+        bytes.extend_from_slice(value);
+        bytes.push(15);
+        wire::validate_clone_detailed(&bytes, &[])
+    };
+    for depth in [96, 97] {
+        let mut nested = vec![0x17; depth];
+        nested.extend(std::iter::repeat_n(15, depth));
+        assert_eq!(check(&nested).err(), (depth > 96).then_some(Depth(96)));
+    }
+    for nodes in [16384, 16385] {
+        let mut set = vec![0x17];
+        set.extend([0x11, 15].repeat(nodes - 1));
+        set.push(15);
+        assert_eq!(check(&set).err(), (nodes > 16384).then_some(Nodes(16384)));
+    }
+    assert_eq!(check(&[0x21, 0, 1]), Err(ResizableBuffer));
+    assert_eq!(check(&[0x15, 8, 0, 8, 0]), Err(RegExp));
+    assert_eq!(check(&[0xff]), Err(Invalid));
+}
+
+#[test]
 fn dispatch_checks_granted_leases_request_ids_and_directions() {
     let mut p = Peer::default();
     let grants = BTreeMap::new();

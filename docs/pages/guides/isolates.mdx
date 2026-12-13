@@ -79,7 +79,10 @@ A prohibited module grant rejects with `denied`.
 Functions in `expose` become asynchronous exports of `host:<namespace>`. Grant a registered
 embedder module by listing `native:<name>`. Calls run through the app and carry the authority
 of the function you expose. Rust handlers can accept `skathi::Caller` to distinguish the app
-from an isolate and read its ID and name. Pass callbacks directly as arguments or return one
+from an isolate and read its ID and name. Write `caller: skathi::Caller` in full, even after
+`use skathi::Caller`. The module macro treats a bare `Caller` as a data argument.
+
+Pass callbacks directly as arguments or return one
 directly from a call. Invoking a callback returns a promise. Each direction supports up to
 4,096 live callback handles and 1,024 pending calls. Repeated deliveries of a live callback preserve its identity. Nested functions cannot be cloned.
 
@@ -130,6 +133,11 @@ loopback address requires a matching pattern naming the address literally, or `l
 for loopback. Fetch uses a separate connection pool for each isolate, bypasses the HTTP cache by default
 and omits cookies by default. An isolate can have six active fetch or WebSocket requests, and isolates
 together 48.
+
+In the app and at both isolation levels, `fetch` and `WebSocket` connect directly.
+They ignore system proxy settings and the `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`
+environment variables. If a service requires a proxy, the host can expose a function
+that calls that service through its own client.
 
 List `skathi:network` and grant `net.tcp` to import `TcpSocket`. Each rule must fit within
 the app's TCP permissions. DNS results are checked before connecting; a name that resolves
@@ -193,7 +201,7 @@ the sealed file on the next background write or when the app quits.
 `getAll` returns matches in request order. `get` returns the first matching name or
 `null`. Omit `domain` for a host-only cookie and `expires` for a session cookie.
 Supply `expires` in Unix milliseconds. `delete` returns the number removed.
-In Rust, `sk_app::embed::isolate_partition(id)?.cookies` provides `header_for(url)`,
+In Rust, `skathi::isolate_partition(id)?.cookies` provides `header_for(url)`,
 `get_all(url)`, `set(HostCookie)`, `remove(url, name)` and `clear()`.
 
 At Max the app checks each cookie operation against the helper's URL grants over the
@@ -233,9 +241,9 @@ isolate holds the partition, even one without a cookie grant.
 The host uses the hex encoding of the ID under `<storage>/isolates/` and keeps
 disposable cache data separately under `<cache>/isolates/`. On first use it moves a
 jar from `<storage>/isolate-cookies/<hex>/cookies.sealed` to the partition.
-Rust hosts can call `sk_app::embed::isolate_partitions()?` to list IDs and use
-`usage()?`, `clear(None)?`, `clear(Some(&[PartitionKind::Cookies]))?` and `delete()?`
-on the handle returned by `sk_app::embed::isolate_partition(id)?`.
+Rust hosts with the `storages` feature can call `skathi::isolate_partitions()?` to list IDs.
+`skathi::isolate_partition(id)?` returns a `skathi::IsolatePartition` with methods
+`usage()?`, `clear(None)?`, `clear(Some(&[skathi::PartitionKind::Cookies]))?` and `delete()?`.
 
 ### Web Storage
 
@@ -269,7 +277,7 @@ await area.delete("theme");
 await area.clear();
 ```
 
-Rust hosts use the same methods on `sk_app::embed::isolate_partition(id)?.local()`
+Rust hosts use the same methods on `skathi::isolate_partition(id)?.local()`
 and receive synchronous results. Concurrent Moderate isolates share disk data
 and must agree on each shared quota. A Max helper needs exclusive use of disk
 storage and cache until it exits. Cookie access alone takes no disk claim.
@@ -347,7 +355,9 @@ Calls after exit reject with `terminated`. Reloading the app terminates its isol
 ### Max
 
 The app reads everything the helper sends as untrusted data. A value from the helper holds at
-most 16,384 nodes nested at most 96 deep; a larger one raises `DataCloneError` in the helper.
+most 16,384 nodes, including primitives, nested at most 96 levels deep. A `DataCloneError`
+names the limit the helper reached. Split a large result into batches or send it as a
+string or fixed-length `ArrayBuffer`.
 Importing a module with more than 4,096 exports rejects with code `module`. A crash, an out-of-memory or a kill ends only the
 helper: `exited` settles after the helper process is gone, with reason `crashed` and its
 `exitCode` for a crash (a Unix signal as its negative number). The app can start another helper

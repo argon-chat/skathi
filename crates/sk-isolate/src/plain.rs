@@ -1,7 +1,7 @@
-use crate::{
-    wire::{Invalid, Result},
-    BYTE_LIMIT,
-};
+use crate::{wire, BYTE_LIMIT};
+use wire::CloneError::{self, Invalid};
+
+type Result<T> = std::result::Result<T, CloneError>;
 
 const END: u8 = 0x0f;
 const INDEX: u8 = 0x0a;
@@ -37,7 +37,7 @@ struct Reader<'a, 'b> {
     ids: Vec<Object>,
     cost: usize,
     nodes: usize,
-    admit: &'b mut dyn FnMut(usize) -> Result<()>,
+    admit: &'b mut dyn FnMut(usize) -> wire::Result<()>,
 }
 
 impl<'a> Reader<'a, '_> {
@@ -53,7 +53,7 @@ impl<'a> Reader<'a, '_> {
             .checked_add(n)
             .filter(|n| *n <= BYTE_LIMIT)
             .ok_or(Invalid)?;
-        (self.admit)(n)
+        (self.admit)(n).map_err(|_| Invalid)
     }
 
     fn byte(&mut self) -> Result<u8> {
@@ -146,8 +146,11 @@ impl<'a> Reader<'a, '_> {
 
     fn value(&mut self, depth: usize) -> Result<Object> {
         self.nodes += 1;
-        if depth > MAX_DEPTH || self.nodes > MAX_NODES {
-            return Err(Invalid);
+        if depth > MAX_DEPTH {
+            return Err(CloneError::Depth(MAX_DEPTH));
+        }
+        if self.nodes > MAX_NODES {
+            return Err(CloneError::Nodes(MAX_NODES));
         }
         self.charge(16)?;
         let t = self.byte()?;
@@ -192,6 +195,7 @@ impl<'a> Reader<'a, '_> {
                     0x14 | 0x19 => {
                         self.take(8)?;
                     }
+                    0x15 => return Err(CloneError::RegExp),
                     0x16 | 0x17 => {
                         while self.input.first() != Some(&END) {
                             self.value(depth + 1)?;
@@ -225,6 +229,7 @@ impl<'a> Reader<'a, '_> {
                         self.take(len)?;
                         self.ids[slot] = Object::Buffer(len);
                     }
+                    0x21 => return Err(CloneError::ResizableBuffer),
                     0x22 => {
                         const WIDTHS: [usize; 13] = [1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 8, 1, 2];
                         let k = self.byte()?.checked_sub(1).ok_or(Invalid)?;
@@ -276,7 +281,7 @@ pub(crate) fn validate(
     bytes: &[u8],
     buffers: &[usize],
     handles: &[(u32, u64)],
-    admit: &mut dyn FnMut(usize) -> Result<()>,
+    admit: &mut dyn FnMut(usize) -> wire::Result<()>,
 ) -> Result<(usize, usize)> {
     let input = bytes.strip_prefix(b"RJS\x01\x00\x12").ok_or(Invalid)?;
     let mut r = Reader {

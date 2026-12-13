@@ -11,6 +11,7 @@ mod module;
 /// Every `pub fn` taking `&self` is exported under its camelCase name, with its parameter names;
 /// `#[task]` runs one on a worker and returns a `Promise`. Private methods and associated functions
 /// stay Rust-only. `events(progress = SyncProgress)` declares what `Handle::emit_to` may send.
+/// Write `caller: skathi::Caller` in full. The macro treats a bare `Caller` as a data argument.
 #[proc_macro_attribute]
 pub fn module(attr: TokenStream, item: TokenStream) -> TokenStream {
     module::expand(attr.into(), item.into()).into()

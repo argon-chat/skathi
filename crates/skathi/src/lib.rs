@@ -66,6 +66,37 @@
 //! The `tray` and `hotkeys` features expose the native tray and system-wide hotkeys. [`surface`] hands frames
 //! a native renderer draws (a D3D11 texture on Windows, CPU BGRA anywhere) to `<sk-surface>` elements.
 //!
+//! # Plugin isolates
+//!
+//! Write `caller: skathi::Caller` in full so [`module`] can supply the caller. A bare `Caller`
+//! names a data argument. With `storages`, the host can open a named partition from
+//! [`Builder::setup`] onwards, even when the plugin is idle.
+//!
+//! ```no_run
+//! struct Plugins;
+//!
+//! #[skathi::module]
+//! impl Plugins {
+//!     pub fn caller_name(&self, caller: skathi::Caller) -> Option<String> {
+//!         match caller {
+//!             skathi::Caller::App => None,
+//!             skathi::Caller::Isolate { name, .. } => Some(name),
+//!         }
+//!     }
+//! }
+//!
+//! let builder = skathi::Builder::new()
+//!     .module("plugins", Plugins)
+//!     .setup(|_| {
+//!         for id in skathi::isolate_partitions()? {
+//!             let partition: skathi::IsolatePartition = skathi::isolate_partition(&id)?;
+//!             let usage: skathi::PartitionUsage = partition.usage()?;
+//!             println!("{id} uses {} bytes of HTTP cache", usage.cache);
+//!         }
+//!         Ok(())
+//!     });
+//! ```
+//!
 //! # The app payload
 //!
 //! The app is an ordinary Skathi project, made and built with the `@skathi-native/cli` package
@@ -160,6 +191,10 @@ pub use sk_app::embed::{
     HostContext, HostCookie, HostFile, IntoModule, Job, Module, NativeBuffer, Reply, SameSite,
     SharedTexture, SurfaceError, SurfaceEvent, SurfaceHandle, SurfaceInfo, SurfaceStats,
     SurfaceWatch, Task, Typed,
+};
+pub use sk_app::embed::{
+    isolate_partition, isolate_partitions, IsolateCookies, IsolateLocal, IsolatePartition,
+    PartitionKind, PartitionUsage,
 };
 pub use sk_app::embed::{
     monotonic_ns, FrameDropReason, FrameEvent, FramePrecision, FramePresent, FrameWatch,
