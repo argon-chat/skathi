@@ -504,7 +504,7 @@ interface SkAppWindow extends EventTarget {
    */
   setProgressBar(options: { status?: SkProgressStatus; progress?: number }): void;
   /**
-   * Starts the system resize from an edge while the left button is held, as Tauri's; no effect on macOS. Without a
+   * Resizes the window from an edge while the left mouse button is held. Without a
    * direction, the edge nearest the pointer (a corner within 8 px of two edges). An unknown direction throws a `TypeError`.
    */
   startResizeDragging(direction?: SkResizeDirection): void;

@@ -380,6 +380,7 @@ pub(super) fn sync_panel(state: &Rc<Mutex<MacWindowState>>) {
         )
     };
 
+    resize_drag::cancel(state);
     // SAFETY: MacWindow owns one +1 reference to its active window. Move that reference to
     // parked and transfer the other +1 to MacWindow. Both native objects stay live until close.
     let source = unsafe { Retained::from_raw(source_ptr.cast::<NSWindow>()).unwrap() };

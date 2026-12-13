@@ -90,7 +90,7 @@ report from one package is a reason to look for another package. [Web platform](
 | `tauri.conf.json` → `app.windows`           | [`window` in sk.config.json](/sk-config/#window)                                                                       |
 | `WebviewWindow` for more windows            | [`<SkWindow>`](/guides/pop-out-windows/)                                                                               |
 | `data-tauri-drag-region`                    | `app-region: drag` in CSS                                                                                              |
-| `startResizeDragging(direction)`            | [`appWindow.startResizeDragging()`](/window-api/start-resize-dragging/) with the same directions, on Windows and Linux |
+| `startResizeDragging(direction)`            | [`appWindow.startResizeDragging()`](/window-api/start-resize-dragging/) with the same eight directions on all desktops |
 | The tray, global-shortcut and shell plugins | [`appTray`](/app-api/app-tray/), [`appHotkeys`](/app-api/app-hotkeys/), [`appShell`](/app-api/app-shell/)              |
 | The dialog and fs plugins                   | [File System Access](/web-platform/file-system-access/) pickers and handles, or a native module                        |
 | The store plugin                            | `localStorage` and IndexedDB, with [`appStorage`](/app-api/app-storage/)                                               |

@@ -881,15 +881,16 @@ fn loop_ended(kind: u8) {
 /// end. Windows hears the loop itself, from `WM_ENTERSIZEMOVE` to `WM_EXITSIZEMOVE`.
 pub(crate) fn system_loop_started(resize: bool) {
     let kind = if resize { LOOP_RESIZE } else { LOOP_MOVE };
-    #[cfg(not(target_os = "windows"))]
-    loop_started(kind);
-    // AppKit resizes only from the window's own edges, heard as the end of a live resize.
     #[cfg(target_os = "macos")]
     if !resize {
+        loop_started(kind);
         loop_ended(kind);
     }
     #[cfg(target_os = "linux")]
-    LOOP_ARMED.fetch_or(kind, std::sync::atomic::Ordering::AcqRel);
+    {
+        loop_started(kind);
+        LOOP_ARMED.fetch_or(kind, std::sync::atomic::Ordering::AcqRel);
+    }
     #[cfg(target_os = "windows")]
     win::loop_requested(kind);
 }
@@ -901,44 +902,6 @@ fn mouse_moved(pressed: bool) {
         if armed != 0 {
             loop_ended(armed);
         }
-    }
-}
-
-/// AppKit's live resize of the main window, from its edges.
-#[cfg(target_os = "macos")]
-fn watch_live_resize(window: &Window) {
-    use block2::RcBlock;
-    use objc2_foundation::{NSNotificationCenter, NSString};
-    let Some(RawWindowHandle::AppKit(h)) = <Window as HasWindowHandle>::window_handle(window)
-        .ok()
-        .map(|h| h.as_raw())
-    else {
-        return;
-    };
-    let Some(ns_window) = sk_desktop::dialog::ns_window_of_view(h.ns_view.as_ptr()) else {
-        return;
-    };
-    // SAFETY: the NSWindow outlives the observer, which is kept for the process.
-    unsafe {
-        let ns_window = &*(ns_window as *const objc2::runtime::AnyObject);
-        let observer = NSNotificationCenter::defaultCenter()
-            .addObserverForName_object_queue_usingBlock(
-                Some(&NSString::from_str("NSWindowDidEndLiveResizeNotification")),
-                Some(ns_window),
-                None,
-                &RcBlock::new(|_| loop_ended(LOOP_RESIZE)),
-            );
-        std::mem::forget(observer);
-        let observer = NSNotificationCenter::defaultCenter()
-            .addObserverForName_object_queue_usingBlock(
-                Some(&NSString::from_str(
-                    "NSWindowWillStartLiveResizeNotification",
-                )),
-                Some(ns_window),
-                None,
-                &RcBlock::new(|_| loop_started(LOOP_RESIZE)),
-            );
-        std::mem::forget(observer);
     }
 }
 
@@ -1273,7 +1236,13 @@ pub fn init(cfg: &Config, window: &mut Window, cx: &mut gpui::App) {
     #[cfg(target_os = "windows")]
     win::watch_size_move();
     #[cfg(target_os = "macos")]
-    watch_live_resize(window);
+    window.vn_on_live_resize(|active| {
+        if active {
+            loop_started(LOOP_RESIZE);
+        } else {
+            loop_ended(LOOP_RESIZE);
+        }
+    });
     #[cfg(target_os = "linux")]
     sk_tree::observe_mouse_moves(mouse_moved);
     // Before the first snapshot, so nothing can be read through a stale cache.
@@ -2447,10 +2416,6 @@ fn apply(op: Op, window: &mut Window, cx: &mut gpui::App) {
             system_loop_started(false);
         }
         Op::StartResizeDragging(edge) => {
-            if cfg!(target_os = "macos") {
-                advise(NO_RESIZE_DRAG_MACOS);
-                return;
-            }
             let edge = edge.unwrap_or_else(|| {
                 let at = window.mouse_position();
                 let size = window.viewport_size();
@@ -2797,9 +2762,6 @@ const A27: &str =
     "`setTitleBarOverlay()` does nothing under `titleBarStyle: \"default\"` — the OS \
                    draws the caption buttons and owns their colours. The overlay is for \
                    custom-chrome windows.";
-const NO_RESIZE_DRAG_MACOS: &str =
-    "`appWindow.startResizeDragging()` does nothing on macOS: AppKit cannot start a resize from \
-     inside the window. The window's own edges resize it; leave them free of app-drawn strips.";
 const NO_OVERLAY_MACOS: &str =
     "`titleBarOverlay` does nothing on macOS: the traffic lights are the window's caption \
      buttons there, and `env(titlebar-area-x)` starts past them. Draw no caption buttons of \

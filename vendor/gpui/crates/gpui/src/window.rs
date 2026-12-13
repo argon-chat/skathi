@@ -4535,6 +4535,11 @@ impl Window {
             .vn_on_fullscreen_transition(Box::new(callback));
     }
 
+    /// Observe the start and end of an AppKit resize, including one from a client-side grip.
+    pub fn vn_on_live_resize(&self, callback: impl Fn(bool) + 'static) {
+        self.platform_window.vn_on_live_resize(Box::new(callback));
+    }
+
     /// vue-native: keeps the window above normal windows; false where unsupported.
     pub fn vn_set_always_on_top(&self, on: bool) -> bool {
         self.platform_window.vn_set_always_on_top(on)

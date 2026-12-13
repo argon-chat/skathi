@@ -1747,6 +1747,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         self.toggle_fullscreen();
     }
     fn vn_on_fullscreen_transition(&self, _callback: Box<dyn Fn(WindowFullscreenTransition)>) {}
+    fn vn_on_live_resize(&self, _callback: Box<dyn Fn(bool)>) {}
 
     fn vn_set_always_on_top(&self, _on: bool) -> bool {
         false

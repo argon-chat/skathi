@@ -176,7 +176,9 @@ Where the edges are depends on the OS:
 
 ### Resize strips
 
-On Windows, only the top resize band lies inside the window: the top few pixels of the client area. The left, right and bottom bands are the invisible frame just outside the visible edge, so a press a few pixels inside those edges reaches your page and does not resize. An app ported from Tauri or Electron that draws its own strips there starts the resize with [`appWindow.startResizeDragging()`](/window-api/start-resize-dragging/):
+On Windows, only the top resize band lies inside the window. The left, right and bottom bands are the invisible frame just outside the visible edge, so a press a few pixels inside those edges reaches your page.
+
+On macOS, AppKit shows its resize cursors when the app is active. To keep them visible on a floating panel while another app is active, draw strips inside the client area. Set a CSS cursor on each strip and call [`appWindow.startResizeDragging()`](/window-api/start-resize-dragging/) on `pointerdown`. The same strips work on Windows and Linux.
 
 ```vue
 <script setup lang="ts">
@@ -227,7 +229,7 @@ import { appWindow } from "skathi:app";
 - The direction is Tauri's: `North`, `NorthEast`, `East`, `SouthEast`, `South`, `SouthWest`, `West` or `NorthWest`. Without one, the edge nearest the pointer is used: a corner within 8 CSS px of two edges, otherwise the closer edge.
 - The resize follows the mouse until the button is released, with the minimum and maximum size and the aspect ratio applied. The page keeps running meanwhile.
 - A maximized or fullscreen window does not resize, and neither does one with `"resizable": false`. Hide the strips in those states.
-- On Linux it starts the window manager's resize. On macOS it does nothing and logs an advisory: AppKit already resizes from the window's own edges, and has no call to start a resize from inside the window.
+- On Linux the window manager handles the resize. On macOS Skathi follows the left mouse button from the press in the main window to release. The page controls the cursor only inside the window.
 
 [`minWidth`](/window-api/config-window-min-width/) and [`minHeight`](/window-api/config-window-min-height/) each work alone. On Windows a `minWidth` above 500 also advises that snap layouts will refuse the window. Skathi has no maximum size option.
 
@@ -243,7 +245,7 @@ import { appWindow } from "skathi:app";
 | Edge resizing                             | OS frame, plus a host band on the top edge | AppKit                                      | Host strips (client-side decorations)        |
 | `resizable`, `minimizable`, `maximizable` | Supported                                  | Supported                                   | Supported                                    |
 | `startDragging()`                         | Supported                                  | Supported                                   | Supported                                    |
-| `startResizeDragging()`                   | Supported                                  | No effect, with an advisory                 | Supported                                    |
+| `startResizeDragging()`                   | Supported                                  | Supported                                   | Supported                                    |
 
 ### macOS
 
