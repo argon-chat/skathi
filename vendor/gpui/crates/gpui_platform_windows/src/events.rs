@@ -388,7 +388,8 @@ impl WindowsWindowInner {
         );
         // SAFETY: WM_SIZING supplies a writable proposed window rectangle.
         let rect = unsafe { &mut *(lparam.0 as *mut RECT) };
-        fit_sizing_rect(rect, edge, non_client, scale, constraints);
+        let limit = work_area(rect).map(|work| drag_bounds(work, frame, *rect));
+        fit_sizing_rect(rect, edge, non_client, scale, constraints, limit);
         Some(1)
     }
 
@@ -403,13 +404,15 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
-        if !self.size_move_loop.get() {
+        let interactive = self.size_move_loop.get();
+        let constraints = self.state.size_constraints.get();
+        if !interactive && constraints.aspect.is_none() {
             return None;
         }
         // The size after the default handling, which applies WM_GETMINMAXINFO.
         let result = unsafe { DefWindowProcW(handle, WM_WINDOWPOSCHANGING, wparam, lparam) };
         // SAFETY: WM_WINDOWPOSCHANGING's lparam is a valid WINDOWPOS for the duration of the message.
-        let pos = unsafe { &*(lparam.0 as *const WINDOWPOS) };
+        let pos = unsafe { &mut *(lparam.0 as *mut WINDOWPOS) };
         if pos.flags.contains(SWP_NOSIZE) {
             return Some(result.0);
         }
@@ -421,6 +424,23 @@ impl WindowsWindowInner {
             {
                 return Some(result.0);
             }
+        }
+        // Vertical maximize and snap can bypass WM_SIZING entirely.
+        if !interactive {
+            // SAFETY: this window is handling its own position change.
+            let minimized = unsafe { IsIconic(handle) }.as_bool();
+            if !self.state.is_fullscreen() && !self.state.is_maximized() && !minimized {
+                let border = &self.state.border_offset;
+                fit_window_position(
+                    pos,
+                    frame,
+                    size(border.width_offset.get(), border.height_offset.get()),
+                    self.state.scale_factor.get(),
+                    constraints,
+                    work_area,
+                );
+            }
+            return Some(result.0);
         }
         let width = pos.cx - (frame.right - frame.left - client.right);
         let height = pos.cy - (frame.bottom - frame.top - client.bottom);
@@ -2685,30 +2705,109 @@ fn notify_frame_changed(handle: HWND) {
     }
 }
 
+fn work_area(rect: &RECT) -> Option<RECT> {
+    // SAFETY: the proposed rectangle stays valid throughout the call.
+    let monitor = unsafe { MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST) };
+    Some(get_monitor_info(monitor).ok()?.monitorInfo.rcWork)
+}
+
+fn drag_bounds(work: RECT, current: RECT, proposed: RECT) -> RECT {
+    // Only the extra growth introduced by the ratio is bounded. An edge already outside
+    // the work area, or pulled past it by the pointer, can still reach that far.
+    RECT {
+        left: work.left.min(current.left).min(proposed.left),
+        top: work.top.min(current.top).min(proposed.top),
+        right: work.right.max(current.right).max(proposed.right),
+        bottom: work.bottom.max(current.bottom).max(proposed.bottom),
+    }
+}
+
+fn fit_window_position(
+    pos: &mut WINDOWPOS,
+    current: RECT,
+    non_client: Size<i32>,
+    scale: f32,
+    constraints: WindowSizeConstraints,
+    monitor: impl FnOnce(&RECT) -> Option<RECT>,
+) {
+    let Some(aspect) = constraints.aspect else {
+        return;
+    };
+    let w = pos.cx - non_client.width;
+    let h = pos.cy - non_client.height;
+    // A fitted pair rounded to device pixels can differ by half a pixel on each axis.
+    if w <= 0 || h <= 0 || (w as f32 - h as f32 * aspect).abs() <= (1. + aspect) * 0.5 {
+        return;
+    }
+    let (left, top) = if pos.flags.contains(SWP_NOMOVE) {
+        (current.left, current.top)
+    } else {
+        (pos.x, pos.y)
+    };
+    let mut rect = RECT {
+        left,
+        top,
+        right: left.saturating_add(pos.cx),
+        bottom: top.saturating_add(pos.cy),
+    };
+    // A one-axis request drives the other axis. Fit a two-axis layout inside its allotted box.
+    let edge = if left == current.left && rect.right == current.right {
+        WMSZ_BOTTOM
+    } else if (top == current.top && rect.bottom == current.bottom) || w as f32 <= h as f32 * aspect
+    {
+        WMSZ_RIGHT
+    } else {
+        WMSZ_BOTTOM
+    };
+    let limit = monitor(&rect);
+    fit_sizing_rect(&mut rect, edge, non_client, scale, constraints, limit);
+    pos.cx = rect.right.saturating_sub(left);
+    pos.cy = rect.bottom.saturating_sub(top);
+}
+
 fn fit_sizing_rect(
     rect: &mut RECT,
     edge: u32,
     non_client: Size<i32>,
     scale: f32,
     constraints: WindowSizeConstraints,
+    limit: Option<RECT>,
 ) {
-    let w = (rect.right - rect.left - non_client.width) as f32;
-    let h = (rect.bottom - rect.top - non_client.height) as f32;
+    let mut w = (rect.right - rect.left - non_client.width) as f32;
+    let mut h = (rect.bottom - rect.top - non_client.height) as f32;
+    let leftward = matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT);
+    let upward = matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT);
     let horizontal = match edge {
         WMSZ_LEFT | WMSZ_RIGHT => true,
         WMSZ_TOP | WMSZ_BOTTOM => false,
         // A corner follows the axis whose aspect fit covers the proposed client area.
         _ => constraints.aspect.is_some_and(|aspect| w >= h * aspect),
     };
+    if let (Some(limit), Some(aspect)) = (limit, constraints.aspect) {
+        let room_w = if leftward {
+            rect.right - limit.left
+        } else {
+            limit.right - rect.left
+        };
+        let room_h = if upward {
+            rect.bottom - limit.top
+        } else {
+            limit.bottom - rect.top
+        };
+        let max_w = (room_w - non_client.width) as f32;
+        let max_h = (room_h - non_client.height) as f32;
+        w = w.min(max_w).min(max_h * aspect);
+        h = h.min(max_h).min(max_w / aspect);
+    }
     let sz = constraints.fit(size(px(w / scale), px(h / scale)), horizontal);
     let w = ((sz.width.as_f32() * scale).round() as i32).saturating_add(non_client.width);
     let h = ((sz.height.as_f32() * scale).round() as i32).saturating_add(non_client.height);
-    if matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
+    if leftward {
         rect.left = rect.right.saturating_sub(w);
     } else {
         rect.right = rect.left.saturating_add(w);
     }
-    if matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT) {
+    if upward {
         rect.top = rect.bottom.saturating_sub(h);
     } else {
         rect.bottom = rect.top.saturating_add(h);
@@ -2717,13 +2816,13 @@ fn fit_sizing_rect(
 
 #[cfg(test)]
 mod sizing_tests {
-    use super::fit_sizing_rect;
+    use super::{drag_bounds, fit_sizing_rect, fit_window_position};
     use gpui::{WindowSizeConstraints, px, size};
     use windows::Win32::{
         Foundation::RECT,
         UI::WindowsAndMessaging::{
-            WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP,
-            WMSZ_TOPLEFT, WMSZ_TOPRIGHT,
+            SWP_NOMOVE, WINDOWPOS, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT,
+            WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT,
         },
     };
 
@@ -2737,6 +2836,131 @@ mod sizing_tests {
             top,
             right: left + w,
             bottom: top + h,
+        }
+    }
+
+    fn widescreen() -> WindowSizeConstraints {
+        WindowSizeConstraints {
+            aspect: Some(16. / 9.),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn vertical_maximize_and_snap_fit_the_client_without_a_sizing_loop() {
+        let current = proposal(WMSZ_BOTTOMRIGHT, 1302, 731);
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 3840,
+            bottom: 2100,
+        };
+        let border = size(24, 12);
+        let mut pos = WINDOWPOS {
+            x: current.left,
+            y: 0,
+            cx: 1302,
+            cy: 2169,
+            ..Default::default()
+        };
+        fit_window_position(&mut pos, current, border, 1.5, widescreen(), |_| Some(work));
+        assert_eq!((pos.cx, pos.cy), (3540, 1990));
+
+        pos.x = -1920;
+        pos.cx = 1920;
+        pos.cy = 2100;
+        fit_window_position(&mut pos, current, border, 1.5, widescreen(), |rect| {
+            assert_eq!(rect.left, -1920);
+            Some(RECT {
+                left: -3840,
+                right: 0,
+                ..work
+            })
+        });
+        assert_eq!((pos.cx, pos.cy), (1920, 1079));
+
+        pos.flags = SWP_NOMOVE;
+        pos.cx = 1624;
+        pos.cy = 731;
+        fit_window_position(&mut pos, current, border, 1.5, widescreen(), |rect| {
+            assert_eq!((rect.left, rect.top), (current.left, current.top));
+            Some(work)
+        });
+        assert_eq!((pos.cx, pos.cy), (1624, 912));
+        pos.cx = 1625;
+        fit_window_position(&mut pos, current, border, 1.5, widescreen(), |_| {
+            panic!("already fitted")
+        });
+        assert_eq!((pos.cx, pos.cy), (1625, 912));
+    }
+
+    #[test]
+    fn a_drag_keeps_its_anchor_without_growing_past_the_work_area() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 3840,
+            bottom: 2100,
+        };
+        let border = size(24, 12);
+        for edge in [
+            WMSZ_LEFT,
+            WMSZ_TOPLEFT,
+            WMSZ_TOP,
+            WMSZ_TOPRIGHT,
+            WMSZ_RIGHT,
+            WMSZ_BOTTOMRIGHT,
+            WMSZ_BOTTOM,
+            WMSZ_BOTTOMLEFT,
+        ] {
+            for (w, h) in [(1302, 2169), (3400, 800), (1302, 731)] {
+                let current = proposal(edge, w, h);
+                let mut rect = proposal(edge, w + 6, h + 6);
+                let limit = drag_bounds(work, current, rect);
+                fit_sizing_rect(&mut rect, edge, border, 1.5, widescreen(), Some(limit));
+                let width = rect.right - rect.left;
+                let height = rect.bottom - rect.top;
+                assert_eq!(rect, proposal(edge, width, height));
+                assert!(rect.left >= limit.left && rect.top >= limit.top);
+                assert!(rect.right <= limit.right && rect.bottom <= limit.bottom);
+                assert!(((width - 24) * 9 - (height - 12) * 16).abs() <= 8);
+            }
+        }
+    }
+
+    #[test]
+    fn a_low_side_drag_stops_at_the_taskbar_or_the_existing_overhang() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        for bottom in [1020, 1060] {
+            let current = RECT {
+                left: 10,
+                top: 680,
+                right: 630,
+                bottom,
+            };
+            let mut rect = RECT {
+                right: 1000,
+                ..current
+            };
+            let limit = drag_bounds(work, current, rect);
+            fit_sizing_rect(
+                &mut rect,
+                WMSZ_RIGHT,
+                size(16, 10),
+                1.,
+                widescreen(),
+                Some(limit),
+            );
+            assert_eq!(rect.bottom, bottom.max(1040));
+            assert_eq!(
+                rect.right,
+                26 + ((rect.bottom - 690) as f32 * 16. / 9.).round() as i32
+            );
         }
     }
 
@@ -2760,7 +2984,7 @@ mod sizing_tests {
                     let w = start_w + step * dx;
                     let h = start_h + step * dy;
                     let mut rect = proposal(edge, w + border.width, h + border.height);
-                    fit_sizing_rect(&mut rect, edge, border, 1.5, constraints);
+                    fit_sizing_rect(&mut rect, edge, border, 1.5, constraints, None);
                     let fit_w = (w as f32).max(h as f32 * aspect);
                     let expected = proposal(
                         edge,
@@ -2790,7 +3014,7 @@ mod sizing_tests {
             (WMSZ_TOPLEFT, 10, 20, 150, 75),
         ] {
             let mut rect = proposal(edge, w + border.width, h + border.height);
-            fit_sizing_rect(&mut rect, edge, border, 1.5, constraints);
+            fit_sizing_rect(&mut rect, edge, border, 1.5, constraints, None);
             assert_eq!(
                 rect,
                 proposal(edge, expected_w + border.width, expected_h + border.height)

@@ -11,6 +11,10 @@ const user32 = WINDOWS
   ? dlopen("user32.dll", {
       GetWindowRect: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
       GetClientRect: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+      SetWindowPos: {
+        args: [FFIType.u64, FFIType.u64, FFIType.i32, FFIType.i32, FFIType.i32, FFIType.i32, FFIType.u32],
+        returns: FFIType.i32,
+      },
       GetLayeredWindowAttributes: { args: [FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
       SendMessageW: { args: [FFIType.u64, FFIType.u32, FFIType.u64, FFIType.ptr], returns: FFIType.i64 },
       GetWindowLongPtrW: { args: [FFIType.u64, FFIType.i32], returns: FFIType.i64 },
@@ -69,6 +73,14 @@ test("aspect ratio follows the content area for width-only and height-only resiz
       expect(frame[0]).toBe(left);
       expect(frame[1]).toBe(top);
       expect(Math.abs(((frame[2]! - left - borderW) * 9) / 16 - (frame[3]! - top - borderH))).toBeLessThanOrEqual(1);
+
+      // Vertical maximize bypasses WM_SIZING and asks SetWindowPos to change only the height.
+      const height = client[3]! + 36;
+      const flags = 0x0002 | 0x0004 | 0x0010; // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+      expect(user32.symbols.SetWindowPos(hwnd, 0n, 0, 0, client[2]! + borderW, height + borderH, flags)).toBe(1);
+      expect(user32.symbols.GetClientRect(hwnd, ptr(client))).toBe(1);
+      expect(client[3]).toBe(height);
+      expect(Math.abs((client[2]! * 9) / 16 - client[3]!)).toBeLessThanOrEqual(1);
     }
   } finally {
     await run("w.setAspectRatio(null)");
