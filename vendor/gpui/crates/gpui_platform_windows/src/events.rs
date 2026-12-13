@@ -2728,7 +2728,7 @@ fn fit_window_position(
     non_client: Size<i32>,
     scale: f32,
     constraints: WindowSizeConstraints,
-    monitor: impl FnOnce(&RECT) -> Option<RECT>,
+    monitor: impl Fn(&RECT) -> Option<RECT>,
 ) {
     let Some(aspect) = constraints.aspect else {
         return;
@@ -2760,12 +2760,15 @@ fn fit_window_position(
         WMSZ_BOTTOM
     };
     let limit = monitor(&rect).map(|mut work| {
-        // Keep existing overhang on each anchored axis, without carrying it to a new monitor.
-        if left == current.left {
-            work.right = work.right.max(current.right);
-        }
-        if top == current.top {
-            work.bottom = work.bottom.max(current.bottom);
+        let keep_right = left == current.left && current.right > work.right;
+        let keep_bottom = top == current.top && current.bottom > work.bottom;
+        if (keep_right || keep_bottom) && monitor(&current) == Some(work) {
+            if keep_right {
+                work.right = current.right;
+            }
+            if keep_bottom {
+                work.bottom = current.bottom;
+            }
         }
         work
     });
@@ -2916,7 +2919,10 @@ mod sizing_tests {
             aspect: Some(2.),
             ..Default::default()
         };
-        for (left, top, cx, cy) in [(1850, 100, 416, 250), (100, 990, 496, 210)] {
+        for (left, top, cx, cy, x, y) in [
+            (1850, 100, 416, 250, 1850, 200),
+            (100, 990, 496, 210, 200, 990),
+        ] {
             let current = RECT {
                 left,
                 top,
@@ -2933,6 +2939,16 @@ mod sizing_tests {
             assert_eq!((pos.cx, pos.cy), (416, 210));
 
             pos = WINDOWPOS {
+                x,
+                y,
+                cx,
+                cy,
+                ..Default::default()
+            };
+            fit_window_position(&mut pos, current, border, 1., constraints, |_| Some(work));
+            assert_eq!((pos.cx, pos.cy), (416, 210));
+
+            pos = WINDOWPOS {
                 x: 1450,
                 y: 200,
                 cx: 496,
@@ -2941,6 +2957,42 @@ mod sizing_tests {
             };
             fit_window_position(&mut pos, current, border, 1., constraints, |_| Some(work));
             assert_eq!((pos.cx, pos.cy), (470, 237));
+        }
+    }
+
+    #[test]
+    fn a_move_between_monitors_drops_overhang_even_with_one_anchored_axis() {
+        let target = RECT {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 1040,
+        };
+        let constraints = WindowSizeConstraints {
+            aspect: Some(2.),
+            ..Default::default()
+        };
+        for (left, top, x, y, cx, cy, expected) in [
+            (100, 1200, 100, 0, 1616, 900, (1180, 592)),
+            (1800, 500, 0, 500, 1816, 810, (1076, 540)),
+        ] {
+            let current = RECT {
+                left,
+                top,
+                right: left + 1616,
+                bottom: top + 810,
+            };
+            let mut pos = WINDOWPOS {
+                x,
+                y,
+                cx,
+                cy,
+                ..Default::default()
+            };
+            fit_window_position(&mut pos, current, size(16, 10), 1., constraints, |rect| {
+                Some(if *rect == current { current } else { target })
+            });
+            assert_eq!((pos.cx, pos.cy), expected);
         }
     }
 
