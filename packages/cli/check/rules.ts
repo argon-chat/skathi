@@ -1,6 +1,6 @@
 import type ts from "typescript";
 import { Builtins, LOCKED, LOCKED_OBJECTS, OBJECTS, REPLACEABLE, memberPath } from "./builtins";
-import { rangeOf, type Finding } from "./finding";
+import { nodeRange, rangeOf, type Finding } from "./finding";
 import type { TypeScript, Unit } from "./program";
 
 const DEFINE_CALLS = new Set([
@@ -56,16 +56,19 @@ export class Rules {
 
   run(unit: Unit, file: ts.SourceFile, out: Finding[]): void {
     const t = this.typescript;
-    const report = (code: string, message: string, start: number, end: number) =>
-      out.push({ code, message, file: unit.path, range: rangeOf(file, start, end), related: [] });
+    const report = (code: string, message: string, start: number, end: number, expression?: ts.Expression) => {
+      const finding: Finding = { code, message, file: unit.path, range: rangeOf(file, start, end), related: [] };
+      if (expression) finding.expression = nodeRange(file, expression);
+      out.push(finding);
+    };
     const at = (node: ts.Node) => [node.getStart(file), node.getEnd()] as const;
 
     const visit = (node: ts.Node): void => {
       if (t.isIterationStatement(node, false) && this.tight(node.statement)) this.tightLoop(node, file, report);
       if (t.isBinaryExpression(node) && this.isAssignment(node.operatorToken.kind)) {
-        this.assignment(node, (code, message) => report(code, message, ...at(node.left)));
+        this.assignment(node, (code, message) => report(code, message, ...at(node.left), node));
       } else if (t.isDeleteExpression(node)) {
-        this.deletion(node, (code, message) => report(code, message, ...at(node.expression)));
+        this.deletion(node, (code, message) => report(code, message, ...at(node.expression), node));
       } else if (t.isCallExpression(node) || t.isNewExpression(node)) {
         this.call(node, file, report);
         if (unit.typed && t.isCallExpression(node)) this.callback(node, file, report);

@@ -89,10 +89,12 @@ const normal = hostFor("no-devtools");
 const nojit = hostFor("aot-nojit");
 const diagnostic = hostFor("aot-nojit-devtools");
 const scenario = `
+import { Runtime as SmokeRuntime } from "skathi:runtime";
 if (globalThis.__SK_SCENARIO__ === "aot-smoke") {
+  const atEntry = SmokeRuntime.isAot();
   requestAnimationFrame(() => {
     const dynamic = new Function("a", "return a + 1");
-    console.log("SK_AOT_SMOKE " + dynamic(eval("40+1")));
+    console.log("SK_AOT_SMOKE " + dynamic(eval("40+1")) + " " + atEntry + " " + SmokeRuntime.isAot());
     setTimeout(() => window.close(), 100);
   });
 }
@@ -187,7 +189,7 @@ function publish(source: string, label: string, host: string, aot: boolean, jit:
 }
 function smoke(exe: string, aot: boolean) {
   const output = command(exe, [], { SK_SCENARIO: "aot-smoke", SK_PERF: "1" }, 0, 60_000);
-  assert(output.includes("SK_AOT_SMOKE 42"), output);
+  assert(output.includes(`SK_AOT_SMOKE 42 ${aot} ${aot}`), output);
   assert.equal(output.includes("[native-aot] selected application image"), aot, output);
 }
 

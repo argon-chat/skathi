@@ -10,6 +10,7 @@ import type { ModuleGraph } from "./graph";
 import type { TypeScript } from "./program";
 
 type Bundle = NonNullable<ModuleGraph["bundle"]>;
+type MappingKind = "location" | "call" | "write";
 /** [original line, original column, generated line, generated column], zero-based. */
 type Segment = [number, number, number, number];
 
@@ -86,7 +87,7 @@ export class BundleLiveness {
   private readonly key = (path: string) =>
     this.t.sys.useCaseSensitiveFileNames ? resolve(path) : resolve(path).toLowerCase();
 
-  live(path: string, range: Range, kind: "location" | "call" = "location"): boolean {
+  live(path: string, range: Range, kind: MappingKind = "location"): boolean {
     const key = this.key(path);
     return this.copies.get(key)?.some((scope) => scope.live(key, range, kind)) ?? true;
   }
@@ -105,20 +106,20 @@ class BundleScope {
     private readonly key: (path: string) => string,
   ) {}
 
-  /** A whole call can be removed entirely, while a diagnostic span may only cover an unmapped token. */
-  live(key: string, range: Range, kind: "location" | "call"): boolean {
+  /** A complete expression can disappear while another export of the same module survives. */
+  live(key: string, range: Range, kind: MappingKind): boolean {
     this.segments ??= decode(this.bundle, this.key);
     const segments = this.segments.get(key);
     if (!segments) return true;
     if (!segments.length) return false;
     const at = this.generated(segments, range, kind);
-    if (!at) return kind !== "call";
+    if (!at) return kind === "location";
     this.parse();
     const offset = this.file!.getPositionOfLineAndCharacter(at[0], at[1]);
     return !this.dead(this.nodeAt(offset), 0);
   }
 
-  private generated(segments: Segment[], range: Range, kind: "location" | "call"): [number, number] | null {
+  private generated(segments: Segment[], range: Range, kind: MappingKind): [number, number] | null {
     const before = (s: Segment, line: number, character: number) => s[0] < line || (s[0] === line && s[1] < character);
     let lo = 0;
     let hi = segments.length;
@@ -128,12 +129,14 @@ class BundleScope {
       else hi = mid;
     }
     const inside = segments[lo];
-    if (inside && before(inside, range.end.line, range.end.character + (kind === "call" ? 0 : 1)))
+    if (inside && before(inside, range.end.line, range.end.character + (kind === "location" ? 1 : 0)))
       return [inside[2], inside[3]];
     if (kind === "call") return null;
-    // A position the bundler mapped only at the start of its line.
     const previous = segments[lo - 1];
-    return previous && previous[0] === range.start.line ? [previous[2], previous[3]] : null;
+    if (!previous || previous[0] !== range.start.line) return null;
+    // A line-only source map cannot distinguish an indented write from the start of its line.
+    if (kind === "write" && (previous[1] !== 0 || inside?.[0] === range.start.line)) return null;
+    return [previous[2], previous[3]];
   }
 
   private parse(): void {

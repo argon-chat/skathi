@@ -371,7 +371,10 @@ export function analyze(input: AnalyzeInput): CheckReport {
         rules.run(unit, file, found);
         permissions.run(unit, file, found);
         numeric?.run(unit, file, found);
-        findings.push(...found.filter((f) => !liveness || liveness.live(f.file, f.range)));
+        for (const f of found) {
+          if (!liveness || liveness.live(f.file, f.expression ?? f.range, f.expression ? "write" : "location"))
+            findings.push(f);
+        }
       }
     }
     findings.push(...kernelFindings(typescript, program, analysed, liveness));

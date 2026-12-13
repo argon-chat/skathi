@@ -84,11 +84,14 @@ pub fn boot(rt: &JsRuntime) {
     #[cfg(feature = "native-aot")]
     if crate::native_aot::selected(crate::native_aot::Kind::Application) {
         let ran = crate::perf::boot_eval("app native image (+mount)", || {
+            crate::stdlib::set_app_native(true);
             crate::native_aot::boot(rt, crate::native_aot::Kind::Application)
         });
-        match ran {
-            Ok(native) => crate::stdlib::set_app_native(native),
-            Err(e) => failed(format!("app.prod.js (native image): {e}")),
+        if !matches!(ran, Ok(true)) {
+            crate::stdlib::set_app_native(false);
+        }
+        if let Err(e) = ran {
+            failed(format!("app.prod.js (native image): {e}"));
         }
         return;
     }

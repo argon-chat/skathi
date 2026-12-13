@@ -19,6 +19,8 @@ export interface Finding {
   /** Absolute. */
   file: string;
   range: Range;
+  /** Full operation to locate in the bundle when the diagnostic only highlights its target. */
+  expression?: Range;
   help?: string | undefined;
   related: FindingRelated[];
 }

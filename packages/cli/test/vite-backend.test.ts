@@ -465,16 +465,14 @@ test("sk check distinguishes a live built-in write from Svelte's removed develop
     "package.json": JSON.stringify({ type: "module", dependencies: { svelte: "^5.59" } }),
     "vite.config.mjs": "export default {};",
     "src/main.ts": `import { mount } from "@skathi-native/runtime/svelte";
+      import { strict_equals } from "svelte/internal/client";
       import App from "./App.svelte";
       mount(App);
+      console.log(strict_equals(globalThis, {}));
       Array.prototype.includes = () => false;`,
     "src/App.svelte": "<p>Native Svelte app</p>",
   });
-  for (const name of ["svelte", "@skathi-native/runtime"]) {
-    const link = join(app, "node_modules", name);
-    mkdirSync(dirname(link), { recursive: true });
-    symlinkSync(packageDir(name, import.meta.dir)!, link, "junction");
-  }
+  linkPackages(app, "svelte", "@skathi-native/runtime");
   for (const nodeEnv of ["production", "development"]) {
     const checked = Bun.spawnSync([process.execPath, cli, "check", app, "--format", "json"], {
       cwd: scratch,
@@ -485,6 +483,28 @@ test("sk check distinguishes a live built-in write from Svelte's removed develop
     expect(report.diagnostics.filter((d) => d.code === "SK1001").map((d) => d.file)).toEqual(["src/main.ts"]);
   }
 }, 60_000);
+
+test("sk check keeps built-in writes when a Vite plugin maps only lines", () => {
+  const app = appWith({
+    "src/main.ts": `console.log(1);
+      Array.prototype.indexOf = () => -1;
+      delete String.prototype.padStart;
+      if (false) Array.prototype.includes = () => false;`,
+    "vite.config.mjs": `export default { plugins: [{
+      name: "line-map",
+      enforce: "pre",
+      transform(code, id) {
+        if (!id.endsWith("/main.ts")) return null;
+        const map = { version: 3, sources: [id], sourcesContent: [code], names: [], mappings: "AAAA;AACA;AACA;AACA" };
+        return { code: code + "\\n", map };
+      },
+    }] };`,
+  });
+  const checked = run("check", app, "--format", "json", "--no-deps");
+  expect(checked.exitCode, checked.stdout.toString() + checked.stderr.toString()).toBe(1);
+  const report = JSON.parse(checked.stdout.toString()) as CheckReport;
+  expect(report.diagnostics.filter((d) => d.code === "SK1001").map((d) => d.range.start.line + 1)).toEqual([2, 3]);
+}, 30_000);
 
 test.each([false, true])(
   "Unicode source stays ASCII in the packaged script and AOT input (Vite: %s)",
