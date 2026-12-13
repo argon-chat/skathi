@@ -62,8 +62,12 @@ const SERIAL = new Set([
   "std",
 ]);
 
-// On macOS every text-jitter sample renders a full offscreen Metal frame and reads it back.
-if (process.platform === "darwin") SERIAL.add("text-jitter");
+// Keep the heavy offscreen Metal renders from competing on the macOS runner.
+if (process.platform === "darwin") {
+  SERIAL.add("shader-noise");
+  SERIAL.add("shader-noise-2");
+  SERIAL.add("text-jitter");
+}
 
 const args = process.argv.slice(2);
 const skipOnce = args.includes("--skip-once");
