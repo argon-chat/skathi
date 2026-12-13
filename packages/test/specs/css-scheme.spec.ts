@@ -38,6 +38,9 @@ const colors = async (): Promise<Record<string, string>> =>
 const setTheme = (theme: string) => app.eval(`__SK_WINDOW__.appWindow.theme = ${JSON.stringify(theme)}; "ok"`);
 const media = async (query: string) =>
   JSON.parse(await app.eval(`JSON.stringify(matchMedia(${JSON.stringify(query)}).matches)`)) as boolean;
+// AppKit can still report the last forced appearance while returning to system.
+const darkQuery = "(prefers-color-scheme: dark)";
+const systemDark = await media(darkQuery);
 
 describe("color-scheme and light-dark()", () => {
   test("the computed value inherits from :root and an element's own wins", async () => {
@@ -52,7 +55,7 @@ describe("color-scheme and light-dark()", () => {
     await setTheme("dark");
     const seen = await until(colors, (c) => c.ld === DARK);
     expect(seen).toEqual({ ld: DARK, "ld-light": LIGHT, "ld-dark": DARK, "ld-normal": LIGHT, "ld-var": DARK });
-    expect(await media("(prefers-color-scheme: dark)")).toBe(true);
+    expect(await media(darkQuery)).toBe(true);
   });
 
   test("switching back to light updates live", async () => {
@@ -62,10 +65,19 @@ describe("color-scheme and light-dark()", () => {
   });
 
   test("`system` follows the OS setting", async () => {
+    async function expectScheme(dark: boolean) {
+      const color = dark ? DARK : LIGHT;
+      const seen = await until(
+        async () => ({ dark: await media(darkQuery), color: (await colors()).ld }),
+        (s) => s.dark === dark && s.color === color,
+      );
+      expect(seen).toEqual({ dark, color });
+    }
+
+    await setTheme(systemDark ? "light" : "dark");
+    await expectScheme(!systemDark);
     await setTheme("system");
-    const os = await media("(prefers-color-scheme: dark)");
-    const want = os ? DARK : LIGHT;
-    expect((await until(colors, (c) => c.ld === want)).ld).toBe(want);
+    await expectScheme(systemDark);
   });
 
   test.if(SCREENSHOTS)("a checkbox under `color-scheme: dark` draws dark", async () => {

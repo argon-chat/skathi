@@ -62,6 +62,9 @@ const SERIAL = new Set([
   "std",
 ]);
 
+// On macOS every text-jitter sample renders a full offscreen Metal frame and reads it back.
+if (process.platform === "darwin") SERIAL.add("text-jitter");
+
 const args = process.argv.slice(2);
 const skipOnce = args.includes("--skip-once");
 const onlyOnce = args.includes("--only-once");

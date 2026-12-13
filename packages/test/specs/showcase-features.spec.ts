@@ -349,11 +349,15 @@ test("Files accepts disk files and exports both the originals and the current ed
   async function dragToZone(selector: string) {
     // A retry after a failure finds the earlier drag still pending.
     await app.send("drag-document", { kind: "cancel" }).catch(() => {});
-    await app.eval(`globalThis.droppedNote = null; globalThis.dragStarted = false;
-      document.addEventListener("dragstart", () => { globalThis.dragStarted = true; }, {once:true, capture:true});
+    await app.eval(`{
+      globalThis.droppedNote = null; globalThis.dragStarted = false; globalThis.dragEffect = null;
+      const source = document.querySelector(${JSON.stringify(selector)});
+      source.addEventListener("dragstart", () => { globalThis.dragStarted = true; }, {once:true});
+      source.addEventListener("dragend", e => { globalThis.dragEffect = e.dataTransfer.dropEffect; }, {once:true});
       document.querySelector(".drop-zone").addEventListener("drop", async e => {
         const f = e.dataTransfer.files[0]; globalThis.droppedNote = [f.name, await f.text()];
-      }, {once:true})`);
+      }, {once:true});
+    }`);
     await app.send("drag-document", { kind: "arm" });
     const distance = Number(await app.eval("__sk_drag_threshold()[0]")) + 1;
     const down = await app.send("mouse", { kind: "down", selector });
@@ -363,7 +367,9 @@ test("Files accepts disk files and exports both the originals and the current ed
     await app.send("drag-document", { kind: "enter", ...zone });
     expect((await app.send("drag-document", { kind: "over", ...zone })).dropEffect).toBe("copy");
     expect((await app.send("drag-document", { kind: "drop", ...zone })).dropEffect).toBe("copy");
-    await waitFor("droppedNote !== null");
+    // The target can finish reading before the source receives dragend and releases the gesture.
+    await waitFor("droppedNote !== null && dragEffect !== null");
+    expect(await app.eval("dragEffect")).toBe("copy");
     return JSON.parse(String(await app.eval("JSON.stringify(droppedNote)")));
   }
   expect(await dragToZone(".dropped-export")).toEqual(["drop-example.txt", "from disk"]);
