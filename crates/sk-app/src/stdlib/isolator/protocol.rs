@@ -336,6 +336,15 @@ unsafe fn error_clone(g: G, err: transport::Thrown) -> u64 {
 
 unsafe fn respond(g: G, e: &Endpoint, id: u64, response: Response, value: Result<u64, u64>) {
     unsafe {
+        // The worker reports the exit reason after unwinding. A cloned exception can reach
+        // the app first, while the host is still waiting for the worker or its partition.
+        if let Err(exc) = value
+            && !e.app
+            && !e.backend.shares_thread()
+            && (redjs::agent::is_termination(g, exc) || redjs::agent::exceeded_heap_limit(g))
+        {
+            return;
+        }
         let bytes;
         let frame = match (response, value) {
             (Response::Resolve(key), result) => {

@@ -377,14 +377,17 @@ test.each(LEVELS)(
         if(code==="memory" && "${level}"==="realm")continue;
         const i=await create({name:"disk",partition:"exit-test",limits,...grants});
         const e=await i.evaluate(src).catch(e=>e);
-        rows.push(e instanceof IsolateError && e.isolateId===i.id && e.isolateName===i.name && e.code===code && (await i.exited).reason===code);
-        await i.exited;
+        rows.push([e instanceof IsolateError,e.isolateId===i.id,e.isolateName===i.name,e.code,(await i.exited).reason]);
       }
     }
     return rows;
   `,
       ),
-    ).toEqual(Array(level === "realm" ? 2 : 4).fill(true));
+    ).toEqual(
+      Array.from({ length: 2 }, () =>
+        (level === "realm" ? ["timeout"] : ["timeout", "memory"]).map((code) => [true, true, true, code, code]),
+      ).flat(),
+    );
   },
   40000,
 );
@@ -2301,6 +2304,8 @@ test.each(LEVELS)(
    let i=await create(opts("/*"));
    try{
      const first=await i.evaluate(source("wide-secret","default"));
+     // usage waits for the asynchronous cache writer.
+     await part.usage();
      const hit=await i.evaluate(source("wide-secret","only-if-cached"));
      const miss=await i.evaluate(source("another","only-if-cached")).then(()=>false,()=>true);
      await i.terminate();
