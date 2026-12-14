@@ -59,6 +59,16 @@ fn frames_round_trip_through_a_length_prefixed_pipe() {
         Frame::Uncaught(err()),
         Frame::Memory(1),
         Frame::Exit(Exit::Closed),
+        Frame::SlotAcquire(0, 1),
+        Frame::SlotReceive(u32::MAX, u64::MAX),
+        Frame::SlotCancel(1, 2),
+        Frame::SlotSend(0, 1023, 0, u32::MAX),
+        Frame::SlotSend(2, 0, u64::MAX, 0),
+        Frame::SlotRelease(0, 5),
+        Frame::SlotDecline(1, 0),
+        Frame::SlotLease(0, 3, 2, None),
+        Frame::SlotLease(0, 4, 1, Some((4096, 7))),
+        Frame::PoolClose(0),
     ] {
         let bytes = wire::encode(&frame, wire::encode_clone).unwrap();
         let mut out = Vec::new();

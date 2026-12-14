@@ -312,6 +312,49 @@ pub fn encode_with_capacity<C>(
             w.byte(17);
             w.byte(*e as u8);
         }
+        Frame::SlotAcquire(p, i) | Frame::SlotReceive(p, i) | Frame::SlotCancel(p, i) => {
+            w.byte(match frame {
+                Frame::SlotAcquire(..) => 18,
+                Frame::SlotReceive(..) => 19,
+                _ => 20,
+            });
+            w.count(*p as usize)?;
+            w.id(*i);
+        }
+        Frame::SlotSend(p, s, len, tag) => {
+            w.byte(21);
+            w.count(*p as usize)?;
+            w.count(*s as usize)?;
+            w.id(*len);
+            w.count(*tag as usize)?;
+        }
+        Frame::SlotRelease(p, s) | Frame::SlotDecline(p, s) => {
+            w.byte(if matches!(frame, Frame::SlotRelease(..)) {
+                22
+            } else {
+                23
+            });
+            w.count(*p as usize)?;
+            w.count(*s as usize)?;
+        }
+        Frame::SlotLease(p, i, s, sent) => {
+            w.byte(24);
+            w.count(*p as usize)?;
+            w.id(*i);
+            w.count(*s as usize)?;
+            match sent {
+                None => w.byte(0),
+                Some((len, tag)) => {
+                    w.byte(1);
+                    w.id(*len);
+                    w.count(*tag as usize)?;
+                }
+            }
+        }
+        Frame::PoolClose(p) => {
+            w.byte(25);
+            w.count(*p as usize)?;
+        }
     }
     if w.0.len() > BYTE_LIMIT {
         return Err(Invalid);
@@ -545,6 +588,28 @@ pub fn decode_from<'a, C>(
             4 => Exit::Crashed,
             _ => return Err(Invalid),
         }),
+        18 => Frame::SlotAcquire(r.count()? as u32, r.id()?),
+        19 => Frame::SlotReceive(r.count()? as u32, r.id()?),
+        20 => Frame::SlotCancel(r.count()? as u32, r.id()?),
+        21 => Frame::SlotSend(
+            r.count()? as u32,
+            r.count()? as u32,
+            r.u64()?,
+            r.count()? as u32,
+        ),
+        22 => Frame::SlotRelease(r.count()? as u32, r.count()? as u32),
+        23 => Frame::SlotDecline(r.count()? as u32, r.count()? as u32),
+        24 => Frame::SlotLease(
+            r.count()? as u32,
+            r.id()?,
+            r.count()? as u32,
+            match r.byte()? {
+                0 => None,
+                1 => Some((r.u64()?, r.count()? as u32)),
+                _ => return Err(Invalid),
+            },
+        ),
+        25 => Frame::PoolClose(r.count()? as u32),
         _ => return Err(Invalid),
     };
     if !r.input.is_empty() {

@@ -951,7 +951,8 @@ export const COMMANDS: CommandSpec[] = [
   },
   {
     cmd: "isolates",
-    description: "List running isolates with their grants, limits and partition usage, and lingering VM threads.",
+    description:
+      "List running isolates with their grants, limits, partition usage and shared pools, and lingering VM threads.",
     usage: ["  isolates                            running isolates and lingering VM threads"],
     args: {},
     cli: () => ({}),

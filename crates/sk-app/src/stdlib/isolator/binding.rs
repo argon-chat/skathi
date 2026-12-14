@@ -137,6 +137,7 @@ std_fn!(fn supports(g, args) {
     define(g, obj, "wasm", enc_bool(support.wasm), 0);
     define(g, obj, "memoryLimit", js_string(g, support.memory), 0);
     define(g, obj, "taskTime", enc_bool(support.task_time), 0);
+    define(g, obj, "shared", enc_bool(support.shared), 0);
     Ok(obj)
 });
 
@@ -212,6 +213,7 @@ pub(crate) fn describe() -> impl FnOnce() -> crate::json::Json + Send + 'static 
                         a.description.clone(),
                         e.backend.lingering(),
                         a.partition.as_ref().map(|p| p.data.clone()),
+                        shared::describe(e),
                     ))
                 }
                 _ => None,
@@ -222,7 +224,7 @@ pub(crate) fn describe() -> impl FnOnce() -> crate::json::Json + Send + 'static 
         crate::json::Json::arr(
             items
                 .into_iter()
-                .map(|(mut description, lingering, part)| {
+                .map(|(mut description, lingering, part, pools)| {
                     if let crate::json::Json::Obj(fields) = &mut description {
                         if lingering {
                             fields.retain(|(key, _)| {
@@ -231,6 +233,7 @@ pub(crate) fn describe() -> impl FnOnce() -> crate::json::Json + Send + 'static 
                             fields.push(("state".into(), crate::json::Json::s("lingering")));
                         } else {
                             partition::describe(fields, part.as_ref());
+                            fields.push(("shared".into(), pools));
                         }
                     }
                     description
@@ -328,6 +331,7 @@ std_fn!(fn create(g, args) {
         description: crate::json::Json::Null,
     });
     let e = Endpoint::new(id, name, backend, budget, local);
+    shared::bind(&e, opts.pools, &opts.grants.shared);
     let mut grants = opts.grants;
     #[cfg(feature = "fs")]
     if !grants.fs.read.is_empty() || !grants.fs.write.is_empty() {
@@ -439,6 +443,7 @@ unsafe fn end(g: G, e: &Endpoint, why: Exit, code: &str, startup: Option<String>
         }
         e.responses.borrow_mut().clear();
         e.callbacks.borrow_mut().clear();
+        shared::ended(g, e, why, !lingering);
         if let Some(s) = exit {
             let obj = new_object(g, UNDEF);
             define(g, obj, "reason", js_string(g, code), 1 | 4);
@@ -1018,8 +1023,11 @@ pub(in crate::stdlib) unsafe fn install(g: G, std: u64) {
                 ("list", 0, list),
             ],
         );
+        let (pool, slot) = shared::install(g);
         let ns = new_object(g, NULL);
         for (k, v) in [
+            ("SharedPool", pool),
+            ("Slot", slot),
             ("isolator", api),
             ("IsolateLevel", levels),
             ("Isolate", iso.ctor),

@@ -429,11 +429,11 @@ fn agent_lifetimes(kind: &str, setup: impl FnOnce()) {
         unsafe {
             let std = new_object(c.raw(), UNDEF);
             binding::install(c.raw(), std);
-            c.global_set(
-                "isolator",
-                Value(get(c.raw(), get(c.raw(), std, "isolator"), "isolator")),
-            )
-            .unwrap();
+            let ns = get(c.raw(), std, "isolator");
+            c.global_set("isolator", Value(get(c.raw(), ns, "isolator")))
+                .unwrap();
+            c.global_set("SharedPool", Value(get(c.raw(), ns, "SharedPool")))
+                .unwrap();
         }
         c.eval(include_str!(
             "../../../../../packages/test/apps/isolator/churn.js"
@@ -502,6 +502,18 @@ fn isolate_lifetimes() {
 #[ignore = "long-running memory and thread checks run separately in CI"]
 fn realm_lifetimes() {
     agent_lifetimes("realm", || {});
+}
+
+#[test]
+#[ignore = "long-running memory and thread checks run separately in CI"]
+fn pool_lifetimes() {
+    agent_lifetimes("pool-vm", || {});
+}
+
+#[test]
+#[ignore = "long-running memory and thread checks run separately in CI"]
+fn realm_pool_lifetimes() {
+    agent_lifetimes("pool-realm", || {});
 }
 
 #[test]

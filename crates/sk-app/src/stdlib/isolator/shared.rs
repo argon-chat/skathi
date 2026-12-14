@@ -1,0 +1,1546 @@
+//! Shared slot pools: the app's `SharedPool`, an isolate's `shared:<name>` module and the `Slot`
+//! leases both sides hold. The app's slot table decides who holds what; a lease is an ArrayBuffer
+//! over the slot that its side alone can reach, revoked before the slot changes hands.
+
+use super::*;
+use redjs::capi;
+use redjs::glue;
+use redjs::webapi::abort;
+use sk_isolate::pool::{self, Grant, Refusal, Sent, Side, Table};
+use sk_isolate::region::Region;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// `limits.shared` when an isolate is granted pools without one.
+pub(super) const SHARED_DEFAULT: u64 = 128 << 20;
+/// The most `limits.shared` and one pool can be.
+pub(super) const SHARED_MAX: u64 = 1 << 30;
+
+/// A pool as the isolate is granted it.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct SharedGrant {
+    pub name: String,
+    pub slots: u32,
+    pub slot_size: u64,
+    #[serde(skip)]
+    pub region: Option<Arc<Region>>,
+}
+
+/// A promise and what settles it, protected until it settles; dropped unsettled, it is let go on
+/// a later turn of its context, outside any collection.
+struct Pending {
+    owner: ContextId,
+    resolve: u64,
+    reject: u64,
+    next: bool,
+    signal: Option<(u64, u64)>,
+}
+
+impl Pending {
+    unsafe fn new(g: G, next: bool) -> (u64, Self) {
+        unsafe {
+            let (mut resolve, mut reject, mut promise) = (UNDEF, UNDEF, UNDEF);
+            redjs::ffi::redjs_promise_create(g, &mut resolve, &mut reject, &mut promise);
+            redjs::ffi::redjs_protect(g, resolve);
+            redjs::ffi::redjs_protect(g, reject);
+            (
+                promise,
+                Self {
+                    owner: Context::from_raw(g).id(),
+                    resolve,
+                    reject,
+                    next,
+                    signal: None,
+                },
+            )
+        }
+    }
+
+    unsafe fn unwatch(&mut self, g: G) {
+        unsafe {
+            if let Some((signal, listener)) = self.signal.take() {
+                let _ = call(
+                    g,
+                    get(g, signal, "removeEventListener"),
+                    signal,
+                    &[js_string(g, "abort"), listener],
+                );
+                redjs::ffi::redjs_unprotect(g, listener);
+                redjs::ffi::redjs_unprotect(g, signal);
+            }
+        }
+    }
+
+    unsafe fn finish(mut self, g: G, outcome: Result<u64, u64>) {
+        unsafe {
+            self.unwatch(g);
+            let (f, v) = match outcome {
+                Ok(v) => (self.resolve, v),
+                Err(e) => (self.reject, e),
+            };
+            let _ = call(g, f, UNDEF, &[v]);
+            redjs::ffi::redjs_unprotect(g, self.resolve);
+            redjs::ffi::redjs_unprotect(g, self.reject);
+            self.resolve = UNDEF;
+        }
+    }
+
+    unsafe fn grant(self, g: G, slot: u64) {
+        unsafe {
+            let v = if self.next {
+                step(g, slot, false)
+            } else {
+                slot
+            };
+            self.finish(g, Ok(v));
+        }
+    }
+
+    /// The pool closed: a waiting `next()` ends the loop, the rest reject.
+    unsafe fn closed(self, g: G) {
+        unsafe {
+            if self.next {
+                let done = step(g, UNDEF, true);
+                self.finish(g, Ok(done));
+            } else {
+                let e = host::error(g, "InvalidStateError", "The pool is closed");
+                self.finish(g, Err(e));
+            }
+        }
+    }
+
+    unsafe fn abandon(mut self, g: G) {
+        unsafe {
+            self.unwatch(g);
+            redjs::ffi::redjs_unprotect(g, self.resolve);
+            redjs::ffi::redjs_unprotect(g, self.reject);
+            self.resolve = UNDEF;
+        }
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if self.resolve == UNDEF {
+            return;
+        }
+        let values = [Some(self.resolve), Some(self.reject)]
+            .into_iter()
+            .chain(self.signal.iter().flat_map(|(s, l)| [Some(*s), Some(*l)]))
+            .flatten()
+            .collect::<Vec<_>>();
+        redjs::webapi::messaging::run_on(self.owner, move |g| {
+            for v in values {
+                unsafe { redjs::ffi::redjs_unprotect(g, v) }
+            }
+        });
+    }
+}
+
+unsafe fn step(g: G, value: u64, done: bool) -> u64 {
+    unsafe {
+        let o = new_object(g, UNDEF);
+        define(g, o, "value", value, 0);
+        define(g, o, "done", enc_bool(done), 0);
+        o
+    }
+}
+
+struct Weak {
+    group: G,
+    weak: G,
+}
+
+impl Weak {
+    unsafe fn new(g: G, v: u64) -> Self {
+        unsafe {
+            let group = capi::JSContextGetGroup(g);
+            Self {
+                group,
+                weak: capi::JSWeakCreate(group, v as _),
+            }
+        }
+    }
+
+    unsafe fn get(&self) -> Option<u64> {
+        let object = unsafe { capi::JSWeakGetObject(self.weak) };
+        (!object.is_null()).then_some(object as u64)
+    }
+}
+
+impl Drop for Weak {
+    fn drop(&mut self) {
+        unsafe { capi::JSWeakRelease(self.group, self.weak) }
+    }
+}
+
+/// A lease's own view of whether it was given up, shared with its buffer's release.
+struct Live {
+    settled: Arc<AtomicBool>,
+    buffer: Weak,
+}
+
+/// What a lease's buffer keeps until its release runs.
+struct Release {
+    _region: Arc<Region>,
+    settled: Arc<AtomicBool>,
+    orphan: Option<Box<dyn FnOnce() + Send>>,
+}
+
+unsafe extern "C" fn release(_: *mut c_void, ctx: *mut c_void) {
+    // SAFETY: `ctx` is the box `lease` made for this buffer, which the engine releases once.
+    let release = unsafe { Box::from_raw(ctx as *mut Release) };
+    // A collected lease nobody gave up: its slot is free again. This runs inside a collection, so
+    // the slot goes back on a later turn.
+    if !release.settled.swap(true, Ordering::AcqRel)
+        && let Some(orphan) = release.orphan
+    {
+        orphan();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    Open,
+    Closed,
+    Ended(Exit),
+}
+
+pub(super) struct Pool {
+    side: Side,
+    /// The app's pool id, or the isolate's index of the grant.
+    key: u64,
+    slots: u32,
+    slot_size: u64,
+    context: usize,
+    owner: ContextId,
+    region: RefCell<Option<Arc<Region>>>,
+    /// The app's alone.
+    table: RefCell<Option<Table>>,
+    /// The app's: the isolate and its index of this pool, once granted.
+    granted: Cell<Option<(u64, u32)>>,
+    /// Its name in `shared:`; the isolate's, and the app's once granted.
+    name: RefCell<String>,
+    /// The isolate's: the endpoint that sends its frames.
+    isolate: Cell<u64>,
+    /// The app's: the name of the isolate it is granted to.
+    isolate_name: RefCell<String>,
+    waiters: RefCell<HashMap<u64, Pending>>,
+    leases: RefCell<HashMap<u32, Live>>,
+    ready: RefCell<VecDeque<Grant>>,
+    scheduled: Cell<bool>,
+    next: Cell<u64>,
+    ending: Cell<Ending>,
+    /// The isolate's script can no longer reach the pool's memory.
+    stopped: Arc<AtomicBool>,
+    object: Cell<Option<u64>>,
+}
+
+impl Pool {
+    fn new(side: Side, key: u64, slots: u32, slot_size: u64, g: G, region: Arc<Region>) -> Self {
+        Self {
+            side,
+            key,
+            slots,
+            slot_size,
+            context: g as usize,
+            owner: unsafe { Context::from_raw(g) }.id(),
+            region: RefCell::new(Some(region)),
+            table: RefCell::new((side == Side::App).then(|| Table::new(slots, slot_size))),
+            granted: Cell::new(None),
+            name: RefCell::default(),
+            isolate: Cell::new(0),
+            isolate_name: RefCell::default(),
+            waiters: RefCell::default(),
+            leases: RefCell::default(),
+            ready: RefCell::default(),
+            scheduled: Cell::new(false),
+            next: Cell::new(1),
+            ending: Cell::new(Ending::Open),
+            stopped: Arc::new(AtomicBool::new(false)),
+            object: Cell::new(None),
+        }
+    }
+
+    fn token(&self) -> u64 {
+        let id = self.next.get();
+        self.next.set(id + 1);
+        id
+    }
+
+    pub(super) fn waiting(&self) -> usize {
+        self.waiters.borrow().len()
+    }
+
+    /// Bytes mapped for the pool now.
+    pub(super) fn mapped(&self) -> u64 {
+        self.region.borrow().as_ref().map_or(0, |r| r.len() as u64)
+    }
+
+    fn table<T>(&self, f: impl FnOnce(&mut Table) -> T) -> T {
+        f(self.table.borrow_mut().as_mut().expect("the app's pool"))
+    }
+
+    /// The isolate's endpoint for this pool, on this side's thread.
+    fn endpoint(&self) -> Option<Rc<Endpoint>> {
+        match self.side {
+            Side::App => self.granted.get().and_then(|(id, _)| endpoint(id)),
+            Side::Isolate => plugin(self.isolate.get()),
+        }
+    }
+
+    fn index(&self) -> u32 {
+        match self.side {
+            Side::App => self.granted.get().map_or(0, |(_, i)| i),
+            Side::Isolate => self.key as u32,
+        }
+    }
+
+    /// Sends a control frame to the other side.
+    fn tell(&self, frame: Frame) -> bool {
+        self.endpoint()
+            .is_some_and(|e| e.send(frame, Charge::new(&e.budget)))
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        for (_, live) in self.leases.get_mut().drain() {
+            live.settled.store(true, Ordering::Release);
+        }
+    }
+}
+
+thread_local! {
+    /// The app's pools on this thread, by id.
+    static POOLS: RefCell<HashMap<u64, std::rc::Weak<Pool>>> = RefCell::new(HashMap::new());
+}
+
+fn app_pool(id: u64) -> Option<Rc<Pool>> {
+    POOLS.with(|p| p.borrow().get(&id).and_then(std::rc::Weak::upgrade))
+}
+
+struct PoolRef(Rc<Pool>);
+struct Lease {
+    pool: Rc<Pool>,
+    index: u32,
+    byte_length: u64,
+    tag: u32,
+    settled: Arc<AtomicBool>,
+}
+
+fn pool_class() -> capi::JSClassRef {
+    static CLASS: OnceLock<usize> = OnceLock::new();
+    *CLASS.get_or_init(|| unsafe { make_host_class::<PoolRef>("SharedPool") as usize }) as _
+}
+
+fn slot_class() -> capi::JSClassRef {
+    static CLASS: OnceLock<usize> = OnceLock::new();
+    *CLASS.get_or_init(|| unsafe { make_host_class::<Lease>("Slot") as usize }) as _
+}
+
+unsafe fn this_pool(g: G, this: u64) -> Js<Rc<Pool>> {
+    unsafe {
+        match host_data::<PoolRef>(g, pool_class(), this) {
+            Some(p) => Ok(p.0.clone()),
+            None => type_error(g, "this is not a SharedPool"),
+        }
+    }
+}
+
+unsafe fn this_lease<'a>(g: G, this: u64) -> Js<&'a mut Lease> {
+    unsafe {
+        match host_data::<Lease>(g, slot_class(), this) {
+            Some(l) => Ok(l),
+            None => type_error(g, "this is not a Slot"),
+        }
+    }
+}
+
+unsafe fn invalid_state<T>(g: G, message: &str) -> Js<T> {
+    unsafe {
+        glue::rjs_throw(g, host::error(g, "InvalidStateError", message));
+        Err(Thrown)
+    }
+}
+
+/// The error an operation on a pool whose isolate ended rejects with.
+unsafe fn ended_error(g: G, pool: &Pool, why: Exit) -> u64 {
+    unsafe {
+        let (id, name) = match pool.granted.get() {
+            Some((id, _)) => (id, pool.isolate_name.borrow().clone()),
+            None => (0, String::new()),
+        };
+        let code = why.code();
+        binding::error(
+            g,
+            id,
+            &name,
+            code,
+            &format!("The isolate ended with reason {code}"),
+        )
+    }
+}
+
+unsafe fn whole(g: G, v: u64, max: u64, what: &str) -> Js<u64> {
+    unsafe {
+        let n = number(g, v)?;
+        if n.fract() != 0.0 || !(0.0..=max as f64).contains(&n) {
+            return range_error(g, &format!("{what} must be an integer from 0 to {max}"));
+        }
+        Ok(n as u64)
+    }
+}
+
+std_fn!(fn pool_construct(g, args) {
+    let bag = args.arg(0).0;
+    if kind(g, bag) != KIND_OBJECT {
+        return type_error(g, "SharedPool: pass { slots, slotSize }");
+    }
+    let slots = whole(g, try_option(g, bag, "slots")?, u64::from(pool::MAX_SLOTS), "SharedPool: slots")?;
+    let size = whole(g, try_option(g, bag, "slotSize")?, SHARED_MAX, "SharedPool: slotSize")?;
+    if slots == 0 || size == 0 {
+        return range_error(g, "SharedPool: slots and slotSize must be at least 1");
+    }
+    let Some((slot_size, bytes)) = pool::layout(slots as u32, size).filter(|(_, n)| *n <= SHARED_MAX) else {
+        return range_error(g, &format!("SharedPool: {slots} slots of {size} bytes are more than the {SHARED_MAX} bytes a pool can map"));
+    };
+    let region = match Region::new(bytes as usize) {
+        Ok(r) => Arc::new(r),
+        Err(e) => return range_error(g, &format!("SharedPool: {bytes} bytes could not be mapped: {e}")),
+    };
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let pool = Rc::new(Pool::new(Side::App, id, slots as u32, slot_size, g, region));
+    POOLS.with(|p| {
+        let mut p = p.borrow_mut();
+        p.retain(|_, w| w.strong_count() > 0);
+        p.insert(id, Rc::downgrade(&pool));
+    });
+    Ok(new_pool_object(g, pool))
+});
+
+unsafe fn new_pool_object(g: G, pool: Rc<Pool>) -> u64 {
+    unsafe {
+        let o = host_create(
+            g,
+            pool_class(),
+            prototype(g, "SharedPool"),
+            PoolRef(pool.clone()),
+        );
+        define(g, o, "slots", enc_f64(f64::from(pool.slots)), 1 | 4);
+        define(g, o, "slotSize", enc_f64(pool.slot_size as f64), 1 | 4);
+        o
+    }
+}
+
+unsafe fn signal_of(g: G, options: u64) -> Js<Option<u64>> {
+    unsafe {
+        if options == UNDEF {
+            return Ok(None);
+        }
+        if kind(g, options) != KIND_OBJECT {
+            return type_error(g, "Pass an options object");
+        }
+        match try_option(g, options, "signal")? {
+            UNDEF => Ok(None),
+            s if abort::is_signal(g, s) => Ok(Some(s)),
+            _ => type_error(g, "signal must be an AbortSignal"),
+        }
+    }
+}
+
+std_fn!(fn on_abort(g, args) {
+    let key = args.arg(1).as_number().unwrap_or(-1.0) as u64;
+    let request = args.arg(2).as_number().unwrap_or(-1.0) as u64;
+    let pool = if args.arg(0).as_number() == Some(0.0) {
+        app_pool(key)
+    } else {
+        current(g).and_then(|e| e.pools.borrow().get(key as usize).cloned())
+    };
+    let Some(pool) = pool else { return Ok(UNDEF) };
+    let Some(pending) = pool.waiters.borrow_mut().remove(&request) else { return Ok(UNDEF) };
+    match pool.side {
+        Side::App => {
+            pool.table(|t| t.cancel(Side::App, request));
+        }
+        Side::Isolate => {
+            pool.tell(Frame::SlotCancel(pool.index(), request));
+        }
+    }
+    let signal = pending.signal.map_or(UNDEF, |(s, _)| s);
+    let reason = get(g, signal, "reason");
+    pending.finish(g, Err(reason));
+    Ok(UNDEF)
+});
+
+/// Registers a waiter for `request`, rejecting at once when `signal` already aborted.
+unsafe fn wait(g: G, pool: &Pool, request: u64, signal: Option<u64>, next: bool) -> Js<u64> {
+    unsafe {
+        let (promise, mut pending) = Pending::new(g, next);
+        if let Some(s) = signal {
+            let side = if pool.side == Side::App { 0.0 } else { 1.0 };
+            let f = make_fn(g, "abort", 1, on_abort);
+            let listener = call(
+                g,
+                get(g, f, "bind"),
+                f,
+                &[
+                    UNDEF,
+                    enc_f64(side),
+                    enc_f64(pool.key as f64),
+                    enc_f64(request as f64),
+                ],
+            )
+            .map_err(|e| {
+                glue::rjs_throw(g, e);
+                Thrown
+            })?;
+            let once = new_object(g, UNDEF);
+            define(g, once, "once", TRUE, 0);
+            let _ = call(
+                g,
+                get(g, s, "addEventListener"),
+                s,
+                &[js_string(g, "abort"), listener, once],
+            );
+            redjs::ffi::redjs_protect(g, s);
+            redjs::ffi::redjs_protect(g, listener);
+            pending.signal = Some((s, listener));
+        }
+        pool.waiters.borrow_mut().insert(request, pending);
+        Ok(promise)
+    }
+}
+
+unsafe fn refuse(g: G, pool: &Pool, why: Refusal) -> u64 {
+    unsafe {
+        let e = match why {
+            Refusal::Ended => ended_error(g, pool, pool_exit(pool)),
+            Refusal::Closed => host::error(g, "InvalidStateError", "The pool is closed"),
+            Refusal::Full | Refusal::Invalid => {
+                error_value(g, 2, "The pool has 1024 pending calls on this side")
+            }
+        };
+        host::rejected_with(g, e)
+    }
+}
+
+fn pool_exit(pool: &Pool) -> Exit {
+    match pool.ending.get() {
+        Ending::Ended(why) => why,
+        _ => Exit::Terminated,
+    }
+}
+
+/// `acquire`, `receive` and an iterator's `next` on either side.
+unsafe fn request(g: G, pool: &Rc<Pool>, receive: bool, options: u64, next: bool) -> Js<u64> {
+    unsafe {
+        let signal = signal_of(g, options)?;
+        if let Some(s) = signal
+            && abort::is_aborted(g, s)
+        {
+            return Ok(host::rejected_with(g, get(g, s, "reason")));
+        }
+        match pool.ending.get() {
+            Ending::Open => {}
+            Ending::Closed if next => return Ok(host::resolved(g, step(g, UNDEF, true))),
+            Ending::Closed => return Ok(refuse(g, pool, Refusal::Closed)),
+            Ending::Ended(_) if receive => return Ok(refuse(g, pool, Refusal::Ended)),
+            Ending::Ended(_) => {}
+        }
+        if pool
+            .endpoint()
+            .is_some_and(|e| e.pending_count() >= PENDING_LIMIT)
+        {
+            return Ok(refuse(g, pool, Refusal::Full));
+        }
+        let id = pool.token();
+        match pool.side {
+            Side::App => {
+                let decided = pool.table(|t| {
+                    if receive {
+                        t.receive(Side::App, id)
+                    } else {
+                        t.acquire(Side::App, id)
+                    }
+                });
+                let grant = match decided {
+                    Ok(grant) => grant,
+                    Err(why) => return Ok(refuse(g, pool, why)),
+                };
+                let promise = wait(g, pool, id, signal, next)?;
+                if let Some(grant) = grant {
+                    dispatch(g, pool, grant);
+                }
+                Ok(promise)
+            }
+            Side::Isolate => {
+                let promise = wait(g, pool, id, signal, next)?;
+                let index = pool.index();
+                let frame = if receive {
+                    Frame::SlotReceive(index, id)
+                } else {
+                    Frame::SlotAcquire(index, id)
+                };
+                if !pool.tell(frame) {
+                    let pending = pool.waiters.borrow_mut().remove(&id);
+                    if let Some(p) = pending {
+                        p.finish(
+                            g,
+                            Err(host::error(g, "InvalidStateError", "The pool is closed")),
+                        );
+                    }
+                }
+                Ok(promise)
+            }
+        }
+    }
+}
+
+std_fn!(fn pool_acquire(g, args) {
+    let pool = this_pool(g, args.this().0)?;
+    request(g, &pool, false, args.arg(0).0, false)
+});
+
+std_fn!(fn pool_receive(g, args) {
+    let pool = this_pool(g, args.this().0)?;
+    request(g, &pool, true, args.arg(0).0, false)
+});
+
+std_fn!(fn pool_iterator(g, args) {
+    let this = args.this().0;
+    this_pool(g, this)?;
+    let it = new_object(g, glue::rjs_async_iterator_prototype(g));
+    slot_set(g, it, "pool", this);
+    static_fn(g, it, "next", 0, iterator_next);
+    static_fn(g, it, "return", 0, iterator_return);
+    Ok(it)
+});
+
+std_fn!(fn iterator_next(g, args) {
+    let pool = this_pool(g, slot_get(g, args.this().0, "pool"))?;
+    request(g, &pool, true, UNDEF, true)
+});
+
+std_fn!(fn iterator_return(g, args) {
+    Ok(host::resolved(g, step(g, args.arg(0).0, true)))
+});
+
+std_fn!(fn pool_close(g, args) {
+    let pool = this_pool(g, args.this().0)?;
+    close(g, &pool);
+    Ok(UNDEF)
+});
+
+/// The app closes its pool: no more handoffs, waiters reject, slots sent but not received are
+/// freed, and the isolate gives back what it holds once its script can no longer reach it.
+unsafe fn close(g: G, pool: &Rc<Pool>) {
+    unsafe {
+        if pool.ending.get() != Ending::Open {
+            return;
+        }
+        pool.ending.set(Ending::Closed);
+        let waiting = pool.table(|t| t.close());
+        for (side, request) in waiting {
+            if side == Side::App
+                && let Some(p) = pool.waiters.borrow_mut().remove(&request)
+            {
+                p.closed(g);
+            }
+        }
+        let told = pool.granted.get().is_some()
+            && pool.endpoint().is_some_and(|e| e.backend.exit().is_none())
+            && pool.tell(Frame::PoolClose(pool.index()));
+        if !told
+            && pool
+                .endpoint()
+                .is_none_or(|e| e.backend.finished().is_some())
+        {
+            pool.table(|t| t.reclaim());
+        }
+        settle_memory(pool);
+    }
+}
+
+/// Unmaps a closed pool's memory once neither side can reach it; buffers still around keep it.
+fn settle_memory(pool: &Pool) {
+    let idle = pool.table(|t| t.idle());
+    if idle && pool.ending.get() != Ending::Open && pool.leases.borrow().is_empty() {
+        pool.region.borrow_mut().take();
+    }
+}
+
+std_fn!(fn slot_index(g, args) {
+    Ok(enc_f64(f64::from(this_lease(g, args.this().0)?.index)))
+});
+std_fn!(fn slot_length(g, args) {
+    Ok(enc_f64(this_lease(g, args.this().0)?.byte_length as f64))
+});
+std_fn!(fn slot_tag(g, args) {
+    Ok(enc_f64(f64::from(this_lease(g, args.this().0)?.tag)))
+});
+std_fn!(fn slot_bytes(g, args) {
+    let this = args.this().0;
+    this_lease(g, this)?;
+    Ok(slot_get(g, this, "bytes"))
+});
+
+/// Revokes a lease's buffer, and every view of it, before its slot changes hands.
+unsafe fn give_up(g: G, this: u64, lease: &Lease) -> Js<()> {
+    unsafe {
+        if lease.settled.swap(true, Ordering::AcqRel) {
+            return invalid_state(g, "The slot was already sent or released");
+        }
+        let buffer = slot_get(g, this, "bytes");
+        if Context::from_raw(g)
+            .arraybuffer_revoke(Value(buffer))
+            .is_err()
+        {
+            lease.settled.store(false, Ordering::Release);
+            return invalid_state(
+                g,
+                "The slot's bytes are in use by a native call; try again when it returns",
+            );
+        }
+        lease.pool.leases.borrow_mut().remove(&lease.index);
+        Ok(())
+    }
+}
+
+std_fn!(fn slot_send(g, args) {
+    let this = args.this().0;
+    let lease = this_lease(g, this)?;
+    let pool = lease.pool.clone();
+    let len = match args.arg(0).0 {
+        UNDEF => pool.slot_size,
+        v => whole(g, v, pool.slot_size, "Slot.send: byteLength")?,
+    };
+    let tag = match args.arg(1).0 {
+        UNDEF => 0,
+        v => whole(g, v, u64::from(u32::MAX), "Slot.send: tag")? as u32,
+    };
+    if lease.settled.load(Ordering::Acquire) {
+        return invalid_state(g, "The slot was already sent or released");
+    }
+    let sent = Sent { len, tag };
+    match pool.side {
+        Side::App => {
+            match pool.table(|t| t.check_send(Side::App, lease.index, len)) {
+                Ok(()) => {}
+                Err(Refusal::Ended) => {
+                    glue::rjs_throw(g, ended_error(g, &pool, pool_exit(&pool)));
+                    return Err(Thrown);
+                }
+                Err(Refusal::Closed) => return invalid_state(g, "The pool is closed"),
+                Err(_) => return invalid_state(g, "The app does not hold this slot"),
+            }
+            give_up(g, this, lease)?;
+            if let Ok(Some(grant)) = pool.table(|t| t.send(Side::App, lease.index, sent)) {
+                dispatch(g, &pool, grant);
+            }
+        }
+        Side::Isolate => {
+            if pool.ending.get() != Ending::Open {
+                return invalid_state(g, "The pool is closed");
+            }
+            give_up(g, this, lease)?;
+            pool.tell(Frame::SlotSend(pool.index(), lease.index, len, tag));
+        }
+    }
+    Ok(UNDEF)
+});
+
+std_fn!(fn slot_release(g, args) {
+    let this = args.this().0;
+    let lease = this_lease(g, this)?;
+    let pool = lease.pool.clone();
+    give_up(g, this, lease)?;
+    match pool.side {
+        Side::App => {
+            if let Ok(Some(grant)) = pool.table(|t| t.release(Side::App, lease.index)) {
+                dispatch(g, &pool, grant);
+            }
+            settle_memory(&pool);
+        }
+        Side::Isolate => {
+            if !pool.stopped.load(Ordering::Acquire) {
+                pool.tell(Frame::SlotRelease(pool.index(), lease.index));
+            }
+        }
+    }
+    Ok(UNDEF)
+});
+
+/// A `Slot` over `slot` for this side, its buffer the only way to its bytes.
+unsafe fn lease(g: G, pool: &Rc<Pool>, slot: u32, sent: Option<Sent>) -> Result<u64, u64> {
+    unsafe {
+        let Some(region) = pool.region.borrow().clone() else {
+            return Err(host::error(g, "InvalidStateError", "The pool is closed"));
+        };
+        let settled = Arc::new(AtomicBool::new(false));
+        let orphan = orphan(pool, slot);
+        let ctx = Box::into_raw(Box::new(Release {
+            _region: region.clone(),
+            settled: settled.clone(),
+            orphan: Some(orphan),
+        }));
+        let at = region.as_ptr().add(slot as usize * pool.slot_size as usize);
+        let c = Context::from_raw(g);
+        let buffer =
+            match c.arraybuffer_lease(at.cast(), pool.slot_size as usize, release, ctx.cast()) {
+                Ok(b) => b.0,
+                Err(_) => {
+                    drop(Box::from_raw(ctx));
+                    return Err(error_value(g, 2, "The slot's buffer could not be made"));
+                }
+            };
+        let Sent { len, tag } = sent.unwrap_or(Sent {
+            len: pool.slot_size,
+            tag: 0,
+        });
+        let object = host_create(
+            g,
+            slot_class(),
+            prototype(g, "Slot"),
+            Lease {
+                pool: pool.clone(),
+                index: slot,
+                byte_length: len,
+                tag,
+                settled: settled.clone(),
+            },
+        );
+        slot_set(g, object, "bytes", buffer);
+        pool.leases.borrow_mut().insert(
+            slot,
+            Live {
+                settled,
+                buffer: Weak::new(g, buffer),
+            },
+        );
+        Ok(object)
+    }
+}
+
+/// What a collected lease does: gives its slot back on a later turn.
+fn orphan(pool: &Pool, slot: u32) -> Box<dyn FnOnce() + Send> {
+    match pool.side {
+        Side::App => {
+            let queue = AppQueue::for_owner(pool.owner);
+            let id = pool.key;
+            Box::new(move || {
+                queue.post(move |g| {
+                    if let Some(pool) = app_pool(id) {
+                        unsafe { orphaned(g, &pool, slot) }
+                    }
+                });
+            })
+        }
+        Side::Isolate => {
+            let Some(e) = pool.endpoint() else {
+                return Box::new(|| {});
+            };
+            let (backend, budget, stopped, index, owner) = (
+                e.backend.clone(),
+                e.budget.clone(),
+                pool.stopped.clone(),
+                pool.index(),
+                pool.owner,
+            );
+            Box::new(move || {
+                redjs::webapi::messaging::run_on(owner, move |_| {
+                    if !stopped.load(Ordering::Acquire) {
+                        backend.send(
+                            true,
+                            Envelope {
+                                frame: Frame::SlotRelease(index, slot),
+                                charge: Charge::new(&budget),
+                            },
+                        );
+                    }
+                });
+            })
+        }
+    }
+}
+
+unsafe fn orphaned(g: G, pool: &Rc<Pool>, slot: u32) {
+    unsafe {
+        if pool
+            .leases
+            .borrow()
+            .get(&slot)
+            .is_some_and(|l| l.settled.load(Ordering::Acquire))
+        {
+            pool.leases.borrow_mut().remove(&slot);
+        }
+        if let Ok(Some(grant)) = pool.table(|t| t.release(Side::App, slot)) {
+            dispatch(g, pool, grant);
+        }
+        settle_memory(pool);
+    }
+}
+
+/// Hands a grant to its side: the app's waiters on a microtask, so an abort in the same turn
+/// still gets its slot back; the isolate's by a frame.
+unsafe fn dispatch(g: G, pool: &Rc<Pool>, grant: Grant) {
+    unsafe {
+        match grant.side {
+            Side::App => {
+                pool.ready.borrow_mut().push_back(grant);
+                if !pool.scheduled.replace(true) {
+                    let f = make_fn(g, "grant", 0, drain_ready);
+                    let bound = call(g, get(g, f, "bind"), f, &[UNDEF, enc_f64(pool.key as f64)]);
+                    match bound {
+                        Ok(task) if glue::rjs_queue_microtask(g, task) == 0 => {}
+                        _ => {
+                            pool.scheduled.set(false);
+                            hand_out(g, pool);
+                        }
+                    }
+                }
+            }
+            Side::Isolate => {
+                let sent = grant.sent.map(|s| (s.len, s.tag));
+                pool.tell(Frame::SlotLease(
+                    pool.index(),
+                    grant.request,
+                    grant.slot,
+                    sent,
+                ));
+            }
+        }
+    }
+}
+
+std_fn!(fn drain_ready(g, args) {
+    let id = args.arg(0).as_number().unwrap_or(-1.0) as u64;
+    if let Some(pool) = app_pool(id) {
+        pool.scheduled.set(false);
+        hand_out(g, &pool);
+    }
+    Ok(UNDEF)
+});
+
+unsafe fn hand_out(g: G, pool: &Rc<Pool>) {
+    unsafe {
+        loop {
+            let Some(grant) = pool.ready.borrow_mut().pop_front() else {
+                break;
+            };
+            let pending = pool.waiters.borrow_mut().remove(&grant.request);
+            match pending {
+                Some(p) => match lease(g, pool, grant.slot, grant.sent) {
+                    Ok(slot) => p.grant(g, slot),
+                    Err(e) => {
+                        decline(g, pool, grant.slot);
+                        p.finish(g, Err(e));
+                    }
+                },
+                None => decline(g, pool, grant.slot),
+            }
+        }
+    }
+}
+
+unsafe fn decline(g: G, pool: &Rc<Pool>, slot: u32) {
+    unsafe {
+        if let Ok(Some(next)) = pool.table(|t| t.decline(Side::App, slot)) {
+            dispatch(g, pool, next);
+        }
+    }
+}
+
+/// The isolate's pools: its end of each grant, in grant order.
+pub(super) unsafe fn peers(g: G, isolate: u64, grants: &mut [SharedGrant]) -> Vec<Rc<Pool>> {
+    unsafe {
+        if grants.is_empty() {
+            return Vec::new();
+        }
+        install_classes(g, false);
+        grants
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(i, grant)| {
+                let region = grant.region.take()?;
+                let mut pool = Pool::new(
+                    Side::Isolate,
+                    i as u64,
+                    grant.slots,
+                    grant.slot_size,
+                    g,
+                    region,
+                );
+                pool.name = RefCell::new(grant.name.clone());
+                pool.isolate.set(isolate);
+                Some(Rc::new(pool))
+            })
+            .collect()
+    }
+}
+
+/// The default export of `shared:<name>`, if the isolate has that pool.
+pub(super) unsafe fn module_value(g: G, e: &Endpoint, key: &str) -> Option<u64> {
+    unsafe {
+        let name = key.strip_prefix("shared:")?;
+        let pool = e
+            .pools
+            .borrow()
+            .iter()
+            .find(|p| *p.name.borrow() == name)
+            .cloned()?;
+        if let Some(o) = pool.object.get() {
+            return Some(o);
+        }
+        let o = new_pool_object(g, pool.clone());
+        redjs::ffi::redjs_protect(g, o);
+        pool.object.set(Some(o));
+        Some(o)
+    }
+}
+
+pub(super) fn granted(e: &Endpoint, key: &str) -> bool {
+    key.strip_prefix("shared:")
+        .is_some_and(|name| e.pools.borrow().iter().any(|p| *p.name.borrow() == name))
+}
+
+/// Binds the app's pools to the isolate they are granted to, in grant order.
+pub(super) fn bind(e: &Endpoint, pools: Vec<Rc<Pool>>, grants: &[SharedGrant]) {
+    for (i, pool) in pools.iter().enumerate() {
+        pool.granted.set(Some((e.id, i as u32)));
+        if let Some(grant) = grants.get(i) {
+            *pool.name.borrow_mut() = grant.name.clone();
+        }
+        *pool.isolate_name.borrow_mut() = e.name.clone();
+    }
+    *e.pools.borrow_mut() = pools;
+}
+
+/// Reads `shared` from `isolator.create()`'s options: the pools by name, checked against
+/// `limits.shared`.
+pub(super) unsafe fn options(
+    g: G,
+    v: u64,
+    limit: Option<u64>,
+    level: &str,
+    fail: &dyn Fn(&str, &str) -> u64,
+) -> Result<(Vec<Rc<Pool>>, Vec<SharedGrant>), u64> {
+    unsafe {
+        if v == UNDEF {
+            return Ok(Default::default());
+        }
+        if kind(g, v) != KIND_OBJECT {
+            return Err(error_value(
+                g,
+                1,
+                "shared must map names to SharedPool objects",
+            ));
+        }
+        if !super::capabilities::support(level).shared {
+            return Err(fail(
+                "unsupported",
+                &format!("The {level} level cannot share pools on this host"),
+            ));
+        }
+        let limit = limit.unwrap_or(SHARED_DEFAULT);
+        if limit > SHARED_MAX {
+            return Err(fail(
+                "denied",
+                &format!(
+                    "limits.shared is {limit} bytes, over the most a host allows, {SHARED_MAX}"
+                ),
+            ));
+        }
+        let c = Context::from_raw(g);
+        let (mut pools, mut grants, mut total) = (Vec::<Rc<Pool>>::new(), Vec::new(), 0u64);
+        for name in binding::keys_of(g, v)? {
+            if name.is_empty()
+                || name.len() > 64
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            {
+                return Err(fail(
+                    "denied",
+                    &format!(
+                        "Invalid pool name {name:?}: use 1 to 64 letters, digits, '-', '_' or '.'"
+                    ),
+                ));
+            }
+            let value = binding::prop(&c, v, &name)?;
+            let Some(pool) = host_data::<PoolRef>(g, pool_class(), value).map(|p| p.0.clone())
+            else {
+                return Err(error_value(
+                    g,
+                    1,
+                    &format!("shared.{name} must be a SharedPool"),
+                ));
+            };
+            if pool.side != Side::App || pool.context != g as usize {
+                return Err(fail(
+                    "denied",
+                    &format!("shared.{name} belongs to another context"),
+                ));
+            }
+            if let Some((id, _)) = pool.granted.get() {
+                return Err(fail(
+                    "denied",
+                    &format!(
+                        "shared.{name} is already granted to isolate {id}; a pool is granted once"
+                    ),
+                ));
+            }
+            if pools.iter().any(|p| Rc::ptr_eq(p, &pool)) {
+                return Err(fail("denied", &format!("shared.{name} grants a pool this isolate already has under another name; a pool is granted once")));
+            }
+            if pool.ending.get() != Ending::Open {
+                return Err(fail("denied", &format!("shared.{name} is closed")));
+            }
+            total = total.saturating_add(pool.mapped());
+            if total > limit {
+                return Err(fail("denied", &format!("The granted pools map {total} bytes, over limits.shared ({limit} bytes). Raise limits.shared, up to {SHARED_MAX}, or grant smaller pools.")));
+            }
+            grants.push(SharedGrant {
+                name,
+                slots: pool.slots,
+                slot_size: pool.slot_size,
+                region: pool.region.borrow().clone(),
+            });
+            pools.push(pool);
+        }
+        Ok((pools, grants))
+    }
+}
+
+/// A pool frame for `e`, the app's end or the isolate's. Anything the isolate's side may not do
+/// ends it as crashed.
+pub(super) unsafe fn deliver(g: G, e: &Endpoint, frame: Frame) {
+    unsafe {
+        if e.app {
+            app_frame(g, e, frame);
+        } else {
+            isolate_frame(g, e, frame);
+        }
+    }
+}
+
+unsafe fn app_frame(g: G, e: &Endpoint, frame: Frame) {
+    unsafe {
+        let index = match &frame {
+            Frame::SlotAcquire(p, _)
+            | Frame::SlotReceive(p, _)
+            | Frame::SlotCancel(p, _)
+            | Frame::SlotSend(p, ..)
+            | Frame::SlotRelease(p, _)
+            | Frame::SlotDecline(p, _)
+            | Frame::PoolClose(p) => *p,
+            _ => return crash(e),
+        };
+        let Some(pool) = e.pools.borrow().get(index as usize).cloned() else {
+            return crash(e);
+        };
+        let decided = pool.table(|t| match frame {
+            Frame::SlotAcquire(_, r) => t.acquire(Side::Isolate, r),
+            Frame::SlotReceive(_, r) => t.receive(Side::Isolate, r),
+            Frame::SlotCancel(_, r) => {
+                t.cancel(Side::Isolate, r);
+                Ok(None)
+            }
+            Frame::SlotSend(_, slot, len, tag) => t.send(Side::Isolate, slot, Sent { len, tag }),
+            Frame::SlotRelease(_, slot) => t.release(Side::Isolate, slot),
+            Frame::SlotDecline(_, slot) => t.decline(Side::Isolate, slot),
+            _ if t.closed() && !t.ended() => {
+                t.reclaim();
+                Ok(None)
+            }
+            _ => Err(Refusal::Invalid),
+        });
+        match decided {
+            Ok(Some(grant)) => dispatch(g, &pool, grant),
+            Ok(None) | Err(Refusal::Closed | Refusal::Ended) => {}
+            Err(Refusal::Invalid | Refusal::Full) => return crash(e),
+        }
+        settle_memory(&pool);
+    }
+}
+
+fn crash(e: &Endpoint) {
+    e.backend.terminate(Exit::Crashed);
+}
+
+unsafe fn isolate_frame(g: G, e: &Endpoint, frame: Frame) {
+    unsafe {
+        match frame {
+            Frame::SlotLease(index, request, slot, sent) => {
+                let Some(pool) = e.pools.borrow().get(index as usize).cloned() else {
+                    return;
+                };
+                let pending = pool.waiters.borrow_mut().remove(&request);
+                let sent = sent.map(|(len, tag)| Sent { len, tag });
+                let granted = match pending {
+                    Some(p) if slot < pool.slots && pool.ending.get() == Ending::Open => {
+                        match lease(g, &pool, slot, sent) {
+                            Ok(object) => {
+                                p.grant(g, object);
+                                true
+                            }
+                            Err(err) => {
+                                p.finish(g, Err(err));
+                                false
+                            }
+                        }
+                    }
+                    Some(p) => {
+                        p.closed(g);
+                        false
+                    }
+                    None => false,
+                };
+                if !granted {
+                    pool.tell(Frame::SlotDecline(index, slot));
+                }
+            }
+            Frame::PoolClose(index) => {
+                let Some(pool) = e.pools.borrow().get(index as usize).cloned() else {
+                    return;
+                };
+                if stop(g, &pool) {
+                    pool.tell(Frame::PoolClose(index));
+                    pool.stopped.store(true, Ordering::Release);
+                } else {
+                    crash(e);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The isolate's side lets go of a pool: waiters settle and every lease is revoked. False when a
+/// lease could not be revoked.
+unsafe fn stop(g: G, pool: &Pool) -> bool {
+    unsafe {
+        pool.ending.set(Ending::Closed);
+        let waiting: Vec<_> = pool.waiters.borrow_mut().drain().map(|(_, p)| p).collect();
+        for p in waiting {
+            p.closed(g);
+        }
+        let leases: Vec<_> = pool.leases.borrow_mut().drain().map(|(_, l)| l).collect();
+        let c = Context::from_raw(g);
+        let mut revoked = true;
+        for live in leases {
+            live.settled.store(true, Ordering::Release);
+            if let Some(buffer) = live.buffer.get() {
+                revoked &= c.arraybuffer_revoke(Value(buffer)).is_ok();
+            }
+        }
+        revoked
+    }
+}
+
+/// The isolate's side goes away with its context: nothing more is sent, leases are revoked and
+/// waiters let go.
+pub(super) unsafe fn forget(e: &Endpoint) {
+    unsafe {
+        let g = e.context as G;
+        for pool in e.pools.take() {
+            pool.stopped.store(true, Ordering::Release);
+            let waiting: Vec<_> = pool.waiters.borrow_mut().drain().map(|(_, p)| p).collect();
+            for p in waiting {
+                p.abandon(g);
+            }
+            let leases: Vec<_> = pool.leases.borrow_mut().drain().map(|(_, l)| l).collect();
+            let c = Context::from_raw(g);
+            for live in leases {
+                live.settled.store(true, Ordering::Release);
+                if let Some(buffer) = live.buffer.get() {
+                    let _ = c.arraybuffer_revoke(Value(buffer));
+                }
+            }
+            if let Some(o) = pool.object.take() {
+                redjs::ffi::redjs_unprotect(g, o);
+            }
+        }
+    }
+}
+
+/// The isolate ended: the app's waiters reject with its reason. Once its side has stopped (not
+/// while a lingering VM thread may still run its script) its slots are free again.
+pub(super) unsafe fn ended(g: G, e: &Endpoint, why: Exit, stopped: bool) {
+    unsafe {
+        let pools = e.pools.borrow().clone();
+        for pool in pools {
+            if !matches!(pool.ending.get(), Ending::Ended(_)) {
+                let closed = pool.ending.get() == Ending::Closed;
+                pool.ending.set(Ending::Ended(why));
+                let waiting = pool.table(|t| t.end());
+                for (side, request) in waiting {
+                    let pending = (side == Side::App)
+                        .then(|| pool.waiters.borrow_mut().remove(&request))
+                        .flatten();
+                    if let Some(p) = pending {
+                        if closed {
+                            p.closed(g);
+                        } else {
+                            p.finish(g, Err(ended_error(g, &pool, why)));
+                        }
+                    }
+                }
+            }
+            if stopped {
+                pool.table(|t| t.reclaim());
+            }
+            settle_memory(&pool);
+        }
+    }
+}
+
+/// Bytes the pools granted to `e` map now.
+pub(super) fn mapped(e: &Endpoint) -> u64 {
+    e.pools.borrow().iter().map(|p| p.mapped()).sum()
+}
+
+#[cfg(sk_devtools)]
+pub(super) fn describe(e: &Endpoint) -> crate::json::Json {
+    use crate::json::Json;
+    Json::arr(
+        e.pools
+            .borrow()
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let c = p.table(|t| t.counts());
+                Json::obj(vec![
+                    ("index", Json::n(i as f64)),
+                    ("name", Json::s(p.name.borrow().as_str())),
+                    ("slots", Json::n(f64::from(p.slots))),
+                    ("slotSize", Json::n(p.slot_size as f64)),
+                    ("mapped", Json::n(p.mapped() as f64)),
+                    ("free", Json::n(f64::from(c.free))),
+                    ("app", Json::n(f64::from(c.app + c.to_app))),
+                    ("isolate", Json::n(f64::from(c.isolate + c.to_isolate))),
+                    (
+                        "state",
+                        Json::s(match p.ending.get() {
+                            Ending::Open => "open",
+                            Ending::Closed => "closed",
+                            Ending::Ended(_) => "ended",
+                        }),
+                    ),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// The `SharedPool` and `Slot` classes of context `g`: the app's pool can close; an isolate's not.
+unsafe fn install_classes(g: G, app: bool) -> (u64, u64) {
+    unsafe {
+        let methods: &'static [(&str, u32, HostFn)] = if app {
+            &[
+                ("acquire", 0, pool_acquire),
+                ("receive", 0, pool_receive),
+                ("close", 0, pool_close),
+            ]
+        } else {
+            &[("acquire", 0, pool_acquire), ("receive", 0, pool_receive)]
+        };
+        let pool = class(
+            g,
+            &ClassSpec {
+                name: "SharedPool",
+                arity: 1,
+                construct: app.then_some(pool_construct as HostFn),
+                parent_proto: 0,
+                methods,
+                getters: &[],
+                accessors: &[],
+            },
+        );
+        symbol_method(
+            g,
+            pool.proto,
+            "asyncIterator",
+            "[Symbol.asyncIterator]",
+            pool_iterator,
+        );
+        to_string_tag(g, pool.proto, "SharedPool");
+        let slot = class(
+            g,
+            &ClassSpec {
+                name: "Slot",
+                arity: 0,
+                construct: None,
+                parent_proto: 0,
+                methods: &[("send", 0, slot_send), ("release", 0, slot_release)],
+                getters: &[
+                    ("index", slot_index),
+                    ("byteLength", slot_length),
+                    ("tag", slot_tag),
+                    ("bytes", slot_bytes),
+                ],
+                accessors: &[],
+            },
+        );
+        to_string_tag(g, slot.proto, "Slot");
+        (pool.ctor, slot.ctor)
+    }
+}
+
+/// The app's `SharedPool` and `Slot`.
+pub(super) unsafe fn install(g: G) -> (u64, u64) {
+    unsafe { install_classes(g, true) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sk_runtime::JsRuntime;
+
+    /// Runs `sharedPools[check]` from the isolator test app at `level`, in this test's runtime.
+    fn run(level: &'static str, check: &'static str) -> String {
+        sk_runtime::testing::on_js_thread(move || {
+            JsRuntime::with(|rt| unsafe {
+                let c = rt.ctx();
+                let g = c.raw();
+                let std = new_object(g, UNDEF);
+                binding::install(g, std);
+                c.global_set("iso", Value(get(g, std, "isolator"))).unwrap();
+                let collect = c
+                    .function("gc", 0, |g, _| {
+                        Context::from_raw(g).gc();
+                        UNDEF
+                    })
+                    .unwrap();
+                c.global_set("__gc", collect).unwrap();
+                c.eval(include_str!(
+                    "../../../../../packages/test/apps/isolator/shared.js"
+                ))
+                .unwrap();
+                let promise = c
+                    .eval(&format!(
+                        "(async () => {{ const {{ isolator, SharedPool }} = iso; \
+                         const create = o => isolator.create({{ level: '{level}', ...o }}); \
+                         return JSON.stringify(await sharedPools['{check}']({{ create, SharedPool, gc: __gc }})); }})()"
+                    ))
+                    .unwrap();
+                let promise = Root::new(g, promise.0);
+                let until = Instant::now() + Duration::from_secs(120);
+                loop {
+                    let (state, value) = c.promise_info(Value(promise.v)).unwrap();
+                    match state {
+                        1 => return c.read_string(value).unwrap(),
+                        2 => {
+                            let (message, stack) = c.error_info(value);
+                            panic!("{level} {check}: {message}\n{stack}");
+                        }
+                        _ => {}
+                    }
+                    assert!(Instant::now() < until, "{level} {check} did not settle");
+                    rt.pump(redjs::web::PUMP_MICROTASKS | redjs::web::PUMP_TIMERS);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        })
+    }
+
+    #[test]
+    fn round_trips_reach_every_byte() {
+        for level in ["vm", "realm"] {
+            assert_eq!(run(level, "roundTrips"), "true");
+        }
+    }
+
+    #[test]
+    fn handing_over_a_slot_empties_every_view() {
+        for level in ["vm", "realm"] {
+            assert_eq!(run(level, "detach"), "true");
+        }
+    }
+
+    #[test]
+    fn waits_leave_timers_running_and_aborts_take_nothing() {
+        for level in ["vm", "realm"] {
+            assert_eq!(run(level, "waiting"), "true");
+        }
+    }
+
+    #[test]
+    fn an_ended_isolate_gives_back_its_slots() {
+        for level in ["vm", "realm"] {
+            assert_eq!(run(level, "exit"), "\"terminated\"");
+        }
+    }
+
+    #[test]
+    fn close_reaches_both_sides_and_unmaps_the_pool() {
+        for level in ["vm", "realm"] {
+            assert_eq!(run(level, "close"), "true");
+        }
+    }
+
+    #[test]
+    fn grants_are_checked_and_slots_stay_put() {
+        for level in ["vm", "realm"] {
+            assert_eq!(run(level, "grants"), "true");
+        }
+    }
+
+    #[test]
+    fn a_collected_lease_frees_its_slot() {
+        assert_eq!(run("vm", "collected"), "true");
+    }
+
+    #[test]
+    fn leases_do_not_count_toward_the_heap_limit() {
+        assert_eq!(run("vm", "heapLimit"), "true");
+    }
+
+    #[test]
+    fn invalid_frames_from_the_isolate_end_it_as_crashed() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|rt| unsafe {
+                let c = rt.ctx();
+                let g = c.raw();
+                let std = new_object(g, UNDEF);
+                binding::install(g, std);
+                for frame in [
+                    Frame::SlotSend(0, 0, 1, 0),
+                    Frame::SlotRelease(0, 7),
+                    Frame::SlotSend(1, 0, 1, 0),
+                    Frame::SlotDecline(0, 0),
+                    Frame::PoolClose(0),
+                ] {
+                    let id = u64::MAX - 3;
+                    let budget = Arc::new(Budget::default());
+                    let vm = vm::Vm::new(id, c.id(), budget.clone(), None);
+                    let e = Endpoint::new(
+                        id,
+                        "invalid".into(),
+                        vm.clone(),
+                        budget,
+                        Local::App(App {
+                            partition: None,
+                            object: Root::new(g, new_object(g, UNDEF)),
+                            create: None,
+                            exited: None,
+                            expose: HashMap::new(),
+                            modules: Vec::new(),
+                            resolver: None,
+                            #[cfg(sk_devtools)]
+                            description: crate::json::Json::Null,
+                        }),
+                    );
+                    let region = Arc::new(Region::new(4096).unwrap());
+                    let pool = Rc::new(Pool::new(Side::App, 0, 1, 4096, g, region));
+                    bind(&e, vec![pool.clone()], &[]);
+                    deliver(g, &e, frame);
+                    assert_eq!(vm.exit(), Some(Exit::Crashed));
+                    assert_eq!(pool.table(|t| t.counts().free), 1, "the table is untouched");
+                    LIVE.with(|live| live.borrow_mut().remove(&id));
+                }
+            })
+        });
+    }
+}

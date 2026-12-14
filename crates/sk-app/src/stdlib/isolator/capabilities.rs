@@ -8,6 +8,7 @@ pub(super) struct Support {
     pub wasm: bool,
     pub memory: &'static str,
     pub task_time: bool,
+    pub shared: bool,
 }
 pub(super) fn support(level: &str) -> Support {
     let unavailable = unavailable(level);
@@ -25,6 +26,7 @@ pub(super) fn support(level: &str) -> Support {
             "soft"
         },
         task_time: available,
+        shared: available && level != "process",
     }
 }
 
@@ -74,6 +76,7 @@ pub(super) struct Options {
     pub grants: Grants,
     pub expose: HashMap<(String, String), Root>,
     pub resolver: Option<Root>,
+    pub pools: Vec<Rc<shared::Pool>>,
 }
 
 pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
@@ -370,6 +373,13 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
             };
             Ok(Some(n as u64))
         };
+        let (pools, shared) = shared::options(
+            g,
+            get("shared")?,
+            limit("shared")?,
+            &level,
+            &|code: &str, msg: &str| error(g, id, &name, code, msg),
+        )?;
         let wasm = match get("wasm")? {
             UNDEF => support(&level).wasm,
             TRUE if level != "process" => return Err(fail(
@@ -421,6 +431,7 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
                 value => value.map(Duration::from_millis),
             },
             task_time: limit("taskTime")?.map(Duration::from_millis),
+            shared,
             wasm,
             resolve: resolver.is_some(),
             name,
@@ -433,6 +444,7 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
             grants,
             resolver,
             expose,
+            pools,
         })
     }
 }

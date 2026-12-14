@@ -65,6 +65,25 @@ const entries: Draft[] = [
     summary:
       "Reads and edits a partition’s localStorage with asynchronous get, set, delete, keys and clear. A missing key returns null.",
   },
+  {
+    slug: "shared-pool",
+    name: "SharedPool",
+    kind: "class",
+    unreleased: true,
+    notes: [
+      "Grant it with `shared: { name: pool }` and import it in the isolate as `shared:<name>`. `limits.shared` caps the bytes an isolate’s pools map, 128 MiB by default and up to 1 GiB. Low and Moderate support pools; check `supports(level).shared`.",
+    ],
+    summary:
+      "Memory the app and one isolate use in place: slots of slotSize bytes that belong to one side at a time. acquire() waits for a free slot, receive() for one the other side sent, and close() ends the pool on both sides.",
+  },
+  {
+    slug: "slot",
+    name: "Slot",
+    kind: "class",
+    unreleased: true,
+    summary:
+      "A slot of a SharedPool held by one side: bytes over the whole slot, its index, and the byteLength and tag its sender passed. send(byteLength, tag) hands it to the other side and release() frees it, and both empty every view over bytes first.",
+  },
 ];
 
 export const isolator = section(

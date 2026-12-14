@@ -28,6 +28,22 @@ async function churn(kind, count) {
         } finally {
           w.terminate();
         }
+      } else if (kind === "pool-vm" || kind === "pool-realm") {
+        const pool = new SharedPool({ slots: 4, slotSize: 65536 });
+        const i = await isolator.create({ level: kind === "pool-vm" ? "vm" : "realm", shared: { p: pool } });
+        try {
+          i.define(
+            "plugin",
+            "import p from 'shared:p'; export async function run() { const a = await p.acquire(); new Uint8Array(a.bytes)[0] = 42; a.send(1, 7); const b = await p.acquire(); void p.acquire(); return b.byteLength }",
+          );
+          await (await i.import("plugin")).call("run");
+          const slot = await pool.receive();
+          if (new Uint8Array(slot.bytes)[0] !== 42 || slot.tag !== 7) throw Error("Unexpected slot contents");
+          slot.release();
+        } finally {
+          await i.terminate();
+          pool.close();
+        }
       } else {
         const i = await isolator.create({
           level: kind === "realm" ? "realm" : "vm",
