@@ -276,14 +276,16 @@ impl Vm {
 
     fn schedule_exit(&self, at: Instant, reason: Exit) {
         let id = self.id;
+        let app = self.app;
         // A normal exit removes the id from LIVE. No timer owns the VM or its grants.
-        messaging::run_on(self.app, move |g| {
+        messaging::run_on(app, move |g| {
             if super::endpoint(id).is_none_or(|e| e.backend.finished().is_some()) {
                 return;
             }
             let delay = at.saturating_duration_since(Instant::now()).as_secs_f64() * 1000.0;
-            web::schedule_native(
+            web::schedule_for(
                 g,
+                app,
                 delay,
                 Box::new(move |g| {
                     if let Some(e) = super::endpoint(id).filter(|e| e.backend.lingering()) {
