@@ -42,18 +42,27 @@ async function runAt(level: Level, source: string, timeout = 30_000, host = app)
 const run = (source: string, timeout?: number) => runAt("vm", source, timeout);
 
 function certificate() {
-  const identity = spawnSync(
-    "openssl",
-    ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=test.invalid", "-keyout", "-", "-out", "-"],
-    { encoding: "utf8" },
-  );
-  if (identity.status !== 0) throw new Error(identity.stderr || "OpenSSL is required for the local HTTPS server");
-  const cert = identity.stdout.slice(identity.stdout.indexOf("-----BEGIN CERTIFICATE"));
-  const key = identity.stdout.slice(0, identity.stdout.indexOf("-----BEGIN CERTIFICATE"));
+  const cert = readFileSync(join(import.meta.dir, "../fixtures/tls/localhost-cert.pem"), "utf8");
+  const key = readFileSync(join(import.meta.dir, "../fixtures/tls/localhost-key.pem"), "utf8");
   const fingerprint = new X509Certificate(cert).fingerprint256;
   const pin = fingerprint.replaceAll(":", "").toLowerCase();
   return { cert, key, fingerprint, pin };
 }
+
+test("TLS pins normalize origin spellings for add, list and remove", async () => {
+  expect(
+    await run(`
+    const pins=__SK_TEST_PINS__, fp="ab".repeat(32);
+    const rows=[];
+    for (const [alias,name] of [["HTTPS://EXAMPLE.TEST:443/","https://example.test"],["https://bücher.test","https://xn--bcher-kva.test"],["wss://[0:0:0:0:0:0:0:1]:443","wss://[::1]"]]){
+      try {
+        rows.push([pins.add(alias,fp),pins.add(name,fp),pins.list().some(p=>p.origin===name && p.fingerprint===fp),pins.remove(name,fp),pins.remove(alias,fp)]);
+      } finally {pins.remove(alias,fp);pins.remove(name,fp)}
+    }
+    return rows;
+  `),
+  ).toEqual(Array(3).fill([true, false, true, true, false]));
+});
 
 test("TLS pins check the peer before opening HTTP/2 streams for fetch and EventSource", async () => {
   const { cert, key, pin } = certificate();
@@ -124,6 +133,7 @@ test("TLS pins are exact, scoped and checked before any HTTP request", async () 
   const origin = a.url.origin,
     wss = origin.replace("https:", "wss:");
   redirect = b.url.origin;
+  const plain = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.redirect(origin + "/destination") });
   const globals = `const a="${origin}", b="${redirect}", ws="${wss}", fp="${fingerprint}", pin="${pin}", wrong="0".repeat(64), pins=globalThis.__SK_TEST_PINS__;
     const read=url=>fetch(url).then(r=>r.text(),e=>[e.certificateFingerprint,e.certificateOrigin]);
     const socket=()=>new Promise(ok=>{const s=new WebSocket(ws);s.onmessage=e=>{s.close();ok(e.data)};s.onerror=e=>ok(e.certificateFingerprint)});`;
@@ -144,6 +154,7 @@ test("TLS pins are exact, scoped and checked before any HTTP request", async () 
     `,
       ),
     ).toEqual(["ok", "ok", [pin, redirect], [pin, redirect], "hello", pin, "hello", 2]);
+    expect(await run(globals + `return read("${plain.url.origin}")`)).toBe("ok");
     for (const level of LEVELS) {
       expect(
         await runAt(
@@ -151,21 +162,42 @@ test("TLS pins are exact, scoped and checked before any HTTP request", async () 
           globals +
             `
         const fetch=[a+"/*"], rows=[];
+        const listen=i=>{
+          const events=[];
+          let accept;
+          const ready=new Promise(ok=>{accept=ok});
+          i.onnetwork=e=>{events.push([e.isTrusted,e.origin,e.fingerprint]);accept()};
+          return async result=>{
+            if(result==="refused") await Promise.race([ready,new Promise(ok=>setTimeout(ok,1500))]);
+            rows.push([result,events]);
+          };
+        };
         for (const net of [{fetch},{fetch,pins:{[a]:wrong}},{fetch,pins:{[a]:[wrong,fp]}},{fetch,pins:{[a]:pin}}]){
           const i=await create({net});
-          try {rows.push(await i.evaluate("fetch('"+a+"').then(r=>r.text(),e=>'certificateFingerprint' in e?'leaked':'refused')"))}
+          try {
+            const observe=listen(i);
+            await i.evaluate("console.warn('refused leaf certificate SHA-256 ' + '00'.repeat(32));postMessage({type:'network',fingerprint:'00'.repeat(32)})");
+            await observe(await i.evaluate("fetch('"+a+"').then(r=>r.text(),e=>'certificateFingerprint' in e?'leaked':'refused')"))}
           finally {await i.terminate()}
         }
         for (const pins of [{},{[ws]:pin}]) {
           const i=await create({net:{websocket:[ws+"/*"],pins}});
-          try {rows.push(await i.evaluate("new Promise(ok=>{const s=new WebSocket('"+ws+"');s.onmessage=e=>{s.close();ok(e.data)};s.onerror=e=>ok('certificateFingerprint' in e?'leaked':'refused')})"))}
+          try {await listen(i)(await i.evaluate("new Promise(ok=>{const s=new WebSocket('"+ws+"');s.onmessage=e=>{s.close();ok(e.data)};s.onerror=e=>ok('certificateFingerprint' in e?'leaked':'refused')})"))}
           finally {await i.terminate()}
         }
         rows.push(await create({net:{fetch,pins:{[b]:pin}}}).then(i=>i.terminate(),e=>e.code));
         return rows;
       `,
         ),
-      ).toEqual(["refused", "refused", "ok", "ok", "refused", "hello", "denied"]);
+      ).toEqual([
+        ["refused", [[true, origin, pin]]],
+        ["refused", [[true, origin, pin]]],
+        ["ok", []],
+        ["ok", []],
+        ["refused", [[true, wss, pin]]],
+        ["hello", []],
+        "denied",
+      ]);
     }
     const before = requests;
     expect(
@@ -185,6 +217,7 @@ test("TLS pins are exact, scoped and checked before any HTTP request", async () 
     await run(globals + "if(pins){pins.remove(a,fp);pins.remove(a,wrong);pins.remove(ws,fp)}");
     a.stop(true);
     b.stop(true);
+    plain.stop(true);
   }
 }, 45000);
 
@@ -932,10 +965,10 @@ test.each(LEVELS)(
             level,
             `
         const i=globalThis.__skSocketIsolate;
-        i.define("check","import * as net from 'skathi:network'; export async function go(url,port){const tcp=await net.TcpSocket.connect({host:'127.0.0.1',port}); await tcp.close(); let denied; try{await net.TcpSocket.connect({host:'localhost',port})}catch(e){denied=e.code} const echoed=await new Promise((resolve,reject)=>{const s=new WebSocket(url); s.onopen=()=>s.send('hello'); s.onmessage=e=>{resolve(e.data);s.close()};s.onerror=()=>reject(Error('WebSocket failed'));});return [Object.keys(net),typeof fetch,typeof WebSocketStream,denied,echoed]; }");
+        i.define("check","import * as net from 'skathi:network'; export async function go(url,port){const tcp=await net.TcpSocket.connect({host:'127.0.0.1',port}); await tcp.close(); let denied; try{await net.TcpSocket.connect({host:'localhost',port})}catch(e){denied=e.code} const echoed=await new Promise((resolve,reject)=>{const s=new WebSocket(url); s.onopen=()=>s.send('hello'); s.onmessage=e=>{resolve(e.data);s.close()};s.onerror=()=>reject(Error('WebSocket failed'));});return [Object.keys(net),'certificatePins' in net,typeof fetch,typeof WebSocketStream,denied,echoed]; }");
         return (await i.import("check")).call("go",${JSON.stringify(ws)},${port});`,
           ),
-        ).toEqual([["TcpSocket"], "undefined", "undefined", "EFORBIDDEN", "hello"]);
+        ).toEqual([["TcpSocket"], false, "undefined", "undefined", "EFORBIDDEN", "hello"]);
       } finally {
         await runAt(level, "await globalThis.__skSocketIsolate.terminate(); delete globalThis.__skSocketIsolate;");
       }

@@ -288,6 +288,10 @@ impl Drop for Cleanup {
 }
 
 impl Backend for Vm {
+    fn certificate_refused(&self, origin: &str, fingerprint: &str) {
+        super::binding::certificate_refused(self.app, self.id, origin, fingerprint);
+    }
+
     fn running(&self, active: bool) {
         Vm::running(self, active);
     }

@@ -136,6 +136,11 @@ export interface IsolateMemory {
   process?: number;
 }
 
+export interface IsolateNetworkEvent extends Event {
+  readonly origin: string;
+  readonly fingerprint: string;
+}
+
 declare class NativeIsolate extends EventTarget {
   private constructor();
   readonly id: number;
@@ -150,6 +155,8 @@ declare class NativeIsolate extends EventTarget {
   onmessage: ((event: MessageEvent) => void) | null;
   onmessageerror: ((event: MessageEvent) => void) | null;
   onerror: ((event: ErrorEvent) => void) | null;
+  /** A refused TLS leaf certificate, reported only to the app. */
+  onnetwork: ((event: IsolateNetworkEvent) => void) | null;
   memory(): Promise<IsolateMemory>;
   terminate(): Promise<IsolateExit>;
   [Symbol.asyncDispose](): Promise<void>;

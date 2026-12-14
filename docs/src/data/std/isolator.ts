@@ -19,6 +19,9 @@ const entries: Draft[] = [
     slug: "isolate",
     name: "Isolate",
     kind: "class",
+    notes: [
+      "Use `onnetwork` or listen for `network` to review a [refused certificate](/guides/isolates/#certificate-pins). The app receives the origin and SHA-256 fingerprint. The isolate cannot see the event.",
+    ],
     summary:
       "Defines and imports modules, evaluates scripts, exchanges messages, reads memory use and terminates the isolate. exited resolves with the reason it ended.",
   },

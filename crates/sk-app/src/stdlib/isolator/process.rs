@@ -24,6 +24,9 @@ const STORAGE_REPLY: u8 = 25;
 const STOP: u8 = 26;
 const STORAGE_FAILED: u8 = 27;
 const FLUSHED: u8 = 28;
+const CERTIFICATE: u8 = 29;
+const FINGERPRINT_END: usize = 1 + 64;
+const MAX_CERTIFICATE: usize = FINGERPRINT_END + 4096;
 const ACTIVE: u8 = 18;
 const IDLE: u8 = 19;
 const STARTED: u8 = 20;
@@ -182,11 +185,16 @@ struct Block {
     _charge: Charge,
 }
 fn read(input: &mut impl Read, budget: &Arc<Budget>) -> io::Result<Block> {
-    let n = wire::read_length(input)?;
+    let mut header = [0; 5];
+    input.read_exact(&mut header)?;
+    let n = wire::read_length(&mut &header[..4])?;
+    let tag = [header[4]];
     let mut charge = Charge::new(budget);
-    if !charge.add(n + size_of::<Envelope>()) {
-        let mut tag = [0];
-        input.read_exact(&mut tag)?;
+    if tag[0] == CERTIFICATE {
+        if !(FINGERPRINT_END + 1..=MAX_CERTIFICATE).contains(&n) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    } else if !charge.add(n + size_of::<Envelope>()) {
         if matches!(tag[0], STOP | FLUSHED) && n == 1 {
             return Ok(Block {
                 bytes: tag.to_vec(),
@@ -208,7 +216,8 @@ fn read(input: &mut impl Read, budget: &Arc<Budget>) -> io::Result<Block> {
         return Err(io::Error::from(io::ErrorKind::OutOfMemory));
     }
     let mut bytes = vec![0; n];
-    input.read_exact(&mut bytes)?;
+    bytes[0] = tag[0];
+    input.read_exact(&mut bytes[1..])?;
     Ok(Block {
         bytes,
         _charge: charge,
@@ -466,6 +475,22 @@ impl Process {
                 result => result?,
             };
             let bytes = &block.bytes;
+            if bytes[0] == CERTIFICATE {
+                let fingerprint =
+                    std::str::from_utf8(&bytes[1..FINGERPRINT_END]).map_err(io::Error::other)?;
+                let origin =
+                    std::str::from_utf8(&bytes[FINGERPRINT_END..]).map_err(io::Error::other)?;
+                if !fingerprint.bytes().all(|b| b.is_ascii_hexdigit())
+                    || !url::Url::parse(origin).is_ok_and(|url| {
+                        matches!(url.scheme(), "https" | "wss")
+                            && url.origin().ascii_serialization() == origin
+                    })
+                {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                self.certificate_refused(origin, fingerprint);
+                continue;
+            }
             if bytes.as_slice() == [FLUSHED] {
                 self.state.lock().unwrap().flushed = true;
                 continue;
@@ -875,6 +900,10 @@ impl RemoteStorage for Process {
 }
 
 impl Backend for Process {
+    fn certificate_refused(&self, origin: &str, fingerprint: &str) {
+        super::binding::certificate_refused(self.app, self.id, origin, fingerprint);
+    }
+
     fn start(self: Arc<Self>, grants: Grants) -> Result<(), String> {
         let slot = self
             .state
@@ -1093,6 +1122,16 @@ impl Guest {
     }
 }
 impl Backend for Guest {
+    fn certificate_refused(&self, origin: &str, fingerprint: &str) {
+        if origin.len() + FINGERPRINT_END <= MAX_CERTIFICATE {
+            let mut bytes = Vec::with_capacity(FINGERPRINT_END + origin.len());
+            bytes.push(CERTIFICATE);
+            bytes.extend_from_slice(fingerprint.as_bytes());
+            bytes.extend_from_slice(origin.as_bytes());
+            self.write(&bytes);
+        }
+    }
+
     fn running(&self, active: bool) {
         if !self.write(&[if active { ACTIVE } else { IDLE }]) {
             std::process::exit(1);
@@ -1509,6 +1548,25 @@ mod tests {
         assert!(a.expired(start + ms(105)));
         assert!(a.started(start + ms(110)));
         assert!(!a.started(start + ms(110)));
+    }
+
+    #[test]
+    fn certificate_control_bypasses_a_full_isolate_budget() {
+        let budget = Arc::new(Budget::default());
+        assert!(budget.reserve(BYTE_LIMIT));
+        let mut bytes = vec![CERTIFICATE];
+        bytes.extend_from_slice("ab".repeat(32).as_bytes());
+        bytes.extend_from_slice(b"https://example.test");
+        let mut wire_data = Vec::new();
+        wire::write_frame(&mut wire_data, &bytes).unwrap();
+        wire::write_frame(&mut wire_data, &[ACTIVE]).unwrap();
+        let mut input = wire_data.as_slice();
+        let block = read(&mut input, &budget).unwrap();
+        assert_eq!(block.bytes, bytes);
+        assert_eq!(block._charge.bytes(), 0);
+        assert!(
+            matches!(read(&mut input, &budget), Err(e) if e.kind() == io::ErrorKind::OutOfMemory)
+        );
     }
 
     #[test]

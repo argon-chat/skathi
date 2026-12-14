@@ -260,6 +260,10 @@ fn close(id: u64) {
 }
 
 impl Backend for Realm {
+    fn certificate_refused(&self, origin: &str, fingerprint: &str) {
+        super::binding::certificate_refused(self.app, self.id, origin, fingerprint);
+    }
+
     fn shares_thread(&self) -> bool {
         true
     }

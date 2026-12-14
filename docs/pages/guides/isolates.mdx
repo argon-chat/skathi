@@ -206,7 +206,15 @@ const media = await isolator.create({
 
 A match replaces the system's chain, expiry and hostname checks for this exact scheme, host and port. Even a publicly trusted certificate fails if its fingerprint differs. Each redirect uses the destination's rules. Give WebSockets their own `wss://` origin. Creation rejects a pin outside the fetch and WebSocket patterns. Paths and private address rules still apply. A pin grants no socket access.
 
-At every level the app log can show a refused certificate's origin and fingerprint. The isolate gets the connection error alone. Log delivery is asynchronous. A full notification queue drops new entries. A pin mismatch reports the leaf from that handshake. When the system TLS library rejects a certificate without returning the leaf, Skathi can retry only the same permitted IP address and port, without another DNS lookup. This diagnostic handshake has at most 500 ms within the remaining connection budget. It sends no request and may see a different certificate. If it fails, the original error stands and the fingerprint may be absent. Verify the fingerprint independently before granting it.
+At every level the app can listen for a trusted `network` event on the isolate handle. Subscribe before starting the request. The isolate sees only a connection failure. Its console and messages cannot generate this event. Skathi sends neither the report nor its fingerprint to logs or diagnostics. Your app controls whether to share it.
+
+```ts
+media.onnetwork = ({ origin, fingerprint }) => {
+  showCertificateForReview(origin, fingerprint);
+};
+```
+
+Delivery is asynchronous and a full host notification queue can drop reports. A pin mismatch reports the leaf from that handshake. When Skathi recognizes a certificate verification error and the platform supplies no leaf, it can retry the same permitted IP address and port without another DNS lookup. This diagnostic handshake has at most 500 ms within the remaining connection budget. It sends no request and may see a different certificate. If it fails, the original error stands and the fingerprint may be absent. Verify the fingerprint independently before granting it.
 
 ## Images
 

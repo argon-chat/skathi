@@ -293,7 +293,7 @@ std_fn!(fn create(g, args) {
     ] {
         define(g, obj, k, v, 1 | 4);
     }
-    for key in ["onmessage", "onmessageerror", "onerror"] {
+    for key in ["onmessage", "onmessageerror", "onerror", "onnetwork"] {
         define(g, obj, key, NULL, 0);
     }
     let (promise, created) = host::deferred(g);
@@ -440,6 +440,32 @@ pub(super) unsafe fn module(g: G, e: &Endpoint, key: String, names: Vec<String>)
         define(g, obj, "exports", host::frozen_strings(g, &names), 1 | 4);
         obj
     }
+}
+
+pub(super) fn certificate_refused(
+    app: redjs::context::ContextId,
+    id: u64,
+    origin: &str,
+    fingerprint: &str,
+) {
+    let origin = origin.to_owned();
+    let fingerprint = fingerprint.to_owned();
+    redjs::webapi::messaging::run_on(app, move |g| {
+        let Some(e) = endpoint(id) else { return };
+        if e.context != g as usize || e.backend.revoked() {
+            return;
+        }
+        let target = match &*e.local.borrow() {
+            Local::App(a) => a.object.v,
+            _ => return,
+        };
+        unsafe {
+            let event = events::new_trusted_event(g, "network");
+            define(g, event, "origin", js_string(g, &origin), 1 | 4);
+            define(g, event, "fingerprint", js_string(g, &fingerprint), 1 | 4);
+            events::dispatch(g, target, event);
+        }
+    });
 }
 
 pub(super) unsafe fn event(g: G, e: &Endpoint, ty: &str, v: u64) {

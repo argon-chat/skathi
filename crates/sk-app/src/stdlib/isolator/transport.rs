@@ -128,6 +128,7 @@ pub(super) struct Envelope {
 }
 
 pub(super) trait Backend: Send + Sync {
+    fn certificate_refused(&self, origin: &str, fingerprint: &str);
     fn running(&self, _active: bool) {}
     /// The isolate runs on the app's thread, beside the app's contexts.
     fn shares_thread(&self) -> bool {

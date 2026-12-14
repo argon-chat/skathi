@@ -310,21 +310,9 @@ impl Endpoint {
         let network = grants.net.policy.take();
         if let Some(policy) = &network {
             let backend = Arc::downgrade(&vm);
-            let budget = budget.clone();
             policy.on_certificate_refused(move |origin, fingerprint| {
-                let Some(backend) = backend.upgrade() else {
-                    return;
-                };
-                let line = format!("{origin} refused leaf certificate SHA-256 {fingerprint}");
-                let mut charge = Charge::new(&budget);
-                if charge.add(line.len()) {
-                    backend.send(
-                        true,
-                        Envelope {
-                            frame: Frame::Console(2, line),
-                            charge,
-                        },
-                    );
+                if let Some(backend) = backend.upgrade() {
+                    backend.certificate_refused(origin, fingerprint);
                 }
             })?;
         }
