@@ -32,12 +32,13 @@ struct Pending {
     owner: ContextId,
     resolve: u64,
     reject: u64,
+    receive: bool,
     next: bool,
     signal: Option<(u64, u64)>,
 }
 
 impl Pending {
-    unsafe fn new(g: G, next: bool) -> (u64, Self) {
+    unsafe fn new(g: G, receive: bool, next: bool) -> (u64, Self) {
         unsafe {
             let (mut resolve, mut reject, mut promise) = (UNDEF, UNDEF, UNDEF);
             redjs::ffi::redjs_promise_create(g, &mut resolve, &mut reject, &mut promise);
@@ -49,6 +50,7 @@ impl Pending {
                     owner: Context::from_raw(g).id(),
                     resolve,
                     reject,
+                    receive,
                     next,
                     signal: None,
                 },
@@ -474,10 +476,18 @@ std_fn!(fn on_abort(g, args) {
     Ok(UNDEF)
 });
 
-/// Registers a waiter for `request`, rejecting at once when `signal` already aborted.
-unsafe fn wait(g: G, pool: &Pool, request: u64, signal: Option<u64>, next: bool) -> Js<u64> {
+/// Registers a waiter for `request`. False when `signal` aborted while its listener was added: the
+/// promise is then rejected and nothing waits.
+unsafe fn wait(
+    g: G,
+    pool: &Pool,
+    request: u64,
+    signal: Option<u64>,
+    receive: bool,
+    next: bool,
+) -> Js<(u64, bool)> {
     unsafe {
-        let (promise, mut pending) = Pending::new(g, next);
+        let (promise, mut pending) = Pending::new(g, receive, next);
         if let Some(s) = signal {
             let side = if pool.side == Side::App { 0.0 } else { 1.0 };
             let f = make_fn(g, "abort", 1, on_abort);
@@ -498,7 +508,7 @@ unsafe fn wait(g: G, pool: &Pool, request: u64, signal: Option<u64>, next: bool)
             })?;
             let once = new_object(g, UNDEF);
             define(g, once, "once", TRUE, 0);
-            let _ = call(
+            let added = call(
                 g,
                 get(g, s, "addEventListener"),
                 s,
@@ -507,23 +517,36 @@ unsafe fn wait(g: G, pool: &Pool, request: u64, signal: Option<u64>, next: bool)
             redjs::ffi::redjs_protect(g, s);
             redjs::ffi::redjs_protect(g, listener);
             pending.signal = Some((s, listener));
+            if let Err(e) = added {
+                pending.abandon(g);
+                glue::rjs_throw(g, e);
+                return Err(Thrown);
+            }
+            // Adding the listener ran script, which may have aborted before anything waited.
+            if abort::is_aborted(g, s) {
+                pending.finish(g, Err(get(g, s, "reason")));
+                return Ok((promise, false));
+            }
         }
         pool.waiters.borrow_mut().insert(request, pending);
-        Ok(promise)
+        Ok((promise, true))
     }
 }
 
-unsafe fn refuse(g: G, pool: &Pool, why: Refusal) -> u64 {
+unsafe fn refusal(g: G, pool: &Pool, why: Refusal) -> u64 {
     unsafe {
-        let e = match why {
+        match why {
             Refusal::Ended => ended_error(g, pool, pool_exit(pool)),
             Refusal::Closed => host::error(g, "InvalidStateError", "The pool is closed"),
             Refusal::Full | Refusal::Invalid => {
                 error_value(g, 2, "The pool has 1024 pending calls on this side")
             }
-        };
-        host::rejected_with(g, e)
+        }
     }
+}
+
+unsafe fn refuse(g: G, pool: &Pool, why: Refusal) -> u64 {
+    unsafe { host::rejected_with(g, refusal(g, pool, why)) }
 }
 
 fn pool_exit(pool: &Pool) -> Exit {
@@ -542,12 +565,17 @@ unsafe fn request(g: G, pool: &Rc<Pool>, receive: bool, options: u64, next: bool
         {
             return Ok(host::rejected_with(g, get(g, s, "reason")));
         }
-        match pool.ending.get() {
-            Ending::Open => {}
-            Ending::Closed if next => return Ok(host::resolved(g, step(g, UNDEF, true))),
-            Ending::Closed => return Ok(refuse(g, pool, Refusal::Closed)),
-            Ending::Ended(_) if receive => return Ok(refuse(g, pool, Refusal::Ended)),
-            Ending::Ended(_) => {}
+        // The app's close stays the answer after its isolate ends too.
+        let closed = pool.ending.get() == Ending::Closed
+            || (pool.side == Side::App && pool.table(|t| t.closed()));
+        if closed && next {
+            return Ok(host::resolved(g, step(g, UNDEF, true)));
+        }
+        if closed {
+            return Ok(refuse(g, pool, Refusal::Closed));
+        }
+        if receive && matches!(pool.ending.get(), Ending::Ended(_)) {
+            return Ok(refuse(g, pool, Refusal::Ended));
         }
         if pool
             .endpoint()
@@ -556,6 +584,11 @@ unsafe fn request(g: G, pool: &Rc<Pool>, receive: bool, options: u64, next: bool
             return Ok(refuse(g, pool, Refusal::Full));
         }
         let id = pool.token();
+        // Waiting first: what fails there, or aborts, has taken nothing from the pool.
+        let (promise, waiting) = wait(g, pool, id, signal, receive, next)?;
+        if !waiting {
+            return Ok(promise);
+        }
         match pool.side {
             Side::App => {
                 let decided = pool.table(|t| {
@@ -565,18 +598,19 @@ unsafe fn request(g: G, pool: &Rc<Pool>, receive: bool, options: u64, next: bool
                         t.acquire(Side::App, id)
                     }
                 });
-                let grant = match decided {
-                    Ok(grant) => grant,
-                    Err(why) => return Ok(refuse(g, pool, why)),
-                };
-                let promise = wait(g, pool, id, signal, next)?;
-                if let Some(grant) = grant {
-                    dispatch(g, pool, grant);
+                match decided {
+                    Ok(Some(grant)) => dispatch(g, pool, grant),
+                    Ok(None) => {}
+                    Err(why) => {
+                        let pending = pool.waiters.borrow_mut().remove(&id);
+                        if let Some(p) = pending {
+                            p.finish(g, Err(refusal(g, pool, why)));
+                        }
+                    }
                 }
                 Ok(promise)
             }
             Side::Isolate => {
-                let promise = wait(g, pool, id, signal, next)?;
                 let index = pool.index();
                 let frame = if receive {
                     Frame::SlotReceive(index, id)
@@ -652,6 +686,7 @@ unsafe fn close(g: G, pool: &Rc<Pool>) {
                 p.closed(g);
             }
         }
+        settle_ready(g, pool, None);
         let told = pool.granted.get().is_some()
             && pool.endpoint().is_some_and(|e| e.backend.exit().is_none())
             && pool.tell(Frame::PoolClose(pool.index()));
@@ -675,10 +710,29 @@ unsafe fn reclaim(g: G, pool: &Rc<Pool>) {
     }
 }
 
-/// Unmaps a closed pool's memory once neither side can reach it; buffers still around keep it.
+/// Grants not yet handed out when the pool closes or its isolate ends: their waiters settle as the
+/// waiting ones do, and their slots go back.
+unsafe fn settle_ready(g: G, pool: &Rc<Pool>, ended: Option<Exit>) {
+    unsafe {
+        let ready: Vec<Grant> = pool.ready.borrow_mut().drain(..).collect();
+        for grant in ready {
+            let pending = pool.waiters.borrow_mut().remove(&grant.request);
+            decline(g, pool, grant.slot);
+            if let Some(p) = pending {
+                match ended {
+                    Some(why) => p.finish(g, Err(ended_error(g, pool, why))),
+                    None => p.closed(g),
+                }
+            }
+        }
+    }
+}
+
+/// Unmaps a pool the app closed once neither side can reach it; buffers still around keep it. An
+/// ended isolate alone keeps it: the app may still acquire.
 fn settle_memory(pool: &Pool) {
     let idle = pool.table(|t| t.idle());
-    if idle && pool.ending.get() != Ending::Open && pool.leases.borrow().is_empty() {
+    if idle && pool.table(|t| t.closed()) && pool.leases.borrow().is_empty() {
         pool.region.borrow_mut().take();
     }
 }
@@ -943,15 +997,53 @@ unsafe fn hand_out(g: G, pool: &Rc<Pool>) {
                 break;
             };
             let pending = pool.waiters.borrow_mut().remove(&grant.request);
-            match pending {
-                Some(p) => match lease(g, pool, grant.slot, grant.sent) {
+            match (pending, grant.sent) {
+                (Some(p), sent) => match lease(g, pool, grant.slot, sent) {
                     Ok(slot) => p.grant(g, slot),
                     Err(e) => {
                         decline(g, pool, grant.slot);
                         p.finish(g, Err(e));
                     }
                 },
-                None => decline(g, pool, grant.slot),
+                (None, Some(sent)) if hand_on(g, pool, grant.slot, sent) => {}
+                (None, _) => decline(g, pool, grant.slot),
+            }
+        }
+    }
+}
+
+/// A received slot whose receive went away goes to the earliest receive still waiting on this
+/// side, so receives get slots in send order. False when none waits: the caller gives it back.
+unsafe fn hand_on(g: G, pool: &Rc<Pool>, slot: u32, sent: Sent) -> bool {
+    unsafe {
+        let earliest = pool
+            .waiters
+            .borrow()
+            .iter()
+            .filter(|(_, p)| p.receive)
+            .map(|(id, _)| *id)
+            .min();
+        let Some(id) = earliest else { return false };
+        let Some(p) = pool.waiters.borrow_mut().remove(&id) else {
+            return false;
+        };
+        // Its own slot, sent or still to come, then finds it gone and moves on in turn.
+        match pool.side {
+            Side::App => {
+                pool.table(|t| t.cancel(Side::App, id));
+            }
+            Side::Isolate => {
+                pool.tell(Frame::SlotCancel(pool.index(), id));
+            }
+        }
+        match lease(g, pool, slot, Some(sent)) {
+            Ok(object) => {
+                p.grant(g, object);
+                true
+            }
+            Err(e) => {
+                p.finish(g, Err(e));
+                false
             }
         }
     }
@@ -1248,24 +1340,24 @@ unsafe fn isolate_frame(g: G, e: &Endpoint, frame: Frame) {
                 };
                 let pending = pool.waiters.borrow_mut().remove(&request);
                 let sent = sent.map(|(len, tag)| Sent { len, tag });
-                let granted = match pending {
-                    Some(p) if slot < pool.slots && pool.ending.get() == Ending::Open => {
-                        match lease(g, &pool, slot, sent) {
-                            Ok(object) => {
-                                p.grant(g, object);
-                                true
-                            }
-                            Err(err) => {
-                                p.finish(g, Err(err));
-                                false
-                            }
+                let usable = slot < pool.slots && pool.ending.get() == Ending::Open;
+                let granted = match (pending, sent) {
+                    (Some(p), sent) if usable => match lease(g, &pool, slot, sent) {
+                        Ok(object) => {
+                            p.grant(g, object);
+                            true
                         }
-                    }
-                    Some(p) => {
+                        Err(err) => {
+                            p.finish(g, Err(err));
+                            false
+                        }
+                    },
+                    (Some(p), _) => {
                         p.closed(g);
                         false
                     }
-                    None => false,
+                    (None, Some(sent)) if usable => hand_on(g, &pool, slot, sent),
+                    (None, _) => false,
                 };
                 if !granted {
                     pool.tell(Frame::SlotDecline(index, slot));
@@ -1276,6 +1368,8 @@ unsafe fn isolate_frame(g: G, e: &Endpoint, frame: Frame) {
                     return;
                 };
                 if stop(g, &pool) {
+                    // Before the answer, so the app's unmapping is the last reference going.
+                    pool.region.borrow_mut().take();
                     pool.tell(Frame::PoolClose(index));
                     pool.stopped.store(true, Ordering::Release);
                 } else {
@@ -1357,6 +1451,7 @@ pub(super) unsafe fn ended(g: G, e: &Endpoint, why: Exit, stopped: bool) {
                         }
                     }
                 }
+                settle_ready(g, &pool, (!closed).then_some(why));
             }
             if stopped {
                 reclaim(g, &pool);
@@ -1495,24 +1590,29 @@ mod tests {
                          return JSON.stringify(await sharedPools['{check}']({{ create, SharedPool, gc: __gc }})); }})()"
                     ))
                     .unwrap();
-                let promise = Root::new(g, promise.0);
-                let until = Instant::now() + Duration::from_secs(120);
-                loop {
-                    let (state, value) = c.promise_info(Value(promise.v)).unwrap();
-                    match state {
-                        1 => return c.read_string(value).unwrap(),
-                        2 => {
-                            let (message, stack) = c.error_info(value);
-                            panic!("{level} {check}: {message}\n{stack}");
-                        }
-                        _ => {}
-                    }
-                    assert!(Instant::now() < until, "{level} {check} did not settle");
-                    rt.pump(redjs::web::PUMP_MICROTASKS | redjs::web::PUMP_TIMERS);
-                    std::thread::sleep(Duration::from_millis(1));
-                }
+                settle(rt, &c, promise, &format!("{level} {check}"))
             })
         })
+    }
+
+    /// What `promise` resolves to, read as a string, pumping `rt` until it settles.
+    fn settle(rt: &JsRuntime, c: &Context, promise: Value, what: &str) -> String {
+        let promise = Root::new(c.raw(), promise.0);
+        let until = Instant::now() + Duration::from_secs(120);
+        loop {
+            let (state, value) = c.promise_info(Value(promise.v)).unwrap();
+            match state {
+                1 => return c.read_string(value).unwrap(),
+                2 => {
+                    let (message, stack) = c.error_info(value);
+                    panic!("{what}: {message}\n{stack}");
+                }
+                _ => {}
+            }
+            assert!(Instant::now() < until, "{what} did not settle");
+            rt.pump(redjs::web::PUMP_MICROTASKS | redjs::web::PUMP_TIMERS);
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]
@@ -1533,6 +1633,13 @@ mod tests {
     fn waits_leave_timers_running_and_aborts_take_nothing() {
         for level in ["vm", "realm"] {
             assert_eq!(run(level, "waiting"), "true");
+        }
+    }
+
+    #[test]
+    fn a_receive_aborted_after_its_grant_keeps_send_order() {
+        for level in ["vm", "realm"] {
+            assert_eq!(run(level, "receiveOrder"), "true");
         }
     }
 
@@ -1801,6 +1908,133 @@ mod tests {
                 "unmapped with the last lease"
             );
             assert_eq!(pool.mapped(), 0);
+        });
+    }
+
+    /// The state of `promise` and, when it rejected, the error's name.
+    unsafe fn outcome(c: &Context, promise: &Root) -> (u32, String) {
+        unsafe {
+            let (state, value) = c.promise_info(Value(promise.v)).unwrap();
+            let name = if state == 2 {
+                c.read_string(Value(get(c.raw(), value.0, "name")))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            (state, name)
+        }
+    }
+
+    #[test]
+    fn grants_not_yet_handed_out_settle_with_the_close_or_the_exit() {
+        for exit in [false, true] {
+            with_isolate(move |rt, e, _, pool| unsafe {
+                let c = rt.ctx();
+                let g = c.raw();
+                c.global_set("pool", Value(new_pool_object(g, pool.clone())))
+                    .unwrap();
+                let (e, p) = (e.clone(), pool.clone());
+                let end = c
+                    .function("end", 0, move |g, _| {
+                        if exit {
+                            ended(g, &e, Exit::Terminated, false);
+                        } else {
+                            close(g, &p);
+                        }
+                        UNDEF
+                    })
+                    .unwrap();
+                c.global_set("end", end).unwrap();
+                // In one turn, as script does it: the grant is made, its hand-out still queued.
+                let got = c.eval("(() => { const got = pool.acquire(); end(); return got; })()");
+                let got = Root::new(g, got.unwrap().0);
+                rt.pump(redjs::web::PUMP_MICROTASKS);
+                let name = if exit {
+                    "IsolateError"
+                } else {
+                    "InvalidStateError"
+                };
+                assert_eq!(outcome(&c, &got), (2, name.into()), "exit {exit}");
+                assert_eq!(pool.table(|t| t.counts().app), 0, "its slot went back");
+                close(g, pool);
+                assert_eq!(pool.mapped(), 0, "the closed pool unmapped");
+            });
+        }
+    }
+
+    #[test]
+    fn the_app_still_acquires_after_its_isolate_ends() {
+        with_isolate(|rt, e, vm, pool| unsafe {
+            let c = rt.ctx();
+            let g = c.raw();
+            vm.terminate(Exit::Terminated);
+            ended(g, e, Exit::Terminated, true);
+            let got = Root::new(g, request(g, pool, false, UNDEF, false).unwrap_or(UNDEF));
+            rt.pump(redjs::web::PUMP_MICROTASKS);
+            let (state, slot) = c.promise_info(Value(got.v)).unwrap();
+            assert_eq!(state, 1, "the free slot is the app's");
+            call(g, get(g, slot.0, "release"), slot.0, &[])
+                .ok()
+                .unwrap();
+            close(g, pool);
+            assert_eq!(pool.mapped(), 0, "close() unmaps it");
+        });
+    }
+
+    #[test]
+    fn a_pool_the_app_closed_stays_closed_when_its_isolate_ends() {
+        with_isolate(|rt, e, vm, pool| unsafe {
+            let c = rt.ctx();
+            let g = c.raw();
+            close(g, pool);
+            vm.terminate(Exit::Terminated);
+            ended(g, e, Exit::Terminated, true);
+            let next = Root::new(g, request(g, pool, true, UNDEF, true).unwrap_or(UNDEF));
+            let acquired = Root::new(g, request(g, pool, false, UNDEF, false).unwrap_or(UNDEF));
+            rt.pump(redjs::web::PUMP_MICROTASKS);
+            let (state, step) = c.promise_info(Value(next.v)).unwrap();
+            assert_eq!(state, 1, "next() ends the loop");
+            assert_eq!(get(g, step.0, "done"), TRUE);
+            assert_eq!(outcome(&c, &acquired), (2, "InvalidStateError".into()));
+        });
+    }
+
+    #[test]
+    fn the_isolate_lets_go_of_a_closed_pool_before_it_answers() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|rt| unsafe {
+                let c = rt.ctx();
+                let g = c.raw();
+                let std = new_object(g, UNDEF);
+                binding::install(g, std);
+                c.global_set("iso", Value(get(g, std, "isolator"))).unwrap();
+                let started = c
+                    .eval(
+                        "(async () => { const { isolator, SharedPool } = iso; \
+                         globalThis.frames = new SharedPool({ slots: 1, slotSize: 4096 }); \
+                         globalThis.isolate = await isolator.create({ level: 'vm', shared: { frames } }); \
+                         isolate.define('plugin:p', 'import frames from \"shared:frames\"; export function slots() { return String(frames.slots) }'); \
+                         const p = await isolate.import('plugin:p'); \
+                         return await p.call('slots'); })()",
+                    )
+                    .unwrap();
+                assert_eq!(settle(rt, &c, started, "start"), "1");
+                let pool = this_pool(g, c.eval("frames").unwrap().0).ok().unwrap();
+                let start = pool.region.borrow().as_ref().unwrap().as_ptr() as usize;
+                c.eval("frames.close()").unwrap();
+                assert_eq!(pool.mapped(), 0, "the app lets go at once");
+                let until = Instant::now() + Duration::from_secs(10);
+                while sk_isolate::region::contains(start) {
+                    assert!(
+                        Instant::now() < until,
+                        "the isolate kept the closed pool mapped"
+                    );
+                    rt.pump(redjs::web::PUMP_MICROTASKS | redjs::web::PUMP_TIMERS);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let done = c.eval("isolate.terminate().then(() => 'done')").unwrap();
+                assert_eq!(settle(rt, &c, done, "terminate"), "done");
+            })
         });
     }
 }

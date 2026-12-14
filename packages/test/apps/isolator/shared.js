@@ -193,6 +193,31 @@ export async function produce(rounds) {
         check(await rejectsWith(frames.acquire({ signal: AbortSignal.abort(already) }), already), "an aborted signal");
         c.release();
         d.release();
+        const sync = new AbortController();
+        const syncReason = new Error("sync");
+        sync.signal.addEventListener = function (...args) {
+          sync.abort(syncReason);
+          return EventTarget.prototype.addEventListener.apply(this, args);
+        };
+        check(
+          await rejectsWith(frames.acquire({ signal: sync.signal }), syncReason),
+          "aborted while acquire() adds its listener",
+        );
+        const refusing = new AbortController();
+        refusing.signal.addEventListener = () => {
+          throw new RangeError("no listeners");
+        };
+        same(
+          await settled(Promise.resolve().then(() => frames.acquire({ signal: refusing.signal }))),
+          ["error", "RangeError", null],
+          "a signal that refuses the listener",
+        );
+        const free = await Promise.race([
+          Promise.all([frames.acquire(), frames.acquire()]),
+          tick(500).then(() => null),
+        ]);
+        check(free, "neither of those took a slot");
+        for (const s of free) s.release();
         isolate.define(
           "plugin:wait",
           `import frames from "shared:frames";
@@ -215,6 +240,50 @@ export async function produce(rounds) {
         );
         const plugin = await isolate.import("plugin:wait");
         same(await plugin.call("hold"), [true, true, true], "the isolate's acquire waits and aborts");
+        return true;
+      } finally {
+        await isolate.terminate();
+        frames.close();
+      }
+    },
+
+    /** A receive aborted after its slot was granted passes it on: the others still get slots in send order. */
+    async receiveOrder({ create, SharedPool }) {
+      const frames = new SharedPool({ slots: 4, slotSize: 16 });
+      const isolate = await create({ shared: { frames } });
+      try {
+        isolate.define(
+          "plugin:order",
+          `import frames from "shared:frames";
+          export async function send() {
+            for (let tag = 1; tag <= 2; tag++) (await frames.acquire()).send(0, tag);
+          }
+          export async function receive() {
+            const ctl = new AbortController();
+            const first = frames.receive({ signal: ctl.signal }).then(() => "got", e => e.name);
+            const second = frames.receive();
+            ctl.abort();
+            const next = await second;
+            const after = await frames.receive();
+            const tags = [await first, next.tag, after.tag];
+            next.release(); after.release();
+            return tags;
+          }`,
+        );
+        const plugin = await isolate.import("plugin:order");
+        await plugin.call("send");
+        await tick(20);
+        const ctl = new AbortController();
+        const first = settled(frames.receive({ signal: ctl.signal }));
+        const second = frames.receive();
+        ctl.abort();
+        const next = await second;
+        const after = await frames.receive();
+        same([(await first)[1], next.tag, after.tag], ["AbortError", 1, 2], "the app's receives");
+        for (let tag = 1; tag <= 2; tag++) (await frames.acquire()).send(0, tag);
+        next.release();
+        after.release();
+        same(await plugin.call("receive"), ["AbortError", 1, 2], "the isolate's receives");
         return true;
       } finally {
         await isolate.terminate();
@@ -454,10 +523,11 @@ export async function produce(rounds) {
       await (async () => {
         await frames.acquire();
       })();
+      const acquired = frames.acquire();
       for (let n = 0; n < 50; n++) {
         gc();
         await tick(10);
-        const got = await Promise.race([frames.acquire(), tick(10).then(() => null)]);
+        const got = await Promise.race([acquired, tick(10).then(() => null)]);
         if (got) {
           got.release();
           frames.close();

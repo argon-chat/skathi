@@ -3015,6 +3015,7 @@ describe("shared pools", () => {
 
     test(`${level}: waits leave the app running and aborts take nothing`, async () => {
       expect(await pools(level, "waiting")).toBe(true);
+      expect(await pools(level, "receiveOrder")).toBe(true);
     }, 70_000);
 
     test(`${level}: an ended isolate gives its slots back`, async () => {
