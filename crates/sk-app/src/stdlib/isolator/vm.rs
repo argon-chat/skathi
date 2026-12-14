@@ -320,7 +320,12 @@ impl Backend for Vm {
         let target = if to_app { Some(self.app) } else { state.target };
         let id = self.id;
         target.is_some_and(|target| {
-            messaging::run_on(target, move |g| super::deliver(g, id, envelope))
+            let deliver = move |g| super::deliver(g, id, envelope);
+            if to_app {
+                super::on_main_thread(target, deliver)
+            } else {
+                messaging::run_on(target, deliver)
+            }
         })
     }
 

@@ -347,10 +347,11 @@ Every isolate has one **byte budget** of 64 MiB. It covers data in transit, pend
 
 Two more limits are yours to set:
 
-| `limits`   | Low                                                | Moderate                                    | Max                                             |
-| ---------- | -------------------------------------------------- | ------------------------------------------- | ----------------------------------------------- |
-| `memory`   | rejected with `unsupported`: the heap is the app's | a soft heap limit, checked by the collector | the whole helper process, engine start included |
-| `taskTime` | always on, 1,000 ms unless you say otherwise       | one uninterrupted task                      | each task, plus the helper's own CPU time       |
+| Setting    | Low                                                | Moderate                                    | Max                                               |
+| ---------- | -------------------------------------------------- | ------------------------------------------- | ------------------------------------------------- |
+| `wasm`     | unavailable (`"realm"`)                            | unavailable (`"vm"`)                        | available when `supports("process").wasm` is true |
+| `memory`   | rejected with `unsupported`: the heap is the app's | a soft heap limit, checked by the collector | the whole helper process, engine start included   |
+| `taskTime` | always on, 1,000 ms unless you say otherwise       | one uninterrupted task                      | each task, plus the helper's own CPU time         |
 
 `await sandbox.memory()` reports `heapSize`, `heapCapacity` and `external`, and at Max the latest `process` sample in bytes.
 

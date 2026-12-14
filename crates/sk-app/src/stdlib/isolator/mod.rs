@@ -682,6 +682,35 @@ impl ModuleLoader for Loader {
     }
 }
 
+static DELIVERIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) fn queued() -> bool {
+    DELIVERIES.load(std::sync::atomic::Ordering::Acquire) != 0
+}
+
+fn on_main_thread(
+    target: redjs::context::ContextId,
+    task: impl FnOnce(G) + Send + 'static,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    struct Pending;
+    impl Drop for Pending {
+        fn drop(&mut self) {
+            DELIVERIES.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+    DELIVERIES.fetch_add(1, Ordering::AcqRel);
+    let pending = Pending;
+    let sent = redjs::webapi::messaging::run_on(target, move |g| {
+        drop(pending);
+        task(g);
+    });
+    if sent {
+        crate::background::prompt();
+    }
+    sent
+}
+
 fn deliver(g: G, id: u64, envelope: Envelope) {
     if let Some(e) = endpoint_in(g, id) {
         unsafe { protocol::deliver(g, &e, envelope) };

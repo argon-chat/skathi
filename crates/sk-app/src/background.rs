@@ -129,6 +129,18 @@ pub fn start(cx: &mut App) {
         };
         // Fails while the window is mid-update; the frame `embed::wake` also asked for drains it.
         let _ = handle.update(cx, |_, window, cx| prompt_wave(window, cx));
+        // A chain of replies must yield to the next paint.
+        if PROMPTED.load(Ordering::Acquire) {
+            let mut yielded = false;
+            std::future::poll_fn(|task| {
+                if std::mem::replace(&mut yielded, true) {
+                    return Poll::Ready(());
+                }
+                task.waker().wake_by_ref();
+                Poll::Pending
+            })
+            .await;
+        }
     })
     .detach();
     cx.spawn(async move |cx| loop {
@@ -187,7 +199,7 @@ fn prompt_wave(window: &mut gpui::Window, cx: &mut App) {
     if !pumped_once()
         || sk_runtime::with_app(|_| ()).is_some()
         || sk_runtime::bridge::poisoned()
-        || !crate::embed::queued()
+        || !(crate::embed::queued() || crate::stdlib::isolator::queued())
     {
         return;
     }
