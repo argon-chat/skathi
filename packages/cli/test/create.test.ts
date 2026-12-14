@@ -256,6 +256,36 @@ test("--framework picks minimal's flavour and refuses a template in the other fr
   expect(existsSync(weather)).toBe(false);
 });
 
+test("the agent files follow the answer, and each skill has the stub Claude Code finds it by", async () => {
+  const full = fresh();
+  create(full, { template: "svelte" });
+  expect(read(full, "AGENTS.md")).toContain("written in Svelte 5");
+  expect(read(full, "AGENTS.md")).not.toContain("{{");
+  expect(read(full, "CLAUDE.md")).toBe("@AGENTS.md\n");
+  const skill = read(full, ".agents/skills/skathi-basics/SKILL.md");
+  const stub = read(full, ".claude/skills/skathi-basics/SKILL.md");
+  const description = /^description: .+$/m.exec(skill)?.[0];
+  expect(description).toBeDefined();
+  expect(stub).toContain("name: skathi-basics");
+  expect(stub).toContain(description!);
+  expect(stub).toContain(".agents/skills/skathi-basics/SKILL.md");
+
+  const instructions = fresh();
+  expect(await createCommand(instructions, { agents: "instructions", yes: true, color: false })).toBe(0);
+  expect(existsSync(join(instructions, "AGENTS.md"))).toBe(true);
+  expect(read(instructions, "AGENTS.md")).not.toContain("## Skills");
+  expect(existsSync(join(instructions, ".agents"))).toBe(false);
+  expect(existsSync(join(instructions, ".claude"))).toBe(false);
+
+  const none = fresh();
+  create(none, { agents: "none" });
+  for (const f of ["AGENTS.md", "CLAUDE.md", ".agents", ".claude"]) expect(existsSync(join(none, f))).toBe(false);
+
+  const wrong = fresh();
+  await expect(createCommand(wrong, { agents: "cursor", yes: true })).rejects.toThrow(ConfigError);
+  expect(existsSync(wrong)).toBe(false);
+});
+
 test("keeping devtools keeps them in sk publish", () => {
   const dir = fresh();
   create(dir, { keepDevtools: true });

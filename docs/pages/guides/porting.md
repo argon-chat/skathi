@@ -149,7 +149,7 @@ A Skathi app is one JavaScript realm and one component tree. A second window is
 [`<SkWindow>`](/guides/pop-out-windows/) around a part of that tree:
 
 ```vue framework="vue"
-<SkWindow v-if="settingsOpen" title="Settings" :width="520" :height="640" @close="settingsOpen = false">
+<SkWindow v-if="settingsOpen" title="Settings" :bounds="{ width: 520, height: 640 }" @close="settingsOpen = false">
   <SettingsPanel />
 </SkWindow>
 ```
