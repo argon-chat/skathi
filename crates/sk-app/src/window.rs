@@ -1748,7 +1748,7 @@ thread_local! {
 /// window's first included) writes the forced one back; nothing is written under `system`. On
 /// macOS each frame checks the window's own `NSAppearance`, which also covers pop-outs opened
 /// later and a view moved into another window.
-fn keep_theme(window: &Window) {
+pub(crate) fn keep_theme(window: &Window) {
     #[cfg(target_os = "macos")]
     appearance::keep(
         crate::popout_mac::view_of(
