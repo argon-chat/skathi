@@ -347,6 +347,7 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
         "display"
             | "content-visibility"
             | "opacity"
+            | "backdrop-filter"
             | "box-shadow"
             | "text-shadow"
             | "translate"
@@ -516,10 +517,18 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
             Some(names) => names.join(" "),
             None => "none".into(),
         },
-        "backdrop-filter" => match cs.base.backdrop_blur {
-            Some(r) => format!("blur({}px)", f32::from(r)),
-            None => "none".into(),
-        },
+        "backdrop-filter" => sk_css::backdrop_filter_css(
+            overlay
+                .as_ref()
+                .and_then(|style| style.backdrop_blur)
+                .or(cs.base.backdrop_blur)
+                .unwrap_or_default(),
+            overlay
+                .as_ref()
+                .and_then(|style| style.backdrop_saturation)
+                .or(cs.base.backdrop_saturation)
+                .unwrap_or(1.0),
+        ),
         // reka-ui's `Presence` reads `animationName` to decide whether to wait for `animationend`, so
         // this must be the truth or an exit animation never plays or never finishes.
         "animation-name" if cs.animations.is_empty() => "none".into(),
@@ -938,6 +947,25 @@ mod tests {
         assert!(query(":root", root, QueryMode::Descendants)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn computed_backdrop_filter_reads_the_running_transition() {
+        let id = tree::with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let id = t.create_element(div);
+            t.insert(id, root, 0);
+            id
+        });
+        tree::set_engine(sk_css::Engine::compile(
+            "div { backdrop-filter: blur(4px) saturate(0.5); transition: backdrop-filter 1s linear 60s }
+             .on { backdrop-filter: blur(12px) saturate(2) }",
+        ));
+        tree::restyle_all();
+        tree::with_tree(|t| t.set_class(id, "on"));
+        tree::flush_pending_style();
+        assert_eq!(prop(id, "backdrop-filter"), "blur(4px) saturate(0.5)");
     }
 
     #[test]

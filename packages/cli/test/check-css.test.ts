@@ -59,7 +59,8 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
       fileFindings("sample.css", `.box { ${property}: ${value} }`, false)[0]?.code ?? null;
     expect(code("transform", "translateX(1px) rotateY(3deg)")).toBe("SK4002");
     expect(code("transform", "translate3d(0, 0, 0) scale(2)")).toBeNull();
-    expect(code("-webkit-backdrop-filter", "saturate(180%) blur(8px)")).toBe("SK4002");
+    expect(code("-webkit-backdrop-filter", "brightness(2) blur(8px)")).toBe("SK4002");
+    expect(code("backdrop-filter", "saturate(180%) blur(8px)")).toBeNull();
     expect(code("filter", "url(#shadow)")).toBeNull();
     expect(code("filter", "drop-shadow(0 1px 2px red)")).toBe("SK4006");
     expect(code("width", "FIT-CONTENT")).toBe("SK4002");

@@ -64,6 +64,9 @@ impl Account for Frame {
 pub(super) struct Budget(AtomicUsize);
 
 impl Budget {
+    pub fn held(&self) -> usize {
+        self.0.load(Ordering::Acquire)
+    }
     pub fn reserve(&self, bytes: usize) -> bool {
         self.0
             .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
@@ -127,7 +130,17 @@ pub(super) struct Envelope {
     pub charge: Charge,
 }
 
+#[derive(Debug)]
+pub(super) enum StartError {
+    Full(String),
+    Failed(String),
+}
+
 pub(super) trait Backend: Send + Sync {
+    fn address_refused(&self, name: &str, address: std::net::SocketAddr);
+    fn message_bytes(&self, n: usize, _: usize) -> usize {
+        size_of::<Envelope>().saturating_add(n)
+    }
     fn running(&self, _active: bool) {}
     /// The isolate runs on the app's thread, beside the app's contexts.
     fn shares_thread(&self) -> bool {
@@ -139,7 +152,7 @@ pub(super) trait Backend: Send + Sync {
     fn exit_code(&self) -> Option<i64> {
         None
     }
-    fn start(self: Arc<Self>, grants: super::Grants) -> Result<(), String>;
+    fn start(self: Arc<Self>, grants: super::Grants) -> Result<(), StartError>;
     unsafe fn encode(
         &self,
         g: *mut std::ffi::c_void,

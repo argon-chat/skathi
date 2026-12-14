@@ -28,6 +28,7 @@ mod process;
 mod runtime;
 mod serial;
 mod support;
+pub(crate) use support::tasks::queued;
 pub(crate) mod svg_image;
 mod text;
 mod time;

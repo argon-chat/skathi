@@ -2,7 +2,8 @@ import { appStorage, createApp, h } from "@skathi-native/runtime";
 import { app } from "skathi:app";
 import { gc } from "skathi:runtime";
 import * as isolation from "skathi:isolator";
-import { ImageDecoder } from "skathi:image";
+import { ImageDecoder, ImageEncoder } from "skathi:image";
+import { TcpSocket } from "skathi:network";
 import { NativeBuffer } from "skathi:memory";
 import { dirs, fs } from "skathi:fs";
 
@@ -12,6 +13,8 @@ Object.assign(globalThis, {
   __SK_TEST_GC__: gc,
   __SK_TEST_QUIT__: () => app.quit(),
   __SK_TEST_IMAGE__: ImageDecoder,
+  __SK_TEST_ENCODER__: ImageEncoder,
+  __SK_TEST_TCP__: TcpSocket,
   __SK_TEST_ISOLATION__: isolation,
   __SK_TEST_STORAGE__: appStorage,
   __SK_TEST_NATIVE_BUFFER__: NativeBuffer,

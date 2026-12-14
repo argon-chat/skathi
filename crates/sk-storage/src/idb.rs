@@ -151,12 +151,39 @@ impl IndexedDbHost for Host {
     }
 }
 
+#[cfg(windows)]
+fn verbatim(folder: &Path) -> std::io::Result<PathBuf> {
+    use std::path::{Component, Prefix};
+    let absolute = std::path::absolute(folder)?;
+    let mut parts = absolute.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Ok(absolute);
+    };
+    let mut path = match prefix.kind() {
+        Prefix::Disk(_) => {
+            let mut s = std::ffi::OsString::from(r"\\?\");
+            s.push(absolute);
+            return Ok(s.into());
+        }
+        Prefix::UNC(server, share) => PathBuf::from(r"\\?\UNC\").join(server).join(share),
+        _ => return Ok(absolute),
+    };
+    for part in parts {
+        if let Component::Normal(name) = part {
+            path.push(name)
+        }
+    }
+    Ok(path)
+}
+
 pub fn partition(
     storage: &Path,
     intent: Option<bool>,
     quota: u64,
 ) -> Result<api::Partition, String> {
     let folder = storage.join("idb");
+    #[cfg(windows)]
+    let folder = verbatim(&folder).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let (mode, encryption) = decide(&folder, storage, intent, crypt::provider())?;
     Ok(api::Partition::new(Box::new(move || {

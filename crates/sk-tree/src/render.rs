@@ -393,8 +393,10 @@ impl gpui::Element for BoundsProbe {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let tag = window.set_hitbox_tag(self.id);
         if !self.root {
             self.inner.paint(window, cx);
+            window.set_hitbox_tag(tag);
             return;
         }
         let _profile_window =
@@ -404,6 +406,7 @@ impl gpui::Element for BoundsProbe {
         crate::pointer::capture_listeners(window);
         let span = crate::perf::Span::start();
         self.inner.paint(window, cx);
+        window.set_hitbox_tag(tag);
         crate::perf::note_paint(span.ms());
     }
 }
@@ -461,10 +464,12 @@ pub(crate) fn gc_node_state() {
         w.prev_exact_sizes.retain(|&id, _| live(id));
         w.focus_subs.retain(|&id, _| live(id));
         w.haptics.gc(&live);
+        w.effect_presses.gc(&live);
         if w.pointer_capture
             .is_some_and(|id| !live(id) || !tree::read_tree(|t| reaches_root(t, id)))
         {
             w.pointer_capture = None;
+            w.effect_presses.lost_primary();
         }
     });
     // Detaching the focused element blurs it, as in a browser. A node can stay allocated yet leave
@@ -943,6 +948,7 @@ fn flush_up_waves(window: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn cancel_press(window: &mut Window, cx: &mut App) {
+    crate::effect_press::end_primary(window, cx, None);
     let captured = crate::pointer::captured_target(window);
     crate::live_state::set_active(window, None);
     let press = windows::here(window, |w| match &mut w.press {
@@ -965,6 +971,7 @@ pub(crate) fn cancel_touch(window: &mut Window, cx: &mut App, position: Point<gp
         cancel_press(window, cx);
         return;
     }
+    crate::effect_press::end_primary(window, cx, None);
     let target = crate::pointer::captured_target(window)
         .unwrap_or_else(|| crate::pointer::target_at(window, position));
     crate::live_state::set_active(window, None);
@@ -1682,6 +1689,15 @@ pub(crate) fn actually_disabled(t: &Tree, id: u32) -> bool {
         (child, cur) = (cur, p.parent);
     }
     false
+}
+
+// The root holds keyboard dispatch when the document has no focused element.
+fn element_focus_styles(
+    id: u32,
+    root: u32,
+    states: Option<&sk_css::ComputedStates>,
+) -> Option<&sk_css::ComputedStates> {
+    states.filter(|_| id != root)
 }
 
 fn focus_handle_for<V: 'static>(
@@ -2637,10 +2653,8 @@ fn build_node<V: 'static>(
                 // gpui's `.focus()` / `.focus_visible()` rungs need a tracked focus handle, so a node
                 // with a `:focus` rule needs one even with no listeners or `tabindex`; it must not
                 // become click-focusable though.
-                let styled_focus = node
-                    .computed
-                    .as_ref()
-                    .is_some_and(|cs| cs.needs_focus_handle());
+                let focus_styles = element_focus_styles(id, root, node.computed.as_ref());
+                let styled_focus = focus_styles.is_some_and(|cs| cs.needs_focus_handle());
                 let handle = (focusable || (!is_input && styled_focus))
                     .then(|| focus_handle_for(id, tab_index, cx));
                 if let Some(h) = &handle {
@@ -2648,7 +2662,7 @@ fn build_node<V: 'static>(
                     if focusable {
                         watch_focus(id, h, window, cx);
                     }
-                    if let Some(cs) = &node.computed {
+                    if let Some(cs) = focus_styles {
                         if let Some(f) = cs.focus.clone() {
                             d = d.focus(move |_| (*f).clone());
                         }
@@ -4294,6 +4308,7 @@ pub(crate) fn effect_context(extras: &sk_css::Extras, style: &gpui::StyleRefinem
             .flatten()
             .any(|t| !t.is_identity())
         || style.backdrop_blur.is_some_and(|r| r > gpui::px(0.0))
+        || style.backdrop_saturation.is_some_and(|s| s != 1.0)
         || extras.blur.is_some_and(|b| b > 0.0)
         || extras.filter_url.is_some()
         || extras.drop_shadow.is_some()
@@ -4306,10 +4321,13 @@ pub(crate) fn effect_context(extras: &sk_css::Extras, style: &gpui::StyleRefinem
 /// An effect that shades the element's own painting contains its positioned descendants, as a
 /// filter does.
 fn reads_content(style: &gpui::StyleRefinement) -> bool {
-    [style.vn_effect, style.vn_effect_fade.map(|fade| fade.from)]
-        .into_iter()
-        .flatten()
-        .any(|spec| spec.is_some() && spec.flags & gpui::EFFECT_FLAG_NEEDS_CONTENT != 0)
+    [
+        style.vn_effect.as_ref(),
+        style.vn_effect_fade.as_ref().map(|fade| &fade.from),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|spec| spec.is_some() && spec.flags & gpui::EFFECT_FLAG_NEEDS_CONTENT != 0)
 }
 
 pub(crate) fn layer_of(
@@ -6593,6 +6611,25 @@ pub(crate) fn input_configuration(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn document_focus_does_not_style_the_dispatch_target() {
+        let mut states = computed(Default::default(), Default::default());
+        let mut ring = gpui::StyleRefinement::default();
+        ring.text.color = Some(gpui::red());
+        states.focus_visible = Some(ring.into());
+        let (root, button) = with_tree(|t| {
+            let root = t.create_root();
+            let tag = t.intern("button");
+            let button = t.create_element(tag);
+            t.insert(button, root, 0);
+            (root, button)
+        });
+        assert!(super::element_focus_styles(button, root, Some(&states))
+            .unwrap()
+            .needs_focus_handle());
+        assert!(super::element_focus_styles(root, root, Some(&states)).is_none());
+    }
+
+    #[test]
     fn a_detached_subtree_inherits_focus_and_keyboard_focus_colors_from_its_owner() {
         let (parent, menu) = with_tree(|t| {
             let parent = t.create_root();
@@ -7104,6 +7141,10 @@ mod tests {
         assert!(effect_context(
             &none,
             &style(&|s| s.backdrop_blur = Some(gpui::px(8.0)))
+        ));
+        assert!(effect_context(
+            &none,
+            &style(&|s| s.backdrop_saturation = Some(0.0))
         ));
         let isolated = sk_css::Extras {
             isolate: Some(true),

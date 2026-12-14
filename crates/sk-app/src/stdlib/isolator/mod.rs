@@ -62,6 +62,8 @@ struct Grants {
     wasm: bool,
     jit: bool,
     memory: Option<u64>,
+    #[serde(skip)]
+    start_time: Option<Duration>,
     task_time: Option<Duration>,
 }
 
@@ -303,6 +305,14 @@ impl Endpoint {
     ) -> Result<Rc<Self>, String> {
         let g = c.raw();
         let network = grants.net.policy.take();
+        if let Some(policy) = &network {
+            let backend = Arc::downgrade(&vm);
+            policy.on_address_refused(move |name, address| {
+                if let Some(backend) = backend.upgrade() {
+                    backend.address_refused(name, address);
+                }
+            })?;
+        }
         #[cfg(feature = "storages")]
         if let Some(quota) = grants.storage.quotas.cache {
             let disk = grants
@@ -682,33 +692,76 @@ impl ModuleLoader for Loader {
     }
 }
 
-static DELIVERIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-pub(crate) fn queued() -> bool {
-    DELIVERIES.load(std::sync::atomic::Ordering::Acquire) != 0
+type ContextId = redjs::context::ContextId;
+struct AppQueue {
+    id: ContextId,
+    count: std::sync::atomic::AtomicUsize,
 }
 
-fn on_main_thread(
-    target: redjs::context::ContextId,
-    task: impl FnOnce(G) + Send + 'static,
-) -> bool {
-    use std::sync::atomic::Ordering;
-    struct Pending;
-    impl Drop for Pending {
-        fn drop(&mut self) {
-            DELIVERIES.fetch_sub(1, Ordering::AcqRel);
+thread_local! {
+    static DELIVERIES: RefCell<BTreeMap<ContextId, Arc<AppQueue>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+pub(crate) fn queued() -> bool {
+    DELIVERIES.with(|queues| {
+        queues
+            .borrow()
+            .get(&super::support::tasks::main())
+            .is_some_and(|q| q.pending())
+    })
+}
+
+struct PendingDelivery(Arc<AppQueue>);
+
+impl Drop for PendingDelivery {
+    fn drop(&mut self) {
+        self.0
+            .count
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+impl AppQueue {
+    fn for_owner(id: ContextId) -> Arc<Self> {
+        DELIVERIES.with(|queues| {
+            let mut queues = queues.borrow_mut();
+            queues.retain(|_, q| Arc::strong_count(q) > 1);
+            queues
+                .entry(id)
+                .or_insert_with(|| {
+                    Arc::new(Self {
+                        id,
+                        count: Default::default(),
+                    })
+                })
+                .clone()
+        })
+    }
+
+    fn pending(&self) -> bool {
+        self.count.load(std::sync::atomic::Ordering::Acquire) != 0
+    }
+
+    fn begin(self: &Arc<Self>) -> PendingDelivery {
+        self.count.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        PendingDelivery(self.clone())
+    }
+
+    fn post(self: &Arc<Self>, task: impl FnOnce(G) + Send + 'static) -> bool {
+        self.post_to(self.id, task)
+    }
+
+    fn post_to(self: &Arc<Self>, target: ContextId, task: impl FnOnce(G) + Send + 'static) -> bool {
+        let pending = self.begin();
+        let sent = redjs::webapi::messaging::run_on(target, move |g| {
+            drop(pending);
+            task(g);
+        });
+        if sent && self.id == super::support::tasks::main() {
+            crate::background::after_wake();
         }
+        sent
     }
-    DELIVERIES.fetch_add(1, Ordering::AcqRel);
-    let pending = Pending;
-    let sent = redjs::webapi::messaging::run_on(target, move |g| {
-        drop(pending);
-        task(g);
-    });
-    if sent {
-        crate::background::prompt();
-    }
-    sent
 }
 
 fn deliver(g: G, id: u64, envelope: Envelope) {
@@ -720,6 +773,22 @@ fn deliver(g: G, id: u64, envelope: Envelope) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deliveries_only_wake_their_owner() {
+        let app = redjs::context::ContextId(u64::MAX - 1);
+        let other = redjs::context::ContextId(u64::MAX - 2);
+        let owner = AppQueue::for_owner(app);
+        let foreign = AppQueue::for_owner(other);
+        let _foreign = foreign.begin();
+        let a = owner.begin();
+        let b = AppQueue::for_owner(app).begin();
+        drop(a);
+        assert!(owner.pending());
+        drop(b);
+        assert!(!owner.pending());
+        assert!(foreign.pending());
+    }
 
     #[test]
     fn console_limits_empty_and_large_lines_before_dispatch() {

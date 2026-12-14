@@ -561,6 +561,8 @@ An app written for 0.12 builds as it is. These can change what you see:
 - **An SVG's `<image>` reads less.** Images inside an SVG resolve to the app's own assets and inline `data:` only. An SVG from disk, a blob or the network cannot pull in a file beside it.
 - **Lottie assets must be embedded.** An animation that points at external image or font files is refused. Embed them in the JSON.
 - **Single-instance keys changed for explicit data folders.** A host that sets `data_dir` gets a key from that folder. A 0.12 copy and a 0.13 copy on the same folder do not count as one instance.
+- **Rust workspace cleanup.** Delete the `async-task` override from `[patch.crates-io]`. Remove profile entries for `skathi-gpui-refineable`, `skathi-gpui-sum-tree`, `skathi-gpui-collections`, `skathi-gpui-util` and `skathi-gpui-scheduler`. Cargo warns about these packages because they are gone.
+- **Process isolates in a custom Rust host.** Make `skathi::isolator::run_helper_if_requested();` the first statement of `main`. The helper uses standard output to communicate with the app, so even a startup banner can break the connection.
 - **Rust hosts: new enum variants.** `Error::InstanceId` is new, and redjs's `Source` and `http::ErrorKind` are non-exhaustive now. Add a wildcard arm where you match them.
 - **gpui directly.** `HttpClient` is replaced by `ResourceLoader`, and the X11, web and Direct3D 11 features no longer exist.
 

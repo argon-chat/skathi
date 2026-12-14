@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { dlopen, FFIType, ptr } from "bun:ffi";
+import { dlopen, FFIType, JSCallback, ptr } from "bun:ffi";
 import { launch, MACOS, WAYLAND, WINDOWS } from "../src/index";
 
 const app = await launch({
@@ -9,6 +9,8 @@ const app = await launch({
 });
 const user32 = WINDOWS
   ? dlopen("user32.dll", {
+      EnumThreadWindows: { args: [FFIType.u32, FFIType.ptr, FFIType.i64], returns: FFIType.i32 },
+      GetWindowThreadProcessId: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
       GetWindowRect: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
       GetClientRect: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
       SetWindowPos: {
@@ -26,6 +28,59 @@ afterAll(async () => {
   await app.close();
 });
 const run = (body: string) => app.eval(`(() => { const w = __SK_WINDOW__.appWindow; ${body} })()`);
+test.skipIf(!WINDOWS)(
+  "one native window opens while the menu owner keeps drawing",
+  async () => {
+    if (!user32) return;
+    const thread = user32.symbols.GetWindowThreadProcessId(await app.hwnd(), null);
+    const seen = new Set<bigint>();
+    const each = new JSCallback(
+      (hwnd: bigint) => {
+        seen.add(hwnd);
+        return 1;
+      },
+      { args: [FFIType.u64, FFIType.i64], returns: FFIType.i32 },
+    );
+    const sample = () => user32.symbols.EnumThreadWindows(thread, each.ptr, 0n);
+    try {
+      await run(`
+        const anchor = document.body.firstElementChild;
+        const menu = globalThis.testMenu = document.createElement("div");
+        menu.style.cssText = "width: 120px; height: 40px; background: white";
+        menu.textContent = "A menu item";
+        anchor.appendChild(menu);
+        function tick() {
+          if (globalThis.testMenu) requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+      `);
+      await Bun.sleep(200);
+      sample();
+      const before = seen.size;
+      await run(`
+        const anchor = testMenu.parentElement;
+        setTimeout(() => __sk_context_menu_open(testMenu.__skId, anchor.__skId, 60, 60,
+          false, "acrylic", 0, false, false, undefined, undefined, "wedge"), 50);
+      `);
+      const until = Date.now() + 650;
+      while (Date.now() < until) {
+        sample();
+        await Bun.sleep(1);
+      }
+      expect(seen.size - before).toBe(1);
+    } finally {
+      each.close();
+      await run(`
+        if (!globalThis.testMenu) return;
+        __sk_context_menu_close(testMenu.__skId, false);
+        testMenu.remove();
+        delete globalThis.testMenu;
+      `);
+    }
+  },
+  10000,
+);
+
 async function until(expression: string) {
   const end = Date.now() + 8000;
   while (Date.now() < end) {

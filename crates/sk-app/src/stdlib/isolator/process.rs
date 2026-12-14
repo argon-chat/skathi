@@ -24,6 +24,8 @@ const STORAGE_REPLY: u8 = 25;
 const STOP: u8 = 26;
 const STORAGE_FAILED: u8 = 27;
 const FLUSHED: u8 = 28;
+const ADDRESS: u8 = 30;
+const MAX_ADDRESS: usize = 4096;
 const ACTIVE: u8 = 18;
 const IDLE: u8 = 19;
 const STARTED: u8 = 20;
@@ -89,7 +91,7 @@ fn encode_for_pipe(frame: &Frame, budget: &Arc<Budget>) -> io::Result<Block> {
         }
     }
     let mut charge = Charge::new(budget);
-    if !charge.add(size) {
+    if !matches!(frame, Frame::Message(_)) && !charge.add(size) {
         return Err(io::ErrorKind::OutOfMemory.into());
     }
     let bytes = wire::encode_with_capacity(frame, size, |data, out| {
@@ -182,12 +184,17 @@ struct Block {
     _charge: Charge,
 }
 fn read(input: &mut impl Read, budget: &Arc<Budget>) -> io::Result<Block> {
-    let n = wire::read_length(input)?;
+    let mut header = [0; 5];
+    input.read_exact(&mut header)?;
+    let n = wire::read_length(&mut &header[..4])?;
+    let tag = [header[4]];
     let mut charge = Charge::new(budget);
-    if !charge.add(n + size_of::<Envelope>()) {
-        let mut tag = [0];
-        input.read_exact(&mut tag)?;
-        if matches!(tag[0], STOP | FLUSHED) && n == 1 {
+    if tag[0] == ADDRESS {
+        if n > MAX_ADDRESS {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    } else if !charge.add(n + size_of::<Envelope>()) {
+        if matches!(tag[0], STOP | FLUSHED | DELIVERED | ACTIVE | IDLE | STARTED) && n == 1 {
             return Ok(Block {
                 bytes: tag.to_vec(),
                 _charge: charge,
@@ -208,7 +215,8 @@ fn read(input: &mut impl Read, budget: &Arc<Budget>) -> io::Result<Block> {
         return Err(io::Error::from(io::ErrorKind::OutOfMemory));
     }
     let mut bytes = vec![0; n];
-    input.read_exact(&mut bytes)?;
+    bytes[0] = tag[0];
+    input.read_exact(&mut bytes[1..])?;
     Ok(Block {
         bytes,
         _charge: charge,
@@ -250,6 +258,8 @@ impl State {
             self.disk = grants.storage.folders.is_some();
         }
         self.activity.limit = grants.task_time;
+        self.activity.deadline =
+            Instant::now().checked_add(grants.start_time.unwrap_or(Duration::from_secs(120)));
         if grants.net.cookies {
             self.cookie_policy = grants.net.policy.clone();
         }
@@ -279,6 +289,7 @@ struct Activity {
     stirred: bool,
     /// Task-starting requests the helper has not started, with the time each was written.
     queued: std::collections::VecDeque<Option<Instant>>,
+    written_count: usize,
     started_unwritten: usize,
     front_since: Option<Instant>,
     /// Idle time the oldest unstarted request waited in idle periods that have ended.
@@ -306,22 +317,18 @@ impl Activity {
         self.deadline = None;
     }
 
-    fn queue(&mut self) -> bool {
-        if self.limit.is_none() {
-            return true;
+    fn queue(&mut self) {
+        if self.limit.is_some() {
+            self.queued.push_back(None);
         }
-        if self.queued.len() >= sk_isolate::PENDING_LIMIT {
-            return false;
-        }
-        self.queued.push_back(None);
-        true
     }
 
     fn written(&mut self, now: Instant) {
         if self.started_unwritten > 0 {
             self.started_unwritten -= 1;
-        } else if let Some(slot) = self.queued.iter_mut().find(|w| w.is_none()) {
+        } else if let Some(slot) = self.queued.get_mut(self.written_count) {
             *slot = Some(now);
+            self.written_count += 1;
         }
     }
 
@@ -329,7 +336,7 @@ impl Activity {
         match self.queued.pop_front() {
             None => return false,
             Some(None) => self.started_unwritten += 1,
-            Some(Some(_)) => (),
+            Some(Some(_)) => self.written_count -= 1,
         }
         self.front_since = Some(now);
         self.waited = Duration::ZERO;
@@ -337,6 +344,9 @@ impl Activity {
     }
 
     fn expired(&self, now: Instant) -> bool {
+        if self.deadline.is_some_and(|at| now >= at) {
+            return true;
+        }
         let Some(limit) = self.limit else {
             return false;
         };
@@ -344,7 +354,7 @@ impl Activity {
             (Some(idle), Some(start)) => now.saturating_duration_since(idle.max(start)),
             _ => Duration::ZERO,
         };
-        self.deadline.is_some_and(|at| now >= at) || self.waited + open >= limit
+        self.waited + open >= limit
     }
 
     /// Whether the helper reported no task during the whole interval since the previous call.
@@ -408,7 +418,7 @@ impl SampleFailures {
 
 pub(super) struct Process {
     id: u64,
-    app: ContextId,
+    app: Arc<super::AppQueue>,
     budget: Arc<Budget>,
     state: Mutex<State>,
     wake: Condvar,
@@ -430,7 +440,7 @@ impl Process {
             .map_err(|_| "The host already has 8 active process isolates")?;
         Ok(Arc::new(Self {
             id,
-            app,
+            app: super::AppQueue::for_owner(app),
             budget,
             state: Mutex::new(State {
                 slot: Some(Slot),
@@ -444,7 +454,7 @@ impl Process {
     }
     fn post(&self, envelope: Envelope) -> bool {
         let id = self.id;
-        messaging::run_on(self.app, move |g| super::deliver(g, id, envelope))
+        self.app.post(move |g| super::deliver(g, id, envelope))
     }
 
     fn peer_exit(&self, reason: Exit) {
@@ -466,6 +476,18 @@ impl Process {
                 result => result?,
             };
             let bytes = &block.bytes;
+            if bytes[0] == ADDRESS {
+                let (name, address) = std::str::from_utf8(&bytes[1..])
+                    .map_err(io::Error::other)?
+                    .split_once('\0')
+                    .ok_or(wire::Invalid)
+                    .map_err(io::Error::other)?;
+                if !matches!(url::Host::parse(name), Ok(url::Host::Domain(_))) {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                self.address_refused(name, address.parse().map_err(io::Error::other)?);
+                continue;
+            }
             if bytes.as_slice() == [FLUSHED] {
                 self.state.lock().unwrap().flushed = true;
                 continue;
@@ -682,11 +704,16 @@ impl Process {
         let reader = std::thread::Builder::new()
             .name("sk-isolate-receive".into())
             .spawn(move || {
-                let reason = match receiver.listen(output, &peer, &grants) {
+                let result = receiver.listen(output, &peer, &grants);
+                let mut s = receiver.state.lock().unwrap();
+                let reason = match result {
                     Err(e) if e.kind() == io::ErrorKind::OutOfMemory => Exit::Memory,
+                    Err(_) if !s.ready && s.stop.is_none() => {
+                        s.failure = Some("The isolate helper did not send a valid startup frame. Put run_helper_if_requested() first in main, before any output.".into());
+                        Exit::Crashed
+                    }
                     _ => Exit::Crashed,
                 };
-                let mut s = receiver.state.lock().unwrap();
                 s.reader_done = true;
                 s.stop.get_or_insert(reason);
                 receiver.wake.notify_one();
@@ -875,7 +902,19 @@ impl RemoteStorage for Process {
 }
 
 impl Backend for Process {
-    fn start(self: Arc<Self>, grants: Grants) -> Result<(), String> {
+    fn message_bytes(&self, n: usize, buffers: usize) -> usize {
+        // Until acknowledgement the sender must cover both the wire frame and decoded packet.
+        let per_buffer = 13 + size_of::<wire::Buffer>() + size_of::<Attachment>();
+        (size_of::<Envelope>() + n)
+            .saturating_mul(2)
+            .saturating_add(64 + buffers * per_buffer)
+    }
+
+    fn address_refused(&self, name: &str, address: std::net::SocketAddr) {
+        super::binding::address_refused(&self.app, self.id, name, address);
+    }
+
+    fn start(self: Arc<Self>, grants: Grants) -> Result<(), StartError> {
         let slot = self
             .state
             .lock()
@@ -897,7 +936,7 @@ impl Backend for Process {
                 self.finish(result);
             })
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| StartError::Failed(e.to_string()))
     }
     fn send(&self, to_app: bool, mut envelope: Envelope) -> bool {
         if to_app {
@@ -911,10 +950,8 @@ impl Backend for Process {
         if s.stop.is_some() {
             return false;
         }
-        if starts_task(&envelope.frame) && !s.activity.queue() {
-            drop(s);
-            self.terminate(Exit::Memory);
-            return false;
+        if starts_task(&envelope.frame) {
+            s.activity.queue();
         }
         let Some(tx) = s.sender.as_ref() else {
             return false;
@@ -934,7 +971,8 @@ impl Backend for Process {
         self.wake.notify_one();
     }
     fn accepts_inbound(&self) -> bool {
-        !self.revoked()
+        let s = self.state.lock().unwrap();
+        !s.revoked && !matches!(s.stop, Some(Exit::Timeout | Exit::Memory))
     }
     fn revoked(&self) -> bool {
         self.state.lock().unwrap().revoked
@@ -1093,12 +1131,22 @@ impl Guest {
     }
 }
 impl Backend for Guest {
+    fn address_refused(&self, name: &str, address: std::net::SocketAddr) {
+        let mut bytes = vec![ADDRESS];
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(address.to_string().as_bytes());
+        if bytes.len() <= MAX_ADDRESS {
+            self.write(&bytes);
+        }
+    }
+
     fn running(&self, active: bool) {
         if !self.write(&[if active { ACTIVE } else { IDLE }]) {
             std::process::exit(1);
         }
     }
-    fn start(self: Arc<Self>, _: Grants) -> Result<(), String> {
+    fn start(self: Arc<Self>, _: Grants) -> Result<(), StartError> {
         unreachable!()
     }
     fn send(&self, to_app: bool, mut env: Envelope) -> bool {
@@ -1143,6 +1191,9 @@ impl Backend for Guest {
 /// The helper's isolate runs until the process exits, which is how it ends.
 struct Hold(Arc<Budget>);
 impl isolate::ByteBudget for Hold {
+    fn held_bytes(&self) -> usize {
+        self.0.held()
+    }
     fn reserve(&self, bytes: usize) -> bool {
         if self.0.reserve(bytes) {
             return true;
@@ -1373,6 +1424,17 @@ mod tests {
     }
 
     #[test]
+    fn silent_helper_times_out_even_without_a_task_limit() {
+        let mut s = State::default();
+        s.configure(&Grants::default(), mpsc::channel().0);
+        assert!(!s.activity.expired(Instant::now() + Duration::from_secs(30)));
+        let later = Instant::now() + Duration::from_secs(180);
+        assert!(s.activity.expired(later));
+        s.activity.idle(Instant::now());
+        assert!(!s.activity.expired(later));
+    }
+
+    #[test]
     fn a_cookie_frame_without_a_grant_or_before_ready_ends_the_reader() {
         let mut frame = vec![COOKIE];
         frame.extend_from_slice(b"https://example.test/\0sid=1");
@@ -1468,7 +1530,7 @@ mod tests {
         };
         a.idle(start);
         for _ in 0..3 {
-            assert!(a.queue());
+            a.queue();
         }
         for _ in 0..3 {
             a.written(start + ms(1));
@@ -1500,7 +1562,8 @@ mod tests {
             ..Activity::default()
         };
         a.idle(start);
-        assert!(a.queue() && a.queue());
+        a.queue();
+        a.queue();
         assert!(a.started(start));
         a.written(start);
         assert_eq!(a.front_start(), None);

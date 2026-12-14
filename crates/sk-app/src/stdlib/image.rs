@@ -91,6 +91,7 @@ const ICO_SIDE: u32 = 256;
 
 #[derive(Debug)]
 enum Failure {
+    Jobs,
     Quota,
     Encoding(String),
     Range(String),
@@ -516,7 +517,7 @@ fn on_worker<R: Send + 'static>(
                 Err(Failure::Encoding("the image could not be processed".into()))
             })
         } else {
-            Err(Failure::Quota)
+            Err(Failure::Jobs)
         };
         support::tasks::finish(
             owner,
@@ -537,26 +538,27 @@ fn on_worker<R: Send + 'static>(
 }
 
 unsafe fn admitted<T>(g: *mut c_void, result: Result<T, Failure>) -> Js<T> {
-    result.map_err(|_| {
-        unsafe {
-            host::throw(
-                g,
-                "QuotaExceededError",
-                "The isolate image job or byte limit was reached",
-            )
-        };
+    result.map_err(|f| {
+        unsafe { host::throw(g, "QuotaExceededError", quota_message(&f)) };
         Thrown
     })
+}
+
+fn quota_message(f: &Failure) -> &'static str {
+    match f {
+        Failure::Jobs => "Too many image calls are in flight. Wait for a call to finish and retry.",
+        _ => {
+            "The image exceeds the isolate byte budget. Close unused images or request a smaller image."
+        }
+    }
 }
 
 unsafe fn failure(g: *mut c_void, f: &Failure) -> u64 {
     unsafe {
         match f {
-            Failure::Quota => host::error(
-                g,
-                "QuotaExceededError",
-                "The isolate has too many image jobs or too little memory left for this image",
-            ),
+            Failure::Jobs | Failure::Quota => {
+                host::error(g, "QuotaExceededError", quota_message(f))
+            }
             Failure::Encoding(m) => host::error(g, "EncodingError", m),
             Failure::Range(m) => host::error(g, "RangeError", m),
         }

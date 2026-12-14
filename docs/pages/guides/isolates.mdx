@@ -16,7 +16,7 @@ import Uses from "../../src/components/isolates/Uses.astro";
 
 An isolate is a second JavaScript world inside your app. It has its own globals, its own built-in prototypes and its own module registry, and it starts with the language and little else: no `fetch`, no files, no `skathi:` modules, no way to reach the app's objects. The app hands over exactly what the code needs, sets limits, and can stop it at any moment.
 
-That is useful well beyond plugins:
+Here are a few ways to use isolates.
 
 <Uses />
 
@@ -178,11 +178,11 @@ const sandbox = await isolator.create({
 });
 ```
 
-`net.fetch` and `net.websocket` switch on their globals. Each is a list of URLPattern strings.
+`net.fetch` and `net.websocket` switch on their globals. Each is a list of URLPattern strings. For IPv6, escape the colons in the address. For example, use `"http://[\\:\\:1]:8080/*"` for a local server.
 
-- **Every redirect must match** a pattern too.
+- **Every redirect must match** a pattern too. Fetch accepts encoded dots and path separators only when the matching pattern grants the whole path (`/*` or `*`).
 - **Plaintext is opt-in.** Name `http` or `ws` explicitly.
-- **Private addresses are opt-in.** A private or loopback address needs a pattern that names the address literally, or `localhost` for loopback.
+- **Private addresses are opt-in.** A private or loopback address needs a pattern that names the address literally, or `localhost` for loopback. To fetch by name, grant both the name and the literal address for the same scheme, port and path. The host checks DNS answers on each connection. A refused answer produces a trusted `network` event on the app's isolate handle. Read `kind` (`"address-refused"`), `host`, `address` and `port` in `onnetwork`. The isolate learns only that the addresses fell outside the grant. These events stay out of console and diagnostics output.
 - **Its own connections.** Fetch uses a connection pool per isolate. By default it bypasses the HTTP cache and sends no cookies.
 - **Six at a time.** An isolate can have six active fetch or WebSocket requests, and all isolates together 48.
 
@@ -197,8 +197,26 @@ Grant `skathi:image` in `modules` to decode, resize and encode images at every l
 - An isolate can have four image calls in flight. Two workers per process serve isolates, and the app's own image workers stay free.
 - Each side of a source image is at most 4,096 pixels, even with `maxSide`.
 - Decoder input, pixel buffers, encoder output and scratch space share the isolate's [byte budget](#limits). A call that cannot fit rejects with `QuotaExceededError`.
+- An RGB JPEG needs three bytes per source pixel plus the decoder’s copy of the input. A thumbnail shrinks the RGB frame before converting it to RGBA (four bytes per output pixel). A quarter turn needs another frame at the reduced size.
+- Resizing uses 16 bytes per pixel of the box-filtered image, the vertical pass and the target, plus row buffers. JPEG encoding uses three bytes per pixel for RGB. Every encoder charges its output as it grows, including the old and new storage during reallocation. At 1920 × 1080 the input RGBA is 7.91 MiB. WebP and TGA use another four bytes per pixel, GIF and QOI five, farbfeld eight and Radiance HDR twelve plus scanlines. ICO allows at most 256 × 256.
 - `ImageBitmap` does not exist in an isolate. Pass an `Image` to `ImageEncoder.encode()`, and close decoders and images when you are done.
 - An SVG can embed images with `data:` URLs. A file reference needs a matching `fs` grant, with the same path checks as `fs.readBytes()`. The renderer loads at most 16 distinct file references of up to 2 MiB each.
+
+For a 4096 × 4096 source and `maxSide: 300`, a non-interlaced still PNG uses scanlines, the first GIF frame uses one byte per indexed pixel, and SVG renders at the target size. JPEG and DDS DXT1 decode to 48 MiB of RGB before shrinking. The encoded file also has to fit.
+
+Some codecs decode an entire frame even for a thumbnail. These are measured peak Rust allocations for solid 4096 × 4096 RGBA fixtures, excluding the encoded input and the thumbnail. A 64 MiB frame alone fills the default budget. Use a smaller source or convert it before sending it to the isolate.
+
+| Format        | Decoder peak | Encoded input |
+| ------------- | -----------: | ------------: |
+| QOI           |       64 MiB |       264 KiB |
+| Lossless WebP |       64 MiB |       6.6 KiB |
+| TGA           |       64 MiB |       640 KiB |
+| BMP, PAM      |       64 MiB |   over 64 MiB |
+| TIFF          |      128 MiB |   over 64 MiB |
+| Radiance HDR  |      192 MiB |      1.05 MiB |
+| farbfeld      |      128 MiB |  over 128 MiB |
+
+Interlaced PNG, animated images and DDS with alpha can also need full RGBA canvases. Animation adds compositing buffers. Input size and pixel format vary with the file.
 
 When the isolate exits, its queued image jobs are dropped.
 
@@ -322,7 +340,7 @@ With the grant, fetch supports `default`, `no-store`, `reload`, `no-cache`, `for
 
 ## Messages
 
-For anything that is not a call, both sides have `postMessage(value, transfer)` and `onmessage`.
+For anything that is not a call, both sides have `postMessage(value, transfer)` and `onmessage`. Queued messages share the byte budget. The pending call count does not apply to them, even with `taskTime`. At Max, allow room for both the wire frame and decoded message, including buffer metadata, until delivery is acknowledged. If the next message cannot fit, the app's `postMessage` throws an `IsolateError` with code `memory` before transferring any buffers. The isolate stays alive. Wait for delivery or send a smaller message.
 
 ```ts
 sandbox.onmessage = (event) => console.log(event.data);
@@ -341,17 +359,20 @@ Console output from an isolate carries its name. After 1,000 lines or 1 MiB in a
 
 Every isolate has one **byte budget** of 64 MiB. It covers data in transit, pending operations, defined sources, resolved modules, buffered fetch responses, the Blobs and bodies it holds, WebSocket messages it has not read, Web Storage and image buffers.
 
+- Fetch buffers the entire response before it resolves. Reading `res.body` does not stream from the network. For a large file, request part of it with a `Range` header on a server that supports byte ranges. If a body cannot fit, that fetch rejects with `QuotaExceededError` and the isolate keeps running.
 - An image call or a storage write that cannot fit throws `QuotaExceededError`.
 - An optional cache write is skipped.
+- An app message that cannot fit is [rejected before delivery](#messages).
 - Anything else over the budget ends the isolate with reason `memory`.
 
-Two more limits are yours to set:
+You can set these limits when creating an isolate.
 
-| Setting    | Low                                                | Moderate                                    | Max                                               |
-| ---------- | -------------------------------------------------- | ------------------------------------------- | ------------------------------------------------- |
-| `wasm`     | unavailable (`"realm"`)                            | unavailable (`"vm"`)                        | available when `supports("process").wasm` is true |
-| `memory`   | rejected with `unsupported`: the heap is the app's | a soft heap limit, checked by the collector | the whole helper process, engine start included   |
-| `taskTime` | always on, 1,000 ms unless you say otherwise       | one uninterrupted task                      | each task, plus the helper's own CPU time         |
+| Setting     | Low                                                | Moderate                                    | Max                                               |
+| ----------- | -------------------------------------------------- | ------------------------------------------- | ------------------------------------------------- |
+| `wasm`      | unavailable (`"realm"`)                            | unavailable (`"vm"`)                        | available when `supports("process").wasm` is true |
+| `memory`    | rejected with `unsupported`: the heap is the app's | a soft heap limit, checked by the collector | the whole helper process, engine start included   |
+| `taskTime`  | always on, 1,000 ms unless you say otherwise       | one uninterrupted task                      | each task, plus the helper's own CPU time         |
+| `startTime` | unsupported                                        | unsupported                                 | milliseconds for helper startup, default 120,000  |
 
 `await sandbox.memory()` reports `heapSize`, `heapCapacity` and `external`, and at Max the latest `process` sample in bytes.
 
@@ -386,7 +407,7 @@ exit.reason; // "terminated"
 A Low isolate is a second global object in the app's VM, with its own built-in prototypes, module registry, timers and microtask queue. Its promise handlers, timers and finalization callbacks run only during its own turns, never inside one of the app's tasks.
 
 - **Prefer plain data for results.** Running a getter, calling a thenable's `then` or reading an error's `message` runs the isolate's code, and counts toward its `taskTime`.
-- **A task has a deadline, always.** It runs on your thread, so a task past `taskTime` is stopped, the isolate ends with `timeout`, and the app goes on. A promise chain that never yields counts as one task.
+- **A task has a deadline, always.** It runs on your thread, so a task past `taskTime` is stopped, the isolate ends with `timeout`, and the app goes on. A promise chain that never yields counts as one task. Each timer callback gets its own deadline. When several timers are due together, their running times add up and the app waits for all of them.
 - **`Atomics.wait` throws a `TypeError`**, as on a browser's main thread. Use `Atomics.waitAsync`.
 - **`Symbol.for` keys are shared** with the app's realm. That shares no object.
 - **The process is shared.** An engine crash, or a process-wide engine resource running out, ends the app.
@@ -416,7 +437,7 @@ The helper makes its own file calls and connections, under the same grants and p
 
 The standalone host and `Builder::run_host_exe()` route helper launches by themselves. A host with its own entry point has to let the helper through before anything else runs:
 
-- **Rust.** Call `skathi::isolator::run_helper_if_requested();` as the first statement of `main`.
+- **Rust.** Call `skathi::isolator::run_helper_if_requested();` as the first statement of `main`. Anything written to standard output before this call corrupts the helper’s first message, including a startup banner.
 - **C.** Call `skathi_run_isolate_helper_if_requested()` at the start of `main`, before reading arguments or writing to standard output. It returns at once in the parent and runs the helper to completion in a child.
 - **.NET.** The SDK routes it for apphosts.
 

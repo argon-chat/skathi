@@ -178,13 +178,4 @@ What each feature adds to the exe and the build, what an app sees with it off, a
 
 The `prod` feature is also how the [dev loop](/embedding/dev-loop/) works: a build without it runs the app `sk dev` is building, with hot reload.
 
-## The async-task patch
-
-Skathi's own builds patch `async-task` to a merged but unreleased fix (smol-rs/async-task#108) that keeps some idle tasks from being polled again and again. Until it is released, your workspace can do the same:
-
-```toml title="Cargo.toml"
-[patch.crates-io]
-async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
-```
-
 Next: [Native modules](/embedding/native-modules/).

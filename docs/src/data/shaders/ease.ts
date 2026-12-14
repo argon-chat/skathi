@@ -23,16 +23,14 @@ import sk.sdf;
 struct ClickRipple : IEffect
 {
     [SkColor] [SkDefault("#ffffff60")] float4 tint;
-    // The time and place of the last click, written from JS: performance.now() / 1000 and 0..1.
-    [SkAnimatedFor(0.6)] [SkDefault("-100")] float clickedAt;
-    [SkDefault("0.5 0.5")] float2 origin;
+    [SkPress] [SkAnimatedFor(0.6)] float4 press;
 
     float4 shade(EffectInput input)
     {
-        float t = progress(input.time, clickedAt, 0.6);
+        float t = progress(input.time, press.z, 0.6);
         float reach = length(input.size);
         float radius = CubicBezier.easeOut().at(t) * reach;
-        float d = Sdf.circle(input.px - origin * input.size, radius);
+        float d = Sdf.circle(input.px - press.xy * input.size, radius);
         float fade = 1.0 - easeInQuad(t);
         float a = Sdf.coverage(d) * fade * (t < 1.0 ? 1.0 : 0.0);
         return sk_premultiply(tint) * a;
@@ -204,6 +202,33 @@ float eased = curve.at(t);`,
     related: ["smootherstep"],
   },
   {
+    slug: "since-press",
+    name: "sincePress",
+    summary: "Seconds since the latest press, clamped to zero if the shader clock lags behind the event.",
+    usage: `float age = sincePress(input.time, press);`,
+    notes: ["Pass a `[SkPress]` field. Before the first press the age is at least 10000 seconds."],
+    related: ["sk-press", "since-release", "pressed"],
+  },
+  {
+    slug: "since-release",
+    name: "sinceRelease",
+    summary: "Seconds since the latest release or cancellation, clamped to zero.",
+    usage: `float age = sinceRelease(input.time, up);`,
+    notes: ["Pass a `[SkRelease]` field. Before the first release the age is at least 10000 seconds."],
+    related: ["sk-release", "since-press", "pressed"],
+  },
+  {
+    slug: "pressed",
+    name: "pressed",
+    summary: "Ease from 0 to 1 while held, then back to 0 from the level reached on release.",
+    usage: `[SkPress] [SkAnimatedFor(0.12)] float4 press;
+[SkRelease] [SkAnimatedFor(0.25)] float3 up;
+
+float amount = pressed(input.time, press, up, 0.12, 0.25);`,
+    notes: ["The last two arguments are rise and fall durations in seconds. Zero gives an immediate change."],
+    related: ["sk-press", "sk-release", "sk-animated-for"],
+  },
+  {
     slug: "progress",
     name: "progress",
     since,
@@ -216,7 +241,7 @@ float eased = curve.at(t);`,
       },
       { name: "duration", type: "float", description: "Seconds; 0 or less steps from 0 to 1 at `start`." },
     ],
-    notes: ["Pass the result through an easing: `CubicBezier.easeOut().at(progress(input.time, clickedAt, 0.4))`."],
+    notes: ["Pass the result through an easing: `CubicBezier.easeOut().at(progress(input.time, press.z, 0.4))`."],
     related: ["sk-animated-for", "sk-pointer-times", "attack-hold-release"],
   },
   {

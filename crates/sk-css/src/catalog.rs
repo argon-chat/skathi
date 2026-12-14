@@ -96,7 +96,7 @@ pub const CATALOG: &[Entry] = &[
     e("app-region", Supported, &["drag", "no-drag"], &[], "A window drag region, as in Electron"),
     e("appearance", Supported, &["none", "auto"], &[], ""),
     e("aspect-ratio", Supported, &["1 / 1", "1.5", "auto", "auto 16 / 9"], &[], ""),
-    e("backdrop-filter", Partial, &["none", "blur(2px)"], &["grayscale(1)", "saturate(180%)", "brightness(2)", "contrast(2)", "sepia(1)", "hue-rotate(10deg)", "invert(1)", "opacity(0.5)", "drop-shadow(0 0 1px red)"], "Only `blur()`"),
+    e("backdrop-filter", Partial, &["none", "blur(2px)", "saturate(180%)", "blur(14px) saturate(1.4)"], &["grayscale(1)", "brightness(2)", "contrast(2)", "sepia(1)", "hue-rotate(10deg)", "invert(1)", "opacity(0.5)", "drop-shadow(0 0 1px red)"], "Only `blur()` and `saturate()`"),
     e("backface-visibility", Unsupported, &[], &["hidden"], ""),
     e("background", Supported, &["red", "linear-gradient(red, blue)"], &[], ""),
     e("background-attachment", Ignored, &["scroll", "fixed"], &[], "A background scrolls with its element"),

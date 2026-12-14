@@ -40,6 +40,7 @@ pub(super) const ROOT_TEXTURES: u32 = 5;
 pub(super) const ROOT_EFFECT_TEXTURES: u32 = 6;
 pub(super) const ROOT_PATH_CURVES: u32 = 7;
 pub(super) const ROOT_PATH_PAINTS: u32 = 8;
+pub(super) const ROOT_EFFECT_COLORS: u32 = 9;
 /// The descriptors in a [`ROOT_TEXTURES`] table: t0, t2, an effect layer's
 /// content and history at t7 and t8, and the page-only backdrop at t13.
 pub(super) const TABLE_TEXTURES: usize = 5;
@@ -710,6 +711,7 @@ fn create_root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
         },
         descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 11),
         descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 12),
+        descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 14),
     ];
     let sampler = |register, address| D3D12_STATIC_SAMPLER_DESC {
         Filter: D3D12_FILTER_MIN_MAG_MIP_LINEAR,

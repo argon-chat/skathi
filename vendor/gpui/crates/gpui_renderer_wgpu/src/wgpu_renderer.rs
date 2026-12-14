@@ -196,6 +196,7 @@ struct InstanceBindings {
     path_tiles: PathTileBinding,
     backdrop_blur_rects: InstanceBinding,
     effect_quads: InstanceBinding,
+    effect_colors: Option<InstanceBinding>,
     underlines: InstanceBinding,
     monochrome_sprites: InstanceBinding,
     subpixel_sprites: InstanceBinding,
@@ -1674,6 +1675,10 @@ impl WgpuRendererCore {
                             backdrop::EffectPass::Blended => self.draw_blended_effects(
                                 effect_id,
                                 effect_quads[0].texture_set(),
+                                instance_bindings
+                                    .effect_colors
+                                    .as_ref()
+                                    .filter(|_| effect_quads[0].has_colors()),
                                 &instance_bindings.effect_quads,
                                 instance_range(range),
                                 &mut pass,
@@ -1786,6 +1791,15 @@ impl WgpuRendererCore {
                 instance_offset,
                 effect_quads,
             )?,
+            effect_colors: (!scene.effect_colors.is_empty())
+                .then(|| {
+                    self.write_instance_binding(
+                        "effect_colors_bind_group",
+                        instance_offset,
+                        &scene.effect_colors,
+                    )
+                })
+                .transpose()?,
             underlines: self.write_instance_binding(
                 "underlines_bind_group",
                 instance_offset,
@@ -2683,6 +2697,7 @@ impl WgpuHeadlessRenderer {
             size,
             false,
             wgpu::Color::BLACK,
+            None,
         )?;
         let halves: Vec<u16> = self
             .read_texture(&target.texture, 8)?

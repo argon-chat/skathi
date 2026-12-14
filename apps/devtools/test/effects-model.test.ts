@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   assign,
   controlsFor,
+  changeStops,
   cssText,
   draftFrom,
   parseShading,
@@ -99,6 +100,71 @@ function effects(): EffectInfo[] {
 
 const named = (name: string): EffectInfo => effects().find((e) => e.name === name)!;
 
+test("enum controls preserve declaration order and write CSS names for numeric and resolved slots", () => {
+  const names = ["Corners", "Red", "SoftDots", "Grid", "Rings", "Waves", "Stripes"];
+  const cases = names.map((name, i) => ({
+    name,
+    css: name === "SoftDots" ? "soft-dots" : name.toLowerCase(),
+    value: 7 - i * 2,
+  }));
+  const shape = { ...param("shape", "enum", 1, false, [7, 0, 0, 0], null), cases };
+  const manifest = { effects: [{ name: "pattern", params: [shape] }] };
+  const effect = readEffects([{ origin: "app", builtin: false, manifest }], [])[0]!;
+  const control = controlsFor(effect)[0]!;
+  expect(control.type === "enum" && control.param.cases.map((c) => c.name)).toEqual(names);
+  for (const arg of ["3", "SoftDots", "SOFT-DOTS"]) {
+    const draft = draftFrom(effect, `pattern(${arg})`, null);
+    expect(draft.values.shape).toEqual([3]);
+    expect(cssText(effect, draft)).toBe("pattern(soft-dots)");
+  }
+  const draft = draftFrom(effect, "pattern(7)", [0, -3]);
+  expect(cssText(effect, draft)).toBe("pattern(waves)");
+  expect(cssText(effect, draftFrom(effect, "pattern(var(--shape))", [0, 3]))).toBe("pattern(soft-dots)");
+  draft.values.shape = [5];
+  expect(cssText(effect, draft)).toBe("pattern(red)");
+  const omitted = draftFrom(effect, "pattern()", null);
+  expect(omitted.values.shape).toEqual([7]);
+  expect(cssText(effect, omitted)).toBe("pattern()");
+  const amount = named("noise").params[0]!;
+  const tiles = { ...effect, params: [...effect.params, amount] };
+  expect([...assign(tiles, ["3"])]).toEqual([["amount", "3"]]);
+});
+
+test("a resolved tint skips the optional enum when applying a variable argument", () => {
+  const params = [
+    param("amount", "number", 0, true, [1], null),
+    {
+      ...param("shape", "enum", 1, false, [0], null),
+      cases: [{ name: "Corners", css: "corners", value: 0 }],
+    },
+    param("tint", "color", 4, false, [1, 1, 1, 1], null),
+  ];
+  const manifest = { effects: [{ name: "pattern", params }] };
+  const effect = readEffects([{ origin: "app", builtin: false, manifest }], [])[0]!;
+  const draft = draftFrom(effect, "pattern(1, var(--tint))", [1, 0, 0, 0, 0, 0, 1, 1]);
+  expect(draft.enabled).toEqual({ amount: true, shape: false, tint: true });
+  expect(cssText(effect, draft)).toBe("pattern(1, #0000ff)");
+});
+
+test("a variable for the entire effect preserves optional scalar and color values on Apply", () => {
+  const params = [
+    param("amount", "number", 0, true, [1], null),
+    param("radius", "length", 1, false, [8], null),
+    param("tint", "color", 4, false, [1, 1, 1, 1], null),
+  ];
+  const manifest = { effects: [{ name: "frost", params }] };
+  const effect = readEffects([{ origin: "app", builtin: false, manifest }], [])[0]!;
+  const draft = draftFrom(effect, "var(--panel)", [0.4, 16, 0, 0, 1, 0, 0, 1]);
+  expect(cssText(effect, draft)).toBe("frost(0.4, 16px, #ff0000)");
+});
+
+test("press inputs appear as host flags without CSS controls", () => {
+  const manifest = { effects: [{ name: "tap", pressParam: 0, releaseParam: 4, params: [] }] };
+  const effect = readEffects([{ origin: "app", builtin: false, manifest }], [])[0]!;
+  expect(effect.flags.map((f) => f.label)).toEqual(["SkPress", "SkRelease"]);
+  expect(controlsFor(effect)).toEqual([]);
+});
+
 test("a manifest with fields and kinds this panel does not know still reads", () => {
   const lens = named("lens");
   expect(lens.loaded).toBe(true);
@@ -169,4 +235,62 @@ test("a switched-off optional length is still written when a following 0 would l
   const text = cssText(noise, draft);
   expect(text).toBe("noise(0.3, 1.5px, 0)");
   expect(assign(noise, parseShading(text)!.args).get("speed")).toBe("0");
+});
+
+test("a list skips an optional single colour without splitting functional colours", () => {
+  const params = [
+    param("tint", "color", 0, false, [1, 1, 1, 1], null),
+    { ...param("palette", "colors", 4, false, [1], null), capacity: 3, stops: [[1, 0, 0, 1]] },
+  ];
+  const [effect] = readEffects(
+    [{ origin: "app", builtin: false, manifest: { effects: [{ name: "grain", params }] } }],
+    [],
+  );
+  const single = "rgb(0 0 255 / 50%)";
+  expect(assign(effect!, [single]).get("tint")).toBe(single);
+  const pair = `var(--accent) ${single}`;
+  expect(assign(effect!, [pair]).get("palette")).toBe(pair);
+  expect(cssText(effect!, draftFrom(effect!, "grain(#fff #000)", null))).toBe("grain(#ffffff #000000)");
+});
+
+test("edit resolved palette stops, preserve alpha and enforce both count limits", () => {
+  const params = [
+    param("amount", "number", 0, true, [1], null),
+    { ...param("palette", "colors", 1, false, [1], null), capacity: 3, stops: [[1, 0, 0, 1]] },
+    param("size", "length", 2, true, [2], null),
+  ];
+  const [effect] = readEffects(
+    [{ origin: "app", builtin: false, manifest: { effects: [{ name: "grain", params }] } }],
+    [],
+  );
+  const palette = effect!.params[1]!;
+  expect(controlsFor(effect!)[1]?.type).toBe("colors");
+  const draft = draftFrom(
+    effect!,
+    "grain(0.4, var(--pair), 12px)",
+    [0.4, 2, 12],
+    [
+      {
+        slot: 1,
+        stops: [
+          [1, 0, 0, 0.5],
+          [0, 1, 0, 1],
+        ],
+      },
+    ],
+  );
+  expect(cssText(effect!, draft)).toBe("grain(0.4, #ff000080 #00ff00, 12px)");
+  expect(changeStops(draft, palette)).toBe(true);
+  draft.palettes.palette![2] = [0, 0, 1, 1];
+  expect(changeStops(draft, palette)).toBe(false);
+  expect(cssText(effect!, draft)).toBe("grain(0.4, #ff000080 #00ff00 #0000ff, 12px)");
+  expect(changeStops(draft, palette, 1)).toBe(true);
+  expect(changeStops(draft, palette, 0)).toBe(true);
+  expect(changeStops(draft, palette, 0)).toBe(false);
+  expect(cssText(effect!, draft)).toBe("grain(0.4, #0000ff, 12px)");
+  const omitted = draftFrom(effect!, "grain(1, 2px)", null);
+  expect(cssText(effect!, omitted)).toBe("grain(1, 2px)");
+  omitted.enabled.palette = true;
+  expect(cssText(effect!, omitted)).toBe("grain(1, #ff0000, 2px)");
+  expect(cssText(effect!, draftFrom(effect!, "grain(1, #fff #000, 2px)", null))).toBe("grain(1, #ffffff #000000, 2px)");
 });

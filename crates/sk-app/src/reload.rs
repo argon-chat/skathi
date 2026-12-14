@@ -3,7 +3,7 @@
 //! A browser's reload discards the document and its realm. Skathi has one JS realm for the life
 //! of the process, so a reload here is the existing restart path, on request.
 //!
-//! The host fn only sets a flag. The work runs at the start of the next frame ([`pump`]), never
+//! The host fn schedules a frame. The work runs at the start of the next frame ([`pump`]), never
 //! inside the call stack that asked, because tearing the app down under its own handler would leave
 //! that handler running against freed nodes.
 
@@ -21,8 +21,14 @@ thread_local! {
     static REQUESTED: Cell<bool> = const { Cell::new(false) };
 }
 
-host_fn!(fn sk_reload(_g, _args) {
+fn request() {
     REQUESTED.with(|r| r.set(true));
+    sk_runtime::frames::wake_at(std::time::Instant::now());
+    sk_runtime::frames::wake();
+}
+
+host_fn!(fn sk_reload(_g, _args) {
+    request();
     Value::undefined().0
 });
 
@@ -43,7 +49,7 @@ pub fn pump() {
 #[cfg(not(feature = "no-interpreter"))]
 fn run(rt: &JsRuntime) {
     if !crate::stdlib::isolator::terminate_for_reload(rt.ctx()) {
-        REQUESTED.with(|r| r.set(true));
+        request();
         return;
     }
     eprintln!("[sk] location.reload() — unloading the app and running it again (same JS realm)");
@@ -89,6 +95,21 @@ fn unload(context: &Context) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(feature = "no-interpreter"))]
+    #[test]
+    fn reload_schedules_an_idle_frame() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|rt| {
+                install(rt);
+                sk_runtime::frames::take_wake_at();
+                rt.ctx().eval("__sk_reload()").unwrap();
+                assert!(REQUESTED.with(|r| r.replace(false)));
+                assert!(sk_runtime::frames::take_wake_at()
+                    .is_some_and(|at| at <= std::time::Instant::now()));
+            });
+        });
+    }
 
     #[cfg(feature = "no-interpreter")]
     #[test]

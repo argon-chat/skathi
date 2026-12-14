@@ -1,19 +1,9 @@
 <script setup lang="ts">
-import { reactive } from "vue";
 import { nav } from "../demo";
 
 // The recorder crops to the scene. Every animation here has a period that divides 6 s, the clips' loop window.
 
-type Ripple = { at: number; x: number; y: number };
 const tiles = ["Photos", "Music", "Files"];
-const ripples = reactive<Ripple[]>(tiles.map(() => ({ at: -100, x: 0.5, y: 0.5 })));
-
-function ripple(i: number, e: MouseEvent) {
-  const el = e.currentTarget as HTMLElement;
-  const r = el.getBoundingClientRect();
-  ripples[i] = { at: performance.now() / 1000, x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
-}
-const rippleShading = (r: Ripple) => `click-ripple(#ffffff60, ${r.at}, ${r.x}, ${r.y})`;
 </script>
 
 <template>
@@ -68,14 +58,7 @@ const rippleShading = (r: Ripple) => `click-ripple(#ffffff60, ${r.at}, ${r.x}, $
 
       <template v-else-if="nav.id === 'click-ripple'">
         <div class="tiles">
-          <div
-            v-for="(name, i) in tiles"
-            :key="name"
-            class="tile"
-            :data-demo="`tile-${i}`"
-            :style="{ '--shading': rippleShading(ripples[i]!) }"
-            @mousedown="ripple(i, $event)"
-          >
+          <div v-for="(name, i) in tiles" :key="name" class="tile" :data-demo="`tile-${i}`">
             {{ name }}
           </div>
         </div>
@@ -339,6 +322,7 @@ const rippleShading = (r: Ripple) => `click-ripple(#ffffff60, ${r.at}, ${r.x}, $
   gap: 24px;
 }
 .tile {
+  --shading: click-ripple(#ffffff60);
   width: 280px;
   height: 168px;
   display: flex;

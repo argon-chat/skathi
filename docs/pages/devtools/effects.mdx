@@ -1,6 +1,6 @@
 ---
 title: Effects
-description: Tune a shader effect on a live element with a slider for each parameter, then copy the --shading declaration into your stylesheet.
+description: Tune a shader effect on a live element, then copy the --shading declaration into your stylesheet.
 section: Devtools
 order: 5
 ---
@@ -19,7 +19,7 @@ Shader effects are hard to tune by editing numbers in a stylesheet: is the glass
 ## Tune an effect
 
 1. **Pick the element.** The left column lists **In use**: every element that paints an effect through `--shading`, with the declaration it has now. Effects that animate are marked. Select one.
-2. **Move the sliders.** The editor shows the effect's description, its signature, and one control per parameter: a slider and a number for lengths and numbers, a colour picker with an alpha slider for colours, and a switch for an optional parameter. Each change applies to the element in the app at once, and the element is marked **edited**.
+2. **Adjust the parameters.** The editor shows sliders for numbers and lengths, a colour picker with an alpha slider for colours, and a switch for optional parameters. For an enum, choose a name from the list in declaration order. The editor writes the CSS name, such as `soft-dots`, even if the original value was numeric. Changes apply immediately and the element is marked **edited**.
 3. **Copy the result.** The **CSS** box shows the resulting declaration, such as `--shading: lens(22px, 32px, 0.45, #ffffff0d);`, and under it what it **was** and the rule it came from. **Copy** puts it on the clipboard for your stylesheet; **Reset** drops the change.
 
 A value out of an effect's range is clamped, and the editor says so under the CSS box.

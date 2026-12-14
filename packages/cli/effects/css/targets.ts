@@ -30,7 +30,7 @@ const WGSL_BINDINGS = new Set(["0:0", "1:0", ...Array.from({ length: 11 }, (_, b
 
 function checkWgsl(code: string, file: string): void {
   for (const m of code.matchAll(/@binding\((\d+)\)\s*@group\((\d+)\)\s*var(?:<[^>]*>)?\s+(\w+)/g)) {
-    if (!WGSL_BINDINGS.has(`${m[2]}:${m[1]}`)) {
+    if (!(m[2] === "3" && m[1] === "0" && /^sk_colors(_\d+)?$/.test(m[3]!)) && !WGSL_BINDINGS.has(`${m[2]}:${m[1]}`)) {
       throw new SchemaError(
         `${basename(file)}: \`${m[3]}\` needs @group(${m[2]}) @binding(${m[1]}) in wgsl, which the ` +
           `engine does not provide — ${OWN_RESOURCES}`,
@@ -67,6 +67,7 @@ function checkMetal(code: string, file: string): void {
   }
   for (const m of entry[1]!.matchAll(/(\w+)\s*\[\[\s*((?:buffer|texture|sampler)\(\d+\))\s*\]\]/g)) {
     const name = m[1]!.replace(/_\d+$/, "");
+    if (m[2] === "buffer(14)" && name === "sk_colors") continue;
     if (!METAL_BINDINGS.some(([at, n]) => n === name && at === m[2])) {
       throw new SchemaError(
         `${basename(file)}: \`${m[1]}\` is bound to [[${m[2]}]] in metal, which the engine does not provide — ` +

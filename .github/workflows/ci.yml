@@ -321,6 +321,9 @@ jobs:
           [ -n "$socket" ] || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
           echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
           echo "WAYLAND_DISPLAY=$socket" >> "$GITHUB_ENV"
+      - if: runner.os == 'Linux'
+        name: Isolate helper startup and host exit
+        run: cargo test --locked -p sk-app --test isolate_host --target ${{ matrix.target }}
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
@@ -519,7 +522,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
-      - run: cargo deny check licenses
+      - run: cargo deny check licenses bans
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4

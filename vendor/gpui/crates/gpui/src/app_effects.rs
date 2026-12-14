@@ -18,7 +18,12 @@ use parking_lot::{Condvar, Mutex};
 pub const APP_EFFECTS_DIR_ENV: &str = "SK_EFFECTS_DIR";
 
 /// The `effects.json` layout this build understands.
-pub const APP_EFFECTS_SCHEMA: u32 = 14;
+pub const APP_EFFECTS_SCHEMA: u32 = 17;
+
+/// Older schemas share the same instance layout.
+pub fn supports_effects_schema(schema: u32) -> bool {
+    matches!(schema, 14..=APP_EFFECTS_SCHEMA)
+}
 
 /// One generated shader of an [`AppEffect`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +62,8 @@ pub struct AppEffect {
     pub name: String,
     /// Decides the blend state and whether the renderer breaks the pass for a snapshot.
     pub needs_backdrop: bool,
+    /// The fragment stage binds a separate SkColors buffer.
+    pub colors: bool,
     /// Whether it draws its element's painting (`[SkContent]`), and nothing without it.
     pub content: bool,
     /// Whether it keeps a history (`[SkHistory]`), which a second pipeline
@@ -87,7 +94,15 @@ struct RawManifest {
 }
 
 #[derive(serde::Deserialize)]
+struct RawParam {
+    #[serde(default)]
+    kind: String,
+}
+
+#[derive(serde::Deserialize)]
 struct RawEffect {
+    #[serde(default)]
+    params: Vec<RawParam>,
     name: String,
     backdrop: bool,
     #[serde(default)]
@@ -113,7 +128,7 @@ impl AppEffects {
         let manifest = manifest.into();
         let raw: RawManifest = serde_json::from_str(&manifest)
             .map_err(|e| format!("{origin}: effects.json is not readable ({e})"))?;
-        if raw.schema != APP_EFFECTS_SCHEMA {
+        if !supports_effects_schema(raw.schema) {
             return Err(format!(
                 "{origin}: effects.json is schema {} but this build understands \
                  {APP_EFFECTS_SCHEMA} — rebuild the app with the sk that matches this host",
@@ -136,6 +151,7 @@ impl AppEffects {
                 wgsl: source(effect.wgsl),
                 metal: source(effect.metal),
                 needs_backdrop: effect.backdrop,
+                colors: effect.params.iter().any(|p| p.kind == "colors"),
                 content: effect.content,
                 history: effect.history,
                 name: effect.name,
@@ -176,6 +192,38 @@ impl AppEffects {
     /// In manifest order: effect id `effect_id::COUNT + index`.
     pub fn effects(&self) -> &[AppEffect] {
         &self.effects
+    }
+
+    /// Attach the manifest's default colour lists to a renderer test quad.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_default_colors(
+        &self,
+        index: usize,
+        scene: &mut crate::Scene,
+        quad: &mut crate::EffectQuad,
+    ) -> anyhow::Result<()> {
+        if !self.effects[index].colors {
+            return Ok(());
+        }
+        #[derive(serde::Deserialize)]
+        struct List {
+            slot: usize,
+            capacity: usize,
+            stops: Vec<[f32; 4]>,
+        }
+        let manifest: serde_json::Value = serde_json::from_str(&self.manifest)?;
+        let mut colors = Vec::new();
+        for param in manifest["effects"][index]["params"].as_array().unwrap() {
+            if param["kind"] == "colors" {
+                let list: List = serde_json::from_value(param.clone())?;
+                let end = colors.len() + list.capacity;
+                quad.params[list.slot] = list.stops.len() as f32;
+                colors.extend(list.stops);
+                colors.resize(end, [0.; 4]);
+            }
+        }
+        scene.set_effect_colors(quad, &colors);
+        Ok(())
     }
 }
 
@@ -317,8 +365,7 @@ fn app_effects_if_settled() -> Option<Arc<AppEffects>> {
 }
 
 /// A renderer's pipelines for the app's effects, `effect_id::COUNT + index`. [`Self::sync`]
-/// rebuilds only the effects that changed since the last call; one whose new shader is unusable
-/// keeps its previous pipeline, and only an effect that never built is a hole.
+/// rebuilds changed effects, keeping a fallback only for the same colour-list binding.
 pub struct AppEffectPipelines<P> {
     generation: Option<u64>,
     slots: Vec<AppEffectSlot<P>>,
@@ -326,7 +373,6 @@ pub struct AppEffectPipelines<P> {
 }
 
 struct AppEffectSlot<P> {
-    /// The current manifest entry. An edit keeps the last working pipeline until its replacement builds.
     effect: AppEffect,
     pipeline: Option<P>,
     needs_build: bool,
@@ -362,7 +408,9 @@ impl<P> AppEffectPipelines<P> {
                 Some(old) if old.effect == *effect => old,
                 old => AppEffectSlot {
                     effect: effect.clone(),
-                    pipeline: old.and_then(|old| old.pipeline),
+                    pipeline: old
+                        .filter(|old| old.effect.colors == effect.colors)
+                        .and_then(|old| old.pipeline),
                     needs_build: true,
                 },
             };
@@ -672,6 +720,67 @@ fn advisory(generation: u64, message: String) {
 mod tests {
     use super::*;
 
+    static RELOAD: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn default_color_lists_set_counts_and_reserve_each_capacity() {
+        let app = AppEffects::new(
+            "test",
+            r#"{"schema":17,"effects":[{"name":"gradient","backdrop":false,"params":[
+                {"kind":"colors","slot":2,"capacity":3,"stops":[[1,0,0,1]]},
+                {"kind":"colors","slot":5,"capacity":2,"stops":[[0,1,0,1],[0,0,1,1]]}
+            ]}]}"#,
+            [],
+        )
+        .unwrap();
+        let mut scene = crate::Scene::default();
+        let mut quad = crate::EffectQuad::default();
+        app.set_default_colors(0, &mut scene, &mut quad).unwrap();
+        assert!(quad.has_colors());
+        assert_eq!((quad.params[2], quad.params[5]), (1., 2.));
+        assert_eq!(
+            scene.effect_colors,
+            [
+                [1., 0., 0., 1.],
+                [0.; 4],
+                [0.; 4],
+                [0., 1., 0., 1.],
+                [0., 0., 1., 1.]
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_reload_keeps_only_a_matching_color_binding() {
+        let _reload = RELOAD.lock();
+        let install = |colors: bool, source: &str| {
+            let mut effect = serde_json::json!({
+                "name": "gradient", "backdrop": false, "wgsl": "gradient.wgsl"
+            });
+            if colors {
+                effect["params"] = serde_json::json!([{"kind": "colors"}]);
+            }
+            let app = AppEffects::new(
+                "test",
+                serde_json::json!({"schema": 17, "effects": [effect]}).to_string(),
+                [("gradient.wgsl".into(), source.into())],
+            )
+            .unwrap();
+            reload_app_effects(app);
+        };
+        let mut pipelines = AppEffectPipelines::default();
+        for colors in [false, true] {
+            install(colors, "valid");
+            pipelines.sync(|effect| Ok(effect.colors));
+            install(colors, "invalid");
+            pipelines.sync(|_| bail!("invalid shader"));
+            assert_eq!(pipelines.get(0), Some(&colors));
+            install(!colors, "invalid");
+            pipelines.sync(|_| bail!("invalid shader"));
+            assert_eq!(pipelines.get(0), None);
+        }
+    }
+
     #[test]
     fn the_manifest_resolves_each_effect_to_its_shader_per_target() -> Result<(), String> {
         let app = AppEffects::new(
@@ -701,6 +810,7 @@ mod tests {
     #[test]
     fn prewarm_builds_off_the_frame_what_it_selects_and_a_reload_only_what_changed()
     -> Result<(), String> {
+        let _reload = RELOAD.lock();
         let install = |ripple: &str, plain: &str| -> Result<(), String> {
             reload_app_effects(AppEffects::new(
                 "test",

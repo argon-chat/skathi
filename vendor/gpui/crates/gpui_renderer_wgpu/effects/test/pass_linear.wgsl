@@ -5,7 +5,7 @@
 //   source:     shaders/pass_linear.slang+wrapper
 //   signature:  pass-linear(<length:radius>)
 //   slang:      2026.23.1+redslang.0c8c28d9
-//   schema:     14
+//   schema:     17
 //   src-sha256: 489e5c10e22d2ce44d9b7259fef753fa2a9c57eaa48f7cec5f43c4c1ac685818
 //   output:     premultiplied RGBA, written with blending disabled (it owns its quad)
 //

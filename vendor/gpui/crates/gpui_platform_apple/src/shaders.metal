@@ -2194,6 +2194,12 @@ float4 blur_rect_color(
       original.sample(backdrop_clamp_sampler, texture_position, level(0.));
   float4 blurred =
       processed.sample(backdrop_clamp_sampler, texture_position, level(0.));
+  if (blur_rect.saturation != 1.) {
+    // The CSS matrix is linear, so it commutes with premultiplication.
+    float luma = blurred.g + 0.213 * (blurred.r - blurred.g) + 0.072 * (blurred.b - blurred.g);
+    blurred.rgb = luma + blur_rect.saturation * (blurred.rgb - luma);
+    blurred = clamp_premultiplied(blurred, extended);
+  }
   float4 tint = hsla_to_rgba(blur_rect.tint);
   float4 tinted =
       tint.a > 0. ? over_straight_on_premultiplied(blurred, tint, extended) : blurred;

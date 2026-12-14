@@ -1,9 +1,9 @@
 {
-  "schema": 14,
+  "schema": 17,
   "slang": "2026.23.1+redslang.0c8c28d9",
   "compiler": "redslangc 0.5.0",
   "kind": "user",
-  "preludeSha256": "dfc4cbe41db69d06ecfa69b866ebbfbb24a6ed76698ecbce2afc60846b86c1fb",
+  "preludeSha256": "4019dedf1765f45a7e367853cab2131f8b5da0f764ba4111378c4c290a7f660b",
   "effects": [
     {
       "id": 0,
@@ -20,9 +20,9 @@
       "source": "shaders/pass_linear.slang",
       "sourceSha256": "489e5c10e22d2ce44d9b7259fef753fa2a9c57eaa48f7cec5f43c4c1ac685818",
       "generatedSha256": {
-        "hlsl": "6d1d8ae78820e5696d87bbd4e6ef1ad59f16814715d93e40e4b2079ec2e2a71e",
-        "wgsl": "98f7bae9d0ee67732d402affec1839850a354ccf6ad21e494831e3a0a823989f",
-        "metal": "d6acb24e2fb83ebaa42a37b7342d987ff58f2e39e8db767fcaa1696ae3fb60d5"
+        "hlsl": "b508de095d9fe9ad39cf63cc7e4c1a4279935525b32f285c950190b6ba9a6e79",
+        "wgsl": "b1d0da5c2deb5c7e3f98f009c2475c1bf6425c3739987aea9b678899b43ab4cb",
+        "metal": "392d59bfc4f4df2298fc705e09e8bae93d52e535ab277ec1b6c1bc2b5dc12e1f"
       },
       "signature": "pass-linear(<length:radius>)",
       "backdropRadiusParam": 0,
@@ -31,6 +31,8 @@
       "animatedParam": null,
       "pointerParam": null,
       "pointerTimesParam": null,
+      "pressParam": null,
+      "releaseParam": null,
       "qualityParam": null,
       "clockSlots": [],
       "clockWindow": null,
@@ -50,6 +52,140 @@
         }
       ],
       "bindings": [
+        {
+          "name": "sk_effect_quads",
+          "kind": "shaderResource",
+          "index": 1
+        },
+        {
+          "name": "sk_backdrop_input",
+          "kind": "shaderResource",
+          "index": 0
+        },
+        {
+          "name": "sk_backdrop_original",
+          "kind": "shaderResource",
+          "index": 2
+        },
+        {
+          "name": "sk_backdrop_page",
+          "kind": "shaderResource",
+          "index": 13
+        },
+        {
+          "name": "sk_clamp_sampler",
+          "kind": "samplerState",
+          "index": 1
+        },
+        {
+          "name": "sk_content",
+          "kind": "shaderResource",
+          "index": 7
+        },
+        {
+          "name": "sk_history",
+          "kind": "shaderResource",
+          "index": 8
+        },
+        {
+          "name": "sk_texture0",
+          "kind": "shaderResource",
+          "index": 3
+        },
+        {
+          "name": "sk_texture1",
+          "kind": "shaderResource",
+          "index": 4
+        },
+        {
+          "name": "sk_texture2",
+          "kind": "shaderResource",
+          "index": 5
+        },
+        {
+          "name": "sk_texture3",
+          "kind": "shaderResource",
+          "index": 6
+        },
+        {
+          "name": "sk_repeat_sampler",
+          "kind": "samplerState",
+          "index": 2
+        },
+        {
+          "name": "GlobalParams",
+          "kind": "constantBuffer",
+          "index": 0
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "stops",
+      "struct": "Stops",
+      "doc": null,
+      "backdrop": false,
+      "content": false,
+      "history": false,
+      "backdropLinear": false,
+      "hlsl": "stops.hlsl",
+      "wgsl": "stops.wgsl",
+      "metal": "stops.metal",
+      "source": "shaders/stops.slang",
+      "sourceSha256": "2e8a3870d3930188d2cac63ee46c760ed1644c7d3db5f4c2e272fdc7e3a2ea17",
+      "generatedSha256": {
+        "hlsl": "b1067912f9cdc592fb45c70a999a8b0615b475ba7a2ba2dfeab7be1835de865d",
+        "wgsl": "c1485aa6d83d61600d1c6f45966da7562365d5a3047230f96e56d3d422da9a66",
+        "metal": "5e124f8f2af3c0792eaaac46827ea6603ae96ad61194ad68c6bb8419b001d02a"
+      },
+      "signature": "stops(<colors:palette>)",
+      "backdropRadiusParam": null,
+      "backdropReachParam": null,
+      "bleedParam": null,
+      "animatedParam": null,
+      "pointerParam": null,
+      "pointerTimesParam": null,
+      "pressParam": null,
+      "releaseParam": null,
+      "qualityParam": null,
+      "clockSlots": [],
+      "clockWindow": null,
+      "params": [
+        {
+          "name": "palette",
+          "kind": "colors",
+          "slot": 0,
+          "required": true,
+          "capacity": 12,
+          "stops": [
+            [
+              1,
+              0,
+              0,
+              1
+            ],
+            [
+              0,
+              0,
+              1,
+              1
+            ]
+          ],
+          "default": [
+            2,
+            0,
+            0,
+            0
+          ],
+          "range": null
+        }
+      ],
+      "bindings": [
+        {
+          "name": "sk_colors",
+          "kind": "shaderResource",
+          "index": 14
+        },
         {
           "name": "sk_effect_quads",
           "kind": "shaderResource",

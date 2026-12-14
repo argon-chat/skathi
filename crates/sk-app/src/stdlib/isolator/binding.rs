@@ -312,7 +312,7 @@ std_fn!(fn create(g, args) {
     ] {
         define(g, obj, k, v, 1 | 4);
     }
-    for key in ["onmessage", "onmessageerror", "onerror"] {
+    for key in ["onmessage", "onmessageerror", "onerror", "onnetwork"] {
         define(g, obj, key, NULL, 0);
     }
     let (promise, created) = host::deferred(g);
@@ -381,8 +381,10 @@ unsafe fn launch(g: G, e: &Endpoint, level: &str, grants: Grants) {
     }
     #[cfg(not(sk_devtools))]
     let _ = level;
-    if let Err(why) = e.backend.clone().start(grants) {
-        unsafe { finish(g, e, Exit::Crashed, Some(why)) };
+    match e.backend.clone().start(grants) {
+        Ok(()) => (),
+        Err(StartError::Full(why)) => unsafe { end(g, e, Exit::Crashed, "unsupported", Some(why)) },
+        Err(StartError::Failed(why)) => unsafe { finish(g, e, Exit::Crashed, Some(why)) },
     }
 }
 
@@ -479,6 +481,39 @@ pub(super) unsafe fn module(g: G, e: &Endpoint, key: String, names: Vec<String>)
         define(g, obj, "exports", host::frozen_strings(g, &names), 1 | 4);
         obj
     }
+}
+
+pub(super) fn address_refused(
+    app: &Arc<AppQueue>,
+    id: u64,
+    name: &str,
+    address: std::net::SocketAddr,
+) {
+    let name = name.to_owned();
+    app.post(move |g| {
+        let Some(e) = endpoint(id) else { return };
+        if e.context != g as usize || e.backend.revoked() {
+            return;
+        }
+        let target = match &*e.local.borrow() {
+            Local::App(a) => a.object.v,
+            _ => return,
+        };
+        unsafe {
+            let event = events::new_trusted_event(g, "network");
+            define(g, event, "kind", js_string(g, "address-refused"), 1 | 4);
+            define(g, event, "host", js_string(g, &name), 1 | 4);
+            define(
+                g,
+                event,
+                "address",
+                js_string(g, &address.ip().to_string()),
+                1 | 4,
+            );
+            define(g, event, "port", enc_f64(address.port() as f64), 1 | 4);
+            events::dispatch(g, target, event);
+        }
+    });
 }
 
 pub(super) unsafe fn event(g: G, e: &Endpoint, ty: &str, v: u64) {
@@ -625,7 +660,7 @@ unsafe fn post(g: G, e: &Endpoint, args: &HostArgs) -> u64 {
     unsafe {
         let result = sequence(g, args.arg(1).0, "transfer").and_then(|roots| {
             let transfer = roots.iter().map(|r| r.v).collect::<Vec<_>>();
-            protocol::pack(g, e, &[args.arg(0).0], false, &transfer)
+            protocol::pack(g, e, &[args.arg(0).0], false, Some(&transfer))
         });
         match result {
             Ok((p, c)) => {

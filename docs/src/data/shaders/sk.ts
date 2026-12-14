@@ -92,6 +92,7 @@ struct Tint : IEffect
     notes: [
       "A string, so one attribute covers every width and a colour can be a hex literal (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`).",
       "One number fills every component of a vector; otherwise the count must match.",
+      'An enum takes a case name or its number, as in `[SkDefault("soft-dots")] Shape shape;`. Without a default, the first declared case is selected.',
       "On an `SkTexture` it is the colour the image reads as while it is missing.",
     ],
   },
@@ -118,7 +119,39 @@ struct Tint : IEffect
       "A transition between two values interpolates the four channels as they are, in sRGB-encoded straight alpha.",
       "Read it with `Color.fromSrgb(tint)` from `sk.color`; `sk_premultiply(tint)` gives what `shade` returns.",
     ],
-    related: ["color-from-srgb", "sk-premultiply"],
+    related: ["color-from-srgb", "sk-premultiply", "sk-colors"],
+  },
+  {
+    slug: "sk-colors",
+    name: "SkColors",
+    summary: "One CSS argument supplies a list of straight-alpha sRGB colours.",
+    usage: `[SkOptional] [SkDefault("#15204a #ffcd74")] SkColors<12> palette;`,
+    notes: [
+      "Choose a capacity `N` from 1 to 16. The sum of the capacities in one effect can be at most 32 (`EFFECT_COLOR_SLOTS`). Each list uses one of the 32 float slots for its count. The stops live in a separate buffer.",
+      "Read the first `palette.count` entries of `palette.stops` as `float4` values in the same encoding as `[SkColor]`. CSS supplies one to `N` colours separated by spaces. A variable can supply several stops.",
+      "Use space-separated hex colours in `[SkDefault]`. An omitted optional list defaults to one transparent black stop unless you specify another default.",
+      "When the counts match, transitions and animations interpolate each channel of each stop. A change in count switches that list halfway through the animation segment.",
+    ],
+    examples: [
+      {
+        title: "Sample a horizontal gradient",
+        lang: "slang",
+        code: `import sk;
+import sk.color;
+
+[SkEffect("gradient")]
+struct Gradient : IEffect {
+    SkColors<12> palette;
+
+    float4 shade(EffectInput input) {
+        ColorRamp<12> ramp = ColorRamp<12>.fromSrgb(palette.stops, palette.count);
+        return ramp.at(input.local.x).toPremultiplied();
+    }
+};`,
+        note: "Apply it with `--shading: gradient(#15204a #b24b94 #ffcd74)`. The middle stop sits halfway across the box.",
+      },
+    ],
+    related: ["sk-color", "color-ramp", "sk-default"],
   },
   {
     slug: "sk-optional",
@@ -216,7 +249,8 @@ struct HdrGlass : IEffect
   {
     slug: "sk-animated-for",
     name: "[SkAnimatedFor]",
-    summary: "Every component is a time on the effect clock; the window repaints until `seconds` after the latest.",
+    summary:
+      "Repaint until `seconds` after the latest time. Use `.z` for `[SkPress]` and `[SkRelease]` and all components for other fields.",
     usage: `[SkAnimatedFor(0.6)] float4 started;`,
     params: [{ name: "seconds", type: "float", description: "How long after each time the effect keeps repainting." }],
     notes: ["Hand the effect the time something started rather than rewriting an age every frame."],
@@ -241,6 +275,31 @@ struct HdrGlass : IEffect
       "The pointer is in the window while `y > z`. About -1e4 until each happens. `sk_pointer_presence` turns the three into a fade.",
     ],
     related: ["sk-pointer-presence"],
+  },
+  {
+    slug: "sk-press",
+    name: "[SkPress]",
+    summary: "The latest press position (`.xy`), time (`.z`) and held flag (`.w`) in four host slots.",
+    usage: `[SkPress] [SkAnimatedFor(0.6)] float4 press;`,
+    notes: [
+      "A primary mouse button, touch or pen contact on the element or any descendant counts as a press. Disabled controls and `pointer-events: none` elements are skipped without blocking other ancestors.",
+      "`.xy` uses `input.local` units, recomputed at paint like `[SkPointer]` after layout or transforms. Moving the pointer leaves the press point alone.",
+      "`.z` is in `input.time` seconds and starts at -10000. Each press repaints immediately. `[SkAnimatedFor]` extends painting from that time.",
+      "The newest contact sets `.xyz`. `.w` stays 1 while any contact that began here is down and is 0 otherwise.",
+    ],
+    related: ["sk-release", "sk-pointer", "since-press", "pressed"],
+  },
+  {
+    slug: "sk-release",
+    name: "[SkRelease]",
+    summary: "The latest release position (`.xy`) and time (`.z`) in three host slots.",
+    usage: `[SkRelease] [SkAnimatedFor(0.3)] float3 up;`,
+    notes: [
+      "Each element that received the press gets the release at the actual up position, including outside its box with or without capture. Like `[SkPointer]`, coordinates can fall outside 0..1 and follow the current layout and transform.",
+      "`pointercancel`, lost capture and window focus loss end the contact at its last known position. Each ending updates this field, even if another contact is still held.",
+      "`.z` starts at -10000 and uses `input.time` seconds. Mark both press and release with `[SkAnimatedFor]` to repaint after each. Omit unused fields to save their slots.",
+    ],
+    related: ["sk-press", "sk-animated-for", "since-release", "pressed"],
   },
   {
     slug: "sk-linear",
@@ -269,11 +328,34 @@ struct HdrGlass : IEffect
       "Implement `shade` to colour a pixel. Override `straightAlpha` for straight-alpha output or `update` to write history.",
     notes: [
       "`shade` returns this pixel's colour, premultiplied and sRGB-encoded, unless `straightAlpha` says otherwise.",
+      "An enum field takes one float slot. Use the default `int` or `uint` as its underlying type and case values that fit exactly in a float. The wrapper converts the slot back to the enum before calling `shade`.",
       "`static override bool straightAlpha() { return true; }` makes the engine premultiply what `shade` returns; it is resolved at compile time and costs nothing.",
       "`update` computes the next `[SkHistory]` state for a texel; it runs with `input.historyPass` set and never reads the backdrop.",
       "After `shade` the engine clamps the colour to valid premultiplied 0..1, applies the element's coverage, opacity and clip, and for a backdrop effect restores the untouched backdrop outside the coverage. An effect cannot skip it.",
     ],
     examples: [
+      {
+        title: "Choose a shape with CSS",
+        lang: "slang",
+        code: `import sk;
+
+enum Shape { Corners, SoftDots = 4 }
+
+[SkEffect("pattern")]
+struct Pattern : IEffect
+{
+    float amount;
+    [SkOptional] [SkDefault("corners")] Shape shape;
+
+    float4 shade(EffectInput input)
+    {
+        float d = length(frac(input.px / 16.0) - 0.5);
+        float mask = shape == Shape.SoftDots ? 1 - smoothstep(0.1, 0.4, d) : step(0.5, d);
+        return float4(1, 1, 1, 1) * (mask * amount);
+    }
+};`,
+        note: "Write `--shading: pattern(0.8, soft-dots)`. The Slang case name and its kebab-case form both ignore ASCII case. The declared number `4` works too. Omitting the shape selects `Corners`. During a transition the shape switches halfway while the amount interpolates.",
+      },
       {
         title: "Author in straight alpha",
         lang: "slang",

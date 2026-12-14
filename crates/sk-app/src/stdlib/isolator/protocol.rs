@@ -186,7 +186,7 @@ pub(super) unsafe fn request_call(
 ) -> u64 {
     unsafe {
         e.build_request(g, |id| {
-            let (packet, charge) = pack(g, e, values, true, &[])?;
+            let (packet, charge) = pack(g, e, values, true, None)?;
             Ok((frame(id, packet), charge))
         })
     }
@@ -197,7 +197,7 @@ pub(super) unsafe fn pack(
     e: &Endpoint,
     values: &[u64],
     handles: bool,
-    transfer: &[u64],
+    transfer: Option<&[u64]>,
 ) -> Result<(Packet, Charge), u64> {
     unsafe {
         let array = Root::new(g, new_array(g));
@@ -210,6 +210,25 @@ pub(super) unsafe fn pack(
             } else {
                 glue::rjs_define_index(g, arr, i as u32, v);
             }
+        }
+        if let Some(list) = transfer.filter(|_| e.app) {
+            let mut charge = Charge::new(&e.budget);
+            let mut full = false;
+            let clone = redjs::webapi::serialize::serialize_isolate(g, arr, list, &mut |n| {
+                full = !charge.grow(e.backend.message_bytes(n, list.len()));
+                !full
+            });
+            if full {
+                return Err(binding::error(g, e.id, &e.name, "memory",
+                    "The message exceeds the isolate's remaining byte budget. Wait for queued messages to be delivered or send less data."));
+            }
+            return Ok((
+                Packet {
+                    clone: clone?,
+                    handles: Vec::new(),
+                },
+                charge,
+            ));
         }
         let mut charge = e
             .charge(size_of::<Frame>() + outgoing.len() * size_of::<(u32, u64)>())
@@ -224,7 +243,7 @@ pub(super) unsafe fn pack(
             })?;
         let clone = e
             .backend
-            .encode(g, arr, transfer, &mut charge)
+            .encode(g, arr, transfer.unwrap_or_default(), &mut charge)
             .map_err(|exc| {
                 if e.app && e.backend.exit() == Some(Exit::Memory) {
                     binding::error(
@@ -336,6 +355,15 @@ unsafe fn error_clone(g: G, err: transport::Thrown) -> u64 {
 
 unsafe fn respond(g: G, e: &Endpoint, id: u64, response: Response, value: Result<u64, u64>) {
     unsafe {
+        // The worker reports the exit reason after unwinding. A cloned exception can reach
+        // the app first, while the host is still waiting for the worker or its partition.
+        if let Err(exc) = value
+            && !e.app
+            && !e.backend.shares_thread()
+            && (redjs::agent::is_termination(g, exc) || redjs::agent::exceeded_heap_limit(g))
+        {
+            return;
+        }
         let bytes;
         let frame = match (response, value) {
             (Response::Resolve(key), result) => {
@@ -383,7 +411,7 @@ unsafe fn respond(g: G, e: &Endpoint, id: u64, response: Response, value: Result
                 bytes = err.name.len() + err.message.len() + err.stack.len();
                 Frame::Settled(id, Answer::Error(err))
             }
-            (kind, Ok(v)) => match pack(g, e, &[v], matches!(kind, Response::Call), &[]) {
+            (kind, Ok(v)) => match pack(g, e, &[v], matches!(kind, Response::Call), None) {
                 Ok((packet, charge)) => {
                     e.send(Frame::Settled(id, Answer::Value(packet)), charge);
                     return;

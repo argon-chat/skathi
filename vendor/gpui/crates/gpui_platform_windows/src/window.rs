@@ -781,7 +781,6 @@ impl Drop for WindowsWindow {
                 }
                 let handle = this.hwnd;
                 unsafe {
-                    RevokeDragDrop(handle).log_err();
                     DestroyWindow(handle).log_err();
                 }
             })

@@ -13,6 +13,7 @@ import { availableParallelism } from "node:os";
 import { basename, join, relative } from "node:path";
 import { EffectsError, type Problem } from "./common/problem";
 import { codeOf, readText, sha256 } from "./common/text";
+import { reflectEnums } from "./css/enums";
 import {
   buildSchema,
   type EffectSchema,
@@ -25,6 +26,7 @@ import {
 } from "./css/schema";
 import { TARGETS, type Target, type TargetName } from "./css/targets";
 import { ENTRY, PROBE_ENTRY, probeWrapper, realWrapper } from "./css/wrapper";
+import type { DeclaredModule } from "./gpu/reflection";
 import { type CompilerMessage, PIN, runCompiler, ShaderCompilerError } from "./redslangc";
 
 export { EffectsError, formatProblems, type Problem } from "./common/problem";
@@ -69,6 +71,7 @@ export type Compiled = {
 };
 
 interface RunResult {
+  modules: DeclaredModule[];
   ok: boolean;
   code: Partial<Record<TargetName, string>>;
   reflection: Reflection | null;
@@ -100,6 +103,7 @@ async function redslangc(
     // Pinned even though no effect takes a matrix yet: Slang 2026.14 flipped this default.
     "--matrix-layout",
     "row-major",
+    ...(entry === PROBE_ENTRY ? ["--declarations"] : []),
   ];
   const out = await runCompiler(compiler, args, source);
   const code: Partial<Record<TargetName, string>> = {};
@@ -107,7 +111,8 @@ async function redslangc(
     const text = out.json[t.name];
     if (typeof text === "string") code[t.name] = text;
   }
-  return { ...out, code, reflection: (out.json.reflection as Reflection | null) ?? null };
+  const modules = (out.json.declarations as { modules: DeclaredModule[] } | null)?.modules ?? [];
+  return { ...out, modules, code, reflection: (out.json.reflection as Reflection | null) ?? null };
 }
 
 /**
@@ -222,6 +227,12 @@ async function compile(compiler: string, s: EffectSource, includes: string[]): P
     includes,
   );
   if (!probe.ok) throw failure(probe, s, userLines);
+  await reflectEnums(s, probe.reflection, probe.modules, STD_MODULES, async (declaration) => {
+    const source = `${s.source}\n${declaration}\n${probeWrapper("sk_EnumCases")}`;
+    const values = await redslangc(compiler, s, source, PROBE_ENTRY, [TARGETS[0]!], includes);
+    if (!values.ok) throw failure(values, s, userLines);
+    return values.reflection;
+  });
   const { effect, fields } = buildSchema(probe.reflection, s.struct, basename(s.file));
 
   const real = await redslangc(compiler, s, `${s.source}\n${realWrapper(effect, fields)}`, ENTRY, TARGETS, includes);
@@ -312,6 +323,8 @@ export function effectFiles(
         animatedParam: e.animatedParam,
         pointerParam: e.pointerParam,
         pointerTimesParam: e.pointerTimesParam,
+        pressParam: e.pressParam,
+        releaseParam: e.releaseParam,
         qualityParam: e.qualityParam,
         clockSlots: e.clockSlots,
         clockWindow: e.clockWindow,

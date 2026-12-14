@@ -1089,7 +1089,12 @@ fn variable_haptics(props: &[Property]) -> bool {
     })
 }
 
-fn channel(p: &Property, defer_haptics: bool, diagnostics: &mut Vec<String>) -> Channel {
+fn channel(
+    p: &Property,
+    defer_haptics: bool,
+    dynamic: &Decls,
+    diagnostics: &mut Vec<String>,
+) -> Channel {
     use lightningcss::properties::custom::CustomPropertyName;
     match p {
         Property::ImageRendering(lightningcss::properties::svg::ImageRendering::Auto) => {
@@ -1105,7 +1110,12 @@ fn channel(p: &Property, defer_haptics: bool, diagnostics: &mut Vec<String>) -> 
         }
         Property::Custom(c) => match &c.name {
             CustomPropertyName::Custom(name) if name.0.as_ref() == effect::SHADING => {
-                Channel::Static
+                // Keep later literals in source order with a deferred effect.
+                if has_substitution(&c.value) || dynamic.iter().any(|(n, _)| n == effect::SHADING) {
+                    Channel::Dynamic(effect::SHADING.into(), value_text(p).unwrap_or_default())
+                } else {
+                    Channel::Static
+                }
             }
             CustomPropertyName::Custom(name) if name.0.as_ref() == WINDOW_CONTROL => {
                 Channel::Static
@@ -1277,7 +1287,7 @@ pub(crate) fn convert_block(block: &DeclarationBlock) -> Converted {
             if transitions.take(p, diagnostics) || animations.take(p, diagnostics) {
                 continue;
             }
-            match channel(p, defer_haptics, diagnostics) {
+            match channel(p, defer_haptics, &dynamic, diagnostics) {
                 Channel::Custom(name, value) => custom.push((name, value)),
                 Channel::Dynamic(name, value) => dynamic.push((name, value)),
                 Channel::Static => {
@@ -1539,6 +1549,10 @@ pub(crate) fn apply_dynamic(
     x: &mut Extras,
     diagnostics: &mut Vec<String>,
 ) {
+    if name == effect::SHADING {
+        // An invalid computed value must also cancel a lower-priority effect.
+        r.vn_effect = Some(gpui::EffectSpec::NONE);
+    }
     let value = match vars::substitute_with(raw, vars, env) {
         Ok(v) => v,
         // An unset `var()` with no fallback invalidates the declaration at computed-value time;
@@ -1872,7 +1886,7 @@ pub fn parse_inline_style(body: &str, diagnostics: &mut Vec<String>) -> InlineSt
                     if transitions.take(p, diagnostics) || animations.take(p, diagnostics) {
                         continue;
                     }
-                    match channel(p, defer_haptics, diagnostics) {
+                    match channel(p, defer_haptics, &dynamic, diagnostics) {
                         Channel::Custom(name, value) => custom.push((name, value)),
                         Channel::Dynamic(name, value) => dynamic.push((name, value)),
                         Channel::Static => {
@@ -8186,6 +8200,16 @@ pub fn transform_css(spec: TransformSpec) -> String {
     }
     parts.join(" ")
 }
+
+pub fn backdrop_filter_css(radius: gpui::Pixels, saturation: f32) -> String {
+    match (radius > px(0.0), saturation != 1.0) {
+        (true, true) => format!("blur({}px) saturate({saturation})", f32::from(radius)),
+        (true, false) => format!("blur({}px)", f32::from(radius)),
+        (false, true) => format!("saturate({saturation})"),
+        (false, false) => "none".into(),
+    }
+}
+
 fn apply_backdrop_filter(
     list: &lightningcss::properties::effects::FilterList,
     r: &mut StyleRefinement,
@@ -8196,12 +8220,14 @@ fn apply_backdrop_filter(
     let filters = match list {
         FilterList::None => {
             r.backdrop_blur = Some(px(0.0));
+            r.backdrop_saturation = Some(1.0);
             return;
         }
         FilterList::Filters(filters) => filters,
     };
 
     let mut blur_radius = None;
+    let mut saturation = None;
     let mut others = Vec::new();
     for filter in filters.iter() {
         match filter {
@@ -8216,21 +8242,29 @@ fn apply_backdrop_filter(
             Filter::HueRotate(_) => others.push("hue-rotate()"),
             Filter::Invert(_) => others.push("invert()"),
             Filter::Opacity(_) => others.push("opacity()"),
-            Filter::Saturate(_) => others.push("saturate()"),
+            Filter::Saturate(value) => {
+                let factor: f32 = value.into();
+                if factor >= 0.0 {
+                    saturation = Some(saturation.unwrap_or(1.0) * factor);
+                } else {
+                    others.push("saturate() with a negative factor");
+                }
+            }
             Filter::Sepia(_) => others.push("sepia()"),
             Filter::DropShadow(_) => others.push("drop-shadow()"),
             Filter::Url(_) => others.push("url() SVG filters"),
         }
     }
 
-    if let Some(radius) = blur_radius {
-        r.backdrop_blur = Some(px(radius));
+    if blur_radius.is_some() || saturation.is_some() {
+        r.backdrop_blur = Some(px(blur_radius.unwrap_or(0.0)));
+        r.backdrop_saturation = Some(saturation.unwrap_or(1.0));
     }
     if !others.is_empty() {
         once(
             diagnostics,
             format!(
-                "backdrop-filter: only blur() is implemented (v1) — dropped {}",
+                "backdrop-filter: only blur() and saturate() are supported — dropped {}",
                 others.join(", ")
             ),
         );
@@ -10143,6 +10177,28 @@ mod tests {
             .0
             .drop_shadow
             .is_none());
+    }
+
+    #[test]
+    fn backdrop_filter_keeps_blur_and_saturation_in_either_order() {
+        for (value, radius, saturation) in [
+            ("saturate(0)", 0., 0.),
+            ("saturate(140%)", 0., 1.4),
+            ("blur(14px) saturate(1.4)", 14., 1.4),
+            ("saturate(140%) blur(14px)", 14., 1.4),
+            ("saturate(50%) saturate(1.5)", 0., 0.75),
+            ("saturate(0); backdrop-filter: blur(6px)", 6., 1.),
+            ("blur(6px); backdrop-filter: saturate(2)", 0., 2.),
+            ("blur(6px) saturate(0); backdrop-filter: none", 0., 1.),
+        ] {
+            let r = clean(&format!("backdrop-filter: {value}"));
+            assert_eq!(r.backdrop_blur, Some(px(radius)), "{value}");
+            assert_eq!(r.backdrop_saturation, Some(saturation), "{value}");
+        }
+        let (r, diagnostics) = map("backdrop-filter: blur(8px) contrast(2) saturate(50%)");
+        assert!(!diagnostics.is_empty());
+        assert_eq!(r.backdrop_blur, Some(px(8.)));
+        assert_eq!(r.backdrop_saturation, Some(0.5));
     }
 
     #[test]

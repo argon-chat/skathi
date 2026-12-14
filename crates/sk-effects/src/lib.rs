@@ -44,8 +44,10 @@ pub use gpui::APP_EFFECTS_DIR_ENV as EFFECTS_DIR_ENV;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParamKind {
     Number,
+    Enum,
     Length,
     Color,
+    Colors,
     /// An image, `url(...)`; its two slots hold its size, which the painter writes.
     Texture,
 }
@@ -62,8 +64,10 @@ impl ParamKind {
     pub fn name(self) -> &'static str {
         match self {
             ParamKind::Number => "<number>",
+            ParamKind::Enum => "<enum>",
             ParamKind::Length => "<length>",
             ParamKind::Color => "<color>",
+            ParamKind::Colors => "<color>+",
             ParamKind::Texture => "url()",
         }
     }
@@ -71,12 +75,21 @@ impl ParamKind {
     fn parse(raw: &str) -> Option<Self> {
         match raw {
             "number" => Some(ParamKind::Number),
+            "enum" => Some(ParamKind::Enum),
             "length" => Some(ParamKind::Length),
             "color" => Some(ParamKind::Color),
+            "colors" => Some(ParamKind::Colors),
             "texture" => Some(ParamKind::Texture),
             _ => None,
         }
     }
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct EnumCase {
+    pub name: String,
+    pub css: String,
+    pub value: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -84,6 +97,9 @@ pub struct ParamSchema {
     /// The author-facing name: the field name, or `field.x`/`field.y`/… for a `float2`/`float3` component.
     pub name: &'static str,
     pub kind: ParamKind,
+    pub cases: &'static [EnumCase],
+    pub capacity: u8,
+    pub stops: &'static [[f32; 4]],
     pub slot: u8,
     pub required: bool,
     pub default: [f32; 4],
@@ -110,6 +126,8 @@ pub struct EffectSchema {
     pub pointer_param: Option<u8>,
     /// `[SkPointerTimes]`'s first slot, which the painter fills; not a CSS argument.
     pub pointer_times_param: Option<u8>,
+    pub press_param: Option<u8>,
+    pub release_param: Option<u8>,
     /// Scalar [SkQuality] slot filled by the painter.
     pub quality_param: Option<u8>,
     /// Bit *i*: slot *i* is a time on the effect clock (`[SkAnimatedFor]`).
@@ -139,7 +157,19 @@ impl EffectSchema {
     pub fn defaults(&self) -> EffectSpec {
         let mut params = [0.0f32; EFFECT_PARAM_SLOTS];
         let mut textures = [None; EFFECT_TEXTURE_SLOTS];
+        let mut discrete_mask = 0;
+        let mut palette = gpui::EffectPalette::default();
         for schema in self.params {
+            if schema.kind == ParamKind::Colors {
+                let start = palette.stops.len();
+                let end = start + usize::from(schema.capacity);
+                palette.lists.push((schema.slot, start..end));
+                palette.stops.extend_from_slice(schema.stops);
+                palette.stops.resize(end, [0.; 4]);
+            }
+            if matches!(schema.kind, ParamKind::Enum | ParamKind::Colors) {
+                discrete_mask |= 1 << schema.slot;
+            }
             if let Some((index, linear)) = schema.texture {
                 if let Some(texture) = textures.get_mut(index as usize) {
                     *texture = Some(EffectTextureParam {
@@ -161,6 +191,7 @@ impl EffectSchema {
             id: self.id,
             flags: self.flags,
             length_mask: self.length_mask(),
+            discrete_mask,
             backdrop_radius_param: self.backdrop_radius_param,
             backdrop_reach_param: self.backdrop_reach_param,
             bleed_param: self.bleed_param,
@@ -168,11 +199,14 @@ impl EffectSchema {
             animated_param: self.animated_param,
             pointer_param: self.pointer_param,
             pointer_times_param: self.pointer_times_param,
+            press_param: self.press_param,
+            release_param: self.release_param,
             quality_param: self.quality_param,
             quality: Default::default(),
             clock_mask: self.clock_mask,
             clock_window: self.clock_window,
             params,
+            palette: (!palette.lists.is_empty()).then(|| std::sync::Arc::new(palette)),
             textures,
         }
     }
@@ -223,6 +257,10 @@ struct RawEffect {
     #[serde(default)]
     pointer_times_param: Option<u8>,
     #[serde(default)]
+    press_param: Option<u8>,
+    #[serde(default)]
+    release_param: Option<u8>,
+    #[serde(default)]
     quality_param: Option<u8>,
     #[serde(default)]
     clock_slots: Vec<u8>,
@@ -235,6 +273,12 @@ struct RawEffect {
 struct RawParam {
     name: String,
     kind: String,
+    #[serde(default)]
+    cases: Vec<EnumCase>,
+    #[serde(default)]
+    capacity: u8,
+    #[serde(default)]
+    stops: Vec<[f32; 4]>,
     slot: u8,
     required: bool,
     default: [f32; 4],
@@ -255,7 +299,7 @@ pub fn parse_manifest(
 ) -> Result<Vec<&'static EffectSchema>, String> {
     let manifest: RawManifest = serde_json::from_str(json)
         .map_err(|e| format!("{origin}: not a readable effects.json ({e})"))?;
-    if manifest.schema != MANIFEST_SCHEMA {
+    if !gpui::supports_effects_schema(manifest.schema) {
         return Err(format!(
             "{origin}: effects.json is schema {} but this build understands {MANIFEST_SCHEMA} — \
              rebuild with the sk that matches this host",
@@ -274,7 +318,8 @@ pub fn parse_manifest(
     for (index, raw) in manifest.effects.into_iter().enumerate() {
         let mut params = Vec::with_capacity(raw.params.len());
         let mut used = [false; EFFECT_PARAM_SLOTS];
-        for param in &raw.params {
+        let mut color_slots = 0;
+        for param in raw.params {
             let kind = ParamKind::parse(&param.kind).ok_or_else(|| {
                 format!(
                     "{origin}: {}: unknown parameter kind `{}`",
@@ -320,9 +365,37 @@ pub fn parse_manifest(
                 }
                 _ => None,
             };
+            if kind == ParamKind::Colors {
+                color_slots += usize::from(param.capacity);
+                if !(1..=16).contains(&param.capacity)
+                    || color_slots > gpui::EFFECT_COLOR_SLOTS
+                    || param.stops.is_empty()
+                    || param.stops.len() > usize::from(param.capacity)
+                    || param.default[0] != param.stops.len() as f32
+                    || param.range.is_some()
+                {
+                    return Err(format!("{origin}: {}.{} needs a capacity of 1..16, at most {} total stops and a matching default list and count", raw.name, param.name, gpui::EFFECT_COLOR_SLOTS));
+                }
+            }
+            if kind == ParamKind::Enum
+                && (param.range.is_some()
+                    || !param.cases.iter().any(|c| c.value == param.default[0])
+                    || param
+                        .cases
+                        .iter()
+                        .any(|c| c.name.is_empty() || c.css.is_empty() || c.value.fract() != 0.0))
+            {
+                return Err(format!(
+                    "{origin}: {}.{} needs named integer cases and a default among them",
+                    raw.name, param.name
+                ));
+            }
             params.push(ParamSchema {
-                name: Box::leak(param.name.clone().into_boxed_str()),
+                name: Box::leak(param.name.into_boxed_str()),
                 kind,
+                cases: Box::leak(param.cases.into_boxed_slice()),
+                capacity: param.capacity,
+                stops: Box::leak(param.stops.into_boxed_slice()),
                 slot: param.slot,
                 required: param.required,
                 default: param.default,
@@ -350,6 +423,8 @@ pub fn parse_manifest(
         let host_slots = [
             (raw.pointer_param, 2),
             (raw.pointer_times_param, 3),
+            (raw.press_param, 4),
+            (raw.release_param, 3),
             (raw.quality_param, 1),
         ];
         for (slot, width) in host_slots.into_iter().filter_map(|(s, w)| Some((s?, w))) {
@@ -382,6 +457,14 @@ pub fn parse_manifest(
                     raw.name
                 ));
             }
+            for (start, width) in [(raw.press_param, 4), (raw.release_param, 3)] {
+                if start.is_some_and(|s| (s..s + width).contains(slot) && *slot != s + 2) {
+                    return Err(format!(
+                        "{origin}: {}: only the time component of a press or release can be a clock",
+                        raw.name
+                    ));
+                }
+            }
             clock_mask |= 1 << slot;
         }
 
@@ -404,6 +487,8 @@ pub fn parse_manifest(
             animated_param: raw.animated_param,
             pointer_param: raw.pointer_param,
             pointer_times_param: raw.pointer_times_param,
+            press_param: raw.press_param,
+            release_param: raw.release_param,
             quality_param: raw.quality_param,
             clock_mask,
             clock_window: raw.clock_window.unwrap_or(0.0),
@@ -669,6 +754,64 @@ mod tests {
 
         let overflow = json.replace("\"pointerTimesParam\": 12", "\"pointerTimesParam\": 30");
         assert!(parse_manifest(&overflow, effect_id::COUNT, false, "<test>").is_err());
+    }
+
+    #[test]
+    fn generated_palette_manifest_round_trips_and_rejects_bad_capacities() {
+        let json = include_str!(
+            "../../../vendor/gpui/crates/gpui_platform_windows/effects/test/effects.json"
+        );
+        let parse = |text: &str| parse_manifest(text, effect_id::COUNT, false, "<test>");
+        let schemas = parse(json).unwrap();
+        let stops = schemas.iter().find(|e| e.name == "stops").unwrap();
+        assert_eq!(stops.params[0].capacity, 12);
+        let spec = stops.defaults();
+        assert_eq!(spec.params[0], 2.);
+        let palette = spec.palette.unwrap();
+        assert_eq!(palette.stops.len(), 12);
+        assert_eq!(&palette.stops[..2], &[[1., 0., 0., 1.], [0., 0., 1., 1.]]);
+        for capacity in [0, 1, 17] {
+            assert!(parse(
+                &json.replace(r#""capacity": 12"#, &format!(r#""capacity": {capacity}"#))
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn press_slots_are_optional_disjoint_and_clock_only_event_times() {
+        let parse = |json: &str| parse_manifest(json, effect_id::COUNT, false, "<test>");
+        for version in [14, 15, 16] {
+            let legacy = USER_MANIFEST.replace("schema\": 14", &format!("schema\": {version}"));
+            let spec = parse(&legacy).unwrap()[0].defaults();
+            assert_eq!((spec.press_param, spec.release_param), (None, None));
+            assert!(!spec.clock_running(0.));
+        }
+        let json = USER_MANIFEST
+            .replace("schema\": 14", "schema\": 16")
+            .replace(
+                "\"animatedParam\": 0,",
+                r#""animatedParam": null, "pressParam": 8, "releaseParam": 12,
+                "clockSlots": [10,14], "clockWindow": 0.5,"#,
+            );
+        let mut spec = parse(&json).unwrap()[0].defaults();
+        assert_eq!((spec.press_param, spec.release_param), (Some(8), Some(12)));
+        assert!(!spec.follows_pointer());
+        spec.params[8..15].copy_from_slice(&[50., 60., 1., 1., 0., 0., -10000.]);
+        assert!(spec.clock_running(1.49));
+        assert!(!spec.clock_running(1.5));
+        spec.params[14] = 3.;
+        assert!(spec.clock_running(3.49));
+        assert!(!spec.clock_running(3.5));
+        for bad in [8, 9, 11, 12, 13] {
+            assert!(parse(&json.replace("[10,14]", &format!("[{bad},14]"))).is_err());
+        }
+        for bad in [11, 30] {
+            assert!(
+                parse(&json.replace("releaseParam\": 12", &format!("releaseParam\": {bad}")))
+                    .is_err()
+            );
+        }
     }
 
     #[test]
