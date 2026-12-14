@@ -144,20 +144,19 @@ impl Realm {
         let gate = grants.storage.disk.as_ref().map(|d| d.gate.clone());
         #[cfg(feature = "storages")]
         let guard = gate.as_ref().map(|g| g.lock().unwrap());
-        let started = unsafe {
-            realm::turn(g, || {
-                Endpoint::plugin(
-                    &c,
-                    self.id,
-                    self.clone(),
-                    self.clone(),
-                    self.budget.clone(),
-                    &mut grants,
-                )
-            })
-        };
-        #[cfg(feature = "storages")]
-        drop(guard);
+        let started = c.turn(|context| {
+            // The timeout callback can flush this partition as soon as the turn returns.
+            #[cfg(feature = "storages")]
+            let _guard = guard;
+            Endpoint::plugin(
+                context,
+                self.id,
+                self.clone(),
+                self.clone(),
+                self.budget.clone(),
+                &mut grants,
+            )
+        });
         match started {
             Some(Ok(_)) => self.notify(Frame::Ready),
             Some(Err(why)) => return Err(why),
@@ -367,4 +366,36 @@ impl Backend for Realm {
             })
         }
     }
+}
+
+#[cfg(all(test, feature = "storages"))]
+#[test]
+fn startup_timeout_releases_the_partition_before_flushing() {
+    sk_runtime::testing::on_js_thread(|| {
+        sk_runtime::JsRuntime::with(|rt| {
+            let host = rt.ctx();
+            let disk = Arc::new(crate::embed::Disk::new(
+                Default::default(),
+                Default::default(),
+            ));
+            let realm = Realm::new(
+                u64::MAX - 2,
+                host.id(),
+                Arc::default(),
+                Some(Duration::ZERO),
+            );
+            let mut grants = Grants::default();
+            grants.storage.disk = Some(disk.clone());
+            {
+                let mut state = realm.state.lock().unwrap();
+                state.disk = Some(disk.clone());
+                state.flushing = true;
+            }
+            realm.open(host.raw(), grants).unwrap();
+            assert_eq!(realm.finished(), Some(Exit::Timeout));
+            assert!(disk.gate.try_lock().is_ok());
+            assert!(!OPEN.with(|open| open.borrow().contains_key(&realm.id)));
+            assert_eq!(host.eval("21 * 2").unwrap().as_number(), Some(42.0));
+        });
+    });
 }
