@@ -180,9 +180,9 @@ const sandbox = await isolator.create({
 
 `net.fetch` and `net.websocket` switch on their globals. Each is a list of URLPattern strings.
 
-- **Every redirect must match** a pattern too.
+- **Every redirect must match** a pattern too. Fetch accepts encoded dots and path separators only when the matching pattern grants the whole path (`/*` or `*`).
 - **Plaintext is opt-in.** Name `http` or `ws` explicitly.
-- **Private addresses are opt-in.** A private or loopback address needs a pattern that names the address literally, or `localhost` for loopback.
+- **Private addresses are opt-in.** A private or loopback address needs a pattern that names the address literally, or `localhost` for loopback. To fetch by name, grant both the name and the literal address for the same scheme, port and path. The host checks DNS answers on each connection.
 - **Its own connections.** Fetch uses a connection pool per isolate. By default it bypasses the HTTP cache and sends no cookies.
 - **Six at a time.** An isolate can have six active fetch or WebSocket requests, and all isolates together 48.
 
@@ -197,6 +197,8 @@ Grant `skathi:image` in `modules` to decode, resize and encode images at every l
 - An isolate can have four image calls in flight. Two workers per process serve isolates, and the app's own image workers stay free.
 - Each side of a source image is at most 4,096 pixels, even with `maxSide`.
 - Decoder input, pixel buffers, encoder output and scratch space share the isolate's [byte budget](#limits). A call that cannot fit rejects with `QuotaExceededError`.
+- An RGB JPEG needs three bytes per source pixel plus the decoder’s copy of the input. A thumbnail shrinks the RGB frame before converting it to RGBA (four bytes per output pixel). A quarter turn needs another frame at the reduced size.
+- Resizing uses 16 bytes per pixel of the box-filtered image, the vertical pass and the target, plus row buffers. JPEG encoding uses three bytes per pixel for RGB. JPEG and PNG encodes charge the output buffer as it grows.
 - `ImageBitmap` does not exist in an isolate. Pass an `Image` to `ImageEncoder.encode()`, and close decoders and images when you are done.
 - An SVG can embed images with `data:` URLs. A file reference needs a matching `fs` grant, with the same path checks as `fs.readBytes()`. The renderer loads at most 16 distinct file references of up to 2 MiB each.
 
@@ -322,7 +324,7 @@ With the grant, fetch supports `default`, `no-store`, `reload`, `no-cache`, `for
 
 ## Messages
 
-For anything that is not a call, both sides have `postMessage(value, transfer)` and `onmessage`.
+For anything that is not a call, both sides have `postMessage(value, transfer)` and `onmessage`. Queued messages share the byte budget. The pending call count does not apply to them, even with `taskTime`.
 
 ```ts
 sandbox.onmessage = (event) => console.log(event.data);
@@ -341,6 +343,7 @@ Console output from an isolate carries its name. After 1,000 lines or 1 MiB in a
 
 Every isolate has one **byte budget** of 64 MiB. It covers data in transit, pending operations, defined sources, resolved modules, buffered fetch responses, the Blobs and bodies it holds, WebSocket messages it has not read, Web Storage and image buffers.
 
+- Fetch buffers the entire response before it resolves. Reading `res.body` does not stream from the network. For a large file, request part of it with a `Range` header on a server that supports byte ranges. If a body cannot fit, that fetch rejects with `QuotaExceededError` and the isolate keeps running.
 - An image call or a storage write that cannot fit throws `QuotaExceededError`.
 - An optional cache write is skipped.
 - Anything else over the budget ends the isolate with reason `memory`.

@@ -48,7 +48,7 @@ impl Ticket {
             return Ok(None);
         };
         if !scope.alive() || !permissions::take_place(&scope.image_jobs, PER_ISOLATE, &JOBS, 64) {
-            return Err(Failure::Quota);
+            return Err(Failure::Jobs);
         }
         Ok(Some(Self(scope)))
     }
@@ -146,13 +146,11 @@ pub(super) fn resize(
     width: u32,
     height: u32,
 ) -> Result<Held<Pixels>, Failure> {
-    // The filter holds a float source, intermediate and target, plus a row of sums.
     let mut held = scope
         .map(|s| {
-            Charge::new(
-                s,
-                pixels(w, h)? * 12 + pixels(width, height)? + w as usize * 16,
-            )
+            pixels(w, h)?;
+            pixels(width, height)?;
+            Charge::new(s, sk_resample::downscale_bytes(w, h, width, height))
         })
         .transpose()?;
     let rgba = sk_resample::downscale(bytes, w, h, width, height, false);
@@ -169,6 +167,24 @@ pub(super) fn resize(
     ))
 }
 
+struct Output {
+    data: Input,
+    full: bool,
+}
+
+impl std::io::Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.data.append(bytes).map_err(|_| {
+            self.full = true;
+            std::io::ErrorKind::OutOfMemory
+        })?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 pub(super) fn encoded(
     scope: Option<&Arc<Scope>>,
     bytes: &[u8],
@@ -177,15 +193,51 @@ pub(super) fn encoded(
     mime: &'static str,
     quality: Option<f64>,
 ) -> Result<Held<Vec<u8>>, Failure> {
-    // Include conversion to float RGB or wide RGBA, growable output and codec framing.
-    let mut held = scope
-        .map(|s| Charge::new(s, pixels(w, h)? * 8 + (128 << 10)))
-        .transpose()?;
-    let out = encode(bytes, w, h, mime, quality)?;
-    if let Some(charge) = &mut held {
-        charge.keep(out.capacity())?;
+    let Some(scope) = scope else {
+        return encode(bytes, w, h, mime, quality).map(|v| (v, None));
+    };
+    let size = pixels(w, h)?;
+    let mut out = Output {
+        data: Input {
+            bytes: Vec::new(),
+            held: Some(Charge::new(scope, 0)?),
+        },
+        full: false,
+    };
+    let result = match mime {
+        "image/jpeg" => {
+            let _rgb = Charge::new(scope, size / 4 * 3)?;
+            let mut rgb = Vec::with_capacity(size / 4 * 3);
+            for p in bytes.chunks_exact(4) {
+                let a = u32::from(p[3]);
+                rgb.extend([p[0], p[1], p[2]].map(|v| ((u32::from(v) * a + 127) / 255) as u8));
+            }
+            let q = (quality.unwrap_or(0.92) * 100.0).round().clamp(1.0, 100.0) as u8;
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, q).write_image(
+                &rgb,
+                w,
+                h,
+                ExtendedColorType::Rgb8,
+            )
+        }
+        "image/png" => image::codecs::png::PngEncoder::new(&mut out).write_image(
+            bytes,
+            w,
+            h,
+            ExtendedColorType::Rgba8,
+        ),
+        _ => {
+            let mut charge = Charge::new(scope, size * 8 + (128 << 10))?;
+            let data = encode(bytes, w, h, mime, quality)?;
+            charge.keep(data.capacity())?;
+            return Ok((data, Some(charge)));
+        }
+    };
+    if out.full {
+        return Err(Failure::Quota);
     }
-    Ok((out, held))
+    result?;
+    Ok((out.data.bytes, out.data.held))
 }
 
 fn raster_charge(scope: &Arc<Scope>, data: &[u8], format: ImageFormat) -> Result<Charge, Failure> {
@@ -213,6 +265,41 @@ pub(super) fn frame(
         }
         return svg_frame(scope, data, side);
     };
+    if format == ImageFormat::Jpeg {
+        if index != 0 {
+            return Err(no_frame(index, 1));
+        }
+        let input = Charge::new(scope, data.len())?;
+        let mut decoder = raster_decoder(data, format)?;
+        let (w, h) = decoder.dimensions();
+        pixels(w, h)?;
+        let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+        let raw = usize::try_from(decoder.total_bytes()).map_err(|_| Failure::Quota)?;
+        let mut source = Charge::new(scope, raw)?;
+        let mut frame = image::DynamicImage::from_decoder(decoder)?;
+        drop(input);
+        let (width, height) = side.map_or((w, h), |s| fitted(w, h, s));
+        let rgba = pixels(width, height)?;
+        if (width, height) != (w, h) {
+            // Shrink in the decoder's native colour space before expanding to RGBA.
+            let small = Charge::new(scope, rgba * frame.color().bytes_per_pixel() as usize / 4)?;
+            frame = frame.thumbnail_exact(width, height);
+            source = small;
+        }
+        if orientation.to_exif() >= 5 {
+            let rotated = Charge::new(scope, source.bytes)?;
+            frame.apply_orientation(orientation);
+            source = rotated;
+        } else {
+            frame.apply_orientation(orientation);
+        }
+        let output = if frame.color() == image::ColorType::Rgba8 {
+            source
+        } else {
+            Charge::new(scope, rgba)?
+        };
+        return retain(Pixels::upright(frame, Orientation::NoTransforms), output);
+    }
     let charge = raster_charge(scope, data, format)?;
     let (p, held) = retain(decode(data, codec, index, None)?, charge)?;
     if let Some(side) = side {
@@ -230,6 +317,12 @@ pub(super) fn tracks(
     codec: Codec,
 ) -> Result<(usize, bool), Failure> {
     let _hold = match (scope, codec) {
+        (Some(scope), Raster(ImageFormat::Jpeg)) => {
+            let _input = Charge::new(scope, data.len())?;
+            let (w, h) = raster_decoder(data, ImageFormat::Jpeg)?.dimensions();
+            pixels(w, h)?;
+            return Ok((1, false));
+        }
         (Some(scope), Raster(format)) => Some(raster_charge(scope, data, format)?),
         (Some(_), Svg) => {
             let (w, h) = svg_size(data)?;

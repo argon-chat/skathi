@@ -89,12 +89,14 @@ impl Vm {
         })
     }
 
-    fn launch(self: Arc<Self>, grants: Grants) -> Result<(), String> {
+    fn launch(self: Arc<Self>, grants: Grants) -> Result<(), StartError> {
         THREADS
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < MAX_THREADS).then_some(n + 1)
             })
-            .map_err(|_| "The host already has 16 active Moderate isolates".to_string())?;
+            .map_err(|_| {
+                StartError::Full("The host already has 16 active Moderate isolates".into())
+            })?;
         let slot = ThreadSlot;
         #[cfg(feature = "storages")]
         let disk = grants.storage.disk.clone();
@@ -131,7 +133,7 @@ impl Vm {
             self.end(Exit::Crashed, failure);
         })
         .map(|_| ())
-        .map_err(|e| format!("The isolate thread could not start: {e}"))
+        .map_err(|e| StartError::Failed(format!("The isolate thread could not start: {e}")))
     }
 
     fn notify(&self, frame: Frame) {
@@ -298,7 +300,7 @@ impl Backend for Vm {
     ) -> Result<u64, u64> {
         unsafe { sk_runtime::redjs::webapi::serialize::deserialize(g, data) }
     }
-    fn start(self: Arc<Self>, grants: Grants) -> Result<(), String> {
+    fn start(self: Arc<Self>, grants: Grants) -> Result<(), StartError> {
         self.launch(grants)
     }
     fn send(&self, to_app: bool, mut envelope: Envelope) -> bool {
@@ -317,7 +319,12 @@ impl Backend for Vm {
         let target = if to_app { Some(self.app) } else { state.target };
         let id = self.id;
         target.is_some_and(|target| {
-            messaging::run_on(target, move |g| super::deliver(g, id, envelope))
+            let deliver = move |g| super::deliver(g, id, envelope);
+            if to_app {
+                super::on_main_thread(target, deliver)
+            } else {
+                messaging::run_on(target, deliver)
+            }
         })
     }
 

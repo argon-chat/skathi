@@ -157,14 +157,32 @@ unsafe fn source_drain(g: *mut c_void) -> usize {
     let Some(id) = context::id_of(g) else {
         return 0;
     };
-    let finished = take(id);
+    let mut finished = take(id).into_iter();
     let n = finished.len();
-    for done in finished {
+    let budget = sk_runtime::redjs::web::pump_budget_us();
+    let start = std::time::Instant::now();
+    while let Some(done) = finished.next() {
         // The pump calls this through `extern "C"`, where a panic would abort the process.
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(done)).is_err() {
             eprintln!("[skathi] a std module result panicked while it settled");
         }
         unsafe { sk_runtime::redjs::web::checkpoint(g) };
+        if budget != 0 && finished.len() != 0 && start.elapsed().as_micros() >= u128::from(budget) {
+            let ran = n - finished.len();
+            let mut rest = finished.collect::<Vec<_>>();
+            let mut q = queue();
+            if !q.gone.contains(&id) && context::is_live(id) {
+                QUEUED.fetch_add(rest.len(), Ordering::AcqRel);
+                let items = q.items.entry(id).or_default();
+                rest.append(items);
+                *items = rest;
+            }
+            drop(q);
+            if id == main() {
+                crate::background::prompt();
+            }
+            return ran;
+        }
     }
     n
 }
@@ -176,9 +194,12 @@ pub(crate) fn pump(g: *mut c_void) -> usize {
 }
 
 /// How many results wait for `owner`.
-#[cfg(test)]
 pub(crate) fn queued_for(owner: ContextId) -> usize {
     queue().items.get(&owner).map_or(0, Vec::len)
+}
+
+pub(crate) fn queued() -> bool {
+    QUEUED.load(Ordering::Acquire) != 0 && queued_for(main()) != 0
 }
 
 pub(crate) enum Bad {

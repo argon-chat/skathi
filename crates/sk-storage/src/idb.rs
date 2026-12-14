@@ -158,6 +158,8 @@ pub fn partition(
 ) -> Result<api::Partition, String> {
     let folder = storage.join("idb");
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let folder = std::fs::canonicalize(&folder).map_err(|e| e.to_string())?;
     let (mode, encryption) = decide(&folder, storage, intent, crypt::provider())?;
     Ok(api::Partition::new(Box::new(move || {
         let dir = folder.clone();

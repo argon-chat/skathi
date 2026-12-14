@@ -127,6 +127,12 @@ pub(super) struct Envelope {
     pub charge: Charge,
 }
 
+#[derive(Debug)]
+pub(super) enum StartError {
+    Full(String),
+    Failed(String),
+}
+
 pub(super) trait Backend: Send + Sync {
     fn running(&self, _active: bool) {}
     /// The isolate runs on the app's thread, beside the app's contexts.
@@ -139,7 +145,7 @@ pub(super) trait Backend: Send + Sync {
     fn exit_code(&self) -> Option<i64> {
         None
     }
-    fn start(self: Arc<Self>, grants: super::Grants) -> Result<(), String>;
+    fn start(self: Arc<Self>, grants: super::Grants) -> Result<(), StartError>;
     unsafe fn encode(
         &self,
         g: *mut std::ffi::c_void,

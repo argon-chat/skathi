@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { launch } from "../src/index";
 
 const app = await launch({
@@ -329,6 +330,220 @@ test("repeated process creation releases helpers and measures isolate calls", as
   expect(helpers()).toEqual([]);
 }, 650_000);
 
+test.each(LEVELS)(
+  "%s delivers a message burst with and without a timer",
+  async (level) => {
+    expect(
+      await runAt(
+        level,
+        `
+    const rows=[];
+    for(const limits of [undefined,{taskTime:2000}]){
+      const i=await create({limits});
+      try{
+        await i.evaluate("globalThis.n=0;onmessage=()=>{n++};0");
+        for(let k=0;k<3000;k++) i.postMessage(k);
+        rows.push(await i.evaluate("n"));
+      }finally{await i.terminate()}
+    }
+    return rows;
+  `,
+      ),
+    ).toEqual([3000, 3000]);
+  },
+  30000,
+);
+
+test.each(LEVELS)(
+  "%s preserves exit details with disk grants",
+  async (level) => {
+    expect(
+      await runAt(
+        level,
+        `
+    const rows=[];
+    for(const grants of [{storage:{local:true}},{net:{cache:true,fetch:["https://example.test/*"]}}]){
+      for(const [code,limits,src] of [["timeout",{taskTime:150},"while(true){}"],["memory",{memory:192<<20},"const xs=[];while(true)xs.push(new Array(8192).fill(xs.length))"]]){
+        if(code==="memory" && "${level}"==="realm")continue;
+        const i=await create({name:"disk",partition:"exit-test",limits,...grants});
+        const e=await i.evaluate(src).catch(e=>e);
+        rows.push(e instanceof IsolateError && e.isolateId===i.id && e.isolateName===i.name && e.code===code && (await i.exited).reason===code);
+        await i.exited;
+      }
+    }
+    return rows;
+  `,
+      ),
+    ).toEqual(Array(level === "realm" ? 2 : 4).fill(true));
+  },
+  40000,
+);
+
+test.each(LEVELS)(
+  "%s reclaims dropped responses and rejects only the oversized response",
+  async (level) => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        return new Response(new Uint8Array(Number(new URL(req.url).pathname.slice(1)) << 20));
+      },
+    });
+    try {
+      const origin = "http://127.0.0.1:" + server.port;
+      const source = `(async()=>{
+      for(const [size,count] of [[2,60],[20,20],[40,2]]){
+        for(const mode of size===2?["status"]:["arrayBuffer","text","cancel"]){
+          for(let k=0;k<count;k++){
+            const r=await fetch("${origin}/"+size);
+            if(r.status!==200)return false;
+            if(mode==="cancel")await r.body.cancel();
+            else if(mode!=="status")await r[mode]();
+          }
+        }
+      }
+      const e=await fetch("${origin}/70").catch(e=>e);
+      return [e.name,(await fetch("${origin}/1")).status];
+    })()`;
+      expect(
+        await runAt(
+          level,
+          `
+      const i=await create({net:{fetch:["${origin}/*"]}});
+      try{return await i.evaluate(${JSON.stringify(source)})}finally{await i.terminate()}
+    `,
+          90000,
+        ),
+      ).toEqual(["QuotaExceededError", 200]);
+    } finally {
+      server.stop(true);
+    }
+  },
+  100000,
+);
+
+test.each(LEVELS)(
+  "%s checks the matching path grant on each hop",
+  async (level) => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        return new URL(req.url).pathname.endsWith("redirect")
+          ? Response.redirect(new URL("/a/x%2Fy", req.url))
+          : new Response("ok");
+      },
+    });
+    try {
+      const origin = "http://127.0.0.1:" + server.port;
+      expect(
+        await runAt(
+          level,
+          `
+      const rows=[];
+      for(const path of ["/*","/a/*"]){
+        const i=await create({net:{fetch:["${origin}"+path]}});
+        try{
+          for(const suffix of ["x%2fy","x%5Cy","x%2Ey","x%252Fy","x%252ey","redirect"])
+            rows.push(await i.evaluate("fetch('${origin}/a/"+suffix+"').then(r=>r.status,()=>0)"));
+        }finally{await i.terminate()}
+      }
+      return rows;
+    `,
+        ),
+      ).toEqual([...Array(6).fill(200), ...Array(6).fill(0)]);
+    } finally {
+      server.stop(true);
+    }
+  },
+  30000,
+);
+
+test.each(LEVELS)(
+  "%s decodes large JPEG thumbnails and encodes a full HD image",
+  async (level) => {
+    expect(
+      await runAt(
+        level,
+        `
+    const rows=[];
+    for(const [w,h] of [[4096,4096],[1920,1080]]){
+      const d=new __SK_TEST_IMAGE__({data:new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="'+w+'" height="'+h+'"><rect width="100%" height="100%" fill="red"/></svg>'),type:"image/svg+xml"});
+      const {image}=await d.decode();
+      const jpeg=await __SK_TEST_ENCODER__.encode(image,{type:"image/jpeg"});
+      image.close();d.close();
+      const i=await create({modules:["skathi:image"],expose:{app:{jpeg:()=>jpeg}}});
+      try{
+        i.define("test","import {ImageDecoder, ImageEncoder} from 'skathi:image'; import {jpeg} from 'host:app'; export async function go(small){const d=new ImageDecoder({type:'image/jpeg',data:await jpeg()});const {image}=await d.decode(small?{maxSide:300}:{});return [image.width,image.height,image.pixels[0]>200,small||(await ImageEncoder.encode(image,{type:'image/jpeg'})).byteLength>0]}");
+        rows.push(await (await i.import("test")).call("go",w===4096));
+      }finally{await i.terminate()}
+    }
+    return rows;
+  `,
+        60000,
+      ),
+    ).toEqual([
+      [300, 300, true, true],
+      [1920, 1080, true, true],
+    ]);
+  },
+  70000,
+);
+
+test.each(LEVELS)(
+  "%s reports the slot cap as unsupported",
+  async (level) => {
+    expect(
+      await runAt(
+        level,
+        `
+    const live=[];
+    try{
+      while(live.length<300)live.push(await create({}));
+    }catch(e){return [e instanceof IsolateError,e.code]}
+    finally{await Promise.all(live.map(i=>i.terminate()))}
+  `,
+        30000,
+      ),
+    ).toEqual([true, "unsupported"]);
+  },
+  40000,
+);
+
+test("VM and TCP replies can run between frames", async () => {
+  const server = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      data(socket, bytes) {
+        socket.write(bytes);
+      },
+    },
+  });
+  try {
+    const frames = await run(`
+      const i=await create({});
+      let count=0,active=true;
+      function frame(){count++;if(active)requestAnimationFrame(frame)}
+      try{
+        const tcp=await __SK_TEST_TCP__.connect({host:"127.0.0.1",port:${server.port}});
+        const reader=tcp.readable.getReader(),writer=tcp.writable.getWriter();
+        try {
+          await new Promise(r=>requestAnimationFrame(r));
+          requestAnimationFrame(frame);
+          for(let k=0;k<40;k++)await i.evaluate("1");
+          const vm=count;
+          for(let k=0;k<40;k++){await writer.write("x");await reader.read()}
+          return Math.max(vm,count-vm);
+        }finally{await tcp.close()}
+      }finally{active=false;await i.terminate()}
+    `);
+    expect(Number(frames)).toBeLessThan(30);
+  } finally {
+    server.stop(true);
+  }
+});
+
 const imagePlugin = `
 import {ImageDecoder, ImageEncoder} from "skathi:image";
 function svg(width,height,body="") {
@@ -388,7 +603,7 @@ for (const level of LEVELS) {
     `,
       ),
     ).toEqual([
-      ["RangeError", "QuotaExceededError", "QuotaExceededError", "QuotaExceededError", 4, 255, true],
+      ["RangeError", "QuotaExceededError", "ok", "ok", 4, 255, true],
       [true, true, "ok"],
     ]);
   });
@@ -1781,6 +1996,7 @@ test.each(LEVELS)(
 test.each(LEVELS)(
   "%s reopens all disk grants after a host restart",
   async (level) => {
+    const dataDir = join(tmpdir(), ("restart-" + level + "-" + process.pid).padEnd(130 - tmpdir().length - 1, "a"));
     let hits = 0;
     const server = Bun.serve({
       hostname: "127.0.0.1",
@@ -1794,7 +2010,10 @@ test.each(LEVELS)(
         const host = await launch({
           app: "packages/test/apps/isolator/src/main.ts",
           label: "storage-restart-" + level,
-          env: { SK_APP_NAME: "sk-isolate-restart-" + process.pid },
+          env: {
+            SK_APP_NAME: "sk-isolate-restart-" + process.pid,
+            ...(process.platform === "win32" ? { SK_DATA_DIR: dataDir } : {}),
+          },
         });
         try {
           const sealed = process.platform === "win32";
@@ -1808,7 +2027,7 @@ test.each(LEVELS)(
           const result = await runAt(
             level,
             `
- const id="restart-${level}",part=isolator.partition(id),url="http://127.0.0.1:${server.port}/restart";
+ const id="restart-${level}".padEnd(64,"a"),part=isolator.partition(id),url="http://127.0.0.1:${server.port}/restart";
  if(${first})await part.delete();
  const i=await create({partition:id,storage:{local:true,session:true,indexedDB:true},net:{fetch:[url],cache:true}});
  try{
@@ -1824,9 +2043,9 @@ test.each(LEVELS)(
           );
           expect(result).toEqual(["1", "yes", "kept", first ? "temp" : null]);
           if (first && sealed) {
-            const key = Buffer.from("restart-" + level).toString("hex");
+            const key = Buffer.from(("restart-" + level).padEnd(64, "a")).toString("hex");
             const data = join(folder, "isolates", key);
-            const http = join(folder, "..", "cache", "isolates", key, "http");
+            const http = join(folder, "cache", "isolates", key, "http");
             expect(readFileSync(join(data, "localStorage.sealed")).includes("saved")).toBeFalse();
             const files = readdirSync(join(data, "idb")).filter((n) => n.endsWith(".sqlite3"));
             expect(files.length).toBeGreaterThan(0);
@@ -1841,6 +2060,7 @@ test.each(LEVELS)(
       expect(hits).toBe(1);
     } finally {
       server.stop(true);
+      if (process.platform === "win32") rmSync(dataDir, { recursive: true, force: true });
     }
   },
   60000,

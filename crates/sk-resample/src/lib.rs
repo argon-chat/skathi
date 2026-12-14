@@ -3,6 +3,29 @@
 //! `image::imageops::resize` is generic, so it is compiled in whichever crate calls it, and from
 //! `sk-tree` it ran unoptimised in debug builds.
 
+fn box_size(w: u32, h: u32, tw: u32, th: u32) -> u32 {
+    let mut k = 1u32;
+    while w / (k * 2) >= tw * 2 && h / (k * 2) >= th * 2 && k < 128 {
+        k *= 2;
+    }
+    k
+}
+
+/// Peak pixel storage of downscale, including its output but excluding the source.
+pub fn downscale_bytes(w: u32, h: u32, tw: u32, th: u32) -> usize {
+    let k = box_size(w, h, tw, th);
+    let (bw, bh) = ((w / k) as usize, (h / k) as usize);
+    let (tw, th) = (tw as usize, th as usize);
+    let floats = 16 * bw * bh;
+    let sums = 16 * bw;
+    let target = tw * th;
+    if (bw, bh) == (tw, th) {
+        return floats + sums + 4 * target;
+    }
+    let filter = 16 * (bw * th + target) + 4 * bw.max(bh).next_power_of_two();
+    sums + (floats + filter).max(20 * target)
+}
+
 /// `w` × `h` pixels of 4 bytes, BGRA or RGBA (the channel order does not
 /// matter here), filtered down to `tw` × `th`. Straight alpha unless
 /// `premultiplied`; the result keeps the input's convention.
@@ -12,10 +35,7 @@ pub fn downscale(bytes: &[u8], w: u32, h: u32, tw: u32, th: u32, premultiplied: 
     // First a k×k box average, k the largest power of two that leaves the image at least twice the
     // target, so Lanczos has a ratio under 4 left. In integers off the bytes, premultiplied so the
     // filter weighs colour by coverage; this pass reads every source pixel and is most of the cost.
-    let mut k = 1u32;
-    while w / (k * 2) >= tw * 2 && h / (k * 2) >= th * 2 && k < 128 {
-        k *= 2;
-    }
+    let k = box_size(w, h, tw, th);
     let (bw, bh) = (w / k, h / k);
     let mut px = vec![0f32; (bw * bh * 4) as usize];
     // Straight alpha sums c·a (up to 255² a pixel), premultiplied sums c.

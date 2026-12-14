@@ -250,6 +250,7 @@ impl State {
             self.disk = grants.storage.folders.is_some();
         }
         self.activity.limit = grants.task_time;
+        self.activity.deadline = Some(Instant::now() + Duration::from_secs(10));
         if grants.net.cookies {
             self.cookie_policy = grants.net.policy.clone();
         }
@@ -279,6 +280,7 @@ struct Activity {
     stirred: bool,
     /// Task-starting requests the helper has not started, with the time each was written.
     queued: std::collections::VecDeque<Option<Instant>>,
+    written_count: usize,
     started_unwritten: usize,
     front_since: Option<Instant>,
     /// Idle time the oldest unstarted request waited in idle periods that have ended.
@@ -306,22 +308,18 @@ impl Activity {
         self.deadline = None;
     }
 
-    fn queue(&mut self) -> bool {
-        if self.limit.is_none() {
-            return true;
+    fn queue(&mut self) {
+        if self.limit.is_some() {
+            self.queued.push_back(None);
         }
-        if self.queued.len() >= sk_isolate::PENDING_LIMIT {
-            return false;
-        }
-        self.queued.push_back(None);
-        true
     }
 
     fn written(&mut self, now: Instant) {
         if self.started_unwritten > 0 {
             self.started_unwritten -= 1;
-        } else if let Some(slot) = self.queued.iter_mut().find(|w| w.is_none()) {
+        } else if let Some(slot) = self.queued.get_mut(self.written_count) {
             *slot = Some(now);
+            self.written_count += 1;
         }
     }
 
@@ -329,7 +327,7 @@ impl Activity {
         match self.queued.pop_front() {
             None => return false,
             Some(None) => self.started_unwritten += 1,
-            Some(Some(_)) => (),
+            Some(Some(_)) => self.written_count -= 1,
         }
         self.front_since = Some(now);
         self.waited = Duration::ZERO;
@@ -337,6 +335,9 @@ impl Activity {
     }
 
     fn expired(&self, now: Instant) -> bool {
+        if self.deadline.is_some_and(|at| now >= at) {
+            return true;
+        }
         let Some(limit) = self.limit else {
             return false;
         };
@@ -344,7 +345,7 @@ impl Activity {
             (Some(idle), Some(start)) => now.saturating_duration_since(idle.max(start)),
             _ => Duration::ZERO,
         };
-        self.deadline.is_some_and(|at| now >= at) || self.waited + open >= limit
+        self.waited + open >= limit
     }
 
     /// Whether the helper reported no task during the whole interval since the previous call.
@@ -444,7 +445,7 @@ impl Process {
     }
     fn post(&self, envelope: Envelope) -> bool {
         let id = self.id;
-        messaging::run_on(self.app, move |g| super::deliver(g, id, envelope))
+        super::on_main_thread(self.app, move |g| super::deliver(g, id, envelope))
     }
 
     fn peer_exit(&self, reason: Exit) {
@@ -682,11 +683,16 @@ impl Process {
         let reader = std::thread::Builder::new()
             .name("sk-isolate-receive".into())
             .spawn(move || {
-                let reason = match receiver.listen(output, &peer, &grants) {
+                let result = receiver.listen(output, &peer, &grants);
+                let mut s = receiver.state.lock().unwrap();
+                let reason = match result {
                     Err(e) if e.kind() == io::ErrorKind::OutOfMemory => Exit::Memory,
+                    Err(_) if !s.ready && s.stop.is_none() => {
+                        s.failure = Some("The isolate helper did not send a valid startup frame. Put run_helper_if_requested() first in main, before any output.".into());
+                        Exit::Crashed
+                    }
                     _ => Exit::Crashed,
                 };
-                let mut s = receiver.state.lock().unwrap();
                 s.reader_done = true;
                 s.stop.get_or_insert(reason);
                 receiver.wake.notify_one();
@@ -875,7 +881,7 @@ impl RemoteStorage for Process {
 }
 
 impl Backend for Process {
-    fn start(self: Arc<Self>, grants: Grants) -> Result<(), String> {
+    fn start(self: Arc<Self>, grants: Grants) -> Result<(), StartError> {
         let slot = self
             .state
             .lock()
@@ -897,7 +903,7 @@ impl Backend for Process {
                 self.finish(result);
             })
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| StartError::Failed(e.to_string()))
     }
     fn send(&self, to_app: bool, mut envelope: Envelope) -> bool {
         if to_app {
@@ -911,10 +917,8 @@ impl Backend for Process {
         if s.stop.is_some() {
             return false;
         }
-        if starts_task(&envelope.frame) && !s.activity.queue() {
-            drop(s);
-            self.terminate(Exit::Memory);
-            return false;
+        if starts_task(&envelope.frame) {
+            s.activity.queue();
         }
         let Some(tx) = s.sender.as_ref() else {
             return false;
@@ -934,7 +938,8 @@ impl Backend for Process {
         self.wake.notify_one();
     }
     fn accepts_inbound(&self) -> bool {
-        !self.revoked()
+        let s = self.state.lock().unwrap();
+        !s.revoked && !matches!(s.stop, Some(Exit::Timeout | Exit::Memory))
     }
     fn revoked(&self) -> bool {
         self.state.lock().unwrap().revoked
@@ -1098,7 +1103,7 @@ impl Backend for Guest {
             std::process::exit(1);
         }
     }
-    fn start(self: Arc<Self>, _: Grants) -> Result<(), String> {
+    fn start(self: Arc<Self>, _: Grants) -> Result<(), StartError> {
         unreachable!()
     }
     fn send(&self, to_app: bool, mut env: Envelope) -> bool {
@@ -1373,6 +1378,16 @@ mod tests {
     }
 
     #[test]
+    fn silent_helper_times_out_even_without_a_task_limit() {
+        let mut s = State::default();
+        s.configure(&Grants::default(), mpsc::channel().0);
+        let later = Instant::now() + Duration::from_secs(60);
+        assert!(s.activity.expired(later));
+        s.activity.idle(Instant::now());
+        assert!(!s.activity.expired(later));
+    }
+
+    #[test]
     fn a_cookie_frame_without_a_grant_or_before_ready_ends_the_reader() {
         let mut frame = vec![COOKIE];
         frame.extend_from_slice(b"https://example.test/\0sid=1");
@@ -1468,7 +1483,7 @@ mod tests {
         };
         a.idle(start);
         for _ in 0..3 {
-            assert!(a.queue());
+            a.queue();
         }
         for _ in 0..3 {
             a.written(start + ms(1));
@@ -1500,7 +1515,8 @@ mod tests {
             ..Activity::default()
         };
         a.idle(start);
-        assert!(a.queue() && a.queue());
+        a.queue();
+        a.queue();
         assert!(a.started(start));
         a.written(start);
         assert_eq!(a.front_start(), None);

@@ -10,9 +10,7 @@ use std::time::Duration;
 use super::transport::*;
 use super::{Endpoint, Grants};
 use crate::stdlib::support::tasks;
-use sk_runtime::redjs::{
-    api::Context, context::ContextId, module_loader, realm, webapi::messaging,
-};
+use sk_runtime::redjs::{api::Context, context::ContextId, module_loader, realm};
 
 static REALMS: AtomicUsize = AtomicUsize::new(0);
 const MAX_REALMS: usize = 256;
@@ -209,7 +207,7 @@ impl Realm {
         if std::thread::current().id() == self.thread {
             close(id);
         } else {
-            messaging::run_on(self.app, move |_| close(id));
+            super::on_main_thread(self.app, move |_| close(id));
         }
     }
 
@@ -253,7 +251,7 @@ fn close(id: u64) {
     tasks::forget(owner);
     unsafe { realm::close(g) };
     if realm::is_realm(g) {
-        messaging::run_on(realm.app, move |_| realm.finish());
+        super::on_main_thread(realm.app, move |_| realm.finish());
     } else {
         realm.finish();
     }
@@ -272,12 +270,16 @@ impl Backend for Realm {
         unsafe { sk_runtime::redjs::webapi::serialize::deserialize(g, data) }
     }
 
-    fn start(self: Arc<Self>, grants: Grants) -> Result<(), String> {
+    fn start(self: Arc<Self>, grants: Grants) -> Result<(), StartError> {
         REALMS
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < MAX_REALMS).then_some(n + 1)
             })
-            .map_err(|_| format!("The host already has {MAX_REALMS} active Low isolates"))?;
+            .map_err(|_| {
+                StartError::Full(format!(
+                    "The host already has {MAX_REALMS} active Low isolates"
+                ))
+            })?;
         static FORGET: std::sync::Once = std::sync::Once::new();
         FORGET.call_once(|| {
             sk_runtime::redjs::context::on_forget(|g, _| crate::stdlib::support::forget_context(g))
@@ -293,7 +295,7 @@ impl Backend for Realm {
             }
         }
         let realm = self.clone();
-        let queued = messaging::run_on(self.app, move |g| {
+        let queued = super::on_main_thread(self.app, move |g| {
             let opened =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| realm.open(g, grants)));
             let failure = match opened {
@@ -313,7 +315,7 @@ impl Backend for Realm {
             let mut s = self.state.lock().unwrap();
             s.slot.take();
             s.flushing = false;
-            Err("The app's context has closed".into())
+            Err(StartError::Failed("The app's context has closed".into()))
         }
     }
 
@@ -334,7 +336,7 @@ impl Backend for Realm {
         drop(state);
         let id = self.id;
         target.is_some_and(|target| {
-            messaging::run_on(target, move |g| super::deliver(g, id, envelope))
+            super::on_main_thread(target, move |g| super::deliver(g, id, envelope))
         })
     }
 

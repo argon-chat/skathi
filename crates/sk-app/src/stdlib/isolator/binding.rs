@@ -362,8 +362,10 @@ unsafe fn launch(g: G, e: &Endpoint, level: &str, grants: Grants) {
     }
     #[cfg(not(sk_devtools))]
     let _ = level;
-    if let Err(why) = e.backend.clone().start(grants) {
-        unsafe { finish(g, e, Exit::Crashed, Some(why)) };
+    match e.backend.clone().start(grants) {
+        Ok(()) => (),
+        Err(StartError::Full(why)) => unsafe { end(g, e, Exit::Crashed, "unsupported", Some(why)) },
+        Err(StartError::Failed(why)) => unsafe { finish(g, e, Exit::Crashed, Some(why)) },
     }
 }
 
