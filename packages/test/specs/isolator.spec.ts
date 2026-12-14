@@ -1264,18 +1264,32 @@ describe.each(LEVELS)("%s isolates", (level) => {
   }, 60_000);
 
   test("the app services timers during a burst of empty console messages", async () => {
+    // A realm shares the app thread, so the app timer can only run between realm tasks.
+    const burst = `(async () => {
+      const sharedThread = ${level === "realm"};
+      postMessage("starting");
+      const end = performance.now() + 500;
+      let lines = 0;
+      while (lines < 5000) {
+        if (sharedThread && lines > 0 && lines % 500 === 0) await new Promise(r => setTimeout(r, 0));
+        console.log("");
+        lines++;
+      }
+      while (!sharedThread && performance.now() < end) {}
+      return lines;
+    })()`;
     expect(
       await run(`
       const i=await create({name:"console-rate"});
       try {
         const started=new Promise(resolve=>i.onmessage=resolve);
-        const task=i.evaluate("postMessage('starting');const end=performance.now()+500;for(let n=0;n<5000;n++)console.log('');while(performance.now()<end){};42");
+        const task=i.evaluate(${JSON.stringify(burst)});
         await started;
         const first=await Promise.race([task.then(()=>"task"),new Promise(r=>setTimeout(()=>r("tick"),0))]);
         return [first,await task];
       }finally{await i.terminate()}
     `),
-    ).toEqual(["tick", 42]);
+    ).toEqual(["tick", 5000]);
   });
 
   test("limits pending calls independently in both directions", async () => {
