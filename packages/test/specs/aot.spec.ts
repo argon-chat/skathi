@@ -228,6 +228,51 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
   );
 
   test(
+    "Low is unavailable in the native image and works from source in the same exe",
+    async () => {
+      const { buildApp } = await import("../../cli/cli/build-app");
+      const built = await buildApp({
+        target: join(REPO, "packages", "test", "apps", "isolator"),
+        out: join(WORK_DIR, "packaged", `aot-isolator-${process.pid}`),
+        host: "host" in ready ? ready.host : undefined,
+        variant: "standard",
+        aot: true,
+        log: (l) => console.log(`[aot.spec] ${l}`),
+      });
+      for (const engine of ["native", "jit"]) {
+        const native = engine === "native";
+        const app = await launch({
+          app: "aot-isolator",
+          exe: built.exe!,
+          packaged: built.config.name,
+          label: `aot-isolator-${engine}`,
+          window: [360, 200],
+          env: native ? { SK_AOT_CACHE_DIR: join(caches, "native") } : { SK_APP_ENGINE: "jit" },
+        });
+        opened.push(app);
+        const result = app.locator("#ready");
+        await expect(result).toHaveText("Isolates");
+        bunExpect(lines(app, /\[native-aot\] application native entry completed/)).toHaveLength(native ? 1 : 0);
+        const support: unknown = await app.eval(`(() => {
+          const { isolator, IsolateLevel } = __SK_TEST_ISOLATION__;
+          const level = IsolateLevel.Low;
+          const { available, reason } = isolator.supports(level);
+          const result = document.getElementById("ready");
+          isolator.create({ level }).then(
+            async plugin => { await plugin.terminate(); result.textContent = plugin.level; },
+            error => { result.textContent = error.code; },
+          );
+          return { available, hasReason: Boolean(reason) };
+        })()`);
+        bunExpect(support).toEqual({ available: !native, hasReason: native });
+        await expect(result).toHaveText(native ? "unsupported" : "realm");
+        await app.close();
+      }
+    },
+    BUILD_T,
+  );
+
+  test(
     "an audio worklet's first module runs from an image of its own, in a VM of its own",
     async () => {
       const { buildApp } = await import("../../cli/cli/build-app");
