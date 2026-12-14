@@ -120,6 +120,7 @@ pub(super) struct WgpuBackdrop {
     #[cfg(test)]
     app_effects_built_in_sync: usize,
     effect_layout: wgpu::PipelineLayout,
+    palette_layout: wgpu::PipelineLayout,
     effect_vertex: wgpu::ShaderModule,
     format: wgpu::TextureFormat,
     textures_layout: wgpu::BindGroupLayout,
@@ -509,6 +510,7 @@ impl WgpuRendererCore {
         &self,
         effect_id: u32,
         images: Option<usize>,
+        colors: Option<&InstanceBinding>,
         instances: &InstanceBinding,
         range: Range<u32>,
         pass: &mut wgpu::RenderPass<'_>,
@@ -522,6 +524,9 @@ impl WgpuRendererCore {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &state.effect_globals_bind_group, &[]);
         pass.set_bind_group(1, &instances.bind_group, &[]);
+        if let Some(colors) = colors {
+            pass.set_bind_group(3, &colors.bind_group, &[]);
+        }
         match images {
             Some(_) => {
                 let textures =
@@ -567,6 +572,14 @@ impl WgpuRendererCore {
             pass.set_bind_group(0, &state.effect_globals_bind_group, &[]);
             pass.set_bind_group(1, &instances.bind_group, &[]);
             pass.set_bind_group(2, &textures, &[]);
+            if let Some(colors) = draw
+                .instances
+                .effect_colors
+                .as_ref()
+                .filter(|_| effect_quads[0].has_colors())
+            {
+                pass.set_bind_group(3, &colors.bind_group, &[]);
+            }
             pass.draw(0..4, instance_range(instances, start, group));
         }
         Ok(())
@@ -1062,6 +1075,16 @@ impl WgpuBackdrop {
             "effect_layout",
             &[&effect_globals_layout, &layouts.instances, &textures_layout],
         );
+        let palette_layout = pipeline_layout(
+            device,
+            "palette_layout",
+            &[
+                &effect_globals_layout,
+                &layouts.instances,
+                &textures_layout,
+                &layouts.instances,
+            ],
+        );
         let underlay_layout = pipeline_layout(
             device,
             "vn_underlay_layout",
@@ -1191,6 +1214,7 @@ impl WgpuBackdrop {
             #[cfg(test)]
             app_effects_built_in_sync: 0,
             effect_layout,
+            palette_layout,
             effect_vertex,
             format,
             textures_layout,
@@ -1215,7 +1239,12 @@ impl WgpuBackdrop {
         let Some(index) = id.checked_sub(gpui::effect_id::COUNT) else {
             return;
         };
-        let (layout, vertex, format) = (&self.effect_layout, &self.effect_vertex, self.format);
+        let (layout, palette, vertex, format) = (
+            &self.effect_layout,
+            &self.palette_layout,
+            &self.effect_vertex,
+            self.format,
+        );
         #[cfg(test)]
         let built_in_sync = &mut self.app_effects_built_in_sync;
         self.app_effects
@@ -1224,21 +1253,34 @@ impl WgpuBackdrop {
                 {
                     *built_in_sync += 1;
                 }
-                app_effect_pipeline(device, layout, vertex, format, effect)
+                app_effect_pipeline(
+                    device,
+                    if effect.colors { palette } else { layout },
+                    vertex,
+                    format,
+                    effect,
+                )
             });
     }
 
     /// Builds the app's effects changed by a reload on a background thread.
     fn warm_app_effects(&mut self, device: &std::sync::Arc<wgpu::Device>) {
         let device = device.clone();
-        let (layout, vertex, format) = (
+        let (layout, palette, vertex, format) = (
             self.effect_layout.clone(),
+            self.palette_layout.clone(),
             self.effect_vertex.clone(),
             self.format,
         );
         self.app_warmup
             .start("wgpu-effect-warmup", &self.app_effects, move |effect| {
-                app_effect_pipeline(&device, &layout, &vertex, format, effect)
+                app_effect_pipeline(
+                    &device,
+                    if effect.colors { &palette } else { &layout },
+                    &vertex,
+                    format,
+                    effect,
+                )
             });
     }
 
@@ -2799,6 +2841,58 @@ pub(super) mod tests {
         /// The app's effects are process-wide; tests that install them take turns.
         pub(in crate::wgpu_renderer) static APP_EFFECTS: parking_lot::Mutex<()> =
             parking_lot::Mutex::new(());
+
+        #[test]
+        fn palette_quads_share_a_batch_and_sample_their_own_stops() -> Result<()> {
+            let _app_effects = APP_EFFECTS.lock();
+            let mut renderer = WgpuHeadlessRenderer::new()?;
+            gpui::reload_app_effects(
+                gpui::AppEffects::new(
+                    "test",
+                    r#"{"schema": 17, "effects": [
+                        {"name": "stops", "backdrop": false, "params": [{"kind": "colors"}],
+                         "wgsl": "stops.wgsl"}
+                    ]}"#,
+                    [(
+                        "stops.wgsl".to_string(),
+                        include_str!("../../effects/test/stops.wgsl").to_string(),
+                    )],
+                )
+                .map_err(anyhow::Error::msg)?,
+            );
+            let mut scene = Scene::default();
+            for index in 0..2 {
+                let mut quad = EffectQuad {
+                    effect_id: effect_id::COUNT,
+                    bounds: bounds(index as f32 * 32., 0., 32., 64.),
+                    content_mask: mask(64., 64.),
+                    params: EffectQuad::params_from(&[7.]),
+                    opacity: 1.,
+                    scale: 1.,
+                    ..Default::default()
+                };
+                let mut stops = [[0.; 4]; 12];
+                for (i, stop) in stops[..7].iter_mut().enumerate() {
+                    stop[index] = 1.;
+                    stop[2] = (i % 2) as f32;
+                    stop[3] = 1.;
+                }
+                scene.set_effect_colors(&mut quad, &stops);
+                scene.insert_primitive(quad);
+            }
+            scene.finish();
+            assert!(
+                matches!(scene.batches().next(), Some(gpui::PrimitiveBatch::EffectQuads {range, ..}) if range.len() == 2)
+            );
+            let image = renderer.render_scene_to_image(&scene, frame_size())?;
+            for i in 0..7 {
+                let x = (2 * i + 1) * 32 / 14;
+                let blue = (i % 2) as u8 * 255;
+                assert_eq!(image.get_pixel(x, 32).0, [255, 0, blue, 255]);
+                assert_eq!(image.get_pixel(x + 32, 32).0, [0, 255, blue, 255]);
+            }
+            Ok(())
+        }
 
         fn install_app_effect(wgsl: &str) -> Result<()> {
             gpui::reload_app_effects(

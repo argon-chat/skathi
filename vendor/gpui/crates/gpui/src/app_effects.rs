@@ -18,11 +18,11 @@ use parking_lot::{Condvar, Mutex};
 pub const APP_EFFECTS_DIR_ENV: &str = "SK_EFFECTS_DIR";
 
 /// The `effects.json` layout this build understands.
-pub const APP_EFFECTS_SCHEMA: u32 = 16;
+pub const APP_EFFECTS_SCHEMA: u32 = 17;
 
-/// Schemas 14 and 15 share the same parameter block and omit press inputs.
+/// Older schemas share the same instance layout.
 pub fn supports_effects_schema(schema: u32) -> bool {
-    matches!(schema, 14 | 15 | APP_EFFECTS_SCHEMA)
+    matches!(schema, 14..=APP_EFFECTS_SCHEMA)
 }
 
 /// One generated shader of an [`AppEffect`].
@@ -62,6 +62,8 @@ pub struct AppEffect {
     pub name: String,
     /// Decides the blend state and whether the renderer breaks the pass for a snapshot.
     pub needs_backdrop: bool,
+    /// The fragment stage binds a separate SkColors buffer.
+    pub colors: bool,
     /// Whether it draws its element's painting (`[SkContent]`), and nothing without it.
     pub content: bool,
     /// Whether it keeps a history (`[SkHistory]`), which a second pipeline
@@ -92,7 +94,15 @@ struct RawManifest {
 }
 
 #[derive(serde::Deserialize)]
+struct RawParam {
+    #[serde(default)]
+    kind: String,
+}
+
+#[derive(serde::Deserialize)]
 struct RawEffect {
+    #[serde(default)]
+    params: Vec<RawParam>,
     name: String,
     backdrop: bool,
     #[serde(default)]
@@ -141,6 +151,7 @@ impl AppEffects {
                 wgsl: source(effect.wgsl),
                 metal: source(effect.metal),
                 needs_backdrop: effect.backdrop,
+                colors: effect.params.iter().any(|p| p.kind == "colors"),
                 content: effect.content,
                 history: effect.history,
                 name: effect.name,

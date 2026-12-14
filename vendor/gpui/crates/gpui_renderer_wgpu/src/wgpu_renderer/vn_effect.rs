@@ -165,6 +165,11 @@ impl WgpuRendererCore {
             let history = draw.effects.histories[index].as_ref();
             let layer = [content.as_ref(), history.map(|history| &history.read)];
             let images = quad.texture_set();
+            let colors = draw
+                .instances
+                .effect_colors
+                .as_ref()
+                .filter(|_| quad.has_colors());
             let state = self
                 .resources
                 .backdrop
@@ -194,6 +199,9 @@ impl WgpuRendererCore {
                 pass.set_bind_group(0, &state.effect_globals_bind_group, &[]);
                 pass.set_bind_group(1, &instances.bind_group, &[]);
                 pass.set_bind_group(2, &textures, &[]);
+                if let Some(colors) = colors {
+                    pass.set_bind_group(3, &colors.bind_group, &[]);
+                }
                 let step = instances.first_instance + step;
                 pass.draw(0..4, step..step + 1);
             }
@@ -226,6 +234,9 @@ impl WgpuRendererCore {
                 pass.set_bind_group(0, &state.effect_globals_bind_group, &[]);
                 pass.set_bind_group(1, &instances.bind_group, &[]);
                 pass.set_bind_group(2, &textures, &[]);
+                if let Some(colors) = colors {
+                    pass.set_bind_group(3, &colors.bind_group, &[]);
+                }
                 pass.draw(0..4, instance..instance + 1);
             } else {
                 let Some(pipeline) = state.effect(effect_id) else {
@@ -238,6 +249,9 @@ impl WgpuRendererCore {
                 pass.set_bind_group(0, &state.effect_globals_bind_group, &[]);
                 pass.set_bind_group(1, &instances.bind_group, &[]);
                 pass.set_bind_group(2, &textures, &[]);
+                if let Some(colors) = colors {
+                    pass.set_bind_group(3, &colors.bind_group, &[]);
+                }
                 pass.draw(0..4, instance..instance + 1);
             }
         }

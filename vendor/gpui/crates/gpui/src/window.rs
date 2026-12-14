@@ -8453,7 +8453,7 @@ impl Window {
             bounds,
             corner_radii,
             corner_shapes,
-            spec,
+            &spec,
             element,
             opacity,
             textures.as_deref(),
@@ -8532,7 +8532,7 @@ impl Window {
                 bounds,
                 corner_radii,
                 corner_shapes,
-                *spec,
+                spec,
                 element,
                 opacity * weight,
                 textures.as_deref(),
@@ -8593,7 +8593,7 @@ impl Window {
         bounds: Bounds<Pixels>,
         corner_radii: Corners<Pixels>,
         corner_shapes: Corners<CornerShape>,
-        spec: EffectSpec,
+        spec: &EffectSpec,
         element: u64,
         opacity: f32,
         textures: Option<&crate::EffectTextureSet>,
@@ -8622,7 +8622,7 @@ impl Window {
                 *param *= scale_factor;
             }
         }
-        crate::write_effect_texture_sizes(&spec, textures, &mut params);
+        crate::write_effect_texture_sizes(spec, textures, &mut params);
 
         // vue-native fork: as for the backdrop blur — no `transformation`
         // field, so the element transform is folded into the rect, and a
@@ -8723,7 +8723,7 @@ impl Window {
             && slot < params.len()
             && element != 0
         {
-            let key = vn_phase_key(element, &spec);
+            let key = vn_phase_key(element, spec);
             let previous = self.vn_effect_phases.get(&key).copied();
             let phase = VnEffectPhase::advance(previous, params[slot], now);
             self.vn_effect_phases.insert(key, phase);
@@ -8739,9 +8739,7 @@ impl Window {
             flags |= crate::EFFECT_FLAG_BACKDROP_REACH;
         }
 
-        let mut clocked = spec;
-        clocked.params = params;
-        if spec.animated || clocked.clock_running(real_time) {
+        if spec.animated || spec.clock_running_with(real_time, &params) {
             if let Some((_, delay)) = tick {
                 let due = Instant::now() + delay;
                 let view = self.current_view();
@@ -8754,7 +8752,7 @@ impl Window {
             }
         }
 
-        Some(EffectQuad {
+        let mut quad = EffectQuad {
             order: 0,
             effect_id: spec.id,
             bounds: draw_bounds,
@@ -8770,7 +8768,13 @@ impl Window {
             corner_shapes: CornerShapes::new(&corner_shapes),
             backdrop_reach: backdrop_reach.unwrap_or_default(),
             pad: 0,
-        })
+        };
+        if let Some(palette) = &spec.palette {
+            self.next_frame
+                .scene
+                .set_effect_colors(&mut quad, &palette.stops);
+        }
+        Some(quad)
     }
 
     /// vue-native: makes `bounds` (rounded by `corner_radii`) transparent in
@@ -18151,7 +18155,7 @@ mod vn_tagged_transform_tests {
                     spec.clock_window = 1.;
                 }
                 let mut element = div().w(px(100.)).h(px(50.));
-                element.style().vn_effect = Some(spec);
+                element.style().vn_effect = Some(spec.clone());
                 if self.0 == 2 {
                     let mut child = div().ml(px(20.)).w(px(40.)).h(px(25.));
                     child.style().vn_effect = Some(spec);

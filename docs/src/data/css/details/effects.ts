@@ -551,6 +551,16 @@ const hot = ref(false);
 }`,
       },
       {
+        title: "Pass a palette between two scalar arguments",
+        lang: "css",
+        code: `.banner {
+  --warm: #ff0000 #ff9900;
+  --accent: rebeccapurple;
+  --shading: grain(0.4, var(--warm) rgb(0 0 255 / 50%) var(--accent), 12px);
+}`,
+        note: "For an app effect with a [SkColors<12>](/shaders/sk-colors/) field between the amount and length, the middle argument supplies four stops. Separate stops with spaces and arguments with commas. Exceeding the declared capacity drops the effect and reports the limit.",
+      },
+      {
         title: "Choose a pattern by name",
         lang: "css",
         code: `.tile {

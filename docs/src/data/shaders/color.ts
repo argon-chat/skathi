@@ -223,6 +223,7 @@ return mixed.toPremultiplied();`,
     since: "Unreleased",
     notes: [
       "Choose a positive capacity `N` at compile time. The first `count` colours are active, with `count` clamped to 0..N. Zero returns transparent black and one returns the sole colour everywhere.",
+      "For [SkColors](/shaders/sk-colors/) fields, call `ColorRamp<N>.fromSrgb(palette.stops, palette.count)`. It converts each straight sRGB stop with `Color.fromSrgb`.",
       "By default the active stops span 0..1 at equal intervals. To place them yourself, pass `N` positions in 0..1 in nondecreasing order. Before the first active stop and after the last, the end colours extend unchanged.",
       "Stops at the same position make a hard edge. The first sets the colour approaching from the left and the last sets the colour at the edge.",
       "`at<S>(t)` uses `Color.mix<S>` between neighbours, with the same optional hue direction. `at(t)` defaults to OKLab. Premultiplication keeps a fade to transparent black from darkening the visible colour.",

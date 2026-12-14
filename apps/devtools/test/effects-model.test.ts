@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   assign,
   controlsFor,
+  changeStops,
   cssText,
   draftFrom,
   parseShading,
@@ -206,4 +207,62 @@ test("a switched-off optional length is still written when a following 0 would l
   const text = cssText(noise, draft);
   expect(text).toBe("noise(0.3, 1.5px, 0)");
   expect(assign(noise, parseShading(text)!.args).get("speed")).toBe("0");
+});
+
+test("a list skips an optional single colour without splitting functional colours", () => {
+  const params = [
+    param("tint", "color", 0, false, [1, 1, 1, 1], null),
+    { ...param("palette", "colors", 4, false, [1], null), capacity: 3, stops: [[1, 0, 0, 1]] },
+  ];
+  const [effect] = readEffects(
+    [{ origin: "app", builtin: false, manifest: { effects: [{ name: "grain", params }] } }],
+    [],
+  );
+  const single = "rgb(0 0 255 / 50%)";
+  expect(assign(effect!, [single]).get("tint")).toBe(single);
+  const pair = `var(--accent) ${single}`;
+  expect(assign(effect!, [pair]).get("palette")).toBe(pair);
+  expect(cssText(effect!, draftFrom(effect!, "grain(#fff #000)", null))).toBe("grain(#ffffff #000000)");
+});
+
+test("edit resolved palette stops, preserve alpha and enforce both count limits", () => {
+  const params = [
+    param("amount", "number", 0, true, [1], null),
+    { ...param("palette", "colors", 1, false, [1], null), capacity: 3, stops: [[1, 0, 0, 1]] },
+    param("size", "length", 2, true, [2], null),
+  ];
+  const [effect] = readEffects(
+    [{ origin: "app", builtin: false, manifest: { effects: [{ name: "grain", params }] } }],
+    [],
+  );
+  const palette = effect!.params[1]!;
+  expect(controlsFor(effect!)[1]?.type).toBe("colors");
+  const draft = draftFrom(
+    effect!,
+    "grain(0.4, var(--pair), 12px)",
+    [0.4, 2, 12],
+    [
+      {
+        slot: 1,
+        stops: [
+          [1, 0, 0, 0.5],
+          [0, 1, 0, 1],
+        ],
+      },
+    ],
+  );
+  expect(cssText(effect!, draft)).toBe("grain(0.4, #ff000080 #00ff00, 12px)");
+  expect(changeStops(draft, palette)).toBe(true);
+  draft.palettes.palette![2] = [0, 0, 1, 1];
+  expect(changeStops(draft, palette)).toBe(false);
+  expect(cssText(effect!, draft)).toBe("grain(0.4, #ff000080 #00ff00 #0000ff, 12px)");
+  expect(changeStops(draft, palette, 1)).toBe(true);
+  expect(changeStops(draft, palette, 0)).toBe(true);
+  expect(changeStops(draft, palette, 0)).toBe(false);
+  expect(cssText(effect!, draft)).toBe("grain(0.4, #0000ff, 12px)");
+  const omitted = draftFrom(effect!, "grain(1, 2px)", null);
+  expect(cssText(effect!, omitted)).toBe("grain(1, 2px)");
+  omitted.enabled.palette = true;
+  expect(cssText(effect!, omitted)).toBe("grain(1, #ff0000, 2px)");
+  expect(cssText(effect!, draftFrom(effect!, "grain(1, #fff #000, 2px)", null))).toBe("grain(1, #ffffff #000000, 2px)");
 });

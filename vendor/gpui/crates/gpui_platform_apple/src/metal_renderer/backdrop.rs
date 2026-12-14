@@ -466,6 +466,7 @@ impl MetalRenderer {
                 &encoder,
                 &state.blur_rect,
                 instances,
+                None,
                 viewport_size,
                 Some(&textures),
                 [None, None],
@@ -506,6 +507,7 @@ impl MetalRenderer {
         &self,
         effect_id: u32,
         textures: Option<usize>,
+        colors: Option<&InstanceBinding>,
         range: Range<usize>,
         instances: &InstanceBinding,
         viewport_size: Size<DevicePixels>,
@@ -521,6 +523,7 @@ impl MetalRenderer {
             encoder,
             pipeline,
             instances,
+            colors,
             viewport_size,
             None,
             [None, None],
@@ -565,6 +568,10 @@ impl MetalRenderer {
                 &encoder,
                 pipeline,
                 instances,
+                draw.instances
+                    .effect_colors
+                    .as_ref()
+                    .filter(|_| effect_quads[0].has_colors()),
                 viewport_size,
                 Some(&textures),
                 [None, None],
@@ -1338,6 +1345,7 @@ impl MetalBackdrop {
         encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
         pipeline: &ProtocolObject<dyn MTLRenderPipelineState>,
         instances: &InstanceBinding,
+        colors: Option<&InstanceBinding>,
         viewport_size: Size<DevicePixels>,
         textures: Option<&BackdropTextures>,
         layer: [Option<&Texture>; 2],
@@ -1376,6 +1384,13 @@ impl MetalBackdrop {
                 mem::size_of_val(&viewport_size),
                 BackdropInputIndex::ViewportSize as usize,
             );
+            if let Some(colors) = colors {
+                encoder.setFragmentBuffer_offset_atIndex(
+                    Some(&colors.buffer),
+                    colors.offset,
+                    BackdropInputIndex::Colors as usize,
+                );
+            }
             encoder.setFragmentBytes_length_atIndex(
                 ptr::NonNull::from(&globals).cast(),
                 mem::size_of_val(&globals),

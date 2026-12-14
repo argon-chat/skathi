@@ -682,6 +682,16 @@ public struct ColorRamp<let N : int>
     float positions[N];
     int count;
 
+    /// Evenly spaced straight sRGB stops, as supplied by SkColors.
+    public static ColorRamp<N> fromSrgb(float4 stops[N], int count)
+    {
+        Color colors[N];
+        [ForceUnroll]
+        for (int i = 0; i < N; i++)
+            colors[i] = Color.fromSrgb(stops[i]);
+        return ColorRamp<N>(colors, count);
+    }
+
     public __init(Color colors[N], int count)
     {
         this.colors = colors;

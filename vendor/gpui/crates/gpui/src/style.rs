@@ -2229,11 +2229,15 @@ impl Style {
         };
         let progress = self
             .vn_effect_fade
+            .as_ref()
             .map_or(1., |fade| fade.progress.clamp(0., 1.));
         [
             self.vn_effect_fade
+                .clone()
                 .and_then(|fade| layer(fade.from, 1. - progress)),
-            self.vn_effect.and_then(|spec| layer(spec, progress)),
+            self.vn_effect
+                .clone()
+                .and_then(|spec| layer(spec, progress)),
         ]
     }
 
@@ -2272,7 +2276,7 @@ impl Style {
             .flatten()
             .map(|(spec, weight)| {
                 let textures = crate::resolve_effect_textures(spec, window, cx);
-                (*spec, *weight, textures)
+                (spec.clone(), *weight, textures)
             })
             .collect();
         let shapes = self.vn_corner_shapes;
@@ -2292,10 +2296,13 @@ impl Style {
     /// Whether an effect of this style reads the element's content, whose
     /// deferred descendants then paint into it ([`Window::vn_with_defer_scope`]).
     pub fn vn_reads_content(&self) -> bool {
-        [self.vn_effect, self.vn_effect_fade.map(|fade| fade.from)]
-            .into_iter()
-            .flatten()
-            .any(|spec| spec.is_some() && spec.flags & crate::EFFECT_FLAG_NEEDS_CONTENT != 0)
+        [
+            self.vn_effect.as_ref(),
+            self.vn_effect_fade.as_ref().map(|fade| &fade.from),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|spec| spec.is_some() && spec.flags & crate::EFFECT_FLAG_NEEDS_CONTENT != 0)
     }
 
     fn has_backdrop_filter(&self) -> bool {
@@ -2359,7 +2366,7 @@ impl Style {
                         bounds,
                         corner_radii,
                         self.vn_corner_shapes,
-                        *spec,
+                        spec.clone(),
                         element,
                         cx,
                     )

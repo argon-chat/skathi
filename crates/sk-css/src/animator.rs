@@ -16,7 +16,7 @@ use crate::keyframes::{AnimationSpec, FillMode, Keyframes, Phase, PlayState};
 use crate::transition::{covered, spec_for, Delay, Easing, TransitionProperty, TransitionSpec};
 use crate::ComputedStates;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Animatable {
     Number(f32),
     Color(Hsla),
@@ -123,17 +123,22 @@ fn is_sizing(p: &TransitionProperty) -> bool {
 
 /// Turns a pair of sizing slots into a pair that interpolates when one side is a `calc-size()`,
 /// or, with `interpolate-size: allow-keywords`, `auto`. `None` leaves the pair as it was.
-fn size_pair(from: Slot, to: Slot, p: &TransitionProperty, keywords: bool) -> Option<(Slot, Slot)> {
+fn size_pair(
+    from: &Slot,
+    to: &Slot,
+    p: &TransitionProperty,
+    keywords: bool,
+) -> Option<(Slot, Slot)> {
     if !is_sizing(p) {
         return None;
     }
     use TransitionProperty::*;
     let calc = |s: &Slot| matches!(s, Slot::Value(Animatable::Size(_)));
     // `auto` meets a `calc-size()` as `calc-size(auto, size)`, which needs no opt-in.
-    let auto = matches!(p, Width | Height | MinWidth | MinHeight)
-        && (keywords || calc(&from) || calc(&to));
-    let lift = |s: Slot| -> Option<SizeForm> {
-        match s {
+    let auto =
+        matches!(p, Width | Height | MinWidth | MinHeight) && (keywords || calc(from) || calc(to));
+    let lift = |s: &Slot| -> Option<SizeForm> {
+        match *s {
             Slot::Value(Animatable::Size(form)) => Some(form),
             Slot::Value(Animatable::Pixels(px)) => Some(SizeForm::of(Length::Definite(px.into()))),
             Slot::Value(Animatable::Rems(r)) => Some(SizeForm::of(Length::Definite(r.into()))),
@@ -156,7 +161,7 @@ fn size_pair(from: Slot, to: Slot, p: &TransitionProperty, keywords: bool) -> Op
         Slot::Opaque(Opaque::Auto) | Slot::Missing => auto,
         _ => false,
     };
-    if !sized(&from) && !sized(&to) {
+    if !sized(from) && !sized(to) {
         return None;
     }
     let (a, b) = (lift(from)?, lift(to)?);
@@ -285,7 +290,7 @@ enum Opaque {
     LongBoxShadowList,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Slot {
     Missing,
     Value(Animatable),
@@ -299,8 +304,8 @@ fn from_absolute(a: AbsoluteLength) -> Animatable {
     }
 }
 
-fn to_absolute(v: Animatable) -> Option<AbsoluteLength> {
-    match v {
+fn to_absolute(v: &Animatable) -> Option<AbsoluteLength> {
+    match *v {
         Animatable::Pixels(p) => Some(AbsoluteLength::Pixels(p)),
         Animatable::Rems(r) => Some(AbsoluteLength::Rems(r)),
         _ => None,
@@ -474,6 +479,7 @@ fn slot_of(r: &StyleRefinement, p: &TransitionProperty) -> Slot {
         },
         Shading => r
             .vn_effect
+            .clone()
             .map_or(Slot::Missing, |e| Slot::Value(Animatable::Effect(e))),
         Translate | Rotate | Transform => match p {
             Translate => r.vn_translate,
@@ -527,10 +533,10 @@ fn slot_paint(paint: Option<crate::SvgPaint>, color: Option<Hsla>) -> Slot {
 
 fn install(r: &mut StyleRefinement, base: &StyleRefinement, p: &TransitionProperty, v: Animatable) {
     use TransitionProperty::*;
-    let definite = || to_absolute(v).map(DefiniteLength::Absolute);
+    let definite = || to_absolute(&v).map(DefiniteLength::Absolute);
     let length = || match v {
         Animatable::Size(form) => Some(form.length()),
-        _ => to_absolute(v).map(|a| Length::Definite(DefiniteLength::Absolute(a))),
+        _ => to_absolute(&v).map(|a| Length::Definite(DefiniteLength::Absolute(a))),
     };
     let color = || match v {
         Animatable::Color(c) => Some(c),
@@ -621,10 +627,10 @@ fn install(r: &mut StyleRefinement, base: &StyleRefinement, p: &TransitionProper
         MarginRight => r.margin.right = length(),
         MarginBottom => r.margin.bottom = length(),
         MarginLeft => r.margin.left = length(),
-        BorderTopLeftRadius => r.corner_radii.top_left = to_absolute(v),
-        BorderTopRightRadius => r.corner_radii.top_right = to_absolute(v),
-        BorderBottomRightRadius => r.corner_radii.bottom_right = to_absolute(v),
-        BorderBottomLeftRadius => r.corner_radii.bottom_left = to_absolute(v),
+        BorderTopLeftRadius => r.corner_radii.top_left = to_absolute(&v),
+        BorderTopRightRadius => r.corner_radii.top_right = to_absolute(&v),
+        BorderBottomRightRadius => r.corner_radii.bottom_right = to_absolute(&v),
+        BorderBottomLeftRadius => r.corner_radii.bottom_left = to_absolute(&v),
         CornerTopLeftShape
         | CornerTopRightShape
         | CornerBottomRightShape
@@ -639,10 +645,10 @@ fn install(r: &mut StyleRefinement, base: &StyleRefinement, p: &TransitionProper
                 } = Some(shape);
             }
         }
-        BorderTopWidth => r.border_widths.top = to_absolute(v),
-        BorderRightWidth => r.border_widths.right = to_absolute(v),
-        BorderBottomWidth => r.border_widths.bottom = to_absolute(v),
-        BorderLeftWidth => r.border_widths.left = to_absolute(v),
+        BorderTopWidth => r.border_widths.top = to_absolute(&v),
+        BorderRightWidth => r.border_widths.right = to_absolute(&v),
+        BorderBottomWidth => r.border_widths.bottom = to_absolute(&v),
+        BorderLeftWidth => r.border_widths.left = to_absolute(&v),
         Display => {
             if let Animatable::Display(display) = v {
                 r.display = Some(display);
@@ -679,7 +685,7 @@ fn install(r: &mut StyleRefinement, base: &StyleRefinement, p: &TransitionProper
         }
         RowGap => r.gap.height = definite(),
         ColumnGap => r.gap.width = definite(),
-        FontSize => r.text.font_size = to_absolute(v),
+        FontSize => r.text.font_size = to_absolute(&v),
         ObjectPosition => {
             if let Animatable::ObjectPosition(o) = v {
                 r.vn_object_position = Some(o);
@@ -855,8 +861,8 @@ fn copy_property(dst: &mut StyleRefinement, src: &StyleRefinement, p: &Transitio
         ObjectPosition => dst.vn_object_position = src.vn_object_position,
         AspectRatio => dst.aspect_ratio = src.aspect_ratio,
         Shading => {
-            dst.vn_effect = src.vn_effect;
-            dst.vn_effect_fade = src.vn_effect_fade;
+            dst.vn_effect = src.vn_effect.clone();
+            dst.vn_effect_fade = src.vn_effect_fade.clone();
         }
         Translate => dst.vn_translate = src.vn_translate,
         Rotate => dst.vn_rotate = src.vn_rotate,
@@ -934,17 +940,17 @@ fn initial(p: &TransitionProperty) -> Option<Animatable> {
 
 fn unify(a: Animatable, b: Animatable) -> Option<(Animatable, Animatable)> {
     use Animatable::*;
-    match (a, b) {
+    match (&a, &b) {
         (Number(_), Number(_))
         | (Color(_), Color(_))
         | (Pixels(_), Pixels(_))
         | (Rems(_), Rems(_)) => Some((a, b)),
         (BorderColors(_), BorderColors(_)) => Some((a, b)),
         (Color(color), BorderColors(colors)) => {
-            Some((BorderColors([color; 4]), BorderColors(colors)))
+            Some((BorderColors([*color; 4]), BorderColors(*colors)))
         }
         (BorderColors(colors), Color(color)) => {
-            Some((BorderColors(colors), BorderColors([color; 4])))
+            Some((BorderColors(*colors), BorderColors([*color; 4])))
         }
         (Effect(_), Effect(_)) | (EffectFade(..), Effect(_)) => Some((a, b)),
         (Transform(_), Transform(_)) => Some((a, b)),
@@ -952,16 +958,42 @@ fn unify(a: Animatable, b: Animatable) -> Option<(Animatable, Animatable)> {
         (ObjectPosition(_), ObjectPosition(_)) => Some((a, b)),
         (CornerShape(_), CornerShape(_)) => Some((a, b)),
         (TextShadows(_), TextShadows(_)) => Some((a, b)),
-        (BoxShadows(x), BoxShadows(y)) if x.interpolates_with(&y) => Some((a, b)),
+        (BoxShadows(x), BoxShadows(y)) if x.interpolates_with(y) => Some((a, b)),
         (Size(x), Size(y)) if x.basis.is_none() || y.basis.is_none() || x.basis == y.basis => {
             Some((a, b))
         }
-        (Pixels(p), Rems(r)) if r.0 == 0.0 => Some((Pixels(p), Pixels(gpui::Pixels::from(0.0)))),
-        (Pixels(p), Rems(r)) if p.as_f32() == 0.0 => Some((Rems(gpui::Rems(0.0)), Rems(r))),
-        (Rems(r), Pixels(p)) if p.as_f32() == 0.0 => Some((Rems(r), Rems(gpui::Rems(0.0)))),
-        (Rems(r), Pixels(p)) if r.0 == 0.0 => Some((Pixels(gpui::Pixels::from(0.0)), Pixels(p))),
+        (Pixels(p), Rems(r)) if r.0 == 0.0 => Some((Pixels(*p), Pixels(gpui::Pixels::from(0.0)))),
+        (Pixels(p), Rems(r)) if p.as_f32() == 0.0 => Some((Rems(gpui::Rems(0.0)), Rems(*r))),
+        (Rems(r), Pixels(p)) if p.as_f32() == 0.0 => Some((Rems(*r), Rems(gpui::Rems(0.0)))),
+        (Rems(r), Pixels(p)) if r.0 == 0.0 => Some((Pixels(gpui::Pixels::from(0.0)), Pixels(*p))),
         _ => None,
     }
+}
+
+fn keyframe_pair(
+    from: Slot,
+    to: Slot,
+    t: f32,
+    out: &mut StyleRefinement,
+    base: &StyleRefinement,
+    property: &TransitionProperty,
+) -> Option<(Animatable, Animatable)> {
+    let value = match (from, to) {
+        (Slot::Value(a), Slot::Value(b)) => {
+            if let Some(pair) = unify(a.clone(), b.clone()) {
+                return Some(pair);
+            }
+            if t < 0.5 {
+                a
+            } else {
+                b
+            }
+        }
+        (Slot::Value(v), _) | (_, Slot::Value(v)) => v,
+        _ => return None,
+    };
+    install(out, base, property, value);
+    None
 }
 
 fn lerp(from: Animatable, to: Animatable, t: f32) -> Animatable {
@@ -1002,7 +1034,7 @@ fn lerp(from: Animatable, to: Animatable, t: f32) -> Animatable {
         (TextShadows(a), TextShadows(b)) => TextShadows(lerp_text_shadows(a, b, t)),
         (BoxShadows(a), BoxShadows(b)) => BoxShadows(lerp_box_shadows(a, b, t)),
         (Size(a), Size(b)) => Size(SizeForm::lerp(a, b, t)),
-        _ => to,
+        (_, to) => to,
     }
 }
 
@@ -1075,19 +1107,35 @@ fn lerp_box_shadows(from: BoxShadows, to: BoxShadows, t: f32) -> BoxShadows {
     out
 }
 
-fn lerp_effect(a: EffectSpec, b: EffectSpec, t: f32) -> EffectSpec {
-    let mut spec = b;
-    for (slot, value) in spec.params.iter_mut().enumerate() {
+fn lerp_effect(a: EffectSpec, mut b: EffectSpec, t: f32) -> EffectSpec {
+    if let (Some(from), Some(to)) = (&a.palette, &mut b.palette) {
+        if from.lists == to.lists && from.stops != to.stops {
+            let out = std::sync::Arc::make_mut(to);
+            for (slot, range) in &out.lists {
+                let slot = usize::from(*slot);
+                let target = &mut out.stops[range.clone()];
+                let source = &from.stops[range.clone()];
+                if a.params[slot] == b.params[slot] {
+                    for (left, right) in source.iter().flatten().zip(target.iter_mut().flatten()) {
+                        *right = f32::interpolate(*left, *right, t);
+                    }
+                } else if t < 0.5 {
+                    target.copy_from_slice(source);
+                }
+            }
+        }
+    }
+    for (slot, value) in b.params.iter_mut().enumerate() {
         if b.discrete_mask & (1 << slot) == 0 {
-            *value = f32::interpolate(a.params[slot], b.params[slot], t);
+            *value = f32::interpolate(a.params[slot], *value, t);
         } else if t < 0.5 {
             *value = a.params[slot];
         }
     }
     // Keep repainting for as long as EITHER endpoint wants to, or an animated grain would freeze
     // the moment a transition starts.
-    spec.animated = a.animated || b.animated;
-    spec
+    b.animated |= a.animated;
+    b
 }
 
 /// Mixes premultiplied: mixing raw HSLA swings through the hues in between and makes `transparent`
@@ -1142,28 +1190,34 @@ impl Track {
 
     fn value(&self, now: Instant) -> Animatable {
         if now.saturating_duration_since(self.start) < self.delay.wait() {
-            return self.from;
+            return self.from.clone();
         }
         let progress = self.progress(now);
-        match (self.from, self.to) {
+        match (&self.from, &self.to) {
             (Animatable::Display(gpui::Display::None), Animatable::Display(_))
-            | (Animatable::ContentHidden(true), Animatable::ContentHidden(false)) => self.to,
+            | (Animatable::ContentHidden(true), Animatable::ContentHidden(false)) => {
+                self.to.clone()
+            }
             (Animatable::Display(_), Animatable::Display(gpui::Display::None))
             | (Animatable::ContentHidden(false), Animatable::ContentHidden(true)) => {
                 if self.finished(now) {
-                    self.to
+                    self.to.clone()
                 } else {
-                    self.from
+                    self.from.clone()
                 }
             }
             _ if self.property.is_discrete() => {
                 if self.easing.eval(progress) < 0.5 {
-                    self.from
+                    self.from.clone()
                 } else {
-                    self.to
+                    self.to.clone()
                 }
             }
-            _ => lerp(self.from, self.to, self.easing.eval(progress)),
+            _ => lerp(
+                self.from.clone(),
+                self.to.clone(),
+                self.easing.eval(progress),
+            ),
         }
     }
 
@@ -1601,7 +1655,7 @@ impl Animator {
             return Endpoints::Snap;
         }
         let keywords = self.keywords.contains(&node);
-        let (from, to) = size_pair(from, to, property, keywords).unwrap_or((from, to));
+        let (from, to) = size_pair(&from, &to, property, keywords).unwrap_or((from, to));
         if from == to {
             return Endpoints::Snap;
         }
@@ -1665,7 +1719,7 @@ impl Animator {
         if property.is_discrete() {
             return Endpoints::Pair(from, to);
         }
-        match unify(from, to) {
+        match unify(from.clone(), to.clone()) {
             Some((from, to)) => Endpoints::Pair(from, to),
             // `inset` against an outer shadow is discrete in CSS: a transition does not run.
             None if matches!(
@@ -2631,7 +2685,30 @@ mod tests {
     }
 
     fn shading_of(r: &StyleRefinement) -> EffectSpec {
-        r.vn_effect.expect("overlay carries --shading")
+        r.vn_effect.clone().expect("overlay carries --shading")
+    }
+
+    #[test]
+    fn palette_interpolates_each_channel_and_switches_only_lists_that_change_length() {
+        crate::mapper::effect::tests::with_user_effects();
+        let mut animator = Animator::new();
+        let start = t0();
+        let css = "transition: --shading 1s linear";
+        let from = states(with_shading("grain(0, #f00 #fff, 2px, #fff)"), css);
+        let to = states(with_shading("grain(1, #00f0 #fff, 6px, #000 #f00)"), css);
+        animator.on_computed(1, Some(&from), &to, start);
+        for ms in [250, 500, 750] {
+            let at = start + Duration::from_millis(ms);
+            let sample = shading_of(&animator.overlay_test(1, at).unwrap());
+            let t = ms as f32 / 1000.;
+            let stops = &sample.palette.as_ref().unwrap().stops;
+            assert_eq!(stops[0], [1. - t, 0., t, 1. - t]);
+            assert_eq!(stops[1], [1.; 4]);
+            assert_eq!(sample.params[3], if ms < 500 { 1. } else { 2. });
+            assert_eq!(stops[4], if ms < 500 { [1.; 4] } else { [0., 0., 0., 1.] });
+            assert_eq!(sample.params[0], t);
+            assert_eq!(sample.params[2], 2. + 4. * t);
+        }
     }
 
     #[test]
@@ -2702,7 +2779,10 @@ mod tests {
         let new = states(with_shading("grade(url(b.png), 1)"), css);
         a.on_computed(1, Some(&old), &new, now);
         let half = a.overlay_test(1, now + Duration::from_millis(500)).unwrap();
-        let fade = half.vn_effect_fade.expect("a different image cross-fades");
+        let fade = half
+            .vn_effect_fade
+            .as_ref()
+            .expect("a different image cross-fades");
         let source = |spec: &EffectSpec| spec.textures[0].unwrap().source;
         assert_eq!(source(&fade.from), sk_effects::texture_source("a.png"));
         assert_eq!(
@@ -2730,7 +2810,7 @@ mod tests {
         let new = states(with_shading("glow(10px, 0.5)"), css);
         a.on_computed(1, Some(&old), &new, now);
         let half = a.overlay_test(1, now + Duration::from_millis(250)).unwrap();
-        let fade = half.vn_effect_fade.expect("a cross-fade");
+        let fade = half.vn_effect_fade.as_ref().expect("a cross-fade");
         assert_eq!(fade.from.id, gpui::effect_id::FROST);
         assert_eq!(shading_of(&half).id, gpui::effect_id::GLOW);
         assert!((fade.progress - 0.25).abs() < 1e-3);
@@ -2740,7 +2820,7 @@ mod tests {
         let back = states(with_shading("frost(0.5)"), css);
         a.on_computed(1, Some(&new), &back, now + Duration::from_millis(250));
         let r = a.overlay_test(1, now + Duration::from_millis(750)).unwrap();
-        let fade = r.vn_effect_fade.expect("still a cross-fade");
+        let fade = r.vn_effect_fade.as_ref().expect("still a cross-fade");
         assert_eq!(fade.from.id, gpui::effect_id::GLOW);
         assert_eq!(shading_of(&r).id, gpui::effect_id::FROST);
         assert!((fade.progress - 0.875).abs() < 1e-3);
@@ -2794,7 +2874,7 @@ mod tests {
         a.on_computed(1, Some(&unset), &glow, now);
         let r = a.overlay_test(1, now + Duration::from_millis(250)).unwrap();
         assert_eq!(shading_of(&r).id, gpui::effect_id::GLOW);
-        let fade = r.vn_effect_fade.expect("appearing fades in");
+        let fade = r.vn_effect_fade.as_ref().expect("appearing fades in");
         assert!(!fade.from.is_some());
         assert!((fade.progress - 0.25).abs() < 1e-3);
 
@@ -2802,7 +2882,7 @@ mod tests {
         a.on_computed(1, Some(&glow), &unset, now);
         let r = a.overlay_test(1, now + Duration::from_millis(250)).unwrap();
         assert!(!shading_of(&r).is_some());
-        let fade = r.vn_effect_fade.expect("disappearing fades out");
+        let fade = r.vn_effect_fade.as_ref().expect("disappearing fades out");
         assert_eq!(fade.from.id, gpui::effect_id::GLOW);
         assert!((fade.progress - 0.25).abs() < 1e-3);
     }
@@ -3357,17 +3437,8 @@ fn apply_keyframes(
             .to
             .map(|k| slot_of(&k.style, &property))
             .unwrap_or_else(implicit);
-        let (from, to) = size_pair(from, to, &property, keywords).unwrap_or((from, to));
-        let (Slot::Value(a), Slot::Value(b)) = (from, to) else {
-            if let Slot::Value(v) = from {
-                install(out, base, &property, v);
-            } else if let Slot::Value(v) = to {
-                install(out, base, &property, v);
-            }
-            continue;
-        };
-        let Some((a, b)) = unify(a, b) else {
-            install(out, base, &property, if segment.t < 0.5 { a } else { b });
+        let (from, to) = size_pair(&from, &to, &property, keywords).unwrap_or((from, to));
+        let Some((a, b)) = keyframe_pair(from, to, segment.t, out, base, &property) else {
             continue;
         };
         let easing = segment.easing.unwrap_or(spec.easing);

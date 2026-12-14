@@ -6,20 +6,22 @@ import { attr, type Attribute } from "../redslangc";
 import type { Problem } from "../common/problem";
 
 /** Bumped when the prelude or generated wrapper changes codegen or schema shape; Rust refuses an unknown one. */
-export const SCHEMA = 16;
+export const SCHEMA = 17;
 
 /** Floats per instance (`EffectQuad::params`); raising it widens every effect quad. */
 export const PARAM_SLOTS = 32;
 
 /** `SkTexture` fields per effect: the bindings the renderers provide. */
 const TEXTURE_SLOTS = 4;
+export const MAX_COLOR_STOPS = 16;
+export const EFFECT_COLOR_SLOTS = 32;
 
 /** The parameter the generated wrapper declares so that reflection describes the effect's struct. */
 export const REFLECT_PARAM = "sk_reflect";
 
 export class SchemaError extends Error {}
 
-type ParamKind = "number" | "length" | "color" | "texture" | "enum";
+type ParamKind = "number" | "length" | "color" | "colors" | "texture" | "enum";
 export type EnumCase = { name: string; css: string; value: number };
 type Rgba = [number, number, number, number];
 
@@ -27,6 +29,8 @@ export type ParamSchema = {
   name: string;
   kind: ParamKind;
   cases?: EnumCase[];
+  capacity?: number;
+  stops?: Rgba[];
   /** A texture's first slot holds its width and the next its height, which the host writes. */
   slot: number;
   required: boolean;
@@ -79,6 +83,7 @@ export type EffectSchema = EffectSlots & {
 export type Field = {
   name: string;
   enumType?: string;
+  colors?: { offset: number; capacity: number };
   components: number;
   slot: number;
   /** An `SkTexture`: its binding and the colour it reads as while missing, as `sample` returns it. */
@@ -216,7 +221,10 @@ class SlotMap {
 
 const isTexture = (type: ReflType | undefined): boolean => type?.kind === "struct" && type.name === "SkTexture";
 
+const isColors = (type: ReflType | undefined): boolean => type?.kind === "struct" && type.name === "SkColors";
+
 function fieldComponents(type: ReflType | undefined, where: string): number {
+  if (isColors(type)) return 1;
   if (isTexture(type)) return 2;
   if (type?.enumeration) return 1;
   if (type?.kind === "scalar") {
@@ -238,7 +246,7 @@ function fieldComponents(type: ReflType | undefined, where: string): number {
   }
   throw new SchemaError(
     `${where}: unsupported parameter type \`${type?.name ?? type?.kind ?? "?"}\` — a parameter must be ` +
-      "`float`, `float2`, `float3`, `float4`, an enum or `SkTexture` (an image: matrices, arrays, raw " +
+      "`float`, `float2`, `float3`, `float4`, an enum, `SkColors<N>` or `SkTexture` (an image: matrices, arrays, raw " +
       "textures and samplers cannot ride in the 32-float parameter block)",
   );
 }
@@ -336,6 +344,7 @@ export function buildSchema(
   const clockSlots: number[] = [];
   let clockWindow: number | null = null;
   let textures = 0;
+  let colorSlots = 0;
   const slots = new SlotMap();
   const pinned = pinnedSlots(element.fields ?? [], slots, `${source}: \`${structName}`);
 
@@ -371,14 +380,14 @@ export function buildSchema(
 
     const linear = has(attrs, "SkLinear");
     const enumeration = field.type?.enumeration;
-    if (isTexture(field.type) || enumeration) {
+    if (isTexture(field.type) || isColors(field.type) || enumeration) {
       const refused = [
         ...CSS_ARGUMENT_ATTRIBUTES.filter((a) => a !== "SkDefault" && a !== "SkOptional"),
         "SkAnimatedFor",
         ...Object.keys(HOST_FILLED),
       ].find((a) => has(attrs, a));
       if (refused)
-        throw new SchemaError(`${where}: [${refused}] cannot go on an ${enumeration ? "enum" : "SkTexture"}`);
+        throw new SchemaError(`${where}: [${refused}] cannot go on an ${enumeration ? "enum" : field.type?.name}`);
     }
     if (isTexture(field.type)) {
       if (textures === TEXTURE_SLOTS) {
@@ -406,6 +415,38 @@ export function buildSchema(
       continue;
     }
     if (linear) throw new SchemaError(`${where}: [SkLinear] is only legal on an SkTexture`);
+    if (isColors(field.type)) {
+      const capacity = Number(field.type?.fields?.find((f) => f.name === "stops")?.type?.elementCount);
+      if (!Number.isInteger(capacity) || capacity < 1 || capacity > MAX_COLOR_STOPS)
+        throw new SchemaError(`${where}: SkColors capacity must be 1..${MAX_COLOR_STOPS}`);
+      if (colorSlots + capacity > EFFECT_COLOR_SLOTS)
+        throw new SchemaError(`${where}: at most ${EFFECT_COLOR_SLOTS} colour stops across all SkColors fields`);
+      const given = attr(attrs, "SkDefault");
+      const stops = given
+        ? String(given.arguments?.[0] ?? "")
+            .trim()
+            .split(/\s+/)
+            .map((text) => {
+              if (!text.startsWith("#"))
+                throw new SchemaError(`${where}: use space-separated hex colours in [SkDefault]`);
+              return parseDefault(text, 4, where);
+            })
+        : [[0, 0, 0, 0] as Rgba];
+      if (stops.length > capacity) throw new SchemaError(`${where}: [SkDefault] takes at most ${capacity} colours`);
+      fields.push({ name: fieldName, components, slot, colors: { offset: colorSlots, capacity } });
+      params.push({
+        name: fieldName,
+        kind: "colors",
+        slot,
+        required: !optional,
+        capacity,
+        stops,
+        default: [stops.length, 0, 0, 0],
+        range: null,
+      });
+      colorSlots += capacity;
+      continue;
+    }
     if (enumeration) {
       const { type, cases } = enumeration;
       const given = attr(attrs, "SkDefault");

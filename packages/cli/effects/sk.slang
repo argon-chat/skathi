@@ -1148,3 +1148,10 @@ public float3 sk_palette(float t, float3 a, float3 b, float3 c, float3 d)
 {
     return a + b * cos(6.28318530718 * (c * t + d));
 }
+
+/// Straight sRGB stops and the number supplied by CSS.
+public struct SkColors<let N : int>
+{
+    public float4 stops[N];
+    public int count;
+};

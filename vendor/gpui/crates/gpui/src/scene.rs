@@ -80,6 +80,8 @@ pub struct Scene {
     pub quads: Vec<Quad>,
     pub backdrop_blur_rects: Vec<BackdropBlurRect>,
     pub effect_quads: Vec<EffectQuad>,
+    /// Straight RGBA stops indexed by each palette quad's offset.
+    pub effect_colors: Vec<[f32; 4]>,
     /// vue-native fork: the images effect quads sample; [`EffectQuad::texture_set`]
     /// indexes it.
     pub effect_texture_sets: Vec<std::sync::Arc<crate::EffectTextureSet>>,
@@ -654,6 +656,7 @@ impl Scene {
         self.quads.clear();
         self.backdrop_blur_rects.clear();
         self.effect_quads.clear();
+        self.effect_colors.clear();
         self.effect_texture_sets.clear();
         self.effect_texture_set_index.clear();
         self.underlines.clear();
@@ -1565,6 +1568,22 @@ impl Scene {
         }
     }
 
+    /// Attach contiguous SkColors fields in declaration order.
+    pub fn set_effect_colors(&mut self, quad: &mut EffectQuad, colors: &[[f32; 4]]) {
+        assert!(colors.len() <= EFFECT_COLOR_SLOTS);
+        quad.pad = self.effect_colors.len() as u32;
+        quad.flags = (quad.flags & !EFFECT_COLORS_MASK) | ((colors.len() as u32) << 8);
+        self.effect_colors.extend_from_slice(colors);
+    }
+
+    fn replay_colors(&mut self, quad: &mut EffectQuad, prev: &Scene) {
+        let count = ((quad.flags & EFFECT_COLORS_MASK) >> 8) as usize;
+        if count > 0 {
+            let start = quad.pad as usize;
+            self.set_effect_colors(quad, &prev.effect_colors[start..start + count]);
+        }
+    }
+
     pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
         // vue-native fork: what was recorded is clipped at the limit it was painted under already.
         let light_limit = self.vn_light_limit.take();
@@ -1578,7 +1597,11 @@ impl Scene {
                     {
                         self.insert_animated_sprite(*sprite, *animation);
                     } else {
-                        self.insert_primitive(primitive.clone());
+                        let mut primitive = primitive.clone();
+                        if let Primitive::EffectQuad(quad, _) = &mut primitive {
+                            self.replay_colors(quad, prev_scene);
+                        }
+                        self.insert_primitive(primitive);
                     }
                 }
                 PaintOperation::StartLayer => self.push_layer(),
@@ -1586,7 +1609,13 @@ impl Scene {
                 PaintOperation::VnStartIsolation(isolation) => {
                     self.vn_push_isolation(isolation.clone())
                 }
-                PaintOperation::VnStartEffect(effect) => self.vn_push_effect(effect.clone()),
+                PaintOperation::VnStartEffect(effect) => {
+                    let mut effect = effect.clone();
+                    for draw in &mut effect.draws {
+                        self.replay_colors(&mut draw.quad, prev_scene);
+                    }
+                    self.vn_push_effect(effect);
+                }
                 PaintOperation::VnEndIsolation => self.vn_pop_isolation(),
                 PaintOperation::VnSnapshot(paint) => self.vn_insert_snapshot(*paint),
                 PaintOperation::VnBeginMask(luminance) => self.vn_begin_mask(*luminance),
@@ -2864,6 +2893,22 @@ impl TransformSpec {
 /// [`EffectQuad::params`]).
 pub const EFFECT_PARAM_SLOTS: usize = 32;
 
+/// Total declared SkColors capacity per effect.
+pub const EFFECT_COLOR_SLOTS: usize = 32;
+
+// Bits 8..13 retain the slice length for scene replay. Texture indices start at bit 16.
+const EFFECT_COLORS_MASK: u32 = 0x3f << 8;
+
+/// SkColors fields in declaration order, padded to their declared capacities.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+pub struct EffectPalette {
+    /// Each count slot and its range in `stops`.
+    pub lists: Vec<(u8, Range<usize>)>,
+    /// Straight sRGB, matching SkColor.
+    pub stops: Vec<[f32; 4]>,
+}
+
 /// The `--shading` value that came out of the cascade, carried on
 /// [`crate::Style`] and painted by [`crate::Style::paint`].
 ///
@@ -2873,7 +2918,7 @@ pub const EFFECT_PARAM_SLOTS: usize = 32;
 /// *painter* needs and gpui must not have to look up: which params are lengths
 /// (so they scale with the device factor), which one drives the backdrop blur,
 /// which one dilates the quad, and which ones the host writes.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 pub struct EffectSpec {
     /// One of [`effect_id`].
@@ -2928,6 +2973,9 @@ pub struct EffectSpec {
     pub clock_window: f32,
     /// The positional parameters, in schema order.
     pub params: [f32; EFFECT_PARAM_SLOTS],
+    /// Present only on effects with SkColors fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette: Option<std::sync::Arc<EffectPalette>>,
     /// The `SkTexture` parameters by binding: `None` past the ones the effect
     /// declares.
     #[serde(default)]
@@ -2956,6 +3004,7 @@ impl EffectSpec {
         clock_mask: 0,
         clock_window: 0.,
         params: [0.; EFFECT_PARAM_SLOTS],
+        palette: None,
         textures: [None; crate::EFFECT_TEXTURE_SLOTS],
     };
 
@@ -2980,10 +3029,14 @@ impl EffectSpec {
     /// Whether `now` (effect-clock seconds) is within `clock_window` of the
     /// latest time in a `clock_mask` slot.
     pub fn clock_running(&self, now: f32) -> bool {
+        self.clock_running_with(now, &self.params)
+    }
+
+    pub(crate) fn clock_running_with(&self, now: f32, params: &[f32; EFFECT_PARAM_SLOTS]) -> bool {
         if self.clock_mask == 0 {
             return false;
         }
-        self.params
+        params
             .iter()
             .enumerate()
             .filter(|(slot, _)| self.clock_mask & (1 << slot) != 0)
@@ -3017,7 +3070,7 @@ impl EffectSpec {
 
 /// A `--shading` transition between two different effects: `from` paints at
 /// `1 - progress` beneath the style's own effect at `progress`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 pub struct EffectCrossFade {
     /// The effect being faded out.
@@ -3075,10 +3128,16 @@ pub struct EffectQuad {
     /// How far outside `bounds` the effect samples its backdrop. Ignored
     /// without [`EFFECT_FLAG_BACKDROP_REACH`].
     pub backdrop_reach: ScaledPixels,
+    /// Offset in Scene::effect_colors when this effect declares SkColors.
     pub pad: u32,
 }
 
 impl EffectQuad {
+    /// Whether this quad has a colour buffer slice.
+    pub fn has_colors(&self) -> bool {
+        self.flags & EFFECT_COLORS_MASK != 0
+    }
+
     /// A parameter block holding `head` in its first slots and zeros after.
     pub fn params_from(head: &[f32]) -> [f32; EFFECT_PARAM_SLOTS] {
         let mut params = [0.; EFFECT_PARAM_SLOTS];
@@ -3887,6 +3946,42 @@ mod tests {
             thickness: ScaledPixels(1.),
             wavy: false.into(),
             transformation: TransformationMatrix::unit(),
+        }
+    }
+
+    #[test]
+    fn palette_offsets_follow_cached_paint_and_reuse_frame_storage() {
+        let mut prev = Scene::default();
+        for i in 0..64 {
+            let bounds = square(i as f32 * 12.);
+            let mut quad = EffectQuad {
+                bounds,
+                content_mask: ContentMask::rect(bounds),
+                ..Default::default()
+            };
+            prev.set_effect_colors(&mut quad, &[[i as f32; 4]; 7]);
+            prev.insert_primitive(quad);
+        }
+        prev.finish();
+        let mut scene = Scene::default();
+        let mut capacity = 0;
+        for _ in 0..3 {
+            scene.clear();
+            scene.replay(32..64, &prev);
+            scene.replay(0..32, &prev);
+            scene.finish();
+            assert_eq!(scene.effect_colors.len(), 64 * 7);
+            assert_eq!(scene.batches().count(), 1);
+            for quad in &scene.effect_quads {
+                assert_eq!(
+                    scene.effect_colors[quad.pad as usize][0],
+                    quad.bounds.origin.x.0 / 12.
+                );
+            }
+            if capacity != 0 {
+                assert_eq!(scene.effect_colors.capacity(), capacity);
+            }
+            capacity = scene.effect_colors.capacity();
         }
     }
 

@@ -307,7 +307,7 @@ pub fn shading(id: u32) -> Vec<(&'static str, gpui::EffectSpec)> {
 fn shading_states(cs: &sk_css::ComputedStates) -> Vec<(&'static str, gpui::EffectSpec)> {
     let mut out = Vec::new();
     let mut push = |name: &'static str, r: Option<&gpui::StyleRefinement>| {
-        if let Some(spec) = r.and_then(|r| r.vn_effect).filter(|s| s.is_some()) {
+        if let Some(spec) = r.and_then(|r| r.vn_effect.clone()).filter(|s| s.is_some()) {
             out.push((name, spec));
         }
     };

@@ -7453,6 +7453,20 @@ mod tests {
     }
 
     #[test]
+    fn shading_substitutes_whole_and_partial_color_lists() {
+        crate::mapper::effect::tests::with_user_effects();
+        let (style, diagnostics) = computed_with_env(
+            ".box { --pair: #f00 #0f0; --accent: blue; --shading: grain(.4, var(--pair) rgb(0 0 255 / 50%) var(--accent), 12px, var(--pair)) }",
+            &Env::default());
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let effect = style.vn_effect.as_ref().unwrap();
+        assert_eq!(&effect.params[..4], &[0.4, 4., 12., 2.]);
+        let colors = &effect.palette.as_ref().unwrap().stops;
+        assert_eq!(colors[3], [0., 0., 1., 1.]);
+        assert_eq!(colors[..2], colors[4..]);
+    }
+
+    #[test]
     fn shading_resolves_var_and_env_arguments_before_checking_the_signature() {
         let env = titlebar_env(0., 0., 800., 16.);
         let (style, diagnostics) = computed_with_env(
@@ -7461,7 +7475,7 @@ mod tests {
             &env,
         );
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        let effect = style.vn_effect.unwrap();
+        let effect = style.vn_effect.as_ref().unwrap();
         assert_eq!(effect.id, gpui::effect_id::FROST);
         assert_eq!(&effect.params[..2], &[0.4, 16.]);
         assert_eq!(&effect.params[4..8], &[1., 0., 0., 1.]);
@@ -7483,7 +7497,7 @@ mod tests {
             ".box { --panel: glow(env(unknown-inset, var(--radius, 8px)), var(--amount)) }",
             "--shading: var(--panel); --amount: 0.7",
         );
-        let effect = style.vn_effect.unwrap();
+        let effect = style.vn_effect.as_ref().unwrap();
         assert_eq!(effect.id, gpui::effect_id::GLOW);
         assert_eq!(&effect.params[..2], &[8., 0.7]);
     }
@@ -7505,7 +7519,11 @@ mod tests {
             ".box { --shading: glow(8px, 0.7) } div { --shading: var(--panel, frost(0.5)) }",
         ] {
             let (style, _) = computed_with_env(css, &Env::default());
-            assert_eq!(style.vn_effect.unwrap().id, gpui::effect_id::GLOW, "{css}");
+            assert_eq!(
+                style.vn_effect.as_ref().unwrap().id,
+                gpui::effect_id::GLOW,
+                "{css}"
+            );
         }
     }
 
@@ -7535,9 +7553,42 @@ mod tests {
         ] {
             doc.nodes[2].1 = class;
             let states = cascade(&engine, &doc, &Env::default());
-            assert_eq!(&states[2].base.vn_effect.unwrap().params[4..8], &color);
+            assert_eq!(
+                &states[2].base.vn_effect.as_ref().unwrap().params[4..8],
+                &color
+            );
             assert_eq!(states[2].vars.get("--shading"), None);
         }
+    }
+
+    #[test]
+    fn shading_keyframes_animate_a_palette_against_the_underlying_style() {
+        crate::mapper::effect::tests::with_user_effects();
+        let engine = Engine::compile(
+            r#"
+            @keyframes fade { to { --shading: grain(1, var(--pair), 8px, #fff #000); } }
+            .box {
+                --pair: #00f #fff;
+                --shading: grain(0, #f00 #000, 4px, #f00);
+                animation: fade 2s linear;
+            }
+            "#,
+        );
+        let env = Env::default();
+        let states = engine.compute(box_node(), None, &env);
+        let now = Instant::now();
+        let mut animator = Animator::new();
+        animator.on_computed_animations(1, &states, now, &|name| {
+            engine.keyframes_for(name, &states.vars, &env, &mut Vec::new())
+        });
+        let overlay = animator
+            .overlay(1, &states.base, now + Duration::from_secs(1))
+            .unwrap();
+        let spec = overlay.vn_effect.unwrap();
+        assert_eq!(&spec.params[..4], &[0.5, 2., 6., 2.]);
+        let palette = spec.palette.unwrap();
+        assert_eq!(palette.stops[0], [0.5, 0., 0.5, 1.]);
+        assert_eq!(palette.stops[4], [1.; 4]);
     }
 
     #[test]
@@ -7551,7 +7602,7 @@ mod tests {
         );
         let env = Env::default();
         let states = engine.compute(box_node(), None, &env);
-        assert_eq!(states.base.vn_effect.unwrap().params[0], 0.);
+        assert_eq!(states.base.vn_effect.as_ref().unwrap().params[0], 0.);
         let now = Instant::now();
         let mut animator = Animator::new();
         animator.on_computed_animations(1, &states, now, &|name| {
@@ -7560,7 +7611,7 @@ mod tests {
         let overlay = animator
             .overlay(1, &states.base, now + Duration::from_secs(1))
             .unwrap();
-        assert_eq!(overlay.vn_effect.unwrap().params[0], 0.5);
+        assert_eq!(overlay.vn_effect.as_ref().unwrap().params[0], 0.5);
     }
 
     #[test]

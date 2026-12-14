@@ -129,6 +129,57 @@ struct Pattern : IEffect {
     }
 };`;
 
+  test("SkColors reflects lists, packs one count each and feeds ColorRamp on all targets", async () => {
+    const source = `import sk;
+import sk.color;
+[SkEffect("gradient")]
+struct Gradient : IEffect {
+    [SkDefault("#f00 #00f8")] SkColors<12> palette;
+    [SkColor] float4 background;
+    float4 controls;
+    float4 offsets;
+    float amount;
+    SkColors<16> accent;
+    float4 shade(EffectInput input) {
+        ColorRamp<12> ramp = ColorRamp<12>.fromSrgb(palette.stops, palette.count);
+        return ramp.at(input.local.x).toPremultiplied() + accent.stops[0] * amount;
+    }
+};`;
+    const built = await compileAppEffects(app({ "gradient.slang": source }), compiler!);
+    const gradient = built.compiled[0]!;
+    expect(gradient.effect.params[0]).toMatchObject({
+      kind: "colors",
+      slot: 0,
+      capacity: 12,
+      default: [2, 0, 0, 0],
+      stops: [
+        [1, 0, 0, 1],
+        [0, 0, 1, 136 / 255],
+      ],
+    });
+    expect(gradient.effect.params.at(-1)).toMatchObject({ kind: "colors", slot: 2, capacity: 16 });
+    expect(JSON.parse(built.files.at(-1)!.text).effects[0].params).toEqual(gradient.effect.params);
+    const code = Object.fromEntries(gradient.outputs.map((o) => [o.target, o.code]));
+    expect(code.hlsl).toContain("register(t14)");
+    expect(code.wgsl).toContain("@binding(0) @group(3)");
+    expect(code.metal).toContain("[[buffer(14)]]");
+    const plain = await compileAppEffects(app({ "ripple.slang": RIPPLE }), compiler!);
+    for (const output of plain.compiled[0]!.outputs) expect(output.code).not.toContain("sk_colors");
+  });
+
+  test("SkColors bounds the declared capacity, defaults and total storage", async () => {
+    for (const field of [
+      "SkColors<17> stops;",
+      "SkColors<16> a; SkColors<16> b; SkColors<1> c;",
+      '[SkDefault("#fff #000")] SkColors<1> stops;',
+      '[SkDefault("red")] SkColors<4> stops;',
+      "[SkLength] SkColors<4> stops;",
+    ]) {
+      const bad = RIPPLE.replace("[SkAnimated]", field + "\n    [SkAnimated]");
+      await expect(compileAppEffects(app({ "ripple.slang": bad }), compiler!)).rejects.toBeInstanceOf(EffectsError);
+    }
+  });
+
   test("Slang evaluates enum values and the wrapper restores the typed field on every target", async () => {
     const root = app({ "pattern.slang": pattern });
     const built = await compileAppEffects(root, compiler!);

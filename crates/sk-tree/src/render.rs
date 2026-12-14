@@ -4314,10 +4314,13 @@ pub(crate) fn effect_context(extras: &sk_css::Extras, style: &gpui::StyleRefinem
 /// An effect that shades the element's own painting contains its positioned descendants, as a
 /// filter does.
 fn reads_content(style: &gpui::StyleRefinement) -> bool {
-    [style.vn_effect, style.vn_effect_fade.map(|fade| fade.from)]
-        .into_iter()
-        .flatten()
-        .any(|spec| spec.is_some() && spec.flags & gpui::EFFECT_FLAG_NEEDS_CONTENT != 0)
+    [
+        style.vn_effect.as_ref(),
+        style.vn_effect_fade.as_ref().map(|fade| &fade.from),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|spec| spec.is_some() && spec.flags & gpui::EFFECT_FLAG_NEEDS_CONTENT != 0)
 }
 
 pub(crate) fn layer_of(

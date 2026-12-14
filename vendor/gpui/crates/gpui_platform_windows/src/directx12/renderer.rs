@@ -6,9 +6,9 @@ use super::{
     atlas::{Atlas, AtlasTexture},
     device::{CommandStats, Device, KeepAlive, TextureLocation, transition},
     pipelines::{
-        HISTORY_FORMAT, Pipelines, ROOT_BATCH, ROOT_CLIP_SEGMENTS, ROOT_EFFECT_TEXTURES,
-        ROOT_GLOBALS, ROOT_INSTANCES, ROOT_PATH_CURVES, ROOT_PATH_PAINTS, ROOT_TEXT_BACKGROUNDS,
-        ROOT_TEXTURES, TABLE_TEXTURES,
+        HISTORY_FORMAT, Pipelines, ROOT_BATCH, ROOT_CLIP_SEGMENTS, ROOT_EFFECT_COLORS,
+        ROOT_EFFECT_TEXTURES, ROOT_GLOBALS, ROOT_INSTANCES, ROOT_PATH_CURVES, ROOT_PATH_PAINTS,
+        ROOT_TEXT_BACKGROUNDS, ROOT_TEXTURES, TABLE_TEXTURES,
     },
 };
 use crate::{
@@ -1934,6 +1934,7 @@ struct SceneBuffers {
     quads: GpuAddress,
     blur_rects: GpuAddress,
     effects: GpuAddress,
+    effect_colors: Option<GpuAddress>,
     underlines: GpuAddress,
     mono: GpuAddress,
     subpixel: GpuAddress,
@@ -1958,6 +1959,9 @@ impl SceneBuffers {
             quads: upload_or_dummy(gpu, retained, dummy, uploads, &scene.quads)?,
             blur_rects: upload_or_dummy(gpu, retained, dummy, uploads, &scene.backdrop_blur_rects)?,
             effects: upload_or_dummy(gpu, retained, dummy, uploads, effect_quads)?,
+            effect_colors: (!scene.effect_colors.is_empty())
+                .then(|| upload(gpu, retained, uploads, &scene.effect_colors))
+                .transpose()?,
             underlines: upload_or_dummy(gpu, retained, dummy, uploads, &scene.underlines)?,
             mono: upload_or_dummy(gpu, retained, dummy, uploads, &scene.monochrome_sprites)?,
             subpixel: upload_or_dummy(gpu, retained, dummy, uploads, &scene.subpixel_sprites)?,
@@ -2265,6 +2269,10 @@ impl Encoding<'_> {
                 .SetGraphicsRootConstantBufferView(ROOT_GLOBALS, self.globals);
             self.list
                 .SetGraphicsRootShaderResourceView(ROOT_CLIP_SEGMENTS, self.data.clips);
+            if let Some(colors) = self.data.effect_colors {
+                self.list
+                    .SetGraphicsRootShaderResourceView(ROOT_EFFECT_COLORS, colors);
+            }
             self.list.SetGraphicsRootShaderResourceView(
                 ROOT_TEXT_BACKGROUNDS,
                 self.data.text_backgrounds,
@@ -5079,6 +5087,55 @@ mod tests {
                 renderer.underlaid.is_none(),
                 "a frame without sources lets the copy go"
             );
+        }
+        Ok(())
+    }
+
+    #[::core::prelude::v1::test]
+    #[ignore = "requires a native D3D12 hardware adapter; run explicitly for renderer qualification"]
+    fn native_palette_quads_share_a_batch_and_sample_their_own_stops() -> Result<()> {
+        let mut renderer = offscreen(64, 64)?;
+        reload_app_effects(
+            AppEffects::new(
+                "test",
+                include_str!("../../effects/test/effects.json"),
+                [(
+                    "stops.hlsl".to_string(),
+                    include_str!("../../effects/test/stops.hlsl").to_string(),
+                )],
+            )
+            .map_err(anyhow::Error::msg)?,
+        );
+        let mut scene = Scene::default();
+        for index in 0..2 {
+            let mut quad = EffectQuad {
+                effect_id: effect_id::COUNT + 1,
+                bounds: bounds(index as f32 * 32., 0., 32., 64.),
+                content_mask: mask(64., 64.),
+                params: EffectQuad::params_from(&[7.]),
+                opacity: 1.,
+                scale: 1.,
+                ..Default::default()
+            };
+            let mut stops = [[0.; 4]; 12];
+            for (i, stop) in stops[..7].iter_mut().enumerate() {
+                stop[index] = 1.;
+                stop[2] = (i % 2) as f32;
+                stop[3] = 1.;
+            }
+            scene.set_effect_colors(&mut quad, &stops);
+            scene.insert_primitive(quad);
+        }
+        scene.finish();
+        assert!(
+            matches!(scene.batches().next(), Some(gpui::PrimitiveBatch::EffectQuads {range, ..}) if range.len() == 2)
+        );
+        let image = renderer.render_to_image(&scene, WindowBackgroundAppearance::Opaque)?;
+        for i in 0..7 {
+            let x = (2 * i + 1) * 32 / 14;
+            let blue = (i % 2) as u8 * 255;
+            assert_eq!(image.get_pixel(x, 32).0, [255, 0, blue, 255]);
+            assert_eq!(image.get_pixel(x + 32, 32).0, [0, 255, blue, 255]);
         }
         Ok(())
     }

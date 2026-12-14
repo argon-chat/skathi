@@ -47,6 +47,7 @@ pub enum ParamKind {
     Enum,
     Length,
     Color,
+    Colors,
     /// An image, `url(...)`; its two slots hold its size, which the painter writes.
     Texture,
 }
@@ -66,6 +67,7 @@ impl ParamKind {
             ParamKind::Enum => "<enum>",
             ParamKind::Length => "<length>",
             ParamKind::Color => "<color>",
+            ParamKind::Colors => "<color>+",
             ParamKind::Texture => "url()",
         }
     }
@@ -76,6 +78,7 @@ impl ParamKind {
             "enum" => Some(ParamKind::Enum),
             "length" => Some(ParamKind::Length),
             "color" => Some(ParamKind::Color),
+            "colors" => Some(ParamKind::Colors),
             "texture" => Some(ParamKind::Texture),
             _ => None,
         }
@@ -95,6 +98,8 @@ pub struct ParamSchema {
     pub name: &'static str,
     pub kind: ParamKind,
     pub cases: &'static [EnumCase],
+    pub capacity: u8,
+    pub stops: &'static [[f32; 4]],
     pub slot: u8,
     pub required: bool,
     pub default: [f32; 4],
@@ -153,8 +158,16 @@ impl EffectSchema {
         let mut params = [0.0f32; EFFECT_PARAM_SLOTS];
         let mut textures = [None; EFFECT_TEXTURE_SLOTS];
         let mut discrete_mask = 0;
+        let mut palette = gpui::EffectPalette::default();
         for schema in self.params {
-            if schema.kind == ParamKind::Enum {
+            if schema.kind == ParamKind::Colors {
+                let start = palette.stops.len();
+                let end = start + usize::from(schema.capacity);
+                palette.lists.push((schema.slot, start..end));
+                palette.stops.extend_from_slice(schema.stops);
+                palette.stops.resize(end, [0.; 4]);
+            }
+            if matches!(schema.kind, ParamKind::Enum | ParamKind::Colors) {
                 discrete_mask |= 1 << schema.slot;
             }
             if let Some((index, linear)) = schema.texture {
@@ -193,6 +206,7 @@ impl EffectSchema {
             clock_mask: self.clock_mask,
             clock_window: self.clock_window,
             params,
+            palette: (!palette.lists.is_empty()).then(|| std::sync::Arc::new(palette)),
             textures,
         }
     }
@@ -261,6 +275,10 @@ struct RawParam {
     kind: String,
     #[serde(default)]
     cases: Vec<EnumCase>,
+    #[serde(default)]
+    capacity: u8,
+    #[serde(default)]
+    stops: Vec<[f32; 4]>,
     slot: u8,
     required: bool,
     default: [f32; 4],
@@ -300,6 +318,7 @@ pub fn parse_manifest(
     for (index, raw) in manifest.effects.into_iter().enumerate() {
         let mut params = Vec::with_capacity(raw.params.len());
         let mut used = [false; EFFECT_PARAM_SLOTS];
+        let mut color_slots = 0;
         for param in raw.params {
             let kind = ParamKind::parse(&param.kind).ok_or_else(|| {
                 format!(
@@ -346,6 +365,18 @@ pub fn parse_manifest(
                 }
                 _ => None,
             };
+            if kind == ParamKind::Colors {
+                color_slots += usize::from(param.capacity);
+                if !(1..=16).contains(&param.capacity)
+                    || color_slots > gpui::EFFECT_COLOR_SLOTS
+                    || param.stops.is_empty()
+                    || param.stops.len() > usize::from(param.capacity)
+                    || param.default[0] != param.stops.len() as f32
+                    || param.range.is_some()
+                {
+                    return Err(format!("{origin}: {}.{} needs a capacity of 1..16, at most {} total stops and a matching default list and count", raw.name, param.name, gpui::EFFECT_COLOR_SLOTS));
+                }
+            }
             if kind == ParamKind::Enum
                 && (param.range.is_some()
                     || !param.cases.iter().any(|c| c.value == param.default[0])
@@ -363,6 +394,8 @@ pub fn parse_manifest(
                 name: Box::leak(param.name.into_boxed_str()),
                 kind,
                 cases: Box::leak(param.cases.into_boxed_slice()),
+                capacity: param.capacity,
+                stops: Box::leak(param.stops.into_boxed_slice()),
                 slot: param.slot,
                 required: param.required,
                 default: param.default,
@@ -721,6 +754,28 @@ mod tests {
 
         let overflow = json.replace("\"pointerTimesParam\": 12", "\"pointerTimesParam\": 30");
         assert!(parse_manifest(&overflow, effect_id::COUNT, false, "<test>").is_err());
+    }
+
+    #[test]
+    fn generated_palette_manifest_round_trips_and_rejects_bad_capacities() {
+        let json = include_str!(
+            "../../../vendor/gpui/crates/gpui_platform_windows/effects/test/effects.json"
+        );
+        let parse = |text: &str| parse_manifest(text, effect_id::COUNT, false, "<test>");
+        let schemas = parse(json).unwrap();
+        let stops = schemas.iter().find(|e| e.name == "stops").unwrap();
+        assert_eq!(stops.params[0].capacity, 12);
+        let spec = stops.defaults();
+        assert_eq!(spec.params[0], 2.);
+        let palette = spec.palette.unwrap();
+        assert_eq!(palette.stops.len(), 12);
+        assert_eq!(&palette.stops[..2], &[[1., 0., 0., 1.], [0., 0., 1., 1.]]);
+        for capacity in [0, 1, 17] {
+            assert!(parse(
+                &json.replace(r#""capacity": 12"#, &format!(r#""capacity": {capacity}"#))
+            )
+            .is_err());
+        }
     }
 
     #[test]
