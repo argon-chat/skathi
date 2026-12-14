@@ -1236,6 +1236,24 @@ pub(crate) fn helper() -> io::Result<()> {
         None
     };
     grants.net.compile(jar).map_err(io::Error::other)?;
+    if let Some(policy) = &grants.net.policy {
+        let budget = budget.clone();
+        policy
+            .on_address_refused(move |host, addr| {
+                let frame = Frame::Console(
+                    2,
+                    format!("{host} resolved to {addr}, outside the isolate's grant"),
+                );
+                Guest.send(
+                    true,
+                    Envelope {
+                        frame,
+                        charge: Charge::new(&budget),
+                    },
+                );
+            })
+            .map_err(io::Error::other)?;
+    }
     #[cfg(feature = "storages")]
     let storage = grants.storage.folders.take().map(|folders| {
         let disk = Arc::new(crate::embed::Disk::new(folders, Default::default()));

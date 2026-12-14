@@ -1184,11 +1184,11 @@ test.each(LEVELS)("%s a wildcard fetch grant reaches no private address however 
       `
       const i=await create({net:{fetch:["http://*:${port}/*"]}});
       try {
-        return await i.evaluate(\`Promise.all(["http://0.0.0.0:${port}/","http://[::]:${port}/","http://[::ffff:127.0.0.1]:${port}/","http://2130706433:${port}/","http://0x7f.1:${port}/"].map(u=>fetch(u).then(()=>"reached",e=>e.name)))\`);
+        return await i.evaluate(\`Promise.all(["http://localhost:${port}/","http://0.0.0.0:${port}/","http://[::]:${port}/","http://[::ffff:127.0.0.1]:${port}/","http://2130706433:${port}/","http://0x7f.1:${port}/"].map(u=>fetch(u).then(()=>"reached",e=>e.name)))\`);
       } finally { await i.terminate(); }
     `,
     );
-    expect(result).toEqual(Array.from({ length: 5 }, () => "TypeError"));
+    expect(result).toEqual(Array.from({ length: 6 }, () => "TypeError"));
     expect(hits).toBe(0);
   } finally {
     server.stop(true);
