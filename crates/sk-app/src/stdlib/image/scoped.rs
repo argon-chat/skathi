@@ -240,12 +240,6 @@ pub(super) fn encoded(
                 ExtendedColorType::Rgb8,
             )
         }
-        "image/png" => image::codecs::png::PngEncoder::new(&mut out).write_image(
-            bytes,
-            w,
-            h,
-            ExtendedColorType::Rgba8,
-        ),
         _ => {
             let Some(Raster(format)) = codec_of(mime) else {
                 return Err(Failure::Encoding(format!("Unsupported encoder {mime}")));
@@ -256,21 +250,37 @@ pub(super) fn encoded(
                 ImageFormat::Qoi => size + size / 4 + 22,
                 ImageFormat::Farbfeld => size * 2,
                 ImageFormat::Hdr => size * 3 + 5 * w as usize,
+                ImageFormat::Ico if w > ICO_SIDE || h > ICO_SIDE => {
+                    return Err(Failure::Encoding(format!(
+                        "the image is {w}x{h}; image/x-icon holds images of up to {ICO_SIDE} pixels a side, so resize it first"
+                    )));
+                }
                 _ => 0,
             };
             let _working = Charge::new(scope, scratch)?;
-            let result = if format == ImageFormat::WebP {
-                image::codecs::webp::WebPEncoder::new_lossless(&mut out)
-                    .write_image(bytes, w, h, ExtendedColorType::Rgba8)
-                    .map_err(Failure::from)
-            } else {
-                encode_still(bytes, w, h, format, &mut out)
+            let converted: Vec<u8>;
+            let (data, color) = match format {
+                ImageFormat::Farbfeld => {
+                    converted = bytes
+                        .iter()
+                        .flat_map(|&c| (c as u16 * 257).to_ne_bytes())
+                        .collect();
+                    (converted.as_slice(), ExtendedColorType::Rgba16)
+                }
+                ImageFormat::Hdr => {
+                    let mut rgb = Vec::with_capacity(size * 3);
+                    rgb.extend(
+                        bytes
+                            .chunks_exact(4)
+                            .flat_map(|p| &p[..3])
+                            .flat_map(|&c| (c as f32 / 255.0).to_ne_bytes()),
+                    );
+                    converted = rgb;
+                    (converted.as_slice(), ExtendedColorType::Rgb32F)
+                }
+                _ => (bytes, ExtendedColorType::Rgba8),
             };
-            if out.full {
-                return Err(Failure::Quota);
-            }
-            result?;
-            return Ok((out.data.bytes, out.data.held));
+            image::write_buffer_with_format(&mut out, data, w, h, color, format)
         }
     };
     if out.full {
@@ -541,6 +551,28 @@ mod tests {
         (p, scope)
     }
 
+    #[test]
+    fn png_and_gif_thumbnails_fit_without_a_full_rgba_frame() {
+        let (p, scope) = plugin();
+        let mut rgba = [255, 0, 0, 255].repeat(640 * 480);
+        rgba[640 * 240 * 4..].fill(0);
+        for mime in ["image/png", "image/gif"] {
+            let file = encode(&rgba, 640, 480, mime, None).unwrap();
+            let _input = Charge::new(&scope, file.len()).unwrap();
+            let codec = codec_of(mime).unwrap();
+            assert!(matches!(
+                frame(Some(&scope), &file, codec, 0, None),
+                Err(Failure::Quota)
+            ));
+            let (small, _held) = frame(Some(&scope), &file, codec, 0, Some(160)).unwrap();
+            assert_eq!((small.width, small.height), (160, 120));
+            let (top, bottom) = small.rgba.split_at(160 * 60 * 4);
+            assert!(top.chunks_exact(4).all(|px| px == [255, 0, 0, 255]));
+            assert!(bottom.chunks_exact(4).all(|px| px[3] == 0));
+        }
+        assert_eq!(p.bytes.load(Ordering::Acquire), 0);
+    }
+
     #[cfg(sk_devtools)]
     #[test]
     #[ignore = "large codec fixtures, run in a separate test process"]
@@ -618,6 +650,7 @@ mod tests {
             let peak = crate::heapcount::snapshot().unwrap().2 - base;
             println!("{mime} native decode peak {peak} raw {raw}");
             drop(full);
+            let base = crate::heapcount::reset_peak();
             let input = Charge::new(&scope, file.len());
             let result = input
                 .as_ref()
@@ -627,7 +660,17 @@ mod tests {
                 .as_ref()
                 .and_then(|r| r.as_ref().ok())
                 .map(|(px, _)| (px.width, px.height));
-            println!("{mime} input {} thumbnail {shape:?}", file.len());
+            let thumbnail_peak = crate::heapcount::snapshot().unwrap().2 - base;
+            println!(
+                "{mime} input {} thumbnail {shape:?} peak {thumbnail_peak}",
+                file.len()
+            );
+            if shape.is_some() {
+                assert!(
+                    thumbnail_peak as usize + file.len() <= sk_isolate::BYTE_LIMIT,
+                    "{mime}"
+                );
+            }
             if matches!(mime, "image/png" | "image/gif")
                 || peak as usize + file.len() <= sk_isolate::BYTE_LIMIT
             {
