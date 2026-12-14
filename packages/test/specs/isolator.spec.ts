@@ -1547,10 +1547,10 @@ describe.each(LEVELS)("%s isolates", (level) => {
         const values=await received;
         const large = new ArrayBuffer(64*1024*1024);
         let code;try{i.postMessage(large,[large])}catch(e){code=e.code;}
-        return [b.byteLength,values,code,large.byteLength,(await i.exited).reason];
+        return [b.byteLength,values,code,large.byteLength,await i.evaluate("6*7")];
       } finally {native.free();await i.terminate();}
     `),
-    ).toEqual([0, [7, 9], "memory", 64 * 1024 * 1024, "memory"]);
+    ).toEqual([0, [7, 9], "memory", 64 * 1024 * 1024, 42]);
   });
 
   test("callbacks only cross in top-level positions and live handles have a per-direction limit", async () => {
