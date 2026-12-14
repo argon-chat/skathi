@@ -161,6 +161,13 @@ unsafe impl GlobalAlloc for Counting {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn reset_peak() -> i64 {
+    let base = LIVE_BYTES.load(Relaxed);
+    PEAK_BYTES.store(base, Relaxed);
+    base
+}
+
 pub fn snapshot() -> Option<(i64, i64, i64, u64)> {
     on().then(|| {
         (

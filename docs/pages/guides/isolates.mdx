@@ -198,9 +198,25 @@ Grant `skathi:image` in `modules` to decode, resize and encode images at every l
 - Each side of a source image is at most 4,096 pixels, even with `maxSide`.
 - Decoder input, pixel buffers, encoder output and scratch space share the isolate's [byte budget](#limits). A call that cannot fit rejects with `QuotaExceededError`.
 - An RGB JPEG needs three bytes per source pixel plus the decoder’s copy of the input. A thumbnail shrinks the RGB frame before converting it to RGBA (four bytes per output pixel). A quarter turn needs another frame at the reduced size.
-- Resizing uses 16 bytes per pixel of the box-filtered image, the vertical pass and the target, plus row buffers. JPEG encoding uses three bytes per pixel for RGB. JPEG and PNG encodes charge the output buffer as it grows.
+- Resizing uses 16 bytes per pixel of the box-filtered image, the vertical pass and the target, plus row buffers. JPEG encoding uses three bytes per pixel for RGB. Every encoder charges its output as it grows, including the old and new storage during reallocation. At 1920 × 1080 the input RGBA is 7.91 MiB. WebP and TGA use another four bytes per pixel, GIF and QOI five, farbfeld eight and Radiance HDR twelve plus scanlines. ICO allows at most 256 × 256.
 - `ImageBitmap` does not exist in an isolate. Pass an `Image` to `ImageEncoder.encode()`, and close decoders and images when you are done.
 - An SVG can embed images with `data:` URLs. A file reference needs a matching `fs` grant, with the same path checks as `fs.readBytes()`. The renderer loads at most 16 distinct file references of up to 2 MiB each.
+
+For a 4096 × 4096 source and `maxSide: 300`, a non-interlaced still PNG uses scanlines, the first GIF frame uses one byte per indexed pixel, and SVG renders at the target size. JPEG and DDS DXT1 decode to 48 MiB of RGB before shrinking. The encoded file also has to fit.
+
+Some codecs decode an entire frame even for a thumbnail. These are measured peak Rust allocations for solid 4096 × 4096 RGBA fixtures, excluding the encoded input and the thumbnail. A 64 MiB frame alone fills the default budget. Use a smaller source or convert it before sending it to the isolate.
+
+| Format        | Decoder peak | Encoded input |
+| ------------- | -----------: | ------------: |
+| QOI           |       64 MiB |       264 KiB |
+| Lossless WebP |       64 MiB |       6.6 KiB |
+| TGA           |       64 MiB |       640 KiB |
+| BMP, PAM      |       64 MiB |   over 64 MiB |
+| TIFF          |      128 MiB |   over 64 MiB |
+| Radiance HDR  |      192 MiB |      1.05 MiB |
+| farbfeld      |      128 MiB |  over 128 MiB |
+
+Interlaced PNG, animated images and DDS with alpha can also need full RGBA canvases. Animation adds compositing buffers. Input size and pixel format vary with the file.
 
 When the isolate exits, its queued image jobs are dropped.
 

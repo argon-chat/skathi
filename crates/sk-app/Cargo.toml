@@ -139,6 +139,10 @@ gpui = { package = "skathi-gpui", path = "../../vendor/gpui/crates/gpui", versio
     "stacker",
 ] }
 # `skathi:image`: ico, tiff and pnm are linked for `<img>` already; the rest are small and pure Rust.
+png = "0.18"
+gif = "0.14"
+zune-core = "0.5"
+zune-jpeg = "0.5"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif", "ico", "tiff", "pnm", "qoi", "tga", "hdr", "ff", "dds"] }
 resvg = { version = "0.49.0", default-features = false, features = ["raster-images"] }
 usvg = { version = "0.49.0", default-features = false }

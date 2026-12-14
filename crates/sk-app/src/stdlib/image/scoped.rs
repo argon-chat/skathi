@@ -1,3 +1,5 @@
+mod thumbnail;
+
 use super::*;
 use crate::permissions::{self, Scope};
 use std::sync::{atomic::AtomicUsize, mpsc, Mutex};
@@ -169,15 +171,32 @@ pub(super) fn resize(
 
 struct Output {
     data: Input,
+    position: usize,
     full: bool,
+}
+
+impl std::io::Seek for Output {
+    fn seek(&mut self, from: std::io::SeekFrom) -> std::io::Result<u64> {
+        let mut cursor = Cursor::new(&self.data.bytes);
+        cursor.set_position(self.position as u64);
+        let pos = cursor.seek(from)?;
+        if pos > self.data.bytes.len() as u64 {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        self.position = pos as usize;
+        Ok(pos)
+    }
 }
 
 impl std::io::Write for Output {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.data.append(bytes).map_err(|_| {
+        let n = bytes.len().min(self.data.bytes.len() - self.position);
+        self.data.bytes[self.position..self.position + n].copy_from_slice(&bytes[..n]);
+        self.data.append(&bytes[n..]).map_err(|_| {
             self.full = true;
             std::io::ErrorKind::OutOfMemory
         })?;
+        self.position += bytes.len();
         Ok(bytes.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -203,6 +222,7 @@ pub(super) fn encoded(
             held: Some(Charge::new(scope, 0)?),
         },
         full: false,
+        position: 0,
     };
     let result = match mime {
         "image/jpeg" => {
@@ -227,10 +247,30 @@ pub(super) fn encoded(
             ExtendedColorType::Rgba8,
         ),
         _ => {
-            let mut charge = Charge::new(scope, size * 8 + (128 << 10))?;
-            let data = encode(bytes, w, h, mime, quality)?;
-            charge.keep(data.capacity())?;
-            return Ok((data, Some(charge)));
+            let Some(Raster(format)) = codec_of(mime) else {
+                return Err(Failure::Encoding(format!("Unsupported encoder {mime}")));
+            };
+            let scratch = match format {
+                ImageFormat::Gif => size + size / 4,
+                ImageFormat::WebP | ImageFormat::Tga => size,
+                ImageFormat::Qoi => size + size / 4 + 22,
+                ImageFormat::Farbfeld => size * 2,
+                ImageFormat::Hdr => size * 3 + 5 * w as usize,
+                _ => 0,
+            };
+            let _working = Charge::new(scope, scratch)?;
+            let result = if format == ImageFormat::WebP {
+                image::codecs::webp::WebPEncoder::new_lossless(&mut out)
+                    .write_image(bytes, w, h, ExtendedColorType::Rgba8)
+                    .map_err(Failure::from)
+            } else {
+                encode_still(bytes, w, h, format, &mut out)
+            };
+            if out.full {
+                return Err(Failure::Quota);
+            }
+            result?;
+            return Ok((out.data.bytes, out.data.held));
         }
     };
     if out.full {
@@ -240,13 +280,28 @@ pub(super) fn encoded(
     Ok((out.data.bytes, out.data.held))
 }
 
+fn animation_charge(
+    scope: &Arc<Scope>,
+    animation: &Animation<'_>,
+    format: ImageFormat,
+) -> Result<Charge, Failure> {
+    let (w, h) = animation.size;
+    // The APNG decoder retains the previous and current canvases while yielding a frame.
+    let canvases = if format == ImageFormat::Png { 3 } else { 2 };
+    Charge::new(scope, pixels(w, h)? * canvases)
+}
+
 fn raster_charge(scope: &Arc<Scope>, data: &[u8], format: ImageFormat) -> Result<Charge, Failure> {
     let decoder = raster_decoder(data, format)?;
     let (w, h) = decoder.dimensions();
     let rgba = pixels(w, h)?;
     let raw = usize::try_from(decoder.total_bytes()).map_err(|_| Failure::Quota)?;
-    // Orientation may require two native frames. Animation also keeps a compositing canvas.
-    Charge::new(scope, (raw * 2 + rgba).max(rgba * 4))
+    let conversion = if decoder.color_type() == image::ColorType::Rgba8 {
+        0
+    } else {
+        rgba
+    };
+    Charge::new(scope, raw + conversion)
 }
 
 pub(super) fn frame(
@@ -265,18 +320,34 @@ pub(super) fn frame(
         }
         return svg_frame(scope, data, side);
     };
-    if format == ImageFormat::Jpeg {
+    if let (0, Some(side)) = (index, side) {
+        let small = match format {
+            ImageFormat::Png => thumbnail::png(scope, data, side)?,
+            ImageFormat::Gif => thumbnail::gif(scope, data, side)?,
+            _ => None,
+        };
+        if let Some(frame) = small {
+            return Ok(frame);
+        }
+    }
+    let Some(animation) = animation(data, format)? else {
         if index != 0 {
             return Err(no_frame(index, 1));
         }
-        let input = Charge::new(scope, data.len())?;
+        let input = (format == ImageFormat::Jpeg)
+            .then(|| Charge::new(scope, data.len()))
+            .transpose()?;
         let mut decoder = raster_decoder(data, format)?;
         let (w, h) = decoder.dimensions();
         pixels(w, h)?;
         let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
         let raw = usize::try_from(decoder.total_bytes()).map_err(|_| Failure::Quota)?;
         let mut source = Charge::new(scope, raw)?;
+        let temporary = (format == ImageFormat::Tiff)
+            .then(|| Charge::new(scope, raw))
+            .transpose()?;
         let mut frame = image::DynamicImage::from_decoder(decoder)?;
+        drop(temporary);
         drop(input);
         let (width, height) = side.map_or((w, h), |s| fitted(w, h, s));
         let rgba = pixels(width, height)?;
@@ -299,9 +370,13 @@ pub(super) fn frame(
             Charge::new(scope, rgba)?
         };
         return retain(Pixels::upright(frame, Orientation::NoTransforms), output);
-    }
-    let charge = raster_charge(scope, data, format)?;
-    let (p, held) = retain(decode(data, codec, index, None)?, charge)?;
+    };
+    let charge = animation_charge(scope, &animation, format)?;
+    let frame = match walk(animation, Some(index))? {
+        Walk::Count(count) => return Err(no_frame(index, count)),
+        Walk::Frame(frame) => frame,
+    };
+    let (p, held) = retain(frame, charge)?;
     if let Some(side) = side {
         let (w, h) = fitted(p.width, p.height, side);
         if (w, h) != (p.width, p.height) {
@@ -316,22 +391,30 @@ pub(super) fn tracks(
     data: &[u8],
     codec: Codec,
 ) -> Result<(usize, bool), Failure> {
-    let _hold = match (scope, codec) {
-        (Some(scope), Raster(ImageFormat::Jpeg)) => {
-            let _input = Charge::new(scope, data.len())?;
-            let (w, h) = raster_decoder(data, ImageFormat::Jpeg)?.dimensions();
+    match (scope, codec) {
+        (Some(scope), Raster(format)) => {
+            if let Some(animation) = animation(data, format)? {
+                let _canvas = animation_charge(scope, &animation, format)?;
+                return match walk(animation, None)? {
+                    Walk::Count(0) => Err(Failure::Encoding("the animation has no frames".into())),
+                    Walk::Count(n) => Ok((n, n > 1)),
+                    Walk::Frame(_) => unreachable!(),
+                };
+            }
+            let _input = (format == ImageFormat::Jpeg)
+                .then(|| Charge::new(scope, data.len()))
+                .transpose()?;
+            let (w, h) = raster_decoder(data, format)?.dimensions();
             pixels(w, h)?;
             return Ok((1, false));
         }
-        (Some(scope), Raster(format)) => Some(raster_charge(scope, data, format)?),
         (Some(_), Svg) => {
             let (w, h) = svg_size(data)?;
             pixels(w, h)?;
             return Ok((1, false));
         }
-        _ => None,
-    };
-    probe(data, codec)
+        _ => probe(data, codec),
+    }
 }
 
 pub(super) fn info(
@@ -391,7 +474,7 @@ fn svg_frame(scope: &Arc<Scope>, data: &[u8], side: Option<u32>) -> Result<Held<
     let (w, h) = svg_dimensions(tree.size())?;
     pixels(w, h)?;
     let (width, height) = side.map_or((w, h), |s| fitted(w, h, s));
-    let charge = Charge::new(scope, pixels(width, height)? * 2)?;
+    let charge = Charge::new(scope, pixels(width, height)?)?;
     let mut out = tiny_skia::Pixmap::new(width, height).ok_or(Failure::Quota)?;
     resvg::render(
         &tree,
@@ -428,6 +511,7 @@ mod tests {
 
     #[derive(Default)]
     struct Plugin {
+        limit: usize,
         ended: AtomicBool,
         bytes: AtomicUsize,
     }
@@ -439,7 +523,7 @@ mod tests {
         fn reserve(&self, bytes: usize) -> bool {
             self.bytes
                 .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                    n.checked_add(bytes).filter(|n| *n <= 1 << 20)
+                    n.checked_add(bytes).filter(|n| *n <= self.limit)
                 })
                 .is_ok()
         }
@@ -449,9 +533,120 @@ mod tests {
     }
 
     fn plugin() -> (Arc<Plugin>, Arc<Scope>) {
-        let p = Arc::new(Plugin::default());
+        let p = Arc::new(Plugin {
+            limit: 1 << 20,
+            ..Default::default()
+        });
         let scope = Scope::new(Default::default(), vec![], vec![], p.clone());
         (p, scope)
+    }
+
+    #[cfg(sk_devtools)]
+    #[test]
+    #[ignore = "large codec fixtures, run in a separate test process"]
+    fn isolate_codec_peaks() {
+        let p = Arc::new(Plugin {
+            limit: sk_isolate::BYTE_LIMIT,
+            ..Default::default()
+        });
+        let scope = Scope::new(Default::default(), vec![], vec![], p.clone());
+        let mut failed = Vec::new();
+        for &mime in ENCODABLE {
+            let (w, h) = if mime == "image/x-icon" {
+                (256, 256)
+            } else {
+                (1920, 1080)
+            };
+            let rgba = vec![255; pixels(w, h).unwrap()];
+            let original = Charge::new(&scope, rgba.len()).unwrap();
+            let result = encoded(Some(&scope), &rgba, w, h, mime, None);
+            println!(
+                "{mime} encode {w}x{h}: {:?}",
+                result.as_ref().map(|(v, _)| v.len())
+            );
+            if result.is_err() {
+                failed.push(mime);
+            }
+            drop(result);
+            drop(original);
+            assert_eq!(p.bytes.load(Ordering::Acquire), 0);
+        }
+        for mime in [
+            "image/jpeg",
+            "image/png",
+            "image/gif",
+            "image/qoi",
+            "image/webp",
+            "image/x-tga",
+            "image/bmp",
+            "image/tiff",
+            "image/x-portable-anymap",
+            "image/vnd.radiance",
+            "image/x-farbfeld",
+            "image/vnd-ms.dds",
+            "image/x-icon",
+        ] {
+            let codec = codec_of(mime).unwrap();
+            let n = if mime == "image/x-icon" { 256 } else { 4096 };
+            let file = if mime == "image/vnd-ms.dds" {
+                let mut dds = vec![0; 128 + 4096 * 4096 / 2];
+                dds[..4].copy_from_slice(b"DDS ");
+                for (offset, value) in [
+                    (4, 124u32),
+                    (8, 0x81007),
+                    (12, n),
+                    (16, n),
+                    (20, n * n / 2),
+                    (76, 32),
+                    (80, 4),
+                    (108, 0x1000),
+                ] {
+                    dds[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+                }
+                dds[84..88].copy_from_slice(b"DXT1");
+                dds
+            } else {
+                encode(&vec![255; (n * n * 4) as usize], n, n, mime, None).unwrap()
+            };
+            let Raster(format) = codec else {
+                unreachable!()
+            };
+            let base = crate::heapcount::reset_peak();
+            let decoder = raster_decoder(&file, format).unwrap();
+            let raw = decoder.total_bytes();
+            let full = image::DynamicImage::from_decoder(decoder).unwrap();
+            let peak = crate::heapcount::snapshot().unwrap().2 - base;
+            println!("{mime} native decode peak {peak} raw {raw}");
+            drop(full);
+            let input = Charge::new(&scope, file.len());
+            let result = input
+                .as_ref()
+                .ok()
+                .map(|_| frame(Some(&scope), &file, codec, 0, Some(300)));
+            let shape = result
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|(px, _)| (px.width, px.height));
+            println!("{mime} input {} thumbnail {shape:?}", file.len());
+            if matches!(mime, "image/png" | "image/gif")
+                || peak as usize + file.len() <= sk_isolate::BYTE_LIMIT
+            {
+                assert_eq!(shape, Some((n.min(300), n.min(300))), "{mime}");
+            } else {
+                assert!(
+                    matches!(input, Err(Failure::Quota))
+                        || matches!(result, Some(Err(Failure::Quota))),
+                    "{mime}"
+                );
+            }
+            drop(result);
+            drop(input);
+            assert_eq!(p.bytes.load(Ordering::Acquire), 0);
+        }
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4096" height="4096"/>"#;
+        let (image, _charge) = frame(Some(&scope), svg, Svg, 0, Some(300)).unwrap();
+        assert_eq!((image.width, image.height), (300, 300));
+        assert!(failed.is_empty(), "{failed:?}");
     }
 
     #[test]

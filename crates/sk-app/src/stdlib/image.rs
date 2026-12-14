@@ -252,6 +252,31 @@ fn still(bytes: &[u8], format: ImageFormat, index: usize) -> Result<Pixels, Fail
     if index != 0 {
         return Err(no_frame(index, 1));
     }
+    if format == ImageFormat::Jpeg {
+        use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+        let options = DecoderOptions::default()
+            .set_strict_mode(false)
+            .set_max_width(MAX_SIDE as usize)
+            .set_max_height(MAX_SIDE as usize)
+            .jpeg_set_out_colorspace(ColorSpace::RGBA);
+        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+        if decoder.decode_headers().is_ok()
+            && decoder.input_colorspace() == Some(ColorSpace::YCbCr)
+            && let Some((w, h)) = decoder.dimensions()
+        {
+            admit((w as u32, h as u32))?;
+            let orientation = decoder
+                .exif()
+                .and_then(|b| Orientation::from_exif_chunk(b))
+                .unwrap_or(Orientation::NoTransforms);
+            let rgba = decoder
+                .decode()
+                .map_err(|e| Failure::Encoding(e.to_string()))?;
+            let image = image::RgbaImage::from_raw(w as u32, h as u32, rgba)
+                .ok_or_else(|| Failure::Encoding("Invalid JPEG dimensions".into()))?;
+            return Ok(Pixels::upright(image.into(), orientation));
+        }
+    }
     let mut decoder = raster_decoder(bytes, format)?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     Ok(Pixels::upright(
@@ -415,7 +440,11 @@ fn encode(
 ) -> Result<Vec<u8>, Failure> {
     match codec_of(mime) {
         Some(Raster(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)) => {}
-        Some(Raster(format)) => return encode_still(rgba, width, height, format),
+        Some(Raster(format)) => {
+            let mut out = Cursor::new(Vec::new());
+            encode_still(rgba, width, height, format, &mut out)?;
+            return Ok(out.into_inner());
+        }
         _ => {
             return Err(Failure::Encoding(format!(
                 "the image could not be encoded as {mime}"
@@ -439,8 +468,8 @@ fn encode_still(
     width: u32,
     height: u32,
     format: ImageFormat,
-) -> Result<Vec<u8>, Failure> {
-    let mut out = Vec::new();
+    mut out: impl std::io::Write + std::io::Seek,
+) -> Result<(), Failure> {
     let rgba8 = ExtendedColorType::Rgba8;
     match format {
         ImageFormat::Gif => {
@@ -460,7 +489,7 @@ fn encode_still(
         ImageFormat::Qoi => {
             image::codecs::qoi::QoiEncoder::new(&mut out).write_image(rgba, width, height, rgba8)?
         }
-        ImageFormat::Tiff => image::codecs::tiff::TiffEncoder::new(Cursor::new(&mut out))
+        ImageFormat::Tiff => image::codecs::tiff::TiffEncoder::new(&mut out)
             .write_image(rgba, width, height, rgba8)?,
         ImageFormat::Tga => {
             image::codecs::tga::TgaEncoder::new(&mut out).write_image(rgba, width, height, rgba8)?
@@ -481,11 +510,12 @@ fn encode_still(
             )?
         }
         ImageFormat::Hdr => {
-            let rgb: Vec<u8> = rgba
-                .chunks_exact(4)
-                .flat_map(|p| &p[..3])
-                .flat_map(|&c| (c as f32 / 255.0).to_ne_bytes())
-                .collect();
+            let mut rgb = Vec::with_capacity(rgba.len() * 3);
+            rgb.extend(
+                rgba.chunks_exact(4)
+                    .flat_map(|p| &p[..3])
+                    .flat_map(|&c| (c as f32 / 255.0).to_ne_bytes()),
+            );
             image::codecs::hdr::HdrEncoder::new(&mut out).write_image(
                 &rgb,
                 width,
@@ -499,7 +529,7 @@ fn encode_still(
             )));
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 fn on_worker<R: Send + 'static>(
