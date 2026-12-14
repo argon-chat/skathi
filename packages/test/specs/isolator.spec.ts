@@ -166,7 +166,7 @@ test("TLS pins are exact, scoped and checked before any HTTP request", async () 
           const events=[];
           let accept;
           const ready=new Promise(ok=>{accept=ok});
-          i.onnetwork=e=>{events.push([e.isTrusted,e.origin,e.fingerprint]);accept()};
+          i.onnetwork=e=>{events.push([e.isTrusted && e.kind==="certificate-refused",e.origin,e.fingerprint]);accept()};
           return async result=>{
             if(result==="refused") await Promise.race([ready,new Promise(ok=>setTimeout(ok,1500))]);
             rows.push([result,events]);

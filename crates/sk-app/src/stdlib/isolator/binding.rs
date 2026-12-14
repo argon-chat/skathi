@@ -461,6 +461,7 @@ pub(super) fn certificate_refused(
         };
         unsafe {
             let event = events::new_trusted_event(g, "network");
+            define(g, event, "kind", js_string(g, "certificate-refused"), 1 | 4);
             define(g, event, "origin", js_string(g, &origin), 1 | 4);
             define(g, event, "fingerprint", js_string(g, &fingerprint), 1 | 4);
             events::dispatch(g, target, event);

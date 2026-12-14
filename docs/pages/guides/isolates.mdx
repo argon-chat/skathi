@@ -209,8 +209,8 @@ A match replaces the system's chain, expiry and hostname checks for this exact s
 At every level the app can listen for a trusted `network` event on the isolate handle. Subscribe before starting the request. The isolate sees only a connection failure. Its console and messages cannot generate this event. Skathi sends neither the report nor its fingerprint to logs or diagnostics. Your app controls whether to share it.
 
 ```ts
-media.onnetwork = ({ origin, fingerprint }) => {
-  showCertificateForReview(origin, fingerprint);
+media.onnetwork = (event) => {
+  if (event.kind === "certificate-refused") showCertificateForReview(event.origin, event.fingerprint);
 };
 ```
 

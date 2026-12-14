@@ -1559,7 +1559,8 @@ mod tests {
         bytes.extend_from_slice(b"https://example.test");
         let mut wire_data = Vec::new();
         wire::write_frame(&mut wire_data, &bytes).unwrap();
-        wire::write_frame(&mut wire_data, &[ACTIVE]).unwrap();
+        let console = encode(&Frame::Console(2, "line".into())).unwrap();
+        wire::write_frame(&mut wire_data, &console).unwrap();
         let mut input = wire_data.as_slice();
         let block = read(&mut input, &budget).unwrap();
         assert_eq!(block.bytes, bytes);

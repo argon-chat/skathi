@@ -137,6 +137,7 @@ export interface IsolateMemory {
 }
 
 export interface IsolateNetworkEvent extends Event {
+  readonly kind: "certificate-refused";
   readonly origin: string;
   readonly fingerprint: string;
 }
