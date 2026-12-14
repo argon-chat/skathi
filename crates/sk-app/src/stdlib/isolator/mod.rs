@@ -62,6 +62,8 @@ struct Grants {
     wasm: bool,
     jit: bool,
     memory: Option<u64>,
+    #[serde(skip)]
+    start_time: Option<Duration>,
     task_time: Option<Duration>,
 }
 
@@ -313,6 +315,12 @@ impl Endpoint {
             policy.on_certificate_refused(move |origin, fingerprint| {
                 if let Some(backend) = backend.upgrade() {
                     backend.certificate_refused(origin, fingerprint);
+                }
+            })?;
+            let backend = Arc::downgrade(&vm);
+            policy.on_address_refused(move |name, address| {
+                if let Some(backend) = backend.upgrade() {
+                    backend.address_refused(name, address);
                 }
             })?;
         }
@@ -695,6 +703,78 @@ impl ModuleLoader for Loader {
     }
 }
 
+type ContextId = redjs::context::ContextId;
+struct AppQueue {
+    id: ContextId,
+    count: std::sync::atomic::AtomicUsize,
+}
+
+thread_local! {
+    static DELIVERIES: RefCell<BTreeMap<ContextId, Arc<AppQueue>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+pub(crate) fn queued() -> bool {
+    DELIVERIES.with(|queues| {
+        queues
+            .borrow()
+            .get(&super::support::tasks::main())
+            .is_some_and(|q| q.pending())
+    })
+}
+
+struct PendingDelivery(Arc<AppQueue>);
+
+impl Drop for PendingDelivery {
+    fn drop(&mut self) {
+        self.0
+            .count
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+impl AppQueue {
+    fn for_owner(id: ContextId) -> Arc<Self> {
+        DELIVERIES.with(|queues| {
+            let mut queues = queues.borrow_mut();
+            queues.retain(|_, q| Arc::strong_count(q) > 1);
+            queues
+                .entry(id)
+                .or_insert_with(|| {
+                    Arc::new(Self {
+                        id,
+                        count: Default::default(),
+                    })
+                })
+                .clone()
+        })
+    }
+
+    fn pending(&self) -> bool {
+        self.count.load(std::sync::atomic::Ordering::Acquire) != 0
+    }
+
+    fn begin(self: &Arc<Self>) -> PendingDelivery {
+        self.count.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        PendingDelivery(self.clone())
+    }
+
+    fn post(self: &Arc<Self>, task: impl FnOnce(G) + Send + 'static) -> bool {
+        self.post_to(self.id, task)
+    }
+
+    fn post_to(self: &Arc<Self>, target: ContextId, task: impl FnOnce(G) + Send + 'static) -> bool {
+        let pending = self.begin();
+        let sent = redjs::webapi::messaging::run_on(target, move |g| {
+            drop(pending);
+            task(g);
+        });
+        if sent && self.id == super::support::tasks::main() {
+            crate::background::after_wake();
+        }
+        sent
+    }
+}
+
 fn deliver(g: G, id: u64, envelope: Envelope) {
     if let Some(e) = endpoint_in(g, id) {
         unsafe { protocol::deliver(g, &e, envelope) };
@@ -704,6 +784,22 @@ fn deliver(g: G, id: u64, envelope: Envelope) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deliveries_only_wake_their_owner() {
+        let app = redjs::context::ContextId(u64::MAX - 1);
+        let other = redjs::context::ContextId(u64::MAX - 2);
+        let owner = AppQueue::for_owner(app);
+        let foreign = AppQueue::for_owner(other);
+        let _foreign = foreign.begin();
+        let a = owner.begin();
+        let b = AppQueue::for_owner(app).begin();
+        drop(a);
+        assert!(owner.pending());
+        drop(b);
+        assert!(!owner.pending());
+        assert!(foreign.pending());
+    }
 
     #[test]
     fn console_limits_empty_and_large_lines_before_dispatch() {

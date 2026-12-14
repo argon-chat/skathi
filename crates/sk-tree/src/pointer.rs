@@ -17,6 +17,7 @@ use gpui::{App, DispatchPhase, MouseMoveEvent, Pixels, Point, VnHitKind, Window}
 use sk_runtime::redjs::api::Value;
 use sk_runtime::{host_fn, JsRuntime};
 
+use crate::effect_press;
 use crate::tree::{self, Kind, Tree};
 use crate::windows;
 
@@ -38,6 +39,7 @@ pub fn observe_mouse_moves(observer: fn(bool)) {
 pub(crate) fn arm(window: &mut Window) {
     if !window.vn_picks_every_box() {
         window.set_vn_pick_every_box(true);
+        window.set_vn_effect_press(effect_press::read);
         window.set_external_drop_handler(crate::file_drop::handle);
     }
     if !window.has_vn_hit_refiner() {
@@ -146,22 +148,30 @@ pub(crate) fn captured_target(window: &Window) -> Option<u32> {
             && path_to(t, id, window_root(t, window))
     });
     if !valid {
-        windows::here(window, |w| w.pointer_capture = None);
+        windows::here(window, |w| {
+            w.pointer_capture = None;
+            w.effect_presses.lost_primary();
+        });
     }
     valid.then_some(id)
 }
 
 fn capture_path(t: &Tree, id: u32, root: u32) -> Option<Vec<u32>> {
+    let mut path = Vec::with_capacity(16);
+    visit_path(t, id, root, |id| path.push(id))?;
+    Some(path)
+}
+
+pub(crate) fn visit_path(t: &Tree, id: u32, root: u32, mut visit: impl FnMut(u32)) -> Option<()> {
     if t.node(id)?.kind != Kind::Element {
         return None;
     }
-    let mut path = Vec::with_capacity(16);
     let mut cur = id;
     for _ in 0..4096 {
         let n = t.node(cur)?;
-        path.push(cur);
+        visit(cur);
         if cur == root {
-            return Some(path);
+            return Some(());
         }
         cur = n.parent;
     }
@@ -180,6 +190,13 @@ pub(crate) fn capture_listeners(window: &mut Window) {
     window.on_mouse_event(|ev: &gpui::MouseDownEvent, phase, window, cx| {
         if phase == DispatchPhase::Capture {
             crate::touch::note_mouse_event(window, cx);
+            if effect_press::primary_button(ev.button, window.vn_pen()) {
+                if let Some((id, target)) = windows::here(window, |w| {
+                    w.down_hit.map(|target| (primary_id(window, w), target))
+                }) {
+                    effect_press::begin(window, cx, id, target, ev.position);
+                }
+            }
             if ev.button == gpui::MouseButton::Left {
                 crate::pen::mouse_button(window, window.vn_pen().is_none());
             }
@@ -191,6 +208,10 @@ pub(crate) fn capture_listeners(window: &mut Window) {
     window.on_mouse_event(|ev: &gpui::MouseUpEvent, phase, window, cx| {
         if phase == DispatchPhase::Capture {
             crate::touch::note_mouse_event(window, cx);
+            if ev.button == gpui::MouseButton::Left || window.vn_pen().is_some() {
+                let position = (!window.vn_press_cancelled()).then_some(ev.position);
+                effect_press::end_primary(window, cx, position);
+            }
             if ev.button == gpui::MouseButton::Left {
                 crate::pen::mouse_button(window, false);
                 crate::virtual_keyboard::released(window);
@@ -238,6 +259,7 @@ pub(crate) fn capture_listeners(window: &mut Window) {
                 .take()
                 .map_or(moved, |p| ev.position - p);
             w.mouse_movement = w.mouse_movement + moved;
+            w.effect_presses.moved(primary_id(window, w), ev.position);
         });
         crate::pen::note_move(window, ev.pressed_button);
         let Some(id) = routed_target(window).or_else(|| {
@@ -461,6 +483,16 @@ host_fn!(fn sk_hit_at(_g, args) {
 const MOUSE_ID: f64 = 1.0;
 const PEN_ID: f64 = 2.0;
 
+pub(crate) fn primary_id(window: &Window, w: &windows::WindowState) -> u32 {
+    w.touch.mouse_id().unwrap_or_else(|| {
+        if window.vn_pen().is_some() {
+            PEN_ID as u32
+        } else {
+            MOUSE_ID as u32
+        }
+    })
+}
+
 // `(node, pointerId, capture)` — the JS mirror validates the active pointer; ownership is per
 // native window and is cleared even outside a commit wave (unmount and app teardown do not
 // necessarily run in an input callback).
@@ -469,22 +501,24 @@ host_fn!(fn sk_pointer_capture(_g, args) {
     let pointer = args.arg(1).as_number().unwrap_or(0.0);
     let capture = args.arg(2).as_bool().unwrap_or(false);
     let done = if pointer == MOUSE_ID || pointer == PEN_ID {
-        capture_mouse(id, capture)
+        capture_mouse(id, pointer as u32, capture)
     } else if pointer.fract() == 0.0 && pointer > 0.0 && pointer <= f64::from(u32::MAX) {
         crate::touch::capture(id, pointer as u32, capture)
     } else {
         false
     };
+    sk_runtime::with_commit(|window, cx| effect_press::flush(window, cx));
     Value::boolean(done).0
 });
 
 /// Captures the pointer gpui's mouse events stand for (the mouse, a pen, the primary finger) to
 /// `id`, or releases it.
-pub(crate) fn capture_mouse(id: u32, capture: bool) -> bool {
+pub(crate) fn capture_mouse(id: u32, pointer: u32, capture: bool) -> bool {
     if !capture {
         windows::each(|_, w| {
             if w.pointer_capture == Some(id) {
                 w.pointer_capture = None;
+                w.effect_presses.lost_primary();
             }
         });
         return true;
@@ -502,8 +536,15 @@ pub(crate) fn capture_mouse(id: u32, capture: bool) -> bool {
     }
     let valid = capturable_in(k, id);
     if valid {
-        windows::each(|_, w| w.pointer_capture = None);
-        windows::of(k, |w| w.pointer_capture = Some(id));
+        windows::each(|_, w| {
+            if w.pointer_capture.take().is_some_and(|old| old != id) {
+                w.effect_presses.lost_primary();
+            }
+        });
+        windows::of(k, |w| {
+            w.pointer_capture = Some(id);
+            w.effect_presses.capture_primary(pointer);
+        });
     }
     valid
 }

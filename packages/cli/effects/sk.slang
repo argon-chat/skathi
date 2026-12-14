@@ -221,26 +221,19 @@ public struct SkAnimatedAttribute
 {
 };
 
-/// Every component of this parameter is a time on the effect clock (the
-/// clock `input.time` reads, which is `performance.now() / 1000` in JS). The
-/// window keeps repainting until `seconds` after the latest of them, then the
-/// effect costs nothing until a parameter changes: hand it the time something
-/// started instead of rewriting an age every frame.
+/// Repaint for this many seconds after the latest time on the effect clock.
+/// Uses .z of SkPress and SkRelease, or every component of other fields.
 [__AttributeUsage(_AttributeTargets.Var)]
 public struct SkAnimatedForAttribute
 {
     public float seconds;
 };
 
-/// A `float2` the host fills with the pointer's position in `input.local`
-/// units: 0..1 across the element, beyond that outside it, anywhere in the
-/// window. The last position stays when the pointer leaves the window. Not a
-/// CSS argument. The element repaints when the pointer moves, and only
-/// elements whose effect has a pointer parameter do.
+/// The pointer in input.local units, including positions outside the box.
+/// Repaints on motion and keeps the last position on leaving the window.
 [__AttributeUsage(_AttributeTargets.Var)]
 public struct SkPointerAttribute
-{
-};
+{};
 
 /// On an `SkTexture`: the image is data (a normal map, noise, a LUT), sampled
 /// as its file stores it — no premultiplication, alpha is just a fourth
@@ -251,16 +244,23 @@ public struct SkLinearAttribute
 {
 };
 
-/// A `float3` the host fills with times on the effect clock: when the pointer
-/// last moved in the window, when it last entered the window and when it last
-/// left it. It is in the window while `y > z`; `sk_pointer_presence` turns
-/// the three into a fade. Long ago (about -1e4) until it happens. Not a CSS
-/// argument; repaints like `[SkPointer]`, and with `[SkAnimatedFor]` keeps
-/// repainting for a fade after each of them.
+/// Effect-clock times of the last move, window entry and exit, initially
+/// about -1e4. The pointer is inside while y > z.
 [__AttributeUsage(_AttributeTargets.Var)]
 public struct SkPointerTimesAttribute
-{
-};
+{};
+
+/// Last press in local units (xy), effect-clock seconds (z), and 1 while
+/// any contact that started here is down (w). Time starts at -1e4.
+[__AttributeUsage(_AttributeTargets.Var)]
+public struct SkPressAttribute
+{};
+
+/// Last release in local units (xy) and effect-clock seconds (z), initially -1e4.
+/// Cancellation releases at the last known position.
+[__AttributeUsage(_AttributeTargets.Var)]
+public struct SkReleaseAttribute
+{};
 
 /// A host-written float: 0 for full detail, 1 for reduced, 2 for minimal.
 /// Declaring it opts an effect into adaptive quality and animation cadence.
@@ -1148,3 +1148,10 @@ public float3 sk_palette(float t, float3 a, float3 b, float3 c, float3 d)
 {
     return a + b * cos(6.28318530718 * (c * t + d));
 }
+
+/// Straight sRGB stops and the number supplied by CSS.
+public struct SkColors<let N : int>
+{
+    public float4 stops[N];
+    public int count;
+};

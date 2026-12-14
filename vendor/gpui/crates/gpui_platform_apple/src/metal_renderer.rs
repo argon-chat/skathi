@@ -1229,6 +1229,10 @@ impl MetalRenderer {
                         backdrop::EffectPass::Blended => self.draw_blended_effects(
                             effect_id,
                             effect_quads[0].texture_set(),
+                            instance_bindings
+                                .effect_colors
+                                .as_ref()
+                                .filter(|_| effect_quads[0].has_colors()),
                             range,
                             &instance_bindings.effect_quads,
                             viewport_size,
@@ -2170,6 +2174,7 @@ struct InstanceBindings {
     shadows: InstanceBinding,
     backdrop_blur_rects: InstanceBinding,
     effect_quads: InstanceBinding,
+    effect_colors: Option<InstanceBinding>,
     underlines: InstanceBinding,
     monochrome_sprites: InstanceBinding,
     polychrome_sprites: InstanceBinding,
@@ -2208,6 +2213,9 @@ fn write_instances(
         shadows: writer.write(&scene.shadows)?,
         backdrop_blur_rects: writer.write(&scene.backdrop_blur_rects)?,
         effect_quads: writer.write(effect_quads)?,
+        effect_colors: (!scene.effect_colors.is_empty())
+            .then(|| writer.write(&scene.effect_colors))
+            .transpose()?,
         underlines: writer.write(&scene.underlines)?,
         monochrome_sprites: writer.write(&scene.monochrome_sprites)?,
         polychrome_sprites: writer.write(&scene.polychrome_sprites)?,
@@ -2429,6 +2437,7 @@ enum PathTileInputIndex {
 /// `[[buffer(1)]]`.
 #[repr(C)]
 enum BackdropInputIndex {
+    Colors = 14,
     Globals = 0,
     Instances = 1,
     ViewportSize = 2,

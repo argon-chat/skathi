@@ -269,6 +269,26 @@ fn trim_process_heaps() {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn sweep_idle_pages() {
+    unsafe extern "C" {
+        fn mi_on_thread_idle();
+        fn mi_on_thread_idle_pending() -> bool;
+    }
+    // mi_collect releases empty pages. The idle sweep also releases free blocks on
+    // partially live pages, once a full 100 ms sweep epoch has passed without reuse.
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_millis(110));
+        // SAFETY: this thread owns its heaps and has not handed them to the scavenger.
+        unsafe {
+            mi_on_thread_idle();
+            if !mi_on_thread_idle_pending() {
+                break;
+            }
+        }
+    }
+}
+
 fn snapshot(rt: &JsRuntime, threads: Option<usize>) -> (usize, i64) {
     collect(rt);
     // Background pools retire independently of the VM threads. Release their unused pages at idle.
@@ -287,6 +307,8 @@ fn snapshot(rt: &JsRuntime, threads: Option<usize>) -> (usize, i64) {
                     return sample;
                 }
                 trim_allocators();
+                #[cfg(target_os = "linux")]
+                sweep_idle_pages();
                 trimmed = true;
             }
         }
@@ -297,6 +319,48 @@ fn snapshot(rt: &JsRuntime, threads: Option<usize>) -> (usize, i64) {
         );
         std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+#[test]
+fn exit_with_live_realms() {
+    if std::env::var_os("SK_TEST_LIVE_REALM").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                std::thread::current().name().unwrap(),
+                "--exact",
+                "--nocapture",
+            ])
+            .env("SK_TEST_LIVE_REALM", "1")
+            .env("RUST_BACKTRACE", "1")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(23));
+        return;
+    }
+    JsRuntime::init();
+    JsRuntime::with(|rt| {
+        let c = rt.ctx();
+        unsafe {
+            let std = new_object(c.raw(), UNDEF);
+            binding::install(c.raw(), std);
+            c.global_set(
+                "isolator",
+                Value(get(c.raw(), get(c.raw(), std, "isolator"), "isolator")),
+            )
+            .unwrap();
+        }
+        let p = c
+            .eval("isolator.create({level:'realm'}).then(i=>i.evaluate('1'))")
+            .unwrap();
+        c.protect(p);
+        for _ in 0..100 {
+            rt.pump(redjs::web::PUMP_MICROTASKS | redjs::web::PUMP_TIMERS);
+            if c.promise_info(p).unwrap().0 == 1 {
+                std::process::exit(23)
+            }
+        }
+        panic!("realm did not answer");
+    });
 }
 
 fn run_batch(rt: &JsRuntime, kind: &str, count: usize) {
@@ -334,7 +398,13 @@ fn run_thousand(rt: &JsRuntime, kind: &str) {
 fn agent_lifetimes(kind: &str, setup: impl FnOnce()) {
     if std::env::var("SKATHI_CHURN_GUEST").as_deref() != Ok(kind) {
         let test = std::thread::current();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut guest = std::process::Command::new(std::env::current_exe().unwrap());
+        // Let the idle sweep discard all free blocks instead of caching up to 4 MiB.
+        #[cfg(target_os = "linux")]
+        if kind == "realm" {
+            guest.env("MIMALLOC_PURGE_HOLES_LARGE_FLOOR", "0");
+        }
+        let status = guest
             .args([test.name().unwrap(), "--exact", "--ignored", "--nocapture"])
             .env("SKATHI_CHURN_GUEST", kind)
             // Measure allocations in base pages, independently of transparent huge-page promotion.

@@ -13,32 +13,54 @@ use crate::mapper::once;
 
 pub const SHADING: &str = "--shading";
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Arg {
+#[derive(Clone, Debug, PartialEq)]
+enum Arg<'a> {
     Number(f32),
+    Ident(&'a str),
+    Percentage(f32),
     Length(f32),
     Color([f32; 4]),
+    Colors(Vec<[f32; 4]>),
     /// `url(...)`, as `sk_effects::texture_source` numbered it.
     Texture(u32),
 }
 
-impl Arg {
-    fn matches(self, kind: ParamKind) -> bool {
-        match (self, kind) {
-            (Arg::Number(_), ParamKind::Number) => true,
-            (Arg::Length(_), ParamKind::Length) => true,
-            (Arg::Color(_), ParamKind::Color) => true,
-            (Arg::Texture(_), ParamKind::Texture) => true,
-            (Arg::Number(n), ParamKind::Length) => n == 0.0,
-            _ => false,
+impl Arg<'_> {
+    fn resolve(&self, param: &ParamSchema) -> Option<Self> {
+        match (self, param.kind) {
+            (Arg::Ident(name), ParamKind::Enum) => param
+                .cases
+                .iter()
+                .find(|c| c.name.eq_ignore_ascii_case(name) || c.css.eq_ignore_ascii_case(name))
+                .map(|c| Arg::Number(c.value)),
+            (Arg::Number(value), ParamKind::Enum) => param
+                .cases
+                .iter()
+                .any(|c| c.value == *value)
+                .then_some(Arg::Number(*value)),
+            // A custom property may serialize a hex colour as an identifier such as red.
+            (Arg::Ident(name), ParamKind::Color | ParamKind::Colors) => {
+                crate::parse_color(name).map(Arg::Color)
+            }
+            (Arg::Percentage(n), ParamKind::Number) => Some(Arg::Number(*n)),
+            (Arg::Number(_), ParamKind::Number)
+            | (Arg::Length(_), ParamKind::Length)
+            | (Arg::Color(_), ParamKind::Color | ParamKind::Colors)
+            | (Arg::Colors(_), ParamKind::Colors)
+            | (Arg::Texture(_), ParamKind::Texture) => Some(self.clone()),
+            (Arg::Number(0.0) | Arg::Percentage(0.0), ParamKind::Length) => Some(Arg::Length(0.0)),
+            _ => None,
         }
     }
 
-    fn kind_name(self) -> &'static str {
+    fn kind_name(&self) -> &'static str {
         match self {
             Arg::Number(_) => "<number>",
+            Arg::Ident(_) => "<ident>",
+            Arg::Percentage(_) => "<percentage>",
             Arg::Length(_) => "<length>",
             Arg::Color(_) => "<color>",
+            Arg::Colors(_) => "<color>+",
             Arg::Texture(_) => "url()",
         }
     }
@@ -72,24 +94,13 @@ pub fn parse(value: &TokenList, diagnostics: &mut Vec<String>) -> Option<EffectS
                 .collect();
 
             if functions.is_empty() {
-                if significant
-                    .iter()
-                    .any(|t| matches!(t, TokenOrValue::Var(_) | TokenOrValue::Env(_)))
-                {
-                    advise(
-                        diagnostics,
-                        "`--shading` cannot use var()/env() yet (v1) — custom property \
-                         resolution is not implemented, so the effect is skipped",
-                    );
-                } else {
-                    advise(
-                        diagnostics,
-                        &format!(
-                            "`--shading` expects `none` or one of {} — got something else",
-                            known_effects()
-                        ),
-                    );
-                }
+                advise(
+                    diagnostics,
+                    &format!(
+                        "`--shading` expects `none` or one of {} — got something else",
+                        known_effects()
+                    ),
+                );
                 return None;
             }
 
@@ -155,8 +166,8 @@ fn build(
 
     let mut spec = schema.defaults();
     let mut next = 0usize;
-    for param in schema.params {
-        let Some(arg) = args.get(next).copied() else {
+    for (index, param) in schema.params.iter().enumerate() {
+        let Some(arg) = args.get(next) else {
             if param.required {
                 advise(
                     diagnostics,
@@ -170,9 +181,37 @@ fn build(
             continue;
         };
 
-        if !arg.matches(param.kind) {
-            if !param.required {
+        let later = &schema.params[index + 1..];
+        // A single colour can also be a list, and a number or named colour an enum.
+        if !param.required
+            && spec.discrete_mask != 0
+            && args.len() - next == later.iter().filter(|p| p.required).count()
+        {
+            continue;
+        }
+        let Some(resolved) = arg.resolve(param) else {
+            if !param.required
+                && (param.kind != ParamKind::Enum
+                    || (args.len() - next <= later.len()
+                        && later.iter().any(|p| arg.resolve(p).is_some())))
+            {
                 continue;
+            }
+            if param.kind == ParamKind::Enum {
+                let choices = param
+                    .cases
+                    .iter()
+                    .map(|c| format!("{} ({})", c.css, c.value))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                advise(
+                    diagnostics,
+                    &format!(
+                        "`--shading: {}(…)`: choose one of {choices} for `{}`",
+                        schema.name, param.name
+                    ),
+                );
+                return None;
             }
             advise(
                 diagnostics,
@@ -187,13 +226,52 @@ fn build(
                 ),
             );
             return None;
-        }
+        };
 
-        write(&mut spec, param, arg, schema, diagnostics);
+        if param.kind == ParamKind::Colors {
+            let colors = match &resolved {
+                Arg::Color(color) => std::slice::from_ref(color),
+                Arg::Colors(colors) => colors.as_slice(),
+                _ => unreachable!(),
+            };
+            if colors.len() > usize::from(param.capacity) {
+                advise(
+                    diagnostics,
+                    &format!(
+                        "`--shading: {}(…)`: `{}` takes at most {} colours, got {}",
+                        schema.name,
+                        param.name,
+                        param.capacity,
+                        colors.len()
+                    ),
+                );
+                return None;
+            }
+            let palette = std::sync::Arc::make_mut(spec.palette.as_mut()?);
+            let (_, range) = palette.lists.iter().find(|(slot, _)| *slot == param.slot)?;
+            let target = &mut palette.stops[range.clone()];
+            target.fill([0.; 4]);
+            target[..colors.len()].copy_from_slice(colors);
+            spec.params[param.slot as usize] = colors.len() as f32;
+        } else {
+            write(&mut spec, param, resolved, schema, diagnostics);
+        }
         next += 1;
     }
 
     if next < args.len() {
+        if let Some(Arg::Ident(name)) = args.get(next) {
+            if crate::parse_color(name).is_none() {
+                advise(
+                    diagnostics,
+                    &format!(
+                        "`--shading: {}(…)`: unknown name `{name}` — expected {}",
+                        schema.name, schema.signature
+                    ),
+                );
+                return None;
+            }
+        }
         advise(
             diagnostics,
             &format!(
@@ -223,6 +301,9 @@ fn write(
     let params = &mut spec.params;
     let slot = param.slot as usize;
     match arg {
+        Arg::Colors(_) | Arg::Ident(_) | Arg::Percentage(_) => {
+            unreachable!("resolved against the parameter type")
+        }
         Arg::Texture(source) => {
             let texture = param
                 .texture
@@ -277,21 +358,30 @@ fn split_on_commas<'a, 'i>(arguments: &'a TokenList<'i>) -> Vec<Vec<&'a TokenOrV
     groups
 }
 
-fn argument(group: &[&TokenOrValue]) -> Result<Arg, String> {
-    let [token] = group else {
-        return Err(if group.is_empty() {
-            "empty argument".to_string()
-        } else {
-            format!(
-                "an argument must be a single value, got {} tokens",
-                group.len()
-            )
-        });
-    };
+fn argument<'a>(group: &[&'a TokenOrValue]) -> Result<Arg<'a>, String> {
+    match group {
+        [] => Err("empty argument".to_string()),
+        [token] => single_argument(token),
+        tokens => tokens
+            .iter()
+            .map(|token| match single_argument(token)? {
+                Arg::Color(color) => Ok(color),
+                Arg::Ident(name) => {
+                    crate::parse_color(name).ok_or_else(|| format!("unknown colour `{name}`"))
+                }
+                _ => Err("expected space-separated colours in a list".to_string()),
+            })
+            .collect::<Result<_, _>>()
+            .map(Arg::Colors),
+    }
+}
+
+fn single_argument<'a>(token: &'a TokenOrValue) -> Result<Arg<'a>, String> {
     match token {
         TokenOrValue::Color(color) => rgba(color)
             .map(Arg::Color)
             .ok_or_else(|| "a colour that does not resolve to concrete channels".to_string()),
+        TokenOrValue::Token(Token::Ident(ident)) => Ok(Arg::Ident(ident)),
         TokenOrValue::UnresolvedColor(_) => Err(
             "a colour that does not resolve to concrete channels (currentColor / color-mix() \
              are not computed in v1)"
@@ -302,12 +392,10 @@ fn argument(group: &[&TokenOrValue]) -> Result<Arg, String> {
         }),
         TokenOrValue::Url(url) if url.url.trim().is_empty() => Err("an empty url()".to_string()),
         TokenOrValue::Url(url) => Ok(Arg::Texture(sk_effects::texture_source(url.url.trim()))),
-        TokenOrValue::Var(_) | TokenOrValue::Env(_) => Err(
-            "a var()/env() reference (custom property resolution is not implemented in v1)"
-                .to_string(),
-        ),
         TokenOrValue::Token(Token::Number { value, .. }) => Ok(Arg::Number(*value)),
-        TokenOrValue::Token(Token::Percentage { unit_value, .. }) => Ok(Arg::Number(*unit_value)),
+        TokenOrValue::Token(Token::Percentage { unit_value, .. }) => {
+            Ok(Arg::Percentage(*unit_value))
+        }
         TokenOrValue::Token(Token::Dimension { value, unit, .. }) => {
             match unit.as_ref().to_ascii_lowercase().as_str() {
                 "px" => Ok(Arg::Length(*value)),
@@ -437,7 +525,7 @@ pub(crate) mod tests {
     }
 
     const USER_MANIFEST: &str = r#"{
-      "schema": 14,
+      "schema": 17,
       "kind": "user",
       "effects": [
         {
@@ -485,6 +573,47 @@ pub(crate) mod tests {
             { "name": "normals", "kind": "texture", "slot": 4, "required": false,
               "default": [0.5, 0.5, 1, 1], "range": null, "texture": 1, "linear": false }
           ]
+        },
+        {
+          "name": "pattern",
+          "backdrop": false,
+          "signature": "pattern(<number:amount>, <enum:shape>?, <color:tint>?)",
+          "params": [
+            { "name": "amount", "kind": "number", "slot": 0, "required": true, "default": [0,0,0,0] },
+            { "name": "shape", "kind": "enum", "slot": 2, "required": false, "default": [3,0,0,0],
+              "cases": [
+                {"name":"Red","css":"red","value":-1},
+                {"name":"Corners","css":"corners","value":3},
+                {"name":"SoftDots","css":"soft-dots","value":7}
+              ] },
+            { "name": "tint", "kind": "color", "slot": 4, "required": false, "default": [0,0,0,0] }
+          ]
+        },
+        {
+          "name": "grain",
+          "backdrop": false,
+          "signature": "grain(<number>, <colors>?, <length>, <colors>?)",
+          "params": [
+            {"name":"amount","kind":"number","slot":0,"required":true,"default":[0,0,0,0]},
+            {"name":"stops","kind":"colors","slot":1,"capacity":4,"required":false,
+             "default":[2,0,0,0],"stops":[[1,0,0,1],[0,0,1,1]]},
+            {"name":"size","kind":"length","slot":2,"required":true,"default":[0,0,0,0]},
+            {"name":"other","kind":"colors","slot":3,"capacity":2,"required":false,
+             "default":[1,0,0,0],"stops":[[0,1,0,1]]}
+          ]
+        },
+        {
+          "name": "tiles",
+          "backdrop": false,
+          "signature": "tiles(<enum:shape>?, <number:amount>)",
+          "params": [
+            { "name": "shape", "kind": "enum", "slot": 0, "required": false, "default": [1,0,0,0],
+              "cases": [
+                {"name":"Corners","css":"corners","value":0},
+                {"name":"SoftDots","css":"soft-dots","value":1}
+              ] },
+            { "name": "amount", "kind": "number", "slot": 1, "required": true, "default": [0,0,0,0] }
+          ]
         }
       ]
     }"#;
@@ -497,6 +626,64 @@ pub(crate) mod tests {
                     .expect("fixture manifest parses");
             sk_effects::install_user_effects(user);
         });
+    }
+
+    #[test]
+    fn color_lists_count_defaults_and_limit_each_argument() {
+        with_user_effects();
+        let defaults = spec("--shading: grain(0.4, 12px)");
+        assert_eq!(&defaults.params[..4], &[0.4, 2., 12., 1.]);
+        assert_eq!(defaults.palette.unwrap().stops[1], [0., 0., 1., 1.]);
+        let one = spec("--shading: grain(0.4, red, 12px)");
+        assert_eq!(one.params[1], 1.);
+        let many = spec("--shading: grain(0.4, #f00 lime rgb(0 0 255 / 50%), 12px, #fff #000)");
+        assert_eq!(&many.params[..4], &[0.4, 3., 12., 2.]);
+        let stops = many.palette.unwrap().stops.clone();
+        let tint = spec("--shading: pattern(1, corners, rgb(0 0 255 / 50%))");
+        assert_eq!(stops[2], tint.params[4..8]);
+        assert_eq!(stops[4], [1.; 4]);
+        let (bad, diagnostics) = shading("--shading: grain(1, red lime blue black white, 8px)");
+        assert!(bad.is_none());
+        assert!(!diagnostics.is_empty());
+        assert!(shading("--shading: grain(1, red 3px, 8px)").0.is_none());
+    }
+
+    #[test]
+    fn enum_cases_use_one_slot_and_resolve_by_parameter_type() {
+        with_user_effects();
+        let numeric = spec("--shading: pattern(1, 7)");
+        for name in ["SoftDots", "softdots", "SOFT-DOTS"] {
+            assert_eq!(spec(&format!("--shading: pattern(1, {name})")), numeric);
+        }
+        assert_eq!(numeric.params[2], 7.0);
+        assert_eq!(numeric.discrete_mask, 1 << 2);
+        assert_eq!(spec("--shading: pattern(1)").params[2], 3.0);
+        let colors = spec("--shading: pattern(1, red, red)");
+        assert_eq!(colors.params[2], -1.0);
+        assert_eq!(&colors.params[4..8], &[1.0, 0.0, 0.0, 1.0]);
+        let skipped = spec("--shading: pattern(1, blue)");
+        assert_eq!(skipped.params[2], 3.0);
+        assert_eq!(skipped.params[6], 1.0);
+    }
+
+    #[test]
+    fn optional_enum_reserves_the_required_number() {
+        with_user_effects();
+        assert_eq!(&spec("--shading: tiles(0)").params[..2], &[1.0, 0.0]);
+        assert_eq!(&spec("--shading: tiles(0, 1)").params[..2], &[0.0, 1.0]);
+        assert!(shading("--shading: tiles(2, 1)").0.is_none());
+    }
+
+    #[test]
+    fn invalid_enum_cases_drop_the_effect_and_list_the_choices() {
+        with_user_effects();
+        for arg in ["soft-dot", "0", "7.5", "8", "700%"] {
+            let (effect, diagnostics) = shading(&format!("--shading: pattern(1, {arg})"));
+            assert!(effect.is_none(), "{arg}");
+            assert!(diagnostics.iter().any(|d| ["red", "corners", "soft-dots"]
+                .iter()
+                .all(|n| d.contains(n))));
+        }
     }
 
     #[test]
@@ -609,13 +796,6 @@ pub(crate) mod tests {
     fn a_second_effect_function_is_dropped() {
         let (s, _) = shading("--shading: frost(0.5) noise(0.2)");
         assert_eq!(s.unwrap().id, effect_id::FROST);
-    }
-
-    #[test]
-    fn var_references_advise_rather_than_silently_doing_nothing() {
-        let (s, diagnostics) = shading("--shading: var(--panel-shading)");
-        assert!(s.is_none());
-        assert!(!diagnostics.is_empty());
     }
 
     #[test]

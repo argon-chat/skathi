@@ -35,6 +35,7 @@ float4 ${PROBE_ENTRY}(float4 sk_position : SV_Position) : SV_Target
 const slotExpr = (slot: number): string => `sk_in.param(${slot}u)`;
 
 function loadExpr(field: Field): string {
+  if (field.enumType) return `${field.enumType}(${slotExpr(field.slot)})`;
   if (field.texture) {
     const { index, fallback } = field.texture;
     return (
@@ -48,14 +49,27 @@ function loadExpr(field: Field): string {
 }
 
 export function realWrapper(effect: EffectSchema, fields: Field[]): string {
-  const assignments = fields.map((field) => `    sk_material.${field.name} = ${loadExpr(field)};`).join("\n");
+  const palette = fields.some((field) => field.colors)
+    ? "[[vk::binding(0, 3)]]\nStructuredBuffer<float4> sk_colors : register(t14);\n"
+    : "";
+  const assignments = fields
+    .map((field) => {
+      const target = `sk_material.${field.name}`;
+      if (!field.colors) return `    ${target} = ${loadExpr(field)};`;
+      const { capacity, offset } = field.colors;
+      return `    ${target}.count = int(${slotExpr(field.slot)});
+    [ForceUnroll]
+    for (int i = 0; i < ${capacity}; i++)
+        ${target}.stops[i] = sk_colors[sk_effect_quads[sk_id].pad + ${offset}u + uint(i)];`;
+    })
+    .join("\n");
   return `${BANNER}
 // Kept for the record: reflection reads this declaration, every backend
 // strips it (nothing references it), and the renderer never binds it.
-[[vk::binding(0, 3)]]
+[[vk::binding(1, 3)]]
 ConstantBuffer<${effect.struct}> ${REFLECT_PARAM} : register(b3);
 
-// The varyings of the engine-owned vertex stage (gpui_platform_windows/src/effects.hlsl,
+${palette}// The varyings of the engine-owned vertex stage (gpui_platform_windows/src/effects.hlsl,
 // gpui_renderer_wgpu/src/shaders_effects.wgsl), in their order. Separate parameters:
 // Slang's WGSL keeps \`nointerpolation\` on a struct it copies them into, and
 // naga rejects an interpolated member without a location.

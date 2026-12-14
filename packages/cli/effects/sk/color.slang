@@ -675,6 +675,73 @@ public struct Color
     }
 };
 
+/// A ramp of up to `N` colours, evenly spaced or at explicit positions in ascending order.
+public struct ColorRamp<let N : int>
+{
+    Color colors[N];
+    float positions[N];
+    int count;
+
+    /// Evenly spaced straight sRGB stops, as supplied by SkColors.
+    public static ColorRamp<N> fromSrgb(float4 stops[N], int count)
+    {
+        Color colors[N];
+        [ForceUnroll]
+        for (int i = 0; i < N; i++)
+            colors[i] = Color.fromSrgb(stops[i]);
+        return ColorRamp<N>(colors, count);
+    }
+
+    public __init(Color colors[N], int count)
+    {
+        this.colors = colors;
+        this.count = clamp(count, 0, N);
+        [ForceUnroll]
+        for (int i = 0; i < N; i++)
+            this.positions[i] = float(i) / float(max(this.count - 1, 1));
+    }
+
+    public __init(Color colors[N], int count, float positions[N])
+    {
+        this.colors = colors;
+        this.count = clamp(count, 0, N);
+        this.positions = positions;
+    }
+
+    /// Mix adjacent stops in `S`. At a shared position the last stop wins.
+    public Color at<S : IColorSpace>(float t, HueInterpolation hue = HueInterpolation.Shorter)
+    {
+        if (this.count == 0)
+            return Color.fromLinear(float4(0.0, 0.0, 0.0, 0.0));
+
+        Color left = this.colors[0];
+        Color right = left;
+        float lo = this.positions[0];
+        float hi = lo;
+        [ForceUnroll]
+        for (int i = 1; i < N; i++)
+        {
+            if (i < this.count && t >= hi)
+            {
+                left = right;
+                lo = hi;
+                right = this.colors[i];
+                hi = this.positions[i];
+            }
+        }
+        if (t >= hi)
+            return right;
+        if (t <= lo)
+            return left;
+        return left.mix<S>(right, safeDiv(t - lo, hi - lo), hue);
+    }
+
+    public Color at(float t)
+    {
+        return this.at<Oklab>(t);
+    }
+};
+
 // ===========================================================================
 //  Spectra, temperature and grading
 // ===========================================================================

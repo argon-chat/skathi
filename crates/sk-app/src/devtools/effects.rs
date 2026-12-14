@@ -157,13 +157,30 @@ fn winner(decls: &[Decl]) -> Option<&Decl> {
     best
 }
 
-fn spec_json(spec: &gpui::EffectSpec) -> (Json, Json) {
+fn spec_json(spec: &gpui::EffectSpec) -> (Json, Json, Json) {
     let name = sk_effects::effects()
         .iter()
         .find(|e| e.id == spec.id)
         .map_or(Json::Null, |e| Json::s(e.name));
     let params = Json::arr(spec.params.iter().map(|p| Json::n(*p)).collect());
-    (name, params)
+    let palettes = spec.palette.as_ref().map_or(Json::Null, |palette| {
+        Json::arr(
+            palette
+                .lists
+                .iter()
+                .map(|(slot, range)| {
+                    let count = spec.params[usize::from(*slot)] as usize;
+                    let stops = palette.stops[range.clone()]
+                        .iter()
+                        .take(count)
+                        .map(|rgba| Json::arr(rgba.iter().map(|c| Json::n(*c)).collect()))
+                        .collect();
+                    Json::obj(vec![("slot", Json::n(*slot)), ("stops", Json::arr(stops))])
+                })
+                .collect(),
+        )
+    });
+    (name, params, palettes)
 }
 
 fn detail(id: u32) -> Json {
@@ -196,7 +213,7 @@ fn detail(id: u32) -> Json {
         None => (value.clone(), source),
     };
     let text = |v: String| if v.is_empty() { Json::Null } else { Json::s(v) };
-    let (effect, params) = base.map_or((Json::Null, Json::Null), spec_json);
+    let (effect, params, palettes) = base.map_or((Json::Null, Json::Null, Json::Null), spec_json);
 
     let mut entries = vec![
         ("id", Json::n(id)),
@@ -216,6 +233,7 @@ fn detail(id: u32) -> Json {
         ("source", Json::s(source)),
         ("effect", effect),
         ("params", params),
+        ("palettes", palettes),
         ("animated", Json::Bool(base.is_some_and(|s| s.animated))),
         ("overridden", Json::Bool(original.is_some())),
         ("authored", text(authored)),
@@ -228,11 +246,12 @@ fn detail(id: u32) -> Json {
                     .iter()
                     .filter(|(s, _)| *s != "base")
                     .map(|(state, spec)| {
-                        let (effect, params) = spec_json(spec);
+                        let (effect, params, palettes) = spec_json(spec);
                         Json::obj(vec![
                             ("state", Json::s(*state)),
                             ("effect", effect),
                             ("params", params),
+                            ("palettes", palettes),
                         ])
                     })
                     .collect(),

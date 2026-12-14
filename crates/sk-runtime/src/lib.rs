@@ -62,9 +62,7 @@ macro_rules! host_fn {
 #[macro_export]
 macro_rules! raw_host_fn {
     ($vis:vis fn $name:ident($g:ident, $cf:ident) $body:block) => {
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        $vis unsafe extern "sysv64" fn $name($g: *mut ::core::ffi::c_void, $cf: *mut ::core::ffi::c_void) -> u64 $body
-        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-        $vis unsafe extern "C" fn $name($g: *mut ::core::ffi::c_void, $cf: *mut ::core::ffi::c_void) -> u64 $body
+        #[$crate::redjs::host_fn]
+        $vis unsafe fn $name($g: *mut ::core::ffi::c_void, $cf: *mut ::core::ffi::c_void) -> u64 { $body }
     };
 }

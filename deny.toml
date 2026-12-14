@@ -1,4 +1,4 @@
-# cargo deny check licenses
+# cargo deny check licenses bans
 # The host is shipped as a binary under MIT OR Apache-2.0, so every crate in it must allow that:
 # permissive licenses, plus MPL-2.0 (file-level copyleft: lightningcss, cssparser, symphonia).
 # No GPL, AGPL or LGPL crate: Zed's own crates are mostly GPL-3.0, only the gpui family is Apache-2.0.
@@ -6,6 +6,16 @@
 [graph]
 targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"]
 all-features = true
+
+[bans]
+multiple-versions = "allow"
+# Keep one copy of each thumbnail codec across image, SVG and the isolate decoders.
+deny = [
+  { name = "png", deny-multiple-versions = true },
+  { name = "gif", deny-multiple-versions = true },
+  { name = "zune-core", deny-multiple-versions = true },
+  { name = "zune-jpeg", deny-multiple-versions = true },
+]
 
 [licenses]
 allow = [

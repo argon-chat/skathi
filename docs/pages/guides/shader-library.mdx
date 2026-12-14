@@ -11,7 +11,7 @@ import Demo from "../../src/components/Demo.astro";
 
 An effect is a Slang struct in the app's `shaders/` folder, used from CSS as `--shading: name(args)`.
 Besides `sk`, the module every effect imports, Skathi ships a standard library of shader modules.
-The first is `sk.color`: colours, the CSS colour spaces, mixing, contrast and harmonies. This guide
+The first is `sk.color`: colours, the CSS colour spaces, mixing, ramps, contrast and harmonies. This guide
 shows how to import it, how it models colour, and three effects built with it. Every type and
 function has its page in the [shader library reference](/shaders/).
 
@@ -205,6 +205,11 @@ hue rules, in any space of the module. `mix(other, t)` without a space is OKLab,
 A grey has no hue. When one side of a mix in a polar space is grey, the other colour's hue is used,
 so mixing white into red in OKLCH stays red instead of passing through hue 0.
 
+For a gradient with several stops, [`ColorRamp<N>`](/shaders/color-ramp/) mixes each neighbouring
+pair in the space you choose. `ColorRamp<4>(stops, count).at<Srgb>(t)` spaces the active colours
+evenly from 0 to 1. Pass a third constructor argument for custom positions, repeating a position
+where you want a hard edge.
+
 ## Generic code over colour spaces
 
 Spaces are types that implement `IColorSpace`, and the compiler specialises generic code for each
@@ -368,9 +373,11 @@ so the `[SkBleed]` of the same length holds all of it.
 ## Timing with easings: sk.ease
 
 `sk.ease` turns a time into a curve. `progress(time, start, seconds)` is 0..1 through an interval
-that began at `start`, which is how an effect times itself from `input.time` and a moment it was
-given: a `[SkAnimatedFor]` field written from JS, or a component of `[SkPointerTimes]`. An easing
-then shapes that progress:
+that began at `start`. You can supply that time from JavaScript or use a host input. `[SkPointer]`
+tracks the live position and `[SkPointerTimes]` records window movement, entry and exit.
+`[SkPress]` and `[SkRelease]` remember the position and time of each event on the element.
+
+An easing then shapes that progress.
 
 - `CubicBezier(x1, y1, x2, y2)` is CSS `cubic-bezier()`, with `CubicBezier.ease()`, `easeIn()`,
   `easeOut()` and `easeInOut()` for the keywords. It solves the curve with ten safeguarded Newton
@@ -384,7 +391,7 @@ then shapes that progress:
 For repeating motion, `loop`, `pingPong` and `pulse` turn `input.time` into a sawtooth, a triangle
 or a periodic bump, and `attackHoldRelease` is an envelope that rises, holds and falls once.
 
-### A click ripple
+### A ripple at the press point
 
 ```slang
 import sk;
@@ -395,16 +402,14 @@ import sk.sdf;
 struct ClickRipple : IEffect
 {
     [SkColor] [SkDefault("#ffffff60")] float4 tint;
-    // The time and place of the last click, written from JS: performance.now() / 1000 and 0..1.
-    [SkAnimatedFor(0.6)] [SkDefault("-100")] float clickedAt;
-    [SkDefault("0.5 0.5")] float2 origin;
+    [SkPress] [SkAnimatedFor(0.6)] float4 press;
 
     float4 shade(EffectInput input)
     {
-        float t = progress(input.time, clickedAt, 0.6);
+        float t = progress(input.time, press.z, 0.6);
         float reach = length(input.size);
         float radius = CubicBezier.easeOut().at(t) * reach;
-        float d = Sdf.circle(input.px - origin * input.size, radius);
+        float d = Sdf.circle(input.px - press.xy * input.size, radius);
         float fade = 1.0 - easeInQuad(t);
         float a = Sdf.coverage(d) * fade * (t < 1.0 ? 1.0 : 0.0);
         return sk_premultiply(tint) * a;
@@ -412,11 +417,15 @@ struct ClickRipple : IEffect
 };
 ```
 
-<Demo id="shaders/click-ripple" effect="click-ripple" caption="a ripple from where each click lands, timed from JS" />
+<Demo id="shaders/click-ripple" effect="click-ripple" caption="a ripple from each press" />
 
-Set `clickedAt` to `performance.now() / 1000` and `origin` to the click's position in the element
-on each click; `[SkAnimatedFor(0.6)]` keeps the window repainting for the 0.6 s the ripple lasts and
-not a frame longer.
+Apply `--shading: click-ripple(#ffffff60)` to the target. The ripple starts on press and stays
+centred there when the pointer moves. `[SkAnimatedFor(0.6)]` keeps it painting for 0.6 seconds.
+No event handler or JavaScript frame loop is needed.
+
+For a control that also fades out, add `[SkRelease] [SkAnimatedFor(0.3)] float3 up;` and use
+`pressed(input.time, press, up, 0.1, 0.3)`. Mark both fields to animate after both events.
+Only `.z` counts as a time on these fields. The longest declared window applies to both.
 
 ## Noise and dither: sk.noise
 

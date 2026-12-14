@@ -7,7 +7,9 @@ use std::time::Instant;
 
 use gpui::{Hsla, StyleRefinement};
 
-use super::{initial, install, lerp, size_pair, slot_of, unify, Animatable, Animator, Slot};
+use super::{
+    initial, install, keyframe_pair, lerp, size_pair, slot_of, Animatable, Animator, Slot,
+};
 use crate::keyframes::{Direction, FillMode, Keyframe, Keyframes};
 use crate::transition::{Easing, TransitionProperty};
 
@@ -298,7 +300,7 @@ impl Animator {
                     (TransitionProperty::Rotate, Animatable::Transform(spec)) => {
                         Some(crate::rotate_css(spec))
                     }
-                    _ => css_value(v),
+                    (_, v) => css_value(v),
                 };
                 if let Some(css) = css {
                     out.push((property.name().to_string(), css));
@@ -392,18 +394,9 @@ fn apply_script_keyframes(
             .unwrap_or(Easing::Linear)
             .eval(distance);
         let (from, to) = (value(k0), value(k1));
-        let (from, to) = size_pair(from, to, &property, keywords).unwrap_or((from, to));
-        let (Slot::Value(a), Slot::Value(b)) = (from, to) else {
-            if let Slot::Value(v) = from {
-                install(out, base, &property, v);
-            } else if let Slot::Value(v) = to {
-                install(out, base, &property, v);
-            }
-            continue;
-        };
-        match unify(a, b) {
-            Some((a, b)) => install(out, base, &property, lerp(a, b, eased)),
-            None => install(out, base, &property, if eased < 0.5 { a } else { b }),
+        let (from, to) = size_pair(&from, &to, &property, keywords).unwrap_or((from, to));
+        if let Some((a, b)) = keyframe_pair(from, to, eased, out, base, &property) {
+            install(out, base, &property, lerp(a, b, eased));
         }
     }
 }
@@ -416,6 +409,7 @@ fn css_value(v: Animatable) -> Option<String> {
         Animatable::Pixels(p) => format!("{}px", p.as_f32()),
         Animatable::Rems(r) => format!("{}rem", r.0),
         Animatable::Transform(t) => crate::transform_css(t),
+        Animatable::Backdrop(radius, saturation) => crate::backdrop_filter_css(radius, saturation),
         Animatable::Overflow(o) => match o {
             gpui::Overflow::Visible => "visible",
             gpui::Overflow::Clip => "clip",
@@ -700,6 +694,31 @@ mod tests {
             .end_time(),
             0.0
         );
+    }
+
+    #[test]
+    fn script_keyframes_mix_stops_and_switch_the_list_whose_count_changes() {
+        crate::mapper::effect::tests::with_user_effects();
+        let (mut animator, start) = animator();
+        animator.script_set(
+            1,
+            7,
+            frames(&[
+                (0., "--shading: grain(0, red lime, 2px, white)"),
+                (1., "--shading: grain(1, blue lime, 6px, black red)"),
+            ]),
+            timing(1000.),
+        );
+        animator.script_clock(1, playing(0.));
+        let sample = animator
+            .overlay(7, &StyleRefinement::default(), at(start, 500))
+            .unwrap()
+            .vn_effect
+            .unwrap();
+        assert_eq!(&sample.params[..4], &[0.5, 2., 4., 2.]);
+        let palette = sample.palette.unwrap();
+        assert_eq!(palette.stops[0], [0.5, 0., 0.5, 1.]);
+        assert_eq!(palette.stops[4], [0., 0., 0., 1.]);
     }
 
     #[test]

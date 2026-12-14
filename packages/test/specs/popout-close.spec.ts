@@ -54,7 +54,7 @@ test.skipIf(WAYLAND)(
         );
       }
       const { entries } = await app.logs(0);
-      expect(entries.filter((e) => e.text.includes("RefCell already borrowed")).map((e) => e.text)).toEqual([]);
+      expect(entries.filter((e) => e.kind === "error").map((e) => e.text)).toEqual([]);
     } finally {
       await app.close();
     }
@@ -69,6 +69,7 @@ test(
     try {
       const node = (await app.query(".panel")).nodes[0]?.id;
       if (node === undefined) throw new Error("the panel did not mount");
+      const { next } = await app.logs();
       const popouts = (): Promise<{ title: string }[]> => app.eval("JSON.parse(__sk_window_popouts())");
       await app.eval(`(() => {
       __sk_window_open(${node}, '{"title":"cancelled","visible":false}', 0, 0);
@@ -81,8 +82,8 @@ test(
       expect((await popouts()).map((w) => w.title)).toEqual(["reopened"]);
       await app.eval(`__sk_window_close(${node})`);
       await until("the replacement to close", async () => (await popouts()).length === 0);
-      const { entries } = await app.logs(0);
-      expect(entries.filter((e) => e.text.includes("RefCell already borrowed"))).toEqual([]);
+      const { entries } = await app.logs(next);
+      expect(entries.filter((e) => e.kind === "error")).toEqual([]);
     } finally {
       await app.close();
     }

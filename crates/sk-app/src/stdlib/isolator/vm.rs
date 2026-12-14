@@ -10,6 +10,7 @@ use sk_runtime::redjs::{agent, context::ContextId, module_loader, web, webapi::m
 
 static THREADS: AtomicUsize = AtomicUsize::new(0);
 const MAX_THREADS: usize = 16;
+const EXIT_GRACE: Duration = Duration::from_secs(1);
 
 struct ThreadSlot;
 impl Drop for ThreadSlot {
@@ -24,6 +25,8 @@ struct State {
     target: Option<ContextId>,
     handle: Option<agent::TerminationHandle>,
     exit: Option<Exit>,
+    running: bool,
+    linger_at: Option<Instant>,
     flushing: bool,
     storage_error: Option<String>,
     deadline: Option<Instant>,
@@ -31,7 +34,7 @@ struct State {
 
 pub(super) struct Vm {
     id: u64,
-    app: ContextId,
+    app: Arc<super::AppQueue>,
     budget: Arc<Budget>,
     task_time: Option<Duration>,
     state: Mutex<State>,
@@ -39,6 +42,13 @@ pub(super) struct Vm {
 }
 
 impl sk_runtime::redjs::webapi::isolate::ByteBudget for Vm {
+    fn held_bytes(&self) -> usize {
+        self.budget.held()
+    }
+    fn storage_active(&self) -> bool {
+        self.exit().is_none()
+    }
+
     fn reserve(&self, bytes: usize) -> bool {
         if self.budget.reserve(bytes) {
             return true;
@@ -81,7 +91,7 @@ impl Vm {
     ) -> Arc<Self> {
         Arc::new(Self {
             id,
-            app,
+            app: super::AppQueue::for_owner(app),
             budget,
             task_time,
             state: Mutex::default(),
@@ -89,20 +99,26 @@ impl Vm {
         })
     }
 
-    fn launch(self: Arc<Self>, grants: Grants) -> Result<(), String> {
+    fn launch(self: Arc<Self>, grants: Grants) -> Result<(), StartError> {
         THREADS
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < MAX_THREADS).then_some(n + 1)
             })
-            .map_err(|_| "The host already has 16 active Moderate isolates".to_string())?;
+            .map_err(|_| {
+                StartError::Full("The host already has 16 active Moderate isolates".into())
+            })?;
         let slot = ThreadSlot;
         #[cfg(feature = "storages")]
         let disk = grants.storage.disk.clone();
-        #[cfg(feature = "storages")]
         {
-            self.state.lock().unwrap().flushing = disk.is_some();
+            let mut s = self.state.lock().unwrap();
+            #[cfg(feature = "storages")]
+            {
+                s.flushing = disk.is_some();
+            }
+            s.running = true;
+            s.policy = grants.net.policy.clone();
         }
-        self.state.lock().unwrap().policy = grants.net.policy.clone();
         let name = format!("skathi-isolate:{}", grants.name);
         agent::spawn(name, move || {
             let result =
@@ -112,26 +128,28 @@ impl Vm {
                 Ok(Err(message)) => Some(message),
                 Err(_) => Some("The isolate thread panicked".into()),
             };
-            drop(slot);
+            self.terminate(Exit::Crashed);
             #[cfg(feature = "storages")]
-            if let Some(disk) = disk {
-                let error = crate::embed::PartitionClaim::finish_vm(self.id, &disk).err();
-                drop(disk);
-                let mut s = self.state.lock().unwrap();
-                if error.is_some() {
-                    s.storage_error = error;
-                }
-                s.flushing = false;
-                let reason = *s.exit.get_or_insert(Exit::Crashed);
-                self.changed.notify_all();
-                drop(s);
-                self.notify(failure.map_or(Frame::Exit(reason), Frame::Failed));
-                return;
+            let error =
+                disk.and_then(|disk| crate::embed::PartitionClaim::finish_vm(self.id, &disk).err());
+            let mut s = self.state.lock().unwrap();
+            #[cfg(feature = "storages")]
+            if error.is_some() {
+                s.storage_error = error;
             }
-            self.end(Exit::Crashed, failure);
+            drop(slot);
+            s.flushing = false;
+            s.running = false;
+            let reason = s.exit.unwrap_or(Exit::Crashed);
+            self.changed.notify_all();
+            drop(s);
+            self.notify(match (reason, failure) {
+                (Exit::Crashed, Some(message)) => Frame::Failed(message),
+                _ => Frame::Exit(reason),
+            });
         })
         .map(|_| ())
-        .map_err(|e| format!("The isolate thread could not start: {e}"))
+        .map_err(|e| StartError::Failed(format!("The isolate thread could not start: {e}")))
     }
 
     fn notify(&self, frame: Frame) {
@@ -233,27 +251,54 @@ impl Vm {
         }
     }
 
-    fn end(&self, reason: Exit, failure: Option<String>) {
+    fn end(&self, reason: Exit) {
         let mut s = self.state.lock().unwrap();
         if s.exit.is_some() {
             return;
         }
-        if let Some(policy) = s.policy.take() {
+        s.exit = Some(reason);
+        let policy = s.policy.take();
+        if let Some(policy) = &policy {
             policy.revoke_cookies();
         }
-        s.exit = Some(reason);
+        let linger_at = s.running.then(|| Instant::now() + EXIT_GRACE);
+        s.linger_at = linger_at;
         self.stop(&s);
-        if s.flushing {
-            return;
-        }
         #[cfg(feature = "indexeddb")]
         let target = s.target;
         drop(s);
+        if let Some(at) = linger_at {
+            self.schedule_exit(at, reason);
+        }
+        if let Some(policy) = policy {
+            policy.close();
+        }
         #[cfg(feature = "indexeddb")]
         if let Some(target) = target {
             sk_runtime::redjs::webapi::indexeddb::context_gone(target);
         }
-        self.notify(failure.map_or(Frame::Exit(reason), Frame::Failed));
+    }
+
+    fn schedule_exit(&self, at: Instant, reason: Exit) {
+        let id = self.id;
+        let app = self.app.id;
+        // A normal exit removes the id from LIVE. No timer owns the VM or its grants.
+        self.app.post(move |g| {
+            if super::endpoint(id).is_none_or(|e| e.backend.finished().is_some()) {
+                return;
+            }
+            let delay = at.saturating_duration_since(Instant::now()).as_secs_f64() * 1000.0;
+            web::schedule_for(
+                g,
+                app,
+                delay,
+                Box::new(move |g| {
+                    if let Some(e) = super::endpoint(id).filter(|e| e.backend.lingering()) {
+                        unsafe { super::binding::finish(g, &e, reason, None) }
+                    }
+                }),
+            );
+        });
     }
 
     fn stop(&self, state: &State) {
@@ -288,8 +333,11 @@ impl Drop for Cleanup {
 }
 
 impl Backend for Vm {
+    fn address_refused(&self, name: &str, address: std::net::SocketAddr) {
+        super::binding::address_refused(&self.app, self.id, name, address);
+    }
     fn certificate_refused(&self, origin: &str, fingerprint: &str) {
-        super::binding::certificate_refused(self.app, self.id, origin, fingerprint);
+        super::binding::certificate_refused(&self.app, self.id, origin, fingerprint);
     }
 
     fn running(&self, active: bool) {
@@ -302,7 +350,7 @@ impl Backend for Vm {
     ) -> Result<u64, u64> {
         unsafe { sk_runtime::redjs::webapi::serialize::deserialize(g, data) }
     }
-    fn start(self: Arc<Self>, grants: Grants) -> Result<(), String> {
+    fn start(self: Arc<Self>, grants: Grants) -> Result<(), StartError> {
         self.launch(grants)
     }
     fn send(&self, to_app: bool, mut envelope: Envelope) -> bool {
@@ -318,23 +366,39 @@ impl Backend for Vm {
         if state.exit.is_some() && !matches!(envelope.frame, Frame::Exit(_) | Frame::Failed(_)) {
             return false;
         }
-        let target = if to_app { Some(self.app) } else { state.target };
+        let target = if to_app {
+            Some(self.app.id)
+        } else {
+            state.target
+        };
         let id = self.id;
         target.is_some_and(|target| {
-            messaging::run_on(target, move |g| super::deliver(g, id, envelope))
+            let deliver = move |g| super::deliver(g, id, envelope);
+            if to_app {
+                self.app.post(deliver)
+            } else {
+                messaging::run_on(target, deliver)
+            }
         })
     }
 
     fn terminate(&self, reason: Exit) {
-        self.end(reason, None);
+        self.end(reason);
     }
 
     fn storage_error(&self) -> Option<String> {
         self.state.lock().unwrap().storage_error.clone()
     }
+    fn lingering(&self) -> bool {
+        let s = self.state.lock().unwrap();
+        s.running && s.linger_at.is_some_and(|at| Instant::now() >= at)
+    }
+    fn revoked(&self) -> bool {
+        self.exit().is_some_and(|why| why != Exit::Closed)
+    }
     fn finished(&self) -> Option<Exit> {
         let s = self.state.lock().unwrap();
-        if s.flushing {
+        if s.running || s.flushing {
             None
         } else {
             s.exit
@@ -414,12 +478,58 @@ mod tests {
     }
 
     #[test]
-    fn exit_and_pending_calls_settle_while_a_native_function_is_still_on_stack() {
-        sk_runtime::testing::on_js_thread(|| {
+    fn exit_waits_for_the_native_callback_and_the_thread_slot() {
+        native_wait(false);
+    }
+
+    #[test]
+    fn exit_reports_a_lingering_native_callback_without_releasing_its_slot() {
+        // The partition roots and JS bindings are process-wide.
+        if std::env::var_os("SKATHI_NATIVE_WAIT").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    std::thread::current().name().unwrap(),
+                    "--exact",
+                    "--nocapture",
+                ])
+                .env("SKATHI_NATIVE_WAIT", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        #[cfg(feature = "storages")]
+        sk_storage::cookies::install(
+            std::env::temp_dir().join(format!("sk-linger-{}", std::process::id())),
+        );
+        native_wait(true);
+    }
+
+    fn native_wait(linger: bool) {
+        sk_runtime::testing::on_js_thread(move || {
             sk_runtime::JsRuntime::with(|rt| unsafe {
                 let c = rt.ctx();
                 let g = c.raw();
+                use super::super::{binding, partition};
                 let id = u64::MAX - 1;
+                let object = if linger {
+                    let std = new_object(g, NULL);
+                    binding::install(g, std);
+                    c.global_set("api", Value(get(g, get(g, std, "isolator"), "isolator")))
+                        .unwrap();
+                    binding::isolate_handle(g, id, "native")
+                } else {
+                    new_object(g, UNDEF)
+                };
+                let object = Root::new(g, object);
+                let claim = || {
+                    crate::embed::PartitionClaim::acquire(Some("native-wait"), 20, "process", true)
+                };
+                let partition = if linger && cfg!(feature = "storages") {
+                    partition::HeldPartition::open(Some("native-wait"), id, "vm", true).unwrap()
+                } else {
+                    None
+                };
                 let budget = Arc::new(Budget::default());
                 let vm = Vm::new(id, c.id(), budget.clone(), None);
                 let (started, created) = host::deferred(g);
@@ -432,18 +542,31 @@ mod tests {
                     vm.clone(),
                     budget,
                     Local::App(App {
-                        partition: None,
-                        object: Root::new(g, new_object(g, UNDEF)),
+                        partition,
+                        object,
                         create: Some(created),
                         exited: Some(settler),
                         expose: HashMap::new(),
                         modules: Vec::new(),
                         resolver: None,
                         #[cfg(sk_devtools)]
-                        description: crate::json::Json::Null,
+                        description: crate::json::Json::obj(vec![(
+                            "state",
+                            crate::json::Json::s("running"),
+                        )]),
                     }),
                 );
-                vm.clone().start(Grants::default()).unwrap();
+                let mut grants = Grants::default();
+                grants.net.fetch = Some(vec!["https://example.test/*".into()]);
+                grants
+                    .net
+                    .compile(Some(Arc::new(
+                        sk_runtime::redjs::webapi::cookies::CookieJar::new(None),
+                    )))
+                    .unwrap();
+                let policy = grants.net.policy.clone().unwrap();
+                assert!(policy.cookie_request("https://example.test/", None).is_ok());
+                vm.clone().start(grants).unwrap();
                 let until = Instant::now() + Duration::from_secs(5);
                 while c.promise_info(Value(started.v)).unwrap().0 == 0 {
                     rt.pump(web::PUMP_MICROTASKS | web::PUMP_TIMERS);
@@ -479,18 +602,80 @@ mod tests {
                 );
                 let promise = Root::new(g, promise);
                 inside.recv_timeout(Duration::from_secs(5)).unwrap();
+                let reason = if linger {
+                    Exit::Timeout
+                } else {
+                    Exit::Terminated
+                };
+                vm.terminate(reason);
                 vm.terminate(Exit::Terminated);
-                let until = Instant::now() + Duration::from_secs(2);
-                while c.promise_info(Value(exit.v)).unwrap().0 == 0 {
-                    rt.pump(web::PUMP_MICROTASKS | web::PUMP_TIMERS);
-                    assert!(
-                        Instant::now() < until,
-                        "exit waited for the native callback to return"
-                    );
-                }
-                assert_eq!(c.promise_info(Value(promise.v)).unwrap().0, 2);
+                rt.pump(web::PUMP_MICROTASKS | web::PUMP_TIMERS);
+                assert!(vm.finished().is_none());
+                assert_eq!(c.promise_info(Value(exit.v)).unwrap().0, 0);
                 assert!(THREADS.load(Ordering::Acquire) > 0);
+                if linger {
+                    let until = Instant::now() + Duration::from_secs(3);
+                    while c.promise_info(Value(exit.v)).unwrap().0 == 0 {
+                        rt.pump(web::PUMP_MICROTASKS | web::PUMP_TIMERS);
+                        assert!(Instant::now() < until);
+                        std::thread::yield_now();
+                    }
+                    let info = c.promise_info(Value(exit.v)).unwrap().1;
+                    assert_eq!(
+                        c.get(info, &c.atom("lingering")).unwrap().as_bool(),
+                        Some(true)
+                    );
+                    assert_eq!(
+                        read_string(g, get(g, info.0, "reason")).as_deref(),
+                        Some("timeout")
+                    );
+                    let (status, error) = c.promise_info(Value(promise.v)).unwrap();
+                    assert_eq!(status, 2);
+                    assert_eq!(
+                        read_string(g, get(g, error.0, "code")).as_deref(),
+                        Some("timeout")
+                    );
+                    assert!(vm.finished().is_none());
+                    assert!(THREADS.load(Ordering::Acquire) > 0);
+                    assert!(super::super::endpoint(id).is_some());
+                    assert_eq!(
+                        c.eval("api.list()[0].state === 'lingering'")
+                            .unwrap()
+                            .as_bool(),
+                        Some(true)
+                    );
+                    #[cfg(sk_devtools)]
+                    assert_eq!(
+                        binding::describe()().as_arr().unwrap()[0]
+                            .get("state")
+                            .unwrap()
+                            .as_str(),
+                        Some("lingering")
+                    );
+                    if cfg!(feature = "storages") {
+                        assert!(claim().is_err());
+                    }
+                    assert!(!crate::permissions::Owner::alive(&*vm));
+                    assert!(!sk_runtime::redjs::webapi::isolate::ByteBudget::storage_active(&*vm));
+                    assert!(!vm.accepts_inbound());
+                    assert!(vm.revoked());
+                    assert!(policy
+                        .cookie_request("https://example.test/", None)
+                        .is_err());
+                }
                 release.send(()).unwrap();
+                let until = Instant::now() + Duration::from_secs(2);
+                while super::super::endpoint(id).is_some() {
+                    rt.pump(web::PUMP_MICROTASKS | web::PUMP_TIMERS);
+                    assert!(Instant::now() < until);
+                }
+                assert_eq!(c.promise_info(Value(exit.v)).unwrap().0, 1);
+                assert_eq!(c.promise_info(Value(promise.v)).unwrap().0, 2);
+                assert_eq!(vm.finished(), Some(reason));
+                if linger {
+                    assert_eq!(c.eval("api.list().length").unwrap().as_number(), Some(0.0));
+                    assert!(claim().is_ok());
+                }
             })
         });
     }

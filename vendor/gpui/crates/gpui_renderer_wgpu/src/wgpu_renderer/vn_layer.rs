@@ -547,6 +547,7 @@ mod tests {
             frame_size(),
             false,
             wgpu::Color::TRANSPARENT,
+            None,
         )?;
         renderer.read_image()
     }

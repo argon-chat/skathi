@@ -51,6 +51,7 @@ pub const AUDIBLE_TICK: Duration = Duration::from_millis(10);
 pub const STALL: Duration = Duration::from_millis(250);
 
 thread_local! {
+    static BETWEEN_FRAMES: Cell<bool> = const { Cell::new(false) };
     static LAST_FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
     static WAVES: Cell<u64> = const { Cell::new(0) };
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
@@ -63,6 +64,9 @@ thread_local! {
 pub fn note_frame() {
     LAST_FRAME.with(|c| c.set(Some(Instant::now())));
     let was_active = ACTIVE.with(|a| a.replace(false));
+    if was_active {
+        HIDDEN_TICK.store(false, Ordering::Release);
+    }
     if was_active && REPORTED.with(|r| r.replace(false)) {
         let n = WAVES.with(|w| w.get());
         sk_tree::log::record(
@@ -83,6 +87,7 @@ pub fn due(last_frame: Option<Instant>, now: Instant) -> bool {
     }
 }
 
+static HIDDEN_TICK: AtomicBool = AtomicBool::new(false);
 static POKED: AtomicBool = AtomicBool::new(false);
 static POKE: AtomicWaker = AtomicWaker::new();
 
@@ -98,6 +103,30 @@ async fn poked() {
 
 static PROMPTED: AtomicBool = AtomicBool::new(false);
 static PROMPT: AtomicWaker = AtomicWaker::new();
+
+pub fn between_frames() -> bool {
+    BETWEEN_FRAMES.get()
+}
+
+pub fn hidden_tick() -> bool {
+    cfg!(target_os = "windows") && HIDDEN_TICK.load(Ordering::Acquire)
+}
+
+pub fn wake_completion() {
+    if hidden_tick() {
+        poke();
+    } else {
+        sk_runtime::frames::wake();
+        prompt();
+    }
+}
+
+/// A redjs main-context delivery already poked the Windows tick.
+pub fn after_wake() {
+    if !hidden_tick() {
+        prompt();
+    }
+}
 
 /// A native module's result or event is queued for JS: run a wave now, from the message loop,
 /// instead of at the next frame (up to a refresh interval away). Callable from any thread.
@@ -129,6 +158,18 @@ pub fn start(cx: &mut App) {
         };
         // Fails while the window is mid-update; the frame `embed::wake` also asked for drains it.
         let _ = handle.update(cx, |_, window, cx| prompt_wave(window, cx));
+        // A chain of replies must yield to the next paint.
+        if PROMPTED.load(Ordering::Acquire) {
+            let mut yielded = false;
+            std::future::poll_fn(|task| {
+                if std::mem::replace(&mut yielded, true) {
+                    return Poll::Ready(());
+                }
+                task.waker().wake_by_ref();
+                Poll::Pending
+            })
+            .await;
+        }
     })
     .detach();
     cx.spawn(async move |cx| loop {
@@ -152,13 +193,15 @@ pub fn start(cx: &mut App) {
             } else {
                 None
             };
-            let poke = std::pin::pin!(poked());
-            match wait {
-                Some(wait) => {
-                    let timer = std::pin::pin!(cx.background_executor().timer(wait));
-                    futures::future::select(poke, timer).await;
+            if !POKED.swap(false, Ordering::AcqRel) {
+                let poke = std::pin::pin!(poked());
+                match wait {
+                    Some(wait) => {
+                        let timer = std::pin::pin!(cx.background_executor().timer(wait));
+                        futures::future::select(poke, timer).await;
+                    }
+                    None => poke.await,
                 }
-                None => poke.await,
             }
             if crate::window::page_hidden() {
                 if !due(LAST_FRAME.with(|c| c.get()), Instant::now()) {
@@ -187,12 +230,20 @@ fn prompt_wave(window: &mut gpui::Window, cx: &mut App) {
     if !pumped_once()
         || sk_runtime::with_app(|_| ()).is_some()
         || sk_runtime::bridge::poisoned()
-        || !crate::embed::queued()
+        || !(crate::embed::queued() || crate::stdlib::queued() || crate::stdlib::isolator::queued())
     {
         return;
     }
+    let budget = (!crate::window::page_hidden()).then_some(500);
+    sk_runtime::redjs::web::set_thread_pump_budget_us(budget);
+    BETWEEN_FRAMES.set(budget.is_some());
     crate::js_wave(window, cx, crate::Wave::Background);
+    BETWEEN_FRAMES.set(false);
+    sk_runtime::redjs::web::set_thread_pump_budget_us(None);
     crate::after_wave(window, cx);
+    if crate::stdlib::isolator::queued() || crate::stdlib::queued() {
+        prompt();
+    }
 }
 
 fn wave(window: &mut gpui::Window, cx: &mut App) {
@@ -208,6 +259,7 @@ fn wave(window: &mut gpui::Window, cx: &mut App) {
     }
     crate::crash_window::on_entry_failed(cx);
     ACTIVE.with(|a| a.set(true));
+    HIDDEN_TICK.store(crate::window::page_hidden(), Ordering::Release);
     // A visible idle window draws no frames by design; only a hidden page is worth a log line.
     if crate::window::page_hidden() && !REPORTED.with(|r| r.replace(true)) {
         sk_tree::log::record(

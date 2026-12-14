@@ -443,6 +443,28 @@ public float progress(float time, float start, float duration)
     return linearstep(start, start + max(duration, 0.0), time);
 }
 
+/// Seconds since the latest press, clamped for a quantized effect clock.
+public float sincePress(float time, float4 press)
+{
+    return max(0.0, time - press.z);
+}
+
+/// Seconds since the latest release or cancellation.
+public float sinceRelease(float time, float3 release)
+{
+    return max(0.0, time - release.z);
+}
+
+/// Ease up while held, then fade from the level reached at release.
+public float pressed(float time, float4 press, float3 release, float attack, float decay)
+{
+    if (press.z < 0.0) return 0.0;
+    bool held = press.w > 0.0;
+    float up = progress(held ? time : min(time, release.z), press.z, attack);
+    float down = held ? 0.0 : progress(time, release.z, decay);
+    return smoothstep(0.0, 1.0, up) * (1.0 - smoothstep(0.0, 1.0, down));
+}
+
 /// 0..1 through each `period`, restarting: a sawtooth, 0 at whole periods.
 public float loop(float time, float period)
 {

@@ -77,8 +77,7 @@ pub(crate) fn finish(owner: ContextId, done: Done) {
         return;
     }
     if owner == main() {
-        sk_runtime::frames::wake();
-        crate::background::prompt();
+        crate::background::wake_completion();
     } else {
         sk_runtime::redjs::web::wake(owner);
     }
@@ -150,6 +149,15 @@ unsafe fn source_ready(g: *mut c_void) -> bool {
     queue().items.contains_key(&id)
 }
 
+thread_local! {
+    static SOCKET_SUBMITTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(feature = "sockets")]
+pub(crate) fn socket_submitted() {
+    SOCKET_SUBMITTED.set(true);
+}
+
 unsafe fn source_drain(g: *mut c_void) -> usize {
     if QUEUED.load(Ordering::Acquire) == 0 {
         return 0;
@@ -157,14 +165,58 @@ unsafe fn source_drain(g: *mut c_void) -> usize {
     let Some(id) = context::id_of(g) else {
         return 0;
     };
-    let finished = take(id);
+    if id != main() || !crate::background::hidden_tick() {
+        return unsafe { drain_batch(g, id) };
+    }
+    // A socket operation submitted by a continuation can finish in this same hidden wave.
+    let until = std::time::Instant::now() + std::time::Duration::from_micros(500);
+    let mut ran = 0;
+    loop {
+        SOCKET_SUBMITTED.set(false);
+        ran += unsafe { drain_batch(g, id) };
+        if !SOCKET_SUBMITTED.get() || std::time::Instant::now() >= until {
+            return ran;
+        }
+        let ready_by = until.min(std::time::Instant::now() + std::time::Duration::from_micros(50));
+        while QUEUED.load(Ordering::Acquire) == 0 {
+            if std::time::Instant::now() >= ready_by {
+                return ran;
+            }
+            std::hint::spin_loop();
+        }
+    }
+}
+
+unsafe fn drain_batch(g: *mut c_void, id: ContextId) -> usize {
+    let mut finished = take(id).into_iter();
     let n = finished.len();
-    for done in finished {
+    let budget = sk_runtime::redjs::web::pump_budget_us();
+    let start =
+        (n > 1 && crate::background::between_frames() && budget != 0).then(std::time::Instant::now);
+    while let Some(done) = finished.next() {
         // The pump calls this through `extern "C"`, where a panic would abort the process.
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(done)).is_err() {
             eprintln!("[skathi] a std module result panicked while it settled");
         }
         unsafe { sk_runtime::redjs::web::checkpoint(g) };
+        if finished.len() != 0
+            && start.is_some_and(|t| t.elapsed().as_micros() >= u128::from(budget))
+        {
+            let ran = n - finished.len();
+            let mut rest = finished.collect::<Vec<_>>();
+            let mut q = queue();
+            if !q.gone.contains(&id) && context::is_live(id) {
+                QUEUED.fetch_add(rest.len(), Ordering::AcqRel);
+                let items = q.items.entry(id).or_default();
+                rest.append(items);
+                *items = rest;
+            }
+            drop(q);
+            if id == main() {
+                crate::background::prompt();
+            }
+            return ran;
+        }
     }
     n
 }
@@ -176,9 +228,12 @@ pub(crate) fn pump(g: *mut c_void) -> usize {
 }
 
 /// How many results wait for `owner`.
-#[cfg(test)]
 pub(crate) fn queued_for(owner: ContextId) -> usize {
     queue().items.get(&owner).map_or(0, Vec::len)
+}
+
+pub(crate) fn queued() -> bool {
+    QUEUED.load(Ordering::Acquire) != 0 && queued_for(main()) != 0
 }
 
 pub(crate) enum Bad {

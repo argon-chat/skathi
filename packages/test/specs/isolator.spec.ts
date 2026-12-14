@@ -1,9 +1,20 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { rm } from "node:fs/promises";
 import { X509Certificate } from "node:crypto";
 import { createSecureServer } from "node:http2";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { launch } from "../src/index";
 
 const app = await launch({
@@ -41,6 +52,120 @@ async function runAt(level: Level, source: string, timeout = 30_000, host = app)
 
 const run = (source: string, timeout?: number) => runAt("vm", source, timeout);
 
+test("process isolates catch invalid calls without a JIT", async () => {
+  expect(
+    await runAt(
+      "process",
+      `
+    const i=await create({});
+    try {
+      return await i.evaluate("try { ({}).f() } catch (e) { e instanceof TypeError }");
+    } finally { await i.terminate(); }
+  `,
+    ),
+  ).toBe(true);
+});
+
+const busyTasks = [
+  "for (;;) new DOMException()",
+  "for (;;) performance.now()",
+  'for (;;) new File([], "entry")',
+  'for (;;) { try { indexedDB.open("entry") } catch (e) { if (e.name !== "QuotaExceededError") throw e } }',
+  "for (;;) {}",
+  'for (;;) new URL("http://a/b?c")',
+  'for (;;) new URLSearchParams("a=b").toString()',
+  'for (;;) new Request("https://example.test/")',
+  'for (;;) new Response("a")',
+  "const b=new Uint8Array(65536); for (;;) crypto.getRandomValues(b)",
+  "for (;;) crypto.randomUUID()",
+  'const b=new Uint8Array(32); for (;;) crypto.subtle.digest("SHA-256",b)',
+  'for (;;) atob("YWJj")',
+  'for (;;) new TextEncoder().encode("a")',
+  "for (;;) new Headers()",
+  "for (;;) new Blob()",
+  "for (;;) structuredClone({a:1})",
+  'for (;;) JSON.parse("[]")',
+  'for (;;) new Intl.NumberFormat("en")',
+  "for (;;) new FormData()",
+  "for (;;) clearTimeout(setTimeout(()=>{},5000))",
+  'for (;;) fetch("https://outside.test/").catch(()=>{})',
+];
+
+for (const mode of ["realm", "vm", "terminate"] as const) {
+  const level = mode === "terminate" ? "vm" : mode;
+  test(`${mode} releases the partition after interrupting native calls`, async () => {
+    const host = await launch({ app: "packages/test/apps/isolator/src/main.ts", label: "isolator-stop-" + mode });
+    try {
+      for (const task of busyTasks) {
+        const timer = setTimeout(() => host.killSync(), 6000);
+        try {
+          const reason = mode === "terminate" ? "terminated" : "timeout";
+          const database = task.includes("indexedDB.open");
+          const row = await runAt(
+            level,
+            `
+            const id="interrupt-${mode}", part=isolator.partition(id);
+            const i=await create({partition:id,storage:{local:true,${database ? "indexedDB:true" : ""}},net:{fetch:["https://example.test/*"]},limits:{taskTime:${mode === "terminate" ? 5000 : 120}}});
+            if (${database}) await i.evaluate('new Promise((resolve,reject)=>{const r=indexedDB.open("entry");r.onsuccess=()=>{globalThis.db=r.result;resolve()};r.onerror=()=>reject(r.error)})');
+            const start=performance.now();
+            const entered=new Promise(ok=>i.onmessage=ok);
+            const pending=i.evaluate(${JSON.stringify("postMessage(1);" + task)}).then(()=>null,e=>e.code);
+            if (${mode === "terminate"}) {
+              await Promise.race([entered,pending]);
+              await new Promise(ok=>setTimeout(ok,40));
+              i.terminate();
+            }
+            const exit=await i.exited;
+            await part.delete();
+            return [await pending,exit.reason,performance.now()-start<1000,await Promise.resolve(6*7)];
+          `,
+            4500,
+            host,
+          );
+          expect(row, task).toEqual([reason, reason, true, 42]);
+        } catch (cause) {
+          throw new Error(`${mode} did not stop ${task}`, { cause });
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    } finally {
+      await host.close();
+    }
+  }, 60000);
+}
+
+test("only process isolates run WebAssembly loops without host calls", async () => {
+  const wasm =
+    "new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,7,5,1,1,102,0,0,10,9,1,7,0,3,64,12,0,11,11]))).exports.f()";
+  for (const level of LEVELS) {
+    const available = await runAt(level, `return isolator.supports("${level}").wasm`);
+    if (level !== "process") expect(available).toBe(false);
+    if (!available) {
+      expect(
+        await runAt(
+          level,
+          `
+        const i=await create({});
+        try {return [await i.evaluate("typeof WebAssembly"),await create({wasm:true}).then(j=>j.terminate(),e=>e.code)]}
+        finally {await i.terminate()}
+      `,
+        ),
+      ).toEqual(["undefined", "unsupported"]);
+    } else {
+      expect(
+        await runAt(
+          level,
+          `
+        const i=await create({limits:{taskTime:150}});
+        const pending=i.evaluate(${JSON.stringify(wasm)}).catch(e=>e.code);
+        return [await pending,(await i.exited).reason];
+      `,
+        ),
+      ).toEqual(["timeout", "timeout"]);
+    }
+  }
+}, 20000);
 function certificate() {
   const cert = readFileSync(join(import.meta.dir, "../fixtures/tls/localhost-cert.pem"), "utf8");
   const key = readFileSync(join(import.meta.dir, "../fixtures/tls/localhost-key.pem"), "utf8");
@@ -511,6 +636,333 @@ test("repeated process creation releases helpers and measures isolate calls", as
   expect(helpers()).toEqual([]);
 }, 650_000);
 
+test.each(LEVELS)(
+  "%s delivers a message burst with and without a timer",
+  async (level) => {
+    expect(
+      await runAt(
+        level,
+        `
+    const rows=[];
+    for(const limits of [undefined,{taskTime:2000}]){
+      const i=await create({limits});
+      try{
+        await i.evaluate("globalThis.n=0;onmessage=()=>{n++};0");
+        for(let k=0;k<3000;k++) i.postMessage(k);
+        rows.push(await i.evaluate("n"));
+      }finally{await i.terminate()}
+    }
+    return rows;
+  `,
+      ),
+    ).toEqual([3000, 3000]);
+  },
+  30000,
+);
+
+test.each(LEVELS)(
+  "%s preserves exit details with disk grants",
+  async (level) => {
+    expect(
+      await runAt(
+        level,
+        `
+    const rows=[];
+    for(const grants of [{storage:{local:true}},{net:{cache:true,fetch:["https://example.test/*"]}}]){
+      for(const [code,limits,src] of [["timeout",{taskTime:150},"while(true){}"],["memory",{memory:192<<20},"const xs=[];while(true)xs.push(new Array(8192).fill(xs.length))"]]){
+        if(code==="memory" && "${level}"==="realm")continue;
+        const i=await create({name:"disk",partition:"exit-test",limits,...grants});
+        const e=await i.evaluate(src).catch(e=>e);
+        rows.push([e instanceof IsolateError,e.isolateId===i.id,e.isolateName===i.name,e.code,(await i.exited).reason]);
+      }
+    }
+    return rows;
+  `,
+      ),
+    ).toEqual(
+      Array.from({ length: 2 }, () =>
+        (level === "realm" ? ["timeout"] : ["timeout", "memory"]).map((code) => [true, true, true, code, code]),
+      ).flat(),
+    );
+  },
+  40000,
+);
+
+test.each(LEVELS)(
+  "%s reclaims dropped responses and rejects only the oversized response",
+  async (level) => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        return new Response(new Uint8Array(Number(new URL(req.url).pathname.slice(1)) << 20));
+      },
+    });
+    try {
+      const origin = "http://127.0.0.1:" + server.port;
+      const source = `(async()=>{
+      for(const [size,count] of [[2,60],[20,20],[40,2]]){
+        for(const mode of size===2?["status"]:["arrayBuffer","text","cancel"]){
+          for(let k=0;k<count;k++){
+            const r=await fetch("${origin}/"+size);
+            if(r.status!==200)return false;
+            if(mode==="cancel")await r.body.cancel();
+            else if(mode!=="status")await r[mode]();
+          }
+        }
+      }
+      const e=await fetch("${origin}/70").catch(e=>e);
+      return [e.name,(await fetch("${origin}/1")).status];
+    })()`;
+      expect(
+        await runAt(
+          level,
+          `
+      const i=await create({net:{fetch:["${origin}/*"]}});
+      try{return await i.evaluate(${JSON.stringify(source)})}finally{await i.terminate()}
+    `,
+          90000,
+        ),
+      ).toEqual(["QuotaExceededError", 200]);
+    } finally {
+      server.stop(true);
+    }
+  },
+  100000,
+);
+
+test.each(LEVELS)(
+  "%s checks the matching path grant on each hop",
+  async (level) => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        return new URL(req.url).pathname.endsWith("redirect")
+          ? Response.redirect(new URL("/a/x%2Fy", req.url))
+          : new Response("ok");
+      },
+    });
+    try {
+      const origin = "http://127.0.0.1:" + server.port;
+      expect(
+        await runAt(
+          level,
+          `
+      const rows=[];
+      for(const path of ["/*","/a/*"]){
+        const i=await create({net:{fetch:["${origin}"+path]}});
+        try{
+          for(const suffix of ["x%2fy","x%5Cy","x%2Ey","x%252Fy","x%252ey","redirect"])
+            rows.push(await i.evaluate("fetch('${origin}/a/"+suffix+"').then(r=>r.status,()=>0)"));
+        }finally{await i.terminate()}
+      }
+      return rows;
+    `,
+        ),
+      ).toEqual([...Array(6).fill(200), ...Array(6).fill(0)]);
+    } finally {
+      server.stop(true);
+    }
+  },
+  30000,
+);
+
+test.each(LEVELS)(
+  "%s decodes large JPEG thumbnails and encodes a full HD image",
+  async (level) => {
+    expect(
+      await runAt(
+        level,
+        `
+    const rows=[];
+    for(const [w,h] of [[4096,4096],[1920,1080]]){
+      const d=new __SK_TEST_IMAGE__({data:new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="'+w+'" height="'+h+'"><rect width="100%" height="100%" fill="red"/></svg>'),type:"image/svg+xml"});
+      const {image}=await d.decode();
+      const jpeg=await __SK_TEST_ENCODER__.encode(image,{type:"image/jpeg"});
+      image.close();d.close();
+      const i=await create({modules:["skathi:image"],expose:{app:{jpeg:()=>jpeg}}});
+      try{
+        i.define("test","import {ImageDecoder, ImageEncoder} from 'skathi:image'; import {jpeg} from 'host:app'; export async function go(small){const d=new ImageDecoder({type:'image/jpeg',data:await jpeg()});const {image}=await d.decode(small?{maxSide:300}:{});return [image.width,image.height,image.pixels[0]>200,small||(await ImageEncoder.encode(image,{type:'image/jpeg'})).byteLength>0]}");
+        rows.push(await (await i.import("test")).call("go",w===4096));
+      }finally{await i.terminate()}
+    }
+    return rows;
+  `,
+        60000,
+      ),
+    ).toEqual([
+      [300, 300, true, true],
+      [1920, 1080, true, true],
+    ]);
+  },
+  70000,
+);
+
+test.each(LEVELS)(
+  "%s reports the slot cap as unsupported",
+  async (level) => {
+    expect(
+      await runAt(
+        level,
+        `
+    const live=[];
+    try{
+      while(live.length<300)live.push(await create({}));
+    }catch(e){return [e instanceof IsolateError,e.code]}
+    finally{await Promise.all(live.map(i=>i.terminate()))}
+  `,
+        30000,
+      ),
+    ).toEqual([true, "unsupported"]);
+  },
+  40000,
+);
+
+test.each(LEVELS)(
+  "%s reports denied DNS answers only on the app handle",
+  async (level) => {
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
+    try {
+      expect(
+        await runAt(
+          level,
+          `
+      const port=${server.port}, name="http://localhost:"+port+"/", pattern="http://*:"+port+"/*";
+      const i=await create({net:{fetch:[pattern]}});
+      const reports=[];
+      i.onnetwork=e=>reports.push([e.isTrusted,e.host,e.address,e.port]);
+      try {
+        const denied=await i.evaluate("postMessage({type:'network',address:'192.0.2.1'});fetch('"+name+"').then(()=>false,e=>e instanceof TypeError && !('address' in e) && !/127\\\\.0|::1/.test(String(e)))");
+        for(let n=0;n<100 && !reports.length;n++)await new Promise(r=>setTimeout(r,10));
+        if(!denied || !reports.length || !reports.every(([trusted,h,a,p])=>trusted && h==='localhost' && (a==='127.0.0.1'||a==='::1') && p===port))return [denied,reports];
+      } finally {await i.terminate()}
+      const j=await create({net:{fetch:[pattern,"http://127.0.0.1:"+port+"/*"]}});
+      try{return await j.evaluate("fetch('"+name+"').then(r=>r.text())")}finally{await j.terminate()}
+    `,
+        ),
+      ).toBe("ok");
+    } finally {
+      server.stop(true);
+    }
+  },
+  30000,
+);
+
+test("process postMessage rejects a burst before exhausting the helper", async () => {
+  expect(
+    await runAt(
+      "process",
+      `
+    const rows=[];
+    for(const limits of [undefined,{taskTime:5000}]){
+      const i=await create({limits});
+      try{
+        await i.evaluate("globalThis.count=0;onmessage=()=>{if(!count){const t=performance.now()+800;while(performance.now()<t){}}count++};0");
+        const block=new ArrayBuffer(4<<20);
+        let sent=0,failed=false;
+        try{for(;sent<24;sent++)i.postMessage(block)}catch(e){failed=e instanceof IsolateError && e.code==="memory"}
+        let retained=false;
+        try{i.postMessage(block,[block])}catch(e){retained=e.code==="memory" && block.byteLength===(4<<20)}
+        const count=await i.evaluate("count");
+        rows.push(failed && retained && sent>0 && count===sent && i.state==="running");
+      }finally{await i.terminate()}
+    }
+    return rows;
+  `,
+    ),
+  ).toEqual([true, true]);
+}, 30000);
+
+test("realm response pressure keeps frames moving", async () => {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(new Uint8Array(2 << 20)) });
+  try {
+    const source = `(async()=>{
+      globalThis.held=new Blob([new Uint8Array(63<<20)]);
+      let denied=0;
+      for(let j=0;j<20;j++){
+        await fetch("http://127.0.0.1:${server.port}/").catch(e=>{if(e.name==="QuotaExceededError")denied++});
+        await new Promise(r=>setTimeout(r,30));
+      }
+      return denied;
+    })()`;
+    expect(
+      await runAt(
+        "realm",
+        `
+      const i=await create({net:{fetch:["http://127.0.0.1:${server.port}/*"]}});
+      let count=0,running=true;
+      function frame(){if(running){count++;requestAnimationFrame(frame)}}
+      try{requestAnimationFrame(frame);return [await i.evaluate(${JSON.stringify(source)}),count>5]}
+      finally{running=false;await i.terminate()}
+    `,
+      ),
+    ).toEqual([20, true]);
+  } finally {
+    server.stop(true);
+  }
+}, 30000);
+
+test("isolate and TCP replies run between frames and in a hidden window", async () => {
+  const server = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      data(socket, bytes) {
+        socket.write(bytes);
+      },
+    },
+  });
+  const host = await launch({
+    app: "packages/test/apps/isolator/src/main.ts",
+    label: "isolator-waves",
+    window: [160, 100],
+  });
+  try {
+    const results = await runAt(
+      "vm",
+      `
+      const live=await Promise.all(["vm","realm","process"].map(level=>create({level})));
+      const tcp=await __SK_TEST_TCP__.connect({host:"127.0.0.1",port:${server.port}});
+      tcp.setNoDelay(true);
+      const reader=tcp.readable.getReader(),writer=tcp.writable.getWriter();
+      const times=[],rows=[];
+      let active=true;
+      function frame(t){if(active){times.push(t);document.getElementById("ready").style.opacity=String(0.7+Math.sin(t/200)*0.25);requestAnimationFrame(frame)}}
+      try {
+        await new Promise(r=>requestAnimationFrame(r));requestAnimationFrame(frame);
+        for(const hidden of [false,true]){
+          if(hidden){active=false;__SK_WINDOW__.appWindow.hide();await new Promise(r=>setTimeout(r,400))}
+          for(const work of [...live.map(i=>()=>i.evaluate("1")),async()=>{await writer.write("x");await reader.read()}]){
+            const start=performance.now(),n=times.length;
+            for(let k=0;k<40;k++)await work();
+            rows.push(hidden?performance.now()-start<1800:times.length-n<30);
+          }
+          if(!hidden){
+            times.length=0;
+            const start=performance.now(),jobs=[];
+            while(performance.now()-start<1000){
+              await new Promise(r=>requestAnimationFrame(r));
+              while(jobs.length<Math.min(1000,Math.floor(performance.now()-start)))jobs.push(live[0].evaluate("1"));
+            }
+            await Promise.all(jobs);
+            const intervals=times.slice(1).map((t,j)=>t-times[j]).sort((a,b)=>a-b);
+            rows.push(jobs.length===1000 && intervals.length>10 && intervals[Math.floor(intervals.length*.95)]<100);
+          }
+        }
+        return rows;
+      }finally{active=false;await tcp.close();await Promise.all(live.map(i=>i.terminate()))}
+    `,
+      45000,
+      host,
+    );
+    expect(results).toEqual(Array(9).fill(true));
+  } finally {
+    server.stop(true);
+    await host.close();
+  }
+}, 60000);
+
 const imagePlugin = `
 import {ImageDecoder, ImageEncoder} from "skathi:image";
 function svg(width,height,body="") {
@@ -570,7 +1022,7 @@ for (const level of LEVELS) {
     `,
       ),
     ).toEqual([
-      ["RangeError", "QuotaExceededError", "QuotaExceededError", "QuotaExceededError", 4, 255, true],
+      ["RangeError", "QuotaExceededError", "ok", "ok", 4, 255, true],
       [true, true, "ok"],
     ]);
   });
@@ -1138,11 +1590,11 @@ test.each(LEVELS)("%s a wildcard fetch grant reaches no private address however 
       `
       const i=await create({net:{fetch:["http://*:${port}/*"]}});
       try {
-        return await i.evaluate(\`Promise.all(["http://0.0.0.0:${port}/","http://[::]:${port}/","http://[::ffff:127.0.0.1]:${port}/","http://2130706433:${port}/","http://0x7f.1:${port}/"].map(u=>fetch(u).then(()=>"reached",e=>e.name)))\`);
+        return await i.evaluate(\`Promise.all(["http://localhost:${port}/","http://0.0.0.0:${port}/","http://[::]:${port}/","http://[::ffff:127.0.0.1]:${port}/","http://2130706433:${port}/","http://0x7f.1:${port}/"].map(u=>fetch(u).then(()=>"reached",e=>e.name)))\`);
       } finally { await i.terminate(); }
     `,
     );
-    expect(result).toEqual(Array.from({ length: 5 }, () => "TypeError"));
+    expect(result).toEqual(Array.from({ length: 6 }, () => "TypeError"));
     expect(hits).toBe(0);
   } finally {
     server.stop(true);
@@ -1202,27 +1654,19 @@ test.each(LEVELS)("%s receives resizable app buffers and detaches the sender", a
   ).toEqual([0, [true, 32, 42]]);
 });
 
-test("terminating a VM during an atomic wait releases its thread slot", async () => {
+test("terminating a VM in a native loop releases its thread slot before exit", async () => {
   expect(
     await run(`
     const live=[];
-    const atCapacity=e=>e instanceof IsolateError && e.message.includes("16 active Moderate isolates");
-    async function acquireSlot(deadline){
-      for(;;){
-        try{return await create({})}catch(e){if(!atCapacity(e)||Date.now()>=deadline)throw e}
-        await new Promise(r=>setTimeout(r,10));
-      }
-    }
     try{
-      const deadline=Date.now()+5000;
-      for(let n=0;n<16;n++)live.push(await acquireSlot(deadline));
-      let refused=false;try{live.push(await create({}))}catch(e){if(!atCapacity(e))throw e;refused=true}
+      for(let n=0;n<16;n++)live.push(await create({}));
+      const refused=await create({}).then(j=>j.terminate(),e=>e instanceof IsolateError);
       const i=live[0], entered=new Promise(r=>i.onmessage=r);
-      const pending=i.evaluate("const m=new WebAssembly.Memory({initial:1,maximum:1,shared:true});postMessage('starting'); Atomics.wait(new Int32Array(m.buffer),0,0,5000)").then(x=>x,e=>e.code??e.message);
+      const pending=i.evaluate("postMessage('starting'); for (;;) new URL('http://a/b')").then(x=>x,e=>e.code??e.message);
       await entered; await new Promise(r=>setTimeout(r,50));
       const start=Date.now();const exit=await i.terminate();
       const elapsed=Date.now()-start;
-      live.push(await acquireSlot(start+2000));
+      live.push(await create({}));
       return [refused,exit.reason,await pending,elapsed<1000,Date.now()-start<2000];
     }finally{await Promise.all(live.map(i=>i.terminate()))}
   `),
@@ -1391,10 +1835,10 @@ describe.each(LEVELS)("%s isolates", (level) => {
         const values=await received;
         const large = new ArrayBuffer(64*1024*1024);
         let code;try{i.postMessage(large,[large])}catch(e){code=e.code;}
-        return [b.byteLength,values,code,large.byteLength,(await i.exited).reason];
+        return [b.byteLength,values,code,large.byteLength,await i.evaluate("6*7")];
       } finally {native.free();await i.terminate();}
     `),
-    ).toEqual([0, [7, 9], "memory", 64 * 1024 * 1024, "memory"]);
+    ).toEqual([0, [7, 9], "memory", 64 * 1024 * 1024, 42]);
   });
 
   test("callbacks only cross in top-level positions and live handles have a per-direction limit", async () => {
@@ -1537,12 +1981,13 @@ describe.each(LEVELS)("%s isolates", (level) => {
       try {
         i.define("events", "import {hold} from 'host:events'; let last; const one=()=>1; export function receive(...fs){if(!last)last=fs[0];return fs.every(f=>f===last)} export async function fill(){return hold(...Array.from({length:4096},()=>()=>0))} export function unique(){return hold(()=>0)} export function same(){return one}");
         const m=await i.import("events"), f=()=>0, fs=Array(1000).fill(f);
+        // Let subsequent replies unwind the delivery that returned the proxy before forcing GC.
+        let a=await m.call("same"), b=await m.call("same");
+        const stable=a===b; a=null;b=null;
         for(let n=0;n<100;n++){
           const replies=await Promise.all(Array.from({length:10},()=>m.call("receive",...fs)));
           batches+=replies.filter(Boolean).length;
         }
-        let a=await m.call("same"), b=await m.call("same");
-        const stable=a===b; a=null;b=null;
         for(let n=0;n<3;n++){await new Promise(r=>setTimeout(r,10));__SK_TEST_GC__.collect();}
         const full=await m.call("fill");
         let over;try{await m.call("unique")}catch(e){over=e.name}
@@ -1963,6 +2408,10 @@ test.each(LEVELS)(
 test.each(LEVELS)(
   "%s reopens all disk grants after a host restart",
   async (level) => {
+    const dataDir =
+      process.platform === "win32"
+        ? mkdtempSync(join(tmpdir(), ("restart-" + level).padEnd(130 - tmpdir().length - 7, "a")))
+        : undefined;
     let hits = 0;
     const server = Bun.serve({
       hostname: "127.0.0.1",
@@ -1976,7 +2425,10 @@ test.each(LEVELS)(
         const host = await launch({
           app: "packages/test/apps/isolator/src/main.ts",
           label: "storage-restart-" + level,
-          env: { SK_APP_NAME: "sk-isolate-restart-" + process.pid },
+          env: {
+            SK_APP_NAME: "sk-isolate-restart-" + process.pid,
+            ...(dataDir ? { SK_DATA_DIR: dataDir } : {}),
+          },
         });
         try {
           const sealed = process.platform === "win32";
@@ -1990,7 +2442,7 @@ test.each(LEVELS)(
           const result = await runAt(
             level,
             `
- const id="restart-${level}",part=isolator.partition(id),url="http://127.0.0.1:${server.port}/restart";
+ const id="restart-${level}".padEnd(64,"a"),part=isolator.partition(id),url="http://127.0.0.1:${server.port}/restart";
  if(${first})await part.delete();
  const i=await create({partition:id,storage:{local:true,session:true,indexedDB:true},net:{fetch:[url],cache:true}});
  try{
@@ -2006,9 +2458,9 @@ test.each(LEVELS)(
           );
           expect(result).toEqual(["1", "yes", "kept", first ? "temp" : null]);
           if (first && sealed) {
-            const key = Buffer.from("restart-" + level).toString("hex");
+            const key = Buffer.from(("restart-" + level).padEnd(64, "a")).toString("hex");
             const data = join(folder, "isolates", key);
-            const http = join(folder, "..", "cache", "isolates", key, "http");
+            const http = join(folder, "cache", "isolates", key, "http");
             expect(readFileSync(join(data, "localStorage.sealed")).includes("saved")).toBeFalse();
             const files = readdirSync(join(data, "idb")).filter((n) => n.endsWith(".sqlite3"));
             expect(files.length).toBeGreaterThan(0);
@@ -2023,6 +2475,17 @@ test.each(LEVELS)(
       expect(hits).toBe(1);
     } finally {
       server.stop(true);
+      if (dataDir) {
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await rm(dataDir, { recursive: true, force: true });
+            break;
+          } catch (e) {
+            if (attempt === 10 || !(e instanceof Error && "code" in e && e.code === "EBUSY")) throw e;
+            await Bun.sleep(100);
+          }
+        }
+      }
     }
   },
   60000,
@@ -2240,6 +2703,8 @@ test.each(LEVELS)(
    let i=await create(opts("/*"));
    try{
      const first=await i.evaluate(source("wide-secret","default"));
+     // usage waits for the asynchronous cache writer.
+     await part.usage();
      const hit=await i.evaluate(source("wide-secret","only-if-cached"));
      const miss=await i.evaluate(source("another","only-if-cached")).then(()=>false,()=>true);
      await i.terminate();
@@ -2477,7 +2942,7 @@ describe("realm", () => {
       rows.push((await i.exited).reason);
       i=await create({});
       try {
-        rows.push(await i.evaluate("try { Atomics.wait(new Int32Array(new WebAssembly.Memory({initial:1,maximum:1,shared:true}).buffer),0,0,10); 'waited' } catch (e) { e.name }"));
+        rows.push(await i.evaluate("try { Atomics.wait(new Int32Array(1),0,0,10); 'waited' } catch (e) { e.name }"));
       } finally { await i.terminate(); }
       rows.push(await Promise.resolve(6*7));
       return rows;

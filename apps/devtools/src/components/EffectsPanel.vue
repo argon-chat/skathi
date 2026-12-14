@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import type { InspectorRequest } from "../inspector-model";
 import {
+  changeStops,
   controlsFor,
   cssText,
   draftFrom,
@@ -30,7 +31,7 @@ const reply = ref<EffectsReply | null>(null);
 const error = ref("");
 const node = ref<ShadingNode | null>(null);
 const picked = ref<string | null>(null);
-const draft = ref<Draft>({ values: {}, enabled: {}, urls: {} });
+const draft = ref<Draft>({ values: {}, enabled: {}, urls: {}, palettes: {} });
 const applied = ref<SetReply | null>(null);
 const copied = ref(false);
 
@@ -82,12 +83,12 @@ async function loadNode(rebuild: boolean): Promise<void> {
 function rebuildDraft(): void {
   const effect = editing.value;
   if (!effect) {
-    draft.value = { values: {}, enabled: {}, urls: {} };
+    draft.value = { values: {}, enabled: {}, urls: {}, palettes: {} };
     return;
   }
   const n = node.value;
   const same = n?.effect?.toLowerCase() === effect.name.toLowerCase();
-  draft.value = draftFrom(effect, n?.value ?? null, same ? (n?.params ?? null) : null);
+  draft.value = draftFrom(effect, n?.value ?? null, same ? (n?.params ?? null) : null, same ? n?.palettes : null);
 }
 
 let sending = false;
@@ -151,12 +152,21 @@ function commitNumber(param: EffectParam, event: Event): void {
   setScalar(param, raw);
 }
 
-function setColor(param: EffectParam, hex: string): void {
+function colors(param: EffectParam): number[][] {
+  return draft.value.palettes[param.name] ?? [draft.value.values[param.name] ?? param.default];
+}
+
+function updateStops(param: EffectParam, remove?: number): void {
+  if (changeStops(draft.value, param, remove)) void apply();
+}
+
+function setColor(param: EffectParam, index: number, hex: string): void {
   const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
   if (!m) return;
-  const prev = draft.value.values[param.name] ?? [];
+  const stop = colors(param)[index];
+  if (!stop) return;
   const rgb = [0, 2, 4].map((i) => parseInt(m[1]!.slice(i, i + 2), 16) / 255);
-  draft.value.values[param.name] = [...rgb, prev[3] ?? 1];
+  stop.splice(0, 3, ...rgb);
   draft.value.enabled[param.name] = true;
   void apply();
 }
@@ -171,11 +181,12 @@ function commitUrl(param: EffectParam, event: Event): void {
   void apply();
 }
 
-function setAlpha(param: EffectParam, raw: string): void {
+function setAlpha(param: EffectParam, index: number, raw: string): void {
   const a = Number(raw);
   if (!Number.isFinite(a)) return;
-  const prev = draft.value.values[param.name] ?? [1, 1, 1, 1];
-  draft.value.values[param.name] = [prev[0] ?? 1, prev[1] ?? 1, prev[2] ?? 1, a];
+  const stop = colors(param)[index];
+  if (!stop) return;
+  stop[3] = a;
   draft.value.enabled[param.name] = true;
   void apply();
 }
@@ -200,10 +211,6 @@ function toggle(control: Control): void {
 
 function scalar(param: EffectParam): number {
   return draft.value.values[param.name]?.[0] ?? param.default[0] ?? 0;
-}
-
-function color(param: EffectParam): number[] {
-  return draft.value.values[param.name] ?? param.default;
 }
 
 async function copy(): Promise<void> {
@@ -233,7 +240,8 @@ watch(
   },
 );
 watch(effects, () => {
-  if (editing.value && !Object.keys(draft.value.values).length) rebuildDraft();
+  if (editing.value && !Object.keys(draft.value.values).length && !Object.keys(draft.value.palettes).length)
+    rebuildDraft();
 });
 const TREE_REFRESH_MS = 1000;
 let treeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -366,6 +374,16 @@ onMounted(async () => {
                 <span class="unit">{{ c.scalar.unit }}</span>
               </template>
 
+              <select
+                v-else-if="c.type === 'enum'"
+                class="input"
+                :aria-label="c.key"
+                :value="scalar(c.param)"
+                @change="setScalar(c.param, inputValue($event))"
+              >
+                <option v-for="item in c.param.cases" :key="item.name" :value="item.value">{{ item.css }}</option>
+              </select>
+
               <template v-else-if="c.type === 'vector'">
                 <div class="parts">
                   <div v-for="p in c.parts" :key="p.axis" class="part">
@@ -392,27 +410,46 @@ onMounted(async () => {
                 </div>
               </template>
 
-              <template v-else-if="c.type === 'color'">
-                <input
-                  class="swatch"
-                  type="color"
-                  :value="hexColor(color(c.param), false)"
-                  :aria-label="c.key"
-                  @input="setColor(c.param, inputValue($event))"
-                />
-                <span class="hex mono">{{ hexColor(color(c.param)) }}</span>
-                <span class="axis mono">α</span>
-                <input
-                  class="slider alpha"
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.01"
-                  :value="color(c.param)[3] ?? 1"
-                  :aria-label="`${c.key} alpha`"
-                  @input="setAlpha(c.param, inputValue($event))"
-                />
-              </template>
+              <div v-else-if="c.type === 'color' || c.type === 'colors'" class="parts">
+                <div v-for="(stop, i) in colors(c.param)" :key="i" class="part">
+                  <input
+                    class="swatch"
+                    type="color"
+                    :value="hexColor(stop, false)"
+                    :aria-label="`${c.key} ${i + 1}`"
+                    @input="setColor(c.param, i, inputValue($event))"
+                  />
+                  <span class="hex mono">{{ hexColor(stop) }}</span>
+                  <span class="axis mono">α</span>
+                  <input
+                    class="slider alpha"
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    :value="stop[3] ?? 1"
+                    :aria-label="`${c.key} ${i + 1} alpha`"
+                    @input="setAlpha(c.param, i, inputValue($event))"
+                  />
+                  <button
+                    v-if="c.type === 'colors'"
+                    class="btn"
+                    :disabled="colors(c.param).length <= 1"
+                    :aria-label="`Remove ${c.key} stop ${i + 1}`"
+                    @click="updateStops(c.param, i)"
+                  >
+                    −
+                  </button>
+                </div>
+                <button
+                  v-if="c.type === 'colors'"
+                  class="btn"
+                  :disabled="colors(c.param).length >= c.param.capacity"
+                  @click="updateStops(c.param)"
+                >
+                  Add stop
+                </button>
+              </div>
 
               <template v-else-if="c.type === 'texture'">
                 <input

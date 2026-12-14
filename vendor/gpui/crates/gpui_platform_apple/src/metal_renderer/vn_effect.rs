@@ -205,6 +205,11 @@ impl MetalRenderer {
             let quad = draw.effects.quads[base + index];
             let history = draw.effects.histories[index].as_ref();
             let layer = [content.as_ref(), history.map(|history| &history.read)];
+            let colors = draw
+                .instances
+                .effect_colors
+                .as_ref()
+                .filter(|_| quad.has_colors());
             let state = self.backdrop.ready().context("effect pipelines missing")?;
 
             if let Some(history) = history
@@ -232,6 +237,7 @@ impl MetalRenderer {
                     &encoder,
                     pipeline,
                     instances,
+                    colors,
                     viewport_size,
                     None,
                     layer,
@@ -273,6 +279,7 @@ impl MetalRenderer {
                 &encoder,
                 pipeline,
                 instances,
+                colors,
                 viewport_size,
                 textures.as_ref(),
                 layer,

@@ -36,6 +36,8 @@ export interface FsGrant {
 export interface IsolateLimits {
   /** Bytes of VM heap at Moderate, or total helper process memory at Max. */
   memory?: number;
+  /** Milliseconds to wait for a process helper to start. Defaults to two minutes. */
+  startTime?: number;
   taskTime?: number;
 }
 
@@ -53,6 +55,7 @@ export interface IsolateOptions {
   resolve?: (specifier: string, referrer: string) => ModuleSource | null | Promise<ModuleSource | null>;
   /** Max only. The helper runs with JIT disabled by default. */
   jit?: boolean;
+  /** Max only. Enabled when the host provides WebAssembly. */
   wasm?: boolean;
 }
 
@@ -122,6 +125,8 @@ export interface IsolateSupport {
 
 export interface IsolateExit {
   reason: "closed" | "terminated" | "timeout" | "memory" | "crashed";
+  /** The VM thread still held its slot and partition when the exit was reported. */
+  lingering?: boolean;
   /** Helper exit status at Max. A Unix signal is reported as its negative number. */
   exitCode?: number;
   /** Present when the host could not persist the last partition writes. */
@@ -136,18 +141,23 @@ export interface IsolateMemory {
   process?: number;
 }
 
-export interface IsolateNetworkEvent extends Event {
-  readonly kind: "certificate-refused";
-  readonly origin: string;
-  readonly fingerprint: string;
-}
+export type IsolateNetworkEvent = Event &
+  (
+    | {
+        readonly kind: "address-refused";
+        readonly host: string;
+        readonly address: string;
+        readonly port: number;
+      }
+    | { readonly kind: "certificate-refused"; readonly origin: string; readonly fingerprint: string }
+  );
 
 declare class NativeIsolate extends EventTarget {
   private constructor();
   readonly id: number;
   readonly name: string;
   readonly level: IsolateLevel;
-  readonly state: "running" | "closed";
+  readonly state: "running" | "lingering" | "closed";
   readonly exited: Promise<IsolateExit>;
   define(specifier: string, source: ModuleSource): void;
   import(specifier: string): Promise<IsolateModule>;
@@ -156,7 +166,6 @@ declare class NativeIsolate extends EventTarget {
   onmessage: ((event: MessageEvent) => void) | null;
   onmessageerror: ((event: MessageEvent) => void) | null;
   onerror: ((event: ErrorEvent) => void) | null;
-  /** A refused TLS leaf certificate, reported only to the app. */
   onnetwork: ((event: IsolateNetworkEvent) => void) | null;
   memory(): Promise<IsolateMemory>;
   terminate(): Promise<IsolateExit>;

@@ -6,12 +6,16 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-include = ["src/**/*", "tests/appkit_quit.rs", "build.rs", "build_native_inspector.rs", "devtools/app.prod.js", "devtools/window.json"]
+include = ["src/**/*", "tests/appkit_quit.rs", "tests/isolate_host.rs", "build.rs", "build_native_inspector.rs", "devtools/app.prod.js", "devtools/window.json"]
 # Compiles `apps/devtools` into the executable and emits `cfg(sk_devtools)`.
 build = "build.rs"
 
 [[test]]
 name = "appkit_quit"
+harness = false
+
+[[test]]
+name = "isolate_host"
 harness = false
 
 [features]
@@ -140,6 +144,9 @@ gpui = { package = "skathi-gpui", path = "../../vendor/gpui/crates/gpui", versio
 ] }
 # `skathi:image`: ico, tiff and pnm are linked for `<img>` already; the rest are small and pure Rust.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif", "ico", "tiff", "pnm", "qoi", "tga", "hdr", "ff", "dds"] }
+# Isolate thumbnails need PNG scanlines and indexed GIF frames.
+png = "0.18"
+gif = "0.14"
 resvg = { version = "0.49.0", default-features = false, features = ["raster-images"] }
 usvg = { version = "0.49.0", default-features = false }
 log = "0.4"
@@ -198,6 +205,7 @@ specta-serde = { version = "=0.0.15", optional = true }
 specta-typescript = { version = "=0.0.15", optional = true }
 
 [dev-dependencies]
+tempfile = "3"
 skathi-macros = { path = "../skathi-macros", version = "0.12.0", features = ["types"] }
 # The marshalling conformance test compares against serde_json reading floats exactly.
 serde_json = { version = "1", features = ["float_roundtrip"] }
@@ -224,7 +232,6 @@ dispatch2 = "0.3.1"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSMenu", "NSMenuItem"] }
 objc2-core-services = { version = "0.3.2", default-features = false, features = ["AEMach", "AERegistry", "AppleEvents"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSAppleEventDescriptor", "NSRunLoop", "libc", "objc2-core-services"] }
-tempfile = "3"
 # examples/surface.rs renders Metal frames, IOSurfaces and CVPixelBuffers for `<sk-surface>`.
 objc2 = "0.6"
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFDictionary", "CFString"] }

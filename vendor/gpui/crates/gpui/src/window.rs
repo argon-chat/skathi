@@ -1398,6 +1398,8 @@ pub(crate) struct Frame {
     pub(crate) element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
     accessed_element_states: Vec<(GlobalElementId, TypeId)>,
     pub(crate) mouse_listeners: Vec<Option<AnyMouseListener>>,
+    vn_press_views: Vec<(u32, EntityId)>,
+    vn_press_view_by_tag: FxHashMap<u32, EntityId>,
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
     pub(crate) hitboxes: Vec<Hitbox>,
@@ -1465,6 +1467,7 @@ pub(crate) struct PaintIndex {
     #[cfg(any(test, feature = "test-support"))]
     debug_bounds_index: usize,
     mouse_listeners_index: usize,
+    vn_press_views_index: usize,
     input_handlers_index: usize,
     cursor_styles_index: usize,
     window_control_hitboxes_index: usize,
@@ -1488,6 +1491,8 @@ impl Frame {
             element_states: FxHashMap::default(),
             accessed_element_states: Vec::new(),
             mouse_listeners: Vec::new(),
+            vn_press_views: Vec::new(),
+            vn_press_view_by_tag: FxHashMap::default(),
             dispatch_tree,
             scene: Scene::default(),
             hitboxes: Vec::new(),
@@ -1520,6 +1525,8 @@ impl Frame {
         self.element_states.clear();
         self.accessed_element_states.clear();
         self.mouse_listeners.clear();
+        self.vn_press_views.clear();
+        self.vn_press_view_by_tag.clear();
         self.dispatch_tree.clear();
         self.scene.clear();
         self.input_handlers.clear();
@@ -1691,6 +1698,8 @@ impl Frame {
     }
 
     pub(crate) fn finish(&mut self, prev_frame: &mut Self) {
+        self.vn_press_view_by_tag
+            .extend(self.vn_press_views.iter().copied());
         for element_state_key in &self.accessed_element_states {
             if let Some((element_state_key, element_state)) =
                 prev_frame.element_states.remove_entry(element_state_key)
@@ -1920,6 +1929,17 @@ enum InputModality {
     Mouse,
     Keyboard,
     Touch,
+}
+
+/// Press inputs in window coordinates and effect-clock seconds.
+#[derive(Clone, Copy, Default)]
+pub struct VnEffectPress {
+    /// Most recent contact start on this element.
+    pub press: Option<(Point<Pixels>, f32)>,
+    /// Most recent contact end, including cancellation.
+    pub release: Option<(Point<Pixels>, f32)>,
+    /// At least one contact remains down.
+    pub held: bool,
 }
 
 /// vue-native fork: what an effect's host-filled pointer parameters read, and
@@ -2215,6 +2235,7 @@ pub struct Window {
     /// change to false clear it. It starts as the platform's `is_hovered()`.
     pointer_inside: bool,
     vn_effect_pointer: VnEffectPointer,
+    vn_effect_press: Option<fn(&Window, u32) -> VnEffectPress>,
     /// vue-native fork: the identity of the element whose style paints next,
     /// which keys an `[SkHistory]` effect's state; 0 when it has none.
     vn_effect_element: u64,
@@ -3600,6 +3621,7 @@ impl Window {
             visibility,
             visibility_observers: SingleSubscriberSet::new(),
             vn_effect_pointer: VnEffectPointer::new(hovered.get()),
+            vn_effect_press: None,
             vn_effect_element: 0,
             vn_effect_phases: FxHashMap::default(),
             vn_effect_ticks: FxHashMap::default(),
@@ -6654,6 +6676,7 @@ impl Window {
             #[cfg(any(test, feature = "test-support"))]
             debug_bounds_index: self.next_frame.debug_bounds_records.len(),
             mouse_listeners_index: self.next_frame.mouse_listeners.len(),
+            vn_press_views_index: self.next_frame.vn_press_views.len(),
             input_handlers_index: self.next_frame.input_handlers.len(),
             cursor_styles_index: self.next_frame.cursor_styles.len(),
             window_control_hitboxes_index: self.next_frame.window_control_hitboxes.len(),
@@ -6693,6 +6716,10 @@ impl Window {
                 [range.start.input_handlers_index..range.end.input_handlers_index]
                 .iter_mut()
                 .map(|handler| handler.take()),
+        );
+        self.next_frame.vn_press_views.extend_from_slice(
+            &self.rendered_frame.vn_press_views
+                [range.start.vn_press_views_index..range.end.vn_press_views_index],
         );
         self.next_frame.mouse_listeners.extend(
             self.rendered_frame.mouse_listeners
@@ -8313,7 +8340,7 @@ impl Window {
 
         let scale_factor = self.scale_factor();
         let blur_radius = effect.radius.scale(scale_factor);
-        if blur_radius.0 <= 0. {
+        if blur_radius.0 <= 0. && effect.saturation == 1. {
             let tint = effect.tint.opacity(opacity);
             if tint.a > 0. {
                 self.paint_quad(
@@ -8337,7 +8364,7 @@ impl Window {
         };
         self.next_frame.scene.insert_primitive(BackdropBlurRect {
             order: 0,
-            pad: 0,
+            saturation: effect.saturation,
             bounds,
             content_mask: self.snapped_content_mask(),
             corner_radii: corner_radii.scale(scale_factor * k),
@@ -8426,7 +8453,7 @@ impl Window {
             bounds,
             corner_radii,
             corner_shapes,
-            spec,
+            &spec,
             element,
             opacity,
             textures.as_deref(),
@@ -8453,6 +8480,16 @@ impl Window {
             content_mask,
         });
         self.next_frame.scene.vn_pop_isolation();
+    }
+
+    /// Supplies press inputs for a tagged element when its effect paints.
+    pub fn set_vn_effect_press(&mut self, read: fn(&Window, u32) -> VnEffectPress) {
+        self.vn_effect_press = Some(read);
+    }
+
+    /// The view painting this tag's press inputs, including cached paint.
+    pub fn vn_effect_press_view(&self, tag: u32) -> Option<EntityId> {
+        self.rendered_frame.vn_press_view_by_tag.get(&tag).copied()
     }
 
     /// vue-native fork: names the element whose style paints next
@@ -8495,7 +8532,7 @@ impl Window {
                 bounds,
                 corner_radii,
                 corner_shapes,
-                *spec,
+                spec,
                 element,
                 opacity * weight,
                 textures.as_deref(),
@@ -8556,7 +8593,7 @@ impl Window {
         bounds: Bounds<Pixels>,
         corner_radii: Corners<Pixels>,
         corner_shapes: Corners<CornerShape>,
-        spec: EffectSpec,
+        spec: &EffectSpec,
         element: u64,
         opacity: f32,
         textures: Option<&crate::EffectTextureSet>,
@@ -8585,7 +8622,7 @@ impl Window {
                 *param *= scale_factor;
             }
         }
-        crate::write_effect_texture_sizes(&spec, textures, &mut params);
+        crate::write_effect_texture_sizes(spec, textures, &mut params);
 
         // vue-native fork: as for the backdrop blur — no `transformation`
         // field, so the element transform is folded into the rect, and a
@@ -8632,15 +8669,45 @@ impl Window {
         });
         let now = tick.map_or(real_time, |(time, _)| time);
 
+        // The element box as the shader recovers it from the drawn quad.
+        let local = |position: Point<Pixels>| {
+            let origin = draw_bounds.origin.map(|c| c.0 + bleed.0);
+            let size = draw_bounds.size.map(|c| (c.0 - 2. * bleed.0).max(1.));
+            let p = position.map(|c| c.0 * scale_factor);
+            [
+                (p.x - origin.x) / size.width,
+                (p.y - origin.y) / size.height,
+            ]
+        };
         if let Some(slot) = spec.pointer_param.map(usize::from)
             && slot + 2 <= params.len()
         {
-            // The element box as the shader recovers it from the drawn quad.
-            let origin = draw_bounds.origin.map(|c| c.0 + bleed.0);
-            let size = draw_bounds.size.map(|c| (c.0 - 2. * bleed.0).max(1.));
-            let pointer = self.mouse_position.map(|c| c.0 * scale_factor);
-            params[slot] = (pointer.x - origin.x) / size.width;
-            params[slot + 1] = (pointer.y - origin.y) / size.height;
+            params[slot..slot + 2].copy_from_slice(&local(self.mouse_position));
+        }
+        if spec.press_param.is_some() || spec.release_param.is_some() {
+            let tag = self.vn_hitbox_tag;
+            let state = self
+                .vn_effect_press
+                .map(|read| read(self, tag))
+                .unwrap_or_default();
+            let view = self.current_view();
+            self.next_frame.vn_press_views.push((tag, view));
+            let event = |sample: Option<(Point<Pixels>, f32)>| {
+                let (position, time) = sample.unwrap_or((Point::default(), VnEffectPointer::NEVER));
+                let [x, y] = local(position);
+                [x, y, time]
+            };
+            if let Some(slot) = spec.press_param.map(usize::from)
+                && slot + 4 <= params.len()
+            {
+                params[slot..slot + 3].copy_from_slice(&event(state.press));
+                params[slot + 3] = f32::from(state.held);
+            }
+            if let Some(slot) = spec.release_param.map(usize::from)
+                && slot + 3 <= params.len()
+            {
+                params[slot..slot + 3].copy_from_slice(&event(state.release));
+            }
         }
         if let Some(slot) = spec.pointer_times_param.map(usize::from)
             && slot + 3 <= params.len()
@@ -8656,7 +8723,7 @@ impl Window {
             && slot < params.len()
             && element != 0
         {
-            let key = vn_phase_key(element, &spec);
+            let key = vn_phase_key(element, spec);
             let previous = self.vn_effect_phases.get(&key).copied();
             let phase = VnEffectPhase::advance(previous, params[slot], now);
             self.vn_effect_phases.insert(key, phase);
@@ -8672,9 +8739,7 @@ impl Window {
             flags |= crate::EFFECT_FLAG_BACKDROP_REACH;
         }
 
-        let mut clocked = spec;
-        clocked.params = params;
-        if spec.animated || clocked.clock_running(real_time) {
+        if spec.animated || spec.clock_running_with(real_time, &params) {
             if let Some((_, delay)) = tick {
                 let due = Instant::now() + delay;
                 let view = self.current_view();
@@ -8687,7 +8752,7 @@ impl Window {
             }
         }
 
-        Some(EffectQuad {
+        let mut quad = EffectQuad {
             order: 0,
             effect_id: spec.id,
             bounds: draw_bounds,
@@ -8703,7 +8768,13 @@ impl Window {
             corner_shapes: CornerShapes::new(&corner_shapes),
             backdrop_reach: backdrop_reach.unwrap_or_default(),
             pad: 0,
-        })
+        };
+        if let Some(palette) = &spec.palette {
+            self.next_frame
+                .scene
+                .set_effect_colors(&mut quad, &palette.stops);
+        }
+        Some(quad)
     }
 
     /// vue-native: makes `bounds` (rounded by `corner_radii`) transparent in
@@ -13362,6 +13433,8 @@ pub struct BackdropBlurEffect {
     /// Non-positive values are treated as zero. Renderers may clamp large radii
     /// to a fixed implementation limit.
     pub radius: Pixels,
+    /// CSS saturation factor, with 1 preserving the original color.
+    pub saturation: f32,
     /// Tint color composited over the blurred backdrop.
     ///
     /// CSS models the element's own `background-color` as a separate paint over
@@ -13392,6 +13465,7 @@ impl Default for BackdropBlurEffect {
     fn default() -> Self {
         Self {
             radius: px(20.),
+            saturation: 1.,
             tint: transparent_black(),
         }
     }
@@ -18038,7 +18112,9 @@ mod vn_tagged_transform_tests {
             window: &mut Window,
             cx: &mut App,
         ) {
+            let previous = window.set_hitbox_tag(self.tag);
             self.inner.paint(window, cx);
+            window.set_hitbox_tag(previous);
         }
     }
 
@@ -18047,6 +18123,93 @@ mod vn_tagged_transform_tests {
             translate: (x, y),
             scale: (scale, scale),
             ..TransformSpec::IDENTITY
+        }
+    }
+
+    #[gpui::test]
+    fn press_inputs_use_the_painted_box_and_schedule_only_their_event_windows(
+        cx: &mut TestAppContext,
+    ) {
+        struct Target(u32);
+        impl Render for Target {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                window.set_vn_effect_press(|_, tag| {
+                    let now = crate::effect_clock_seconds();
+                    crate::VnEffectPress {
+                        press: (tag >= 2).then(|| {
+                            (
+                                crate::point(px(50.), px(25.)),
+                                if tag == 3 { now - 2. } else { now },
+                            )
+                        }),
+                        release: (tag == 3).then(|| (crate::point(px(250.), px(-25.)), now)),
+                        held: matches!(tag, 2 | 4),
+                    }
+                });
+                let mut spec = crate::EffectSpec::NONE;
+                spec.id = 0;
+                if self.0 != 0 {
+                    spec.press_param = Some(0);
+                    spec.release_param = Some(4);
+                    spec.clock_mask = (1 << 2) | (1 << 6);
+                    spec.clock_window = 1.;
+                }
+                let mut element = div().w(px(100.)).h(px(50.));
+                element.style().vn_effect = Some(spec.clone());
+                if self.0 == 2 {
+                    let mut child = div().ml(px(20.)).w(px(40.)).h(px(25.));
+                    child.style().vn_effect = Some(spec);
+                    element = element.child(Probe {
+                        tag: 4,
+                        inner: child.into_any_element(),
+                        seen: Rc::default(),
+                    });
+                }
+                if self.0 == 3 {
+                    element = element.w(px(200.));
+                    element.style().vn_transform = Some(moved(
+                        TransformLength::Pixels(25.),
+                        TransformLength::ZERO,
+                        1.,
+                    ));
+                }
+                Probe {
+                    tag: self.0,
+                    inner: element.into_any_element(),
+                    seen: Rc::default(),
+                }
+            }
+        }
+        let window = cx.open_window(size(px(400.), px(200.)), |_, _| Target(0));
+        for tag in 0..=3 {
+            window
+                .update(cx, |target, _, cx| {
+                    target.0 = tag;
+                    cx.notify();
+                })
+                .unwrap();
+            cx.update_window(window.into(), |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+                let params = window.rendered_frame.scene.effect_quads[0].params;
+                assert_eq!(window.vn_effect_press_view(tag).is_some(), tag != 0);
+                assert_eq!(window.vn_effect_press_view(4).is_some(), tag == 2);
+                assert_eq!(window.simulate_next_frame(cx) > 0, tag >= 2);
+                match tag {
+                    0 => assert_eq!(&params[..7], &[0.; 7]),
+                    1 => assert_eq!((params[2], params[3], params[6]), (-10000., 0., -10000.)),
+                    2 => {
+                        assert_eq!((params[0], params[1], params[3]), (0.5, 0.5, 1.));
+                        let child = window.rendered_frame.scene.effect_quads[1].params;
+                        assert_eq!((child[0], child[1], child[3]), (0.75, 1., 1.));
+                    }
+                    _ => {
+                        assert_eq!((params[0], params[1], params[3]), (0.125, 0.5, 0.));
+                        assert_eq!(&params[4..6], &[1.125, -0.5]);
+                    }
+                }
+            })
+            .unwrap();
         }
     }
 
