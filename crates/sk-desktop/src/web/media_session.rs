@@ -409,7 +409,7 @@ host_fn!(fn ignore(_g, _args) {
 host_fn!(fn artwork_read(g, args) {
     unsafe {
         let generation = args.arg(0).as_number().unwrap_or(-1.0) as u32;
-        let Some(bytes) = bufferish(g, args.arg(1).0).map(<[u8]>::to_vec) else { return UNDEF };
+        let Some(bytes) = bufferish(g, args.arg(1).0).map(|b| b.to_vec()) else { return UNDEF };
         let Some((pending_generation, mut state)) = PENDING_STATE.with(|p| p.borrow_mut().take()) else { return UNDEF };
         if pending_generation != generation || STATE.with(|s| s.borrow().generation) != generation {
             return UNDEF;

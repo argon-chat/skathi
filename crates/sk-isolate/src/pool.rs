@@ -299,19 +299,22 @@ impl Table {
         self.drain()
     }
 
-    /// The isolate's side is gone: what it held or had not yet received is free again.
-    pub fn reclaim(&mut self) {
+    /// The isolate's side is gone: what it held or had not yet received is free again. Returns the
+    /// waiters that get a slot from it.
+    pub fn reclaim(&mut self) -> Vec<Grant> {
+        let mut grants = Vec::new();
+        for queue in &mut self.queued {
+            queue.clear();
+        }
         for slot in 0..self.slots.len() as u32 {
             if matches!(
                 self.slots[slot as usize],
                 State::Held(Side::Isolate, _) | State::Queued(..)
             ) {
-                self.free_slot(slot);
+                grants.extend(self.free_slot(slot));
             }
         }
-        for queue in &mut self.queued {
-            queue.clear();
-        }
+        grants
     }
 
     /// The isolate ended: returns the waiters to reject. Its slots come back with [`Table::reclaim`]
@@ -484,7 +487,7 @@ mod tests {
         assert_eq!(t.acquire(App, 3), Ok(None));
         assert_eq!(t.end(), vec![(App, 3)]);
         assert_eq!(t.counts().isolate, 1, "until its side has stopped");
-        t.reclaim();
+        assert_eq!(t.reclaim(), vec![]);
         assert_eq!(
             t.counts(),
             Counts {
@@ -501,6 +504,37 @@ mod tests {
         assert_eq!(t.receive(App, 5), Err(Refusal::Ended));
         assert_eq!(t.acquire(Isolate, 6), Err(Refusal::Ended));
         assert_eq!(t.release(App, 2), Ok(None));
+    }
+
+    #[test]
+    fn what_a_stopped_isolate_held_goes_to_the_apps_waiters() {
+        let mut t = Table::new(2, 16);
+        t.acquire(Isolate, 1).unwrap().unwrap();
+        t.acquire(Isolate, 2).unwrap().unwrap();
+        assert_eq!(t.end(), vec![]);
+        assert_eq!(
+            t.acquire(App, 3),
+            Ok(None),
+            "the app waits while the isolate lingers"
+        );
+        let grants = t.reclaim();
+        assert_eq!(
+            grants,
+            vec![Grant {
+                side: App,
+                request: 3,
+                slot: 0,
+                sent: None
+            }]
+        );
+        assert_eq!(
+            t.counts(),
+            Counts {
+                free: 1,
+                app: 1,
+                ..Counts::default()
+            }
+        );
     }
 
     #[test]

@@ -260,14 +260,32 @@ export async function produce(rounds) {
         ["error", "IsolateError", reason],
         "send after the exit",
       );
-      for (const s of [mine, ...back]) s.release();
+      for (const s of back) s.release();
       frames.close();
       same(await settled(frames.acquire()), ["error", "InvalidStateError", null], "acquire after close()");
+      same(new Uint8Array(mine.bytes)[0], 9, "the app keeps the slot it holds over close()");
+      mine.release();
       return reason;
     },
 
     /** close() ends the pool on both sides; its memory goes once nothing holds a slot. */
     async close({ create, SharedPool }) {
+      const side = new SharedPool({ slots: 1, slotSize: 4096 });
+      const [a, b] = [new AbortController(), new AbortController()];
+      a.signal.removeEventListener = function (...args) {
+        b.abort();
+        return EventTarget.prototype.removeEventListener.apply(this, args);
+      };
+      const first = settled(side.receive({ signal: a.signal }));
+      const second = settled(side.receive({ signal: b.signal }));
+      side.close();
+      same(
+        await first,
+        ["error", "InvalidStateError", null],
+        "a waiter whose signal runs script as close() rejects it",
+      );
+      same(await second, ["error", "AbortError", null], "the waiter that script aborted meanwhile");
+
       const frames = new SharedPool({ slots: 3, slotSize: 4096 });
       const isolate = await create({ shared: { frames } });
       try {
@@ -327,12 +345,21 @@ export async function produce(rounds) {
             name(() => structuredClone(slot)),
             name(() => isolate.postMessage(slot)),
             name(() => isolate.postMessage(0, [slot.bytes])),
+            name(() => new MessageChannel().port1.postMessage(0, [slot.bytes])),
+            name(() => structuredClone(0, { transfer: [new Uint8Array(slot.bytes).buffer] })),
             name(() => structuredClone(frames)),
           ],
-          ["DataCloneError", "DataCloneError", "DataCloneError", "DataCloneError"],
+          ["DataCloneError", "DataCloneError", "DataCloneError", "DataCloneError", "DataCloneError", "DataCloneError"],
           "slots and pools stay put",
         );
         same(slot.bytes.byteLength, 4096, "a refused transfer leaves the slot's bytes");
+        const other = await frames.acquire();
+        same(
+          name(() => other.send({ valueOf: () => (other.release(), 1) })),
+          "InvalidStateError",
+          "a send whose length releases the slot",
+        );
+        (await frames.acquire()).release();
         const copy = slot.bytes.transfer();
         same([copy.byteLength, slot.bytes.byteLength], [4096, 4096], "transfer() copies");
         slot.release();
@@ -376,6 +403,51 @@ export async function produce(rounds) {
       }
     },
 
+    /** Script that runs while create() reads its options can neither grant a pool twice nor close it. */
+    async reentrant({ create, SharedPool }) {
+      const frames = new SharedPool({ slots: 1, slotSize: 4096 });
+      let inner;
+      // create() reads limits.memory after the pools; a getter on the options themselves would run
+      // in the spread of a wrapper before create() starts.
+      const outer = await create({
+        shared: { frames },
+        limits: {
+          get memory() {
+            inner = settled(create({ shared: { frames } }));
+            return undefined;
+          },
+        },
+      });
+      try {
+        same(await inner, ["error", "IsolateError", "denied"], "a create() from a getter of the options");
+        same((await outer.memory()).shared, 4096, "the pool is the outer isolate's");
+        const closing = new SharedPool({ slots: 1, slotSize: 4096 });
+        const closed = await settled(
+          create({
+            shared: { closing },
+            limits: {
+              get memory() {
+                closing.close();
+                return undefined;
+              },
+            },
+          }),
+        );
+        same(closed, ["error", "IsolateError", "denied"], "a pool closed by a getter of the options");
+        const again = new SharedPool({ slots: 1, slotSize: 4096 });
+        const failed = await settled(create({ shared: { again }, wasm: "no" }));
+        same(failed[0], "error", "options that fail after the pools");
+        const granted = await create({ shared: { again } });
+        same((await granted.memory()).shared, 4096, "a pool from a failed create() is free again");
+        await granted.terminate();
+        again.close();
+        return true;
+      } finally {
+        await outer.terminate();
+        frames.close();
+      }
+    },
+
     /** A slot whose lease is collected unreleased goes back to the free list. */
     async collected({ SharedPool, gc }) {
       const frames = new SharedPool({ slots: 1, slotSize: 4096 });
@@ -393,6 +465,36 @@ export async function produce(rounds) {
         }
       }
       throw new Error("a collected lease kept its slot");
+    },
+
+    /** A slot whose lease the isolate's collector takes unreleased goes back to the app. */
+    async collectedInIsolate({ create, SharedPool }) {
+      const frames = new SharedPool({ slots: 2, slotSize: 4096 });
+      const isolate = await create({ shared: { frames } });
+      try {
+        isolate.define(
+          "plugin:lose",
+          `import frames from "shared:frames";
+          export async function lose() { await frames.acquire(); await frames.acquire(); return true; }
+          export function churn() { let keep = 0; for (let k = 0; k < 4000; k++) keep += new Array(256).fill(k).length; return keep; }`,
+        );
+        const plugin = await isolate.import("plugin:lose");
+        same(await plugin.call("lose"), true, "the isolate took both slots and dropped them");
+        const back = [];
+        for (let n = 0; n < 200 && back.length < 2; n++) {
+          await plugin.call("churn");
+          const abort = new AbortController();
+          setTimeout(() => abort.abort(), 10);
+          const got = await frames.acquire({ signal: abort.signal }).catch(() => null);
+          if (got) back.push(got);
+        }
+        same(back.map((s) => s.index).sort(), [0, 1], "both slots came back");
+        for (const s of back) s.release();
+        return true;
+      } finally {
+        await isolate.terminate();
+        frames.close();
+      }
     },
 
     /** A lease is the host's memory: a VM-level heap limit does not count it. */

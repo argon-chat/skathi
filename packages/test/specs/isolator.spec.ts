@@ -3025,11 +3025,13 @@ describe("shared pools", () => {
     test(`${level}: close reaches both sides and grants are checked`, async () => {
       expect(await pools(level, "close")).toBe(true);
       expect(await pools(level, "grants")).toBe(true);
+      expect(await pools(level, "reentrant")).toBe(true);
     }, 70_000);
   }
 
   test("vm: collected slots come back and leases stay out of the heap limit", async () => {
     expect(await pools("vm", "collected")).toBe(true);
+    expect(await pools("vm", "collectedInIsolate")).toBe(true);
     expect(await pools("vm", "heapLimit")).toBe(true);
   }, 70_000);
 

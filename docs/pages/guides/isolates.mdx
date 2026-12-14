@@ -429,7 +429,8 @@ A slot has `index`, its place in the pool, and `bytes`, a new `ArrayBuffer` over
 
 - **Handing over empties every view.** `send()` and `release()` detach `bytes`, so every typed array, `DataView` and subarray over it reads as empty before the other side gets the slot. If a native call is still using the bytes, both throw `InvalidStateError` and the slot stays yours.
 - **A forgotten slot comes back.** When a slot's `bytes` is collected without `send()` or `release()`, the slot returns to the free slots.
-- **Slots do not cross other channels.** A `Slot`, a `SharedPool` or `slot.bytes` in a transfer list throws `DataCloneError`. `structuredClone`, `slice()` and `transfer()` copy the bytes into an ordinary buffer.
+- **Slots do not cross other channels.** Cloning or posting a `Slot` or a `SharedPool` throws `DataCloneError`, and so does `slot.bytes` in any transfer list: `postMessage` to an isolate, a `Worker` or a `MessagePort`, or `structuredClone`. `structuredClone(slot.bytes)`, `slice()` and `transfer()` copy the bytes into an ordinary buffer.
+- **Native code borrows a slot for one call.** A library call or a native module function given `slot.bytes` reads it in place until it returns. `NativePointer.of()` on a slot throws `TypeError`, since an address kept after the call could outlive the slot's hand-over.
 - **Waiting costs nothing.** A wait blocks neither thread and does not count toward `taskTime`. Each side can have 1,024 waits and calls pending together. Aborting a wait before it settles takes nothing from the pool.
 - **Slots are not cleared.** A slot holds what was last written to it, whichever side wrote it. Clear it before `release()` if the next holder should not see those bytes.
 

@@ -124,6 +124,8 @@ struct Frame {
     borrows: Vec<Borrow>,
     /// Chunks under the slices the call borrows, kept for its length.
     holds: Vec<Region>,
+    /// JS buffers under the slices the call borrows, held in place for its length.
+    buffers: Vec<redjs::webapi::util::Held<'static>>,
     /// `NativeBuffer`s made for a function's result, protected until the call returns.
     made: Vec<(Value, Region)>,
 }
@@ -151,6 +153,7 @@ fn framed<T>(kind: Kind, lent: Vec<Lent>, run: impl FnOnce() -> T) -> (T, Frame)
             lent,
             borrows: Vec::new(),
             holds: Vec::new(),
+            buffers: Vec::new(),
             made: Vec::new(),
         })
     });
@@ -176,7 +179,8 @@ pub(crate) fn moving<T>(on: bool, run: impl FnOnce() -> T) -> T {
 /// Runs a function's call on the JS thread. Then a lent buffer Rust kept is freed for JS, and a
 /// buffer made for JS that Rust still holds becomes a copy.
 pub(crate) fn call<T>(context: &Context, run: impl FnOnce() -> T) -> T {
-    let (out, frame) = framed(Kind::Call, Vec::new(), || moving(true, run));
+    let (out, mut frame) = framed(Kind::Call, Vec::new(), || moving(true, run));
+    drop(std::mem::take(&mut frame.buffers));
     let g = context.raw();
     for lent in &frame.lent {
         if lent.kept() {
@@ -292,6 +296,18 @@ pub(super) fn borrow(start: *const u8, len: usize, mutable: bool) -> Result<(), 
         hold(chunk);
     }
     Ok(())
+}
+
+/// Keeps the JS buffer under a slice a function borrows held until its call returns, so that
+/// script it calls back into cannot detach or revoke the bytes under the slice.
+pub(super) fn keep_held(held: redjs::webapi::util::Held<'static>) {
+    if held.is_held() {
+        FRAMES.with(|f| {
+            if let Some(frame) = f.borrow_mut().last_mut() {
+                frame.buffers.push(held);
+            }
+        });
+    }
 }
 
 /// The memory of a `NativeBuffer` argument a function borrows; `None` for any other value.

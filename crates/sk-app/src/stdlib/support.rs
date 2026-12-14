@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 
 use sk_runtime::redjs::capi::JSClassRef;
-use sk_runtime::redjs::ffi::{RjsAbInfo, RjsTaInfo};
 use sk_runtime::redjs::glue;
 use sk_runtime::redjs::webapi::util::*;
 
@@ -146,6 +145,10 @@ pub(super) unsafe fn choice(
     }
 }
 
+/// A typed array, a DataView or an ArrayBuffer, whose buffer is held in place while this lives: a
+/// detach, a transfer or a lease revoke meanwhile is refused or copies, so `data` stays valid across
+/// calls into script. A typed array whose storage is the engine's has no buffer to hold; script
+/// that reads its `buffer` moves it.
 pub(super) struct View {
     pub data: *mut u8,
     pub len: usize,
@@ -153,6 +156,7 @@ pub(super) struct View {
     pub length: usize,
     pub kind: u32,
     pub byte_offset: usize,
+    _held: Held<'static>,
 }
 
 impl View {
@@ -164,87 +168,81 @@ impl View {
         }
     }
 
-    /// # Safety
-    /// Valid until the next allocation or call into JS.
-    pub unsafe fn bytes<'a>(&self) -> &'a [u8] {
-        unsafe {
-            if self.len == 0 {
-                &[]
-            } else {
-                std::slice::from_raw_parts(self.data, self.len)
-            }
+    pub fn bytes(&self) -> &[u8] {
+        if self.len == 0 {
+            return &[];
         }
+        // SAFETY: the held buffer keeps `data..data+len` in place and alive (see `View`).
+        unsafe { std::slice::from_raw_parts(self.data, self.len) }
     }
 
     /// # Safety
-    /// Valid until the next allocation or call into JS.
+    /// Nothing else reads or writes the bytes while the result lives.
     #[allow(clippy::mut_from_ref)]
-    pub unsafe fn bytes_mut<'a>(&self) -> &'a mut [u8] {
-        unsafe {
-            if self.len == 0 {
-                &mut []
-            } else {
-                std::slice::from_raw_parts_mut(self.data, self.len)
-            }
+    pub unsafe fn bytes_mut(&self) -> &mut [u8] {
+        if self.len == 0 {
+            return &mut [];
         }
+        // SAFETY: as `bytes`; exclusive by the caller's contract.
+        unsafe { std::slice::from_raw_parts_mut(self.data, self.len) }
     }
 }
 
 /// A typed array or a DataView; a detached one is empty.
 pub(super) unsafe fn typed_view(g: *mut c_void, v: u64) -> Option<View> {
-    unsafe {
-        if !is_cell(v) {
-            return None;
-        }
-        let mut ta = RjsTaInfo::default();
-        if glue::rjs_typedarray_info(g, v, &mut ta) != 0 {
-            return None;
-        }
-        let live = ta.detached == 0 && !ta.data.is_null();
-        Some(View {
-            data: ta.data as *mut u8,
-            len: if live { ta.byte_length as usize } else { 0 },
-            length: if live { ta.length as usize } else { 0 },
-            kind: ta.kind,
-            byte_offset: ta.byte_offset as usize,
-        })
-    }
+    unsafe { view_of(g, v, false) }
 }
 
 /// A typed array, a DataView or an ArrayBuffer.
 pub(super) unsafe fn buffer_source(g: *mut c_void, v: u64) -> Option<View> {
+    unsafe { view_of(g, v, true) }
+}
+
+unsafe fn view_of(g: *mut c_void, v: u64, buffers: bool) -> Option<View> {
     unsafe {
-        if let Some(view) = typed_view(g, v) {
-            return Some(view);
-        }
-        if !is_cell(v) {
+        let held = hold_bytes(g, v)?;
+        if !held.view && !buffers {
             return None;
         }
-        let mut ab = RjsAbInfo::default();
-        if glue::rjs_arraybuffer_info(g, v, &mut ab) != 0 {
-            return None;
-        }
-        let live = ab.detached == 0 && !ab.data.is_null();
-        let len = if live { ab.byte_length as usize } else { 0 };
+        let live = !held.data.is_null();
         Some(View {
-            data: ab.data as *mut u8,
-            len,
-            length: len,
-            kind: 0,
-            byte_offset: 0,
+            data: held.data,
+            len: if live { held.byte_length } else { 0 },
+            length: if live { held.length } else { 0 },
+            kind: held.kind,
+            byte_offset: held.byte_offset,
+            _held: held.held,
         })
     }
 }
 
+/// Bytes from [`bytes_arg`]: a held buffer source, or the memory of a `NativeBuffer`, which the
+/// region keeps allocated whatever script frees.
+pub(super) enum Bytes {
+    View(View),
+    Native(super::memory::Region),
+}
+
+impl std::ops::Deref for Bytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Bytes::View(view) => view.bytes(),
+            // SAFETY: the region is held for the borrow.
+            Bytes::Native(region) => unsafe { region.bytes() },
+        }
+    }
+}
+
 /// A buffer source or a `NativeBuffer`; one freed throws `InvalidStateError`.
-pub(super) unsafe fn bytes_arg<'a>(g: *mut c_void, v: u64, what: &str) -> Js<&'a [u8]> {
+pub(super) unsafe fn bytes_arg(g: *mut c_void, v: u64, what: &str) -> Js<Bytes> {
     unsafe {
         if let Some(view) = buffer_source(g, v) {
-            return Ok(view.bytes());
+            return Ok(Bytes::View(view));
         }
         match super::memory::region_of(g, v, &what)? {
-            // SAFETY: the buffer keeps the bytes until code runs that could free it.
-            Some(region) => Ok(region.bytes()),
+            Some(region) => Ok(Bytes::Native(region)),
             None => type_error(
                 g,
                 &format!("{what} must be an ArrayBuffer, a typed array or a DataView"),
@@ -253,7 +251,7 @@ pub(super) unsafe fn bytes_arg<'a>(g: *mut c_void, v: u64, what: &str) -> Js<&'a
     }
 }
 
-/// A new typed array of `kind` and its zeroed bytes.
+/// A new typed array of `kind` and its zeroed bytes, valid until script runs.
 pub(super) unsafe fn typed_array<'a>(
     g: *mut c_void,
     kind: u32,
@@ -265,7 +263,11 @@ pub(super) unsafe fn typed_array<'a>(
             return range_error(g, "the array could not be allocated");
         }
         match typed_view(g, out) {
-            Some(view) => Ok((out, view.bytes_mut())),
+            // SAFETY: a new array nothing else has seen; the caller fills it before script runs.
+            Some(view) if view.len > 0 => {
+                Ok((out, std::slice::from_raw_parts_mut(view.data, view.len)))
+            }
+            Some(_) => Ok((out, &mut [])),
             None => Err(Thrown),
         }
     }

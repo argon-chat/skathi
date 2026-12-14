@@ -1983,4 +1983,49 @@ mod tests {
             })
         });
     }
+
+    #[test]
+    fn a_shared_pool_slot_a_call_borrows_stays_until_the_call_returns() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|runtime| {
+                crate::stdlib::install(runtime);
+                let context = runtime.ctx();
+                let mut m = Module::new("slots".into());
+                // SAFETY: the borrowed parameter is used inside the call.
+                m.function("sum", |b: marshal::Slice<u8>, p: Point| {
+                    unsafe { b.get() }
+                        .iter()
+                        .map(|&x| i32::from(x))
+                        .sum::<i32>()
+                        + p.x
+                        + p.y
+                });
+                let modules: &'static [Module] = Box::leak(vec![m].into_boxed_slice());
+                install(context, modules, None).unwrap();
+                let eval = |src: &str| -> String {
+                    let v = context.eval(src).unwrap();
+                    context.read_string(v).unwrap()
+                };
+                eval(
+                    "globalThis.__pool = new __sk_std.isolator.SharedPool({ slots: 1, slotSize: 4096 });
+                     __pool.acquire().then((s) => (globalThis.__slot = s)); ''",
+                );
+                context.drain_microtasks();
+                assert_eq!(
+                    eval(
+                        "(() => {
+                           const m = __sk_native_module('slots'); const s = __slot; const tried = [];
+                           const name = (f) => { try { f(); return 'ok'; } catch (e) { return e.name; } };
+                           new Uint8Array(s.bytes).fill(1, 0, 4);
+                           const sum = m.sum(new Uint8Array(s.bytes, 0, 4), { x: 10, get y() { tried.push(name(() => s.release())); return 0; } });
+                           const after = name(() => s.release());
+                           __pool.close();
+                           return [sum, tried, after].join();
+                         })()"
+                    ),
+                    "14,InvalidStateError,ok"
+                );
+            })
+        });
+    }
 }

@@ -1,5 +1,6 @@
 import { Encoding } from "skathi:encoding";
 import { dlopen, NativeCallback, NativePointer, struct } from "skathi:ffi";
+import { SharedPool } from "skathi:isolator";
 import { os } from "skathi:os";
 
 const attempt = (run: () => unknown): string => {
@@ -46,6 +47,34 @@ function windows() {
 }
 
 const int32 = (pointer: NativePointer) => new Int32Array(pointer.read(4).buffer)[0]!;
+
+/** A library call on a slot's bytes keeps the slot: a callback it makes can neither release it nor take its address. */
+export async function slotCall() {
+  const crt = dlopen("crt", { qsort: { args: ["buffer", "usize", "usize", "pointer"] } });
+  const pool = new SharedPool({ slots: 1, slotSize: 4096 });
+  const slot = await pool.acquire();
+  const numbers = new Int32Array(slot.bytes, 0, 4);
+  numbers.set([3, 1, 4, 2]);
+  const tried: string[] = [];
+  const ascending = new NativeCallback(
+    (a, b) => {
+      if (tried.length === 0) {
+        tried.push(
+          attempt(() => slot.release()),
+          attempt(() => NativePointer.of(slot.bytes)),
+        );
+      }
+      return int32(a) - int32(b);
+    },
+    { args: ["pointer", "pointer"], returns: "i32" },
+  );
+  crt.symbols.qsort(numbers, numbers.length, 4, ascending.pointer);
+  ascending.close();
+  const sorted = [...numbers];
+  const released = attempt(() => slot.release());
+  pool.close();
+  return { tried: tried.map((m) => m.split(":")[0]), sorted, released, after: numbers.length };
+}
 
 export function callbacks() {
   const crt = dlopen("crt", { qsort: { args: ["buffer", "usize", "usize", "pointer"] } });

@@ -1,6 +1,19 @@
 //! The memory of a shared pool: zeroed pages, committed when first written.
 use std::io;
 use std::ptr::NonNull;
+use std::sync::Mutex;
+
+/// The address ranges of live regions.
+static LIVE: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
+/// Whether `address` is in a live region: memory that changes hands, which no lasting pointer may
+/// keep.
+pub fn contains(address: usize) -> bool {
+    LIVE.lock()
+        .unwrap()
+        .iter()
+        .any(|&(start, end)| start <= address && address < end)
+}
 
 pub struct Region {
     ptr: NonNull<u8>,
@@ -19,6 +32,8 @@ impl Region {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
         }
         let ptr = map(len)?;
+        let start = ptr.as_ptr() as usize;
+        LIVE.lock().unwrap().push((start, start + len));
         Ok(Self { ptr, len })
     }
 
@@ -37,6 +52,8 @@ impl Region {
 
 impl Drop for Region {
     fn drop(&mut self) {
+        let start = self.ptr.as_ptr() as usize;
+        LIVE.lock().unwrap().retain(|&(s, _)| s != start);
         // SAFETY: `ptr..ptr+len` is the mapping `map` made, unmapped once, here.
         unsafe { unmap(self.ptr, self.len) }
     }
@@ -104,5 +121,9 @@ mod tests {
         bytes[3 * 4096 - 1] = 7;
         assert_eq!(bytes[3 * 4096 - 1], 7);
         assert!(Region::new(0).is_err());
+        let (start, end) = (r.as_ptr() as usize, r.as_ptr() as usize + r.len());
+        assert!(contains(start) && contains(end - 1) && !contains(end));
+        drop(r);
+        assert!(!contains(start), "an unmapped region is forgotten");
     }
 }

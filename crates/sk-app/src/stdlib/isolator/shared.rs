@@ -637,15 +637,18 @@ std_fn!(fn pool_close(g, args) {
 /// freed, and the isolate gives back what it holds once its script can no longer reach it.
 unsafe fn close(g: G, pool: &Rc<Pool>) {
     unsafe {
-        if pool.ending.get() != Ending::Open {
+        if pool.table(|t| t.closed()) {
             return;
         }
-        pool.ending.set(Ending::Closed);
+        if pool.ending.get() == Ending::Open {
+            pool.ending.set(Ending::Closed);
+        }
         let waiting = pool.table(|t| t.close());
         for (side, request) in waiting {
-            if side == Side::App
-                && let Some(p) = pool.waiters.borrow_mut().remove(&request)
-            {
+            let pending = (side == Side::App)
+                .then(|| pool.waiters.borrow_mut().remove(&request))
+                .flatten();
+            if let Some(p) = pending {
                 p.closed(g);
             }
         }
@@ -657,9 +660,18 @@ unsafe fn close(g: G, pool: &Rc<Pool>) {
                 .endpoint()
                 .is_none_or(|e| e.backend.finished().is_some())
         {
-            pool.table(|t| t.reclaim());
+            reclaim(g, pool);
         }
         settle_memory(pool);
+    }
+}
+
+/// Frees what the isolate's side held, for the app's waiters first.
+unsafe fn reclaim(g: G, pool: &Rc<Pool>) {
+    unsafe {
+        for grant in pool.table(|t| t.reclaim()) {
+            dispatch(g, pool, grant);
+        }
     }
 }
 
@@ -710,8 +722,8 @@ unsafe fn give_up(g: G, this: u64, lease: &Lease) -> Js<()> {
 
 std_fn!(fn slot_send(g, args) {
     let this = args.this().0;
-    let lease = this_lease(g, this)?;
-    let pool = lease.pool.clone();
+    let pool = this_lease(g, this)?.pool.clone();
+    // Converting runs script, which may use this slot: the lease is borrowed only after.
     let len = match args.arg(0).0 {
         UNDEF => pool.slot_size,
         v => whole(g, v, pool.slot_size, "Slot.send: byteLength")?,
@@ -720,6 +732,7 @@ std_fn!(fn slot_send(g, args) {
         UNDEF => 0,
         v => whole(g, v, u64::from(u32::MAX), "Slot.send: tag")? as u32,
     };
+    let lease = this_lease(g, this)?;
     if lease.settled.load(Ordering::Acquire) {
         return invalid_state(g, "The slot was already sent or released");
     }
@@ -1005,10 +1018,57 @@ pub(super) fn granted(e: &Endpoint, key: &str) -> bool {
         .is_some_and(|name| e.pools.borrow().iter().any(|p| *p.name.borrow() == name))
 }
 
-/// Binds the app's pools to the isolate they are granted to, in grant order.
-pub(super) fn bind(e: &Endpoint, pools: Vec<Rc<Pool>>, grants: &[SharedGrant]) {
+/// The pools `isolator.create()` grants, claimed for its isolate from the moment the options name
+/// them: no other `create()`, not even one a getter of the same options runs, can grant them too.
+/// The claim ends with this, unless [`bind`] takes the pools.
+pub(super) struct Claim {
+    isolate: u64,
+    pools: Vec<Rc<Pool>>,
+    names: Vec<String>,
+}
+
+impl Claim {
+    pub(super) fn new(isolate: u64) -> Self {
+        Self {
+            isolate,
+            pools: Vec::new(),
+            names: Vec::new(),
+        }
+    }
+
+    /// Fails unless every pool is still claimed for this isolate and open: script that ran while
+    /// the options were read may have closed one.
+    pub(super) fn check(&self) -> Result<(), String> {
+        for (i, (pool, name)) in self.pools.iter().zip(&self.names).enumerate() {
+            if pool.granted.get() != Some((self.isolate, i as u32)) {
+                return Err(format!("shared.{name} is granted to another isolate"));
+            }
+            if pool.ending.get() != Ending::Open {
+                return Err(format!(
+                    "shared.{name} was closed while the options were read"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        for (i, pool) in self.pools.iter().enumerate() {
+            if pool.granted.get() == Some((self.isolate, i as u32)) {
+                pool.granted.set(None);
+            }
+        }
+    }
+}
+
+/// Binds the app's claimed pools to the isolate they are granted to, in grant order.
+pub(super) fn bind(e: &Endpoint, mut claim: Claim, grants: &[SharedGrant]) {
+    debug_assert_eq!(claim.isolate, e.id);
+    let pools = std::mem::take(&mut claim.pools);
     for (i, pool) in pools.iter().enumerate() {
-        pool.granted.set(Some((e.id, i as u32)));
+        debug_assert_eq!(pool.granted.get(), Some((e.id, i as u32)));
         if let Some(grant) = grants.get(i) {
             *pool.name.borrow_mut() = grant.name.clone();
         }
@@ -1021,14 +1081,15 @@ pub(super) fn bind(e: &Endpoint, pools: Vec<Rc<Pool>>, grants: &[SharedGrant]) {
 /// `limits.shared`.
 pub(super) unsafe fn options(
     g: G,
+    isolate: u64,
     v: u64,
     limit: Option<u64>,
     level: &str,
     fail: &dyn Fn(&str, &str) -> u64,
-) -> Result<(Vec<Rc<Pool>>, Vec<SharedGrant>), u64> {
+) -> Result<(Claim, Vec<SharedGrant>), u64> {
     unsafe {
         if v == UNDEF {
-            return Ok(Default::default());
+            return Ok((Claim::new(isolate), Vec::new()));
         }
         if kind(g, v) != KIND_OBJECT {
             return Err(error_value(
@@ -1053,7 +1114,7 @@ pub(super) unsafe fn options(
             ));
         }
         let c = Context::from_raw(g);
-        let (mut pools, mut grants, mut total) = (Vec::<Rc<Pool>>::new(), Vec::new(), 0u64);
+        let (mut claim, mut grants, mut total) = (Claim::new(isolate), Vec::new(), 0u64);
         for name in binding::keys_of(g, v)? {
             if name.is_empty()
                 || name.len() > 64
@@ -1091,7 +1152,7 @@ pub(super) unsafe fn options(
                     ),
                 ));
             }
-            if pools.iter().any(|p| Rc::ptr_eq(p, &pool)) {
+            if claim.pools.iter().any(|p| Rc::ptr_eq(p, &pool)) {
                 return Err(fail("denied", &format!("shared.{name} grants a pool this isolate already has under another name; a pool is granted once")));
             }
             if pool.ending.get() != Ending::Open {
@@ -1107,9 +1168,16 @@ pub(super) unsafe fn options(
                 slot_size: pool.slot_size,
                 region: pool.region.borrow().clone(),
             });
-            pools.push(pool);
+            pool.granted.set(Some((isolate, claim.pools.len() as u32)));
+            claim.names.push(
+                grants
+                    .last()
+                    .map(|g: &SharedGrant| g.name.clone())
+                    .unwrap_or_default(),
+            );
+            claim.pools.push(pool);
         }
-        Ok((pools, grants))
+        Ok((claim, grants))
     }
 }
 
@@ -1127,6 +1195,7 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, frame: Frame) {
 
 unsafe fn app_frame(g: G, e: &Endpoint, frame: Frame) {
     unsafe {
+        let is_close = matches!(frame, Frame::PoolClose(_));
         let index = match &frame {
             Frame::SlotAcquire(p, _)
             | Frame::SlotReceive(p, _)
@@ -1140,6 +1209,9 @@ unsafe fn app_frame(g: G, e: &Endpoint, frame: Frame) {
         let Some(pool) = e.pools.borrow().get(index as usize).cloned() else {
             return crash(e);
         };
+        if pool.granted.get() != Some((e.id, index)) {
+            return crash(e);
+        }
         let decided = pool.table(|t| match frame {
             Frame::SlotAcquire(_, r) => t.acquire(Side::Isolate, r),
             Frame::SlotReceive(_, r) => t.receive(Side::Isolate, r),
@@ -1150,14 +1222,12 @@ unsafe fn app_frame(g: G, e: &Endpoint, frame: Frame) {
             Frame::SlotSend(_, slot, len, tag) => t.send(Side::Isolate, slot, Sent { len, tag }),
             Frame::SlotRelease(_, slot) => t.release(Side::Isolate, slot),
             Frame::SlotDecline(_, slot) => t.decline(Side::Isolate, slot),
-            _ if t.closed() && !t.ended() => {
-                t.reclaim();
-                Ok(None)
-            }
+            _ if t.closed() && !t.ended() => Ok(None),
             _ => Err(Refusal::Invalid),
         });
         match decided {
             Ok(Some(grant)) => dispatch(g, &pool, grant),
+            Ok(None) if is_close => reclaim(g, &pool),
             Ok(None) | Err(Refusal::Closed | Refusal::Ended) => {}
             Err(Refusal::Invalid | Refusal::Full) => return crash(e),
         }
@@ -1289,7 +1359,7 @@ pub(super) unsafe fn ended(g: G, e: &Endpoint, why: Exit, stopped: bool) {
                 }
             }
             if stopped {
-                pool.table(|t| t.reclaim());
+                reclaim(g, &pool);
             }
             settle_memory(&pool);
         }
@@ -1498,49 +1568,239 @@ mod tests {
     }
 
     #[test]
-    fn invalid_frames_from_the_isolate_end_it_as_crashed() {
+    fn a_native_function_that_runs_script_keeps_the_slot_it_reads() {
         sk_runtime::testing::on_js_thread(|| {
             JsRuntime::with(|rt| unsafe {
                 let c = rt.ctx();
                 let g = c.raw();
                 let std = new_object(g, UNDEF);
                 binding::install(g, std);
-                for frame in [
-                    Frame::SlotSend(0, 0, 1, 0),
-                    Frame::SlotRelease(0, 7),
-                    Frame::SlotSend(1, 0, 1, 0),
-                    Frame::SlotDecline(0, 0),
-                    Frame::PoolClose(0),
-                ] {
-                    let id = u64::MAX - 3;
-                    let budget = Arc::new(Budget::default());
-                    let vm = vm::Vm::new(id, c.id(), budget.clone(), None);
-                    let e = Endpoint::new(
-                        id,
-                        "invalid".into(),
-                        vm.clone(),
-                        budget,
-                        Local::App(App {
-                            partition: None,
-                            object: Root::new(g, new_object(g, UNDEF)),
-                            create: None,
-                            exited: None,
-                            expose: HashMap::new(),
-                            modules: Vec::new(),
-                            resolver: None,
-                            #[cfg(sk_devtools)]
-                            description: crate::json::Json::Null,
-                        }),
-                    );
-                    let region = Arc::new(Region::new(4096).unwrap());
-                    let pool = Rc::new(Pool::new(Side::App, 0, 1, 4096, g, region));
-                    bind(&e, vec![pool.clone()], &[]);
-                    deliver(g, &e, frame);
-                    assert_eq!(vm.exit(), Some(Exit::Crashed));
-                    assert_eq!(pool.table(|t| t.counts().free), 1, "the table is untouched");
-                    LIVE.with(|live| live.borrow_mut().remove(&id));
-                }
+                crate::stdlib::binary::install(g, std);
+                crate::stdlib::ffi::install(g, std);
+                c.global_set("std", Value(std)).unwrap();
+                let promise = c
+                    .eval(
+                        "(async () => { \
+                           const { CRC32 } = std.binary; \
+                           const pool = new std.isolator.SharedPool({ slots: 1, slotSize: 4096 }); \
+                           const slot = await pool.acquire(); \
+                           new Uint8Array(slot.bytes).set([49, 50, 51, 52, 53, 54, 55, 56, 57]); \
+                           const tried = []; \
+                           const releasing = () => ({ valueOf() { \
+                             try { slot.release(); tried.push('released'); } catch (e) { tried.push(e.name); } \
+                             return 0; } }); \
+                           const crc = CRC32.compute(new Uint8Array(slot.bytes, 0, 9), releasing()); \
+                           const point = std.ffi.struct([['x', 'u32']]).unpack(slot.bytes, releasing()); \
+                           slot.release(); \
+                           pool.close(); \
+                           return JSON.stringify([crc.toString(16), point.x, tried]); \
+                         })()",
+                    )
+                    .unwrap();
+                let promise = Root::new(g, promise.0);
+                let until = Instant::now() + Duration::from_secs(10);
+                let out = loop {
+                    match c.promise_info(Value(promise.v)).unwrap() {
+                        (1, value) => break c.read_string(value).unwrap(),
+                        (2, value) => panic!("{}", c.error_info(value).0),
+                        _ => {}
+                    }
+                    assert!(Instant::now() < until);
+                    rt.pump(redjs::web::PUMP_MICROTASKS | redjs::web::PUMP_TIMERS);
+                };
+                assert_eq!(
+                    out,
+                    r#"["cbf43926",875770417,["InvalidStateError","InvalidStateError"]]"#
+                );
             })
+        });
+    }
+
+    #[test]
+    fn a_pool_reentrant_options_cannot_grant_twice() {
+        for level in ["vm", "realm"] {
+            assert_eq!(run(level, "reentrant"), "true");
+        }
+    }
+
+    #[test]
+    fn a_lease_the_isolate_loses_gives_its_slot_back() {
+        assert_eq!(run("vm", "collectedInIsolate"), "true");
+    }
+
+    /// Runs `test` with an app endpoint for isolate `id`, an unstarted VM behind it, and `pool`
+    /// granted to it; the endpoint is forgotten after.
+    fn with_isolate(
+        test: impl FnOnce(&JsRuntime, &Rc<Endpoint>, &vm::Vm, &Rc<Pool>) + Send + 'static,
+    ) {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|rt| unsafe {
+                let c = rt.ctx();
+                let std = new_object(c.raw(), UNDEF);
+                binding::install(c.raw(), std);
+                let id = u64::MAX - 3;
+                let (e, vm) = endpoint(&c, id);
+                let pool = granted_pool(&c, &e, 2);
+                test(rt, &e, &vm, &pool);
+                LIVE.with(|live| live.borrow_mut().remove(&id));
+            })
+        });
+    }
+
+    unsafe fn endpoint(c: &Context, id: u64) -> (Rc<Endpoint>, Arc<vm::Vm>) {
+        unsafe {
+            let g = c.raw();
+            let budget = Arc::new(Budget::default());
+            let vm = vm::Vm::new(id, c.id(), budget.clone(), None);
+            let e = Endpoint::new(
+                id,
+                format!("isolate {id}"),
+                vm.clone(),
+                budget,
+                Local::App(App {
+                    partition: None,
+                    object: Root::new(g, new_object(g, UNDEF)),
+                    create: None,
+                    exited: None,
+                    expose: HashMap::new(),
+                    modules: Vec::new(),
+                    resolver: None,
+                    #[cfg(sk_devtools)]
+                    description: crate::json::Json::Null,
+                }),
+            );
+            (e, vm)
+        }
+    }
+
+    fn granted_pool(c: &Context, e: &Endpoint, slots: u32) -> Rc<Pool> {
+        let region = Arc::new(Region::new(slots as usize * 4096).unwrap());
+        // The key goes through JS as a number, so it stays small.
+        let key = (1 << 40) + (u64::MAX - e.id);
+        let pool = Rc::new(Pool::new(Side::App, key, slots, 4096, c.raw(), region));
+        POOLS.with(|p| p.borrow_mut().insert(key, Rc::downgrade(&pool)));
+        let mut claim = Claim::new(e.id);
+        pool.granted.set(Some((e.id, 0)));
+        claim.pools.push(pool.clone());
+        claim.names.push("frames".into());
+        bind(e, claim, &[]);
+        pool
+    }
+
+    #[test]
+    fn invalid_frames_from_the_isolate_end_it_as_crashed() {
+        let isolate_holds: fn(&mut Table) = |t| {
+            t.acquire(Side::Isolate, 1).unwrap().unwrap();
+        };
+        let cases: Vec<(fn(&mut Table), Frame)> = vec![
+            (|_| {}, Frame::SlotSend(0, 0, 1, 0)),
+            (|_| {}, Frame::SlotRelease(0, 7)),
+            (|_| {}, Frame::SlotSend(1, 0, 1, 0)),
+            (|_| {}, Frame::SlotDecline(0, 0)),
+            (|_| {}, Frame::PoolClose(0)),
+            (isolate_holds, Frame::SlotSend(0, 0, 4097, 0)),
+            (
+                |t| {
+                    t.acquire(Side::App, 1).unwrap().unwrap();
+                    t.acquire(Side::App, 2).unwrap().unwrap();
+                    assert_eq!(t.acquire(Side::Isolate, 5), Ok(None));
+                },
+                Frame::SlotAcquire(0, 5),
+            ),
+            (
+                |t| {
+                    t.acquire(Side::App, 1).unwrap().unwrap();
+                    t.acquire(Side::App, 2).unwrap().unwrap();
+                    for r in 0..sk_isolate::PENDING_LIMIT as u64 {
+                        assert_eq!(t.receive(Side::Isolate, r), Ok(None));
+                    }
+                },
+                Frame::SlotAcquire(0, u64::MAX),
+            ),
+        ];
+        for (case, (setup, frame)) in cases.into_iter().enumerate() {
+            with_isolate(move |rt, e, vm, pool| unsafe {
+                pool.table(setup);
+                let before = pool.table(|t| t.counts());
+                deliver(rt.ctx().raw(), e, frame);
+                assert_eq!(vm.exit(), Some(Exit::Crashed), "case {case}");
+                assert_eq!(pool.table(|t| t.counts()), before, "the table is untouched");
+            });
+        }
+    }
+
+    #[test]
+    fn a_frame_from_an_isolate_the_pool_is_not_granted_to_ends_that_isolate() {
+        with_isolate(|rt, e, vm, pool| unsafe {
+            let c = &rt.ctx();
+            pool.table(|t| t.acquire(Side::Isolate, 1).unwrap().unwrap());
+            let other_id = e.id - 1;
+            let (other, other_vm) = endpoint(c, other_id);
+            *other.pools.borrow_mut() = vec![pool.clone()];
+            deliver(c.raw(), &other, Frame::SlotRelease(0, 0));
+            assert_eq!(other_vm.exit(), Some(Exit::Crashed));
+            assert_eq!(vm.exit(), None, "the isolate the pool is granted to");
+            assert_eq!(
+                pool.table(|t| t.counts().isolate),
+                1,
+                "its slot stays its own"
+            );
+            LIVE.with(|live| live.borrow_mut().remove(&other_id));
+        });
+    }
+
+    #[test]
+    fn a_waiter_gets_a_slot_an_isolate_held_once_its_thread_stops() {
+        with_isolate(|rt, e, _, pool| unsafe {
+            let c = rt.ctx();
+            let g = c.raw();
+            pool.table(|t| {
+                t.acquire(Side::Isolate, 1).unwrap().unwrap();
+                t.acquire(Side::Isolate, 2).unwrap().unwrap();
+            });
+            ended(g, e, Exit::Timeout, false);
+            let waiting = Root::new(g, request(g, pool, false, UNDEF, false).unwrap_or(UNDEF));
+            rt.pump(redjs::web::PUMP_MICROTASKS);
+            assert_eq!(
+                c.promise_info(Value(waiting.v)).unwrap().0,
+                0,
+                "a lingering isolate keeps its slots"
+            );
+            ended(g, e, Exit::Timeout, true);
+            rt.pump(redjs::web::PUMP_MICROTASKS);
+            let (state, slot) = c.promise_info(Value(waiting.v)).unwrap();
+            assert_eq!(state, 1, "the waiter got a slot");
+            assert_eq!(pool.table(|t| t.counts().app), 1);
+            let release = get(g, slot.0, "release");
+            call(g, release, slot.0, &[]).ok().unwrap();
+            close(g, pool);
+        });
+    }
+
+    #[test]
+    fn close_unmaps_the_region_once_the_last_lease_goes() {
+        with_isolate(|rt, e, vm, pool| unsafe {
+            let c = rt.ctx();
+            let g = c.raw();
+            let start = pool.region.borrow().as_ref().unwrap().as_ptr() as usize;
+            let held = Root::new(g, request(g, pool, false, UNDEF, false).unwrap_or(UNDEF));
+            rt.pump(redjs::web::PUMP_MICROTASKS);
+            let (state, slot) = c.promise_info(Value(held.v)).unwrap();
+            assert_eq!(state, 1);
+            vm.terminate(Exit::Terminated);
+            ended(g, e, Exit::Terminated, true);
+            close(g, pool);
+            assert!(
+                sk_isolate::region::contains(start),
+                "a lease keeps it mapped"
+            );
+            let release = get(g, slot.0, "release");
+            call(g, release, slot.0, &[]).ok().unwrap();
+            assert!(
+                !sk_isolate::region::contains(start),
+                "unmapped with the last lease"
+            );
+            assert_eq!(pool.mapped(), 0);
         });
     }
 }

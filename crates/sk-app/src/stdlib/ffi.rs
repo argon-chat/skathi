@@ -449,13 +449,14 @@ unsafe fn to_slot(
 }
 
 /// The address of a buffer argument. The memory of a `NativeBuffer`, given itself or under a view,
-/// goes into `held`, so that a callback that frees it during the call does not free it under the
-/// library.
+/// goes into `held`, and a JS buffer, held in place, into `views`, so that a callback during the
+/// call neither frees nor detaches it under the library.
 unsafe fn buffer_address(
     g: *mut c_void,
     v: u64,
     what: &dyn Display,
     held: &mut Vec<Region>,
+    views: &mut Vec<View>,
 ) -> Js<u64> {
     unsafe {
         if v == NULL || v == UNDEF {
@@ -464,7 +465,9 @@ unsafe fn buffer_address(
         let (len, address) = match buffer_source(g, v) {
         Some(view) => {
             held.extend(memory::holder_of(view.data));
-            (view.len, view.data as u64)
+            let found = (view.len, view.data as u64);
+            views.push(view);
+            found
         }
         None => match memory::region_of(g, v, what)? {
             Some(region) => {
@@ -720,7 +723,7 @@ unsafe fn call_on_worker(
             }
             let what = format!("{what}: argument {} (buffer)", i + 1);
             let mut held = Vec::new();
-            buffer_address(g, v, &what, &mut held)?;
+            buffer_address(g, v, &what, &mut held, &mut Vec::new())?;
             if !held.is_empty() {
                 natives.push((i, v, what));
                 continue;
@@ -899,11 +902,12 @@ std_fn!(fn library_call(g, args) {
         return call_on_worker(g, function, &values, slots.to_vec(), structs, arena, &what.to_string());
     }
     let mut held = Vec::new();
+    let mut views = Vec::new();
     if function.buffers {
         for (i, kind_of) in function.args.iter().enumerate() {
             if *kind_of == Kind::Buffer {
                 let what = Site { arg: Some((i, *kind_of)), ..what };
-                slots[i] = buffer_address(g, args.arg(i as u32 + 1).0, &what, &mut held)?;
+                slots[i] = buffer_address(g, args.arg(i as u32 + 1).0, &what, &mut held, &mut views)?;
             }
         }
     }
@@ -920,6 +924,7 @@ std_fn!(fn library_call(g, args) {
     DEPTH.set(DEPTH.get() - 1);
     drop(arena);
     drop(held);
+    drop(views);
     // Only a callback that ran during the call can have left an exception.
     if ENTERED.get() != entered {
         let mut thrown = UNDEF;
@@ -974,6 +979,9 @@ std_fn!(fn pointer_of(g, args) {
     let offset = if args.arg(1).0 == UNDEF { 0 } else { count(g, args.arg(1).0, "NativePointer.of: the offset")? };
     if offset > view.len {
         return range_error(g, &format!("NativePointer.of: the offset {offset} is beyond the {} bytes of the source", view.len));
+    }
+    if sk_isolate::region::contains(view.data as usize) {
+        return type_error(g, "NativePointer.of: a SharedPool slot changes hands, so no pointer may keep its address; pass slot.bytes to a call, or copy them first");
     }
     let address = view.data as u64 + offset as u64;
     if let Some(region) = memory::holder_of(view.data) {

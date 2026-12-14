@@ -348,7 +348,7 @@ pub(super) unsafe fn encoding_for(g: *mut c_void, v: u64, what: &str) -> Js<&'st
 }
 
 std_fn!(fn hex_encode_fn(g, args) {
-    Ok(js_string(g, &hex_encode(bytes_arg(g, args.arg(0).0, "Hex.encode: the bytes")?)))
+    Ok(js_string(g, &hex_encode(&bytes_arg(g, args.arg(0).0, "Hex.encode: the bytes")?)))
 });
 
 std_fn!(fn hex_decode_fn(g, args) {
@@ -373,7 +373,7 @@ std_fn!(fn hex_dump_fn(g, args) {
         v => count(g, v, "Hex.dump: offset")?,
     };
     let bytes = bytes_arg(g, args.arg(0).0, "Hex.dump: the bytes")?;
-    Ok(js_string(g, &hex_dump(bytes, width, offset)))
+    Ok(js_string(g, &hex_dump(&bytes, width, offset)))
 });
 
 std_fn!(fn hex_format(g, args) {
@@ -408,7 +408,7 @@ std_fn!(fn base32_encode_fn(g, args) {
         v => to_bool(g, v),
     };
     let bytes = bytes_arg(g, args.arg(0).0, "Base32.encode: the bytes")?;
-    Ok(js_string(g, &base32_encode(bytes, alphabet, padding)))
+    Ok(js_string(g, &base32_encode(&bytes, alphabet, padding)))
 });
 
 std_fn!(fn base32_decode_fn(g, args) {
@@ -425,7 +425,7 @@ std_fn!(fn base64_encode_fn(g, args) {
     let alphabet = choice(g, option(g, options, "alphabet"), BASE64_NAMES, 0, "Base64.encode: alphabet")?;
     let padding = !to_bool(g, option(g, options, "omitPadding"));
     let bytes = bytes_arg(g, args.arg(0).0, "Base64.encode: the bytes")?;
-    Ok(js_string(g, &base64_encode(bytes, alphabet, padding)))
+    Ok(js_string(g, &base64_encode(&bytes, alphabet, padding)))
 });
 
 std_fn!(fn base64_decode_fn(g, args) {
@@ -456,7 +456,7 @@ std_fn!(fn mime_extensions(g, args) {
 
 std_fn!(fn mime_sniff(g, args) {
     let bytes = bytes_arg(g, args.arg(0).0, "Mime.sniff: the bytes")?;
-    Ok(match sniff(bytes) {
+    Ok(match sniff(&bytes) {
         Some(found) => js_string(g, found),
         None => NULL,
     })
@@ -471,7 +471,7 @@ std_fn!(fn mime_matches(g, args) {
 std_fn!(fn encoding_decode(g, args) {
     let encoding = encoding_for(g, args.arg(1).0, "Encoding.decode")?;
     let bytes = bytes_arg(g, args.arg(0).0, "Encoding.decode: the bytes")?;
-    let (text, _) = encoding.decode_with_bom_removal(bytes);
+    let (text, _) = encoding.decode_with_bom_removal(&bytes);
     Ok(js_string(g, &text))
 });
 
@@ -492,7 +492,7 @@ std_fn!(fn encoding_is_supported(g, args) {
 
 std_fn!(fn encoding_detect(g, args) {
     let bytes = bytes_arg(g, args.arg(0).0, "Encoding.detect: the bytes")?;
-    Ok(match detect(bytes) {
+    Ok(match detect(&bytes) {
         Some(label) => js_string(g, label),
         None => NULL,
     })

@@ -1011,7 +1011,7 @@ std_fn!(fn stream_chunk(g, args) {
         if data.bytes.len() + bytes.len() > MAX_ENCODED {
             return range_error(g, &format!("ImageDecoder: the stream is longer than {MAX_ENCODED} bytes"));
         }
-        admitted(g, data.append(bytes))?;
+        admitted(g, data.append(&bytes))?;
         Ok(false)
     })();
     match outcome {
@@ -1077,7 +1077,7 @@ std_fn!(fn decoder_new(g, args) {
         if bytes.len() > MAX_ENCODED {
             return range_error(g, &format!("{what}: data is longer than {MAX_ENCODED} bytes"));
         }
-        Data::Ready(Arc::new(admitted(g, Input::new(g, bytes))?))
+        Data::Ready(Arc::new(admitted(g, Input::new(g, &bytes))?))
     };
     let object = decoder_create(g, DecoderState { mime, format, data: bytes, waiting: Vec::new() });
     if stream {

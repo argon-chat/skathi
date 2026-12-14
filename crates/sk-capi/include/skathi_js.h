@@ -52,7 +52,9 @@ enum {
    kind carries a boolean, index, length or type code. text carries UTF-8.
    For CALL/CONSTRUCT, data points to locals and length counts locals.
    For PROVIDE_MODULE/COPY it carries source or payload bytes. VIEW returns
-   private bytes valid only until the next VM call or callback return.
+   private bytes valid only until the next VM call or callback return: script
+   that runs may detach the buffer, or end a SharedPool lease on it, which
+   frees or unmaps the bytes, so copy what must outlive that.
    RETAIN returns a page-bound reference for RESTORE and RELEASE.
    STATISTICS places binding, reference and external buffer counts in kind,
    reference and number. Module operations require SKATHI_MANAGED_MODULES

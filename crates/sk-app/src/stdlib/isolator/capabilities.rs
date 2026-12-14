@@ -76,7 +76,7 @@ pub(super) struct Options {
     pub grants: Grants,
     pub expose: HashMap<(String, String), Root>,
     pub resolver: Option<Root>,
-    pub pools: Vec<Rc<shared::Pool>>,
+    pub pools: shared::Claim,
 }
 
 pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
@@ -375,6 +375,7 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
         };
         let (pools, shared) = shared::options(
             g,
+            id,
             get("shared")?,
             limit("shared")?,
             &level,
@@ -438,6 +439,10 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
             modules,
             functions,
         };
+        // Every getter has run: none of them may have closed or regranted a pool since.
+        if let Err(why) = pools.check() {
+            return Err(error(g, id, &grants.name, "denied", &why));
+        }
         Ok(Options {
             partition,
             level,
