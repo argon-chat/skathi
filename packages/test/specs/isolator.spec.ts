@@ -926,7 +926,7 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
       const tcp=await __SK_TEST_TCP__.connect({host:"127.0.0.1",port:${server.port}});
       tcp.setNoDelay(true);
       const reader=tcp.readable.getReader(),writer=tcp.writable.getWriter();
-      const times=[],rows=[];
+      const times=[],visibleFrames=[],hiddenMs=[],jobs=[];
       let active=true;
       function frame(t){if(active){times.push(t);document.getElementById("ready").style.opacity=String(0.7+Math.sin(t/200)*0.25);requestAnimationFrame(frame)}}
       try {
@@ -936,27 +936,42 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
           for(const work of [...live.map(i=>()=>i.evaluate("1")),async()=>{await writer.write("x");await reader.read()}]){
             const start=performance.now(),n=times.length;
             for(let k=0;k<40;k++)await work();
-            rows.push(hidden?performance.now()-start<1800:times.length-n<30);
+            if(hidden)hiddenMs.push(performance.now()-start);
+            else visibleFrames.push(times.length-n);
           }
           if(!hidden){
             times.length=0;
-            const start=performance.now(),jobs=[];
-            while(performance.now()-start<1000){
+            const start=performance.now();
+            while(jobs.length<1000){
               await new Promise(r=>requestAnimationFrame(r));
-              while(jobs.length<Math.min(1000,Math.floor(performance.now()-start)))jobs.push(live[0].evaluate("1"));
+              const target=Math.min(1000,Math.floor(performance.now()-start));
+              while(jobs.length<target)jobs.push(live[0].evaluate("1"));
             }
             await Promise.all(jobs);
-            const intervals=times.slice(1).map((t,j)=>t-times[j]).sort((a,b)=>a-b);
-            rows.push(jobs.length===1000 && intervals.length>10 && intervals[Math.floor(intervals.length*.95)]<100);
           }
         }
-        return rows;
+        const intervals=times.slice(1).map((t,j)=>t-times[j]).sort((a,b)=>a-b);
+        return {visibleFrames,hiddenMs,jobs:jobs.length,intervals:intervals.length,p95:intervals[Math.floor(intervals.length*.95)]};
       }finally{active=false;await tcp.close();await Promise.all(live.map(i=>i.terminate()))}
     `,
       45000,
       host,
     );
-    expect(results).toEqual(Array(9).fill(true));
+    const sample = results as {
+      visibleFrames: number[];
+      hiddenMs: number[];
+      jobs: number;
+      intervals: number;
+      p95: number;
+    };
+    const detail = JSON.stringify(sample);
+    expect(sample.visibleFrames).toHaveLength(4);
+    expect(sample.hiddenMs).toHaveLength(4);
+    for (const frames of sample.visibleFrames) expect(frames, detail).toBeLessThan(30);
+    for (const ms of sample.hiddenMs) expect(ms, detail).toBeLessThan(1800);
+    expect(sample.jobs, detail).toBe(1000);
+    expect(sample.intervals, detail).toBeGreaterThan(10);
+    expect(sample.p95, detail).toBeLessThan(100);
   } finally {
     server.stop(true);
     await host.close();

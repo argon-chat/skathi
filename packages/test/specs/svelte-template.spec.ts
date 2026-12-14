@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join, relative } from "node:path";
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { create } from "../../cli/cli/create";
-import { expect, launch, REPO, WORK_DIR } from "../src/index";
+import { expect, launch, LINUX, REPO, WORK_DIR } from "../src/index";
 
 const T = 60_000;
 mkdirSync(WORK_DIR, { recursive: true });
@@ -76,6 +76,27 @@ describe.each(["dom", "native"] as const)("the Svelte template (%s renderer)", (
       const { entries } = await app.logs(0);
       bunExpect(entries.some((e) => e.text.includes("hot update") && e.text.includes("App.svelte"))).toBe(true);
       bunExpect(entries.some((e) => e.text.includes("hard restart"))).toBe(false);
+
+      const until = async (probe: () => Promise<boolean>) => {
+        const deadline = Date.now() + 20_000;
+        while (!(await probe())) {
+          if (Date.now() >= deadline) throw new Error("Timed out waiting for the hidden Svelte update");
+          await Bun.sleep(25);
+        }
+      };
+      // Linux has no native hide and its compositor can decline a minimize request.
+      if (!LINUX) {
+        await app.eval("__SK_WINDOW__.appWindow.hide(); 'ok'");
+        await until(() => app.eval("document.hidden"));
+      }
+      writeFileSync(file, readFileSync(file, "utf8").replace(">Count more<", ">Count again<"));
+      await until(async () => (await app.send("text", { selector: ".button", index: 0 })).text === "Count again");
+      if (!LINUX) {
+        bunExpect(await app.eval("document.hidden")).toBe(true);
+        await app.eval("__SK_WINDOW__.appWindow.show(); 'ok'");
+      }
+      await expect(app.locator(".button").nth(0)).toHaveText("Count again");
+      bunExpect(await app.eval("String(__SK__.mountCount())")).toBe("1");
     },
     T,
   );

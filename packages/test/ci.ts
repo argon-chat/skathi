@@ -65,6 +65,8 @@ const SERIAL = new Set([
 
 // Keep the heavy offscreen Metal renders from competing on the macOS runner.
 if (process.platform === "darwin") {
+  // The frame timing sample otherwise overlaps the fluid simulation's Metal workload.
+  SERIAL.add("isolator");
   SERIAL.add("shader-noise");
   SERIAL.add("shader-noise-2");
   SERIAL.add("text-jitter");

@@ -1576,9 +1576,31 @@ await fullBuild("startup").then(reportCss, (e) => {
 });
 
 if (WATCH) {
-  const { watch } = await import("fs");
+  const { watch, watchFile, unwatchFile } = await import("fs");
   let timer: ReturnType<typeof setTimeout> | undefined;
   let vendorTouched = false;
+  const polled = new Set<string>();
+  function watchSources() {
+    // Recursive notifications can miss the first edit on macOS and edits on WSL mounts.
+    if (process.platform !== "darwin" && !process.env.WSL_INTEROP) return;
+    for (const file of polled) {
+      if (prevBlocks.has(file)) continue;
+      unwatchFile(file);
+      polled.delete(file);
+    }
+    for (const file of prevBlocks.keys()) {
+      if (polled.has(file)) continue;
+      polled.add(file);
+      watchFile(file, { interval: 2000 }, () => {
+        try {
+          if (prevBlocks.get(file)?.src === readFileSync(file, "utf8")) return;
+        } catch {
+          // A removed source also changes the module graph.
+        }
+        schedule(false)("change", file);
+      });
+    }
+  }
   const schedule = (isRuntime: boolean) => (_evt: string, file: string | null) => {
     const name = String(file ?? "");
     if (name.endsWith(".tmp")) return;
@@ -1590,6 +1612,7 @@ if (WATCH) {
       try {
         if (full) await fullBuild("runtime source changed");
         else await incrementalBuild();
+        watchSources();
         reportCss();
       } catch (e) {
         fail(`${stamp()} ${String(e)}`);
@@ -1597,6 +1620,7 @@ if (WATCH) {
     }, 60);
   };
   watch(APP_SRC_DIR, { recursive: true }, schedule(false));
+  watchSources();
   watch(RUNTIME_SRC_DIR, { recursive: true }, schedule(true));
   const watched = [APP_SRC_DIR, RUNTIME_SRC_DIR];
   watchShaderDir = (dir) => {
