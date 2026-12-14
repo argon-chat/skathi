@@ -6,7 +6,7 @@ import { attr, type Attribute } from "../redslangc";
 import type { Problem } from "../common/problem";
 
 /** Bumped when the prelude or generated wrapper changes codegen or schema shape; Rust refuses an unknown one. */
-export const SCHEMA = 15;
+export const SCHEMA = 16;
 
 /** Floats per instance (`EffectQuad::params`); raising it widens every effect quad. */
 export const PARAM_SLOTS = 32;
@@ -50,6 +50,8 @@ interface EffectSlots {
   pointerParam: number | null;
   /** `[SkPointerTimes]`'s first slot, host-filled like `pointerParam`. */
   pointerTimesParam: number | null;
+  pressParam: number | null;
+  releaseParam: number | null;
   /** Scalar [SkQuality] tier supplied by the painter. */
   qualityParam: number | null;
 }
@@ -66,7 +68,7 @@ export type EffectSchema = EffectSlots & {
   /** `[SkBackdropLinear]`: reads its backdrop in linear, extended light and returns linear light. */
   backdropLinear: boolean;
   params: ParamSchema[];
-  /** Every slot of an `[SkAnimatedFor]` field: times on the effect clock. */
+  /** The time slots of an `[SkAnimatedFor]` field: times on the effect clock. */
   clockSlots: number[];
   /** The longest `[SkAnimatedFor]` window, in seconds. */
   clockWindow: number | null;
@@ -124,6 +126,8 @@ const CSS_ARGUMENT_ATTRIBUTES = [
 const HOST_FILLED = {
   SkPointer: { components: 2, slot: "pointerParam" },
   SkPointerTimes: { components: 3, slot: "pointerTimesParam" },
+  SkPress: { components: 4, slot: "pressParam" },
+  SkRelease: { components: 3, slot: "releaseParam" },
   SkQuality: { components: 1, slot: "qualityParam" },
 } as const satisfies Record<string, { components: number; slot: keyof EffectSlots }>;
 
@@ -325,6 +329,8 @@ export function buildSchema(
     animatedParam: null,
     pointerParam: null,
     pointerTimesParam: null,
+    pressParam: null,
+    releaseParam: null,
     qualityParam: null,
   };
   const clockSlots: number[] = [];
@@ -435,7 +441,8 @@ export function buildSchema(
         );
       }
       clockWindow = Math.max(clockWindow ?? 0, seconds);
-      for (let c = 0; c < components; c += 1) clockSlots.push(slot + c);
+      if (has(attrs, "SkPress") || has(attrs, "SkRelease")) clockSlots.push(slot + 2);
+      else for (let c = 0; c < components; c += 1) clockSlots.push(slot + c);
     }
 
     const host = (Object.keys(HOST_FILLED) as Array<keyof typeof HOST_FILLED>).filter((a) => has(attrs, a));

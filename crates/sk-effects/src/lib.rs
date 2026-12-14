@@ -121,6 +121,8 @@ pub struct EffectSchema {
     pub pointer_param: Option<u8>,
     /// `[SkPointerTimes]`'s first slot, which the painter fills; not a CSS argument.
     pub pointer_times_param: Option<u8>,
+    pub press_param: Option<u8>,
+    pub release_param: Option<u8>,
     /// Scalar [SkQuality] slot filled by the painter.
     pub quality_param: Option<u8>,
     /// Bit *i*: slot *i* is a time on the effect clock (`[SkAnimatedFor]`).
@@ -184,6 +186,8 @@ impl EffectSchema {
             animated_param: self.animated_param,
             pointer_param: self.pointer_param,
             pointer_times_param: self.pointer_times_param,
+            press_param: self.press_param,
+            release_param: self.release_param,
             quality_param: self.quality_param,
             quality: Default::default(),
             clock_mask: self.clock_mask,
@@ -238,6 +242,10 @@ struct RawEffect {
     pointer_param: Option<u8>,
     #[serde(default)]
     pointer_times_param: Option<u8>,
+    #[serde(default)]
+    press_param: Option<u8>,
+    #[serde(default)]
+    release_param: Option<u8>,
     #[serde(default)]
     quality_param: Option<u8>,
     #[serde(default)]
@@ -382,6 +390,8 @@ pub fn parse_manifest(
         let host_slots = [
             (raw.pointer_param, 2),
             (raw.pointer_times_param, 3),
+            (raw.press_param, 4),
+            (raw.release_param, 3),
             (raw.quality_param, 1),
         ];
         for (slot, width) in host_slots.into_iter().filter_map(|(s, w)| Some((s?, w))) {
@@ -414,6 +424,14 @@ pub fn parse_manifest(
                     raw.name
                 ));
             }
+            for (start, width) in [(raw.press_param, 4), (raw.release_param, 3)] {
+                if start.is_some_and(|s| (s..s + width).contains(slot) && *slot != s + 2) {
+                    return Err(format!(
+                        "{origin}: {}: only the time component of a press or release can be a clock",
+                        raw.name
+                    ));
+                }
+            }
             clock_mask |= 1 << slot;
         }
 
@@ -436,6 +454,8 @@ pub fn parse_manifest(
             animated_param: raw.animated_param,
             pointer_param: raw.pointer_param,
             pointer_times_param: raw.pointer_times_param,
+            press_param: raw.press_param,
+            release_param: raw.release_param,
             quality_param: raw.quality_param,
             clock_mask,
             clock_window: raw.clock_window.unwrap_or(0.0),
@@ -701,6 +721,42 @@ mod tests {
 
         let overflow = json.replace("\"pointerTimesParam\": 12", "\"pointerTimesParam\": 30");
         assert!(parse_manifest(&overflow, effect_id::COUNT, false, "<test>").is_err());
+    }
+
+    #[test]
+    fn press_slots_are_optional_disjoint_and_clock_only_event_times() {
+        let parse = |json: &str| parse_manifest(json, effect_id::COUNT, false, "<test>");
+        for version in [14, 15, 16] {
+            let legacy = USER_MANIFEST.replace("schema\": 14", &format!("schema\": {version}"));
+            let spec = parse(&legacy).unwrap()[0].defaults();
+            assert_eq!((spec.press_param, spec.release_param), (None, None));
+            assert!(!spec.clock_running(0.));
+        }
+        let json = USER_MANIFEST
+            .replace("schema\": 14", "schema\": 16")
+            .replace(
+                "\"animatedParam\": 0,",
+                r#""animatedParam": null, "pressParam": 8, "releaseParam": 12,
+                "clockSlots": [10,14], "clockWindow": 0.5,"#,
+            );
+        let mut spec = parse(&json).unwrap()[0].defaults();
+        assert_eq!((spec.press_param, spec.release_param), (Some(8), Some(12)));
+        assert!(!spec.follows_pointer());
+        spec.params[8..15].copy_from_slice(&[50., 60., 1., 1., 0., 0., -10000.]);
+        assert!(spec.clock_running(1.49));
+        assert!(!spec.clock_running(1.5));
+        spec.params[14] = 3.;
+        assert!(spec.clock_running(3.49));
+        assert!(!spec.clock_running(3.5));
+        for bad in [8, 9, 11, 12, 13] {
+            assert!(parse(&json.replace("[10,14]", &format!("[{bad},14]"))).is_err());
+        }
+        for bad in [11, 30] {
+            assert!(
+                parse(&json.replace("releaseParam\": 12", &format!("releaseParam\": {bad}")))
+                    .is_err()
+            );
+        }
     }
 
     #[test]

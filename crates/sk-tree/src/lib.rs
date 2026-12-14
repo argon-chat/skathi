@@ -34,6 +34,7 @@ mod inherit;
 mod inline_style;
 mod keyboard;
 pub use keyboard::observe_layout;
+mod effect_press;
 pub mod layer;
 mod live;
 mod live_state;
@@ -823,6 +824,7 @@ pub fn frame_tick(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
 
 fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
     img::evict_pending(window, cx);
+    effect_press::flush(window, cx);
     render::apply_pending_blur(window, cx);
     render::apply_pending_focus(window, cx);
     render::ensure_root_focus(window, cx);
@@ -878,6 +880,7 @@ fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
 /// The JS-facing half stays in [`frame_tick`] (one JS realm, once per frame group).
 pub fn window_frame_tick(window: &mut gpui::Window, cx: &mut gpui::App) {
     window_content_tick(window, cx);
+    effect_press::flush(window, cx);
     render::apply_pending_blur(window, cx);
     render::apply_pending_focus(window, cx);
     render::ensure_root_focus(window, cx);

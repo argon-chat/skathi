@@ -2683,6 +2683,7 @@ impl WgpuHeadlessRenderer {
             size,
             false,
             wgpu::Color::BLACK,
+            None,
         )?;
         let halves: Vec<u16> = self
             .read_texture(&target.texture, 8)?

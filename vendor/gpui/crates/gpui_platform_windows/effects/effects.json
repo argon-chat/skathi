@@ -1,9 +1,9 @@
 {
-  "schema": 15,
+  "schema": 16,
   "slang": "2026.23.1+redslang.0c8c28d9",
   "compiler": "redslangc 0.5.0",
   "kind": "builtin",
-  "preludeSha256": "f7b17260cf871c7e7395dc8499f7018425b3572777c1623d56dbd5c9d86e7c50",
+  "preludeSha256": "01a5381a87d42fab47cba471d535cba26624cdb591c04e5d2df2188589c95072",
   "effects": [
     {
       "id": 0,
@@ -20,9 +20,9 @@
       "source": "crates/sk-effects/shaders/frost.slang",
       "sourceSha256": "9024d32ca088179a5696533d2e2277f02d429ad8a9b78b9e09f279a3ab5615da",
       "generatedSha256": {
-        "hlsl": "f6145bda8185cbfe2123bb1a49a65881e9a29d703f3a3b7977ba7fc037427b36",
-        "wgsl": "02e77b36559043c1943535244cdc3e7f3dc77441cf9a8d9e0640e916834a31dd",
-        "metal": "a8d002f09c55232bf7da66afb0590dc7f809c2e5b90b19edad323c40b7e4aab6"
+        "hlsl": "65034476d055db3ad9bbe85e52968598ef537f319a0baf0fdb23feaaaaf8a2e0",
+        "wgsl": "e91bd37e18843d1f4843bd8903b9369d2a6451653714b46379408675c3d1200c",
+        "metal": "c59cb9611c847b2bd9c1c6ccc15b6df2a09bcdcc3bc23fe797c6759287540dee"
       },
       "signature": "frost(<number:strength>, <length:radius>?, <color:tint>?)",
       "backdropRadiusParam": 1,
@@ -31,6 +31,8 @@
       "animatedParam": null,
       "pointerParam": null,
       "pointerTimesParam": null,
+      "pressParam": null,
+      "releaseParam": null,
       "qualityParam": 2,
       "clockSlots": [],
       "clockWindow": null,
@@ -164,9 +166,9 @@
       "source": "crates/sk-effects/shaders/noise.slang",
       "sourceSha256": "4dca94745eb5795fef3b21c9d73c37a1c39707bf030e58a748f0ba393529ca9f",
       "generatedSha256": {
-        "hlsl": "fe57a13bae8671c9e46472ff0801c9736762cf4a3ca023e39f2f7a312a788586",
-        "wgsl": "a9fc47a11c0071be25c6768d91a0cd6991506079308f23b27ddfd3796028d9a8",
-        "metal": "c2776bd0584bab74dc991fc4d92e8c8a461fba8781b6d5b45022b39a247d3147"
+        "hlsl": "369b27cca462f69ac0e9a0cc559fc9620eab80816b35b648f7368b16db36761a",
+        "wgsl": "bdd8bd3e35db3d66f26b61244a0e9b7241ac0527394e323e7f9e8bac7c93ca94",
+        "metal": "105d9663474f0574c0bc1a79515194e7599a577a92d54408b5e165bfbb55c147"
       },
       "signature": "noise(<number:amount>, <length:scale>?, <number:speed>?)",
       "backdropRadiusParam": null,
@@ -175,6 +177,8 @@
       "animatedParam": 2,
       "pointerParam": null,
       "pointerTimesParam": null,
+      "pressParam": null,
+      "releaseParam": null,
       "qualityParam": 3,
       "clockSlots": [],
       "clockWindow": null,
@@ -311,9 +315,9 @@
       "source": "crates/sk-effects/shaders/glow.slang",
       "sourceSha256": "de1d06dddb28503e5a23a3494d73227436591594943428bd0ecec042d3926caa",
       "generatedSha256": {
-        "hlsl": "be8a14558b46bf5f4edcfca3789c9c79a341aebd9682d4b97b6086cc93d5d264",
-        "wgsl": "a7a5ca5cc64d9b16bb37dc5986005e22cfacd67d102ca9edfeb58764bdc1282f",
-        "metal": "5df9a4b188ad434b8fee65149b82831aed90c925d9249267080ffe6f7db4e61d"
+        "hlsl": "f7ca0fae9146c4c88a360f63ab5688a1b67ba50f677b0668623c78175d879c21",
+        "wgsl": "df7fc0d8c1ef84bcd07f78e50da0370bf92a07563a99720dd5ed2710c42384be",
+        "metal": "59902c3cdbf53818a24fc18196f350c3d01780e07b3f0593355544eaaef80f70"
       },
       "signature": "glow(<color>?, <length:radius>, <number:strength>)",
       "backdropRadiusParam": null,
@@ -322,6 +326,8 @@
       "animatedParam": null,
       "pointerParam": null,
       "pointerTimesParam": null,
+      "pressParam": null,
+      "releaseParam": null,
       "qualityParam": null,
       "clockSlots": [],
       "clockWindow": null,

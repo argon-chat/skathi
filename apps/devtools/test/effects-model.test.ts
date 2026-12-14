@@ -129,6 +129,13 @@ test("enum controls preserve declaration order and write CSS names for numeric a
   expect([...assign(tiles, ["3"])]).toEqual([["amount", "3"]]);
 });
 
+test("press inputs appear as host flags without CSS controls", () => {
+  const manifest = { effects: [{ name: "tap", pressParam: 0, releaseParam: 4, params: [] }] };
+  const effect = readEffects([{ origin: "app", builtin: false, manifest }], [])[0]!;
+  expect(effect.flags.map((f) => f.label)).toEqual(["SkPress", "SkRelease"]);
+  expect(controlsFor(effect)).toEqual([]);
+});
+
 test("a manifest with fields and kinds this panel does not know still reads", () => {
   const lens = named("lens");
   expect(lens.loaded).toBe(true);

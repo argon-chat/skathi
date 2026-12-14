@@ -323,6 +323,8 @@ export function effectFiles(
         animatedParam: e.animatedParam,
         pointerParam: e.pointerParam,
         pointerTimesParam: e.pointerTimesParam,
+        pressParam: e.pressParam,
+        releaseParam: e.releaseParam,
         qualityParam: e.qualityParam,
         clockSlots: e.clockSlots,
         clockWindow: e.clockWindow,

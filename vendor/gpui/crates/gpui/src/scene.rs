@@ -2909,6 +2909,12 @@ pub struct EffectSpec {
     /// `Some(i)`: the painter writes the pointer's last move, entry into the
     /// window and exit from it, on the effect clock, into `params[i..i + 3]`.
     pub pointer_times_param: Option<u8>,
+    /// First slot of the local press position, time and held flag.
+    #[serde(default)]
+    pub press_param: Option<u8>,
+    /// First slot of the local release position and time.
+    #[serde(default)]
+    pub release_param: Option<u8>,
     /// Scalar slot for the effective quality tier. Absent in legacy shaders.
     #[serde(default)]
     pub quality_param: Option<u8>,
@@ -2943,6 +2949,8 @@ impl EffectSpec {
         animated_param: None,
         pointer_param: None,
         pointer_times_param: None,
+        press_param: None,
+        release_param: None,
         quality_param: None,
         quality: EffectQuality::Auto,
         clock_mask: 0,

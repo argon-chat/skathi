@@ -203,6 +203,11 @@ function readFlags(raw: Record<string, unknown>, params: EffectParam[]): EffectF
   }
   for (const [key, value] of Object.entries(raw)) {
     if (KNOWN_KEYS.has(key)) continue;
+    if ((key === "pressParam" || key === "releaseParam") && finite(value) !== null) {
+      const label = key === "pressParam" ? "SkPress" : "SkRelease";
+      flags.push({ key, label, title: `Host input [${label}] starts at slot ${finite(value)}` });
+      continue;
+    }
     if (value === true || (key.endsWith("Param") && finite(value) !== null)) {
       flags.push({ key, label: key, title: `${key}: ${JSON.stringify(value)}` });
     }

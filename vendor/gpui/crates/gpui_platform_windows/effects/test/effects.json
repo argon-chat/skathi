@@ -1,9 +1,9 @@
 {
-  "schema": 15,
+  "schema": 16,
   "slang": "2026.23.1+redslang.0c8c28d9",
   "compiler": "redslangc 0.5.0",
   "kind": "user",
-  "preludeSha256": "f7b17260cf871c7e7395dc8499f7018425b3572777c1623d56dbd5c9d86e7c50",
+  "preludeSha256": "01a5381a87d42fab47cba471d535cba26624cdb591c04e5d2df2188589c95072",
   "effects": [
     {
       "id": 0,
@@ -20,9 +20,9 @@
       "source": "shaders/pass_linear.slang",
       "sourceSha256": "489e5c10e22d2ce44d9b7259fef753fa2a9c57eaa48f7cec5f43c4c1ac685818",
       "generatedSha256": {
-        "hlsl": "24b738d35ef613652c3998b13739163e7ffec5ae9c013e6b208ae2bcfaa44edd",
-        "wgsl": "fbb1107ce38af8636788ac4ccc4481d980d6a2bc608533761c588994a976f987",
-        "metal": "b2d9fdc91753bc554966bcfaa5a5c9bc2dc046f49cee22a2322312f5e5be6ca3"
+        "hlsl": "4d4c2a582d14d852a11fdacc3bd80eb8574c60cb9c4ede4f44f2aa84ba4275d6",
+        "wgsl": "8e55d6210b343cb67fe8eecb90616ca7a8a02c11da76fabd868cbb13e4cd6b1d",
+        "metal": "9f9530db4a55c49e8b17a132005fdaf58da10109625b5cb04d789b301e82168d"
       },
       "signature": "pass-linear(<length:radius>)",
       "backdropRadiusParam": 0,
@@ -31,6 +31,8 @@
       "animatedParam": null,
       "pointerParam": null,
       "pointerTimesParam": null,
+      "pressParam": null,
+      "releaseParam": null,
       "qualityParam": null,
       "clockSlots": [],
       "clockWindow": null,

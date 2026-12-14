@@ -2727,6 +2727,7 @@ pub(super) mod tests {
                 frame_size(),
                 false,
                 wgpu::Color::BLACK,
+                None,
             )?;
             assert!(
                 backdrop(&renderer)?

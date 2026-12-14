@@ -225,6 +225,8 @@ struct Lamp : IEffect
       signature: "lamp(<length:radius>, <number:starts.x>, <number:starts.y>, <number:starts.z>, <number:starts.w>)",
       pointerParam: 1,
       pointerTimesParam: 4,
+      pressParam: null,
+      releaseParam: null,
       qualityParam: 3,
       clockSlots: [4, 5, 6, 8, 9, 10, 11],
       clockWindow: 3,
@@ -235,6 +237,37 @@ struct Lamp : IEffect
     });
     const error = await compileAppEffects(bad, compiler!).catch((e: unknown) => e);
     expect(String((error as EffectsError).message)).toContain("not a CSS argument");
+  });
+
+  test("press inputs pack into seven slots and only their timestamps drive animation", async () => {
+    const source = `import sk;
+import sk.ease;
+[SkEffect("tap")]
+struct Tap : IEffect {
+    [SkPress] [SkAnimatedFor(0.5)] float4 press;
+    [SkRelease] [SkAnimatedFor(0.25)] float3 up;
+    float amount;
+    float4 shade(EffectInput input) {
+        float a = pressed(input.time, press, up, 0.1, 0.2);
+        return float4(press.xy + up.xy, sincePress(input.time, press), sinceRelease(input.time, up)) * a * amount;
+    }
+};`;
+    const built = await compileAppEffects(app({ "tap.slang": source }), compiler!);
+    const tap = built.compiled[0]!;
+    expect(tap.outputs.map((o) => o.target)).toEqual(["hlsl", "wgsl", "metal"]);
+    expect(tap.effect).toMatchObject({
+      signature: "tap(<number:amount>)",
+      pressParam: 0,
+      releaseParam: 4,
+      clockSlots: [2, 6],
+      clockWindow: 0.5,
+    });
+    expect(tap.effect.params[0]!.slot).toBe(7);
+    expect(JSON.parse(built.files.at(-1)!.text).effects[0]).toMatchObject({ pressParam: 0, releaseParam: 4 });
+
+    for (const bad of [source.replace("float3 up", "float4 up"), source.replace("[SkRelease]", "[SkPress]")]) {
+      await expect(compileAppEffects(app({ "tap.slang": bad }), compiler!)).rejects.toBeInstanceOf(EffectsError);
+    }
   });
 
   test("texture fields take two size slots and a binding each, and their misuse is refused", async () => {

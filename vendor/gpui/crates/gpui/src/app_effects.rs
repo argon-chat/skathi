@@ -18,11 +18,11 @@ use parking_lot::{Condvar, Mutex};
 pub const APP_EFFECTS_DIR_ENV: &str = "SK_EFFECTS_DIR";
 
 /// The `effects.json` layout this build understands.
-pub const APP_EFFECTS_SCHEMA: u32 = 15;
+pub const APP_EFFECTS_SCHEMA: u32 = 16;
 
-/// Schema 14 uses the same slot layout, with no enum parameters.
+/// Schemas 14 and 15 share the same parameter block and omit press inputs.
 pub fn supports_effects_schema(schema: u32) -> bool {
-    matches!(schema, 14 | APP_EFFECTS_SCHEMA)
+    matches!(schema, 14 | 15 | APP_EFFECTS_SCHEMA)
 }
 
 /// One generated shader of an [`AppEffect`].

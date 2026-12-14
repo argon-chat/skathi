@@ -217,7 +217,8 @@ struct HdrGlass : IEffect
   {
     slug: "sk-animated-for",
     name: "[SkAnimatedFor]",
-    summary: "Every component is a time on the effect clock; the window repaints until `seconds` after the latest.",
+    summary:
+      "Repaint until `seconds` after the latest time. Use `.z` for `[SkPress]` and `[SkRelease]` and all components for other fields.",
     usage: `[SkAnimatedFor(0.6)] float4 started;`,
     params: [{ name: "seconds", type: "float", description: "How long after each time the effect keeps repainting." }],
     notes: ["Hand the effect the time something started rather than rewriting an age every frame."],
@@ -242,6 +243,31 @@ struct HdrGlass : IEffect
       "The pointer is in the window while `y > z`. About -1e4 until each happens. `sk_pointer_presence` turns the three into a fade.",
     ],
     related: ["sk-pointer-presence"],
+  },
+  {
+    slug: "sk-press",
+    name: "[SkPress]",
+    summary: "The latest press position (`.xy`), time (`.z`) and held flag (`.w`) in four host slots.",
+    usage: `[SkPress] [SkAnimatedFor(0.6)] float4 press;`,
+    notes: [
+      "A primary mouse button, touch or pen contact on the element or any descendant counts as a press. Disabled controls and `pointer-events: none` elements are skipped without blocking other ancestors.",
+      "`.xy` uses `input.local` units, recomputed at paint like `[SkPointer]` after layout or transforms. Moving the pointer leaves the press point alone.",
+      "`.z` is in `input.time` seconds and starts at -10000. Each press repaints immediately. `[SkAnimatedFor]` extends painting from that time.",
+      "The newest contact sets `.xyz`. `.w` stays 1 while any contact that began here is down and is 0 otherwise.",
+    ],
+    related: ["sk-release", "sk-pointer", "since-press", "pressed"],
+  },
+  {
+    slug: "sk-release",
+    name: "[SkRelease]",
+    summary: "The latest release position (`.xy`) and time (`.z`) in three host slots.",
+    usage: `[SkRelease] [SkAnimatedFor(0.3)] float3 up;`,
+    notes: [
+      "Each element that received the press gets the release at the actual up position, including outside its box with or without capture. Like `[SkPointer]`, coordinates can fall outside 0..1 and follow the current layout and transform.",
+      "`pointercancel`, lost capture and window focus loss end the contact at its last known position. Each ending updates this field, even if another contact is still held.",
+      "`.z` starts at -10000 and uses `input.time` seconds. Mark both press and release with `[SkAnimatedFor]` to repaint after each. Omit unused fields to save their slots.",
+    ],
+    related: ["sk-press", "sk-animated-for", "since-release", "pressed"],
   },
   {
     slug: "sk-linear",

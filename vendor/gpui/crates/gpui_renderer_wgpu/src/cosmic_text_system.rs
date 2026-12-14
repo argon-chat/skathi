@@ -2686,7 +2686,9 @@ mod tests {
                         subpixel_rendering: false,
                         dilation: 0,
                     };
-                    let ours = state.render_glyph_image(&params)?;
+                    let ours = state
+                        .render_glyph_image(&params)?
+                        .context("a rendered glyph")?;
                     let theirs = Render::new(&[Source::Outline])
                         .format(Format::Alpha)
                         .render(
@@ -2882,7 +2884,9 @@ mod tests {
                         subpixel_rendering: false,
                         dilation: 0,
                     };
-                    let ours = state.render_glyph_image(&params)?;
+                    let ours = state
+                        .render_glyph_image(&params)?
+                        .context("a rendered glyph")?;
                     let theirs = Render::new(&[Source::Outline])
                         .format(Format::Alpha)
                         .render(

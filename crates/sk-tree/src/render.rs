@@ -393,8 +393,10 @@ impl gpui::Element for BoundsProbe {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let tag = window.set_hitbox_tag(self.id);
         if !self.root {
             self.inner.paint(window, cx);
+            window.set_hitbox_tag(tag);
             return;
         }
         let _profile_window =
@@ -404,6 +406,7 @@ impl gpui::Element for BoundsProbe {
         crate::pointer::capture_listeners(window);
         let span = crate::perf::Span::start();
         self.inner.paint(window, cx);
+        window.set_hitbox_tag(tag);
         crate::perf::note_paint(span.ms());
     }
 }
@@ -461,10 +464,12 @@ pub(crate) fn gc_node_state() {
         w.prev_exact_sizes.retain(|&id, _| live(id));
         w.focus_subs.retain(|&id, _| live(id));
         w.haptics.gc(&live);
+        w.effect_presses.gc(&live);
         if w.pointer_capture
             .is_some_and(|id| !live(id) || !tree::read_tree(|t| reaches_root(t, id)))
         {
             w.pointer_capture = None;
+            w.effect_presses.lost_primary();
         }
     });
     // Detaching the focused element blurs it, as in a browser. A node can stay allocated yet leave
@@ -943,6 +948,7 @@ fn flush_up_waves(window: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn cancel_press(window: &mut Window, cx: &mut App) {
+    crate::effect_press::end_primary(window, cx, None);
     let captured = crate::pointer::captured_target(window);
     crate::live_state::set_active(window, None);
     let press = windows::here(window, |w| match &mut w.press {
@@ -965,6 +971,7 @@ pub(crate) fn cancel_touch(window: &mut Window, cx: &mut App, position: Point<gp
         cancel_press(window, cx);
         return;
     }
+    crate::effect_press::end_primary(window, cx, None);
     let target = crate::pointer::captured_target(window)
         .unwrap_or_else(|| crate::pointer::target_at(window, position));
     crate::live_state::set_active(window, None);

@@ -68,6 +68,7 @@ pub struct WindowState {
     pub(crate) touch: crate::touch::TouchState,
     pub(crate) keyboard: crate::virtual_keyboard::WindowKeyboard,
     pub pointer_capture: Option<u32>,
+    pub(crate) effect_presses: crate::effect_press::Presses,
     /// Has a node already taken THIS mouse-down? gpui runs `on_any_mouse_down` on every listening box
     /// under the pointer; the browser has one target, so without the claim an outer listener ran twice.
     pub down_claimed: bool,

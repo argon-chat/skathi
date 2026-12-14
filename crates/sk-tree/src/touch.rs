@@ -15,7 +15,7 @@ use sk_css::TouchAction;
 
 use crate::render::{js_wave_app, mouse_payload};
 use crate::touch_gesture::{self as gesture, Scroller, SLOP as TAP_SLOP};
-use crate::{pointer, tree, windows, EventPayload};
+use crate::{effect_press, pointer, tree, windows, EventPayload};
 
 /// `pointerId`s for touch contacts: after the mouse's (1) and the pen's (2), one per contact,
 /// never two alive at once.
@@ -172,6 +172,10 @@ impl TouchState {
     /// gpui's mouse event under way stands for the primary finger.
     pub(crate) fn synthesizing(&self) -> bool {
         self.synthesizing
+    }
+
+    pub(crate) fn mouse_id(&self) -> Option<u32> {
+        self.mouse.map(|(id, _)| id)
     }
 
     pub(crate) fn take_release(&mut self) -> Option<Release> {
@@ -551,7 +555,10 @@ fn handle_at(ev: &TouchEvent, window: &mut Window, cx: &mut App) -> bool {
                         w.touch.mouse = Some((pointer_id, sample));
                         Some(true)
                     }
-                    Some((_, false)) => Some(false),
+                    Some((pointer, false)) => {
+                        w.effect_presses.moved(pointer, sample.position);
+                        Some(false)
+                    }
                     None => None,
                 }
             });
@@ -1123,6 +1130,7 @@ fn primary_down(
         let down = w.touch.get(id).is_some();
         if down && capturable && !w.touch.released && w.pointer_capture.is_none() {
             w.pointer_capture = Some(target);
+            w.effect_presses.capture_primary(pointer_id);
         }
     });
 }
@@ -1280,6 +1288,7 @@ fn secondary_target(window: &Window, id: TouchId) -> Option<(u32, Vec<u32>, Poin
         windows::here(window, |w| {
             if let Some(c) = w.touch.get(id) {
                 c.capture = None;
+                w.effect_presses.lost_capture(c.pointer_id);
             }
         });
     }
@@ -1306,6 +1315,12 @@ fn send(
     }) else {
         return true;
     };
+    match event {
+        tree::EV_MOUSEDOWN => effect_press::begin(window, cx, pointer_id, node, sample.position),
+        tree::EV_MOUSEUP => effect_press::end(window, cx, pointer_id, Some(sample.position)),
+        tree::EV_POINTERCANCEL => effect_press::end(window, cx, pointer_id, None),
+        _ => {}
+    }
     let payload = mouse_payload(sample.position, button, &window.modifiers());
     let packet = crate::pen::touch_packet(pointer_id, false, &sample);
     js_wave_app(window, cx, || {
@@ -1626,11 +1641,12 @@ pub(crate) fn capture(node: u32, pointer_id: u32, capture: bool) -> bool {
             for c in &mut w.touch.contacts {
                 if c.pointer_id == pointer_id && c.capture == Some(node) {
                     c.capture = None;
+                    w.effect_presses.lost_capture(pointer_id);
                 }
             }
         });
         if mouse {
-            pointer::capture_mouse(node, false);
+            pointer::capture_mouse(node, pointer_id, false);
         }
         return true;
     }
@@ -1644,7 +1660,7 @@ pub(crate) fn capture(node: u32, pointer_id: u32, capture: bool) -> bool {
     })
     .flatten();
     match primary {
-        Some(true) => pointer::capture_mouse(node, true),
+        Some(true) => pointer::capture_mouse(node, pointer_id, true),
         Some(false) if pointer::capturable_in(k, node) => {
             windows::of(k, |w| {
                 if let Some(c) = w
@@ -1653,7 +1669,9 @@ pub(crate) fn capture(node: u32, pointer_id: u32, capture: bool) -> bool {
                     .iter_mut()
                     .find(|c| c.pointer_id == pointer_id)
                 {
-                    c.capture = Some(node);
+                    if c.capture.replace(node).is_some_and(|old| old != node) {
+                        w.effect_presses.lost_capture(pointer_id);
+                    }
                 }
             });
             true
