@@ -1583,12 +1583,13 @@ describe.each(LEVELS)("%s isolates", (level) => {
       try {
         i.define("events", "import {hold} from 'host:events'; let last; const one=()=>1; export function receive(...fs){if(!last)last=fs[0];return fs.every(f=>f===last)} export async function fill(){return hold(...Array.from({length:4096},()=>()=>0))} export function unique(){return hold(()=>0)} export function same(){return one}");
         const m=await i.import("events"), f=()=>0, fs=Array(1000).fill(f);
+        // Let subsequent replies unwind the delivery that returned the proxy before forcing GC.
+        let a=await m.call("same"), b=await m.call("same");
+        const stable=a===b; a=null;b=null;
         for(let n=0;n<100;n++){
           const replies=await Promise.all(Array.from({length:10},()=>m.call("receive",...fs)));
           batches+=replies.filter(Boolean).length;
         }
-        let a=await m.call("same"), b=await m.call("same");
-        const stable=a===b; a=null;b=null;
         for(let n=0;n<3;n++){await new Promise(r=>setTimeout(r,10));__SK_TEST_GC__.collect();}
         const full=await m.call("fill");
         let over;try{await m.call("unique")}catch(e){over=e.name}
