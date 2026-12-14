@@ -35,6 +35,7 @@ struct State {
 pub(super) struct Vm {
     id: u64,
     app: Arc<super::AppQueue>,
+    reports: super::binding::Reports,
     budget: Arc<Budget>,
     task_time: Option<Duration>,
     state: Mutex<State>,
@@ -92,6 +93,7 @@ impl Vm {
         Arc::new(Self {
             id,
             app: super::AppQueue::for_owner(app),
+            reports: Default::default(),
             budget,
             task_time,
             state: Mutex::default(),
@@ -334,10 +336,12 @@ impl Drop for Cleanup {
 
 impl Backend for Vm {
     fn address_refused(&self, name: &str, address: std::net::SocketAddr) {
-        super::binding::address_refused(&self.app, self.id, name, address);
+        self.reports
+            .address_refused(&self.app, self.id, name, address);
     }
     fn certificate_refused(&self, origin: &str, fingerprint: &str) {
-        super::binding::certificate_refused(&self.app, self.id, origin, fingerprint);
+        self.reports
+            .certificate_refused(&self.app, self.id, origin, fingerprint);
     }
 
     fn running(&self, active: bool) {

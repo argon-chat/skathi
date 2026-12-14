@@ -14,6 +14,7 @@ fn main() {
         .is_some_and(|s| s == sk_isolate::process::FLAG)
     {
         match &*case {
+            "died" => process::exit(7),
             "silent" => loop {
                 thread::park()
             },
@@ -29,14 +30,17 @@ fn main() {
         }
     }
     run_helper_if_requested();
-    if !matches!(&*case, "realm" | "vm" | "process" | "silent" | "malformed") {
+    if !matches!(
+        &*case,
+        "realm" | "vm" | "process" | "silent" | "malformed" | "died"
+    ) {
         #[cfg(target_os = "linux")]
         if env::var_os("WAYLAND_DISPLAY").is_none() && env::var_os("DISPLAY").is_none() {
             eprintln!("isolate_host requires a display for the hidden embedder");
             return;
         }
         let directory = tempfile::tempdir_in(exe.parent().unwrap()).unwrap();
-        for case in ["realm", "vm", "process", "silent", "malformed"] {
+        for case in ["realm", "vm", "process", "silent", "malformed", "died"] {
             let host = directory
                 .path()
                 .join(format!("{case}{}", env::consts::EXE_SUFFIX));
@@ -66,12 +70,12 @@ fn main() {
     };
     let builder = builder.setup(move |host| {
         let level = match case.as_str() {
-            "silent" | "malformed" => "process",
+            "silent" | "malformed" | "died" => "process",
             other => other,
         };
         let expected = match case.as_str() {
             "silent" => "timeout",
-            "malformed" => "crashed",
+            "malformed" | "died" => "crashed",
             _ => "live",
         };
         let start = Instant::now();

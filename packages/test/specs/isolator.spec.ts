@@ -2481,7 +2481,11 @@ test.each(LEVELS)(
             await rm(dataDir, { recursive: true, force: true });
             break;
           } catch (e) {
-            if (attempt === 10 || !(e instanceof Error && "code" in e && e.code === "EBUSY")) throw e;
+            const code = e instanceof Error && "code" in e ? e.code : undefined;
+            if (attempt === 10 || (code !== "EBUSY" && code !== "EPERM" && code !== "ENOTEMPTY")) {
+              console.warn("Could not remove the restart test directory", dataDir, e);
+              break;
+            }
             await Bun.sleep(100);
           }
         }

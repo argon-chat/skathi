@@ -182,6 +182,13 @@ fn decode(data: &[u8], sender: wire::Sender, budget: &Arc<Budget>) -> io::Result
     Ok(Envelope { frame, charge })
 }
 
+fn invalid_protocol(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::InvalidData
+        || error
+            .get_ref()
+            .is_some_and(|cause| cause.is::<wire::Invalid>())
+}
+
 struct Block {
     bytes: Vec<u8>,
     _charge: Charge,
@@ -426,6 +433,7 @@ impl SampleFailures {
 pub(super) struct Process {
     id: u64,
     app: Arc<super::AppQueue>,
+    reports: super::binding::Reports,
     budget: Arc<Budget>,
     state: Mutex<State>,
     wake: Condvar,
@@ -448,6 +456,7 @@ impl Process {
         Ok(Arc::new(Self {
             id,
             app: super::AppQueue::for_owner(app),
+            reports: Default::default(),
             budget,
             state: Mutex::new(State {
                 slot: Some(Slot),
@@ -716,7 +725,13 @@ impl Process {
                     if error.kind() == io::ErrorKind::OutOfMemory {
                         sender.terminate(Exit::Memory);
                     } else {
-                        sender.peer_exit(Exit::Crashed);
+                        let mut s = sender.state.lock().unwrap();
+                        if !s.ready && s.stop.is_none() {
+                            s.failure =
+                                Some(format!("Could not start the isolate helper: {error}"));
+                        }
+                        s.stop.get_or_insert(Exit::Crashed);
+                        sender.wake.notify_one();
                     }
                 }
             })?;
@@ -731,8 +746,12 @@ impl Process {
                 let mut s = receiver.state.lock().unwrap();
                 let reason = match result {
                     Err(e) if e.kind() == io::ErrorKind::OutOfMemory => Exit::Memory,
-                    Err(_) if !s.ready && s.stop.is_none() => {
-                        s.failure = Some("The isolate helper did not send a valid startup frame. Put run_helper_if_requested() first in main, before any output.".into());
+                    Err(e) if !s.ready && s.stop.is_none() => {
+                        s.failure = Some(if invalid_protocol(&e) {
+                            "The isolate helper did not send a valid startup frame. Put run_helper_if_requested() first in main, before any output.".into()
+                        } else {
+                            format!("The isolate helper stopped during startup: {e}")
+                        });
                         Exit::Crashed
                     }
                     _ => Exit::Crashed,
@@ -926,7 +945,8 @@ impl RemoteStorage for Process {
 
 impl Backend for Process {
     fn certificate_refused(&self, origin: &str, fingerprint: &str) {
-        super::binding::certificate_refused(&self.app, self.id, origin, fingerprint);
+        self.reports
+            .certificate_refused(&self.app, self.id, origin, fingerprint);
     }
 
     fn message_bytes(&self, n: usize, buffers: usize) -> usize {
@@ -938,7 +958,8 @@ impl Backend for Process {
     }
 
     fn address_refused(&self, name: &str, address: std::net::SocketAddr) {
-        super::binding::address_refused(&self.app, self.id, name, address);
+        self.reports
+            .address_refused(&self.app, self.id, name, address);
     }
 
     fn start(self: Arc<Self>, grants: Grants) -> Result<(), StartError> {
@@ -1453,6 +1474,21 @@ mod tests {
         p.finish(Ok(()));
         assert_eq!(p.finished(), Some(Exit::Memory));
         assert!(p.storage_error().is_some());
+    }
+
+    #[test]
+    fn startup_distinguishes_invalid_frames_from_pipe_failures() {
+        let header = [255; 5];
+        let invalid = wire::read_length(&mut header.as_slice()).unwrap_err();
+        assert!(invalid_protocol(&invalid));
+        assert!(invalid_protocol(&io::ErrorKind::InvalidData.into()));
+        for kind in [
+            io::ErrorKind::UnexpectedEof,
+            io::ErrorKind::BrokenPipe,
+            io::ErrorKind::PermissionDenied,
+        ] {
+            assert!(!invalid_protocol(&kind.into()));
+        }
     }
 
     const fn ms(n: u64) -> Duration {

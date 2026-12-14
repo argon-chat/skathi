@@ -332,12 +332,15 @@ pub(super) fn frame(
     };
     if let (0, Some(side)) = (index, side) {
         let small = match format {
-            ImageFormat::Png => thumbnail::png(scope, data, side)?,
-            ImageFormat::Gif => thumbnail::gif(scope, data, side)?,
-            _ => None,
+            ImageFormat::Png => thumbnail::png(scope, data, side),
+            ImageFormat::Gif => thumbnail::gif(scope, data, side),
+            _ => Ok(None),
         };
-        if let Some(frame) = small {
-            return Ok(frame);
+        match small {
+            Ok(Some(frame)) => return Ok(frame),
+            Err(Failure::Quota) => return Err(Failure::Quota),
+            // The full decoder accepts some files the scanline decoders reject.
+            Ok(None) | Err(_) => {}
         }
     }
     let Some(animation) = animation(data, format)? else {
@@ -549,6 +552,27 @@ mod tests {
         });
         let scope = Scope::new(Default::default(), vec![], vec![], p.clone());
         (p, scope)
+    }
+
+    #[test]
+    fn thumbnails_accept_trailing_png_damage_and_clipped_gif_frames() {
+        let (_, scope) = plugin();
+        for mime in ["image/png", "image/gif"] {
+            let mut file = encode(&[255; 8 * 8 * 4], 8, 8, mime, None).unwrap();
+            if mime == "image/png" {
+                file.truncate(file.len() - 4);
+            } else {
+                file[6..8].copy_from_slice(&7u16.to_le_bytes());
+            }
+            let codec = codec_of(mime).unwrap();
+            let (full, _) = frame(Some(&scope), &file, codec, 0, None).unwrap();
+            let (small, _) = frame(Some(&scope), &file, codec, 0, Some(4)).unwrap();
+            assert_eq!(
+                (small.width, small.height),
+                fitted(full.width, full.height, 4)
+            );
+            assert!(small.rgba.iter().all(|&b| b == 255));
+        }
     }
 
     #[test]

@@ -186,6 +186,8 @@ const sandbox = await isolator.create({
 - **Its own connections.** Fetch uses a connection pool per isolate. By default it bypasses the HTTP cache and sends no cookies.
 - **Six at a time.** An isolate can have six active fetch or WebSocket requests, and all isolates together 48.
 
+While the app is busy, each isolate queues up to 32 distinct address and certificate refusals in total. Repeats are coalesced. If more reports arrive, a single trusted `network` event with `kind: "reports-dropped"` follows the batch. Its `count` tells the app how many reports it missed.
+
 For raw sockets, list `skathi:network` and grant `net.tcp`. Each rule must fit inside the app's own TCP permissions, and an isolate holds up to 16 sockets. DNS answers are checked before connecting: a name that resolves only to addresses outside the grant fails as a name that does not resolve.
 
 `fetch` and `WebSocket` connect directly, in the app and in every isolate. They ignore system proxy settings and the `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` variables. If a service has to go through a proxy, expose a function that calls it with your own client.

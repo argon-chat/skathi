@@ -483,51 +483,155 @@ pub(super) unsafe fn module(g: G, e: &Endpoint, key: String, names: Vec<String>)
     }
 }
 
-pub(super) fn address_refused(
-    app: &Arc<AppQueue>,
-    id: u64,
-    name: &str,
-    address: std::net::SocketAddr,
-) {
-    let name = name.to_owned();
-    network_event(app, id, move |g, event| unsafe {
-        define(g, event, "kind", js_string(g, "address-refused"), 1 | 4);
-        define(g, event, "host", js_string(g, &name), 1 | 4);
-        define(
-            g,
-            event,
-            "address",
-            js_string(g, &address.ip().to_string()),
-            1 | 4,
+#[derive(Default)]
+pub(super) struct Reports(Arc<std::sync::Mutex<ReportBatch>>);
+
+#[derive(Default)]
+struct ReportBatch {
+    pending: Vec<Report>,
+    dropped: usize,
+}
+
+#[derive(PartialEq)]
+enum Report {
+    Address(String, std::net::SocketAddr),
+    Certificate(String, String),
+    Dropped(usize),
+}
+
+impl ReportBatch {
+    fn into_reports(self) -> impl Iterator<Item = Report> {
+        self.pending
+            .into_iter()
+            .chain((self.dropped > 0).then_some(Report::Dropped(self.dropped)))
+    }
+
+    fn push(&mut self, report: Report) -> bool {
+        if self.pending.contains(&report) {
+            return false;
+        }
+        if self.pending.len() >= 32 {
+            self.dropped = self.dropped.saturating_add(1);
+            return false;
+        }
+        self.pending.push(report);
+        self.pending.len() == 1
+    }
+}
+
+impl Reports {
+    pub(super) fn address_refused(
+        &self,
+        app: &Arc<AppQueue>,
+        id: u64,
+        name: &str,
+        address: std::net::SocketAddr,
+    ) {
+        self.post(app, id, Report::Address(name.to_owned(), address));
+    }
+
+    pub(super) fn certificate_refused(
+        &self,
+        app: &Arc<AppQueue>,
+        id: u64,
+        origin: &str,
+        fingerprint: &str,
+    ) {
+        self.post(
+            app,
+            id,
+            Report::Certificate(origin.to_owned(), fingerprint.to_owned()),
         );
-        define(g, event, "port", enc_f64(address.port() as f64), 1 | 4);
-    });
-}
-pub(super) fn certificate_refused(app: &Arc<AppQueue>, id: u64, origin: &str, fingerprint: &str) {
-    let origin = origin.to_owned();
-    let fingerprint = fingerprint.to_owned();
-    network_event(app, id, move |g, event| unsafe {
-        define(g, event, "kind", js_string(g, "certificate-refused"), 1 | 4);
-        define(g, event, "origin", js_string(g, &origin), 1 | 4);
-        define(g, event, "fingerprint", js_string(g, &fingerprint), 1 | 4);
-    });
-}
-fn network_event(app: &Arc<AppQueue>, id: u64, fill: impl FnOnce(G, u64) + Send + 'static) {
-    app.post(move |g| {
-        let Some(e) = endpoint(id) else { return };
-        if e.context != g as usize || e.backend.revoked() {
+    }
+
+    fn post(&self, app: &Arc<AppQueue>, id: u64, report: Report) {
+        if !self.0.lock().unwrap().push(report) {
             return;
         }
-        let target = match &*e.local.borrow() {
-            Local::App(a) => a.object.v,
-            _ => return,
-        };
-        unsafe {
-            let event = events::new_trusted_event(g, "network");
-            fill(g, event);
-            events::dispatch(g, target, event);
+        let queue = self.0.clone();
+        if !app.post(move |g| {
+            let batch = std::mem::take(&mut *queue.lock().unwrap());
+            for report in batch.into_reports() {
+                network_event(g, id, report);
+            }
+        }) {
+            *self.0.lock().unwrap() = ReportBatch::default();
         }
-    });
+    }
+}
+
+fn network_event(g: G, id: u64, report: Report) {
+    let Some(e) = endpoint(id) else { return };
+    if e.context != g as usize || e.backend.revoked() {
+        return;
+    }
+    let target = match &*e.local.borrow() {
+        Local::App(a) => a.object.v,
+        _ => return,
+    };
+    unsafe {
+        let event = events::new_trusted_event(g, "network");
+        match report {
+            Report::Address(name, address) => {
+                define(g, event, "kind", js_string(g, "address-refused"), 1 | 4);
+                define(g, event, "host", js_string(g, &name), 1 | 4);
+                define(
+                    g,
+                    event,
+                    "address",
+                    js_string(g, &address.ip().to_string()),
+                    1 | 4,
+                );
+                define(g, event, "port", enc_f64(address.port() as f64), 1 | 4);
+            }
+            Report::Certificate(origin, fingerprint) => {
+                define(g, event, "kind", js_string(g, "certificate-refused"), 1 | 4);
+                define(g, event, "origin", js_string(g, &origin), 1 | 4);
+                define(g, event, "fingerprint", js_string(g, &fingerprint), 1 | 4);
+            }
+            Report::Dropped(dropped) => {
+                define(g, event, "kind", js_string(g, "reports-dropped"), 1 | 4);
+                define(g, event, "count", enc_f64(dropped as f64), 1 | 4);
+            }
+        }
+        events::dispatch(g, target, event);
+    }
+}
+
+#[test]
+fn refusal_burst_schedules_one_delivery_and_one_overflow_report() {
+    let mut batch = ReportBatch::default();
+    let address = "127.0.0.1:443".parse().unwrap();
+    let mut posts = 0;
+    for n in 0..10_000 {
+        let report = if n % 2 == 0 {
+            Report::Address(format!("{n}.test"), address)
+        } else {
+            Report::Certificate(format!("https://{n}.test"), "ab".repeat(32))
+        };
+        posts += usize::from(batch.push(report));
+        assert!(!batch.push(Report::Address("0.test".into(), address)));
+        if n > 0 {
+            assert!(!batch.push(Report::Certificate(
+                "https://1.test".into(),
+                "ab".repeat(32)
+            )));
+        }
+    }
+    assert_eq!(posts, 1);
+    let mut drained = std::mem::take(&mut batch)
+        .into_reports()
+        .collect::<Vec<_>>();
+    let Some(Report::Dropped(count)) = drained.pop() else {
+        panic!("missing drop count")
+    };
+    assert!(count > 0);
+    assert_eq!(drained.len() + count, 10_000);
+    assert!(drained.iter().all(|r| !matches!(r, Report::Dropped(_))));
+    assert!(drained.iter().any(|r| matches!(r, Report::Certificate(..))));
+    assert!(drained.iter().any(|r| matches!(r, Report::Address(..))));
+    assert!(batch.push(Report::Address("0.test".into(), address)));
+    assert_eq!(batch.dropped, 0);
 }
 
 pub(super) unsafe fn event(g: G, e: &Endpoint, ty: &str, v: u64) {

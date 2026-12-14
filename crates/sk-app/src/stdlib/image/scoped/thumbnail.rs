@@ -91,7 +91,6 @@ pub(super) fn png(
         }
         Ok(())
     })?;
-    reader.finish().map_err(invalid)?;
     Ok(Some(image))
 }
 

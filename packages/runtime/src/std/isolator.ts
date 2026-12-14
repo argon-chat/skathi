@@ -150,6 +150,7 @@ export type IsolateNetworkEvent = Event &
         readonly port: number;
       }
     | { readonly kind: "certificate-refused"; readonly origin: string; readonly fingerprint: string }
+    | { readonly kind: "reports-dropped"; readonly count: number }
   );
 
 declare class NativeIsolate extends EventTarget {
