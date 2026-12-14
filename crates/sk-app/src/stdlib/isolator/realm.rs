@@ -111,7 +111,25 @@ impl Realm {
     }
 
     /// Makes the realm, from a task of the app's own, with no script on the stack.
-    fn open(self: &Arc<Self>, host: *mut c_void, mut grants: Grants) -> Result<(), String> {
+    fn open(self: &Arc<Self>, host: *mut c_void, grants: Grants) -> Result<(), String> {
+        self.open_with(host, grants, |context, grants| {
+            Endpoint::plugin(
+                context,
+                self.id,
+                self.clone(),
+                self.clone(),
+                self.budget.clone(),
+                grants,
+            )
+        })
+    }
+
+    fn open_with(
+        self: &Arc<Self>,
+        host: *mut c_void,
+        mut grants: Grants,
+        install: impl FnOnce(&Context, &mut Grants) -> Result<Rc<Endpoint>, String>,
+    ) -> Result<(), String> {
         if self.exit().is_some() {
             return Ok(());
         }
@@ -148,14 +166,7 @@ impl Realm {
             // The timeout callback can flush this partition as soon as the turn returns.
             #[cfg(feature = "storages")]
             let _guard = guard;
-            Endpoint::plugin(
-                context,
-                self.id,
-                self.clone(),
-                self.clone(),
-                self.budget.clone(),
-                &mut grants,
-            )
+            install(context, &mut grants)
         });
         match started {
             Some(Ok(_)) => self.notify(Frame::Ready),
@@ -371,7 +382,7 @@ impl Backend for Realm {
 #[cfg(all(test, feature = "storages"))]
 #[test]
 fn startup_timeout_releases_the_partition_before_flushing() {
-    sk_runtime::testing::on_js_thread(|| {
+    let result = sk_runtime::testing::on_js_thread(|| {
         sk_runtime::JsRuntime::with(|rt| {
             let host = rt.ctx();
             let disk = Arc::new(crate::embed::Disk::new(
@@ -382,7 +393,7 @@ fn startup_timeout_releases_the_partition_before_flushing() {
                 u64::MAX - 2,
                 host.id(),
                 Arc::default(),
-                Some(Duration::ZERO),
+                Some(Duration::from_millis(50)),
             );
             let mut grants = Grants::default();
             grants.storage.disk = Some(disk.clone());
@@ -391,11 +402,31 @@ fn startup_timeout_releases_the_partition_before_flushing() {
                 state.disk = Some(disk.clone());
                 state.flushing = true;
             }
-            realm.open(host.raw(), grants).unwrap();
-            assert_eq!(realm.finished(), Some(Exit::Timeout));
-            assert!(disk.gate.try_lock().is_ok());
-            assert!(!OPEN.with(|open| open.borrow().contains_key(&realm.id)));
-            assert_eq!(host.eval("21 * 2").unwrap().as_number(), Some(42.0));
-        });
+            let mut locked = false;
+            let started = realm.open_with(host.raw(), grants, |c, _| {
+                locked = matches!(
+                    disk.gate.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                );
+                c.eval("const end = Date.now() + 5000; while (Date.now() < end) {}")
+                    .map_err(|e| e.to_string())?;
+                Err("Startup ran past the task deadline".into())
+            });
+            (
+                started,
+                locked,
+                realm.finished(),
+                disk.gate.try_lock().is_ok(),
+                !OPEN.with(|open| open.borrow().contains_key(&realm.id)),
+                host.eval("21 * 2").ok().and_then(|v| v.as_number()),
+            )
+        })
     });
+    let (started, locked, exit, released, closed, answer) = result;
+    started.unwrap();
+    assert!(locked, "startup must hold the partition gate");
+    assert_eq!(exit, Some(Exit::Timeout));
+    assert!(released, "the partition gate is still held");
+    assert!(closed, "the realm is still open");
+    assert_eq!(answer, Some(42.0));
 }
