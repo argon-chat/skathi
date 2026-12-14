@@ -190,6 +190,24 @@ For raw sockets, list `skathi:network` and grant `net.tcp`. Each rule must fit i
 
 `fetch` and `WebSocket` connect directly, in the app and in every isolate. They ignore system proxy settings and the `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` variables. If a service has to go through a proxy, expose a function that calls it with your own client.
 
+### Certificate pins
+
+An isolate has no access to the app's [certificate pins](/std/certificate-pins/). Give it the SHA-256 fingerprint of the server's DER leaf certificate in `net.pins`. Read the fingerprint on the server with `openssl x509 -in server.pem -noout -fingerprint -sha256`. Use the 64 hex digits, with or without the colons. For a certificate change, give an array containing both verified fingerprints.
+
+```ts
+const origin = "https://192.168.1.20:8443";
+const media = await isolator.create({
+  net: {
+    fetch: [origin + "/library/*"],
+    pins: { [origin]: verifiedFingerprint },
+  },
+});
+```
+
+A match replaces the system's chain, expiry and hostname checks for this exact scheme, host and port. Even a publicly trusted certificate fails if its fingerprint differs. Each redirect uses the destination's rules. Give WebSockets their own `wss://` origin. Creation rejects a pin outside the fetch and WebSocket patterns. Paths and private address rules still apply. A pin grants no socket access.
+
+At every level the app log can show a refused certificate's origin and fingerprint. The isolate gets the connection error alone. If system verification fails, Skathi tries to read the fingerprint with a second handshake to the same address. That handshake sends no request and could see a different certificate. Verify the fingerprint independently before granting it.
+
 ## Images
 
 Grant `skathi:image` in `modules` to decode, resize and encode images at every level.

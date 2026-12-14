@@ -298,6 +298,14 @@ typedef struct skathi_options {
 /* Return the engine's --sk-host-info JSON in message without starting the UI. */
 SKATHI_API skathi_result SKATHI_CALL skathi_host_info(void);
 
+/* Exact HTTPS or WSS origin and SHA-256 of the DER leaf, in hex. Pins replace
+   platform verification for the origin. Adding and removing are idempotent. */
+SKATHI_API skathi_result SKATHI_CALL skathi_add_certificate_pin(skathi_slice origin, skathi_slice fingerprint);
+SKATHI_API skathi_result SKATHI_CALL skathi_remove_certificate_pin(skathi_slice origin, skathi_slice fingerprint);
+/* A snapshot on this thread. Slices are borrowed for one call to visit. */
+typedef void (SKATHI_CALL *skathi_pin_fn)(void *user, skathi_slice origin, skathi_slice fingerprint);
+SKATHI_API skathi_result SKATHI_CALL skathi_visit_certificate_pins(skathi_pin_fn visit, void *user);
+
 /* Set one payload in production. For the dev engine set SK_DIST and leave
    both payloads empty. Zero-initialize options. Inputs are copied during
    start. data_dir must be absolute. Desktop launch uses the process command line.

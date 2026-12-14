@@ -24,6 +24,43 @@ const IN_WORKER: Module = {
 
 export const network = section("skathi:network", IN_WORKER, [
   {
+    slug: "certificate-pins",
+    name: "certificatePins",
+    unreleased: true,
+    kind: "object",
+    summary:
+      "Accept only specific leaf certificates for one HTTPS or WSS origin, including a server's own self-signed certificate.",
+    platforms: os(OK, OK, OK),
+    declaration: ["certificatePins", "CertificatePins"],
+    notes: [
+      "Use the SHA-256 fingerprint of the full DER leaf certificate. Read it on the server with `openssl x509 -in server.pem -noout -fingerprint -sha256`. Pass the 64 hex digits, with or without the colons between bytes. Either case works.",
+      "A pin replaces the platform's chain and hostname checks, including certificate expiry. A matching leaf is enough. A different leaf fails even with a publicly trusted chain. Check the fingerprint independently before adding it. Renewing a certificate changes the pin even if the public key stays the same.",
+      "Each origin includes the scheme, host and port. Use a separate pin for `wss://`. Redirects use the destination's rules. Each new request uses the current set of pins and can reuse only a connection made with that set. Pinned requests bypass the HTTP cache. Changing pins leaves open streams and WebSockets alone.",
+      "`add` and `remove` return whether the set changed. Add the next certificate before removing the old one. Removing the last pin restores system checks. `list()` returns a snapshot with lowercase hex fingerprints. The app and its workers share the pins until removal or process exit. Store verified pins yourself to restore them on launch.",
+      "On refusal, check `certificateFingerprint` and `certificateOrigin` on the app's `fetch` error or WebSocket `error` event. On a pin mismatch these describe the actual peer. After a system handshake failure Skathi tries a second TLS handshake to the same address without sending a request. Its certificate can differ or be unavailable. Never trust a diagnostic automatically.",
+      "The Rust embedder has `sk_app::embed::{add_certificate_pin, remove_certificate_pin, certificate_pins}`. C has `skathi_add_certificate_pin`, `skathi_remove_certificate_pin` and `skathi_visit_certificate_pins`. [Isolates](/guides/isolates/#network) receive their own pins through grants.",
+    ],
+    limitations: [
+      "Pins apply to `fetch`, `WebSocket`, `EventSource` and network image loads through `<img>` and CSS `url()`. For `skathi:image`, fetch the bytes first.",
+      "Direct `<video>` and `<audio>` URLs go to Media Foundation on Windows, AVFoundation on macOS and GStreamer on Linux. Those players and embedded WebViews use their own trust settings. `TcpSocket` has no TLS support.",
+    ],
+    examples: [
+      {
+        title: "Use a fingerprint verified on the server",
+        lang: "ts",
+        code: `import { certificatePins } from "skathi:network";
+
+export async function connect(verifiedFingerprint: string) {
+  const origin = "https://192.168.1.20:8443";
+  certificatePins.add(origin, verifiedFingerprint);
+  return fetch(origin + "/library");
+}`,
+      },
+    ],
+    related: ["network", "tls-options"],
+    aliases: ["certificate pinning", "self-signed certificate", "CertificatePins"],
+  },
+  {
     slug: "network",
     name: "network",
     kind: "object",

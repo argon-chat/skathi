@@ -161,6 +161,45 @@ extern "C" fn skathi_host_info() -> Report {
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn skathi_add_certificate_pin(origin: Slice, fingerprint: Slice) -> Report {
+    boundary(|| {
+        // SAFETY: the C caller lends both UTF-8 slices for this call.
+        unsafe { embed::add_certificate_pin(origin.text()?, fingerprint.text()?)? };
+        Ok(Report::ok())
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn skathi_remove_certificate_pin(origin: Slice, fingerprint: Slice) -> Report {
+    boundary(|| {
+        // SAFETY: the C caller lends both UTF-8 slices for this call.
+        unsafe { embed::remove_certificate_pin(origin.text()?, fingerprint.text()?)? };
+        Ok(Report::ok())
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn skathi_visit_certificate_pins(
+    visit: Option<unsafe extern "C" fn(*mut c_void, Slice, Slice)>,
+    user: *mut c_void,
+) -> Report {
+    boundary(|| {
+        let visit = visit.ok_or("Pass a certificate pin visitor")?;
+        for (origin, fingerprint) in embed::certificate_pins() {
+            // SAFETY: both slices live until the synchronous visitor returns.
+            unsafe {
+                visit(
+                    user,
+                    Slice::borrowed(origin.as_bytes()),
+                    Slice::borrowed(fingerprint.as_bytes()),
+                )
+            };
+        }
+        Ok(Report::ok())
+    })
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn skathi_result_free(report: Report) {
     let Slice { data, len } = report.message;
     if !data.is_null() {
@@ -401,6 +440,35 @@ unsafe extern "C" fn skathi_release(handle: *const Handle) {
 mod tests {
     use super::*;
     use std::mem::offset_of;
+
+    #[test]
+    fn certificate_pins_roundtrip() {
+        type Rows = Vec<(String, String)>;
+        unsafe extern "C" fn visit(user: *mut c_void, name: Slice, fp: Slice) {
+            // SAFETY: user points to the caller's rows and both slices live through this call.
+            unsafe {
+                (*user.cast::<Rows>())
+                    .push((name.utf8().unwrap().into(), fp.utf8().unwrap().into()));
+            }
+        }
+        let name = Slice::borrowed(b"https://media.invalid:8443");
+        let digest = "AB".repeat(32);
+        let fp = Slice::borrowed(digest.as_bytes());
+        let mut rows = Rows::new();
+        // SAFETY: inputs and visitor state outlive the calls.
+        unsafe {
+            assert_eq!(skathi_add_certificate_pin(name, fp).status, OK);
+            assert_eq!(
+                skathi_visit_certificate_pins(Some(visit), ptr::from_mut(&mut rows).cast()).status,
+                OK
+            );
+            assert!(rows.contains(&(name.utf8().unwrap().to_owned(), digest.to_lowercase())));
+            assert_eq!(skathi_remove_certificate_pin(name, fp).status, OK);
+            assert!(!embed::certificate_pins()
+                .iter()
+                .any(|row| row.0 == "https://media.invalid:8443"));
+        }
+    }
 
     #[test]
     fn desktop_layout() {

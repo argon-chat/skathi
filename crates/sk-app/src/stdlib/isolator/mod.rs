@@ -94,6 +94,7 @@ struct FsGrant {
 struct NetGrant {
     fetch: Option<Vec<String>>,
     websocket: Option<Vec<String>>,
+    pins: Vec<(String, Vec<String>)>,
     tcp: Vec<String>,
     cookies: bool,
     #[serde(skip)]
@@ -105,12 +106,16 @@ impl NetGrant {
         &mut self,
         jar: Option<Arc<dyn isolate::network::NetworkCookies>>,
     ) -> Result<(), String> {
-        if self.fetch.is_some() || self.websocket.is_some() {
-            self.policy = Some(isolate::network::NetworkPolicy::with_cookies(
+        if self.fetch.is_some() || self.websocket.is_some() || !self.pins.is_empty() {
+            let mut policy = isolate::network::NetworkPolicy::with_cookies(
                 self.fetch.as_deref(),
                 self.websocket.as_deref(),
                 jar,
-            )?);
+            )?;
+            if !self.pins.is_empty() {
+                policy.bind_pins(&self.pins)?;
+            }
+            self.policy = Some(policy);
         }
         Ok(())
     }
@@ -303,6 +308,26 @@ impl Endpoint {
     ) -> Result<Rc<Self>, String> {
         let g = c.raw();
         let network = grants.net.policy.take();
+        if let Some(policy) = &network {
+            let backend = Arc::downgrade(&vm);
+            let budget = budget.clone();
+            policy.on_certificate_refused(move |origin, fingerprint| {
+                let Some(backend) = backend.upgrade() else {
+                    return;
+                };
+                let line = format!("{origin} refused leaf certificate SHA-256 {fingerprint}");
+                let mut charge = Charge::new(&budget);
+                if charge.add(line.len()) {
+                    backend.send(
+                        true,
+                        Envelope {
+                            frame: Frame::Console(2, line),
+                            charge,
+                        },
+                    );
+                }
+            })?;
+        }
         #[cfg(feature = "storages")]
         if let Some(quota) = grants.storage.quotas.cache {
             let disk = grants

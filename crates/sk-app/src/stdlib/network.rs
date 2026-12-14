@@ -10,7 +10,6 @@ use sk_runtime::redjs::webapi::util::*;
 
 #[cfg(not(feature = "sockets"))]
 use super::support::failure::Failure;
-#[cfg(not(feature = "sockets"))]
 use super::support::*;
 use super::Profile;
 
@@ -25,6 +24,35 @@ std_fn!(fn off(g, _args) {
         "skathi:network: this host was built without the \"sockets\" feature; build it with that feature to open sockets",
     );
     Ok(host::rejected_with(g, f.to_js(g)))
+});
+
+std_fn!(fn pin_add(g, args) {
+    let origin = string(g, args.arg(0).0, "origin")?;
+    let fingerprint = string(g, args.arg(1).0, "fingerprint")?;
+    match crate::embed::add_certificate_pin(&origin, &fingerprint) {
+        Ok(added) => Ok(enc_bool(added)),
+        Err(why) => type_error(g, why),
+    }
+});
+
+std_fn!(fn pin_remove(g, args) {
+    let origin = string(g, args.arg(0).0, "origin")?;
+    let fingerprint = string(g, args.arg(1).0, "fingerprint")?;
+    match crate::embed::remove_certificate_pin(&origin, &fingerprint) {
+        Ok(removed) => Ok(enc_bool(removed)),
+        Err(why) => type_error(g, why),
+    }
+});
+
+std_fn!(fn pin_list(g, _args) {
+    let list = new_array(g);
+    for (i, (origin, fp)) in crate::embed::certificate_pins().into_iter().enumerate() {
+        let row = new_object(g, UNDEF);
+        define(g, row, "origin", js_string(g, &origin), 0);
+        define(g, row, "fingerprint", js_string(g, &fp), 0);
+        set_i(g, list, i as u32, row);
+    }
+    Ok(list)
 });
 
 /// The workers that have the network object, and the context each is.
@@ -106,6 +134,13 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64, profile: Profile) {
             static_fn(g, class.ctor, "connect", 1, off);
             class.ctor
         };
+        if profile != Profile::Isolate {
+            let pins = new_object(g, NULL);
+            static_fn(g, pins, "add", 2, pin_add);
+            static_fn(g, pins, "remove", 2, pin_remove);
+            static_fn(g, pins, "list", 0, pin_list);
+            define(g, module, "certificatePins", pins, 0);
+        }
         define(g, module, "TcpSocket", tcp, 0);
         define(g, std, "network", module, 0);
     }

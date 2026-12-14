@@ -56,6 +56,7 @@ function overall(p: Record<Platform, Status>): Status {
 /** `platforms` left out means every platform. */
 export type Draft = Omit<StdEntry, "category" | "status" | "skathiOnly" | "platforms" | "worker"> & {
   platforms?: Record<Platform, Status>;
+  unreleased?: boolean;
 };
 
 export interface Module {
@@ -66,11 +67,11 @@ export interface Module {
 }
 
 export function section(category: Category, module: Module, drafts: readonly Draft[]): StdEntry[] {
-  return drafts.map((d) => {
+  return drafts.map(({ unreleased, ...d }) => {
     const platforms = d.platforms ?? all(OK);
     const status = overall(platforms);
     const e: StdEntry = { ...d, platforms, category, status, skathiOnly: true, worker: module };
-    if (status === OK || status === PART) e.since = d.since ?? FIRST_RELEASE;
+    if (!unreleased && (status === OK || status === PART)) e.since = d.since ?? FIRST_RELEASE;
     return e;
   });
 }

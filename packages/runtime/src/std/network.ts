@@ -127,6 +127,14 @@ export interface TcpSocketConstructor {
   connect(options: TcpConnectOptions): Promise<TcpSocket>;
 }
 
-declare const __sk_std: { network: { TcpSocket: TcpSocketConstructor } };
+export interface CertificatePins {
+  /** Accept this leaf fingerprint for the exact HTTPS or WSS origin. Returns true if added. */
+  add(origin: string, fingerprint: string): boolean;
+  remove(origin: string, fingerprint: string): boolean;
+  list(): { origin: string; fingerprint: string }[];
+}
+
+declare const __sk_std: { network: { TcpSocket: TcpSocketConstructor; certificatePins: CertificatePins } };
+export const certificatePins: CertificatePins = __sk_std.network.certificatePins;
 
 export const TcpSocket: TcpSocketConstructor = __sk_std.network.TcpSocket;

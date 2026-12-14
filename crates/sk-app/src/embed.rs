@@ -54,6 +54,9 @@ pub use partition::{
 #[cfg(feature = "storages")]
 pub(crate) use partition::{Disk, Folders, Quotas, RemoteStorage, StorageOp, StorageReply};
 pub use serde;
+pub use sk_runtime::redjs::webapi::http::tls::{
+    add_certificate_pin, certificate_pins, remove_certificate_pin,
+};
 
 /// What `#[skathi::module]` and `#[skathi::data]` expand to; not an API.
 #[doc(hidden)]

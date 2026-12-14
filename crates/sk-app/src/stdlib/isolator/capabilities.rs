@@ -114,6 +114,29 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
             ..NetGrant::default()
         };
         if bag != UNDEF {
+            let pins = prop(&c, bag, "pins")?;
+            if pins != UNDEF {
+                if kind(g, pins) != KIND_OBJECT {
+                    return Err(error_value(
+                        g,
+                        1,
+                        "net.pins must map origins to certificate fingerprints",
+                    ));
+                }
+                let pins = Root::new(g, pins);
+                for name in keys_of(g, pins.v)? {
+                    let value = prop(&c, pins.v, &name)?;
+                    let fingerprints = if kind(g, value) == KIND_STRING {
+                        vec![text(g, value, "certificate fingerprint")?]
+                    } else {
+                        sequence(g, value, "net.pins entry")?
+                            .into_iter()
+                            .map(|v| text(g, v.v, "certificate fingerprint"))
+                            .collect::<Result<Vec<_>, _>>()?
+                    };
+                    net.pins.push((name, fingerprints));
+                }
+            }
             let mode = prop(&c, bag, "cookies")?;
             if mode != UNDEF {
                 net.cookies = match text(g, mode, "net.cookies")?.as_str() {
