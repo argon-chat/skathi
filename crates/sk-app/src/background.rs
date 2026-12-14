@@ -63,6 +63,9 @@ thread_local! {
 pub fn note_frame() {
     LAST_FRAME.with(|c| c.set(Some(Instant::now())));
     let was_active = ACTIVE.with(|a| a.replace(false));
+    if was_active {
+        HIDDEN_TICK.store(false, Ordering::Release);
+    }
     if was_active && REPORTED.with(|r| r.replace(false)) {
         let n = WAVES.with(|w| w.get());
         sk_tree::log::record(
@@ -83,6 +86,7 @@ pub fn due(last_frame: Option<Instant>, now: Instant) -> bool {
     }
 }
 
+static HIDDEN_TICK: AtomicBool = AtomicBool::new(false);
 static POKED: AtomicBool = AtomicBool::new(false);
 static POKE: AtomicWaker = AtomicWaker::new();
 
@@ -98,6 +102,26 @@ async fn poked() {
 
 static PROMPTED: AtomicBool = AtomicBool::new(false);
 static PROMPT: AtomicWaker = AtomicWaker::new();
+
+pub fn hidden_tick() -> bool {
+    cfg!(target_os = "windows") && HIDDEN_TICK.load(Ordering::Acquire)
+}
+
+pub fn wake_completion() {
+    if hidden_tick() {
+        poke();
+    } else {
+        sk_runtime::frames::wake();
+        prompt();
+    }
+}
+
+/// A redjs main-context delivery already poked the Windows tick.
+pub fn after_wake() {
+    if !hidden_tick() {
+        prompt();
+    }
+}
 
 /// A native module's result or event is queued for JS: run a wave now, from the message loop,
 /// instead of at the next frame (up to a refresh interval away). Callable from any thread.
@@ -164,13 +188,15 @@ pub fn start(cx: &mut App) {
             } else {
                 None
             };
-            let poke = std::pin::pin!(poked());
-            match wait {
-                Some(wait) => {
-                    let timer = std::pin::pin!(cx.background_executor().timer(wait));
-                    futures::future::select(poke, timer).await;
+            if !POKED.swap(false, Ordering::AcqRel) {
+                let poke = std::pin::pin!(poked());
+                match wait {
+                    Some(wait) => {
+                        let timer = std::pin::pin!(cx.background_executor().timer(wait));
+                        futures::future::select(poke, timer).await;
+                    }
+                    None => poke.await,
                 }
-                None => poke.await,
             }
             if crate::window::page_hidden() {
                 if !due(LAST_FRAME.with(|c| c.get()), Instant::now()) {
@@ -226,6 +252,7 @@ fn wave(window: &mut gpui::Window, cx: &mut App) {
     }
     crate::crash_window::on_entry_failed(cx);
     ACTIVE.with(|a| a.set(true));
+    HIDDEN_TICK.store(crate::window::page_hidden(), Ordering::Release);
     // A visible idle window draws no frames by design; only a hidden page is worth a log line.
     if crate::window::page_hidden() && !REPORTED.with(|r| r.replace(true)) {
         sk_tree::log::record(

@@ -706,7 +706,7 @@ fn on_main_thread(
         task(g);
     });
     if sent {
-        crate::background::prompt();
+        crate::background::after_wake();
     }
     sent
 }
