@@ -11,7 +11,7 @@ import Demo from "../../src/components/Demo.astro";
 
 An effect is a Slang struct in the app's `shaders/` folder, used from CSS as `--shading: name(args)`.
 Besides `sk`, the module every effect imports, Skathi ships a standard library of shader modules.
-The first is `sk.color`: colours, the CSS colour spaces, mixing, contrast and harmonies. This guide
+The first is `sk.color`: colours, the CSS colour spaces, mixing, ramps, contrast and harmonies. This guide
 shows how to import it, how it models colour, and three effects built with it. Every type and
 function has its page in the [shader library reference](/shaders/).
 
@@ -204,6 +204,11 @@ hue rules, in any space of the module. `mix(other, t)` without a space is OKLab,
 
 A grey has no hue. When one side of a mix in a polar space is grey, the other colour's hue is used,
 so mixing white into red in OKLCH stays red instead of passing through hue 0.
+
+For a gradient with several stops, [`ColorRamp<N>`](/shaders/color-ramp/) mixes each neighbouring
+pair in the space you choose. `ColorRamp<4>(stops, count).at<Srgb>(t)` spaces the active colours
+evenly from 0 to 1. Pass a third constructor argument for custom positions, repeating a position
+where you want a hard edge.
 
 ## Generic code over colour spaces
 

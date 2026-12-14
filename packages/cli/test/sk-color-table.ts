@@ -652,6 +652,55 @@ export function cases(): Case[] {
     [3e-4, 3e-4, 3e-4, 1e-6],
   );
 
+  const ramp = (colors: Ref[], count: number, positions?: number[]) => {
+    const stops = `{ ${colors.map((c) => c.slang).join(", ")} }`;
+    const at = positions ? `, { ${positions.map(num).join(", ")} }` : "";
+    return `ColorRamp<${colors.length}>(${stops}, ${count} * int(one)${at})`;
+  };
+  const sample = (name: string, curve: string, t: number, want: Ref, space?: SpaceName, hue?: HueMethod) => {
+    const method = space ? `at<${space}>` : "at";
+    const turn = hue ? `, HueInterpolation.${hue}` : "";
+    add(
+      `ColorRamp ${name} ${method} at ${t}`,
+      `${curve}.${method}(${num(t)} * one${turn}).toLinear()`,
+      [...want.linear, want.alpha],
+      [3e-4, 3e-4, 3e-4, 1e-6],
+    );
+  };
+  const stops = [swatches.red!, swatches.orange!, swatches.blue!, swatches.leaf!];
+  for (const positions of [undefined, [0.125, 0.25, 0.75, 0.875]]) {
+    const name = positions ? "positioned" : "even";
+    const curve = ramp(stops, 4, positions);
+    const points = positions ?? [0, 1 / 3, 2 / 3, 1];
+    for (const space of ["Srgb", "Oklab"] as const) {
+      sample(name, curve, -0.5, stops[0]!, space);
+      sample(name, curve, 1.5, stops[3]!, space);
+      for (const [i, t] of points.entries()) {
+        sample(name, curve, t, stops[i]!, space);
+        if (i > 0) {
+          const midpoint = (points[i - 1]! + t) / 2;
+          sample(name, curve, midpoint, mix(stops[i - 1]!, stops[i]!, 0.5, space), space);
+        }
+      }
+    }
+  }
+  const clear = from("LinearSrgb", [0, 0, 0], 0);
+  sample("empty", ramp(stops, 0), 0.5, clear);
+  for (const t of [0, 0.5, 1]) sample("one active", ramp(stops, 1), t, stops[0]!);
+  sample("capacity one", ramp([clear], 1), 0.5, clear);
+  sample("two active", ramp(stops, 2), 0.5, mix(stops[0]!, stops[1]!, 0.5, "Oklab"));
+  const edge = ramp(stops, 4, [0, 0.5, 0.5, 1]);
+  sample("before edge", edge, 0.25, mix(stops[0]!, stops[1]!, 0.5, "Srgb"), "Srgb");
+  sample("on edge", edge, 0.5, stops[2]!, "Srgb");
+  sample("after edge", edge, 0.75, mix(stops[2]!, stops[3]!, 0.5, "Srgb"), "Srgb");
+  const fade = ramp([clear, swatches.red!], 2);
+  for (const space of ["Srgb", "Oklab"] as const) {
+    sample("fade", fade, 0, clear, space);
+    sample("fade", fade, 0.5, from("LinearSrgb", [1, 0, 0], 0.5), space);
+    sample("fade", fade, 1, swatches.red!, space);
+  }
+  sample("long hue", ramp(stops, 2), 0.5, mix(stops[0]!, stops[1]!, 0.5, "Oklch", "Longer"), "Oklch", "Longer");
+
   for (const [name, c] of Object.entries(swatches)) {
     add(
       `${name} luminance, brightness, isDark, isLight`,
