@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use sk_net::{Code, ConnectOptions, Reply, Target};
 use sk_runtime::host::{self, Settler};
+use sk_runtime::redjs::context::ContextId;
 use sk_runtime::redjs::ffi::{redjs_protect, redjs_unprotect};
 use sk_runtime::redjs::glue;
 use sk_runtime::redjs::webapi::abort;
@@ -199,6 +200,7 @@ support::host_state!(
 
 /// A connection on its way, until it settles.
 struct Connect {
+    owner: ContextId,
     handle: sk_net::Connecting,
     signal: Option<(u64, u64)>,
     aborted: bool,
@@ -207,9 +209,9 @@ struct Connect {
 thread_local! {
     static CONNECTING: RefCell<HashMap<u64, Connect>> = RefCell::new(HashMap::new());
     /// The `closed` promise of each open socket, by id.
-    static CLOSED: RefCell<HashMap<u64, Settler>> = RefCell::new(HashMap::new());
+    static CLOSED: RefCell<HashMap<u64, (ContextId, Settler)>> = RefCell::new(HashMap::new());
     /// Every socket opened on this thread, which a reload closes.
-    static MADE: RefCell<Vec<Weak<Live>>> = const { RefCell::new(Vec::new()) };
+    static MADE: RefCell<Vec<(ContextId, Weak<Live>)>> = const { RefCell::new(Vec::new()) };
     /// Counts this thread's reloads: a socket connected across one belongs to no page.
     static PAGE: Cell<u64> = const { Cell::new(0) };
 }
@@ -242,7 +244,7 @@ fn close_all() {
         }
     });
     let made = MADE.with(|m| std::mem::take(&mut *m.borrow_mut()));
-    for live in made.iter().filter_map(Weak::upgrade) {
+    for live in made.iter().filter_map(|(_, live)| live.upgrade()) {
         live.socket.close(Box::new(|_| {}));
     }
 }
@@ -515,7 +517,7 @@ std_fn!(fn socket_close(g, args) {
 unsafe fn closed_promise(g: *mut c_void, id: u64) -> u64 {
     unsafe {
         let (promise, settler) = host::deferred(g);
-        CLOSED.with(|c| c.borrow_mut().insert(id, settler));
+        CLOSED.with(|c| c.borrow_mut().insert(id, (tasks::owner(g), settler)));
         let noop = make_fn(g, "", 0, nothing);
         let _ = call(g, get(g, promise, "then"), promise, &[UNDEF, noop]);
         promise
@@ -527,7 +529,7 @@ std_fn!(fn nothing(_g, _args) {
 });
 
 fn on_ended(g: usize, id: u64, shown: String, r: sk_net::Result<()>) {
-    let Some(settler) = CLOSED.with(|c| c.borrow_mut().remove(&id)) else {
+    let Some((_, settler)) = CLOSED.with(|c| c.borrow_mut().remove(&id)) else {
         return;
     };
     let g = g as *mut c_void;
@@ -729,8 +731,8 @@ std_fn!(fn tcp_connect(g, args) {
             let live = Arc::new(Live { socket: opened.socket, shown: message_shown });
             MADE.with(|m| {
                 let mut m = m.borrow_mut();
-                m.retain(|w| w.strong_count() > 0);
-                m.push(Arc::downgrade(&live));
+                m.retain(|(_, w)| w.strong_count() > 0);
+                m.push((tasks::owner(g), Arc::downgrade(&live)));
             });
             let this = socket_state_new(g, SocketState { live, pending: 0, protected: false });
             support::slot_set(g, this, "localAddress", address(g, opened.local));
@@ -761,7 +763,7 @@ std_fn!(fn tcp_connect(g, args) {
                 return Err(failure(what, &shown, &e).into());
             }
         };
-        CONNECTING.with(|m| m.borrow_mut().insert(id, Connect { handle, signal: watched, aborted: false }));
+        CONNECTING.with(|m| m.borrow_mut().insert(id, Connect { owner, handle, signal: watched, aborted: false }));
         Ok(promise)
     }))
 });
@@ -771,6 +773,38 @@ pub(super) fn forget_thread() {
     close_all();
     CONNECTING.with(|m| m.borrow_mut().clear());
     CLOSED.with(|m| m.borrow_mut().clear());
+}
+
+/// [`forget_thread`] for the sockets of one context of this thread.
+pub(super) fn forget_context(owner: ContextId) {
+    let connecting = CONNECTING.with(|m| {
+        let mut m = m.borrow_mut();
+        let ids: Vec<u64> = m
+            .iter()
+            .filter(|(_, c)| c.owner == owner)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| m.remove(&id))
+            .collect::<Vec<_>>()
+    });
+    for c in &connecting {
+        c.handle.cancel();
+    }
+    CLOSED.with(|m| m.borrow_mut().retain(|_, (o, _)| *o != owner));
+    let made = MADE.with(|m| {
+        let mut m = m.borrow_mut();
+        let (theirs, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *m)
+            .into_iter()
+            .partition(|(o, _)| *o == owner);
+        *m = rest;
+        theirs
+    });
+    for (_, live) in made {
+        if let Some(live) = live.upgrade() {
+            live.socket.close(Box::new(|_| {}));
+        }
+    }
 }
 
 pub(super) unsafe fn install(g: *mut c_void, profile: crate::stdlib::Profile) -> u64 {

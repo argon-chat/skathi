@@ -10,7 +10,8 @@ const app = await launch({
 });
 afterAll(() => app.close());
 
-type Level = "vm" | "process";
+type Level = "vm" | "realm" | "process";
+const LEVELS: Level[] = ["vm", "realm", "process"];
 
 async function runAt(level: Level, source: string, timeout = 30_000, host = app): Promise<unknown> {
   await host.eval(`globalThis.__skIsoResult = ""; (async () => {
@@ -300,7 +301,7 @@ test("the app can terminate a busy process and reuse the eighth helper slot", as
 }, 60_000);
 
 test("repeated process creation releases helpers and measures isolate calls", async () => {
-  for (const level of ["vm", "process"] as const) {
+  for (const level of LEVELS) {
     const samples = await runAt(
       level,
       `
@@ -372,7 +373,7 @@ export function queue(){
 }
 `;
 
-for (const level of ["vm", "process"] as const) {
+for (const level of LEVELS) {
   test(`${level} image dimensions, native memory and job limits reject individual calls`, async () => {
     expect(
       await runAt(
@@ -453,29 +454,30 @@ test("reports the available level and rejects unavailable grants before creation
   expect(
     await run(`
     const codes=[];
-    for (const options of [{level:"realm"},{jit:false},{modules:["skathi:fs"]},{modules:["skathi:network"]},{modules:["skathi:process"]},{net:{tcp:["*:80"]}}]) {
+    for (const options of [{level:"realm",limits:{memory:1<<24}},{jit:false},{modules:["skathi:fs"]},{modules:["skathi:network"]},{modules:["skathi:process"]},{net:{tcp:["*:80"]}}]) {
       try { await create(options); } catch(e) { codes.push([e instanceof IsolateError, e.code]); }
     }
+    const realm=isolator.supports("realm");
     return [isolator.supports("vm").memoryLimit,isolator.supports("vm").available,
-      isolator.supports("realm").available,isolator.supports("process").available,codes,isolator.list().length];
+      realm.available,realm.memoryLimit,realm.taskTime,isolator.supports("process").available,codes,isolator.list().length];
   `),
   ).toEqual([
     "soft",
     true,
-    false,
+    true,
+    "none",
+    true,
     true,
     [...Array.from({ length: 2 }, () => [true, "unsupported"]), ...Array.from({ length: 4 }, () => [true, "denied"])],
     0,
   ]);
 });
 
-test.each(["vm", "process"] as const)(
-  "%s delegates an explicit app-owned file under an empty manifest filesystem grant",
-  async (level) => {
-    expect(
-      await runAt(
-        level,
-        `
+test.each(LEVELS)("%s delegates an explicit app-owned file under an empty manifest filesystem grant", async (level) => {
+  expect(
+    await runAt(
+      level,
+      `
     const {dirs,fs} = __SK_TEST_FILES__;
     const path = dirs.data + "/isolate-" + Date.now();
     const own = dirs.config + "/other";
@@ -487,12 +489,11 @@ test.each(["vm", "process"] as const)(
       return [outside, await (await i.import("files")).call("check",path,own), await fs.readText(path)];
     } finally { await i.terminate(); await fs.remove(path,{missingOk:true}); }
   `,
-      ),
-    ).toEqual(["denied", [["fs"], "delegated", "EFORBIDDEN"], "delegated"]);
-  },
-);
+    ),
+  ).toEqual(["denied", [["fs"], "delegated", "EFORBIDDEN"], "delegated"]);
+});
 
-test.each(["vm", "process"] as const)(
+test.each(LEVELS)(
   "%s applies fetch grants to redirects and DNS and keeps caches, connections and cookies private",
   async (level) => {
     let hits = 0;
@@ -540,7 +541,7 @@ test.each(["vm", "process"] as const)(
   },
 );
 
-test.each(["vm", "process"] as const)(
+test.each(LEVELS)(
   "%s shares only the selected partition with the app and follows grants on every hop",
   async (level) => {
     let deniedHits = 0;
@@ -595,7 +596,7 @@ test.each(["vm", "process"] as const)(
           rows.push(jar.get(url,"sid").httpOnly,jar.getAll(url).map(c=>c.name));
           await i.evaluate("new Promise((resolve,reject)=>{const s=new WebSocket("+JSON.stringify(ws)+");s.onopen=()=>{s.close();resolve(true)};s.onerror=()=>reject(Error('handshake'))})");
           rows.push(jar.get(url,"socket").value,jar.delete(url,"socket"));
-          const sibling=await create({...options,level:"${level === "vm" ? "process" : "vm"}"});
+          const sibling=await create({...options,level:"${level === "process" ? "vm" : "process"}"});
           try { rows.push(await request(sibling)); } finally { await sibling.terminate(); }
           const same=await create(options);
           try {
@@ -661,7 +662,7 @@ test.each(["vm", "process"] as const)(
   60_000,
 );
 
-test.each(["vm", "process"] as const)(
+test.each(LEVELS)(
   "%s holds a partition until the last isolate exits",
   async (level) => {
     const result = await runAt(
@@ -737,7 +738,7 @@ test("devtools reports current partition usage without cookie contents", async (
   }
 });
 
-test.each(["vm", "process"] as const)(
+test.each(LEVELS)(
   "%s grants TCP and WebSocket independently and exposes the running grants to devtools",
   async (level) => {
     const server = Bun.serve({
@@ -795,7 +796,7 @@ test.each(["vm", "process"] as const)(
   },
 );
 
-test.each(["vm", "process"] as const)(
+test.each(LEVELS)(
   "%s fs grants follow links to where they lead, let write grants read, and serve streams, handles, files and watches",
   async (level) => {
     const data = String(await app.eval("__SK_TEST_FILES__.dirs.data"));
@@ -881,7 +882,7 @@ test("terminating an isolate drops its waiting file calls and the app's calls go
   }
 }, 60_000);
 
-test.each(["vm", "process"] as const)(
+test.each(LEVELS)(
   "%s WebSocket grants keep their scheme, and unread messages and Blobs count against the budget",
   async (level) => {
     const server = Bun.serve({
@@ -938,36 +939,33 @@ test.each(["vm", "process"] as const)(
   60_000,
 );
 
-test.each(["vm", "process"] as const)(
-  "%s a wildcard fetch grant reaches no private address however the URL spells it",
-  async (level) => {
-    let hits = 0;
-    const server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch() {
-        hits++;
-        return new Response("reached");
-      },
-    });
-    const port = server.port;
-    try {
-      const result = await runAt(
-        level,
-        `
+test.each(LEVELS)("%s a wildcard fetch grant reaches no private address however the URL spells it", async (level) => {
+  let hits = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      hits++;
+      return new Response("reached");
+    },
+  });
+  const port = server.port;
+  try {
+    const result = await runAt(
+      level,
+      `
       const i=await create({net:{fetch:["http://*:${port}/*"]}});
       try {
         return await i.evaluate(\`Promise.all(["http://0.0.0.0:${port}/","http://[::]:${port}/","http://[::ffff:127.0.0.1]:${port}/","http://2130706433:${port}/","http://0x7f.1:${port}/"].map(u=>fetch(u).then(()=>"reached",e=>e.name)))\`);
       } finally { await i.terminate(); }
     `,
-      );
-      expect(result).toEqual(Array.from({ length: 5 }, () => "TypeError"));
-      expect(hits).toBe(0);
-    } finally {
-      server.stop(true);
-    }
-  },
-);
+    );
+    expect(result).toEqual(Array.from({ length: 5 }, () => "TypeError"));
+    expect(hits).toBe(0);
+  } finally {
+    server.stop(true);
+  }
+});
 
 test("process clone errors identify the limit or value and leave pending transfers attached", async () => {
   expect(
@@ -1005,7 +1003,7 @@ test("process clone errors identify the limit or value and leave pending transfe
   ]);
 });
 
-test.each(["vm", "process"] as const)("%s receives resizable app buffers and detaches the sender", async (level) => {
+test.each(LEVELS)("%s receives resizable app buffers and detaches the sender", async (level) => {
   expect(
     await runAt(
       level,
@@ -1049,7 +1047,7 @@ test("terminating a VM during an atomic wait releases its thread slot", async ()
   ).toEqual([true, "terminated", "terminated", true, true]);
 }, 40_000);
 
-describe.each(["vm", "process"] as const)("%s isolates", (level) => {
+describe.each(LEVELS)("%s isolates", (level) => {
   const run = (source: string, timeout?: number) => runAt(level, source, timeout);
 
   test("imports modules, resolves dependencies and clones data across the isolate boundary", async () => {
@@ -1388,7 +1386,13 @@ describe.each(["vm", "process"] as const)("%s isolates", (level) => {
     `,
         30_000,
       ),
-    ).toEqual(["timer", "message", "callback", "microtask"].map((kind) => [kind, "timeout", true]));
+    ).toEqual(
+      ["timer", "message", "callback", "microtask"].map((kind) => [
+        kind,
+        "timeout",
+        level !== "realm" || kind === "timer",
+      ]),
+    );
   }, 40_000);
 
   test("reload terminates live isolates and rejects pending calls", async () => {
@@ -1446,20 +1450,24 @@ describe.each(["vm", "process"] as const)("%s isolates", (level) => {
         [{limits:{memory:${level === "vm" ? 8 << 20 : 192 << 20}}},"const xs=[];while(true)xs.push(new Array(8192).fill(xs.length))",false],
         [{},"new Promise(()=>{})",true]
       ]) {
-        const i=await create(options); const pending=i.evaluate(src).catch(e=>[e instanceof IsolateError,e.code]);
+        let i;
+        try { i=await create(options); } catch(e) { outcomes.push([e instanceof IsolateError,e.code]); continue; }
+        const pending=i.evaluate(src).catch(e=>[e instanceof IsolateError,e.code]);
         if(terminate) await i.terminate();
         const exit=await i.exited; outcomes.push([exit.reason,await pending,i.state,(await i.terminate())===exit]);
       }
       const survivor=await create({});try {return [outcomes,await survivor.evaluate("6*7")];}finally{await survivor.terminate();}
     `),
     ).toEqual([
-      [...["closed", "timeout", "memory", "terminated"].map((code) => [code, [true, code], "closed", true])],
+      ["closed", "timeout", "memory", "terminated"].map((code) =>
+        code === "memory" && level === "realm" ? [true, "unsupported"] : [code, [true, code], "closed", true],
+      ),
       42,
     ]);
   }, 60_000);
 });
 
-test.each(["vm", "process"] as const)("%s scopes both Web Storage areas and hands off a partition", async (level) => {
+test.each(LEVELS)("%s scopes both Web Storage areas and hands off a partition", async (level) => {
   expect(
     await runAt(
       level,
@@ -1493,7 +1501,7 @@ test.each(["vm", "process"] as const)("%s scopes both Web Storage areas and hand
     const sibling=await create({...opts,partition:id+"-other"});
     try{rows.push(await sibling.evaluate("localStorage.length===0 && sessionStorage.length===0"))}finally{await sibling.terminate()}
     rows.push(await refused({...opts,level:"process"}));
-    if("${level}"==="vm"){
+    if("${level}"!=="process"){
       const same=await create(opts);
       try{await same.evaluate("localStorage.test='vm'");rows.push(await i.evaluate("localStorage.test==='vm'"))}finally{await same.terminate()}
       rows.push(await refused({...opts,storage:{local:true}}));
@@ -1502,7 +1510,7 @@ test.each(["vm", "process"] as const)("%s scopes both Web Storage areas and hand
     rows.push(await i.evaluate("!localStorage.length && sessionStorage.length===1"));
     await i.evaluate("localStorage.test='next'");
    }finally{await i.terminate()}
-   i=await create({...opts,level:"${level === "vm" ? "process" : "vm"}"});
+   i=await create({...opts,level:"${level === "process" ? "vm" : "process"}"});
    try{rows.push(await i.evaluate("localStorage.test==='next' && !sessionStorage.length"))}finally{await i.terminate()}
    rows.push(await part.local.get("test")==="next",localStorage.test==="app");
    await part.local.clear();
@@ -1533,7 +1541,7 @@ globalThis.writeRow=value=>new Promise((ok,fail)=>{
 globalThis.readRow=async()=> (await request(db.transaction("rows").objectStore("rows").get(1)))?.value ?? null;
 0`;
 
-test.each(["vm", "process"] as const)(
+test.each(LEVELS)(
   "%s isolates IndexedDB connections, transactions and disk quota",
   async (level) => {
     const result = await runAt(
@@ -1569,7 +1577,7 @@ test.each(["vm", "process"] as const)(
      i.evaluate("(()=>{const t=db.transaction('rows','readwrite'),s=t.objectStore('rows');s.put({key:1,value:'lost'}).onsuccess=()=>{postMessage(true);for(;;){}}})()").catch(fail)
    });
    await i.terminate();
-   i=await open({...opts,level:"${level === "vm" ? "process" : "vm"}"});
+   i=await open({...opts,level:"${level === "process" ? "vm" : "process"}"});
    rows.push(await i.evaluate("openDb().then(readRow).then(v=>v==='first')"));
    await i.evaluate("globalThis.closedDb=new Promise(ok=>{let changed=false;db.onversionchange=e=>changed=e.newVersion===null;db.onclose=()=>ok(changed)});0");
    await part.clear(["indexedDB"]);
@@ -1586,7 +1594,7 @@ test.each(["vm", "process"] as const)(
   45000,
 );
 
-test.each(["vm", "process"] as const)(
+test.each(LEVELS)(
   "%s clones IndexedDB values, rolls back constraints and bounds live handles",
   async (level) => {
     expect(
@@ -1653,7 +1661,7 @@ test("two VM clients coordinate a blocked upgrade on one partition", async () =>
   ).toEqual([2, 1, 2]);
 }, 45000);
 
-test.each(["vm", "process"] as const)(
+test.each(LEVELS)(
   "%s keeps fetch modes, redirects and eviction inside the granted cache",
   async (level) => {
     let hits = 0,
@@ -1756,7 +1764,7 @@ test.each(["vm", "process"] as const)(
   45000,
 );
 
-test.each(["vm", "process"] as const)(
+test.each(LEVELS)(
   "%s reopens all disk grants after a host restart",
   async (level) => {
     let hits = 0;
@@ -1824,7 +1832,7 @@ test.each(["vm", "process"] as const)(
   60000,
 );
 
-test.each(["vm", "process"] as const)(
+test.each(LEVELS)(
   "%s can reopen a full local area after a rejected write",
   async (level) => {
     expect(
@@ -1926,7 +1934,7 @@ const quotaCases = `
  return [keyLimit,indexed,empty,schema,absent,many];
 })()`;
 
-test.each(["vm", "process"] as const)(
+test.each(LEVELS)(
   "%s budgets index rows, schema and new database files",
   async (level) => {
     expect(
@@ -1948,7 +1956,7 @@ test.each(["vm", "process"] as const)(
   45000,
 );
 
-test.each(["vm", "process"] as const)(
+test.each(LEVELS)(
   "%s hides the IndexedDB folder from plugin errors",
   async (level) => {
     const id = "locked-" + level;
@@ -1975,7 +1983,7 @@ test.each(["vm", "process"] as const)(
   45000,
 );
 
-test.each(["vm", "process"] as const)(
+test.each(LEVELS)(
   "%s reports the final local write failure and refuses unreadable data",
   async (level) => {
     const id = "write-failed-" + level;
@@ -2005,7 +2013,7 @@ test.each(["vm", "process"] as const)(
   45000,
 );
 
-test.each(["vm", "process"] as const)(
+test.each(LEVELS)(
   "%s stores only Vary digests and applies the current grant to stale hits",
   async (level) => {
     let hits = 0;
@@ -2147,7 +2155,7 @@ test("quit flushes every live partition before the app exits", async () => {
   });
   const root = String(await host.eval("__SK_TEST_STORAGE__.folder"));
   try {
-    for (const level of ["vm", "process"] as const) {
+    for (const level of LEVELS) {
       await runAt(
         level,
         `
@@ -2166,7 +2174,7 @@ test("quit flushes every live partition before the app exits", async () => {
     void host.eval("__SK_TEST_QUIT__();1").catch(() => {});
     while (host.child.exitCode === null && performance.now() - start < 10000) await Bun.sleep(5);
     expect(host.child.exitCode).toBe(0);
-    for (const level of ["vm", "process"]) {
+    for (const level of LEVELS) {
       const key = Buffer.from("quit-" + level).toString("hex");
       const data = JSON.parse(readFileSync(join(root, "isolates", key, "localStorage.json"), "utf8")) as {
         entries: [string, string][];
@@ -2177,3 +2185,144 @@ test("quit flushes every live partition before the app exits", async () => {
     await host.close();
   }
 }, 45000);
+
+describe("realm", () => {
+  const realm = (source: string, timeout?: number) => runAt("realm", source, timeout);
+
+  test("plugin values reach the app only as fresh app values, read inside the plugin", async () => {
+    expect(
+      await realm(`
+      const i=await create({limits:{taskTime:200}});
+      try {
+        i.define("values", \`
+          export const thenable = () => ({ then(resolve) { resolve({ from: "then" }) } });
+          export const getter = () => ({ get value() { return 7 } });
+          export const proxy = () => new Proxy({}, {});
+          export class Species extends Array { static get [Symbol.species]() { throw Error("species") } }
+          export const species = () => Species.from([1, 2]);
+          export async function* iterate() { yield 1 }
+          export const rejected = () => Promise.reject(new RangeError("plugin"));
+          export const looping = () => ({ get value() { for (;;) {} } });
+        \`);
+        const m=await i.import("values"), rows=[];
+        const app=v=>v!==null&&typeof v==="object"&&(Object.getPrototypeOf(v)===Object.prototype||Object.getPrototypeOf(v)===Array.prototype);
+        const t=await m.call("thenable"); rows.push(t.from,app(t));
+        const g=await m.call("getter"); rows.push(g.value,app(g),Object.getOwnPropertyDescriptor(g,"value").get===undefined);
+        rows.push(await m.call("proxy").catch(e=>e.name));
+        const s=await m.call("species"); rows.push(Array.isArray(s)&&app(s),s.join());
+        rows.push(await m.call("iterate").catch(e=>e.name));
+        const r=await m.call("rejected").catch(e=>e); rows.push(r.name,r.message,r instanceof Error);
+        const errors=[]; i.onerror=e=>errors.push(e.message);
+        await i.evaluate("setTimeout(()=>{throw new TypeError('late')},0);0");
+        await new Promise(ok=>setTimeout(ok,50));
+        rows.push(errors.some(m=>m.includes("late")));
+        rows.push(await m.call("looping").catch(e=>e.code),(await i.exited).reason);
+        return rows;
+      } finally { await i.terminate(); }
+    `),
+    ).toEqual([
+      "then",
+      true,
+      7,
+      true,
+      true,
+      "DataCloneError",
+      true,
+      "1,2",
+      "DataCloneError",
+      "RangeError",
+      "plugin",
+      true,
+      true,
+      "timeout",
+      "timeout",
+    ]);
+  });
+
+  test("each realm drains its own microtasks and its timers stop with it", async () => {
+    expect(
+      await realm(`
+      const a=await create({}), b=await create({});
+      try {
+        await a.evaluate("globalThis.n=0; let p=Promise.resolve(); for(let k=0;k<1000;k++) p=p.then(()=>n++); 0");
+        const order=[]; Promise.resolve().then(()=>order.push("app"));
+        await b.evaluate("globalThis.m=0; queueMicrotask(()=>m++); 0");
+        order.push(await a.evaluate("n"),await b.evaluate("m"));
+        let ticks=0; b.onmessage=()=>ticks++;
+        await b.evaluate("setInterval(()=>postMessage(1),5);0");
+        await new Promise(ok=>setTimeout(ok,60));
+        await b.terminate();
+        const at=ticks; await new Promise(ok=>setTimeout(ok,60));
+        return [order,at>0,ticks===at,b.state,await a.evaluate("n")];
+      } finally { await a.terminate(); await b.terminate(); }
+    `),
+    ).toEqual([["app", 1000, 1], true, true, "closed", 1000]);
+  });
+
+  test("a task always has a time limit, finalization callbacks included, and the app goes on", async () => {
+    expect(
+      await realm(
+        `
+      const rows=[];
+      let i=await create({});
+      const started=performance.now(); rows.push(await i.evaluate("for(;;){}").catch(e=>e.code),(await i.exited).reason);
+      rows.push(performance.now()-started<5000);
+      i=await create({limits:{taskTime:100}});
+      await i.evaluate("globalThis.r=new FinalizationRegistry(()=>{for(;;){}}); (()=>{for(let k=0;k<2000;k++) r.register({},k)})(); 0");
+      const garbage=await create({});
+      try {
+        for(let k=0;k<200&&i.state==="running";k++){
+          await garbage.evaluate("for(let k=0;k<20000;k++) new Array(64); 0");
+          await new Promise(ok=>setTimeout(ok,10));
+        }
+      } finally { await garbage.terminate(); }
+      rows.push((await i.exited).reason);
+      i=await create({});
+      try {
+        rows.push(await i.evaluate("try { Atomics.wait(new Int32Array(new WebAssembly.Memory({initial:1,maximum:1,shared:true}).buffer),0,0,10); 'waited' } catch (e) { e.name }"));
+      } finally { await i.terminate(); }
+      rows.push(await Promise.resolve(6*7));
+      return rows;
+    `,
+        60_000,
+      ),
+    ).toEqual(["timeout", "timeout", true, "timeout", "TypeError", 42]);
+  }, 70_000);
+
+  test("realms on the app's thread keep their own network grants", async () => {
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (r) => new Response(new URL(r.url).pathname) });
+    try {
+      const origin = `http://127.0.0.1:${server.port}`;
+      expect(
+        await realm(`
+        const a=await create({net:{fetch:["${origin}/a/*"]}}), b=await create({net:{fetch:["${origin}/b/*"]}});
+        try {
+          const get=(i,p)=>i.evaluate("fetch('${origin}"+p+"').then(r=>r.text(),e=>e.name)");
+          return [await get(a,"/a/1"),await get(a,"/b/1"),await get(b,"/b/1"),await get(b,"/a/1"),await (await fetch("${origin}/c")).text()];
+        } finally { await a.terminate(); await b.terminate(); }
+      `),
+      ).toEqual(["/a/1", "TypeError", "/b/1", "TypeError", "/c"]);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("ended realms free their places and state", async () => {
+    expect(
+      await realm(
+        `
+        let made=0;
+        for (let k=0;k<300;k++) {
+          const i=await create({modules:["skathi:binary"]});
+          await i.evaluate("setTimeout(()=>{},60000); new Promise(()=>{}); 0");
+          made++;
+          if (k%2) await i.terminate(); else await i.evaluate("close()").catch(()=>{});
+          await i.exited;
+        }
+        return [made,isolator.list().length];
+      `,
+        120_000,
+      ),
+    ).toEqual([300, 0]);
+  }, 130_000);
+});

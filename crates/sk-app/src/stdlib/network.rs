@@ -73,6 +73,14 @@ pub(crate) fn forget(id: sk_runtime::redjs::context::ContextId) {
     socket::forget_thread();
 }
 
+/// Context `id` is going away while its thread goes on: its sockets close.
+pub(crate) fn forget_context(id: sk_runtime::redjs::context::ContextId) {
+    #[cfg(feature = "sockets")]
+    socket::forget_context(id);
+    #[cfg(not(feature = "sockets"))]
+    let _ = id;
+}
+
 pub(super) unsafe fn install(g: *mut c_void, std: u64, profile: Profile) {
     unsafe {
         if profile == Profile::Worker {

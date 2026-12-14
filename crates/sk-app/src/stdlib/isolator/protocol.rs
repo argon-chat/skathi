@@ -129,7 +129,7 @@ std_fn!(fn dispatch_function(g, args) {
         return type_error(g, "Invalid isolate function");
     };
     let (id, name, op) = (data.isolate, data.name.clone(), data.op.clone());
-    let Some(e) = endpoint(id) else {
+    let Some(e) = endpoint_in(g, id) else {
         if matches!(op, Operation::Complete(..)) {
             return Ok(UNDEF);
         }
@@ -641,7 +641,7 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, env: Envelope) {
 }
 
 std_fn!(pub(super) fn print(g, args) {
-    let Some(e) = current() else {
+    let Some(e) = current(g) else {
         return Ok(UNDEF);
     };
     let level = args.arg(0).as_number().unwrap_or(1.0) as u8;
@@ -660,7 +660,7 @@ std_fn!(pub(super) fn print(g, args) {
 
 pub(super) unsafe fn uncaught(g: G, exc: u64) {
     unsafe {
-        if let Some(e) = current() {
+        if let Some(e) = current(g) {
             let err = thrown(g, exc, true);
             if let Some(charge) = e.charge(err.message.len() + err.name.len() + err.stack.len()) {
                 e.send(Frame::Uncaught(err), charge);

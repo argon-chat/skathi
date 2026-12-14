@@ -1695,6 +1695,23 @@ pub(super) fn forget_thread() {
     }
 }
 
+/// [`forget_thread`] for the watches of context `g`, which is going away.
+pub(super) fn forget_context(g: *mut c_void, owner: ContextId) {
+    LISTENED.with(|l| l.borrow_mut().retain(|_, (at, _)| *at != g as usize));
+    let made = MADE.with(|m| {
+        let mut m = m.borrow_mut();
+        m.retain(|w| w.strong_count() > 0);
+        let (theirs, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *m)
+            .into_iter()
+            .partition(|w| w.upgrade().is_some_and(|w| w.owner == owner));
+        *m = rest;
+        theirs
+    });
+    for watch in made.iter().filter_map(Weak::upgrade) {
+        watch.close();
+    }
+}
+
 pub(super) unsafe fn install(g: *mut c_void, profile: crate::stdlib::Profile) {
     unsafe {
         let event_target = get(g, get(g, glue::rjs_global(g), "EventTarget"), "prototype");

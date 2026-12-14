@@ -6,6 +6,7 @@ mod cookies;
 mod partition;
 mod process;
 mod protocol;
+mod realm;
 pub(crate) use process::helper;
 mod transport;
 mod vm;
@@ -192,6 +193,8 @@ struct Endpoint {
     id: u64,
     name: String,
     app: bool,
+    /// The context this side lives in.
+    context: usize,
     backend: Arc<dyn Backend>,
     budget: Arc<Budget>,
     next: Cell<u64>,
@@ -203,8 +206,12 @@ struct Endpoint {
 }
 
 thread_local! {
+    /// The app's side of each isolate the app on this thread created.
     static LIVE: RefCell<BTreeMap<u64, Rc<Endpoint>>> = RefCell::new(BTreeMap::new());
-    static CURRENT: Cell<Option<u64>> = const { Cell::new(None) };
+    /// The isolate's side of each isolate this thread runs.
+    static PLUGINS: RefCell<HashMap<u64, Rc<Endpoint>>> = RefCell::new(HashMap::new());
+    /// The isolate each of this thread's isolate contexts is, by context.
+    static CURRENT: RefCell<HashMap<usize, u64>> = RefCell::new(HashMap::new());
     static VM: RefCell<Option<Arc<dyn Backend>>> = const { RefCell::new(None) };
 }
 
@@ -212,14 +219,35 @@ fn endpoint(id: u64) -> Option<Rc<Endpoint>> {
     LIVE.with(|live| live.borrow().get(&id).cloned())
 }
 
-fn current() -> Option<Rc<Endpoint>> {
-    CURRENT.get().and_then(endpoint)
+fn plugin(id: u64) -> Option<Rc<Endpoint>> {
+    PLUGINS.with(|plugins| plugins.borrow().get(&id).cloned())
+}
+
+/// The side of isolate `id` that lives in context `g`.
+fn endpoint_in(g: G, id: u64) -> Option<Rc<Endpoint>> {
+    plugin(id)
+        .filter(|e| e.context == g as usize)
+        .or_else(|| endpoint(id))
+}
+
+/// The isolate context `g` is.
+fn current(g: G) -> Option<Rc<Endpoint>> {
+    CURRENT
+        .with(|c| c.borrow().get(&(g as usize)).copied())
+        .and_then(plugin)
 }
 
 fn forget_plugin(id: u64) {
-    CURRENT.set(None);
-    VM.with(|vm| vm.take());
-    LIVE.with(|live| live.borrow_mut().remove(&id));
+    let Some(e) = PLUGINS.with(|plugins| plugins.borrow_mut().remove(&id)) else {
+        return;
+    };
+    CURRENT.with(|c| c.borrow_mut().remove(&e.context));
+    VM.with(|vm| {
+        let mut vm = vm.borrow_mut();
+        if vm.as_ref().is_some_and(|vm| Arc::ptr_eq(vm, &e.backend)) {
+            vm.take();
+        }
+    });
 }
 
 unsafe fn task_checkpoint(_: G) {
@@ -238,10 +266,16 @@ impl Endpoint {
         budget: Arc<Budget>,
         local: Local,
     ) -> Rc<Self> {
+        let app = matches!(&local, Local::App(_));
+        let context = match &local {
+            Local::App(a) => a.object.g,
+            Local::Plugin(p) => p.std.g,
+        } as usize;
         let this = Rc::new(Self {
             id,
             name,
-            app: matches!(&local, Local::App(_)),
+            app,
+            context,
             backend,
             budget,
             next: Cell::new(1),
@@ -251,7 +285,11 @@ impl Endpoint {
             callbacks: RefCell::new(HashMap::new()),
             proxies: RefCell::default(),
         });
-        LIVE.with(|live| live.borrow_mut().insert(id, this.clone()));
+        if app {
+            LIVE.with(|live| live.borrow_mut().insert(id, this.clone()));
+        } else {
+            PLUGINS.with(|plugins| plugins.borrow_mut().insert(id, this.clone()));
+        }
         this
     }
 
@@ -285,16 +323,19 @@ impl Endpoint {
                 .collect(),
             ..Default::default()
         };
+        let shares_thread = vm.shares_thread();
         unsafe {
-            crate::permissions::set_isolate(
-                c.id(),
-                crate::permissions::Scope::new(
-                    permissions,
-                    std::mem::take(&mut grants.fs.spelled_read),
-                    std::mem::take(&mut grants.fs.spelled_write),
-                    held.clone(),
-                ),
+            let scope = crate::permissions::Scope::new(
+                permissions,
+                std::mem::take(&mut grants.fs.spelled_read),
+                std::mem::take(&mut grants.fs.spelled_write),
+                held.clone(),
             );
+            if shares_thread {
+                crate::permissions::set_realm(c.id(), scope);
+            } else {
+                crate::permissions::set_isolate(c.id(), scope);
+            }
             isolate::install_with_grants(
                 g,
                 &isolate::ScopeSpec {
@@ -343,7 +384,7 @@ impl Endpoint {
                 grants.storage.disk.take();
             }
             if let Some(bytes) = grants.memory {
-                if !redjs::agent::set_heap_limit(g, bytes) {
+                if shares_thread || !redjs::agent::set_heap_limit(g, bytes) {
                     return Err("The VM could not enforce the memory limit".into());
                 }
             }
@@ -369,8 +410,8 @@ impl Endpoint {
                 modules: grants.modules.clone(),
                 console: ConsoleRate::default(),
             });
-            CURRENT.set(Some(id));
-            if grants.task_time.is_some() {
+            CURRENT.with(|current| current.borrow_mut().insert(g as usize, id));
+            if grants.task_time.is_some() && !shares_thread {
                 static CHECKPOINT: std::sync::Once = std::sync::Once::new();
                 CHECKPOINT.call_once(|| redjs::web::on_checkpoint(task_checkpoint));
                 VM.with(|active| active.replace(Some(vm.clone())));
@@ -504,11 +545,11 @@ struct Loader(u64);
 
 impl ModuleLoader for Loader {
     fn error(&self, c: &Context, message: &str) -> Value {
-        let name = endpoint(self.0).map(|e| e.name.clone()).unwrap_or_default();
+        let name = plugin(self.0).map(|e| e.name.clone()).unwrap_or_default();
         Value(unsafe { binding::error(c.raw(), self.0, &name, "module", message) })
     }
     fn resolve(&self, key: &str, from: &str) -> Result<String, String> {
-        let Some(e) = endpoint(self.0) else {
+        let Some(e) = plugin(self.0) else {
             return Err("The isolate has closed".into());
         };
         let mut local = e.local.borrow_mut();
@@ -534,13 +575,13 @@ impl ModuleLoader for Loader {
 
     fn is_resolved_key(&self, key: &str) -> bool {
         key.starts_with(RELATIVE_PREFIX)
-            && endpoint(self.0).is_some_and(
+            && plugin(self.0).is_some_and(
                 |e| matches!(&*e.local.borrow(), Local::Plugin(p) if p.registry.contains_key(key)),
             )
     }
 
     fn fetch(&self, key: &str, from: &str, request: Fetch) {
-        let Some(e) = endpoint(self.0) else {
+        let Some(e) = plugin(self.0) else {
             request.reject("The isolate has closed");
             return;
         };
@@ -617,7 +658,7 @@ impl ModuleLoader for Loader {
     }
 
     fn import_meta(&self, c: &Context, key: &str, meta: Value) {
-        let Some(e) = endpoint(self.0) else { return };
+        let Some(e) = plugin(self.0) else { return };
         let local = e.local.borrow();
         let Local::Plugin(p) = &*local else {
             return;
@@ -642,7 +683,7 @@ impl ModuleLoader for Loader {
 }
 
 fn deliver(g: G, id: u64, envelope: Envelope) {
-    if let Some(e) = endpoint(id) {
+    if let Some(e) = endpoint_in(g, id) {
         unsafe { protocol::deliver(g, &e, envelope) };
     }
 }

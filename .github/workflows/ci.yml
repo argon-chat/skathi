@@ -183,8 +183,8 @@ jobs:
         shell: bash
         run: |
           cargo test --locked --workspace --lib --target ${{ matrix.target }} stdlib::isolator::churn:: \
-            -- --ignored --nocapture --test-threads=3 | tee "$RUNNER_TEMP/churn.log"
-          grep -q ' 3 passed;' "$RUNNER_TEMP/churn.log"
+            -- --ignored --nocapture --test-threads=4 | tee "$RUNNER_TEMP/churn.log"
+          grep -q ' 4 passed;' "$RUNNER_TEMP/churn.log"
       - if: runner.os == 'Windows'
         uses: actions/setup-dotnet@v5
         with:

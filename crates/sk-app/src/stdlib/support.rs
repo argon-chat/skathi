@@ -343,6 +343,13 @@ thread_local! {
     static SLOTS: RefCell<HashMap<(usize, &'static str), usize>> = RefCell::new(HashMap::new());
 }
 
+/// Context `g` is going away while its thread goes on: a context made later at its address
+/// starts with no classes or slots of its own.
+pub(crate) fn forget_context(g: *mut c_void) {
+    PROTOTYPES.with(|p| p.borrow_mut().retain(|(at, _), _| *at != g as usize));
+    SLOTS.with(|s| s.borrow_mut().retain(|(at, _), _| *at != g as usize));
+}
+
 unsafe fn slot(g: *mut c_void, name: &'static str) -> *mut c_void {
     unsafe {
         SLOTS.with(|s| {

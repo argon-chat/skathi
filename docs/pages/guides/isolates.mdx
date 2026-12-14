@@ -7,7 +7,8 @@ group: Performance
 order: 6.85
 ---
 
-`skathi:isolator` lets the main app run plugin source in a dedicated JavaScriptCore VM.
+`skathi:isolator` lets the main app run plugin source apart from its own code: in a second global
+object of the app's VM, in a JavaScriptCore VM of its own, or in a helper process.
 Each isolate has its own globals, prototypes and module registry. Use
 `isolator.supports(level)` to check availability, WebAssembly and limit support, and whether code at
 that level runs under a JIT by default.
@@ -28,7 +29,10 @@ The helper sends granted `native:` calls back to the original host, so the paren
 module registrations and service instances. Without routing, `supports("process").available`
 is false.
 
-`Low` (`"realm"`) is reserved. Hosts built with `no-interpreter` report every level unavailable.
+`IsolateLevel.Low` (`"realm"`) runs on the app's thread, in a second global object of the app's own
+VM. It costs the least per plugin, and a plugin can neither reach the app's objects nor run inside the
+app's tasks. It shares the app's heap, thread and crashes. See [Low](#low).
+Hosts built with `no-interpreter` report every level unavailable.
 
 The standalone host and `Builder::run_host_exe()` route helper invocations automatically.
 In an embedder with a custom entry point, call `skathi::isolator::run_helper_if_requested();`
@@ -71,7 +75,7 @@ It includes named re-exports, names contributed by `export *`, and `default` whe
 Use `get(name)` to read a cloned value, `call(name, ...args)` to invoke an export, and
 `evaluate(source, { url })` to run a script and await its result.
 
-Grant pure standard modules by listing their full specifiers in `modules`. Both levels accept
+Grant pure standard modules by listing their full specifiers in `modules`. Every level accepts
 `skathi:binary`, `skathi:collections`, `skathi:encoding`, `skathi:numeric`, `skathi:text`,
 `skathi:time`, `skathi:toml`, and `skathi:units`. An ungranted import fails during linking.
 A prohibited module grant rejects with `denied`.
@@ -88,7 +92,7 @@ directly from a call. Invoking a callback returns a promise. Each direction supp
 
 ### Images
 
-Grant `skathi:image` in `modules` to decode, resize and encode images at either level.
+Grant `skathi:image` in `modules` to decode, resize and encode images at every level.
 An isolate can have four image calls in flight. Two dedicated workers per process run
 isolate jobs, leaving the app's workers available. When the isolate exits, queued jobs are dropped.
 
@@ -134,7 +138,7 @@ for loopback. Fetch uses a separate connection pool for each isolate, bypasses t
 and omits cookies by default. An isolate can have six active fetch or WebSocket requests, and isolates
 together 48.
 
-In the app and at both isolation levels, `fetch` and `WebSocket` connect directly.
+In the app and at every isolation level, `fetch` and `WebSocket` connect directly.
 They ignore system proxy settings and the `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`
 environment variables. If a service requires a proxy, the host can expose a function
 that calls that service through its own client.
@@ -173,7 +177,7 @@ WebSocket grant, ignoring leading wildcard labels. A parent outside that scope o
 the engine's public suffix list yields a host-only cookie.
 
 Omit `partition` for a fresh in-memory jar that lasts until the isolate exits. With
-`net.cookies: "own"`, isolates on the same partition share a live jar across both levels.
+`net.cookies: "own"`, isolates on the same partition share a live jar across all levels.
 Session cookies last until the app exits. The host seals persistent cookies in the
 partition's storage folder. Without an encryption provider they stay in memory.
 
@@ -205,7 +209,7 @@ In Rust, `skathi::isolate_partition(id)?.cookies` provides `header_for(url)`,
 `get_all(url)`, `set(HostCookie)`, `remove(url, name)` and `clear()`.
 
 At Max the app checks each cookie operation against the helper's URL grants over the
-private pipe. The jar stays with the app, so there is one copy to update across both levels.
+private pipe. The jar stays with the app, so there is one copy to update across all levels.
 
 The host processes up to 256 Set-Cookie fields per response.
 Each jar holds up to 180 cookies per domain and 3,300 in total. The name and value
@@ -278,7 +282,7 @@ await area.clear();
 ```
 
 Rust hosts use the same methods on `skathi::isolate_partition(id)?.local()`
-and receive synchronous results. Concurrent Moderate isolates share disk data
+and receive synchronous results. Concurrent Low and Moderate isolates share disk data
 and must agree on each shared quota. A Max helper needs exclusive use of disk
 storage and cache until it exits. Cookie access alone takes no disk claim.
 
@@ -328,7 +332,7 @@ requests bypass all caches and `only-if-cached` rejects. Use
 ### Messages and lifetime
 
 Both sides receive messages through `onmessage` and send them with `postMessage(value, transfer)`.
-At Moderate, an ordinary `ArrayBuffer` moves without a copy. Resizable and externally backed buffers are
+At Low and Moderate, an ordinary `ArrayBuffer` moves without a copy. Resizable and externally backed buffers are
 copied and then detached. At Max, buffers travel over a private pipe. Transferring one
 detaches the sender's buffer. The app can send a regular expression or resizable buffer to a
 helper. Sending either back to the app raises `DataCloneError` in the helper.
@@ -336,7 +340,7 @@ The copied bytes count against the isolate's budget while the frame
 is in flight. A thrown error carries its name and message. Errors from the plugin also carry its
 stack. Listen for uncaught plugin errors with `onerror`.
 
-Up to 16 Moderate isolates and eight Max helpers can run concurrently. Each isolate has one 64 MiB
+Up to 256 Low isolates, 16 Moderate isolates and eight Max helpers can run concurrently. Each isolate has one 64 MiB
 budget for data in transit, pending operations, defined sources, resolved modules and buffered fetch
 responses. Web Storage and image buffers also use this budget. An image call or Web Storage write that cannot
 fit throws `QuotaExceededError`. Optional cache writes are skipped if space
@@ -351,6 +355,27 @@ with an `IsolateError` carrying that reason, including `closed` for voluntary cl
 flush has finished. Without disk grants, the VM can report termination while
 its thread still occupies a slot during teardown.
 Calls after exit reject with `terminated`. Reloading the app terminates its isolates.
+
+### Low
+
+A Low isolate is a realm: a second global object, with its own intrinsics, module registry, timers
+and microtask queue, in the app's VM and on the app's thread. Low is an API boundary only. No object
+of the app is reachable from the plugin or the other way round: values cross as structured clones,
+promises the app holds are its own and are settled by the host, and a callback is a host function
+holding an ID. Code that reads a plugin value, such as a getter, a thenable or an error's `message`,
+runs inside the plugin's realm and under its task time. The plugin's promise jobs, timers and
+finalization callbacks run only in its own turns, never inside the app's.
+
+Every task of a Low isolate runs under `limits.taskTime`, 1,000 milliseconds when the option is
+omitted, because it runs on the app's thread. A task that runs longer is stopped, the isolate ends
+with reason `timeout`, and the app goes on. A promise chain that never yields counts as one task.
+`Atomics.wait` throws a `TypeError`, as on a browser's main thread; use `Atomics.waitAsync`.
+
+Low has no memory limit: the plugin allocates from the app's heap, and `create` rejects
+`limits.memory` with `unsupported`. `supports("realm").memoryLimit` is `"none"`. An engine crash
+or an exhausted process-wide engine resource ends the app. `Symbol.for` keys are shared with the
+app's realm; that shares no object. When the app runs from a native image, its VM runs no other
+source, so `supports("realm")` reports Low unavailable with the reason; use Moderate there.
 
 ### Max
 

@@ -613,10 +613,10 @@ std_fn!(fn post_message(g, args) {
     Ok(post(g, &e, &args))
 });
 std_fn!(pub(super) fn plugin_post(g, args) {
-    Ok(current().map_or(UNDEF, |e| post(g, &e, &args)))
+    Ok(current(g).map_or(UNDEF, |e| post(g, &e, &args)))
 });
-std_fn!(pub(super) fn plugin_close(_g, _args) {
-    if let Some(e) = current() {
+std_fn!(pub(super) fn plugin_close(g, _args) {
+    if let Some(e) = current(g) {
         e.backend.terminate(Exit::Closed);
     }
     Ok(UNDEF)

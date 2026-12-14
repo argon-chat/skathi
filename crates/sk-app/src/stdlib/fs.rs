@@ -164,6 +164,18 @@ pub(crate) fn forget_thread() {
     }
 }
 
+/// Context `g` is going away while its thread goes on: its watches stop, and what waited on its
+/// streams is let go.
+pub(crate) fn forget_context(g: *mut c_void) {
+    #[cfg(feature = "fs")]
+    {
+        watch::forget_context(g, super::support::tasks::owner(g));
+        stream::forget_context(g);
+    }
+    #[cfg(not(feature = "fs"))]
+    let _ = g;
+}
+
 pub(super) unsafe fn install(g: *mut c_void, std: u64, profile: super::Profile) {
     unsafe {
         let module = new_object(g, UNDEF);

@@ -30,7 +30,7 @@ async function churn(kind, count) {
         }
       } else {
         const i = await isolator.create({
-          level: "vm",
+          level: kind === "realm" ? "realm" : "vm",
           modules: ["skathi:image"],
           ...(globalThis.storageChurn
             ? { partition: "churn", storage: { local: true, session: true, indexedDB: true } }

@@ -1337,6 +1337,11 @@ pub(super) fn forget_thread() {
     PULLS.with(|p| p.borrow_mut().clear());
 }
 
+/// [`forget_thread`] for the pulls of context `g`, which is going away.
+pub(super) fn forget_context(g: *mut c_void) {
+    PULLS.with(|p| p.borrow_mut().retain(|_, pull| pull.g != g as usize));
+}
+
 pub(super) unsafe fn install(g: *mut c_void) {
     unsafe {
         for name in ["FileReadSource", "FileWriteSink"] {

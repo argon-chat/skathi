@@ -129,6 +129,10 @@ pub(super) struct Envelope {
 
 pub(super) trait Backend: Send + Sync {
     fn running(&self, _active: bool) {}
+    /// The isolate runs on the app's thread, beside the app's contexts.
+    fn shares_thread(&self) -> bool {
+        false
+    }
     fn resident(&self) -> Option<u64> {
         None
     }

@@ -349,7 +349,7 @@ fn agent_lifetimes(kind: &str, setup: impl FnOnce()) {
     JsRuntime::with(|rt| {
         let c = rt.ctx();
         #[cfg(all(feature = "storages", feature = "indexeddb"))]
-        if kind == "isolate" {
+        if matches!(kind, "isolate" | "realm") {
             let folder =
                 std::env::temp_dir().join(format!("sk-storage-churn-{}", std::process::id()));
             sk_storage::set_storage_folder(&folder, Some(false)).unwrap();
@@ -407,7 +407,7 @@ fn agent_lifetimes(kind: &str, setup: impl FnOnce()) {
             }
         }
         #[cfg(all(feature = "storages", feature = "indexeddb"))]
-        if kind == "isolate" {
+        if matches!(kind, "isolate" | "realm") {
             crate::embed::isolate_partition("churn")
                 .unwrap()
                 .delete()
@@ -426,6 +426,12 @@ fn agent_lifetimes(kind: &str, setup: impl FnOnce()) {
 #[ignore = "long-running memory and thread checks run separately in CI"]
 fn isolate_lifetimes() {
     agent_lifetimes("isolate", || {});
+}
+
+#[test]
+#[ignore = "long-running memory and thread checks run separately in CI"]
+fn realm_lifetimes() {
+    agent_lifetimes("realm", || {});
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! What one isolate context may reach: a set narrower than the app's, fixed at `create`.
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -132,32 +133,87 @@ pub(crate) fn give_place(own: &AtomicUsize, all: &AtomicUsize) {
     all.fetch_sub(1, Ordering::AcqRel);
 }
 
+struct Ended;
+
+impl Owner for Ended {
+    fn alive(&self) -> bool {
+        false
+    }
+    fn reserve(&self, _: usize) -> bool {
+        false
+    }
+    fn release(&self, _: usize) {}
+}
+
+#[derive(Default)]
+struct Scopes {
+    live: HashMap<ContextId, Arc<Scope>>,
+    /// Realms that ended on this thread. Ids are never reused, so each keeps its place.
+    ended: HashSet<ContextId>,
+    /// On a thread that runs only an isolate, what any other context gets.
+    others: Option<Arc<Scope>>,
+}
+
 thread_local! {
-    static ISOLATE: RefCell<Option<(ContextId, Arc<Scope>, Arc<Scope>)>> =
-        const { RefCell::new(None) };
+    static SCOPES: RefCell<Scopes> = RefCell::new(Scopes::default());
 }
 
+/// `context` is the isolate this thread runs; any other context here gets nothing.
 pub(crate) fn set_isolate(context: ContextId, scope: Arc<Scope>) {
-    let denied = scope.denied();
-    ISOLATE.with(|slot| slot.replace(Some((context, scope, denied))));
+    let others = scope.denied();
+    SCOPES.with(|s| {
+        let mut s = s.borrow_mut();
+        s.live.insert(context, scope);
+        s.others = Some(others);
+    });
 }
 
+/// `context` is a realm on the app's thread, whose other contexts keep the app's authority.
+pub(crate) fn set_realm(context: ContextId, scope: Arc<Scope>) {
+    SCOPES.with(|s| s.borrow_mut().live.insert(context, scope));
+}
+
+/// The isolate thread's isolate is gone.
 pub(crate) fn forget_isolate() {
-    ISOLATE.with(|slot| slot.take());
+    SCOPES.with(|s| *s.borrow_mut() = Scopes::default());
 }
 
-/// The scope of `context` when this thread runs an isolate, `None` for the app's contexts. On an
-/// isolate's thread a context that is not the isolate's gets a scope that allows nothing, so an
-/// unexpected lookup never falls back to the app's authority.
-pub(crate) fn of(context: ContextId) -> Option<Arc<Scope>> {
-    ISOLATE.with(|slot| {
-        slot.borrow().as_ref().map(|(id, scope, denied)| {
-            if *id == context {
-                scope.clone()
-            } else {
-                denied.clone()
-            }
+/// Realm `context` ended: what arrives for it later gets a scope that allows nothing.
+pub(crate) fn forget_realm(context: ContextId) {
+    SCOPES.with(|s| {
+        let mut s = s.borrow_mut();
+        s.live.remove(&context);
+        s.ended.insert(context);
+    });
+}
+
+fn ended() -> Arc<Scope> {
+    static ENDED: std::sync::OnceLock<Arc<Scope>> = std::sync::OnceLock::new();
+    ENDED
+        .get_or_init(|| {
+            Scope::new(
+                Permissions::default(),
+                Vec::new(),
+                Vec::new(),
+                Arc::new(Ended),
+            )
         })
+        .clone()
+}
+
+/// The scope of an isolate's `context`, `None` for the app's contexts. On an isolate's thread a
+/// context that is not the isolate's gets a scope that allows nothing, so an unexpected lookup
+/// never falls back to the app's authority; so does a realm that has ended.
+pub(crate) fn of(context: ContextId) -> Option<Arc<Scope>> {
+    SCOPES.with(|s| {
+        let s = s.borrow();
+        if let Some(scope) = s.live.get(&context) {
+            return Some(scope.clone());
+        }
+        if s.ended.contains(&context) {
+            return Some(ended());
+        }
+        s.others.clone()
     })
 }
 
@@ -192,6 +248,33 @@ mod tests {
             assert!(other.permissions.fs_read.is_empty() && other.fs_roots(false).count() == 0);
             forget_isolate();
             assert!(of(ContextId(7)).is_none());
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn realms_keep_their_own_scopes_beside_the_app() {
+        std::thread::spawn(|| {
+            let scope = |path: &str| {
+                let permissions = Permissions {
+                    fs_read: vec![path.into()],
+                    ..Default::default()
+                };
+                Scope::new(permissions, Vec::new(), Vec::new(), Arc::new(Unlimited))
+            };
+            set_realm(ContextId(7), scope("/a"));
+            set_realm(ContextId(9), scope("/b"));
+            assert_eq!(of(ContextId(7)).unwrap().permissions.fs_read, ["/a"]);
+            assert_eq!(of(ContextId(9)).unwrap().permissions.fs_read, ["/b"]);
+            assert!(
+                of(ContextId(8)).is_none(),
+                "the app keeps its own authority"
+            );
+            forget_realm(ContextId(7));
+            let ended = of(ContextId(7)).expect("an ended realm never gets the app's authority");
+            assert!(!ended.alive() && ended.fs_roots(false).count() == 0);
+            assert_eq!(of(ContextId(9)).unwrap().permissions.fs_read, ["/b"]);
         })
         .join()
         .unwrap();

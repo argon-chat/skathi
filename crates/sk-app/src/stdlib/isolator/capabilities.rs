@@ -17,7 +17,7 @@ pub(super) fn support(level: &str) -> Support {
         unavailable,
         jit: available && level != "process" && !cfg!(feature = "no-jit") && features & 1 != 0,
         wasm: available && !cfg!(feature = "no-wasm") && features & 2 != 0,
-        memory: if !available {
+        memory: if !available || level == "realm" {
             "none"
         } else if level == "process" {
             sk_isolate::process::memory_mode()
@@ -37,6 +37,7 @@ pub(super) fn backend(
 ) -> Result<Arc<dyn Backend>, &'static str> {
     match level {
         "vm" => Ok(vm::Vm::new(id, app, budget, grants.task_time)),
+        "realm" => Ok(realm::Realm::new(id, app, budget, grants.task_time)),
         "process" => Ok(process::Process::reserve(id, app, budget)?),
         _ => unreachable!("validated available isolation level"),
     }
@@ -48,7 +49,8 @@ fn unavailable(level: &str) -> Option<&'static str> {
     }
     match level {
         "vm" => None,
-        "realm" => Some("This host does not provide realm isolation."),
+        "realm" if native_image() => Some("The app runs from a native image, whose VM runs no plugin source beside it. Use the \"vm\" level, which gives the isolate a VM of its own."),
+        "realm" => None,
         "process" if !crate::isolator::enabled() => Some(if cfg!(feature = "c_api") {
             "Call skathi_run_isolate_helper_if_requested() first in main to enable process isolates."
         } else {
@@ -57,6 +59,13 @@ fn unavailable(level: &str) -> Option<&'static str> {
         "process" => sk_isolate::process::unavailable(),
         _ => Some("Unknown isolation level."),
     }
+}
+
+fn native_image() -> bool {
+    #[cfg(feature = "native-aot")]
+    return redjs::aot::is_active();
+    #[cfg(not(feature = "native-aot"))]
+    false
 }
 
 pub(super) struct Options {
@@ -373,7 +382,15 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
                 FALSE => false,
                 _ => return Err(error_value(g, 1, "jit must be a boolean")),
             },
-            memory: limit("memory")?,
+            memory: match limit("memory")? {
+                Some(_) if level == "realm" => {
+                    return Err(fail(
+                        "unsupported",
+                        "A realm shares the app's heap and cannot have a memory limit; use the \"vm\" level for one",
+                    ))
+                }
+                memory => memory,
+            },
             task_time: limit("taskTime")?.map(Duration::from_millis),
             wasm,
             resolve: resolver.is_some(),
