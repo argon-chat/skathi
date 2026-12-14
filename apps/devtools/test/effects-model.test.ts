@@ -130,6 +130,34 @@ test("enum controls preserve declaration order and write CSS names for numeric a
   expect([...assign(tiles, ["3"])]).toEqual([["amount", "3"]]);
 });
 
+test("a resolved tint skips the optional enum when applying a variable argument", () => {
+  const params = [
+    param("amount", "number", 0, true, [1], null),
+    {
+      ...param("shape", "enum", 1, false, [0], null),
+      cases: [{ name: "Corners", css: "corners", value: 0 }],
+    },
+    param("tint", "color", 4, false, [1, 1, 1, 1], null),
+  ];
+  const manifest = { effects: [{ name: "pattern", params }] };
+  const effect = readEffects([{ origin: "app", builtin: false, manifest }], [])[0]!;
+  const draft = draftFrom(effect, "pattern(1, var(--tint))", [1, 0, 0, 0, 0, 0, 1, 1]);
+  expect(draft.enabled).toEqual({ amount: true, shape: false, tint: true });
+  expect(cssText(effect, draft)).toBe("pattern(1, #0000ff)");
+});
+
+test("a variable for the entire effect preserves optional scalar and color values on Apply", () => {
+  const params = [
+    param("amount", "number", 0, true, [1], null),
+    param("radius", "length", 1, false, [8], null),
+    param("tint", "color", 4, false, [1, 1, 1, 1], null),
+  ];
+  const manifest = { effects: [{ name: "frost", params }] };
+  const effect = readEffects([{ origin: "app", builtin: false, manifest }], [])[0]!;
+  const draft = draftFrom(effect, "var(--panel)", [0.4, 16, 0, 0, 1, 0, 0, 1]);
+  expect(cssText(effect, draft)).toBe("frost(0.4, 16px, #ff0000)");
+});
+
 test("press inputs appear as host flags without CSS controls", () => {
   const manifest = { effects: [{ name: "tap", pressParam: 0, releaseParam: 4, params: [] }] };
   const effect = readEffects([{ origin: "app", builtin: false, manifest }], [])[0]!;

@@ -1116,8 +1116,11 @@ fn lerp_effect(a: EffectSpec, mut b: EffectSpec, t: f32) -> EffectSpec {
                 let target = &mut out.stops[range.clone()];
                 let source = &from.stops[range.clone()];
                 if a.params[slot] == b.params[slot] {
-                    for (left, right) in source.iter().flatten().zip(target.iter_mut().flatten()) {
-                        *right = f32::interpolate(*left, *right, t);
+                    for (left, right) in source.iter().zip(target) {
+                        for (a, b) in left.iter().zip(right.iter_mut()) {
+                            *b = f32::interpolate(*a, *b, t);
+                        }
+                        right[3] = right[3].clamp(0., 1.);
                     }
                 } else if t < 0.5 {
                     target.copy_from_slice(source);
@@ -2686,6 +2689,17 @@ mod tests {
 
     fn shading_of(r: &StyleRefinement) -> EffectSpec {
         r.vn_effect.clone().expect("overlay carries --shading")
+    }
+
+    #[test]
+    fn overshooting_shading_clamps_palette_alpha() {
+        crate::mapper::effect::tests::with_user_effects();
+        let from = shading_of(&with_shading("grain(0, #fff0 #fff, 2px, #fff)"));
+        let to = shading_of(&with_shading("grain(1, #fff #fff0, 2px, #fff)"));
+        let sample = lerp_effect(from, to, 1.4);
+        let stops = &sample.palette.unwrap().stops;
+        assert_eq!(stops[0][3], 1.);
+        assert_eq!(stops[1][3], 0.);
     }
 
     #[test]

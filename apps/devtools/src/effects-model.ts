@@ -367,6 +367,7 @@ export function parseShading(text: string | null | undefined): Parsed | null {
 }
 
 const NUM = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?/i;
+const SUBSTITUTION = /^(?:var|env)\(/i;
 
 const URL_ARG = /^url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*?))\s*\)$/i;
 
@@ -424,7 +425,7 @@ export function assign(effect: EffectInfo, args: readonly string[]): Map<string,
     if (arg === undefined) break;
     if (param.required) required--;
     else if (reserveRequired && args.length - next === required) continue;
-    const unresolved = /^(?:var|env)\(/i.test(arg) && argKind(arg) !== "colors";
+    const unresolved = SUBSTITUTION.test(arg) && argKind(arg) !== "colors";
     if (!argMatches(arg, param) && !unresolved) {
       if (!param.required) continue;
       break;
@@ -473,6 +474,7 @@ export function draftFrom(
   const parsed = parseShading(text);
   const supplied =
     parsed && parsed.name.toLowerCase() === effect.name.toLowerCase() ? assign(effect, parsed.args) : null;
+  const substituted = SUBSTITUTION.test(text?.trim() ?? "") || parsed?.args.some((arg) => SUBSTITUTION.test(arg));
   const lists: Record<string, number[][]> = {};
   const values: Record<string, number[]> = {};
   const enabled: Record<string, boolean> = {};
@@ -491,14 +493,20 @@ export function draftFrom(
       const literal = arg?.split(/\s+/).map(parseHex);
       const stops = host ?? (literal && literal.every((stop) => stop !== null) ? literal : param.stops);
       lists[param.name] = stops.slice(0, param.capacity).map((stop) => stop.slice());
-      enabled[param.name] = param.required || arg !== undefined || (!supplied && !!host);
+      enabled[param.name] = param.required || arg !== undefined || (!!host && (!supplied || !!substituted));
       continue;
     }
     const width = param.kind === "color" ? 4 : 1;
     let value = Array.from({ length: width }, (_, i) => param.default[i] ?? (param.kind === "color" ? 1 : 0));
     const arg = supplied?.get(param.name);
+    let present = arg !== undefined;
     if (resolved && param.slot !== null && resolved.length >= param.slot + width) {
-      value = resolved.slice(param.slot, param.slot + width);
+      const slots = resolved.slice(param.slot, param.slot + width);
+      // Substitution can skip an optional parameter or supply several arguments.
+      if (substituted && (arg === undefined || SUBSTITUTION.test(arg))) {
+        present = slots.some((v, i) => Math.fround(v) !== Math.fround(value[i]!));
+      }
+      value = slots;
     } else if (arg !== undefined && param.kind === "enum") {
       const item = enumCase(param, arg);
       if (item) value = [item.value];
@@ -507,7 +515,7 @@ export function draftFrom(
       if (v && v.every((x) => x !== null)) value = v as number[];
     }
     values[param.name] = value;
-    enabled[param.name] = param.required || (supplied ? supplied.has(param.name) : false);
+    enabled[param.name] = param.required || present;
   }
   return { values, enabled, urls, palettes: lists };
 }

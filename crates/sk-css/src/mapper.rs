@@ -1551,7 +1551,7 @@ pub(crate) fn apply_dynamic(
 ) {
     if name == effect::SHADING {
         // An invalid computed value must also cancel a lower-priority effect.
-        r.vn_effect = None;
+        r.vn_effect = Some(gpui::EffectSpec::NONE);
     }
     let value = match vars::substitute_with(raw, vars, env) {
         Ok(v) => v,

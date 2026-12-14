@@ -2810,15 +2810,16 @@ pub(super) mod tests {
             std::env::var_os(gpui::APP_EFFECTS_DIR_ENV).context("SK_EFFECTS_DIR is not set")?;
         let app =
             gpui::AppEffects::from_dir(std::path::Path::new(&dir)).map_err(anyhow::Error::msg)?;
-        let effects = app.effects().to_vec();
         gpui::reload_app_effects(app);
+        let app = gpui::app_effects().unwrap();
+        let effects = app.effects();
         anyhow::ensure!(!effects.is_empty(), "the manifest lists no effects");
 
         let mut renderer = renderer()?;
         for (index, effect) in effects.iter().enumerate() {
             let mut scene = Scene::default();
             scene.insert_primitive(quad(bounds(0., 0., SIDE, SIDE), rgb(0x000000)));
-            scene.insert_primitive(EffectQuad {
+            let mut quad = EffectQuad {
                 effect_id: effect_id::COUNT + index as u32,
                 bounds: bounds(8., 8., 48., 48.),
                 content_mask: mask(SIDE, SIDE),
@@ -2832,7 +2833,9 @@ pub(super) mod tests {
                     0
                 },
                 ..Default::default()
-            });
+            };
+            app.set_default_colors(index, &mut scene, &mut quad)?;
+            scene.insert_primitive(quad);
             let image = render(&mut renderer, scene)?;
             assert!(
                 backdrop(&renderer)?.app_effects.get(index).is_some(),

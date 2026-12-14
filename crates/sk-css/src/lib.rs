@@ -7484,7 +7484,7 @@ mod tests {
             ".box { --strength: 4px; --shading: frost(var(--strength, 0.4)) }",
             &env,
         );
-        assert!(style.vn_effect.is_none());
+        assert_eq!(style.vn_effect, Some(gpui::EffectSpec::NONE));
         assert!(
             diagnostics.iter().any(|d| d.contains("must be <number>")),
             "{diagnostics:?}"
@@ -7528,13 +7528,24 @@ mod tests {
     }
 
     #[test]
+    fn unresolved_hover_shading_cancels_the_base_effect() {
+        let states = states_of(
+            ".box { --shading: frost(.4) } .box:hover { --shading: frost(var(--missing)) }",
+        );
+        let mut live = (*states.base).clone();
+        assert!(live.vn_effect.as_ref().unwrap().is_some());
+        live.refine(states.hover.as_ref().unwrap());
+        assert!(!live.vn_effect.as_ref().unwrap().is_some());
+    }
+
+    #[test]
     fn missing_shading_variables_invalidate_the_winning_declaration() {
         for value in ["var(--missing)", "frost(0.5, var(--missing))"] {
             let (style, diagnostics) = computed_with_env(
                 &format!("div {{ --shading: frost(0.3) }} .box {{ --shading: {value} }}"),
                 &Env::default(),
             );
-            assert!(style.vn_effect.is_none(), "{value}");
+            assert_eq!(style.vn_effect, Some(gpui::EffectSpec::NONE), "{value}");
             assert!(diagnostics.is_empty(), "{diagnostics:?}");
         }
     }
