@@ -1684,6 +1684,15 @@ pub(crate) fn actually_disabled(t: &Tree, id: u32) -> bool {
     false
 }
 
+// The root holds keyboard dispatch when the document has no focused element.
+fn element_focus_styles(
+    id: u32,
+    root: u32,
+    states: Option<&sk_css::ComputedStates>,
+) -> Option<&sk_css::ComputedStates> {
+    states.filter(|_| id != root)
+}
+
 fn focus_handle_for<V: 'static>(
     id: u32,
     tab_index: Option<isize>,
@@ -2637,10 +2646,8 @@ fn build_node<V: 'static>(
                 // gpui's `.focus()` / `.focus_visible()` rungs need a tracked focus handle, so a node
                 // with a `:focus` rule needs one even with no listeners or `tabindex`; it must not
                 // become click-focusable though.
-                let styled_focus = node
-                    .computed
-                    .as_ref()
-                    .is_some_and(|cs| cs.needs_focus_handle());
+                let focus_styles = element_focus_styles(id, root, node.computed.as_ref());
+                let styled_focus = focus_styles.is_some_and(|cs| cs.needs_focus_handle());
                 let handle = (focusable || (!is_input && styled_focus))
                     .then(|| focus_handle_for(id, tab_index, cx));
                 if let Some(h) = &handle {
@@ -2648,7 +2655,7 @@ fn build_node<V: 'static>(
                     if focusable {
                         watch_focus(id, h, window, cx);
                     }
-                    if let Some(cs) = &node.computed {
+                    if let Some(cs) = focus_styles {
                         if let Some(f) = cs.focus.clone() {
                             d = d.focus(move |_| (*f).clone());
                         }
@@ -6592,6 +6599,25 @@ pub(crate) fn input_configuration(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn document_focus_does_not_style_the_dispatch_target() {
+        let mut states = computed(Default::default(), Default::default());
+        let mut ring = gpui::StyleRefinement::default();
+        ring.text.color = Some(gpui::red());
+        states.focus_visible = Some(ring.into());
+        let (root, button) = with_tree(|t| {
+            let root = t.create_root();
+            let tag = t.intern("button");
+            let button = t.create_element(tag);
+            t.insert(button, root, 0);
+            (root, button)
+        });
+        assert!(super::element_focus_styles(button, root, Some(&states))
+            .unwrap()
+            .needs_focus_handle());
+        assert!(super::element_focus_styles(root, root, Some(&states)).is_none());
+    }
+
     #[test]
     fn a_detached_subtree_inherits_focus_and_keyboard_focus_colors_from_its_owner() {
         let (parent, menu) = with_tree(|t| {

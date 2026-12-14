@@ -54,7 +54,7 @@ test.skipIf(WAYLAND)(
         );
       }
       const { entries } = await app.logs(0);
-      expect(entries.filter((e) => e.text.includes("RefCell already borrowed")).map((e) => e.text)).toEqual([]);
+      expect(entries.filter((e) => e.kind === "error").map((e) => e.text)).toEqual([]);
     } finally {
       await app.close();
     }
@@ -82,7 +82,7 @@ test(
       await app.eval(`__sk_window_close(${node})`);
       await until("the replacement to close", async () => (await popouts()).length === 0);
       const { entries } = await app.logs(0);
-      expect(entries.filter((e) => e.text.includes("RefCell already borrowed"))).toEqual([]);
+      expect(entries.filter((e) => e.kind === "error")).toEqual([]);
     } finally {
       await app.close();
     }

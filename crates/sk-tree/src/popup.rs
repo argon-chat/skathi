@@ -596,6 +596,16 @@ struct Request {
     content: Content,
 }
 
+struct Opening {
+    slot: Slot,
+    anchor: u32,
+    owner: WinKey,
+    owner_bounds: Bounds<Pixels>,
+    content: Rc<RefCell<Content>>,
+    place: plat::Place,
+    refresh: bool,
+}
+
 struct Host {
     #[cfg(any(windows, target_os = "macos"))]
     generation: u64,
@@ -614,7 +624,7 @@ struct Host {
 }
 
 thread_local! {
-    static OPENING: RefCell<Vec<(Slot, Rc<()>)>> = const { RefCell::new(Vec::new()) };
+    static OPENING: RefCell<Vec<Opening>> = const { RefCell::new(Vec::new()) };
     static HOSTS: RefCell<Vec<Host>> = const { RefCell::new(Vec::new()) };
     /// What each slot's last frame showed; a close after it cancels the window it asked for.
     static WANTED: RefCell<Vec<(Slot, u32)>> = const { RefCell::new(Vec::new()) };
@@ -627,7 +637,7 @@ fn wanted(slot: Slot) -> Option<u32> {
 
 fn set_wanted(slot: Slot, anchor: Option<u32>) {
     if anchor.is_none() {
-        OPENING.with(|p| p.borrow_mut().retain(|(s, _)| *s != slot));
+        OPENING.with(|p| p.borrow_mut().retain(|o| o.slot != slot));
     }
     WANTED.with(|w| {
         let mut w = w.borrow_mut();
@@ -874,6 +884,23 @@ fn apply(
     if wanted(slot) != Some(anchor) {
         return;
     }
+    let content = OPENING.with(|p| {
+        let mut p = p.borrow_mut();
+        if let Some(i) = p.iter().position(|o| o.slot == slot) {
+            let opening = &mut p[i];
+            if opening.owner == owner && opening.anchor == anchor {
+                opening.refresh |=
+                    opening.place != place || content.changed(&opening.content.borrow());
+                *opening.content.borrow_mut() = content;
+                opening.place = place.clone();
+                opening.owner_bounds = owner_bounds;
+                return None;
+            }
+            p.swap_remove(i);
+        }
+        Some(content)
+    });
+    let Some(content) = content else { return };
     let mut content = Some(content);
     let current = HOSTS.with(|h| {
         let mut h = h.borrow_mut();
@@ -963,12 +990,19 @@ fn apply(
         ..Default::default()
     };
     let root = content.clone();
-    let token = Rc::new(());
     OPENING.with(|p| {
-        let mut p = p.borrow_mut();
-        p.retain(|(s, _)| *s != slot);
-        p.push((slot, token.clone()));
+        p.borrow_mut().push(Opening {
+            slot,
+            anchor,
+            owner,
+            owner_bounds,
+            content: content.clone(),
+            place: place.clone(),
+            refresh: false,
+        });
     });
+    #[cfg(target_os = "linux")]
+    let initial_place = place;
     let opened = cx.open_window(options, move |window, cx| {
         let window_id = windows::key(window);
         cx.new(|cx| {
@@ -986,22 +1020,23 @@ fn apply(
     cx.spawn(async move |cx| {
         let opened = opened.await;
         cx.update(move |cx| {
-            let current = OPENING.with(|p| {
+            let pending = OPENING.with(|p| {
                 let mut p = p.borrow_mut();
-                let current = p
-                    .iter()
-                    .any(|(s, pending)| *s == slot && Rc::ptr_eq(pending, &token));
-                if current {
-                    p.retain(|(s, _)| *s != slot);
-                }
-                current
+                let i = p.iter().position(|o| Rc::ptr_eq(&o.content, &content))?;
+                Some(p.swap_remove(i))
             });
-            if !current {
+            let Some(Opening {
+                owner_bounds,
+                place,
+                refresh,
+                ..
+            }) = pending
+            else {
                 if let Ok(handle) = opened {
                     let _ = handle.update(cx, |_, window, _| window.remove_window());
                 }
                 return;
-            }
+            };
             let handle: gpui::AnyWindowHandle = match opened {
                 Ok(h) => h.into(),
                 Err(e) => return give_up(&format!("opening its window failed: {e}"), owner, cx),
@@ -1016,6 +1051,9 @@ fn apply(
                     if let Body::Menu(menu, _) = &content.borrow().body {
                         plat::style(window, menu.style);
                     }
+                    if refresh {
+                        window.refresh();
+                    }
                     Ok(native)
                 })
                 .unwrap_or(Err("the popup window closed as it opened"));
@@ -1025,6 +1063,14 @@ fn apply(
                     let _ = handle.update(cx, |_, window, _| window.remove_window());
                     return give_up(why, owner, cx);
                 }
+            };
+            #[cfg(target_os = "linux")]
+            let place = if initial_place != place
+                && !plat::update(&native, &initial_place, &place, handle, cx)
+            {
+                initial_place
+            } else {
+                place
             };
             watch_closes(cx);
             HOSTS.with(|h| {

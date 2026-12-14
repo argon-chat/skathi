@@ -16,7 +16,7 @@ import Uses from "../../src/components/isolates/Uses.astro";
 
 An isolate is a second JavaScript world inside your app. It has its own globals, its own built-in prototypes and its own module registry, and it starts with the language and little else: no `fetch`, no files, no `skathi:` modules, no way to reach the app's objects. The app hands over exactly what the code needs, sets limits, and can stop it at any moment.
 
-That is useful well beyond plugins:
+Here are a few ways to use isolates.
 
 <Uses />
 
@@ -178,7 +178,7 @@ const sandbox = await isolator.create({
 });
 ```
 
-`net.fetch` and `net.websocket` switch on their globals. Each is a list of URLPattern strings.
+`net.fetch` and `net.websocket` switch on their globals. Each is a list of URLPattern strings. For IPv6, escape the colons in the address. For example, use `"http://[\\:\\:1]:8080/*"` for a local server.
 
 - **Every redirect must match** a pattern too.
 - **Plaintext is opt-in.** Name `http` or `ws` explicitly.
@@ -383,7 +383,7 @@ exit.reason; // "terminated"
 A Low isolate is a second global object in the app's VM, with its own built-in prototypes, module registry, timers and microtask queue. Its promise handlers, timers and finalization callbacks run only during its own turns, never inside one of the app's tasks.
 
 - **Prefer plain data for results.** Running a getter, calling a thenable's `then` or reading an error's `message` runs the isolate's code, and counts toward its `taskTime`.
-- **A task has a deadline, always.** It runs on your thread, so a task past `taskTime` is stopped, the isolate ends with `timeout`, and the app goes on. A promise chain that never yields counts as one task.
+- **A task has a deadline, always.** It runs on your thread, so a task past `taskTime` is stopped, the isolate ends with `timeout`, and the app goes on. A promise chain that never yields counts as one task. Each timer callback gets its own deadline. When several timers are due together, their running times add up and the app waits for all of them.
 - **`Atomics.wait` throws a `TypeError`**, as on a browser's main thread. Use `Atomics.waitAsync`.
 - **`Symbol.for` keys are shared** with the app's realm. That shares no object.
 - **The process is shared.** An engine crash, or a process-wide engine resource running out, ends the app.
@@ -413,7 +413,7 @@ The helper makes its own file calls and connections, under the same grants and p
 
 The standalone host and `Builder::run_host_exe()` route helper launches by themselves. A host with its own entry point has to let the helper through before anything else runs:
 
-- **Rust.** Call `skathi::isolator::run_helper_if_requested();` as the first statement of `main`.
+- **Rust.** Call `skathi::isolator::run_helper_if_requested();` as the first statement of `main`. Anything written to standard output before this call corrupts the helper’s first message, including a startup banner.
 - **C.** Call `skathi_run_isolate_helper_if_requested()` at the start of `main`, before reading arguments or writing to standard output. It returns at once in the parent and runs the helper to completion in a child.
 - **.NET.** The SDK routes it for apphosts.
 
