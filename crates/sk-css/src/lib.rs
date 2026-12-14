@@ -7453,6 +7453,117 @@ mod tests {
     }
 
     #[test]
+    fn shading_resolves_var_and_env_arguments_before_checking_the_signature() {
+        let env = titlebar_env(0., 0., 800., 16.);
+        let (style, diagnostics) = computed_with_env(
+            ".box { --shading: frost(var(--strength), env(titlebar-area-height, 8px), var(--tint)); \
+                    --strength: var(--amount, 40%); --tint: #ff0000 }",
+            &env,
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let effect = style.vn_effect.unwrap();
+        assert_eq!(effect.id, gpui::effect_id::FROST);
+        assert_eq!(&effect.params[..2], &[0.4, 16.]);
+        assert_eq!(&effect.params[4..8], &[1., 0., 0., 1.]);
+
+        let (style, diagnostics) = computed_with_env(
+            ".box { --strength: 4px; --shading: frost(var(--strength, 0.4)) }",
+            &env,
+        );
+        assert!(style.vn_effect.is_none());
+        assert!(
+            diagnostics.iter().any(|d| d.contains("must be <number>")),
+            "{diagnostics:?}"
+        );
+    }
+
+    #[test]
+    fn inline_shading_reads_a_whole_effect_with_nested_fallbacks() {
+        let style = base_with_inline(
+            ".box { --panel: glow(env(unknown-inset, var(--radius, 8px)), var(--amount)) }",
+            "--shading: var(--panel); --amount: 0.7",
+        );
+        let effect = style.vn_effect.unwrap();
+        assert_eq!(effect.id, gpui::effect_id::GLOW);
+        assert_eq!(&effect.params[..2], &[8., 0.7]);
+    }
+
+    #[test]
+    fn a_later_literal_shading_overrides_a_variable_in_the_same_rule() {
+        let (style, diagnostics) = computed_with_env(
+            ".box { --shading: var(--panel, frost(0.5)); --shading: none }",
+            &Env::default(),
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(style.vn_effect, Some(gpui::EffectSpec::NONE));
+    }
+
+    #[test]
+    fn a_literal_shading_in_a_stronger_rule_beats_a_variable_in_a_weaker_one() {
+        for css in [
+            "div { --shading: var(--panel, frost(0.5)) } .box { --shading: glow(8px, 0.7) }",
+            ".box { --shading: glow(8px, 0.7) } div { --shading: var(--panel, frost(0.5)) }",
+        ] {
+            let (style, _) = computed_with_env(css, &Env::default());
+            assert_eq!(style.vn_effect.unwrap().id, gpui::effect_id::GLOW, "{css}");
+        }
+    }
+
+    #[test]
+    fn missing_shading_variables_invalidate_the_winning_declaration() {
+        for value in ["var(--missing)", "frost(0.5, var(--missing))"] {
+            let (style, diagnostics) = computed_with_env(
+                &format!("div {{ --shading: frost(0.3) }} .box {{ --shading: {value} }}"),
+                &Env::default(),
+            );
+            assert!(style.vn_effect.is_none(), "{value}");
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        }
+    }
+
+    #[test]
+    fn shading_follows_changes_to_an_inherited_color_and_returns_to_its_fallback() {
+        let engine = Engine::compile(
+            ".green { --rim: #00ff00 } \
+             .btn { --shading: glow(var(--rim, #fff), 12px, 0.8) }",
+        );
+        let mut doc = themed_doc();
+        for (class, color) in [
+            ("page", [1., 1., 1., 1.]),
+            ("page green", [0., 1., 0., 1.]),
+            ("page", [1., 1., 1., 1.]),
+        ] {
+            doc.nodes[2].1 = class;
+            let states = cascade(&engine, &doc, &Env::default());
+            assert_eq!(&states[2].base.vn_effect.unwrap().params[4..8], &color);
+            assert_eq!(states[2].vars.get("--shading"), None);
+        }
+    }
+
+    #[test]
+    fn registered_percentage_keyframes_animate_a_shading_argument() {
+        let engine = Engine::compile(
+            r#"
+            @property --strength { syntax: "<percentage>"; inherits: false; initial-value: 0%; }
+            @keyframes fade { to { --strength: 100%; } }
+            .box { --shading: frost(var(--strength)); animation: fade 2s linear; }
+            "#,
+        );
+        let env = Env::default();
+        let states = engine.compute(box_node(), None, &env);
+        assert_eq!(states.base.vn_effect.unwrap().params[0], 0.);
+        let now = Instant::now();
+        let mut animator = Animator::new();
+        animator.on_computed_animations(1, &states, now, &|name| {
+            engine.keyframes_for(name, &states.vars, &env, &mut Vec::new())
+        });
+        let overlay = animator
+            .overlay(1, &states.base, now + Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(overlay.vn_effect.unwrap().params[0], 0.5);
+    }
+
+    #[test]
     fn a_class_on_an_ancestor_can_redefine_an_inherited_token() {
         let engine = Engine::compile(
             ":root { --bg: #ffffff } .dark { --bg: #000000 } .btn { background-color: var(--bg) }",

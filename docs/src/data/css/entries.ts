@@ -1973,7 +1973,8 @@ const effects = section("Effects", [
     skathiOnly: true,
     notes: [
       "A custom property that browsers ignore.",
-      "It applies to its own element.",
+      "The effect applies only to the element that declares it. Its arguments can read inherited custom properties with `var()` and window values with `env()`.",
+      "Use `--shading: var(--panel-shading)` to read the whole effect from a custom property. Changes to the property update the effect.",
       'An app effect is compiled in the first frame that draws it, which can take that frame tens of milliseconds longer. [`"effects.prewarm"`](/sk-config/#effects.prewarm) in sk.config.json builds effects when the window opens instead.',
       'On Windows the compiled form is kept in the app\'s data folder, so later launches read it instead of compiling again. [`"effects.cache"`](/sk-config/#effects.cache) turns that off.',
     ],

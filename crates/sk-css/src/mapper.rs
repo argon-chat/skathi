@@ -1089,7 +1089,12 @@ fn variable_haptics(props: &[Property]) -> bool {
     })
 }
 
-fn channel(p: &Property, defer_haptics: bool, diagnostics: &mut Vec<String>) -> Channel {
+fn channel(
+    p: &Property,
+    defer_haptics: bool,
+    dynamic: &Decls,
+    diagnostics: &mut Vec<String>,
+) -> Channel {
     use lightningcss::properties::custom::CustomPropertyName;
     match p {
         Property::ImageRendering(lightningcss::properties::svg::ImageRendering::Auto) => {
@@ -1105,7 +1110,12 @@ fn channel(p: &Property, defer_haptics: bool, diagnostics: &mut Vec<String>) -> 
         }
         Property::Custom(c) => match &c.name {
             CustomPropertyName::Custom(name) if name.0.as_ref() == effect::SHADING => {
-                Channel::Static
+                // Keep later literals in source order with a deferred effect.
+                if has_substitution(&c.value) || dynamic.iter().any(|(n, _)| n == effect::SHADING) {
+                    Channel::Dynamic(effect::SHADING.into(), value_text(p).unwrap_or_default())
+                } else {
+                    Channel::Static
+                }
             }
             CustomPropertyName::Custom(name) if name.0.as_ref() == WINDOW_CONTROL => {
                 Channel::Static
@@ -1277,7 +1287,7 @@ pub(crate) fn convert_block(block: &DeclarationBlock) -> Converted {
             if transitions.take(p, diagnostics) || animations.take(p, diagnostics) {
                 continue;
             }
-            match channel(p, defer_haptics, diagnostics) {
+            match channel(p, defer_haptics, &dynamic, diagnostics) {
                 Channel::Custom(name, value) => custom.push((name, value)),
                 Channel::Dynamic(name, value) => dynamic.push((name, value)),
                 Channel::Static => {
@@ -1539,6 +1549,10 @@ pub(crate) fn apply_dynamic(
     x: &mut Extras,
     diagnostics: &mut Vec<String>,
 ) {
+    if name == effect::SHADING {
+        // An invalid computed value must also cancel a lower-priority effect.
+        r.vn_effect = None;
+    }
     let value = match vars::substitute_with(raw, vars, env) {
         Ok(v) => v,
         // An unset `var()` with no fallback invalidates the declaration at computed-value time;
@@ -1872,7 +1886,7 @@ pub fn parse_inline_style(body: &str, diagnostics: &mut Vec<String>) -> InlineSt
                     if transitions.take(p, diagnostics) || animations.take(p, diagnostics) {
                         continue;
                     }
-                    match channel(p, defer_haptics, diagnostics) {
+                    match channel(p, defer_haptics, &dynamic, diagnostics) {
                         Channel::Custom(name, value) => custom.push((name, value)),
                         Channel::Dynamic(name, value) => dynamic.push((name, value)),
                         Channel::Static => {

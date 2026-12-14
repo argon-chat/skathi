@@ -72,24 +72,13 @@ pub fn parse(value: &TokenList, diagnostics: &mut Vec<String>) -> Option<EffectS
                 .collect();
 
             if functions.is_empty() {
-                if significant
-                    .iter()
-                    .any(|t| matches!(t, TokenOrValue::Var(_) | TokenOrValue::Env(_)))
-                {
-                    advise(
-                        diagnostics,
-                        "`--shading` cannot use var()/env() yet (v1) — custom property \
-                         resolution is not implemented, so the effect is skipped",
-                    );
-                } else {
-                    advise(
-                        diagnostics,
-                        &format!(
-                            "`--shading` expects `none` or one of {} — got something else",
-                            known_effects()
-                        ),
-                    );
-                }
+                advise(
+                    diagnostics,
+                    &format!(
+                        "`--shading` expects `none` or one of {} — got something else",
+                        known_effects()
+                    ),
+                );
                 return None;
             }
 
@@ -292,6 +281,10 @@ fn argument(group: &[&TokenOrValue]) -> Result<Arg, String> {
         TokenOrValue::Color(color) => rgba(color)
             .map(Arg::Color)
             .ok_or_else(|| "a colour that does not resolve to concrete channels".to_string()),
+        // Serializing a custom property can shorten a hex colour to an identifier such as red.
+        TokenOrValue::Token(Token::Ident(ident)) => crate::parse_color(ident)
+            .map(Arg::Color)
+            .ok_or_else(|| format!("an unsupported value (`{ident}`)")),
         TokenOrValue::UnresolvedColor(_) => Err(
             "a colour that does not resolve to concrete channels (currentColor / color-mix() \
              are not computed in v1)"
@@ -302,10 +295,6 @@ fn argument(group: &[&TokenOrValue]) -> Result<Arg, String> {
         }),
         TokenOrValue::Url(url) if url.url.trim().is_empty() => Err("an empty url()".to_string()),
         TokenOrValue::Url(url) => Ok(Arg::Texture(sk_effects::texture_source(url.url.trim()))),
-        TokenOrValue::Var(_) | TokenOrValue::Env(_) => Err(
-            "a var()/env() reference (custom property resolution is not implemented in v1)"
-                .to_string(),
-        ),
         TokenOrValue::Token(Token::Number { value, .. }) => Ok(Arg::Number(*value)),
         TokenOrValue::Token(Token::Percentage { unit_value, .. }) => Ok(Arg::Number(*unit_value)),
         TokenOrValue::Token(Token::Dimension { value, unit, .. }) => {
@@ -609,13 +598,6 @@ pub(crate) mod tests {
     fn a_second_effect_function_is_dropped() {
         let (s, _) = shading("--shading: frost(0.5) noise(0.2)");
         assert_eq!(s.unwrap().id, effect_id::FROST);
-    }
-
-    #[test]
-    fn var_references_advise_rather_than_silently_doing_nothing() {
-        let (s, diagnostics) = shading("--shading: var(--panel-shading)");
-        assert!(s.is_none());
-        assert!(!diagnostics.is_empty());
     }
 
     #[test]

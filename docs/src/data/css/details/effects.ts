@@ -512,8 +512,9 @@ function reveal() {
   border-radius: 14px;
   background: #ffffff1a;
   border: 1px solid #ffffff55;
-  --shading: frost(0.85, 14px, #cfe9ff1f);
+  --shading: frost(0.85, 14px, var(--panel-tint, #cfe9ff1f));
 }`,
+        note: "Set `--panel-tint` on a parent to tint all its panels. Remove it to restore the fallback color.",
       },
       {
         title: "Grow a glow when a card is picked",
@@ -574,7 +575,7 @@ struct RippleGlass : IEffect
       "A number outside the effect's range is clamped, with an advisory: `frost(1.4)` runs at strength `1`.",
       "In an HDR window a backdrop effect, `frost` included, keeps the HDR light behind it instead of cutting it at SDR white. An effect marked `[SkBackdropLinear]` reads and returns linear light, blurs in it, and can shape highlights with [`sk.tone`](/shaders/#sktone).",
       "Only one effect function applies; the others are dropped with an advisory.",
-      "`var()` inside `--shading` is not resolved; the effect is skipped with an advisory.",
+      "Skathi resolves `var()` and `env()` before checking the effect's argument types. A missing value without a fallback cancels the effect. A value of the wrong type still triggers the usual advisory.",
       "A transition between two values of the same effect interpolates its arguments; between different effects, or to and from `none`, it cross-fades.",
     ],
   },
