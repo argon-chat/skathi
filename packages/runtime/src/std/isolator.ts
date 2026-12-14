@@ -51,6 +51,7 @@ export interface IsolateOptions {
   resolve?: (specifier: string, referrer: string) => ModuleSource | null | Promise<ModuleSource | null>;
   /** Max only. The helper runs with JIT disabled by default. */
   jit?: boolean;
+  /** Max only. Enabled when the host provides WebAssembly. */
   wasm?: boolean;
 }
 

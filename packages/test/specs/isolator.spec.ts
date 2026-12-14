@@ -39,6 +39,115 @@ async function runAt(level: Level, source: string, timeout = 30_000, host = app)
 
 const run = (source: string, timeout?: number) => runAt("vm", source, timeout);
 
+test("process isolates catch invalid calls without a JIT", async () => {
+  expect(
+    await runAt(
+      "process",
+      `
+    const i=await create({});
+    try {
+      return await i.evaluate("try { ({}).f() } catch (e) { e instanceof TypeError }");
+    } finally { await i.terminate(); }
+  `,
+    ),
+  ).toBe(true);
+});
+
+const busyTasks = [
+  "for (;;) {}",
+  'for (;;) new URL("http://a/b?c")',
+  'for (;;) new URLSearchParams("a=b").toString()',
+  'for (;;) new Request("https://example.test/")',
+  'for (;;) new Response("a")',
+  "const b=new Uint8Array(65536); for (;;) crypto.getRandomValues(b)",
+  "for (;;) crypto.randomUUID()",
+  'const b=new Uint8Array(32); for (;;) crypto.subtle.digest("SHA-256",b)',
+  'for (;;) atob("YWJj")',
+  'for (;;) new TextEncoder().encode("a")',
+  "for (;;) new Headers()",
+  "for (;;) new Blob()",
+  "for (;;) structuredClone({a:1})",
+  'for (;;) JSON.parse("[]")',
+  'for (;;) new Intl.NumberFormat("en")',
+  "for (;;) new FormData()",
+  "for (;;) clearTimeout(setTimeout(()=>{},5000))",
+  'for (;;) fetch("https://outside.test/").catch(()=>{})',
+];
+
+for (const mode of ["realm", "vm", "terminate"] as const) {
+  const level = mode === "terminate" ? "vm" : mode;
+  test(`${mode} releases the partition after interrupting native calls`, async () => {
+    const host = await launch({ app: "packages/test/apps/isolator/src/main.ts", label: "isolator-stop-" + mode });
+    try {
+      for (const task of busyTasks) {
+        const timer = setTimeout(() => host.killSync(), 6000);
+        try {
+          const reason = mode === "terminate" ? "terminated" : "timeout";
+          const row = await runAt(
+            level,
+            `
+            const id="interrupt-${mode}", part=isolator.partition(id);
+            const i=await create({partition:id,storage:{local:true},net:{fetch:["https://example.test/*"]},limits:{taskTime:${mode === "terminate" ? 5000 : 120}}});
+            const start=performance.now();
+            const entered=new Promise(ok=>i.onmessage=ok);
+            const pending=i.evaluate(${JSON.stringify("postMessage(1);" + task)}).then(()=>null,e=>e.code);
+            if (${mode === "terminate"}) {
+              await Promise.race([entered,pending]);
+              await new Promise(ok=>setTimeout(ok,40));
+              i.terminate();
+            }
+            const exit=await i.exited;
+            await part.delete();
+            return [await pending,exit.reason,performance.now()-start<1000,await Promise.resolve(6*7)];
+          `,
+            4500,
+            host,
+          );
+          expect(row, task).toEqual([reason, reason, true, 42]);
+        } catch (cause) {
+          throw new Error(`${mode} did not stop ${task}`, { cause });
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    } finally {
+      await host.close();
+    }
+  }, 60000);
+}
+
+test("only process isolates run WebAssembly loops without host calls", async () => {
+  const wasm =
+    "new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,7,5,1,1,102,0,0,10,9,1,7,0,3,64,12,0,11,11]))).exports.f()";
+  for (const level of LEVELS) {
+    const available = await runAt(level, `return isolator.supports("${level}").wasm`);
+    if (level !== "process") expect(available).toBe(false);
+    if (!available) {
+      expect(
+        await runAt(
+          level,
+          `
+        const i=await create({});
+        try {return [await i.evaluate("typeof WebAssembly"),await create({wasm:true}).then(j=>j.terminate(),e=>e.code)]}
+        finally {await i.terminate()}
+      `,
+        ),
+      ).toEqual(["undefined", "unsupported"]);
+    } else {
+      expect(
+        await runAt(
+          level,
+          `
+        const i=await create({limits:{taskTime:150}});
+        const pending=i.evaluate(${JSON.stringify(wasm)}).catch(e=>e.code);
+        return [await pending,(await i.exited).reason];
+      `,
+        ),
+      ).toEqual(["timeout", "timeout"]);
+    }
+  }
+}, 20000);
+
 function helpers(): number[] {
   const win = process.platform === "win32";
   const result = win
@@ -1020,27 +1129,19 @@ test.each(LEVELS)("%s receives resizable app buffers and detaches the sender", a
   ).toEqual([0, [true, 32, 42]]);
 });
 
-test("terminating a VM during an atomic wait releases its thread slot", async () => {
+test("terminating a VM in a native loop releases its thread slot before exit", async () => {
   expect(
     await run(`
     const live=[];
-    const atCapacity=e=>e instanceof IsolateError && e.message.includes("16 active Moderate isolates");
-    async function acquireSlot(deadline){
-      for(;;){
-        try{return await create({})}catch(e){if(!atCapacity(e)||Date.now()>=deadline)throw e}
-        await new Promise(r=>setTimeout(r,10));
-      }
-    }
     try{
-      const deadline=Date.now()+5000;
-      for(let n=0;n<16;n++)live.push(await acquireSlot(deadline));
-      let refused=false;try{live.push(await create({}))}catch(e){if(!atCapacity(e))throw e;refused=true}
+      for(let n=0;n<16;n++)live.push(await create({}));
+      const refused=await create({}).then(j=>j.terminate(),e=>e instanceof IsolateError);
       const i=live[0], entered=new Promise(r=>i.onmessage=r);
-      const pending=i.evaluate("const m=new WebAssembly.Memory({initial:1,maximum:1,shared:true});postMessage('starting'); Atomics.wait(new Int32Array(m.buffer),0,0,5000)").then(x=>x,e=>e.code??e.message);
+      const pending=i.evaluate("postMessage('starting'); for (;;) new URL('http://a/b')").then(x=>x,e=>e.code??e.message);
       await entered; await new Promise(r=>setTimeout(r,50));
       const start=Date.now();const exit=await i.terminate();
       const elapsed=Date.now()-start;
-      live.push(await acquireSlot(start+2000));
+      live.push(await create({}));
       return [refused,exit.reason,await pending,elapsed<1000,Date.now()-start<2000];
     }finally{await Promise.all(live.map(i=>i.terminate()))}
   `),
@@ -2295,7 +2396,7 @@ describe("realm", () => {
       rows.push((await i.exited).reason);
       i=await create({});
       try {
-        rows.push(await i.evaluate("try { Atomics.wait(new Int32Array(new WebAssembly.Memory({initial:1,maximum:1,shared:true}).buffer),0,0,10); 'waited' } catch (e) { e.name }"));
+        rows.push(await i.evaluate("try { Atomics.wait(new Int32Array(1),0,0,10); 'waited' } catch (e) { e.name }"));
       } finally { await i.terminate(); }
       rows.push(await Promise.resolve(6*7));
       return rows;

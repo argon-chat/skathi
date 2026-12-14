@@ -16,7 +16,7 @@ pub(super) fn support(level: &str) -> Support {
     Support {
         unavailable,
         jit: available && level != "process" && !cfg!(feature = "no-jit") && features & 1 != 0,
-        wasm: available && !cfg!(feature = "no-wasm") && features & 2 != 0,
+        wasm: available && level == "process" && !cfg!(feature = "no-wasm") && features & 2 != 0,
         memory: if !available || level == "realm" {
             "none"
         } else if level == "process" {
@@ -348,13 +348,15 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
             Ok(Some(n as u64))
         };
         let wasm = match get("wasm")? {
-            UNDEF => !cfg!(feature = "no-wasm") && glue::rjs_source_features() & 2 != 0,
-            TRUE => {
-                if cfg!(feature = "no-wasm") || glue::rjs_source_features() & 2 == 0 {
-                    return Err(fail("unsupported", "The host has no WebAssembly"));
-                }
-                true
+            UNDEF => support(&level).wasm,
+            TRUE if level != "process" => return Err(fail(
+                "unsupported",
+                "WebAssembly loops require a helper that can be stopped. Use a process isolate.",
+            )),
+            TRUE if !support(&level).wasm => {
+                return Err(fail("unsupported", "The host has no WebAssembly"))
             }
+            TRUE => true,
             FALSE => false,
             _ => return Err(error_value(g, 1, "wasm must be a boolean")),
         };

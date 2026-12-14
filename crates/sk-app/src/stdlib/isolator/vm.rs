@@ -24,6 +24,7 @@ struct State {
     target: Option<ContextId>,
     handle: Option<agent::TerminationHandle>,
     exit: Option<Exit>,
+    running: bool,
     flushing: bool,
     storage_error: Option<String>,
     deadline: Option<Instant>,
@@ -98,11 +99,15 @@ impl Vm {
         let slot = ThreadSlot;
         #[cfg(feature = "storages")]
         let disk = grants.storage.disk.clone();
-        #[cfg(feature = "storages")]
         {
-            self.state.lock().unwrap().flushing = disk.is_some();
+            let mut s = self.state.lock().unwrap();
+            #[cfg(feature = "storages")]
+            {
+                s.flushing = disk.is_some();
+            }
+            s.running = true;
+            s.policy = grants.net.policy.clone();
         }
-        self.state.lock().unwrap().policy = grants.net.policy.clone();
         let name = format!("skathi-isolate:{}", grants.name);
         agent::spawn(name, move || {
             let result =
@@ -112,23 +117,22 @@ impl Vm {
                 Ok(Err(message)) => Some(message),
                 Err(_) => Some("The isolate thread panicked".into()),
             };
+            self.terminate(Exit::Crashed);
             drop(slot);
             #[cfg(feature = "storages")]
-            if let Some(disk) = disk {
-                let error = crate::embed::PartitionClaim::finish_vm(self.id, &disk).err();
-                drop(disk);
-                let mut s = self.state.lock().unwrap();
-                if error.is_some() {
-                    s.storage_error = error;
-                }
-                s.flushing = false;
-                let reason = *s.exit.get_or_insert(Exit::Crashed);
-                self.changed.notify_all();
-                drop(s);
-                self.notify(failure.map_or(Frame::Exit(reason), Frame::Failed));
-                return;
+            let error =
+                disk.and_then(|disk| crate::embed::PartitionClaim::finish_vm(self.id, &disk).err());
+            let mut s = self.state.lock().unwrap();
+            #[cfg(feature = "storages")]
+            if error.is_some() {
+                s.storage_error = error;
             }
-            self.end(Exit::Crashed, failure);
+            s.flushing = false;
+            s.running = false;
+            let reason = s.exit.unwrap_or(Exit::Crashed);
+            self.changed.notify_all();
+            drop(s);
+            self.notify(failure.map_or(Frame::Exit(reason), Frame::Failed));
         })
         .map(|_| ())
         .map_err(|e| format!("The isolate thread could not start: {e}"))
@@ -233,7 +237,7 @@ impl Vm {
         }
     }
 
-    fn end(&self, reason: Exit, failure: Option<String>) {
+    fn end(&self, reason: Exit) {
         let mut s = self.state.lock().unwrap();
         if s.exit.is_some() {
             return;
@@ -253,7 +257,6 @@ impl Vm {
         if let Some(target) = target {
             sk_runtime::redjs::webapi::indexeddb::context_gone(target);
         }
-        self.notify(failure.map_or(Frame::Exit(reason), Frame::Failed));
     }
 
     fn stop(&self, state: &State) {
@@ -322,7 +325,7 @@ impl Backend for Vm {
     }
 
     fn terminate(&self, reason: Exit) {
-        self.end(reason, None);
+        self.end(reason);
     }
 
     fn storage_error(&self) -> Option<String> {
@@ -330,7 +333,7 @@ impl Backend for Vm {
     }
     fn finished(&self) -> Option<Exit> {
         let s = self.state.lock().unwrap();
-        if s.flushing {
+        if s.running || s.flushing {
             None
         } else {
             s.exit
@@ -410,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn exit_and_pending_calls_settle_while_a_native_function_is_still_on_stack() {
+    fn exit_waits_for_the_native_callback_and_the_thread_slot() {
         sk_runtime::testing::on_js_thread(|| {
             sk_runtime::JsRuntime::with(|rt| unsafe {
                 let c = rt.ctx();
@@ -476,17 +479,18 @@ mod tests {
                 let promise = Root::new(g, promise);
                 inside.recv_timeout(Duration::from_secs(5)).unwrap();
                 vm.terminate(Exit::Terminated);
+                rt.pump(web::PUMP_MICROTASKS | web::PUMP_TIMERS);
+                assert!(vm.finished().is_none());
+                assert_eq!(c.promise_info(Value(exit.v)).unwrap().0, 0);
+                assert!(THREADS.load(Ordering::Acquire) > 0);
+                release.send(()).unwrap();
                 let until = Instant::now() + Duration::from_secs(2);
                 while c.promise_info(Value(exit.v)).unwrap().0 == 0 {
                     rt.pump(web::PUMP_MICROTASKS | web::PUMP_TIMERS);
-                    assert!(
-                        Instant::now() < until,
-                        "exit waited for the native callback to return"
-                    );
+                    assert!(Instant::now() < until);
                 }
                 assert_eq!(c.promise_info(Value(promise.v)).unwrap().0, 2);
-                assert!(THREADS.load(Ordering::Acquire) > 0);
-                release.send(()).unwrap();
+                assert_eq!(vm.finished(), Some(Exit::Terminated));
             })
         });
     }

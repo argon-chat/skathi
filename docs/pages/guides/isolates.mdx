@@ -116,7 +116,7 @@ Everything an isolate can reach is listed in `create`. Leave an option out and t
 
 `limits` sets `memory` in bytes and `taskTime` in milliseconds; [Limits](#limits) has the details.
 
-WebAssembly is the one thing that is on where the host has it. Pass `wasm: false` to take it away.
+Use a `"process"` isolate for WebAssembly. A loop inside a module can run without reaching an interruption point, so only a separate helper can guarantee a stop. At that level WebAssembly is on when the host provides it. Pass `wasm: false` to turn it off. For `"realm"` and `"vm"`, `supports(level).wasm` is false and requesting `wasm: true` rejects with `unsupported`.
 
 A grant your app could not use itself is refused: `create` rejects with `denied`. A grant the host cannot honour rejects with `unsupported`.
 
@@ -373,7 +373,7 @@ exit.reason; // "terminated"
 
 - Pending calls reject with an `IsolateError` carrying that reason as its `code`, along with `isolateId` and `isolateName`. Calls after the exit reject with `terminated`.
 - Reloading the app terminates its isolates.
-- With disk grants, the exit settles after the VM has stopped and the final flush has finished. Without them, the VM can report its end while its thread still holds a slot during teardown.
+- A VM releases its thread slot before `exited` settles. With disk grants it also finishes the final flush and releases its partition.
 - `isolator.list()` returns the live ones. An isolate is `AsyncDisposable`, so `await using` terminates it at the end of a block.
 
 `sk isolates` lists a running app's isolates with their levels, grants, limits, state, cookie mode, partition and its usage.
