@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { launch } from "../src/index";
 
@@ -2071,13 +2071,15 @@ test.each(LEVELS)(
 );
 
 test("native buffers exhaust the helper budget with a full escaped area", async () => {
+  // Windows can page in the entire helper executable on repeated launches and count it in the working set.
+  const imageBytes = process.platform === "win32" ? statSync(app.child.spawnfile).size : 0;
   expect(
     await runAt(
       "process",
       `
     const partition="native-exit",part=isolator.partition(partition);
     await part.delete();
-    const i=await create({partition,storage:{local:{quota:16<<20}},net:{fetch:["https://example.test/*"]},limits:{memory:128<<20}});
+    const i=await create({partition,storage:{local:{quota:16<<20}},net:{fetch:["https://example.test/*"]},limits:{memory:${(128 << 20) + imageBytes}}});
     try{
       await i.evaluate("localStorage.k=String.fromCharCode(1).repeat((8<<20)-1);const block=new Uint8Array(512<<10);const blobs=[];while(true) blobs.push(new Blob([block]))").catch(()=>{});
       const exit=await i.exited;
