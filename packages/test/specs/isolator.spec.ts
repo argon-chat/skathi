@@ -54,6 +54,10 @@ test("process isolates catch invalid calls without a JIT", async () => {
 });
 
 const busyTasks = [
+  "for (;;) new DOMException()",
+  "for (;;) performance.now()",
+  'for (;;) new File([], "entry")',
+  'for (;;) { try { indexedDB.open("entry") } catch (e) { if (e.name !== "QuotaExceededError") throw e } }',
   "for (;;) {}",
   'for (;;) new URL("http://a/b?c")',
   'for (;;) new URLSearchParams("a=b").toString()',
@@ -83,11 +87,13 @@ for (const mode of ["realm", "vm", "terminate"] as const) {
         const timer = setTimeout(() => host.killSync(), 6000);
         try {
           const reason = mode === "terminate" ? "terminated" : "timeout";
+          const database = task.includes("indexedDB.open");
           const row = await runAt(
             level,
             `
             const id="interrupt-${mode}", part=isolator.partition(id);
-            const i=await create({partition:id,storage:{local:true},net:{fetch:["https://example.test/*"]},limits:{taskTime:${mode === "terminate" ? 5000 : 120}}});
+            const i=await create({partition:id,storage:{local:true,${database ? "indexedDB:true" : ""}},net:{fetch:["https://example.test/*"]},limits:{taskTime:${mode === "terminate" ? 5000 : 120}}});
+            if (${database}) await i.evaluate('new Promise((resolve,reject)=>{const r=indexedDB.open("entry");r.onsuccess=()=>{globalThis.db=r.result;resolve()};r.onerror=()=>reject(r.error)})');
             const start=performance.now();
             const entered=new Promise(ok=>i.onmessage=ok);
             const pending=i.evaluate(${JSON.stringify("postMessage(1);" + task)}).then(()=>null,e=>e.code);

@@ -121,6 +121,8 @@ export interface IsolateSupport {
 
 export interface IsolateExit {
   reason: "closed" | "terminated" | "timeout" | "memory" | "crashed";
+  /** The VM thread still held its slot and partition when the exit was reported. */
+  lingering?: boolean;
   /** Helper exit status at Max. A Unix signal is reported as its negative number. */
   exitCode?: number;
   /** Present when the host could not persist the last partition writes. */
@@ -140,7 +142,7 @@ declare class NativeIsolate extends EventTarget {
   readonly id: number;
   readonly name: string;
   readonly level: IsolateLevel;
-  readonly state: "running" | "closed";
+  readonly state: "running" | "lingering" | "closed";
   readonly exited: Promise<IsolateExit>;
   define(specifier: string, source: ModuleSource): void;
   import(specifier: string): Promise<IsolateModule>;

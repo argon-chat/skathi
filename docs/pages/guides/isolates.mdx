@@ -355,6 +355,8 @@ Two more limits are yours to set:
 
 `await sandbox.memory()` reports `heapSize`, `heapCapacity` and `external`, and at Max the latest `process` sample in bytes.
 
+When a VM stops, Skathi revokes its grants immediately and allows one second for its thread to return and flush storage. If a native call or a flush takes longer, `exited` settles with the original reason and `lingering: true`. Pending calls reject with that reason. Skathi logs one warning. Both `isolator.list()` and `sk isolates` show the VM as `lingering`. It keeps its thread slot and partition claim until the thread finishes. Its handle then reads `closed` and it leaves both lists.
+
 ## How an isolate ends
 
 ```ts
@@ -374,7 +376,7 @@ exit.reason; // "terminated"
 
 - Pending calls reject with an `IsolateError` carrying that reason as its `code`, along with `isolateId` and `isolateName`. Calls after the exit reject with `terminated`.
 - Reloading the app terminates its isolates.
-- A VM releases its thread slot before `exited` settles. With disk grants it also finishes the final flush and releases its partition.
+- A VM normally releases its slot and partition before `exited` settles. If `exit.lingering` is true, the thread is still finishing and storage writes are unconfirmed. See [Limits](#limits).
 - `isolator.list()` returns the live ones. An isolate is `AsyncDisposable`, so `await using` terminates it at the end of a block.
 
 `sk isolates` lists a running app's isolates with their levels, grants, limits, state, cookie mode, partition and its usage.

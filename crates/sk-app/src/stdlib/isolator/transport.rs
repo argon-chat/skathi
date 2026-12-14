@@ -158,6 +158,9 @@ pub(super) trait Backend: Send + Sync {
     fn finished(&self) -> Option<Exit> {
         self.exit()
     }
+    fn lingering(&self) -> bool {
+        false
+    }
     fn accepts_inbound(&self) -> bool {
         self.exit().is_none()
     }

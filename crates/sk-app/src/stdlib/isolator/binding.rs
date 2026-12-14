@@ -204,10 +204,16 @@ pub(crate) fn describe() -> impl FnOnce() -> crate::json::Json + Send + 'static 
         live.borrow()
             .values()
             .filter_map(|e| match &*e.local.borrow() {
-                Local::App(a) if a.create.is_none() && e.backend.exit().is_none() => Some((
-                    a.description.clone(),
-                    a.partition.as_ref().map(|p| p.data.clone()),
-                )),
+                Local::App(a)
+                    if a.create.is_none()
+                        && (e.backend.exit().is_none() || e.backend.lingering()) =>
+                {
+                    Some((
+                        a.description.clone(),
+                        e.backend.lingering(),
+                        a.partition.as_ref().map(|p| p.data.clone()),
+                    ))
+                }
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -216,9 +222,16 @@ pub(crate) fn describe() -> impl FnOnce() -> crate::json::Json + Send + 'static 
         crate::json::Json::arr(
             items
                 .into_iter()
-                .map(|(mut description, part)| {
+                .map(|(mut description, lingering, part)| {
                     if let crate::json::Json::Obj(fields) = &mut description {
-                        partition::describe(fields, part.as_ref());
+                        if lingering {
+                            fields.retain(|(key, _)| {
+                                matches!(key.as_str(), "id" | "name" | "level" | "limits")
+                            });
+                            fields.push(("state".into(), crate::json::Json::s("lingering")));
+                        } else {
+                            partition::describe(fields, part.as_ref());
+                        }
                     }
                     description
                 })
@@ -232,7 +245,7 @@ std_fn!(fn list(g, _args) {
         live.borrow()
             .values()
             .filter_map(|e| match &*e.local.borrow() {
-                Local::App(a) if a.create.is_none() && e.backend.exit().is_none() => {
+                Local::App(a) if a.create.is_none() && (e.backend.exit().is_none() || e.backend.lingering()) => {
                     Some(a.object.v)
                 }
                 _ => None,
@@ -245,6 +258,21 @@ std_fn!(fn list(g, _args) {
     }
     Ok(arr)
 });
+
+pub(super) unsafe fn isolate_handle(g: G, id: u64, name: &str) -> u64 {
+    unsafe {
+        host_create(
+            g,
+            handle_class(),
+            prototype(g, "Isolate"),
+            Handle {
+                id,
+                name: name.into(),
+                module: None,
+            },
+        )
+    }
+}
 
 std_fn!(fn create(g, args) {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -274,16 +302,7 @@ std_fn!(fn create(g, args) {
         Ok(backend) => backend,
         Err(why) => return Ok(host::rejected_with(g, error(g, id, &name, "unsupported", why))),
     };
-    let obj = host_create(
-        g,
-        handle_class(),
-        prototype(g, "Isolate"),
-        Handle {
-            id,
-            name: name.clone(),
-            module: None,
-        },
-    );
+    let obj = isolate_handle(g, id, &name);
     let (exited, exit) = host::deferred(g);
     for (k, v) in [
         ("id", enc_f64(id as f64)),
@@ -386,11 +405,19 @@ pub(super) unsafe fn finish(g: G, e: &Endpoint, why: Exit, startup: Option<Strin
 /// Ends `e` for `why`; a `create` still pending is rejected with `code`.
 unsafe fn end(g: G, e: &Endpoint, why: Exit, code: &str, startup: Option<String>) {
     unsafe {
-        LIVE.with(|live| live.borrow_mut().remove(&e.id));
+        let lingering = e.backend.lingering();
+        if !lingering {
+            LIVE.with(|live| live.borrow_mut().remove(&e.id));
+        }
         crate::embed::forget_isolate(&Context::from_raw(g), e.id);
         let (created, exit) = match &mut *e.local.borrow_mut() {
             Local::App(a) => {
-                a.partition.take();
+                if !lingering {
+                    a.partition.take();
+                }
+                a.expose.clear();
+                a.modules.clear();
+                a.resolver.take();
                 (a.create.take(), a.exited.take())
             }
             _ => return,
@@ -413,6 +440,18 @@ unsafe fn end(g: G, e: &Endpoint, why: Exit, code: &str, startup: Option<String>
         if let Some(s) = exit {
             let obj = new_object(g, UNDEF);
             define(g, obj, "reason", js_string(g, code), 1 | 4);
+            if lingering {
+                define(g, obj, "lingering", TRUE, 1 | 4);
+                let line = format!(
+                    "Isolate {} ended with {code}, but its VM thread is still running",
+                    e.id
+                );
+                if let Some(hook) = redjs::webapi::console_hook() {
+                    hook("warn", &line);
+                } else {
+                    eprintln!("{line}");
+                }
+            }
             if let Some(message) = e.backend.storage_error() {
                 define(g, obj, "storageError", js_string(g, &message), 1 | 4);
             }
@@ -472,10 +511,10 @@ std_fn!(fn state_get(g, args) {
     let (id, _, _) = handle(g, &args, false)?;
     Ok(js_string(
         g,
-        if endpoint(id).is_some_and(|e| e.backend.exit().is_none()) {
-            "running"
-        } else {
-            "closed"
+        match endpoint(id) {
+            Some(e) if e.backend.lingering() => "lingering",
+            Some(e) if e.backend.exit().is_none() => "running",
+            _ => "closed",
         },
     ))
 });

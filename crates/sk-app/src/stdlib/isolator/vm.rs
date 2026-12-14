@@ -10,6 +10,7 @@ use sk_runtime::redjs::{agent, context::ContextId, module_loader, web, webapi::m
 
 static THREADS: AtomicUsize = AtomicUsize::new(0);
 const MAX_THREADS: usize = 16;
+const EXIT_GRACE: Duration = Duration::from_secs(1);
 
 struct ThreadSlot;
 impl Drop for ThreadSlot {
@@ -25,6 +26,7 @@ struct State {
     handle: Option<agent::TerminationHandle>,
     exit: Option<Exit>,
     running: bool,
+    linger_at: Option<Instant>,
     flushing: bool,
     storage_error: Option<String>,
     deadline: Option<Instant>,
@@ -40,6 +42,10 @@ pub(super) struct Vm {
 }
 
 impl sk_runtime::redjs::webapi::isolate::ByteBudget for Vm {
+    fn storage_active(&self) -> bool {
+        self.exit().is_none()
+    }
+
     fn reserve(&self, bytes: usize) -> bool {
         if self.budget.reserve(bytes) {
             return true;
@@ -118,7 +124,6 @@ impl Vm {
                 Err(_) => Some("The isolate thread panicked".into()),
             };
             self.terminate(Exit::Crashed);
-            drop(slot);
             #[cfg(feature = "storages")]
             let error =
                 disk.and_then(|disk| crate::embed::PartitionClaim::finish_vm(self.id, &disk).err());
@@ -127,12 +132,16 @@ impl Vm {
             if error.is_some() {
                 s.storage_error = error;
             }
+            drop(slot);
             s.flushing = false;
             s.running = false;
             let reason = s.exit.unwrap_or(Exit::Crashed);
             self.changed.notify_all();
             drop(s);
-            self.notify(failure.map_or(Frame::Exit(reason), Frame::Failed));
+            self.notify(match (reason, failure) {
+                (Exit::Crashed, Some(message)) => Frame::Failed(message),
+                _ => Frame::Exit(reason),
+            });
         })
         .map(|_| ())
         .map_err(|e| format!("The isolate thread could not start: {e}"))
@@ -242,21 +251,47 @@ impl Vm {
         if s.exit.is_some() {
             return;
         }
-        if let Some(policy) = s.policy.take() {
+        s.exit = Some(reason);
+        let policy = s.policy.take();
+        if let Some(policy) = &policy {
             policy.revoke_cookies();
         }
-        s.exit = Some(reason);
+        let linger_at = s.running.then(|| Instant::now() + EXIT_GRACE);
+        s.linger_at = linger_at;
         self.stop(&s);
-        if s.flushing {
-            return;
-        }
         #[cfg(feature = "indexeddb")]
         let target = s.target;
         drop(s);
+        if let Some(at) = linger_at {
+            self.schedule_exit(at, reason);
+        }
+        if let Some(policy) = policy {
+            policy.close();
+        }
         #[cfg(feature = "indexeddb")]
         if let Some(target) = target {
             sk_runtime::redjs::webapi::indexeddb::context_gone(target);
         }
+    }
+
+    fn schedule_exit(&self, at: Instant, reason: Exit) {
+        let id = self.id;
+        // A normal exit removes the id from LIVE. No timer owns the VM or its grants.
+        messaging::run_on(self.app, move |g| {
+            if super::endpoint(id).is_none_or(|e| e.backend.finished().is_some()) {
+                return;
+            }
+            let delay = at.saturating_duration_since(Instant::now()).as_secs_f64() * 1000.0;
+            web::schedule_native(
+                g,
+                delay,
+                Box::new(move |g| {
+                    if let Some(e) = super::endpoint(id).filter(|e| e.backend.lingering()) {
+                        unsafe { super::binding::finish(g, &e, reason, None) }
+                    }
+                }),
+            );
+        });
     }
 
     fn stop(&self, state: &State) {
@@ -335,6 +370,13 @@ impl Backend for Vm {
 
     fn storage_error(&self) -> Option<String> {
         self.state.lock().unwrap().storage_error.clone()
+    }
+    fn lingering(&self) -> bool {
+        let s = self.state.lock().unwrap();
+        s.running && s.linger_at.is_some_and(|at| Instant::now() >= at)
+    }
+    fn revoked(&self) -> bool {
+        self.exit().is_some_and(|why| why != Exit::Closed)
     }
     fn finished(&self) -> Option<Exit> {
         let s = self.state.lock().unwrap();
@@ -419,11 +461,57 @@ mod tests {
 
     #[test]
     fn exit_waits_for_the_native_callback_and_the_thread_slot() {
-        sk_runtime::testing::on_js_thread(|| {
+        native_wait(false);
+    }
+
+    #[test]
+    fn exit_reports_a_lingering_native_callback_without_releasing_its_slot() {
+        // The partition roots and JS bindings are process-wide.
+        if std::env::var_os("SKATHI_NATIVE_WAIT").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    std::thread::current().name().unwrap(),
+                    "--exact",
+                    "--nocapture",
+                ])
+                .env("SKATHI_NATIVE_WAIT", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        #[cfg(feature = "storages")]
+        sk_storage::cookies::install(
+            std::env::temp_dir().join(format!("sk-linger-{}", std::process::id())),
+        );
+        native_wait(true);
+    }
+
+    fn native_wait(linger: bool) {
+        sk_runtime::testing::on_js_thread(move || {
             sk_runtime::JsRuntime::with(|rt| unsafe {
                 let c = rt.ctx();
                 let g = c.raw();
+                use super::super::{binding, partition};
                 let id = u64::MAX - 1;
+                let object = if linger {
+                    let std = new_object(g, NULL);
+                    binding::install(g, std);
+                    c.global_set("api", Value(get(g, get(g, std, "isolator"), "isolator")))
+                        .unwrap();
+                    binding::isolate_handle(g, id, "native")
+                } else {
+                    new_object(g, UNDEF)
+                };
+                let object = Root::new(g, object);
+                let claim = || {
+                    crate::embed::PartitionClaim::acquire(Some("native-wait"), 20, "process", true)
+                };
+                let partition = if linger && cfg!(feature = "storages") {
+                    partition::HeldPartition::open(Some("native-wait"), id, "vm", true).unwrap()
+                } else {
+                    None
+                };
                 let budget = Arc::new(Budget::default());
                 let vm = Vm::new(id, c.id(), budget.clone(), None);
                 let (started, created) = host::deferred(g);
@@ -436,18 +524,31 @@ mod tests {
                     vm.clone(),
                     budget,
                     Local::App(App {
-                        partition: None,
-                        object: Root::new(g, new_object(g, UNDEF)),
+                        partition,
+                        object,
                         create: Some(created),
                         exited: Some(settler),
                         expose: HashMap::new(),
                         modules: Vec::new(),
                         resolver: None,
                         #[cfg(sk_devtools)]
-                        description: crate::json::Json::Null,
+                        description: crate::json::Json::obj(vec![(
+                            "state",
+                            crate::json::Json::s("running"),
+                        )]),
                     }),
                 );
-                vm.clone().start(Grants::default()).unwrap();
+                let mut grants = Grants::default();
+                grants.net.fetch = Some(vec!["https://example.test/*".into()]);
+                grants
+                    .net
+                    .compile(Some(Arc::new(
+                        sk_runtime::redjs::webapi::cookies::CookieJar::new(None),
+                    )))
+                    .unwrap();
+                let policy = grants.net.policy.clone().unwrap();
+                assert!(policy.cookie_request("https://example.test/", None).is_ok());
+                vm.clone().start(grants).unwrap();
                 let until = Instant::now() + Duration::from_secs(5);
                 while c.promise_info(Value(started.v)).unwrap().0 == 0 {
                     rt.pump(web::PUMP_MICROTASKS | web::PUMP_TIMERS);
@@ -483,19 +584,80 @@ mod tests {
                 );
                 let promise = Root::new(g, promise);
                 inside.recv_timeout(Duration::from_secs(5)).unwrap();
+                let reason = if linger {
+                    Exit::Timeout
+                } else {
+                    Exit::Terminated
+                };
+                vm.terminate(reason);
                 vm.terminate(Exit::Terminated);
                 rt.pump(web::PUMP_MICROTASKS | web::PUMP_TIMERS);
                 assert!(vm.finished().is_none());
                 assert_eq!(c.promise_info(Value(exit.v)).unwrap().0, 0);
                 assert!(THREADS.load(Ordering::Acquire) > 0);
+                if linger {
+                    let until = Instant::now() + Duration::from_secs(3);
+                    while c.promise_info(Value(exit.v)).unwrap().0 == 0 {
+                        rt.pump(web::PUMP_MICROTASKS | web::PUMP_TIMERS);
+                        assert!(Instant::now() < until);
+                        std::thread::yield_now();
+                    }
+                    let info = c.promise_info(Value(exit.v)).unwrap().1;
+                    assert_eq!(
+                        c.get(info, &c.atom("lingering")).unwrap().as_bool(),
+                        Some(true)
+                    );
+                    assert_eq!(
+                        read_string(g, get(g, info.0, "reason")).as_deref(),
+                        Some("timeout")
+                    );
+                    let (status, error) = c.promise_info(Value(promise.v)).unwrap();
+                    assert_eq!(status, 2);
+                    assert_eq!(
+                        read_string(g, get(g, error.0, "code")).as_deref(),
+                        Some("timeout")
+                    );
+                    assert!(vm.finished().is_none());
+                    assert!(THREADS.load(Ordering::Acquire) > 0);
+                    assert!(super::super::endpoint(id).is_some());
+                    assert_eq!(
+                        c.eval("api.list()[0].state === 'lingering'")
+                            .unwrap()
+                            .as_bool(),
+                        Some(true)
+                    );
+                    #[cfg(sk_devtools)]
+                    assert_eq!(
+                        binding::describe()().as_arr().unwrap()[0]
+                            .get("state")
+                            .unwrap()
+                            .as_str(),
+                        Some("lingering")
+                    );
+                    if cfg!(feature = "storages") {
+                        assert!(claim().is_err());
+                    }
+                    assert!(!crate::permissions::Owner::alive(&*vm));
+                    assert!(!sk_runtime::redjs::webapi::isolate::ByteBudget::storage_active(&*vm));
+                    assert!(!vm.accepts_inbound());
+                    assert!(vm.revoked());
+                    assert!(policy
+                        .cookie_request("https://example.test/", None)
+                        .is_err());
+                }
                 release.send(()).unwrap();
                 let until = Instant::now() + Duration::from_secs(2);
-                while c.promise_info(Value(exit.v)).unwrap().0 == 0 {
+                while super::super::endpoint(id).is_some() {
                     rt.pump(web::PUMP_MICROTASKS | web::PUMP_TIMERS);
                     assert!(Instant::now() < until);
                 }
+                assert_eq!(c.promise_info(Value(exit.v)).unwrap().0, 1);
                 assert_eq!(c.promise_info(Value(promise.v)).unwrap().0, 2);
-                assert_eq!(vm.finished(), Some(Exit::Terminated));
+                assert_eq!(vm.finished(), Some(reason));
+                if linger {
+                    assert_eq!(c.eval("api.list().length").unwrap().as_number(), Some(0.0));
+                    assert!(claim().is_ok());
+                }
             })
         });
     }
