@@ -1,6 +1,16 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { launch } from "../src/index";
@@ -1996,7 +2006,10 @@ test.each(LEVELS)(
 test.each(LEVELS)(
   "%s reopens all disk grants after a host restart",
   async (level) => {
-    const dataDir = join(tmpdir(), ("restart-" + level + "-" + process.pid).padEnd(130 - tmpdir().length - 1, "a"));
+    const dataDir =
+      process.platform === "win32"
+        ? mkdtempSync(join(tmpdir(), ("restart-" + level).padEnd(130 - tmpdir().length - 7, "a")))
+        : undefined;
     let hits = 0;
     const server = Bun.serve({
       hostname: "127.0.0.1",
@@ -2012,7 +2025,7 @@ test.each(LEVELS)(
           label: "storage-restart-" + level,
           env: {
             SK_APP_NAME: "sk-isolate-restart-" + process.pid,
-            ...(process.platform === "win32" ? { SK_DATA_DIR: dataDir } : {}),
+            ...(dataDir ? { SK_DATA_DIR: dataDir } : {}),
           },
         });
         try {
@@ -2060,7 +2073,17 @@ test.each(LEVELS)(
       expect(hits).toBe(1);
     } finally {
       server.stop(true);
-      if (process.platform === "win32") rmSync(dataDir, { recursive: true, force: true });
+      if (dataDir) {
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await rm(dataDir, { recursive: true, force: true });
+            break;
+          } catch (e) {
+            if (attempt === 10 || !(e instanceof Error && "code" in e && e.code === "EBUSY")) throw e;
+            await Bun.sleep(100);
+          }
+        }
+      }
     }
   },
   60000,
