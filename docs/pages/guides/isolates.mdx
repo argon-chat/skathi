@@ -1,7 +1,7 @@
 ---
 title: Plugin isolates
 label: Plugin isolates
-description: Run plugin modules in their own VM, grant access to host functions, and handle messages, resource limits and termination.
+description: Run plugins in a realm, a separate VM or a helper process. Grant access to host functions and manage messages, limits and termination.
 section: Guides
 group: Performance
 order: 6.85
@@ -358,13 +358,14 @@ Calls after exit reject with `terminated`. Reloading the app terminates its isol
 
 ### Low
 
-A Low isolate is a realm: a second global object, with its own intrinsics, module registry, timers
-and microtask queue, in the app's VM and on the app's thread. Low is an API boundary only. No object
-of the app is reachable from the plugin or the other way round: values cross as structured clones,
-promises the app holds are its own and are settled by the host, and a callback is a host function
-holding an ID. Code that reads a plugin value, such as a getter, a thenable or an error's `message`,
-runs inside the plugin's realm and under its task time. The plugin's promise jobs, timers and
-finalization callbacks run only in its own turns, never inside the app's.
+A Low isolate shares the app's VM and thread. Its realm has its own global object, built-in
+prototypes, module registry, timers and microtask queue. Low provides an API boundary only.
+The app and plugin exchange data through structured cloning. Neither side can access the other's
+objects directly.
+
+Prefer plain data for plugin results. Running a getter, calling a thenable's `then` method or
+reading an error's `message` counts toward the plugin's `limits.taskTime`. The plugin's promise
+handlers, timers and finalization callbacks run only during its own turns.
 
 Every task of a Low isolate runs under `limits.taskTime`, 1,000 milliseconds when the option is
 omitted, because it runs on the app's thread. A task that runs longer is stopped, the isolate ends
