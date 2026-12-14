@@ -64,6 +64,9 @@ impl Account for Frame {
 pub(super) struct Budget(AtomicUsize);
 
 impl Budget {
+    pub fn held(&self) -> usize {
+        self.0.load(Ordering::Acquire)
+    }
     pub fn reserve(&self, bytes: usize) -> bool {
         self.0
             .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
@@ -134,6 +137,10 @@ pub(super) enum StartError {
 }
 
 pub(super) trait Backend: Send + Sync {
+    fn address_refused(&self, name: &str, address: std::net::SocketAddr);
+    fn message_bytes(&self, n: usize, _: usize) -> usize {
+        size_of::<Envelope>().saturating_add(n)
+    }
     fn running(&self, _active: bool) {}
     /// The isolate runs on the app's thread, beside the app's contexts.
     fn shares_thread(&self) -> bool {

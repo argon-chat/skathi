@@ -391,6 +391,10 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
                 }
                 memory => memory,
             },
+            start_time: match limit("startTime")? {
+                Some(_) if level != "process" => return Err(fail("unsupported", "Only process isolates have a helper startup deadline")),
+                value => value.map(Duration::from_millis),
+            },
             task_time: limit("taskTime")?.map(Duration::from_millis),
             wasm,
             resolve: resolver.is_some(),

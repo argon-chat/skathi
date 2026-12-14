@@ -523,7 +523,91 @@ test.each(LEVELS)(
   40000,
 );
 
-test("VM and TCP replies can run between frames", async () => {
+test.each(LEVELS)(
+  "%s reports denied DNS answers only on the app handle",
+  async (level) => {
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
+    try {
+      expect(
+        await runAt(
+          level,
+          `
+      const port=${server.port}, name="http://localhost:"+port+"/", pattern="http://*:"+port+"/*";
+      const i=await create({net:{fetch:[pattern]}});
+      const reports=[];
+      i.onnetwork=e=>reports.push([e.isTrusted,e.host,e.address,e.port]);
+      try {
+        const denied=await i.evaluate("postMessage({type:'network',address:'192.0.2.1'});fetch('"+name+"').then(()=>false,e=>e instanceof TypeError && !('address' in e) && !/127\\\\.0|::1/.test(String(e)))");
+        for(let n=0;n<100 && !reports.length;n++)await new Promise(r=>setTimeout(r,10));
+        if(!denied || !reports.length || !reports.every(([trusted,h,a,p])=>trusted && h==='localhost' && (a==='127.0.0.1'||a==='::1') && p===port))return [denied,reports];
+      } finally {await i.terminate()}
+      const j=await create({net:{fetch:[pattern,"http://127.0.0.1:"+port+"/*"]}});
+      try{return await j.evaluate("fetch('"+name+"').then(r=>r.text())")}finally{await j.terminate()}
+    `,
+        ),
+      ).toBe("ok");
+    } finally {
+      server.stop(true);
+    }
+  },
+  30000,
+);
+
+test("process postMessage rejects a burst before exhausting the helper", async () => {
+  expect(
+    await runAt(
+      "process",
+      `
+    const rows=[];
+    for(const limits of [undefined,{taskTime:5000}]){
+      const i=await create({limits});
+      try{
+        await i.evaluate("globalThis.count=0;onmessage=()=>{if(!count){const t=performance.now()+800;while(performance.now()<t){}}count++};0");
+        const block=new ArrayBuffer(4<<20);
+        let sent=0,failed=false;
+        try{for(;sent<24;sent++)i.postMessage(block)}catch(e){failed=e instanceof IsolateError && e.code==="memory"}
+        let retained=false;
+        try{i.postMessage(block,[block])}catch(e){retained=e.code==="memory" && block.byteLength===(4<<20)}
+        const count=await i.evaluate("count");
+        rows.push(failed && retained && sent>0 && count===sent && i.state==="running");
+      }finally{await i.terminate()}
+    }
+    return rows;
+  `,
+    ),
+  ).toEqual([true, true]);
+}, 30000);
+
+test("realm response pressure keeps frames moving", async () => {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(new Uint8Array(2 << 20)) });
+  try {
+    const source = `(async()=>{
+      globalThis.held=new Blob([new Uint8Array(63<<20)]);
+      let denied=0;
+      for(let j=0;j<20;j++){
+        await fetch("http://127.0.0.1:${server.port}/").catch(e=>{if(e.name==="QuotaExceededError")denied++});
+        await new Promise(r=>setTimeout(r,30));
+      }
+      return denied;
+    })()`;
+    expect(
+      await runAt(
+        "realm",
+        `
+      const i=await create({net:{fetch:["http://127.0.0.1:${server.port}/*"]}});
+      let count=0,running=true;
+      function frame(){if(running){count++;requestAnimationFrame(frame)}}
+      try{requestAnimationFrame(frame);return [await i.evaluate(${JSON.stringify(source)}),count>5]}
+      finally{running=false;await i.terminate()}
+    `,
+      ),
+    ).toEqual([20, true]);
+  } finally {
+    server.stop(true);
+  }
+}, 30000);
+
+test("isolate and TCP replies run between frames and in a hidden window", async () => {
   const server = Bun.listen({
     hostname: "127.0.0.1",
     port: 0,
@@ -533,29 +617,55 @@ test("VM and TCP replies can run between frames", async () => {
       },
     },
   });
+  const host = await launch({
+    app: "packages/test/apps/isolator/src/main.ts",
+    label: "isolator-waves",
+    window: [160, 100],
+  });
   try {
-    const frames = await run(`
-      const i=await create({});
-      let count=0,active=true;
-      function frame(){count++;if(active)requestAnimationFrame(frame)}
-      try{
-        const tcp=await __SK_TEST_TCP__.connect({host:"127.0.0.1",port:${server.port}});
-        const reader=tcp.readable.getReader(),writer=tcp.writable.getWriter();
-        try {
-          await new Promise(r=>requestAnimationFrame(r));
-          requestAnimationFrame(frame);
-          for(let k=0;k<40;k++)await i.evaluate("1");
-          const vm=count;
-          for(let k=0;k<40;k++){await writer.write("x");await reader.read()}
-          return Math.max(vm,count-vm);
-        }finally{await tcp.close()}
-      }finally{active=false;await i.terminate()}
-    `);
-    expect(Number(frames)).toBeLessThan(30);
+    const results = await runAt(
+      "vm",
+      `
+      const live=await Promise.all(["vm","realm","process"].map(level=>create({level})));
+      const tcp=await __SK_TEST_TCP__.connect({host:"127.0.0.1",port:${server.port}});
+      tcp.setNoDelay(true);
+      const reader=tcp.readable.getReader(),writer=tcp.writable.getWriter();
+      const times=[],rows=[];
+      let active=true;
+      function frame(t){if(active){times.push(t);document.getElementById("ready").style.opacity=String(0.7+Math.sin(t/200)*0.25);requestAnimationFrame(frame)}}
+      try {
+        await new Promise(r=>requestAnimationFrame(r));requestAnimationFrame(frame);
+        for(const hidden of [false,true]){
+          if(hidden){active=false;__SK_WINDOW__.appWindow.hide();await new Promise(r=>setTimeout(r,400))}
+          for(const work of [...live.map(i=>()=>i.evaluate("1")),async()=>{await writer.write("x");await reader.read()}]){
+            const start=performance.now(),n=times.length;
+            for(let k=0;k<40;k++)await work();
+            rows.push(hidden?performance.now()-start<1800:times.length-n<30);
+          }
+          if(!hidden){
+            times.length=0;
+            const start=performance.now(),jobs=[];
+            while(performance.now()-start<1000){
+              await new Promise(r=>requestAnimationFrame(r));
+              while(jobs.length<Math.min(1000,Math.floor(performance.now()-start)))jobs.push(live[0].evaluate("1"));
+            }
+            await Promise.all(jobs);
+            const intervals=times.slice(1).map((t,j)=>t-times[j]).sort((a,b)=>a-b);
+            rows.push(jobs.length===1000 && intervals.length>10 && intervals[Math.floor(intervals.length*.95)]<100);
+          }
+        }
+        return rows;
+      }finally{active=false;await tcp.close();await Promise.all(live.map(i=>i.terminate()))}
+    `,
+      45000,
+      host,
+    );
+    expect(results).toEqual(Array(9).fill(true));
   } finally {
     server.stop(true);
+    await host.close();
   }
-});
+}, 60000);
 
 const imagePlugin = `
 import {ImageDecoder, ImageEncoder} from "skathi:image";

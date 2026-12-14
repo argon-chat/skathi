@@ -31,7 +31,7 @@ struct State {
 
 pub(super) struct Vm {
     id: u64,
-    app: ContextId,
+    app: Arc<super::AppQueue>,
     budget: Arc<Budget>,
     task_time: Option<Duration>,
     state: Mutex<State>,
@@ -39,6 +39,9 @@ pub(super) struct Vm {
 }
 
 impl sk_runtime::redjs::webapi::isolate::ByteBudget for Vm {
+    fn held_bytes(&self) -> usize {
+        self.budget.held()
+    }
     fn reserve(&self, bytes: usize) -> bool {
         if self.budget.reserve(bytes) {
             return true;
@@ -81,7 +84,7 @@ impl Vm {
     ) -> Arc<Self> {
         Arc::new(Self {
             id,
-            app,
+            app: super::AppQueue::for_owner(app),
             budget,
             task_time,
             state: Mutex::default(),
@@ -290,6 +293,10 @@ impl Drop for Cleanup {
 }
 
 impl Backend for Vm {
+    fn address_refused(&self, name: &str, address: std::net::SocketAddr) {
+        super::binding::address_refused(&self.app, self.id, name, address);
+    }
+
     fn running(&self, active: bool) {
         Vm::running(self, active);
     }
@@ -316,12 +323,16 @@ impl Backend for Vm {
         if state.exit.is_some() && !matches!(envelope.frame, Frame::Exit(_) | Frame::Failed(_)) {
             return false;
         }
-        let target = if to_app { Some(self.app) } else { state.target };
+        let target = if to_app {
+            Some(self.app.id)
+        } else {
+            state.target
+        };
         let id = self.id;
         target.is_some_and(|target| {
             let deliver = move |g| super::deliver(g, id, envelope);
             if to_app {
-                super::on_main_thread(target, deliver)
+                self.app.post(deliver)
             } else {
                 messaging::run_on(target, deliver)
             }

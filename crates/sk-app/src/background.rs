@@ -51,6 +51,7 @@ pub const AUDIBLE_TICK: Duration = Duration::from_millis(10);
 pub const STALL: Duration = Duration::from_millis(250);
 
 thread_local! {
+    static BETWEEN_FRAMES: Cell<bool> = const { Cell::new(false) };
     static LAST_FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
     static WAVES: Cell<u64> = const { Cell::new(0) };
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
@@ -102,6 +103,10 @@ async fn poked() {
 
 static PROMPTED: AtomicBool = AtomicBool::new(false);
 static PROMPT: AtomicWaker = AtomicWaker::new();
+
+pub fn between_frames() -> bool {
+    BETWEEN_FRAMES.get()
+}
 
 pub fn hidden_tick() -> bool {
     cfg!(target_os = "windows") && HIDDEN_TICK.load(Ordering::Acquire)
@@ -231,7 +236,9 @@ fn prompt_wave(window: &mut gpui::Window, cx: &mut App) {
     }
     let budget = (!crate::window::page_hidden()).then_some(500);
     sk_runtime::redjs::web::set_thread_pump_budget_us(budget);
+    BETWEEN_FRAMES.set(budget.is_some());
     crate::js_wave(window, cx, crate::Wave::Background);
+    BETWEEN_FRAMES.set(false);
     sk_runtime::redjs::web::set_thread_pump_budget_us(None);
     crate::after_wave(window, cx);
     if crate::stdlib::isolator::queued() || crate::stdlib::queued() {

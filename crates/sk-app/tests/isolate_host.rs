@@ -1,0 +1,116 @@
+use sk_app::{embed::Builder, isolator::run_helper_if_requested};
+use std::{
+    env,
+    process::{self, Command},
+    thread,
+    time::{Duration, Instant},
+};
+
+fn main() {
+    let exe = env::current_exe().unwrap();
+    let case = exe.file_stem().unwrap().to_string_lossy();
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == sk_isolate::process::FLAG)
+    {
+        match &*case {
+            "silent" => loop {
+                thread::park()
+            },
+            "malformed" => {
+                use std::io::Write;
+                std::io::stdout().write_all(b"early output").unwrap();
+                std::io::stdout().flush().unwrap();
+                loop {
+                    thread::park()
+                }
+            }
+            _ => run_helper_if_requested(),
+        }
+    }
+    run_helper_if_requested();
+    if !matches!(&*case, "realm" | "vm" | "process" | "silent" | "malformed") {
+        #[cfg(target_os = "linux")]
+        if env::var_os("WAYLAND_DISPLAY").is_none() && env::var_os("DISPLAY").is_none() {
+            eprintln!("isolate_host requires a display for the hidden embedder");
+            return;
+        }
+        let directory = tempfile::tempdir_in(exe.parent().unwrap()).unwrap();
+        for case in ["realm", "vm", "process", "silent", "malformed"] {
+            let host = directory
+                .path()
+                .join(format!("{case}{}", env::consts::EXE_SUFFIX));
+            std::fs::hard_link(&exe, &host).unwrap();
+            let status = Command::new(host)
+                .env("SK_DATA_DIR", directory.path())
+                .env("SK_DIST", directory.path())
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(23), "{case}");
+        }
+        return;
+    }
+    thread::spawn(|| {
+        thread::sleep(Duration::from_secs(30));
+        process::exit(2)
+    });
+    let case = case.into_owned();
+    let builder = Builder::new().visible(false).activate(false);
+    #[cfg(feature = "prod")]
+    let builder = {
+        use sk_payload::{kind, name, write_unaligned};
+        builder.payload_bytes(write_unaligned(&[
+            (kind::META, name::META, br#"{"name":"isolator-test"}"#),
+            (kind::SCRIPT, name::SCRIPT, b"void 0;"),
+        ]))
+    };
+    let builder = builder.setup(move |host| {
+        let level = match case.as_str() {
+            "silent" | "malformed" => "process",
+            other => other,
+        };
+        let expected = match case.as_str() {
+            "silent" => "timeout",
+            "malformed" => "crashed",
+            _ => "live",
+        };
+        let start = Instant::now();
+        let limits = if case == "silent" {
+            ",limits:{startTime:300}"
+        } else {
+            ""
+        };
+        let js = host.js();
+        let p = js
+            .eval(&format!(
+                r#"
+            __sk_std.isolator.isolator.create({{level:'{level}'{limits}}})
+            .then(async i=>{{globalThis.live=i;await i.evaluate('1');return 'live'}},
+              e=>{{if(e.name!=='IsolateError'||!e.message)throw e;return e.code+' '+e.message}})
+        "#
+            ))
+            .unwrap();
+        js.protect(p);
+        loop {
+            host.runtime().pump(
+                sk_runtime::redjs::web::PUMP_MICROTASKS | sk_runtime::redjs::web::PUMP_TIMERS,
+            );
+            let (state, v) = js.promise_info(p).unwrap();
+            if state != 0 {
+                assert_eq!(state, 1, "{case}");
+                let outcome = js.read_string(v).unwrap();
+                eprintln!("{case} {outcome}");
+                assert_eq!(outcome.split_whitespace().next(), Some(expected));
+                if case == "silent" {
+                    assert!(start.elapsed() < Duration::from_secs(5))
+                }
+                process::exit(23);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    });
+    #[cfg(target_os = "macos")]
+    builder.run_on_main_thread(|_| 1).unwrap();
+    #[cfg(not(target_os = "macos"))]
+    builder.spawn().unwrap().wait();
+}

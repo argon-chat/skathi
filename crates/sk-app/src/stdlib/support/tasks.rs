@@ -191,7 +191,8 @@ unsafe fn drain_batch(g: *mut c_void, id: ContextId) -> usize {
     let mut finished = take(id).into_iter();
     let n = finished.len();
     let budget = sk_runtime::redjs::web::pump_budget_us();
-    let start = (n > 1 && budget != 0).then(std::time::Instant::now);
+    let start =
+        (n > 1 && crate::background::between_frames() && budget != 0).then(std::time::Instant::now);
     while let Some(done) = finished.next() {
         // The pump calls this through `extern "C"`, where a panic would abort the process.
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(done)).is_err() {

@@ -34,6 +34,8 @@ export interface FsGrant {
 export interface IsolateLimits {
   /** Bytes of VM heap at Moderate, or total helper process memory at Max. */
   memory?: number;
+  /** Milliseconds to wait for a process helper to start. Defaults to two minutes. */
+  startTime?: number;
   taskTime?: number;
 }
 
@@ -134,6 +136,13 @@ export interface IsolateMemory {
   process?: number;
 }
 
+export interface IsolateNetworkEvent extends Event {
+  readonly kind: "address-refused";
+  readonly host: string;
+  readonly address: string;
+  readonly port: number;
+}
+
 declare class NativeIsolate extends EventTarget {
   private constructor();
   readonly id: number;
@@ -148,6 +157,7 @@ declare class NativeIsolate extends EventTarget {
   onmessage: ((event: MessageEvent) => void) | null;
   onmessageerror: ((event: MessageEvent) => void) | null;
   onerror: ((event: ErrorEvent) => void) | null;
+  onnetwork: ((event: IsolateNetworkEvent) => void) | null;
   memory(): Promise<IsolateMemory>;
   terminate(): Promise<IsolateExit>;
   [Symbol.asyncDispose](): Promise<void>;

@@ -48,7 +48,7 @@ struct State {
 /// A Low isolate: a second global object in the app's own VM, on the app's thread.
 pub(super) struct Realm {
     id: u64,
-    app: ContextId,
+    app: Arc<super::AppQueue>,
     thread: ThreadId,
     budget: Arc<Budget>,
     task_time: Option<Duration>,
@@ -56,6 +56,9 @@ pub(super) struct Realm {
 }
 
 impl sk_runtime::redjs::webapi::isolate::ByteBudget for Realm {
+    fn held_bytes(&self) -> usize {
+        self.budget.held()
+    }
     fn reserve(&self, bytes: usize) -> bool {
         if self.budget.reserve(bytes) {
             return true;
@@ -100,7 +103,7 @@ impl Realm {
     ) -> Arc<Self> {
         Arc::new(Self {
             id,
-            app,
+            app: super::AppQueue::for_owner(app),
             thread: std::thread::current().id(),
             budget,
             task_time: Some(task_time.unwrap_or(DEFAULT_TASK_TIME)),
@@ -207,7 +210,7 @@ impl Realm {
         if std::thread::current().id() == self.thread {
             close(id);
         } else {
-            super::on_main_thread(self.app, move |_| close(id));
+            self.app.post(move |_| close(id));
         }
     }
 
@@ -251,13 +254,17 @@ fn close(id: u64) {
     tasks::forget(owner);
     unsafe { realm::close(g) };
     if realm::is_realm(g) {
-        super::on_main_thread(realm.app, move |_| realm.finish());
+        realm.app.clone().post(move |_| realm.finish());
     } else {
         realm.finish();
     }
 }
 
 impl Backend for Realm {
+    fn address_refused(&self, name: &str, address: std::net::SocketAddr) {
+        super::binding::address_refused(&self.app, self.id, name, address);
+    }
+
     fn shares_thread(&self) -> bool {
         true
     }
@@ -295,7 +302,7 @@ impl Backend for Realm {
             }
         }
         let realm = self.clone();
-        let queued = super::on_main_thread(self.app, move |g| {
+        let queued = self.app.post(move |g| {
             let opened =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| realm.open(g, grants)));
             let failure = match opened {
@@ -332,11 +339,16 @@ impl Backend for Realm {
         if state.exit.is_some() && !matches!(envelope.frame, Frame::Exit(_) | Frame::Failed(_)) {
             return false;
         }
-        let target = if to_app { Some(self.app) } else { state.target };
+        let target = if to_app {
+            Some(self.app.id)
+        } else {
+            state.target
+        };
         drop(state);
         let id = self.id;
         target.is_some_and(|target| {
-            super::on_main_thread(target, move |g| super::deliver(g, id, envelope))
+            self.app
+                .post_to(target, move |g| super::deliver(g, id, envelope))
         })
     }
 

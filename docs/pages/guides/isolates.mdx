@@ -182,7 +182,7 @@ const sandbox = await isolator.create({
 
 - **Every redirect must match** a pattern too. Fetch accepts encoded dots and path separators only when the matching pattern grants the whole path (`/*` or `*`).
 - **Plaintext is opt-in.** Name `http` or `ws` explicitly.
-- **Private addresses are opt-in.** A private or loopback address needs a pattern that names the address literally, or `localhost` for loopback. To fetch by name, grant both the name and the literal address for the same scheme, port and path. The host checks DNS answers on each connection.
+- **Private addresses are opt-in.** A private or loopback address needs a pattern that names the address literally, or `localhost` for loopback. To fetch by name, grant both the name and the literal address for the same scheme, port and path. The host checks DNS answers on each connection. A refused answer produces a trusted `network` event on the app's isolate handle. Read `kind` (`"address-refused"`), `host`, `address` and `port` in `onnetwork`. The isolate learns only that the addresses fell outside the grant. These events stay out of console and diagnostics output.
 - **Its own connections.** Fetch uses a connection pool per isolate. By default it bypasses the HTTP cache and sends no cookies.
 - **Six at a time.** An isolate can have six active fetch or WebSocket requests, and all isolates together 48.
 
@@ -340,7 +340,7 @@ With the grant, fetch supports `default`, `no-store`, `reload`, `no-cache`, `for
 
 ## Messages
 
-For anything that is not a call, both sides have `postMessage(value, transfer)` and `onmessage`. Queued messages share the byte budget. The pending call count does not apply to them, even with `taskTime`.
+For anything that is not a call, both sides have `postMessage(value, transfer)` and `onmessage`. Queued messages share the byte budget. The pending call count does not apply to them, even with `taskTime`. At Max, allow room for both the wire frame and decoded message, including buffer metadata, until delivery is acknowledged. If the next message cannot fit, the app's `postMessage` throws an `IsolateError` with code `memory` before transferring any buffers. The isolate stays alive. Wait for delivery or send a smaller message.
 
 ```ts
 sandbox.onmessage = (event) => console.log(event.data);
@@ -362,14 +362,16 @@ Every isolate has one **byte budget** of 64 MiB. It covers data in transit, pend
 - Fetch buffers the entire response before it resolves. Reading `res.body` does not stream from the network. For a large file, request part of it with a `Range` header on a server that supports byte ranges. If a body cannot fit, that fetch rejects with `QuotaExceededError` and the isolate keeps running.
 - An image call or a storage write that cannot fit throws `QuotaExceededError`.
 - An optional cache write is skipped.
+- An app message that cannot fit is [rejected before delivery](#messages).
 - Anything else over the budget ends the isolate with reason `memory`.
 
-Two more limits are yours to set:
+You can set these limits when creating an isolate.
 
-| `limits`   | Low                                                | Moderate                                    | Max                                             |
-| ---------- | -------------------------------------------------- | ------------------------------------------- | ----------------------------------------------- |
-| `memory`   | rejected with `unsupported`: the heap is the app's | a soft heap limit, checked by the collector | the whole helper process, engine start included |
-| `taskTime` | always on, 1,000 ms unless you say otherwise       | one uninterrupted task                      | each task, plus the helper's own CPU time       |
+| `limits`    | Low                                                | Moderate                                    | Max                                              |
+| ----------- | -------------------------------------------------- | ------------------------------------------- | ------------------------------------------------ |
+| `memory`    | rejected with `unsupported`: the heap is the app's | a soft heap limit, checked by the collector | the whole helper process, engine start included  |
+| `taskTime`  | always on, 1,000 ms unless you say otherwise       | one uninterrupted task                      | each task, plus the helper's own CPU time        |
+| `startTime` | unsupported                                        | unsupported                                 | milliseconds for helper startup, default 120,000 |
 
 `await sandbox.memory()` reports `heapSize`, `heapCapacity` and `external`, and at Max the latest `process` sample in bytes.
 

@@ -24,6 +24,8 @@ const STORAGE_REPLY: u8 = 25;
 const STOP: u8 = 26;
 const STORAGE_FAILED: u8 = 27;
 const FLUSHED: u8 = 28;
+const ADDRESS: u8 = 30;
+const MAX_ADDRESS: usize = 4096;
 const ACTIVE: u8 = 18;
 const IDLE: u8 = 19;
 const STARTED: u8 = 20;
@@ -89,7 +91,7 @@ fn encode_for_pipe(frame: &Frame, budget: &Arc<Budget>) -> io::Result<Block> {
         }
     }
     let mut charge = Charge::new(budget);
-    if !charge.add(size) {
+    if !matches!(frame, Frame::Message(_)) && !charge.add(size) {
         return Err(io::ErrorKind::OutOfMemory.into());
     }
     let bytes = wire::encode_with_capacity(frame, size, |data, out| {
@@ -182,12 +184,17 @@ struct Block {
     _charge: Charge,
 }
 fn read(input: &mut impl Read, budget: &Arc<Budget>) -> io::Result<Block> {
-    let n = wire::read_length(input)?;
+    let mut header = [0; 5];
+    input.read_exact(&mut header)?;
+    let n = wire::read_length(&mut &header[..4])?;
+    let tag = [header[4]];
     let mut charge = Charge::new(budget);
-    if !charge.add(n + size_of::<Envelope>()) {
-        let mut tag = [0];
-        input.read_exact(&mut tag)?;
-        if matches!(tag[0], STOP | FLUSHED) && n == 1 {
+    if tag[0] == ADDRESS {
+        if n > MAX_ADDRESS {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    } else if !charge.add(n + size_of::<Envelope>()) {
+        if matches!(tag[0], STOP | FLUSHED | DELIVERED | ACTIVE | IDLE | STARTED) && n == 1 {
             return Ok(Block {
                 bytes: tag.to_vec(),
                 _charge: charge,
@@ -208,7 +215,8 @@ fn read(input: &mut impl Read, budget: &Arc<Budget>) -> io::Result<Block> {
         return Err(io::Error::from(io::ErrorKind::OutOfMemory));
     }
     let mut bytes = vec![0; n];
-    input.read_exact(&mut bytes)?;
+    bytes[0] = tag[0];
+    input.read_exact(&mut bytes[1..])?;
     Ok(Block {
         bytes,
         _charge: charge,
@@ -250,7 +258,8 @@ impl State {
             self.disk = grants.storage.folders.is_some();
         }
         self.activity.limit = grants.task_time;
-        self.activity.deadline = Some(Instant::now() + Duration::from_secs(10));
+        self.activity.deadline =
+            Instant::now().checked_add(grants.start_time.unwrap_or(Duration::from_secs(120)));
         if grants.net.cookies {
             self.cookie_policy = grants.net.policy.clone();
         }
@@ -409,7 +418,7 @@ impl SampleFailures {
 
 pub(super) struct Process {
     id: u64,
-    app: ContextId,
+    app: Arc<super::AppQueue>,
     budget: Arc<Budget>,
     state: Mutex<State>,
     wake: Condvar,
@@ -431,7 +440,7 @@ impl Process {
             .map_err(|_| "The host already has 8 active process isolates")?;
         Ok(Arc::new(Self {
             id,
-            app,
+            app: super::AppQueue::for_owner(app),
             budget,
             state: Mutex::new(State {
                 slot: Some(Slot),
@@ -445,7 +454,7 @@ impl Process {
     }
     fn post(&self, envelope: Envelope) -> bool {
         let id = self.id;
-        super::on_main_thread(self.app, move |g| super::deliver(g, id, envelope))
+        self.app.post(move |g| super::deliver(g, id, envelope))
     }
 
     fn peer_exit(&self, reason: Exit) {
@@ -467,6 +476,18 @@ impl Process {
                 result => result?,
             };
             let bytes = &block.bytes;
+            if bytes[0] == ADDRESS {
+                let (name, address) = std::str::from_utf8(&bytes[1..])
+                    .map_err(io::Error::other)?
+                    .split_once('\0')
+                    .ok_or(wire::Invalid)
+                    .map_err(io::Error::other)?;
+                if !matches!(url::Host::parse(name), Ok(url::Host::Domain(_))) {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                self.address_refused(name, address.parse().map_err(io::Error::other)?);
+                continue;
+            }
             if bytes.as_slice() == [FLUSHED] {
                 self.state.lock().unwrap().flushed = true;
                 continue;
@@ -881,6 +902,18 @@ impl RemoteStorage for Process {
 }
 
 impl Backend for Process {
+    fn message_bytes(&self, n: usize, buffers: usize) -> usize {
+        // Until acknowledgement the sender must cover both the wire frame and decoded packet.
+        let per_buffer = 13 + size_of::<wire::Buffer>() + size_of::<Attachment>();
+        (size_of::<Envelope>() + n)
+            .saturating_mul(2)
+            .saturating_add(64 + buffers * per_buffer)
+    }
+
+    fn address_refused(&self, name: &str, address: std::net::SocketAddr) {
+        super::binding::address_refused(&self.app, self.id, name, address);
+    }
+
     fn start(self: Arc<Self>, grants: Grants) -> Result<(), StartError> {
         let slot = self
             .state
@@ -1098,6 +1131,16 @@ impl Guest {
     }
 }
 impl Backend for Guest {
+    fn address_refused(&self, name: &str, address: std::net::SocketAddr) {
+        let mut bytes = vec![ADDRESS];
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(address.to_string().as_bytes());
+        if bytes.len() <= MAX_ADDRESS {
+            self.write(&bytes);
+        }
+    }
+
     fn running(&self, active: bool) {
         if !self.write(&[if active { ACTIVE } else { IDLE }]) {
             std::process::exit(1);
@@ -1148,6 +1191,9 @@ impl Backend for Guest {
 /// The helper's isolate runs until the process exits, which is how it ends.
 struct Hold(Arc<Budget>);
 impl isolate::ByteBudget for Hold {
+    fn held_bytes(&self) -> usize {
+        self.0.held()
+    }
     fn reserve(&self, bytes: usize) -> bool {
         if self.0.reserve(bytes) {
             return true;
@@ -1236,24 +1282,6 @@ pub(crate) fn helper() -> io::Result<()> {
         None
     };
     grants.net.compile(jar).map_err(io::Error::other)?;
-    if let Some(policy) = &grants.net.policy {
-        let budget = budget.clone();
-        policy
-            .on_address_refused(move |host, addr| {
-                let frame = Frame::Console(
-                    2,
-                    format!("{host} resolved to {addr}, outside the isolate's grant"),
-                );
-                Guest.send(
-                    true,
-                    Envelope {
-                        frame,
-                        charge: Charge::new(&budget),
-                    },
-                );
-            })
-            .map_err(io::Error::other)?;
-    }
     #[cfg(feature = "storages")]
     let storage = grants.storage.folders.take().map(|folders| {
         let disk = Arc::new(crate::embed::Disk::new(folders, Default::default()));
@@ -1399,7 +1427,8 @@ mod tests {
     fn silent_helper_times_out_even_without_a_task_limit() {
         let mut s = State::default();
         s.configure(&Grants::default(), mpsc::channel().0);
-        let later = Instant::now() + Duration::from_secs(60);
+        assert!(!s.activity.expired(Instant::now() + Duration::from_secs(30)));
+        let later = Instant::now() + Duration::from_secs(180);
         assert!(s.activity.expired(later));
         s.activity.idle(Instant::now());
         assert!(!s.activity.expired(later));
