@@ -3,11 +3,18 @@
 
 export type ArgKind = "number" | "length" | "color" | "texture";
 
+interface EnumCase {
+  name: string;
+  css: string;
+  value: number;
+}
+
 const EDITABLE: readonly string[] = ["number", "length", "color", "texture"];
 
 export interface EffectParam {
   name: string;
   kind: string;
+  cases: EnumCase[];
   slot: number | null;
   required: boolean;
   default: number[];
@@ -101,14 +108,25 @@ function readParam(raw: unknown): EffectParam | null {
   const kind = str(raw.kind) || "unknown";
   const range = Array.isArray(raw.range) ? raw.range.map(finite) : null;
   const hostFilled = raw.host !== undefined && raw.host !== false && raw.host !== null;
+  const cases: EnumCase[] = [];
+  if (kind === "enum" && Array.isArray(raw.cases)) {
+    for (const item of raw.cases) {
+      if (!isObj(item)) continue;
+      const value = finite(item.value);
+      const name = str(item.name);
+      const css = str(item.css);
+      if (value !== null && name && css) cases.push({ name, css, value });
+    }
+  }
   return {
     name,
     kind,
+    cases,
     slot: finite(raw.slot),
     required: raw.required === true,
     default: Array.isArray(raw.default) ? raw.default.map((d) => finite(d) ?? 0) : [],
     range: range && range.length === 2 && range[0] !== null && range[1] !== null ? [range[0]!, range[1]!] : null,
-    editable: EDITABLE.includes(kind) && !hostFilled,
+    editable: (EDITABLE.includes(kind) || cases.length > 0) && !hostFilled,
     linear: raw.linear === true,
   };
 }
@@ -253,6 +271,7 @@ export function scalarFor(param: EffectParam): Scalar {
 }
 
 export type Control =
+  | { type: "enum"; key: string; param: EffectParam }
   | { type: "scalar"; key: string; param: EffectParam; scalar: Scalar }
   | { type: "color"; key: string; param: EffectParam }
   | { type: "texture"; key: string; param: EffectParam }
@@ -270,8 +289,8 @@ export function controlsFor(effect: EffectInfo): Control[] {
       continue;
     }
     const axis = AXIS.exec(param.name);
-    if (param.kind === "texture") {
-      out.push({ type: "texture", key: param.name, param });
+    if (param.kind === "texture" || param.kind === "enum") {
+      out.push({ type: param.kind, key: param.name, param });
       continue;
     }
     if (axis && param.kind !== "color") {
@@ -339,7 +358,15 @@ export function argKind(arg: string): ArgKind {
   return "color";
 }
 
-function argMatches(arg: string, kind: string): boolean {
+function enumCase(param: EffectParam, arg: string): EnumCase | undefined {
+  const name = arg.toLowerCase();
+  const number = NUM.exec(arg)?.[0] === arg ? Number(arg) : null;
+  return param.cases.find((c) => c.css === name || c.name.toLowerCase() === name || c.value === number);
+}
+
+function argMatches(arg: string, param: EffectParam): boolean {
+  const { kind } = param;
+  if (kind === "enum") return enumCase(param, arg) !== undefined;
   const k = argKind(arg);
   if (k === kind) return true;
   return k === "number" && kind === "length" && Number(arg) === 0;
@@ -348,12 +375,16 @@ function argMatches(arg: string, kind: string): boolean {
 /** Which parameter each argument lands on, by the host's type-directed matching (an optional one is skipped when the argument's type differs). */
 export function assign(effect: EffectInfo, args: readonly string[]): Map<string, string> {
   const out = new Map<string, string>();
+  const hasEnum = effect.params.some((p) => p.kind === "enum");
+  let required = effect.params.filter((p) => p.editable && p.required).length;
   let next = 0;
   for (const param of effect.params) {
     if (!param.editable) continue;
     const arg = args[next];
     if (arg === undefined) break;
-    if (!argMatches(arg, param.kind)) {
+    if (param.required) required--;
+    else if (hasEnum && args.length - next === required) continue;
+    if (!argMatches(arg, param) && !/^(?:var|env)\(/i.test(arg)) {
       if (!param.required) continue;
       break;
     }
@@ -411,6 +442,9 @@ export function draftFrom(effect: EffectInfo, text: string | null, resolved: rea
     const arg = supplied?.get(param.name);
     if (resolved && param.slot !== null && resolved.length >= param.slot + width) {
       value = resolved.slice(param.slot, param.slot + width);
+    } else if (arg !== undefined && param.kind === "enum") {
+      const item = enumCase(param, arg);
+      if (item) value = [item.value];
     } else if (arg !== undefined) {
       const v = param.kind === "color" ? parseHex(arg) : [parseScalar(arg)];
       if (v && v.every((x) => x !== null)) value = v as number[];
@@ -440,6 +474,7 @@ export function hexColor(rgba: readonly number[], withAlpha = true): string {
 }
 
 function argText(param: EffectParam, value: readonly number[], url: string | undefined): string {
+  if (param.kind === "enum") return param.cases.find((c) => c.value === value[0])?.css ?? param.cases[0]!.css;
   if (param.kind === "texture") return urlArg(url ?? "");
   if (param.kind === "color") return hexColor(value);
   const v = fmtNumber(value[0] ?? 0, Math.min(0.001, scalarFor(param).step));
@@ -459,7 +494,7 @@ export function cssText(effect: EffectInfo, draft: Draft): string {
   for (let i = params.length - 1; i >= 0; i--) {
     if (on[i]) continue;
     const next = on.indexOf(true, i + 1);
-    if (next >= 0 && argMatches(texts[next]!, params[i]!.kind)) on[i] = true;
+    if (next >= 0 && argMatches(texts[next]!, params[i]!)) on[i] = true;
   }
   const args = texts.filter((_, i) => on[i]);
   return `${effect.name}(${args.join(", ")})`;

@@ -516,10 +516,10 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
             Some(names) => names.join(" "),
             None => "none".into(),
         },
-        "backdrop-filter" => match cs.base.backdrop_blur {
-            Some(r) => format!("blur({}px)", f32::from(r)),
-            None => "none".into(),
-        },
+        "backdrop-filter" => sk_css::backdrop_filter_css(
+            cs.base.backdrop_blur.unwrap_or_default(),
+            cs.base.backdrop_saturation.unwrap_or(1.0),
+        ),
         // reka-ui's `Presence` reads `animationName` to decide whether to wait for `animationend`, so
         // this must be the truth or an exit animation never plays or never finishes.
         "animation-name" if cs.animations.is_empty() => "none".into(),

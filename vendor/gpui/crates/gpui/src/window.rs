@@ -8313,7 +8313,7 @@ impl Window {
 
         let scale_factor = self.scale_factor();
         let blur_radius = effect.radius.scale(scale_factor);
-        if blur_radius.0 <= 0. {
+        if blur_radius.0 <= 0. && effect.saturation == 1. {
             let tint = effect.tint.opacity(opacity);
             if tint.a > 0. {
                 self.paint_quad(
@@ -8337,7 +8337,7 @@ impl Window {
         };
         self.next_frame.scene.insert_primitive(BackdropBlurRect {
             order: 0,
-            pad: 0,
+            saturation: effect.saturation,
             bounds,
             content_mask: self.snapped_content_mask(),
             corner_radii: corner_radii.scale(scale_factor * k),
@@ -13362,6 +13362,8 @@ pub struct BackdropBlurEffect {
     /// Non-positive values are treated as zero. Renderers may clamp large radii
     /// to a fixed implementation limit.
     pub radius: Pixels,
+    /// CSS saturation factor, with 1 preserving the original color.
+    pub saturation: f32,
     /// Tint color composited over the blurred backdrop.
     ///
     /// CSS models the element's own `background-color` as a separate paint over
@@ -13392,6 +13394,7 @@ impl Default for BackdropBlurEffect {
     fn default() -> Self {
         Self {
             radius: px(20.),
+            saturation: 1.,
             tint: transparent_black(),
         }
     }

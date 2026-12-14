@@ -6,7 +6,7 @@ import { attr, type Attribute } from "../redslangc";
 import type { Problem } from "../common/problem";
 
 /** Bumped when the prelude or generated wrapper changes codegen or schema shape; Rust refuses an unknown one. */
-export const SCHEMA = 14;
+export const SCHEMA = 15;
 
 /** Floats per instance (`EffectQuad::params`); raising it widens every effect quad. */
 export const PARAM_SLOTS = 32;
@@ -19,12 +19,14 @@ export const REFLECT_PARAM = "sk_reflect";
 
 export class SchemaError extends Error {}
 
-type ParamKind = "number" | "length" | "color" | "texture";
+type ParamKind = "number" | "length" | "color" | "texture" | "enum";
+export type EnumCase = { name: string; css: string; value: number };
 type Rgba = [number, number, number, number];
 
 export type ParamSchema = {
   name: string;
   kind: ParamKind;
+  cases?: EnumCase[];
   /** A texture's first slot holds its width and the next its height, which the host writes. */
   slot: number;
   required: boolean;
@@ -74,6 +76,7 @@ export type EffectSchema = EffectSlots & {
 /** A field the generated wrapper unpacks from the slots. */
 export type Field = {
   name: string;
+  enumType?: string;
   components: number;
   slot: number;
   /** An `SkTexture`: its binding and the colour it reads as while missing, as `sample` returns it. */
@@ -81,6 +84,7 @@ export type Field = {
 };
 
 interface ReflType {
+  enumeration?: { type: string; cases: EnumCase[] };
   kind?: string;
   name?: string;
   scalarType?: string;
@@ -210,11 +214,12 @@ const isTexture = (type: ReflType | undefined): boolean => type?.kind === "struc
 
 function fieldComponents(type: ReflType | undefined, where: string): number {
   if (isTexture(type)) return 2;
+  if (type?.enumeration) return 1;
   if (type?.kind === "scalar") {
     if (type.scalarType !== "float32") {
       throw new SchemaError(
         `${where}: parameters are floats in the instance buffer, so \`${type.scalarType}\` ` +
-          "is not a legal parameter type — declare it `float` and compare in `shade`",
+          "is not a legal parameter type — declare a `float` or an enum",
       );
     }
     return 1;
@@ -229,7 +234,7 @@ function fieldComponents(type: ReflType | undefined, where: string): number {
   }
   throw new SchemaError(
     `${where}: unsupported parameter type \`${type?.name ?? type?.kind ?? "?"}\` — a parameter must be ` +
-      "`float`, `float2`, `float3`, `float4` or `SkTexture` (an image: matrices, arrays, raw " +
+      "`float`, `float2`, `float3`, `float4`, an enum or `SkTexture` (an image: matrices, arrays, raw " +
       "textures and samplers cannot ride in the 32-float parameter block)",
   );
 }
@@ -359,13 +364,17 @@ export function buildSchema(
     }
 
     const linear = has(attrs, "SkLinear");
-    if (isTexture(field.type)) {
+    const enumeration = field.type?.enumeration;
+    if (isTexture(field.type) || enumeration) {
       const refused = [
         ...CSS_ARGUMENT_ATTRIBUTES.filter((a) => a !== "SkDefault" && a !== "SkOptional"),
         "SkAnimatedFor",
         ...Object.keys(HOST_FILLED),
       ].find((a) => has(attrs, a));
-      if (refused) throw new SchemaError(`${where}: [${refused}] cannot go on an SkTexture`);
+      if (refused)
+        throw new SchemaError(`${where}: [${refused}] cannot go on an ${enumeration ? "enum" : "SkTexture"}`);
+    }
+    if (isTexture(field.type)) {
       if (textures === TEXTURE_SLOTS) {
         throw new SchemaError(`${where}: an effect samples at most ${TEXTURE_SLOTS} SkTexture images`);
       }
@@ -391,6 +400,30 @@ export function buildSchema(
       continue;
     }
     if (linear) throw new SchemaError(`${where}: [SkLinear] is only legal on an SkTexture`);
+    if (enumeration) {
+      const { type, cases } = enumeration;
+      const given = attr(attrs, "SkDefault");
+      const raw = String(given?.arguments?.[0] ?? "")
+        .trim()
+        .toLowerCase();
+      const choice = given
+        ? cases.find((c) => c.css === raw || c.name.toLowerCase() === raw || (raw !== "" && c.value === Number(raw)))
+        : cases[0];
+      if (!choice) {
+        throw new SchemaError(`${where}: choose a [SkDefault] from ${cases.map((c) => c.css).join(", ")}`);
+      }
+      fields.push({ name: fieldName, components, slot, enumType: type });
+      params.push({
+        name: fieldName,
+        kind: "enum",
+        cases,
+        slot,
+        required: !optional,
+        default: [choice.value, 0, 0, 0],
+        range: null,
+      });
+      continue;
+    }
     fields.push({ name: fieldName, components, slot });
 
     const animatedFor = attr(attrs, "SkAnimatedFor");
@@ -470,7 +503,10 @@ export function buildSchema(
     backdropLinear;
   checkOptionalOrder(params, source, name);
   const signature = `${name}(${params
-    .map((p) => `<${p.name === p.kind ? p.kind : `${p.kind}:${p.name}`}>${p.required ? "" : "?"}`)
+    .map((p) => {
+      const kind = p.cases?.map((c) => c.css).join(" | ") ?? p.kind;
+      return `<${p.name === kind ? kind : `${kind}:${p.name}`}>${p.required ? "" : "?"}`;
+    })
     .join(", ")})`;
   const doc = attr(structAttrs, "SkDoc");
 

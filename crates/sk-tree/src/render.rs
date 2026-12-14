@@ -4294,6 +4294,7 @@ pub(crate) fn effect_context(extras: &sk_css::Extras, style: &gpui::StyleRefinem
             .flatten()
             .any(|t| !t.is_identity())
         || style.backdrop_blur.is_some_and(|r| r > gpui::px(0.0))
+        || style.backdrop_saturation.is_some_and(|s| s != 1.0)
         || extras.blur.is_some_and(|b| b > 0.0)
         || extras.filter_url.is_some()
         || extras.drop_shadow.is_some()
@@ -7104,6 +7105,10 @@ mod tests {
         assert!(effect_context(
             &none,
             &style(&|s| s.backdrop_blur = Some(gpui::px(8.0)))
+        ));
+        assert!(effect_context(
+            &none,
+            &style(&|s| s.backdrop_saturation = Some(0.0))
         ));
         let isolated = sk_css::Extras {
             isolate: Some(true),

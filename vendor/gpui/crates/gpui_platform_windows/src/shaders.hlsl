@@ -1339,7 +1339,7 @@ float4 quad_fragment(QuadFragmentInput input): SV_Target {
 // Keep in sync with Rust `BackdropBlurRect` (crates/gpui/src/scene.rs).
 struct BlurRect {
     uint order;
-    uint pad;
+    float saturation;
     Bounds bounds;
     Bounds content_mask;
     // vue-native fork: the content mask's rounded corners; see `content_mask_coverage`.
@@ -1475,6 +1475,12 @@ float4 blur_rect_fragment(BlurRectFragmentInput input): SV_Target {
 
     float4 original = t_backdrop_page.Sample(s_clamp, texture_position);
     float4 blurred = t_sprite.Sample(s_clamp, texture_position);
+    if (blur_rect.saturation != 1.0) {
+        // The CSS matrix is linear, so it commutes with premultiplication.
+        float luma = blurred.g + 0.213 * (blurred.r - blurred.g) + 0.072 * (blurred.b - blurred.g);
+        blurred.rgb = luma + blur_rect.saturation * (blurred.rgb - luma);
+        blurred = clamp_premultiplied(blurred);
+    }
     float4 tint = hsla_to_rgba(blur_rect.tint);
     // Tint is straight alpha; DirectComposition uses premultiplied alpha.
     float4 tinted = tint.a > 0.0

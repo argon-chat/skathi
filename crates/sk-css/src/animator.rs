@@ -39,6 +39,7 @@ enum Animatable {
     CornerShape(gpui::CornerShape),
     TextShadows(TextShadows),
     BoxShadows(BoxShadows),
+    Backdrop(Pixels, f32),
     /// A sizing length with a `calc-size()` or an intrinsic keyword on one side.
     Size(SizeForm),
 }
@@ -400,6 +401,13 @@ fn slot_of(r: &StyleRefinement, p: &TransitionProperty) -> Slot {
         ),
         TextShadow => slot_text_shadow(r, r.text.color.unwrap_or_else(gpui::black)),
         BoxShadow => slot_box_shadow(r),
+        BackdropFilter => match (r.backdrop_blur, r.backdrop_saturation) {
+            (None, None) => Slot::Missing,
+            (radius, saturation) => Slot::Value(Animatable::Backdrop(
+                radius.unwrap_or_default(),
+                saturation.unwrap_or(1.0),
+            )),
+        },
         // A refinement carries no SVG paint; `slot_inherited` answers these from the node's
         // `Extras`.
         Fill | Stroke => Slot::Missing,
@@ -592,6 +600,12 @@ fn install(r: &mut StyleRefinement, base: &StyleRefinement, p: &TransitionProper
                 r.box_shadow = Some(shadows.list());
             }
         }
+        BackdropFilter => {
+            if let Animatable::Backdrop(radius, saturation) = v {
+                r.backdrop_blur = Some(radius.max(gpui::px(0.0)));
+                r.backdrop_saturation = Some(saturation.max(0.0));
+            }
+        }
         Fill | Stroke => r.text.color = color().or(r.text.color),
         Width => r.size.width = length(),
         Height => r.size.height = length(),
@@ -715,6 +729,10 @@ fn clear(r: &mut StyleRefinement, p: &TransitionProperty) {
         }
         TextShadow => r.text.text_shadow = None,
         BoxShadow => r.box_shadow = None,
+        BackdropFilter => {
+            r.backdrop_blur = None;
+            r.backdrop_saturation = None;
+        }
         // Take a transitioned property out of the `:hover` rung so gpui cannot snap it.
         // `fill`/`stroke` paint `color`, which only `transition: color` may animate, so stripping
         // it here would leave a hover colour painted by nobody.
@@ -784,6 +802,10 @@ fn copy_property(dst: &mut StyleRefinement, src: &StyleRefinement, p: &Transitio
         }
         TextShadow => dst.text.text_shadow = src.text.text_shadow.clone(),
         BoxShadow => dst.box_shadow = src.box_shadow.clone(),
+        BackdropFilter => {
+            dst.backdrop_blur = src.backdrop_blur;
+            dst.backdrop_saturation = src.backdrop_saturation;
+        }
         Fill | Stroke => {}
         BackgroundColor => dst.background = src.background.clone(),
         BorderColor => {
@@ -905,6 +927,7 @@ fn initial(p: &TransitionProperty) -> Option<Animatable> {
         Shading => Some(Animatable::Effect(EffectSpec::NONE)),
         TextShadow => TextShadows::new(&[], gpui::black()).map(Animatable::TextShadows),
         BoxShadow => BoxShadows::new(&[]).map(Animatable::BoxShadows),
+        BackdropFilter => Some(Animatable::Backdrop(gpui::px(0.0), 1.0)),
         _ => None,
     }
 }
@@ -925,6 +948,7 @@ fn unify(a: Animatable, b: Animatable) -> Option<(Animatable, Animatable)> {
         }
         (Effect(_), Effect(_)) | (EffectFade(..), Effect(_)) => Some((a, b)),
         (Transform(_), Transform(_)) => Some((a, b)),
+        (Backdrop(..), Backdrop(..)) => Some((a, b)),
         (ObjectPosition(_), ObjectPosition(_)) => Some((a, b)),
         (CornerShape(_), CornerShape(_)) => Some((a, b)),
         (TextShadows(_), TextShadows(_)) => Some((a, b)),
@@ -964,6 +988,10 @@ fn lerp(from: Animatable, to: Animatable, t: f32) -> Animatable {
             lerp(Effect(if s >= 0.5 { y } else { x }), Effect(c), t)
         }
         (Transform(a), Transform(b)) => Transform(a.interpolate(b, t)),
+        (Backdrop(r1, s1), Backdrop(r2, s2)) => Backdrop(
+            gpui::Pixels::interpolate(r1, r2, t),
+            f32::interpolate(s1, s2, t),
+        ),
         (ObjectPosition(a), ObjectPosition(b)) => ObjectPosition(gpui::ObjectPosition {
             x_fraction: f32::interpolate(a.x_fraction, b.x_fraction, t),
             x_offset: gpui::Pixels::interpolate(a.x_offset, b.x_offset, t),
@@ -1050,7 +1078,11 @@ fn lerp_box_shadows(from: BoxShadows, to: BoxShadows, t: f32) -> BoxShadows {
 fn lerp_effect(a: EffectSpec, b: EffectSpec, t: f32) -> EffectSpec {
     let mut spec = b;
     for (slot, value) in spec.params.iter_mut().enumerate() {
-        *value = f32::interpolate(a.params[slot], b.params[slot], t);
+        if b.discrete_mask & (1 << slot) == 0 {
+            *value = f32::interpolate(a.params[slot], b.params[slot], t);
+        } else if t < 0.5 {
+            *value = a.params[slot];
+        }
     }
     // Keep repainting for as long as EITHER endpoint wants to, or an animated grain would freeze
     // the moment a transition starts.
@@ -1829,6 +1861,36 @@ mod tests {
     }
 
     #[test]
+    fn backdrop_filter_transitions_blur_and_saturation_together() {
+        let state = |value: &str| {
+            states(
+                crate::parse_inline(&format!("backdrop-filter: {value}"), &mut vec![]),
+                "transition: backdrop-filter 1s linear",
+            )
+        };
+        for (from, to, radius, saturation) in [
+            ("saturate(0)", "saturate(150%)", 0., 0.75),
+            (
+                "blur(4px) saturate(0)",
+                "saturate(1.5) blur(12px)",
+                8.,
+                0.75,
+            ),
+            ("blur(8px)", "saturate(0)", 4., 0.5),
+            ("saturate(2)", "none", 0., 1.5),
+        ] {
+            let mut animator = Animator::new();
+            let start = t0();
+            animator.on_computed(1, Some(&state(from)), &state(to), start);
+            let half = animator
+                .overlay_test(1, start + Duration::from_millis(500))
+                .unwrap();
+            assert_eq!(half.backdrop_blur, Some(px(radius)));
+            assert_eq!(half.backdrop_saturation, Some(saturation));
+        }
+    }
+
+    #[test]
     fn diff_start_interpolate_settle() {
         let mut a = Animator::new();
         let now = t0();
@@ -2570,6 +2632,23 @@ mod tests {
 
     fn shading_of(r: &StyleRefinement) -> EffectSpec {
         r.vn_effect.expect("overlay carries --shading")
+    }
+
+    #[test]
+    fn enum_switches_at_half_while_other_slots_interpolate() {
+        crate::mapper::effect::tests::with_user_effects();
+        let mut animator = Animator::new();
+        let start = t0();
+        let css = "transition: --shading 1s linear";
+        let from = states(with_shading("pattern(0, red)"), css);
+        let to = states(with_shading("pattern(1, soft-dots)"), css);
+        animator.on_computed(1, Some(&from), &to, start);
+        for (ms, shape) in [(250, -1.0), (500, 7.0), (750, 7.0)] {
+            let at = start + Duration::from_millis(ms);
+            let sample = shading_of(&animator.overlay_test(1, at).unwrap());
+            assert_eq!(sample.params[2], shape);
+            assert!((sample.params[0] - ms as f32 / 1000.).abs() < 1e-3);
+        }
     }
 
     #[test]

@@ -366,6 +366,16 @@ onMounted(async () => {
                 <span class="unit">{{ c.scalar.unit }}</span>
               </template>
 
+              <select
+                v-else-if="c.type === 'enum'"
+                class="input"
+                :aria-label="c.key"
+                :value="scalar(c.param)"
+                @change="setScalar(c.param, inputValue($event))"
+              >
+                <option v-for="item in c.param.cases" :key="item.name" :value="item.value">{{ item.css }}</option>
+              </select>
+
               <template v-else-if="c.type === 'vector'">
                 <div class="parts">
                   <div v-for="p in c.parts" :key="p.axis" class="part">

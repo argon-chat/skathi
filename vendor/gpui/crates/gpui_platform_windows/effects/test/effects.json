@@ -1,5 +1,5 @@
 {
-  "schema": 14,
+  "schema": 15,
   "slang": "2026.23.1+redslang.0c8c28d9",
   "compiler": "redslangc 0.5.0",
   "kind": "user",
@@ -20,9 +20,9 @@
       "source": "shaders/pass_linear.slang",
       "sourceSha256": "489e5c10e22d2ce44d9b7259fef753fa2a9c57eaa48f7cec5f43c4c1ac685818",
       "generatedSha256": {
-        "hlsl": "6d1d8ae78820e5696d87bbd4e6ef1ad59f16814715d93e40e4b2079ec2e2a71e",
-        "wgsl": "98f7bae9d0ee67732d402affec1839850a354ccf6ad21e494831e3a0a823989f",
-        "metal": "d6acb24e2fb83ebaa42a37b7342d987ff58f2e39e8db767fcaa1696ae3fb60d5"
+        "hlsl": "24b738d35ef613652c3998b13739163e7ffec5ae9c013e6b208ae2bcfaa44edd",
+        "wgsl": "fbb1107ce38af8636788ac4ccc4481d980d6a2bc608533761c588994a976f987",
+        "metal": "b2d9fdc91753bc554966bcfaa5a5c9bc2dc046f49cee22a2322312f5e5be6ca3"
       },
       "signature": "pass-linear(<length:radius>)",
       "backdropRadiusParam": 0,

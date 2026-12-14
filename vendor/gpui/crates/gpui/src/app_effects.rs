@@ -18,7 +18,12 @@ use parking_lot::{Condvar, Mutex};
 pub const APP_EFFECTS_DIR_ENV: &str = "SK_EFFECTS_DIR";
 
 /// The `effects.json` layout this build understands.
-pub const APP_EFFECTS_SCHEMA: u32 = 14;
+pub const APP_EFFECTS_SCHEMA: u32 = 15;
+
+/// Schema 14 uses the same slot layout, with no enum parameters.
+pub fn supports_effects_schema(schema: u32) -> bool {
+    matches!(schema, 14 | APP_EFFECTS_SCHEMA)
+}
 
 /// One generated shader of an [`AppEffect`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,7 +118,7 @@ impl AppEffects {
         let manifest = manifest.into();
         let raw: RawManifest = serde_json::from_str(&manifest)
             .map_err(|e| format!("{origin}: effects.json is not readable ({e})"))?;
-        if raw.schema != APP_EFFECTS_SCHEMA {
+        if !supports_effects_schema(raw.schema) {
             return Err(format!(
                 "{origin}: effects.json is schema {} but this build understands \
                  {APP_EFFECTS_SCHEMA} — rebuild the app with the sk that matches this host",

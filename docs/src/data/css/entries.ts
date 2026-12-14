@@ -1850,9 +1850,9 @@ const effects = section("Effects", [
     ],
     related: ["backdrop-filter", "shading"],
   }),
-  nativeProp("backdrop-filter", "Applies graphical effects such as blur to the area behind an element.", {
-    values: [v("blur()", OK)],
-    limitations: ["Only `blur()` applies; other functions are dropped."],
+  nativeProp("backdrop-filter", "Blurs or changes the saturation of the area behind an element.", {
+    values: [v("none", OK), v("blur()", OK), v("saturate()", OK)],
+    limitations: ["Use `blur()` and `saturate()` alone or together in either order. Other functions are dropped."],
     aliases: ["frosted glass"],
     related: ["filter"],
   }),

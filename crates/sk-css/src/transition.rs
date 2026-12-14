@@ -19,6 +19,7 @@ pub enum TransitionProperty {
     TextDecorationColor,
     TextShadow,
     BoxShadow,
+    BackdropFilter,
     /// Used value is the element's `color`: gpui tints SVG sprites with one colour; `fill: none` is
     /// a discrete endpoint.
     Fill,
@@ -75,7 +76,7 @@ pub enum TransitionProperty {
     Other(Rc<str>),
 }
 
-pub const ANIMATABLE_COUNT: usize = 43;
+pub const ANIMATABLE_COUNT: usize = 44;
 
 impl TransitionProperty {
     /// By value: the enum carries an `Rc`, so it is neither `Sync` nor const-promotable.
@@ -89,6 +90,7 @@ impl TransitionProperty {
             TextDecorationColor,
             TextShadow,
             BoxShadow,
+            BackdropFilter,
             Fill,
             Stroke,
             Width,
@@ -161,6 +163,7 @@ impl TransitionProperty {
             TextDecorationColor => "text-decoration-color",
             TextShadow => "text-shadow",
             BoxShadow => "box-shadow",
+            BackdropFilter => "backdrop-filter",
             Fill => "fill",
             Stroke => "stroke",
             Width => "width",
@@ -804,6 +807,7 @@ fn expand(id: &PropertyId) -> Expansion {
         "text-decoration-color" => one(TextDecorationColor),
         "text-shadow" => one(TextShadow),
         "box-shadow" => one(BoxShadow),
+        "backdrop-filter" => one(BackdropFilter),
         "fill" => one(Fill),
         "stroke" => one(Stroke),
         "width" => one(Width),

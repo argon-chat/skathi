@@ -118,6 +118,87 @@ struct Ripple : IEffect
 `;
 
 describe.skipIf(!compiler)("an app's effects", () => {
+  const pattern = `import sk;
+enum Shape { Corners = -2, Red, /* dots */ SoftDots = (1 << 3), Grid, Rings, Waves, Stripes, }
+[SkEffect("pattern")]
+struct Pattern : IEffect {
+    float amount;
+    [SkOptional] [SkSlot(3)] [SkDefault("soft-dots")] Shape shape;
+    float4 shade(EffectInput input) {
+        return shape == Shape.SoftDots ? float4(amount, 0, 0, 1) : 0;
+    }
+};`;
+
+  test("Slang evaluates enum values and the wrapper restores the typed field on every target", async () => {
+    const root = app({ "pattern.slang": pattern });
+    const built = await compileAppEffects(root, compiler!);
+    const compiled = built.compiled[0]!;
+    expect(compiled.outputs.map((o) => o.target)).toEqual(["hlsl", "wgsl", "metal"]);
+    expect(compiled.effect.params[1]).toEqual({
+      name: "shape",
+      kind: "enum",
+      required: false,
+      slot: 3,
+      range: null,
+      default: [8, 0, 0, 0],
+      cases: [
+        { name: "Corners", css: "corners", value: -2 },
+        { name: "Red", css: "red", value: -1 },
+        { name: "SoftDots", css: "soft-dots", value: 8 },
+        { name: "Grid", css: "grid", value: 9 },
+        { name: "Rings", css: "rings", value: 10 },
+        { name: "Waves", css: "waves", value: 11 },
+        { name: "Stripes", css: "stripes", value: 12 },
+      ],
+    });
+    expect(compiled.effect.signature).toContain("corners | red | soft-dots");
+    expect(JSON.parse(built.files.at(-1)!.text).effects[0].params).toEqual(compiled.effect.params);
+  });
+
+  test("an imported enum takes a numeric default or defaults to its first case", async () => {
+    const root = app({
+      "shapes.slang": "public enum Shape : uint { Corners = 4, SoftDots = 12 }",
+      "pattern.slang": pattern
+        .replace(/enum Shape .*/, "import shapes;")
+        .replace("float amount;", "Shape first; float amount;")
+        .replace('"soft-dots"', '"12"'),
+    });
+    const [compiled] = (await compileAppEffects(root, compiler!)).compiled;
+    expect(compiled!.effect.params.map((p) => [p.slot, p.default[0]])).toEqual([
+      [0, 4],
+      [1, 0],
+      [3, 12],
+    ]);
+  });
+
+  test("standard library and qualified enums retain their declared types", async () => {
+    const root = app({
+      "pattern.slang": pattern
+        .replace(/enum Shape .*/, "import sk.sdf; namespace Tile { enum Shape { Corners, SoftDots }; }")
+        .replace("float amount;", "StrokeAlign align; float amount;")
+        .replace("Shape shape", "Tile.Shape shape")
+        .replace("Shape.SoftDots", "Tile.Shape.SoftDots"),
+    });
+    const [compiled] = (await compileAppEffects(root, compiler!)).compiled;
+    expect(compiled!.effect.params.map((p) => p.cases?.map((c) => c.name))).toEqual([
+      ["Inside", "Center", "Outside"],
+      undefined,
+      ["Corners", "SoftDots"],
+    ]);
+  });
+
+  test("invalid enum defaults, indistinguishable names and inexact slot values fail compilation", async () => {
+    for (const source of [
+      pattern.replace('"soft-dots"', '"soft-dot"'),
+      pattern.replace('"soft-dots"', '"1"'),
+      pattern.replace("Grid,", "SOFT_DOTS,"),
+      pattern.replace("Grid,", "Grid = 16777217,"),
+    ]) {
+      const root = app({ "pattern.slang": source });
+      await expect(compileAppEffects(root, compiler!)).rejects.toBeInstanceOf(EffectsError);
+    }
+  });
+
   test("host-filled pointer fields are no CSS arguments, and clock fields list their slots", async () => {
     const root = app({
       "lamp.slang": `import sk;

@@ -4508,6 +4508,107 @@ mod tests {
         Ok(())
     }
 
+    #[::core::prelude::v1::test]
+    #[ignore = "requires a native D3D12 adapter and a wgpu adapter"]
+    fn native_backdrop_saturation_and_wgpu_preserve_greys_and_scale_chroma() -> Result<()> {
+        let mut native = offscreen(64, 64)?;
+        let mut wgpu = gpui_renderer_wgpu::WgpuHeadlessRenderer::new()?;
+        let content_mask = mask(64., 64.);
+        let blur = BackdropBlurRect {
+            bounds: bounds(8., 8., 48., 48.),
+            content_mask,
+            blur_radius: ScaledPixels(4.),
+            ..Default::default()
+        };
+        let mut filtered = |rect: BackdropBlurRect| -> Result<_> {
+            let mut scene = Scene::default();
+            for (x, color) in [(0., 0xc04040), (22., 0x808080), (44., 0x4040c0)] {
+                scene.insert_primitive(quad(bounds(x, 0., 22., 64.), rgb(color), content_mask));
+            }
+            scene.insert_primitive(rect);
+            scene.finish();
+            Ok([
+                native.render_to_image(&scene, WindowBackgroundAppearance::Transparent)?,
+                wgpu.render_scene_to_image(&scene, size(DevicePixels(64), DevicePixels(64)))?,
+            ])
+        };
+        let check = |image: &image::RgbaImage, x, expected: [u8; 4]| {
+            for (actual, expected) in image.get_pixel(x, 32).0.into_iter().zip(expected) {
+                close_channel(actual, expected);
+            }
+        };
+        let plain = filtered(blur)?;
+        for (saturation, red, blue) in [
+            (0., [91, 91, 91, 255], [73, 73, 73, 255]),
+            (1., [192, 64, 64, 255], [64, 64, 192, 255]),
+            (1.4, [232, 53, 53, 255], [60, 60, 240, 255]),
+        ] {
+            let images = filtered(BackdropBlurRect { saturation, ..blur })?;
+            if saturation == 1. {
+                assert_eq!(images, plain);
+            }
+            for image in &images {
+                check(image, 12, red);
+                check(image, 32, [128, 128, 128, 255]);
+                check(image, 52, blue);
+                check(image, 2, [192, 64, 64, 255]);
+            }
+        }
+        for image in filtered(BackdropBlurRect {
+            saturation: 0.,
+            blur_radius: ScaledPixels(0.),
+            ..blur
+        })? {
+            check(&image, 21, [91, 91, 91, 255]);
+            check(&image, 22, [128, 128, 128, 255]);
+        }
+
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(blur.bounds, gpui::rgba(0xc0404080), content_mask));
+        scene.insert_primitive(BackdropBlurRect {
+            saturation: 1.4,
+            ..blur
+        });
+        scene.finish();
+        let image = native.render_to_image(&scene, WindowBackgroundAppearance::Transparent)?;
+        check(&image, 32, [116, 27, 27, 128]);
+        Ok(())
+    }
+
+    #[::core::prelude::v1::test]
+    #[ignore = "requires a native D3D12 hardware adapter; run explicitly for renderer qualification"]
+    fn native_backdrop_saturation_keeps_hdr_light() -> Result<()> {
+        let mut renderer = offscreen(PASS_SIDE, PASS_SIDE)?;
+        let side = PASS_SIDE as f32;
+        let mut scene = Scene::default();
+        let bounds = bounds(0., 0., side, side);
+        let content_mask = mask(side, side);
+        scene.insert_primitive(quad(
+            bounds,
+            Rgba {
+                r: 2.,
+                g: 1.5,
+                b: 1.,
+                a: 1.,
+            },
+            content_mask,
+        ));
+        scene.insert_primitive(BackdropBlurRect {
+            bounds,
+            content_mask,
+            blur_radius: ScaledPixels(4.),
+            saturation: 0.,
+            ..Default::default()
+        });
+        scene.finish();
+        let shown = render_hdr_scene(&mut renderer, &scene)?;
+        let at = ((PASS_SIDE / 2 * PASS_SIDE + PASS_SIDE / 2) * 4) as usize;
+        for channel in &shown[at..at + 3] {
+            assert!((channel - 1.5705).abs() < 0.005, "HDR grey: {channel}");
+        }
+        Ok(())
+    }
+
     /// Linux draws backdrop blur and the built-in effects through gpui_wgpu;
     /// both renderers must agree on the same scene.
     #[::core::prelude::v1::test]
@@ -4523,6 +4624,7 @@ mod tests {
             content_mask: mask(36., 64.),
             corner_radii: Corners::all(ScaledPixels(10.)),
             blur_radius: ScaledPixels(10.),
+            saturation: 1.4,
             opacity: 0.8,
             tint: Hsla { a: 0.3, ..red() },
             ..Default::default()

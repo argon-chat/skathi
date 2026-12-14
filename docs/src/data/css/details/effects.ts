@@ -155,7 +155,7 @@ defineProps<{ src: string; online: boolean }>();
   height: 48px;
   z-index: 10;
   background: rgb(24 24 27 / 0.6);
-  backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px) saturate(140%);
 }`,
         note: "Use a translucent background, or the blur behind it does not show.",
       },
@@ -173,11 +173,12 @@ defineProps<{ src: string; online: boolean }>();
       },
     ],
     edgeCases: [
-      "The blurred area follows the element's `border-radius`.",
-      "Under a `transform`, the blur is drawn where the box is drawn.",
-      "Only the first `blur()` applies; a second one is dropped with an advisory.",
-      "`backdrop-filter` does not transition; it snaps to the new value.",
-      '`getComputedStyle(el).getPropertyValue("backdrop-filter")` reads `blur(<n>px)` or `none`.',
+      "`saturate(0)` gives greyscale. `saturate(1)` preserves the original colors. `saturate(1.4)` and `saturate(140%)` both increase saturation by 40%.",
+      "Use `saturate()` alone for a sharp backdrop. In either order with `blur()`, saturation applies to the blurred pixels.",
+      "Transitions and keyframes interpolate both values. An omitted `saturate()` starts or ends at `1`, and an omitted `blur()` at `0px`.",
+      "The filtered area follows the element's `border-radius` and position under a `transform`.",
+      "Only the first `blur()` applies. A second blur or an unsupported function produces an advisory.",
+      "`getComputedStyle()` lists blur in pixels followed by saturation as a number. It omits unchanged components and returns `none` when both are neutral.",
     ],
   },
   isolation: {
@@ -550,6 +551,18 @@ const hot = ref(false);
 }`,
       },
       {
+        title: "Choose a pattern by name",
+        lang: "css",
+        code: `.tile {
+  --shading: pattern(0.3, corners);
+  transition: --shading 400ms linear;
+}
+.tile:hover {
+  --shading: pattern(0.8, soft-dots);
+}`,
+        note: "For an [effect](/shaders/i-effect/) with `enum Shape { Corners, SoftDots = 4 }`, `SoftDots`, `softdots`, `soft-dots` and `4` select the same case. Both spellings ignore ASCII case. An unknown name or number drops the effect and lists the choices.",
+      },
+      {
         title: "Declare how far a backdrop effect reads",
         lang: "slang",
         code: `import sk;
@@ -576,7 +589,7 @@ struct RippleGlass : IEffect
       "In an HDR window a backdrop effect, `frost` included, keeps the HDR light behind it instead of cutting it at SDR white. An effect marked `[SkBackdropLinear]` reads and returns linear light, blurs in it, and can shape highlights with [`sk.tone`](/shaders/#sktone).",
       "Only one effect function applies; the others are dropped with an advisory.",
       "Skathi resolves `var()` and `env()` before checking the effect's argument types. A missing value without a fallback cancels the effect. A value of the wrong type still triggers the usual advisory.",
-      "A transition between two values of the same effect interpolates its arguments; between different effects, or to and from `none`, it cross-fades.",
+      "In transitions and animations of the same effect, an enum switches at 50% progress while numbers, lengths and colours interpolate. Different effects and changes to or from `none` cross-fade.",
     ],
   },
 };

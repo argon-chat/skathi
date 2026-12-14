@@ -99,6 +99,36 @@ function effects(): EffectInfo[] {
 
 const named = (name: string): EffectInfo => effects().find((e) => e.name === name)!;
 
+test("enum controls preserve declaration order and write CSS names for numeric and resolved slots", () => {
+  const names = ["Corners", "Red", "SoftDots", "Grid", "Rings", "Waves", "Stripes"];
+  const cases = names.map((name, i) => ({
+    name,
+    css: name === "SoftDots" ? "soft-dots" : name.toLowerCase(),
+    value: 7 - i * 2,
+  }));
+  const shape = { ...param("shape", "enum", 1, false, [7, 0, 0, 0], null), cases };
+  const manifest = { effects: [{ name: "pattern", params: [shape] }] };
+  const effect = readEffects([{ origin: "app", builtin: false, manifest }], [])[0]!;
+  const control = controlsFor(effect)[0]!;
+  expect(control.type === "enum" && control.param.cases.map((c) => c.name)).toEqual(names);
+  for (const arg of ["3", "SoftDots", "SOFT-DOTS"]) {
+    const draft = draftFrom(effect, `pattern(${arg})`, null);
+    expect(draft.values.shape).toEqual([3]);
+    expect(cssText(effect, draft)).toBe("pattern(soft-dots)");
+  }
+  const draft = draftFrom(effect, "pattern(7)", [0, -3]);
+  expect(cssText(effect, draft)).toBe("pattern(waves)");
+  expect(cssText(effect, draftFrom(effect, "pattern(var(--shape))", [0, 3]))).toBe("pattern(soft-dots)");
+  draft.values.shape = [5];
+  expect(cssText(effect, draft)).toBe("pattern(red)");
+  const omitted = draftFrom(effect, "pattern()", null);
+  expect(omitted.values.shape).toEqual([7]);
+  expect(cssText(effect, omitted)).toBe("pattern()");
+  const amount = named("noise").params[0]!;
+  const tiles = { ...effect, params: [...effect.params, amount] };
+  expect([...assign(tiles, ["3"])]).toEqual([["amount", "3"]]);
+});
+
 test("a manifest with fields and kinds this panel does not know still reads", () => {
   const lens = named("lens");
   expect(lens.loaded).toBe(true);

@@ -97,8 +97,8 @@ pub use mapper::{
     WhiteSpaceMode, WindowControl, WindowDrag, INITIAL_REM_BASIS, INITIAL_VIEWPORT_BASIS,
 };
 pub use mapper::{
-    box_shadow_css, parse_color, parse_color_in, rotate_css, set_composed_font_families,
-    text_shadow_css, transform_css, translate_css,
+    backdrop_filter_css, box_shadow_css, parse_color, parse_color_in, rotate_css,
+    set_composed_font_families, text_shadow_css, transform_css, translate_css,
 };
 pub use mapper::{svg_length_text, svg_user_length};
 pub use media::{
@@ -8705,6 +8705,23 @@ mod tests {
         assert!((opacity(&at(0)) - 0.0).abs() < 1e-6);
         assert!((opacity(&at(500)) - 0.5).abs() < 1e-3);
         assert!((opacity(&at(999)) - 1.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn backdrop_filter_keyframes_start_from_the_unfiltered_backdrop() {
+        let engine = Engine::compile(
+            "@keyframes glass { to { backdrop-filter: saturate(180%) blur(12px) } }
+             .box { animation: glass 1s linear }",
+        );
+        let cs = engine.compute(box_node(), None, &Env::default());
+        let mut a = Animator::new();
+        let now = Instant::now();
+        a.on_computed_animations(1, &cs, now, &|name| engine.keyframes(name, &Env::default()));
+        let half = a
+            .overlay(1, &cs.base, now + Duration::from_millis(500))
+            .unwrap();
+        assert_eq!(half.backdrop_blur, Some(gpui::px(6.)));
+        assert_eq!(half.backdrop_saturation, Some(1.4));
     }
 
     #[test]

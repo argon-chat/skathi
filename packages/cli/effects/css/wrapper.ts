@@ -35,6 +35,7 @@ float4 ${PROBE_ENTRY}(float4 sk_position : SV_Position) : SV_Target
 const slotExpr = (slot: number): string => `sk_in.param(${slot}u)`;
 
 function loadExpr(field: Field): string {
+  if (field.enumType) return `${field.enumType}(${slotExpr(field.slot)})`;
   if (field.texture) {
     const { index, fallback } = field.texture;
     return (

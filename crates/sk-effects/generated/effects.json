@@ -1,5 +1,5 @@
 {
-  "schema": 14,
+  "schema": 15,
   "slang": "2026.23.1+redslang.0c8c28d9",
   "compiler": "redslangc 0.5.0",
   "kind": "builtin",
@@ -20,9 +20,9 @@
       "source": "crates/sk-effects/shaders/frost.slang",
       "sourceSha256": "9024d32ca088179a5696533d2e2277f02d429ad8a9b78b9e09f279a3ab5615da",
       "generatedSha256": {
-        "hlsl": "a04e375eb05406b884a8116d4486370e4ddd38cb88770079b295a15317928c9d",
-        "wgsl": "5e4dcbdc8e5a63c59fe819e7b50d00a2d5d51408ef697c4f92586cab9c302908",
-        "metal": "0d5c5f033a1a3c97699141a249a2c13f1245e0a710a70670f9dc08849dfc5759"
+        "hlsl": "f6145bda8185cbfe2123bb1a49a65881e9a29d703f3a3b7977ba7fc037427b36",
+        "wgsl": "02e77b36559043c1943535244cdc3e7f3dc77441cf9a8d9e0640e916834a31dd",
+        "metal": "a8d002f09c55232bf7da66afb0590dc7f809c2e5b90b19edad323c40b7e4aab6"
       },
       "signature": "frost(<number:strength>, <length:radius>?, <color:tint>?)",
       "backdropRadiusParam": 1,
@@ -164,9 +164,9 @@
       "source": "crates/sk-effects/shaders/noise.slang",
       "sourceSha256": "4dca94745eb5795fef3b21c9d73c37a1c39707bf030e58a748f0ba393529ca9f",
       "generatedSha256": {
-        "hlsl": "f66c14b4822048acd81c2439d8de9aa54052cea8c9579086be20175347500f01",
-        "wgsl": "f9666b26b298f09ef94b3a5f7cd948d8ca98fa61b3795693d411c20503d012f9",
-        "metal": "e6cf770e50811ea9e0522daecc71ad4bece0425373359e4d5c45be476ccd3533"
+        "hlsl": "fe57a13bae8671c9e46472ff0801c9736762cf4a3ca023e39f2f7a312a788586",
+        "wgsl": "a9fc47a11c0071be25c6768d91a0cd6991506079308f23b27ddfd3796028d9a8",
+        "metal": "c2776bd0584bab74dc991fc4d92e8c8a461fba8781b6d5b45022b39a247d3147"
       },
       "signature": "noise(<number:amount>, <length:scale>?, <number:speed>?)",
       "backdropRadiusParam": null,
@@ -311,9 +311,9 @@
       "source": "crates/sk-effects/shaders/glow.slang",
       "sourceSha256": "de1d06dddb28503e5a23a3494d73227436591594943428bd0ecec042d3926caa",
       "generatedSha256": {
-        "hlsl": "178f7ad876401ec651126012cef2365d2c49804d3670799f972c380fcd6089b9",
-        "wgsl": "4155ccc1f53afbea4274038c6981ff3e39ae78ca6d432a750c75612de96e4668",
-        "metal": "7e713eba5940ac4a3fb075e9a44d4bcfb81302d6bbfc3b4d18f70b90bdfe8e31"
+        "hlsl": "be8a14558b46bf5f4edcfca3789c9c79a341aebd9682d4b97b6086cc93d5d264",
+        "wgsl": "a7a5ca5cc64d9b16bb37dc5986005e22cfacd67d102ca9edfeb58764bdc1282f",
+        "metal": "5df9a4b188ad434b8fee65149b82831aed90c925d9249267080ffe6f7db4e61d"
       },
       "signature": "glow(<color>?, <length:radius>, <number:strength>)",
       "backdropRadiusParam": null,

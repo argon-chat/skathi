@@ -92,6 +92,7 @@ struct Tint : IEffect
     notes: [
       "A string, so one attribute covers every width and a colour can be a hex literal (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`).",
       "One number fills every component of a vector; otherwise the count must match.",
+      'An enum takes a case name or its number, as in `[SkDefault("soft-dots")] Shape shape;`. Without a default, the first declared case is selected.',
       "On an `SkTexture` it is the colour the image reads as while it is missing.",
     ],
   },
@@ -269,11 +270,34 @@ struct HdrGlass : IEffect
       "Implement `shade` to colour a pixel. Override `straightAlpha` for straight-alpha output or `update` to write history.",
     notes: [
       "`shade` returns this pixel's colour, premultiplied and sRGB-encoded, unless `straightAlpha` says otherwise.",
+      "An enum field takes one float slot. Use the default `int` or `uint` as its underlying type and case values that fit exactly in a float. The wrapper converts the slot back to the enum before calling `shade`.",
       "`static override bool straightAlpha() { return true; }` makes the engine premultiply what `shade` returns; it is resolved at compile time and costs nothing.",
       "`update` computes the next `[SkHistory]` state for a texel; it runs with `input.historyPass` set and never reads the backdrop.",
       "After `shade` the engine clamps the colour to valid premultiplied 0..1, applies the element's coverage, opacity and clip, and for a backdrop effect restores the untouched backdrop outside the coverage. An effect cannot skip it.",
     ],
     examples: [
+      {
+        title: "Choose a shape with CSS",
+        lang: "slang",
+        code: `import sk;
+
+enum Shape { Corners, SoftDots = 4 }
+
+[SkEffect("pattern")]
+struct Pattern : IEffect
+{
+    float amount;
+    [SkOptional] [SkDefault("corners")] Shape shape;
+
+    float4 shade(EffectInput input)
+    {
+        float d = length(frac(input.px / 16.0) - 0.5);
+        float mask = shape == Shape.SoftDots ? 1 - smoothstep(0.1, 0.4, d) : step(0.5, d);
+        return float4(1, 1, 1, 1) * (mask * amount);
+    }
+};`,
+        note: "Write `--shading: pattern(0.8, soft-dots)`. The Slang case name and its kebab-case form both ignore ASCII case. The declared number `4` works too. Omitting the shape selects `Corners`. During a transition the shape switches halfway while the amount interpolates.",
+      },
       {
         title: "Author in straight alpha",
         lang: "slang",

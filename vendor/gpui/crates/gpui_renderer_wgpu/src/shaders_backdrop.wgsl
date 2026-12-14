@@ -10,7 +10,7 @@
 
 struct BlurRect {
     order: u32,
-    pad: u32,
+    saturation: f32,
     bounds: Bounds,
     content_mask: Bounds,
     content_mask_radii: Corners,
@@ -27,7 +27,7 @@ fn load_blur_rect(instance_id: u32) -> BlurRect {
     var cursor = instance_cursor(instance_id * 32u);
     return BlurRect(
         read_word(&cursor),
-        read_word(&cursor),
+        read_f32(&cursor),
         read_bounds(&cursor),
         read_bounds(&cursor),
         read_corners(&cursor),
@@ -90,7 +90,13 @@ fn composite_blur_rect(input: BlurRectVarying, extended: bool) -> vec4<f32> {
     let shape_alpha = saturate(0.5 - sdf);
 
     let original = textureSampleLevel(t_backdrop_page, s_sprite, texture_position, 0.0);
-    let blurred = textureSampleLevel(t_sprite, s_sprite, texture_position, 0.0);
+    var blurred = textureSampleLevel(t_sprite, s_sprite, texture_position, 0.0);
+    if (blur_rect.saturation != 1.0) {
+        // The CSS matrix is linear, so it commutes with premultiplication.
+        let luma = blurred.g + 0.213 * (blurred.r - blurred.g) + 0.072 * (blurred.b - blurred.g);
+        let rgb = vec3<f32>(luma) + blur_rect.saturation * (blurred.rgb - vec3<f32>(luma));
+        blurred = clamp_premultiplied(vec4<f32>(rgb, blurred.a), extended);
+    }
     let tint = hsla_to_rgba(blur_rect.tint);
     let tinted = select(blurred, over_straight_on_premultiplied(blurred, tint, extended), tint.a > 0.0);
     let coverage = shape_alpha * saturate(blur_rect.opacity) *

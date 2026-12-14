@@ -703,13 +703,11 @@ pub struct Style {
     /// Gaussian shadow, whose middle must stay filled.
     pub vn_shadow_under_box: bool,
 
-    /// CSS `backdrop-filter: blur(<length>)`: blur everything already painted
-    /// behind this element's border box, clipped to `corner_radii`.
-    ///
-    /// `None` (and a non-positive radius) means no backdrop filter. Only the
-    /// `blur()` filter function is modelled; the rest of the CSS filter
-    /// function list is not.
+    /// CSS `backdrop-filter: blur(<length>)` behind the element's border box.
     pub backdrop_blur: Option<Pixels>,
+
+    /// CSS `backdrop-filter: saturate(<number> | <percentage>)`, defaulting to 1.
+    pub backdrop_saturation: f32,
 
     /// The `--shading: <effect>(<args>)` custom property: shade this element's
     /// border box with one of the built-in effect pipelines.
@@ -2194,7 +2192,7 @@ impl Style {
             || !self.background_layers.is_empty()
             || !self.box_shadow.is_empty()
             || self.is_border_visible()
-            || self.backdrop_blur.is_some_and(|radius| radius > px(0.))
+            || self.has_backdrop_filter()
             || self.vn_effect.is_some()
             || self.vn_effect_fade.is_some()
             || self.vn_mask_ring
@@ -2300,6 +2298,10 @@ impl Style {
             .any(|spec| spec.is_some() && spec.flags & crate::EFFECT_FLAG_NEEDS_CONTENT != 0)
     }
 
+    fn has_backdrop_filter(&self) -> bool {
+        self.backdrop_blur.is_some_and(|r| r > px(0.)) || self.backdrop_saturation != 1.
+    }
+
     /// CSS paints the filtered backdrop underneath the element's own
     /// background, so the blur goes in between the drop shadows and the
     /// background quad. The tint stays transparent — `background-color` is
@@ -2318,15 +2320,15 @@ impl Style {
         effects: &[Option<(EffectSpec, f32)>; 2],
         element: u64,
     ) {
-        if let Some(radius) = self.backdrop_blur
-            && radius > crate::px(0.)
-            && !self.vn_mask_ring
-        {
+        if self.has_backdrop_filter() && !self.vn_mask_ring {
             window.vn_paint_backdrop_blur_rect(
                 bounds,
                 corner_radii,
                 self.vn_corner_shapes,
-                crate::BackdropBlurEffect::new(radius),
+                crate::BackdropBlurEffect {
+                    saturation: self.backdrop_saturation,
+                    ..crate::BackdropBlurEffect::new(self.backdrop_blur.unwrap_or_default())
+                },
             );
         }
         self.paint_effects(bounds, corner_radii, window, cx, effects, element, true);
@@ -2708,6 +2710,7 @@ impl Default for Style {
             box_shadow: Default::default(),
             vn_shadow_under_box: false,
             backdrop_blur: None,
+            backdrop_saturation: 1.,
             vn_effect: None,
             vn_effect_quality: crate::EffectQuality::Auto,
             vn_effect_fade: None,

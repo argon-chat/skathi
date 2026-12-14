@@ -44,6 +44,7 @@ pub use gpui::APP_EFFECTS_DIR_ENV as EFFECTS_DIR_ENV;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParamKind {
     Number,
+    Enum,
     Length,
     Color,
     /// An image, `url(...)`; its two slots hold its size, which the painter writes.
@@ -62,6 +63,7 @@ impl ParamKind {
     pub fn name(self) -> &'static str {
         match self {
             ParamKind::Number => "<number>",
+            ParamKind::Enum => "<enum>",
             ParamKind::Length => "<length>",
             ParamKind::Color => "<color>",
             ParamKind::Texture => "url()",
@@ -71,6 +73,7 @@ impl ParamKind {
     fn parse(raw: &str) -> Option<Self> {
         match raw {
             "number" => Some(ParamKind::Number),
+            "enum" => Some(ParamKind::Enum),
             "length" => Some(ParamKind::Length),
             "color" => Some(ParamKind::Color),
             "texture" => Some(ParamKind::Texture),
@@ -79,11 +82,19 @@ impl ParamKind {
     }
 }
 
+#[derive(Debug, serde::Deserialize)]
+pub struct EnumCase {
+    pub name: String,
+    pub css: String,
+    pub value: f32,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ParamSchema {
     /// The author-facing name: the field name, or `field.x`/`field.y`/… for a `float2`/`float3` component.
     pub name: &'static str,
     pub kind: ParamKind,
+    pub cases: &'static [EnumCase],
     pub slot: u8,
     pub required: bool,
     pub default: [f32; 4],
@@ -139,7 +150,11 @@ impl EffectSchema {
     pub fn defaults(&self) -> EffectSpec {
         let mut params = [0.0f32; EFFECT_PARAM_SLOTS];
         let mut textures = [None; EFFECT_TEXTURE_SLOTS];
+        let mut discrete_mask = 0;
         for schema in self.params {
+            if schema.kind == ParamKind::Enum {
+                discrete_mask |= 1 << schema.slot;
+            }
             if let Some((index, linear)) = schema.texture {
                 if let Some(texture) = textures.get_mut(index as usize) {
                     *texture = Some(EffectTextureParam {
@@ -161,6 +176,7 @@ impl EffectSchema {
             id: self.id,
             flags: self.flags,
             length_mask: self.length_mask(),
+            discrete_mask,
             backdrop_radius_param: self.backdrop_radius_param,
             backdrop_reach_param: self.backdrop_reach_param,
             bleed_param: self.bleed_param,
@@ -235,6 +251,8 @@ struct RawEffect {
 struct RawParam {
     name: String,
     kind: String,
+    #[serde(default)]
+    cases: Vec<EnumCase>,
     slot: u8,
     required: bool,
     default: [f32; 4],
@@ -255,7 +273,7 @@ pub fn parse_manifest(
 ) -> Result<Vec<&'static EffectSchema>, String> {
     let manifest: RawManifest = serde_json::from_str(json)
         .map_err(|e| format!("{origin}: not a readable effects.json ({e})"))?;
-    if manifest.schema != MANIFEST_SCHEMA {
+    if !gpui::supports_effects_schema(manifest.schema) {
         return Err(format!(
             "{origin}: effects.json is schema {} but this build understands {MANIFEST_SCHEMA} — \
              rebuild with the sk that matches this host",
@@ -274,7 +292,7 @@ pub fn parse_manifest(
     for (index, raw) in manifest.effects.into_iter().enumerate() {
         let mut params = Vec::with_capacity(raw.params.len());
         let mut used = [false; EFFECT_PARAM_SLOTS];
-        for param in &raw.params {
+        for param in raw.params {
             let kind = ParamKind::parse(&param.kind).ok_or_else(|| {
                 format!(
                     "{origin}: {}: unknown parameter kind `{}`",
@@ -320,9 +338,23 @@ pub fn parse_manifest(
                 }
                 _ => None,
             };
+            if kind == ParamKind::Enum
+                && (param.range.is_some()
+                    || !param.cases.iter().any(|c| c.value == param.default[0])
+                    || param
+                        .cases
+                        .iter()
+                        .any(|c| c.name.is_empty() || c.css.is_empty() || c.value.fract() != 0.0))
+            {
+                return Err(format!(
+                    "{origin}: {}.{} needs named integer cases and a default among them",
+                    raw.name, param.name
+                ));
+            }
             params.push(ParamSchema {
-                name: Box::leak(param.name.clone().into_boxed_str()),
+                name: Box::leak(param.name.into_boxed_str()),
                 kind,
+                cases: Box::leak(param.cases.into_boxed_slice()),
                 slot: param.slot,
                 required: param.required,
                 default: param.default,

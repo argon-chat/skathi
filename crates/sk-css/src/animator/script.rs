@@ -416,6 +416,7 @@ fn css_value(v: Animatable) -> Option<String> {
         Animatable::Pixels(p) => format!("{}px", p.as_f32()),
         Animatable::Rems(r) => format!("{}rem", r.0),
         Animatable::Transform(t) => crate::transform_css(t),
+        Animatable::Backdrop(radius, saturation) => crate::backdrop_filter_css(radius, saturation),
         Animatable::Overflow(o) => match o {
             gpui::Overflow::Visible => "visible",
             gpui::Overflow::Clip => "clip",

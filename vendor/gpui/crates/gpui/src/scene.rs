@@ -2454,17 +2454,14 @@ pub const MAX_BACKDROP_BLUR_KERNEL_LEVELS: u32 = 5;
 /// level.
 const BACKDROP_BLUR_RADIUS_PER_KERNEL_LEVEL: f32 = 5.;
 
-/// A rounded rect that replaces the pixels already painted behind it with a
-/// blurred copy of them — the primitive behind CSS `backdrop-filter: blur()`.
-///
-/// Keep the field order in sync with `struct BlurRect` in
-/// `gpui_platform_windows/src/shaders.hlsl` (20 words / 80 bytes).
+/// A rounded rect that filters the pixels behind it with CSS blur and saturation.
+/// Keep the field order in sync with the HLSL and WGSL `BlurRect`.
 #[derive(Debug, Copy, Clone)]
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct BackdropBlurRect {
     pub order: DrawOrder,
-    pub pad: u32,
+    pub saturation: f32,
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
     pub corner_radii: Corners<ScaledPixels>,
@@ -2478,7 +2475,7 @@ impl Default for BackdropBlurRect {
     fn default() -> Self {
         Self {
             order: Default::default(),
-            pad: Default::default(),
+            saturation: 1.,
             bounds: Default::default(),
             content_mask: Default::default(),
             corner_radii: Default::default(),
@@ -2886,6 +2883,9 @@ pub struct EffectSpec {
     /// Bit *i* set means `params[i]` is a length in LOGICAL pixels, to be
     /// multiplied by the device scale factor at paint time.
     pub length_mask: u32,
+    /// Bit *i* marks a slot that switches at the midpoint of an interpolation.
+    #[serde(default)]
+    pub discrete_mask: u32,
     /// `Some(i)`: `params[i]` (a logical-pixel length) is the backdrop blur
     /// radius. Only meaningful with [`EFFECT_FLAG_NEEDS_BACKDROP`].
     pub backdrop_radius_param: Option<u8>,
@@ -2935,6 +2935,7 @@ impl EffectSpec {
         id: effect_id::NONE,
         flags: 0,
         length_mask: 0,
+        discrete_mask: 0,
         backdrop_radius_param: None,
         backdrop_reach_param: None,
         bleed_param: None,
@@ -4451,7 +4452,7 @@ mod vn_color_group_tests {
         });
         scene.insert_primitive(BackdropBlurRect {
             order: 0,
-            pad: 0,
+            saturation: 1.,
             bounds,
             content_mask: mask,
             corner_radii: Corners::default(),
