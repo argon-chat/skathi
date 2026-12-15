@@ -2350,14 +2350,34 @@ impl Style {
     /// ([`Self::vn_paint_grouped`]): when it paints more than one primitive that
     /// may overlap, so a child does not show its element through it, as CSS
     /// requires. A content effect or a mask already composites its element as a group.
+    /// The group opens inside the element's colour matrix, in prepaint as in paint,
+    /// so a deferred descendant reopens the two in the same order.
     pub fn vn_opacity_group(&self, has_children: bool) -> Option<f32> {
         self.opacity.filter(|&opacity| {
             opacity > 0.
                 && opacity < 1.
                 && !self.vn_reads_content()
                 && self.vn_mask.is_none()
-                && (has_children || !self.box_shadow.is_empty())
+                && (has_children
+                    || !self.box_shadow.is_empty()
+                    || self.vn_paints_overlapping_quads())
         })
+    }
+
+    /// Whether the element's own background colour, background layers and
+    /// border paint more than one quad over the same pixels.
+    fn vn_paints_overlapping_quads(&self) -> bool {
+        let color = self
+            .background
+            .as_ref()
+            .and_then(Fill::color)
+            .is_some_and(|color| !color.is_transparent());
+        let layers = self
+            .background_layers
+            .iter()
+            .filter(|layer| !layer.is_transparent())
+            .count();
+        usize::from(color) + layers + usize::from(self.is_border_visible()) > 1
     }
 
     /// CSS paints the filtered backdrop underneath the element's own
@@ -4571,6 +4591,89 @@ mod vn_clip_path_tests {
                         a: 0.5,
                         ..Hsla::blue()
                     }]
+                );
+            })
+            .unwrap();
+    }
+
+    /// A faded box in an overflow-hidden parent whose deferred child escapes it,
+    /// and a childless box whose border paints over its background.
+    struct FadedEscape;
+
+    impl Render for FadedEscape {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let escaped = crate::deferred(
+                div()
+                    .absolute()
+                    .top(px(120.))
+                    .left_0()
+                    .size(px(20.))
+                    .bg(Hsla::black()),
+            );
+            div()
+                .child(
+                    div().size(px(50.)).overflow_hidden().child(
+                        div()
+                            .id("faded")
+                            .size(px(40.))
+                            .bg(Hsla::red())
+                            .opacity(0.5)
+                            .child(div().size(px(10.)).bg(Hsla::green()))
+                            .child(escaped),
+                    ),
+                )
+                .child(
+                    div()
+                        .size(px(20.))
+                        .bg(Hsla::blue())
+                        .border_2()
+                        .border_color(Hsla::white())
+                        .opacity(0.5),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn a_deferred_child_joins_its_faded_ancestor_outside_its_overflow(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(200.), px(200.)), |_, _| FadedEscape);
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| {
+                let scale = window.scale_factor();
+                let scene = &window.rendered_frame.scene;
+                let colors = |group: usize| -> Vec<Hsla> {
+                    scene
+                        .vn_batches(group)
+                        .filter_map(|b| match b {
+                            crate::VnBatch::Primitives(crate::PrimitiveBatch::Quads(r)) => Some(r),
+                            _ => None,
+                        })
+                        .flat_map(|r| {
+                            scene.quads[r]
+                                .iter()
+                                .filter_map(|q| q.background.as_solid())
+                                .collect::<Vec<_>>()
+                        })
+                        .collect()
+                };
+                assert_eq!(scene.vn_layers.len(), 2, "{:?}", scene.vn_layers);
+                assert!(scene.vn_layers.iter().all(|layer| layer.opacity == 0.5));
+                let faded = scene
+                    .vn_layers
+                    .iter()
+                    .find(|layer| colors(layer.group as usize).contains(&Hsla::red()))
+                    .expect("the faded box's group");
+                assert_eq!(
+                    colors(faded.group as usize),
+                    vec![Hsla::red(), Hsla::green(), Hsla::black()]
+                );
+                let bottom = faded.bounds.origin.y.0 + faded.bounds.size.height.0;
+                assert!(bottom >= 140. * scale, "{:?}", faded.bounds);
+                assert!(
+                    scene
+                        .vn_layers
+                        .iter()
+                        .any(|layer| colors(layer.group as usize).contains(&Hsla::blue()))
                 );
             })
             .unwrap();

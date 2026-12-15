@@ -5619,7 +5619,10 @@ impl Window {
 
     #[inline]
     fn snapped_content_mask(&self) -> ContentMask<ScaledPixels> {
-        let mask = self.content_mask();
+        self.vn_snap_mask(self.content_mask())
+    }
+
+    fn vn_snap_mask(&self, mask: ContentMask<Pixels>) -> ContentMask<ScaledPixels> {
         ContentMask {
             bounds: self.cover_bounds(mask.bounds),
             // vue-native fork: the radii scale as they are. The curve then
@@ -7237,14 +7240,32 @@ impl Window {
     /// for a deferred descendant to reopen. Past the renderers' nesting limit
     /// the opacity is multiplied into each primitive instead.
     pub(crate) fn vn_push_group_opacity(&mut self, opacity: f32, element: u64) -> VnGroupOpacity {
-        if self.next_frame.scene.vn_isolation_depth() >= VN_GROUP_OPACITY_MAX_DEPTH {
+        // A deferred descendant reopens the whole clip chain, so prepaint
+        // counts it against the limit as paint counts the open layers.
+        let chain = std::iter::successors(self.vn_clip_stack.as_ref(), |node| node.parent.as_ref());
+        let depth = chain
+            .count()
+            .max(self.next_frame.scene.vn_isolation_depth());
+        if depth >= VN_GROUP_OPACITY_MAX_DEPTH {
             let previous = self.element_opacity;
             self.element_opacity *= opacity;
             return VnGroupOpacity::Multiplied(previous);
         }
-        let content_mask = self.snapped_content_mask();
+        // The group clips nothing: its primitives carry their own masks, and a
+        // deferred descendant that escapes the element's overflow joins it.
+        let content_mask = self.vn_snap_mask(ContentMask::rect(Bounds {
+            origin: Point::default(),
+            size: self.viewport_size,
+        }));
+        // Two elements that share a key but not an opacity never share a group.
+        let group_id = match element {
+            0 => 0,
+            element => {
+                (element ^ u64::from(opacity.to_bits()).wrapping_mul(0x9e37_79b9_7f4a_7c15)).max(1)
+            }
+        };
         let group = Some(crate::VnOpacity {
-            group_id: element,
+            group_id,
             value: opacity,
         });
         let node = Arc::new(crate::VnClipNode {
@@ -7293,22 +7314,24 @@ impl Window {
         }
     }
 
-    /// vue-native fork: `f` under `opacity`, applied to the group when `group`
-    /// carries it ([`crate::Style::vn_opacity_group`]), else to each primitive.
-    pub(crate) fn vn_with_opacity<R>(
+    /// vue-native fork: [`Self::vn_with_color_matrix`] with the element's
+    /// group opacity ([`crate::Style::vn_opacity_group`]) opened inside it, the
+    /// order `Style::paint` opens them in.
+    pub(crate) fn vn_with_color_matrix_grouped<R>(
         &mut self,
-        opacity: Option<f32>,
-        group: Option<f32>,
-        element: u64,
+        matrix: Option<crate::VnColorMatrix>,
+        group: Option<(f32, u64)>,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let Some(group) = group else {
-            return self.with_element_opacity(opacity, f);
-        };
-        let opened = self.vn_push_group_opacity(group, element);
-        let result = f(self);
-        self.vn_pop_group_opacity(opened);
-        result
+        self.vn_with_color_matrix(matrix, |window| {
+            let Some((opacity, element)) = group else {
+                return f(window);
+            };
+            let opened = window.vn_push_group_opacity(opacity, element);
+            let result = f(window);
+            window.vn_pop_group_opacity(opened);
+            result
+        })
     }
 
     /// vue-native fork: `f` paints into an isolated group composited

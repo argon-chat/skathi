@@ -2626,7 +2626,8 @@ impl Interactivity {
                         // joins its group. Nothing reads it in prepaint otherwise.
                         let group = style.vn_opacity_group(self.vn_has_children);
                         let key = crate::window::vn_element_key(global_id);
-                        window.vn_with_opacity(style.opacity, group, key, |window| {
+                        let opacity = style.opacity.filter(|_| group.is_none());
+                        window.with_element_opacity(opacity, |window| {
                             // vue-native fork: the light limit too, for the same reason.
                             let outer_light = window.vn_enter_light_limit(style.vn_light_limit);
                             let result = window.with_text_style(
@@ -2644,8 +2645,9 @@ impl Interactivity {
                                                 bounds,
                                                 cx,
                                                 |window, cx| {
-                                                    window.vn_with_color_matrix(
+                                                    window.vn_with_color_matrix_grouped(
                                                         style.vn_color_matrix,
+                                                        group.map(|group| (group, key)),
                                                         |window| {
                                                             window.with_content_mask(
                             style.overflow_mask(bounds, window.rem_size()),

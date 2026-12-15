@@ -993,10 +993,12 @@ impl Scene {
         )
         .intersect(&mask.bounds);
         // A group that only fades covers no more than what it painted, unless
-        // draws deferred from inside it join it later.
+        // draws deferred from inside it join it later, or an animation moves
+        // a sprite after the scene is built.
         let bounds = match group.ink() {
             Some(ink)
                 if open.isolation.opacity.is_some()
+                    && self.animations.is_empty()
                     && color_group.is_none()
                     && open.isolation.color_matrix.is_none()
                     && open.isolation.text_paint.is_none()
