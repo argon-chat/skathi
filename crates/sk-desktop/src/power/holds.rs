@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::SystemTime;
 
 use super::{HoldError, Level, Owner};
@@ -7,8 +7,10 @@ use super::{HoldError, Level, Owner};
 type Key = (Level, String);
 type Request = Box<dyn Send>;
 
+#[derive(Default)]
 struct Group {
-    _request: Request,
+    ready: Arc<OnceLock<Result<(), HoldError>>>,
+    request: Option<Request>,
     owners: BTreeMap<u64, (Owner, SystemTime)>,
 }
 
@@ -41,36 +43,46 @@ impl Drop for Hold {
     }
 }
 
+impl Registry {
+    fn reserve(&mut self, key: Key, owner: Owner) -> Hold {
+        self.next += 1;
+        let id = self.next;
+        self.groups
+            .entry(key.clone())
+            .or_default()
+            .owners
+            .insert(id, (owner, SystemTime::now()));
+        Hold { key, id }
+    }
+}
+
+/// Shares a live request without starting or waiting for a desktop service.
+pub fn try_share(level: Level, reason: &str, owner: Owner) -> Option<Hold> {
+    let key = (level, reason.to_owned());
+    let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+    registry.groups.get(&key)?.request.as_ref()?;
+    Some(registry.reserve(key, owner))
+}
+
 fn acquire(
     key: Key,
     owner: Owner,
     start: impl FnOnce() -> Result<Request, HoldError>,
 ) -> Result<Hold, HoldError> {
-    // A portal round trip must not block releases on the UI thread.
-    static ACQUIRE: Mutex<()> = Mutex::new(());
-    let _guard = ACQUIRE.lock().unwrap_or_else(|p| p.into_inner());
-    let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
-    if !registry.groups.contains_key(&key) {
-        drop(registry);
+    let (hold, ready) = {
+        let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+        let hold = registry.reserve(key, owner);
+        let ready = registry.groups[&hold.key].ready.clone();
+        (hold, ready)
+    };
+    // The reservation keeps this group alive while only callers for its key wait.
+    (*ready.get_or_init(|| {
         let request = start()?;
-        registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
-        registry.groups.insert(
-            key.clone(),
-            Group {
-                _request: request,
-                owners: BTreeMap::new(),
-            },
-        );
-    }
-    registry.next += 1;
-    let id = registry.next;
-    registry
-        .groups
-        .get_mut(&key)
-        .unwrap()
-        .owners
-        .insert(id, (owner, SystemTime::now()));
-    Ok(Hold { key, id })
+        let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+        registry.groups.get_mut(&hold.key).unwrap().request = Some(request);
+        Ok(())
+    }))?;
+    Ok(hold)
 }
 
 /// Requests idle sleep prevention on the calling thread. May wait for a desktop service.
@@ -89,7 +101,35 @@ pub fn hold(level: Level, reason: &str, owner: Owner) -> Result<Hold, HoldError>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+    use std::sync::mpsc;
+
+    #[test]
+    fn slow_acquisition_does_not_block_a_live_group() {
+        let key = (Level::System, "live export".to_owned());
+        let _live = acquire(key.clone(), Owner::Page, || Ok(Box::new(()))).unwrap();
+        let (started, wait) = mpsc::channel();
+        let (resume, gate) = mpsc::channel();
+        let slow = std::thread::spawn(move || {
+            acquire((Level::Display, "slow export".into()), Owner::Page, || {
+                started.send(()).unwrap();
+                gate.recv().unwrap();
+                Ok(Box::new(()))
+            })
+        });
+        wait.recv().unwrap();
+        let (send, received) = mpsc::channel();
+        let fast = std::thread::spawn(move || {
+            send.send(acquire(key, Owner::Worker(3), || {
+                panic!("duplicate request")
+            }))
+            .unwrap();
+        });
+        let result = received.recv_timeout(std::time::Duration::from_secs(2));
+        resume.send(()).unwrap();
+        drop(slow.join().unwrap().unwrap());
+        fast.join().unwrap();
+        drop(result.unwrap().unwrap());
+    }
 
     #[test]
     fn only_the_last_owner_releases_the_request() {

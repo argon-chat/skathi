@@ -26,7 +26,12 @@ pub(super) struct Request {
 // SAFETY: a power request handle is a kernel object handle, usable from any thread.
 unsafe impl Send for Request {}
 
-static THROTTLING: Mutex<(usize, Option<PROCESS_POWER_THROTTLING_STATE>)> = Mutex::new((0, None));
+struct Override {
+    previous: PROCESS_POWER_THROTTLING_STATE,
+    applied: PROCESS_POWER_THROTTLING_STATE,
+}
+
+static THROTTLING: Mutex<(usize, Option<Override>)> = Mutex::new((0, None));
 
 fn set_policy(policy: &PROCESS_POWER_THROTTLING_STATE) -> bool {
     // SAFETY: the current process handle is valid and the buffer matches the information class.
@@ -41,18 +46,17 @@ fn set_policy(policy: &PROCESS_POWER_THROTTLING_STATE) -> bool {
     }
 }
 
-fn opt_out() {
-    let mut state = THROTTLING.lock().unwrap_or_else(|p| p.into_inner());
-    state.0 += 1;
-    if state.0 != 1 {
-        return;
-    }
-    let mut previous = PROCESS_POWER_THROTTLING_STATE {
+fn managed() -> PROCESS_POWER_THROTTLING_STATE {
+    PROCESS_POWER_THROTTLING_STATE {
         Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
         ..Default::default()
-    };
+    }
+}
+
+fn read_policy() -> Option<PROCESS_POWER_THROTTLING_STATE> {
+    let mut previous = managed();
     // SAFETY: the buffer matches the class and is writable for the duration of the call.
-    if unsafe {
+    unsafe {
         GetProcessInformation(
             GetCurrentProcess(),
             ProcessPowerThrottling,
@@ -60,19 +64,32 @@ fn opt_out() {
             size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
         )
     }
-    .is_err()
-    {
+    .ok()
+    .map(|_| previous)
+}
+
+fn opt_out() {
+    let mut state = THROTTLING.lock().unwrap_or_else(|p| p.into_inner());
+    state.0 += 1;
+    if state.0 != 1 {
         return;
     }
+    let snapshot = read_policy();
+    let previous = snapshot.unwrap_or_else(managed);
     let mut policy = previous;
-    for mask in [
-        PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
-        PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-    ] {
+    let speed = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    for mask in snapshot
+        .map(|_| speed | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION)
+        .into_iter()
+        .chain([speed])
+    {
         policy.ControlMask = previous.ControlMask | mask;
         policy.StateMask = previous.StateMask & !mask;
         if set_policy(&policy) {
-            state.1 = Some(previous);
+            state.1 = Some(Override {
+                previous,
+                applied: policy,
+            });
             break;
         }
     }
@@ -92,8 +109,10 @@ impl Drop for Request {
             let mut state = THROTTLING.lock().unwrap_or_else(|p| p.into_inner());
             state.0 -= 1;
             if state.0 == 0 {
-                if let Some(previous) = state.1.take() {
-                    set_policy(&previous);
+                if let Some(saved) = state.1.take() {
+                    if read_policy().is_none_or(|current| current == saved.applied) {
+                        set_policy(&saved.previous);
+                    }
                 }
             }
         }
