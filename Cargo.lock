@@ -5176,7 +5176,7 @@ checksum = "03251193000f4bd3b042892be858ee50e8b3719f2b08e5833ac4353724632430"
 
 [[package]]
 name = "redjs"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "async-channel",
  "bytes",
@@ -5219,11 +5219,11 @@ dependencies = [
 
 [[package]]
 name = "redjs-macros"
-version = "0.12.0"
+version = "0.13.0"
 
 [[package]]
 name = "redjs-webgpu"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "half",
  "naga",
@@ -5742,7 +5742,7 @@ checksum = "8ee5873ec9cce0195efcb7a4e9507a04cd49aec9c83d0389df45b1ef7ba2e649"
 
 [[package]]
 name = "sk-app"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -5830,7 +5830,7 @@ dependencies = [
 
 [[package]]
 name = "sk-audio"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "redjs",
  "sk-windows",
@@ -5838,7 +5838,7 @@ dependencies = [
 
 [[package]]
 name = "sk-capi"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "redjs",
  "sk-app",
@@ -5846,7 +5846,7 @@ dependencies = [
 
 [[package]]
 name = "sk-clipboard"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "image",
  "objc2-app-kit 0.3.2",
@@ -5859,7 +5859,7 @@ dependencies = [
 
 [[package]]
 name = "sk-css"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "cssparser 0.37.0",
  "cssparser 0.38.0",
@@ -5874,7 +5874,7 @@ dependencies = [
 
 [[package]]
 name = "sk-desktop"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "ashpd 0.14.3",
  "async-io",
@@ -5902,11 +5902,11 @@ dependencies = [
 
 [[package]]
 name = "sk-editor"
-version = "0.12.0"
+version = "0.13.0"
 
 [[package]]
 name = "sk-effects"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5915,7 +5915,7 @@ dependencies = [
 
 [[package]]
 name = "sk-elements"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "sk-editor",
  "skathi-gpui",
@@ -5923,7 +5923,7 @@ dependencies = [
 
 [[package]]
 name = "sk-ffi"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "libc",
  "sk-windows",
@@ -5931,7 +5931,7 @@ dependencies = [
 
 [[package]]
 name = "sk-gamepad"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "gilrs",
  "hex",
@@ -5943,7 +5943,7 @@ dependencies = [
 
 [[package]]
 name = "sk-hid"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "libc",
  "objc2-core-foundation",
@@ -5953,7 +5953,7 @@ dependencies = [
 
 [[package]]
 name = "sk-hotkeys"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "keycode",
  "sk-windows",
@@ -5961,18 +5961,18 @@ dependencies = [
 
 [[package]]
 name = "sk-intrinsics"
-version = "0.12.0"
+version = "0.13.0"
 
 [[package]]
 name = "sk-iot-host"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "sk-app",
 ]
 
 [[package]]
 name = "sk-isolate"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -5980,7 +5980,7 @@ dependencies = [
 
 [[package]]
 name = "sk-locale"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "serde_json",
  "sk-runtime",
@@ -5988,7 +5988,7 @@ dependencies = [
 
 [[package]]
 name = "sk-lottie"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -6002,7 +6002,7 @@ dependencies = [
 
 [[package]]
 name = "sk-net"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "libc",
  "socket2",
@@ -6011,7 +6011,7 @@ dependencies = [
 
 [[package]]
 name = "sk-payload"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "brotli-decompressor",
  "hex",
@@ -6021,7 +6021,7 @@ dependencies = [
 
 [[package]]
 name = "sk-permissions"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "block2 0.6.2",
  "objc2 0.6.4",
@@ -6035,14 +6035,14 @@ dependencies = [
 
 [[package]]
 name = "sk-resample"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "sk-runtime"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "redjs",
  "redjs-webgpu",
@@ -6052,7 +6052,7 @@ dependencies = [
 
 [[package]]
 name = "sk-serial"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "libc",
  "objc2-core-foundation",
@@ -6062,7 +6062,7 @@ dependencies = [
 
 [[package]]
 name = "sk-sticker"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "lz4_flex",
  "sk-lottie",
@@ -6072,7 +6072,7 @@ dependencies = [
 
 [[package]]
 name = "sk-storage"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "core-foundation",
  "futures-lite",
@@ -6087,7 +6087,7 @@ dependencies = [
 
 [[package]]
 name = "sk-thorvg-sys"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "cc",
  "flate2",
@@ -6097,7 +6097,7 @@ dependencies = [
 
 [[package]]
 name = "sk-tree"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "block2 0.6.2",
  "futures",
@@ -6135,7 +6135,7 @@ dependencies = [
 
 [[package]]
 name = "sk-usb"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "futures-core",
  "libc",
@@ -6146,7 +6146,7 @@ dependencies = [
 
 [[package]]
 name = "sk-video"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "block2 0.6.2",
  "cc",
@@ -6170,14 +6170,14 @@ dependencies = [
 
 [[package]]
 name = "sk-vpx-sys"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "sk-webview"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "block2 0.6.2",
  "objc2 0.6.4",
@@ -6194,7 +6194,7 @@ dependencies = [
 
 [[package]]
 name = "sk-windows"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "windows-collections 0.100.0",
  "windows-core 0.100.0",
@@ -6204,11 +6204,11 @@ dependencies = [
 
 [[package]]
 name = "sk-yuv"
-version = "0.12.0"
+version = "0.13.0"
 
 [[package]]
 name = "skathi"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "serde_json",
  "sk-app",
@@ -6485,7 +6485,7 @@ dependencies = [
 
 [[package]]
 name = "skathi-macros"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "proc-macro2",
  "quote",
