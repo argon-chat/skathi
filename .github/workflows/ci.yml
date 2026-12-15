@@ -187,7 +187,9 @@ jobs:
       - name: Web Crypto platform tests
         env:
           SK_WEBCRYPTO_WPT: ${{ github.workspace }}/.wpt/WebCryptoAPI
-        run: cargo test --locked -p sk-runtime --test webcrypto --target ${{ matrix.target }} -- --ignored
+        run: |
+          cargo test --locked -p sk-runtime --test webcrypto --target ${{ matrix.target }} -- --ignored
+          cargo test --locked -p sk-iot-crypto --test wpt --target ${{ matrix.target }} -- --ignored
       - name: Tests
         run: cargo test --locked --workspace --target ${{ matrix.target }}
       - if: runner.os == 'Windows'

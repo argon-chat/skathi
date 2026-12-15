@@ -74,13 +74,14 @@ export function analyzeRules(options: Partial<AnalyzeInput> = {}): CheckReport {
   });
 }
 
-export function analyzeUnit(files: string[]): CheckReport {
+export function analyzeUnit(files: string[], options: Partial<AnalyzeInput> = {}): CheckReport {
   return analyze({
     typescript: ts,
     root: UNIT,
     entry: join(UNIT, "fine.ts"),
     modules: files.map((f) => join(UNIT, f)),
     toolVersion: "test",
+    ...options,
   });
 }
 

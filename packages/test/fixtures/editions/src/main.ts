@@ -25,6 +25,12 @@ const rejectionName = async (run: () => Promise<unknown>): Promise<string> => {
 
 const noDevice = {} as GPUDevice;
 
+const { subtle } = (
+  globalThis as unknown as {
+    crypto: { subtle: { generateKey(algorithm: object, extractable: boolean, usages: string[]): Promise<unknown> } };
+  }
+).crypto;
+
 // Only on a host without these parts: on desktop the calls below would reach a real tray and keyboard hook.
 async function probe() {
   const canvas = document.createElement("canvas");
@@ -57,6 +63,16 @@ async function probe() {
     },
     gamepads: gamepads.available,
     network: errorName(() => network.type),
+    keyPairs: await Promise.all(
+      (
+        [
+          [{ name: "Ed25519" }, ["sign"]],
+          [{ name: "X25519" }, ["deriveBits"]],
+          [{ name: "ECDSA", namedCurve: "P-256" }, ["sign"]],
+          [{ name: "ECDH", namedCurve: "P-384" }, ["deriveBits"]],
+        ] satisfies [object, string[]][]
+      ).map(([algorithm, usages]) => rejectionName(() => subtle.generateKey(algorithm, false, usages))),
+    ),
   };
 }
 

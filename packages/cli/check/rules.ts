@@ -57,6 +57,7 @@ export class Rules {
     private readonly typescript: TypeScript,
     private readonly checker: ts.TypeChecker,
     private readonly builtins: Builtins,
+    private readonly desktopCrypto = true,
   ) {}
 
   run(unit: Unit, file: ts.SourceFile, out: Finding[]): void {
@@ -455,7 +456,12 @@ export class Rules {
           literal = member.initializer;
         }
         const supported = cryptoAlgorithms.get(op);
-        if (t.isStringLiteralLike(literal) && supported && !supported.includes(literal.text.toUpperCase()))
+        if (
+          this.desktopCrypto &&
+          t.isStringLiteralLike(literal) &&
+          supported &&
+          !supported.includes(literal.text.toUpperCase())
+        )
           report(
             "SK6015",
             `${JSON.stringify(literal.text)} is unavailable for ${name}. Supported algorithms include ${supported.join(", ")}`,

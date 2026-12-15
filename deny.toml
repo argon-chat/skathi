@@ -41,3 +41,7 @@ confidence-threshold = 0.9
 [[licenses.exceptions]]
 crate = "sk-iot-host"
 allow = ["BUSL-1.1"]
+
+[[licenses.exceptions]]
+crate = "sk-iot-crypto"
+allow = ["BUSL-1.1"]

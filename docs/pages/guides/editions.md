@@ -40,6 +40,7 @@ The engine is the same: the renderer, CSS, text layout, the JS engine and your c
 | `skathi:ffi`, `skathi:fs`, `skathi:process`                          | yes            | yes                                  |
 | `skathi:serial`, `skathi:hid`, `skathi:usb`                          | yes            | yes                                  |
 | `navigator.connection`, `skathi:network` with `TcpSocket`            | yes            | yes                                  |
+| Web Crypto Ed25519, X25519, ECDSA and ECDH (P-256, P-384, P-521)     | no             | yes                                  |
 | WebGPU (`navigator.gpu`) and `skathi:gpu`                            | yes            | no                                   |
 | Spatial audio                                                        | Windows        | no                                   |
 | `appTray`, `appHotkeys`, `appNotifications`                          | yes            | no                                   |

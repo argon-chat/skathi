@@ -19,6 +19,11 @@ test("Web Crypto checks literal algorithms per operation and leaves dynamic name
   ]);
 });
 
+test("Web Crypto algorithm names are checked only for the desktop edition; a missing method is reported in every edition", () => {
+  const found = lines(analyzeUnit(["crypto.ts"], { edition: "iot" }), "crypto.ts");
+  expect(found.filter((line) => line.endsWith("SK6015"))).toEqual(["12:SK6015"]);
+});
+
 describe("SK1xxx: what breaks under AOT", () => {
   test("built-in members replaced, deleted or added to a locked object, also through a destructured alias or a symbol key (SK1001)", () => {
     const sk1001 = lines(report(), "src/builtins.ts").filter((l) => l.endsWith("SK1001"));
