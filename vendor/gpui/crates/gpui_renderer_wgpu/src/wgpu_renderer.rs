@@ -1179,7 +1179,8 @@ impl WgpuRenderer {
     }
 
     /// Whether captures are drawn and kept as snapshots
-    /// (`PlatformWindow::vn_supports_snapshots`); not on WebGL2.
+    /// (`PlatformWindow::vn_supports_snapshots`), and isolated layers
+    /// composited (`PlatformWindow::vn_composites_layers`); not on WebGL2.
     pub fn supports_snapshots(&self) -> bool {
         self.core()
             .is_some_and(|core| !core.uses_texture_instance_data)

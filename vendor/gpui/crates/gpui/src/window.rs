@@ -7237,8 +7237,9 @@ impl Window {
     /// until [`Self::vn_pop_group_opacity`] goes into an isolated layer that
     /// composites once at `opacity`, so a child does not show what its element
     /// painted under it. In prepaint the layer is only put on the clip stack,
-    /// for a deferred descendant to reopen. Past the renderers' nesting limit
-    /// the opacity is multiplied into each primitive instead.
+    /// for a deferred descendant to reopen. Past the renderers' nesting limit,
+    /// or where the renderer does not composite layers, the opacity is
+    /// multiplied into each primitive instead.
     pub(crate) fn vn_push_group_opacity(&mut self, opacity: f32, element: u64) -> VnGroupOpacity {
         // A deferred descendant reopens the whole clip chain, so prepaint
         // counts it against the limit as paint counts the open layers.
@@ -7246,7 +7247,7 @@ impl Window {
         let depth = chain
             .count()
             .max(self.next_frame.scene.vn_isolation_depth());
-        if depth >= VN_GROUP_OPACITY_MAX_DEPTH {
+        if depth >= VN_GROUP_OPACITY_MAX_DEPTH || !self.platform_window.vn_composites_layers() {
             let previous = self.element_opacity;
             self.element_opacity *= opacity;
             return VnGroupOpacity::Multiplied(previous);

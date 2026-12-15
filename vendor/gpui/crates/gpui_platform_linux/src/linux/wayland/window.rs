@@ -2415,6 +2415,10 @@ impl PlatformWindow for WaylandWindow {
             .is_some_and(|renderer| renderer.supports_snapshots())
     }
 
+    fn vn_composites_layers(&self) -> bool {
+        self.vn_supports_snapshots()
+    }
+
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         self.borrow()
             .renderer
