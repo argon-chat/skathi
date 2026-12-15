@@ -50,7 +50,7 @@ repository = "https://github.com/argon-chat/skathi"
 homepage = "https://skathi.land"
 
 [patch.crates-io]
-# gpui pins skathi-taffy =0.16.1, the argon-chat/taffy fork in vendor/taffy (branch `vue-native`:
+# gpui pins skathi-taffy =0.16.2, the argon-chat/taffy fork in vendor/taffy (branch `vue-native`:
 # upstream v0.16.1 plus patches).
 skathi-taffy = { path = "vendor/taffy" }
 
