@@ -2,7 +2,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::sync::{Arc, Mutex};
 
+use crate::power::{self, Hold, Level, Owner};
+use sk_runtime::host;
 use sk_runtime::host_fn;
 use sk_runtime::redjs::capi::JSClassRef;
 use sk_runtime::redjs::ffi::{redjs_protect, redjs_unprotect};
@@ -20,6 +23,8 @@ thread_local! {
     static PROTO: Cell<u64> = const { Cell::new(0) };
     static WAKE_LOCK: Cell<u64> = const { Cell::new(0) };
     static ACTIVE: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    static HOLD: RefCell<Option<Hold>> = const { RefCell::new(None) };
+    static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
 }
 
 fn class() -> JSClassRef {
@@ -47,10 +52,129 @@ unsafe fn release(g: *mut c_void, obj: u64) {
             a.is_empty()
         });
         if empty {
-            crate::power::hold_screen(false);
+            HOLD.take();
         }
         events::dispatch(g, obj, events::new_trusted_event(g, "release"));
         redjs_unprotect(g, obj);
+    }
+}
+
+struct Pending {
+    token: u32,
+    waiters: Vec<host::Settler>,
+    result: Arc<Mutex<Option<Hold>>>,
+}
+
+unsafe fn create(g: *mut c_void) -> u64 {
+    unsafe {
+        let obj = host_create(
+            g,
+            class(),
+            PROTO.with(|p| p.get()),
+            Sentinel { released: false },
+        );
+        redjs_protect(g, obj);
+        ACTIVE.with(|a| a.borrow_mut().push(obj));
+        obj
+    }
+}
+
+unsafe fn cancel(g: *mut c_void) {
+    if let Some(pending) = PENDING.take() {
+        unsafe {
+            let error = host::error(
+                g,
+                "NotAllowedError",
+                "The requesting page is no longer visible",
+            );
+            super::abandon(g, pending.token, error);
+            for waiter in pending.waiters {
+                waiter.reject(g, error);
+            }
+        }
+    }
+}
+
+unsafe fn complete(g: *mut c_void, _: u32, _: &serde_json::Value, _: u64) -> Result<u64, u64> {
+    let pending = PENDING.take().unwrap();
+    let hold = pending
+        .result
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
+    unsafe {
+        if hold.is_none() || page_hidden(g) {
+            let error = host::error(
+                g,
+                "NotAllowedError",
+                "The system could not keep the screen on for this page",
+            );
+            for waiter in pending.waiters {
+                waiter.reject(g, error);
+            }
+            return Err(error);
+        }
+        HOLD.set(hold);
+        let first = create(g);
+        for waiter in pending.waiters {
+            waiter.resolve(g, create(g));
+        }
+        Ok(first)
+    }
+}
+
+unsafe fn acquire(g: *mut c_void) -> u64 {
+    if HOLD.with(|held| held.borrow().is_some()) {
+        return unsafe { resolved_promise(g, create(g)) };
+    }
+    PENDING.with(|slot| {
+        let mut pending = slot.borrow_mut();
+        if let Some(batch) = pending.as_mut() {
+            let (promise, waiter) = unsafe { host::deferred(g) };
+            batch.waiters.push(waiter);
+            return promise;
+        }
+        let token = crate::next_token();
+        let result = Arc::new(Mutex::new(None));
+        let weak = Arc::downgrade(&result);
+        *pending = Some(Pending {
+            token,
+            waiters: Vec::new(),
+            result,
+        });
+        let started = std::thread::Builder::new()
+            .name("sk-wake-lock".into())
+            .spawn(move || {
+                if weak.strong_count() == 0 {
+                    return;
+                }
+                let hold = std::panic::catch_unwind(|| {
+                    power::hold(Level::Display, "Screen Wake Lock", Owner::Page)
+                })
+                .ok()
+                .and_then(Result::ok);
+                if let Some(result) = weak.upgrade() {
+                    *result.lock().unwrap_or_else(|p| p.into_inner()) = hold;
+                    crate::settle(token, Ok("null".into()));
+                }
+            });
+        if started.is_err() {
+            crate::settle(token, Ok("null".into()));
+        }
+        unsafe { super::awaiting(g, Ok(token), complete) }
+    })
+}
+
+pub(crate) unsafe fn reset(g: *mut c_void) {
+    unsafe {
+        cancel(g);
+        HOLD.take();
+        for object in ACTIVE.take() {
+            if let Some(s) = sentinel(g, object) {
+                s.released = true;
+            }
+            redjs_unprotect(g, object);
+        }
     }
 }
 
@@ -65,13 +189,7 @@ host_fn!(fn request(g, args) {
         if page_hidden(g) {
             return rejected(g, "NotAllowedError", "The requesting page is not visible");
         }
-        if ACTIVE.with(|a| a.borrow().is_empty()) && !crate::power::hold_screen(true) {
-            return rejected(g, "NotAllowedError", "The system refused to keep the screen on");
-        }
-        let obj = host_create(g, class(), PROTO.with(|p| p.get()), Sentinel { released: false });
-        redjs_protect(g, obj);
-        ACTIVE.with(|a| a.borrow_mut().push(obj));
-        resolved_promise(g, obj)
+        acquire(g)
     }
 });
 
@@ -116,6 +234,7 @@ host_fn!(fn set_onrelease(g, args) {
 host_fn!(fn on_visibility(g, _args) {
     unsafe {
         if page_hidden(g) {
+            cancel(g);
             for obj in ACTIVE.with(|a| a.borrow().clone()) {
                 release(g, obj);
             }
@@ -177,10 +296,26 @@ pub(super) unsafe fn install(g: *mut c_void, nav: u64, event_target: u64) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn sentinels_share_one_request_and_a_hidden_page_releases_them() {
+    fn hiding_while_acquiring_rejects_all_waiters_even_if_shown_again() {
         let out = super::super::testing::run(
+            r#"
+            const requests = [navigator.wakeLock.request(), navigator.wakeLock.request()];
+            Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+            document.dispatchEvent(new Event('visibilitychange'));
+            Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+            return (await Promise.allSettled(requests)).map(r => r.reason?.name);
+            "#,
+        );
+        assert_eq!(out, "NotAllowedError,NotAllowedError");
+    }
+
+    #[test]
+    fn sentinels_share_one_request_and_a_hidden_page_releases_them() {
+        let run = || {
+            super::super::testing::run(
             "const log = []; \
-             const a = await navigator.wakeLock.request('screen'); const b = await navigator.wakeLock.request(); \
+             const [a,b] = await Promise.all([navigator.wakeLock.request('screen'), navigator.wakeLock.request()]); \
+             const c = await navigator.wakeLock.request(); await c.release(); \
              a.onrelease = (e) => log.push('on:' + e.type); a.addEventListener('release', () => log.push('listener')); \
              log.push(a.type, a.released, a instanceof EventTarget, a instanceof WakeLockSentinel); \
              await a.release(); await a.release(); log.push(a.released); \
@@ -191,11 +326,15 @@ mod tests {
              try { await navigator.wakeLock.request(); } catch (e) { log.push(e.name); } \
              Object.defineProperty(document, 'hidden', { value: false, configurable: true }); \
              return log.join();",
-        );
+        )
+        };
+        #[cfg(target_os = "linux")]
+        let out = crate::power::screen_test(run);
+        #[cfg(not(target_os = "linux"))]
+        let out = run();
         assert_eq!(
             out,
             "screen,false,true,true,listener,on:release,true,true,ctor:true,true,NotAllowedError"
         );
-        assert!(crate::power::hold_screen(false));
     }
 }

@@ -81,6 +81,31 @@ impl Logind {
     }
 }
 
+pub(crate) fn screen_test(run: impl FnOnce() -> String) -> String {
+    let (server, client) = block_on(pair());
+    let (closed, close) = channel();
+    let (called, call) = channel();
+    block_on(server.object_server().at(
+        DESKTOP,
+        Portal {
+            status: Some(0),
+            alternate: false,
+            closed,
+            called,
+        },
+    ))
+    .unwrap();
+    *SCREEN_BUS.lock().unwrap() = Some(client);
+    let output = run();
+    SCREEN_BUS.lock().unwrap().take();
+    let (flags, reason) = call.recv_timeout(LIMIT).unwrap();
+    assert_eq!(flags, (InhibitFlags::SUSPEND | InhibitFlags::IDLE).bits());
+    assert_eq!(reason, "Screen Wake Lock");
+    assert!(call.try_recv().is_err());
+    close.recv_timeout(LIMIT).unwrap();
+    output
+}
+
 fn check_portal(level: Level, alternate: bool, status: Option<u32>) {
     let (server, client) = block_on(pair());
     let (closed, close) = channel();

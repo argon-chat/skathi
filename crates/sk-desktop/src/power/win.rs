@@ -146,18 +146,6 @@ pub(super) fn request(level: Level, reason: &str) -> Result<Request, HoldError> 
     })
 }
 
-static HELD: Mutex<Option<Request>> = Mutex::new(None);
-
-pub fn hold_screen(on: bool) -> bool {
-    let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
-    if !on {
-        *held = None;
-    } else if held.is_none() {
-        *held = request(Level::Display, "Screen Wake Lock").ok();
-    }
-    held.is_some() == on
-}
-
 #[cfg(test)]
 mod tests {
     #[test]

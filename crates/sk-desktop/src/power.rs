@@ -38,7 +38,5 @@ pub use monitor::{
     init, pressure_sample, scheme, set_pressure_demand, Pressure, PressureSample, Scheme,
 };
 
-#[cfg(all(feature = "power", target_os = "macos"))]
-pub use mac::hold_screen;
-#[cfg(all(feature = "power", target_os = "windows"))]
-pub use win::hold_screen;
+#[cfg(all(test, feature = "power", target_os = "linux"))]
+pub(crate) use linux::screen_test;

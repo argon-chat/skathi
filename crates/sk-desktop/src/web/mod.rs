@@ -1,5 +1,5 @@
 //! The JS surface of sk-desktop as native objects: `appShell`, `appLaunch` with `launchQueue`,
-//! `appCapture`, and on Windows and macOS badging, screen wake lock, media session, Web Share and
+//! `appCapture`, screen wake lock, and on Windows and macOS badging, media session, Web Share and
 //! passkeys. A promise for host work is settled from the desktop queue by [`deliver`].
 
 use std::cell::{Cell, RefCell};
@@ -31,8 +31,8 @@ mod media_session;
 mod network;
 #[cfg(all(feature = "share", any(target_os = "windows", target_os = "macos")))]
 mod share;
-#[cfg(all(feature = "power", any(target_os = "windows", target_os = "macos")))]
-mod wake_lock;
+#[cfg(feature = "power")]
+pub(crate) mod wake_lock;
 
 pub(crate) use sk_runtime::host::{error, global, rejected, rejected_with};
 
@@ -289,13 +289,13 @@ pub(crate) unsafe fn install(g: *mut c_void) {
         #[cfg(feature = "network")]
         network::install(g, event_target);
         fsa::install(g);
+        #[cfg(feature = "power")]
+        wake_lock::install(g, navigator_proto(g), event_target);
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             let nav = navigator_proto(g);
             #[cfg(feature = "badge")]
             badge::install(g, nav);
-            #[cfg(feature = "power")]
-            wake_lock::install(g, nav, event_target);
             #[cfg(feature = "media-session")]
             media_session::install(g, nav);
             #[cfg(feature = "share")]

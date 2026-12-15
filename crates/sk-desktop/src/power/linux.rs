@@ -241,8 +241,23 @@ async fn acquire(
 }
 
 pub(super) fn request(level: Level, reason: &str) -> Result<Inhibitor, HoldError> {
-    async_io::block_on(acquire(level, reason, None, system_bus(), LIMIT))
+    #[cfg(test)]
+    let session = SCREEN_BUS.lock().unwrap().clone();
+    #[cfg(not(test))]
+    let session: Option<Connection> = None;
+    async_io::block_on(acquire(
+        level,
+        reason,
+        session.as_ref(),
+        system_bus(),
+        LIMIT,
+    ))
 }
+
+#[cfg(test)]
+static SCREEN_BUS: Mutex<Option<Connection>> = Mutex::new(None);
+#[cfg(test)]
+pub(crate) use tests::screen_test;
 
 #[cfg(test)]
 mod tests;

@@ -1388,6 +1388,11 @@ fn run_app() {
             }
             sk_desktop::set_log_sink(|kind, text| sk_tree::log::record(kind, text));
             sk_desktop::install(rt);
+            #[cfg(feature = "power")]
+            {
+                js::on_reload(sk_desktop::release_wake_locks);
+                js::on_shutdown(sk_desktop::release_wake_locks);
+            }
             // A file dialog is owned by the window published for the call that asked.
             sk_desktop::dialog::set_owner_resolver(dialogs::owner);
             #[cfg(feature = "dialogs")]
