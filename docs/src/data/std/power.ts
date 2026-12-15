@@ -61,7 +61,8 @@ export async function present(finished: Promise<void>, signal: AbortSignal) {
     ],
     edgeCases: [
       "A blank reason, a NUL character, more than 200 characters, an invalid level, a negative or nonfinite timeout, an invalid signal or a nonfunction task rejects with `TypeError`.",
-      "An already aborted signal rejects with its reason and skips the task. Reloading while a request is pending rejects it with `AbortError` (`ECANCELED`).",
+      "An already aborted signal rejects with its reason and skips the task. If the signal aborts while the system is considering the request, the manual form rejects with the signal’s reason. The task form runs the task with an already released hold.",
+      "Reloading while a request is pending rejects it with `AbortError` (`ECANCELED`).",
       "A manual request rejects with `NotSupportedError` (`ENOTSUP`) when the host lacks the power feature or the system lacks the requested mechanism. An OS refusal gives `NotAllowedError` (`EACCES`).",
     ],
     aliases: [

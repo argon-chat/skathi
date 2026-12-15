@@ -35,6 +35,85 @@ struct Pending {
     outcome: Arc<Mutex<Option<Outcome>>>,
 }
 
+impl Pending {
+    unsafe fn reject(self, g: *mut c_void, failure: Failure) {
+        unsafe {
+            if self.task != UNDEF {
+                redjs_unprotect(g, self.task);
+            }
+            redjs_unprotect(g, self.object);
+            self.settler.reject(g, failure.to_js(g));
+        }
+    }
+}
+
+struct Acquisition {
+    owner: ContextId,
+    global: usize,
+    id: u64,
+    outcome: Weak<Mutex<Option<Outcome>>>,
+}
+
+impl Drop for Acquisition {
+    fn drop(&mut self) {
+        if self.outcome.strong_count() == 0 {
+            return;
+        }
+        let (global, id) = (self.global, self.id);
+        tasks::finish(
+            self.owner,
+            Box::new(move || {
+                // SAFETY: the owner pump drops this callback when its context exits.
+                unsafe { complete(global as *mut c_void, id) }
+            }),
+        );
+    }
+}
+
+impl Acquisition {
+    fn answer(self, result: Outcome) {
+        if let Some(slot) = self.outcome.upgrade() {
+            *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(result);
+        }
+    }
+
+    fn submit(self, level: Level, reason: String, source: Owner) {
+        #[cfg(feature = "power")]
+        if let Some(hold) = sk_desktop::power::try_share(level, &reason, source) {
+            return self.answer(Ok(Box::new(hold)));
+        }
+        static QUEUE: Mutex<Option<mpsc::Sender<tasks::Done>>> = Mutex::new(None);
+        let mut queue = QUEUE.lock().unwrap_or_else(|p| p.into_inner());
+        if queue.is_none() {
+            let (tx, rx) = mpsc::channel::<tasks::Done>();
+            if std::thread::Builder::new()
+                .name("sk-power".into())
+                .spawn(move || {
+                    for job in rx {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                    }
+                })
+                .is_err()
+            {
+                return;
+            }
+            *queue = Some(tx);
+        }
+        let job = Box::new(move || {
+            if self.outcome.strong_count() != 0 {
+                self.answer(acquire(level, &reason, source));
+            }
+        });
+        #[cfg(test)]
+        if tests::DROP_NEXT.replace(false) {
+            return;
+        }
+        if queue.as_ref().unwrap().send(job).is_err() {
+            *queue = None;
+        }
+    }
+}
+
 struct Live {
     id: u64,
     request: Arc<Mutex<Option<Request>>>,
@@ -256,18 +335,26 @@ unsafe fn complete(g: *mut c_void, id: u64) {
     let Some(pending) = PENDING.with(|p| p.borrow_mut().remove(&id)) else {
         return;
     };
+    let result = pending
+        .outcome
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
+    let Some(result) = result else {
+        let error = Failure::new(
+            "OperationError",
+            "EIO",
+            "The host could not process the awake request",
+        );
+        return unsafe { pending.reject(g, error) };
+    };
     let Pending {
         object,
         task,
         timeout,
         settler,
-        outcome,
+        ..
     } = pending;
-    let result = outcome
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .take()
-        .unwrap();
     unsafe {
         let signal = slot_get(g, object, "signal");
         let result = if signal != UNDEF && abort::is_aborted(g, signal) {
@@ -378,15 +465,7 @@ std_fn!(fn keep_awake(g, args) {
         PENDING.with(|p| p.borrow_mut().insert(id, Pending { object, task, timeout, settler, outcome }));
         let owner = tasks::owner(g);
         let source = if WORKER.get() { Owner::Worker(owner.0) } else { Owner::Page };
-        let global = g as usize;
-        crate::embed::pool_run(Box::new(move || {
-            if weak.strong_count() == 0 { return; }
-            let result = std::panic::catch_unwind(|| acquire(level, &reason, source)).unwrap_or(Err(HoldError::Refused));
-            let Some(slot) = weak.upgrade() else { return };
-            *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(result);
-            drop(slot);
-            tasks::finish(owner, Box::new(move || complete(global as *mut c_void, id)));
-        }));
+        Acquisition { owner, global: g as usize, id, outcome: weak }.submit(level, reason, source);
         Ok(promise)
     }))
 });
@@ -436,16 +515,12 @@ unsafe fn close_all(g: *mut c_void) {
             release(g, object, None);
         }
         for request in pending.into_values() {
-            if request.task != UNDEF {
-                redjs_unprotect(g, request.task);
-            }
-            redjs_unprotect(g, request.object);
             let failure = Failure::new(
                 "AbortError",
                 "ECANCELED",
                 "The page closed before the system answered the awake request",
             );
-            request.settler.reject(g, failure.to_js(g));
+            request.reject(g, failure);
         }
     }
 }

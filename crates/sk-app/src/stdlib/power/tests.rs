@@ -1,8 +1,14 @@
 use super::*;
 use sk_runtime::runtime::{PUMP_MICROTASKS, PUMP_TIMERS};
 use sk_runtime::JsRuntime;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+thread_local! {
+    pub(super) static DROP_NEXT: Cell<bool> = const { Cell::new(false) };
+}
+
+static RELEASED_BEFORE_TEARDOWN: AtomicBool = AtomicBool::new(false);
 static REQUESTS: Mutex<Vec<(Owner, String, Level)>> = Mutex::new(Vec::new());
 
 struct Recording(Owner, String);
@@ -10,6 +16,13 @@ struct Recording(Owner, String);
 impl Drop for Recording {
     fn drop(&mut self) {
         let mut requests = REQUESTS.lock().unwrap();
+        if matches!(self.0, Owner::Worker(_)) && self.1 == "sync" {
+            // During a thread-local destructor LIVE is already inaccessible.
+            RELEASED_BEFORE_TEARDOWN.store(
+                LIVE.try_with(|_| WORKER.get()).unwrap_or(false),
+                Ordering::Release,
+            );
+        }
         let index = requests
             .iter()
             .position(|(owner, reason, _)| *owner == self.0 && *reason == self.1)
@@ -159,8 +172,10 @@ fn invalid_options_and_aborted_signals_skip_the_task_but_os_failure_runs_it() {
             catch (e) { log.push(e === reason); }
             const pending = new AbortController();
             const result = keep({...options, signal: pending.signal});
+            const task = keep({...options, signal: pending.signal}, h => h.released);
             pending.abort(reason);
             try { await result; } catch (e) { log.push(e === reason); }
+            log.push(await task);
             for (const reason of ["refused", "unsupported"]) {
                 try { await keep({reason}); } catch (e) { log.push(e.name, e.code); }
                 log.push(await keep({reason}, h => h.released));
@@ -170,13 +185,30 @@ fn invalid_options_and_aborted_signals_skip_the_task_but_os_failure_runs_it() {
         );
         assert_eq!(
             log,
-            "true,true,NotAllowedError,EACCES,true,NotSupportedError,ENOTSUP,true"
+            "true,true,true,NotAllowedError,EACCES,true,NotSupportedError,ENOTSUP,true"
         );
     });
 }
 
 #[test]
-fn collection_and_component_updates_keep_the_hold_until_page_reload() {
+fn dropped_acquisition_rejects_without_running_the_task() {
+    check(|rt| {
+        DROP_NEXT.set(true);
+        let log = run(
+            rt,
+            r#"
+            let ran = false;
+            try { await keep(options, () => { ran = true }); }
+            catch (e) { return [e.name, e.code, ran]; }
+        "#,
+        );
+        assert_eq!(log, "OperationError,EIO,false");
+        assert!(PENDING.with(|p| p.borrow().is_empty()));
+    });
+}
+
+#[test]
+fn collection_and_terminate_for_reload_keep_the_hold_until_page_reload() {
     check(|rt| {
         let ctx = rt.ctx();
         assert_eq!(
@@ -222,6 +254,7 @@ fn collection_and_component_updates_keep_the_hold_until_page_reload() {
 #[test]
 fn terminating_a_worker_releases_its_own_request() {
     check(|rt| {
+        RELEASED_BEFORE_TEARDOWN.store(false, Ordering::Release);
         assert_eq!(
             run(
                 rt,
@@ -241,6 +274,7 @@ fn terminating_a_worker_releases_its_own_request() {
             .any(|(owner, reason, _)| matches!(owner, Owner::Worker(_)) && reason == "sync"));
         rt.ctx().eval("powerWorker.terminate(); 0").unwrap();
         until(rt, || REQUESTS.lock().unwrap().len() == 1);
+        assert!(RELEASED_BEFORE_TEARDOWN.load(Ordering::Acquire));
         assert_eq!(
             run(
                 rt,
