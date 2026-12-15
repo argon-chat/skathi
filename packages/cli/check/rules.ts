@@ -464,7 +464,9 @@ export class Rules {
         )
           report(
             "SK6015",
-            `${JSON.stringify(literal.text)} is unavailable for ${name}. Supported algorithms include ${supported.join(", ")}`,
+            supported.length === 0
+              ? `${JSON.stringify(literal.text)} is unavailable: the desktop host has no algorithm for ${name}`
+              : `${JSON.stringify(literal.text)} is unavailable for ${name}. Supported algorithms include ${supported.join(", ")}`,
             ...span(literal),
           );
       };
@@ -472,6 +474,8 @@ export class Rules {
         check(name, args[name === "importKey" ? 2 : name === "wrapKey" || name === "unwrapKey" ? 3 : 0]);
       if (name === "deriveKey") check("derivedKeyType", args[2]);
       if (name === "unwrapKey") check("importKey", args[4]);
+      if (name === "encapsulateKey") check("importKey", args[2]);
+      if (name === "decapsulateKey") check("importKey", args[3]);
       return;
     }
     if (callee === "Worker" && t.isNewExpression(node)) {

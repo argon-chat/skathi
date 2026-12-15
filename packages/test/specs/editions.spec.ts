@@ -55,7 +55,7 @@ test.if(EDITION === "iot")(
     });
     expect(p.gamepads).toBe(false);
     expect(p.network).toBe("none");
-    expect(p.keyPairs).toEqual(["none", "none", "none", "none"]);
+    expect(p.keyPairs).toEqual(["none", "none", "none", "none", "none", "none"]);
   },
   T,
 );

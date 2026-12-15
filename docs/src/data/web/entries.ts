@@ -972,10 +972,13 @@ const streams = section("Streams, binary data and encoding", [
       },
     ],
     notes: [
-      "Use `generateKey` for HMAC and AES keys. `importKey` and `exportKey` support raw bytes and JSON Web Keys for both.",
+      "Use `generateKey` for HMAC and AES keys. `importKey` and `exportKey` support raw bytes (`raw` or `raw-secret`) and JSON Web Keys for both.",
       "Available on pages, in workers and in isolates. Small operations can return an already settled promise. PBKDF2 runs off the JavaScript thread.",
     ],
-    limitations: ["Asymmetric algorithms and the `spki` and `pkcs8` formats are unavailable."],
+    limitations: [
+      "Asymmetric algorithms and the `spki` and `pkcs8` formats are unavailable.",
+      "`encapsulateKey`, `encapsulateBits`, `decapsulateKey` and `decapsulateBits` reject with `NotSupportedError`: no algorithm supports them.",
+    ],
     related: ["crypto-key", "crypto-get-random-values", "crypto-random-uuid"],
     aliases: ["crypto.subtle", "Web Crypto"],
   }),

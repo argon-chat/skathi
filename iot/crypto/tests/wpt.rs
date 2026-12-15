@@ -30,6 +30,15 @@ const FILES: &[&str] = &[
     "derive_bits_keys/ecdh_bits",
     "derive_bits_keys/ecdh_keys",
     "wrapKey_unwrapKey/wrapKey_unwrapKey",
+    "modern-algos/generateKey/successes_ML-KEM",
+    "modern-algos/generateKey/failures_ML-KEM",
+    "modern-algos/generateKey/successes_ML-DSA",
+    "modern-algos/generateKey/failures_ML-DSA",
+    "modern-algos/import_export/ML-KEM_importKey",
+    "modern-algos/import_export/ML-DSA_importKey",
+    "modern-algos/encap_decap/encap_decap_bits",
+    "modern-algos/encap_decap/encap_decap_keys",
+    "modern-algos/sign_verify/mldsa",
 ];
 
 #[test]
@@ -50,7 +59,7 @@ fn web_platform_tests() {
         let file = Path::new(&root).join(format!("{path}.https.any.js"));
         let source = std::fs::read_to_string(&file).unwrap();
         let mut script = String::from(
-            "globalThis.wptResult=null; globalThis.wptSkip=/RSA|(?:en|de)capsulate(?:Key|Bits)/; (async()=>{\n",
+            "globalThis.wptResult=null; globalThis.wptSkip=/RSA|MLKEM[0-9]/; (async()=>{\n",
         );
         script.push_str(include_str!("../../../packages/test/webcrypto/harness.js"));
         for dep in source

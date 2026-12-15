@@ -70,6 +70,8 @@ async function probe() {
           [{ name: "X25519" }, ["deriveBits"]],
           [{ name: "ECDSA", namedCurve: "P-256" }, ["sign"]],
           [{ name: "ECDH", namedCurve: "P-384" }, ["deriveBits"]],
+          [{ name: "ML-KEM-768" }, ["decapsulateBits"]],
+          [{ name: "ML-DSA-65" }, ["sign"]],
         ] satisfies [object, string[]][]
       ).map(([algorithm, usages]) => rejectionName(() => subtle.generateKey(algorithm, false, usages))),
     ),

@@ -155,6 +155,79 @@ fn the_open_host_refuses_these_algorithms() {
         await rejects(subtle.verify(alg,hmac,bytes(1),bytes(1)),"NotSupportedError");
         await rejects(subtle.deriveBits(alg,hmac,8),"NotSupportedError");
       }
+      for(const name of ["ML-KEM-512","ML-KEM-768","ML-KEM-1024","ML-DSA-44","ML-DSA-65","ML-DSA-87"]){
+        await rejects(subtle.generateKey(name,true,["sign","decapsulateBits"]),"NotSupportedError");
+        await rejects(subtle.importKey("raw-seed",new Uint8Array(64),name,true,[]),"NotSupportedError");
+        await rejects(subtle.encapsulateBits(name,hmac),"NotSupportedError");
+        await rejects(subtle.decapsulateKey(name,hmac,bytes(1),"AES-GCM",true,["encrypt"]),"NotSupportedError");
+        await rejects(subtle.sign(name,hmac,bytes(1)),"NotSupportedError");
+      }
+    "#,
+    );
+}
+
+#[test]
+fn lattice_keys_encapsulate_sign_and_check_their_jwk() {
+    run(
+        &context(sk_iot_crypto::registry()),
+        r#"
+      for(const [name,ct] of [["ML-KEM-512",768],["ML-KEM-768",1088],["ML-KEM-1024",1568]]){
+        const all=["encapsulateKey","encapsulateBits","decapsulateKey","decapsulateBits"];
+        const {publicKey,privateKey}=await subtle.generateKey(name,false,all);
+        eq([publicKey.algorithm,publicKey.usages,privateKey.usages,privateKey.extractable],[{name},all.slice(0,2),all.slice(2),false]);
+        const {ciphertext,sharedKey}=await subtle.encapsulateKey(name,publicKey,{name:"AES-GCM",length:256},true,["encrypt"]);
+        eq(ciphertext.byteLength,ct);
+        const opened=await subtle.decapsulateKey(name,privateKey,ciphertext,"AES-GCM",false,["decrypt"]);
+        const iv=bytes(1,2,3,4,5,6,7,8,9,10,11,12);
+        eq(hex(await subtle.decrypt({name:"AES-GCM",iv},opened,await subtle.encrypt({name:"AES-GCM",iv},sharedKey,bytes(42)))),"2a");
+        const bits=await subtle.encapsulateBits(name,publicKey);
+        eq(hex(await subtle.decapsulateBits(name,privateKey,bits.ciphertext)),hex(bits.sharedKey));
+        const tampered=new Uint8Array(bits.ciphertext); tampered[ct-1]^=1;
+        const rejected=await subtle.decapsulateBits(name,privateKey,tampered);
+        eq(rejected.byteLength,32);
+        eq(hex(rejected)!==hex(bits.sharedKey),true);
+        eq(hex(await subtle.decapsulateBits(name,privateKey,tampered)),hex(rejected));
+        await rejects(subtle.decapsulateBits(name,privateKey,tampered.slice(1)),"OperationError");
+        await rejects(subtle.encapsulateBits(name,privateKey),"InvalidAccessError");
+        await rejects(subtle.decapsulateBits(name,publicKey,bits.ciphertext),"InvalidAccessError");
+        for(const f of ["pkcs8","raw-seed","jwk"]) await rejects(subtle.exportKey(f,privateKey),"InvalidAccessError");
+        await rejects(subtle.generateKey(name,true,["sign"]),"SyntaxError");
+        const open=await subtle.generateKey(name,true,all);
+        const jwk=await subtle.exportKey("jwk",open.privateKey);
+        eq([jwk.kty,jwk.alg,jwk.key_ops,jwk.ext,typeof jwk.priv,typeof jwk.pub],["AKP",name,all.slice(2),true,"string","string"]);
+        const back=await subtle.importKey("jwk",jwk,name,true,["decapsulateBits"]);
+        eq(hex(await subtle.exportKey("raw-seed",back)),hex(await subtle.exportKey("raw-seed",open.privateKey)));
+        const other=await subtle.exportKey("jwk",(await subtle.generateKey(name,true,all)).publicKey);
+        for(const bad of [{kty:"OKP"},{alg:name==="ML-KEM-512"?"ML-KEM-768":"ML-KEM-512"},{alg:undefined},{use:"sig"},{pub:other.pub},{pub:undefined},
+                          {priv:jwk.priv.slice(0,-2)},{ext:false},{key_ops:["decapsulateKey"]}])
+          await rejects(subtle.importKey("jwk",{...jwk,...bad},name,true,["decapsulateBits"]),"DataError");
+        await rejects(subtle.importKey("jwk",jwk,name,true,["encapsulateBits"]),"SyntaxError");
+        const pub={kty:"AKP",alg:name,pub:jwk.pub};
+        eq((await subtle.importKey("jwk",pub,name,true,["encapsulateBits"])).type,"public");
+      }
+      const msg=new TextEncoder().encode("firmware");
+      for(const name of ["ML-DSA-44","ML-DSA-65","ML-DSA-87"]){
+        const {publicKey,privateKey}=await subtle.generateKey(name,false,["sign","verify"]);
+        const context=bytes(1,2,3);
+        const sig=await subtle.sign({name,context},privateKey,msg);
+        eq(await subtle.verify({name,context},publicKey,sig,msg),true);
+        eq(await subtle.verify(name,publicKey,sig,msg),false);
+        eq(await subtle.verify({name,context:bytes(1,2)},publicKey,sig,msg),false);
+        const plain=await subtle.sign(name,privateKey,msg);
+        eq(await subtle.verify({name,context:new Uint8Array(0)},publicKey,plain,msg),true);
+        await rejects(subtle.sign({name,context:new Uint8Array(256)},privateKey,msg),"OperationError");
+        await rejects(subtle.verify({name,context:new Uint8Array(256)},publicKey,sig,msg),"OperationError");
+        await rejects(subtle.sign(name,publicKey,msg),"InvalidAccessError");
+        await rejects(subtle.generateKey(name,true,["encapsulateBits"]),"SyntaxError");
+        const jwk=await subtle.exportKey("jwk",publicKey);
+        eq([jwk.kty,jwk.alg,jwk.key_ops],["AKP",name,["verify"]]);
+        await rejects(subtle.importKey("jwk",{...jwk,use:"enc"},name,true,["verify"]),"DataError");
+        const spki=await subtle.importKey("spki",await subtle.exportKey("spki",publicKey),name,true,["verify"]);
+        eq(await subtle.verify({name,context},spki,sig,msg),true);
+      }
+      const kem=await subtle.generateKey("ML-KEM-768",true,["decapsulateBits"]);
+      await rejects(subtle.importKey("spki",await subtle.exportKey("spki",kem.publicKey),"ML-KEM-512",true,[]),"DataError");
+      await rejects(subtle.importKey("pkcs8",await subtle.exportKey("pkcs8",kem.privateKey),"ML-DSA-65",true,["sign"]),"DataError");
     "#,
     );
 }

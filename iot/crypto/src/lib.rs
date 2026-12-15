@@ -1,14 +1,17 @@
 //! The asymmetric Web Crypto algorithms of the Skathi iot edition, as rows of redjs's algorithm table.
 
+mod akp;
 mod asn1;
 mod ec;
 mod jwk;
+mod mldsa;
+mod mlkem;
 mod okp;
 
 use redjs::webapi::crypto::{Bytes, Error, Registry, Result};
 use zeroize::Zeroizing;
 
-/// The open host's algorithms with Ed25519, X25519, ECDSA and ECDH added.
+/// The open host's algorithms with Ed25519, X25519, ECDSA, ECDH, ML-KEM and ML-DSA added.
 pub fn registry() -> Registry {
     let mut registry = Registry::default();
     register(&mut registry);
@@ -17,7 +20,18 @@ pub fn registry() -> Registry {
 
 /// Adds this edition's algorithms to `registry`.
 pub fn register(registry: &mut Registry) {
-    for row in [&okp::ED25519, &okp::X25519, &ec::ECDSA, &ec::ECDH] {
+    for row in [
+        &okp::ED25519,
+        &okp::X25519,
+        &ec::ECDSA,
+        &ec::ECDH,
+        &mlkem::ML_KEM_512,
+        &mlkem::ML_KEM_768,
+        &mlkem::ML_KEM_1024,
+        &mldsa::ML_DSA_44,
+        &mldsa::ML_DSA_65,
+        &mldsa::ML_DSA_87,
+    ] {
         registry.register(row);
     }
 }
