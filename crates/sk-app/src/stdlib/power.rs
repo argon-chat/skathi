@@ -123,7 +123,7 @@ struct Live {
 }
 
 thread_local! {
-    static WORKER: Cell<bool> = const { Cell::new(false) };
+    static WORKER: Cell<Option<u64>> = const { Cell::new(None) };
     static NEXT: Cell<u64> = const { Cell::new(0) };
     static PENDING: RefCell<BTreeMap<u64, Pending>> = const { RefCell::new(BTreeMap::new()) };
     static LIVE: RefCell<BTreeMap<u64, Live>> = const { RefCell::new(BTreeMap::new()) };
@@ -469,7 +469,7 @@ std_fn!(fn keep_awake(g, args) {
         PENDING.with(|p| p.borrow_mut().insert(id, Pending { context: owner, object, task, timeout, settler, outcome }));
         let source = if let Some(id) = super::isolator::isolate_id(g) {
             Owner::Isolate(id)
-        } else if WORKER.get() { Owner::Worker(owner.0) } else { Owner::Page };
+        } else if let Some(id) = WORKER.get() { Owner::Worker(id) } else { Owner::Page };
         Acquisition { owner, global: g as usize, id, outcome: weak }.submit(level, reason, source);
         Ok(promise)
     }))
@@ -566,13 +566,16 @@ unsafe fn close_all(g: *mut c_void) {
     }
 }
 
+pub(super) fn set_worker(id: u64) {
+    WORKER.set(Some(id));
+}
+
 pub(super) fn worker_exit() {
     PENDING.with(|p| p.borrow_mut().clear());
     LIVE.with(|live| live.borrow_mut().clear());
 }
 
 pub(super) unsafe fn install(g: *mut c_void, std: u64, profile: super::Profile) {
-    WORKER.set(profile == super::Profile::Worker);
     unsafe {
         let target = get(g, get(g, host::global(g), "EventTarget"), "prototype");
         let hold = support::class(

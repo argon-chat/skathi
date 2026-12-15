@@ -232,6 +232,13 @@ fn endpoint(id: u64) -> Option<Rc<Endpoint>> {
     LIVE.with(|live| live.borrow().get(&id).cloned())
 }
 
+#[cfg(all(sk_devtools, feature = "power"))]
+pub(crate) fn name(id: u64) -> Option<String> {
+    endpoint(id)
+        .map(|e| e.name.clone())
+        .filter(|name| !name.is_empty())
+}
+
 fn plugin(id: u64) -> Option<Rc<Endpoint>> {
     PLUGINS.with(|plugins| plugins.borrow().get(&id).cloned())
 }
