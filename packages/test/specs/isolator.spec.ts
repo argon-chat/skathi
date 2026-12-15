@@ -15,7 +15,7 @@ import { X509Certificate } from "node:crypto";
 import { createSecureServer } from "node:http2";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { launch } from "../src/index";
+import { launch, testHost } from "../src/index";
 
 const app = await launch({
   app: "packages/test/apps/isolator/src/main.ts",
@@ -506,15 +506,21 @@ test("a helper crash rejects pending calls and the host can start another isolat
   );
   try {
     const holds = async () => ((await app.send("power")) as { holds: unknown[] }).holds;
-    expect(held).toBe("Plugin export");
-    expect(await holds()).toContainEqual(
-      expect.objectContaining({
-        owner: "isolate:exporter",
-        reason: held,
-        level: "display",
-        ...(process.env.SK_TEST_SWAY === "1" ? { backend: "wayland" } : {}),
-      }),
-    );
+    const host = await testHost();
+    if (host.edition !== "desktop" && !host.stdModules.has("power")) {
+      expect(held).toBe("NotSupportedError");
+      expect(await holds()).toEqual([]);
+    } else {
+      expect(held).toBe("Plugin export");
+      expect(await holds()).toContainEqual(
+        expect.objectContaining({
+          owner: "isolate:exporter",
+          reason: held,
+          level: "display",
+          ...(process.env.SK_TEST_SWAY === "1" ? { backend: "wayland" } : {}),
+        }),
+      );
+    }
     const children = helpers();
     expect(children).toHaveLength(1);
     const [pid] = children;
