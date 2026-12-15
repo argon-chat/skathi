@@ -34,6 +34,7 @@ fn web_platform_tests() {
                 "generateKey/failures_HMAC",
                 "import_export/symmetric_importKey",
                 "wrapKey_unwrapKey/aes_kw_unwrapKey_failures",
+                "wrapKey_unwrapKey/wrapKey_unwrapKey",
                 "derive_bits_keys/hkdf",
                 "derive_bits_keys/pbkdf2",
                 "encrypt_decrypt/aes_gcm",

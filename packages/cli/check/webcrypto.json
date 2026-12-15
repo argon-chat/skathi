@@ -14,8 +14,6 @@
   ],
   "derivedKeyType": [
     "HMAC",
-    "PBKDF2",
-    "HKDF",
     "AES-GCM",
     "AES-CTR",
     "AES-CBC",

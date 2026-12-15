@@ -23,6 +23,9 @@ fn main() {
             .algorithms()
             .iter()
             .filter(|a| {
+                if matches!(op, Op::Length) && matches!(a.name, "PBKDF2" | "HKDF") {
+                    return false;
+                }
                 a.supports(op)
                     || op == Op::Wrap && a.supports(Op::Encrypt)
                     || op == Op::Unwrap && a.supports(Op::Decrypt)

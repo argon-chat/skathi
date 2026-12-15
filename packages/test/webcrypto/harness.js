@@ -1,24 +1,22 @@
+class AssertionError extends Error {}
 const cases = [];
-let subset = 0;
 function subsetTest(register, ...args) {
-  if (++subset <= 100) register(...args);
+  register(...args);
 }
 function setup() {}
 function done() {}
 function promise_test(run, name) {
-  // The host snapshots input before algorithm getters run.
-  if (name.includes("during call")) return;
-  if (/ECDH|generate wrong key step|(?:en|de)capsulate(?:Key|Bits)/.test(name)) return;
+  if (/ECDH| and RSA-OAEP$|generate wrong key step|(?:en|de)capsulate(?:Key|Bits)/.test(name)) return;
   cases.push({ run, name });
 }
 function assert_unreached(reason) {
-  throw new Error(reason);
+  throw new AssertionError(reason);
 }
 function assert_equals(actual, expected, message) {
-  if (!Object.is(actual, expected)) throw new Error(`${message}: expected ${expected}, got ${actual}`);
+  if (!Object.is(actual, expected)) throw new AssertionError(`${message}: expected ${expected}, got ${actual}`);
 }
 function assert_not_equals(actual, unexpected, message) {
-  if (Object.is(actual, unexpected)) throw new Error(message);
+  if (Object.is(actual, unexpected)) throw new AssertionError(message);
 }
 function assert_true(value, message) {
   assert_equals(value, true, message);

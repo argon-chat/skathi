@@ -13,3 +13,5 @@ void crypto.subtle.missing(data);
 export function local(crypto: { subtle: { digest(name: string): void } }) {
   crypto.subtle.digest("other");
 }
+void subtle.deriveKey("HKDF", key, "PBKDF2", false, ["deriveBits"]);
+void subtle.deriveKey("PBKDF2", key, { name: "HKDF" }, false, ["deriveBits"]);

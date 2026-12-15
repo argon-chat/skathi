@@ -379,7 +379,7 @@ impl Endpoint {
             } else {
                 crate::permissions::set_isolate(c.id(), scope);
             }
-            isolate::install_with_grants(
+            isolate::install_with_crypto(
                 g,
                 &isolate::ScopeSpec {
                     name: &grants.name,
@@ -397,6 +397,7 @@ impl Endpoint {
                         .any(|m| matches!(m.as_str(), "skathi:fs" | "skathi:network")),
                     budget: held,
                 },
+                sk_runtime::runtime::crypto_registry(),
             )
             .map_err(|why| format!("The isolate scope could not be installed: {why}"))?;
             #[cfg(feature = "storages")]

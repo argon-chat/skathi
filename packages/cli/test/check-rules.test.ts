@@ -14,6 +14,8 @@ test("Web Crypto checks literal algorithms per operation and leaves dynamic name
     "8:SK6015",
     "10:SK6015",
     "12:SK6015",
+    "16:SK6015",
+    "17:SK6015",
   ]);
 });
 
