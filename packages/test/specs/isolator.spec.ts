@@ -15,7 +15,7 @@ import { X509Certificate } from "node:crypto";
 import { createSecureServer } from "node:http2";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { launch } from "../src/index";
+import { launch, testHost } from "../src/index";
 
 const app = await launch({
   app: "packages/test/apps/isolator/src/main.ts",
@@ -499,18 +499,27 @@ test("a helper crash rejects pending calls and the host can start another isolat
     "process",
     `
     globalThis.__crashGuest = await create({name:"exporter", modules:["skathi:power"]});
-    const hold = await __crashGuest.evaluate("import('skathi:power').then(({power})=>power.keepAwake({reason:'Plugin export'}).then(h=>h.reason,e=>e.name))");
+    const hold = await __crashGuest.evaluate("import('skathi:power').then(({power})=>power.keepAwake({level:'display',reason:'Plugin export'}).then(h=>h.reason,e=>e.name))");
     globalThis.__crashCall = __crashGuest.evaluate("new Promise(()=>{})").catch(e=>[e instanceof IsolateError,e.code]);
     return hold;
   `,
   );
   try {
     const holds = async () => ((await app.send("power")) as { holds: unknown[] }).holds;
-    if (process.platform === "linux" && (held === "NotSupportedError" || held === "NotAllowedError")) {
+    const host = await testHost();
+    if (host.edition !== "desktop" && !host.stdModules.has("power")) {
+      expect(held).toBe("NotSupportedError");
       expect(await holds()).toEqual([]);
     } else {
       expect(held).toBe("Plugin export");
-      expect(await holds()).toContainEqual(expect.objectContaining({ owner: "isolate:exporter", reason: held }));
+      expect(await holds()).toContainEqual(
+        expect.objectContaining({
+          owner: "isolate:exporter",
+          reason: held,
+          level: "display",
+          ...(process.env.SK_TEST_SWAY === "1" ? { backend: "wayland" } : {}),
+        }),
+      );
     }
     const children = helpers();
     expect(children).toHaveLength(1);

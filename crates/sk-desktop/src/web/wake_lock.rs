@@ -142,23 +142,21 @@ unsafe fn acquire(g: *mut c_void) -> u64 {
             waiters: Vec::new(),
             result,
         });
-        let started = std::thread::Builder::new()
-            .name("sk-wake-lock".into())
-            .spawn(move || {
-                if weak.strong_count() == 0 {
-                    return;
-                }
-                let hold = std::panic::catch_unwind(|| {
-                    power::hold(Level::Display, "Screen Wake Lock", Owner::Page)
-                })
-                .ok()
-                .and_then(Result::ok);
-                if let Some(result) = weak.upgrade() {
-                    *result.lock().unwrap_or_else(|p| p.into_inner()) = hold;
-                    crate::settle(token, Ok("null".into()));
-                }
-            });
-        if started.is_err() {
+        let started = power::enqueue(Box::new(move || {
+            if weak.strong_count() == 0 {
+                return;
+            }
+            let hold = std::panic::catch_unwind(|| {
+                power::hold(Level::Display, "Screen Wake Lock", Owner::Page)
+            })
+            .ok()
+            .and_then(Result::ok);
+            if let Some(result) = weak.upgrade() {
+                *result.lock().unwrap_or_else(|p| p.into_inner()) = hold;
+                crate::settle(token, Ok("null".into()));
+            }
+        }));
+        if !started {
             crate::settle(token, Ok("null".into()));
         }
         unsafe { super::awaiting(g, Ok(token), complete) }
@@ -297,7 +295,8 @@ pub(super) unsafe fn install(g: *mut c_void, nav: u64, event_target: u64) {
 mod tests {
     #[test]
     fn hiding_while_acquiring_rejects_all_waiters_even_if_shown_again() {
-        let out = super::super::testing::run(
+        let _lock = crate::power::TEST_LOCK.lock().unwrap();
+        let out = super::super::testing::run_queued(
             r#"
             const requests = [navigator.wakeLock.request(), navigator.wakeLock.request()];
             Object.defineProperty(document, 'hidden', { value: true, configurable: true });
@@ -305,14 +304,17 @@ mod tests {
             Object.defineProperty(document, 'hidden', { value: false, configurable: true });
             return (await Promise.allSettled(requests)).map(r => r.reason?.name);
             "#,
+            |_| {},
+            crate::power::drain_queue,
         );
         assert_eq!(out, "NotAllowedError,NotAllowedError");
     }
 
     #[test]
     fn sentinels_share_one_request_and_a_hidden_page_releases_them() {
+        let _lock = crate::power::TEST_LOCK.lock().unwrap();
         let run = || {
-            super::super::testing::run(
+            super::super::testing::run_queued(
             "const log = []; \
              const [a,b] = await Promise.all([navigator.wakeLock.request('screen'), navigator.wakeLock.request()]); \
              const c = await navigator.wakeLock.request(); await c.release(); \
@@ -326,12 +328,15 @@ mod tests {
              try { await navigator.wakeLock.request(); } catch (e) { log.push(e.name); } \
              Object.defineProperty(document, 'hidden', { value: false, configurable: true }); \
              return log.join();",
+             |_| {},
+             crate::power::drain_queue,
         )
         };
         #[cfg(target_os = "linux")]
         let out = crate::power::screen_test(run);
         #[cfg(not(target_os = "linux"))]
         let out = run();
+        assert!(crate::power::holds().is_empty());
         assert_eq!(
             out,
             "screen,false,true,true,listener,on:release,true,true,ctor:true,true,NotAllowedError"

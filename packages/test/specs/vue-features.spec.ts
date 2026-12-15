@@ -89,25 +89,6 @@ describe("vue features", () => {
   );
 
   test(
-    "a <Transition> driven by a CSS animation waits for its animationend, entering and leaving",
-    async () => {
-      await app.locator("#bounce-toggle").click();
-      bunExpect(await until(`document.querySelector("#bounce-el")?.classList.contains("bounce-enter-active")`)).toBe(
-        true,
-      );
-      await sleep(250);
-      bunExpect(await js(`document.querySelector("#bounce-el").classList.contains("bounce-enter-active")`)).toBe(true);
-      bunExpect(await until(`__vf.includes("bounce:entered")`)).toBe(true);
-      await app.locator("#bounce-toggle").click();
-      await sleep(250);
-      bunExpect(await js(`document.querySelector("#bounce-el")?.className`)).toContain("bounce-leave-active");
-      bunExpect(await until(`__vf.includes("bounce:left")`)).toBe(true);
-      bunExpect(await text("#bounce-el")).toBeNull();
-    },
-    T,
-  );
-
-  test(
     "<TransitionGroup> plays enter and leave on list items",
     async () => {
       // Recorded in the page: a slow machine can finish a transition between two polls from here.

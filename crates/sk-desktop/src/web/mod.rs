@@ -355,6 +355,14 @@ pub(crate) mod testing {
         src: &str,
         setup: impl FnOnce(*mut std::ffi::c_void) + Send + 'static,
     ) -> String {
+        run_queued(src, setup, || {})
+    }
+
+    pub fn run_queued(
+        src: &str,
+        setup: impl FnOnce(*mut std::ffi::c_void) + Send + 'static,
+        queued: fn(),
+    ) -> String {
         sk_runtime::testing::on_js_thread({
             let src = src.to_string();
             move || {
@@ -362,6 +370,7 @@ pub(crate) mod testing {
                     super::install(rt.raw());
                     setup(rt.raw());
                     rt.ctx().eval(&format!("globalThis.out = undefined; (async () => {{ {src} }})().then(v => {{ out = String(v); }}, e => {{ out = 'threw ' + (e && e.name) + ': ' + (e && e.message); }});")).unwrap();
+                    queued();
                     for _ in 0..400 {
                         rt.ctx().drain_microtasks();
                         drain(rt.raw());

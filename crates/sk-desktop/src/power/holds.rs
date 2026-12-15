@@ -161,6 +161,7 @@ pub fn hold(level: Level, reason: &str, owner: Owner) -> Result<Hold, HoldError>
         let backend = match &request {
             platform::Inhibitor::Portal(_) => "portal",
             platform::Inhibitor::Logind { .. } => "logind",
+            platform::Inhibitor::Wayland { .. } => "wayland",
         };
         Ok((Box::new(request), backend))
     })
@@ -173,6 +174,7 @@ mod tests {
 
     #[test]
     fn slow_acquisition_does_not_block_a_live_group() {
+        let _lock = crate::power::TEST_LOCK.lock().unwrap();
         let key = (Level::System, "live export".to_owned());
         let _live = acquire(key.clone(), Owner::Page, || Ok((Box::new(()), "test"))).unwrap();
         let (started, wait) = mpsc::channel();
@@ -201,6 +203,7 @@ mod tests {
 
     #[test]
     fn only_the_last_owner_releases_the_request() {
+        let _lock = crate::power::TEST_LOCK.lock().unwrap();
         let request = Arc::new(());
         let key = (Level::System, "shared export".to_owned());
         let page = acquire(key.clone(), Owner::Page, || {

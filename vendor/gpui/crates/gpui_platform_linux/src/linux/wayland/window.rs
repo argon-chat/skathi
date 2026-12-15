@@ -172,6 +172,7 @@ pub struct WaylandWindowState {
     /// block, popups don't). Children are closed before this window closes.
     children: FxHashMap<ObjectId, bool>,
     pub surface: wl_surface::WlSurface,
+    idle_registration: Option<Box<dyn Send>>,
     app_id: Option<String>,
     appearance: WindowAppearance,
     kde_blur: Option<org_kde_kwin_blur::OrgKdeKwinBlur>,
@@ -703,6 +704,7 @@ impl WaylandWindowState {
             surface_state,
             parent,
             children: FxHashMap::default(),
+            idle_registration: super::idle::register(&globals, &surface),
             surface,
             app_id: options.app_id,
             kde_blur: None,
@@ -913,6 +915,8 @@ impl Drop for WaylandWindow {
         if let Some(viewport) = &state.viewport {
             viewport.destroy();
         }
+
+        state.idle_registration.take();
 
         // The wl_surface itself should always be destroyed last.
         state.surface.destroy();

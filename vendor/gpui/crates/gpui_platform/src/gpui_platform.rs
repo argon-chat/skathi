@@ -2,6 +2,8 @@
 //! `current_platform` constructor so consumers don't need `#[cfg]` gating.
 
 pub use gpui::Platform;
+#[cfg(all(target_os = "linux", not(target_env = "ohos"), feature = "wayland"))]
+pub use gpui_platform_linux::on_wayland_surface;
 
 use std::rc::Rc;
 

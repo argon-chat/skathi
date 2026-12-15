@@ -11,7 +11,7 @@ use ashpd::zbus::{
 };
 use futures_lite::StreamExt;
 
-use super::{HoldError, Level};
+use super::{wayland, HoldError, Level};
 
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -91,6 +91,7 @@ async fn request_proxy(bus: &Connection, path: String) -> Result<Request, HoldEr
 pub(super) enum Inhibitor {
     Portal(Option<Request>),
     Logind { _fd: OwnedFd },
+    Wayland { _display: wayland::Display },
 }
 
 impl Drop for Inhibitor {
@@ -121,7 +122,7 @@ async fn portal(
     connection: Option<&Connection>,
     flags: InhibitFlags,
     reason: &str,
-) -> Result<Inhibitor, HoldError> {
+) -> Result<Option<Inhibitor>, HoldError> {
     // A portal can suppress Response when policy denies every flag. Keep the handle
     // before waiting so a timeout can still close the request.
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -175,11 +176,7 @@ async fn portal(
         }
         let (status, _): (u32, HashMap<String, OwnedVariant>) =
             response.body().deserialize().map_err(bus_error)?;
-        return if status == 0 {
-            Ok(inhibitor)
-        } else {
-            Err(HoldError::Refused)
-        };
+        return Ok((status == 0).then_some(inhibitor));
     }
     Err(HoldError::Refused)
 }
@@ -219,7 +216,8 @@ async fn acquire(
     level: Level,
     reason: &str,
     session: Option<&Connection>,
-    system: impl Future<Output = zbus::Result<Connection>>,
+    system: impl Future<Output = Result<Connection, HoldError>>,
+    windows: &wayland::Windows,
     limit: Duration,
 ) -> Result<Inhibitor, HoldError> {
     let flags = match level {
@@ -230,14 +228,34 @@ async fn acquire(
         .await
         .ok_or(HoldError::Refused)?
     {
-        Err(HoldError::Unsupported) if level == Level::System => bounded(
-            async { logind(&system.await.map_err(bus_error)?, reason).await },
-            limit,
-        )
-        .await
-        .ok_or(HoldError::Refused)?,
-        result => result,
+        Err(HoldError::Unsupported) if level == Level::System => {
+            bounded(async { logind(&system.await?, reason).await }, limit)
+                .await
+                .ok_or(HoldError::Refused)?
+        }
+        Err(HoldError::Unsupported) => Ok(Inhibitor::Wayland {
+            _display: windows.inhibit()?,
+        }),
+        Ok(None) if level == Level::Display => Ok(Inhibitor::Wayland {
+            _display: windows.inhibit().map_err(|_| HoldError::Refused)?,
+        }),
+        Ok(None) => Err(HoldError::Refused),
+        Ok(Some(hold)) => Ok(hold),
+        Err(error) => Err(error),
     }
+}
+
+async fn idle_bus() -> Result<Connection, HoldError> {
+    // Cage starts its kiosk client directly. Sway advertises its IPC socket.
+    // Neither session uses logind's idle inhibitors.
+    // SAFETY: getppid has no preconditions.
+    let parent = unsafe { libc::getppid() };
+    if std::env::var_os("SWAYSOCK").is_some()
+        || std::fs::read_to_string(format!("/proc/{parent}/comm")).is_ok_and(|s| s.trim() == "cage")
+    {
+        return Err(HoldError::Unsupported);
+    }
+    system_bus().await.map_err(bus_error)
 }
 
 pub(super) fn request(level: Level, reason: &str) -> Result<Inhibitor, HoldError> {
@@ -249,7 +267,8 @@ pub(super) fn request(level: Level, reason: &str) -> Result<Inhibitor, HoldError
         level,
         reason,
         session.as_ref(),
-        system_bus(),
+        idle_bus(),
+        &wayland::WINDOWS,
         LIMIT,
     ))
 }

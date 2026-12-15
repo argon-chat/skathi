@@ -98,7 +98,9 @@ pub(crate) fn screen_test(run: impl FnOnce() -> String) -> String {
     *SCREEN_BUS.lock().unwrap() = Some(client);
     let output = run();
     SCREEN_BUS.lock().unwrap().take();
-    let (flags, reason) = call.recv_timeout(LIMIT).unwrap();
+    let (flags, reason) = call
+        .try_recv()
+        .unwrap_or_else(|e| panic!("screen acquisition: {output} ({e})"));
     assert_eq!(flags, (InhibitFlags::SUSPEND | InhibitFlags::IDLE).bits());
     assert_eq!(reason, "Screen Wake Lock");
     assert!(call.try_recv().is_err());
@@ -107,6 +109,12 @@ pub(crate) fn screen_test(run: impl FnOnce() -> String) -> String {
 }
 
 fn check_portal(level: Level, alternate: bool, status: Option<u32>) {
+    let windows = wayland::Windows::default();
+    let fallback = level == Level::Display && status.is_some_and(|s| s != 0);
+    let _window = windows.register(Box::new(move || {
+        assert!(fallback, "unexpected Wayland fallback");
+        Some(Box::new(()))
+    }));
     let (server, client) = block_on(pair());
     let (closed, close) = channel();
     let (called, call) = channel();
@@ -131,6 +139,7 @@ fn check_portal(level: Level, alternate: bool, status: Option<u32>) {
             "export",
             Some(&client),
             async { panic!("unexpected fallback") },
+            &windows,
             limit,
         ),
         limit + Duration::from_secs(2),
@@ -147,6 +156,8 @@ fn check_portal(level: Level, alternate: bool, status: Option<u32>) {
     if status == Some(0) {
         assert!(matches!(result, Ok(Inhibitor::Portal(_))));
         assert!(close.try_recv().is_err());
+    } else if fallback {
+        assert!(matches!(result, Ok(Inhibitor::Wayland { .. })));
     } else {
         assert!(matches!(result, Err(HoldError::Refused)));
     }
@@ -161,13 +172,15 @@ fn portal_uses_the_returned_handle_for_response_and_close() {
 }
 
 #[test]
-fn refused_portal_does_not_fall_back() {
+fn nonzero_response_only_allows_a_wayland_display_fallback() {
     check_portal(Level::System, false, Some(2));
+    check_portal(Level::Display, false, Some(2));
 }
 
 #[test]
 fn silent_portal_times_out_and_closes_without_fallback() {
     check_portal(Level::System, false, None);
+    check_portal(Level::Display, false, None);
 }
 
 #[test]
@@ -186,6 +199,7 @@ fn missing_portal_falls_back_to_logind_only_for_system() {
                 "export",
                 Some(&client),
                 async { Ok(client.clone()) },
+                &wayland::WINDOWS,
                 LIMIT,
             )
         };
@@ -204,6 +218,53 @@ fn missing_portal_falls_back_to_logind_only_for_system() {
 }
 
 #[test]
+fn missing_portal_inhibits_each_wayland_window_until_the_last_display_hold_ends() {
+    use std::sync::Arc;
+
+    block_on(async {
+        let (_server, client) = pair().await;
+        let windows = wayland::Windows::default();
+        let request = |level, reason| {
+            acquire(
+                level,
+                reason,
+                Some(&client),
+                async { Err(HoldError::Unsupported) },
+                &windows,
+                LIMIT,
+            )
+        };
+        let open = || {
+            let surface = Arc::new(());
+            let weak = Arc::downgrade(&surface);
+            let registration = windows.register(Box::new(move || Some(Box::new(weak.upgrade()?))));
+            (surface, registration)
+        };
+        let (main, _window) = open();
+        let (popup, registration) = open();
+        assert!(matches!(
+            request(Level::System, "export").await,
+            Err(HoldError::Unsupported)
+        ));
+        assert_eq!(Arc::strong_count(&main), 1);
+        let first = request(Level::Display, "slides").await.unwrap();
+        assert_eq!(Arc::strong_count(&main), 2);
+        assert_eq!(Arc::strong_count(&popup), 2);
+        let second = request(Level::Display, "video").await.unwrap();
+        assert_eq!(Arc::strong_count(&main), 2);
+        drop(registration);
+        assert_eq!(Arc::strong_count(&popup), 1);
+        let (late, _late_window) = open();
+        assert_eq!(Arc::strong_count(&late), 2);
+        drop(first);
+        assert_eq!(Arc::strong_count(&main), 2);
+        drop(second);
+        assert_eq!(Arc::strong_count(&main), 1);
+        assert_eq!(Arc::strong_count(&late), 1);
+    });
+}
+
+#[test]
 fn missing_services_are_unsupported_and_a_stalled_system_bus_is_bounded() {
     block_on(async {
         let (_server, client) = pair().await;
@@ -212,6 +273,7 @@ fn missing_services_are_unsupported_and_a_stalled_system_bus_is_bounded() {
             "export",
             Some(&client),
             async { Ok(client.clone()) },
+            &wayland::WINDOWS,
             LIMIT,
         )
         .await;
@@ -221,6 +283,7 @@ fn missing_services_are_unsupported_and_a_stalled_system_bus_is_bounded() {
             "export",
             Some(&client),
             std::future::pending(),
+            &wayland::WINDOWS,
             Duration::from_millis(500),
         );
         assert!(matches!(

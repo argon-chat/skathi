@@ -35,18 +35,55 @@ pub(in crate::stdlib) fn track_hold(hold: sk_desktop::power::Hold) -> Box<dyn Se
     if !HELPER.load(Ordering::Acquire) {
         return Box::new(hold);
     }
-    struct Report(u64);
-    impl Drop for Report {
-        fn drop(&mut self) {
-            send_hold(self.0, None);
-        }
-    }
     let (id, level, reason, backend) = hold.details();
     send_hold(
         id,
         Some((level == sk_desktop::power::Level::Display, reason, backend)),
     );
     Box::new((hold, Report(id)))
+}
+
+#[cfg(feature = "power")]
+struct Report(u64);
+
+#[cfg(feature = "power")]
+impl Drop for Report {
+    fn drop(&mut self) {
+        send_hold(self.0, None);
+    }
+}
+
+#[cfg(all(feature = "power", target_os = "linux"))]
+const HOST_DISPLAY: u8 = 32;
+
+#[cfg(all(feature = "power", target_os = "linux"))]
+static DISPLAY_REPLY: Mutex<Option<(u64, mpsc::SyncSender<Option<Report>>)>> = Mutex::new(None);
+
+#[cfg(all(feature = "power", target_os = "linux"))]
+pub(in crate::stdlib) fn host_display(
+    reason: &str,
+) -> Result<Box<dyn Send>, sk_desktop::power::HoldError> {
+    use sk_desktop::power::HoldError;
+    if !HELPER.load(Ordering::Acquire) {
+        return Err(HoldError::Unsupported);
+    }
+    // The acquisition queue serializes exchanges. Reserve the high half for host leases.
+    static NEXT: AtomicU64 = AtomicU64::new(1 << 63);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = mpsc::sync_channel(1);
+    let mut bytes = vec![HOST_DISPLAY];
+    serde_json::to_writer(&mut bytes, &(id, reason)).map_err(|_| HoldError::Refused)?;
+    *DISPLAY_REPLY.lock().unwrap() = Some((id, tx));
+    if !Guest.write(&bytes) {
+        DISPLAY_REPLY.lock().unwrap().take();
+        return Err(HoldError::Refused);
+    }
+    let reply = rx.recv_timeout(Duration::from_secs(5));
+    DISPLAY_REPLY.lock().unwrap().take();
+    let lease = reply
+        .map_err(|_| HoldError::Refused)?
+        .ok_or(HoldError::Unsupported)?;
+    Ok(Box::new(lease))
 }
 
 #[cfg(feature = "power")]
@@ -277,7 +314,7 @@ enum Outbound {
 #[derive(Default)]
 struct State {
     #[cfg(feature = "power")]
-    holds: BTreeMap<u64, (sk_desktop::power::RemoteHold, Charge)>,
+    holds: BTreeMap<u64, (Box<dyn Send>, Charge)>,
     #[cfg(feature = "storages")]
     pending: Option<mpsc::SyncSender<Block>>,
     cookie_policy: Option<Arc<isolate::network::NetworkPolicy>>,
@@ -483,18 +520,40 @@ impl Process {
         if block.bytes.len() > 2048 || !grants.modules.iter().any(|m| m == "skathi:power") {
             return Err(invalid());
         }
-        let (id, details): (u64, Option<(bool, String, String)>) =
-            serde_json::from_slice(&block.bytes[1..])?;
         let mut state = self.state.lock().unwrap();
         if state.exit.is_some() || state.disconnected {
             return Ok(());
         }
+        #[cfg(target_os = "linux")]
+        if block.bytes[0] == HOST_DISPLAY {
+            let (id, reason): (u64, String) = serde_json::from_slice(&block.bytes[1..])?;
+            if state.holds.contains_key(&id) || !crate::stdlib::power::valid_reason(&reason) {
+                return Err(invalid());
+            }
+            let lease = power::display_for_isolate(self.id, reason);
+            let mut bytes = vec![HOST_DISPLAY];
+            serde_json::to_writer(&mut bytes, &(id, lease.is_ok()))?;
+            let mut charge = Charge::new(&self.budget);
+            if !charge.add(bytes.len()) {
+                return Err(io::ErrorKind::OutOfMemory.into());
+            }
+            if let Ok(lease) = lease {
+                state.holds.insert(id, (lease, block._charge));
+            }
+            return state
+                .sender
+                .as_ref()
+                .ok_or_else(invalid)?
+                .send(Outbound::Control(Block {
+                    bytes,
+                    _charge: charge,
+                }))
+                .map_err(|_| io::ErrorKind::BrokenPipe.into());
+        }
+        let (id, details): (u64, Option<(bool, String, String)>) =
+            serde_json::from_slice(&block.bytes[1..])?;
         if let Some((display, reason, backend)) = details {
-            if state.holds.contains_key(&id)
-                || reason.trim().is_empty()
-                || reason.contains('\0')
-                || reason.chars().count() > 200
-            {
+            if state.holds.contains_key(&id) || !crate::stdlib::power::valid_reason(&reason) {
                 return Err(invalid());
             }
             let backend = match backend.as_str() {
@@ -502,6 +561,7 @@ impl Process {
                 "NSProcessInfo" => "NSProcessInfo",
                 "portal" => "portal",
                 "logind" => "logind",
+                "wayland" if display => "wayland",
                 _ => return Err(invalid()),
             };
             let hold = power::report(HoldInfo {
@@ -515,7 +575,7 @@ impl Process {
                 owner: Owner::Isolate(self.id),
                 since: std::time::SystemTime::now(),
             });
-            state.holds.insert(id, (hold, block._charge));
+            state.holds.insert(id, (Box::new(hold), block._charge));
         } else {
             drop(state.holds.remove(&id).ok_or_else(invalid)?);
         }
@@ -573,6 +633,11 @@ impl Process {
             let bytes = &block.bytes;
             #[cfg(feature = "power")]
             if bytes[0] == AWAKE {
+                self.update_hold(block, grants)?;
+                continue;
+            }
+            #[cfg(all(feature = "power", target_os = "linux"))]
+            if bytes[0] == HOST_DISPLAY {
                 self.update_hold(block, grants)?;
                 continue;
             }
@@ -1491,6 +1556,23 @@ pub(crate) fn helper() -> io::Result<()> {
                     }
                     if !Guest.write(&bytes) {
                         break;
+                    }
+                    continue;
+                }
+                #[cfg(all(feature = "power", target_os = "linux"))]
+                if block.bytes.first() == Some(&HOST_DISPLAY) {
+                    let Ok((id, held)) = serde_json::from_slice::<(u64, bool)>(&block.bytes[1..])
+                    else {
+                        break;
+                    };
+                    let report = held.then(|| Report(id));
+                    let mut pending = DISPLAY_REPLY.lock().unwrap();
+                    if pending
+                        .as_ref()
+                        .is_some_and(|(expected, _)| *expected == id)
+                    {
+                        let (_, tx) = pending.take().unwrap();
+                        let _ = tx.try_send(report);
                     }
                     continue;
                 }

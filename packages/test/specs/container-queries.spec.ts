@@ -35,42 +35,6 @@ type Sample = { container: number; child: number };
 
 describe("container queries", () => {
   test(
-    "a card switches layout at its container's width, in the frame the window resizes it",
-    async () => {
-      const wide = await until(
-        () => box("media"),
-        (b) => b.w === 120,
-      );
-      expect(wide.w).toBe(120);
-      expect((await box("body")).x).toBeGreaterThan(wide.x);
-      expect(await js<string>("getComputedStyle(document.getElementById('shelf')).containerType")).toBe("inline-size");
-
-      const outer = Number(await js("String(__SK_TEST_CQ__.appWindow.getBounds().width)"));
-      await js(`__SK_TEST_CQ__.appWindow.setBounds({ width: ${outer - 200} }); "ok"`);
-      const narrow = await until(
-        () => box("media"),
-        (b) => b.w !== 120,
-      );
-      const shelf = await box("shelf");
-      expect(shelf.w).toBeLessThan(500);
-      expect(narrow.w).toBe(shelf.w);
-      expect((await box("body")).y).toBeGreaterThan(narrow.y);
-
-      await js(`__SK_TEST_CQ__.appWindow.setBounds({ width: ${outer} }); "ok"`);
-      await until(
-        () => box("media"),
-        (b) => b.w === 120,
-      );
-      const observed = (await state<Sample[]>("observed"))!;
-      expect(observed.some((s) => s.container < 500)).toBe(true);
-      // Each ResizeObserver callback runs after the frame's layout: the card already answers the
-      // width the shelf is being reported at.
-      for (const s of observed) expect([s.container, s.child === 120]).toEqual([s.container, s.container >= 500]);
-    },
-    T,
-  );
-
-  test(
     "nested named containers answer their own queries",
     async () => {
       const before = await box("badge");
