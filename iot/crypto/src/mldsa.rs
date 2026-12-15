@@ -33,7 +33,7 @@ macro_rules! ml_dsa {
             const PRIVATE_USAGES: &'static [&'static str] = &["sign"];
             type Key = ExpandedSigningKey<$params>;
             fn from_seed(seed: &[u8]) -> Self::Key {
-                ExpandedSigningKey::from_seed(&Seed::try_from(seed).unwrap())
+                ExpandedSigningKey::from_seed(&Zeroizing::new(Seed::try_from(seed).unwrap()))
             }
             fn public(key: &Self::Key) -> Vec<u8> {
                 key.verifying_key().to_bytes().to_vec()
