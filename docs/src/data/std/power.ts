@@ -59,7 +59,8 @@ export async function present(finished: Promise<void>, signal: AbortSignal) {
       "To find a hold that outlived its task, run the devtools `power` command or use the `sk_power` MCP tool. Each entry in `holds` shows the reason, level, owner, age in milliseconds (`heldMs`) and native backend. A named worker appears as `worker:export`, for example.",
       'The first release sets `released` and fires one `release` event. Its `cause` is `"release"`, `"timeout"` or `"abort"`. A timeout in milliseconds or a [`TimeSpan`](/std/time-span/) counts time asleep. Neither a timeout nor an abort cancels the task.',
       "Minimizing the window, closing a pop-out and updating a component leave the hold active. A full reload or the owning worker ending releases its holds silently. For a screen lock that ends when the window is hidden, see [`navigator.wakeLock`](/web-platform/navigator-wake-lock/).",
-      "Windows uses power requests and opts out of process throttling while either level is held. On macOS an activity also prevents App Nap. On Linux the desktop portal handles both levels. Without its Inhibit interface only system holds can use logind.",
+      "Windows uses power requests and opts out of process throttling while either level is held. On macOS an activity also prevents App Nap.",
+      "On Linux the desktop portal handles both levels. If it lacks Inhibit, a display hold uses Wayland idle inhibition on each open window, including windows opened later. It works only while a surface is visible. A system hold needs logind support from the session’s idle daemon and otherwise rejects with `NotSupportedError`.",
     ],
     edgeCases: [
       "A blank reason, a NUL character, more than 200 characters, an invalid level, a negative or nonfinite timeout, an invalid signal or a nonfunction task rejects with `TypeError`.",

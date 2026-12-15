@@ -11,7 +11,7 @@ use ashpd::zbus::{
 };
 use futures_lite::StreamExt;
 
-use super::{HoldError, Level};
+use super::{wayland, HoldError, Level};
 
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -91,6 +91,7 @@ async fn request_proxy(bus: &Connection, path: String) -> Result<Request, HoldEr
 pub(super) enum Inhibitor {
     Portal(Option<Request>),
     Logind { _fd: OwnedFd },
+    Wayland { _display: wayland::Display },
 }
 
 impl Drop for Inhibitor {
@@ -219,7 +220,8 @@ async fn acquire(
     level: Level,
     reason: &str,
     session: Option<&Connection>,
-    system: impl Future<Output = zbus::Result<Connection>>,
+    system: impl Future<Output = Result<Connection, HoldError>>,
+    windows: &wayland::Windows,
     limit: Duration,
 ) -> Result<Inhibitor, HoldError> {
     let flags = match level {
@@ -230,14 +232,34 @@ async fn acquire(
         .await
         .ok_or(HoldError::Refused)?
     {
-        Err(HoldError::Unsupported) if level == Level::System => bounded(
-            async { logind(&system.await.map_err(bus_error)?, reason).await },
-            limit,
-        )
-        .await
-        .ok_or(HoldError::Refused)?,
+        Err(HoldError::Unsupported) if level == Level::System => {
+            bounded(async { logind(&system.await?, reason).await }, limit)
+                .await
+                .ok_or(HoldError::Refused)?
+        }
+        Err(HoldError::Unsupported) => Ok(Inhibitor::Wayland {
+            _display: windows.inhibit()?,
+        }),
         result => result,
     }
+}
+
+async fn idle_bus() -> Result<Connection, HoldError> {
+    // These sessions use compositor idle notifications independently of logind.
+    if std::env::var_os("SWAYSOCK").is_some()
+        || std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+        || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
+            desktop.split(':').any(|name| {
+                matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "sway" | "hyprland" | "cage"
+                )
+            })
+        })
+    {
+        return Err(HoldError::Unsupported);
+    }
+    system_bus().await.map_err(bus_error)
 }
 
 pub(super) fn request(level: Level, reason: &str) -> Result<Inhibitor, HoldError> {
@@ -249,7 +271,8 @@ pub(super) fn request(level: Level, reason: &str) -> Result<Inhibitor, HoldError
         level,
         reason,
         session.as_ref(),
-        system_bus(),
+        idle_bus(),
+        &wayland::WINDOWS,
         LIMIT,
     ))
 }

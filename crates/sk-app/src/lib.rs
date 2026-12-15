@@ -1320,6 +1320,8 @@ fn run_app() {
         // Seeded before `JsRuntime::init` so the first `navigator.onLine` read queues no event.
         #[cfg(feature = "network")]
         sk_desktop::network::install();
+        #[cfg(all(feature = "power", target_os = "linux"))]
+        gpui_platform::on_wayland_surface(sk_desktop::power::register_window);
         #[cfg(target_os = "linux")]
         sk_desktop::touch::install(Some(gpui_platform::linux_max_touch_points));
         #[cfg(target_os="windows")]

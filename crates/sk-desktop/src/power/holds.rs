@@ -161,6 +161,7 @@ pub fn hold(level: Level, reason: &str, owner: Owner) -> Result<Hold, HoldError>
         let backend = match &request {
             platform::Inhibitor::Portal(_) => "portal",
             platform::Inhibitor::Logind { .. } => "logind",
+            platform::Inhibitor::Wayland { .. } => "wayland",
         };
         Ok((Box::new(request), backend))
     })

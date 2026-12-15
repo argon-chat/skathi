@@ -325,6 +325,14 @@ jobs:
           echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
           echo "WAYLAND_DISPLAY=$socket" >> "$GITHUB_ENV"
       - if: runner.os == 'Linux'
+        name: Wayland idle inhibition
+        working-directory: vendor/gpui
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          cargo test --locked -p skathi-gpui-linux --lib --target ${{ matrix.target }} \
+            linux::wayland::idle::idle_inhibitor_ends_with_the_guard -- --exact --ignored
+      - if: runner.os == 'Linux'
         name: Isolate helper startup and host exit
         run: cargo test --locked -p sk-app --test isolate_host --target ${{ matrix.target }}
       - uses: actions/setup-dotnet@v5

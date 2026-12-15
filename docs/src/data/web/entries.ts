@@ -1565,7 +1565,7 @@ const systemIntegration = section("System integration", [
   }),
   prop("navigator.wakeLock", OK, "Keeps the screen from dimming or locking.", {
     notes: [
-      "A `screen` request resolves once the system accepts it. On Linux this requires desktop support for keeping the display awake.",
+      "A `screen` request resolves once the system accepts it. On Linux it uses the desktop portal or, when Inhibit is unavailable, Wayland idle inhibition on the app’s windows.",
       "The lock ends when the window is minimized or closed. For work that continues in the background, use [`power.keepAwake()`](/std/power/).",
     ],
     aliases: ["WakeLock", "wakeLock.request", "Screen Wake Lock"],

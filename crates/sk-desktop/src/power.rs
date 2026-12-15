@@ -26,6 +26,10 @@ pub use holds::{hold, holds, report, try_share, Hold, HoldInfo, RemoteHold};
 
 #[cfg(all(feature = "power", target_os = "linux"))]
 mod linux;
+#[cfg(all(feature = "power", target_os = "linux"))]
+mod wayland;
+#[cfg(all(feature = "power", target_os = "linux"))]
+pub use wayland::register_window;
 
 #[cfg(all(feature = "power", target_os = "macos"))]
 mod mac;
