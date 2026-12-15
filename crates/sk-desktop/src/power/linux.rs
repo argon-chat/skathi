@@ -1,9 +1,15 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use ashpd::desktop::inhibit::{InhibitFlags, InhibitOptions, InhibitProxy};
-use ashpd::zbus::{self, fdo, wire::OwnedFd, Connection, Proxy};
-use futures_lite::future::block_on;
+use ashpd::desktop::inhibit::{InhibitFlags, InhibitProxy};
+use ashpd::zbus::{
+    self, fdo,
+    wire::{OwnedFd, OwnedObjectPath, OwnedVariant, Variant},
+    Connection, Proxy,
+};
+use futures_lite::{future::block_on, StreamExt};
 
 use super::{HoldError, Level};
 
@@ -52,7 +58,18 @@ fn portal_error(error: ashpd::Error) -> HoldError {
     }
 }
 
-type Request = ashpd::desktop::Request<()>;
+type Request = Proxy<'static>;
+
+async fn request_proxy(bus: &Connection, path: String) -> Result<Request, HoldError> {
+    Proxy::new(
+        bus,
+        "org.freedesktop.portal.Desktop",
+        path,
+        "org.freedesktop.portal.Request",
+    )
+    .await
+    .map_err(bus_error)
+}
 
 pub(super) enum Inhibitor {
     Portal(Option<Request>),
@@ -63,13 +80,13 @@ impl Drop for Inhibitor {
     fn drop(&mut self) {
         if let Self::Portal(request) = self {
             if let Some(request) = request.take() {
-                // A portal may take seconds to answer Close. Never wait for it on the UI thread.
+                // A stalled bus must not block release on the UI thread.
                 static CLOSE: OnceLock<std::sync::mpsc::Sender<Request>> = OnceLock::new();
                 let sender = CLOSE.get_or_init(|| {
                     let (tx, rx) = std::sync::mpsc::channel::<Request>();
                     std::thread::spawn(move || {
                         for request in rx {
-                            let _ = block_on(request.close());
+                            let _ = block_on(request.call_noreply("Close", &()));
                         }
                     });
                     tx
@@ -85,14 +102,54 @@ async fn portal(
     flags: InhibitFlags,
     reason: &str,
 ) -> Result<Inhibitor, HoldError> {
-    let request = proxy
-        .inhibit(None, flags, InhibitOptions::default().set_reason(reason))
+    // A portal can suppress Response when policy denies every flag. Keep the handle
+    // before waiting so a timeout can still close the request.
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let token = format!("skathi_power_{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let bus = proxy.connection();
+    let sender = bus
+        .unique_name()
+        .ok_or(HoldError::Unsupported)?
+        .trim_start_matches(':')
+        .replace('.', "_");
+    let path = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
+    let request = request_proxy(bus, path.clone()).await?;
+    let mut responses = request
+        .receive_signal("Response")
         .await
-        .map_err(portal_error)?;
-    let result = request.response();
+        .map_err(bus_error)?;
     let inhibitor = Inhibitor::Portal(Some(request));
-    result.map_err(portal_error)?;
+    let options = HashMap::from([
+        ("handle_token", Variant::from(token.as_str())),
+        ("reason", Variant::from(reason)),
+    ]);
+    let handle: OwnedObjectPath = proxy
+        .call("Inhibit", &("", flags.bits(), options))
+        .await
+        .map_err(bus_error)?;
+    if handle.as_str() != path {
+        let actual = request_proxy(bus, handle.as_str().to_owned()).await?;
+        drop(Inhibitor::Portal(Some(actual)));
+        return Err(HoldError::Refused);
+    }
+    let response = responses.next().await.ok_or(HoldError::Refused)?;
+    let (status, _): (u32, HashMap<String, OwnedVariant>) =
+        response.body().deserialize().map_err(bus_error)?;
+    if status != 0 {
+        return Err(HoldError::Refused);
+    }
     Ok(inhibitor)
+}
+
+async fn bounded<T>(
+    work: impl Future<Output = Result<T, HoldError>>,
+    limit: Duration,
+) -> Result<T, HoldError> {
+    futures_lite::future::or(work, async {
+        async_io::Timer::after(limit).await;
+        Err(HoldError::Refused)
+    })
+    .await
 }
 
 async fn logind(bus: &Connection, reason: &str) -> Result<Inhibitor, HoldError> {
@@ -137,10 +194,13 @@ pub(super) fn request(level: Level, reason: &str) -> Result<Inhibitor, HoldError
     choose(
         level,
         |flags| {
-            block_on(async {
-                let proxy = InhibitProxy::new().await.map_err(portal_error)?;
-                portal(&proxy, flags, reason).await
-            })
+            async_io::block_on(bounded(
+                async {
+                    let proxy = InhibitProxy::new().await.map_err(portal_error)?;
+                    portal(&proxy, flags, reason).await
+                },
+                Duration::from_secs(5),
+            ))
         },
         || block_on(logind(&system_bus().map_err(bus_error)?, reason)),
     )
@@ -150,6 +210,27 @@ pub(super) fn request(level: Level, reason: &str) -> Result<Inhibitor, HoldError
 mod tests {
     use super::*;
     use HoldError::{Refused, Unsupported};
+
+    #[test]
+    fn a_silent_portal_drops_its_request_without_bypassing_policy() {
+        let handle = std::sync::Arc::new(());
+        let request = handle.clone();
+        let result = choose(
+            Level::System,
+            |_| {
+                async_io::block_on(bounded(
+                    async move {
+                        let _held = request;
+                        std::future::pending::<Result<(), HoldError>>().await
+                    },
+                    Duration::from_millis(5),
+                ))
+            },
+            || panic!("unexpected logind request"),
+        );
+        assert_eq!(result, Err(Refused));
+        assert_eq!(std::sync::Arc::strong_count(&handle), 1);
+    }
 
     #[test]
     fn only_a_missing_system_portal_falls_back_to_logind() {
