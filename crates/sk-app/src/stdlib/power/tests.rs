@@ -19,7 +19,7 @@ impl Drop for Recording {
         if matches!(self.0, Owner::Worker(_)) && self.1 == "sync" {
             // During a thread-local destructor LIVE is already inaccessible.
             RELEASED_BEFORE_TEARDOWN.store(
-                LIVE.try_with(|_| WORKER.get()).unwrap_or(false),
+                LIVE.try_with(|_| WORKER.get().is_some()).unwrap_or(false),
                 Ordering::Release,
             );
         }

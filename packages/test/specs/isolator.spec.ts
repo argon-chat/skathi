@@ -495,15 +495,23 @@ test("process isolate cycles leave no helper, handle, pipe or thread behind", as
 }, 180_000);
 
 test("a helper crash rejects pending calls and the host can start another isolate", async () => {
-  await runAt(
+  const held = await runAt(
     "process",
     `
-    globalThis.__crashGuest = await create({});
+    globalThis.__crashGuest = await create({name:"exporter", modules:["skathi:power"]});
+    const hold = await __crashGuest.evaluate("import('skathi:power').then(({power})=>power.keepAwake({reason:'Plugin export'}).then(h=>h.reason,e=>e.name))");
     globalThis.__crashCall = __crashGuest.evaluate("new Promise(()=>{})").catch(e=>[e instanceof IsolateError,e.code]);
-    return __crashGuest.state;
+    return hold;
   `,
   );
   try {
+    const holds = async () => ((await app.send("power")) as { holds: unknown[] }).holds;
+    if (process.platform === "linux" && (held === "NotSupportedError" || held === "NotAllowedError")) {
+      expect(await holds()).toEqual([]);
+    } else {
+      expect(held).toBe("Plugin export");
+      expect(await holds()).toContainEqual(expect.objectContaining({ owner: "isolate:exporter", reason: held }));
+    }
     const children = helpers();
     expect(children).toHaveLength(1);
     const [pid] = children;
@@ -520,6 +528,7 @@ test("a helper crash rejects pending calls and the host can start another isolat
     `,
       ),
     ).toEqual(["crashed", true, [true, "crashed"], 42]);
+    expect(await holds()).toEqual([]);
   } finally {
     await run("await __crashGuest.terminate(); delete globalThis.__crashGuest; delete globalThis.__crashCall;");
   }
