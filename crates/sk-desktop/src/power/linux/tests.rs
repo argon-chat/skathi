@@ -98,7 +98,9 @@ pub(crate) fn screen_test(run: impl FnOnce() -> String) -> String {
     *SCREEN_BUS.lock().unwrap() = Some(client);
     let output = run();
     SCREEN_BUS.lock().unwrap().take();
-    let (flags, reason) = call.recv_timeout(LIMIT).unwrap();
+    let (flags, reason) = call
+        .try_recv()
+        .unwrap_or_else(|e| panic!("screen acquisition: {output} ({e})"));
     assert_eq!(flags, (InhibitFlags::SUSPEND | InhibitFlags::IDLE).bits());
     assert_eq!(reason, "Screen Wake Lock");
     assert!(call.try_recv().is_err());
@@ -108,7 +110,11 @@ pub(crate) fn screen_test(run: impl FnOnce() -> String) -> String {
 
 fn check_portal(level: Level, alternate: bool, status: Option<u32>) {
     let windows = wayland::Windows::default();
-    let _window = windows.register(Box::new(|| panic!("unexpected Wayland fallback")));
+    let fallback = level == Level::Display && status.is_some_and(|s| s != 0);
+    let _window = windows.register(Box::new(move || {
+        assert!(fallback, "unexpected Wayland fallback");
+        Some(Box::new(()))
+    }));
     let (server, client) = block_on(pair());
     let (closed, close) = channel();
     let (called, call) = channel();
@@ -150,6 +156,8 @@ fn check_portal(level: Level, alternate: bool, status: Option<u32>) {
     if status == Some(0) {
         assert!(matches!(result, Ok(Inhibitor::Portal(_))));
         assert!(close.try_recv().is_err());
+    } else if fallback {
+        assert!(matches!(result, Ok(Inhibitor::Wayland { .. })));
     } else {
         assert!(matches!(result, Err(HoldError::Refused)));
     }
@@ -164,7 +172,7 @@ fn portal_uses_the_returned_handle_for_response_and_close() {
 }
 
 #[test]
-fn refused_portal_does_not_fall_back() {
+fn nonzero_response_only_allows_a_wayland_display_fallback() {
     check_portal(Level::System, false, Some(2));
     check_portal(Level::Display, false, Some(2));
 }
@@ -172,6 +180,7 @@ fn refused_portal_does_not_fall_back() {
 #[test]
 fn silent_portal_times_out_and_closes_without_fallback() {
     check_portal(Level::System, false, None);
+    check_portal(Level::Display, false, None);
 }
 
 #[test]

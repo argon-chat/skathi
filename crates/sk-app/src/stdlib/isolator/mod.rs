@@ -9,6 +9,8 @@ mod protocol;
 mod realm;
 mod shared;
 pub(crate) use process::helper;
+#[cfg(all(feature = "power", target_os = "linux"))]
+pub(super) use process::host_display;
 #[cfg(feature = "power")]
 pub(super) use process::track_hold;
 mod transport;

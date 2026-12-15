@@ -122,7 +122,7 @@ async fn portal(
     connection: Option<&Connection>,
     flags: InhibitFlags,
     reason: &str,
-) -> Result<Inhibitor, HoldError> {
+) -> Result<Option<Inhibitor>, HoldError> {
     // A portal can suppress Response when policy denies every flag. Keep the handle
     // before waiting so a timeout can still close the request.
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -176,11 +176,7 @@ async fn portal(
         }
         let (status, _): (u32, HashMap<String, OwnedVariant>) =
             response.body().deserialize().map_err(bus_error)?;
-        return if status == 0 {
-            Ok(inhibitor)
-        } else {
-            Err(HoldError::Refused)
-        };
+        return Ok((status == 0).then_some(inhibitor));
     }
     Err(HoldError::Refused)
 }
@@ -240,22 +236,22 @@ async fn acquire(
         Err(HoldError::Unsupported) => Ok(Inhibitor::Wayland {
             _display: windows.inhibit()?,
         }),
-        result => result,
+        Ok(None) if level == Level::Display => Ok(Inhibitor::Wayland {
+            _display: windows.inhibit().map_err(|_| HoldError::Refused)?,
+        }),
+        Ok(None) => Err(HoldError::Refused),
+        Ok(Some(hold)) => Ok(hold),
+        Err(error) => Err(error),
     }
 }
 
 async fn idle_bus() -> Result<Connection, HoldError> {
-    // These sessions use compositor idle notifications independently of logind.
+    // Cage starts its kiosk client directly. Sway advertises its IPC socket.
+    // Neither session uses logind's idle inhibitors.
+    // SAFETY: getppid has no preconditions.
+    let parent = unsafe { libc::getppid() };
     if std::env::var_os("SWAYSOCK").is_some()
-        || std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
-        || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
-            desktop.split(':').any(|name| {
-                matches!(
-                    name.to_ascii_lowercase().as_str(),
-                    "sway" | "hyprland" | "cage"
-                )
-            })
-        })
+        || std::fs::read_to_string(format!("/proc/{parent}/comm")).is_ok_and(|s| s.trim() == "cage")
     {
         return Err(HoldError::Unsupported);
     }

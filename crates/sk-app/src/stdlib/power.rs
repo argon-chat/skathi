@@ -16,6 +16,14 @@ use super::support::tasks::{self, opt, Bad};
 use super::support::{self, *};
 use super::time::span_ms;
 
+pub(super) fn valid_reason(reason: &str) -> bool {
+    !reason.trim().is_empty()
+        && reason.chars().count() <= 200
+        && !reason.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
+
 type Request = Box<dyn Send>;
 type Outcome = Result<Request, HoldError>;
 
@@ -83,23 +91,6 @@ impl Acquisition {
         if let Some(hold) = sk_desktop::power::try_share(level, &reason, source) {
             return self.answer(Ok(super::isolator::track_hold(hold)));
         }
-        static QUEUE: Mutex<Option<mpsc::Sender<tasks::Done>>> = Mutex::new(None);
-        let mut queue = QUEUE.lock().unwrap_or_else(|p| p.into_inner());
-        if queue.is_none() {
-            let (tx, rx) = mpsc::channel::<tasks::Done>();
-            if std::thread::Builder::new()
-                .name("sk-power".into())
-                .spawn(move || {
-                    for job in rx {
-                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-                    }
-                })
-                .is_err()
-            {
-                return;
-            }
-            *queue = Some(tx);
-        }
         let job = Box::new(move || {
             if self.outcome.strong_count() != 0 {
                 self.answer(acquire(level, &reason, source));
@@ -109,9 +100,7 @@ impl Acquisition {
         if tests::DROP_NEXT.replace(false) {
             return;
         }
-        if queue.as_ref().unwrap().send(job).is_err() {
-            *queue = None;
-        }
+        sk_desktop::power::enqueue(job);
     }
 }
 
@@ -135,7 +124,14 @@ fn acquire(level: Level, reason: &str, owner: Owner) -> Outcome {
         return result;
     }
     #[cfg(feature = "power")]
-    return sk_desktop::power::hold(level, reason, owner).map(super::isolator::track_hold);
+    return match sk_desktop::power::hold(level, reason, owner) {
+        Ok(hold) => Ok(super::isolator::track_hold(hold)),
+        #[cfg(target_os = "linux")]
+        Err(HoldError::Unsupported) if level == Level::Display => {
+            super::isolator::host_display(reason)
+        }
+        Err(error) => Err(error),
+    };
     #[cfg(not(feature = "power"))]
     {
         let _ = (level, reason, owner);
@@ -422,8 +418,8 @@ std_fn!(fn keep_awake(g, args) {
             return Err(invalid("provide options with a reason"));
         }
         let reason = string(g, opt(g, bag, "reason")?, "power.keepAwake: reason")?;
-        if reason.trim().is_empty() || reason.contains('\0') || reason.chars().count() > 200 {
-            return Err(invalid("provide a nonblank reason of at most 200 characters without NUL"));
+        if !valid_reason(&reason) {
+            return Err(invalid("provide a nonblank reason of at most 200 characters without control or bidirectional formatting characters"));
         }
         let level = match opt(g, bag, "level")? {
             UNDEF => Level::System,

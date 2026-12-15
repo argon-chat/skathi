@@ -43,7 +43,11 @@ impl Inhibitor {
         if !inhibitor.is_alive() {
             return None;
         }
-        let _ = inhibitor.backend().upgrade()?.flush();
+        let Some(backend) = inhibitor.backend().upgrade() else {
+            inhibitor.destroy();
+            return None;
+        };
+        let _ = backend.flush();
         Some(Self(inhibitor))
     }
 }
@@ -55,28 +59,4 @@ impl Drop for Inhibitor {
             let _ = backend.flush();
         }
     }
-}
-
-#[test]
-#[ignore = "requires a Wayland compositor with idle-inhibit"]
-fn idle_inhibitor_ends_with_the_guard() {
-    use wayland_client::{
-        Connection, globals::registry_queue_init, protocol::wl_compositor::WlCompositor,
-    };
-
-    let connection = Connection::connect_to_env().unwrap();
-    let (globals, queue) = registry_queue_init::<WaylandClientStatePtr>(&connection).unwrap();
-    let qh = queue.handle();
-    let compositor: WlCompositor = globals.bind(&qh, 1..=1, ()).unwrap();
-    let manager: Manager = globals.bind(&qh, 1..=1, ()).unwrap();
-    let surface = compositor.create_surface(&qh, ());
-    let guard = Inhibitor::new(&manager, &surface, &qh).unwrap();
-    let probe = guard.0.clone();
-    connection.roundtrip().unwrap();
-    assert!(probe.is_alive());
-    drop(guard);
-    connection.roundtrip().unwrap();
-    assert!(!probe.is_alive());
-    surface.destroy();
-    manager.destroy();
 }

@@ -149,17 +149,24 @@ pub(super) fn request(level: Level, reason: &str) -> Result<Request, HoldError> 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn display_keeps_the_override_after_the_system_request_ends() {
-        use super::{request, Level, THROTTLING};
+    fn overlapping_holds_restore_the_previous_policy_in_either_order() {
+        use super::{read_policy, request, Level, THROTTLING};
+        let _lock = crate::power::TEST_LOCK.lock().unwrap();
         sk_runtime::testing::on_js_thread(|| {
-            let count = || THROTTLING.lock().unwrap().0;
-            let before = count();
-            let system = request(Level::System, "Sync").unwrap();
-            let display = request(Level::Display, "Presentation").unwrap();
-            drop(system);
-            assert_eq!(count(), before + 1);
-            drop(display);
-            assert_eq!(count(), before);
+            for (first, last) in [
+                (Level::System, Level::Display),
+                (Level::Display, Level::System),
+            ] {
+                let saved = read_policy().unwrap();
+                let a = request(first, "Sync").unwrap();
+                let b = request(last, "Presentation").unwrap();
+                let applied = THROTTLING.lock().unwrap().1.as_ref().unwrap().applied;
+                drop(a);
+                assert_eq!(THROTTLING.lock().unwrap().0, 1);
+                assert_eq!(read_policy().unwrap(), applied);
+                drop(b);
+                assert_eq!(read_policy().unwrap(), saved);
+            }
         });
     }
 

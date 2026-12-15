@@ -24,34 +24,63 @@ async function awaitValue<T>(read: () => Promise<T>, done: (value: T) => boolean
 
 const js = async <T>(expression: string): Promise<T> => JSON.parse(await app.eval(`JSON.stringify(${expression})`));
 
+async function swayInhibited(): Promise<boolean | undefined> {
+  const tree = Bun.spawnSync(["swaymsg", "-r", "-t", "get_tree"]);
+  if (!tree.success) throw new Error(tree.stderr.toString());
+  function visit(node: unknown): boolean | undefined {
+    if (!node || typeof node !== "object") return;
+    if ("pid" in node && node.pid === app.pid && "inhibit_idle" in node && typeof node.inhibit_idle === "boolean") {
+      return node.inhibit_idle;
+    }
+    const branches = ["nodes" in node && node.nodes, "floating_nodes" in node && node.floating_nodes];
+    for (const children of branches) {
+      if (!Array.isArray(children)) continue;
+      for (const child of children) {
+        const inhibited = visit(child);
+        if (inhibited !== undefined) return inhibited;
+      }
+    }
+    return undefined;
+  }
+  return visit(JSON.parse(tree.stdout.toString()));
+}
+
 test("power lists the page's awake hold until reload", async () => {
+  const sway = process.env.SK_TEST_SWAY === "1";
+  if (sway) expect(await awaitValue(swayInhibited, (value) => value === false)).toBe(false);
   const holds = async () =>
     (
       (await app.send("power")) as {
         holds: { level: string; reason: string; owner: string; heldMs: number; backend: string }[];
       }
     ).holds;
-  await app.eval(`globalThis.awakeResult = "";
-    __sk_std.power.power.keepAwake({reason:"Offline export"}).then(
-      () => awakeResult = "held", e => awakeResult = e.name);
+  const acquire = async () => {
+    await app.eval(`globalThis.awakeResult = "";
+    __sk_std.power.power.keepAwake({level:"display",reason:"Offline export"}).then(
+      h => { globalThis.pageHold = h; awakeResult = "held"; }, e => awakeResult = e.name);
     "requested"`);
-  const outcome = await awaitValue(() => js<string>("awakeResult"), Boolean);
-  if (process.platform === "linux" && ["NotAllowedError", "NotSupportedError"].includes(outcome)) {
-    expect(await holds()).toEqual([]);
-    return;
-  }
-  expect(outcome).toBe("held");
+    expect(await awaitValue(() => js<string>("awakeResult"), Boolean)).toBe("held");
+  };
+  await acquire();
   const active = await holds();
   expect(active).toHaveLength(1);
-  expect(active[0]).toMatchObject({ level: "system", reason: "Offline export", owner: "page" });
+  expect(active[0]).toMatchObject({ level: "display", reason: "Offline export", owner: "page" });
   expect(active[0]?.heldMs).toBeGreaterThanOrEqual(0);
   expect(active[0]?.backend.length).toBeGreaterThan(0);
+  if (sway) {
+    expect(active[0]?.backend).toBe("wayland");
+    expect(await awaitValue(swayInhibited, Boolean)).toBe(true);
+    await app.eval("pageHold.release(); 'released'");
+    expect(await awaitValue(swayInhibited, (value) => value === false)).toBe(false);
+    await acquire();
+  }
   await app.eval(`globalThis.exportWorker = new Worker("data:text/javascript," +
-    encodeURIComponent("__sk_std.power.power.keepAwake({reason:'Offline export'})"), {name:"export"}); "started"`);
+    encodeURIComponent("__sk_std.power.power.keepAwake({level:'display',reason:'Offline export'})"), {name:"export"}); "started"`);
   const shared = await awaitValue(holds, (list) => list.length === 2);
   expect(shared).toContainEqual(expect.objectContaining({ owner: "worker:export", reason: "Offline export" }));
   await app.eval("location.reload(); 'asked'");
   expect(await awaitValue(holds, (list) => list.length === 0)).toEqual([]);
+  if (sway) expect(await awaitValue(swayInhibited, (value) => value === false)).toBe(false);
 });
 
 test("observes CPU pressure with native records and the W3C API shape", async () => {

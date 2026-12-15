@@ -161,6 +161,7 @@ fn invalid_options_and_aborted_signals_skip_the_task_but_os_failure_runs_it() {
                 try { await keep(...args); return false; } catch (e) { return e instanceof TypeError; }
             };
             for (const changes of [{reason: " "}, {reason: "x".repeat(201)}, {level: "idle"},
+                                   ...["\n", "\u0085", "\u202e", "\u2067"].map(c => ({reason: "x" + c + "y"})),
                                    {timeout: -1}, {timeout: NaN}, {timeout: "1"}, {signal: {}}]) {
                 if (!await bad({...options, ...changes}, () => log.push("ran"))) return "accepted";
             }

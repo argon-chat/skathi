@@ -128,15 +128,15 @@ fn main() {
                             thread::sleep(Duration::from_millis(1));
                         }
                     };
-                    let outcome = wait(r#"live.evaluate("import('skathi:power').then(({power}) => power.keepAwake({reason:'helper export'}).then(h=>h.reason,e=>e.name))")"#);
-                    if cfg!(target_os = "linux") && matches!(outcome.as_str(), "NotSupportedError" | "NotAllowedError") {
-                        process::exit(23);
-                    }
+                    let outcome = wait(r#"live.evaluate("import('skathi:power').then(({power}) => power.keepAwake({level:'display',reason:'helper export'}).then(h=>h.reason,e=>e.name))")"#);
                     assert_eq!(outcome,"helper export");
                     let listed = holds();
                     assert_eq!(listed.len(),1);
                     assert!(matches!(listed[0].owner,Owner::Isolate(_)));
                     assert_eq!(listed[0].reason,outcome);
+                    if env::var_os("SK_TEST_SWAY").is_some() {
+                        assert_eq!(listed[0].backend, "wayland");
+                    }
                     assert_eq!(wait("live.terminate().then(e=>e.reason)"),"terminated");
                     assert!(holds().is_empty());
                 }
