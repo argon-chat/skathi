@@ -28,6 +28,7 @@ export type Release =
   | "0.11.0"
   | "0.12.0"
   | "0.13.0"
+  | "0.14.0"
   | "Unreleased";
 /** The release a platform's support arrived in, for the platforms where it differs from the entry's `since`. */
 export type PlatformSince = Partial<Record<Platform, Release>>;
