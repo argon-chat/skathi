@@ -4228,6 +4228,7 @@ mod tests {
             text_paint: Some(text_paint),
             content_mask,
             capture: None,
+            opacity: None,
         });
         scene.vn_push_isolation(VnIsolation {
             geometry: rectangle,
@@ -4239,6 +4240,7 @@ mod tests {
             text_paint: None,
             content_mask,
             capture: None,
+            opacity: None,
         });
         scene.insert_primitive(MonochromeSprite {
             order: 0,
@@ -4309,6 +4311,7 @@ mod tests {
                 text_paint: None,
                 content_mask,
                 capture: None,
+                opacity: None,
             }
         };
         let red = |x: f32, y: f32| quad(bounds(x, y, 32., 32.), rgb(0xff0000), content_mask);
@@ -4382,6 +4385,7 @@ mod tests {
             text_paint: None,
             content_mask,
             capture,
+            opacity: None,
         };
         let info = VnCaptureInfo {
             id: 7,

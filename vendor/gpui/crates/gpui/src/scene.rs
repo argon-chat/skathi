@@ -188,6 +188,8 @@ pub struct VnIsolation {
     /// A captured group: it composites nowhere, the renderer keeps it as a
     /// snapshot ([`Scene::vn_captures`]).
     pub capture: Option<VnCaptureInfo>,
+    /// A CSS `opacity` the group composites at.
+    pub opacity: Option<crate::VnOpacity>,
 }
 
 impl VnIsolation {
@@ -197,6 +199,9 @@ impl VnIsolation {
         }
         if let Some(text) = &self.text_paint {
             return Some((1, text.fill.group_id, parent_context));
+        }
+        if let Some(opacity) = self.opacity.filter(|opacity| opacity.group_id != 0) {
+            return Some((3, opacity.group_id, 0));
         }
         self.color_matrix
             .and_then(|matrix| (matrix.group_id != 0).then_some((0, matrix.group_id, 0)))
@@ -208,6 +213,9 @@ impl VnIsolation {
         }
         if let Some(text) = &self.text_paint {
             return VnIsolationIdentity::Text(text.fill.group_id);
+        }
+        if let Some(opacity) = self.opacity.filter(|opacity| opacity.group_id != 0) {
+            return VnIsolationIdentity::Opacity(opacity.group_id);
         }
         if let Some(matrix) = self.color_matrix.filter(|matrix| matrix.group_id != 0) {
             return VnIsolationIdentity::Matrix(matrix.group_id);
@@ -625,6 +633,7 @@ impl VnGroupLists {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum VnIsolationIdentity {
     Matrix(u64),
+    Opacity(u64),
     Text(u64),
     Clip(usize),
     Effect(usize),
@@ -878,6 +887,7 @@ impl Scene {
             text_paint: None,
             content_mask: effect.content_mask,
             capture: None,
+            opacity: None,
         };
         self.vn_open.push(VnOpenGroup {
             saved,
@@ -916,6 +926,11 @@ impl Scene {
     /// vue-native fork: whether an isolated layer is open.
     pub fn vn_is_isolating(&self) -> bool {
         !self.vn_open.is_empty()
+    }
+
+    /// vue-native fork: how many isolated layers are open.
+    pub fn vn_isolation_depth(&self) -> usize {
+        self.vn_open.len()
     }
 
     /// vue-native fork: closes the innermost isolated layer
@@ -977,6 +992,29 @@ impl Scene {
             ),
         )
         .intersect(&mask.bounds);
+        // A group that only fades covers no more than what it painted, unless
+        // draws deferred from inside it join it later.
+        let bounds = match group.ink() {
+            Some(ink)
+                if open.isolation.opacity.is_some()
+                    && color_group.is_none()
+                    && open.isolation.color_matrix.is_none()
+                    && open.isolation.text_paint.is_none()
+                    && mask_group.is_none() =>
+            {
+                bounds.intersect(&Bounds::from_corners(
+                    point(
+                        ScaledPixels(ink.origin.x.0.floor()),
+                        ScaledPixels(ink.origin.y.0.floor()),
+                    ),
+                    point(
+                        ScaledPixels((ink.origin.x.0 + ink.size.width.0).ceil()),
+                        ScaledPixels((ink.origin.y.0 + ink.size.height.0).ceil()),
+                    ),
+                ))
+            }
+            _ => bounds,
+        };
         // An empty mask hides everything, as CSS's transparent black layer does.
         let hidden = mask_group
             .as_ref()
@@ -1053,7 +1091,7 @@ impl Scene {
                 .map_or([0.; 20], |matrix| matrix.gpu_values()),
             bounds,
             content_mask: mask,
-            opacity: 1.,
+            opacity: open.isolation.opacity.map_or(1., |opacity| opacity.value),
             ..VnLayer::default()
         });
         self.vn_layer_effects.push(None);
@@ -4152,6 +4190,7 @@ mod vn_color_group_tests {
                 ..Default::default()
             },
             capture: None,
+            opacity: None,
         }
     }
 

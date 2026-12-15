@@ -2071,6 +2071,20 @@ impl WindowGlyphCache {
     }
 }
 
+/// Group opacity nests no deeper than this; every renderer draws an isolated layer nested
+/// eight deep inline, without its composite, and a mask takes one more.
+const VN_GROUP_OPACITY_MAX_DEPTH: usize = 6;
+
+/// What [`Window::vn_push_group_opacity`] opened.
+pub(crate) enum VnGroupOpacity {
+    Multiplied(f32),
+    Grouped {
+        clip: Option<Arc<crate::VnClipNode>>,
+        group: f32,
+        painting: bool,
+    },
+}
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -6867,6 +6881,7 @@ impl Window {
             capture: None,
             mask: None,
             parent: self.vn_clip_stack.clone(),
+            opacity: None,
         });
         let previous = self.vn_clip_stack.replace(node.clone());
         let result = self.vn_with_clip_layer(&node, f);
@@ -6903,6 +6918,7 @@ impl Window {
             capture: None,
             mask: None,
             parent: self.vn_clip_stack.clone(),
+            opacity: None,
         });
         let previous = self.vn_clip_stack.replace(node.clone());
         let result = self.vn_with_clip_layer(&node, f);
@@ -6976,6 +6992,7 @@ impl Window {
             content_mask: paint.content_mask,
             text_paint: Some(paint),
             capture: None,
+            opacity: None,
         });
         let result = f(self);
         self.next_frame.scene.vn_pop_isolation();
@@ -7007,6 +7024,7 @@ impl Window {
                 transform: self.element_transform,
             }),
             parent: self.vn_clip_stack.clone(),
+            opacity: None,
         });
         let previous = self.vn_clip_stack.replace(node.clone());
         let result = if self.invalidator.is_painting() {
@@ -7017,6 +7035,7 @@ impl Window {
                 text_paint: None,
                 content_mask,
                 capture: None,
+                opacity: None,
             });
             let result = f(self, cx);
             self.vn_paint_mask(&node, cx);
@@ -7085,6 +7104,7 @@ impl Window {
             text_paint: None,
             content_mask,
             capture: node.capture,
+            opacity: node.opacity,
         });
         let result = f(self);
         self.next_frame.scene.vn_pop_isolation();
@@ -7132,9 +7152,16 @@ impl Window {
                         text_paint: None,
                         content_mask,
                         capture: node.capture,
+                        opacity: node.opacity,
                     });
             }
+            let group = window.vn_group_opacity;
+            window.vn_group_opacity = chain
+                .iter()
+                .filter_map(|node| node.opacity)
+                .fold(group, |group, opacity| group * opacity.value);
             let result = f(window, cx);
+            window.vn_group_opacity = group;
             for node in chain.iter().rev() {
                 window.vn_paint_mask(node, cx);
                 window.next_frame.scene.vn_pop_isolation();
@@ -7173,6 +7200,7 @@ impl Window {
             capture: Some(info),
             mask: None,
             parent: None,
+            opacity: None,
         });
         let previous_clip = self.vn_clip_stack.replace(node.clone());
         self.content_mask_stack.push(ContentMask::rect(viewport));
@@ -7190,6 +7218,7 @@ impl Window {
                         text_paint: None,
                         content_mask: ContentMask::rect(device),
                         capture: Some(info),
+                        opacity: None,
                     });
                 let result = f(window);
                 window.next_frame.scene.vn_pop_isolation();
@@ -7198,6 +7227,87 @@ impl Window {
         });
         self.content_mask_stack.pop();
         self.vn_clip_stack = previous_clip;
+        result
+    }
+
+    /// vue-native fork: CSS `opacity` applied to a group. What is painted
+    /// until [`Self::vn_pop_group_opacity`] goes into an isolated layer that
+    /// composites once at `opacity`, so a child does not show what its element
+    /// painted under it. In prepaint the layer is only put on the clip stack,
+    /// for a deferred descendant to reopen. Past the renderers' nesting limit
+    /// the opacity is multiplied into each primitive instead.
+    pub(crate) fn vn_push_group_opacity(&mut self, opacity: f32, element: u64) -> VnGroupOpacity {
+        if self.next_frame.scene.vn_isolation_depth() >= VN_GROUP_OPACITY_MAX_DEPTH {
+            let previous = self.element_opacity;
+            self.element_opacity *= opacity;
+            return VnGroupOpacity::Multiplied(previous);
+        }
+        let content_mask = self.snapped_content_mask();
+        let group = Some(crate::VnOpacity {
+            group_id: element,
+            value: opacity,
+        });
+        let node = Arc::new(crate::VnClipNode {
+            geometry: Arc::new(crate::VnClipGeometry::rect(content_mask.bounds)),
+            color_matrix: None,
+            capture: None,
+            mask: None,
+            opacity: group,
+            parent: self.vn_clip_stack.clone(),
+        });
+        let painting = self.invalidator.is_painting();
+        if painting {
+            self.next_frame.scene.vn_push_isolation(crate::VnIsolation {
+                geometry: node.geometry.clone(),
+                color_matrix: None,
+                text_paint: None,
+                content_mask,
+                capture: None,
+                opacity: group,
+            });
+        }
+        let group = self.vn_group_opacity;
+        self.vn_group_opacity = group * opacity;
+        VnGroupOpacity::Grouped {
+            clip: self.vn_clip_stack.replace(node),
+            group,
+            painting,
+        }
+    }
+
+    /// vue-native fork: closes [`Self::vn_push_group_opacity`].
+    pub(crate) fn vn_pop_group_opacity(&mut self, opened: VnGroupOpacity) {
+        match opened {
+            VnGroupOpacity::Multiplied(previous) => self.element_opacity = previous,
+            VnGroupOpacity::Grouped {
+                clip,
+                group,
+                painting,
+            } => {
+                if painting {
+                    self.next_frame.scene.vn_pop_isolation();
+                }
+                self.vn_group_opacity = group;
+                self.vn_clip_stack = clip;
+            }
+        }
+    }
+
+    /// vue-native fork: `f` under `opacity`, applied to the group when `group`
+    /// carries it ([`crate::Style::vn_opacity_group`]), else to each primitive.
+    pub(crate) fn vn_with_opacity<R>(
+        &mut self,
+        opacity: Option<f32>,
+        group: Option<f32>,
+        element: u64,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let Some(group) = group else {
+            return self.with_element_opacity(opacity, f);
+        };
+        let opened = self.vn_push_group_opacity(group, element);
+        let result = f(self);
+        self.vn_pop_group_opacity(opened);
         result
     }
 
@@ -7219,6 +7329,7 @@ impl Window {
             text_paint: None,
             content_mask,
             capture: None,
+            opacity: None,
         });
         let result = f(self);
         self.next_frame.scene.vn_pop_isolation();
@@ -16775,9 +16886,11 @@ mod tests {
                 let (alpha, renders, requested_frames) = cx
                     .update_window(window.into(), |_, window, cx| {
                         window.draw(cx).clear(cx);
-                        let quads = &window.rendered_frame.scene.quads;
-                        assert_eq!(quads.len(), 1);
-                        let alpha = quads.first().expect("child quad").background.solid.a;
+                        let scene = &window.rendered_frame.scene;
+                        assert_eq!(scene.quads.len(), 1);
+                        let group: f32 =
+                            scene.vn_layers.iter().map(|layer| layer.opacity).product();
+                        let alpha = scene.quads[0].background.solid.a * group;
                         (
                             alpha,
                             child.read(cx).renders,

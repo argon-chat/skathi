@@ -521,6 +521,7 @@ mod tests {
             text_paint: None,
             content_mask: mask(),
             capture: None,
+            opacity: None,
         }
     }
 

@@ -419,7 +419,7 @@ mod vn_stack_key_tests {
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |_, hitbox, window, _| {
                 log.borrow_mut()
-                    .push((name, hitbox.id, window.element_opacity))
+                    .push((name, hitbox.id, window.vn_element_opacity()))
             },
         )
         .absolute()

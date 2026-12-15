@@ -451,8 +451,9 @@ mod tests {
     use gpui::{
         AtlasKey, BackdropBlurRect, Bounds, ContentMask, DevicePixels, MonochromeSprite,
         PlatformAtlas, Quad, RenderSvgParams, Rgba, ScaledPixels, TransformationMatrix,
-        VnCaptureInfo, VnClipGeometry, VnColorMatrix, VnFillRule, VnIsolation, VnSnapshotPaint,
-        VnTextFill, VnTextPaint, linear_color_stop, linear_gradient, point, rgb, size,
+        VnCaptureInfo, VnClipGeometry, VnColorMatrix, VnFillRule, VnIsolation, VnOpacity,
+        VnSnapshotPaint, VnTextFill, VnTextPaint, linear_color_stop, linear_gradient, point, rgb,
+        size,
     };
     use std::{borrow::Cow, sync::Arc};
 
@@ -526,6 +527,7 @@ mod tests {
             text_paint: None,
             content_mask: mask(),
             capture: None,
+            opacity: None,
         }
     }
 
@@ -647,6 +649,35 @@ mod tests {
             [0, 255, 0, 255],
             "outside the inner shape",
         );
+        Ok(())
+    }
+
+    #[test]
+    fn an_opacity_group_fades_what_overlaps_inside_it_once() -> Result<()> {
+        let mut renderer = MetalRenderer::new_headless(Default::default())?;
+        let mut scene = Scene::default();
+        scene.vn_push_isolation(VnIsolation {
+            opacity: Some(VnOpacity {
+                group_id: 0,
+                value: 0.5,
+            }),
+            ..isolation(rectangle(0., 0., SIDE, SIDE), None, false)
+        });
+        scene.insert_primitive(quad(bounds(0., 0., 40., SIDE), rgb(0xff0000)));
+        scene.insert_primitive(quad(bounds(20., 0., 24., SIDE), rgb(0x0000ff)));
+        scene.vn_pop_isolation();
+        scene.finish();
+        let image = render_transparent(&mut renderer, &scene)?;
+
+        let red = pixel(&image, 10, 32);
+        let blue = pixel(&image, 30, 32);
+        assert!(red[3].abs_diff(128) <= 2, "red alone: {red:?}");
+        assert!(
+            blue[3].abs_diff(128) <= 2,
+            "blue over red is faded once, not 0.75: {blue:?}"
+        );
+        assert!(blue[0] <= 2, "no red shows through the blue: {blue:?}");
+        assert_eq!(pixel(&image, 54, 32), [0; 4], "nothing was painted there");
         Ok(())
     }
 
