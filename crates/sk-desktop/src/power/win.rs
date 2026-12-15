@@ -105,14 +105,12 @@ impl Drop for Request {
             let _ = PowerClearRequest(self.handle, PowerRequestSystemRequired);
             let _ = CloseHandle(self.handle);
         }
-        if self.level == Level::System {
-            let mut state = THROTTLING.lock().unwrap_or_else(|p| p.into_inner());
-            state.0 -= 1;
-            if state.0 == 0 {
-                if let Some(saved) = state.1.take() {
-                    if read_policy().is_none_or(|current| current == saved.applied) {
-                        set_policy(&saved.previous);
-                    }
+        let mut state = THROTTLING.lock().unwrap_or_else(|p| p.into_inner());
+        state.0 -= 1;
+        if state.0 == 0 {
+            if let Some(saved) = state.1.take() {
+                if read_policy().is_none_or(|current| current == saved.applied) {
+                    set_policy(&saved.previous);
                 }
             }
         }
@@ -140,9 +138,7 @@ pub(super) fn request(level: Level, reason: &str) -> Result<Request, HoldError> 
         }
         handle
     };
-    if level == Level::System {
-        opt_out();
-    }
+    opt_out();
     Ok(Request {
         handle,
         _reason: reason,
@@ -165,12 +161,18 @@ pub fn hold_screen(on: bool) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_request_is_taken_once_and_dropped() {
-        assert!(super::hold_screen(true));
-        assert!(super::hold_screen(true));
-        assert!(super::HELD.lock().unwrap().is_some());
-        assert!(super::hold_screen(false));
-        assert!(super::HELD.lock().unwrap().is_none());
+    fn display_keeps_the_override_after_the_system_request_ends() {
+        use super::{request, Level, THROTTLING};
+        sk_runtime::testing::on_js_thread(|| {
+            let count = || THROTTLING.lock().unwrap().0;
+            let before = count();
+            let system = request(Level::System, "Sync").unwrap();
+            let display = request(Level::Display, "Presentation").unwrap();
+            drop(system);
+            assert_eq!(count(), before + 1);
+            drop(display);
+            assert_eq!(count(), before);
+        });
     }
 
     #[test]

@@ -57,7 +57,7 @@ export async function present(finished: Promise<void>, signal: AbortSignal) {
       "A task can return a value or a promise. Returning, throwing or rejecting releases the hold. For a manual hold, call `release()` or use `using`. Losing the last reference leaves the hold active.",
       'The first release sets `released` and fires one `release` event. Its `cause` is `"release"`, `"timeout"` or `"abort"`. A timeout in milliseconds or a [`TimeSpan`](/std/time-span/) counts time asleep. Neither a timeout nor an abort cancels the task.',
       "Minimizing the window, closing a pop-out and updating a component leave the hold active. A full reload or the owning worker ending releases its holds silently. For a screen lock that ends when the window is hidden, see [`navigator.wakeLock`](/web-platform/navigator-wake-lock/).",
-      "Windows uses power requests and opts out of process throttling during system holds. On macOS an activity also prevents App Nap. On Linux the desktop portal handles both levels. Without its Inhibit interface only system holds can use logind.",
+      "Windows uses power requests and opts out of process throttling while either level is held. On macOS an activity also prevents App Nap. On Linux the desktop portal handles both levels. Without its Inhibit interface only system holds can use logind.",
     ],
     edgeCases: [
       "A blank reason, a NUL character, more than 200 characters, an invalid level, a negative or nonfinite timeout, an invalid signal or a nonfunction task rejects with `TypeError`.",
