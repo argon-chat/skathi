@@ -17,6 +17,7 @@ import * as memory from "./memory";
 import * as network from "./network";
 import * as numeric from "./numeric";
 import * as os from "./os";
+import * as power from "./power";
 import * as process from "./process";
 import * as runtime from "./runtime";
 import * as serial from "./serial";
@@ -61,6 +62,8 @@ export const stdModules: Readonly<Record<string, Record<string, unknown>>> = {
   numeric,
   /** Platform, architecture, OS release, host name, home and temp */
   os,
+  /** Keep the system or display awake while a task runs */
+  power,
   /** `Process.spawn()` and `Process.exec()` for the programs the config allows, without a shell */
   process,
   /** The Skathi version, the host's features, AOT and single-file, `gc` and `runtime.memoryUsage()` */

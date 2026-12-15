@@ -1565,7 +1565,10 @@ const systemIntegration = section("System integration", [
   }),
   prop("navigator.wakeLock", OK, "Keeps the screen from dimming or locking.", {
     platforms: NOT_ON_LINUX,
-    notes: ["`screen` wake locks are supported.", "Released when the window is minimized or closed."],
+    notes: [
+      "`screen` wake locks are supported.",
+      "The lock ends when the window is minimized or closed. For work that continues in the background, use [`power.keepAwake()`](/std/power/).",
+    ],
     aliases: ["WakeLock", "wakeLock.request", "Screen Wake Lock"],
   }),
   method("navigator.share", OK, "Shares text, URLs or files through the system's share mechanism.", {

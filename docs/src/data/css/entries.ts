@@ -3089,6 +3089,7 @@ const mediaFeatures = section("Media features", [
     values: [v("balanced", OK), v("saving", OK), v("performance", OK)],
     notes: [
       "The bare feature always matches. Systems without an explicit profile report `balanced`. A power source change alone does not select a profile.",
+      "An awake hold leaves the selected profile alone. Use [`power.keepAwake()`](/std/power/) to prevent idle sleep while a task runs.",
     ],
     related: ["media-currently-compute-pressure", "effect-quality"],
   }),

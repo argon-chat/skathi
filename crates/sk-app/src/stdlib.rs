@@ -24,6 +24,7 @@ pub(crate) mod isolator;
 pub(crate) mod memory;
 mod network;
 mod os;
+mod power;
 mod process;
 mod runtime;
 mod serial;
@@ -67,6 +68,7 @@ pub(crate) const MODULES: &[&str] = &[
     "network",
     "numeric",
     "os",
+    "power",
     "process",
     "runtime",
     "serial",
@@ -86,6 +88,7 @@ pub(crate) fn carried() -> impl Iterator<Item = &'static str> {
         "gpu" => cfg!(feature = "webgpu"),
         "hid" => cfg!(feature = "hid"),
         "network" => cfg!(any(feature = "network", feature = "sockets")),
+        "power" => cfg!(feature = "power"),
         "process" => cfg!(feature = "process"),
         "serial" => cfg!(feature = "serial"),
         "usb" => cfg!(feature = "usb"),
@@ -107,6 +110,7 @@ pub(crate) const WORKER_MODULES: &[&str] = &[
     "network",
     "numeric",
     "os",
+    "power",
     "process",
     "runtime",
     "text",
@@ -173,6 +177,7 @@ pub(crate) fn install(rt: &JsRuntime) {
     // objects then close what a JS object owns.
     worker::set_worker_exit(|_, id| {
         support::tasks::forget(id);
+        power::worker_exit();
         runtime::gc::forget(id);
         fs::forget_thread();
         process::forget_thread();
@@ -248,6 +253,7 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile, grants: &
         intrinsics::install(g, std);
         memory::install(g, std);
         network::install(g, std, profile);
+        power::install(g, std, main);
         process::install(g, std);
         if main {
             serial::install(g, std);
