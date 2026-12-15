@@ -4667,14 +4667,82 @@ mod vn_clip_path_tests {
                     colors(faded.group as usize),
                     vec![Hsla::red(), Hsla::green(), Hsla::black()]
                 );
+                // Cut to what it painted, and grown by the deferred child that joined it.
                 let bottom = faded.bounds.origin.y.0 + faded.bounds.size.height.0;
                 assert!(bottom >= 140. * scale, "{:?}", faded.bounds);
+                assert!(bottom <= (140. * scale).ceil(), "{:?}", faded.bounds);
+                assert_eq!(faded.bounds.size.width.0, (40. * scale).ceil());
                 assert!(
                     scene
                         .vn_layers
                         .iter()
                         .any(|layer| colors(layer.group as usize).contains(&Hsla::blue()))
                 );
+            })
+            .unwrap();
+    }
+
+    /// A faded box with a punched hole in it, as an iframe's box is.
+    struct FadedPunch;
+
+    impl Render for FadedPunch {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size(px(100.)).bg(Hsla::white()).child(
+                div()
+                    .id("faded")
+                    .size(px(40.))
+                    .bg(Hsla::red())
+                    .opacity(0.5)
+                    .child(
+                        crate::canvas(
+                            |_, _, _| (),
+                            |bounds, (), window, _| {
+                                window.vn_paint_punch(bounds, Corners::default())
+                            },
+                        )
+                        .size(px(20.)),
+                    ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_punch_erases_through_its_faded_ancestor(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(200.), px(200.)), |_, _| FadedPunch);
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| {
+                let scene = &window.rendered_frame.scene;
+                let punches = |group: usize| -> Vec<(f32, crate::DrawOrder)> {
+                    scene
+                        .vn_batches(group)
+                        .filter_map(|b| match b {
+                            crate::VnBatch::Primitives(crate::PrimitiveBatch::EffectQuads {
+                                effect_id: crate::effect_id::PUNCH,
+                                range,
+                            }) => Some(range),
+                            _ => None,
+                        })
+                        .flat_map(|r| scene.effect_quads[r].iter().map(|q| (q.opacity, q.order)))
+                        .collect()
+                };
+                assert_eq!(scene.vn_layers.len(), 1, "{:?}", scene.vn_layers);
+                let layer = scene.vn_layers[0];
+                // Inside the group it erases the box's background, at full strength.
+                assert_eq!(
+                    punches(layer.group as usize)
+                        .iter()
+                        .map(|p| p.0)
+                        .collect::<Vec<_>>(),
+                    vec![1.]
+                );
+                // Outside it erases the page at the group's opacity, before the
+                // group composites over it.
+                let outside = punches(0);
+                assert_eq!(outside.len(), 1);
+                assert_eq!(outside[0].0, 0.5);
+                // A composite sorts after an effect quad that shares its order.
+                assert!(outside[0].1 <= layer.order, "{outside:?} {:?}", layer.order);
             })
             .unwrap();
     }

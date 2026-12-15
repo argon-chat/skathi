@@ -8934,7 +8934,7 @@ impl Window {
         else {
             return;
         };
-        self.next_frame.scene.insert_primitive(EffectQuad {
+        self.next_frame.scene.vn_insert_punch(EffectQuad {
             order: 0,
             effect_id: crate::effect_id::PUNCH,
             bounds: draw_bounds,
