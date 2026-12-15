@@ -45,7 +45,7 @@ async fn scheme(connection: &Connection) -> Scheme {
 
 #[cfg(feature = "power")]
 async fn monitor() -> ashpd::zbus::Result<()> {
-    let connection = crate::power::linux::system_bus()?;
+    let connection = crate::power::linux::system_bus().await?;
     let mut changes = Vec::new();
     for (name, path) in PROFILES {
         let properties = MatchRule::builder()

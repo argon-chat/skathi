@@ -1,0 +1,224 @@
+use super::*;
+use async_io::block_on;
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc::{channel, Sender};
+use zbus::connection::Builder;
+
+const DESKTOP: &str = "/org/freedesktop/portal/desktop";
+
+async fn pair() -> (Connection, Connection) {
+    let (a, b) = UnixStream::pair().unwrap();
+    // zbus assigns the portal caller's unique name on the authentication server side.
+    let server = Builder::unix_stream(a).p2p();
+    let client = Builder::unix_stream(b)
+        .server(zbus::Guid::generate())
+        .p2p()
+        .unique_name(":1.2");
+    let (server, client) = futures_lite::future::zip(server.build(), client.build()).await;
+    let server = server.unwrap();
+    server.object_server();
+    (server, client.unwrap())
+}
+
+struct Handle(Sender<()>);
+
+#[zbus::interface(name = "org.freedesktop.portal.Request")]
+impl Handle {
+    fn close(&self) {
+        let _ = self.0.send(());
+    }
+}
+
+struct Portal {
+    status: Option<u32>,
+    alternate: bool,
+    closed: Sender<()>,
+    called: Sender<(u32, String)>,
+}
+
+#[zbus::interface(name = "org.freedesktop.portal.Inhibit")]
+impl Portal {
+    async fn inhibit(
+        &self,
+        _window: &str,
+        flags: u32,
+        options: HashMap<String, OwnedVariant>,
+        #[zbus(connection)] bus: &Connection,
+    ) -> OwnedObjectPath {
+        let token = <&str>::try_from(&options["handle_token"]).unwrap();
+        let reason = <&str>::try_from(&options["reason"]).unwrap();
+        self.called.send((flags, reason.to_owned())).unwrap();
+        let token = if self.alternate { "alternate" } else { token };
+        let path = format!("{DESKTOP}/request/1_2/{token}");
+        bus.object_server()
+            .at(path.as_str(), Handle(self.closed.clone()))
+            .await
+            .unwrap();
+        if let Some(status) = self.status {
+            bus.emit_signal(
+                None::<()>,
+                path.as_str(),
+                "org.freedesktop.portal.Request",
+                "Response",
+                &(status, HashMap::<String, OwnedVariant>::new()),
+            )
+            .await
+            .unwrap();
+        }
+        OwnedObjectPath::try_from(path).unwrap()
+    }
+}
+
+struct Logind(Sender<(String, String, String)>);
+
+#[zbus::interface(name = "org.freedesktop.login1.Manager")]
+impl Logind {
+    fn inhibit(&self, what: &str, _who: &str, reason: &str, mode: &str) -> OwnedFd {
+        self.0
+            .send((what.into(), reason.into(), mode.into()))
+            .unwrap();
+        std::os::fd::OwnedFd::from(std::fs::File::open("/dev/null").unwrap()).into()
+    }
+}
+
+fn check_portal(level: Level, alternate: bool, status: Option<u32>) {
+    let (server, client) = block_on(pair());
+    let (closed, close) = channel();
+    let (called, call) = channel();
+    block_on(server.object_server().at(
+        DESKTOP,
+        Portal {
+            status,
+            alternate,
+            closed,
+            called,
+        },
+    ))
+    .unwrap();
+    let limit = if status.is_none() {
+        Duration::from_millis(500)
+    } else {
+        LIMIT
+    };
+    let result = block_on(bounded(
+        acquire(
+            level,
+            "export",
+            Some(&client),
+            async { panic!("unexpected fallback") },
+            limit,
+        ),
+        limit + Duration::from_secs(2),
+    ))
+    .unwrap();
+    let flags = match level {
+        Level::System => InhibitFlags::SUSPEND,
+        Level::Display => InhibitFlags::SUSPEND | InhibitFlags::IDLE,
+    };
+    assert_eq!(
+        call.try_recv().unwrap(),
+        (flags.bits(), "export".to_owned())
+    );
+    if status == Some(0) {
+        assert!(matches!(result, Ok(Inhibitor::Portal(_))));
+        assert!(close.try_recv().is_err());
+    } else {
+        assert!(matches!(result, Err(HoldError::Refused)));
+    }
+    drop(result);
+    close.recv_timeout(LIMIT).unwrap();
+}
+
+#[test]
+fn portal_uses_the_returned_handle_for_response_and_close() {
+    check_portal(Level::System, false, Some(0));
+    check_portal(Level::Display, true, Some(0));
+}
+
+#[test]
+fn refused_portal_does_not_fall_back() {
+    check_portal(Level::System, false, Some(2));
+}
+
+#[test]
+fn silent_portal_times_out_and_closes_without_fallback() {
+    check_portal(Level::System, false, None);
+}
+
+#[test]
+fn missing_portal_falls_back_to_logind_only_for_system() {
+    block_on(async {
+        let (server, client) = pair().await;
+        let (called, call) = channel();
+        server
+            .object_server()
+            .at("/org/freedesktop/login1", Logind(called))
+            .await
+            .unwrap();
+        let request = |level| {
+            acquire(
+                level,
+                "export",
+                Some(&client),
+                async { Ok(client.clone()) },
+                LIMIT,
+            )
+        };
+        assert!(matches!(
+            request(Level::Display).await,
+            Err(HoldError::Unsupported)
+        ));
+        assert!(call.try_recv().is_err());
+        let hold = request(Level::System).await.unwrap();
+        assert!(matches!(hold, Inhibitor::Logind { .. }));
+        assert_eq!(
+            call.try_recv().unwrap(),
+            ("idle".into(), "export".into(), "block".into())
+        );
+    });
+}
+
+#[test]
+fn missing_services_are_unsupported_and_a_stalled_system_bus_is_bounded() {
+    block_on(async {
+        let (_server, client) = pair().await;
+        let result = acquire(
+            Level::System,
+            "export",
+            Some(&client),
+            async { Ok(client.clone()) },
+            LIMIT,
+        )
+        .await;
+        assert!(matches!(result, Err(HoldError::Unsupported)));
+        let stalled = acquire(
+            Level::System,
+            "export",
+            Some(&client),
+            std::future::pending(),
+            Duration::from_millis(500),
+        );
+        assert!(matches!(
+            bounded(stalled, LIMIT).await,
+            Some(Err(HoldError::Refused))
+        ));
+    });
+}
+
+#[test]
+fn closed_bus_is_replaced() {
+    block_on(async {
+        let (_server, client) = pair().await;
+        let cache = Mutex::new(Some(client.clone()));
+        client.close().await.unwrap();
+        let (_replacement, fresh) = pair().await;
+        let bus = cached(&cache, async { Ok(fresh) }).await.unwrap();
+        assert!(!bus.is_closed());
+        assert!(
+            !cached(&cache, async { panic!("live connection replaced") })
+                .await
+                .unwrap()
+                .is_closed()
+        );
+    });
+}

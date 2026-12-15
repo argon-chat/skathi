@@ -185,3 +185,6 @@ async-io = { version = "2", optional = true }
 futures-lite = { version = "2", optional = true }
 # NetworkManager's connectivity and metered flag, for `skathi:network`.
 zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "6", default-features = false, features = ["default-rt", "bus-impl", "service"] }

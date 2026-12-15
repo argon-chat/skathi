@@ -22,7 +22,7 @@ pub enum HoldError {
 #[cfg(feature = "power")]
 mod holds;
 #[cfg(feature = "power")]
-pub use holds::{hold, Hold};
+pub use holds::{hold, try_share, Hold};
 
 #[cfg(all(feature = "power", target_os = "linux"))]
 mod linux;
