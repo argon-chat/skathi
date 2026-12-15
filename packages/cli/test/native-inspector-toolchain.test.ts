@@ -102,11 +102,11 @@ describe("native inspector build provenance", () => {
           `webkit.macos-arm64.sha256 = ${pin.engine.macosArm64ArchiveSha256}\nwebkit.aot = 1\n`,
       );
       const configuration = join(headers, "cmakeconfig.h");
-      writeFileSync(configuration, `// ${pin.engine.revision}\n#define BUN_WEBKIT_ENABLE_AOT 1\n`);
+      writeFileSync(configuration, `// ${pin.engine.revision}\n#define ENABLE_AOT 1\n`);
       verifyEngine(root, pin, webkit);
-      writeFileSync(configuration, `// ${pin.engine.revision}\n#define BUN_WEBKIT_ENABLE_AOT 0\n`);
+      writeFileSync(configuration, `// ${pin.engine.revision}\n#define ENABLE_AOT 0\n`);
       expect(() => verifyEngine(root, pin, webkit)).toThrow();
-      writeFileSync(configuration, "#define BUN_WEBKIT_ENABLE_AOT 1\n");
+      writeFileSync(configuration, "#define ENABLE_AOT 1\n");
       expect(() => verifyEngine(root, pin, webkit)).toThrow();
     }));
   test("table ID covers every generated native table and the exact engine wire schema", () =>

@@ -354,7 +354,7 @@ test("real sk build emits typed Vue modules while SKPK keeps the same JavaScript
   const normal = build(join(scratch, "normal"), false);
   expect(normal.aotInputs).toBeNull();
   const manifest = JSON.parse(readFileSync(prepared.aotInputs, "utf8"));
-  expect(manifest.engine.asset).toBe("bun-webkit-windows-amd64-aot.tar.gz");
+  expect(manifest.engine.asset).toBe("bun-webkit-windows-amd64.tar.gz");
   expect(manifest.engine.aot).toBe(true);
   expect(manifest.engine.sha256).toMatch(/^[a-f0-9]{64}$/);
   const vue = manifest.files.find((input: any) => input.path === "src/App.vue" && input.kind === "vue-module");

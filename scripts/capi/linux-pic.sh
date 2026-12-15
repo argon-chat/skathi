@@ -5,11 +5,11 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 tag=$(awk '$1 == "webkit.tag" { print $3 }' vendor/redjs/redjs/pins.txt)
 case "$(uname -m)" in
-  x86_64) arch=amd64; sha=e3708b82af8fde86e6bc83ff65e8d629014623fb4f2a0c4bd6d8399653e6d4ba ;;
-  aarch64) arch=arm64; sha=f13b59baf2e8d99f1dc1087866920effcfa11ded039f79df95360ee9aba93069 ;;
+  x86_64) arch=amd64; sha=b70c6a1f0cc814e72dcee0c9b1e99ad2620632ee5802dae719b95083bfa14ea3 ;;
+  aarch64) arch=arm64; sha=41c95e2982a11c9054e6eae40278284551a37a81afc3cbbabd13fee5fdfad581 ;;
   *) echo "Use a native Linux x64 or arm64 builder for Skathi." >&2; exit 1 ;;
 esac
-asset="bun-webkit-linux-$arch-lto-aot.tar.gz"
+asset="bun-webkit-linux-$arch-lto.tar.gz"
 key=$({ echo "$tag $sha"; rustc -vV; cat scripts/capi/{pic.c,linux-pic.sh}; } | sha256sum | cut -d' ' -f1)
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/skathi"
 out="$cache/pic-$key"

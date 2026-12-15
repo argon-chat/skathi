@@ -25,6 +25,16 @@ declare function setInterval(fn: () => void, ms?: number): number;
 declare function clearInterval(handle: number | undefined): void;
 declare var queueMicrotask: (cb: () => void) => void;
 
+// The Await Dictionary proposal; TypeScript's lib does not declare it yet.
+interface PromiseConstructor {
+  /** Awaits each own enumerable property and resolves to an object of the results under the same keys. */
+  allKeyed<T extends object>(values: T): Promise<{ -readonly [K in keyof T]: Awaited<T[K]> }>;
+  /** Like `allKeyed`, with a settled result per key instead of rejecting on the first failure. */
+  allSettledKeyed<T extends object>(
+    values: T,
+  ): Promise<{ -readonly [K in keyof T]: PromiseSettledResult<Awaited<T[K]>> }>;
+}
+
 type FrameRequestCallback = (time: number) => void;
 /** Runs once per PAINTED frame. */
 declare function requestAnimationFrame(callback: FrameRequestCallback): number;

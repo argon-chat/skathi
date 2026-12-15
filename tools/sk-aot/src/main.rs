@@ -1,5 +1,6 @@
 extern crate bun_sema_standalone;
 
+mod allocator;
 mod frontend;
 mod probe;
 mod types;
@@ -85,7 +86,7 @@ fn front_end(input: &str, ir: &str, flags: &Flags) -> Result<(), String> {
         }
     };
     let cwd = cwd.to_string_lossy().into_owned();
-    let mut log = bun_ast::Log::init();
+    let log: &'static bun_ast::Log = Box::leak(Box::new(bun_ast::Log::init()));
     let request = frontend::Request {
         working_directory: cwd.as_bytes(),
         entry_point: entry.as_bytes(),
@@ -94,7 +95,7 @@ fn front_end(input: &str, ir: &str, flags: &Flags) -> Result<(), String> {
         include_builtins: flags.include_builtins,
         defines,
     };
-    let built = frontend::compile(&request, &mut log);
+    let built = frontend::compile(&request, log);
     if std::env::var_os("SK_AOT_TRACE").is_some() {
         eprintln!("sk-aot: front end returned {}", built.is_some());
     }

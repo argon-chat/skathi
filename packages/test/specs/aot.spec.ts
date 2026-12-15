@@ -131,6 +131,10 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
       await app.locator(".tab").nth(2).click();
       await expect(app.locator(".card .title")).toContainText("Motion");
       bunExpect(await app.eval("typeof globalThis.__SK_AOT_HOST__")).toBe("object");
+      await app.eval(
+        "void Promise.allKeyed({ a: 1, b: Promise.resolve(2) }).then((r) => (globalThis.__keyed = JSON.stringify(r)))",
+      );
+      bunExpect(await app.eval("globalThis.__keyed ?? null")).toBe('{"a":1,"b":2}');
       bunExpect(
         lines(app, new RegExp(`\\[native-aot\\] selected application image .*app\\.image\\.${LIBRARY}`)),
       ).toHaveLength(1);

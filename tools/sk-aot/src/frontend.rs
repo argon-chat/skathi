@@ -5,6 +5,7 @@ use bun_bundler::aot::{build, AotBuild, AotBuildRequest};
 use bun_bundler::options::{AllowUnresolved, CompileMode, CompileTargetBuiltins};
 use bun_bundler::Transpiler;
 use bun_dotenv::Loader;
+use bun_event_loop::AnyEventLoop;
 use bun_options_types::aot_options::AotOptions;
 use bun_options_types::schema::api;
 use bun_resolver::fs::{DirnameStore, FileSystem};
@@ -21,6 +22,17 @@ const MODULE_PREFIX: &[u8] = if cfg!(windows) {
 } else {
     b"/$bunfs/root/"
 };
+
+/// The uSockets loop of the build's mini event loop, which runs nothing on it: zeroed memory, as
+/// Bun's `bundler/native_test_shims.rs` gives its tests.
+#[unsafe(no_mangle)]
+extern "C" fn uws_get_loop() -> *mut core::ffi::c_void {
+    thread_local! {
+        static LOOP: *mut core::ffi::c_void =
+            Box::leak(vec![0u128; 64 * 1024 / 16].into_boxed_slice()).as_mut_ptr().cast();
+    }
+    LOOP.with(|event_loop| *event_loop)
+}
 
 pub struct Request<'r> {
     pub working_directory: &'r [u8],
@@ -88,7 +100,7 @@ fn transform_options(
 }
 
 /// Runs the front end. `None`: the build failed, and `log` says why.
-pub fn compile(request: &Request<'_>, log: &mut Log) -> Option<AotBuild> {
+pub fn compile(request: &Request<'_>, log: &'static Log) -> Option<AotBuild> {
     let Ok(directory) = DirnameStore::instance().append_slice(request.working_directory) else {
         return None;
     };
@@ -102,7 +114,7 @@ pub fn compile(request: &Request<'_>, log: &mut Log) -> Option<AotBuild> {
         request.entry_point,
         request.defines,
     );
-    let Ok(transpiler) = Transpiler::init(arena, &raw mut *log, options, None) else {
+    let Ok(transpiler) = Transpiler::init(arena, log, options, None) else {
         return None;
     };
     let transpiler: &'static mut Transpiler<'static> = arena.alloc(transpiler);
@@ -121,7 +133,7 @@ pub fn compile(request: &Request<'_>, log: &mut Log) -> Option<AotBuild> {
     if transpiler.configure_defines().is_err() {
         return None;
     }
-    transpiler.configure_linker();
+    transpiler.configure_from_tsconfig();
     transpiler.options.compile_target_builtins = CompileTargetBuiltins::Host;
     if !transpiler.options.production
         && transpiler
@@ -151,9 +163,8 @@ pub fn compile(request: &Request<'_>, log: &mut Log) -> Option<AotBuild> {
         module_prefix: MODULE_PREFIX,
         outfile: None,
         replaced_file: None,
-        log,
         arena,
-        event_loop: None,
+        event_loop: Box::leak(Box::new(AnyEventLoop::init())),
         worker_pool: None,
         plugins: None,
         file_map: None,
