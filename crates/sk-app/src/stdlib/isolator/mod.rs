@@ -9,6 +9,8 @@ mod protocol;
 mod realm;
 mod shared;
 pub(crate) use process::helper;
+#[cfg(feature = "power")]
+pub(super) use process::track_hold;
 mod transport;
 mod vm;
 
@@ -248,11 +250,18 @@ fn current(g: G) -> Option<Rc<Endpoint>> {
         .and_then(plugin)
 }
 
+pub(super) fn isolate_id(g: G) -> Option<u64> {
+    CURRENT.with(|c| c.borrow().get(&(g as usize)).copied())
+}
+
 fn forget_plugin(id: u64) {
     let Some(e) = PLUGINS.with(|plugins| plugins.borrow_mut().remove(&id)) else {
         return;
     };
-    unsafe { shared::forget(&e) };
+    unsafe {
+        super::power::forget_context(e.context as G);
+        shared::forget(&e);
+    }
     CURRENT.with(|c| c.borrow_mut().remove(&e.context));
     VM.with(|vm| {
         let mut vm = vm.borrow_mut();
@@ -635,6 +644,7 @@ impl ModuleLoader for Loader {
                     Some("export const TcpSocket = import.meta.std.network.TcpSocket".into())
                 }
                 "skathi:fs" => Some("export const fs = import.meta.std.fs.fs".into()),
+                "skathi:power" => Some("export const power = import.meta.std.power.power".into()),
                 _ => unsafe { read_string(p.prelude.g, get(p.prelude.g, p.prelude.v, key)) },
             };
             drop(local);

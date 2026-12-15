@@ -28,6 +28,7 @@ struct State {
 host_state!(state, new_hold, State, HOLD, "AwakeHold");
 
 struct Pending {
+    context: ContextId,
     object: u64,
     task: u64,
     timeout: Option<Duration>,
@@ -80,7 +81,7 @@ impl Acquisition {
     fn submit(self, level: Level, reason: String, source: Owner) {
         #[cfg(feature = "power")]
         if let Some(hold) = sk_desktop::power::try_share(level, &reason, source) {
-            return self.answer(Ok(Box::new(hold)));
+            return self.answer(Ok(super::isolator::track_hold(hold)));
         }
         static QUEUE: Mutex<Option<mpsc::Sender<tasks::Done>>> = Mutex::new(None);
         let mut queue = QUEUE.lock().unwrap_or_else(|p| p.into_inner());
@@ -115,6 +116,7 @@ impl Acquisition {
 }
 
 struct Live {
+    context: ContextId,
     id: u64,
     request: Arc<Mutex<Option<Request>>>,
     _timer: Option<Timer>,
@@ -133,7 +135,7 @@ fn acquire(level: Level, reason: &str, owner: Owner) -> Outcome {
         return result;
     }
     #[cfg(feature = "power")]
-    return sk_desktop::power::hold(level, reason, owner).map(|hold| Box::new(hold) as Request);
+    return sk_desktop::power::hold(level, reason, owner).map(super::isolator::track_hold);
     #[cfg(not(feature = "power"))]
     {
         let _ = (level, reason, owner);
@@ -384,6 +386,7 @@ unsafe fn complete(g: *mut c_void, id: u64) {
             live.borrow_mut().insert(
                 object,
                 Live {
+                    context: tasks::owner(g),
                     id,
                     request,
                     _timer: timer,
@@ -462,9 +465,11 @@ std_fn!(fn keep_awake(g, args) {
         let id = NEXT.with(|next| { next.set(next.get() + 1); next.get() });
         let outcome = Arc::new(Mutex::new(None));
         let weak = Arc::downgrade(&outcome);
-        PENDING.with(|p| p.borrow_mut().insert(id, Pending { object, task, timeout, settler, outcome }));
         let owner = tasks::owner(g);
-        let source = if WORKER.get() { Owner::Worker(owner.0) } else { Owner::Page };
+        PENDING.with(|p| p.borrow_mut().insert(id, Pending { context: owner, object, task, timeout, settler, outcome }));
+        let source = if let Some(id) = super::isolator::isolate_id(g) {
+            Owner::Isolate(id)
+        } else if WORKER.get() { Owner::Worker(owner.0) } else { Owner::Page };
         Acquisition { owner, global: g as usize, id, outcome: weak }.submit(level, reason, source);
         Ok(promise)
     }))
@@ -507,14 +512,50 @@ std_fn!(fn set_onrelease(g, args) {
     Ok(UNDEF)
 });
 
+fn take_pending(context: ContextId) -> Vec<Pending> {
+    PENDING.with(|p| {
+        p.borrow_mut()
+            .extract_if(.., |_, entry| entry.context == context)
+            .map(|(_, entry)| entry)
+            .collect()
+    })
+}
+
+pub(super) unsafe fn forget_context(g: *mut c_void) {
+    let context = tasks::owner(g);
+    unsafe {
+        for request in take_pending(context) {
+            if request.task != UNDEF {
+                redjs_unprotect(g, request.task);
+            }
+            redjs_unprotect(g, request.object);
+            request.settler.abandon(g);
+        }
+        LIVE.with(|live| {
+            for (object, _) in live
+                .borrow_mut()
+                .extract_if(.., |_, entry| entry.context == context)
+            {
+                redjs_unprotect(g, object);
+            }
+        });
+    }
+}
+
 unsafe fn close_all(g: *mut c_void) {
-    let pending = PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
-    let objects = LIVE.with(|live| live.borrow().keys().copied().collect::<Vec<_>>());
+    let context = tasks::owner(g);
+    let pending = take_pending(context);
+    let objects = LIVE.with(|live| {
+        live.borrow()
+            .iter()
+            .filter_map(|(&object, entry)| (entry.context == context).then_some(object))
+            .collect::<Vec<_>>()
+    });
     unsafe {
         for object in objects {
             release(g, object, None);
         }
-        for request in pending.into_values() {
+        for request in pending {
             let failure = Failure::new(
                 "AbortError",
                 "ECANCELED",
@@ -530,8 +571,8 @@ pub(super) fn worker_exit() {
     LIVE.with(|live| live.borrow_mut().clear());
 }
 
-pub(super) unsafe fn install(g: *mut c_void, std: u64, main: bool) {
-    WORKER.set(!main);
+pub(super) unsafe fn install(g: *mut c_void, std: u64, profile: super::Profile) {
+    WORKER.set(profile == super::Profile::Worker);
     unsafe {
         let target = get(g, get(g, host::global(g), "EventTarget"), "prototype");
         let hold = support::class(
@@ -566,7 +607,7 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64, main: bool) {
         let module = new_object(g, UNDEF);
         define(g, module, "power", new_object(g, power.proto), 0);
         define(g, std, "power", module, 0);
-        if main {
+        if profile == super::Profile::Main {
             crate::js::on_reload(|context| close_all(context.raw()));
             crate::js::on_shutdown(|context| close_all(context.raw()));
         }

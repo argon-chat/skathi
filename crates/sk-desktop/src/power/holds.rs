@@ -5,7 +5,16 @@ use std::time::SystemTime;
 use super::{HoldError, Level, Owner};
 
 type Key = (Level, String);
-type Request = Box<dyn Send>;
+type Request = (Box<dyn Send>, &'static str);
+
+#[derive(Clone, Debug)]
+pub struct HoldInfo {
+    pub level: Level,
+    pub reason: String,
+    pub owner: Owner,
+    pub since: SystemTime,
+    pub backend: &'static str,
+}
 
 #[derive(Default)]
 struct Group {
@@ -18,15 +27,64 @@ struct Group {
 struct Registry {
     next: u64,
     groups: BTreeMap<Key, Group>,
+    remote: BTreeMap<u64, HoldInfo>,
 }
 
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
+
+/// A helper's observation never contributes a share of a host OS request.
+#[must_use]
+pub struct RemoteHold(u64);
+
+impl Drop for RemoteHold {
+    fn drop(&mut self) {
+        REGISTRY
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remote
+            .remove(&self.0);
+    }
+}
+
+pub fn report(info: HoldInfo) -> RemoteHold {
+    let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+    registry.next += 1;
+    let id = registry.next;
+    registry.remote.insert(id, info);
+    RemoteHold(id)
+}
+
+pub fn holds() -> Vec<HoldInfo> {
+    let registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+    let mut result = registry.remote.values().cloned().collect::<Vec<_>>();
+    for ((level, reason), group) in &registry.groups {
+        let Some((_, backend)) = &group.request else {
+            continue;
+        };
+        result.extend(group.owners.values().map(|&(owner, since)| HoldInfo {
+            level: *level,
+            reason: reason.clone(),
+            owner,
+            since,
+            backend,
+        }));
+    }
+    result
+}
 
 /// An independent share of a power request, released on drop.
 #[must_use]
 pub struct Hold {
     key: Key,
     id: u64,
+}
+
+impl Hold {
+    pub fn details(&self) -> (u64, Level, &str, &'static str) {
+        let registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+        let backend = registry.groups[&self.key].request.as_ref().unwrap().1;
+        (self.id, self.key.0, &self.key.1, backend)
+    }
 }
 
 impl Drop for Hold {
@@ -94,7 +152,17 @@ pub fn hold(level: Level, reason: &str, owner: Owner) -> Result<Hold, HoldError>
         use super::mac as platform;
         #[cfg(target_os = "windows")]
         use super::win as platform;
-        Ok(Box::new(platform::request(level, reason)?))
+        let request = platform::request(level, reason)?;
+        #[cfg(target_os = "windows")]
+        let backend = "PowerRequest";
+        #[cfg(target_os = "macos")]
+        let backend = "NSProcessInfo";
+        #[cfg(target_os = "linux")]
+        let backend = match &request {
+            platform::Inhibitor::Portal(_) => "portal",
+            platform::Inhibitor::Logind { .. } => "logind",
+        };
+        Ok((Box::new(request), backend))
     })
 }
 
@@ -106,14 +174,14 @@ mod tests {
     #[test]
     fn slow_acquisition_does_not_block_a_live_group() {
         let key = (Level::System, "live export".to_owned());
-        let _live = acquire(key.clone(), Owner::Page, || Ok(Box::new(()))).unwrap();
+        let _live = acquire(key.clone(), Owner::Page, || Ok((Box::new(()), "test"))).unwrap();
         let (started, wait) = mpsc::channel();
         let (resume, gate) = mpsc::channel();
         let slow = std::thread::spawn(move || {
             acquire((Level::Display, "slow export".into()), Owner::Page, || {
                 started.send(()).unwrap();
                 gate.recv().unwrap();
-                Ok(Box::new(()))
+                Ok((Box::new(()), "test"))
             })
         });
         wait.recv().unwrap();
@@ -135,7 +203,10 @@ mod tests {
     fn only_the_last_owner_releases_the_request() {
         let request = Arc::new(());
         let key = (Level::System, "shared export".to_owned());
-        let page = acquire(key.clone(), Owner::Page, || Ok(Box::new(request.clone()))).unwrap();
+        let page = acquire(key.clone(), Owner::Page, || {
+            Ok((Box::new(request.clone()), "test"))
+        })
+        .unwrap();
         let worker = std::thread::spawn(move || {
             acquire(key, Owner::Worker(7), || panic!("duplicate request")).unwrap()
         })

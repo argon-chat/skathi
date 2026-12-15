@@ -252,6 +252,37 @@ fn collection_and_terminate_for_reload_keep_the_hold_until_page_reload() {
 }
 
 #[test]
+fn isolate_grants_and_disposal_are_scoped_to_the_owner() {
+    check(|rt| {
+        let result = run(
+            rt,
+            r#"
+            const {isolator} = __sk_std.isolator;
+            const page = await keep(options);
+            const log = [];
+            for (const level of ["realm","vm"]) {
+                const denied = await isolator.create({level});
+                try { await denied.import("skathi:power"); }
+                catch (e) { log.push(e.code); }
+                await denied.terminate();
+                const guest = await isolator.create({level, modules:["skathi:power"]});
+                log.push(await guest.evaluate("import('skathi:power').then(async ({power}) => { globalThis.h = await power.keepAwake({reason:'plugin'}); return h.released })"));
+                await guest[Symbol.asyncDispose]();
+                await guest.exited;
+            }
+            return log;
+        "#,
+        );
+        assert_eq!(result, "module,false,module,false");
+        assert_eq!(
+            &*REQUESTS.lock().unwrap(),
+            &[(Owner::Page, "export".into(), Level::System)]
+        );
+        crate::js::reload(rt.ctx());
+    });
+}
+
+#[test]
 fn terminating_a_worker_releases_its_own_request() {
     check(|rt| {
         RELEASED_BEFORE_TEARDOWN.store(false, Ordering::Release);

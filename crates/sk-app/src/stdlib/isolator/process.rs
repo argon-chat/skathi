@@ -25,6 +25,37 @@ const STOP: u8 = 26;
 const STORAGE_FAILED: u8 = 27;
 const FLUSHED: u8 = 28;
 const ADDRESS: u8 = 30;
+#[cfg(feature = "power")]
+const AWAKE: u8 = 31;
+#[cfg(feature = "power")]
+static HELPER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "power")]
+pub(in crate::stdlib) fn track_hold(hold: sk_desktop::power::Hold) -> Box<dyn Send> {
+    if !HELPER.load(Ordering::Acquire) {
+        return Box::new(hold);
+    }
+    struct Report(u64);
+    impl Drop for Report {
+        fn drop(&mut self) {
+            send_hold(self.0, None);
+        }
+    }
+    let (id, level, reason, backend) = hold.details();
+    send_hold(
+        id,
+        Some((level == sk_desktop::power::Level::Display, reason, backend)),
+    );
+    Box::new((hold, Report(id)))
+}
+
+#[cfg(feature = "power")]
+fn send_hold(id: u64, details: Option<(bool, &str, &str)>) {
+    let mut bytes = vec![AWAKE];
+    if serde_json::to_writer(&mut bytes, &(id, details)).is_err() || !Guest.write(&bytes) {
+        std::process::exit(1);
+    }
+}
 const MAX_ADDRESS: usize = 4096;
 const CERTIFICATE: u8 = 29;
 const FINGERPRINT_END: usize = 1 + 64;
@@ -245,6 +276,8 @@ enum Outbound {
 
 #[derive(Default)]
 struct State {
+    #[cfg(feature = "power")]
+    holds: BTreeMap<u64, (sk_desktop::power::RemoteHold, Charge)>,
     #[cfg(feature = "storages")]
     pending: Option<mpsc::SyncSender<Block>>,
     cookie_policy: Option<Arc<isolate::network::NetworkPolicy>>,
@@ -443,6 +476,52 @@ pub(super) struct Process {
 }
 
 impl Process {
+    #[cfg(feature = "power")]
+    fn update_hold(&self, block: Block, grants: &Grants) -> io::Result<()> {
+        use sk_desktop::power::{self, HoldInfo, Level, Owner};
+        let invalid = || io::Error::other(wire::Invalid);
+        if block.bytes.len() > 2048 || !grants.modules.iter().any(|m| m == "skathi:power") {
+            return Err(invalid());
+        }
+        let (id, details): (u64, Option<(bool, String, String)>) =
+            serde_json::from_slice(&block.bytes[1..])?;
+        let mut state = self.state.lock().unwrap();
+        if state.exit.is_some() || state.disconnected {
+            return Ok(());
+        }
+        if let Some((display, reason, backend)) = details {
+            if state.holds.contains_key(&id)
+                || reason.trim().is_empty()
+                || reason.contains('\0')
+                || reason.chars().count() > 200
+            {
+                return Err(invalid());
+            }
+            let backend = match backend.as_str() {
+                "PowerRequest" => "PowerRequest",
+                "NSProcessInfo" => "NSProcessInfo",
+                "portal" => "portal",
+                "logind" => "logind",
+                _ => return Err(invalid()),
+            };
+            let hold = power::report(HoldInfo {
+                level: if display {
+                    Level::Display
+                } else {
+                    Level::System
+                },
+                reason,
+                backend,
+                owner: Owner::Isolate(self.id),
+                since: std::time::SystemTime::now(),
+            });
+            state.holds.insert(id, (hold, block._charge));
+        } else {
+            drop(state.holds.remove(&id).ok_or_else(invalid)?);
+        }
+        Ok(())
+    }
+
     pub fn reserve(
         id: u64,
         app: ContextId,
@@ -492,6 +571,11 @@ impl Process {
                 result => result?,
             };
             let bytes = &block.bytes;
+            #[cfg(feature = "power")]
+            if bytes[0] == AWAKE {
+                self.update_hold(block, grants)?;
+                continue;
+            }
             if bytes[0] == CERTIFICATE {
                 let fingerprint =
                     std::str::from_utf8(&bytes[1..FINGERPRINT_END]).map_err(io::Error::other)?;
@@ -869,6 +953,8 @@ impl Process {
 
     fn finish(&self, result: io::Result<()>) {
         let mut s = self.state.lock().unwrap();
+        #[cfg(feature = "power")]
+        s.holds.clear();
         s.sender.take();
         #[cfg(feature = "storages")]
         s.pending.take();
@@ -1281,6 +1367,8 @@ impl crate::permissions::Owner for Hold {
 }
 
 pub(crate) fn helper() -> io::Result<()> {
+    #[cfg(feature = "power")]
+    HELPER.store(true, Ordering::Release);
     let budget = Arc::new(Budget::default());
     let first = read(&mut io::stdin().lock(), &budget)?;
     let (id, mut grants): (u64, Grants) = serde_json::from_slice(&first.bytes)?;
@@ -1461,6 +1549,34 @@ pub(crate) fn helper() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "power")]
+    #[test]
+    fn helper_exit_discards_live_power_reports() {
+        use sk_desktop::power::{holds, Owner};
+        let p = Process::reserve(74, ContextId(0), Arc::new(Budget::default())).unwrap();
+        let mut grants = Grants::default();
+        let frame = || {
+            let mut bytes = vec![AWAKE];
+            serde_json::to_writer(&mut bytes, &(5, Some((false, "helper export", "portal"))))
+                .unwrap();
+            Block {
+                bytes,
+                _charge: Charge::new(&p.budget),
+            }
+        };
+        assert!(p.update_hold(frame(), &grants).is_err());
+        grants.modules.push("skathi:power".into());
+        p.update_hold(frame(), &grants).unwrap();
+        let listed = || {
+            holds()
+                .iter()
+                .any(|h| h.owner == Owner::Isolate(74) && h.reason == "helper export")
+        };
+        assert!(listed());
+        p.finish(Err(io::ErrorKind::BrokenPipe.into()));
+        assert!(!listed());
+    }
 
     #[test]
     fn unconfirmed_disk_exits_report_failure_even_after_a_memory_stop() {

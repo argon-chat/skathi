@@ -81,6 +81,8 @@ fn main() {
         let start = Instant::now();
         let limits = if case == "silent" {
             ",limits:{startTime:300}"
+        } else if case == "process" && cfg!(feature = "power") {
+            ",modules:['skathi:power']"
         } else {
             ""
         };
@@ -107,6 +109,36 @@ fn main() {
                 assert_eq!(outcome.split_whitespace().next(), Some(expected));
                 if case == "silent" {
                     assert!(start.elapsed() < Duration::from_secs(5))
+                }
+                #[cfg(feature = "power")]
+                if case == "process" {
+                    use sk_desktop::power::{holds, Owner};
+                    let wait = |script: &str| {
+                        let promise = js.eval(script).unwrap();
+                        js.protect(promise);
+                        loop {
+                            host.runtime().pump(sk_runtime::redjs::web::PUMP_MICROTASKS | sk_runtime::redjs::web::PUMP_TIMERS);
+                            let (state, value) = js.promise_info(promise).unwrap();
+                            if state != 0 {
+                                assert_eq!(state, 1, "{}", js.to_rust_string(value).unwrap_or_default());
+                                let result = js.read_string(value).unwrap();
+                                js.unprotect(promise);
+                                break result;
+                            }
+                            thread::sleep(Duration::from_millis(1));
+                        }
+                    };
+                    let outcome = wait(r#"live.evaluate("import('skathi:power').then(({power}) => power.keepAwake({reason:'helper export'}).then(h=>h.reason,e=>e.name))")"#);
+                    if cfg!(target_os = "linux") && matches!(outcome.as_str(), "NotSupportedError" | "NotAllowedError") {
+                        process::exit(23);
+                    }
+                    assert_eq!(outcome,"helper export");
+                    let listed = holds();
+                    assert_eq!(listed.len(),1);
+                    assert!(matches!(listed[0].owner,Owner::Isolate(_)));
+                    assert_eq!(listed[0].reason,outcome);
+                    assert_eq!(wait("live.terminate().then(e=>e.reason)"),"terminated");
+                    assert!(holds().is_empty());
                 }
                 process::exit(23);
             }

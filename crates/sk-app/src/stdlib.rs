@@ -142,6 +142,7 @@ pub(super) const ISOLATE_MODULES: &[&str] = &[
     "encoding",
     "image",
     "numeric",
+    "power",
     "text",
     "time",
     "toml",
@@ -217,6 +218,7 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile, grants: &
                     "collections" => collections::install(g, std),
                     "encoding" => encoding::install(g, std),
                     "image" => image::install(g, std),
+                    "power" => power::install(g, std, profile),
                     "text" => text::install(g, std),
                     "toml" => toml::install(g, std),
                     "units" => units::install(g, std),
@@ -253,7 +255,7 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile, grants: &
         intrinsics::install(g, std);
         memory::install(g, std);
         network::install(g, std, profile);
-        power::install(g, std, main);
+        power::install(g, std, profile);
         process::install(g, std);
         if main {
             serial::install(g, std);

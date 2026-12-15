@@ -136,6 +136,8 @@ List full specifiers in `modules`. These are pure and accepted at every level:
 
 `skathi:binary`, `skathi:collections`, `skathi:encoding`, `skathi:numeric`, `skathi:text`, `skathi:time`, `skathi:toml`, `skathi:units`
 
+To let a plugin keep the machine awake, include `"skathi:power"` in `modules`. No other grant is needed. The isolate owns its [awake holds](/std/power/) and releases them on disposal or reload. At the process level, the helper makes the request itself, so even a crash ends the hold.
+
 [`skathi:image`](#images), [`skathi:fs`](#files) and [`skathi:network`](#network) come with grants of their own, described below. A module that may not be granted rejects with `denied`.
 
 ### Native modules
