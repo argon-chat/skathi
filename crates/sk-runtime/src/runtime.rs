@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 use redjs::api::{Context, Error, Value};
 use redjs::ffi::{self, RjsPumpStats};
+use redjs::webapi::crypto::Registry;
 use redjs::webapi::fsutil::{ContentReadFn, ContentSinkFn};
 
 pub use redjs::web::{PUMP_MICROTASKS, PUMP_RAF, PUMP_TIMERS};
@@ -21,6 +22,20 @@ pub struct JsError {
 const NO_DISK_ROOT: &str = r"\\?\skathi-no-disk-root";
 
 pub const SK_USER_AGENT: &str = redjs::webapi::navigator::DEFAULT_USER_AGENT;
+
+static CRYPTO: OnceLock<Registry> = OnceLock::new();
+
+/// Supply the Web Crypto registry once, before helper routing or runtime initialization.
+pub fn set_crypto_registry(registry: Registry) -> Result<(), &'static str> {
+    CRYPTO
+        .set(registry)
+        .map_err(|_| "The Web Crypto registry is already initialized")
+}
+
+#[doc(hidden)]
+pub fn crypto_registry() -> Registry {
+    CRYPTO.get_or_init(Registry::default).clone()
+}
 
 fn apply_user_agent() {
     redjs::webapi::navigator::set_user_agent(Some(SK_USER_AGENT));
@@ -115,6 +130,7 @@ impl JsRuntime {
         apply_pump_budget();
         #[cfg(feature = "webgpu")]
         redjs_webgpu::register();
+        let registry = crypto_registry();
         let ctx = match loader {
             Some(loader) => {
                 redjs::module_loader::context(loader).expect("create the page module loader")
@@ -127,15 +143,9 @@ impl JsRuntime {
             share_clock_with_effects();
             // Relative reads go through the content provider; empty roots would make a miss read relative to the
             // process cwd, so a root that cannot exist turns every miss into a 404.
-            let root: Vec<u16> = NO_DISK_ROOT.encode_utf16().collect();
-            let rc = ffi::redjs_webshim_install(
-                ctx.raw(),
-                root.as_ptr(),
-                root.len(),
-                root.as_ptr(),
-                root.len(),
-            );
-            assert_eq!(rc, 0, "redjs_webshim_install failed: {rc}");
+            let rc =
+                redjs::webapi::install_with_crypto(ctx.raw(), NO_DISK_ROOT, NO_DISK_ROOT, registry);
+            assert_eq!(rc, 0, "Web API installation failed: {rc}");
             ffi::redjs_set_uncaught_handler(on_uncaught as *const c_void);
             crate::unsupported::install(ctx.raw());
             crate::host::install(ctx.raw());

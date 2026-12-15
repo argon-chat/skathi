@@ -1,4 +1,7 @@
-use sk_app::{embed::Builder, isolator::run_helper_if_requested};
+use sk_app::{
+    embed::{crypto, set_crypto_registry, Builder},
+    isolator::run_helper_if_requested,
+};
 use std::{
     env,
     process::{self, Command},
@@ -7,6 +10,13 @@ use std::{
 };
 
 fn main() {
+    static ECHO: crypto::Algorithm = crypto::Algorithm {
+        digest: Some(|_, bytes| Ok(crypto::Bytes::new(bytes.to_vec()))),
+        ..crypto::Algorithm::new("ECHO")
+    };
+    let mut registry = crypto::Registry::default();
+    registry.register(&ECHO);
+    set_crypto_registry(registry).unwrap();
     let exe = env::current_exe().unwrap();
     let case = exe.file_stem().unwrap().to_string_lossy();
     if env::args_os()
@@ -91,7 +101,12 @@ fn main() {
             .eval(&format!(
                 r#"
             __sk_std.isolator.isolator.create({{level:'{level}'{limits}}})
-            .then(async i=>{{globalThis.live=i;await i.evaluate('1');return 'live'}},
+            .then(async i=>{{
+                globalThis.live=i;
+                const digest=async()=>new Uint8Array(await crypto.subtle.digest('ECHO',new Uint8Array([17])))[0];
+                if(await digest()!==17 || await i.evaluate('('+digest+')()')!==17) throw Error('missing echo algorithm');
+                return 'live';
+            }},
               e=>{{if(e.name!=='IsolateError'||!e.message)throw e;return e.code+' '+e.message}})
         "#
             ))

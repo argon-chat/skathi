@@ -34,18 +34,19 @@ unsafe fn keep(g: *mut c_void, args: &redjs::api::HostArgs, push: bool) -> u64 {
             return throw_type_error(g, "Illegal invocation");
         }
         let data = args.arg(0).0;
-        let clone = get(g, global(g), "structuredClone");
-        let stored = if is_cell(clone) {
-            match call(g, clone, UNDEF, &[data]) {
+        use redjs::webapi::serialize::{deserialize_storage, serialize, Options};
+        let options = Options {
+            for_storage: true,
+            transfer: &[],
+        };
+        let stored =
+            match serialize(g, data, &options).and_then(|s| deserialize_storage(g, &s.bytes)) {
                 Ok(v) => v,
                 Err(e) => {
                     redjs::glue::rjs_throw(g, e);
                     return UNDEF;
                 }
-            }
-        } else {
-            data
-        };
+            };
         let url = args.arg(2).0;
         if url != UNDEF && url != NULL {
             warn_compat(g, "history-url", URL_ADVICE);
@@ -167,6 +168,28 @@ mod tests {
                 rt.ctx().to_rust_string(v).unwrap_or_default()
             })
         })
+    }
+
+    #[test]
+    fn history_rejects_nested_crypto_keys() {
+        on_js_thread(|| {
+            JsRuntime::with(|rt| {
+                rt.ctx().eval(r#"
+                globalThis.historyErrors = [];
+                crypto.subtle.importKey("raw",new Uint8Array([1]),"HKDF",false,["deriveBits"]).then(key=>{
+                    for (const op of ["pushState","replaceState"]) {
+                        try {history[op]({key},"")} catch(e){historyErrors.push(e.name)}
+                    }
+                });
+            "#).unwrap();
+                rt.pump(crate::runtime::PUMP_MICROTASKS);
+                let result = rt.ctx().eval("historyErrors.join(',')").unwrap();
+                assert_eq!(
+                    rt.ctx().to_rust_string(result).unwrap(),
+                    "DataCloneError,DataCloneError"
+                );
+            })
+        });
     }
 
     #[test]
