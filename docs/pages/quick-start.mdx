@@ -32,7 +32,7 @@ Open a new terminal afterwards so `bun` is on the `PATH`. If Bun is already inst
 bun create skathi my-app
 ```
 
-It asks for the app's name, a template, the platforms to package for, whether published builds keep devtools, and the package manager. `minimal` then asks for Vue or Svelte; every other template is written in one of them:
+It asks for the app's name, a template, the platforms to package for, whether published builds keep devtools, which files to write for coding agents, and the package manager. `minimal` then asks for Vue or Svelte; every other template is written in one of them:
 
 | Template    | Framework       | What it is                                                              |
 | ----------- | --------------- | ----------------------------------------------------------------------- |
@@ -85,6 +85,25 @@ A Svelte app's `tsconfig.json` now extends `@skathi-native/runtime/tsconfig.svel
 | `sk.config.json`                | name, platforms, the [`window` block](/window-api/config-window/), packaging options |
 | `vite.config.ts`                | Vite+ configuration with the template's Vue or Svelte plugin                         |
 | `tsconfig.json`                 | type-checks against the runtime                                                      |
+| `AGENTS.md`, `CLAUDE.md`        | what a coding agent must know: where Skathi differs from a browser, what to run      |
+| `.agents/skills/`               | procedures an agent follows for a kind of task, from writing a component to shipping |
+
+### Files for coding agents
+
+A coding agent writes a Skathi app from web habits unless the project tells it otherwise. `AGENTS.md` lists what a browser has and Skathi does not, what replaces it, and the scripts to run after a change; `CLAUDE.md` includes it for Claude Code. The skills under `.agents/skills/` are step-by-step procedures the agent loads when a task matches, and `.claude/skills/` holds a pointer to each:
+
+| Skill                  | The task                                                                                |
+| ---------------------- | --------------------------------------------------------------------------------------- |
+| `skathi-basics`        | any code in the app: what replaces a browser, Electron or Node API, then `sk check`     |
+| `skathi-verify`        | seeing a change work in the running app with [`sk ctl`](/devtools/scripting/)           |
+| `skathi-windows`       | the main window, a custom title bar, [pop-out windows](/guides/pop-out-windows/), menus |
+| `skathi-effects`       | [`--shading` effects](/guides/shader-library/) written in Slang                         |
+| `skathi-gpu`           | WebGPU with [shaders imported from TypeScript](/guides/gpu-shaders/)                    |
+| `skathi-native-module` | Rust functions the app imports from [`native:<name>`](/embedding/native-modules/)       |
+| `skathi-porting`       | moving an [Electron or Tauri app](/guides/porting/) over                                |
+| `skathi-ship`          | building, [packaging](/guides/packaging/) and signing                                   |
+
+`--agents` answers the question from the command line: `skills` for all of it, `instructions` for `AGENTS.md` and `CLAUDE.md` alone, `none` for neither. The files are the project's own: edit them, and add the project's conventions to `AGENTS.md`.
 
 The entry mounts the root component. A Vue app calls `createApp(App).mount()` with no selector; a Svelte app calls `mount(App)`. Both mount on the window's document root.
 

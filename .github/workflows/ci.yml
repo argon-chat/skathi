@@ -16,9 +16,9 @@ on:
       macos_runner:
         description: macOS runner
         type: choice
-        default: macos-15
+        default: macos-latest
         options:
-          - macos-15
+          - macos-latest
           - macos-26
 
 permissions:
@@ -80,7 +80,7 @@ jobs:
           - name: Windows x64
             os: windows-2025
           - name: macOS arm64
-            os: macos-15
+            os: macos-latest
           - name: Linux x64
             os: ubuntu-24.04
     runs-on: ${{ matrix.os }}
@@ -123,7 +123,7 @@ jobs:
             os: windows-2025
             target: x86_64-pc-windows-msvc
           - name: macOS arm64
-            os: ${{ inputs.macos_runner || 'macos-15' }}
+            os: ${{ inputs.macos_runner || 'macos-latest' }}
             target: aarch64-apple-darwin
           - name: Linux x64
             os: ubuntu-24.04
@@ -252,7 +252,7 @@ jobs:
       matrix:
         include:
           - name: macOS arm64
-            os: ${{ inputs.macos_runner || 'macos-15' }}
+            os: ${{ inputs.macos_runner || 'macos-latest' }}
             target: aarch64-apple-darwin
             specs: --skip-once
           # Only Linux x64 runs the platform-independent specs in packages/test/ci.ts.

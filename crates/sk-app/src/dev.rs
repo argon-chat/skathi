@@ -410,8 +410,7 @@ fn poll_effects() {
     }
 }
 
-// An embedder may start hidden and never draw another frame after boot.
-#[cfg(feature = "c_api")]
+// A covered or hidden window can stop drawing while the watcher keeps publishing edits.
 pub fn poll_background() {
     use std::time::{Duration, Instant};
     thread_local! {

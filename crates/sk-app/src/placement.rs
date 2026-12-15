@@ -64,32 +64,41 @@ pub fn initial_bounds(cfg: &Config, cx: &App) -> (Bounds<Pixels>, Option<Display
     }
     .or_else(|| cx.primary_display());
 
-    let wanted = size(px(cfg.width), px(cfg.height));
-    let Some(display) = display else {
-        return (
-            Bounds {
-                origin: point(px(cfg.x.unwrap_or(0.0)), px(cfg.y.unwrap_or(0.0))),
-                size: wanted,
-            },
-            None,
-        );
+    let id = display.as_ref().map(|d| d.id());
+    let bounds = client_bounds(
+        display.map(|d| d.visible_bounds()),
+        (cfg.width, cfg.height),
+        cfg.x,
+        cfg.y,
+        id.map_or((0.0, 0.0), |id| caption_frame(cfg, id)),
+    );
+    (bounds, id)
+}
+
+pub(crate) fn client_bounds(
+    work: Option<Bounds<Pixels>>,
+    wanted: (f32, f32),
+    x: Option<f32>,
+    y: Option<f32>,
+    frame: (f32, f32),
+) -> Bounds<Pixels> {
+    let Some(work) = work else {
+        return Bounds {
+            origin: point(px(x.unwrap_or(0.0)), px(y.unwrap_or(0.0))),
+            size: size(px(wanted.0), px(wanted.1)),
+        };
     };
-    let work = display.visible_bounds();
     let work = Rect {
         x: f32::from(work.origin.x),
         y: f32::from(work.origin.y),
         w: f32::from(work.size.width),
         h: f32::from(work.size.height),
     };
-    let frame = caption_frame(cfg, display.id());
-    let (x, y, w, h) = place(work, (cfg.width, cfg.height), cfg.x, cfg.y, frame);
-    (
-        Bounds {
-            origin: point(px(x), px(y)),
-            size: size(px(w), px(h)),
-        },
-        Some(display.id()),
-    )
+    let (x, y, w, h) = place(work, wanted, x, y, frame);
+    Bounds {
+        origin: point(px(x), px(y)),
+        size: size(px(w), px(h)),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -111,13 +120,14 @@ pub fn place(
 ) -> (f32, f32, f32, f32) {
     let w = width.min(work.w).max(1.0);
     let h = height.min(work.h - above - below).max(1.0);
+    // AppKit rounds the content rectangle outwards. A half-point origin can add a pixel.
     let left = match x {
         Some(x) => work.x + x,
-        None => work.x + (work.w - w) / 2.0,
+        None => (work.x + (work.w - w) / 2.0).floor(),
     };
     let top = match y {
         Some(y) => work.y + above + y,
-        None => work.y + above + (work.h - above - below - h) / 2.0,
+        None => (work.y + above + (work.h - above - below - h) / 2.0).floor(),
     };
     let left = left.clamp(work.x, (work.x + work.w - w).max(work.x));
     let top = top.clamp(
@@ -200,6 +210,21 @@ mod tests {
         assert_eq!(
             place(work, (800.0, 600.0), Some(40.0), None, (0.0, 0.0)),
             (-1240.0, 256.0, 800.0, 600.0)
+        );
+    }
+
+    #[test]
+    fn centered_clients_keep_their_size_on_odd_work_areas() {
+        let work = Bounds::new(point(px(0.), px(25.)), size(px(1920.), px(985.)));
+        for (w, h, x, y) in [(1040., 760., 440., 137.), (352., 198., 784., 418.)] {
+            let bounds = client_bounds(Some(work), (w, h), None, None, (0., 0.));
+            assert_eq!(bounds.origin, point(px(x), px(y)));
+            assert_eq!(bounds.size, size(px(w), px(h)));
+        }
+        let work = Rect { w: 1919., ..WORK };
+        assert_eq!(
+            place(work, (352., 198.), None, Some(40.5), (0., 0.)),
+            (783., 40.5, 352., 198.)
         );
     }
 

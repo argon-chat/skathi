@@ -250,6 +250,10 @@ export function cli(run: Run): Command {
     .option("--os <list>", "What to package for: windows, macos, linux")
     .option("--devtools", "Keep devtools (F12) in published builds")
     .addOption(hidden("--no-devtools"))
+    .option(
+      "--agents <kind>",
+      "Files for coding agents: skills (AGENTS.md and skills), instructions (AGENTS.md only) or none (default: skills)",
+    )
     .option("--pm <name>", "bun, npm, pnpm or yarn")
     .option("-y, --yes", "Ask nothing, take the defaults")
     .addOption(hidden("--without [parts]"))
@@ -262,6 +266,7 @@ export function cli(run: Run): Command {
         framework: o.framework,
         os: o.os,
         devtools: o.devtools,
+        agents: o.agents,
         pm: o.pm,
         yes: o.yes === true,
         color: run.color,

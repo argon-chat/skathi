@@ -1529,8 +1529,18 @@ fn open_now(
         // Centred on the main window's monitor, as a window created hidden is.
         _ => {
             let main = crate::main_window_display(cx);
+            let work = main
+                .and_then(|id| cx.find_display(id))
+                .or_else(|| cx.primary_display())
+                .map(|display| display.visible_bounds());
             (
-                Bounds::centered(main, size(px(opts.width), px(opts.height)), cx),
+                crate::placement::client_bounds(
+                    work,
+                    (opts.width, opts.height),
+                    None,
+                    None,
+                    (0., 0.),
+                ),
                 main,
                 1.0,
             )
@@ -1580,6 +1590,8 @@ fn open_now(
             {
                 window.vn_enable_retained_layout();
             }
+            // The first draw precedes registration in POPOUTS, so publish_env cannot set the theme yet.
+            crate::window::keep_theme(window);
             crate::quiet::send_to_back(window);
             cx.new(|cx| {
                 cx.observe_window_bounds(window, move |_, window, cx| {

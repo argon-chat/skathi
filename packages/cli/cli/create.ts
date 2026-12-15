@@ -1,6 +1,6 @@
 // `sk create [dir]`: a new app. In a terminal it asks for what the flags do not say: the directory, the
 // name, the template, the OSes to package for, whether published builds keep devtools,
-// and the package manager. `--yes` (or no terminal) takes the defaults.
+// the files for coding agents and the package manager. `--yes` (or no terminal) takes the defaults.
 //
 // It copies the template (templates/<template>/ here, or the gallery repo's) with the placeholders filled
 // in, and writes package.json (the app root the builders resolve npm dependencies from), sk.config.json, icon.png (the
@@ -38,6 +38,10 @@ export type Template = (typeof TEMPLATES)[number];
 
 export const FRAMEWORKS = ["vue", "svelte"] as const;
 export type Framework = (typeof FRAMEWORKS)[number];
+
+/** What `sk create` writes for coding agents: AGENTS.md with skills, AGENTS.md alone, or nothing. */
+export const AGENT_FILES = ["skills", "instructions", "none"] as const;
+export type AgentFiles = (typeof AGENT_FILES)[number];
 
 /** The templates `sk create` offers: `svelte` is `minimal` with the Svelte answer. */
 const OFFERED: readonly Template[] = TEMPLATES.filter((t) => t !== "svelte");
@@ -244,7 +248,38 @@ export interface CreateOptions {
   platforms?: Platform[] | undefined;
   /** Whether `sk publish` keeps devtools (`sk build` always has them). */
   keepDevtools?: boolean | undefined;
+  agents?: AgentFiles | undefined;
   packageManager?: PackageManager | undefined;
+}
+
+const AGENTS_DIR = join(TEMPLATES_DIR, "agents");
+
+/**
+ * AGENTS.md and the CLAUDE.md that includes it; with "skills", each skill under .agents/skills and a
+ * stub with the same name and description under .claude/skills, where Claude Code looks for them.
+ */
+function agentFiles(kind: AgentFiles, values: Record<string, string>): Record<string, string> {
+  if (kind === "none") return {};
+  const out: Record<string, string> = {};
+  let guide = readFileSync(join(AGENTS_DIR, "AGENTS.md"), "utf8").replace(
+    /\{\{(\w+)\}\}/g,
+    (whole, key: string) => values[key] ?? whole,
+  );
+  if (kind === "skills") {
+    const names = readdirSync(join(AGENTS_DIR, "skills")).sort();
+    for (const name of names) {
+      const skill = readFileSync(join(AGENTS_DIR, "skills", name, "SKILL.md"), "utf8");
+      const frontmatter = /^---\r?\n[\s\S]*?\r?\n---\r?\n/.exec(skill)?.[0];
+      if (!frontmatter) throw new ConfigError(`sk create: the ${name} skill has no frontmatter`);
+      out[`.agents/skills/${name}/SKILL.md`] = skill;
+      out[`.claude/skills/${name}/SKILL.md`] =
+        `${frontmatter}\nRead \`.agents/skills/${name}/SKILL.md\` from the project root and follow it.\n`;
+    }
+    guide += `\n## Skills\n\n\`.agents/skills/<name>/SKILL.md\` is the procedure for a kind of task: ${names.map((n) => `\`${n}\``).join(", ")}. Read the one that covers the task before starting it.\n`;
+  }
+  out["AGENTS.md"] = guide;
+  out["CLAUDE.md"] = "@AGENTS.md\n";
+  return out;
 }
 
 /** The package manager this was started from (`npm_config_user_agent`), else bun. */
@@ -307,6 +342,10 @@ export function create(target: string, options: CreateOptions = {}): string[] {
   const hasViteConfig = VITE_CONFIG_FILES.some((name) => Object.hasOwn(templateContents, name));
   const files: Record<string, string | Uint8Array> = {
     "icon.png": readFileSync(join(TEMPLATES_DIR, "icon.png")),
+    ...agentFiles(options.agents ?? "skills", {
+      productName,
+      framework: info.framework === "vue" ? "Vue 3" : "Svelte 5",
+    }),
     ...templateContents,
     ...(!hasViteConfig && {
       "vite.config.ts": readFileSync(join(TEMPLATES_DIR, "config", info.framework, "vite.config.ts"), "utf8"),
@@ -378,9 +417,16 @@ export interface CreateFlags {
   framework?: string | undefined;
   os?: string | undefined;
   devtools?: boolean | undefined;
+  agents?: string | undefined;
   pm?: string | undefined;
   yes?: boolean | undefined;
   color?: boolean | undefined;
+}
+
+function parseAgents(v: string): AgentFiles {
+  const kind = AGENT_FILES.find((k) => k === v.trim().toLowerCase());
+  if (!kind) throw new ConfigError(`--agents ${JSON.stringify(v)}: expected one of ${AGENT_FILES.join(", ")}`);
+  return kind;
 }
 
 function parsePm(v: string): PackageManager {
@@ -432,6 +478,7 @@ export async function createCommand(target: string | undefined, flags: CreateFla
       .filter(Boolean)
       .map(parsePlatform),
     keepDevtools: flags.devtools,
+    agents: flags.agents !== undefined ? parseAgents(flags.agents) : undefined,
     packageManager: flags.pm !== undefined ? parsePm(flags.pm) : undefined,
   };
   let dir = target;
@@ -489,6 +536,21 @@ export async function createCommand(target: string | undefined, flags: CreateFla
       await p.confirm({
         message: "Keep devtools (F12) in published builds? sk build always has them",
         initial: false,
+      }),
+    );
+    options.agents ??= answered(
+      await p.select<AgentFiles>({
+        message: "Files for coding agents",
+        options: [
+          {
+            value: "skills",
+            label: "AGENTS.md and skills",
+            hint: "what differs from a browser, and procedures for common tasks",
+          },
+          { value: "instructions", label: "AGENTS.md only", hint: "what differs from a browser" },
+          { value: "none", label: "None" },
+        ],
+        initial: "skills",
       }),
     );
     options.packageManager ??= answered(

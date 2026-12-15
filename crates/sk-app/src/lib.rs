@@ -607,8 +607,8 @@ pub(crate) fn js_wave(window: &mut Window, cx: &mut App, wave: Wave) {
             });
             boot_mode::poll_frame(n);
         }
-        #[cfg(all(feature = "c_api", not(feature = "prod")))]
-        if wave == Wave::Background {
+        #[cfg(not(feature = "prod"))]
+        if wave == Wave::Background && !background::between_frames() {
             dev::poll_background();
         }
         reload::pump();
