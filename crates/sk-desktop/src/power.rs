@@ -1,5 +1,31 @@
-//! The system request behind the Screen Wake Lock API: a power request on Windows, an IOKit assertion
-//! on macOS. Both keep the display on and so the system awake.
+//! Power profiles, pressure monitoring and idle sleep prevention.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    System,
+    Display,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    Page,
+    Worker(u64),
+    Isolate(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldError {
+    Unsupported,
+    Refused,
+}
+
+#[cfg(feature = "power")]
+mod holds;
+#[cfg(feature = "power")]
+pub use holds::{hold, Hold};
+
+#[cfg(all(feature = "power", target_os = "linux"))]
+mod linux;
 
 #[cfg(all(feature = "power", target_os = "macos"))]
 mod mac;

@@ -1,5 +1,4 @@
-//! A display and system power request.
-
+use std::mem::size_of;
 use std::sync::Mutex;
 
 use windows::core::PWSTR;
@@ -10,30 +9,99 @@ use windows::Win32::System::Power::{
 };
 use windows::Win32::System::SystemServices::POWER_REQUEST_CONTEXT_VERSION;
 use windows::Win32::System::Threading::{
-    POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
+    GetCurrentProcess, GetProcessInformation, ProcessPowerThrottling, SetProcessInformation,
+    POWER_REQUEST_CONTEXT_SIMPLE_STRING, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+    PROCESS_POWER_THROTTLING_STATE, REASON_CONTEXT, REASON_CONTEXT_0,
 };
 
-struct Request(HANDLE);
+use super::{HoldError, Level};
+
+pub(super) struct Request {
+    handle: HANDLE,
+    _reason: Vec<u16>,
+    level: Level,
+}
+
 // SAFETY: a power request handle is a kernel object handle, usable from any thread.
 unsafe impl Send for Request {}
 
-static HELD: Mutex<Option<Request>> = Mutex::new(None);
+static THROTTLING: Mutex<(usize, Option<PROCESS_POWER_THROTTLING_STATE>)> = Mutex::new((0, None));
 
-pub fn hold_screen(on: bool) -> bool {
-    let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
-    if on == held.is_some() {
-        return true;
+fn set_policy(policy: &PROCESS_POWER_THROTTLING_STATE) -> bool {
+    // SAFETY: the current process handle is valid and the buffer matches the information class.
+    unsafe {
+        SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            std::ptr::from_ref(policy).cast(),
+            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        )
+        .is_ok()
     }
-    if let Some(Request(h)) = held.take() {
-        // SAFETY: `h` is the request created below, set for both types and not yet closed.
-        unsafe {
-            let _ = PowerClearRequest(h, PowerRequestDisplayRequired);
-            let _ = PowerClearRequest(h, PowerRequestSystemRequired);
-            let _ = CloseHandle(h);
+}
+
+fn opt_out() {
+    let mut state = THROTTLING.lock().unwrap_or_else(|p| p.into_inner());
+    state.0 += 1;
+    if state.0 != 1 {
+        return;
+    }
+    let mut previous = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ..Default::default()
+    };
+    // SAFETY: the buffer matches the class and is writable for the duration of the call.
+    if unsafe {
+        GetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            std::ptr::from_mut(&mut previous).cast(),
+            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        )
+    }
+    .is_err()
+    {
+        return;
+    }
+    let mut policy = previous;
+    for mask in [
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    ] {
+        policy.ControlMask = previous.ControlMask | mask;
+        policy.StateMask = previous.StateMask & !mask;
+        if set_policy(&policy) {
+            state.1 = Some(previous);
+            break;
         }
-        return true;
     }
-    let mut reason: Vec<u16> = "Screen Wake Lock".encode_utf16().chain([0]).collect();
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        // SAFETY: each set request is cleared once before closing its handle.
+        unsafe {
+            if self.level == Level::Display {
+                let _ = PowerClearRequest(self.handle, PowerRequestDisplayRequired);
+            }
+            let _ = PowerClearRequest(self.handle, PowerRequestSystemRequired);
+            let _ = CloseHandle(self.handle);
+        }
+        if self.level == Level::System {
+            let mut state = THROTTLING.lock().unwrap_or_else(|p| p.into_inner());
+            state.0 -= 1;
+            if state.0 == 0 {
+                if let Some(previous) = state.1.take() {
+                    set_policy(&previous);
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn request(level: Level, reason: &str) -> Result<Request, HoldError> {
+    let mut reason: Vec<u16> = reason.encode_utf16().chain([0]).collect();
     let ctx = REASON_CONTEXT {
         Version: POWER_REQUEST_CONTEXT_VERSION,
         Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
@@ -41,25 +109,38 @@ pub fn hold_screen(on: bool) -> bool {
             SimpleReasonString: PWSTR(reason.as_mut_ptr()),
         },
     };
-    // SAFETY: `ctx` and the string it points at outlive the call, which copies the reason.
-    let Ok(h) = (unsafe { PowerCreateRequest(&ctx) }) else {
-        return false;
-    };
-    // SAFETY: `h` is a fresh power request.
-    let ok = unsafe {
-        PowerSetRequest(h, PowerRequestDisplayRequired).is_ok()
-            && PowerSetRequest(h, PowerRequestSystemRequired).is_ok()
-    };
-    if !ok {
-        // SAFETY: as above; nothing else holds it.
-        unsafe {
-            let _ = PowerClearRequest(h, PowerRequestDisplayRequired);
-            let _ = CloseHandle(h);
+    // SAFETY: the UTF-16 allocation stays with the handle. Closing a failed request clears its sets.
+    let handle = unsafe {
+        let handle = PowerCreateRequest(&ctx).map_err(|_| HoldError::Refused)?;
+        if PowerSetRequest(handle, PowerRequestSystemRequired).is_err()
+            || (level == Level::Display
+                && PowerSetRequest(handle, PowerRequestDisplayRequired).is_err())
+        {
+            let _ = CloseHandle(handle);
+            return Err(HoldError::Refused);
         }
-        return false;
+        handle
+    };
+    if level == Level::System {
+        opt_out();
     }
-    *held = Some(Request(h));
-    true
+    Ok(Request {
+        handle,
+        _reason: reason,
+        level,
+    })
+}
+
+static HELD: Mutex<Option<Request>> = Mutex::new(None);
+
+pub fn hold_screen(on: bool) -> bool {
+    let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
+    if !on {
+        *held = None;
+    } else if held.is_none() {
+        *held = request(Level::Display, "Screen Wake Lock").ok();
+    }
+    held.is_some() == on
 }
 
 #[cfg(test)]
@@ -71,5 +152,25 @@ mod tests {
         assert!(super::HELD.lock().unwrap().is_some());
         assert!(super::hold_screen(false));
         assert!(super::HELD.lock().unwrap().is_none());
+    }
+
+    #[test]
+    #[ignore = "powercfg requires elevation"]
+    fn powercfg_lists_the_live_request() {
+        use crate::power::{hold, Level, Owner};
+        let reason = format!("SkathiExport{}", std::process::id());
+        let listed = || {
+            let output = std::process::Command::new("powercfg")
+                .arg("/requests")
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let bytes: Vec<_> = output.stdout.into_iter().filter(|&b| b != 0).collect();
+            String::from_utf8_lossy(&bytes).matches(&reason).count()
+        };
+        let request = hold(Level::Display, &reason, Owner::Page).unwrap();
+        assert!(listed() >= 2);
+        drop(request);
+        assert_eq!(listed(), 0);
     }
 }

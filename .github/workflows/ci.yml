@@ -176,6 +176,9 @@ jobs:
           done
       - name: Tests
         run: cargo test --locked --workspace --target ${{ matrix.target }}
+      - if: runner.os == 'Windows'
+        name: Power request lifetime
+        run: cargo test --locked -p sk-desktop --target ${{ matrix.target }} powercfg_lists_the_live_request -- --ignored
       # Reuse the workspace test binaries. These measure sk-app itself, independent of the window and edition.
       - if: runner.os != 'Windows'
         name: Isolate, pool, worker and worklet lifetimes

@@ -29,7 +29,7 @@ network = ["dep:zbus", "dep:async-io", "dep:futures-lite"]
 # `navigator.setAppBadge` (Windows, macOS) and `appWindow.setProgressBar` (Linux: the Unity launcher entry).
 badge = ["dep:zbus", "dep:async-io"]
 # The system power profile and the Screen Wake Lock API. Off, the profile reads as balanced.
-power = ["dep:ashpd", "dep:futures-lite"]
+power = ["dep:ashpd", "ashpd/inhibit", "dep:futures-lite"]
 
 [dependencies]
 sk-runtime = { path = "../sk-runtime", version = "0.13.0", default-features = false }
