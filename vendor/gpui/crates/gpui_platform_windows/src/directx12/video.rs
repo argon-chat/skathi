@@ -86,17 +86,23 @@ impl VideoBridge {
                 })?
         };
         let queues = [Some(queue.cast()?)];
+        // WARP supports D3D11On12 texture copies but rejects the video hardware flag.
+        let mut flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        if !native.software {
+            flags |= D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+        }
         unsafe {
             D3D11On12CreateDevice(
                 &native.device,
-                (D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT).0,
+                flags.0,
                 Some(&[D3D_FEATURE_LEVEL_11_0]),
                 Some(&queues),
                 0,
                 Some(&mut device),
                 Some(&mut context),
                 None,
-            )?;
+            )
+            .context("Could not create a D3D11On12 device for video and texture sharing")?;
         }
         let device: ID3D11Device = device.context("D3D11On12 returned no video device")?;
         let context = context.context("D3D11On12 returned no immediate context")?;

@@ -435,15 +435,33 @@ impl WindowsPlatform {
         self.attach_pending.set(true);
     }
 
-    /// Attaches the devices `connect_initially` deferred.
-    ///
-    /// # Panics
-    ///
-    /// Panics if DirectX can't be initialized, since the app can't start.
-    fn ensure_attached(&self) {
-        if self.attach_pending.replace(false) {
-            self.attach_gpu()
-                .unwrap_or_else(|error| panic!("failed to initialize DirectX: {error:#}"));
+    fn ensure_attached(&self, options: &WindowParams) {
+        if self.attach_pending.replace(false)
+            && let Err(error) = self.attach_gpu()
+        {
+            const MESSAGE: &str = "This app needs a graphics adapter and driver that support Direct3D 12. Please update your graphics driver and try again.";
+            log::error!("Failed to initialize DirectX: {error:#}");
+            if cfg!(test) || std::env::var_os("SK_OWNER_PID").is_some() {
+                eprintln!("{MESSAGE} {error:#}");
+            } else {
+                let title = options
+                    .titlebar
+                    .as_ref()
+                    .and_then(|bar| bar.title.as_deref())
+                    .filter(|name| !name.trim().is_empty())
+                    .map(HSTRING::from)
+                    .or_else(|| {
+                        let path = self.app_path().ok()?;
+                        path.file_stem().map(HSTRING::from)
+                    })
+                    .unwrap_or_else(|| HSTRING::from("Application"));
+                // SAFETY: Both strings are null-terminated and live through the modal call.
+                unsafe {
+                    let _ =
+                        MessageBoxW(None, &HSTRING::from(MESSAGE), &title, MB_OK | MB_ICONERROR);
+                }
+            }
+            std::process::exit(1);
         }
     }
 
@@ -856,7 +874,7 @@ impl Platform for WindowsPlatform {
         if !self.is_windowed() {
             return Err(anyhow!("cannot open windows while headless"));
         }
-        self.ensure_attached();
+        self.ensure_attached(&options);
         let window = WindowsWindow::new(handle, options, self.generate_creation_info())?;
         let handle = window.get_raw_handle();
         self.raw_window_handles.write().push(TrackedWindow {
