@@ -68,11 +68,11 @@ function image() {
   header.setUint32(32, bytes.length, true);
   header.setUint32(40, page, true);
   header.setUint32(64, page, true);
-  header.setUint32(72, 5, true);
+  header.setUint32(72, 6, true);
   header.setUint8(93, 1);
   header.setUint32(120, 1024, true);
   header.setUint32(124, 8, true);
-  header.setUint32(328, 1, true);
+  header.setUint32(336, 1, true);
   [0xa9bf7bfd, 0x910003fd, 0x94000000, 0xa8c17bfd, 0xd65f03c0].forEach((word, i) => {
     header.setUint32(page + 4 * i, word, true);
   });

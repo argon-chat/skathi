@@ -24,14 +24,14 @@ function writeName(bytes: Uint8Array, offset: number, name: string) {
 }
 
 function layout(image: Uint8Array) {
-  if (image.length < 332) throw new Error("the native AOT image is missing its header");
+  if (image.length < 340) throw new Error("the native AOT image is missing its header");
   const header = view(image);
   const size = Number(header.getBigUint64(32, true));
   const code = Number(header.getBigUint64(40, true));
   const executable = Number(header.getBigUint64(64, true));
   if (
     header.getBigUint64(0, true) !== 0x3130544f414e5542n ||
-    header.getUint32(72, true) !== 5 ||
+    header.getUint32(72, true) !== 6 ||
     header.getUint8(90) !== 0 ||
     header.getUint8(93) !== 1 ||
     size !== image.length ||
@@ -139,10 +139,10 @@ function linkeditOffsets(type: number): readonly number[] {
 }
 
 function functionStarts(image: DataView, codeSize: number): Set<number> {
-  // ImageHeader.sections[FunctionStarts] and ImageHeader.counts.functions (format 5).
+  // ImageHeader.sections[FunctionStarts] and ImageHeader.counts.functions (format 6).
   const offset = image.getUint32(120, true);
   const size = image.getUint32(124, true);
-  const count = image.getUint32(328, true);
+  const count = image.getUint32(336, true);
   const groups = offset + Math.floor((count + 2) / 2) * 4;
   const end = offset + size;
   if (end > image.byteLength || groups + 4 * Math.ceil(count / 32) > end) throw new Error("invalid AOT function table");
