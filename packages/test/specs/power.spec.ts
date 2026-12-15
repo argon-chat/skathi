@@ -1,5 +1,5 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { launch, WINDOWS } from "../src/index";
+import { launch, testHost, WINDOWS } from "../src/index";
 
 setDefaultTimeout(30_000);
 
@@ -59,9 +59,15 @@ test("power lists the page's awake hold until reload", async () => {
     __sk_std.power.power.keepAwake({level:"display",reason:"Offline export"}).then(
       h => { globalThis.pageHold = h; awakeResult = "held"; }, e => awakeResult = e.name);
     "requested"`);
-    expect(await awaitValue(() => js<string>("awakeResult"), Boolean)).toBe("held");
+    return awaitValue(() => js<string>("awakeResult"), Boolean);
   };
-  await acquire();
+  const host = await testHost();
+  if (host.edition !== "desktop" && !host.stdModules.has("power")) {
+    expect(await acquire()).toBe("NotSupportedError");
+    expect(await holds()).toEqual([]);
+    return;
+  }
+  expect(await acquire()).toBe("held");
   const active = await holds();
   expect(active).toHaveLength(1);
   expect(active[0]).toMatchObject({ level: "display", reason: "Offline export", owner: "page" });
@@ -72,7 +78,7 @@ test("power lists the page's awake hold until reload", async () => {
     expect(await awaitValue(swayInhibited, Boolean)).toBe(true);
     await app.eval("pageHold.release(); 'released'");
     expect(await awaitValue(swayInhibited, (value) => value === false)).toBe(false);
-    await acquire();
+    expect(await acquire()).toBe("held");
   }
   await app.eval(`globalThis.exportWorker = new Worker("data:text/javascript," +
     encodeURIComponent("__sk_std.power.power.keepAwake({level:'display',reason:'Offline export'})"), {name:"export"}); "started"`);
