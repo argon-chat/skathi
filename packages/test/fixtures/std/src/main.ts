@@ -14,7 +14,7 @@ import { finishImage, image, imageProbes } from "./image";
 import { intrinsics } from "./intrinsics";
 import { memory, memoryWorkers } from "./memory";
 import { connection, connectionChange } from "./network";
-import { callbacks, ffi, structs, threads, workers } from "./native";
+import { callbacks, ffi, slotCall, structs, threads, workers } from "./native";
 import { flood, lingering, processes } from "./process";
 import { collections } from "./structures";
 import { diffs, diffsAsync, text } from "./strings";
@@ -94,6 +94,13 @@ Object.assign(globalThis, {
     },
     ffi: () => JSON.stringify(ffi()),
     callbacks: () => JSON.stringify(callbacks()),
+    slotCallResult: null as string | null,
+    startSlotCall() {
+      void slotCall().then(
+        (result) => (this.slotCallResult = JSON.stringify(result)),
+        (error: unknown) => (this.slotCallResult = JSON.stringify({ failed: String(error) })),
+      );
+    },
     memory: () => JSON.stringify(memory(), (_, v: unknown) => (typeof v === "bigint" ? String(v) : v)),
     memoryWorkersResult: null as string | null,
     startMemoryWorkers() {

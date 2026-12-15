@@ -245,6 +245,22 @@ describe.concurrent("skathi:* modules", () => {
   );
 
   test(
+    "a library call on a SharedPool slot keeps the slot until it returns",
+    async () => {
+      const app = await start();
+      await app.eval("__SK_TEST_STD__.startSlotCall(); 1");
+      let raw = "null";
+      for (const end = Date.now() + 10_000; raw === "null" && Date.now() < end; await Bun.sleep(25)) {
+        raw = String(await app.eval("String(__SK_TEST_STD__.slotCallResult)"));
+      }
+      const s = JSON.parse(raw);
+      expect(s.tried).toEqual(["InvalidStateError", "TypeError"]);
+      expect([s.sorted, s.released, s.after]).toEqual([[1, 2, 3, 4], "ok", 0]);
+    },
+    T,
+  );
+
+  test(
     "a NativeCallback is called by the library, on its thread or from another",
     async () => {
       const app = await start();

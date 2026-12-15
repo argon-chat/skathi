@@ -1,6 +1,7 @@
 //! `skathi:binary`: cursors over bytes, bit streams, byte order, LEB128 and CRCs.
 
 use std::ffi::c_void;
+use std::ops::Range;
 use std::sync::OnceLock;
 
 use encoding_rs::Encoding;
@@ -240,8 +241,9 @@ unsafe fn reader<'a>(g: *mut c_void, this: u64) -> Js<(&'a mut Reader, u64, View
     }
 }
 
-/// The next `n` bytes, with the cursor moved past them.
-unsafe fn take<'a>(g: *mut c_void, this: u64, n: usize, what: &str) -> Js<(&'a [u8], bool)> {
+/// The reader's view, where in it the next `n` bytes are, and whether they are little-endian; the
+/// cursor moves past them.
+unsafe fn take(g: *mut c_void, this: u64, n: usize, what: &str) -> Js<(View, Range<usize>, bool)> {
     unsafe {
         let (state, _, view) = reader(g, this)?;
         let remaining = view.len.saturating_sub(state.position);
@@ -251,9 +253,9 @@ unsafe fn take<'a>(g: *mut c_void, this: u64, n: usize, what: &str) -> Js<(&'a [
                 &format!("BinaryReader.{what}: {n} bytes wanted, {remaining} remain"),
             );
         }
-        let bytes = &view.bytes()[state.position..state.position + n];
+        let range = state.position..state.position + n;
         state.position += n;
-        Ok((bytes, state.little))
+        Ok((view, range, state.little))
     }
 }
 
@@ -317,9 +319,9 @@ std_fn!(fn reader_read_array(g, args) {
         return type_error(g, "BinaryReader.readArray: the type must be a typed array constructor");
     };
     let size = target.element_size();
-    let (source, little) = take(g, this, target.len, "readArray")?;
+    let (view, range, little) = take(g, this, target.len, "readArray")?;
     let out = target.bytes_mut();
-    out.copy_from_slice(source);
+    out.copy_from_slice(&view.bytes()[range]);
     if size > 1 && little != NATIVE_LITTLE {
         out.chunks_exact_mut(size).for_each(<[u8]>::reverse);
     }
@@ -331,7 +333,8 @@ std_fn!(fn reader_read_struct(g, args) {
     reader(g, this)?;
     let fields = layout(g, args.arg(0).0, "BinaryReader.readStruct")?;
     let size = fields.iter().map(|(_, s)| s.size()).sum();
-    let (source, little) = take(g, this, size, "readStruct")?;
+    let (view, range, little) = take(g, this, size, "readStruct")?;
+    let source = &view.bytes()[range];
     let mut offset = 0;
     let mut values = Vec::with_capacity(fields.len());
     for (_, scalar) in &fields {
@@ -369,8 +372,8 @@ std_fn!(fn reader_string(g, args) {
     let Some(encoding) = Encoding::for_label(label.as_bytes()) else {
         return range_error(g, &format!("BinaryReader.string: \"{label}\" is not an encoding this host knows"));
     };
-    let (source, _) = take(g, this, n, "string")?;
-    let (text, _) = encoding.decode_without_bom_handling(source);
+    let (view, range, _) = take(g, this, n, "string")?;
+    let (text, _) = encoding.decode_without_bom_handling(&view.bytes()[range]);
     Ok(js_string(g, &text))
 });
 
@@ -560,14 +563,14 @@ struct BitReader {
 
 static BIT_READER: OnceLock<usize> = OnceLock::new();
 
-unsafe fn bit_reader<'a>(g: *mut c_void, this: u64) -> Js<(&'a mut BitReader, &'a [u8])> {
+unsafe fn bit_reader<'a>(g: *mut c_void, this: u64) -> Js<(&'a mut BitReader, View)> {
     unsafe {
         let class = host_class::<BitReader>(&BIT_READER, "BitReader");
         let Some(state) = host_data::<BitReader>(g, class, this) else {
             return type_error(g, "this is not a BitReader");
         };
         match typed_view(g, slot_get(g, this, "skathi.bytes")) {
-            Some(view) => Ok((state, view.bytes())),
+            Some(view) => Ok((state, view)),
             None => Err(Thrown),
         }
     }
@@ -616,7 +619,8 @@ std_fn!(fn bit_reader_new(g, args) {
 
 std_fn!(fn bit_reader_read(g, args) {
     let bits = width(g, args.arg(0).0, "BitReader.read: the number of bits")?;
-    let (state, bytes) = bit_reader(g, args.this().0)?;
+    let (state, view) = bit_reader(g, args.this().0)?;
+    let bytes = view.bytes();
     let remaining = (bytes.len() * 8).saturating_sub(state.bit);
     if bits > remaining {
         return range_error(g, &format!("BitReader.read: {bits} bits wanted, {remaining} remain"));
@@ -628,7 +632,8 @@ std_fn!(fn bit_reader_read_many(g, args) {
     let bits = width(g, args.arg(0).0, "BitReader.readMany: the number of bits")?;
     let wanted = count(g, args.arg(1).0, "BitReader.readMany: the count")?;
     let this = args.this().0;
-    let (state, bytes) = bit_reader(g, this)?;
+    let (state, view) = bit_reader(g, this)?;
+    let bytes = view.bytes();
     let remaining = (bytes.len() * 8).saturating_sub(state.bit);
     if wanted > remaining / bits {
         return range_error(g, &format!("BitReader.readMany: {wanted} values of {bits} bits wanted, {remaining} bits remain"));
@@ -909,7 +914,7 @@ std_fn!(fn crc32_compute(g, args) {
         UNDEF => 0,
         v => wrap(number(g, v)?) as u32,
     };
-    Ok(uint(crc32(seed, bytes)))
+    Ok(uint(crc32(seed, &bytes)))
 });
 
 std_fn!(fn crc32_create(g, _args) {
@@ -930,7 +935,7 @@ unsafe fn crc32_state<'a>(g: *mut c_void, this: u64) -> Js<&'a mut Crc32> {
 std_fn!(fn crc32_stream_update(g, args) {
     let state = crc32_state(g, args.this().0)?;
     let bytes = bytes_arg(g, args.arg(0).0, "CRC32 update: the bytes")?;
-    state.register = crc_update(crc_tables(0), state.register, bytes);
+    state.register = crc_update(crc_tables(0), state.register, &bytes);
     Ok(UNDEF)
 });
 
@@ -941,7 +946,7 @@ std_fn!(fn crc32_stream_digest(g, args) {
 std_fn!(fn crc64_compute(g, args) {
     let bytes = bytes_arg(g, args.arg(0).0, "CRC64.compute: the bytes")?;
     let variant = choice(g, args.arg(1).0, CRC64_VARIANTS, 0, "CRC64.compute: the variant")?;
-    big_uint(g, !crc_update(crc_tables(1 + variant), u64::MAX, bytes))
+    big_uint(g, !crc_update(crc_tables(1 + variant), u64::MAX, &bytes))
 });
 
 std_fn!(fn crc64_create(g, args) {
@@ -963,7 +968,7 @@ unsafe fn crc64_state<'a>(g: *mut c_void, this: u64) -> Js<&'a mut Crc64> {
 std_fn!(fn crc64_stream_update(g, args) {
     let state = crc64_state(g, args.this().0)?;
     let bytes = bytes_arg(g, args.arg(0).0, "CRC64 update: the bytes")?;
-    state.register = crc_update(crc_tables(1 + state.variant), state.register, bytes);
+    state.register = crc_update(crc_tables(1 + state.variant), state.register, &bytes);
     Ok(UNDEF)
 });
 

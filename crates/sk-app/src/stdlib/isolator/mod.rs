@@ -7,6 +7,7 @@ mod partition;
 mod process;
 mod protocol;
 mod realm;
+mod shared;
 pub(crate) use process::helper;
 mod transport;
 mod vm;
@@ -62,6 +63,7 @@ struct Grants {
     wasm: bool,
     jit: bool,
     memory: Option<u64>,
+    shared: Vec<shared::SharedGrant>,
     #[serde(skip)]
     start_time: Option<Duration>,
     task_time: Option<Duration>,
@@ -210,6 +212,8 @@ struct Endpoint {
     responses: RefCell<HashMap<u64, (protocol::Response, Charge)>>,
     callbacks: RefCell<HashMap<u64, (Root, usize)>>,
     proxies: RefCell<HashMap<u64, protocol::WeakCallable>>,
+    /// The pools granted to the isolate, in grant order: the app's or the isolate's end of each.
+    pools: RefCell<Vec<Rc<shared::Pool>>>,
 }
 
 thread_local! {
@@ -248,6 +252,7 @@ fn forget_plugin(id: u64) {
     let Some(e) = PLUGINS.with(|plugins| plugins.borrow_mut().remove(&id)) else {
         return;
     };
+    unsafe { shared::forget(&e) };
     CURRENT.with(|c| c.borrow_mut().remove(&e.context));
     VM.with(|vm| {
         let mut vm = vm.borrow_mut();
@@ -291,6 +296,7 @@ impl Endpoint {
             responses: RefCell::new(HashMap::new()),
             callbacks: RefCell::new(HashMap::new()),
             proxies: RefCell::default(),
+            pools: RefCell::default(),
         });
         if app {
             LIVE.with(|live| live.borrow_mut().insert(id, this.clone()));
@@ -437,7 +443,9 @@ impl Endpoint {
                 CHECKPOINT.call_once(|| redjs::web::on_checkpoint(task_checkpoint));
                 VM.with(|active| active.replace(Some(vm.clone())));
             }
-            Ok(Self::new(id, grants.name.clone(), vm, budget, local))
+            let e = Self::new(id, grants.name.clone(), vm, budget, local);
+            *e.pools.borrow_mut() = shared::peers(g, id, &mut grants.shared);
+            Ok(e)
         }
     }
 
@@ -472,6 +480,12 @@ impl Endpoint {
                 Local::Plugin(p) => p.fetches.len(),
                 Local::App(_) => 0,
             }
+            + self
+                .pools
+                .borrow()
+                .iter()
+                .map(|p| p.waiting())
+                .sum::<usize>()
     }
 
     fn build_request(&self, g: G, build: impl FnOnce(u64) -> Result<(Frame, Charge), u64>) -> u64 {
@@ -524,7 +538,7 @@ impl Endpoint {
 }
 
 fn reserved(key: &str) -> bool {
-    ["skathi:", "native:", "host:", "node:"]
+    ["skathi:", "native:", "host:", "node:", "shared:"]
         .iter()
         .any(|prefix| key.starts_with(prefix))
 }
@@ -577,7 +591,11 @@ impl ModuleLoader for Loader {
         let Local::Plugin(p) = &mut *local else {
             return Err("Expected an isolate context".into());
         };
-        if reserved(key) && !p.modules.iter().any(|m| m == key) && !p.functions.contains_key(key) {
+        if reserved(key)
+            && !p.modules.iter().any(|m| m == key)
+            && !p.functions.contains_key(key)
+            && !shared::granted(&e, key)
+        {
             return Err(format!("The isolate has no grant for {key}"));
         }
         if p.resolve
@@ -629,6 +647,9 @@ impl ModuleLoader for Loader {
             let source = protocol::module_source(names);
             drop(local);
             request.source(&source, key);
+        } else if shared::granted(&e, key) {
+            drop(local);
+            request.source("export default import.meta.pool;\n", key);
         } else if let Some((source, _)) = p.sources.get(key) {
             let text = source.text.clone();
             let url = source.url.clone();
@@ -698,6 +719,8 @@ impl ModuleLoader for Loader {
                     );
                     define(g, meta.0, name, f, 0);
                 }
+            } else if let Some(pool) = shared::module_value(g, &e, key) {
+                define(g, meta.0, "pool", pool, 0);
             }
         }
     }

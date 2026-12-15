@@ -703,7 +703,7 @@ export function cli(run: Run): Command {
     .helpOption(false)
     .allowUnknownOption();
 
-  program.command("isolates").summary("List the running app’s isolates, grants and partition usage");
+  program.command("isolates").summary("List the running app’s isolates, grants, partition usage and shared pools");
 
   program.command("version", { hidden: true }).action(() => console.log(CLI_VERSION));
 

@@ -630,6 +630,7 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, env: Envelope) {
                         if let Some(bytes) = e.backend.resident() {
                             define(g, object, "process", enc_f64(bytes as f64), 0);
                         }
+                        define(g, object, "shared", enc_f64(shared::mapped(e) as f64), 0);
                         Ok(object)
                     }
                     Answer::Error(err) => Err(error_clone(g, err)),
@@ -644,6 +645,14 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, env: Envelope) {
                 Err(_) => binding::event(g, e, "messageerror", UNDEF),
             },
             Frame::Uncaught(err) => binding::event(g, e, "error", error_clone(g, err)),
+            frame @ (Frame::SlotAcquire(..)
+            | Frame::SlotReceive(..)
+            | Frame::SlotCancel(..)
+            | Frame::SlotSend(..)
+            | Frame::SlotRelease(..)
+            | Frame::SlotDecline(..)
+            | Frame::SlotLease(..)
+            | Frame::PoolClose(_)) => shared::deliver(g, e, frame),
             Frame::Console(level, line) => {
                 let name = e.name.escape_debug();
                 let line = line.escape_debug();

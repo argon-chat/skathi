@@ -48,6 +48,12 @@ declare module "skathi:isolator" {
   export * from "@skathi-native/runtime/std/isolator";
 }
 
+/** In an isolate: a pool the app granted under this name. */
+declare module "shared:*" {
+  const pool: import("@skathi-native/runtime/std/isolator").GrantedPool;
+  export default pool;
+}
+
 declare module "skathi:memory" {
   export * from "@skathi-native/runtime/std/memory";
 }

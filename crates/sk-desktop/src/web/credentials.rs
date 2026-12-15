@@ -212,14 +212,15 @@ unsafe fn descriptors(g: *mut c_void, v: u64) -> Result<Json, String> {
             if string(g, member(g, d, "type")).as_deref() != Some("public-key") {
                 continue;
             }
-            let Some(id) = bufferish(g, member(g, d, "id")) else {
+            // Copied before the getters below run script that may detach it.
+            let Some(id) = bufferish(g, member(g, d, "id")).map(|b| b.to_vec()) else {
                 return Err("A credential descriptor's 'id' is not a BufferSource.".into());
             };
             let transports: Vec<String> = list(g, member(g, d, "transports"))
                 .into_iter()
                 .filter_map(|t| string(g, t))
                 .collect();
-            out.push(json!({ "id": b64(id), "transports": transports }));
+            out.push(json!({ "id": b64(&id), "transports": transports }));
         }
         Ok(Json::Array(out))
     }
@@ -417,11 +418,11 @@ host_fn!(fn container_create(g, args) {
         let (Some(name), Some(display)) = (string(g, member(g, user, "name")), string(g, member(g, user, "displayName"))) else {
             return type_error("Required member is undefined: user.name or user.displayName");
         };
-        let Some(user_id) = bufferish(g, member(g, user, "id")).map(<[u8]>::to_vec) else { return type_error("user.id is not a BufferSource") };
+        let Some(user_id) = bufferish(g, member(g, user, "id")).map(|b| b.to_vec()) else { return type_error("user.id is not a BufferSource") };
         if user_id.is_empty() || user_id.len() > 64 {
             return type_error("user.id must be between 1 and 64 bytes.");
         }
-        let Some(challenge) = bufferish(g, member(g, pk, "challenge")).map(<[u8]>::to_vec) else { return type_error("challenge is not a BufferSource") };
+        let Some(challenge) = bufferish(g, member(g, pk, "challenge")).map(|b| b.to_vec()) else { return type_error("challenge is not a BufferSource") };
         let params = list(g, member(g, pk, "pubKeyCredParams"));
         let mut algs: Vec<i64> = params
             .iter()
@@ -474,7 +475,7 @@ host_fn!(fn container_get(g, args) {
         if string(g, member(g, options, "mediation")).as_deref() == Some("conditional") {
             return rejected(g, "NotSupportedError", "Conditional mediation is not supported.");
         }
-        let Some(challenge) = bufferish(g, member(g, pk, "challenge")).map(<[u8]>::to_vec) else {
+        let Some(challenge) = bufferish(g, member(g, pk, "challenge")).map(|b| b.to_vec()) else {
             return rejected(g, "TypeError", "Failed to execute 'get' on 'CredentialsContainer': challenge is not a BufferSource");
         };
         let (rp_id, origin) = match relying_party(&page_url(g), string(g, member(g, pk, "rpId")).as_deref()) {

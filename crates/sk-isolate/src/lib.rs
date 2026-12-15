@@ -1,7 +1,9 @@
 //! Anonymous pipe transport and wire validation for process isolates.
 pub mod peer;
 mod plain;
+pub mod pool;
 pub mod process;
+pub mod region;
 pub mod wire;
 
 pub const BYTE_LIMIT: usize = 64 << 20;
@@ -74,4 +76,22 @@ pub enum Frame<C> {
     Uncaught(Thrown),
     Memory(u64),
     Exit(Exit),
+    /// Isolate to app: request `.1` waits for a free slot of granted pool `.0`.
+    SlotAcquire(u32, u64),
+    /// Isolate to app: request `.1` waits for the next slot of pool `.0` sent to the isolate.
+    SlotReceive(u32, u64),
+    /// Isolate to app: request `.1` of pool `.0` stopped waiting.
+    SlotCancel(u32, u64),
+    /// Isolate to app: slot `.1` of pool `.0` goes to the app with a length and a tag.
+    SlotSend(u32, u32, u64, u32),
+    /// Isolate to app: slot `.1` of pool `.0` is free again.
+    SlotRelease(u32, u32),
+    /// Isolate to app: slot `.1` of pool `.0` reached a request that had stopped waiting.
+    SlotDecline(u32, u32),
+    /// App to isolate: request `.1` of pool `.0` holds slot `.2`, with the length and tag sent with
+    /// it when it was received.
+    SlotLease(u32, u64, u32, Option<(u64, u32)>),
+    /// App to isolate: pool `.0` closed. The isolate answers with the same frame once none of its
+    /// script can reach the pool's memory.
+    PoolClose(u32),
 }

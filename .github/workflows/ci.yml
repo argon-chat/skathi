@@ -178,13 +178,13 @@ jobs:
         run: cargo test --locked --workspace --target ${{ matrix.target }}
       # Reuse the workspace test binaries. These measure sk-app itself, independent of the window and edition.
       - if: runner.os != 'Windows'
-        name: Isolate, worker and worklet lifetimes
+        name: Isolate, pool, worker and worklet lifetimes
         timeout-minutes: 45
         shell: bash
         run: |
           cargo test --locked --workspace --lib --target ${{ matrix.target }} stdlib::isolator::churn:: \
             -- --ignored --nocapture --test-threads=4 | tee "$RUNNER_TEMP/churn.log"
-          grep -q ' 4 passed;' "$RUNNER_TEMP/churn.log"
+          grep -q ' 6 passed;' "$RUNNER_TEMP/churn.log"
       - if: runner.os == 'Windows'
         uses: actions/setup-dotnet@v5
         with:

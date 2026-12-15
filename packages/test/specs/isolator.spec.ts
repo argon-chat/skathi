@@ -3008,3 +3008,58 @@ describe("realm", () => {
     ).toEqual([300, 0]);
   }, 130_000);
 });
+
+describe("shared pools", () => {
+  // Earlier tests reload the app, which drops the checks with the rest of its globals.
+  const source = readFileSync(join(import.meta.dir, "../apps/isolator/shared.js"), "utf8") + ';"loaded"';
+  const pools = async (level: Level, check: string, extra = "") => {
+    await app.eval(source);
+    return runAt(
+      level,
+      `return await sharedPools.${check}({ create, SharedPool: __SK_TEST_ISOLATION__.SharedPool, gc: () => __SK_TEST_GC__.collect() }${extra})`,
+      60_000,
+    );
+  };
+
+  for (const level of ["vm", "realm"] as const) {
+    test(`${level}: slots round-trip every byte and handing one over empties its views`, async () => {
+      expect(await runAt(level, `return isolator.supports(${JSON.stringify(level)}).shared`)).toBe(true);
+      expect(await pools(level, "roundTrips")).toBe(true);
+      expect(await pools(level, "detach")).toBe(true);
+    }, 70_000);
+
+    test(`${level}: waits leave the app running and aborts take nothing`, async () => {
+      expect(await pools(level, "waiting")).toBe(true);
+      expect(await pools(level, "receiveOrder")).toBe(true);
+    }, 70_000);
+
+    test(`${level}: an ended isolate gives its slots back`, async () => {
+      expect(await pools(level, "exit")).toBe("terminated");
+      expect(await pools(level, "exit", `, "close"`)).toBe("closed");
+    }, 70_000);
+
+    test(`${level}: close reaches both sides and grants are checked`, async () => {
+      expect(await pools(level, "close")).toBe(true);
+      expect(await pools(level, "grants")).toBe(true);
+      expect(await pools(level, "reentrant")).toBe(true);
+    }, 70_000);
+  }
+
+  test("vm: collected slots come back and leases stay out of the heap limit", async () => {
+    expect(await pools("vm", "collected")).toBe(true);
+    expect(await pools("vm", "collectedInIsolate")).toBe(true);
+    expect(await pools("vm", "heapLimit")).toBe(true);
+  }, 70_000);
+
+  test("process: pools are unsupported", async () => {
+    expect(
+      await runAt(
+        "process",
+        `const { SharedPool } = __SK_TEST_ISOLATION__;
+        const frames = new SharedPool({ slots: 1, slotSize: 4096 });
+        try { return [isolator.supports("process").shared, await create({ shared: { frames } }).then(i => i.terminate(), e => e.code)] }
+        finally { frames.close() }`,
+      ),
+    ).toEqual([false, "unsupported"]);
+  }, 30_000);
+});

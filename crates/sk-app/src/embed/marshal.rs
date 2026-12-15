@@ -15,6 +15,7 @@ use serde_json::Value as Json;
 use super::native_buffer;
 use crate::js::{Context, TaKind, Value};
 use crate::stdlib::memory::Region;
+use redjs::webapi::util::{hold_bytes, Held};
 
 mod direct;
 #[cfg(feature = "c_api")]
@@ -395,18 +396,19 @@ const TA_BIG_U64: u32 = 11;
 const TA_DATAVIEW: u32 = 12;
 const TA_F16: u32 = 13;
 
-/// The memory of an `ArrayBufferView` or an `ArrayBuffer`.
-#[derive(Clone, Copy)]
+/// The memory of an `ArrayBufferView` or an `ArrayBuffer`, held in place while this lives.
 struct Buffer {
     data: *const u8,
     len: usize,
     kind: u32,
     shared: bool,
+    held: Held<'static>,
 }
 
 impl Buffer {
     /// # Safety
-    /// While the buffer's owner is alive and JS has not run.
+    /// While `self.held` is: here, in the frame of the call that borrows the bytes, or, for a
+    /// typed array whose storage is the engine's, while no script runs.
     unsafe fn bytes<'s>(&self) -> &'s [u8] {
         if self.len == 0 {
             return &[];
@@ -426,38 +428,19 @@ unsafe fn slice_at<'s>(ptr: *const u8, len: usize) -> &'s [u8] {
 }
 
 fn buffer(context: &Context, v: Value) -> Option<Buffer> {
-    if !v.is_cell() {
-        return None;
-    }
-    match context.kind(v) {
-        11 => {
-            let info = context.typedarray_info(v).ok()?;
-            Some(Buffer {
-                data: info.data as *const u8,
-                len: if info.detached != 0 {
-                    0
-                } else {
-                    info.byte_length as usize
-                },
-                kind: info.kind,
-                shared: info.shared != 0,
-            })
-        }
-        12 => {
-            let info = context.arraybuffer_info(v).ok()?;
-            Some(Buffer {
-                data: info.data as *const u8,
-                len: if info.detached != 0 {
-                    0
-                } else {
-                    info.byte_length as usize
-                },
-                kind: TA_DATAVIEW,
-                shared: info.shared != 0,
-            })
-        }
-        _ => None,
-    }
+    // SAFETY: the context outlives the frame, on this thread.
+    let held = unsafe { hold_bytes(context.raw(), v.0) }?;
+    Some(Buffer {
+        data: held.data,
+        len: if held.data.is_null() {
+            0
+        } else {
+            held.byte_length
+        },
+        kind: if held.view { held.kind } else { TA_DATAVIEW },
+        shared: held.shared,
+        held: held.held,
+    })
 }
 
 /// A number type a typed array holds, for `&[T]` parameters.
@@ -761,7 +744,9 @@ impl<'w, 'a> Js<'w, 'a> {
             }
             Some(b) => {
                 native_buffer::borrow(b.data, b.len, true)?;
-                Some((b.data as *mut u8, b.len))
+                let found = (b.data as *mut u8, b.len);
+                native_buffer::keep_held(b.held);
+                Some(found)
             }
             None => native_buffer::lent_bytes(self.context(), self.value, true)?,
         };
@@ -1010,11 +995,12 @@ fn elements<'de, V: Visitor<'de>>(b: Buffer, visitor: V) -> Result<V::Value, Err
         9..=11 => 8,
         _ => 1,
     };
+    let len = b.len / width;
     let mut seq = Elements {
         b,
         width,
         next: 0,
-        len: b.len / width,
+        len,
     };
     let value = visitor.visit_seq(&mut seq)?;
     if seq.next < seq.len {
@@ -1498,6 +1484,7 @@ impl<'de> de::Deserializer<'de> for Js<'_, '_> {
                 let bytes: &'de [u8] = unsafe { b.bytes() };
                 if !b.shared && (kind == TA_U8 || b.kind == kind) {
                     native_buffer::borrow(b.data, b.len, false)?;
+                    native_buffer::keep_held(b.held);
                     return visitor.visit_borrowed_bytes(bytes);
                 }
                 if kind == TA_U8 {

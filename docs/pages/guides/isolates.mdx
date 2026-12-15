@@ -383,6 +383,74 @@ sandbox.postMessage({ pixels: buffer }, [buffer]);
 
 Console output from an isolate carries its name. After 1,000 lines or 1 MiB in a second, the host receives one `output dropped` line.
 
+## Shared pools
+
+For frames, audio blocks and other large buffers that go back and forth, a `SharedPool` maps memory that both sides use in place, with no copy per message. A pool is a fixed set of slots. Each slot belongs to one side at a time, and only that side can reach its bytes. `supports(level).shared` tells whether a level can take pools.
+
+```ts
+import { isolator, SharedPool } from "skathi:isolator";
+
+const frames = new SharedPool({ slots: 3, slotSize: 3840 * 2160 * 4 });
+const filter = await isolator.create({ level: "vm", shared: { frames } });
+filter.define(
+  "filter",
+  `import frames from "shared:frames";
+  void (async () => {
+    for await (const slot of frames) {
+      invert(new Uint8Array(slot.bytes, 0, slot.byteLength));
+      slot.send(slot.byteLength, slot.tag);
+    }
+  })();`,
+);
+await filter.import("filter");
+
+const slot = await frames.acquire();
+draw(new Uint8Array(slot.bytes));
+slot.send(slot.bytes.byteLength, frameNumber);
+
+const done = await frames.receive();
+show(new Uint8Array(done.bytes, 0, done.byteLength), done.tag);
+done.release();
+```
+
+The app grants a pool under a name in `shared`, and the isolate imports it as `shared:<name>`. A pool goes to one isolate, once, under one name.
+
+| Call                         | What it does                                                                                  |
+| ---------------------------- | --------------------------------------------------------------------------------------------- |
+| `new SharedPool(options)`    | `slots` (1 to 1,024) slots of `slotSize` bytes, rounded up to 4 KiB                           |
+| `pool.acquire({ signal })`   | Waits for a free slot. Both sides wait in one line, in order of arrival                       |
+| `pool.receive({ signal })`   | Waits for the next slot the other side sent, in send order                                    |
+| `for await (slot of pool)`   | `receive()` in a loop, until the pool closes                                                  |
+| `slot.send(byteLength, tag)` | Hands the slot over with a length up to `slotSize` (the default) and a 32-bit tag (default 0) |
+| `slot.release()`             | Returns the slot to the free slots                                                            |
+| `pool.close()`               | The app's alone: ends the pool on both sides                                                  |
+
+A slot has `index`, its place in the pool, and `bytes`, a new `ArrayBuffer` over the whole slot each time a side gets it. `byteLength` and `tag` are what the sender passed. An acquired slot reads `slotSize` and 0.
+
+- **Handing over empties every view.** `send()` and `release()` detach `bytes`, so every typed array, `DataView` and subarray over it reads as empty before the other side gets the slot. If a native call is still using the bytes, both throw `InvalidStateError` and the slot stays yours.
+- **A forgotten slot comes back.** When a slot's `bytes` is collected without `send()` or `release()`, the slot returns to the free slots.
+- **Slots do not cross other channels.** Cloning or posting a `Slot` or a `SharedPool` throws `DataCloneError`, and so does `slot.bytes` in any transfer list: `postMessage` to an isolate, a `Worker` or a `MessagePort`, or `structuredClone`. `structuredClone(slot.bytes)`, `slice()` and `transfer()` copy the bytes into an ordinary buffer.
+- **Native code borrows a slot for one call.** A library call or a native module function given `slot.bytes` reads it in place until it returns. `NativePointer.of()` on a slot throws `TypeError`, since an address kept after the call could outlive the slot's hand-over.
+- **Waiting costs nothing.** A wait blocks neither thread and does not count toward `taskTime`. Each side can have 1,024 waits and calls pending together. Aborting a wait before it settles takes nothing from the pool.
+- **Slots are not cleared.** A slot holds what was last written to it, whichever side wrote it. Clear it before `release()` if the next holder should not see those bytes.
+
+`limits.shared` caps the bytes the granted pools map together: 128 MiB by default, enough for three 4K RGBA frames, and up to 1 GiB. `create()` rejects with `denied` when the pools need more. Pool memory does not count toward the byte budget or the `memory` limit, and `await sandbox.memory()` reports it as `shared`.
+
+`pool.close()` rejects every wait on both sides with `InvalidStateError`, ends the isolate's `for await` and empties the slots the isolate holds. Slots the app holds keep their bytes until it releases them. The memory is unmapped once the last one is released or collected.
+
+When the isolate ends, the app's waits reject with an `IsolateError` carrying the reason, and the slots the isolate held become free. The app can still `acquire()` and release slots, but not send or receive. Pools whose isolate ended, or that were closed, cannot be granted again.
+
+What a pool protects:
+
+- The app keeps the record of which side holds each slot and checks every request from the isolate. An isolate that sends a request the record does not allow ends with `crashed`, and the record and the app's slots stay intact.
+- A side can reach a slot's bytes from script only while it holds the slot. Lengths, tags and the record never live in the shared memory, so writing to a slot changes nothing but its bytes.
+
+What it does not:
+
+- Bytes from the isolate are whatever it wrote. Check sizes, headers and offsets inside a slot as you would any untrusted input.
+- At Low and Moderate the memory is in the app's process. It is as far from the isolate's code as the app's own memory is at that level.
+- At Max, `supports("process").shared` is false and a grant rejects with `unsupported`.
+
 ## Limits
 
 Every isolate has one **byte budget** of 64 MiB. It covers data in transit, pending operations, defined sources, resolved modules, buffered fetch responses, the Blobs and bodies it holds, WebSocket messages it has not read, Web Storage and image buffers.
@@ -395,14 +463,15 @@ Every isolate has one **byte budget** of 64 MiB. It covers data in transit, pend
 
 You can set these limits when creating an isolate.
 
-| Setting     | Low                                                | Moderate                                    | Max                                               |
-| ----------- | -------------------------------------------------- | ------------------------------------------- | ------------------------------------------------- |
-| `wasm`      | unavailable (`"realm"`)                            | unavailable (`"vm"`)                        | available when `supports("process").wasm` is true |
-| `memory`    | rejected with `unsupported`: the heap is the app's | a soft heap limit, checked by the collector | the whole helper process, engine start included   |
-| `taskTime`  | always on, 1,000 ms unless you say otherwise       | one uninterrupted task                      | each task, plus the helper's own CPU time         |
-| `startTime` | unsupported                                        | unsupported                                 | milliseconds for helper startup, default 120,000  |
+| Setting     | Low                                                   | Moderate                                              | Max                                               |
+| ----------- | ----------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------- |
+| `wasm`      | unavailable (`"realm"`)                               | unavailable (`"vm"`)                                  | available when `supports("process").wasm` is true |
+| `memory`    | rejected with `unsupported`: the heap is the app's    | a soft heap limit, checked by the collector           | the whole helper process, engine start included   |
+| `taskTime`  | always on, 1,000 ms unless you say otherwise          | one uninterrupted task                                | each task, plus the helper's own CPU time         |
+| `startTime` | unsupported                                           | unsupported                                           | milliseconds for helper startup, default 120,000  |
+| `shared`    | bytes granted pools map, default 128 MiB, up to 1 GiB | bytes granted pools map, default 128 MiB, up to 1 GiB | unsupported                                       |
 
-`await sandbox.memory()` reports `heapSize`, `heapCapacity` and `external`, and at Max the latest `process` sample in bytes.
+`await sandbox.memory()` reports `heapSize`, `heapCapacity`, `external` and the `shared` pool bytes, and at Max the latest `process` sample in bytes.
 
 When a VM stops, Skathi revokes its grants immediately and allows one second for its thread to return and flush storage. If a native call or a flush takes longer, `exited` settles with the original reason and `lingering: true`. Pending calls reject with that reason. Skathi logs one warning. Both `isolator.list()` and `sk isolates` show the VM as `lingering`. It keeps its thread slot and partition claim until the thread finishes. Its handle then reads `closed` and it leaves both lists.
 
@@ -428,7 +497,7 @@ exit.reason; // "terminated"
 - A VM normally releases its slot and partition before `exited` settles. If `exit.lingering` is true, the thread is still finishing and storage writes are unconfirmed. See [Limits](#limits).
 - `isolator.list()` returns the live ones. An isolate is `AsyncDisposable`, so `await using` terminates it at the end of a block.
 
-`sk isolates` lists a running app's isolates with their levels, grants, limits, state, cookie mode, partition and its usage.
+`sk isolates` lists a running app's isolates with their levels, grants, limits, state, cookie mode, partition and its usage, and their shared pools with the slots each side holds.
 
 ## More about Low
 

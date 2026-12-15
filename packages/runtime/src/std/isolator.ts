@@ -39,6 +39,8 @@ export interface IsolateLimits {
   /** Milliseconds to wait for a process helper to start. Defaults to two minutes. */
   startTime?: number;
   taskTime?: number;
+  /** Bytes the granted pools may map together. Defaults to 128 MiB, up to 1 GiB. */
+  shared?: number;
 }
 
 export interface IsolateOptions {
@@ -57,6 +59,8 @@ export interface IsolateOptions {
   jit?: boolean;
   /** Max only. Enabled when the host provides WebAssembly. */
   wasm?: boolean;
+  /** Pools the isolate imports as `shared:<name>`. A pool is granted to one isolate, once. */
+  shared?: Readonly<Record<string, SharedPool>>;
 }
 
 export interface IsolateCookie {
@@ -121,6 +125,8 @@ export interface IsolateSupport {
   wasm: boolean;
   memoryLimit: "hard" | "polled" | "soft" | "none";
   taskTime: boolean;
+  /** The level can be granted SharedPool objects. */
+  shared: boolean;
 }
 
 export interface IsolateExit {
@@ -139,6 +145,8 @@ export interface IsolateMemory {
   external: number;
   /** Most recent helper process memory sample, in bytes. */
   process?: number;
+  /** Bytes the pools granted to the isolate map. */
+  shared: number;
 }
 
 export type IsolateNetworkEvent = Event &
@@ -188,12 +196,57 @@ export interface IsolateError extends Error {
   readonly isolateName: string;
 }
 
+export interface SharedPoolOptions {
+  slots: number;
+  /** Rounded up to the page size. */
+  slotSize: number;
+}
+
+export interface SlotWaitOptions {
+  signal?: AbortSignal;
+}
+
+declare class NativeSlot {
+  private constructor();
+  /** The slot's position in its pool, the same for every lease. */
+  readonly index: number;
+  /** slotSize bytes over the slot, new for each lease; empty after send() or release(). */
+  readonly bytes: ArrayBuffer;
+  /** The length the sender passed, or slotSize for an acquired slot. */
+  readonly byteLength: number;
+  /** The tag the sender passed, or 0 for an acquired slot. */
+  readonly tag: number;
+  /** Gives the slot to the other side. byteLength defaults to slotSize and tag to 0. */
+  send(byteLength?: number, tag?: number): void;
+  /** Returns the slot to the free list. */
+  release(): void;
+}
+
+declare class NativeSharedPool {
+  constructor(options: SharedPoolOptions);
+  readonly slots: number;
+  readonly slotSize: number;
+  /** A free slot, in arrival order with the other side's waiters. */
+  acquire(options?: SlotWaitOptions): Promise<NativeSlot>;
+  /** The next slot the other side sent, in send order. */
+  receive(options?: SlotWaitOptions): Promise<NativeSlot>;
+  /** Ends the pool on both sides. Slots the app holds keep their bytes until released. */
+  close(): void;
+  [Symbol.asyncIterator](): AsyncIterator<NativeSlot, undefined>;
+}
+
+export type SharedPool = NativeSharedPool;
+export type Slot = NativeSlot;
+/** An isolate's end of a pool: the default export of `shared:<name>`. */
+export type GrantedPool = Omit<NativeSharedPool, "close">;
 export type Isolate = NativeIsolate;
 export type IsolateModule = NativeModule;
 
 declare const __sk_std: {
   isolator: {
     Isolate: typeof NativeIsolate;
+    SharedPool: typeof NativeSharedPool;
+    Slot: typeof NativeSlot;
     IsolateModule: typeof NativeModule;
     IsolateError: { new (message?: string): IsolateError };
     IsolateLevel: {
@@ -213,6 +266,8 @@ declare const __sk_std: {
 };
 
 export const Isolate = __sk_std.isolator.Isolate;
+export const SharedPool = __sk_std.isolator.SharedPool;
+export const Slot = __sk_std.isolator.Slot;
 export const IsolateModule = __sk_std.isolator.IsolateModule;
 export const IsolateError = __sk_std.isolator.IsolateError;
 export const IsolateLevel = __sk_std.isolator.IsolateLevel;
