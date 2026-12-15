@@ -1,0 +1,76 @@
+{
+  "decrypt": [
+    "AES-GCM",
+    "AES-CTR",
+    "AES-CBC"
+  ],
+  "deriveBits": [
+    "PBKDF2",
+    "HKDF"
+  ],
+  "deriveKey": [
+    "PBKDF2",
+    "HKDF"
+  ],
+  "derivedKeyType": [
+    "HMAC",
+    "PBKDF2",
+    "HKDF",
+    "AES-GCM",
+    "AES-CTR",
+    "AES-CBC",
+    "AES-KW"
+  ],
+  "digest": [
+    "SHA-1",
+    "SHA-256",
+    "SHA-384",
+    "SHA-512"
+  ],
+  "encrypt": [
+    "AES-GCM",
+    "AES-CTR",
+    "AES-CBC"
+  ],
+  "exportKey": [
+    "HMAC",
+    "AES-GCM",
+    "AES-CTR",
+    "AES-CBC",
+    "AES-KW"
+  ],
+  "generateKey": [
+    "HMAC",
+    "AES-GCM",
+    "AES-CTR",
+    "AES-CBC",
+    "AES-KW"
+  ],
+  "importKey": [
+    "HMAC",
+    "PBKDF2",
+    "HKDF",
+    "AES-GCM",
+    "AES-CTR",
+    "AES-CBC",
+    "AES-KW"
+  ],
+  "sign": [
+    "HMAC"
+  ],
+  "unwrapKey": [
+    "AES-GCM",
+    "AES-CTR",
+    "AES-CBC",
+    "AES-KW"
+  ],
+  "verify": [
+    "HMAC"
+  ],
+  "wrapKey": [
+    "AES-GCM",
+    "AES-CTR",
+    "AES-CBC",
+    "AES-KW"
+  ]
+}

@@ -12,3 +12,25 @@ tags: [release]
 Giving a presentation on Linux? [`navigator.wakeLock`](/web-platform/navigator-wake-lock/) can now keep the screen on until you hide the window.
 
 [Isolates](/guides/isolates/) can keep the machine awake too, with the app’s permission. When the plugin clocks out, so do its holds.
+
+## A PIN and a signature
+
+[`crypto.subtle`](/web-platform/subtle-crypto/) can now turn a PIN into an HMAC key and sign a message. The key can stay put, even if a worker does the signing.
+
+```ts
+async function signNote(pin: string, salt: Uint8Array<ArrayBuffer>, note: string) {
+  const text = new TextEncoder();
+  const { subtle } = crypto;
+  const input = await subtle.importKey("raw", text.encode(pin), "PBKDF2", false, ["deriveKey"]);
+  const key = await subtle.deriveKey(
+    { name: "PBKDF2", salt, iterations: 600_000, hash: "SHA-256" },
+    input,
+    { name: "HMAC", hash: "SHA-256", length: 256 },
+    false,
+    ["sign"],
+  );
+  return subtle.sign("HMAC", key, text.encode(note));
+}
+```
+
+Generate a random salt once with `crypto.getRandomValues(new Uint8Array(16))` and keep it for verification. A short PIN is still easy to guess offline.

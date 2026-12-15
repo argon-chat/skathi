@@ -955,11 +955,39 @@ const streams = section("Streams, binary data and encoding", [
     related: ["crypto-get-random-values", "subtle-crypto"],
     aliases: ["randomUUID", "uuid"],
   }),
-  iface("SubtleCrypto", PART, "Low-level cryptography under `crypto.subtle`, such as hashing data.", {
-    notes: ["`digest` with `SHA-1`, `SHA-256`, `SHA-384` and `SHA-512`."],
-    limitations: ["`sign`, `encrypt`, `importKey`, `generateKey` and the other methods are not defined."],
-    related: ["crypto-get-random-values", "crypto-random-uuid"],
+  iface("SubtleCrypto", PART, "Hashes data, derives keys, signs messages and encrypts bytes through `crypto.subtle`.", {
+    values: [
+      { value: "SHA-1, SHA-256, SHA-384, SHA-512", status: OK, note: "`digest` returns the hash in an ArrayBuffer." },
+      { value: "HMAC", status: OK, note: "`sign` and `verify` with any of the four hashes." },
+      { value: "PBKDF2, HKDF", status: OK, note: "`deriveBits` and `deriveKey` with a non-extractable raw input key." },
+      {
+        value: "AES-GCM, AES-CBC, AES-CTR",
+        status: OK,
+        note: "`encrypt`, `decrypt`, `wrapKey` and `unwrapKey` with 128, 192 or 256 bits. GCM authenticates the ciphertext.",
+      },
+      {
+        value: "AES-KW",
+        status: OK,
+        note: "`wrapKey` and `unwrapKey` with 128, 192 or 256 bits. The exported bytes must be at least 16 bytes long and a multiple of eight, including for JWK.",
+      },
+    ],
+    notes: [
+      "Use `generateKey` for HMAC and AES keys. `importKey` and `exportKey` support raw bytes and JSON Web Keys for both.",
+      "Available on pages, in workers and in isolates. Small operations can return an already settled promise. PBKDF2 runs off the JavaScript thread.",
+    ],
+    limitations: ["Asymmetric algorithms and the `spki` and `pkcs8` formats are unavailable."],
+    related: ["crypto-key", "crypto-get-random-values", "crypto-random-uuid"],
     aliases: ["crypto.subtle", "Web Crypto"],
+  }),
+  iface("CryptoKey", PART, "A key created by Web Crypto. Its usages control which operations can use it.", {
+    notes: [
+      "Read `type`, `algorithm`, `extractable` and `usages` to inspect a key. Only extractable keys can be exported or wrapped.",
+      "`structuredClone` and worker messages share the underlying key. A non-extractable key stays non-extractable in the receiving context.",
+    ],
+    limitations: [
+      "Only secret keys are supported. Keys cannot be stored in IndexedDB or history state, passed across isolate boundaries, or placed in a transfer list.",
+    ],
+    related: ["subtle-crypto"],
   }),
 ]);
 

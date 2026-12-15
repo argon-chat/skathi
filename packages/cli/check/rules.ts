@@ -1,8 +1,13 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type ts from "typescript";
 import { Builtins, LOCKED, LOCKED_OBJECTS, OBJECTS, REPLACEABLE, memberPath } from "./builtins";
 import { nodeRange, rangeOf, type Finding } from "./finding";
 import type { TypeScript, Unit } from "./program";
 
+const cryptoAlgorithms = new Map<string, string[]>(
+  Object.entries(JSON.parse(readFileSync(join(import.meta.dir, "webcrypto.json"), "utf8"))),
+);
 const DEFINE_CALLS = new Set([
   "Object.defineProperty",
   "Object.defineProperties",
@@ -430,6 +435,39 @@ export class Rules {
     }
     const callee = this.builtins.path(node.expression);
     if (callee === null) return;
+    if (t.isCallExpression(node) && method && /^(?:crypto\.)?subtle\.[^.]+$/.test(callee)) {
+      const name = method.name.text;
+      if (!cryptoAlgorithms.has(name) || name === "derivedKeyType") {
+        if (!(name in Object.prototype)) report("SK6015", `SubtleCrypto has no ${name} method`, ...span(method.name));
+        return;
+      }
+      const check = (op: string, arg?: ts.Expression) => {
+        if (!arg) return;
+        let literal = arg;
+        if (t.isObjectLiteralExpression(arg)) {
+          const member = arg.properties.find((p) => p.name && this.builtins.memberName(p.name) === "name");
+          if (
+            !member ||
+            !t.isPropertyAssignment(member) ||
+            arg.properties.some((p) => t.isSpreadAssignment(p) || (p.name && t.isComputedPropertyName(p.name)))
+          )
+            return;
+          literal = member.initializer;
+        }
+        const supported = cryptoAlgorithms.get(op);
+        if (t.isStringLiteralLike(literal) && supported && !supported.includes(literal.text.toUpperCase()))
+          report(
+            "SK6015",
+            `${JSON.stringify(literal.text)} is unavailable for ${name}. Supported algorithms include ${supported.join(", ")}`,
+            ...span(literal),
+          );
+      };
+      if (name !== "exportKey")
+        check(name, args[name === "importKey" ? 2 : name === "wrapKey" || name === "unwrapKey" ? 3 : 0]);
+      if (name === "deriveKey") check("derivedKeyType", args[2]);
+      if (name === "unwrapKey") check("importKey", args[4]);
+      return;
+    }
     if (callee === "Worker" && t.isNewExpression(node)) {
       if (args[0] && !this.bundledScript(args[0]))
         report(

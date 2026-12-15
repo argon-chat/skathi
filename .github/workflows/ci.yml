@@ -174,6 +174,20 @@ jobs:
           for f in crates/sk-effects/generated/*.metal; do
             xcrun -sdk macosx metal -c "$f" -o /dev/null
           done
+      - name: Check Web Crypto support table
+        run: bun run webcrypto:check
+      - name: Check out Web Crypto platform tests
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: web-platform-tests/wpt
+          ref: 902f3a7f04481ac547adc3521c7175ce5e7cd24b
+          sparse-checkout: WebCryptoAPI
+          persist-credentials: false
+          path: .wpt
+      - name: Web Crypto platform tests
+        env:
+          SK_WEBCRYPTO_WPT: ${{ github.workspace }}/.wpt/WebCryptoAPI
+        run: cargo test --locked -p sk-runtime --test webcrypto --target ${{ matrix.target }} -- --ignored
       - name: Tests
         run: cargo test --locked --workspace --target ${{ matrix.target }}
       - if: runner.os == 'Windows'

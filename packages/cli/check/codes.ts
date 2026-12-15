@@ -615,6 +615,15 @@ const CODES: CodeInfo[] = [
     fix: 'Name the hosts or subnets the app talks to: "broker.example.com:8883", "192.168.1.0/24:502", "*.plant.local:1883". Allow SK6014 once any host is what you mean, as in a terminal app that lets the user type an address.',
   },
   {
+    code: "SK6015",
+    severity: "error",
+    title: "unsupported Web Crypto operation",
+    explanation:
+      "The host implements symmetric cryptography and hashing. Calling an unavailable method or choosing an algorithm that does not support the operation fails at runtime.",
+    example: 'await crypto.subtle.digest("MD5", data)',
+    fix: "Use a supported method and algorithm. See the SubtleCrypto web reference for the list.",
+  },
+  {
     code: "SK7001",
     severity: "error",
     title: "two `skathi:numeric` types meet in one operator",

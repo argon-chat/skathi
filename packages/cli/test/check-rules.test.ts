@@ -7,6 +7,16 @@ import { analyzeLoose, analyzeRules, analyzeUnit, lines, only } from "./check-fi
 let cached: CheckReport | undefined;
 const report = () => (cached ??= analyzeRules());
 
+test("Web Crypto checks literal algorithms per operation and leaves dynamic names and local receivers alone", () => {
+  expect(lines(analyzeUnit(["crypto.ts"]), "crypto.ts").filter((line) => line.endsWith("SK6015"))).toEqual([
+    "6:SK6015",
+    "7:SK6015",
+    "8:SK6015",
+    "10:SK6015",
+    "12:SK6015",
+  ]);
+});
+
 describe("SK1xxx: what breaks under AOT", () => {
   test("built-in members replaced, deleted or added to a locked object, also through a destructured alias or a symbol key (SK1001)", () => {
     const sk1001 = lines(report(), "src/builtins.ts").filter((l) => l.endsWith("SK1001"));
