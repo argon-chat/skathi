@@ -225,6 +225,52 @@ pub(crate) fn refresh(rt: &JsRuntime, window: &mut Window, cx: &mut App, visible
     }
 }
 
+#[cfg(all(sk_devtools, feature = "power"))]
+fn live_holds() -> crate::json::Json {
+    use crate::json::Json;
+    use system::{Level, Owner};
+
+    let holds = system::holds();
+    let workers = sk_runtime::redjs::webapi::worker::live_workers();
+    let now = std::time::SystemTime::now();
+    Json::arr(
+        holds
+            .into_iter()
+            .map(|hold| {
+                let owner = match hold.owner {
+                    Owner::Page => "page".into(),
+                    Owner::Worker(id) => {
+                        let name = workers.iter().find(|w| w.id == id && !w.name.is_empty());
+                        name.map_or_else(
+                            || format!("worker:{id}"),
+                            |w| format!("worker:{}", w.name),
+                        )
+                    }
+                    Owner::Isolate(id) => {
+                        let name =
+                            crate::stdlib::isolator::name(id).unwrap_or_else(|| id.to_string());
+                        format!("isolate:{name}")
+                    }
+                };
+                let age = now.duration_since(hold.since).unwrap_or_default();
+                Json::obj(vec![
+                    ("reason", Json::s(hold.reason)),
+                    (
+                        "level",
+                        Json::s(match hold.level {
+                            Level::System => "system",
+                            Level::Display => "display",
+                        }),
+                    ),
+                    ("owner", Json::s(owner)),
+                    ("heldMs", Json::n(age.as_millis() as f64)),
+                    ("backend", Json::s(hold.backend)),
+                ])
+            })
+            .collect(),
+    )
+}
+
 #[cfg(sk_devtools)]
 pub(crate) fn command(
     scheme: Option<&str>,
@@ -266,6 +312,10 @@ pub(crate) fn command(
             Json::s(emulation.pressure.unwrap_or(state.pressure).as_str()),
         ),
         ("onBattery", Json::Bool(state.on_battery)),
+        #[cfg(feature = "power")]
+        ("holds", live_holds()),
+        #[cfg(not(feature = "power"))]
+        ("holds", Json::arr(Vec::new())),
         (
             "schemeOverride",
             emulation.scheme.map_or(Json::Null, |v| Json::s(v.as_str())),

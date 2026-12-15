@@ -983,9 +983,9 @@ export const COMMANDS: CommandSpec[] = [
   {
     cmd: "power",
     description:
-      "Read the active power scheme and CPU pressure, or override either for this app. `system` restores the native value.",
+      "List awake holds with their reason, level, owner, age in milliseconds and backend. Read or override the power scheme and CPU pressure for this app. `system` restores the native value.",
     usage: [
-      "  power                              current state and overrides",
+      "  power                              live holds, current state and overrides",
       "  power --scheme saving --pressure serious",
       "  power --scheme system --pressure system",
     ],

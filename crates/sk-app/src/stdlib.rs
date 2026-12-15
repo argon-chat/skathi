@@ -171,7 +171,8 @@ pub(crate) fn install(rt: &JsRuntime) {
     }
     use sk_runtime::redjs::webapi::worker;
     // SAFETY: the init hook runs on the worker's thread with its context locked, before its script.
-    worker::set_worker_init(|_, g| unsafe {
+    worker::set_worker_init(|info, g| unsafe {
+        power::set_worker(info.id);
         install_profile(g, Profile::Worker, &[]);
     });
     // No JS runs here: the context's VM is destroyed right after, and the finalizers of its host
