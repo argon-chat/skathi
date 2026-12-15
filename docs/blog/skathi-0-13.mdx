@@ -2,9 +2,9 @@
 title: Skathi 0.13
 metaTitle: "Skathi 0.13"
 description: Isolates that run code you did not write in a realm, a VM or a process of its own, Skathi hosted from C and .NET, native SIMD kernels for JavaScript, cheaper window resizes, a pinch that resizes the window, and Linux on Wayland alone.
-date: 2026-12-10
+date: 2026-12-15
 draft: true
-tags: [release, isolates, embedding, dotnet, simd, performance, css, window]
+tags: [release, isolates, embedding, dotnet, simd, performance, css, shaders, window]
 release:
   version: "0.13.0"
   platforms: Windows, macOS and Linux
@@ -15,6 +15,8 @@ release:
       command: bun add @skathi-native/runtime@^0.13.0 && bun add -d @skathi-native/cli@^0.13.0
     - label: Rust program
       command: cargo add skathi@0.13.0
+    - label: .NET program
+      command: dotnet add package Skathi.Hosting --version 0.13.0
 ---
 
 import Aside from "../src/components/blog/Aside.astro";
@@ -94,7 +96,8 @@ How far the code stands from your app is one option:
 - **Your functions.** `expose` turns them into `host:` modules the code imports. Callbacks cross in both directions.
 - **Standard modules.** Text, time, binary, collections, TOML and the other pure ones, plus `skathi:image` with a memory budget.
 - **Files.** One file or one folder tree, for reading or for writing.
-- **Network.** `fetch`, `WebSocket` and TCP by URL pattern. Redirects have to match too, and private addresses are opt-in.
+- **Network.** `fetch`, `WebSocket` and TCP by URL pattern. Redirects have to match too, and private addresses are opt-in. A server with its own certificate gets a [pin](/guides/isolates/#certificate-pins) in the grant.
+- **Shared memory.** A [`SharedPool`](/guides/isolates/#shared-pools) is a set of slots both sides use in place: a 4K frame or an audio block goes across with no copy. A slot belongs to one side at a time.
 - **Native modules.** Your embedder's `native:` modules, with the caller's identity passed to the handler.
 - **Limits.** A memory limit, a time limit per task and a byte budget for everything in flight. A script that runs past them is stopped, and `exited` says why.
 
@@ -153,6 +156,8 @@ import { twice } from "native:counter";
 - **Live JavaScript from C#.** Call the page's functions, expose managed classes, exchange promises and typed arrays.
 - **Buffers, files and frames.** `NativeBuffer` for edits in place, disk-backed `File` objects, pixels into an `<sk-surface>`.
 - **Ships either way.** Framework-dependent, or compiled with NativeAOT, on Windows x64, Linux x64 and arm64, and Apple silicon.
+
+The packages are on NuGet: `Skathi.Hosting`, and `Skathi.Runtime.<rid>` with the engine for your platform.
 
 The [.NET host guide](/embedding/dotnet/) starts from a counter sample that needs no JavaScript tools and no Rust.
 
@@ -478,6 +483,16 @@ appWindow.addEventListener("resizeend", () => (controls.hidden = false));
 
 **Can this display do HDR?** `hdrCapable` on a `ScreenDetailed`, and in `surfacedisplaychange`, says so even while HDR is switched off. Handy for an "enable HDR" hint.
 
+## Effects that feel a press
+
+A CSS effect is a Slang shader you attach with `--shading`. In 0.13 it hears more from the page, and needs less JavaScript to do it.
+
+- **Presses, without a handler.** Declare [`[SkPress]`](/shaders/sk-press/) and [`[SkRelease]`](/shaders/sk-release/) and the effect knows where and when the pointer, finger or pen went down and came up. A click ripple is now shader code alone.
+- **`var()` in `--shading`.** Arguments can come from custom properties and follow them as they change. Animate a registered property in `@keyframes` and the effect animates with it.
+- **A list of colours as one argument.** A [`SkColors<N>`](/shaders/sk-colors/) field takes space-separated colours, and [`ColorRamp<N>`](/shaders/color-ramp/) samples them: evenly spaced or at your positions, mixed in OKLab unless you name another space.
+- **Enums.** A Slang enum is a valid effect parameter. `--shading` takes the case by name, and devtools shows a list.
+- **`backdrop-filter: saturate()`**, alone or next to `blur()`. It transitions together with the blur radius.
+
 ## A look inside a payload
 
 A packaging script used to regex its way through an archive to learn an app's version. `sk payload` reads it properly, from an `app.skpk` or from a packaged exe or `.app`:
@@ -499,6 +514,8 @@ sk payload view
 - **`sk check` and Svelte.** An AOT build no longer stops on Svelte's dev-only array patches, which the production bundle does not contain.
 - **Slang's own attributes.** A `window.gpu` shader can use Slang's `[shader]` and `[numthreads]` as written. Problems with a workgroup size are reported at the struct or the function that has them.
 - **`skathi:intrinsics` in workers.** Transfer a buffer to a worker, run a kernel over it there, transfer it back.
+- **A server's own certificate.** [`certificatePins`](/std/certificate-pins/) in `skathi:network` accepts one leaf certificate for one origin by its SHA-256 fingerprint. Good for a device on the LAN with a self-signed certificate.
+- **New apps brief their coding agent.** `bun create skathi` writes an `AGENTS.md` and eight skills: what a browser has and Skathi does not, and what to run after a change. `--agents none` leaves them out.
 - **Two data folders, two instances.** A host started twice with different data folders runs two copies. The single-instance key follows the folder.
 
 ## For embedders
@@ -537,6 +554,7 @@ The gpui fork is vendored as plain source and published as 0.13 packages from th
 - **Lottie images.** An embedded image in a format Skathi cannot read is skipped, and the rest of the animation plays.
 - **Diagonal resize cursors on macOS 15** and later come from public AppKit.
 - **A serial port that fails mid-read** is reported closed before any pending call hears the driver error.
+- **Windows without a usable GPU.** When no adapter can create a Direct3D 12 device, the app starts on WARP, the system's software renderer. If that fails too, a dialog says so.
 
 <Aside kind="warning" title="What 0.13 does not do yet">
 

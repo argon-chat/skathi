@@ -1851,7 +1851,7 @@ const effects = section("Effects", [
     related: ["backdrop-filter", "shading"],
   }),
   nativeProp("backdrop-filter", "Blurs or changes the saturation of the area behind an element.", {
-    values: [v("none", OK), v("blur()", OK), v("saturate()", OK)],
+    values: [v("none", OK), v("blur()", OK), v("saturate()", OK, undefined, "0.13.0")],
     limitations: ["Use `blur()` and `saturate()` alone or together in either order. Other functions are dropped."],
     aliases: ["frosted glass"],
     related: ["filter"],

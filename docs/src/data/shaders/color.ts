@@ -220,7 +220,7 @@ return mixed.toPremultiplied();`,
   {
     slug: "color-ramp",
     name: "ColorRamp",
-    since: "Unreleased",
+    since: "0.13.0",
     notes: [
       "Choose a positive capacity `N` at compile time. The first `count` colours are active, with `count` clamped to 0..N. Zero returns transparent black and one returns the sole colour everywhere.",
       "For [SkColors](/shaders/sk-colors/) fields, call `ColorRamp<N>.fromSrgb(palette.stops, palette.count)`. It converts each straight sRGB stop with `Color.fromSrgb`.",

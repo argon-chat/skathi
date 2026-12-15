@@ -11,11 +11,10 @@ The .NET host runs Vue or Svelte in the same process as your services. The SDK i
 
 ## Run the sample
 
-Install the .NET 10 SDK. From the same [Skathi release](https://github.com/argon-chat/skathi/releases) get `Skathi.Hosting`, the `Skathi.Runtime` package for your platform and the `skathi-dotnet-counter` archive. Put the two `.nupkg` files in a folder named `feed` beside the directory where you extract the sample. In the directory containing `Counter.csproj`, run
+Install the .NET 10 SDK. Download the `skathi-dotnet-counter` archive from the [Skathi release](https://github.com/argon-chat/skathi/releases) and extract it. `Skathi.Hosting` and the `Skathi.Runtime` package for your platform come from NuGet at the same version. In the directory containing `Counter.csproj`, run
 
 ```sh
-dotnet restore --source ../feed --source https://api.nuget.org/v3/index.json
-dotnet run --no-restore
+dotnet run
 ```
 
 Click **Add one**. The C# handler increments the count and emits a typed event. A hosted service updates the clock. The archive includes a prebuilt UI, so this first run needs no JavaScript tools, Rust installation or separate WebKit runtime.
@@ -125,8 +124,8 @@ Saving a Vue edit updates the running window. After a C# change, stop the app, r
 Run these commands from the sample's project directory, changing the RID as needed. The first publish uses an installed .NET 10 runtime. The second compiles the managed app with NativeAOT. Both load the same native Skathi library.
 
 ```sh
-dotnet publish -c Release -r win-x64 --self-contained false --source ../feed --source https://api.nuget.org/v3/index.json -o output/jit
-dotnet publish -c Release -r win-x64 -p:PublishAot=true --source ../feed --source https://api.nuget.org/v3/index.json -o output/aot
+dotnet publish -c Release -r win-x64 --self-contained false -o output/jit
+dotnet publish -c Release -r win-x64 -p:PublishAot=true -o output/aot
 ```
 
 Rebuild a changed UI with `bun run sk publish . --payload-only` from `app` and set `-p:SkathiPayload=app/dist/release/.sk/app.skpk` on publish. Distribute the complete publish directory. For a development publish add `-p:SkathiPublishDevEngine=true`.

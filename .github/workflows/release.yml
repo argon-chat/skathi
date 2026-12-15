@@ -6,8 +6,8 @@ name: Release
 # every published variant and the dev host for Windows x64, macOS arm64, Linux x64 and Linux arm64, the iot
 # edition's hosts for Linux x64 and arm64 (sk-host-*-iot-*, under iot/LICENSE, published beside them), gzipped, plus
 # hosts.json, and the full ICU data the Windows and Linux prod hosts leave out (sk-icu-*.dat.gz, shipped by
-# `sk build` as icu.skpk); then @skathi-native/runtime and @skathi-native/cli at that version to npm, and Skathi's
-# Rust crates to crates.io (scripts/publish-crates.ts, whose header has the release order). redjs and
+# `sk build` as icu.skpk); then @skathi-native/runtime and @skathi-native/cli at that version to npm, the .NET
+# packages (Skathi.Hosting, Skathi.Runtime.<rid>) to nuget.org, and Skathi's Rust crates to crates.io (scripts/publish-crates.ts, whose header has the release order). redjs and
 # skathi-taffy are released from their own repositories first: the `vendor` job stops the release before anything
 # is built while crates.io lacks the versions Skathi requires.
 # Every Windows x64 and macOS arm64 host carries the native AOT loader (apps built with --aot run from their image)
@@ -196,6 +196,39 @@ jobs:
             release-hosts/*.nupkg
             release-hosts/*.txt
             release-hosts/hosts.json
+
+  # The packages the release carries, so nuget.org and the release serve the same builds. nuget.org adds its
+  # repository signature to a package: the attestation matches the release's file, not the one restored from there.
+  nuget:
+    name: NuGet
+    needs: [publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download the packages from the release
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.nupkg' --dir packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: packages/*.nupkg
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: nuget.org with trusted publishing
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+      # A re-run skips what is already published.
+      - name: Publish
+        run: dotnet nuget push 'packages/*.nupkg' --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
 
   # Windows, where every crate's packaged sources are verified to build. crates.io takes 30 new versions
   # at once, then one a minute, and new crates 5, then one per 10 minutes; a run that stops early is

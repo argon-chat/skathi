@@ -124,6 +124,7 @@ struct Tint : IEffect
   {
     slug: "sk-colors",
     name: "SkColors",
+    since: "0.13.0",
     summary: "One CSS argument supplies a list of straight-alpha sRGB colours.",
     usage: `[SkOptional] [SkDefault("#15204a #ffcd74")] SkColors<12> palette;`,
     notes: [
@@ -279,6 +280,7 @@ struct HdrGlass : IEffect
   {
     slug: "sk-press",
     name: "[SkPress]",
+    since: "0.13.0",
     summary: "The latest press position (`.xy`), time (`.z`) and held flag (`.w`) in four host slots.",
     usage: `[SkPress] [SkAnimatedFor(0.6)] float4 press;`,
     notes: [
@@ -293,6 +295,7 @@ struct HdrGlass : IEffect
     slug: "sk-release",
     name: "[SkRelease]",
     summary: "The latest release position (`.xy`) and time (`.z`) in three host slots.",
+    since: "0.13.0",
     usage: `[SkRelease] [SkAnimatedFor(0.3)] float3 up;`,
     notes: [
       "Each element that received the press gets the release at the actual up position, including outside its box with or without capture. Like `[SkPointer]`, coordinates can fall outside 0..1 and follow the current layout and transform.",
