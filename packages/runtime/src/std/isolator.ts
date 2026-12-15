@@ -191,7 +191,7 @@ declare class NativeModule {
 }
 
 export interface IsolateError extends Error {
-  readonly code: IsolateExit["reason"] | "unsupported" | "denied" | "module";
+  readonly code: IsolateExit["reason"] | "unsupported" | "denied" | "module" | "busy";
   readonly isolateId: number;
   readonly isolateName: string;
 }

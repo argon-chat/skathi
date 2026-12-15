@@ -182,7 +182,7 @@ const sandbox = await isolator.create({
 
 - **Every redirect must match** a pattern too. Fetch accepts encoded dots and path separators only when the matching pattern grants the whole path (`/*` or `*`).
 - **Plaintext is opt-in.** Name `http` or `ws` explicitly.
-- **Private addresses are opt-in.** A private or loopback address needs a pattern that names the address literally, or `localhost` for loopback. To fetch by name, grant both the name and the literal address for the same scheme, port and path. The host checks DNS answers on each connection. A refused answer produces a trusted `network` event on the app's isolate handle. Read `kind` (`"address-refused"`), `host`, `address` and `port` in `onnetwork`. The isolate learns only that the addresses fell outside the grant. These events stay out of console and diagnostics output.
+- **Private addresses are opt-in.** A private or loopback address needs a pattern that names the address literally, or `localhost` for loopback. To fetch by name, grant both the name and the literal address for the same scheme, port and path. The host checks DNS answers on each connection. If the grant excludes every answer, the app's isolate handle receives trusted `network` events for the refused addresses. A successful connection produces none. Read `kind` (`"address-refused"`), `host`, `address` and `port` in `onnetwork`. The isolate learns only that the addresses fell outside the grant. These events stay out of console and diagnostics output.
 - **Its own connections.** Fetch uses a connection pool per isolate. By default it bypasses the HTTP cache and sends no cookies.
 - **Six at a time.** An isolate can have six active fetch or WebSocket requests, and all isolates together 48.
 
@@ -362,13 +362,13 @@ Writes are batched in the background, and the host waits for a final flush when 
 - The cache evicts older entries to stay within its bytes and 4,096 entries. One entry can use up to an eighth of the quota.
 - It follows the app's encryption setting, with a key of its own. The app and other partitions keep separate caches.
 - Every hop is checked against the current patterns, cached redirects included.
-- A cache hit works offline, with no DNS lookup. Resolved addresses are checked before any connection, background revalidation included.
+- A cacheable response is available to the next fetch as soon as its body has been read. A cache hit works offline, with no DNS lookup. Resolved addresses are checked before any connection, background revalidation included.
 
 With the grant, fetch supports `default`, `no-store`, `reload`, `no-cache`, `force-cache` and `only-if-cached` (with `mode: "same-origin"`). Without it, requests bypass every cache and `only-if-cached` rejects. `await account.clear(["cache"])` empties it.
 
 ## Messages
 
-For anything that is not a call, both sides have `postMessage(value, transfer)` and `onmessage`. Queued messages share the byte budget. The pending call count does not apply to them, even with `taskTime`. At Max, allow room for both the wire frame and decoded message, including buffer metadata, until delivery is acknowledged. If the next message cannot fit, the app's `postMessage` throws an `IsolateError` with code `memory` before transferring any buffers. The isolate stays alive. Wait for delivery or send a smaller message.
+For anything that is not a call, both sides have `postMessage(value, transfer)` and `onmessage`. Queued messages share the byte budget. The pending call count does not apply to them, even with `taskTime`. At Max, allow room for both the wire frame and decoded message, including buffer metadata, until delivery is acknowledged. If the next message cannot fit, the app's `postMessage` throws an `IsolateError` with code `busy` before transferring any buffers. The isolate stays alive. Wait for delivery or send a smaller message.
 
 ```ts
 sandbox.onmessage = (event) => console.log(event.data);
@@ -482,15 +482,16 @@ const exit = await sandbox.terminate();
 exit.reason; // "terminated"
 ```
 
-`exited` is a promise of the same record, however the end came:
+`exited` resolves to the same record however the isolate ends. Each exit reason is also an `IsolateError.code`. The `busy` code only rejects a message and never appears in `exit.reason`.
 
-| `reason`     | What happened                               |
-| ------------ | ------------------------------------------- |
-| `closed`     | The code inside called `close()`            |
-| `terminated` | The app called `terminate()`, or reloaded   |
-| `timeout`    | A task ran past `taskTime`                  |
-| `memory`     | The memory limit or the byte budget ran out |
-| `crashed`    | A Max helper died, with its `exitCode`      |
+| `code`       | What happened                                                      |
+| ------------ | ------------------------------------------------------------------ |
+| `closed`     | The code inside called `close()`                                   |
+| `terminated` | The app called `terminate()`, or reloaded                          |
+| `timeout`    | A task ran past `taskTime`                                         |
+| `busy`       | The message did not fit. The isolate is still running.             |
+| `memory`     | The isolate ended after exceeding its memory limit or byte budget. |
+| `crashed`    | A Max helper died, with its `exitCode`                             |
 
 - Pending calls reject with an `IsolateError` carrying that reason as its `code`, along with `isolateId` and `isolateName`. Calls after the exit reject with `terminated`.
 - Reloading the app terminates its isolates.
@@ -505,7 +506,7 @@ A Low isolate is a second global object in the app's VM, with its own built-in p
 
 - **Prefer plain data for results.** Running a getter, calling a thenable's `then` or reading an error's `message` runs the isolate's code, and counts toward its `taskTime`.
 - **A task has a deadline, always.** It runs on your thread, so a task past `taskTime` is stopped, the isolate ends with `timeout`, and the app goes on. A promise chain that never yields counts as one task. Each timer callback gets its own deadline. When several timers are due together, their running times add up and the app waits for all of them.
-- **`Atomics.wait` throws a `TypeError`**, as on a browser's main thread. Use `Atomics.waitAsync`.
+- **`Atomics.wait` throws a `TypeError`**, as on a browser's main thread. Check for `Atomics.waitAsync` before using it.
 - **`Symbol.for` keys are shared** with the app's realm. That shares no object.
 - **The process is shared.** An engine crash, or a process-wide engine resource running out, ends the app.
 

@@ -52,6 +52,55 @@ async function runAt(level: Level, source: string, timeout = 30_000, host = app)
 
 const run = (source: string, timeout?: number) => runAt("vm", source, timeout);
 
+test("process wakes for idle WebAssembly compilations", async () => {
+  if (!(await runAt("process", 'return isolator.supports("process").wasm'))) return;
+  const elapsed = await runAt(
+    "process",
+    `
+    const i=await create({});
+    try {
+      return await i.evaluate(${JSON.stringify(`(async () => {
+        const bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,7,1,96,2,127,127,1,127,3,2,1,0,7,7,1,3,97,100,100,0,0,10,9,1,7,0,32,0,32,1,106,11]);
+        const start = performance.now();
+        for (let k=0; k<3; k++) await WebAssembly.compile(bytes);
+        return performance.now() - start;
+      })()`)});
+    } finally {await i.terminate()}
+  `,
+  );
+  expect(elapsed).toBeLessThan(750);
+}, 15000);
+
+test.each(LEVELS)(
+  "%s reuses a cache entry as soon as the response body settles",
+  async (level) => {
+    let hits = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("v" + ++hits, { headers: { "cache-control": "max-age=600" } }),
+    });
+    try {
+      expect(
+        await runAt(
+          level,
+          `
+      const id="immediate-"+Date.now(),root="http://127.0.0.1:${server.port}/";
+      const i=await create({partition:id,net:{fetch:[root+"*"],cache:true}});
+      try {
+        return await i.evaluate("(async()=>{const f=()=>fetch('"+root+"c').then(r=>r.text());return [await f(),await f()]})()");
+      } finally {await i.terminate();await isolator.partition(id).delete()}
+    `,
+        ),
+      ).toEqual(["v1", "v1"]);
+      expect(hits).toBe(1);
+    } finally {
+      server.stop(true);
+    }
+  },
+  15000,
+);
+
 test("process isolates catch invalid calls without a JIT", async () => {
   expect(
     await runAt(
@@ -838,10 +887,16 @@ test.each(LEVELS)(
         if(!denied || !reports.length || !reports.every(([trusted,h,a,p])=>trusted && h==='localhost' && (a==='127.0.0.1'||a==='::1') && p===port))return [denied,reports];
       } finally {await i.terminate()}
       const j=await create({net:{fetch:[pattern,"http://127.0.0.1:"+port+"/*"]}});
-      try{return await j.evaluate("fetch('"+name+"').then(r=>r.text())")}finally{await j.terminate()}
+      const skipped=[];
+      j.onnetwork=e=>skipped.push(e.kind);
+      try{
+        const body=await j.evaluate("fetch('"+name+"').then(r=>r.text())");
+        await j.evaluate("0");
+        return [body,skipped];
+      }finally{await j.terminate()}
     `,
         ),
-      ).toBe("ok");
+      ).toEqual(["ok", []]);
     } finally {
       server.stop(true);
     }
@@ -861,9 +916,9 @@ test("process postMessage rejects a burst before exhausting the helper", async (
         await i.evaluate("globalThis.count=0;onmessage=()=>{if(!count){const t=performance.now()+800;while(performance.now()<t){}}count++};0");
         const block=new ArrayBuffer(4<<20);
         let sent=0,failed=false;
-        try{for(;sent<24;sent++)i.postMessage(block)}catch(e){failed=e instanceof IsolateError && e.code==="memory"}
+        try{for(;sent<24;sent++)i.postMessage(block)}catch(e){failed=e instanceof IsolateError && e.code==="busy"}
         let retained=false;
-        try{i.postMessage(block,[block])}catch(e){retained=e.code==="memory" && block.byteLength===(4<<20)}
+        try{i.postMessage(block,[block])}catch(e){retained=e.code==="busy" && block.byteLength===(4<<20)}
         const count=await i.evaluate("count");
         rows.push(failed && retained && sent>0 && count===sent && i.state==="running");
       }finally{await i.terminate()}
@@ -1853,7 +1908,7 @@ describe.each(LEVELS)("%s isolates", (level) => {
         return [b.byteLength,values,code,large.byteLength,await i.evaluate("6*7")];
       } finally {native.free();await i.terminate();}
     `),
-    ).toEqual([0, [7, 9], "memory", 64 * 1024 * 1024, 42]);
+    ).toEqual([0, [7, 9], "busy", 64 * 1024 * 1024, 42]);
   });
 
   test("callbacks only cross in top-level positions and live handles have a per-direction limit", async () => {
