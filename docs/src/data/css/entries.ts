@@ -345,8 +345,7 @@ const SHADOW_DOM_LIMIT = "There is no shadow DOM, so it matches nothing.";
 const SVG_STYLE_ONLY =
   "The SVG renderer reads this property from the element's inline style or a stylesheet inside the SVG. An app stylesheet cannot set it.";
 const CONST_MATH = "Supported with constant arguments.";
-const MEDIA_SIZE_LIMIT =
-  "Only absolute lengths (`px`, `in`, `cm`, `mm`, `Q`, `pt`, `pc`) work; an `em` length drops the whole `@media` block.";
+const MEDIA_SIZE_LIMIT = "Use absolute lengths, `em` or `rem`. Media queries use the initial 16px font size.";
 const VIEWPORT_NOTE =
   "The window is the viewport, so the small (`s`), large (`l`) and dynamic (`d`) variants are equal.";
 const GAP_NORMAL_LIMIT = "`normal` changes nothing, so it cannot undo an earlier gap; write `0`.";
@@ -2955,8 +2954,9 @@ const selectors = section("Selectors", [
 
 const atRules = section("At-rules", [
   at("@media", OK, "Applies styles only when a media query matches, such as a minimum window width.", {
-    notes: ["See the media features for what a query can test."],
-    limitations: ["A query that uses an unsupported feature drops its whole `@media` block, with an advisory."],
+    notes: [
+      "Media lengths use 16px for both `em` and `rem`. Unknown features stay unknown under `not`. A true branch of `or` can still match.",
+    ],
     related: ["media-width", "media-prefers-color-scheme", "media-types"],
   }),
   at("@supports", OK, "Applies styles only when the engine supports the declarations or selectors tested.", {
@@ -2977,14 +2977,14 @@ const atRules = section("At-rules", [
     limitations: [
       "A query that uses an unsupported feature (scroll-state queries, style queries on standard properties, `%`, viewport units or `calc()` lengths) drops its whole block, with an advisory.",
       "A query container in a pop-out window settles a frame late after that window's own layout moves it.",
-      "Rules are not ordered by `@layer`, which is not supported.",
     ],
     aliases: ["container queries", "@container aspect-ratio", "@container orientation"],
     related: ["container-type", "container-name", "container", "unit-container", "aspect-ratio", "media-aspect-ratio"],
   }),
-  at("@layer", PLAN, "Declares cascade layers that control the order of precedence of groups of rules.", {
-    limitations: ["The rules inside are dropped for now."],
-    notes: ["Tailwind's `@layer` is resolved by its build pass."],
+  at("@layer", OK, "Declares cascade layers that control the order of precedence of groups of rules.", {
+    notes: [
+      "First appearance sets the order, including nested and anonymous layers. Unlayered styles win normal conflicts. Important declarations reverse layer order.",
+    ],
     aliases: ["cascade layers"],
     related: ["feature-tailwind-4"],
   }),
@@ -3023,12 +3023,11 @@ const atRules = section("At-rules", [
       "Parameters take an optional type (`<length>`, `<color>`, `type(<number> | auto)`, `*`) and an optional default, which may read an earlier parameter. `returns` sets the result's type.",
       "The body holds `result` and local custom properties, which can read the parameters and the calling element's custom properties, and `@media`, `@supports` and `@container` blocks around them. Containers are the calling element's.",
       "An argument or result that does not match its type, an unknown function, a missing argument and a function that calls itself make the declaration invalid at computed-value time, as with `var()`.",
-      "With several definitions of one name, the last one whose `@media` condition holds wins.",
+      "The last active definition in the strongest layer wins.",
     ],
     limitations: [
       "Arguments and results are substituted as written once their type is checked, not as computed values: an `em` in an argument resolves where the result is used.",
       "A definition inside a top-level `@container` block applies regardless of the container.",
-      "Definitions are not ordered by `@layer`, which is not supported.",
     ],
     related: ["dashed-function", "function-var", "custom-properties", "at-property"],
   }),
@@ -3042,7 +3041,7 @@ const atRules = section("At-rules", [
       "Use a top-level block of style rules or nest a block of declarations directly in a style rule.",
       "Starting declarations enter the ordinary cascade and inherit from the parent’s after-change style. They apply when a box is inserted or revealed from `display: none`.",
     ],
-    limitations: ["Cascade layers and nested relative selectors follow the engine’s existing CSS nesting limitations."],
+    limitations: ["Nested relative selectors have limited support."],
     related: ["transition", "transition-behavior", "display", "translate"],
   }),
   at("@page", NO, "Sets the margins and size of pages when printing."),
@@ -3152,20 +3151,19 @@ const mediaFeatures = section("Media features", [
       related: ["at-media"],
     },
   ),
-  mf("orientation", NO, "Tests whether the viewport is in portrait or landscape orientation.", {
-    workaround:
-      "Use viewport width and height breakpoints, or test a size container with `@container (orientation: landscape)`.",
+  mf("orientation", OK, "Tests whether the viewport is in portrait or landscape orientation.", {
+    notes: ["A square viewport counts as portrait."],
     related: ["media-width", "media-height", "at-container"],
   }),
   mf("aspect-ratio", NO, "Tests the width-to-height ratio of the viewport.", {
     notes: [
-      "The viewport query drops the `@media` block. The `aspect-ratio` property sizes an element, and `@container (aspect-ratio > 1/1)` tests an ancestor with `container-type: size`.",
+      "The viewport query evaluates to unknown. The `aspect-ratio` property sizes an element, and `@container (aspect-ratio > 1/1)` tests an ancestor with `container-type: size`.",
     ],
     workaround: "For an exact window ratio, compare `innerWidth` and `innerHeight` on resize.",
     aliases: ["min-aspect-ratio", "max-aspect-ratio"],
     related: ["aspect-ratio", "at-container", "media-width", "media-height"],
   }),
-  mf("prefers-contrast", NO, "Tests whether the user asked for more or less contrast."),
+  mf("prefers-contrast", OK, "Tests whether the user asked for more or less contrast."),
   mf("prefers-reduced-transparency", PART, "Tests whether the user asked for less transparency.", {
     since: "0.4.0",
     platforms: { windows: OK, macos: PART, linux: PART },
@@ -3175,8 +3173,8 @@ const mediaFeatures = section("Media features", [
     limitations: ["macOS and Linux always answer `no-preference`."],
     related: ["media-prefers-reduced-motion", "media-prefers-color-scheme"],
   }),
-  mf("forced-colors", NO, "Tests whether the system enforces a limited color palette, such as a high-contrast mode."),
-  mf("inverted-colors", NO, "Tests whether the system inverts colors."),
+  mf("forced-colors", OK, "Tests whether the system enforces a limited color palette, such as a high-contrast mode."),
+  mf("inverted-colors", OK, "Tests whether the system inverts colors."),
   mf("color", NO, "Tests the number of bits per color component of the output device."),
   mf("color-gamut", NO, "Tests the range of colors the output device can show."),
   mf("dynamic-range", PART, "Tests whether the output device supports high dynamic range.", {
@@ -3195,7 +3193,7 @@ const mediaFeatures = section("Media features", [
     limitations: ["Linux always answers `standard`."],
     related: ["media-dynamic-range"],
   }),
-  mf("scripting", NO, "Tests whether scripting is available."),
+  mf("scripting", OK, "Tests whether scripting is available."),
   mf("update", NO, "Tests how quickly the output device can change what it shows."),
   mf("-webkit-device-pixel-ratio", NO, "Tests the device pixel ratio; the non-standard predecessor of `resolution`.", {
     workaround: "Use `resolution` and `width`.",

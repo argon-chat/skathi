@@ -34,13 +34,7 @@ const css = (r: CheckReport, file: string) =>
 
 describe("CSS the engine does not apply (SK4xxx)", () => {
   test("unsupported properties, values, selectors and at-rules in a stylesheet", () => {
-    expect(css(report(), "src/main.css")).toEqual([
-      "3:3:SK4001",
-      "4:3:SK4002",
-      "6:1:SK4004",
-      "11:1:SK4004",
-      "16:1:SK4003",
-    ]);
+    expect(css(report(), "src/main.css")).toEqual(["3:3:SK4001", "4:3:SK4002", "6:1:SK4004", "16:1:SK4003"]);
     expect(css(report(), "src/more.css")).toEqual(["1:1:SK4003"]);
     expect(css(report(), "index.html")).toEqual(["5:7:SK4004"]);
   });

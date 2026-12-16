@@ -21,6 +21,7 @@ crates/sk-vpx-sys/libvpx/
 crates/sk-vpx-sys/config/
 crates/sk-thorvg-sys/thorvg/
 crates/sk-lottie/tests/fixtures/
+crates/sk-css/tests/tailwind/
 packages/cli/test/fixtures/
 packages/runtime/test/fixtures/
 packages/test/fixtures/**/public/

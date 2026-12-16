@@ -20,6 +20,7 @@ pub(crate) struct Table {
 }
 
 struct Def {
+    layer: u16,
     name: Rc<str>,
     condition: Option<media::Cond>,
     params: Vec<Param>,
@@ -45,6 +46,9 @@ enum When {
 }
 
 impl Table {
+    pub fn order_layers(&mut self, rank: impl Fn(u16) -> u16) {
+        self.defs.sort_by_key(|d| rank(d.layer));
+    }
     pub(crate) fn is_empty(&self) -> bool {
         self.defs.is_empty()
     }
@@ -53,11 +57,13 @@ impl Table {
     pub(crate) fn add(
         &mut self,
         rule: &str,
+        layer: u16,
         condition: Option<media::Cond>,
         diagnostics: &mut Vec<String>,
     ) {
         match parse(rule, diagnostics) {
             Ok(mut def) => {
+                def.layer = layer;
                 def.condition = condition;
                 self.containers |= queries_containers(&def.body);
                 self.pressure |= queries_pressure(&def.body);
@@ -414,6 +420,7 @@ fn parse(rule: &str, diagnostics: &mut Vec<String>) -> Result<Def, String> {
     let end = closing(after, brace).ok_or("its body is not closed")?;
     let body = parse_items(&after[brace + 1..end], name, diagnostics);
     Ok(Def {
+        layer: 0,
         name: name.into(),
         condition: None,
         params,

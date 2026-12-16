@@ -93,6 +93,7 @@ mod notifications {
 }
 #[path = "isolate_helper.rs"]
 pub mod isolator;
+mod media_preferences;
 mod occlusion;
 mod owner;
 mod payload;

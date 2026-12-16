@@ -69,6 +69,7 @@ export interface Declaration {
 
 export interface Rule {
   selector: string;
+  layer?: string;
   specificity: number;
   order: number;
   state: string;

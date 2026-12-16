@@ -123,6 +123,7 @@ function ruleText(rule: Rule): string {
               copied === "r" + entry.index ? "✓" : "⧉"
             }}</span>
           </div>
+          <div v-if="entry.rule.layer" class="media mono">@layer {{ entry.rule.layer }}</div>
           <div v-if="entry.rule.media" class="media mono">@media {{ entry.rule.media }}</div>
           <div class="decls">
             <div

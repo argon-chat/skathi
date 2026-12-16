@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PercentageRegistration {
+    pub layer: u16,
     pub name: String,
     pub inherits: bool,
     pub initial: f32,
@@ -61,7 +62,7 @@ impl CustomAnimationContext {
     ) -> Self {
         let mut cascade = Vec::new();
         for important in [false, true] {
-            for rule in matched {
+            for rule in crate::cascade(matched, important) {
                 if rule.pseudo.is_some() || rule.states != 0 || rule.ancestor.is_some() {
                     continue;
                 }

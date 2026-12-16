@@ -1379,6 +1379,11 @@ fn run(req: &Json, reply: &Sender<String>, generation: u64) -> Outcome {
         "permissions" => cmd_permissions(arg("op").as_deref(), arg("name").as_deref()),
         "effects" => effects::command(arg("op").as_deref(), num("node"), arg("value").as_deref())
             .map_or_else(err, ok),
+        "media" => crate::media_preferences::command(
+            &arg("feature").unwrap_or_default(),
+            &arg("value").unwrap_or_default(),
+        )
+        .map_or_else(err, ok),
         "power" => crate::power::command(arg("scheme").as_deref(), arg("pressure").as_deref())
             .map_or_else(err, ok),
         "type" | "key" => return start_input_command(cmd, req, reply),
@@ -1736,6 +1741,9 @@ fn cmd_rules(selector: Option<&str>, index: Option<f64>, node: Option<f64>) -> S
                     ),
                 ),
             ];
+            if let Some(layer) = &r.layer {
+                entries.push(("layer", Json::s(layer.clone())));
+            }
             if let Some(m) = &r.media {
                 entries.push(("media", Json::s(m.clone())));
             }

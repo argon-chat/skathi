@@ -286,6 +286,19 @@ describe("CSS @import inlining", () => {
     expect(warned).toHaveLength(1);
   });
 
+  test("imports preserve independent layer and condition scopes", () => {
+    const root = scratch({ "b.css": ".b{}" });
+    const css = inlineCssImports(
+      '@import "./b.css" layer(a.b) supports(display: grid) screen; @import "./b.css" layer; @import "./b.css" layer(c);',
+      join(root, "a.css"),
+      root,
+      () => {},
+    );
+    expect(css.replace(/\s+/g, " ")).toBe(
+      "@layer a.b { @supports (display: grid) { @media screen { .b{} } } } @layer { .b{} } @layer c { .b{} }",
+    );
+  });
+
   test("a sheet's relative url()s are rebased against its own file, an imported sheet's against its own", () => {
     const root = scratch({
       "packages/assets/fonts/fonts.css": [

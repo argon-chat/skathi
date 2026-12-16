@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "devDependencies": {
+    "tailwindcss": "4.3.0",
+    "@tailwindcss/postcss": "4.3.0"
+  }
+}
