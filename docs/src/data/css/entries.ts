@@ -3174,7 +3174,12 @@ const mediaFeatures = section("Media features", [
     related: ["media-prefers-reduced-motion", "media-prefers-color-scheme"],
   }),
   mf("forced-colors", OK, "Tests whether the system enforces a limited color palette, such as a high-contrast mode."),
-  mf("inverted-colors", OK, "Tests whether the system inverts colors."),
+  mf("inverted-colors", PART, "Tests whether the system inverts colors.", {
+    platforms: { windows: PART, macos: OK, linux: PART },
+    limitations: [
+      "Only macOS follows the system setting. Windows and Linux report `none` unless overridden in devtools.",
+    ],
+  }),
   mf("color", NO, "Tests the number of bits per color component of the output device."),
   mf("color-gamut", NO, "Tests the range of colors the output device can show."),
   mf("dynamic-range", PART, "Tests whether the output device supports high dynamic range.", {

@@ -295,7 +295,7 @@ body {
     edgeCases: [
       "A media query after the URL wraps the imported rules in `@media`, as `compact.css` is in the first example. A layer or feature condition wraps the imported rules in `@layer` or `@supports`.",
       "A path that does not resolve to a file is dropped with a warning. Paths starting with `/` resolve from the app root, `./` and `../` from the importing file, and bare names from packages.",
-      "A file imported twice, or in a cycle, is inlined once.",
+      "Each import expands independently. An import that would close a cycle is skipped.",
       "Relative `url()`s inside an imported file resolve against that file, not the importing one.",
     ],
   },

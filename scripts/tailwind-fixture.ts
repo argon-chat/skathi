@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, renameSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -65,7 +65,12 @@ for (const name of [
 const candidates = [...classes, ...Array.from(variants, (v) => v + ":opacity-50")];
 const compiler = await tw.compile(css, { base, onDependency() {} });
 const nested = compiler.build(candidates);
-writeFileSync(join(out, "nested.css"), nested);
-writeFileSync(join(out, "flat.css"), tw.optimize(nested, { minify: false }).code);
-writeFileSync(join(out, "candidates.txt"), candidates.join("\n") + "\n");
+function publish(name: string, css: string) {
+  const tmp = join(out, name + "." + process.pid);
+  writeFileSync(tmp, css);
+  renameSync(tmp, join(out, name));
+}
+publish("nested.css", nested);
+publish("flat.css", tw.optimize(nested, { minify: false }).code);
+publish("candidates.txt", candidates.join("\n") + "\n");
 console.log(out);

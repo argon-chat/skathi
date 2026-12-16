@@ -289,13 +289,13 @@ describe("CSS @import inlining", () => {
   test("imports preserve independent layer and condition scopes", () => {
     const root = scratch({ "b.css": ".b{}" });
     const css = inlineCssImports(
-      '@import "./b.css" layer(a.b) supports(display: grid) screen; @import "./b.css" layer; @import "./b.css" layer(c);',
+      '@import "./b.css" /*a*/layer(a.b) /*b*/supports(/*c*/display/*d*/: grid) screen; @import "./b.css" layer; @import "./b.css" layer(c);',
       join(root, "a.css"),
       root,
       () => {},
     );
     expect(css.replace(/\s+/g, " ")).toBe(
-      "@layer a.b { @supports (display: grid) { @media screen { .b{} } } } @layer { .b{} } @layer c { .b{} }",
+      "@layer a.b { @supports (display : grid) { @media screen { .b{} } } } @layer { .b{} } @layer c { .b{} }",
     );
   });
 

@@ -1415,7 +1415,11 @@ export function inlineCssImports(
       checkSource?.(abs);
       let inner = inlineCssImports(readFileSync(abs, "utf8"), abs, docRoot, warn, seen, assets, checkSource, stack);
       stack.delete(abs);
-      let rest = media.trim();
+      let rest = media
+        .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\//g, (token) =>
+          token.startsWith("/*") ? " " : token,
+        )
+        .trim();
       const layer = /^layer\b(?:\(([^)]*)\))?\s*/i.exec(rest);
       if (layer) rest = rest.slice(layer[0].length);
       let condition = "";

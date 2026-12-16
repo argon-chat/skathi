@@ -493,6 +493,28 @@ fn parse_feature(f: &MediaFeature<'_>) -> Result<Cond, Unsupported> {
         DynamicRange, Height, Hover as HoverId, Pointer as PointerId, PrefersColorScheme,
         PrefersReducedMotion, PrefersReducedTransparency, Resolution, VideoDynamicRange, Width,
     };
+    fn unsupported_range(id: MediaFeatureId) -> Result<Cond, Unsupported> {
+        Ok(match id {
+            DisplayModeId
+            | PointerId
+            | AnyPointer
+            | HoverId
+            | AnyHover
+            | DynamicRange
+            | VideoDynamicRange
+            | PrefersColorScheme
+            | PrefersReducedMotion
+            | PrefersReducedTransparency
+            | MediaFeatureId::Orientation
+            | MediaFeatureId::PrefersContrast
+            | MediaFeatureId::ForcedColors
+            | MediaFeatureId::InvertedColors
+            | MediaFeatureId::Scripting => {
+                return Err("a range comparison on a feature that has no numeric value")
+            }
+            _ => Cond::Unknown,
+        })
+    }
     match f {
         QueryFeature::Range {
             name: MediaFeatureName::Unknown(name),
@@ -608,7 +630,7 @@ fn parse_feature(f: &MediaFeature<'_>) -> Result<Cond, Unsupported> {
                 Cond::Feature(sized(id, Cmp::from(*operator), length_px(value)?))
             }
             Resolution => Cond::Feature(Feature::Resolution(Cmp::from(*operator), dppx(value)?)),
-            _ => return Err("a range comparison on a feature that has no numeric value"),
+            id => unsupported_range(id)?,
         },
         QueryFeature::Interval {
             name,
@@ -632,7 +654,7 @@ fn parse_feature(f: &MediaFeature<'_>) -> Result<Cond, Unsupported> {
                 )),
                 Cond::Feature(Feature::Resolution(Cmp::from(*end_operator), dppx(end)?)),
             ]),
-            _ => return Err("a range comparison on a feature that has no numeric value"),
+            id => unsupported_range(id)?,
         },
     })
 }
@@ -835,6 +857,9 @@ mod tests {
             "(orientation:portrait)",
             "(scripting:enabled)",
             "(unknown-feature) or (min-width:0)",
+            "(aspect-ratio > 1/1) or (min-width:0)",
+            "(1/1 < aspect-ratio < 2/1) or (min-width:0)",
+            "(min-aspect-ratio: 1/1) or (min-width:0)",
             "not ((unknown-feature) and (width > 640px))",
         ] {
             assert!(cond(q).unwrap().eval(&env), "{q}");
