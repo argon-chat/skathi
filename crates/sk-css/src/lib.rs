@@ -705,6 +705,7 @@ struct RuleEntry {
     important_animation_patch: Option<keyframes::AnimationPatch>,
     normal_extras: Extras,
     important_extras: Extras,
+    has_extras: [bool; 2],
     normal_custom: Option<Rc<Decls>>,
     important_custom: Option<Rc<Decls>>,
     normal_dynamic: Option<Rc<Decls>>,
@@ -777,7 +778,13 @@ impl RuleEntry {
             .any(|declarations| !declarations.deferred.is_empty())
     }
 
+    fn has_extras(c: &mapper::Converted) -> [bool; 2] {
+        let empty = Extras::default();
+        [c.normal_extras != empty, c.important_extras != empty]
+    }
+
     fn set_declarations(&mut self, c: &mapper::Converted) {
+        self.has_extras = Self::has_extras(c);
         self.normal = c.normal.clone();
         self.important = c.important.clone();
         self.normal_transitions = c.normal_transitions.clone();
@@ -2315,6 +2322,7 @@ impl Engine {
                         important_animations: converted.important_animations.clone(),
                         normal_animation_patch: converted.normal_animation_patch.clone(),
                         important_animation_patch: converted.important_animation_patch.clone(),
+                        has_extras: RuleEntry::has_extras(&converted),
                         normal_extras: converted.normal_extras.clone(),
                         important_extras: converted.important_extras.clone(),
                         normal_custom: converted.normal_custom.clone(),
@@ -3213,11 +3221,13 @@ impl Engine {
                 }
                 let radius_inherit = extras.radius_inherit;
                 let svg_before = state_rule.then(|| svg_base(&extras));
-                extras.refine(if important_pass {
-                    &r.important_extras
-                } else {
-                    &r.normal_extras
-                });
+                if r.has_extras[usize::from(important_pass)] {
+                    extras.refine(if important_pass {
+                        &r.important_extras
+                    } else {
+                        &r.normal_extras
+                    });
+                }
                 if state_rule {
                     keep_base_radius_inherit(&mut extras, radius_inherit, diagnostics);
                 }
