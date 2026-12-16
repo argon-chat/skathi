@@ -49,7 +49,6 @@ allow = ["BUSL-1.1"]
 [advisories]
 yanked = "deny"
 ignore = [
-  { id = "RUSTSEC-2026-0293", reason = "ringbuf 0.4 comes only through firewheel 0.10 (Web Audio), which never calls Consumer::skip or Consumer::clear; the fix is in ringbuf 0.5, which firewheel 0.15 uses" },
   { id = "RUSTSEC-2024-0436", reason = "paste is a build-time proc-macro reached through image -> exr -> pulp; no runtime code" },
   { id = "RUSTSEC-2026-0206", reason = "rustybuzz shapes Canvas 2D text in redjs; moving to its successor harfrust is a separate change" },
   { id = "RUSTSEC-2026-0192", reason = "ttf-parser comes through fontdb (cosmic-text, redjs) and rustybuzz; it goes with the move to harfrust and skrifa" },
