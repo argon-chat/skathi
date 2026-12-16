@@ -373,6 +373,7 @@ pub fn vn_resolve_corner_radii(
         bottom_right: circle(bottom_right),
         bottom_left: circle(bottom_left),
     }
+    .clamp_radii_for_quad_size(size)
 }
 
 /// vue-native fork: the box a `clip-path` is laid against (CSS Masking 1

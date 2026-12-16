@@ -726,12 +726,17 @@ impl TaffyLayoutEngine {
             retained::prepare_compute(self, scale_factor);
             retained::replay(self, window, cx);
         }
-        let calc_sizes = self.take_calc_sizes(id);
-        if !calc_sizes.is_empty() {
+        let mut calc_sizes = self.take_calc_sizes(id);
+        while !calc_sizes.is_empty() {
+            let deferred: Vec<_> = calc_sizes
+                .iter_mut()
+                .filter_map(|node| node.defer_other_bases(self.main_axis(node.id)))
+                .collect();
             let requested = self.probe_calc_sizes(&calc_sizes);
             self.run_taffy(id, available_space, scale_factor, window, cx);
             let rem_size = window.rem_size();
             self.resolve_calc_sizes(&calc_sizes, requested, rem_size, scale_factor);
+            calc_sizes = deferred;
         }
         self.run_taffy(id, available_space, scale_factor, window, cx);
         if self.retention.enabled {
@@ -1707,8 +1712,7 @@ impl ToTaffy<taffy::style::Dimension> for Length {
     }
 }
 
-/// vue-native fork: a node whose sizing properties hold a `calc-size()` other than its basis
-/// alone, which [`TaffyLayoutEngine::compute_layout`] lays out twice. Per axis: size, min, max.
+/// Sizes requiring measurement before layout. Each axis holds size, minimum and maximum.
 struct CalcSizeNode {
     id: LayoutId,
     width: [Option<crate::VnCalcSize>; 3],
@@ -1722,22 +1726,49 @@ impl CalcSizeNode {
             Length::VnCalcSize(c) if !c.is_basis() => Some(*c),
             _ => None,
         };
+        // Taffy accepts sizing keywords on dimensions but only lengths and percentages on bounds.
+        let bound = |l: &Length| match l {
+            Length::VnCalcSize(c) if c.basis != crate::VnSizeBasis::Auto => Some(*c),
+            _ => calc(l),
+        };
         let node = CalcSizeNode {
             id,
             width: [
                 calc(&style.size.width),
-                calc(&style.min_size.width),
-                calc(&style.max_size.width),
+                bound(&style.min_size.width),
+                bound(&style.max_size.width),
             ],
             height: [
                 calc(&style.size.height),
-                calc(&style.min_size.height),
-                calc(&style.max_size.height),
+                bound(&style.min_size.height),
+                bound(&style.max_size.height),
             ],
             flex_basis: calc(&style.flex_basis),
         };
-        (node.width.iter().chain(&node.height).any(Option::is_some) || node.flex_basis.is_some())
-            .then_some(node)
+        node.nonempty()
+    }
+
+    fn nonempty(self) -> Option<Self> {
+        (self.width.iter().chain(&self.height).any(Option::is_some) || self.flex_basis.is_some())
+            .then_some(self)
+    }
+
+    // One layout can only measure one basis per axis, e.g. min-content and max-content need separate probes.
+    fn defer_other_bases(&mut self, main: Option<usize>) -> Option<Self> {
+        let split = |axis, slots: &mut [Option<crate::VnCalcSize>; 3]| {
+            let first = self
+                .flex_basis
+                .filter(|_| main == Some(axis))
+                .or_else(|| slots.iter().flatten().next().copied());
+            std::array::from_fn(|i| slots[i].take_if(|v| Some(v.basis) != first.map(|c| c.basis)))
+        };
+        Self {
+            id: self.id,
+            width: split(0, &mut self.width),
+            height: split(1, &mut self.height),
+            flex_basis: None,
+        }
+        .nonempty()
     }
 }
 
@@ -2759,66 +2790,130 @@ mod tests {
         }
     }
 
-    #[test]
-    fn intrinsic_sizes_survive_block_flex_and_grid_layout() {
-        use crate::{Display, VnCalcSize, VnSizeBasis as B};
-        for display in [Display::Block, Display::Flex, Display::Grid] {
-            for basis in [B::MinContent, B::MaxContent, B::FitContent] {
-                for slot in 0..3 {
-                    let mut style = Style::default();
-                    let value = Length::VnCalcSize(VnCalcSize {
-                        basis,
-                        scale: 1.,
-                        offset: crate::px(0.).into(),
-                    });
-                    let target = match slot {
-                        0 => &mut style.size,
-                        1 => &mut style.min_size,
-                        _ => &mut style.max_size,
-                    };
-                    *target = crate::size(value, value);
-                    let mut tree = TaffyTree::<()>::new();
-                    let child = tree
-                        .new_leaf(LayoutStyle::new(&style, Pixels(16.), 1.).to_taffy())
-                        .unwrap();
-                    let parent = Style {
-                        display,
-                        ..Default::default()
-                    };
-                    let root = tree
-                        .new_with_children(
-                            LayoutStyle::new(&parent, Pixels(16.), 1.).to_taffy(),
-                            &[child],
+    #[crate::test]
+    fn intrinsic_sizes_survive_block_flex_and_grid_layout(cx: &mut TestAppContext) {
+        use crate::{Display, FlexDirection, VnCalcSize, VnSizeBasis as B};
+        cx.add_empty_window().update(|window, cx| {
+            let scale = window.scale_factor();
+            let mut measure = |display, vertical, style: Style| {
+                let mut engine = TaffyLayoutEngine::new();
+                let child = engine.request_keyed_measure(
+                    MeasureScope::Frame(PathHash::EMPTY),
+                    &style,
+                    px(16.),
+                    scale,
+                    |_| None,
+                    (),
+                    |_, _| true,
+                    |_, known, space, _, _, _| {
+                        let intrinsic = |v| {
+                            if v == AvailableSpace::MinContent {
+                                px(24.)
+                            } else {
+                                px(60.)
+                            }
+                        };
+                        size(
+                            known.width.unwrap_or_else(|| intrinsic(space.width)),
+                            known.height.unwrap_or_else(|| intrinsic(space.height)),
                         )
-                        .unwrap();
-                    tree.compute_layout_with_measure(
-                        root,
-                        TaffySize {
-                            width: TaffyAvailableSpace::MaxContent,
-                            height: TaffyAvailableSpace::MaxContent,
-                        },
-                        |input, _, _, style| {
-                            taffy::compute_leaf_layout(
-                                input,
-                                style,
-                                resolve_calc_handle,
-                                |known, _| TaffySize {
-                                    width: known.width.unwrap_or(60.),
-                                    height: known.height.unwrap_or(24.),
-                                },
-                            )
-                        },
-                    )
-                    .unwrap();
-                    let actual = tree.layout(child).unwrap().size;
+                    },
+                );
+                let parent = Style {
+                    display,
+                    flex_direction: if vertical {
+                        FlexDirection::Column
+                    } else {
+                        FlexDirection::Row
+                    },
+                    align_items: Some(crate::AlignItems::Start),
+                    ..Default::default()
+                };
+                let root = engine.request_layout(parent, px(16.), scale, &[child]);
+                engine.compute_layout(
+                    root,
+                    size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                );
+                let actual = engine.taffy.layout(child.0).unwrap().size;
+                (if vertical {
+                    actual.height
+                } else {
+                    actual.width
+                }) / scale
+            };
+            let keyword = |basis| {
+                Length::VnCalcSize(VnCalcSize {
+                    basis,
+                    scale: 1.,
+                    offset: px(0.).into(),
+                })
+            };
+            let min = keyword(B::MinContent);
+            let max = keyword(B::MaxContent);
+            for display in [Display::Block, Display::Flex, Display::Grid] {
+                for vertical in [false, true] {
+                    let axis =
+                        |s: &mut Size<Length>, v| if vertical { s.height = v } else { s.width = v };
+                    // In block flow both intrinsic heights are the natural block height.
+                    let lower = if vertical && display == Display::Block {
+                        60.
+                    } else {
+                        24.
+                    };
+                    for (value, expected) in
+                        [(min, lower), (max, 60.), (keyword(B::FitContent), 60.)]
+                    {
+                        let mut style = Style {
+                            flex_shrink: 0.,
+                            ..Default::default()
+                        };
+                        axis(&mut style.min_size, px(0.).into());
+                        axis(&mut style.size, value);
+                        assert_eq!(
+                            measure(display, vertical, style.clone()),
+                            expected,
+                            "size {display:?} {vertical} {value:?}"
+                        );
+                        if display == Display::Flex {
+                            axis(&mut style.size, Length::Auto);
+                            style.flex_basis = value;
+                            assert_eq!(
+                                measure(display, vertical, style.clone()),
+                                expected,
+                                "flex-basis {vertical} {value:?}"
+                            );
+                            style.flex_basis = Length::Auto;
+                        }
+                        axis(&mut style.size, px(100.).into());
+                        axis(&mut style.max_size, value);
+                        assert_eq!(
+                            measure(display, vertical, style.clone()),
+                            expected,
+                            "max {display:?} {vertical} {value:?}"
+                        );
+                        axis(&mut style.size, px(5.).into());
+                        axis(&mut style.max_size, Length::Auto);
+                        axis(&mut style.min_size, value);
+                        assert_eq!(
+                            measure(display, vertical, style),
+                            expected,
+                            "min {display:?} {vertical} {value:?}"
+                        );
+                    }
+                    let mut style = Style::default();
+                    axis(&mut style.size, px(40.).into());
+                    axis(&mut style.min_size, min);
+                    axis(&mut style.max_size, max);
                     assert_eq!(
-                        (actual.width, actual.height),
-                        (60., 24.),
-                        "{display:?} {basis:?} {slot}"
+                        measure(display, vertical, style),
+                        40_f32.max(lower),
+                        "mixed bounds {display:?} {vertical}"
                     );
                 }
             }
-        }
+        });
     }
 
     #[test]

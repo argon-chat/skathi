@@ -7183,6 +7183,16 @@ fn apply_property(
                 ) =>
             {
                 let name = name.0.as_ref();
+                if is_css_wide_keyword(&c.value) {
+                    let initial = single_ident_is(&c.value, "initial");
+                    if name != "text-wrap-style" {
+                        r.text.white_space = initial.then_some(gpui::WhiteSpace::Normal);
+                    }
+                    if name != "text-wrap-mode" {
+                        r.text.vn_balance = initial.then_some(false);
+                    }
+                    return;
+                }
                 let value = value_text(p).unwrap_or_default().to_ascii_lowercase();
                 let mut mode = None;
                 let mut balance = None;

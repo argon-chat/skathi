@@ -2383,7 +2383,7 @@ fn build_node<V: 'static>(
                         crate::selection::text_element(t, id, &node.text, ws, lead, text, case);
                     if synthetic_inline_item(t, node) {
                         let mut anonymous = div();
-                        anonymous.style().min_size.width = Some(gpui::px(0.0).into());
+                        apply_inline_item_style(anonymous.style(), t, node);
                         anonymous.child(text).into_any_element()
                     } else {
                         text
@@ -2559,7 +2559,7 @@ fn build_node<V: 'static>(
                 if t.name(node.tag) != "details" {
                     apply_inline_row(d.style(), t, node, align);
                 }
-                apply_inline_item_minimum(d.style(), t, node);
+                apply_inline_item_style(d.style(), t, node);
                 apply_inline_align(d.style(), t, node, &extras, align);
                 align_control_content(d.style(), t, node);
                 advise_inline_level(t, id, node, &extras, d.style());
@@ -3222,21 +3222,33 @@ fn synthetic_inline_item(t: &Tree, node: &crate::tree::Node) -> bool {
     inline_row_applies(t, parent, display)
 }
 
-fn apply_inline_item_minimum(
-    style: &mut gpui::StyleRefinement,
-    t: &Tree,
-    node: &crate::tree::Node,
-) {
+fn apply_inline_item_style(style: &mut gpui::StyleRefinement, t: &Tree, node: &crate::tree::Node) {
+    if !synthetic_inline_item(t, node) {
+        return;
+    }
+    // GPUI starts a separate text layout for each run of the same inline row.
+    if let Some(first) = t
+        .node(node.parent)
+        .and_then(|parent| {
+            parent
+                .children
+                .iter()
+                .copied()
+                .find(|&id| generates_a_box(t, id))
+        })
+        .and_then(|id| t.node(id))
+        && !std::ptr::eq(first, node)
+    {
+        style.text.vn_text_indent.get_or_insert(gpui::px(0.).into());
+    }
     let declared = node
         .computed
         .as_ref()
         .and_then(|computed| computed.base.display);
-    if synthetic_inline_item(t, node)
-        && !matches!(
-            declared,
-            Some(gpui::Display::Flex) | Some(gpui::Display::Grid)
-        )
-        && style.size.width.is_none()
+    if !matches!(
+        declared,
+        Some(gpui::Display::Flex) | Some(gpui::Display::Grid)
+    ) && style.size.width.is_none()
     {
         style.min_size.width.get_or_insert(gpui::px(0.0).into());
     }
@@ -8441,6 +8453,44 @@ mod tests {
     }
 
     #[test]
+    fn only_the_first_nested_inline_run_inherits_the_indent() {
+        with_tree(|tree| {
+            let p = tree.intern("p");
+            let span = tree.intern("span");
+            let strong = tree.intern("strong");
+            let paragraph = tree.create_element(p);
+            let empty = tree.create_text();
+            let lead = tree.create_element(span);
+            let word = tree.create_element(strong);
+            tree.set_element_text(word, "First".into());
+            let next = tree.create_text();
+            tree.set_text(next, " run".into());
+            let tail = tree.create_element(span);
+            tree.set_element_text(tail, "last".into());
+            tree.insert(empty, paragraph, 0);
+            tree.insert(lead, paragraph, 0);
+            tree.insert(word, lead, 0);
+            tree.insert(next, lead, 0);
+            tree.insert(tail, paragraph, 0);
+            let inherited = |id, mut text: gpui::TextStyle| {
+                let mut style = gpui::StyleRefinement::default();
+                apply_inline_item_style(&mut style, tree, tree.node(id).unwrap());
+                text.refine(&style.text);
+                text
+            };
+            let mut start = gpui::TextStyle::default();
+            start.vn_text_indent = gpui::px(12.).into();
+            let nested = inherited(lead, start.clone());
+            assert_eq!(
+                inherited(word, nested.clone()).vn_text_indent,
+                gpui::px(12.).into()
+            );
+            assert_eq!(inherited(next, nested).vn_text_indent, gpui::px(0.).into());
+            assert_eq!(inherited(tail, start).vn_text_indent, gpui::px(0.).into());
+        });
+    }
+
+    #[test]
     fn synthetic_inline_rows_allow_text_to_shrink_but_keep_authored_flex_minimums() {
         with_tree(|tree| {
             let div = tree.intern("div");
@@ -8454,10 +8504,10 @@ mod tests {
             tree.insert(timestamp, parent, 0);
             assert!(synthetic_inline_item(tree, tree.node(text).expect("text")));
             let mut style = gpui::StyleRefinement::default();
-            apply_inline_item_minimum(&mut style, tree, tree.node(timestamp).expect("timestamp"));
+            apply_inline_item_style(&mut style, tree, tree.node(timestamp).expect("timestamp"));
             assert_eq!(style.min_size.width, Some(gpui::px(0.0).into()));
             style.min_size.width = Some(gpui::px(12.0).into());
-            apply_inline_item_minimum(&mut style, tree, tree.node(timestamp).expect("timestamp"));
+            apply_inline_item_style(&mut style, tree, tree.node(timestamp).expect("timestamp"));
             assert_eq!(
                 style.min_size.width,
                 Some(gpui::px(12.0).into()),

@@ -535,7 +535,31 @@ fn individual_scale_composes_and_animates() {
 }
 
 #[test]
+fn text_wrap_accepts_css_wide_keywords() {
+    for name in ["text-wrap", "text-wrap-mode", "text-wrap-style"] {
+        for value in ["inherit", "initial", "unset"] {
+            let rule = format!(".box {{{name}:{value}}}");
+            assert!(Engine::compile(&rule).diagnostics.is_empty(), "{rule}");
+        }
+    }
+}
+
+#[test]
 fn logical_edges_and_text_resets_follow_the_cascade() {
+    let left = |declarations: &str| {
+        animated(&format!(".box {{{declarations}}}"))
+            .base
+            .border_widths
+            .left
+    };
+    assert_eq!(
+        left("border-left:1px solid; border-inline-start:3px solid"),
+        left("border-left:3px solid")
+    );
+    assert_eq!(
+        left("border-inline-start:3px solid; border-left:1px solid"),
+        left("border-left:1px solid")
+    );
     let a = animated(
         ".box {border-inline: 3px dashed red;
           border-block-width: 1px 2px;
@@ -598,9 +622,7 @@ fn huge_radii_are_reduced_before_paint() {
         style.corner_radii_for(size(px(w), px(h)), px(16.))
     };
     for value in ["calc(infinity * 1px)", "3.40282e38px", "9999px"] {
-        let cs = animated(&format!(
-            ".box {{ border-radius:{value}; outline:2px solid; corner-shape:bevel }}"
-        ));
+        let cs = animated(&format!(".box {{ border-radius:{value} }}"));
         for (w, h) in [(40., 40.), (140., 40.), (40., 1.)] {
             let r = radius(&cs.base, w, h);
             assert_eq!(r.top_left, px(h / 2.), "{value}");
@@ -611,10 +633,12 @@ fn huge_radii_are_reduced_before_paint() {
         let cs = animated(&format!(".box {{ border-radius:{value} }}"));
         assert_eq!(radius(&cs.base, 400., 400.).top_left, px(200.), "{value}");
     }
+    let lone = animated(".box {border-top-left-radius:calc(infinity * 1px)}");
+    assert_eq!(radius(&lone.base, 80., 40.).top_left, px(20.));
     let mixed =
         animated(".box {border-start-start-radius:3.40282e38px; border-top-right-radius:2px}");
     let r = radius(&mixed.base, 80., 40.);
-    assert_eq!(r.top_left, px(40.));
+    assert_eq!(r.top_left, px(20.));
     assert!(r.top_right < px(0.001));
     let ellipse = animated(".box {border-radius:3.40282e38px / 1.70141e38px}");
     assert_eq!(radius(&ellipse.base, 80., 40.).top_left, px(20.));

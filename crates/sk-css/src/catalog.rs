@@ -70,7 +70,8 @@ const fn e(
 use Status::*;
 
 const SIZING_KEYWORDS: &[&str] = &["stretch"];
-const SIZING_NOTE: &str = "The stretch sizing keyword is not supported";
+const SIZING_NOTE: &str =
+    "The stretch sizing keyword is not supported. Use 100% and account for margins separately.";
 
 #[rustfmt::skip]
 pub const CATALOG: &[Entry] = &[

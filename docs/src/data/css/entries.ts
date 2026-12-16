@@ -1736,7 +1736,10 @@ const backgrounds = section("Backgrounds and borders", [
       "Lengths and `%` are supported, on the shorthand and the corner longhands.",
       "Overlapping radii shrink proportionally. Very large equal radii produce a circle or a pill.",
     ],
-    limitations: ["An elliptical corner is drawn as a circle of the smaller radius."],
+    limitations: [
+      "An elliptical corner is drawn as a circle of the smaller radius.",
+      "Each corner is capped at half the box's shorter side.",
+    ],
     animates: "interpolated",
     related: ["corner-shape", "border-start-start-radius"],
     aliases: [
