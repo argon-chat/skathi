@@ -1796,7 +1796,8 @@ const backgrounds = section("Backgrounds and borders", [
         "outline-width": "Sets the width of an element's outline.",
         "outline-color": "Sets the color of an element's outline.",
         "outline-style": "Sets the line style of an element's outline.",
-        "outline-offset": "Sets the space between an element's outline and its border.",
+        "outline-offset":
+          "Sets the gap from the border to the outline. Negative values move the outline inside the box.",
       }[name] ?? "",
       { related: OUTLINES.filter((s) => s !== name) },
     ),

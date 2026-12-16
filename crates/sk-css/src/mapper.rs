@@ -10433,6 +10433,9 @@ mod tests {
         assert_eq!(o.style, gpui::BorderStyle::Solid);
         assert!((o.color.a - 1.0).abs() < 1e-3, "{o:?}");
 
+        let inset = clean("outline: 2px solid red; outline-offset: -4px");
+        assert_eq!(inset.vn_outline.unwrap().offset, px(-4.));
+
         let r = clean("outline: 2px solid #ff0000; outline: none");
         assert_eq!(r.vn_outline.unwrap().width, px(0.0));
 

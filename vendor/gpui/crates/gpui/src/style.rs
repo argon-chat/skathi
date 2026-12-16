@@ -283,6 +283,20 @@ pub struct Outline {
     pub style: BorderStyle,
 }
 
+impl Outline {
+    fn bounds(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        let grow = |extent: Pixels| self.width + self.offset.max(-extent / 2.);
+        let x = grow(bounds.size.width);
+        let y = grow(bounds.size.height);
+        bounds.extend(Edges {
+            top: y,
+            right: x,
+            bottom: y,
+            left: x,
+        })
+    }
+}
+
 /// vue-native fork: one CSS `border-*-radius` corner, as its two radii. Each
 /// is a length, a percentage of the box (`Fraction`), or a linear `calc()`
 /// with one. See [`Style::vn_corner_radii`].
@@ -2736,7 +2750,7 @@ impl Style {
             .filter(|o| o.width > px(0.) && !o.color.is_transparent() && !ring)
         {
             let grow = outline.offset + outline.width;
-            let ring = bounds.dilate(grow);
+            let ring = outline.bounds(bounds);
             // Per corner: a square corner stays square (CSS does not round an
             // outline the box did not round), a rounded one grows with the ring.
             let radii = corner_radii.map(|r| {
@@ -3484,6 +3498,24 @@ mod tests {
     use crate::{blue, green, px, red, yellow};
 
     use super::*;
+
+    #[test]
+    fn inset_outline_keeps_room_for_both_sides_on_each_axis() {
+        let bounds = Bounds::new(crate::point(px(10.), px(10.)), size(px(40.), px(10.)));
+        let mut outline = Outline {
+            width: px(2.),
+            offset: px(-4.),
+            color: blue(),
+            style: BorderStyle::Solid,
+        };
+        assert_eq!(outline.bounds(bounds), bounds.dilate(px(-2.)));
+        outline.offset = px(-8.);
+        let ring = outline.bounds(bounds);
+        assert_eq!(ring.size, size(px(28.), px(4.)));
+        assert_eq!(ring.center(), bounds.center());
+        outline.offset = px(-100.);
+        assert_eq!(outline.bounds(bounds).size, size(px(4.), px(4.)));
+    }
 
     #[test]
     fn test_basic_highlight_style_combination() {
