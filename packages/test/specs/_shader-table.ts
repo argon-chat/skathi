@@ -2,7 +2,7 @@
 // encoding its cases' results into pixels, read back from a screenshot and compared case by case.
 
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileAppEffects, writeEffectFiles } from "../../cli/effects/compile";
@@ -87,14 +87,31 @@ export async function shaderTable({ label, imports, declarations = "", cases }: 
           app: "packages/test/fixtures/shader-table/src/main.ts",
           window: [W, TILES * TILE_HEIGHT],
           label,
-          env: { SK_EFFECTS_DIR: effectsDir, SK_WINDOW_FOCUS: "never" },
+          env: { SK_EFFECTS_DIR: effectsDir, SK_WINDOW_FOCUS: "never", SK_LOG: "gpui_platform_apple=info" },
         });
         try {
           tiles = await stableTiles(app);
         } catch (e) {
           if (!(e instanceof SkCommandError)) throw e;
           fault = e;
+          if (process.platform === "darwin") {
+            console.info(
+              "Metal readback after fault",
+              label,
+              await app.screenshot(undefined, "render_to_image").then(() => "completed", String),
+            );
+          }
         } finally {
+          if (process.platform === "darwin") {
+            console.log(
+              "Metal",
+              label,
+              readFileSync(app.hostLog, "utf8")
+                .split("\n")
+                .filter((l) => l.includes("Metal command") || l.includes("Metal device lost"))
+                .join("\n"),
+            );
+          }
           await app.close();
         }
       }
