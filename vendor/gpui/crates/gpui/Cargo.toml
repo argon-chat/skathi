@@ -53,7 +53,7 @@ path = "src/gpui.rs"
 [dependencies]
 num_cpus = "1.13"
 parking = "2.0.0"
-ttf-parser = "0.25"
+skrifa = { workspace = true }
 seahash = "4.1"
 waker-fn = "1.2.0"
 lyon_path = "1.0.19"
