@@ -764,6 +764,7 @@ enum FrameSource {
 
 struct MacWindowState {
     handle: AnyWindowHandle,
+    pending_turn: Arc<AtomicBool>,
     foreground_executor: ForegroundExecutor,
     background_executor: BackgroundExecutor,
     /// The window the view is in. vue-native: an embedding program may move the
@@ -1088,6 +1089,14 @@ impl MacWindowState {
             || (self.draws_while_occluded && window.isVisible() && !window.isMiniaturized())
     }
 
+    // An overdue display link can keep firing ahead of the main dispatch queue.
+    // Leave the link armed, but skip ticks until the queue reaches this frame's end.
+    fn finish_paced_frame(&self) {
+        let pending = self.pending_turn.clone();
+        pending.store(true, Ordering::Relaxed);
+        DispatchQueue::main().exec_async(move || pending.store(false, Ordering::Relaxed));
+    }
+
     fn start_display_link(&mut self, window_state: &Rc<Mutex<MacWindowState>>) {
         self.stop_display_link();
         if self.closed.load(Ordering::Acquire) || !self.draws() {
@@ -1407,6 +1416,7 @@ impl MacWindow {
                 (foreground_executor.clone(), background_executor.clone());
             let state = Rc::new(Mutex::new(MacWindowState {
                 handle,
+                pending_turn: Arc::default(),
                 foreground_executor,
                 background_executor,
                 native_window,
@@ -5397,59 +5407,38 @@ fn follow_moved_view(window_state: &Rc<Mutex<MacWindowState>>) {
     );
 }
 
-fn probe_start() -> Option<(std::time::Instant, bool)> {
-    let mode = std::env::var("SK_FRAME_PROBE").ok()?;
-    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    Some((
-        std::time::Instant::now(),
-        mode == "slow" && COUNT.fetch_add(1, Ordering::Relaxed) < 280,
-    ))
-}
-
-fn probe_end(start: Option<(std::time::Instant, bool)>, path: &'static str) {
-    if let Some((t, slow)) = start {
-        if slow {
-            while t.elapsed().as_micros() < 16_800 {
-                std::hint::spin_loop();
-            }
-        }
-        let e = std::time::Instant::now();
-        DispatchQueue::main().exec_async(move || {
-            eprintln!(
-                "[probe] {path} {} {}",
-                e.duration_since(t).as_micros(),
-                e.elapsed().as_micros()
-            );
-        });
-    }
-}
-
 extern "C" fn step(view: *mut c_void) {
     let view = view as *mut AnyObject;
     let window_state = unsafe { get_window_state(&*view) };
     let Some(mut lock) = live_state(&window_state) else {
         return;
     };
+    let signal = match &lock.frame_source {
+        FrameSource::DisplayLink(Some(frame_source)) => frame_source.take_signal(),
+        FrameSource::Metal(_) => lock
+            .occluded_frames
+            .as_ref()
+            .and_then(WindowFrameSource::take_signal),
+        _ => None,
+    };
+    if lock.pending_turn.load(Ordering::Relaxed) {
+        return;
+    }
     if let Some(mut callback) = lock.request_frame_callback.take() {
-        let signal = match &lock.frame_source {
-            FrameSource::DisplayLink(Some(frame_source)) => frame_source.take_signal(),
-            _ => None,
-        };
         let (signal_at, signal_source) = signal.map_or(
             (None, FrameRequestSource::NativeCallback),
             |(at, source)| (Some(at), source),
         );
         drop(lock);
-        let probe = probe_start();
         callback(RequestFrameOptions {
             signal_at,
             signal_source,
             ..Default::default()
         });
-        probe_end(probe, "cv");
         let Some(mut lock) = live_state(&window_state) else {
             return;
         };
+        lock.finish_paced_frame();
         lock.request_frame_callback = Some(callback);
         drop(lock);
         native_views::check_pointer_after_frame(&window_state);
@@ -5503,6 +5492,9 @@ fn metal_frame(
             (update.targetPresentationTimestamp() * 1e9) as u64);
     }
     metal_frames.note_update();
+    if lock.pending_turn.load(Ordering::Relaxed) {
+        return;
+    }
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };
@@ -5512,14 +5504,12 @@ fn metal_frame(
     let force_render = std::mem::take(&mut lock.force_next_frame);
     drop(lock);
     metal_frames.begin_frame();
-    let probe = probe_start();
     callback(RequestFrameOptions {
         force_render,
         signal_at,
         signal_source: FrameRequestSource::NativeCallback,
         ..Default::default()
     });
-    probe_end(probe, "metal");
     let mut lock = window_state.lock();
     // A frame with nothing to draw leaves its drawable unused; releasing it
     // lets the link hand it out again.
@@ -5527,6 +5517,7 @@ fn metal_frame(
     if lock.closed.load(Ordering::Acquire) {
         return;
     }
+    lock.finish_paced_frame();
     lock.request_frame_callback = Some(callback);
     metal_frames.end_frame(used_drawable);
     drop(lock);
@@ -5542,19 +5533,21 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
         return;
     };
     let frames = frames.clone();
+    if lock.pending_turn.load(Ordering::Relaxed) {
+        return;
+    }
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };
     drop(lock);
     frames.begin_frame();
-    let probe = probe_start();
     callback(RequestFrameOptions {
         signal_at,
         signal_source: FrameRequestSource::NativeCallback,
         ..Default::default()
     });
-    probe_end(probe, "ca");
     if let Some(mut lock) = live_state(window_state) {
+        lock.finish_paced_frame();
         lock.request_frame_callback = Some(callback);
     }
     frames.end_frame();

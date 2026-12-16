@@ -976,7 +976,7 @@ test("realm response pressure keeps frames moving", async () => {
   }
 }, 30000);
 
-async function measureReplies(mode: string) {
+async function measureReplies(slowFrame: boolean) {
   const server = Bun.listen({
     hostname: "127.0.0.1",
     port: 0,
@@ -986,14 +986,23 @@ async function measureReplies(mode: string) {
       },
     },
   });
-  const host = await launch({
-    app: "packages/test/apps/isolator/src/main.ts",
-    label: "isolator-waves",
-    env: MACOS ? { SK_FRAME_PROBE: mode, SK_WINDOW_FOCUS: mode === "slow" ? "normal" : "never" } : {},
-    window: [160, 100],
-  });
+  let host: typeof app | undefined;
   try {
-    if (MACOS) console.log("windows", mode, JSON.stringify(await host.send("windows", { native: true })));
+    host = await launch({
+      app: "packages/test/apps/isolator/src/main.ts",
+      label: "isolator-waves",
+      env: { SK_WINDOW_FOCUS: slowFrame ? "normal" : "never" },
+      window: [160, 100],
+    });
+    if (MACOS && !slowFrame) {
+      const deadline = Date.now() + 5000;
+      for (;;) {
+        const { windows } = await host.send("windows", { native: true });
+        const state = windows[0]?.native;
+        if (state?.is_visible && !state.is_miniaturized && state.occlusion_state_visible === false) break;
+        if (Date.now() > deadline) throw new Error("sample is not covered: " + JSON.stringify(state));
+      }
+    }
     const results = await runAt(
       "vm",
       `
@@ -1003,7 +1012,17 @@ async function measureReplies(mode: string) {
       const reader=tcp.readable.getReader(),writer=tcp.writable.getWriter();
       const times=[],visibleFrames=[],hiddenMs=[],jobs=[];
       let active=true;
-      function frame(t){if(active){times.push(t);document.getElementById("ready").style.opacity=String(0.7+Math.sin(t/200)*0.25);requestAnimationFrame(frame)}}
+      function frame(t){
+        if(!active)return;
+        times.push(t);
+        const ready=document.getElementById("ready");
+        const budget=${slowFrame ? 1000 / 60 : 0};
+        const start=performance.now();
+        let phase=t/200;
+        while(performance.now()-start<budget) phase+=0.00001;
+        ready.style.opacity=String(0.7+Math.sin(phase)*0.25);
+        requestAnimationFrame(frame);
+      }
       try {
         await new Promise(r=>requestAnimationFrame(r));requestAnimationFrame(frame);
         for(const hidden of [false,true]){
@@ -1039,35 +1058,32 @@ async function measureReplies(mode: string) {
       intervals: number;
       p95: number;
     };
-    console.log("waves", mode, JSON.stringify(sample));
-    if (MACOS)
-      console.log(
-        readFileSync(host.hostLog, "utf8")
-          .split("\n")
-          .filter((l) => l.includes("[probe]"))
-          .join("\n"),
-      );
     return sample;
   } finally {
     server.stop(true);
-    await host.close();
+    await host?.close();
   }
 }
 
 test("isolate and TCP replies run between frames and in a hidden window", async () => {
-  const samples = [await measureReplies("two")];
+  // The quiet sample opens underneath the fixture. The second sample spends a refresh in each rAF.
+  const samples = [await measureReplies(false)];
   if (MACOS) {
-    await app.eval("__SK_WINDOW__.appWindow.hide(), true");
     try {
+      await app.eval("__SK_WINDOW__.appWindow.hide(), true");
       const deadline = Date.now() + 5000;
       while (await app.eval("__SK_WINDOW__.appWindow.isVisible()")) {
         if (Date.now() > deadline) throw new Error("fixture still visible");
       }
-      console.log("other window", JSON.stringify(await app.send("windows", { native: true })));
-      samples.push(await measureReplies("one"));
-      if (process.env.GITHUB_ACTIONS) samples.push(await measureReplies("slow"));
+      samples.push(await measureReplies(true));
     } finally {
       await app.eval("__SK_WINDOW__.appWindow.show(), true");
+    }
+    if (process.env.GITHUB_ACTIONS) {
+      console.info(
+        "Reply frames (covered, slow)",
+        samples.map((s) => s.visibleFrames),
+      );
     }
   }
   for (const sample of samples) {
