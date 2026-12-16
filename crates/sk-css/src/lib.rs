@@ -60,7 +60,7 @@ pub use animator::{
 };
 pub use corner_shape::to_css as corner_shape_css;
 pub use dynamic_range::{DynamicRangeLimit, CONSTRAINED_HEADROOM};
-pub use element::{Interaction, MatchDom};
+pub use element::{Interaction, MatchDom, PEER_PARENT};
 pub use font_axes::{
     font_style_css, font_variations, font_variations_css, font_width_css, font_width_percent,
 };
@@ -690,6 +690,7 @@ struct RuleEntry {
     layer: u16,
     selector: Selector<'static>,
     live: bool,
+    single_peer: bool,
     control_origin: Option<Box<Selector<'static>>>,
     normal: Option<Rc<StyleRefinement>>,
     important: Option<Rc<StyleRefinement>>,
@@ -1140,6 +1141,7 @@ struct RuleIndex {
     by_parent_class: std::collections::HashMap<Box<str>, Vec<u32>>,
     by_parent_tag: std::collections::HashMap<Box<str>, Vec<u32>>,
     by_ancestor_class: KeyMap,
+    ancestor_hits: std::cell::RefCell<Vec<u32>>,
     any: Vec<u32>,
     enabled: bool,
 }
@@ -1703,7 +1705,11 @@ impl Engine {
     }
 
     pub fn classes_keyed_on_the_parent(&self) -> impl Iterator<Item = &str> {
-        self.index.by_parent_class.keys().map(|k| &**k)
+        self.index
+            .by_parent_class
+            .keys()
+            .chain(self.index.by_ancestor_class.keys())
+            .map(|k| &**k)
     }
 
     pub fn uses_group_states(&self) -> bool {
@@ -1895,12 +1901,22 @@ impl Engine {
                 f(i, BUCKET_ROOT);
             }
         }
-        for (class, rules) in &ix.by_ancestor_class {
-            if std::iter::successors(node.parent(), MatchDom::parent).any(|p| p.has_class(class)) {
-                for &i in rules {
-                    f(i, BUCKET_PARENT);
-                }
+        if !ix.by_ancestor_class.is_empty() {
+            let mut seen = ix.ancestor_hits.take();
+            for parent in std::iter::successors(node.parent(), MatchDom::parent) {
+                parent.each_class(&mut |class| {
+                    if let Some(rules) = ix.by_ancestor_class.get(class) {
+                        if !seen.contains(&rules[0]) {
+                            seen.push(rules[0]);
+                            for &i in rules {
+                                f(i, BUCKET_PARENT);
+                            }
+                        }
+                    }
+                });
             }
+            seen.clear();
+            ix.ancestor_hits.replace(seen);
         }
         if !(ix.by_parent_tag.is_empty()
             && ix.by_parent_class.is_empty()
@@ -2160,13 +2176,14 @@ impl Engine {
                 } else {
                     sel.clone().into_owned()
                 };
-                let owned = state_groups::forgive(owned);
+                let owned = state_groups::forgive(owned, None);
                 // UA rules lose to every author rule; a split group keeps the specificity it had whole.
                 let specificity = if self.collecting_ua {
                     0
                 } else {
                     owned.specificity()
                 };
+                let owned = state_groups::forgive(owned, Some(&mut self.diagnostics));
                 let variants: Vec<Selector<'static>> = match state_groups::expand(&sel_text(&owned))
                 {
                     Some(texts) => texts
@@ -2180,6 +2197,7 @@ impl Engine {
                     let owned = state_groups::unwrap(owned);
                     let sel = &owned;
                     let live = state_groups::live(sel);
+                    let single_peer = live && state_groups::single_peer(sel);
                     let Some((states, ancestor)) = classify_states(sel, &mut self.diagnostics)
                     else {
                         continue;
@@ -2270,7 +2288,7 @@ impl Engine {
                     self.group_states |= ancestor.is_some();
                     self.generated_states |= generated && (states != 0 || ancestor.is_some());
                     self.state_custom |= pseudo.is_none()
-                        && (states != 0 || ancestor.is_some())
+                        && (live || states != 0 || ancestor.is_some())
                         && (converted.normal_custom.is_some()
                             || converted.important_custom.is_some());
                     self.index.file(sel, self.rules.len() as u32);
@@ -2280,6 +2298,7 @@ impl Engine {
                         index: self.rules.len() as u32,
                         selector: owned,
                         live,
+                        single_peer,
                         control_origin,
                         normal: converted.normal.clone(),
                         important: converted.important.clone(),
@@ -2622,12 +2641,18 @@ impl Engine {
         let el = element::El(node, false);
         let mut matched: Vec<&RuleEntry> = Vec::new();
         let mut generated_dependencies = Vec::new();
+        let deps = std::cell::RefCell::new(element::Watches::default());
         let mut custom_dependencies = Vec::new();
         let mut inactive_custom = Vec::new();
         let mut tested = 0u64;
         let mut by_bucket = [0u32; 6];
         self.candidates(&node, &mut |i, bucket| {
             let rule = &self.rules[i as usize];
+            match rule.pseudo {
+                Some(PseudoElement::Marker) if !node.has_tag("li") => return,
+                Some(PseudoElement::DetailsContent) if !node.has_tag("details") => return,
+                _ => {}
+            }
             if let Some(c) = rule.condition {
                 if !self.conditions[c as usize].eval(env) {
                     return;
@@ -2644,15 +2669,22 @@ impl Engine {
                 MatchingContext::new(mode, None, None, QuirksMode::NoQuirks);
             let selector = rule.control_origin.as_deref().unwrap_or(&rule.selector);
             let hit = if rule.live {
-                let deps = std::cell::RefCell::new(&mut custom_dependencies);
-                matches_selector(
+                let obs = element::Observer {
+                    deps: &deps,
+                    peer_subject: rule.single_peer.then(|| node.key()),
+                };
+                let hit = matches_selector(
                     selector,
                     0,
                     None,
-                    &element::El(node, &deps),
+                    &element::El(node, obs),
                     &mut ctx,
                     &mut |_, _| {},
-                )
+                );
+                if rule.single_peer {
+                    deps.borrow_mut().finish(node, hit);
+                }
+                hit
             } else {
                 matches_selector(selector, 0, None, &el, &mut ctx, &mut |_, _| {})
             };
@@ -2711,6 +2743,12 @@ impl Engine {
                 matched.push(rule);
             }
         });
+        let live_deps = deps.into_inner().into_vec();
+        if custom_dependencies.is_empty() {
+            custom_dependencies = live_deps;
+        } else {
+            custom_dependencies.extend(live_deps);
+        }
         let has_starting = !starting && matched.iter().any(|rule| rule.starting);
         if !starting {
             matched.retain(|rule| !rule.starting);
@@ -3136,10 +3174,6 @@ impl Engine {
                     let (slot, seen) = match which {
                         PseudoElement::Marker | PseudoElement::DetailsContent => {
                             let index = usize::from(which == PseudoElement::DetailsContent);
-                            let tag = if index == 0 { "li" } else { "details" };
-                            if !node.has_tag(tag) {
-                                continue;
-                            }
                             (
                                 &mut **parts[index].get_or_insert_with(Default::default),
                                 &mut seen_part,
@@ -4732,7 +4766,8 @@ pub fn query_all_in<D: MatchDom>(
             return Err(format!("`{sel}` is not a selector"));
         };
         for s in &style.selectors.0 {
-            let owned = state_groups::forgive(s.clone());
+            let owned = state_groups::forgive(s.clone(), None);
+            let owned = state_groups::forgive(owned, Some(&mut diagnostics));
             let s = &owned;
             if !probe_runnable(s) {
                 return Err(format!(
@@ -8544,6 +8579,44 @@ mod tests {
         }
         fn is_root(&self) -> bool {
             self.r.is_root()
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn variant_resolve_timing() {
+        let mut sheet = String::from(
+            r".group:hover .group-hover\:x { opacity:.8 }
+               :is(:where(.group):hover .group-hover\:x) { color: red }
+               .peer:checked ~ .peer-checked\:x { background: blue }
+               .not-hover\:x:not(:hover) { padding: 2px }
+               :where(.stack *) { margin-top: 4px }",
+        );
+        for i in 0..64 {
+            sheet.push_str(&format!(":where(.stack-{i} *) {{ padding: {i}px }}"));
+        }
+        let engine = Engine::compile(&sheet);
+        let mut d = doc();
+        d.nodes[1].1 = "group stack";
+        d.nodes[2] = (
+            "input",
+            "peer",
+            1,
+            vec![("type", "checkbox"), (":checked", "")],
+        );
+        d.nodes[3].1 = "group-hover:x peer-checked:x not-hover:x";
+        let target = LiveRef {
+            r: DocRef { doc: &d, i: 3 },
+            hovered: &[1],
+            focused: 0,
+            keyboard: false,
+        };
+        for _ in 0..7 {
+            let start = std::time::Instant::now();
+            for _ in 0..20000 {
+                std::hint::black_box(engine.compute(target, None, &Env::default()));
+            }
+            eprintln!("variant resolve {:?}", start.elapsed());
         }
     }
 

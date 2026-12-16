@@ -94,6 +94,19 @@ describe("a press focuses the nearest focusable area, before its mouseup", () =>
         const { log, active } = await press(id);
         bunExpect(log).toEqual(chrome(id, to));
         bunExpect(active).toBe(to === "kept" ? "field" : (to ?? "BODY"));
+        if (id === "sum") {
+          const open = () => app.eval('document.getElementById("sum").parentNode.open');
+          bunExpect(await open()).toBe(true);
+          for (const [key, expected] of [
+            ["Enter", false],
+            ["Space", true],
+          ] as const) {
+            await app.press(key);
+            const deadline = Date.now() + 5_000;
+            while ((await open()) !== expected && Date.now() < deadline) await sleep(20);
+            bunExpect(await open()).toBe(expected);
+          }
+        }
       },
       T,
     );

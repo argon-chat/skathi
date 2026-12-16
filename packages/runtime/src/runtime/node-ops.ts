@@ -90,7 +90,7 @@ export const nodeOps: NodeOps = {
     }
     // The host must deliver `click` for `<label>` (it activates its control) and `<button>` (it submits), and `keydown`
     // for `<input>` (implicit submission), whether or not anything listens.
-    if (type === "label" || type === "button") syncListenerFlag(el, "click");
+    if (type === "label" || type === "button" || type === "summary") syncListenerFlag(el, "click");
     if (type === "input") syncListenerFlag(el, "keydown");
     if (type === "input" || type === "textarea") syncListenerFlag(el, "input");
     if (type === "canvas") adoptCanvas(el);

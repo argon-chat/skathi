@@ -743,22 +743,25 @@ fn boundary(old: &[u32], new: &[u32]) -> (Vec<u32>, Vec<u32>) {
 }
 
 fn restyle_hover(left: &[u32], entered: &[u32], window: &mut Window, cx: &mut App) {
+    if update_hover(left, entered) {
+        crate::render::request_repaint(window, cx);
+    }
+}
+
+fn update_hover(left: &[u32], entered: &[u32]) -> bool {
     for &id in left {
         tree::note_hover(id, false);
     }
     for &id in entered {
         tree::note_hover(id, true);
     }
-    let restyled = tree::with_tree(|t| {
+    tree::with_tree(|t| {
         let mut any = false;
         for &id in left.iter().chain(entered) {
             any |= t.touch_hover_styled(id);
         }
         any
-    });
-    if restyled {
-        crate::render::request_repaint(window, cx);
-    }
+    })
 }
 
 /// Moves `:hover` to `path` without boundary events: a tap's hover staying on what it tapped,
@@ -1033,6 +1036,47 @@ mod tests {
                 disabled_button,
             ]
         });
+    }
+
+    #[test]
+    fn moving_over_a_peer_without_its_own_hover_style_updates_the_label() {
+        tree::set_stylesheet(".peer:hover ~ .label { opacity:.5 }".into());
+        let (root, peer, label) = tree::with_tree(|t| {
+            let root = t.create_root();
+            let tag = t.intern("div");
+            let [peer, label] = ["peer", "label"].map(|class| {
+                let id = t.create_element(tag);
+                t.set_class(id, class);
+                t.insert(id, root, 0);
+                id
+            });
+            (root, peer, label)
+        });
+        tree::flush_pending_style();
+        assert!(tree::read_tree(|t| t
+            .node(peer)
+            .unwrap()
+            .computed
+            .as_ref()
+            .unwrap()
+            .hover
+            .is_none()));
+        for (from, to, opacity) in [(label, peer, Some(0.5)), (peer, label, None)] {
+            let (left, entered) = boundary(&[from, root], &[to, root]);
+            assert!(update_hover(&left, &entered));
+            tree::flush_pending_style();
+            assert_eq!(
+                tree::read_tree(|t| t
+                    .node(label)
+                    .unwrap()
+                    .computed
+                    .as_ref()
+                    .unwrap()
+                    .base
+                    .opacity),
+                opacity
+            );
+        }
     }
 
     #[test]

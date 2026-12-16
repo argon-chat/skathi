@@ -331,6 +331,9 @@ pub(crate) fn resolved_role(t: &Tree, id: u32, node: &Node) -> Option<Role> {
 }
 
 fn implicit_from(t: &Tree, id: u32, tag: &str) -> Option<Role> {
+    if tag == "summary" && !crate::render::summarizes_details(t, id) {
+        return None;
+    }
     let input_type = t.prop(id, "type").map(str::to_ascii_lowercase);
     let has_href = t.prop(id, "href").is_some();
     let alt_empty = t.prop(id, "alt").is_some_and(|a| a.is_empty());
@@ -562,7 +565,10 @@ pub(crate) fn apply<E: StatefulInteractiveElement>(mut e: E, t: &Tree, id: u32, 
     if let Some(selected) = t.prop(id, "aria-selected").and_then(aria_bool) {
         e = e.aria_selected(selected);
     }
-    if let Some(expanded) = t.prop(id, "aria-expanded").and_then(aria_bool) {
+    if let Some(expanded) = crate::details::summary(t, id)
+        .map(|(_, open)| open)
+        .or_else(|| t.prop(id, "aria-expanded").and_then(aria_bool))
+    {
         e = e.aria_expanded(expanded);
     }
     if let Some(orientation) = t.prop(id, "aria-orientation").and_then(orientation) {

@@ -8,5 +8,9 @@
       </div>
     </div>
     <input required class="text-3xl required:opacity-90 not-focus:p-2" value="Ridge trail" />
+    <details class="open:opacity-80">
+      <summary>Route notes</summary>
+      Follow the ridge markers.
+    </details>
   </main>
 </template>
