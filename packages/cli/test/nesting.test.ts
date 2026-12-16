@@ -22,3 +22,12 @@ test("Vue and Svelte scope nested styles without losing the parent", async () =>
     expect(fileFindings("Panel.css", css, false)).toEqual([]);
   }
 });
+
+test("nested diagnostics preserve selectors through groups and point at the child", () => {
+  const valid = ".panel { @media (width >= 1px) { @layer base { > button { &:hover { color:red } } } } }";
+  expect(fileFindings("Panel.css", valid, false)).toEqual([]);
+  const invalid = valid.replace(":hover", ":lang(en)");
+  const issues = fileFindings("Panel.css", invalid, false);
+  expect(issues.map((issue) => issue.code)).toEqual(["SK4003"]);
+  expect(issues[0]?.range.start.character).toBe(invalid.indexOf("&"));
+});
