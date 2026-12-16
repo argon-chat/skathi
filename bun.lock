@@ -67,7 +67,7 @@
         "vue": "3.5.41",
       },
       "peerDependencies": {
-        "tailwindcss": "^3.4",
+        "tailwindcss": "^3.4 || ^4",
         "vite-plus": "^1.7.0",
       },
       "optionalPeers": [

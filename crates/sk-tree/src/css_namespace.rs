@@ -3,7 +3,7 @@
 
 use std::ffi::c_void;
 
-use sk_runtime::host::{global, method, string_arg, warn_compat};
+use sk_runtime::host::{global, method, string_arg};
 use sk_runtime::host_fn;
 use sk_runtime::redjs::webapi::util::*;
 use sk_runtime::JsRuntime;
@@ -71,25 +71,44 @@ host_fn!(fn css_supports(g, args) {
     enc_bool(answer)
 });
 
+thread_local! {
+    static PROPERTIES: std::cell::RefCell<Vec<sk_css::Registration>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn compile(sheets: &[&str]) -> sk_css::Engine {
+    PROPERTIES.with_borrow(|props| sk_css::Engine::compile_registered(sheets, props))
+}
+
 host_fn!(fn css_register_property(g, args) {
     let options = args.arg(0).0;
-    let name = if is_cell(options) { unsafe { string_arg(g, get(g, options, "name")) } } else { None };
-    let shown = name.map_or_else(String::new, |n| format!("(\"{n}\")"));
+    // SAFETY: the options and its property values belong to the calling JS context.
     unsafe {
-        warn_compat(
-            g,
-            "CSS.registerProperty",
-            &format!(
-                "CSS.registerProperty{shown} does nothing here: custom properties are untyped strings, so a \
-                 registered syntax, inherits or initialValue has nothing to enforce. Write the initial value \
-                 where the property is used (`var(--x, 0)`)"
-            ),
-        )
-    };
+        if !is_cell(options) {
+            return throw_type_error(g, "CSS.registerProperty needs a property definition");
+        }
+        let Some(name) = string_arg(g, get(g, options, "name")) else {
+            return throw_type_error(g, "A custom property needs a name");
+        };
+        let inherits = get(g, options, "inherits");
+        if inherits == UNDEF {
+            return throw_type_error(g, "Specify whether the property inherits");
+        }
+        let syntax = string_arg(g, get(g, options, "syntax")).unwrap_or_else(|| "*".into());
+        let initial = string_arg(g, get(g, options, "initialValue"));
+        let Some(reg) = sk_css::Registration::new(&name, &syntax, to_bool(g, inherits), initial.as_deref()) else {
+            return throw_type_error(g, "Invalid custom property name, syntax or initial value");
+        };
+        if PROPERTIES.with_borrow(|props| props.iter().any(|r| r.name() == name)) {
+            return throw_type_error(g, "This property is already registered");
+        }
+        PROPERTIES.with_borrow_mut(|props| props.push(reg));
+    }
+    crate::tree::registered_property_changed();
     UNDEF
 });
 
 pub(crate) fn install(rt: &JsRuntime) {
+    PROPERTIES.with_borrow_mut(Vec::clear);
     unsafe {
         let g = rt.raw();
         let css = new_object(g, UNDEF);
@@ -125,6 +144,43 @@ mod tests {
         assert_eq!(escape("\u{1}\u{7f}"), "\\1 \\7f ");
         assert_eq!(escape("r:é_δ"), "r\\:é_δ");
         assert_eq!(escape("radix-:r1:"), "radix-\\:r1\\:");
+    }
+
+    #[test]
+    fn registered_properties_reach_computed_style() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(install);
+            let id = crate::tree::with_tree(|t| {
+                let root = t.create_root();
+                let tag = t.intern("div");
+                let id = t.create_element(tag);
+                t.insert(id, root, 0);
+                id
+            });
+            js("CSS.registerProperty({name:'--width',syntax:'<length>',inherits:false,initialValue:'0'})");
+            js("CSS.registerProperty({name:'--inherited',syntax:'<length>',inherits:true,initialValue:'1px'})");
+            js("CSS.registerProperty({name:'--raw',inherits:false})");
+            crate::tree::set_stylesheet(":root{--width:8px;--inherited:4px;--raw:text} div{--bad:blue;--width:var(--bad);--inherited:var(--bad);--result:var(--raw,empty)}".into());
+            assert_eq!(
+                crate::dom::computed_value(id, "--inherited").as_deref(),
+                Some("4px")
+            );
+            assert_eq!(
+                crate::dom::computed_value(id, "--result").as_deref(),
+                Some("empty")
+            );
+            assert_eq!(
+                crate::dom::computed_value(id, "--width").as_deref(),
+                Some("0px")
+            );
+            crate::tree::set_stylesheet("div{--width:2em;font-size:12px}".into());
+            crate::tree::with_tree(|t| t.mark_dirty());
+            assert_eq!(
+                crate::dom::computed_value(id, "--width").as_deref(),
+                Some("24px")
+            );
+            PROPERTIES.with_borrow_mut(Vec::clear);
+        });
     }
 
     #[test]

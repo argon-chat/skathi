@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { installedV4, entry as tailwindEntry, noEntry } from "../tailwind4";
 import { requireAppDependencies } from "../cli/app-deps";
 import { loadAppConfig } from "../cli/config";
 import { appShadersDir, compileAppEffects, EffectsError, hasAppEffects } from "../effects/compile";
@@ -157,6 +158,15 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
       });
     }
     return analyze({ ...base, modules: [], findings });
+  }
+  if (
+    installedV4(config.appRoot) &&
+    !readStyleSources([
+      ...graph.modules.filter((f) => /\.(?:vue|svelte|html?|css)$/i.test(f)),
+      ...(graph.styles ?? []),
+    ]).some(({ text }) => tailwindEntry.test(text))
+  ) {
+    findings.push({ file: config.entry, range: ZERO_RANGE, code: "SK4004", message: noEntry, related: [] });
   }
   progress.detail(`${graph.modules.length} files`);
   return analyze({

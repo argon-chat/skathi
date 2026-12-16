@@ -15,17 +15,19 @@ const out = join(
   "skathi-tailwind",
   key,
 );
-if (["flat.css", "nested.css", "candidates.txt"].every((file) => existsSync(join(out, file)))) {
+const base = join(out, "app");
+const cached = ["flat.css", "nested.css", "candidates.txt"].every((file) => existsSync(join(out, file)));
+if (cached && !process.argv.includes("--page")) {
   console.log(out);
   process.exit(0);
 }
-mkdirSync(out, { recursive: true });
-const base = join(out, "app");
-mkdirSync(base, { recursive: true });
-for (const file of ["package.json", "bun.lock"]) copyFileSync(join(app, file), join(base, file));
-execFileSync(process.execPath, ["install", "--frozen-lockfile"], { cwd: base, stdio: ["ignore", 2, 2] });
+if (!cached) {
+  mkdirSync(base, { recursive: true });
+  for (const file of ["package.json", "bun.lock"]) copyFileSync(join(app, file), join(base, file));
+  execFileSync(process.execPath, ["install", "--frozen-lockfile"], { cwd: base, stdio: ["ignore", 2, 2] });
+}
 const load = createRequire(join(base, "package.json"));
-const tw = load("@tailwindcss/node") as {
+type Compiler = {
   __unstable__loadDesignSystem(
     css: string,
     options: { base: string },
@@ -39,6 +41,14 @@ const tw = load("@tailwindcss/node") as {
   ): Promise<{ build(candidates: string[]): string }>;
   optimize(css: string, options: { minify: boolean }): { code: string };
 };
+const tw = load("@tailwindcss/node") as Compiler;
+if (process.argv.includes("--page")) {
+  const page = readFileSync(join(app, "src/App.vue"), "utf8");
+  const classes = Array.from(page.matchAll(/class="([^"]+)"/g), (m) => m[1]!.split(/\s+/)).flat();
+  const compiler = await tw.compile(readFileSync(join(app, "src/app.css"), "utf8"), { base, onDependency() {} });
+  console.log(tw.optimize(compiler.build(classes), { minify: false }).code);
+  process.exit(0);
+}
 const css = '@import "tailwindcss";';
 const design = await tw.__unstable__loadDesignSystem(css, { base });
 const classes = design.getClassList().map(([name]) => name);

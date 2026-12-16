@@ -93,7 +93,13 @@ export async function compileSvelte(
   appRoot: string,
   absPath: string,
   source: string,
-  o: { dev: boolean; filename: string; native?: boolean; sourceMap?: boolean },
+  o: {
+    dev: boolean;
+    filename: string;
+    native?: boolean;
+    sourceMap?: boolean;
+    style?: (text: string) => Promise<string>;
+  },
 ): Promise<SvelteOutput> {
   const written = source;
   const svelte = await svelteCompiler(appRoot);
@@ -121,12 +127,12 @@ export async function compileSvelte(
     };
   }
   let restore = (css: string) => css;
-  if (/@haptic-pattern\b/i.test(source)) {
+  if (o.style || /@haptic-pattern\b/i.test(source)) {
     const prepared = await svelte.preprocess(
       source,
       {
-        style({ content }) {
-          const patterns = protectHapticPatterns(content);
+        async style({ content }) {
+          const patterns = protectHapticPatterns(o.style ? await o.style(content) : content);
           restore = patterns.restore;
           return { code: patterns.css };
         },

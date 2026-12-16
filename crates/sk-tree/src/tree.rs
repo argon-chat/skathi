@@ -2955,7 +2955,12 @@ pub fn set_stylesheet_with_head(css: String, head: Vec<String>) -> bool {
 fn compile(sources: &[String]) -> sk_css::Engine {
     crate::fonts::note_sheet(&sources.join("\n"));
     let sheets: Vec<&str> = sources.iter().map(String::as_str).collect();
-    sk_css::Engine::compile_sheets(&sheets)
+    crate::css_namespace::compile(&sheets)
+}
+
+pub(crate) fn registered_property_changed() {
+    set_engine(compile(&sheet_sources()));
+    with_tree(|t| t.mark_dirty());
 }
 
 /// Web fonts were registered: sk-css chose every `font-family` against the fonts installed when it

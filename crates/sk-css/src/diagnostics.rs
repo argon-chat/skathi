@@ -184,7 +184,10 @@ fn visit(
                     // These are consumed by the bundler or carry descriptors instead of CSS properties.
                     "import" | "charset" | "font-face" => {}
                     "layer" => visit(nodes, tailwind, false, Targets::default(), out),
-                    "tailwind" | "apply" | "variants" | "screen" if tailwind => {}
+                    "tailwind" | "apply" | "variants" | "screen" | "theme" | "utility"
+                    | "variant" | "custom-variant" | "reference" | "source" | "plugin"
+                    | "config"
+                        if tailwind => {}
                     "supports" => {
                         if crate::supports_condition_text(params) {
                             visit(nodes, tailwind, false, Targets::default(), out);
@@ -208,7 +211,7 @@ fn visit(
                         let engine = collect(&src);
                         if let Some(reason) = engine.diagnostics.first() {
                             let help = match name.as_str() {
-                                "property" => "Skathi registers custom properties with percentage syntax and a percentage initial value. Use an ordinary custom property for other syntaxes.",
+                                "property" => "Check the syntax, inheritance flag and initial value of this custom property.",
                                 "scope" => "Scope these rules with a class selector.",
                                 "container" | "media" | "haptic-pattern" => reason.as_str(),
                                 _ => "Move the styling into a supported rule.",
@@ -604,8 +607,7 @@ mod tests {
             tag: None,
             tailwind: false,
         });
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].code, "SK4004");
+        assert!(out.is_empty());
     }
 
     #[test]

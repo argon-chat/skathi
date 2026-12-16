@@ -106,7 +106,7 @@ pub use media::{
     match_media, match_media_with_demand, ComputePressure, Contrast, DisplayMode, Env, PowerScheme,
 };
 #[doc(hidden)]
-pub use registered::CustomAnimationContext;
+pub use registered::{CustomAnimationContext, Registration};
 pub use rgb_space::{convert_rgb, from_linear, to_linear, RgbSpace};
 pub use text_box::{FieldSizing, LayoutValue, TextBoxEdge, TextBoxMetrics, TextBoxTrim};
 pub use transition::{
@@ -1076,7 +1076,9 @@ pub struct Engine {
     keyframes: std::collections::HashMap<Box<str>, Vec<KeyframesBlock>>,
     haptic_patterns:
         std::collections::HashMap<String, Vec<(Option<u32>, Rc<haptics::Pattern>, u16)>>,
-    percentage_properties: Vec<(Option<u32>, registered::PercentageRegistration)>,
+    properties: Vec<(Option<u32>, Registration)>,
+    reset_blocks: Vec<std::ops::Range<u32>>,
+    active: std::cell::RefCell<Option<(Env, Rc<registered::Registry>)>>,
     viewport_blocks: Vec<ViewportBlock>,
     viewport_unkept: bool,
     functions: Rc<functions::Table>,
@@ -1486,7 +1488,9 @@ impl Engine {
             state_custom: false,
             keyframes: std::collections::HashMap::new(),
             haptic_patterns: Default::default(),
-            percentage_properties: Vec::new(),
+            properties: Vec::new(),
+            reset_blocks: Vec::new(),
+            active: Default::default(),
             viewport_blocks: Vec::new(),
             viewport_unkept: false,
             functions: Rc::default(),
@@ -1504,6 +1508,10 @@ impl Engine {
     }
 
     pub fn compile_sheets(sheets: &[&str]) -> Engine {
+        Self::compile_registered(sheets, &[])
+    }
+
+    pub fn compile_registered(sheets: &[&str], properties: &[Registration]) -> Engine {
         let mut engine = Self::empty();
         // The flag describes THIS sheet: a resize only recompiles when the sheet currently
         // installed actually resolves a viewport unit.
@@ -1535,18 +1543,79 @@ impl Engine {
             for list in engine.haptic_patterns.values_mut() {
                 list.sort_by_key(|b| rank(b.2));
             }
-            for (_, reg) in &mut engine.percentage_properties {
+            for (_, reg) in &mut engine.properties {
                 reg.layer = rank(reg.layer);
             }
-            engine
-                .percentage_properties
-                .sort_by_key(|(_, reg)| reg.layer);
+            engine.properties.sort_by_key(|(_, reg)| reg.layer);
             Rc::get_mut(&mut engine.functions)
                 .unwrap()
                 .order_layers(rank);
         }
+        engine
+            .properties
+            .extend(properties.iter().cloned().map(|p| (None, p)));
+        engine.skip_resets();
         engine.shrink();
         engine
+    }
+
+    fn registry(&self, env: &Env) -> Option<Rc<registered::Registry>> {
+        if self.properties.is_empty() {
+            return None;
+        }
+        let mut active = self.active.borrow_mut();
+        if let Some((previous, registry)) = &*active {
+            if previous == env {
+                return Some(registry.clone());
+            }
+        }
+        let mut registry = registered::Registry::new();
+        for (condition, property) in &self.properties {
+            if condition.is_none_or(|i| self.conditions[i as usize].eval(env)) {
+                registry.insert(property.name.clone(), Rc::new(property.clone()));
+            }
+        }
+        let registry = Rc::new(registry);
+        *active = Some((*env, registry.clone()));
+        Some(registry)
+    }
+
+    fn skip_resets(&mut self) {
+        if self.reset_blocks.is_empty() {
+            return;
+        }
+        let mut defaults = std::collections::HashMap::new();
+        for (condition, reg) in &self.properties {
+            defaults.insert(
+                &reg.name,
+                if !reg.inherits && condition.is_none() {
+                    Some(reg)
+                } else {
+                    None
+                },
+            );
+        }
+        for range in std::mem::take(&mut self.reset_blocks) {
+            let rules = &mut self.rules[range.start as usize..range.end as usize];
+            let Some(list) = rules.first().and_then(|r| r.normal_custom.as_ref()) else {
+                continue;
+            };
+            if list.iter().all(|(name, value)| {
+                name.starts_with("--tw-")
+                    && defaults.get(name).copied().flatten().is_some_and(|reg| {
+                        if vars::is_wide_initial(value) {
+                            true
+                        } else {
+                            registered::compute(&reg.syntax, value)
+                                .is_some_and(|v| Some(v) == reg.initial)
+                        }
+                    })
+            }) {
+                for rule in rules {
+                    rule.normal_custom = None;
+                }
+            }
+        }
     }
 
     fn shrink(&mut self) {
@@ -1616,20 +1685,9 @@ impl Engine {
         new_parent: &Rc<Vars>,
         env: &Env,
     ) -> (Rc<Vars>, Rc<VarChanges>) {
-        let filtered = (!self.percentage_properties.is_empty())
-            .then(|| {
-                changes.filter(|name| {
-                    self.percentage_properties
-                        .iter()
-                        .rev()
-                        .find(|(cond, reg)| {
-                            reg.name == name
-                                && cond.is_none_or(|c| self.conditions[c as usize].eval(env))
-                        })
-                        .is_none_or(|(_, reg)| reg.inherits)
-                })
-            })
-            .flatten();
+        let filtered = self.registry(env).and_then(|registry| {
+            changes.filter(|name| registry.get(name).is_none_or(|reg| reg.inherits))
+        });
         let all = filtered.is_none();
         let inherited = filtered.map(Rc::new).unwrap_or_else(|| changes.clone());
         (
@@ -1865,26 +1923,23 @@ impl Engine {
                     continue;
                 }
                 CssRule::Property(property) => {
-                    use lightningcss::values::syntax::{
-                        ParsedComponent, SyntaxComponentKind, SyntaxString,
-                    };
-                    let percentage = matches!(&property.syntax, SyntaxString::Components(parts)
-                        if parts.len() == 1 && matches!(parts[0].kind, SyntaxComponentKind::Percentage));
-                    if percentage {
-                        if let Some(ParsedComponent::Percentage(initial)) = &property.initial_value
-                        {
-                            self.percentage_properties.push((
-                                condition,
-                                registered::PercentageRegistration {
-                                    layer,
-                                    name: property.name.0.to_string(),
-                                    inherits: property.inherits,
-                                    initial: initial.0,
-                                },
-                            ));
-                        }
-                    } else {
-                        at_rule_ignored(rule, &mut self.diagnostics);
+                    let initial = property
+                        .initial_value
+                        .as_ref()
+                        .and_then(registered::serialize);
+                    if initial.is_some()
+                        || property.syntax == lightningcss::values::syntax::SyntaxString::Universal
+                    {
+                        self.properties.push((
+                            condition,
+                            Registration {
+                                layer,
+                                name: property.name.0.to_string(),
+                                inherits: property.inherits,
+                                syntax: property.syntax.clone(),
+                                initial,
+                            },
+                        ));
                     }
                     continue;
                 }
@@ -2162,6 +2217,18 @@ impl Engine {
                 }
             }
             let rules = first_rule..self.rules.len() as u32;
+            if converted.normal_custom.is_some() && style.selectors.0.len() == 4 {
+                let mut selectors = style
+                    .selectors
+                    .0
+                    .iter()
+                    .map(|s| sel_text(s).trim_start_matches(':').to_owned())
+                    .collect::<Vec<_>>();
+                selectors.sort_unstable();
+                if selectors == ["*", "after", "backdrop", "before"] {
+                    self.reset_blocks.push(rules.clone());
+                }
+            }
             if viewport && !rules.is_empty() {
                 use lightningcss::traits::ToCss as _;
                 let declarations = style
@@ -2629,17 +2696,17 @@ impl Engine {
                 }
             }
         }
-        let mut registrations = Vec::new();
-        for (condition, registration) in &self.percentage_properties {
-            if condition.is_some_and(|c| !self.conditions[c as usize].eval(env)) {
-                continue;
+        let registrations = self.registry(env);
+        let resolve_vars = |decls: &[&(String, String)], size, diagnostics: &mut Vec<String>| {
+            if let Some(registry) = &registrations {
+                mapper::with_font_basis(size, || {
+                    vars::resolve_registered(parent_vars, decls, registry, env, diagnostics)
+                })
+            } else {
+                vars::resolve(parent_vars, decls, env, diagnostics)
             }
-            registrations
-                .retain(|r: &registered::PercentageRegistration| r.name != registration.name);
-            registrations.push(registration.clone());
-        }
-        let vars =
-            vars::resolve_registered(parent_vars, &own_custom, &registrations, env, diagnostics);
+        };
+        let mut vars = resolve_vars(&own_custom, parent_font_size, diagnostics);
         let _color_scheme = mapper::ColorSchemeScope::enter(used_dark(&vars, env));
         let state_vars: [Option<Rc<Vars>>; STATE_RUNGS] = std::array::from_fn(|rung| {
             if state_custom[rung].is_empty() {
@@ -2647,13 +2714,7 @@ impl Engine {
             }
             let mut combined = own_custom.clone();
             combined.extend(state_custom[rung].iter().copied());
-            Some(vars::resolve_registered(
-                parent_vars,
-                &combined,
-                &registrations,
-                env,
-                diagnostics,
-            ))
+            Some(resolve_vars(&combined, parent_font_size, diagnostics))
         });
 
         let mut font_size: Option<f32> = None;
@@ -2683,6 +2744,9 @@ impl Engine {
             }
         }
         let font_size = font_size.unwrap_or(parent_font_size);
+        if font_size != parent_font_size && registrations.is_some() && !own_custom.is_empty() {
+            vars = resolve_vars(&own_custom, font_size, diagnostics);
+        }
         let mut descriptor = gpui::TextStyleRefinement::default();
         let mut rung_descriptors: [gpui::TextStyleRefinement; STATE_RUNGS] = Default::default();
         for &important in priorities {
@@ -3542,7 +3606,9 @@ impl Engine {
             }
         }
         let animated_registrations: Vec<_> = registrations
-            .into_iter()
+            .iter()
+            .filter(|_| !states.animations.is_empty())
+            .flat_map(|r| r.values())
             .filter(|registration| {
                 states.animations.iter().any(|animation| {
                     self.keyframes(&animation.name, env).is_some_and(|frames| {
@@ -3556,6 +3622,7 @@ impl Engine {
                     })
                 })
             })
+            .filter_map(|reg| reg.animated())
             .collect();
         if !animated_registrations.is_empty() {
             states.custom_animation = Some(Rc::new(CustomAnimationContext::new(
@@ -6237,6 +6304,21 @@ mod tests {
         }
         let engine = Engine::compile(".box:has(input[disabled]) { opacity: 0.5 }");
         assert!(engine.diagnostics.is_empty(), "{:?}", engine.diagnostics);
+    }
+
+    #[test]
+    #[ignore]
+    fn vars_timing() {
+        let engine = Engine::compile(
+            r#"@property --a{syntax:"<percentage>";inherits:false;initial-value:2%}.box{--a:30%;--b:var(--a)}"#,
+        );
+        for _ in 0..5 {
+            let start = Instant::now();
+            for _ in 0..20000 {
+                std::hint::black_box(engine.compute(box_node(), None, &Env::default()).vars);
+            }
+            eprintln!("variables {:?}", start.elapsed());
+        }
     }
 
     #[test]
@@ -10236,6 +10318,88 @@ mod tests {
             live.refine(states.focus.as_ref().unwrap());
             assert_eq!(live.text.color, Some(gpui::rgb(0x008000).into()));
         }
+    }
+
+    #[test]
+    fn registered_values_compute_before_substitution() {
+        let engine = Engine::compile(
+            r#"
+        @property --x{syntax:"<length>";inherits:false;initial-value:0}
+        @property --y{syntax:"<length>";inherits:true;initial-value:1px}
+        @property --c{syntax:"<color>";inherits:false;initial-value:red}
+        @property --u{syntax:"*";inherits:false}
+        @property --v{syntax:"*";inherits:false;initial-value:hello}
+        :root{--x:12px;--y:3px;--u:foo}
+        .page{font-size:20px;--y:2em;--y:red;--y:4px garbage;--z:var(--y);--tw:var(--u,yes)}
+        .btn{--bad:blue;--x:var(--bad);--y:var(--bad);width:calc(2px + var(--x))}
+        "#,
+        );
+        let states = cascade(&engine, &themed_doc(), &Env::default());
+        let child = &states[1].vars;
+        assert_eq!(child.get("--x"), Some("0px"));
+        assert_eq!(child.get("--u"), None);
+        assert_eq!(child.get("--tw"), Some("yes"));
+        assert_eq!(child.get("--z"), Some("40px"));
+        let leaf = &states[2].vars;
+        assert_eq!(leaf.get("--y"), Some("40px"));
+        assert_eq!(leaf.get("--x"), Some("0px"));
+        assert_eq!(leaf.get("--v"), Some("hello"));
+        assert_eq!(leaf.get("--u"), None);
+        assert_eq!(
+            leaf.get("--c").and_then(mapper::parse_color),
+            mapper::parse_color("red")
+        );
+        assert_eq!(states[2].base.size.width, Some(gpui::px(2.).into()));
+    }
+
+    #[test]
+    fn registered_media_and_universal_reset() {
+        let condition="(((-webkit-hyphens: none)) and (not (margin-trim: inline))) or ((-moz-orient: inline) and (not (color: rgb(from red r g b))))";
+        let reset = "*, ::before, ::after, ::backdrop { --tw-x:0; --tw-y: initial; }";
+        let engine = Engine::compile(&format!(
+            r#"
+        @media (width > 800px){{@property --a{{syntax:"<length>";inherits:false;initial-value:0}}}}
+        @supports {condition}{{{reset}}}
+        {reset}
+        @property --tw-x{{syntax:"<length>";inherits:false;initial-value:0}}
+        @property --tw-y{{syntax:"*";inherits:false}}
+        "#
+        ));
+        let ordinary = Engine::compile(
+            r#"@property --tw-x{syntax:"<length>";inherits:false;initial-value:0}
+        @layer base{.box{--tw-x:3px}} *{--tw-x:0}"#,
+        );
+        assert_eq!(
+            ordinary
+                .compute(box_node(), None, &Env::default())
+                .vars
+                .get("--tw-x"),
+            Some("0px")
+        );
+        assert!(supports_condition_text(condition));
+        assert!(!engine.rules.iter().any(|r| r
+            .normal_custom
+            .as_ref()
+            .is_some_and(|ds| ds.iter().any(|(n, _)| n == "--tw-x"))));
+        let env = Env::default();
+        assert_eq!(
+            engine.compute(box_node(), None, &env).vars.get("--a"),
+            Some("0px")
+        );
+        assert_eq!(
+            engine
+                .compute(
+                    box_node(),
+                    None,
+                    &Env {
+                        viewport_width: 400.,
+                        ..env
+                    }
+                )
+                .vars
+                .get("--a"),
+            None
+        );
     }
 
     #[test]

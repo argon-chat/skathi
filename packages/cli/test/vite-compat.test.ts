@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { pruneVendorPrefixes } from "../css-prefixes";
 import { generate, tailwindProblem } from "../tailwind";
 import { packageDir } from "../runtime-path";
 import {
@@ -467,7 +468,22 @@ describe("Tailwind runs in the config's directory", () => {
     expect(tailwindProblem(join(root, "tailwind.config.ts"))).toBeNull();
   });
 
-  test("an app without tailwindcss, or with Tailwind 4, is refused before a build", () => {
+  test("production preserves the Tailwind 3 PostCSS sheet byte for byte", async () => {
+    const root = scratch({
+      "tailwind.config.js": 'module.exports={content:["./src/**/*.ts"],corePlugins:{preflight:false}}',
+      "src/main.ts": 'console.log("pt-7 text-center");',
+    });
+    mkdirSync(join(root, "node_modules"));
+    symlinkSync(packageDir("tailwindcss", import.meta.dir)!, join(root, "node_modules/tailwindcss"), "junction");
+    const file = join(root, "dist/app.prod.js");
+    const prod = Bun.spawnSync([process.execPath, "prod.ts", join(root, "src/main.ts"), file], { cwd: PKG_DIR });
+    expect(prod.exitCode, prod.stderr.toString()).toBe(0);
+    const sheet = readFileSync(file, "utf8").match(/__SK_CSS__.*?\.push\((.*)\);/);
+    const expected = await generate(join(root, "tailwind.config.js"));
+    expect(JSON.parse(sheet![1]!)).toEqual(pruneVendorPrefixes(expected));
+  }, 30000);
+
+  test("a missing Tailwind package or a v4 install without an integration is diagnosed", () => {
     const missing = scratch({ "tailwind.config.js": "module.exports = {};" });
     expect(tailwindProblem(join(missing, "tailwind.config.js"))).not.toBeNull();
     const v4 = scratch({

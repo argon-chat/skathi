@@ -338,7 +338,7 @@ const CODES: CodeInfo[] = [
     severity: "warning",
     title: "a CSS at-rule Skathi does not support",
     explanation:
-      "The native stylesheet collector ignores this at-rule or query. For @property only percentage syntax with a percentage initial value is supported. The diagnostic identifies the relevant rule.",
+      "The native stylesheet collector ignores this at-rule or query. Check the syntax and initial value of a registered custom property. The diagnostic identifies the relevant rule.",
     example: "@scope (.card) {\n  img { border-radius: 4px; }\n}",
     fix: "Move the rules out of the block, or write the query with what the help line names.",
   },

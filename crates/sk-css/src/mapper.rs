@@ -2809,14 +2809,14 @@ fn spacing_px(spacing: &lightningcss::properties::text::Spacing) -> Option<f32> 
     }
 }
 
-fn css_length_px(l: &CssLength) -> Option<f32> {
+pub(crate) fn css_length_px(l: &CssLength) -> Option<f32> {
     match l {
         CssLength::Value(v) => length_value_px(v),
         CssLength::Calc(c) => calc_px(c, &|v: &CssLength| css_length_px(v)),
     }
 }
 
-fn lp_leaf_px(lp: &LengthPercentage) -> Option<f32> {
+pub(crate) fn lp_leaf_px(lp: &LengthPercentage) -> Option<f32> {
     match lp {
         DimensionPercentage::Dimension(v) => length_value_px(v),
         // A percentage needs the containing block; a calc() that mixes one in is left unresolved

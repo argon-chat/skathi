@@ -98,7 +98,6 @@ place-content 10
 place-self 7
 resize 4
 scale 3
-scrollbar-color 1
 scrollbar-gutter 3
 table-layout 2
 text-align 1

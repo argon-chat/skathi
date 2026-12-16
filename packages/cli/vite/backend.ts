@@ -10,6 +10,7 @@ import { nativeSvelteRenderer } from "../cli/config";
 import type { SigningSourceGuard } from "../cli/signing-files";
 import { pruneVendorPrefixes } from "../css-prefixes";
 import { type BlobBackends, type SetFiles, SHADERS_DIR, shaderImports } from "../effects/gpu-shader";
+import { installedV4, entry as tailwindEntry, noEntry } from "../tailwind4";
 import { declaresDependency, packageDir, RUNTIME_SRC_DIR } from "../runtime-path";
 import {
   declaresUtilities,
@@ -181,7 +182,8 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
     `import ${JSON.stringify(normalizePath(entry))};`,
     ...sheetImports(page?.bodyCss ?? []),
   ].join("\n");
-  const tailwindConfig = findConfig(dirname(entry), appRoot);
+  const v4 = installedV4(appRoot);
+  const tailwindConfig = v4 ? null : findConfig(dirname(entry), appRoot);
   const hasCssConfig =
     user.css?.postcss !== undefined ||
     plugins.some((plugin) => plugin.name.includes("tailwindcss")) ||
@@ -332,7 +334,7 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
       declarations: [...new Bun.Glob("*.d.ts").scanSync({ cwd: RUNTIME_SRC_DIR, absolute: true })],
       modules: [...modules].sort(),
       styles: [...styles].sort(),
-      tailwind: !!tailwind,
+      tailwind: v4 || !!tailwind,
       compiledCss: css,
       errors: [],
       bundle: bundle(),
@@ -384,7 +386,9 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
     if (!existsSync(file)) atomicWrite(file, asset.source);
     packed.set(key, file);
   }
-  const styleInfo: BuildStyles = { files: [...styles].sort(), tailwind: !!tailwind, compiledCss: css };
+  if (v4 && ![...styles].some((file) => existsSync(file) && tailwindEntry.test(readFileSync(file, "utf8"))))
+    console.log(`[prod] advisory: ${noEntry}`);
+  const styleInfo: BuildStyles = { files: [...styles].sort(), tailwind: v4 || !!tailwind, compiledCss: css };
   atomicWrite(join(outDir, "styles.json"), JSON.stringify(styleInfo) + "\n");
   atomicWrite(
     join(outDir, "assets.json"),

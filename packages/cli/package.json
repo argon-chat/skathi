@@ -48,7 +48,7 @@
     "vite": "^8.3.8"
   },
   "peerDependencies": {
-    "tailwindcss": "^3.4",
+    "tailwindcss": "^3.4 || ^4",
     "vite-plus": "^1.7.0"
   },
   "peerDependenciesMeta": {
@@ -81,7 +81,7 @@
   },
   "comments": {
     "@vitejs/plugin-vue": "Bundled at prepack for the default Vue compiler. An installed CLI must not pull the Vue peer into Svelte applications.",
-    "tailwindcss": "Optional peer, 3.x only: v3 emits literal declarations that crates/sk-css maps onto gpui; v4 uses var(--tw-*) + calc() + @property, which the engine does not fully resolve yet (see tailwind.ts). Loaded from the app, only when it has a tailwind.config.*.",
+    "tailwindcss": "Optional peer. Tailwind 3 uses the app config and PostCSS. Tailwind 4 uses the compiler and scanner installed by the app.",
     "@modelcontextprotocol/sdk": "devDependency: used only by devtools/mcp.ts. devtools/ctl.ts is dependency-free so an agent can drive the app through Bash without bun install.",
     "typescript": "sk check and the AOT input inventory (sk build --aot-inputs). Builds do not invoke tsc: bun transpiles .ts directly. sk build loads it only for the files that import skathi:numeric, to inline its calls.",
     "svelte": "devDependency: types and tests. A Svelte app compiles with its own svelte/compiler, the version its runtime is.",

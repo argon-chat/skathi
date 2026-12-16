@@ -1,3 +1,4 @@
+import { needsV4 } from "../tailwind4";
 import { sfcCompiler } from "../runtime-path";
 import type { AST } from "svelte/compiler";
 import { createRequire } from "node:module";
@@ -210,6 +211,34 @@ function syntax(nodes: ChildNode[], file: string, block: Block): CssNode[] {
   return result;
 }
 
+const unsupportedUtility =
+  /^(?:-?(?:grayscale|brightness|contrast|sepia|hue-rotate|invert|saturate|float|clear|columns|break-(?:after|before|inside)|table|inline-table|border-collapse|border-separate|border-spacing|caption|resize|mix-blend|bg-blend|perspective|backface|transform-3d|rotate-[xy]|translate-z|scale-z|backdrop-(?:grayscale|brightness|contrast|sepia|hue-rotate|invert|opacity)))(?:-|$)/;
+
+function utilityFindings(file: string, text: string, lines: Lines): Finding[] {
+  const found: Finding[] = [];
+  for (const attr of text.matchAll(/\bclass(?:Name)?\s*=\s*(["'])(.*?)\1/gs)) {
+    const content = attr[2]!;
+    for (const token of content.matchAll(/\S+/g)) {
+      const name = token[0];
+      const parts = name.split(":");
+      const utility = parts.pop()!.replace(/^!|!$/g, "");
+      const rtl = parts.includes("rtl");
+      if (!rtl && !unsupportedUtility.test(utility)) continue;
+      const at = attr.index + attr[0].indexOf(attr[1]!) + 1 + token.index;
+      found.push({
+        code: rtl ? "SK4003" : "SK4002",
+        file,
+        range: lines.range(at, at + name.length),
+        message: rtl
+          ? `The rtl variant of ${name} never matches.`
+          : `The Tailwind utility ${name} has no effect on a native element.`,
+        related: [],
+      });
+    }
+  }
+  return found;
+}
+
 /** CSS findings at source locations before Vue/Svelte scope rewriting. */
 export function fileFindings(
   file: string,
@@ -219,6 +248,7 @@ export function fileFindings(
 ): Finding[] {
   const out: Finding[] = [];
   const lines = new Lines(source);
+  if (tailwind && /\.(?:vue|svelte|html?)$/i.test(file)) out.push(...utilityFindings(file, source, lines));
   for (const block of styleBlocks(file, source)) {
     let root: Root;
     try {
@@ -226,6 +256,10 @@ export function fileFindings(
     } catch {
       continue;
     }
+    if (tailwind)
+      root.walkDecls((d) => {
+        if (needsV4(d.value)) d.remove();
+      });
     const nodes = syntax(root.nodes, file, block);
     if (!nodes.length) continue;
     for (const { start, end, ...diagnostic } of inspectCss({ nodes, tag: block.tag ?? null, tailwind })) {
