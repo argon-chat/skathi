@@ -175,6 +175,8 @@ const BG_TILE_X_FRACTION: u32 = 512u;
 const BG_TILE_Y_FRACTION: u32 = 1024u;
 // vue-native fork: the background fills only the quad's border area.
 const BG_RING: u32 = 2048u;
+const BG_HUE_SHIFT: u32 = 12u;
+const BG_HINTS: u32 = 16384u;
 const BG_STOP_PX_SHIFT: u32 = 16u;
 const BG_STOP_CALC_SHIFT: u32 = 24u;
 
@@ -614,8 +616,131 @@ fn prepare_gradient_color(background: Background) -> GradientColor {
 // One colour stop, in the interpolation colour space. `hsla_to_rgba` yields
 // gamma-encoded sRGB, which is already CSS's default interpolation space and
 // what the UNORM target stores.
+fn css_to_ok(rgb: vec3<f32>) -> vec3<f32> {
+    var lms: vec3<f32> = vec3<f32>(dot(rgb, vec3<f32>(0.41222147, 0.53633254, 0.05144599)),
+        dot(rgb, vec3<f32>(0.2119035, 0.68069955, 0.10739696)),
+        dot(rgb, vec3<f32>(0.08830246, 0.28171884, 0.6299787)));
+    var v: vec3<f32> = sign(lms) * pow(abs(lms), vec3<f32>(1.0 / 3.0));
+    return vec3<f32>(dot(v, vec3<f32>(0.21045426, 0.79361779, -0.00407205)),
+        dot(v, vec3<f32>(1.9779985, -2.4285922, 0.45059371)),
+        dot(v, vec3<f32>(0.02590404, 0.78277177, -0.80867577)));
+}
+
+fn css_from_ok(lab: vec3<f32>) -> vec3<f32> {
+    var v: vec3<f32> = vec3<f32>(lab.x) + lab.y * vec3<f32>(0.39633778, -0.10556135, -0.08948418)
+        + lab.z * vec3<f32>(0.21580376, -0.06385417, -1.29148555);
+    var lms: vec3<f32> = v * v * v;
+    return vec3<f32>(dot(lms, vec3<f32>(4.07674166, -3.30771159, 0.23096993)),
+        dot(lms, vec3<f32>(-1.268438, 2.6097574, -0.3413194)),
+        dot(lms, vec3<f32>(-0.00419609, -0.70341861, 1.7076147)));
+}
+
+// CSS Color 4 local MINDE in OKLCH, keeping hue as a unit vector.
+fn css_gamut(rgb: vec3<f32>) -> vec3<f32> {
+    var clipped: vec3<f32> = saturate(rgb);
+    if (all(rgb == clipped)) { return clipped; }
+    var lab: vec3<f32> = css_to_ok(rgb);
+    if (lab.x >= 1.0) { return vec3<f32>(1.0); }
+    if (lab.x <= 0.0) { return vec3<f32>(0.0); }
+    if (distance(css_to_ok(clipped), lab) < 0.02) { return clipped; }
+    var lo: f32 = 0.0;
+    var hi: f32 = length(lab.yz);
+    var axis: vec2<f32> = lab.yz / max(hi, 1e-8);
+    var inside: bool = true;
+    for (var j: u32 = 0u; j < 32u; j++) {
+        if (hi - lo <= 0.0001) { break; }
+        var mid: f32 = (lo + hi) * 0.5;
+        var candidate: vec3<f32> = vec3<f32>(lab.x, axis * mid);
+        var test_rgb: vec3<f32> = css_from_ok(candidate);
+        if (inside && all(test_rgb == saturate(test_rgb))) {
+            lo = mid;
+            continue;
+        }
+        clipped = saturate(test_rgb);
+        var delta: f32 = distance(css_to_ok(clipped), candidate);
+        if (delta < 0.02) {
+            if (0.02 - delta < 0.0001) { break; }
+            inside = false;
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return clipped;
+}
+
+fn css_lab_inverse(v: f32) -> f32 {
+    if (v > 6.0 / 29.0) { return v * v * v; }
+    return (116.0 * v - 16.0) * (27.0 / 24389.0);
+}
+
+fn css_rgb(value: vec3<f32>, space: u32) -> vec3<f32> {
+    var v: vec3<f32> = value;
+    if (space >= 8u) {
+        var k: vec3<f32> = abs(fract(vec3<f32>(v.z / 360.0) + vec3<f32>(0.0, 0.66666667, 0.33333333)) * 6.0 - vec3<f32>(3.0));
+        var hue: vec3<f32> = saturate(k - vec3<f32>(1.0));
+        var x: f32 = 0.01 * v.x;
+        var y: f32 = 0.01 * v.y;
+        if (space == 8u) {
+            return vec3<f32>(y) + (hue * 2.0 - vec3<f32>(1.0)) * (x * min(y, 1.0 - y));
+        }
+        if (x + y >= 1.0) { return vec3<f32>(x / (x + y)); }
+        return hue * (1.0 - x - y) + vec3<f32>(x);
+    }
+    if (space >= 6u) {
+        var h: f32 = v.z * 0.01745329252;
+        v = vec3<f32>(v.x, v.y * cos(h), v.y * sin(h));
+    }
+    var rgb: vec3<f32> = v;
+    if (space == 2u) {
+        rgb = sign(v) * srgb_to_linear(abs(v));
+    } else if (space == 4u || space == 6u) {
+        rgb = css_from_ok(v);
+    } else if (space == 5u || space == 7u) {
+        var fy: f32 = (v.x + 16.0) / 116.0;
+        var xyz: vec3<f32> = vec3<f32>(css_lab_inverse(fy + v.y / 500.0) * 0.96429568,
+            css_lab_inverse(fy), css_lab_inverse(fy - v.z / 200.0) * 0.8251046);
+        // Bradford D50 to D65 and XYZ to linear sRGB.
+        rgb = vec3<f32>(dot(xyz, vec3<f32>(3.13413585, -1.61738600, -0.49066222)),
+            dot(xyz, vec3<f32>(-0.97879548, 1.91625438, 0.03344287)),
+            dot(xyz, vec3<f32>(0.07195539, -0.22897676, 1.40538604)));
+    }
+    return linear_to_srgb(css_gamut(rgb));
+}
+
+fn css_borrow(a: f32, b: f32) -> f32 {
+    if (a > -1e19) { return a; }
+    if (b > -1e19) { return b; }
+    return 0.0;
+}
+
+fn css_pair(left: vec4<f32>, right: vec4<f32>, t: f32, space: u32, method: u32) -> vec4<f32> {
+    var a: vec4<f32> = vec4<f32>(css_borrow(left.x, right.x), css_borrow(left.y, right.y),
+        css_borrow(left.z, right.z), css_borrow(left.w, right.w));
+    var b: vec4<f32> = vec4<f32>(css_borrow(right.x, left.x), css_borrow(right.y, left.y),
+        css_borrow(right.z, left.z), css_borrow(right.w, left.w));
+    var alpha: f32 = mix(a.a, b.a, t);
+    if (alpha <= 0.0) { return vec4<f32>(0.0); }
+    var v: vec3<f32> = mix(a.xyz * a.a, b.xyz * b.a, t) / alpha;
+    if (space >= 6u && (left.z > -1e19 || right.z > -1e19)) {
+        var d: f32 = b.z - a.z;
+        if ((method == 0u && d > 180.0) || (method == 1u && d > 0.0 && d < 180.0) || (method == 3u && d > 0.0)) {
+            d -= 360.0;
+        } else if ((method == 0u && d < -180.0) || (method == 1u && d > -180.0 && d <= 0.0) || (method == 2u && d < 0.0)) {
+            d += 360.0;
+        }
+        v.z = a.z + t * d;
+    }
+    if (space >= 2u) { v = css_rgb(v, space); }
+    return vec4<f32>(v, alpha);
+}
+
 fn gradient_stop_color(background: Background, i: u32) -> vec4<f32> {
     var stops = background.colors;
+    if (background.color_space >= 2u) {
+        var c: Hsla = stops[i].color;
+        return vec4<f32>(c.h, c.s, c.l, c.a);
+    }
     var c = hsla_to_rgba(stops[i].color);
     if (background.color_space == 1u) {
         return linear_srgb_to_oklab(srgba_to_linear(c));
@@ -677,26 +802,47 @@ fn gradient_ramp(background: Background, t_in: f32, line_length: f32) -> vec4<f3
         }
     }
 
-    var color = gradient_stop_color(background, 0u);
-    var prev = first;
-    for (var i = 1u; i < GRADIENT_STOPS; i = i + 1u) {
-        if (i >= n) {
-            break;
-        }
-        let p = gradient_stop_position(background, i, line_length);
-        if (t > prev) {
-            let seg = p - prev;
-            var local = 0.0;
-            if (seg > 1e-6) {
-                local = saturate((t - prev) / seg);
-            } else if (t >= p) {
+    var low: u32 = 0u;
+    var high: u32 = min(1u, n - 1u);
+    var prev: f32 = first;
+    var local: f32 = 0.0;
+    if ((background.flags & BG_HINTS) != 0u) {
+        var start: u32 = 0u;
+        for (var j: u32 = 1u; j < GRADIENT_STOPS; j++) {
+            if (j >= n) { break; }
+            if (background.colors[j].color.h < -1.5e20) { continue; }
+            var end_pos: f32 = gradient_stop_position(background, j, line_length);
+            low = start;
+            high = j;
+            local = 0.0;
+            if (t + 1e-6 >= end_pos) {
                 local = 1.0;
+            } else if (t > prev) {
+                local = (t - prev) / (end_pos - prev);
+                if (j > start + 1u) {
+                    var hint: f32 = (gradient_stop_position(background, j - 1u, line_length) - prev) / (end_pos - prev);
+                    if (hint <= 0.0) { local = 1.0; }
+                    else if (hint >= 1.0) { local = 0.0; }
+                    else { local = pow(local, -1.0 / log2(hint)); }
+                }
             }
-            color = mix(color, gradient_stop_color(background, i), local);
+            if (t + 1e-6 < end_pos) { break; }
+            start = j;
+            prev = end_pos;
         }
-        prev = p;
+    } else {
+        for (var i: u32 = 1u; i < GRADIENT_STOPS; i++) {
+            if (i >= n || t + 1e-6 < prev) { break; }
+            var pos: f32 = gradient_stop_position(background, i, line_length);
+            low = i - 1u;
+            high = i;
+            local = 1.0;
+            if (pos > prev + 1e-6) { local = saturate((t - prev) / (pos - prev)); }
+            prev = pos;
+        }
     }
-
+    var color: vec4<f32> = css_pair(gradient_stop_color(background, low), gradient_stop_color(background, high),
+        local, background.color_space, (background.flags >> BG_HUE_SHIFT) & 3u);
     if (background.color_space == 1u) {
         return linear_to_srgba(oklab_to_linear_srgb(color));
     }

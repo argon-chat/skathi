@@ -18,11 +18,14 @@ mountDocument(() => {
     tiles.appendChild(tile);
   }
   const shadows = document.createElement("div");
+  shadows.style.color = "red";
   for (const [id, className] of [
     ["shadow", "shadow"],
     ["shadow-inset", "shadow"],
     ["glow", "glow"],
     ["ink", "ink"],
+    ["inherited", "inherited"],
+    ["script-ring", ""],
   ] as const) {
     const el = document.createElement("div");
     el.id = id;

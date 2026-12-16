@@ -14,6 +14,7 @@ gpui = { package = "skathi-gpui", path = "../../vendor/gpui/crates/gpui", versio
 # both share one `Selector` type; `into_owned` lets a compiled rule own its selector.
 lightningcss = { version = "1.0.0-alpha.72", default-features = false, features = ["into_owned"] }
 cssparser = "0.38"
+color = "0.3.3"
 # The transition shorthand feeds a shared parser to lightningcss::traits::Parse.
 lightningcss-parser = { package = "cssparser", version = "0.37" }
 parcel_selectors = "0.28.3"

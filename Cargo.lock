@@ -6427,6 +6427,7 @@ dependencies = [
 name = "sk-css"
 version = "0.13.0"
 dependencies = [
+ "color",
  "cssparser 0.37.0",
  "cssparser 0.38.0",
  "lightningcss",

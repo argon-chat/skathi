@@ -364,6 +364,9 @@ fn declaration(
     use catalog::Status;
     use mapper::Verdict;
     let value = raw.trim();
+    if crate::prefix::inert_twin(name) {
+        return;
+    }
     let lower = value.to_ascii_lowercase();
     if lower == "inherit"
         && !mapper::inherits(name)
@@ -624,6 +627,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn prefixed_masks_keep_the_cascade_advisory() {
+        let notes = inspect(&Block {
+            nodes: vec![
+                decl("-webkit-mask-image", "revert-layer", 0),
+                decl("-webkit-mask-image", "inherit", 10),
+            ],
+            tag: None,
+            tailwind: false,
+        });
+        assert!(notes.iter().any(|n| n.code == "SK4002"));
+    }
     #[test]
     fn colours_above_white_that_clip_are_reported() {
         let codes = |name: &str, value: &str| {

@@ -90,11 +90,11 @@ pub use mapper::{
     set_font_metric_source, set_font_source, set_rem_basis, set_underline_thickness_source,
     set_viewport_basis, set_web_font_families, take_font_misses, uses_viewport_units,
     viewport_basis, BackgroundLayer, BackgroundSize, BackgroundUrl, CurrentColorTargets, Decls,
-    Extras, FontRelativeMetrics, InlineMotion, InlinePriority, InlineStyle, ListMarker, MaskClips,
-    MaskCompositing, MaskImages, MaskPatch, MaskStack, ObjectFit, OverscrollBehavior, PaintLayer,
-    RadiusInherit, ScrollbarWidth, SvgPaint, TextFill, TextTransform, TileLength, TouchAction,
-    UserSelect, VerticalAlign, WhiteSpaceMode, WindowControl, WindowDrag, INITIAL_REM_BASIS,
-    INITIAL_VIEWPORT_BASIS,
+    Extras, FontRelativeMetrics, InlineMotion, InlinePriority, InlineStyle, ListMarker, MaskBox,
+    MaskClips, MaskCompositing, MaskImages, MaskLayer, MaskPatch, MaskStack, ObjectFit,
+    OverscrollBehavior, PaintLayer, RadiusInherit, ScrollbarWidth, SvgPaint, TextFill,
+    TextTransform, TileLength, TouchAction, UserSelect, VerticalAlign, WhiteSpaceMode,
+    WindowControl, WindowDrag, INITIAL_REM_BASIS, INITIAL_VIEWPORT_BASIS,
 };
 pub use mapper::{
     backdrop_filter_css, box_shadow_css, parse_color, parse_color_in, rotate_css, scale_css,
@@ -9237,7 +9237,7 @@ mod tests {
              .mix { color: #ff0000 } \
              .rel { color: rgb(from currentColor r g b / 50%); \
                     background-color: color-mix(in srgb, currentColor, transparent) } \
-             .var { --c: currentColor; box-shadow: 0 0 1px color-mix(in srgb, var(--c), #00ff00) } \
+             .var { --c: currentColor; box-shadow: 0 0 1px color-mix(in srgb, var(--c), #00ff00), 0 0 0 8px color-mix(in oklab, currentcolor 50%, transparent) } \
              .scroll { overflow: auto; scrollbar-color: color-mix(in srgb, currentColor, white) red }",
         );
         assert!(engine.diagnostics.is_empty(), "{:?}", engine.diagnostics);
@@ -9269,6 +9269,9 @@ mod tests {
             [c.r, c.g, c.b, c.a].map(|v| (v * 255.0).round() as u8)
         };
 
+        let shadow = compute(3);
+        let half = shadow.base.box_shadow.as_ref().unwrap()[1].resolved_color(|| green);
+        assert_eq!(rgba(Some(half)), [0, 255, 0, 128]);
         let mix = compute(1);
         assert_eq!(
             rgba(mix.base.border_color),
@@ -9489,6 +9492,13 @@ mod tests {
 
     const SPIN: &str = "@keyframes spin { from { opacity: 0 } to { opacity: 1 } } \
                         .box { animation: spin 1000ms linear }";
+
+    #[test]
+    fn background_reset_clears_the_fill_and_gradient() {
+        let cs=animated(".box{background:red;background-image:linear-gradient(in srgb,red,blue);background:initial}");
+        assert!(cs.base.background.is_none());
+        assert!(cs.extras.resolve_background_layers().is_empty());
+    }
 
     #[test]
     fn an_animation_runs_from_the_sheets_keyframes() {

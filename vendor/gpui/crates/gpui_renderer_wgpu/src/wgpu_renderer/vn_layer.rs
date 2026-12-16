@@ -794,6 +794,57 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn gradient_masks_composite_in_css_order() -> Result<()> {
+        use gpui::{VnMaskLayer, px};
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(bounds(0., 0., SIDE, SIDE), rgb(0x0000ff)));
+        for op in 0..4 {
+            for n in 2..=3 {
+                let x = op as f32 * 16.;
+                let y = (n - 2) as f32 * 32.;
+                scene.vn_push_isolation(isolation(rectangle(x, y, 16., 32.), None, false));
+                scene.insert_primitive(quad(bounds(x, y, 16., 32.), rgb(0xff0000)));
+                scene.vn_begin_mask(false);
+                let mut layers = Vec::new();
+                for a in [0.4, 0.6, 0.8].into_iter().skip(3 - n) {
+                    let color = gpui::white().opacity(a);
+                    layers.push(VnMaskLayer {
+                        bounds: Bounds::new(point(px(x), px(y)), size(px(16.), px(32.))),
+                        clip: None,
+                        image: None,
+                        more: false,
+                        luminance: false,
+                        composite: if layers.is_empty() { 0 } else { op },
+                        background: linear_gradient(
+                            90.,
+                            linear_color_stop(color, 0.),
+                            linear_color_stop(color, 1.),
+                        ),
+                    });
+                }
+                scene.vn_mask_layers(layers.into(), TransformationMatrix::unit(), 1.);
+                scene.vn_pop_isolation();
+            }
+        }
+        let image = render(&mut renderer, scene)?;
+        for (i, pair) in [[0.92, 0.952], [0.32, 0.512], [0.48, 0.192], [0.44, 0.488]]
+            .iter()
+            .enumerate()
+        {
+            for (j, a) in pair.iter().enumerate() {
+                let r = (a * 255.0_f32).round() as u8;
+                assert_close(
+                    pixel(&image, 8 + 16 * i as u32, 16 + 32 * j as u32),
+                    [r, 0, 255 - r, 255],
+                    "mask stack",
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn mask_scene() -> Scene {
         let mut scene = Scene::default();
         scene.insert_primitive(quad(bounds(0., 0., SIDE, SIDE), rgb(0x0000ff)));

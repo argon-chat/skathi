@@ -3018,6 +3018,119 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "GPU timestamp benchmark"]
+    fn css_gpu_frame_cost() -> anyhow::Result<()> {
+        struct Timer(wgpu::QuerySet);
+        impl FrameQueries for Timer {
+            fn timestamp_writes(&mut self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+                Some(wgpu::RenderPassTimestampWrites {
+                    query_set: &self.0,
+                    beginning_of_pass_write_index: Some(0),
+                    end_of_pass_write_index: Some(1),
+                })
+            }
+            fn pass_began(&mut self, _: &mut wgpu::RenderPass<'_>) {}
+            fn pass_ending(&mut self, _: &mut wgpu::RenderPass<'_>) {}
+        }
+        let mut r = WgpuHeadlessRenderer::new()?;
+        let size = device_size(1280, 720);
+        r.ensure_render_target(size)?;
+        let d = r.core.resources.device.clone();
+        let q = r.core.resources.queue.clone();
+        anyhow::ensure!(
+            d.features().contains(wgpu::Features::TIMESTAMP_QUERY),
+            "GPU timestamps unavailable"
+        );
+        let mut timer = Timer(d.create_query_set(&wgpu::QuerySetDescriptor {
+            label: None,
+            ty: wgpu::QueryType::Timestamp,
+            count: 2,
+        }));
+        let buffer = |usage| {
+            d.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 16,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let resolve = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
+        let read = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+        let target = r.render_target.as_ref().unwrap();
+        for (name, style) in [("solid", BorderStyle::Solid), ("gamut", BorderStyle::Solid)] {
+            let mut scene = Scene::default();
+            if name == "gamut" {
+                let mut quad = solid_quad(0., 0., 1280., 720., gpui::white());
+                let stop = |l, pos| {
+                    linear_color_stop(
+                        Hsla {
+                            h: 0.65,
+                            s: 0.45,
+                            l,
+                            a: 1.,
+                        },
+                        pos,
+                    )
+                };
+                quad.background = linear_gradient(90., stop(20., 0.), stop(160., 1.))
+                    .vn_interpolation(ColorSpace::Oklch, 0);
+                scene.insert_primitive(quad);
+            } else {
+                for i in 0..240 {
+                    let mut quad = solid_quad(
+                        (i % 20) as f32 * 64.,
+                        (i / 20) as f32 * 60.,
+                        64.,
+                        60.,
+                        gpui::white(),
+                    );
+                    quad.border_widths = Edges::all(4.0.into());
+                    quad.border_style = style;
+                    quad.border_color = gpui::black();
+                    scene.insert_primitive(quad);
+                }
+            }
+            scene.finish();
+            let mut samples = Vec::new();
+            for frame in 0..35 {
+                r.core.render_frame(
+                    &scene,
+                    &target.texture,
+                    &target.view,
+                    size,
+                    false,
+                    r.clear_color,
+                    Some(&mut timer),
+                )?;
+                let mut enc = d.create_command_encoder(&Default::default());
+                enc.resolve_query_set(&timer.0, 0..2, &resolve, 0);
+                enc.copy_buffer_to_buffer(&resolve, 0, &read, 0, 16);
+                let submission = q.submit([enc.finish()]).unwrap();
+                read.slice(..)
+                    .map_async(wgpu::MapMode::Read, |status| status.unwrap());
+                d.poll(wgpu::PollType::Wait {
+                    submission_index: Some(submission),
+                    timeout: Some(std::time::Duration::from_secs(30)),
+                })?;
+                let buf = read.slice(..).get_mapped_range()?;
+                let ts: &[u64] = bytemuck::cast_slice(&buf);
+                if frame >= 5 {
+                    samples.push((ts[1] - ts[0]) as f64 * q.get_timestamp_period() as f64 * 1e-6);
+                }
+                drop(buf);
+                read.unmap();
+            }
+            samples.sort_by(f64::total_cmp);
+            eprintln!(
+                "{name} median {:.3} ms, p10 {:.3} ms, p90 {:.3} ms",
+                samples[15], samples[3], samples[27]
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn gradients_interpolate_in_gamma_encoded_srgb_and_in_oklab() -> anyhow::Result<()> {
         use gpui::{PlatformHeadlessRenderer as _, point, px};
@@ -3054,6 +3167,54 @@ mod tests {
         let oklab = mean(16..32);
         assert!((srgb - 125.5).abs() <= 2.0, "sRGB midpoint {srgb}");
         assert!((oklab - 96.9).abs() <= 2.0, "Oklab midpoint {oklab}");
+        Ok(())
+    }
+
+    #[test]
+    fn gradients_interpolate_around_hints_and_across_hard_stops() -> anyhow::Result<()> {
+        use gpui::{PlatformHeadlessRenderer, point, px};
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let mut scene = Scene::default();
+        let stop = |h, s, l, t| linear_color_stop(Hsla { h, s, l, a: 1. }, t);
+        let red = stop(1., 0., 0., 0.);
+        let blue = stop(0., 0., 1., 1.);
+        let hint = gpui::linear_gradient_stops(90., &[red, stop(-2e20, 0., 0., 0.25), blue])
+            .vn_interpolation(ColorSpace::CssSrgb, 0)
+            .vn_with_hints();
+        let hard =
+            gpui::linear_gradient_stops(90., &[red, stop(0., 0., 1., 0.5), stop(0., 1., 0., 0.5)])
+                .vn_interpolation(ColorSpace::CssSrgb, 0);
+        let missing = linear_gradient(90., stop(0.65, 0.1, -1e20, 0.), stop(0.65, 0.1, -1e20, 1.))
+            .vn_interpolation(ColorSpace::Oklch, 1);
+        for (y, width, background) in [(0., 102., hint), (10., 101., hard), (20., 101., missing)] {
+            let bounds =
+                Bounds::new(point(px(0.), px(y)), gpui::size(px(width), px(10.))).scale(1.);
+            scene.insert_primitive(Quad {
+                bounds,
+                content_mask: ContentMask::rect(bounds),
+                background,
+                ..Default::default()
+            });
+        }
+        scene.finish();
+        let image = renderer.render_scene_to_image(
+            &scene,
+            gpui::size(gpui::DevicePixels(102), gpui::DevicePixels(30)),
+        )?;
+        let sample = |x, y, expected: [u8; 4]| {
+            let pixel = image.get_pixel(x, y).0;
+            assert!(
+                pixel
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(v, w)| v.abs_diff(w) <= 3),
+                "{x},{y}: {pixel:?} vs {expected:?}"
+            );
+        };
+        sample(25, 5, [128, 0, 128, 255]);
+        sample(57, 5, [64, 0, 191, 255]);
+        sample(50, 15, [0, 255, 0, 255]);
+        sample(50, 25, image.get_pixel(0, 25).0);
         Ok(())
     }
 

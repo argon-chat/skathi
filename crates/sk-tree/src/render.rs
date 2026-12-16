@@ -3500,6 +3500,7 @@ fn apply_self_blur(
         (true, Some(color)) if !color.is_transparent() => {
             style.background = Some(gpui::Fill::Color(gpui::transparent_black().into()));
             style.box_shadow = Some(vec![gpui::BoxShadow {
+                current_weight: 0.,
                 color,
                 offset: gpui::point(gpui::px(0.0), gpui::px(0.0)),
                 blur_radius: gpui::px(radius),
@@ -3547,6 +3548,7 @@ fn apply_drop_shadow(
         .box_shadow
         .get_or_insert_with(Vec::new)
         .push(gpui::BoxShadow {
+            current_weight: 0.,
             color,
             offset: gpui::point(gpui::px(shadow.dx), gpui::px(shadow.dy)),
             blur_radius: gpui::px(shadow.blur),
@@ -4383,8 +4385,10 @@ pub(crate) fn effect_context(extras: &sk_css::Extras, style: &gpui::StyleRefinem
         || extras.drop_shadow.is_some()
         || extras.isolate == Some(true)
         || reads_content(style)
-        || extras.mask.images.as_ref().is_some_and(|l| !l.is_empty())
-        || extras.mask.urls.as_ref().is_some_and(|u| !u.is_empty())
+        || extras.mask.as_ref().is_some_and(|m| {
+            m.images.as_ref().is_some_and(|l| !l.is_empty())
+                || m.urls.as_ref().is_some_and(|u| !u.is_empty())
+        })
 }
 
 /// An effect that shades the element's own painting contains its positioned descendants, as a

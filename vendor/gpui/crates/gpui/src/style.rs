@@ -937,6 +937,9 @@ pub enum Visibility {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 pub struct BoxShadow {
+    /// Weight of the inherited or animated text color in this shadow.
+    #[serde(default)]
+    pub current_weight: f32,
     /// What color should the shadow have?
     pub color: Hsla,
     /// How should it be offset from its element?
@@ -962,12 +965,22 @@ pub struct TextShadow {
 }
 
 impl BoxShadow {
+    /// The used color of this shadow.
+    pub fn resolved_color(&self, current: impl FnOnce() -> Hsla) -> Hsla {
+        match self.current_weight {
+            0. => self.color,
+            1. => current(),
+            t => self.color.mix_premultiplied(current(), t),
+        }
+    }
+
     /// Creates a new [`BoxShadow`] with the given offset and color, matching the order
     /// of the CSS `box-shadow` property. Use the builder methods to set blur radius,
     /// spread radius, and inset.
     pub fn new(offset_x: Pixels, offset_y: Pixels, color: Hsla) -> Self {
         Self {
             color,
+            current_weight: 0.,
             offset: point(offset_x, offset_y),
             blur_radius: px(0.),
             spread_radius: px(0.),
@@ -1278,7 +1291,10 @@ pub enum TextAlign {
 /// Paints a mask's layers into the border box it is given. With a tint (always
 /// opaque), the layers paint in that colour as the element's whole picture
 /// ([`VnMask::tint_leaf`]).
-pub type VnMaskPainter = std::rc::Rc<dyn Fn(Bounds<Pixels>, Option<Hsla>, &mut Window, &mut App)>;
+pub type VnMaskPainter = std::rc::Rc<dyn Fn(VnMaskBoxes, Option<Hsla>, &mut Window, &mut App)>;
+
+/// Border, padding and content reference boxes at used size.
+pub type VnMaskBoxes = [(Bounds<Pixels>, Corners<Pixels>); 3];
 
 /// CSS `mask`: the element's painting, subtree included, is multiplied by the
 /// alpha (or luminance) of what `paint` draws over its border box.
@@ -1291,6 +1307,9 @@ pub struct VnMask {
     /// drawn tinted: a solid background then paints as the mask in its colour,
     /// without an isolated layer.
     pub tint_leaf: bool,
+    /// A no-clip layer can cover ink outside the border box.
+    #[serde(default)]
+    pub no_clip: bool,
     /// Identifies what `paint` draws, for comparing styles.
     pub key: u64,
     /// Draws the layers; no painter, no mask.
@@ -2060,6 +2079,11 @@ impl Style {
         }
     }
 
+    pub(crate) fn vn_mask_boxes(&self, bounds: Bounds<Pixels>, rem: Pixels) -> VnMaskBoxes {
+        [VnClipBox::Border, VnClipBox::Padding, VnClipBox::Content]
+            .map(|b| self.vn_clip_box(b, bounds, rem))
+    }
+
     /// vue-native fork: a `clip-path` reference box and its rounded corners,
     /// for the border box `bounds`. Inside the border box a corner loses the
     /// larger of its two insets, as `overflow_mask` rounds the padding box;
@@ -2204,12 +2228,17 @@ impl Style {
                     {
                         if !tint.is_transparent() {
                             window.with_element_opacity(Some(tint.a), |window| {
-                                paint(bounds, Some(Hsla { a: 1., ..tint }), window, cx)
+                                paint(
+                                    self.vn_mask_boxes(bounds, window.rem_size()),
+                                    Some(Hsla { a: 1., ..tint }),
+                                    window,
+                                    cx,
+                                )
                             });
                         }
                         return continuation(window, cx);
                     }
-                    window.vn_with_mask(self.vn_mask.as_ref(), bounds, cx, |window, cx| {
+                    window.vn_with_mask(self, bounds, cx, |window, cx| {
                         window.vn_with_color_matrix(self.vn_color_matrix, |window| {
                             window.vn_with_isolation(self.vn_isolate, |window| {
                                 self.paint_shaded(bounds, element, window, cx, continuation)
@@ -2467,6 +2496,7 @@ impl Style {
                 corner_radii,
                 self.vn_corner_shapes,
                 &self.box_shadow,
+                self.text.color,
                 self.vn_shadow_under_box,
             );
         }
@@ -2530,6 +2560,7 @@ impl Style {
                 corner_radii,
                 self.vn_corner_shapes,
                 &self.box_shadow,
+                self.text.color,
             );
         }
 
@@ -3689,6 +3720,7 @@ mod vn_mask_ring_tests {
                 .border_color(Hsla::white())
                 .bg(Hsla::red())
                 .shadow(vec![BoxShadow {
+                    current_weight: 0.,
                     color: Hsla::black(),
                     offset: point(px(0.), px(4.)),
                     blur_radius: px(8.),
@@ -4249,6 +4281,7 @@ mod vn_clip_path_tests {
                 .border_2()
                 .border_color(Hsla::white())
                 .shadow(vec![BoxShadow {
+                    current_weight: 0.,
                     color: Hsla::black(),
                     offset: point(px(0.), px(4.)),
                     blur_radius: px(8.),
@@ -4532,9 +4565,11 @@ mod vn_clip_path_tests {
         crate::VnMask {
             luminance: false,
             tint_leaf,
+            no_clip: false,
             key: 1,
             paint: Some(std::rc::Rc::new(
-                |bounds, tint, window: &mut Window, _: &mut crate::App| {
+                |boxes, tint, window: &mut Window, _: &mut crate::App| {
+                    let bounds = boxes[0].0;
                     let half = Bounds::new(
                         bounds.origin,
                         size(bounds.size.width / 2., bounds.size.height),
