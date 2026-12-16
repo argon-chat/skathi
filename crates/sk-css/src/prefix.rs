@@ -61,10 +61,12 @@ pub const WEBKIT_APPLIED: &[&str] = &[
     "mask-clip",
     "mask-composite",
     "mask-image",
+    "mask-mode",
     "mask-origin",
     "mask-position",
     "mask-repeat",
     "mask-size",
+    "mask-source-type",
     "order",
     "perspective",
     "perspective-origin",
@@ -86,6 +88,38 @@ pub const WEBKIT_APPLIED: &[&str] = &[
 ];
 
 const PREFIXES: [&str; 4] = ["-webkit-", "-moz-", "-ms-", "-o-"];
+
+pub(crate) fn inert_twin(name: &str) -> bool {
+    name.eq_ignore_ascii_case("-webkit-box-orient")
+}
+
+pub(crate) fn mask_has_twin(
+    p: &lightningcss::properties::Property,
+    block: &[lightningcss::properties::Property],
+) -> bool {
+    use lightningcss::vendor_prefix::VendorPrefix;
+    let id = p.property_id();
+    let name = id.name();
+    let base = if let Some(base) = name.strip_prefix("-webkit-mask") {
+        if !base.is_empty() && !base.starts_with('-') {
+            return false;
+        }
+        &name[8..]
+    } else if name.starts_with("mask") && id.prefix() == VendorPrefix::WebKit {
+        name
+    } else {
+        return false;
+    };
+    let base = if base == "mask-source-type" {
+        "mask-mode"
+    } else {
+        base
+    };
+    block.iter().any(|other| {
+        let id = other.property_id();
+        id.name() == base && (id.prefix().is_empty() || id.prefix().contains(VendorPrefix::None))
+    })
+}
 
 pub fn dropped(name: &str) -> bool {
     let Some(prefix) = PREFIXES.iter().find(|p| starts_with_ignore_case(name, p)) else {

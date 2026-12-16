@@ -219,7 +219,7 @@ pub(super) unsafe fn pack(
                 !full
             });
             if full {
-                return Err(binding::error(g, e.id, &e.name, "memory",
+                return Err(binding::error(g, e.id, &e.name, "busy",
                     "The message exceeds the isolate's remaining byte budget. Wait for queued messages to be delivered or send less data."));
             }
             return Ok((

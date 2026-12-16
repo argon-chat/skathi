@@ -12,7 +12,7 @@ use gpui::{
     point, px, size, App, Bounds, Corners, Hsla, ImageSource, Pixels, Resource, SharedString,
     Window,
 };
-use sk_css::{MaskStack, PaintLayer};
+use sk_css::{MaskBox, MaskCompositing, MaskStack, PaintLayer, TileLength};
 
 use crate::bgimage::{head, is_svg, load, tiles, Load};
 
@@ -26,7 +26,14 @@ pub(crate) fn apply(
     let Some(stack) = extras.resolve_mask_stack() else {
         return;
     };
-    let tint_leaf = leaf
+    let simple = stack.groups.iter().all(|l| {
+        l.origin == MaskBox::Border
+            && l.clip == MaskBox::Border
+            && l.composite == MaskCompositing::Add
+            && l.luminance == stack.luminance
+    });
+    let tint_leaf = simple
+        && leaf
         && !stack.luminance
         && stack
             .layers
@@ -40,11 +47,111 @@ pub(crate) fn apply(
     style.vn_mask = Some(gpui::VnMask {
         luminance: stack.luminance,
         tint_leaf,
+        no_clip: stack.groups.iter().any(|g| g.clip == MaskBox::NoClip),
         key,
-        paint: Some(Rc::new(move |bounds, tint, window, cx| {
-            paint(id, &stack, bounds, tint, window, cx)
+        paint: Some(Rc::new(move |boxes, tint, window, cx| {
+            if simple {
+                paint(id, &stack, boxes[0].0, tint, window, cx)
+            } else {
+                let layers = brushes(id, &stack, boxes, window, cx);
+                window.vn_mask_layers(layers);
+            }
         })),
     });
+}
+
+fn mask_frame(image: &gpui::RenderImage, window: &Window, cx: &App) -> usize {
+    if image.frame_count() > 1 && !cx.reduce_motion() {
+        window.request_animation_frame();
+        image.mask_frame()
+    } else {
+        0
+    }
+}
+
+fn brushes(
+    id: u32,
+    stack: &MaskStack,
+    boxes: gpui::VnMaskBoxes,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<gpui::VnMaskLayer> {
+    let reference = |b| match b {
+        MaskBox::Border | MaskBox::NoClip => boxes[0],
+        MaskBox::Padding => boxes[1],
+        MaskBox::Content => boxes[2],
+    };
+    let mut out = Vec::with_capacity(stack.layers.len());
+    for group in &stack.groups {
+        let area = reference(group.origin).0;
+        let mut layer = gpui::VnMaskLayer {
+            bounds: area,
+            clip: (group.clip != MaskBox::NoClip).then(|| reference(group.clip)),
+            background: gpui::transparent_black().into(),
+            image: None,
+            composite: match group.composite {
+                MaskCompositing::Subtract => 1,
+                MaskCompositing::Intersect => 2,
+                MaskCompositing::Exclude => 3,
+                MaskCompositing::DestinationOut => 4,
+                _ => 0,
+            },
+            luminance: group.luminance,
+            more: false,
+        };
+        let parts = &stack.layers[group.start..group.end];
+        for (i, part) in parts.iter().enumerate() {
+            match part {
+                PaintLayer::Gradient(bg) => layer.background = *bg,
+                PaintLayer::Image {
+                    url,
+                    size: mask_size,
+                    position,
+                    repeat,
+                } => {
+                    if let Some(src) = crate::img::background_source(id, url) {
+                        match load(&src, window, cx) {
+                            Load::Pending => (),
+                            Load::Failed => failed(url),
+                            Load::Ready(image) => {
+                                let svg = is_svg(&src, url);
+                                let natural = Image::Raster(image.clone(), svg).natural();
+                                let w = f32::from(area.size.width);
+                                let h = f32::from(area.size.height);
+                                let (tw, th) =
+                                    crate::bgimage::tile_size((w, h), natural, *mask_size);
+                                let offset = |p, free: f32| {
+                                    px(match p {
+                                        TileLength::Pixels(v) => v,
+                                        TileLength::Fraction(f) => f * free,
+                                    })
+                                };
+                                if tw > 0. && th > 0. {
+                                    layer.bounds = Bounds::new(
+                                        area.origin
+                                            + point(
+                                                offset(position.0, w - tw),
+                                                offset(position.1, h - th),
+                                            ),
+                                        size(px(tw), px(th)),
+                                    );
+                                    let frame = mask_frame(&image, window, cx);
+                                    layer.image = Some((image, frame, *repeat, svg));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if i + 1 < parts.len() {
+                layer.more = true;
+                out.push(layer.clone());
+            }
+        }
+        layer.more = false;
+        out.push(layer);
+    }
+    out
 }
 
 fn paint(
@@ -200,8 +307,9 @@ impl Image {
                 );
             }
             Image::Raster(image, _) => {
+                let frame = mask_frame(image, window, cx);
                 let paint = |window: &mut Window| {
-                    window.paint_image(area, tile, Corners::default(), image.clone(), 0, false)
+                    window.paint_image(area, tile, Corners::default(), image.clone(), frame, false)
                 };
                 let _ = match tint {
                     Some(tint) => window.with_image_tint(tint, paint),

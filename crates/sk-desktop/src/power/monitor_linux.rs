@@ -3,8 +3,6 @@ use std::io::{BufRead, BufReader};
 #[cfg(feature = "power")]
 use std::num::NonZeroUsize;
 use std::path::Path;
-#[cfg(feature = "power")]
-use std::time::Duration;
 
 #[cfg(feature = "power")]
 use ashpd::zbus::{message::Type, Connection, MatchRule, MessageStream, Proxy};
@@ -47,10 +45,7 @@ async fn scheme(connection: &Connection) -> Scheme {
 
 #[cfg(feature = "power")]
 async fn monitor() -> ashpd::zbus::Result<()> {
-    let connection = ashpd::zbus::connection::Builder::system()
-        .method_timeout(Duration::from_secs(3))
-        .build()
-        .await?;
+    let connection = crate::power::linux::system_bus().await?;
     let mut changes = Vec::new();
     for (name, path) in PROFILES {
         let properties = MatchRule::builder()

@@ -115,6 +115,7 @@ fn list() -> Json {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Decl {
+    layer: u16,
     selector: String,
     state: &'static str,
     value: String,
@@ -133,6 +134,7 @@ fn declarations(id: u32) -> Vec<Decl> {
                 .into_iter()
                 .filter(|(p, _, _)| p == SHADING)
                 .map(move |(_, value, important)| Decl {
+                    layer: r.layer_rank,
                     selector: r.selector.clone(),
                     state: r.state,
                     value,
@@ -150,7 +152,7 @@ fn declarations(id: u32) -> Vec<Decl> {
 fn winner(decls: &[Decl]) -> Option<&Decl> {
     let mut best: Option<&Decl> = None;
     for d in decls.iter().filter(|d| d.base) {
-        if best.is_none_or(|b| d.important || !b.important) {
+        if best.is_none_or(|b| !b.important || (d.important && d.layer <= b.layer)) {
             best = Some(d);
         }
     }
@@ -343,6 +345,7 @@ mod tests {
 
     fn decl(selector: &str, value: &str, important: bool, base: bool) -> Decl {
         Decl {
+            layer: u16::MAX,
             selector: selector.into(),
             state: if base { "base" } else { "hover" },
             value: value.into(),
@@ -352,6 +355,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn important_effects_prefer_the_earliest_layer() {
+        let mut rules = [
+            decl(".a", "frost(0.1)", true, true),
+            decl(".b", "frost(0.2)", true, true),
+            decl(".c", "frost(0.3)", true, true),
+        ];
+        rules[0].layer = 1;
+        rules[1].layer = 2;
+        assert_eq!(winner(&rules).unwrap().value, rules[0].value);
+        rules[1].layer = 1;
+        assert_eq!(winner(&rules).unwrap().value, rules[1].value);
+    }
     #[test]
     fn the_last_base_declaration_wins_unless_an_earlier_one_is_important() {
         let plain = [

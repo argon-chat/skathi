@@ -70,6 +70,10 @@ declare module "skathi:os" {
   export * from "@skathi-native/runtime/std/os";
 }
 
+declare module "skathi:power" {
+  export * from "@skathi-native/runtime/std/power";
+}
+
 declare module "skathi:process" {
   export * from "@skathi-native/runtime/std/process";
 }

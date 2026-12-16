@@ -87,6 +87,7 @@ import {
   stdModuleFile,
   type SfcCompiler,
 } from "./runtime-path";
+import { installedV4, Tailwind4, needsV4 } from "./tailwind4";
 import { TW_ID, declaresUtilities, findConfig, generate as generateTailwind, needsTailwindPass } from "./tailwind";
 import {
   GLOB_TRIPWIRE,
@@ -222,7 +223,8 @@ function windowConfig(): string {
   return JSON.stringify(win, null, 2);
 }
 
-const TW_CONFIG = findConfig(APP_SRC_DIR, WS_ROOT);
+const TW4 = installedV4(SK_CONFIG_DIR) ? new Tailwind4(SK_CONFIG_DIR, dirname(OUT_FILE)) : null;
+const TW_CONFIG = TW4 ? null : findConfig(APP_SRC_DIR, WS_ROOT);
 
 function findAppRoot(startDir: string, stopDir: string): string {
   let dir = startDir;
@@ -384,6 +386,14 @@ function inlinePage(piece: CssPiece): boolean {
 
 async function viteCss(text: string, from: string, label: string): Promise<string> {
   const seen = new Set([resolve(from)]);
+  if (TW4 && needsV4(text)) {
+    const css = await TW4.process(text, from, APP_ALIASES, ASSETS, (file) => {
+      checkSource?.(file);
+      if (!file.includes("node_modules")) seen.add(file);
+    });
+    noteStyles(seen);
+    return css;
+  }
   let css = inlineCssImports(text, from, SK_CONFIG_DIR, advise, seen, ASSETS, checkSource);
   noteStyles(seen);
   if (TW_CONFIG && needsTailwindPass(css)) {
@@ -757,6 +767,7 @@ const vuePlugin = {
       const out = await compileSvelte(APP_ROOT, args.path, source, {
         dev: false,
         filename: id,
+        ...(TW4 && { style: (text: string) => viteCss(text, args.path, id) }),
         native: NATIVE_SVELTE,
         ...(sourceMapOut && { sourceMap: true }),
       }).catch((e: unknown) => {
@@ -941,12 +952,18 @@ async function writeGraph(out: string) {
     bundle = bunBundle(await code.text(), JSON.parse(await map.text()) as RawSourceMap, app, scripts);
   }
   for (const piece of LIFTED ? [...LIFTED.headCss, ...LIFTED.bodyCss] : []) {
+    if (TW4) {
+      inlinePage(piece);
+      await viteCss(piece.text, piece.from, toId(piece.from));
+      continue;
+    }
     if (inlinePage(piece)) continue;
     const seen = new Set([resolve(piece.from)]);
     inlineCssImports(piece.text, piece.from, SK_CONFIG_DIR, () => {}, seen);
     noteStyles(seen);
   }
   const graph: ModuleGraph = {
+    ...(TW4 && { compiledCss: [...cssById.values()].join("\n") }),
     schema: "skathi.module-graph",
     version: 1,
     entry: ENTRY_ABS,
@@ -955,7 +972,7 @@ async function writeGraph(out: string) {
     declarations: [...new Bun.Glob("*.d.ts").scanSync({ cwd: RUNTIME_SRC_DIR, absolute: true })],
     modules: [...modules].sort(),
     styles: [...STYLE_FILES].sort(),
-    tailwind: TW_CONFIG !== null,
+    tailwind: !!TW4 || TW_CONFIG !== null,
     ...(bundle ? { bundle } : {}),
     errors: [
       ...RENDERER_ERRORS,
@@ -1070,6 +1087,8 @@ async function build() {
     cssById.set(TW_ID, await generateTailwind(TW_CONFIG));
     tailwindMs = Date.now() - t;
   }
+  const advisory = TW4?.advisory();
+  if (advisory) advise(advisory);
   const sheets = [
     ...headCss,
     ...Array.from(cssById.keys())
@@ -1106,7 +1125,8 @@ async function build() {
   writeAtomic(ASSETS_JSON, JSON.stringify(assets, null, 2) + "\n");
   const styles: BuildStyles = {
     files: [...STYLED_COMPONENTS, ...STYLE_FILES].sort(),
-    tailwind: TW_CONFIG !== null,
+    ...(TW4 && { compiledCss: sheets.join("\n") }),
+    tailwind: !!TW4 || TW_CONFIG !== null,
   };
   writeAtomic(STYLES_JSON, JSON.stringify(styles, null, 2) + "\n");
   writeAtomic(SCRIPTS_JSON, JSON.stringify(scriptRecords(scripts), null, 2) + "\n");

@@ -222,6 +222,32 @@ describe("<sk-editor> JS API", () => {
   );
 
   test(
+    "justification moves an editor atom together with its hit box",
+    async () => {
+      await reset({ text: "a \ufffcb WWWWWWWWWWWWWWW", marks: [], atoms: [{ id: "m1", at: 2, type: "mention" }] });
+      const chip = app.locator('[atom="m1"]');
+      const before = await chip.boundingBox();
+      try {
+        await app.eval('(__SK_TEST_EDITOR__.ed().style.cssText="width: 120px; text-align: justify",0)');
+        const rect = await until<{ x: number; width: number; y: number; height: number }>(
+          "E.ed().rectsFor(2,3)[0]",
+          (r) => r.x > before.x + 10,
+        );
+        const after = await chip.boundingBox();
+        expect(after.x).toBeGreaterThan(before.x + 10);
+        expect(Math.abs(after.x - rect.x)).toBeLessThan(1.5);
+        expect(Math.abs(after.w - rect.width)).toBeLessThan(1.5);
+        expect(
+          await js("(() => {const r=E.ed().rectsFor(2,3)[0];return E.ed().positionAt(r.x+1,r.y+r.height/2)})()"),
+        ).toBe(2);
+      } finally {
+        await app.eval('(__SK_TEST_EDITOR__.ed().style.cssText="",0)');
+      }
+    },
+    T,
+  );
+
+  test(
     "vertical-align on an atom: middle makes the row shorter than baseline; top and bottom meet the row's edges",
     async () => {
       await reset({ text: "a￼b", marks: [], atoms: [{ id: "m1", at: 1, type: "mention" }] });

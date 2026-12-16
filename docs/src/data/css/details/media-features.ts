@@ -23,7 +23,7 @@ export const details: Details = {
     edgeCases: [
       "`not print` always matches, because `print` never does.",
       "`only screen` is the same as `screen`.",
-      "An unknown media type such as `tv` or `speech` drops the whole `@media` block with an advisory instead of never matching.",
+      "An unknown media type such as `tv` or `speech` never matches and produces an advisory.",
     ],
   },
 
@@ -166,7 +166,7 @@ watch(theme, (value) => (appWindow.theme = value));
     edgeCases: [
       'Changing `appWindow.theme` fires `change` on a `matchMedia("(prefers-color-scheme: dark)")` list.',
       "The bare `(prefers-color-scheme)` always matches.",
-      "An unknown value, such as `no-preference`, drops the whole `@media` block with an advisory.",
+      "An unknown value, such as `no-preference`, makes that query fail with an advisory.",
     ],
   },
 
@@ -300,7 +300,7 @@ density.addEventListener("change", onDensityChange);`,
       'A window with the default `titleBarStyle: "hidden"` matches `window-controls-overlay`; one with `titleBarStyle: "default"` matches `standalone`.',
       "`fullscreen` replaces either mode while the window is fullscreen.",
       "A popout with OS chrome matches `standalone`; one without matches `window-controls-overlay`.",
-      "`minimal-ui` and `picture-in-picture` never match, like `browser`. An unknown value drops the whole block with an advisory.",
+      "`minimal-ui` and `picture-in-picture` never match, like `browser`. An unknown value makes that query fail with an advisory.",
     ],
   },
 
@@ -326,7 +326,7 @@ density.addEventListener("change", onDensityChange);`,
       "On macOS the pointer is always fine and hovers: `pointer`, `any-pointer`, `hover` and `any-hover` match `fine` and `hover`, never `coarse` or `none`. Macs have no touch screens, and a touch display's driver gives macOS mouse input.",
       "A pen digitizer counts as neither: a pen tablet alone does not make `coarse` match.",
       "The answer follows devices plugged in or removed and, on Windows, docking and slate-mode changes; `matchMedia` listeners hear about it.",
-      "An unknown value drops the whole `@media` block with an advisory.",
+      "An unknown value makes that query fail with an advisory.",
     ],
   },
 
@@ -349,7 +349,7 @@ density.addEventListener("change", onDensityChange);`,
     ],
     edgeCases: [
       "`(hover: hover)` matches while a mouse is present, and on Windows not while the device is used as a tablet (see `pointer`). A finger never hovers, so otherwise `(hover: none)` matches, even on digitizers that sense a finger above the glass.",
-      "An unknown value such as `(hover: sometimes)` drops the whole `@media` block with an advisory.",
+      "An unknown value such as `(hover: sometimes)` makes that query fail with an advisory.",
     ],
   },
 
@@ -423,7 +423,7 @@ density.addEventListener("change", onDensityChange);`,
       },
     ],
     edgeCases: [
-      "An unsupported feature in any query of a comma-separated list drops the whole block, not only that query as a browser does.",
+      "An invalid query in a comma-separated list never matches. Other queries still apply. Unknown features stay unknown under negation and produce an advisory.",
       "`or` works inside a query: `(width > 300px) or (prefers-reduced-motion: reduce)`.",
     ],
   },
@@ -527,7 +527,7 @@ density.addEventListener("change", onDensityChange);`,
 
   "media-custom-media": {
     edgeCases: [
-      "A query that uses a custom media name, such as `@media (--narrow)`, drops its whole block with an advisory.",
+      "A query that uses a custom media name, such as `@media (--narrow)`, is unknown and produces an advisory.",
     ],
   },
 };

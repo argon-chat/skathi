@@ -22,10 +22,16 @@ for (const property of native) {
   const entry = reference.get(property.name);
   if (!entry) throw new Error(`Missing CSS reference page for ${property.name}`);
   if (property.status !== "supported" && property.status !== "partial") continue;
-  if (!available(entry.status))
+  // Only view-transition snapshots blend. The native catalog accepts their values too.
+  const snapshotBlend =
+    entry.name === "mix-blend-mode" &&
+    entry.status === "not-planned" &&
+    property.status === "partial" &&
+    property.applied.every((value) => value === "normal" || value === "plus-lighter");
+  if (!available(entry.status) && !snapshotBlend)
     errors.push(`${entry.name} is ${entry.status} in the reference and ${property.status} in sk-css`);
   for (const value of entry.values ?? []) {
-    if (!available(value.status) && property.applied.includes(value.value)) {
+    if (!snapshotBlend && !available(value.status) && property.applied.includes(value.value)) {
       errors.push(`${entry.name}: ${value.value} is ${value.status} in the reference and accepted by sk-css`);
     }
   }

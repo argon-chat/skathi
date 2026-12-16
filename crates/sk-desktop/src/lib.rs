@@ -342,6 +342,12 @@ pub(crate) fn advise_later(msg: &str) {
     log_later("advisory", format!("[skathi compat] {msg}"));
 }
 
+#[cfg(feature = "power")]
+pub fn release_wake_locks(context: &sk_runtime::redjs::api::Context) {
+    // SAFETY: lifecycle hooks run on the page thread before its context is torn down.
+    unsafe { web::wake_lock::reset(context.raw()) };
+}
+
 pub fn install(rt: &JsRuntime) {
     let g = rt.raw();
     unsafe { web::install(g) };

@@ -26,7 +26,7 @@ export const network = section("skathi:network", IN_WORKER, [
   {
     slug: "certificate-pins",
     name: "certificatePins",
-    unreleased: true,
+    since: "0.13.0",
     kind: "object",
     summary:
       "Accept only specific leaf certificates for one HTTPS or WSS origin, including a server's own self-signed certificate.",

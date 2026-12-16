@@ -73,7 +73,33 @@ bun add vue-router pinia   # if it imports them
 bun add -d tailwindcss@3   # if it has a tailwind.config.*
 ```
 
-A Svelte app's `tsconfig.json` now extends `@skathi-native/runtime/tsconfig.svelte.json`, which types the runtime without Vue. `sk dev`, `sk build`, `sk publish` and `sk check` stop with the command to run when a Vue app has no `vue`, or a `tailwind.config.*` has no `tailwindcss` 3 beside it.
+A Svelte app's `tsconfig.json` now extends `@skathi-native/runtime/tsconfig.svelte.json`, which types the runtime without Vue. `sk dev`, `sk build`, `sk publish` and `sk check` stop with the command to run when a Vue app has no `vue`, or a Tailwind app lacks its compiler.
+
+## Tailwind CSS 4
+
+Install Tailwind and its compiler in the app.
+
+```bash
+bun add -d tailwindcss @tailwindcss/postcss
+```
+
+For a Vite build, install `@tailwindcss/vite` in place of the PostCSS integration and add `tailwindcss()` to the Vite plugins. `sk dev` uses the compiler bundled with either integration.
+
+Add this to the stylesheet loaded by your entry module.
+
+```css
+@import "tailwindcss";
+
+@theme {
+  --color-trail: #17684d;
+}
+```
+
+Try `class="grid gap-4 bg-trail p-4 text-white sm:grid-cols-2 dark:bg-slate-900"`. Resize the window past 640 pixels to see the second column. Apps using Tailwind 3 can keep their existing config.
+
+On native elements, filters support blur and drop shadow. Float and clear, columns, tables, resize handles, blend modes, `rtl:` and 3D transforms are unavailable. Use `sk check` to find these utilities.
+
+In the Tailwind 4.3.0 fixture, 118 CSS properties have at least one value that Skathi does not apply. The audit groups utilities by property so a whole palette of shades counts once.
 
 ## What is in the app
 

@@ -15,6 +15,7 @@ import { memory } from "./memory";
 import { network } from "./network";
 import { numeric } from "./numeric";
 import { os } from "./os";
+import { power } from "./power";
 import { process } from "./process";
 import { runtime } from "./runtime";
 import { serial } from "./serial";
@@ -39,6 +40,7 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
     "What an error reporter needs from the host, with no vendor in it: an outbox on disk that sends from a host thread and survives going offline and closing, events for console lines, requests, windows and the outbox's answers, the device and app context, how the last launch ended, and the debug IDs that match stack frames to the source maps `sk publish` writes. [`@skathi-native/sentry`](/guides/sentry/) is built on it.",
   "skathi:os":
     "The machine: platform, architecture, OS release, host name, and the home and temp folders. Every value is read once and does not change while the app runs.",
+  "skathi:power": "Prevent idle sleep during work that can continue with the window hidden.",
   "skathi:network":
     "Whether there is a connection, whether it reaches the internet, what kind it is, and whether it is metered or roaming, with an event when any of that changes. TCP connections as web streams, to the hosts and ports sk.config.json allows under `permissions.network`.",
   "skathi:numeric":
@@ -84,6 +86,7 @@ export const entries: readonly StdEntry[] = [
   ...runtime,
   ...diagnostics,
   ...os,
+  ...power,
   ...network,
   ...numeric,
   ...intrinsics,

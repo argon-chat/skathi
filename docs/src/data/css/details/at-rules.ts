@@ -153,7 +153,7 @@ document.documentElement.classList.toggle("no-blur", !canBlur);`,
 
   "at-layer": {
     edgeCases: [
-      '`@import "base.css" layer(base)` is inlined by `sk dev` and `sk build` without the layer, so those rules do apply, in source order.',
+      '`@import "base.css" layer(base)` places the imported rules in the base layer. Importing the same file in another layer gives it that layer’s priority.',
     ],
   },
 
@@ -293,9 +293,9 @@ body {
       },
     ],
     edgeCases: [
-      "A media query after the URL wraps the imported rules in `@media`, as `compact.css` is in the first example. A `layer()` or `supports()` condition is dropped and the rules are inlined unconditionally.",
+      "A media query after the URL wraps the imported rules in `@media`, as `compact.css` is in the first example. A layer or feature condition wraps the imported rules in `@layer` or `@supports`.",
       "A path that does not resolve to a file is dropped with a warning. Paths starting with `/` resolve from the app root, `./` and `../` from the importing file, and bare names from packages.",
-      "A file imported twice, or in a cycle, is inlined once.",
+      "Each import expands independently. An import that would close a cycle is skipped.",
       "Relative `url()`s inside an imported file resolve against that file, not the importing one.",
     ],
   },
@@ -325,9 +325,10 @@ body {
     ],
     edgeCases: [
       "With `inherits: false`, an element that does not set the property itself gets the `initial-value`, whatever its parent sets.",
-      "A `<percentage>` registration whose `initial-value` is missing or not a percentage is not registered, and no advisory is printed.",
+      "Typed registrations require a valid `initial-value`. A value that becomes invalid after variable substitution falls back to the inherited or initial value.",
       "A declaration of the property marked `!important` on the element wins over the animation, as in browsers.",
-      "`CSS.registerProperty()` does nothing and prints an advisory; register the property with `@property` in a stylesheet.",
+      "The initial value must compute independently of the element. Use an absolute length such as `12px` or a viewport length such as `2vw`. Font and container units depend on other styles.",
+      "`CSS.registerProperty()` throws `SyntaxError` for invalid syntax or initial values and `InvalidModificationError` for a duplicate registration.",
     ],
   },
 

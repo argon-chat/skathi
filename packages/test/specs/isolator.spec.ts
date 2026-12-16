@@ -15,7 +15,7 @@ import { X509Certificate } from "node:crypto";
 import { createSecureServer } from "node:http2";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { launch } from "../src/index";
+import { launch, testHost } from "../src/index";
 
 const app = await launch({
   app: "packages/test/apps/isolator/src/main.ts",
@@ -51,6 +51,55 @@ async function runAt(level: Level, source: string, timeout = 30_000, host = app)
 }
 
 const run = (source: string, timeout?: number) => runAt("vm", source, timeout);
+
+test("process wakes for idle WebAssembly compilations", async () => {
+  if (!(await runAt("process", 'return isolator.supports("process").wasm'))) return;
+  const elapsed = await runAt(
+    "process",
+    `
+    const i=await create({});
+    try {
+      return await i.evaluate(${JSON.stringify(`(async () => {
+        const bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,7,1,96,2,127,127,1,127,3,2,1,0,7,7,1,3,97,100,100,0,0,10,9,1,7,0,32,0,32,1,106,11]);
+        const start = performance.now();
+        for (let k=0; k<3; k++) await WebAssembly.compile(bytes);
+        return performance.now() - start;
+      })()`)});
+    } finally {await i.terminate()}
+  `,
+  );
+  expect(elapsed).toBeLessThan(750);
+}, 15000);
+
+test.each(LEVELS)(
+  "%s reuses a cache entry as soon as the response body settles",
+  async (level) => {
+    let hits = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("v" + ++hits, { headers: { "cache-control": "max-age=600" } }),
+    });
+    try {
+      expect(
+        await runAt(
+          level,
+          `
+      const id="immediate-"+Date.now(),root="http://127.0.0.1:${server.port}/";
+      const i=await create({partition:id,net:{fetch:[root+"*"],cache:true}});
+      try {
+        return await i.evaluate("(async()=>{const f=()=>fetch('"+root+"c').then(r=>r.text());return [await f(),await f()]})()");
+      } finally {await i.terminate();await isolator.partition(id).delete()}
+    `,
+        ),
+      ).toEqual(["v1", "v1"]);
+      expect(hits).toBe(1);
+    } finally {
+      server.stop(true);
+    }
+  },
+  15000,
+);
 
 test("process isolates catch invalid calls without a JIT", async () => {
   expect(
@@ -446,15 +495,32 @@ test("process isolate cycles leave no helper, handle, pipe or thread behind", as
 }, 180_000);
 
 test("a helper crash rejects pending calls and the host can start another isolate", async () => {
-  await runAt(
+  const held = await runAt(
     "process",
     `
-    globalThis.__crashGuest = await create({});
+    globalThis.__crashGuest = await create({name:"exporter", modules:["skathi:power"]});
+    const hold = await __crashGuest.evaluate("import('skathi:power').then(({power})=>power.keepAwake({level:'display',reason:'Plugin export'}).then(h=>h.reason,e=>e.name))");
     globalThis.__crashCall = __crashGuest.evaluate("new Promise(()=>{})").catch(e=>[e instanceof IsolateError,e.code]);
-    return __crashGuest.state;
+    return hold;
   `,
   );
   try {
+    const holds = async () => ((await app.send("power")) as { holds: unknown[] }).holds;
+    const host = await testHost();
+    if (host.edition !== "desktop" && !host.stdModules.has("power")) {
+      expect(held).toBe("NotSupportedError");
+      expect(await holds()).toEqual([]);
+    } else {
+      expect(held).toBe("Plugin export");
+      expect(await holds()).toContainEqual(
+        expect.objectContaining({
+          owner: "isolate:exporter",
+          reason: held,
+          level: "display",
+          ...(process.env.SK_TEST_SWAY === "1" ? { backend: "wayland" } : {}),
+        }),
+      );
+    }
     const children = helpers();
     expect(children).toHaveLength(1);
     const [pid] = children;
@@ -471,6 +537,7 @@ test("a helper crash rejects pending calls and the host can start another isolat
     `,
       ),
     ).toEqual(["crashed", true, [true, "crashed"], 42]);
+    expect(await holds()).toEqual([]);
   } finally {
     await run("await __crashGuest.terminate(); delete globalThis.__crashGuest; delete globalThis.__crashCall;");
   }
@@ -838,10 +905,16 @@ test.each(LEVELS)(
         if(!denied || !reports.length || !reports.every(([trusted,h,a,p])=>trusted && h==='localhost' && (a==='127.0.0.1'||a==='::1') && p===port))return [denied,reports];
       } finally {await i.terminate()}
       const j=await create({net:{fetch:[pattern,"http://127.0.0.1:"+port+"/*"]}});
-      try{return await j.evaluate("fetch('"+name+"').then(r=>r.text())")}finally{await j.terminate()}
+      const skipped=[];
+      j.onnetwork=e=>skipped.push(e.kind);
+      try{
+        const body=await j.evaluate("fetch('"+name+"').then(r=>r.text())");
+        await j.evaluate("0");
+        return [body,skipped];
+      }finally{await j.terminate()}
     `,
         ),
-      ).toBe("ok");
+      ).toEqual(["ok", []]);
     } finally {
       server.stop(true);
     }
@@ -861,9 +934,9 @@ test("process postMessage rejects a burst before exhausting the helper", async (
         await i.evaluate("globalThis.count=0;onmessage=()=>{if(!count){const t=performance.now()+800;while(performance.now()<t){}}count++};0");
         const block=new ArrayBuffer(4<<20);
         let sent=0,failed=false;
-        try{for(;sent<24;sent++)i.postMessage(block)}catch(e){failed=e instanceof IsolateError && e.code==="memory"}
+        try{for(;sent<24;sent++)i.postMessage(block)}catch(e){failed=e instanceof IsolateError && e.code==="busy"}
         let retained=false;
-        try{i.postMessage(block,[block])}catch(e){retained=e.code==="memory" && block.byteLength===(4<<20)}
+        try{i.postMessage(block,[block])}catch(e){retained=e.code==="busy" && block.byteLength===(4<<20)}
         const count=await i.evaluate("count");
         rows.push(failed && retained && sent>0 && count===sent && i.state==="running");
       }finally{await i.terminate()}
@@ -1853,7 +1926,7 @@ describe.each(LEVELS)("%s isolates", (level) => {
         return [b.byteLength,values,code,large.byteLength,await i.evaluate("6*7")];
       } finally {native.free();await i.terminate();}
     `),
-    ).toEqual([0, [7, 9], "memory", 64 * 1024 * 1024, 42]);
+    ).toEqual([0, [7, 9], "busy", 64 * 1024 * 1024, 42]);
   });
 
   test("callbacks only cross in top-level positions and live handles have a per-direction limit", async () => {
@@ -2454,24 +2527,38 @@ test.each(LEVELS)(
                 : "__SK_TEST_STORAGE__.folder",
             ),
           );
+          const units = String.raw`["\ud800", "\udc00", "\udc00\ud800", "\ud800\udc00", "\ufffd", "\u0000", "\ufffe", "\uffff", "\ud800\ud800\udc00"]`;
+          const probe = `(() => {
+            const keys = ${units};
+            if (${first}) for (const k of keys) localStorage.setItem(k, k);
+            return keys.every(k => localStorage.getItem(k) === k && Object.keys(localStorage).includes(k));
+          })()`;
+          expect(await host.eval(probe)).toBe(true);
+          if (first) await host.eval("__SK_TEST_STORAGE__.flush()");
           const result = await runAt(
             level,
             `
  const id="restart-${level}".padEnd(64,"a"),part=isolator.partition(id),url="http://127.0.0.1:${server.port}/restart";
  if(${first})await part.delete();
- const i=await create({partition:id,storage:{local:true,session:true,indexedDB:true},net:{fetch:[url],cache:true}});
+ const keys=${units};
+ const quota=2*("savedyes".length+2*keys.join("").length);
+ const i=await create({partition:id,storage:{local:{quota},session:true,indexedDB:true},net:{fetch:[url],cache:true}});
  try{
  await i.evaluate(${JSON.stringify(databaseSource)});
  await i.evaluate("openDb().then(()=>true)");
  if(${first})await i.evaluate("localStorage.saved='yes';sessionStorage.tmp='temp';writeRow('kept')");
+ const exact=await i.evaluate(${JSON.stringify(probe)});
+ const full=await i.evaluate("(()=>{try{localStorage.x=''}catch(e){return e.name==='QuotaExceededError'}return false})()");
+ const names=await part.local.keys();
+ const shared=await Promise.all(keys.map(async k=>names.includes(k) && await part.local.get(k)===k));
  const body=await i.evaluate("fetch("+JSON.stringify(url)+").then(r=>r.text())");
- return [body,await i.evaluate("localStorage.saved"),await i.evaluate("readRow()"),await i.evaluate("sessionStorage.getItem('tmp')")];
+ return [exact,full,shared.every(Boolean),body,await i.evaluate("localStorage.saved"),await i.evaluate("readRow()"),await i.evaluate("sessionStorage.getItem('tmp')")];
  }finally{await i.terminate();if(!${first})await part.delete()}
  `,
             30000,
             host,
           );
-          expect(result).toEqual(["1", "yes", "kept", first ? "temp" : null]);
+          expect(result).toEqual([true, true, true, "1", "yes", "kept", first ? "temp" : null]);
           if (first && sealed) {
             const key = Buffer.from(("restart-" + level).padEnd(64, "a")).toString("hex");
             const data = join(folder, "isolates", key);

@@ -1,4 +1,4 @@
-# cargo deny check licenses bans
+# cargo deny check licenses bans advisories
 # The host is shipped as a binary under MIT OR Apache-2.0, so every crate in it must allow that:
 # permissive licenses, plus MPL-2.0 (file-level copyleft: lightningcss, cssparser, symphonia).
 # No GPL, AGPL or LGPL crate: Zed's own crates are mostly GPL-3.0, only the gpui family is Apache-2.0.
@@ -41,3 +41,17 @@ confidence-threshold = 0.9
 [[licenses.exceptions]]
 crate = "sk-iot-host"
 allow = ["BUSL-1.1"]
+
+[[licenses.exceptions]]
+crate = "sk-iot-crypto"
+allow = ["BUSL-1.1"]
+
+[advisories]
+yanked = "deny"
+ignore = [
+  { id = "RUSTSEC-2024-0436", reason = "paste is a build-time proc-macro reached through image -> exr -> pulp; no runtime code" },
+  { id = "RUSTSEC-2026-0192", reason = "cosmic-text 0.19.0 requires fontdb 0.23.0, which depends on ttf-parser 0.25.1. Drop this when cosmic-text releases with fontdb 0.24" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names comes through zbus 5 (accesskit_unix, ashpd, oo7) on Linux; no release of those leaves zbus 5 yet" },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant comes through zbus 5 (accesskit_unix, ashpd, oo7) on Linux; no release of those leaves zbus 5 yet" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive comes through zbus 5 (accesskit_unix, ashpd, oo7) on Linux; no release of those leaves zbus 5 yet" },
+]

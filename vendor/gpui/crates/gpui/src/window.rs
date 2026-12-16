@@ -5013,6 +5013,11 @@ impl Window {
             .render_to_image(&self.rendered_frame.scene)
     }
 
+    /// Text decorations submitted in the last frame, in device pixels.
+    pub fn vn_painted_text_lines(&self) -> &[Underline] {
+        &self.rendered_frame.scene.underlines
+    }
+
     /// Effects actually submitted in the last frame, including isolated content layers.
     pub fn vn_painted_effects(&self) -> impl Iterator<Item = &EffectQuad> {
         let scene = &self.rendered_frame.scene;
@@ -5482,7 +5487,10 @@ impl Window {
     ) -> Bounds<ScaledPixels> {
         let scale_factor = self.scale_factor();
         let thickness = self.snap_stroke(style.thickness);
-        let height = if style.wavy {
+        let height = if matches!(
+            style.style,
+            crate::DecorationStyle::Wavy | crate::DecorationStyle::Double
+        ) {
             ScaledPixels(thickness.0 * 3.)
         } else {
             thickness
@@ -5562,7 +5570,7 @@ impl Window {
                 .unwrap_or_default()
                 .opacity(self.element_opacity()),
             thickness: self.snap_stroke(style.thickness),
-            wavy: style.wavy.into(),
+            style: style.style,
             // vue-native fork: an underline inside a transformed box turns
             // with it, like every other primitive pushed here.
             transformation: self.element_transform,
@@ -7009,21 +7017,25 @@ impl Window {
     /// through it again ([`Window::vn_reopen_clip_layers`]).
     pub fn vn_with_mask<R>(
         &mut self,
-        mask: Option<&crate::VnMask>,
+        style: &crate::Style,
         bounds: Bounds<Pixels>,
         cx: &mut App,
         f: impl FnOnce(&mut Self, &mut App) -> R,
     ) -> R {
-        let Some(mask) = mask.filter(|mask| mask.paint.is_some()) else {
+        let Some(mask) = style.vn_mask.as_ref().filter(|mask| mask.paint.is_some()) else {
             return f(self, cx);
         };
         let node = Arc::new(crate::VnClipNode {
-            geometry: self.vn_box_geometry(bounds),
+            geometry: if mask.no_clip {
+                self.vn_box_geometry(self.content_mask().bounds, TransformationMatrix::unit())
+            } else {
+                self.vn_box_geometry(bounds, self.element_transform)
+            },
             color_matrix: None,
             capture: None,
             mask: Some(crate::VnClipMask {
                 mask: mask.clone(),
-                bounds,
+                boxes: style.vn_mask_boxes(bounds, self.rem_size()),
                 transform: self.element_transform,
             }),
             parent: self.vn_clip_stack.clone(),
@@ -7063,14 +7075,29 @@ impl Window {
         let opacity = mem::replace(&mut self.element_opacity, 1.);
         let tint = mem::replace(&mut self.element_image_tint, Hsla::transparent_black());
         let transform = mem::replace(&mut self.element_transform, clip.transform);
-        paint(clip.bounds, None, self, cx);
+        paint(clip.boxes, None, self, cx);
         self.element_opacity = opacity;
         self.element_image_tint = tint;
         self.element_transform = transform;
     }
 
+    /// Composites mask sources directly in the open isolation's final pass.
+    pub fn vn_mask_layers(&mut self, layers: Vec<crate::VnMaskLayer>) {
+        let inverse = self
+            .element_transform
+            .inverse()
+            .unwrap_or_else(TransformationMatrix::unit);
+        self.next_frame
+            .scene
+            .vn_mask_layers(layers.into(), inverse, self.scale_factor);
+    }
+
     /// The border box `bounds` as a clip shape through the element transform.
-    fn vn_box_geometry(&self, bounds: Bounds<Pixels>) -> Arc<crate::VnClipGeometry> {
+    fn vn_box_geometry(
+        &self,
+        bounds: Bounds<Pixels>,
+        transform: TransformationMatrix,
+    ) -> Arc<crate::VnClipGeometry> {
         let (x, y) = (bounds.origin.x.0, bounds.origin.y.0);
         let (right, bottom) = (x + bounds.size.width.0, y + bounds.size.height.0);
         let outline = crate::VnClipOutline {
@@ -7086,7 +7113,7 @@ impl Window {
         Arc::new(crate::VnClipGeometry::new(
             &outline,
             self.scale_factor,
-            self.element_transform,
+            transform,
         ))
     }
 
@@ -8091,6 +8118,7 @@ impl Window {
             corner_radii,
             Corners::default(),
             shadows,
+            None,
             SHADOW_OUTSIDE_BOX,
         );
     }
@@ -8109,6 +8137,7 @@ impl Window {
             corner_radii,
             Corners::default(),
             shadows,
+            None,
             SHADOW_UNDER_BOX,
         );
     }
@@ -8121,6 +8150,7 @@ impl Window {
         corner_radii: Corners<Pixels>,
         corner_shapes: Corners<CornerShape>,
         shadows: &[BoxShadow],
+        current: Option<Hsla>,
         under_box: bool,
     ) {
         let kind = if under_box {
@@ -8128,7 +8158,7 @@ impl Window {
         } else {
             SHADOW_OUTSIDE_BOX
         };
-        self.paint_outer_shadows(bounds, corner_radii, corner_shapes, shadows, kind);
+        self.paint_outer_shadows(bounds, corner_radii, corner_shapes, shadows, current, kind);
     }
 
     fn paint_outer_shadows(
@@ -8137,6 +8167,7 @@ impl Window {
         corner_radii: Corners<Pixels>,
         corner_shapes: Corners<CornerShape>,
         shadows: &[BoxShadow],
+        current: Option<Hsla>,
         kind: u32,
     ) {
         self.invalidator.debug_assert_paint();
@@ -8171,7 +8202,9 @@ impl Window {
                 bounds: shape_bounds.dilate(blur_radius * 3.),
                 content_mask,
                 corner_radii: element_corner_radii,
-                color: shadow.color.opacity(opacity),
+                color: shadow
+                    .resolved_color(|| current.unwrap_or_else(|| self.text_style().color))
+                    .opacity(opacity),
                 shape_bounds,
                 shape_corner_radii: shadow_corner_radii.scale(scale_factor),
                 inset: kind,
@@ -8192,7 +8225,7 @@ impl Window {
         corner_radii: Corners<Pixels>,
         shadows: &[BoxShadow],
     ) {
-        self.vn_paint_inset_shadows(bounds, corner_radii, Corners::default(), shadows);
+        self.vn_paint_inset_shadows(bounds, corner_radii, Corners::default(), shadows, None);
     }
 
     /// vue-native fork: [`Self::paint_inset_shadows`] for a box with CSS `corner-shape`. A
@@ -8204,6 +8237,7 @@ impl Window {
         corner_radii: Corners<Pixels>,
         corner_shapes: Corners<CornerShape>,
         shadows: &[BoxShadow],
+        current: Option<Hsla>,
     ) {
         self.invalidator.debug_assert_paint();
 
@@ -8241,7 +8275,9 @@ impl Window {
                 bounds: element_bounds,
                 content_mask,
                 corner_radii: element_corner_radii,
-                color: shadow.color.opacity(opacity),
+                color: shadow
+                    .resolved_color(|| current.unwrap_or_else(|| self.text_style().color))
+                    .opacity(opacity),
                 shape_bounds: self.cover_bounds(hole),
                 shape_corner_radii: hole_corner_radii.scale(scale_factor),
                 inset: SHADOW_INSET,
@@ -8326,7 +8362,7 @@ impl Window {
             border_color: quad.border_color.opacity(opacity),
             corner_radii: quad.corner_radii.scale(self.scale_factor()),
             border_widths: snapped_border_widths,
-            border_style: quad.border_style,
+            border_style: quad.border_style.for_widths(quad.border_widths),
             transformation: self.element_transform,
             corner_shapes: CornerShapes::new(&quad.corner_shapes),
         };
@@ -9006,24 +9042,19 @@ impl Window {
     ) {
         self.invalidator.debug_assert_paint();
 
-        let scale_factor = self.scale_factor();
-        let height = style.thickness;
-        let bounds = Bounds {
-            origin: origin.map(|c| ScaledPixels(round_to_device_pixel(c.0, scale_factor))),
-            size: size(self.snap_stroke(width), self.snap_stroke(height)),
-        };
-        let opacity = self.element_opacity();
-
-        self.next_frame.scene.insert_primitive(Underline {
-            order: 0,
-            pad: 0,
-            bounds,
-            content_mask: self.snapped_content_mask(),
-            thickness: self.snap_stroke(style.thickness),
-            color: style.color.unwrap_or_default().opacity(opacity),
-            wavy: false.into(),
-            transformation: self.element_transform,
-        });
+        let thickness = self.snap_stroke(style.thickness);
+        let mut line = self.underline(
+            origin,
+            width,
+            &UnderlineStyle {
+                thickness: style.thickness,
+                color: style.color,
+                style: style.style,
+                ..Default::default()
+            },
+        );
+        line.bounds.origin.y -= (line.bounds.size.height - thickness) * 0.5;
+        self.next_frame.scene.insert_primitive(line);
     }
 
     /// Paints a monochrome (non-emoji) glyph into the scene for the next frame at the current z-index.
@@ -16201,18 +16232,25 @@ mod tests {
             for origin in [-101, -3, -2, -1, 0, 1, 2, 3, 101] {
                 for width in [0, 1, 3, 84] {
                     for thickness in [0, 1, 4, 7] {
-                        for wavy in [false, true] {
+                        use crate::DecorationStyle as D;
+                        for pattern in [D::Solid, D::Wavy, D::Double, D::Dotted, D::Dashed] {
                             let style = UnderlineStyle {
                                 thickness: px(thickness as f32 / 4.),
                                 color: Some(hsla(0.25, 0.5, 0.75, 0.5)),
-                                wavy,
+                                style: pattern,
+                                lines: Default::default(),
                                 offset: px(0.),
                             };
                             let bounds = Bounds::new(
                                 point(snap(origin), snap(-origin)),
                                 size(
                                     stroke(width),
-                                    stroke(thickness) * if wavy { 3. } else { 1. },
+                                    stroke(thickness)
+                                        * if matches!(pattern, D::Wavy | D::Double) {
+                                            3.
+                                        } else {
+                                            1.
+                                        },
                                 ),
                             );
                             let origin = point(px(origin as f32 / 4.), px(-origin as f32 / 4.));
@@ -16226,7 +16264,7 @@ mod tests {
                             if let Some(underline) = original.first() {
                                 assert_eq!(underline.bounds, bounds);
                                 assert_eq!(underline.thickness, stroke(thickness));
-                                assert_eq!(underline.wavy, wavy.into());
+                                assert_eq!(underline.style, pattern);
                                 assert_eq!(underline.color, hsla(0.25, 0.5, 0.75, 0.5));
                             }
 
@@ -16291,7 +16329,8 @@ mod tests {
             let style = UnderlineStyle {
                 thickness: px(1.),
                 color: None,
-                wavy: true,
+                style: crate::DecorationStyle::Wavy,
+                lines: Default::default(),
                 offset: px(0.),
             };
             let origin = point(px(2.888_183_8), px(15.357_917));
@@ -16335,7 +16374,8 @@ mod tests {
             let style = UnderlineStyle {
                 thickness: px(2.),
                 color: Some(hsla(0.25, 0.5, 0.75, 0.5)),
-                wavy: true,
+                style: crate::DecorationStyle::Wavy,
+                lines: Default::default(),
                 offset: px(0.),
             };
             let origin = point(px(-1.25), px(9.25));
@@ -16388,7 +16428,8 @@ mod tests {
             let style = UnderlineStyle {
                 thickness: px(1.),
                 color: None,
-                wavy: true,
+                style: crate::DecorationStyle::Wavy,
+                lines: Default::default(),
                 offset: px(0.),
             };
             let origin = point(px(-4.), px(-1.));
@@ -16641,7 +16682,7 @@ mod tests {
     fn assert_same_underline_geometry(actual: &Underline, expected: &Underline) {
         assert_eq!(actual.bounds, expected.bounds);
         assert_eq!(actual.thickness, expected.thickness);
-        assert_eq!(actual.wavy, expected.wavy);
+        assert_eq!(actual.style, expected.style);
         assert_eq!(actual.color, expected.color);
         assert_eq!(actual.pad, expected.pad);
     }
@@ -17812,6 +17853,7 @@ mod vn_shadow_tests {
     impl Render for Ring {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let shadow = |inset: bool| BoxShadow {
+                current_weight: 0.,
                 color: Hsla::white().opacity(0.5),
                 offset: point(px(0.), px(0.)),
                 blur_radius: px(0.),

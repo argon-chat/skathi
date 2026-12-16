@@ -174,8 +174,29 @@ jobs:
           for f in crates/sk-effects/generated/*.metal; do
             xcrun -sdk macosx metal -c "$f" -o /dev/null
           done
+      - name: Check Web Crypto support table
+        run: bun run webcrypto:check
+      - name: Check out Web Crypto platform tests
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: web-platform-tests/wpt
+          ref: 902f3a7f04481ac547adc3521c7175ce5e7cd24b
+          sparse-checkout: WebCryptoAPI
+          persist-credentials: false
+          path: .wpt
+      - name: Web Crypto platform tests
+        env:
+          SK_WEBCRYPTO_WPT: ${{ github.workspace }}/.wpt/WebCryptoAPI
+        run: cargo test --locked -p sk-runtime --test webcrypto --target ${{ matrix.target }} -- --ignored
+      - name: Web Crypto platform tests (iot algorithms)
+        env:
+          SK_WEBCRYPTO_WPT: ${{ github.workspace }}/.wpt/WebCryptoAPI
+        run: cargo test --locked -p sk-iot-crypto --test wpt --target ${{ matrix.target }} -- --ignored
       - name: Tests
         run: cargo test --locked --workspace --target ${{ matrix.target }}
+      - if: runner.os == 'Windows'
+        name: Power request lifetime
+        run: cargo test --locked -p sk-desktop --target ${{ matrix.target }} powercfg_lists_the_live_request -- --ignored
       # Reuse the workspace test binaries. These measure sk-app itself, independent of the window and edition.
       - if: runner.os != 'Windows'
         name: Isolate, pool, worker and worklet lifetimes
@@ -321,9 +342,11 @@ jobs:
           [ -n "$socket" ] || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
           echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
           echo "WAYLAND_DISPLAY=$socket" >> "$GITHUB_ENV"
+          echo "SWAYSOCK=$(find "$XDG_RUNTIME_DIR" -type s -name 'sway-ipc.*.sock' -print -quit)" >> "$GITHUB_ENV"
+          echo "SK_TEST_SWAY=1" >> "$GITHUB_ENV"
       - if: runner.os == 'Linux'
         name: Isolate helper startup and host exit
-        run: cargo test --locked -p sk-app --test isolate_host --target ${{ matrix.target }}
+        run: dbus-run-session -- cargo test --locked -p sk-app --test isolate_host --target ${{ matrix.target }}
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
@@ -428,11 +451,14 @@ jobs:
       - name: shadcn app dependencies
         run: bun install --frozen-lockfile --cwd apps/shadcn
       - uses: ./.github/actions/css-checker
-      # Two cargo runs: one would build sk-app once, with the union of both hosts' features.
+      # Build the hosts separately to keep Cargo from unifying their features.
       - name: The iot host
         run: cargo build --locked -p sk-iot-host --target aarch64-unknown-linux-gnu
       - name: The desktop host
         run: cargo build --locked -p sk-app --target aarch64-unknown-linux-gnu
+      # Otherwise layer-picture compiles dev dependencies alongside timing-sensitive specs.
+      - name: Prebuild the surface example for layer-picture
+        run: cargo build --locked -p sk-app --target aarch64-unknown-linux-gnu --example surface
       # Headless sway, no X server: the iot host speaks only Wayland. Windows float, so they keep the size
       # a spec asks for. It runs until the job ends.
       - name: Wayland compositor
@@ -522,7 +548,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
-      - run: cargo deny check licenses bans
+      - run: cargo deny check licenses bans advisories
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4

@@ -34,19 +34,13 @@ const css = (r: CheckReport, file: string) =>
 
 describe("CSS the engine does not apply (SK4xxx)", () => {
   test("unsupported properties, values, selectors and at-rules in a stylesheet", () => {
-    expect(css(report(), "src/main.css")).toEqual([
-      "3:3:SK4001",
-      "4:3:SK4002",
-      "6:1:SK4004",
-      "11:1:SK4004",
-      "16:1:SK4003",
-    ]);
+    expect(css(report(), "src/main.css")).toEqual(["3:3:SK4001", "6:1:SK4004", "16:1:SK4003"]);
     expect(css(report(), "src/more.css")).toEqual(["1:1:SK4003"]);
     expect(css(report(), "index.html")).toEqual(["5:7:SK4004"]);
   });
 
   test("component styles and style attributes are reported at their place in the file", () => {
-    expect(css(report(), "src/App.vue")).toEqual(["6:40:SK4001", "13:3:SK4002", "15:1:SK4003"]);
+    expect(css(report(), "src/App.vue")).toEqual(["6:40:SK4001", "13:3:SK4002"]);
     expect(css(report(), "src/Widget.svelte")).toEqual(["5:11:SK4001", "9:5:SK4002"]);
   });
 
@@ -63,7 +57,7 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
     expect(code("backdrop-filter", "saturate(180%) blur(8px)")).toBeNull();
     expect(code("filter", "url(#shadow)")).toBeNull();
     expect(code("filter", "drop-shadow(0 1px 2px red)")).toBe("SK4006");
-    expect(code("width", "FIT-CONTENT")).toBe("SK4002");
+    expect(code("width", "FIT-CONTENT")).toBeNull();
     expect(code("float", "--side(left)")).toBe("SK4001");
     expect(code("float", "inherit")).toBeNull();
     expect(code("-webkit-text-size-adjust", "100%")).toBeNull();
@@ -130,9 +124,11 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
 
   test("selectors: only what the matcher cannot answer", () => {
     const count = (selector: string) => fileFindings("selector.css", `${selector} { color: red }`, false).length;
-    expect(count(".a:not(:hover)")).toBe(1);
+    expect(count(".a:not(:hover)")).toBe(0);
+    expect(count(".peer:hover ~ .tab, .tab:is(:where(.group):focus *), :is(.a, :unknown)")).toBe(0);
+    expect(count("input:required:read-write, details:open::details-content, li::marker")).toBe(0);
     expect(count("li:nth-child(2 of .x)")).toBe(1);
-    expect(count("input:-webkit-autofill")).toBe(1);
+    expect(count("input:-webkit-autofill")).toBe(0);
     expect(count("p::first-line, p:first-letter")).toBe(2);
     expect(count(".a:hover:not(.b), .c:is(.d) .e:focus-within")).toBe(0);
     expect(count('[data-state="open"]:hover, .peer-open\\:block, input::-moz-placeholder')).toBe(0);
@@ -149,7 +145,7 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
   test("a dependency's CSS is one SK4005 per package, and nothing without deps", () => {
     const fancy = report().diagnostics.filter((d) => d.package?.name === "fancy-ui");
     expect(fancy.map((d) => d.code)).toEqual(["SK4005"]);
-    expect(fancy[0]!.related.map((r) => r.range.start.line + 1)).toEqual([2, 4]);
+    expect(fancy[0]!.related.map((r) => r.range.start.line + 1)).toEqual([2]);
     expect(analyzeCss({ deps: false }).diagnostics.filter((d) => d.package)).toEqual([]);
   });
 
@@ -166,9 +162,8 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
     ]);
   }, 60_000);
 
-  test("all twelve reported patterns point to their source declaration or selector", () => {
+  test("reported patterns point to their source declaration or selector", () => {
     expect(css(report(), "src/compat.css")).toEqual([
-      "1:1:SK4004",
       "7:3:SK4007",
       "9:1:SK4007",
       "14:3:SK4007",

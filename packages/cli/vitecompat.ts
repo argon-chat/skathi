@@ -1386,6 +1386,7 @@ export function inlineCssImports(
   seen: Set<string> = new Set([resolve(from)]),
   assets?: Map<string, string>,
   checkSource?: ((file: string) => void) | undefined,
+  stack = new Set([resolve(from)]),
 ): string {
   css = rebaseCssUrls(css, from, docRoot, assets);
   if (!css.includes("@import")) return css;
@@ -1408,12 +1409,30 @@ export function inlineCssImports(
         return "";
       }
       const abs = resolve(target);
-      if (seen.has(abs)) return ""; // a cycle, or a second import of the same sheet: postcss-import skips it too
+      if (stack.has(abs)) return "";
+      stack.add(abs);
       seen.add(abs);
       checkSource?.(abs);
-      const inner = inlineCssImports(readFileSync(abs, "utf8"), abs, docRoot, warn, seen, assets, checkSource);
-      const m = media.trim();
-      return m && !/^(layer|supports)\b/.test(m) ? `@media ${m} {\n${inner}\n}` : inner;
+      let inner = inlineCssImports(readFileSync(abs, "utf8"), abs, docRoot, warn, seen, assets, checkSource, stack);
+      stack.delete(abs);
+      let rest = media
+        .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\//g, (token) =>
+          token.startsWith("/*") ? " " : token,
+        )
+        .trim();
+      const layer = /^layer\b(?:\(([^)]*)\))?\s*/i.exec(rest);
+      if (layer) rest = rest.slice(layer[0].length);
+      let condition = "";
+      if (/^supports\(/i.test(rest)) {
+        const end = closingParen(rest, 8);
+        if (end < 0) return whole;
+        const test = rest.slice(9, end - 1).trim();
+        condition = /^[\w-]+\s*:/.test(test) ? `(${test})` : test;
+        rest = rest.slice(end).trim();
+      }
+      if (rest) inner = `@media ${rest} {\n${inner}\n}`;
+      if (condition) inner = `@supports ${condition} {\n${inner}\n}`;
+      return layer ? `@layer${layer[1] ? " " + layer[1] : ""} {\n${inner}\n}` : inner;
     },
   );
 }

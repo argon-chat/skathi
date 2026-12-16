@@ -91,6 +91,8 @@ struct LinearColorStop {
 #define BG_TILE_Y_FRACTION  1024u
 // vue-native fork: the background fills only the quad's border area.
 #define BG_RING             2048u
+#define BG_HUE_SHIFT 12u
+#define BG_HINTS 16384u
 #define BG_STOP_PX_SHIFT    16u
 #define BG_STOP_CALC_SHIFT  24u
 
@@ -549,7 +551,131 @@ GradientColor prepare_gradient_color(Background background) {
 }
 
 // One colour stop, in the interpolation colour space.
+float3 css_to_ok(float3 rgb) {
+    float3 lms = float3(dot(rgb, float3(0.41222147, 0.53633254, 0.05144599)),
+        dot(rgb, float3(0.2119035, 0.68069955, 0.10739696)),
+        dot(rgb, float3(0.08830246, 0.28171884, 0.6299787)));
+    float3 v = sign(lms) * pow(abs(lms), (float3)(1.0 / 3.0));
+    return float3(dot(v, float3(0.21045426, 0.79361779, -0.00407205)),
+        dot(v, float3(1.9779985, -2.4285922, 0.45059371)),
+        dot(v, float3(0.02590404, 0.78277177, -0.80867577)));
+}
+
+float3 css_from_ok(float3 lab) {
+    float3 v = (float3)(lab.x) + lab.y * float3(0.39633778, -0.10556135, -0.08948418)
+        + lab.z * float3(0.21580376, -0.06385417, -1.29148555);
+    float3 lms = v * v * v;
+    return float3(dot(lms, float3(4.07674166, -3.30771159, 0.23096993)),
+        dot(lms, float3(-1.268438, 2.6097574, -0.3413194)),
+        dot(lms, float3(-0.00419609, -0.70341861, 1.7076147)));
+}
+
+// CSS Color 4 local MINDE in OKLCH, keeping hue as a unit vector.
+float3 css_gamut(float3 rgb) {
+    float3 clipped = saturate(rgb);
+    if (all(rgb == clipped)) { return clipped; }
+    float3 lab = css_to_ok(rgb);
+    if (lab.x >= 1.0) { return (float3)(1.0); }
+    if (lab.x <= 0.0) { return (float3)(0.0); }
+    if (distance(css_to_ok(clipped), lab) < 0.02) { return clipped; }
+    float lo = 0.0;
+    float hi = length(lab.yz);
+    float2 axis = lab.yz / max(hi, 1e-8);
+    bool inside = true;
+    [loop]
+    for (uint j = 0u; j < 32u; j++) {
+        if (hi - lo <= 0.0001) { break; }
+        float mid = (lo + hi) * 0.5;
+        float3 candidate = float3(lab.x, axis * mid);
+        float3 test_rgb = css_from_ok(candidate);
+        if (inside && all(test_rgb == saturate(test_rgb))) {
+            lo = mid;
+            continue;
+        }
+        clipped = saturate(test_rgb);
+        float delta = distance(css_to_ok(clipped), candidate);
+        if (delta < 0.02) {
+            if (0.02 - delta < 0.0001) { break; }
+            inside = false;
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return clipped;
+}
+
+float css_lab_inverse(float v) {
+    if (v > 6.0 / 29.0) { return v * v * v; }
+    return (116.0 * v - 16.0) * (27.0 / 24389.0);
+}
+
+float3 css_rgb(float3 value, uint space) {
+    float3 v = value;
+    if (space >= 8u) {
+        float3 k = abs(frac((float3)(v.z / 360.0) + float3(0.0, 0.66666667, 0.33333333)) * 6.0 - (float3)(3.0));
+        float3 hue = saturate(k - (float3)(1.0));
+        float x = 0.01 * v.x;
+        float y = 0.01 * v.y;
+        if (space == 8u) {
+            return (float3)(y) + (hue * 2.0 - (float3)(1.0)) * (x * min(y, 1.0 - y));
+        }
+        if (x + y >= 1.0) { return (float3)(x / (x + y)); }
+        return hue * (1.0 - x - y) + (float3)(x);
+    }
+    if (space >= 6u) {
+        float h = v.z * 0.01745329252;
+        v = float3(v.x, v.y * cos(h), v.y * sin(h));
+    }
+    float3 rgb = v;
+    if (space == 2u) {
+        rgb = sign(v) * srgb_to_linear(abs(v));
+    } else if (space == 4u || space == 6u) {
+        rgb = css_from_ok(v);
+    } else if (space == 5u || space == 7u) {
+        float fy = (v.x + 16.0) / 116.0;
+        float3 xyz = float3(css_lab_inverse(fy + v.y / 500.0) * 0.96429568,
+            css_lab_inverse(fy), css_lab_inverse(fy - v.z / 200.0) * 0.8251046);
+        // Bradford D50 to D65 and XYZ to linear sRGB.
+        rgb = float3(dot(xyz, float3(3.13413585, -1.61738600, -0.49066222)),
+            dot(xyz, float3(-0.97879548, 1.91625438, 0.03344287)),
+            dot(xyz, float3(0.07195539, -0.22897676, 1.40538604)));
+    }
+    return linear_to_srgb(css_gamut(rgb));
+}
+
+float css_borrow(float a, float b) {
+    if (a > -1e19) { return a; }
+    if (b > -1e19) { return b; }
+    return 0.0;
+}
+
+float4 css_pair(float4 left, float4 right, float t, uint space, uint method) {
+    float4 a = float4(css_borrow(left.x, right.x), css_borrow(left.y, right.y),
+        css_borrow(left.z, right.z), css_borrow(left.w, right.w));
+    float4 b = float4(css_borrow(right.x, left.x), css_borrow(right.y, left.y),
+        css_borrow(right.z, left.z), css_borrow(right.w, left.w));
+    float alpha = lerp(a.a, b.a, t);
+    if (alpha <= 0.0) { return (float4)(0.0); }
+    float3 v = lerp(a.xyz * a.a, b.xyz * b.a, t) / alpha;
+    if (space >= 6u && (left.z > -1e19 || right.z > -1e19)) {
+        float d = b.z - a.z;
+        if ((method == 0u && d > 180.0) || (method == 1u && d > 0.0 && d < 180.0) || (method == 3u && d > 0.0)) {
+            d -= 360.0;
+        } else if ((method == 0u && d < -180.0) || (method == 1u && d > -180.0 && d <= 0.0) || (method == 2u && d < 0.0)) {
+            d += 360.0;
+        }
+        v.z = a.z + t * d;
+    }
+    if (space >= 2u) { v = css_rgb(v, space); }
+    return float4(v, alpha);
+}
+
 float4 gradient_stop_color(Background background, uint i) {
+    if (background.color_space >= 2u) {
+        Hsla c = background.colors[i].color;
+        return float4(c.h, c.s, c.l, c.a);
+    }
     float4 c = hsla_to_rgba(background.colors[i].color);
     if (background.color_space == 1) {
         c = srgb_to_oklab(c);
@@ -597,23 +723,50 @@ float4 gradient_ramp(Background background, float t, float line_length) {
         }
     }
 
-    float4 color = gradient_stop_color(background, 0u);
+    uint low = 0u;
+    uint high = min(1u, n - 1u);
     float prev = first;
-    for (uint i = 1u; i < GRADIENT_STOPS; i++) {
-        if (i >= n) {
-            break;
+    float local = 0.0;
+    if ((background.flags & BG_HINTS) != 0u) {
+        uint start = 0u;
+        [loop]
+        for (uint j = 1u; j < GRADIENT_STOPS; j++) {
+            if (j >= n) { break; }
+            if (background.colors[j].color.h < -1.5e20) { continue; }
+            float end_pos = gradient_stop_position(background, j, line_length);
+            low = start;
+            high = j;
+            local = 0.0;
+            if (t + 1e-6 >= end_pos) {
+                local = 1.0;
+            } else if (t > prev) {
+                local = (t - prev) / (end_pos - prev);
+                if (j > start + 1u) {
+                    float hint = (gradient_stop_position(background, j - 1u, line_length) - prev) / (end_pos - prev);
+                    if (hint <= 0.0) { local = 1.0; }
+                    else if (hint >= 1.0) { local = 0.0; }
+                    else { local = pow(local, -1.0 / log2(hint)); }
+                }
+            }
+            if (t + 1e-6 < end_pos) { break; }
+            start = j;
+            prev = end_pos;
         }
-        float p = gradient_stop_position(background, i, line_length);
-        if (t > prev) {
-            float seg = p - prev;
-            float local = (seg > 1e-6) ? saturate((t - prev) / seg) : ((t >= p) ? 1.0 : 0.0);
-            color = lerp(color, gradient_stop_color(background, i), local);
+    } else {
+        for (uint i = 1u; i < GRADIENT_STOPS; i++) {
+            if (i >= n || t + 1e-6 < prev) { break; }
+            float pos = gradient_stop_position(background, i, line_length);
+            low = i - 1u;
+            high = i;
+            local = 1.0;
+            if (pos > prev + 1e-6) { local = saturate((t - prev) / (pos - prev)); }
+            prev = pos;
         }
-        prev = p;
     }
-
-    if (background.color_space == 1) {
-        color = oklab_to_srgb(color);
+    float4 color = css_pair(gradient_stop_color(background, low), gradient_stop_color(background, high),
+        local, background.color_space, (background.flags >> BG_HUE_SHIFT) & 3u);
+    if (background.color_space == 1u) {
+        return oklab_to_srgb(color);
     }
     return color;
 }
@@ -965,6 +1118,53 @@ QuadVertexOutput quad_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_I
     return output;
 }
 
+// The two half-corners belong to the side. Fit an integral number of
+// gaps, with a dot centred on both joins.
+float inset_edge(float2 q, float r, uint shape, float2 inset) {
+    float edge = max(q.x + inset.x, q.y + inset.y);
+    if (shape != 0u) {
+        return max(edge, shaped_corner_piece(-q, r, shape, inset));
+    }
+    float2 d = q + r;
+    if (d.x > 0.0 && d.y > 0.0 && r > max(inset.x, inset.y)) {
+        return -quarter_ellipse_sdf(d, r - inset);
+    }
+    return edge;
+}
+
+float dot_coverage(float along, float depth, float span, float w, float r0, float r1) {
+    float radius = 0.5 * w;
+    float start = max(radius, r0);
+    float end_pos = max(start, span - max(radius, r1));
+    float a = start - radius;
+    float b = max(0.0, r1 - radius);
+    float arc0 = 0.7853981634 * a;
+    float arc1 = 0.7853981634 * b;
+    float total = arc0 + end_pos - start + arc1;
+    float s = arc0 + along - start;
+    if (along < start && a > 0.0) {
+        s = arc0 - a * atan2(start - along, max(0.0, r0 - depth));
+    } else if (along > end_pos && b > 0.0) {
+        s = total - arc1 + b * atan2(along - end_pos, max(0.0, r1 - depth));
+    }
+    if (total <= w && a == 0.0 && b == 0.0) {
+        return saturate(radius + 0.5 - distance(float2(along, depth), float2(span * 0.5, radius)));
+    }
+    float count = max(1.0, floor(total / (2.0 * w) + 0.5));
+    float pitch = max(1e-5, total / count);
+    float at = total <= w ? total * 0.5 : clamp(floor(s / pitch + 0.5), 0.0, count) * pitch;
+    float2 center = float2(start + at - arc0, radius);
+    if (at < arc0) {
+        float angle = (arc0 - at) / max(a, 1e-5);
+        center = float2(start - a * sin(angle), r0 - a * cos(angle));
+    } else if (at > total - arc1) {
+        float angle = (at - total + arc1) / max(b, 1e-5);
+        center = float2(end_pos + b * sin(angle), r1 - b * cos(angle));
+    }
+    return saturate(radius + 0.5 - distance(float2(along, depth), center));
+}
+
+
 // vue-native fork: `quad_fragment` before the content mask's corners; it returns
 // from a handful of places, and the wrapper below takes them all.
 float4 quad_color(QuadFragmentInput input) {
@@ -1020,6 +1220,17 @@ float4 quad_color(QuadFragmentInput input) {
     // Vector from the corner of the quad bounds to the point, after mirroring
     // the point into the bottom right quadrant. Both components are <= 0.
     float2 corner_to_point = abs(center_to_point) - half_size;
+
+    if (unrounded && quad.border_style == 0u && input.border_color.a == 1.0) {
+        float2 edge = corner_to_point + reduced_border;
+        float inner = max(edge.x, edge.y);
+        if (inner < -antialias_threshold) {
+            return interior_color;
+        }
+        if (inner >= antialias_threshold && max(corner_to_point.x, corner_to_point.y) <= -antialias_threshold) {
+            return input.border_color;
+        }
+    }
 
     // vue-native fork: the nearest corner's CSS `corner-shape`, 0 when round.
     // Only a point near a rounded corner reads it, straight from the buffer:
@@ -1105,8 +1316,49 @@ float4 quad_color(QuadFragmentInput input) {
     float4 color = interior_color;
     if (border_sdf < antialias_threshold) {
         float4 border_color = input.border_color;
-        // Dashed border logic when border_style == 1
-        if (quad.border_style == 1) {
+        uint style = quad.border_style;
+        if (style >= 2u) {
+            bool horizontal = corner_to_point.x * border.y <= corner_to_point.y * border.x;
+            uint side = 0u;
+            float w = border.y;
+            float along = the_point.x;
+            float depth = -corner_to_point.y;
+            float span = size.x;
+            float r0 = quad.corner_radii.top_left;
+            float r1 = quad.corner_radii.top_right;
+            if (horizontal) {
+                if (center_to_point.y >= 0.0) {
+                    side = 2u;
+                    r0 = quad.corner_radii.bottom_left;
+                    r1 = quad.corner_radii.bottom_right;
+                }
+            } else {
+                w = border.x;
+                along = the_point.y;
+                depth = -corner_to_point.x;
+                span = size.y;
+                side = 3u;
+                r1 = quad.corner_radii.bottom_left;
+                if (center_to_point.x >= 0.0) {
+                    side = 1u;
+                    r0 = quad.corner_radii.top_right;
+                    r1 = quad.corner_radii.bottom_right;
+                }
+            }
+            if (style >= 256u) { style = (style >> (side * 2u)) & 3u; }
+            if (style == 2u && w > 0.0) {
+                border_color.a *= dot_coverage(along, depth, span, w, r0, r1);
+            } else if (style == 3u) {
+                if (corner_radius == 0.0) {
+                    border_color.a *= saturate(0.5 + abs(depth - w * 0.5) - w / 6.0);
+                } else {
+                    float outer = inset_edge(corner_to_point, corner_radius, corner_shape, border / 3.0);
+                    float inner = inset_edge(corner_to_point, corner_radius, corner_shape, border * (2.0 / 3.0));
+                    border_color.a *= saturate(0.5 + max(outer, -inner));
+                }
+            }
+        }
+        if (style == 1u) {
             // Position along the perimeter in "dash space", where each dash
             // period has length 1
             float t = 0.0;
@@ -1134,18 +1386,8 @@ float4 quad_color(QuadFragmentInput input) {
             const float dv_numerator = 1.0 / dash_period_per_width;
 
             if (unrounded) {
-                // When corners aren't rounded, the dashes are separately laid
-                // out on each straight line, rather than around the whole
-                // perimeter. This way each line starts and ends with a dash.
-                bool is_horizontal = corner_center_to_point.x < corner_center_to_point.y;
-                // Choosing the right border width for dashed borders.
-                // TODO: A better solution exists taking a look at the whole file.
-                // this does not fix single dashed borders at the corners
-                float2 dashed_border = float2(
-                    max(quad.border_widths.bottom, quad.border_widths.top),
-                    max(quad.border_widths.right, quad.border_widths.left)
-                );
-                float border_width = is_horizontal ? dashed_border.x : dashed_border.y;
+                bool is_horizontal = corner_to_point.x * border.y <= corner_to_point.y * border.x;
+                float border_width = max(is_horizontal ? border.y : border.x, 1e-5);
                 dash_velocity = dv_numerator / border_width;
                 t = is_horizontal ? the_point.x : the_point.y;
                 t *= dash_velocity;
@@ -1876,7 +2118,7 @@ struct Underline {
     CornerShapes content_mask_shapes;
     Hsla color;
     float thickness;
-    uint wavy;
+    uint style;
     // See `struct Quad`. An underline rides with the text it decorates.
     TransformationMatrix transformation;
 };
@@ -1919,6 +2161,20 @@ UnderlineVertexOutput underline_vertex(uint vertex_id: SV_VertexID, uint instanc
     return output;
 }
 
+float decoration_coverage(uint style, float2 pos, float width, float t) {
+    if (style == 2u) {
+        float dash = min(width, 3.0 * t);
+        float intervals = max(1.0, floor((width - dash) / (5.0 * t) + 0.5));
+        float pitch = max(0.001, (width - dash) / intervals);
+        float x = pos.x - 0.5 * dash;
+        return saturate(0.5 + 0.5 * dash - abs(x - pitch * floor(x / pitch + 0.5)));
+    }
+    if (style == 3u) {
+        return dot_coverage(pos.x, pos.y, width, t, 0.0, 0.0);
+    }
+    return saturate(0.5 + abs(pos.y - 1.5 * t) - 0.5 * t);
+}
+
 float4 underline_fragment(UnderlineFragmentInput input): SV_Target {
     const float WAVE_FREQUENCY = 2.0;
     const float WAVE_HEIGHT_RATIO = 0.8;
@@ -1926,7 +2182,11 @@ float4 underline_fragment(UnderlineFragmentInput input): SV_Target {
     Underline underline = underlines[input.underline_id];
     float mask = content_mask_coverage(input.position.xy, underline.content_mask,
                                        underline.content_mask_radii, underline.content_mask_shapes);
-    if (underline.wavy) {
+    if (underline.style >= 2u) {
+        mask *= decoration_coverage(underline.style, input.local_position - underline.bounds.origin,
+                                    underline.bounds.size.x, underline.thickness);
+    }
+    if (underline.style == 1u) {
         float half_thickness = underline.thickness * 0.5;
         float2 origin = underline.bounds.origin;
 
@@ -2312,7 +2572,7 @@ struct VnLayer {
 
 StructuredBuffer<VnLayer> vn_layers: register(t1);
 // `[x0, y0, x1, y1]`, every layer's edges; a layer names its run.
-StructuredBuffer<float4> vn_clip_segments: register(t9);
+StructuredBuffer<uint4> vn_clip_segments: register(t9);
 
 // Same layout as gpui::VnTextBackground: one stack entry, not per glyph.
 struct VnTextBackground {
@@ -2356,7 +2616,7 @@ float vn_clip_coverage(float2 p, uint start, uint count, uint fill_rule) {
     int winding = 0;
     float nearest = 3.0e38;
     for (uint i = 0; i < count; i++) {
-        float4 s = vn_clip_segments[start + i];
+        float4 s = asfloat(vn_clip_segments[start + i]);
         float2 a = s.xy;
         float2 b = s.zw;
         if ((a.y <= p.y) != (b.y <= p.y)) {
@@ -2391,6 +2651,44 @@ float4 vn_snapshot_fragment(VnLayer layer, float2 position) {
     return color * (coverage * layer.opacity);
 }
 
+float4 mask_record(uint base, uint i) { return asfloat(vn_clip_segments[base + i]); }
+
+float mask_texel(uint base, uint index) {
+    uint bits = vn_clip_segments[base + index / 16u][(index / 4u) % 4u];
+    return float((bits >> ((index % 4u) * 8u)) & 255u) / 255.0;
+}
+
+float mask_image(uint base, float4 info, uint flags, float2 uv, float2 fit) {
+    if (((flags & 64u) == 0u && (uv.x < 0.0 || uv.x >= 1.0)) ||
+        ((flags & 128u) == 0u && (uv.y < 0.0 || uv.y >= 1.0))) { return 0.0; }
+    float2 sample_uv = (frac(uv) - 0.5) * fit + 0.5;
+    if (sample_uv.x < 0.0 || sample_uv.y < 0.0 || sample_uv.x >= 1.0 || sample_uv.y >= 1.0) { return 0.0; }
+    float2 q = clamp(sample_uv * info.yz - (float2)(0.5), (float2)(0.0), info.yz - (float2)(1.0));
+    uint x = uint(q.x);
+    uint y = uint(q.y);
+    uint stride = uint(info.y);
+    uint a = y * stride + x;
+    uint b = min(x + 1u, stride - 1u) + y * stride;
+    uint dy = 0u;
+    if (y + 1u < uint(info.z)) { dy = stride; }
+    return lerp(lerp(mask_texel(base, a), mask_texel(base, b), frac(q.x)),
+        lerp(mask_texel(base, a + dy), mask_texel(base, b + dy), frac(q.x)), frac(q.y));
+}
+
+float mask_box_coverage(float2 pt, Hsla rect, float4 radii, float scale) {
+    float2 lo = float2(rect.h, rect.s);
+    float2 hi = float2(rect.l, rect.a);
+    float2 q = pt - (lo + hi) * 0.5;
+    float radius = radii.x;
+    if (q.x >= 0.0) { radius = radii.y; }
+    if (q.y >= 0.0) {
+        radius = radii.w;
+        if (q.x >= 0.0) { radius = radii.z; }
+    }
+    float2 edge = abs(q) - (hi - lo) * 0.5 + (float2)(radius);
+    return saturate(0.5 + (radius - length(max(edge, (float2)(0.0))) - min(max(edge.x, edge.y), 0.0)) * scale);
+}
+
 float4 vn_layer_fragment(VnLayerFragmentInput input): SV_Target {
     VnLayer layer = vn_layers[input.layer_id];
     if ((layer.flags & 1u) != 0u) {
@@ -2402,6 +2700,10 @@ float4 vn_layer_fragment(VnLayerFragmentInput input): SV_Target {
     // The layer is the size of the window: the texel under the pixel.
     float4 color = t_sprite.Load(int3(int2(input.position.xy), 0));
     if (layer.pad2 != 0u) {
+        bool mask_stack = (layer.flags & 8u) != 0u;
+        uint base = layer.segment_start + layer.segment_count * 1u;
+        float dst = 0.0;
+        float band = 0.0;
         float4 fill = 0.0;
         for (uint i = 0u; i < layer.pad2; i++) {
             VnTextBackground text = vn_text_backgrounds[layer.pad1 + i];
@@ -2410,11 +2712,39 @@ float4 vn_layer_fragment(VnLayerFragmentInput input): SV_Target {
             GradientColor prepared = prepare_gradient_color(text.background);
             float4 layer_color = gradient_color(text.background, position, text.bounds,
                 prepared.solid, prepared.color0, prepared.color1);
+            if (mask_stack) {
+                float4 info = mask_record(base, i * 2u);
+                uint flags = uint(info.x);
+                float src = layer_color.a;
+                if ((flags & 32u) != 0u) {
+                    float2 uv = (position - text.bounds.origin) / max(text.bounds.size, (float2)(1e-6));
+                    src = mask_image(base + uint(info.w) * 1u, info, flags, uv, float2(text.background.tile[0], text.background.tile[1]));
+                } else if (text.background.stop_count == 0u) {
+                    src = 0.0;
+                } else if ((flags & 4u) != 0u) {
+                    src *= dot(layer_color.rgb, float3(0.2126, 0.7152, 0.0722));
+                }
+                src = saturate(src);
+                band = src + band * (1.0 - src);
+                if ((flags & 8u) != 0u) { continue; }
+                src = band;
+                band = 0.0;
+                if ((flags & 16u) != 0u) {
+                    src *= mask_box_coverage(position, text.background.solid, mask_record(base, 2u * i + 1u), text.scale_factor);
+                }
+                uint op = flags & 3u;
+                if ((flags & 256u) != 0u) { dst *= 1.0 - src; }
+                else if (op == 1u) { dst = src * (1.0 - dst); }
+                else if (op == 2u) { dst = src * dst; }
+                else if (op == 3u) { dst = src * (1.0 - dst) + dst * (1.0 - src); }
+                else { dst = src + dst * (1.0 - src); }
+                continue;
+            }
             float4 premultiplied = float4(layer_color.rgb * layer_color.a, layer_color.a);
             fill = premultiplied + fill * (1.0 - premultiplied.a);
         }
-        // The whole background stack is masked once, preserving antialiased edges.
-        color = fill * color.a;
+        if (mask_stack) { coverage *= dst; }
+        else { color = fill * color.a; }
     }
     if (layer.pad0 != 0u) {
         float4 straight = color.a > 0.0 ? float4(color.rgb / color.a, color.a) : 0.0;

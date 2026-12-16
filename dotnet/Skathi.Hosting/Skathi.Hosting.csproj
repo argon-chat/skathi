@@ -9,6 +9,10 @@
     <Authors>Skathi</Authors>
     <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/argon-chat/skathi</RepositoryUrl>
+    <PackageProjectUrl>https://skathi.land/embedding/dotnet/</PackageProjectUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageTags>skathi;vue;svelte;desktop;ui;native</PackageTags>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.12" />
@@ -22,6 +26,8 @@
           Pack="true" PackagePath="tools/" />
     <None Include="../Skathi.HostQueries.cs;../Skathi.Engine.targets;../Skathi.Modules.targets" Pack="true" PackagePath="tools/" />
     <None Include="Skathi.Hosting.targets" Pack="true" PackagePath="build/" />
+    <None Include="../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../logos/logo_single.png" Pack="true" PackagePath="icon.png" />
     <None Include="$(BaseIntermediateOutputPath)skathi.version" Pack="true" PackagePath="tools/" />
   </ItemGroup>
   <Target Name="PrepareSkathiPackage" BeforeTargets="GenerateNuspec">

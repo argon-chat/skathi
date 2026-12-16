@@ -386,7 +386,11 @@ pub(crate) fn build<V: 'static>(
         text_color,
         placeholder_color,
         selection_color,
-        caret_color: text_color,
+        caret_color: text_style
+            .as_ref()
+            .and_then(|ts| ts.vn_caret_color)
+            .flatten()
+            .unwrap_or(text_color),
         font_size,
         read_only: flag("readonly") || flag("disabled"),
         tab_index,

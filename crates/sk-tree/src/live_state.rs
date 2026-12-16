@@ -51,6 +51,7 @@ impl LiveStates {
                 self.focused.iter().any(|&(f, visible)| f == id && visible)
             }
             Interaction::FocusWithin => self.focus_within.contains(&id),
+            Interaction::Checked | Interaction::Disabled => false,
         }
     }
 }
@@ -135,7 +136,9 @@ fn focus_state(t: &Tree, focused: u32, keyboard: bool, anchor: u32, state: Inter
             }
             false
         }
-        Interaction::Hover | Interaction::Active => false,
+        Interaction::Hover | Interaction::Active | Interaction::Checked | Interaction::Disabled => {
+            false
+        }
     }
 }
 
@@ -252,6 +255,9 @@ impl<'t> MatchDom for LiveRef<'t> {
     }
     fn has_scope(&self, name: &str) -> bool {
         self.node.has_scope(name)
+    }
+    fn disabled(&self, watched: bool) -> bool {
+        self.node.disabled(watched)
     }
     fn attr(&self, name: &str) -> Option<&str> {
         self.node.attr(name)

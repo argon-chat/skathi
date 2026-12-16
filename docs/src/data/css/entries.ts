@@ -28,6 +28,7 @@ export type Release =
   | "0.11.0"
   | "0.12.0"
   | "0.13.0"
+  | "0.14.0"
   | "Unreleased";
 /** The release a platform's support arrived in, for the platforms where it differs from the entry's `since`. */
 export type PlatformSince = Partial<Record<Platform, Release>>;
@@ -63,12 +64,14 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
     "These properties animate (transitions, `@keyframes`, `element.animate()`): `opacity`, `color`, `background-color`, `border-color`, `text-decoration-color`, `text-shadow`, `box-shadow`, `fill`, `stroke`, `width`, `height`, `min-*`, `max-*`, `padding-*`, `margin-*`, the `border-*-radius` corners, `corner-shape` and its corners, `border-*-width`, `row-gap`, `column-gap`, `font-size`, `object-position`, `aspect-ratio`, `transform` and `--shading`. `@property` custom properties with the `<percentage>` syntax animate in `@keyframes` only. `overflow` animates discretely in `@keyframes` and `element.animate()`. Any other property snaps to its end value.",
   "SVG properties in CSS":
     "App stylesheets use Skathi's cascade. An inline `<svg>` also has its own renderer, which reads presentation attributes, element styles and a `<style>` inside the SVG.",
-  "Media features": "A query that uses an unsupported feature drops its whole `@media` block, with an advisory.",
+  "Media features":
+    "An unknown feature produces an advisory. It stays unknown under `not`. A true alternative joined with `or` can still match.",
   "Vendor prefixes":
     "Write unprefixed properties. Skathi reads a set of `-webkit-` spellings as the unprefixed property, which then has that property's status. Every other vendor-prefixed property is dropped without an advisory, as Chromium drops what it does not know.",
 };
 
 export interface ValueSupport {
+  defaultOnly?: boolean;
   value: string;
   status: Status;
   note?: string;
@@ -210,7 +213,7 @@ function section(category: Category, drafts: readonly Draft[], fromCatalog = fal
     const native = (d.kind === "property" || d.kind === "shorthand") && nativeProperties.get(d.name);
     const nativeStatus = native && declarationStatus(native);
     const available =
-      (nativeStatus === OK || nativeStatus === PART) && (d.status === PLAN || d.status === NO || d.status === "on-hold")
+      (nativeStatus === OK || nativeStatus === PART) && (d.status === PLAN || d.status === "on-hold")
         ? nativeStatus
         : d.status;
     const limited = (native && native.status === PART) || d.values?.some((value) => value.status !== OK);
@@ -257,8 +260,11 @@ function section(category: Category, drafts: readonly Draft[], fromCatalog = fal
 }
 
 const SIZE_NOTE =
-  "Lengths, percentages, `auto`, `none` and `calc()` are supported. Bare intrinsic sizing keywords are skipped without an advisory.";
+  "Lengths, percentages, `auto`, `none` and `calc()` are supported. Use `min-content`, `max-content` or `fit-content` to size the box from its contents.";
 const SIZING_VALUES = [
+  v("min-content", OK),
+  v("max-content", OK),
+  v("fit-content", OK),
   v(
     "calc-size()",
     OK,
@@ -295,7 +301,8 @@ const MASKS = [
   "mask-composite",
 ];
 const GRADIENT_NOTE = "Color hints and two-position color stops are supported.";
-const GRADIENT_LIMIT = "An `in <colorspace>` interpolation is not supported.";
+const GRADIENT_SPACE =
+  "Choose `in srgb`, `srgb-linear`, `lab`, `oklab`, `lch`, `oklch`, `hsl` or `hwb`. Polar spaces take `shorter hue`, `longer hue`, `increasing hue` or `decreasing hue`.";
 const GRADIENTS = [
   "function-linear-gradient",
   "function-radial-gradient",
@@ -337,15 +344,14 @@ const ANIMATIONS = [
 ];
 const SVG_FILTER =
   "Works on a shape inside SVG through its own style or filter attribute. For an app box, use `--shading`.";
-const STATE_LIMIT = "Not supported inside `:not()`, `:is()`, `:where()` or `:has()`.";
+const STATE_LIMIT = "User-action states inside `:has()` are unsupported.";
 const STATES = ["pseudo-hover", "pseudo-active", "pseudo-focus", "pseudo-focus-visible", "pseudo-focus-within"];
 const FORM_STATE_ALT = "Key the style on an attribute or a class.";
 const SHADOW_DOM_LIMIT = "There is no shadow DOM, so it matches nothing.";
 const SVG_STYLE_ONLY =
   "The SVG renderer reads this property from the element's inline style or a stylesheet inside the SVG. An app stylesheet cannot set it.";
 const CONST_MATH = "Supported with constant arguments.";
-const MEDIA_SIZE_LIMIT =
-  "Only absolute lengths (`px`, `in`, `cm`, `mm`, `Q`, `pt`, `pc`) work; an `em` length drops the whole `@media` block.";
+const MEDIA_SIZE_LIMIT = "Use absolute lengths, `em` or `rem`. Media queries use the initial 16px font size.";
 const VIEWPORT_NOTE =
   "The window is the viewport, so the small (`s`), large (`l`) and dynamic (`d`) variants are equal.";
 const GAP_NORMAL_LIMIT = "`normal` changes nothing, so it cannot undo an earlier gap; write `0`.";
@@ -461,13 +467,17 @@ const stylesheets = section("Stylesheets", [
   feat(
     "feature-tailwind-4",
     "Tailwind CSS 4",
-    PLAN,
+    PART,
     "The CSS-first version of the Tailwind utility framework, configured from the stylesheet.",
     {
-      limitations: [
-        "The built-in Tailwind compiler requires version 3. Cascade layers emitted by version 4 are dropped by the renderer.",
+      notes: [
+        'Run `bun add -d tailwindcss @tailwindcss/postcss` and add `@import "tailwindcss";` to the app stylesheet. An app using the Tailwind Vite or CLI integration already has the compiler.',
+        "Use `@theme` for design tokens. `sk dev` scans source edits and reloads the generated utilities. A Vite build uses the app's own plugin.",
       ],
-      workaround: "Use Tailwind CSS 3.4.",
+      limitations: [
+        "Only blur and drop shadow work on the element itself. Backdrop filters support blur and saturation.",
+        "Float and clear, multi-column layout, tables, resize handles, blend modes, the `rtl:` variant and 3D transforms do not work on native elements.",
+      ],
       aliases: ["tailwind", "tailwindcss", "tailwind v4"],
       related: ["feature-tailwind-3", "at-layer", "at-property"],
     },
@@ -512,8 +522,8 @@ const boxModel = section("Box model and sizing", [
     related: ["height", "min-height"],
   }),
   nativeProp("box-sizing", "Sets whether an element's declared width and height include its padding and border.", {
-    notes: ["Every box is `border-box`."],
-    values: [v("border-box", OK), v("content-box", NO, "Padding and border stay inside the declared size.")],
+    notes: ["With `content-box`, padding and borders add to the declared dimensions."],
+    values: [v("border-box", OK), v("content-box", OK)],
   }),
   nativeProp("aspect-ratio", "Sets a preferred width-to-height ratio for an element's box.", {
     values: [
@@ -651,22 +661,19 @@ const layout = section("Layout", [
     },
   ),
   nativeProp("align-self", "Overrides `align-items` for one flex or grid item.", {
-    limitations: ["`align-self: auto` and `align-self: normal` cannot undo an earlier value."],
+    values: [v("auto", OK, "Uses the alignment set by the parent."), v("normal", OK)],
     related: ["align-items", "place-self"],
   }),
   nativeProp(
     "align-content",
     "Distributes the lines of a flex container or the tracks of a grid along the cross or block axis.",
     {
-      values: [
-        v("normal", NO, "Prints an advisory and is not applied."),
-        v("baseline values", NO, "Print an advisory and are not applied."),
-      ],
+      values: [v("normal", OK), v("baseline values", PART, "Uses start alignment.")],
       related: ["align-items", "place-content"],
     },
   ),
   nativeProp("justify-content", "Distributes flex items or grid tracks along the main or inline axis.", {
-    values: [v("left", NO), v("right", NO), v("normal", NO)],
+    values: [v("left", NO), v("right", NO), v("normal", OK)],
     related: ["justify-items", "justify-self", "place-content"],
   }),
   nativeProp("justify-items", "Sets the default inline-axis alignment of the items of a grid container.", {
@@ -679,12 +686,10 @@ const layout = section("Layout", [
   nativeSh("place-items", "Sets `align-items` and `justify-items` in one declaration.", {
     related: ["align-items", "justify-items"],
   }),
-  sh("place-content", PLAN, "Sets `align-content` and `justify-content` in one declaration.", {
-    workaround: "Use the `align-*` / `justify-*` longhands.",
+  nativeSh("place-content", "Sets `align-content` and `justify-content` in one declaration.", {
     related: ["align-content", "justify-content"],
   }),
-  sh("place-self", PLAN, "Sets `align-self` and `justify-self` in one declaration.", {
-    workaround: "Use the `align-*` / `justify-*` longhands.",
+  nativeSh("place-self", "Sets `align-self` and `justify-self` in one declaration.", {
     related: ["align-self", "justify-self"],
   }),
   nativeSh("gap", "Sets the gaps between rows and columns in flex and grid layouts.", {
@@ -710,12 +715,12 @@ const layout = section("Layout", [
         "Lengths, `%`, `fr`, `auto`, `min-content`, `max-content`, `minmax()` and `repeat()` including `auto-fill` / `auto-fit` are supported.",
       ],
       values: [
+        v("none", OK, "Clears the explicit tracks."),
         v("fit-content()", NO),
         v("named lines", PART, "Track sizes are applied. The line names are ignored, so place items by line number."),
         v("subgrid", NO),
         v("masonry", NO),
       ],
-      limitations: ["`none` cannot undo an earlier track list."],
       related: [
         axis === "columns" ? "grid-template-rows" : "grid-template-columns",
         "grid-template",
@@ -927,8 +932,8 @@ const spacing = section("Spacing and logical properties", [
     related: ["inset", "inset-inline"],
     aliases: ["inset-block-start", "inset-block-end"],
   }),
-  sh("border-inline", PLAN, "Sets the borders at the start and end of the inline axis.", {
-    workaround: "Use the physical sides.",
+  nativeSh("border-inline", "Sets the borders at the start and end of the inline axis.", {
+    notes: ["Logical sides follow horizontal left-to-right layout. The border style applies to the whole box."],
     related: ["border", "border-block"],
     aliases: [
       "border-inline-start",
@@ -936,10 +941,16 @@ const spacing = section("Spacing and logical properties", [
       "border-inline-width",
       "border-inline-style",
       "border-inline-color",
+      "border-inline-start-width",
+      "border-inline-end-width",
+      "border-inline-start-style",
+      "border-inline-end-style",
+      "border-inline-start-color",
+      "border-inline-end-color",
     ],
   }),
-  sh("border-block", PLAN, "Sets the borders at the start and end of the block axis.", {
-    workaround: "Use the physical sides.",
+  nativeSh("border-block", "Sets the borders at the start and end of the block axis.", {
+    notes: ["Logical sides follow horizontal left-to-right layout. The border style applies to the whole box."],
     related: ["border", "border-inline"],
     aliases: [
       "border-block-start",
@@ -947,12 +958,19 @@ const spacing = section("Spacing and logical properties", [
       "border-block-width",
       "border-block-style",
       "border-block-color",
+      "border-block-start-width",
+      "border-block-end-width",
+      "border-block-start-style",
+      "border-block-end-style",
+      "border-block-start-color",
+      "border-block-end-color",
     ],
   }),
-  prop("border-start-start-radius", PLAN, "Rounds the corner where the block-start and inline-start edges meet.", {
-    workaround: "Use the physical sides.",
-    related: ["border-radius"],
-  }),
+  ...(["start-start", "start-end", "end-start", "end-end"] as const).map((corner) =>
+    nativeProp(`border-${corner}-radius`, `Rounds the ${corner} corner in horizontal left-to-right layout.`, {
+      related: ["border-radius"],
+    }),
+  ),
 ]);
 
 const typography = section("Typography and text", [
@@ -1188,61 +1206,52 @@ const typography = section("Typography and text", [
     related: ["keyword-currentcolor"],
   }),
   nativeProp("text-align", "Sets the horizontal alignment of the lines of text in a block.", {
-    values: [v("left", OK), v("right", OK), v("center", OK), v("start", OK), v("end", OK), v("justify", NO)],
+    values: [v("left", OK), v("right", OK), v("center", OK), v("start", OK), v("end", OK), v("justify", OK)],
+    notes: [
+      "Justification expands word separators, including nonbreaking spaces, and gaps around Han characters and kana. Tabs keep their stops. A final line, a line ending in a forced break or a line with no gaps keeps its natural spacing.",
+    ],
     related: ["text-align-last", "text-justify"],
   }),
   prop("text-align-last", NO, "Sets the alignment of the last line of a block.", { related: ["text-align"] }),
-  prop("text-justify", NO, "Sets how justified text distributes its spacing.", { related: ["text-align"] }),
-  nativeProp("text-indent", "Accepts a zero indent. The first line starts at the block's edge.", {
-    values: [v("0", OK, "Text starts at the edge of the block."), v("nonzero indent", NO)],
-    workaround: "`padding-left` indents the whole block.",
+  prop("text-justify", NO, "Sets how justified text distributes its spacing.", {
+    notes: ["The renderer always chooses gaps automatically. Explicit justification modes are unsupported."],
+    related: ["text-align"],
   }),
+  nativeProp(
+    "text-indent",
+    "Offsets the first line of a block by a length or a percentage. Negative values move it outside the starting edge.",
+  ),
   nativeProp("text-transform", "Changes the case of text: uppercase, lowercase or capitalized."),
   nativeSh(
     "text-decoration",
     "Draws lines on text, setting their kind, style, color and thickness in one declaration.",
     {
-      limitations: [
-        "Underline and line-through are drawn; overline is not.",
-        "A style such as `wavy` or a thickness written in the shorthand is ignored without an advisory; set `text-decoration-style` and `text-decoration-thickness` as longhands.",
-      ],
       notes: ["Use `text-decoration-line: none` to undo a decoration."],
       related: ["text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness"],
     },
   ),
-  prop("text-decoration-line", PART, "Sets which lines are drawn on text: underline, overline or line-through.", {
+  prop("text-decoration-line", OK, "Sets which lines are drawn on text: underline, overline or line-through.", {
     values: [
       v("underline", OK),
       v("line-through", OK),
       v("none", OK, "Undoes an earlier decoration."),
-      v("overline", NO),
+      v("overline", OK),
     ],
-    limitations: ["Underline and line-through are drawn; overline is not."],
     related: ["text-decoration"],
   }),
-  prop(
-    "text-decoration-style",
-    PART,
-    "Sets the style of text decoration lines: solid, double, dotted, dashed or wavy.",
-    {
-      values: [
-        v("solid", OK),
-        v("wavy", OK),
-        v("dotted", PART, "Drawn solid."),
-        v("dashed", PART, "Drawn solid."),
-        v("double", PART, "Drawn solid."),
-      ],
-      related: ["text-decoration"],
-    },
-  ),
+  prop("text-decoration-style", OK, "Sets the style of text decoration lines: solid, double, dotted, dashed or wavy.", {
+    values: [v("solid", OK), v("wavy", OK), v("dotted", OK), v("dashed", OK), v("double", OK)],
+    related: ["text-decoration"],
+  }),
   nativeProp("text-decoration-color", "Sets the color of text decoration lines.", {
     animates: "interpolated",
     related: ["text-decoration"],
   }),
   nativeProp("text-decoration-thickness", "Sets the thickness of text decoration lines.", {
+    notes: ["`auto` and `from-font` use the selected font's underline thickness. Percentages are relative to 1em."],
     related: ["text-decoration", "text-underline-offset"],
   }),
-  nativeProp("text-underline-offset", "Sets how far an underline sits from its text.", {
+  nativeProp("text-underline-offset", "Offsets an underline from the text. Negative lengths raise it.", {
     related: ["text-decoration", "text-underline-position"],
   }),
   nativeProp("text-decoration-skip-ink", "Accepts `none`. Underlines run continuously across glyph ink.", {
@@ -1269,20 +1278,20 @@ const typography = section("Typography and text", [
     related: ["white-space-collapse", "text-wrap", "tab-size"],
   }),
   prop("white-space-collapse", NO, "Sets how white space in text is collapsed.", {
-    workaround: "Use `white-space: nowrap` for no wrapping.",
     related: ["white-space"],
   }),
-  sh("text-wrap", NO, "Sets whether and how text wraps.", {
-    workaround: "Use `white-space: nowrap` for no wrapping.",
+  nativeSh("text-wrap", "Sets whether and how text wraps.", {
     related: ["text-wrap-mode", "text-wrap-style", "white-space"],
   }),
-  prop("text-wrap-mode", NO, "Sets whether text wraps.", {
-    workaround: "Use `white-space: nowrap` for no wrapping.",
+  nativeProp("text-wrap-mode", "Sets whether text wraps.", {
     related: ["text-wrap", "white-space"],
   }),
-  prop("text-wrap-style", NO, "Sets how wrapped text is balanced across lines.", {
-    workaround: "Use `white-space: nowrap` for no wrapping.",
+  nativeProp("text-wrap-style", "Sets how wrapped text is balanced across lines.", {
     related: ["text-wrap"],
+    values: [
+      v("balance", OK, "Balances up to six lines. Longer blocks wrap normally."),
+      v("pretty", PART, "Uses normal wrapping."),
+    ],
     aliases: ["text-wrap: balance", "text-wrap: pretty"],
   }),
   nativeProp("word-break", "Sets where lines may break inside words.", { related: ["overflow-wrap"] }),
@@ -1298,7 +1307,7 @@ const typography = section("Typography and text", [
     limitations: ["Breaks only at soft hyphens (`&shy;`): there is no dictionary."],
   }),
   nativeProp("text-overflow", "Sets how text that overflows its box is signalled, for example with an ellipsis.", {
-    values: [v("ellipsis", OK), v("clip", PART, "Cannot undo an earlier ellipsis."), v("a custom string", NO)],
+    values: [v("ellipsis", OK), v("clip", OK, "Removes an earlier ellipsis."), v("a custom string", NO)],
     related: ["line-clamp", "white-space", "overflow"],
   }),
   nativeSh("line-clamp", "Limits a block's content to a number of lines.", {
@@ -1454,8 +1463,8 @@ const color = section("Color", [
     related: ["function-rgb", "function-hwb"],
   }),
   kw("keyword-transparent", "transparent", OK, "A fully transparent color."),
-  kw("keyword-currentcolor", "currentColor", PART, "Uses the element's `color` value as a color in another property.", {
-    limitations: ["Not supported inside `box-shadow`."],
+  kw("keyword-currentcolor", "currentColor", OK, "Uses the element's `color` value as a color in another property.", {
+    notes: ["Box and text shadows follow changes to the text color."],
     related: ["color", "box-shadow"],
   }),
   ...(
@@ -1607,8 +1616,7 @@ const backgrounds = section("Backgrounds and borders", [
     ] as const
   ).map(([name, summary]) =>
     fn(name, OK, summary, {
-      notes: [GRADIENT_NOTE],
-      limitations: [GRADIENT_LIMIT],
+      notes: [GRADIENT_NOTE, GRADIENT_SPACE],
       related: GRADIENTS.filter((s) => s !== `function-${name.slice(0, -2)}`),
       aliases: ["gradient"],
     }),
@@ -1696,16 +1704,14 @@ const backgrounds = section("Backgrounds and borders", [
     aliases: ["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"],
   }),
   sh("border-style", PART, "Sets the line style of an element's border.", {
-    limitations: [
-      "All four sides share one line style: in `border-style: dashed solid` every side draws dashed, and across the side longhands the last one declared wins.",
-    ],
+    notes: ["Each side has its own style. A double border thinner than three CSS pixels draws solid."],
     values: [
       v("solid", OK),
       v("dashed", OK),
       v("none", OK),
       v("hidden", OK),
-      v("dotted", PART, "Drawn solid."),
-      v("double", PART, "Drawn solid."),
+      v("dotted", OK),
+      v("double", OK),
       v("groove", PART, "Drawn solid."),
       v("ridge", PART, "Drawn solid."),
       v("inset", PART, "Drawn solid."),
@@ -1715,10 +1721,13 @@ const backgrounds = section("Backgrounds and borders", [
     aliases: ["border-top-style", "border-right-style", "border-bottom-style", "border-left-style"],
   }),
   sh("border-radius", PART, "Rounds the corners of an element's border box.", {
-    notes: ["Lengths and `%` are supported, on the shorthand and the corner longhands."],
+    notes: [
+      "Lengths and `%` are supported, on the shorthand and the corner longhands.",
+      "Overlapping radii shrink proportionally. Very large equal radii produce a circle or a pill.",
+    ],
     limitations: [
       "An elliptical corner is drawn as a circle of the smaller radius.",
-      "Each corner is capped at half the box's shorter side, even when its neighboring corners are `0`.",
+      "Each corner is capped at half the box's shorter side.",
     ],
     animates: "interpolated",
     related: ["corner-shape", "border-start-start-radius"],
@@ -1737,7 +1746,7 @@ const backgrounds = section("Backgrounds and borders", [
       "The `corner` and `corner-top-left`-style shorthands that set radius and shape together are not supported, as in browsers.",
     ],
     limitations: [
-      "Corners stay circular: an elliptical radius is drawn as a circle of the smaller radius, capped at half the box's shorter side. The cap also keeps opposite concave corners from overlapping.",
+      "Corners stay circular: an elliptical radius is drawn as a circle of the smaller radius.",
       "A blurred `box-shadow` around a shaped corner is approximated. It is exact for straight edges and round corners.",
       "Between `scoop` and `bevel` (`superellipse()` from -1 to 0), the inner border edge and the overflow clip approximate the curve with a superellipse.",
       "Dashed borders space their dashes along an estimated length of a shaped corner.",
@@ -1791,7 +1800,7 @@ const backgrounds = section("Backgrounds and borders", [
         "outline-style": "Sets the line style of an element's outline.",
         "outline-offset": "Sets the space between an element's outline and its border.",
       }[name] ?? "",
-      { limitations: ["`dotted` draws dashed."], related: OUTLINES.filter((s) => s !== name) },
+      { related: OUTLINES.filter((s) => s !== name) },
     ),
   ),
   prop(
@@ -1804,13 +1813,10 @@ const backgrounds = section("Backgrounds and borders", [
 const effects = section("Effects", [
   nativeProp("box-shadow", "Adds shadows around or inside an element's box.", {
     notes: [
-      "Several shadows, `inset`, spread and `none` are supported.",
+      "Several shadows, `inset`, spread and `none` are supported. The color defaults to `currentColor`.",
       "Shadow lists interpolate shadow by shadow, the shorter list padded with transparent shadows; a pair where only one is `inset` snaps.",
     ],
-    limitations: [
-      "`currentColor` is not supported inside `box-shadow`.",
-      "A list of more than six shadows snaps instead of animating.",
-    ],
+    limitations: ["A list of more than six shadows snaps instead of animating."],
     animates: "interpolated",
     related: ["text-shadow", "keyword-currentcolor"],
   }),
@@ -1851,23 +1857,23 @@ const effects = section("Effects", [
     related: ["backdrop-filter", "shading"],
   }),
   nativeProp("backdrop-filter", "Blurs or changes the saturation of the area behind an element.", {
-    values: [v("none", OK), v("blur()", OK), v("saturate()", OK)],
+    values: [v("none", OK), v("blur()", OK), v("saturate()", OK, undefined, "0.13.0")],
     limitations: ["Use `blur()` and `saturate()` alone or together in either order. Other functions are dropped."],
     aliases: ["frosted glass"],
     related: ["filter"],
   }),
-  nativeProp("mix-blend-mode", "Sets how an element's content blends with what is behind it.", {
+  prop("mix-blend-mode", NO, "Sets how an element's content blends with what is behind it.", {
     values: [
-      v("normal", OK),
+      { ...v("normal", OK, "The default paint order is unchanged."), defaultOnly: true },
       v(
         "plus-lighter",
-        PART,
-        "Adds the colors of the snapshots painted by `::view-transition-old()` and `::view-transition-new()`.",
+        "unsupported",
+        "Only the snapshots painted by `::view-transition-old()` and `::view-transition-new()` can add their colors.",
       ),
       v(
         "multiply",
-        PART,
-        "A stylesheet inside an SVG can blend overlapping shapes. App stylesheets reject this value.",
+        "unsupported",
+        "Styles inside an SVG can blend overlapping shapes. App stylesheets reject this value.",
       ),
       v("other modes in app stylesheets", NO, "Print an advisory and change nothing."),
     ],
@@ -1915,43 +1921,47 @@ const effects = section("Effects", [
     }),
   ),
   nativeProp("mask-mode", "Sets whether a mask image uses its alpha channel or its luminance.", {
-    values: [v("alpha", OK), v("luminance", OK), v("match-source", PART, "Treated as `alpha`.")],
-    limitations: ["One mode applies to all the layers."],
+    values: [v("alpha", OK), v("luminance", OK), v("match-source", OK, "Uses alpha for CSS image sources.")],
+    notes: ["A short list of modes repeats across the mask images."],
     related: ["mask", "mask-type"],
   }),
   nativeProp("mask-clip", "Sets the area a mask applies to.", {
-    values: [v("border-box", OK), v("content-box", PART, "Only in the gradient-border ring.")],
+    values: [v("border-box", OK), v("padding-box", OK), v("content-box", OK), v("no-clip", OK)],
     related: ["mask", "mask-origin"],
   }),
   nativeProp("mask-origin", "Sets the box mask images are positioned from.", {
-    values: [v("border-box", OK)],
-    limitations: ["Only `border-box` is supported."],
+    values: [v("border-box", OK), v("padding-box", OK), v("content-box", OK)],
+    notes: ["On a CSS box, `fill-box`, `stroke-box` and `view-box` use the border box."],
     related: ["mask", "mask-clip"],
   }),
-  prop("mask-composite", PART, "Sets how mask layers combine with each other.", {
-    values: [
-      v("add", OK),
-      v("exclude", PART, "Only in the gradient-border ring: two layers, the top one clipped."),
-      v("subtract", NO, "Prints an advisory; the layers are added."),
-      v("intersect", NO, "Prints an advisory; the layers are added."),
+  nativeProp("mask-composite", "Combines each mask image with the layers below it.", {
+    values: [v("add", OK), v("subtract", OK), v("intersect", OK), v("exclude", OK)],
+    notes: [
+      "`subtract` keeps the part of the upper mask outside the lower masks. `exclude` keeps both non-overlapping parts.",
     ],
     related: ["mask"],
   }),
-  prop("mask-type", PART, "Sets whether an SVG `<mask>` element uses luminance or alpha.", {
+  prop("mask-type", OK, "Sets whether an SVG `<mask>` element uses luminance or alpha.", {
     notes: ["Set `mask-type: alpha` on the SVG mask to use opacity, including opaque black.", SVG_STYLE_ONLY],
     related: ["mask-mode"],
   }),
   sh("mask-border", NO, "Uses an image as a mask for an element's border area.", {
     aliases: ["mask-border-source", "mask-border-slice"],
   }),
-  prop("-webkit-mask", NO, "The `-webkit-` spellings of the mask properties.", {
+  prop("-webkit-mask", PART, "The `-webkit-` spellings of the mask properties.", {
     slug: "webkit-mask",
-    limitations: ["Dropped with an advisory."],
-    workaround: "Use the unprefixed property.",
+    notes: [
+      "The unprefixed declaration wins when both occur in one block at the same importance.",
+      "`-webkit-mask-composite` maps `source-over`, `source-out`, `source-in` and `xor` to `add`, `subtract`, `intersect` and `exclude`. Only a two-layer border ring accepts `destination-out`.",
+    ],
     aliases: [
       "-webkit-mask-*",
       "-webkit-mask-image",
       "-webkit-mask-size",
+      "-webkit-mask-source-type",
+      "-webkit-mask-mode",
+      "-webkit-mask-clip",
+      "-webkit-mask-origin",
       "-webkit-mask-position",
       "-webkit-mask-repeat",
       "-webkit-mask-composite",
@@ -2037,7 +2047,7 @@ const transforms = section("Transforms", [
   nativeProp("translate", "Moves an element, independently of `transform`.", {
     since: "0.7.0",
     animates: "interpolated",
-    limitations: ["Supports X and Y offsets. A nonzero Z offset is unsupported."],
+    limitations: ["X and Y apply. A nonzero Z offset produces an advisory."],
     related: ["transform", "rotate", "scale", "at-starting-style"],
   }),
   nativeProp("rotate", "Rotates an element, independently of `transform`.", {
@@ -2046,8 +2056,11 @@ const transforms = section("Transforms", [
     limitations: ["Supports rotation around the Z axis."],
     related: ["transform", "translate", "scale", "function-sibling-index"],
   }),
-  prop("scale", PLAN, "Scales an element, independently of `transform`.", {
-    workaround: "Use `transform`.",
+  nativeProp("scale", "Scales both axes together or separately using numbers or percentages.", {
+    animates: "interpolated",
+    notes: [
+      "Applied after translation and rotation and before the transform list. A Z factor other than one produces an advisory.",
+    ],
     related: ["transform", "translate", "rotate"],
   }),
   prop("transform-box", NO, "Sets the box that `transform` and `transform-origin` relate to.", {
@@ -2444,7 +2457,11 @@ const interaction = section("Interaction", [
   prop("accent-color", PART, "Sets the accent color of form controls, such as the filled part of a range input.", {
     limitations: ["Range inputs, checkboxes and radio buttons read it; other controls keep their default color."],
   }),
-  prop("caret-color", NO, "Sets the color of the text insertion caret.", { related: ["caret-shape"] }),
+  nativeProp(
+    "caret-color",
+    "Sets the insertion caret color in inputs, textareas and editors. `auto` uses the text color.",
+    { related: ["caret-shape"] },
+  ),
   prop("caret-shape", NO, "Sets the shape of the text insertion caret: bar, block or underscore.", {
     related: ["caret-color"],
   }),
@@ -2685,10 +2702,10 @@ const generated = section("Generated content and lists", [
     workaround: 'Use `::before { content: "…" }`.',
     related: ["list-style-type"],
   }),
-  pe("::marker", NO, "Selects the marker box of a list item.", {
-    workaround: 'Use `::before { content: "…" }`.',
+  pe("::marker", PART, "Styles the text of the list marker on a li element.", {
     related: ["list-style-type", "pseudo-before"],
   }),
+  pe("::details-content", OK, "Styles the contents of open details outside its first summary."),
   nativeProp("object-fit", "Sets how an image or video is resized to fit its box.", { related: ["object-position"] }),
   nativeProp("object-position", "Sets where an image or video sits inside its box.", { related: ["object-fit"] }),
   nativeProp("image-rendering", "Sets the scaling algorithm used for images, such as smooth or pixelated.", {
@@ -2783,7 +2800,8 @@ const selectors = section("Selectors", [
         v(":hover, :active on an ancestor", OK),
         v(":focus, :focus-visible, :focus-within on an ancestor", OK, undefined, "0.3.0"),
       ],
-      limitations: ["Only one ancestor per state.", "Not supported left of `+` or `~`."],
+      limitations: ["Only one ancestor per state."],
+      notes: ["Sibling selectors track interaction states on a preceding element, including negated states."],
       related: STATES,
     },
   ),
@@ -2817,10 +2835,10 @@ const selectors = section("Selectors", [
   pc(":not()", OK, "Matches elements that do not match any of the selectors given.", {
     related: ["pseudo-is", "pseudo-where"],
   }),
-  pc(":is()", OK, "Matches elements that match any of the selectors given.", {
+  pc(":is()", OK, "Matches any supported argument and ignores invalid alternatives.", {
     related: ["pseudo-where", "pseudo-not"],
   }),
-  pc(":where()", OK, "Matches elements that match any of the selectors given, with zero specificity.", {
+  pc(":where()", OK, "Matches any supported argument with zero specificity and ignores invalid alternatives.", {
     related: ["pseudo-is", "pseudo-not"],
   }),
   pc(":has()", PART, "Matches elements that have a descendant or sibling matching the selector given.", {
@@ -2835,13 +2853,19 @@ const selectors = section("Selectors", [
   pc(":scope", OK, "Matches the element a selector is scoped to, such as the element `querySelector()` is called on.", {
     notes: ["Supported in `querySelector()`."],
   }),
+  pc(":required", OK, "Matches required controls that support the required attribute."),
+  pc(":optional", OK, "Matches controls that support the required attribute and omit it."),
+  pc(":read-only", OK, "Matches elements the user cannot edit."),
+  pc(":read-write", OK, "Matches editable inputs, textareas and editable content."),
+  pc(":default", OK, "Matches the default submit button, initially checked controls and initially selected options."),
+  pc(":open", PART, "Matches an open details element."),
+  pc(":dir()", PART, "Matches ltr. The layout direction is left to right."),
+  ...[":visited", ":target", ":autofill", ":popover-open"].map((name) =>
+    pc(name, PART, "Accepted in selectors and never matches."),
+  ),
   ...(
     [
       [":placeholder-shown", "Matches an input or textarea that is showing its placeholder."],
-      [":read-only", "Matches elements the user cannot edit."],
-      [":required", "Matches form fields that are required."],
-      [":default", "Matches the default option of a group of form controls."],
-      [":autofill", "Matches an input whose value the browser has autofilled."],
       [":valid", "Matches form fields whose content validates."],
       [":invalid", "Matches form fields whose content does not validate."],
       [":user-valid", "Matches form fields that validate after the user has interacted with them."],
@@ -2851,14 +2875,9 @@ const selectors = section("Selectors", [
   ...(
     [
       [":link", "Matches links that have not been visited."],
-      [":visited", "Matches links that have been visited."],
       [":any-link", "Matches every element that is the source anchor of a link."],
-      [":target", "Matches the element whose id matches the URL fragment."],
       [":lang()", "Matches elements by their content language."],
-      [":dir()", "Matches elements by their text direction."],
       [":modal", "Matches an element in a modal state, such as a dialog opened with `showModal()`."],
-      [":popover-open", "Matches a popover element that is showing."],
-      [":open", "Matches elements in an open state, such as an open `<details>` or `<dialog>`."],
       [":defined", "Matches elements that are defined, including registered custom elements."],
     ] as const
   ).map(([name, summary]) => pc(name, NO, summary)),
@@ -2954,8 +2973,9 @@ const selectors = section("Selectors", [
 
 const atRules = section("At-rules", [
   at("@media", OK, "Applies styles only when a media query matches, such as a minimum window width.", {
-    notes: ["See the media features for what a query can test."],
-    limitations: ["A query that uses an unsupported feature drops its whole `@media` block, with an advisory."],
+    notes: [
+      "Media lengths use 16px for both `em` and `rem`. Unknown features stay unknown under `not`. A true branch of `or` can still match.",
+    ],
     related: ["media-width", "media-prefers-color-scheme", "media-types"],
   }),
   at("@supports", OK, "Applies styles only when the engine supports the declarations or selectors tested.", {
@@ -2976,14 +2996,14 @@ const atRules = section("At-rules", [
     limitations: [
       "A query that uses an unsupported feature (scroll-state queries, style queries on standard properties, `%`, viewport units or `calc()` lengths) drops its whole block, with an advisory.",
       "A query container in a pop-out window settles a frame late after that window's own layout moves it.",
-      "Rules are not ordered by `@layer`, which is not supported.",
     ],
     aliases: ["container queries", "@container aspect-ratio", "@container orientation"],
     related: ["container-type", "container-name", "container", "unit-container", "aspect-ratio", "media-aspect-ratio"],
   }),
-  at("@layer", PLAN, "Declares cascade layers that control the order of precedence of groups of rules.", {
-    limitations: ["The rules inside are dropped for now."],
-    notes: ["Tailwind's `@layer` is resolved by its build pass."],
+  at("@layer", OK, "Declares cascade layers that control the order of precedence of groups of rules.", {
+    notes: [
+      "First appearance sets the order, including nested and anonymous layers. Unlayered styles win normal conflicts. Important declarations reverse layer order.",
+    ],
     aliases: ["cascade layers"],
     related: ["feature-tailwind-4"],
   }),
@@ -3009,9 +3029,12 @@ const atRules = section("At-rules", [
     limitations: ["Remote URLs are not imported."],
   }),
   at("@property", PART, "Registers a custom property with a syntax, inheritance and initial value.", {
-    notes: ["`<percentage>` registrations are supported, and those custom properties then animate in `@keyframes`."],
+    notes: [
+      "Typed properties store computed values. For example, an inherited `2em` length keeps the pixel size it had on the parent. The universal syntax `*` keeps token text.",
+      "A missing value uses the registered initial value unless the property inherits a value from its parent. With `*` and no initial value, `var()` can supply a fallback.",
+      "Percentage registrations animate in `@keyframes`. Other syntaxes change discretely.",
+    ],
     limitations: [
-      "Other syntaxes are ignored and the property stays unregistered.",
       "Transitions and `element.animate()` do not interpolate a registered property; it snaps to its end value.",
     ],
     related: ["custom-properties", "feature-tailwind-4"],
@@ -3022,12 +3045,11 @@ const atRules = section("At-rules", [
       "Parameters take an optional type (`<length>`, `<color>`, `type(<number> | auto)`, `*`) and an optional default, which may read an earlier parameter. `returns` sets the result's type.",
       "The body holds `result` and local custom properties, which can read the parameters and the calling element's custom properties, and `@media`, `@supports` and `@container` blocks around them. Containers are the calling element's.",
       "An argument or result that does not match its type, an unknown function, a missing argument and a function that calls itself make the declaration invalid at computed-value time, as with `var()`.",
-      "With several definitions of one name, the last one whose `@media` condition holds wins.",
+      "The last active definition in the strongest layer wins.",
     ],
     limitations: [
       "Arguments and results are substituted as written once their type is checked, not as computed values: an `em` in an argument resolves where the result is used.",
       "A definition inside a top-level `@container` block applies regardless of the container.",
-      "Definitions are not ordered by `@layer`, which is not supported.",
     ],
     related: ["dashed-function", "function-var", "custom-properties", "at-property"],
   }),
@@ -3041,7 +3063,7 @@ const atRules = section("At-rules", [
       "Use a top-level block of style rules or nest a block of declarations directly in a style rule.",
       "Starting declarations enter the ordinary cascade and inherit from the parent’s after-change style. They apply when a box is inserted or revealed from `display: none`.",
     ],
-    limitations: ["Cascade layers and nested relative selectors follow the engine’s existing CSS nesting limitations."],
+    limitations: ["Nested relative selectors have limited support."],
     related: ["transition", "transition-behavior", "display", "translate"],
   }),
   at("@page", NO, "Sets the margins and size of pages when printing."),
@@ -3088,6 +3110,7 @@ const mediaFeatures = section("Media features", [
     values: [v("balanced", OK), v("saving", OK), v("performance", OK)],
     notes: [
       "The bare feature always matches. Systems without an explicit profile report `balanced`. A power source change alone does not select a profile.",
+      "An awake hold leaves the selected profile alone. Use [`power.keepAwake()`](/std/power/) to prevent idle sleep while a task runs.",
     ],
     related: ["media-currently-compute-pressure", "effect-quality"],
   }),
@@ -3150,20 +3173,19 @@ const mediaFeatures = section("Media features", [
       related: ["at-media"],
     },
   ),
-  mf("orientation", NO, "Tests whether the viewport is in portrait or landscape orientation.", {
-    workaround:
-      "Use viewport width and height breakpoints, or test a size container with `@container (orientation: landscape)`.",
+  mf("orientation", OK, "Tests whether the viewport is in portrait or landscape orientation.", {
+    notes: ["A square viewport counts as portrait."],
     related: ["media-width", "media-height", "at-container"],
   }),
   mf("aspect-ratio", NO, "Tests the width-to-height ratio of the viewport.", {
     notes: [
-      "The viewport query drops the `@media` block. The `aspect-ratio` property sizes an element, and `@container (aspect-ratio > 1/1)` tests an ancestor with `container-type: size`.",
+      "The viewport query evaluates to unknown. The `aspect-ratio` property sizes an element, and `@container (aspect-ratio > 1/1)` tests an ancestor with `container-type: size`.",
     ],
     workaround: "For an exact window ratio, compare `innerWidth` and `innerHeight` on resize.",
     aliases: ["min-aspect-ratio", "max-aspect-ratio"],
     related: ["aspect-ratio", "at-container", "media-width", "media-height"],
   }),
-  mf("prefers-contrast", NO, "Tests whether the user asked for more or less contrast."),
+  mf("prefers-contrast", OK, "Tests whether the user asked for more or less contrast."),
   mf("prefers-reduced-transparency", PART, "Tests whether the user asked for less transparency.", {
     since: "0.4.0",
     platforms: { windows: OK, macos: PART, linux: PART },
@@ -3173,8 +3195,13 @@ const mediaFeatures = section("Media features", [
     limitations: ["macOS and Linux always answer `no-preference`."],
     related: ["media-prefers-reduced-motion", "media-prefers-color-scheme"],
   }),
-  mf("forced-colors", NO, "Tests whether the system enforces a limited color palette, such as a high-contrast mode."),
-  mf("inverted-colors", NO, "Tests whether the system inverts colors."),
+  mf("forced-colors", OK, "Tests whether the system enforces a limited color palette, such as a high-contrast mode."),
+  mf("inverted-colors", PART, "Tests whether the system inverts colors.", {
+    platforms: { windows: PART, macos: OK, linux: PART },
+    limitations: [
+      "Only macOS follows the system setting. Windows and Linux report `none` unless overridden in devtools.",
+    ],
+  }),
   mf("color", NO, "Tests the number of bits per color component of the output device."),
   mf("color-gamut", NO, "Tests the range of colors the output device can show."),
   mf("dynamic-range", PART, "Tests whether the output device supports high dynamic range.", {
@@ -3193,7 +3220,7 @@ const mediaFeatures = section("Media features", [
     limitations: ["Linux always answers `standard`."],
     related: ["media-dynamic-range"],
   }),
-  mf("scripting", NO, "Tests whether scripting is available."),
+  mf("scripting", OK, "Tests whether scripting is available."),
   mf("update", NO, "Tests how quickly the output device can change what it shows."),
   mf("-webkit-device-pixel-ratio", NO, "Tests the device pixel ratio; the non-standard predecessor of `resolution`.", {
     workaround: "Use `resolution` and `width`.",
@@ -3447,7 +3474,7 @@ const vendorPrefixes = section("Vendor prefixes", [
       ],
       limitations: [
         "Every other vendor-prefixed property (`-moz-`, `-ms-`, `-o-`, and the remaining `-webkit-` ones such as `-webkit-touch-callout` or `-webkit-tap-highlight-color`) is dropped without an advisory, as Chromium drops what it does not know.",
-        "`-webkit-mask-*` is the exception: it is dropped with an advisory to use the unprefixed `mask-*`.",
+        "`-webkit-mask-*` applies when the same block has no unprefixed twin at the same importance.",
         "The legacy flexbox does not lay out: `display: -webkit-box` lays out as `block`, `-webkit-box-orient`, `-webkit-box-align` and `-webkit-box-pack` are accepted and change nothing, and the other `-webkit-box-*` properties are not applied. Use `display: flex`.",
       ],
       workaround: "Write unprefixed properties.",

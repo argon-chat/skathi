@@ -81,3 +81,14 @@
 .ink {
   animation: ink 2s linear -1s paused;
 }
+@keyframes ring {
+  from {
+    box-shadow: 0 0 0 4px currentColor;
+  }
+  to {
+    box-shadow: 0 0 0 12px currentColor;
+  }
+}
+.inherited {
+  animation: ring 2s linear -1s paused;
+}

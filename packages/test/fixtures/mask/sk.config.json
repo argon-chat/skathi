@@ -1,5 +1,5 @@
 {
-  "$comment": "CSS `mask`: an SVG icon over `currentColor`, plain and scaled, a gradient fade, mask-size/position/repeat, a masked subtree, luminance, and an ignored `-webkit-` mask.",
+  "$comment": "CSS `mask`: an SVG icon over `currentColor`, plain and scaled, a gradient fade, mask-size/position/repeat, a masked subtree, luminance, and a prefixed mask.",
 
   "name": "sk-test-mask",
 

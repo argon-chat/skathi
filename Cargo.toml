@@ -37,6 +37,7 @@ members = [
     "crates/skathi",        # the facade an embedder depends on
     "crates/skathi-macros", # #[skathi::module] and #[skathi::data]
     "iot/host",             # the iot edition's host (Business Source License, iot/LICENSE)
+    "iot/crypto",           # the iot edition's asymmetric Web Crypto algorithms (Business Source License)
 ]
 # Vendor crates must resolve against their own workspace roots (gpui's, redjs's).
 # regen-bindings needs bindgen/libclang; excluded to keep that out of the lockfile.
@@ -44,13 +45,13 @@ exclude = ["vendor", "crates/sk-image", "crates/sk-thorvg-sys/tools/regen-bindin
 
 [workspace.package]
 edition = "2024"
-version = "0.12.0"
+version = "0.13.0"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/argon-chat/skathi"
 homepage = "https://skathi.land"
 
 [patch.crates-io]
-# gpui pins skathi-taffy =0.16.1, the argon-chat/taffy fork in vendor/taffy (branch `vue-native`:
+# gpui pins skathi-taffy =0.16.2, the argon-chat/taffy fork in vendor/taffy (branch `vue-native`:
 # upstream v0.16.1 plus patches).
 skathi-taffy = { path = "vendor/taffy" }
 
@@ -74,6 +75,7 @@ sk-app.opt-level = 3
 sk-capi.opt-level = 3
 sk-iot-host.opt-level = 3
 sk-runtime.opt-level = 3
+sk-storage.opt-level = 3
 sk-tree.opt-level = 3
 sk-css.opt-level = 3
 sk-elements.opt-level = 3

@@ -1713,7 +1713,7 @@ fn css_env(s: &Snapshot, dark: bool, reduce_motion: bool) -> sk_css::Env {
         device_size: device_size(s.screen.0, s.screen.1, (s.inner_width, s.inner_height)),
         power_scheme: power.scheme,
         compute_pressure: power.pressure,
-        ..sk_css::Env::default()
+        ..crate::media_preferences::environment()
     }
 }
 
@@ -1840,7 +1840,7 @@ pub fn popout_env(
             monitor.map_or(0.0, |s| f32::from(s.height)),
             viewport,
         ),
-        ..sk_css::Env::default()
+        ..crate::media_preferences::environment()
     }
 }
 

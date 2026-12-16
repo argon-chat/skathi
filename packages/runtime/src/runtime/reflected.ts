@@ -33,7 +33,7 @@ reflect("bool", "alpha hdr", "input");
 reflect("bool", "defaultSelected=selected", "option");
 reflect("string", "title lang accessKey", null);
 reflect("string", "placeholder", "input textarea sk-editor");
-reflect("string", "name", "button fieldset form iframe input map meta object output select slot textarea");
+reflect("string", "name", "button details fieldset form iframe input map meta object output select slot textarea");
 reflect("string", "alt", "area img input");
 reflect("string", "allow srcdoc", "iframe");
 reflect("string", "referrerPolicy loading", "iframe img");

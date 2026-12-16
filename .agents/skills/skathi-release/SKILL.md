@@ -14,31 +14,40 @@ was published from it.
 
 ## 1. Vendors
 
-For `vendor/gpui` (branch `main`) and `vendor/redjs` (branch `master`), each from its default branch,
-not from the PR commit Skathi may still pin:
+gpui is plain source in `vendor/gpui` and is published by Skathi's own release, at the version in
+`vendor/gpui/Cargo.toml`. Two vendors are released from their own repositories first.
+
+**redjs** (`vendor/redjs`, branch `master`), from its default branch, not from the PR commit Skathi may
+still pin:
 
 1. Replace the old version in the workspace `Cargo.toml` files, then `cargo update -w --offline`.
 2. Commit `chore: release <v>`, push.
-3. Annotated tag `v<v>` with message `skathi-gpui <v>` / `redjs <v>`, push the tag.
+3. Annotated tag `v<v>` with message `redjs <v>`, push the tag.
 
-Their Release workflow refuses a tag whose crates are not at that version. redjs keeps its own
-numbering between releases; give it the release's version.
+Its Release workflow refuses a tag whose crates are not at that version. redjs keeps its own numbering
+between releases; give it the release's version.
+
+**skathi-taffy** (`vendor/taffy`, branch `vue-native`) keeps its own version and needs a release only
+when the pinned commit differs from what crates.io has. `bun scripts/publish-crates.ts --tag v<v> --check`
+says so, and names the crates that changed. Then bump its version, publish it from its repository, tag
+it, and require the new version in `vendor/gpui`.
 
 ## 2. Wait for crates.io
 
-Both vendor Release runs must be green (gpui publishes about 20 crates). Skathi's Release begins with a
-"Vendor crates on crates.io" step and fails at once if they are missing.
+The redjs Release run must be green. Skathi's Release begins with a "Vendor crates on crates.io" step
+(the same `--check`) and fails at once if a vendor crate is missing or changed since it was published.
 
 ## 3. Skathi version commit
 
 One commit, `chore: <v>`:
 
-- the workspace version, and every `path =` dependency's `version` in `crates/*/Cargo.toml` and
-  `tools/sk-aot/Cargo.toml`, the gpui and redjs versions included;
-- the four `packages/*/package.json`;
+- the workspace version, and every `path =` dependency's `version` in `crates/*/Cargo.toml`,
+  `vendor/gpui/Cargo.toml` and `tools/sk-aot/Cargo.toml`, the gpui and redjs versions included;
+- every `packages/*/package.json`;
 - `cargo update -w --offline` in the root and in `tools/sk-aot`, then `bun install`;
 - the vendor submodule pins at their release commits;
-- `draft: true` removed from the release post in `docs/`, if there is one.
+- `draft: true` removed from the release post in `docs/`, if there is one, and its `date` set;
+- in `docs/src/data`, no `unreleased: true` or `since: "Unreleased"` left on what this release ships.
 
 Before tagging, inside `tools/sk-aot`: `cargo fmt --check` and `cargo metadata --locked --offline`.
 Its release build starts with both, and neither runs in CI.
@@ -51,7 +60,12 @@ so a break there first shows on the tag. To reproduce one locally: bundle with
 ## 4. Tag
 
 Annotated tag `v<v>`, message `Skathi <v>`, push it. The workflow builds sk-aot and the hosts, then
-creates the GitHub release and publishes to crates.io and npm.
+creates the GitHub release and publishes to crates.io, npm and nuget.org.
+
+npm and nuget.org take the packages through trusted publishing, with no stored token. The `nuget` job
+needs the repository variable `NUGET_USER`, the nuget.org profile that owns the trusted publishing
+policy for `release.yml`. It pushes the `.nupkg` files of the GitHub release and skips the ones
+nuget.org already has, so a failed run is re-run as it is.
 
 ## 5. Release notes
 

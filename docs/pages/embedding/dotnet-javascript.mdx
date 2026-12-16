@@ -181,13 +181,12 @@ where the Skathi compiler resolves them through the app's normal registrations a
 
 The [JavaScript consumer](https://github.com/argon-chat/skathi/tree/master/dotnet/tests/JavaScript)
 uses a typed native module alongside the APIs above. Follow the [host setup](/embedding/dotnet/)
-for package and platform prerequisites. Place the matching packages in a local feed configured in
-NuGet and pass their release number as `SkathiVersion`. From a checkout with the CLI installed,
-build the UI and run the test consumer.
+for package and platform prerequisites. The packages restore from NuGet at the release you pass as
+`SkathiVersion`. From a checkout with the CLI installed, build the UI and run the test consumer.
 
 ```sh
 bun packages/cli/cli/sk.ts build dotnet/tests/JavaScript/app --payload-only
-dotnet run --project dotnet/tests/JavaScript -p:SkathiVersion=0.12.0 -- dotnet/tests/JavaScript/app/dist/debug/.sk/app.skpk
+dotnet run --project dotnet/tests/JavaScript -p:SkathiVersion=0.13.0 -- dotnet/tests/JavaScript/app/dist/debug/.sk/app.skpk
 ```
 
 The Windows x64 package test runs both framework-dependent .NET and NativeAOT through two page

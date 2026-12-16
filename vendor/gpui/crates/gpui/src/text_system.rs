@@ -537,6 +537,11 @@ impl TextSystem {
         self.read_metrics(font_id, |metrics| metrics.cap_height(font_size))
     }
 
+    /// The underline stroke of this face at the requested size.
+    pub fn underline_thickness(&self, font_id: FontId, font_size: Pixels) -> Pixels {
+        self.read_metrics(font_id, |metrics| metrics.underline_thickness(font_size))
+    }
+
     /// Get the height of the x character in the given font and size.
     pub fn x_height(&self, font_id: FontId, font_size: Pixels) -> Pixels {
         self.read_metrics(font_id, |metrics| metrics.x_height(font_size))
@@ -1184,7 +1189,14 @@ impl WindowTextSystem {
                 &spans,
                 wrap_width,
                 max_wrap_lines.map(|max| max.saturating_sub(wrapped_lines)),
-                rules,
+                if lines.is_empty() {
+                    rules
+                } else {
+                    TextWrap {
+                        indent: px(0.),
+                        ..rules
+                    }
+                },
             );
             wrapped_lines += layout.wrap_boundaries.len();
 

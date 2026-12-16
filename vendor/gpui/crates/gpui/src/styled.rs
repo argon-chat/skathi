@@ -619,6 +619,7 @@ pub trait Styled: Sized {
     fn line_through(mut self) -> Self {
         let style = self.text_style();
         style.strikethrough = Some(StrikethroughStyle {
+            style: Default::default(),
             thickness: px(1.),
             ..Default::default()
         });
@@ -646,7 +647,7 @@ pub trait Styled: Sized {
     fn text_decoration_solid(mut self) -> Self {
         let style = self.text_style();
         let underline = style.underline.get_or_insert_with(Default::default);
-        underline.wavy = false;
+        underline.style = crate::DecorationStyle::Solid;
         self
     }
 
@@ -655,7 +656,7 @@ pub trait Styled: Sized {
     fn text_decoration_wavy(mut self) -> Self {
         let style = self.text_style();
         let underline = style.underline.get_or_insert_with(Default::default);
-        underline.wavy = true;
+        underline.style = crate::DecorationStyle::Wavy;
         self
     }
 

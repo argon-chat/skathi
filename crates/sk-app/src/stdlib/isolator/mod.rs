@@ -9,6 +9,10 @@ mod protocol;
 mod realm;
 mod shared;
 pub(crate) use process::helper;
+#[cfg(all(feature = "power", target_os = "linux"))]
+pub(super) use process::host_display;
+#[cfg(feature = "power")]
+pub(super) use process::track_hold;
 mod transport;
 mod vm;
 
@@ -230,6 +234,13 @@ fn endpoint(id: u64) -> Option<Rc<Endpoint>> {
     LIVE.with(|live| live.borrow().get(&id).cloned())
 }
 
+#[cfg(all(sk_devtools, feature = "power"))]
+pub(crate) fn name(id: u64) -> Option<String> {
+    endpoint(id)
+        .map(|e| e.name.clone())
+        .filter(|name| !name.is_empty())
+}
+
 fn plugin(id: u64) -> Option<Rc<Endpoint>> {
     PLUGINS.with(|plugins| plugins.borrow().get(&id).cloned())
 }
@@ -248,11 +259,18 @@ fn current(g: G) -> Option<Rc<Endpoint>> {
         .and_then(plugin)
 }
 
+pub(super) fn isolate_id(g: G) -> Option<u64> {
+    CURRENT.with(|c| c.borrow().get(&(g as usize)).copied())
+}
+
 fn forget_plugin(id: u64) {
     let Some(e) = PLUGINS.with(|plugins| plugins.borrow_mut().remove(&id)) else {
         return;
     };
-    unsafe { shared::forget(&e) };
+    unsafe {
+        super::power::forget_context(e.context as G);
+        shared::forget(&e);
+    }
     CURRENT.with(|c| c.borrow_mut().remove(&e.context));
     VM.with(|vm| {
         let mut vm = vm.borrow_mut();
@@ -363,7 +381,7 @@ impl Endpoint {
             } else {
                 crate::permissions::set_isolate(c.id(), scope);
             }
-            isolate::install_with_grants(
+            isolate::install_with_crypto(
                 g,
                 &isolate::ScopeSpec {
                     name: &grants.name,
@@ -381,6 +399,7 @@ impl Endpoint {
                         .any(|m| matches!(m.as_str(), "skathi:fs" | "skathi:network")),
                     budget: held,
                 },
+                sk_runtime::runtime::crypto_registry(),
             )
             .map_err(|why| format!("The isolate scope could not be installed: {why}"))?;
             #[cfg(feature = "storages")]
@@ -635,6 +654,7 @@ impl ModuleLoader for Loader {
                     Some("export const TcpSocket = import.meta.std.network.TcpSocket".into())
                 }
                 "skathi:fs" => Some("export const fs = import.meta.std.fs.fs".into()),
+                "skathi:power" => Some("export const power = import.meta.std.power.power".into()),
                 _ => unsafe { read_string(p.prelude.g, get(p.prelude.g, p.prelude.v, key)) },
             };
             drop(local);

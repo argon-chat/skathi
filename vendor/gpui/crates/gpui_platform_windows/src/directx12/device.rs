@@ -40,6 +40,7 @@ pub(crate) struct Device {
     pub(super) device: ID3D12Device,
     pub(super) queue: ID3D12CommandQueue,
     pub(super) adapter: IDXGIAdapter1,
+    pub(super) software: bool,
     pub(super) dxgi_factory: IDXGIFactory6,
     video: Mutex<Weak<super::video::VideoBridge>>,
     retirement: Arc<Retirement>,
@@ -95,6 +96,55 @@ impl Drop for Event {
 /// Set once a hardware adapter gave this process a device (`Device::new`).
 static HAD_HARDWARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+struct Candidate<A> {
+    adapter: A,
+    name: String,
+    software: bool,
+}
+
+fn select_adapter<A, D>(
+    mut candidates: Vec<Candidate<A>>,
+    wanted: &str,
+    had_hardware: bool,
+    mut create: impl FnMut(&A) -> Result<D>,
+) -> Result<(Candidate<A>, D)> {
+    let matches = |candidate: &Candidate<A>| candidate.name.to_lowercase().contains(wanted);
+    let explicit = !wanted.is_empty() && candidates.iter().any(matches);
+    if explicit {
+        candidates.retain(matches);
+    } else if !wanted.is_empty() {
+        log::warn!("SK_ADAPTER={wanted:?} matches no D3D12 adapter; using automatic selection");
+    }
+
+    // A driver update can leave only WARP visible. Recovery must wait for the GPU.
+    if had_hardware {
+        candidates.retain(|candidate| !candidate.software);
+    }
+    // Keep Windows' per-app GPU preference and primary display order within each group.
+    candidates.sort_by_key(|candidate| candidate.software);
+    let mut last_error = None;
+    for candidate in candidates {
+        match create(&candidate.adapter) {
+            Ok(device) => {
+                if candidate.software && !explicit {
+                    log::warn!(
+                        "No graphics adapter supports Direct3D 12. Running on the software renderer (WARP)."
+                    );
+                }
+                return Ok((candidate, device));
+            }
+            Err(error) => {
+                log::debug!("D3D12 adapter {} unavailable: {error:#}", candidate.name);
+                last_error = Some(error);
+            }
+        }
+    }
+    if let Some(error) = last_error {
+        return Err(error).context("No adapter supports native Direct3D 12");
+    }
+    bail!("No DXGI adapters were available for native Direct3D 12")
+}
+
 impl Device {
     pub(super) fn new() -> Result<Arc<Self>> {
         let dxgi_factory: IDXGIFactory6 =
@@ -118,72 +168,32 @@ impl Device {
                 .unwrap_or(descriptor.Description.len());
             let name = String::from_utf16_lossy(&descriptor.Description[..end]);
             let software = descriptor.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
-            candidates.push((adapter, name, software, descriptor.DedicatedVideoMemory));
+            candidates.push(Candidate {
+                adapter,
+                name,
+                software,
+            });
         }
-        let explicit_match = !wanted.is_empty()
-            && candidates
-                .iter()
-                .any(|(_, name, _, _)| name.to_lowercase().contains(&wanted));
-        if !wanted.is_empty() {
-            if explicit_match {
-                candidates.retain(|(_, name, _, _)| name.to_lowercase().contains(&wanted));
-            } else {
-                log::warn!(
-                    "SK_ADAPTER={wanted:?} matches no D3D12 adapter; using automatic selection"
-                );
-            }
+        let (candidate, device) = select_adapter(
+            candidates,
+            &wanted,
+            HAD_HARDWARE.load(std::sync::atomic::Ordering::Relaxed),
+            |adapter| {
+                let mut device = None;
+                unsafe { D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, &mut device)? };
+                device.context("D3D12CreateDevice returned no device")
+            },
+        )?;
+        log::info!("Using native D3D12 adapter: {}", candidate.name);
+        if !candidate.software {
+            HAD_HARDWARE.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        // Never silently replace GPU rendering with Microsoft's software
-        // adapter. An explicit SK_ADAPTER remains useful for WARP fixtures.
-        //
-        // A machine that lists no hardware adapter at all (a VM without a GPU,
-        // a basic-display RDP host) has nothing to replace, and the caller
-        // panics without a device, so it gets the software adapter and a
-        // warning. Not once this process has drawn on hardware: during a
-        // driver update only the software adapter is listed for a few seconds,
-        // and the device-loss recovery retries until the GPU is back.
-        if !explicit_match {
-            let hardware_listed = candidates.iter().any(|(_, _, software, _)| !software);
-            if hardware_listed || HAD_HARDWARE.load(std::sync::atomic::Ordering::Relaxed) {
-                candidates.retain(|(_, _, software, _)| !software);
-            } else if !candidates.is_empty() {
-                log::warn!(
-                    "No hardware D3D12 adapter is listed; rendering with the software adapter"
-                );
-            }
-        }
-        // Keep the system's adapter order. Adapter 0 drives the primary display
-        // and follows the user's per-app Windows graphics preference; on hybrid
-        // laptops it is the integrated GPU unless high performance was chosen.
-        // Ranking by dedicated memory would always wake the discrete GPU (and
-        // copy every Present across adapters when the panel hangs off the iGPU).
-        candidates.sort_by_key(|(_, _, software, _)| *software);
-        let mut last_error = None;
-        for (adapter, name, software, _) in candidates {
-            let mut device: Option<ID3D12Device> = None;
-            if let Err(error) =
-                unsafe { D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device) }
-            {
-                log::warn!("D3D12 adapter {name} unavailable: {error}");
-                last_error = Some(error);
-                continue;
-            }
-            let device = device.context("D3D12CreateDevice returned no device")?;
-            log::info!("Using native D3D12 GPU: {name}");
-            if !software {
-                HAD_HARDWARE.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-            return Self::from_native(device, adapter, dxgi_factory);
-        }
-        if let Some(error) = last_error {
-            return Err(error).context("No adapter supports native Direct3D 12");
-        }
-        bail!("No DXGI adapters were available for native Direct3D 12")
+        Self::from_native(device, candidate, dxgi_factory)
     }
 
     fn from_native(
         device: ID3D12Device,
-        adapter: IDXGIAdapter1,
+        candidate: Candidate<IDXGIAdapter1>,
         dxgi_factory: IDXGIFactory6,
     ) -> Result<Arc<Self>> {
         let queue: ID3D12CommandQueue = unsafe {
@@ -207,7 +217,8 @@ impl Device {
             srv_descriptor_stride,
             device,
             queue,
-            adapter,
+            adapter: candidate.adapter,
+            software: candidate.software,
             dxgi_factory,
             retirement,
             video: Mutex::new(Weak::new()),
@@ -1052,6 +1063,59 @@ impl Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn choose(adapters: &[(&str, bool)], wanted: &str, had_hardware: bool) -> Result<String> {
+        let candidates = adapters
+            .iter()
+            .map(|&(name, works)| Candidate {
+                name: name.into(),
+                software: name == "WARP",
+                adapter: works,
+            })
+            .collect();
+        let (selected, ()) = select_adapter(candidates, wanted, had_hardware, |&works| {
+            ensure!(works, "device creation failed");
+            Ok(())
+        })?;
+        Ok(selected.name)
+    }
+
+    #[test]
+    fn adapter_selection_falls_back_to_warp_at_startup() -> Result<()> {
+        let adapters = [("Legacy GPU", false), ("WARP", true)];
+        assert_eq!(choose(&adapters, "", false)?, "WARP");
+        assert_eq!(choose(&adapters[1..], "", false)?, "WARP");
+        Ok(())
+    }
+
+    #[test]
+    fn adapter_selection_preserves_hardware_order_and_overrides() -> Result<()> {
+        let adapters = [
+            ("WARP", true),
+            ("Legacy GPU", false),
+            ("Integrated", true),
+            ("Discrete", true),
+        ];
+        assert_eq!(choose(&adapters, "", false)?, "Integrated");
+        assert_eq!(choose(&adapters, "discrete", false)?, "Discrete");
+        assert_eq!(choose(&adapters, "warp", false)?, "WARP");
+        assert_eq!(choose(&adapters, "missing", false)?, "Integrated");
+        Ok(())
+    }
+
+    #[test]
+    fn adapter_selection_keeps_waiting_for_lost_hardware() {
+        let adapters = [("GPU", false), ("WARP", true)];
+        assert!(choose(&adapters, "", true).is_err());
+        assert!(choose(&adapters[1..], "", true).is_err());
+    }
+
+    #[test]
+    fn adapter_selection_reports_no_device() {
+        let error = choose(&[("GPU", false), ("WARP", false)], "", false).unwrap_err();
+        assert_eq!(error.to_string(), "No adapter supports native Direct3D 12");
+        assert!(choose(&[], "", false).is_err());
+    }
 
     #[test]
     #[ignore = "requires a native D3D12 hardware adapter; run explicitly on Windows"]

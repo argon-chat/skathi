@@ -3019,6 +3019,124 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "GPU timestamp benchmark"]
+    fn css_gpu_frame_cost() -> anyhow::Result<()> {
+        struct Timer(wgpu::QuerySet);
+        impl FrameQueries for Timer {
+            fn timestamp_writes(&mut self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+                Some(wgpu::RenderPassTimestampWrites {
+                    query_set: &self.0,
+                    beginning_of_pass_write_index: Some(0),
+                    end_of_pass_write_index: Some(1),
+                })
+            }
+            fn pass_began(&mut self, _: &mut wgpu::RenderPass<'_>) {}
+            fn pass_ending(&mut self, _: &mut wgpu::RenderPass<'_>) {}
+        }
+        let mut r = WgpuHeadlessRenderer::new()?;
+        let size = device_size(1280, 720);
+        r.ensure_render_target(size)?;
+        let d = r.core.resources.device.clone();
+        let q = r.core.resources.queue.clone();
+        anyhow::ensure!(
+            d.features().contains(wgpu::Features::TIMESTAMP_QUERY),
+            "GPU timestamps unavailable"
+        );
+        let mut timer = Timer(d.create_query_set(&wgpu::QuerySetDescriptor {
+            label: None,
+            ty: wgpu::QueryType::Timestamp,
+            count: 2,
+        }));
+        let buffer = |usage| {
+            d.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 16,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let resolve = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
+        let read = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+        let target = r.render_target.as_ref().unwrap();
+        for (name, style) in [
+            ("solid", BorderStyle::Solid),
+            ("dotted", BorderStyle::Dotted),
+            ("double", BorderStyle::Double),
+            ("gamut", BorderStyle::Solid),
+        ] {
+            let mut scene = Scene::default();
+            if name == "gamut" {
+                let mut quad = solid_quad(0., 0., 1280., 720., gpui::white());
+                let stop = |l, pos| {
+                    linear_color_stop(
+                        Hsla {
+                            h: 0.65,
+                            s: 0.45,
+                            l,
+                            a: 1.,
+                        },
+                        pos,
+                    )
+                };
+                quad.background = linear_gradient(90., stop(20., 0.), stop(160., 1.))
+                    .vn_interpolation(ColorSpace::Oklch, 0);
+                scene.insert_primitive(quad);
+            } else {
+                for i in 0..240 {
+                    let mut quad = solid_quad(
+                        (i % 20) as f32 * 64.,
+                        (i / 20) as f32 * 60.,
+                        64.,
+                        60.,
+                        gpui::white(),
+                    );
+                    quad.border_widths = Edges::all(4.0.into());
+                    quad.border_style = style;
+                    quad.border_color = gpui::black();
+                    scene.insert_primitive(quad);
+                }
+            }
+            scene.finish();
+            let mut samples = Vec::new();
+            for frame in 0..35 {
+                r.core.render_frame(
+                    &scene,
+                    &target.texture,
+                    &target.view,
+                    size,
+                    false,
+                    r.clear_color,
+                    Some(&mut timer),
+                )?;
+                let mut enc = d.create_command_encoder(&Default::default());
+                enc.resolve_query_set(&timer.0, 0..2, &resolve, 0);
+                enc.copy_buffer_to_buffer(&resolve, 0, &read, 0, 16);
+                let submission = q.submit([enc.finish()]).unwrap();
+                read.slice(..)
+                    .map_async(wgpu::MapMode::Read, |status| status.unwrap());
+                d.poll(wgpu::PollType::Wait {
+                    submission_index: Some(submission),
+                    timeout: Some(std::time::Duration::from_secs(30)),
+                })?;
+                let buf = read.slice(..).get_mapped_range()?;
+                let ts: &[u64] = bytemuck::cast_slice(&buf);
+                if frame >= 5 {
+                    samples.push((ts[1] - ts[0]) as f64 * q.get_timestamp_period() as f64 * 1e-6);
+                }
+                drop(buf);
+                read.unmap();
+            }
+            samples.sort_by(f64::total_cmp);
+            eprintln!(
+                "{name} median {:.3} ms, p10 {:.3} ms, p90 {:.3} ms",
+                samples[15], samples[3], samples[27]
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn gradients_interpolate_in_gamma_encoded_srgb_and_in_oklab() -> anyhow::Result<()> {
         use gpui::{PlatformHeadlessRenderer as _, point, px};
@@ -3055,6 +3173,54 @@ mod tests {
         let oklab = mean(16..32);
         assert!((srgb - 125.5).abs() <= 2.0, "sRGB midpoint {srgb}");
         assert!((oklab - 96.9).abs() <= 2.0, "Oklab midpoint {oklab}");
+        Ok(())
+    }
+
+    #[test]
+    fn gradients_interpolate_around_hints_and_across_hard_stops() -> anyhow::Result<()> {
+        use gpui::{PlatformHeadlessRenderer, point, px};
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let mut scene = Scene::default();
+        let stop = |h, s, l, t| linear_color_stop(Hsla { h, s, l, a: 1. }, t);
+        let red = stop(1., 0., 0., 0.);
+        let blue = stop(0., 0., 1., 1.);
+        let hint = gpui::linear_gradient_stops(90., &[red, stop(-2e20, 0., 0., 0.25), blue])
+            .vn_interpolation(ColorSpace::CssSrgb, 0)
+            .vn_with_hints();
+        let hard =
+            gpui::linear_gradient_stops(90., &[red, stop(0., 0., 1., 0.5), stop(0., 1., 0., 0.5)])
+                .vn_interpolation(ColorSpace::CssSrgb, 0);
+        let missing = linear_gradient(90., stop(0.65, 0.1, -1e20, 0.), stop(0.65, 0.1, -1e20, 1.))
+            .vn_interpolation(ColorSpace::Oklch, 1);
+        for (y, width, background) in [(0., 102., hint), (10., 101., hard), (20., 101., missing)] {
+            let bounds =
+                Bounds::new(point(px(0.), px(y)), gpui::size(px(width), px(10.))).scale(1.);
+            scene.insert_primitive(Quad {
+                bounds,
+                content_mask: ContentMask::rect(bounds),
+                background,
+                ..Default::default()
+            });
+        }
+        scene.finish();
+        let image = renderer.render_scene_to_image(
+            &scene,
+            gpui::size(gpui::DevicePixels(102), gpui::DevicePixels(30)),
+        )?;
+        let sample = |x, y, expected: [u8; 4]| {
+            let pixel = image.get_pixel(x, y).0;
+            assert!(
+                pixel
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(v, w)| v.abs_diff(w) <= 3),
+                "{x},{y}: {pixel:?} vs {expected:?}"
+            );
+        };
+        sample(25, 5, [128, 0, 128, 255]);
+        sample(57, 5, [64, 0, 191, 255]);
+        sample(50, 15, [0, 255, 0, 255]);
+        sample(50, 25, image.get_pixel(0, 25).0);
         Ok(())
     }
 
@@ -3284,6 +3450,169 @@ mod tests {
         expected.extend([31, 32, 33, 34]);
         assert_eq!(expected.len(), 97);
         assert_eq!(words, expected.as_slice());
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+mod line_tests {
+    use super::*;
+    use gpui::{
+        BorderStyle, ContentMask, Corners, DecorationStyle, Edges, PlatformHeadlessRenderer, Quad,
+        Underline, point, size,
+    };
+
+    #[test]
+    fn border_dots_double_strokes_and_decorations() -> Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let mut scene = Scene::default();
+        let bounds = |x, y, w, h| {
+            Bounds::new(
+                point(ScaledPixels(x), ScaledPixels(y)),
+                size(ScaledPixels(w), ScaledPixels(h)),
+            )
+        };
+        let frame = bounds(0., 0., 384., 320.);
+        let mask = ContentMask::rect(frame);
+        scene.insert_primitive(Quad {
+            bounds: frame,
+            background: gpui::white().into(),
+            content_mask: mask,
+            ..Default::default()
+        });
+        let widths = [1, 2, 4, 8];
+        for (i, w) in widths.into_iter().enumerate() {
+            for row in 0..4 {
+                scene.insert_primitive(Quad {
+                    bounds: bounds((i * 96) as f32, (row * 40) as f32, 88., 36.),
+                    content_mask: mask,
+                    border_widths: Edges::all(ScaledPixels(w as f32)),
+                    corner_radii: Corners::all(ScaledPixels(if row % 2 == 0 { 0. } else { 14. })),
+                    border_style: if row < 2 {
+                        BorderStyle::Dotted
+                    } else {
+                        BorderStyle::Double.for_widths(Edges::all(gpui::px(w as f32)))
+                    },
+                    border_color: gpui::black(),
+                    ..Default::default()
+                });
+            }
+        }
+        let styles = [
+            DecorationStyle::Solid,
+            DecorationStyle::Wavy,
+            DecorationStyle::Dashed,
+            DecorationStyle::Dotted,
+            DecorationStyle::Double,
+        ];
+        for (i, style) in styles.into_iter().enumerate() {
+            for (x, t, y, alpha) in [
+                (0., 2., 160., 1.),
+                (192., 4., 160., 1.),
+                (0., 4., 240., 0.5),
+            ] {
+                scene.insert_primitive(Underline {
+                    order: 0,
+                    pad: 0,
+                    bounds: bounds(
+                        x,
+                        y + 16. * i as f32,
+                        176.,
+                        if matches!(style, DecorationStyle::Double | DecorationStyle::Wavy) {
+                            3. * t
+                        } else {
+                            t
+                        },
+                    ),
+                    content_mask: mask,
+                    color: gpui::black().opacity(alpha),
+                    thickness: ScaledPixels(t),
+                    style,
+                    transformation: Default::default(),
+                });
+            }
+        }
+        let dashed_top = BorderStyle::sides(Edges {
+            top: BorderStyle::Dashed,
+            ..Edges::all(BorderStyle::Solid)
+        });
+        for (rect, style, top, left, bottom) in [
+            (
+                bounds(180., 244., 10., 20.),
+                BorderStyle::Dotted,
+                6.,
+                0.,
+                0.,
+            ),
+            (
+                bounds(200., 244., 48., 52.),
+                BorderStyle::Double,
+                6.,
+                18.,
+                6.,
+            ),
+            (bounds(256., 244., 120., 32.), dashed_top, 2., 2., 8.),
+            (bounds(256., 284., 120., 32.), dashed_top, 2., 2., 2.),
+        ] {
+            scene.insert_primitive(Quad {
+                bounds: rect,
+                content_mask: mask,
+                border_widths: Edges {
+                    left: ScaledPixels(left),
+                    top: ScaledPixels(top),
+                    right: ScaledPixels(left),
+                    bottom: ScaledPixels(bottom),
+                },
+                border_style: style,
+                border_color: gpui::black(),
+                ..Default::default()
+            });
+        }
+        scene.finish();
+        let image =
+            renderer.render_scene_to_image(&scene, size(DevicePixels(384), DevicePixels(320)))?;
+        let dark = |x, y| image.get_pixel(x, y).0[0] < 128;
+        let bands = |pixels: Vec<bool>| pixels.windows(2).filter(|p| p[0] != p[1]).count();
+        for (i, w) in widths.into_iter().enumerate() {
+            let x = i as u32 * 96;
+            for y in [0, 40] {
+                let changes = bands((16..72).map(|dx| dark(x + dx, y + w / 2)).collect());
+                assert!(
+                    (changes as i32 - 56 / w as i32).abs() <= 3,
+                    "dots {x},{y} {changes}"
+                );
+                assert_eq!(dark(x, y), y == 0 && w <= 2);
+            }
+            for y in [80, 120] {
+                let changes = bands((0..w).map(|dy| dark(x + 44, y + dy)).collect());
+                assert_eq!(changes, if w < 3 { 0 } else { 2 }, "double {x},{y}");
+                assert!(dark(x + 44, y));
+            }
+        }
+        for (x, t) in [(0, 2), (192, 4)] {
+            let transitions = |y| bands((0..176).map(|i| dark(x + i, y)).collect());
+            assert_eq!(transitions(160), 0);
+            assert!(transitions(176 + t) > 5);
+            let dashes = transitions(192 + t / 2);
+            assert!(dashes >= 12);
+            assert!(transitions(208 + t / 2) > dashes * 2);
+            for j in 0..3 * t {
+                assert_eq!(dark(x + 32, 224 + j), j < t || j >= 2 * t);
+            }
+        }
+        assert!(!dark(180, 246) && dark(185, 246) && !dark(189, 246));
+        assert!(dark(202, 248) && !dark(207, 248) && dark(214, 248));
+        for x in 262..370 {
+            assert_eq!(dark(x, 244), dark(x, 284), "top dash at {x}");
+        }
+        for y in (240..320).step_by(16) {
+            let min = (y..y + 16)
+                .flat_map(|row| (0..176).map(move |x| (x, row)))
+                .map(|(x, row)| image.get_pixel(x, row).0[0])
+                .min()
+                .unwrap();
+            assert!((125..=130).contains(&min), "decoration {y}: {min}");
+        }
+        Ok(())
     }
 }
 

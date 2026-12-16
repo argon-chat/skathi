@@ -1,14 +1,198 @@
-//! Registered percentage custom properties and their animation-dependent styles. Only animated
-//! nodes retain a cascade recipe; steady frames do not restyle.
+//! Registered custom properties and percentage animations.
 
 use crate::{mapper, vars, Decls, Env, Extras, Half, Vars};
 use gpui::{Refineable, StyleRefinement};
+use lightningcss::{
+    traits::ToCss,
+    values::syntax::{Multiplier, ParsedComponent, SyntaxComponentKind, SyntaxString},
+};
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Registration {
+    pub(crate) layer: u16,
+    pub(crate) name: String,
+    pub(crate) inherits: bool,
+    pub(crate) syntax: SyntaxString,
+    pub(crate) initial: Option<String>,
+    pub(crate) viewport_initial: Option<String>,
+}
+impl Eq for Registration {}
+
+pub(crate) type Registry = std::collections::BTreeMap<String, Rc<Registration>>;
+
+impl Registration {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn new(name: &str, syntax: &str, inherits: bool, initial: Option<&str>) -> Option<Self> {
+        if !name.starts_with("--")
+            || name.len() == 2
+            || name
+                .chars()
+                .any(|c| c.is_ascii() && !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+        {
+            return None;
+        }
+        let syntax = SyntaxString::parse_string(syntax).ok()?;
+        let mut viewport_initial = None;
+        let initial = match initial {
+            Some(raw) if independent(raw) => {
+                let (computed, viewport) = mapper::noting_viewport_units(|| compute(&syntax, raw));
+                if viewport {
+                    viewport_initial = Some(raw.to_owned());
+                }
+                Some(computed?)
+            }
+            Some(_) => return None,
+            None if syntax == SyntaxString::Universal => None,
+            None => return None,
+        };
+        Some(Self {
+            layer: u16::MAX,
+            name: name.to_string(),
+            syntax,
+            inherits,
+            initial,
+            viewport_initial,
+        })
+    }
+
+    pub(crate) fn animated(&self) -> Option<PercentageRegistration> {
+        if !matches!(
+            &self.syntax,
+            SyntaxString::Components(parts) if parts.len()==1
+                && parts[0].kind==SyntaxComponentKind::Percentage
+                && parts[0].multiplier==Multiplier::None
+        ) {
+            return None;
+        }
+        Some(PercentageRegistration {
+            layer: self.layer,
+            name: self.name.clone(),
+            initial: percentage(self.initial.as_deref()?)?,
+        })
+    }
+}
+
+pub(crate) fn independent(raw: &str) -> bool {
+    use lightningcss_parser::{Parser, ParserInput, Token};
+    fn check(input: &mut Parser) -> bool {
+        while let Ok(token) = input.next() {
+            match token {
+                Token::Dimension { unit, .. }
+                    if matches!(
+                        unit.to_ascii_lowercase().as_str(),
+                        "em" | "rem"
+                            | "lh"
+                            | "rlh"
+                            | "ex"
+                            | "rex"
+                            | "ch"
+                            | "rch"
+                            | "cap"
+                            | "rcap"
+                            | "ic"
+                            | "ric"
+                            | "cqw"
+                            | "cqh"
+                            | "cqi"
+                            | "cqb"
+                            | "cqmin"
+                            | "cqmax"
+                    ) =>
+                {
+                    return false
+                }
+                Token::Function(name)
+                    if matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "var"
+                            | "attr"
+                            | "anchor"
+                            | "anchor-size"
+                            | "sibling-index"
+                            | "sibling-count"
+                    ) || name.starts_with("--") =>
+                {
+                    return false
+                }
+                Token::Function(_)
+                | Token::ParenthesisBlock
+                | Token::SquareBracketBlock
+                | Token::CurlyBracketBlock => {
+                    let result: Result<_, lightningcss_parser::ParseError<'_, ()>> =
+                        input.parse_nested_block(|inner| Ok(check(inner)));
+                    if !matches!(result, Ok(true)) {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+    check(&mut Parser::new(&mut ParserInput::new(raw)))
+}
+
+pub(crate) fn compute(syntax: &SyntaxString, raw: &str) -> Option<String> {
+    if *syntax == SyntaxString::Universal {
+        return Some(raw.to_string());
+    }
+    let mut input = lightningcss_parser::ParserInput::new(raw.trim());
+    let value = lightningcss_parser::Parser::new(&mut input)
+        .parse_entirely(|p| syntax.parse_value(p))
+        .ok()?;
+    serialize(&value)
+}
+
+pub(crate) fn serialize(value: &ParsedComponent) -> Option<String> {
+    use ParsedComponent as P;
+    match value {
+        P::Length(l) => Some(format!(
+            "{}px",
+            mapper::css_length_px(l).or_else(|| l.to_px())?
+        )),
+        P::LengthPercentage(l) if mapper::lp_leaf_px(l).is_some() => {
+            Some(format!("{}px", mapper::lp_leaf_px(l)?))
+        }
+        P::Color(
+            lightningcss::values::color::CssColor::CurrentColor
+            | lightningcss::values::color::CssColor::System(_),
+        ) => value.to_css_string(Default::default()).ok(),
+        P::Color(c) => {
+            let [r, g, b, a] = mapper::srgb(c)?;
+            Some(format!(
+                "rgba({} {} {} / {})",
+                r * 255.,
+                g * 255.,
+                b * 255.,
+                a
+            ))
+        }
+        P::Repeated {
+            components,
+            multiplier,
+        } => Some(
+            components
+                .iter()
+                .map(serialize)
+                .collect::<Option<Vec<_>>>()?
+                .join(if *multiplier == Multiplier::Comma {
+                    ", "
+                } else {
+                    " "
+                }),
+        ),
+        _ => value.to_css_string(Default::default()).ok(),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PercentageRegistration {
+    pub layer: u16,
     pub name: String,
-    pub inherits: bool,
     pub initial: f32,
 }
 
@@ -61,7 +245,7 @@ impl CustomAnimationContext {
     ) -> Self {
         let mut cascade = Vec::new();
         for important in [false, true] {
-            for rule in matched {
+            for rule in crate::cascade(matched, important) {
                 if rule.pseudo.is_some() || rule.states != 0 || rule.ancestor.is_some() {
                     continue;
                 }

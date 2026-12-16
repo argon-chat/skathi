@@ -626,7 +626,8 @@ impl PlanCtx<'_> {
                 run.underline = Some(UnderlineStyle {
                     color: Some(run.color),
                     thickness: px(1.0),
-                    wavy: false,
+                    style: gpui::DecorationStyle::Solid,
+                    lines: Default::default(),
                     offset: px(0.0),
                 });
             }
@@ -708,6 +709,7 @@ fn styles_hash(opts: &EditorOptions, text_style: &TextStyle) -> u64 {
     text_style.font_weight.hash(&mut h);
     f32::from(text_style.letter_spacing).to_bits().hash(&mut h);
     f32::from(text_style.word_spacing).to_bits().hash(&mut h);
+    (text_style.text_align == TextAlign::Justify).hash(&mut h);
     text_style.line_box().hash(&mut h);
     let run = |r: &RunStyle, h: &mut std::collections::hash_map::DefaultHasher| {
         r.font_family.hash(h);
@@ -873,11 +875,15 @@ impl Element for EditorElement {
         if self.options.inherit_color {
             let inherited = window.text_style().color;
             self.options.text_color = inherited;
-            self.options.caret_color = inherited;
             self.options.placeholder_color = Hsla {
                 a: inherited.a * 0.45,
                 ..inherited
             };
+        }
+        if let Some(color) = window.text_style().vn_caret_color {
+            self.options.caret_color = color.unwrap_or(self.options.text_color);
+        } else if self.options.inherit_color {
+            self.options.caret_color = self.options.text_color;
         }
         let mut atom_sizes = HashMap::new();
         let max = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
@@ -1088,6 +1094,7 @@ impl EditorElement {
             aligns: self.atoms.iter().map(|a| a.align).collect(),
             placeholder: layout.placeholder,
             rules: TextWrap {
+                justify: text_style.text_align == TextAlign::Justify,
                 tab_size: text_style.tab_size,
                 line_box: text_style.line_box(),
                 ..TextWrap::BREAK_WORD
@@ -1366,7 +1373,7 @@ impl EditorElement {
                         let shaped =
                             shape_label(&label, font, *font_size, *color, &text_style, window);
                         let x = match align {
-                            TextAlign::Left => gs.padding.left,
+                            TextAlign::Left | TextAlign::Justify => gs.padding.left,
                             TextAlign::Center => gs.padding.left + (*width - shaped.width) / 2.0,
                             _ => gs.padding.left + *width - shaped.width,
                         };

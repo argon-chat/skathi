@@ -93,6 +93,7 @@ mod notifications {
 }
 #[path = "isolate_helper.rs"]
 pub mod isolator;
+mod media_preferences;
 mod occlusion;
 mod owner;
 mod payload;
@@ -1320,6 +1321,8 @@ fn run_app() {
         // Seeded before `JsRuntime::init` so the first `navigator.onLine` read queues no event.
         #[cfg(feature = "network")]
         sk_desktop::network::install();
+        #[cfg(all(feature = "power", target_os = "linux"))]
+        gpui_platform::on_wayland_surface(sk_desktop::power::register_window);
         #[cfg(target_os = "linux")]
         sk_desktop::touch::install(Some(gpui_platform::linux_max_touch_points));
         #[cfg(target_os="windows")]
@@ -1388,6 +1391,11 @@ fn run_app() {
             }
             sk_desktop::set_log_sink(|kind, text| sk_tree::log::record(kind, text));
             sk_desktop::install(rt);
+            #[cfg(feature = "power")]
+            {
+                js::on_reload(sk_desktop::release_wake_locks);
+                js::on_shutdown(sk_desktop::release_wake_locks);
+            }
             // A file dialog is owned by the window published for the call that asked.
             sk_desktop::dialog::set_owner_resolver(dialogs::owner);
             #[cfg(feature = "dialogs")]
@@ -1408,7 +1416,7 @@ fn run_app() {
                         .unwrap_or_else(|| sk_storage::default_folder(boot_mode::app_name().as_deref()));
                     sk_storage::set_storage_folder(&directory, encrypted)?;
                     if encrypted == Some(true) {
-                        sk_storage::encrypt_local_storage_at(&directory)?;
+                        sk_storage::prepare_encrypted_local_storage(&directory)?;
                     }
                 }
             }
@@ -1588,6 +1596,10 @@ fn run_app() {
                 sk_tree::set_sync_layout(sync_layout);
                 let text_system = cx.text_system().clone();
                 sk_css::set_font_source(move || text_system.all_font_names());
+                let decoration_system = cx.text_system().clone();
+                sk_css::set_underline_thickness_source(move |font, size| {
+                    f32::from(decoration_system.underline_thickness(decoration_system.resolve_font(font), gpui::px(size)))
+                });
                 let aspect_system = cx.text_system().clone();
                 sk_css::set_font_aspect_source(move |font, aspect| {
                     aspect_system.font_aspect(aspect_system.resolve_font(font), aspect)

@@ -145,3 +145,15 @@ test("box-shadow and text-shadow interpolate in @keyframes and element.animate()
   })()`);
   expect(await shadowOf("shadow-inset")).toBe("rgb(191, 0, 64) 1px 2px 0px 0px");
 });
+
+test("animated rings resolve currentColor on the parent", async () => {
+  expect(await shadowOf("inherited")).toBe("rgb(255, 0, 0) 0px 0px 0px 8px");
+  await app.eval(`(() => {
+    const el = document.getElementById("script-ring");
+    const a = el.animate([{ boxShadow: "0 0 0 4px currentColor" }, { boxShadow: "0 0 0 12px blue" }], 2000);
+    a.pause();
+    a.currentTime = 1000;
+    return 0;
+  })()`);
+  expect(await shadowOf("script-ring")).toBe("rgb(128, 0, 128) 0px 0px 0px 8px");
+});

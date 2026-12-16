@@ -11,7 +11,9 @@ use std::rc::Rc;
 pub struct Vars {
     /// `Rc<str>` so a child overriding one property carries the other ~40 through by refcount bump,
     /// not allocation.
-    entries: Vec<(Rc<str>, Rc<str>)>,
+    entries: Rc<Vec<(Rc<str>, Rc<str>)>>,
+    local: Vec<(Rc<str>, Rc<str>)>,
+    registry: Option<Rc<crate::registered::Registry>>,
     uses_siblings: bool,
 }
 
@@ -40,22 +42,40 @@ impl Vars {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.local.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.len() + self.local.len()
+    }
+
+    fn registration(&self, name: &str) -> Option<&crate::Registration> {
+        self.registry.as_ref()?.get(name).map(Rc::as_ref)
+    }
+
+    fn stored(&self, name: &str) -> Option<&str> {
+        self.local
+            .iter()
+            .find(|(k, _)| &**k == name)
+            .map(|(_, v)| &**v)
+            .or_else(|| {
+                self.entries
+                    .binary_search_by(|(k, _)| (**k).cmp(name))
+                    .ok()
+                    .map(|i| &*self.entries[i].1)
+            })
     }
 
     pub fn get(&self, name: &str) -> Option<&str> {
-        self.entries
-            .binary_search_by(|(k, _)| (**k).cmp(name))
-            .ok()
-            .map(|i| &*self.entries[i].1)
+        self.stored(name)
+            .or_else(|| self.registration(name)?.initial.as_deref())
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.entries.iter().map(|(k, v)| (&**k, &**v))
+        self.entries
+            .iter()
+            .chain(&self.local)
+            .map(|(k, v)| (&**k, &**v))
     }
 }
 
@@ -73,7 +93,7 @@ impl VarChanges {
             return Self::default();
         }
         let mut changes = Vec::new();
-        for (name, value) in &new.entries {
+        for (name, value) in new.entries.iter().chain(&new.local) {
             if old.get(name) != Some(value.as_ref()) {
                 changes.push((name.clone(), Some(value.clone())));
             }
@@ -81,7 +101,8 @@ impl VarChanges {
         changes.extend(
             old.entries
                 .iter()
-                .filter(|(k, _)| new.get(k).is_none())
+                .chain(&old.local)
+                .filter(|(k, _)| new.stored(k).is_none())
                 .map(|(k, _)| (k.clone(), None)),
         );
         Self {
@@ -122,7 +143,7 @@ impl VarChanges {
         new_parent: &Rc<Vars>,
         all_inherit: bool,
     ) -> Rc<Vars> {
-        if all_inherit && Rc::ptr_eq(own, old_parent) {
+        if all_inherit && new_parent.local.is_empty() && Rc::ptr_eq(own, old_parent) {
             return new_parent.clone();
         }
         if self.is_empty() {
@@ -131,13 +152,14 @@ impl VarChanges {
         let mut forwarded = self.forwarded.borrow_mut();
         let (_, result) = forwarded.entry(Rc::as_ptr(own)).or_insert_with(|| {
             let mut vars = (**own).clone();
+            let entries = Rc::make_mut(&mut vars.entries);
             for (name, value) in &self.entries {
-                match (vars.entries.binary_search_by(|(k, _)| k.cmp(name)), value) {
-                    (Ok(i), Some(v)) => vars.entries[i].1 = v.clone(),
+                match (entries.binary_search_by(|(k, _)| k.cmp(name)), value) {
+                    (Ok(i), Some(v)) => entries[i].1 = v.clone(),
                     (Ok(i), None) => {
-                        vars.entries.remove(i);
+                        entries.remove(i);
                     }
-                    (Err(i), Some(v)) => vars.entries.insert(i, (name.clone(), v.clone())),
+                    (Err(i), Some(v)) => entries.insert(i, (name.clone(), v.clone())),
                     (Err(_), None) => {}
                 }
             }
@@ -209,89 +231,28 @@ fn references(text: &str, mut found: impl FnMut(Option<&str>) -> bool) -> bool {
 pub(crate) fn resolve_registered(
     parent: &Rc<Vars>,
     own: &[&(String, String)],
-    registrations: &[crate::registered::PercentageRegistration],
+    registry: &Rc<crate::registered::Registry>,
     env: &crate::Env,
     diagnostics: &mut Vec<String>,
 ) -> Rc<Vars> {
-    if registrations.is_empty() {
-        return resolve(parent, own, env, diagnostics);
-    }
-    let defaults_needed = registrations.iter().any(|r| {
-        if r.inherits {
-            parent.get(&r.name).is_none()
-        } else {
-            parent.get(&r.name).and_then(crate::registered::percentage) != Some(r.initial)
-        }
-    });
-    let owns_registered = own
-        .iter()
-        .any(|(name, _)| registrations.iter().any(|r| r.name == *name));
-    if !defaults_needed && !owns_registered {
-        return resolve(parent, own, env, diagnostics);
-    }
-    let defaults: Vec<(String, String)> = registrations
-        .iter()
-        .filter(|r| !r.inherits || parent.get(&r.name).is_none())
-        .map(|r| (r.name.clone(), format!("{}%", r.initial * 100.)))
-        .collect();
-    let basis = resolve(
-        parent,
-        &defaults.iter().collect::<Vec<_>>(),
-        env,
-        diagnostics,
-    );
-    let declarations: Vec<(String, String)> = own
-        .iter()
-        .map(|(name, raw)| {
-            let Some(registration) = registrations.iter().find(|r| r.name == *name) else {
-                return (name.clone(), raw.clone());
-            };
-            let keyword = raw.trim();
-            let value = if keyword.eq_ignore_ascii_case("inherit") {
-                parent
-                    .get(name)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("{}%", registration.initial * 100.))
-            } else if keyword.eq_ignore_ascii_case("initial")
-                || (!registration.inherits
-                    && ["unset", "revert", "revert-layer"]
-                        .iter()
-                        .any(|v| keyword.eq_ignore_ascii_case(v)))
-            {
-                format!("{}%", registration.initial * 100.)
-            } else {
-                raw.clone()
-            };
-            (name.clone(), value)
-        })
-        .collect();
-    let computed = resolve(
-        &basis,
-        &declarations.iter().collect::<Vec<_>>(),
-        env,
-        diagnostics,
-    );
-    let invalid: Vec<(String, String)> = registrations
-        .iter()
-        .filter(|r| {
-            computed
-                .get(&r.name)
-                .and_then(crate::registered::percentage)
-                .is_none()
-        })
-        .map(|r| {
-            (
-                r.name.clone(),
-                basis.get(&r.name).unwrap_or("0%").to_owned(),
-            )
-        })
-        .collect();
-    resolve(
-        &computed,
-        &invalid.iter().collect::<Vec<_>>(),
-        env,
-        diagnostics,
-    )
+    let basis;
+    let inherited = if parent.local.is_empty()
+        && parent
+            .registry
+            .as_ref()
+            .is_some_and(|r| Rc::ptr_eq(r, registry))
+    {
+        parent
+    } else {
+        basis = Rc::new(Vars {
+            entries: parent.entries.clone(),
+            registry: Some(registry.clone()),
+            local: Vec::new(),
+            uses_siblings: parent.uses_siblings,
+        });
+        &basis
+    };
+    resolve_from(inherited, own, env, diagnostics, parent)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -576,6 +537,7 @@ pub(crate) fn substitute_with(
 }
 
 enum Slot<'a> {
+    Inherit,
     Raw(&'a str),
     Done(String),
     Busy,
@@ -590,7 +552,7 @@ fn force<'a>(
     diagnostics: &mut Vec<String>,
 ) -> Result<Option<String>, VarError> {
     match slots.get(name) {
-        None => Ok(parent.get(name).map(str::to_string)),
+        None | Some(Slot::Inherit) => Ok(parent.get(name).map(str::to_string)),
         Some(Slot::Dropped) => Ok(None),
         Some(Slot::Done(v)) => Ok(Some(v.clone())),
         Some(Slot::Busy) => Err(VarError::Cycle(name.to_string())),
@@ -603,6 +565,15 @@ fn force<'a>(
             let resolved = substitute(raw, env, &mut |inner| {
                 force(slots, parent, env, inner, diagnostics)
             });
+            let resolved = if let Some(reg) = parent.registration(name) {
+                resolved
+                    .ok()
+                    .and_then(|v| crate::registered::compute(&reg.syntax, &v))
+                    .or_else(|| parent.get(name).map(str::to_owned))
+                    .ok_or_else(|| VarError::Unresolved(name.into()))
+            } else {
+                resolved
+            };
             match resolved {
                 Ok(value) => {
                     slots.insert(key, Slot::Done(value.clone()));
@@ -668,6 +639,16 @@ pub(crate) fn resolve(
     env: &crate::Env,
     diagnostics: &mut Vec<String>,
 ) -> Rc<Vars> {
+    resolve_from(parent, own, env, diagnostics, parent)
+}
+
+fn resolve_from(
+    parent: &Rc<Vars>,
+    own: &[&(String, String)],
+    env: &crate::Env,
+    diagnostics: &mut Vec<String>,
+    explicit: &Vars,
+) -> Rc<Vars> {
     if own.is_empty() {
         return parent.clone();
     }
@@ -675,38 +656,49 @@ pub(crate) fn resolve(
         return parent.clone();
     }
 
-    let mut folded: Vec<(&str, &str)> = Vec::with_capacity(own.len());
-    let mut seen: std::collections::HashSet<&str> =
-        std::collections::HashSet::with_capacity(own.len());
+    let mut slots: HashMap<&str, Slot<'_>> = HashMap::with_capacity(own.len());
+    let mut pending = Vec::new();
     for (name, raw) in own.iter().rev() {
-        if !seen.insert(name.as_str()) {
+        let std::collections::hash_map::Entry::Vacant(slot) = slots.entry(name) else {
             continue;
-        }
-        match wide_keyword(raw) {
-            Some(Wide::Inherited) => continue,
-            Some(Wide::Initial) => folded.push((name.as_str(), raw.as_str())),
+        };
+        let reg = parent.registration(name);
+        let value = match wide_keyword(raw) {
+            Some(Wide::Initial) => reg
+                .and_then(|r| r.initial.clone())
+                .map_or(Slot::Dropped, Slot::Done),
+            Some(Wide::Inherited)
+                if raw.trim().eq_ignore_ascii_case("inherit")
+                    && reg.is_some_and(|r| !r.inherits) =>
+            {
+                explicit
+                    .get(name)
+                    .map_or(Slot::Dropped, |v| Slot::Done(v.to_owned()))
+            }
+            Some(Wide::Inherited) => Slot::Inherit,
+            None if find_subst(raw.as_bytes(), 0).is_some() => {
+                pending.push(name.as_str());
+                Slot::Raw(raw)
+            }
             None => {
-                if !inert(raw, name, parent) {
-                    folded.push((name.as_str(), raw.as_str()));
+                let value = if let Some(reg) = reg {
+                    let Some(v) = crate::registered::compute(&reg.syntax, raw) else {
+                        continue;
+                    };
+                    v
+                } else {
+                    raw.clone()
+                };
+                if parent.get(name) == Some(value.as_str()) {
+                    Slot::Inherit
+                } else {
+                    Slot::Done(value)
                 }
             }
-        }
+        };
+        slot.insert(value);
     }
-    if folded.is_empty() {
-        return parent.clone();
-    }
-
-    let mut slots: HashMap<&str, Slot<'_>> = HashMap::with_capacity(folded.len());
-    for (name, raw) in &folded {
-        slots.insert(
-            name,
-            match wide_keyword(raw) {
-                Some(Wide::Initial) => Slot::Dropped,
-                _ => Slot::Raw(raw),
-            },
-        );
-    }
-    for (name, _) in &folded {
+    for name in pending {
         if let Err(e) = force(&mut slots, parent, env, name, diagnostics) {
             diagnostics.push(format!(
                 "`{name}` is invalid at computed-value time — {}",
@@ -716,42 +708,59 @@ pub(crate) fn resolve(
         }
     }
 
-    let mut mine: Vec<(&str, String)> = slots
-        .into_iter()
-        .filter_map(|(k, v)| match v {
-            Slot::Done(value) => Some((k, value)),
-            _ => None,
-        })
-        .collect();
-    mine.sort_by(|a, b| a.0.cmp(b.0));
-    let declared: std::collections::HashSet<&str> = folded.iter().map(|(n, _)| *n).collect();
-
+    let mut local = parent.local.clone();
+    let mut mine = Vec::new();
+    for (name, slot) in slots {
+        let value = match slot {
+            Slot::Done(value) => Some(value),
+            Slot::Dropped => None,
+            Slot::Inherit => continue,
+            _ => unreachable!("all declarations resolved"),
+        };
+        if let Some(reg) = parent.registration(name).filter(|r| !r.inherits) {
+            local.retain(|(n, _)| &**n != name);
+            if value != reg.initial {
+                if let Some(v) = value {
+                    local.push((name.into(), v.into()));
+                }
+            }
+        } else {
+            mine.push((name, value));
+        }
+    }
+    local.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    if mine.is_empty() {
+        if local == parent.local {
+            return parent.clone();
+        }
+        return Rc::new(Vars {
+            local,
+            ..(**parent).clone()
+        });
+    }
+    mine.sort_unstable_by_key(|(name, _)| *name);
     let mut entries: Vec<(Rc<str>, Rc<str>)> =
         Vec::with_capacity(parent.entries.len() + mine.len());
-    let mut mine_iter = mine.into_iter().peekable();
-    for (k, v) in &parent.entries {
-        while mine_iter.peek().is_some_and(|(mk, _)| *mk < &**k) {
-            let (mk, mv) = mine_iter.next().unwrap();
-            entries.push((mk.into(), mv.into()));
+    let mut inherited = parent.entries.iter().peekable();
+    for (name, value) in mine {
+        while inherited.peek().is_some_and(|(k, _)| &**k < name) {
+            entries.push(inherited.next().unwrap().clone());
         }
-        if declared.contains(&**k) {
-            if mine_iter.peek().is_some_and(|(mk, _)| *mk == &**k) {
-                let (mk, mv) = mine_iter.next().unwrap();
-                entries.push((mk.into(), mv.into()));
-            }
-            continue;
+        if inherited.peek().is_some_and(|(k, _)| &**k == name) {
+            inherited.next();
         }
-        entries.push((k.clone(), v.clone()));
+        if let Some(value) = value {
+            entries.push((name.into(), value.into()));
+        }
     }
-    for (mk, mv) in mine_iter {
-        entries.push((mk.into(), mv.into()));
-    }
-
-    if entries == parent.entries {
+    entries.extend(inherited.cloned());
+    if entries == *parent.entries && local == parent.local {
         return parent.clone();
     }
     let mut vars = Vars {
-        entries,
+        entries: Rc::new(entries),
+        local,
+        registry: parent.registry.clone(),
         uses_siblings: false,
     };
     vars.scan_sibling_usage();

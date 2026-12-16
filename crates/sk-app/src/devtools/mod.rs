@@ -1379,6 +1379,11 @@ fn run(req: &Json, reply: &Sender<String>, generation: u64) -> Outcome {
         "permissions" => cmd_permissions(arg("op").as_deref(), arg("name").as_deref()),
         "effects" => effects::command(arg("op").as_deref(), num("node"), arg("value").as_deref())
             .map_or_else(err, ok),
+        "media" => crate::media_preferences::command(
+            &arg("feature").unwrap_or_default(),
+            &arg("value").unwrap_or_default(),
+        )
+        .map_or_else(err, ok),
         "power" => crate::power::command(arg("scheme").as_deref(), arg("pressure").as_deref())
             .map_or_else(err, ok),
         "type" | "key" => return start_input_command(cmd, req, reply),
@@ -1668,6 +1673,31 @@ fn cmd_tree(selector: Option<&str>, depth: Option<f64>, node: Option<f64>) -> St
     ok(dump(root, max))
 }
 
+fn painted_text_lines(id: u32) -> Json {
+    let Some((x, y, w, h)) = sk_tree::devtools::overlay_bounds(id) else {
+        return Json::arr(Vec::new());
+    };
+    let lines = with_target(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .vn_painted_text_lines()
+            .iter()
+            .filter_map(|line| {
+                let b = line.bounds.intersect(&line.content_mask.bounds);
+                let left = (b.left().0 / scale).max(x);
+                let top = (b.top().0 / scale).max(y);
+                let right = (b.right().0 / scale).min(x + w);
+                let bottom = (b.bottom().0 / scale).min(y + h);
+                if right <= left || bottom <= top || line.color.a <= 0. || line.thickness.0 <= 0. {
+                    return None;
+                }
+                Some(bounds_json(Some((left, top, right - left, bottom - top))))
+            })
+            .collect()
+    });
+    Json::arr(lines.unwrap_or_default())
+}
+
 fn cmd_styles(selector: Option<&str>, index: Option<f64>, node: Option<f64>) -> String {
     match resolve_target(selector, index, node) {
         Err(e) => err(e),
@@ -1679,6 +1709,7 @@ fn cmd_styles(selector: Option<&str>, index: Option<f64>, node: Option<f64>) -> 
             Some(buckets) => ok(Json::obj(vec![
                 ("id", Json::n(f64::from(id))),
                 ("hovered", Json::Bool(sk_tree::devtools::is_hovered(id))),
+                ("paintedTextLines", painted_text_lines(id)),
                 (
                     "computed",
                     Json::Obj(
@@ -1736,6 +1767,9 @@ fn cmd_rules(selector: Option<&str>, index: Option<f64>, node: Option<f64>) -> S
                     ),
                 ),
             ];
+            if let Some(layer) = &r.layer {
+                entries.push(("layer", Json::s(layer.clone())));
+            }
             if let Some(m) = &r.media {
                 entries.push(("media", Json::s(m.clone())));
             }
@@ -3196,12 +3230,14 @@ fn cmd_storage(
             ))
         }
     };
-    let quoted_area = json::quote(area);
-    let js = match op.unwrap_or("list") {
-        "list" => format!(
-            "(function(){{var a=globalThis.{global};if(!a)return null;var o=[];\
-             for(var i=0;i<a.length;i++){{var k=a.key(i);o.push({{key:k,value:a.getItem(k)}});}}\
-             return {{area:{quoted_area},length:a.length,entries:o}};}})()"
+    let action = match op.unwrap_or("list") {
+        "list" => String::from(
+            "const entries = [];
+             for (let i = 0; i < a.length; i++) {
+                 const k = a.key(i);
+                 entries.push({key: show(k), value: show(a.getItem(k))});
+             }
+             return {area, length: a.length, entries};",
         ),
         "set" => {
             let Some(k) = key else {
@@ -3210,8 +3246,8 @@ fn cmd_storage(
             let k = json::quote(k);
             let v = json::quote(value.unwrap_or(""));
             format!(
-                "(function(){{var a=globalThis.{global};if(!a)return null;a.setItem({k},{v});\
-                 return {{area:{quoted_area},key:{k},value:a.getItem({k})}};}})()"
+                "const k = read({k}); a.setItem(k, read({v}));
+                     return {{area, key: show(k), value: show(a.getItem(k))}};"
             )
         }
         "remove" => {
@@ -3220,20 +3256,35 @@ fn cmd_storage(
             };
             let k = json::quote(k);
             format!(
-                "(function(){{var a=globalThis.{global};if(!a)return null;a.removeItem({k});\
-                 return {{area:{quoted_area},key:{k},removed:true}};}})()"
+                "const k = read({k}); a.removeItem(k);
+                     return {{area, key: show(k), removed: true}};"
             )
         }
-        "clear" => format!(
-            "(function(){{var a=globalThis.{global};if(!a)return null;a.clear();\
-             return {{area:{quoted_area},cleared:true,length:a.length}};}})()"
-        ),
+        "clear" => String::from("a.clear(); return {area, cleared: true, length: a.length};"),
         other => {
             return err(format!(
                 "unknown storage op {other:?} — use \"list\", \"set\", \"remove\" or \"clear\""
             ))
         }
     };
+    // Escape before eval's JSON result crosses the UTF-8 boundary. Double literal
+    // backslashes only where they could be mistaken for a surrogate escape.
+    let js = format!(
+        r#"(function(a, area) {{
+        if (!a) return null;
+        function show(s) {{
+            return s.replace(/(?<!\\)(\\*)([\ud800-\udfff]|u[dD][89a-fA-F][0-9a-fA-F]{{2}})/gu,
+                (_, slashes, c) => slashes.repeat(2) + (c.length === 1 ? "\\u" + c.charCodeAt(0).toString(16) : c));
+        }}
+        function read(s) {{
+            return s.replace(/(?<!\\)(\\+)u([dD][89a-fA-F][0-9a-fA-F]{{2}})/g,
+                (_, slashes, hex) => "\\".repeat(slashes.length >> 1) +
+                    (slashes.length % 2 ? String.fromCharCode(parseInt(hex, 16)) : "u" + hex));
+        }}
+        {action}
+    }})(globalThis.{global}, {})"#,
+        json::quote(area)
+    );
     let reply = cmd_eval(&js);
     let Some(parsed) = json::parse(&reply) else {
         return reply;

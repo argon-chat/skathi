@@ -1490,7 +1490,8 @@ fn keyboard_activates(id: u32, space: bool) -> bool {
                 .unwrap_or_default()
         };
         match t.name(node.tag) {
-            "button" | "summary" => true,
+            "button" => true,
+            "summary" => summarizes_details(t, id),
             "a" | "area" => !space && t.prop(id, "href").is_some(),
             "input" => match ty().as_str() {
                 "button" | "submit" | "reset" | "image" | "color" => true,
@@ -1647,7 +1648,7 @@ fn default_tab_index(t: &Tree, id: u32) -> Option<isize> {
     focusable.then_some(0)
 }
 
-fn summarizes_details(t: &Tree, id: u32) -> bool {
+pub(crate) fn summarizes_details(t: &Tree, id: u32) -> bool {
     let Some(parent) = t.node(id).and_then(|n| t.node(n.parent)) else {
         return false;
     };
@@ -1684,7 +1685,9 @@ pub(crate) fn actually_disabled(t: &Tree, id: u32) -> bool {
                 t.node(c)
                     .is_some_and(|k| k.kind == Kind::Element && t.name(k.tag) == "legend")
             });
-            return first_legend != Some(child);
+            if first_legend != Some(child) {
+                return true;
+            }
         }
         (child, cur) = (cur, p.parent);
     }
@@ -2380,7 +2383,7 @@ fn build_node<V: 'static>(
                         crate::selection::text_element(t, id, &node.text, ws, lead, text, case);
                     if synthetic_inline_item(t, node) {
                         let mut anonymous = div();
-                        anonymous.style().min_size.width = Some(gpui::px(0.0).into());
+                        apply_inline_item_style(anonymous.style(), t, node);
                         anonymous.child(text).into_any_element()
                     } else {
                         text
@@ -2553,8 +2556,10 @@ fn build_node<V: 'static>(
                     && !matches!(t.name(node.tag), "input" | "textarea" | "select" | "li")
                     && !paints_children(t, node);
                 crate::mask::apply(d.style(), id, &extras, leaf);
-                apply_inline_row(d.style(), t, node, align);
-                apply_inline_item_minimum(d.style(), t, node);
+                if t.name(node.tag) != "details" {
+                    apply_inline_row(d.style(), t, node, align);
+                }
+                apply_inline_item_style(d.style(), t, node);
                 apply_inline_align(d.style(), t, node, &extras, align);
                 align_control_content(d.style(), t, node);
                 advise_inline_level(t, id, node, &extras, d.style());
@@ -2866,46 +2871,94 @@ fn build_node<V: 'static>(
                                 crate::fonts::want_for_text(t, id, label);
                                 kids.push(transformed_text(label, case).into_any_element());
                             }
-                        } else if !node.text.is_empty() {
-                            // Inline text from `setElementText` (an element whose only child is text).
-                            let collapsed = processed_text(
-                                &node.text,
-                                ws.unwrap_or(sk_css::WhiteSpaceMode::Normal),
-                            );
-                            crate::fonts::want_for_text(t, id, &collapsed);
-                            let text = trim_own_edges(t, node, &collapsed, ws);
-                            if !text.is_empty() {
-                                let lead = text.as_ptr() as usize - collapsed.as_ptr() as usize;
-                                let text = crate::selection::text_element(
-                                    t, id, &node.text, ws, lead, text, case,
-                                );
-                                kids.push(crate::text_box::Trim::wrap(text_trim, text));
-                            }
                         } else {
-                            let children = laid_out_children(t, node);
-                            let _row = BuildingChildren::enter(t, node, &children);
-                            let sole_text = children.len() == 1
-                                && t.node(children[0])
-                                    .is_some_and(|child| child.kind == Kind::Text);
-                            kids.extend(children.into_iter().map(|c| {
-                                let element = build_node(
-                                    t,
-                                    c,
-                                    root,
-                                    window,
-                                    cx,
-                                    now,
-                                    drag,
-                                    case,
-                                    ws,
-                                    align,
-                                    stacking.clone(),
-                                );
-                                crate::text_box::Trim::wrap(
-                                    text_trim.filter(|_| sole_text),
-                                    element,
-                                )
-                            }));
+                            let mut children = laid_out_children(t, node);
+                            let details = t.name(node.tag) == "details";
+                            let open = details && t.prop(id, "open").is_some();
+                            if details {
+                                let summary = node.children.iter().copied().find(|&c| {
+                                    t.node(c).is_some_and(|n| {
+                                        n.kind == Kind::Element && t.name(n.tag) == "summary"
+                                    })
+                                });
+                                if let Some(c) = summary {
+                                    if let Some(at) = children.iter().position(|&id| id == c) {
+                                        children.remove(at);
+                                        kids.push(build_node(
+                                            t,
+                                            c,
+                                            root,
+                                            window,
+                                            cx,
+                                            now,
+                                            drag,
+                                            case,
+                                            ws,
+                                            align,
+                                            stacking.clone(),
+                                        ));
+                                    }
+                                } else {
+                                    kids.push(crate::details::default_summary(id, open));
+                                }
+                            }
+                            if !details || open {
+                                let start = kids.len();
+                                let _row = BuildingChildren::enter(t, node, &children);
+                                if !node.text.is_empty() {
+                                    // Inline text from `setElementText` (an element whose only child is text).
+                                    let collapsed = processed_text(
+                                        &node.text,
+                                        ws.unwrap_or(sk_css::WhiteSpaceMode::Normal),
+                                    );
+                                    crate::fonts::want_for_text(t, id, &collapsed);
+                                    let text = trim_own_edges(t, node, &collapsed, ws);
+                                    if !text.is_empty() {
+                                        let lead =
+                                            text.as_ptr() as usize - collapsed.as_ptr() as usize;
+                                        let text = crate::selection::text_element(
+                                            t, id, &node.text, ws, lead, text, case,
+                                        );
+                                        kids.push(crate::text_box::Trim::wrap(text_trim, text));
+                                    }
+                                } else {
+                                    let sole_text = children.len() == 1
+                                        && t.node(children[0])
+                                            .is_some_and(|child| child.kind == Kind::Text);
+                                    kids.extend(children.into_iter().map(|c| {
+                                        let element = build_node(
+                                            t,
+                                            c,
+                                            root,
+                                            window,
+                                            cx,
+                                            now,
+                                            drag,
+                                            case,
+                                            ws,
+                                            align,
+                                            stacking.clone(),
+                                        );
+                                        crate::text_box::Trim::wrap(
+                                            text_trim.filter(|_| sole_text),
+                                            element,
+                                        )
+                                    }));
+                                }
+                                if details {
+                                    let mut content = div();
+                                    if let Some(r) = node
+                                        .computed
+                                        .as_ref()
+                                        .and_then(|cs| cs.details_content.as_ref())
+                                    {
+                                        content.style().refine(r);
+                                    }
+                                    apply_inline_row(content.style(), t, node, align);
+                                    let content = content.children(kids.drain(start..));
+                                    kids.push(content.into_any_element());
+                                }
+                            }
                         }
                         if let Some(pb) = after {
                             crate::fonts::want_for_pseudo(t, id, &pb);
@@ -3169,21 +3222,33 @@ fn synthetic_inline_item(t: &Tree, node: &crate::tree::Node) -> bool {
     inline_row_applies(t, parent, display)
 }
 
-fn apply_inline_item_minimum(
-    style: &mut gpui::StyleRefinement,
-    t: &Tree,
-    node: &crate::tree::Node,
-) {
+fn apply_inline_item_style(style: &mut gpui::StyleRefinement, t: &Tree, node: &crate::tree::Node) {
+    if !synthetic_inline_item(t, node) {
+        return;
+    }
+    // GPUI starts a separate text layout for each run of the same inline row.
+    if let Some(first) = t
+        .node(node.parent)
+        .and_then(|parent| {
+            parent
+                .children
+                .iter()
+                .copied()
+                .find(|&id| generates_a_box(t, id))
+        })
+        .and_then(|id| t.node(id))
+        && !std::ptr::eq(first, node)
+    {
+        style.text.vn_text_indent.get_or_insert(gpui::px(0.).into());
+    }
     let declared = node
         .computed
         .as_ref()
         .and_then(|computed| computed.base.display);
-    if synthetic_inline_item(t, node)
-        && !matches!(
-            declared,
-            Some(gpui::Display::Flex) | Some(gpui::Display::Grid)
-        )
-        && style.size.width.is_none()
+    if !matches!(
+        declared,
+        Some(gpui::Display::Flex) | Some(gpui::Display::Grid)
+    ) && style.size.width.is_none()
     {
         style.min_size.width.get_or_insert(gpui::px(0.0).into());
     }
@@ -3435,6 +3500,7 @@ fn apply_self_blur(
         (true, Some(color)) if !color.is_transparent() => {
             style.background = Some(gpui::Fill::Color(gpui::transparent_black().into()));
             style.box_shadow = Some(vec![gpui::BoxShadow {
+                current_weight: 0.,
                 color,
                 offset: gpui::point(gpui::px(0.0), gpui::px(0.0)),
                 blur_radius: gpui::px(radius),
@@ -3482,6 +3548,7 @@ fn apply_drop_shadow(
         .box_shadow
         .get_or_insert_with(Vec::new)
         .push(gpui::BoxShadow {
+            current_weight: 0.,
             color,
             offset: gpui::point(gpui::px(shadow.dx), gpui::px(shadow.dy)),
             blur_radius: gpui::px(shadow.blur),
@@ -3632,6 +3699,9 @@ fn list_marker_for(
     style.flex_shrink = Some(0.0);
     style.size.width = Some(gpui::Length::Definite(gpui::rems(1.25).into()));
     style.text.text_align = Some(gpui::TextAlign::Right);
+    if let Some(marker) = node.computed.as_ref().and_then(|cs| cs.marker.as_ref()) {
+        style.text.refine(&marker.text);
+    }
     style.padding.right = Some(gpui::rems(0.35).into());
     if !inside {
         // `outside`: the marker sits in the item's padding area, not taking content width.
@@ -4303,6 +4373,7 @@ pub(crate) fn z_applies(extras: &sk_css::Extras, parent_display: Option<gpui::Di
 pub(crate) fn effect_context(extras: &sk_css::Extras, style: &gpui::StyleRefinement) -> bool {
     style.opacity.is_some_and(|o| o < 1.0)
         || !matches!(style.vn_clip_path, None | Some(gpui::VnClipPath::None))
+        || style.vn_scale.flatten().is_some()
         || [style.vn_transform, style.vn_translate, style.vn_rotate]
             .into_iter()
             .flatten()
@@ -4314,8 +4385,10 @@ pub(crate) fn effect_context(extras: &sk_css::Extras, style: &gpui::StyleRefinem
         || extras.drop_shadow.is_some()
         || extras.isolate == Some(true)
         || reads_content(style)
-        || extras.mask.images.as_ref().is_some_and(|l| !l.is_empty())
-        || extras.mask.urls.as_ref().is_some_and(|u| !u.is_empty())
+        || extras.mask.as_ref().is_some_and(|m| {
+            m.images.as_ref().is_some_and(|l| !l.is_empty())
+                || m.urls.as_ref().is_some_and(|u| !u.is_empty())
+        })
 }
 
 /// An effect that shades the element's own painting contains its positioned descendants, as a
@@ -6384,7 +6457,11 @@ fn build_input<V: 'static>(
         text_color,
         placeholder_color,
         selection_color,
-        caret_color: text_color,
+        caret_color: text_style
+            .as_ref()
+            .and_then(|ts| ts.vn_caret_color)
+            .flatten()
+            .unwrap_or(text_color),
         font_size,
         // `readonly` and `disabled` differ in HTML, but for the editor both mean no typing and no
         // caret (selection and copy still work), so both map onto the widget's one flag.
@@ -7417,10 +7494,19 @@ mod tests {
                 id
             })
         };
+        let details = el("details", &[]);
+        let first = el("summary", &[]);
+        let second = el("summary", &[]);
+        with_tree(|t| {
+            t.insert(first, details, 0);
+            t.insert(second, details, 0);
+        });
         let cases = [
+            (first, true, true),
+            (second, false, false),
             (el("button", &[]), true, true),
             (el("button", &[("type", "reset")]), true, true),
-            (el("summary", &[]), true, true),
+            (el("summary", &[]), false, false),
             (el("a", &[("href", "#x")]), true, false),
             (el("a", &[]), false, false),
             (el("area", &[("href", "#x")]), true, false),
@@ -8371,6 +8457,44 @@ mod tests {
     }
 
     #[test]
+    fn only_the_first_nested_inline_run_inherits_the_indent() {
+        with_tree(|tree| {
+            let p = tree.intern("p");
+            let span = tree.intern("span");
+            let strong = tree.intern("strong");
+            let paragraph = tree.create_element(p);
+            let empty = tree.create_text();
+            let lead = tree.create_element(span);
+            let word = tree.create_element(strong);
+            tree.set_element_text(word, "First".into());
+            let next = tree.create_text();
+            tree.set_text(next, " run".into());
+            let tail = tree.create_element(span);
+            tree.set_element_text(tail, "last".into());
+            tree.insert(empty, paragraph, 0);
+            tree.insert(lead, paragraph, 0);
+            tree.insert(word, lead, 0);
+            tree.insert(next, lead, 0);
+            tree.insert(tail, paragraph, 0);
+            let inherited = |id, mut text: gpui::TextStyle| {
+                let mut style = gpui::StyleRefinement::default();
+                apply_inline_item_style(&mut style, tree, tree.node(id).unwrap());
+                text.refine(&style.text);
+                text
+            };
+            let mut start = gpui::TextStyle::default();
+            start.vn_text_indent = gpui::px(12.).into();
+            let nested = inherited(lead, start.clone());
+            assert_eq!(
+                inherited(word, nested.clone()).vn_text_indent,
+                gpui::px(12.).into()
+            );
+            assert_eq!(inherited(next, nested).vn_text_indent, gpui::px(0.).into());
+            assert_eq!(inherited(tail, start).vn_text_indent, gpui::px(0.).into());
+        });
+    }
+
+    #[test]
     fn synthetic_inline_rows_allow_text_to_shrink_but_keep_authored_flex_minimums() {
         with_tree(|tree| {
             let div = tree.intern("div");
@@ -8384,10 +8508,10 @@ mod tests {
             tree.insert(timestamp, parent, 0);
             assert!(synthetic_inline_item(tree, tree.node(text).expect("text")));
             let mut style = gpui::StyleRefinement::default();
-            apply_inline_item_minimum(&mut style, tree, tree.node(timestamp).expect("timestamp"));
+            apply_inline_item_style(&mut style, tree, tree.node(timestamp).expect("timestamp"));
             assert_eq!(style.min_size.width, Some(gpui::px(0.0).into()));
             style.min_size.width = Some(gpui::px(12.0).into());
-            apply_inline_item_minimum(&mut style, tree, tree.node(timestamp).expect("timestamp"));
+            apply_inline_item_style(&mut style, tree, tree.node(timestamp).expect("timestamp"));
             assert_eq!(
                 style.min_size.width,
                 Some(gpui::px(12.0).into()),

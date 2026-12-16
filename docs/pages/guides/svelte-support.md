@@ -197,4 +197,4 @@ A component without runes compiles in Svelte 5's legacy mode, and it works: `exp
 
 ## Styles
 
-Component styles are scoped, `:global()` works, and so do `class:` and `style:` directives. `<style lang="scss">`, `lang="less"` and `lang="stylus"` are not preprocessed (`SK5011`): Skathi's builders do not run `svelte-preprocess`, so the block reaches Svelte's compiler as plain CSS. Write plain CSS (custom properties and nesting cover most of it), or compile the preprocessor's output to a `.css` file and import that. Tailwind CSS 3 works; see [CSS](/css/).
+Component styles are scoped, `:global()` works, and so do `class:` and `style:` directives. `<style lang="scss">`, `lang="less"` and `lang="stylus"` are not preprocessed (`SK5011`): Skathi's builders do not run `svelte-preprocess`, so the block reaches Svelte's compiler as plain CSS. Write plain CSS (custom properties and nesting cover most of it), or compile the preprocessor's output to a `.css` file and import that. Tailwind CSS 3 and 4 work. With Tailwind 4, use `@reference` to make the app theme available to `@apply` in a component.

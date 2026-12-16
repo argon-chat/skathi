@@ -50,7 +50,7 @@ fn count_shape(started: std::time::Instant) {
 }
 
 /// A laid out and styled line of text
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct LineLayout {
     /// The font size for this line
     pub font_size: Pixels,
@@ -476,7 +476,145 @@ pub struct ShapedGlyph {
     pub is_emoji: bool,
 }
 
+fn word_separator(ch: char) -> bool {
+    matches!(
+        ch,
+        ' ' | '\u{a0}' | '\u{1361}' | '\u{10100}' | '\u{10101}' | '\u{1039f}' | '\u{1091f}'
+    )
+}
+
+fn cjk_gap(a: char, b: char) -> bool {
+    use icu_properties::{
+        CodePointMapData,
+        props::{LineBreak, Script},
+    };
+    if a.is_ascii() && b.is_ascii() {
+        return false;
+    }
+    let scripts = CodePointMapData::<Script>::new();
+    let cjk = |ch| {
+        matches!(
+            scripts.get(ch),
+            Script::Han | Script::Hiragana | Script::Katakana
+        )
+    };
+    if !cjk(a) && !cjk(b) {
+        return false;
+    }
+    let lb = CodePointMapData::<LineBreak>::new();
+    !matches!(
+        lb.get(a),
+        LineBreak::OpenPunctuation | LineBreak::WordJoiner | LineBreak::Glue
+    ) && !matches!(
+        lb.get(b),
+        LineBreak::ClosePunctuation
+            | LineBreak::CloseParenthesis
+            | LineBreak::Exclamation
+            | LineBreak::InfixNumeric
+            | LineBreak::Nonstarter
+            | LineBreak::WordJoiner
+            | LineBreak::Glue
+    ) && a != '\u{fffc}'
+        && b != '\u{fffc}'
+}
+
 impl LineLayout {
+    // Subsequent lines subtract the first glyph's x when painting and hit testing.
+    fn indent_first_line(&mut self, indent: Pixels) {
+        for run in &mut self.runs {
+            for glyph in &mut run.glyphs.glyphs {
+                glyph.position.x += indent;
+            }
+        }
+        self.width += indent;
+    }
+
+    // Keep the continuous x coordinates used by painting, hit testing and selection.
+    fn justify(&mut self, text: &str, wrapping: &Wrapping, width: Pixels, hyphen: Pixels) {
+        let mut shifts = SmallVec::<[(usize, Pixels); 16]>::new();
+        let mut start = px(0.);
+        let mut first = 0;
+        let mut row = 0;
+        let mut space = None;
+        let mut previous: Option<char> = None;
+        let mut last_index = None;
+        let glyphs = self.runs.iter().enumerate().flat_map(|(run_ix, run)| {
+            run.glyphs
+                .iter()
+                .enumerate()
+                .map(move |(glyph_ix, g)| (WrapBoundary { run_ix, glyph_ix }, g))
+        });
+        for (i, (at, g)) in glyphs.enumerate() {
+            if wrapping.boundaries[row] == at {
+                if shifts.len() > first {
+                    let end = space.unwrap_or(g.position.x);
+                    let extra = if wrapping.hyphens.binary_search(&row).is_ok() {
+                        hyphen
+                    } else {
+                        px(0.)
+                    };
+                    let slack = (width - (end - start) - extra).max(px(0.));
+                    let step = slack / (shifts.len() - first) as f32;
+                    for (_, amount) in &mut shifts[first..] {
+                        *amount = step;
+                    }
+                    first = shifts.len();
+                }
+                row += 1;
+                if row == wrapping.boundaries.len() {
+                    break;
+                }
+                start = g.position.x;
+                space = None;
+                previous = None;
+            }
+            if last_index == Some(g.index) {
+                continue;
+            }
+            last_index = Some(g.index);
+            let Some(ch) = text.get(g.index..).and_then(|s| s.chars().next()) else {
+                continue;
+            };
+            if ch == '\t' {
+                // Earlier expansion would move the tab stop itself.
+                shifts.truncate(first);
+                space = None;
+                previous = None;
+            } else if word_separator(ch) {
+                space.get_or_insert(g.position.x);
+            } else {
+                let after_space = space.take().is_some();
+                if let Some(prev) = previous {
+                    if !(prev.is_ascii() && ch.is_ascii())
+                        && !unicode_segmentation::GraphemeCursor::new(g.index, text.len(), true)
+                            .is_boundary(text, 0)
+                            .unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    if after_space || cjk_gap(prev, ch) {
+                        shifts.push((i, px(0.)));
+                    }
+                }
+                previous = Some(ch);
+            }
+        }
+        let mut shifts = shifts.into_iter().peekable();
+        let mut dx = px(0.);
+        for (i, g) in self
+            .runs
+            .iter_mut()
+            .flat_map(|r| &mut r.glyphs.glyphs)
+            .enumerate()
+        {
+            if let Some((_, step)) = shifts.next_if(|(at, _)| *at == i) {
+                dx += step;
+            }
+            g.position.x += dx;
+        }
+        self.width += dx;
+    }
+
     /// The index for the character at the given x coordinate
     pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
         if x >= self.width {
@@ -692,6 +830,39 @@ impl LineLayout {
     /// `hyphen_width` is the width of the hyphen a soft-hyphen break shows: a
     /// line that ends in one must fit it.
     pub(crate) fn wrap(
+        &self,
+        text: &str,
+        wrap_width: Pixels,
+        max_lines: Option<usize>,
+        rules: TextWrap,
+        hyphen_width: Pixels,
+        scratch: &mut WrapScratch,
+    ) -> Wrapping {
+        let fit = |width, scratch: &mut WrapScratch| {
+            self.wrap_at(text, width, max_lines, rules, hyphen_width, scratch)
+        };
+        let mut best = fit(wrap_width, scratch);
+        if !rules.balance || !(1..=5).contains(&best.boundaries.len()) || max_lines.is_some() {
+            return best;
+        }
+        let (mut low, mut high) = (px(0.), wrap_width);
+        for _ in 0..16 {
+            if high - low <= px(0.25) {
+                break;
+            }
+            let mid = (low + high) / 2.;
+            let trial = fit(mid, scratch);
+            if trial.boundaries.len() == best.boundaries.len() && trial.overflow == px(0.) {
+                best = trial;
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        best
+    }
+
+    fn wrap_at(
         &self,
         text: &str,
         wrap_width: Pixels,
@@ -1586,18 +1757,27 @@ impl LineLayoutCache {
         } else {
             drop(state);
             let text = SharedString::from(text);
-            let unwrapped_layout =
+            let mut unwrapped_layout =
                 self.layout_line_with::<&SharedString>(&text, font_size, runs, spans, None, rules);
             let wrapping = if let Some(wrap_width) = wrap_width {
                 let hyphen_width = self.hyphen_width(&text, font_size, runs, rules);
-                unwrapped_layout.wrap(
+                let breaks = unwrapped_layout.wrap(
                     text.as_ref(),
                     wrap_width,
                     max_lines,
                     rules,
                     hyphen_width,
                     &mut self.wrap_scratch.borrow_mut(),
-                )
+                );
+                if rules.justify && !breaks.boundaries.is_empty() {
+                    Arc::make_mut(&mut unwrapped_layout).justify(
+                        &text,
+                        &breaks,
+                        wrap_width,
+                        hyphen_width,
+                    );
+                }
+                breaks
             } else {
                 Wrapping::default()
             };
@@ -1671,6 +1851,7 @@ impl LineLayoutCache {
     {
         let _font_generation = self.clear_if_font_generation_changed();
         let wrap = TextWrap {
+            indent: rules.indent,
             tab_size: rules.tab_size,
             line_box: rules.line_box,
             font_size_adjust: rules.font_size_adjust,
@@ -1748,6 +1929,9 @@ impl LineLayoutCache {
                 self.snap_extents(&mut layout, font_size, runs);
             }
             self.place_fallback_runs(&mut layout, font_size, runs, spans, rules.line_box);
+            if rules.indent != px(0.) && !text.is_empty() {
+                layout.indent_first_line(rules.indent);
+            }
 
             let key = Arc::new(CacheKey {
                 text,
@@ -2883,6 +3067,166 @@ pub(super) mod tests {
     }
 
     #[test]
+    #[ignore]
+    fn justification_timing() {
+        let text = "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp";
+        let system = proportional();
+        let runs = sized_runs(&[(text.len(), None, None)]);
+        let lines = system
+            .shape_text(text.into(), px(16.), &runs, Some(px(52.)), None)
+            .unwrap();
+        let original = &lines[0].layout.unwrapped_layout;
+        let wrapping = Wrapping {
+            boundaries: lines[0].layout.wrap_boundaries.clone(),
+            ..Wrapping::default()
+        };
+        for _ in 0..5 {
+            let now = std::time::Instant::now();
+            for _ in 0..100_000 {
+                let mut copy = original.clone();
+                Arc::make_mut(&mut copy).justify(text, &wrapping, px(52.), px(0.));
+                std::hint::black_box(copy);
+            }
+            eprintln!("justify {:?}", now.elapsed());
+        }
+    }
+
+    #[test]
+    fn justified_unicode_separators_and_ideographs_share_the_slack() {
+        let system = proportional();
+        let positions = |text: &str, width: f32| {
+            let runs = sized_runs(&[(text.len(), None, None)]);
+            let lines = system
+                .shape_text_with(
+                    text.to_owned().into(),
+                    px(16.),
+                    &runs,
+                    Some(px(width)),
+                    None,
+                    TextWrap {
+                        justify: true,
+                        ..TextWrap::BREAK_WORD
+                    },
+                )
+                .unwrap();
+            let line = &lines[0];
+            text.char_indices()
+                .map(|(i, _)| line.position_for_index(i, px(20.)).unwrap().x.0)
+                .collect::<Vec<_>>()
+        };
+        for separator in [
+            '\u{a0}',
+            '\u{1361}',
+            '\u{10100}',
+            '\u{10101}',
+            '\u{1039f}',
+            '\u{1091f}',
+        ] {
+            let text = format!("aa{separator}bb cccc");
+            assert_eq!(positions(&text, 52.)[3], 36., "{text}");
+        }
+        for text in ["天地玄黃宇宙洪荒", "あいうえおかきく", "アイウエオカキク"]
+        {
+            assert_eq!(&positions(text, 38.)[..5], &[0., 10., 20., 30., 38.]);
+        }
+        assert_eq!(
+            &positions("ab中日cd中文", 38.)[..5],
+            &[0., 8., 19., 30., 38.]
+        );
+        assert_eq!(&positions("ab中\u{301}日月", 38.)[..4], &[0., 8., 22., 30.]);
+        assert_eq!(&positions("abcdefgh", 38.)[..4], &[0., 8., 16., 24.]);
+    }
+
+    #[test]
+    fn justification_preserves_tab_stops_and_inline_atom_width() {
+        let system = proportional();
+        let rules = TextWrap {
+            justify: true,
+            tab_size: TabSize::Length(px(40.)),
+            ..TextWrap::BREAK_WORD
+        };
+        let text = "a b\tc d eeee";
+        let runs = sized_runs(&[(text.len(), None, None)]);
+        let lines = system
+            .shape_text_with(text.into(), px(16.), &runs, Some(px(76.)), None, rules)
+            .unwrap();
+        let pos = |i| lines[0].position_for_index(i, px(20.)).unwrap().x;
+        assert_eq!(pos(2), px(16.));
+        assert_eq!(pos(4), px(40.));
+        assert_eq!(pos(6), px(68.));
+
+        let atom = InlineBox {
+            width: px(20.),
+            ascent: px(12.),
+            descent: px(4.),
+        };
+        let text = "a \u{fffc}b cccc";
+        let runs = sized_runs(&[
+            (2, None, None),
+            (3, None, Some(atom)),
+            (text.len() - 5, None, None),
+        ]);
+        let lines = system
+            .shape_text_with(text.into(), px(16.), &runs, Some(px(56.)), None, rules)
+            .unwrap();
+        let line = &lines[0];
+        let pos = |i| line.position_for_index(i, px(20.)).unwrap();
+        assert_eq!(pos(2).x, px(28.));
+        assert_eq!(pos(5).x - pos(2).x, atom.width);
+        assert_eq!(
+            line.closest_index_for_position(pos(2) + point(px(18.), px(2.)), px(20.)),
+            Ok(5)
+        );
+    }
+
+    #[test]
+    fn justified_lines_share_breaks_but_not_positions_with_start_alignment() {
+        let system = proportional();
+        let text = "aa bb cc dd ee ff\naa bb\naaaaaa bb";
+        let runs = sized_runs(&[(3, None, None), (text.len() - 3, None, None)]);
+        let shape = |justify| {
+            system
+                .shape_text_with(
+                    text.into(),
+                    px(16.),
+                    &runs,
+                    Some(px(52.)),
+                    None,
+                    TextWrap {
+                        justify,
+                        ..TextWrap::BREAK_WORD
+                    },
+                )
+                .unwrap()
+        };
+        let plain = shape(false);
+        let lines = shape(true);
+        assert_eq!(lines.len(), 3);
+        for (line, start) in lines.iter().zip(&plain) {
+            assert_eq!(line.wrap_boundaries(), start.wrap_boundaries());
+        }
+        let line = &lines[0];
+        let pos = |i| line.position_for_index(i, px(20.)).unwrap();
+        for row in 0..2 {
+            let i = row * 6;
+            assert_eq!(pos(i + 3), point(px(36.), px(20. * row as f32)));
+            assert_eq!(pos(i + 5).x, px(52.));
+            assert_eq!(pos(i + 3).x - pos(i + 2).x, px(20.));
+            assert_eq!(
+                line.closest_index_for_position(pos(i + 3) + point(px(1.), px(4.)), px(20.)),
+                Ok(i + 3)
+            );
+        }
+        assert_eq!(pos(15), point(px(24.), px(40.)));
+        assert_eq!(lines[1].position_for_index(3, px(20.)).unwrap().x, px(24.));
+        assert_eq!(lines[2].position_for_index(5, px(20.)).unwrap().x, px(40.));
+        assert_eq!(
+            shape(false)[0].position_for_index(3, px(20.)).unwrap().x,
+            px(24.)
+        );
+    }
+
+    #[test]
     fn wrapped_lines_are_as_tall_as_their_largest_run() {
         let text_system = proportional();
         let text = "aa BBBB cc";
@@ -3390,6 +3734,7 @@ pub(super) mod tests {
             tab_size: crate::TabSize::INITIAL,
             line_box: Default::default(),
             font_size_adjust: None,
+            ..TextWrap::default()
         }
     }
 
@@ -3404,6 +3749,7 @@ pub(super) mod tests {
             normal: None,
         },
         font_size_adjust: None,
+        ..TextWrap::BREAK_WORD
     };
 
     /// Where `text` breaks at `width`, and how wide its widest overflowing line is.
@@ -3425,6 +3771,53 @@ pub(super) mod tests {
 
     fn min_content(text: &str, rules: TextWrap) -> Pixels {
         monospaced(text).min_content_width(text, rules, HYPHEN)
+    }
+
+    #[test]
+    fn balance_preserves_the_line_count_and_stops_after_six() {
+        let balanced = TextWrap {
+            balance: true,
+            ..NORMAL
+        };
+        for (words, count) in [(6, 2), (9, 3), (26, 7)] {
+            let text = vec!["aa"; words].join(" ");
+            let original = wrap(&text, 110., NORMAL).0;
+            let mut breaks = wrap(&text, 110., balanced).0;
+            assert_eq!(breaks.len() + 1, count);
+            if count > 6 {
+                assert_eq!(breaks, original);
+            } else {
+                assert_ne!(breaks, original);
+                breaks.push(text.len() + 1);
+                let mut start = 0;
+                for end in breaks {
+                    assert_eq!(end - start, 9);
+                    start = end;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn indent_changes_only_the_first_line_available_width() {
+        let text = "ab cd ef gh ij kl mn op";
+        for (indent, first) in [(30., 3), (-30., 9)] {
+            let mut layout = monospaced(text);
+            layout.indent_first_line(px(indent));
+            let breaks = layout
+                .wrap(
+                    text,
+                    px(50.),
+                    None,
+                    NORMAL,
+                    HYPHEN,
+                    &mut WrapScratch::default(),
+                )
+                .boundaries;
+            assert_eq!(layout.runs[0].glyphs[0].position.x, px(indent));
+            assert_eq!(breaks[0].glyph_ix, first);
+            assert_eq!(breaks[1].glyph_ix - first, 6);
+        }
     }
 
     #[test]

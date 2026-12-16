@@ -697,6 +697,7 @@ struct TextLayoutInner {
     line_height: Pixels,
     wrap_width: Option<Pixels>,
     truncate_width: Option<Pixels>,
+    indent: Pixels,
     size: Option<Size<Pixels>>,
     bounds: Option<Bounds<Pixels>>,
 }
@@ -778,15 +779,19 @@ impl TextMeasure {
         } = self;
         let font_size = *font_size;
         let line_height = *line_height;
+        let width = known_dimensions.width.or(match available_space.width {
+            crate::AvailableSpace::Definite(x) => Some(x),
+            _ => None,
+        });
         let wrap_width = if text_style.white_space == WhiteSpace::Normal {
-            known_dimensions.width.or(match available_space.width {
-                crate::AvailableSpace::Definite(x) => Some(x),
-                _ => None,
-            })
+            width
         } else {
             None
         };
-
+        let mut rules = self.rules;
+        rules.indent = text_style
+            .vn_text_indent
+            .to_pixels(width.unwrap_or_default().into(), window.rem_size());
         let (truncate_width, truncation_affix, truncate_from) =
             if let Some(text_overflow) = text_style.text_overflow.clone() {
                 let width = known_dimensions.width.or(match available_space.width {
@@ -798,6 +803,7 @@ impl TextMeasure {
                 });
 
                 match text_overflow {
+                    TextOverflow::Clip => (None, "".into(), TruncateFrom::End),
                     TextOverflow::Truncate(s) => (width, s, TruncateFrom::End),
                     TextOverflow::TruncateStart(s) => (width, s, TruncateFrom::Start),
                     TextOverflow::TruncateMiddle(s) => (width, s, TruncateFrom::Middle),
@@ -807,7 +813,7 @@ impl TextMeasure {
             };
 
         if text_style.white_space == WhiteSpace::Normal
-            && text_style.text_overflow.is_none()
+            && matches!(text_style.text_overflow, None | Some(TextOverflow::Clip))
             && known_dimensions.width.is_none()
             && available_space.width == crate::AvailableSpace::MinContent
         {
@@ -822,12 +828,13 @@ impl TextMeasure {
             }
         }
         if let Some(layout) = element_state.0.borrow_mut().as_mut()
+            && layout.indent == rules.indent
             && let Some(size) = layout.size
         {
             if wrap_width == layout.wrap_width && truncate_width == layout.truncate_width {
                 return size;
             }
-            if text_style.text_overflow.is_none()
+            if matches!(text_style.text_overflow, None | Some(TextOverflow::Clip))
                 && text_style.line_clamp.is_none()
                 && let [line] = layout.lines.as_mut_slice()
                 && line.layout.wrap_boundaries.is_empty()
@@ -910,7 +917,7 @@ impl TextMeasure {
                 &runs,
                 wrap_width, // Wrap if we know the width.
                 text_style.line_clamp,
-                self.rules,
+                rules,
             )
             .log_err()
             .map(|lines| (lines, len))
@@ -929,6 +936,7 @@ impl TextMeasure {
                 line_height,
                 wrap_width,
                 truncate_width,
+                indent: rules.indent,
                 size: Some(size),
                 bounds: None,
             });
@@ -953,6 +961,7 @@ impl TextLayoutInner {
             line_height: self.line_height,
             wrap_width: self.wrap_width,
             truncate_width: self.truncate_width,
+            indent: self.indent,
             size: self.size,
             bounds: None,
         }
@@ -1555,6 +1564,31 @@ impl Element for InteractiveText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[crate::test]
+    fn percentage_indent_tracks_the_available_width(cx: &mut crate::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            for mode in [WhiteSpace::Normal, WhiteSpace::Nowrap] {
+                let layout = TextLayout::default();
+                let mut measure = layout.measurement("abc".into(), None, window);
+                measure.text_style.white_space = mode;
+                measure.text_style.vn_text_indent = crate::relative(0.25);
+                for width in [200., 400., 200.] {
+                    let space = Size {
+                        width: crate::AvailableSpace::Definite(crate::px(width)),
+                        height: crate::AvailableSpace::MaxContent,
+                    };
+                    measure.measure(Size::default(), space, true, window, cx);
+                    let line = layout.line_layout_for_index(0).unwrap();
+                    assert_eq!(
+                        line.unwrapped_layout.runs[0].glyphs[0].position.x,
+                        crate::px(width * 0.25)
+                    );
+                }
+            }
+        });
+    }
 
     #[crate::test]
     fn text_measurement_depends_only_on_its_inputs(cx: &mut crate::TestAppContext) {

@@ -322,6 +322,28 @@ fn computed_font(t: &Tree, id: u32) -> Option<gpui::Font> {
     None
 }
 
+pub(crate) fn current_color_in(
+    t: &Tree,
+    id: u32,
+    overlay: Option<&gpui::StyleRefinement>,
+    now: std::time::Instant,
+) -> gpui::Hsla {
+    std::iter::successors(Some(id), |&at| {
+        Some(t.node(at)?.parent).filter(|&p| p != 0 && p != at)
+    })
+    .take(1024)
+    .find_map(|at| {
+        let base = &t.node(at)?.computed.as_ref()?.base;
+        let animated = if at == id {
+            overlay.and_then(|s| s.text.color)
+        } else {
+            tree::animation_overlay(at, base, now).and_then(|s| s.text.color)
+        };
+        animated.or(base.text.color)
+    })
+    .unwrap_or_else(gpui::black)
+}
+
 fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
     let default = sk_css::ComputedStates::default();
     let cs = t.node(id)?.computed.as_ref().unwrap_or(&default);
@@ -348,16 +370,19 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
             | "content-visibility"
             | "opacity"
             | "backdrop-filter"
+            | "color"
             | "box-shadow"
             | "text-shadow"
             | "translate"
             | "rotate"
+            | "scale"
             | "overflow"
             | "overflow-x"
             | "overflow-y"
     )
     .then(|| tree::animation_overlay(id, &cs.base, std::time::Instant::now()))
     .flatten();
+    let current_color = || current_color_in(t, id, overlay.as_ref(), std::time::Instant::now());
     Some(match name {
         "display" => match overlay
             .as_ref()
@@ -462,6 +487,12 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
             .and_then(|style| style.vn_translate)
             .or(cs.base.vn_translate)
             .map_or_else(|| "none".into(), sk_css::translate_css),
+        "scale" => overlay
+            .as_ref()
+            .and_then(|style| style.vn_scale)
+            .or(cs.base.vn_scale)
+            .flatten()
+            .map_or_else(|| "none".into(), sk_css::scale_css),
         "rotate" => overlay
             .as_ref()
             .and_then(|style| style.vn_rotate)
@@ -473,6 +504,7 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
                 .and_then(|style| style.box_shadow.as_deref())
                 .or(cs.base.box_shadow.as_deref())
                 .unwrap_or_default(),
+            current_color(),
         ),
         "text-align" => {
             let declared = std::iter::successors(t.node(id), |n| t.node(n.parent))
@@ -480,6 +512,7 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
                 .find_map(|n| n.computed.as_ref().and_then(|cs| cs.base.text.text_align));
             match declared {
                 None => "start",
+                Some(gpui::TextAlign::Justify) => "justify",
                 Some(gpui::TextAlign::Center) => "center",
                 Some(gpui::TextAlign::Right) => "right",
                 Some(_) => "left",
@@ -504,7 +537,7 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
                 },
             }
         }
-        "scale" | "perspective" | "filter" => "none".into(),
+        "perspective" | "filter" => "none".into(),
         "will-change" => "auto".into(),
         "contain" => "none".into(),
         "container-type" => match cs.extras.container_type.unwrap_or(0) {
@@ -655,20 +688,7 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
             }
             format!("{}px", px.unwrap_or_else(sk_css::rem_basis))
         }
-        "color" => {
-            let mut color = None;
-            let mut at = id;
-            while let Some(n) = t.node(at) {
-                if let Some(c) = n.computed.as_ref() {
-                    color = color.or(c.base.text.color);
-                }
-                if color.is_some() || n.parent == 0 || n.parent == at {
-                    break;
-                }
-                at = n.parent;
-            }
-            css_rgb(color.unwrap_or_else(gpui::black))
-        }
+        "color" => css_rgb(current_color()),
         "image-rendering" => sk_css::image_rendering(&cs.vars).into(),
         "color-scheme" => cs
             .vars
@@ -708,27 +728,15 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
         .into(),
         "cursor" => cursor_keyword(t, id).into(),
         "text-shadow" => {
-            let (mut shadows, mut color) = (
-                overlay
-                    .as_ref()
-                    .and_then(|style| style.text.text_shadow.clone()),
-                None,
-            );
-            let mut at = id;
-            while let Some(n) = t.node(at) {
-                if let Some(c) = n.computed.as_ref() {
-                    shadows = shadows.or_else(|| c.base.text.text_shadow.clone());
-                    color = color.or(c.base.text.color);
-                }
-                if (shadows.is_some() && color.is_some()) || n.parent == 0 || n.parent == at {
-                    break;
-                }
-                at = n.parent;
-            }
-            sk_css::text_shadow_css(
-                shadows.as_deref().unwrap_or_default(),
-                color.unwrap_or_else(gpui::black),
-            )
+            let shadows = overlay
+                .as_ref()
+                .and_then(|s| s.text.text_shadow.as_deref())
+                .or_else(|| {
+                    std::iter::successors(t.node(id), |n| t.node(n.parent))
+                        .take(1024)
+                        .find_map(|n| n.computed.as_ref()?.base.text.text_shadow.as_deref())
+                });
+            sk_css::text_shadow_css(shadows.unwrap_or_default(), current_color())
         }
         _ => return None,
     })
@@ -1088,6 +1096,27 @@ mod tests {
         assert_eq!(prop(single, "animation-name"), "none");
         assert_eq!(prop(single, "animation-duration"), "0.25s");
         assert_eq!(prop(single, "animation-fill-mode"), "forwards");
+    }
+
+    #[test]
+    fn computed_scale_preserves_identity_and_independent_axes() {
+        let nodes = tree::with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            ["off", "identity", "axes"].map(|class| {
+                let id = t.create_element(div);
+                t.set_class(id, class);
+                t.insert(id, root, 0);
+                id
+            })
+        });
+        tree::set_engine(sk_css::Engine::compile(
+            ".off{scale:none}.identity{scale:100%}.axes{scale:125% 2}",
+        ));
+        tree::restyle_all();
+        for (id, expected) in nodes.into_iter().zip(["none", "1", "1.25 2"]) {
+            assert_eq!(prop(id, "scale"), expected);
+        }
     }
 
     #[test]

@@ -31,6 +31,7 @@ import {
   rmSync,
 } from "fs";
 
+import { installedV4, Tailwind4, needsV4 } from "./tailwind4";
 import { TW_ID, declaresUtilities, findConfig, generate as generateTailwind, needsTailwindPass } from "./tailwind";
 import { pruneVendorPrefixes } from "./css-prefixes";
 import {
@@ -328,7 +329,7 @@ function vueCompiler(): SfcCompiler {
   const aliases = readSkConfig()?.aliases;
   if (aliases && typeof aliases === "object" && Object.keys(aliases).length) {
     warn(
-      `[build] sk.config.json "aliases" (${Object.keys(aliases).join(", ")}) are applied by sk build only; this dev build resolves them from node_modules`,
+      `[build] sk.config.json "aliases" (${Object.keys(aliases).join(", ")}) apply to Tailwind CSS imports and production builds. Dev JavaScript resolves modules from node_modules`,
     );
   }
 }
@@ -468,6 +469,15 @@ function inlineImports(text: string, from: string): string {
 }
 
 async function viteCss(text: string, from: string, label: string): Promise<string> {
+  if (TW4 && needsV4(text)) {
+    if (/\.css$/i.test(from)) styleSheets.add(from);
+    return TW4.process(text, from, readSkConfig()?.aliases, DEV_ASSET_FILES, (file) => {
+      if (!file.includes("node_modules")) {
+        styleSheets.add(file);
+        noteInlined(file);
+      }
+    });
+  }
   const css = inlineImports(text, from);
   if (!TW_CONFIG || !needsTailwindPass(css)) return css;
   try {
@@ -667,6 +677,7 @@ const appModulePlugin = {
       const id = toId(args.path);
       const out = await compileSvelte(APP_ROOT, args.path, await Bun.file(args.path).text(), {
         dev: true,
+        ...(TW4 && { style: (text: string) => viteCss(text, args.path, id) }),
         native: NATIVE_SVELTE,
         filename: id,
       });
@@ -786,18 +797,8 @@ const cssIds = () => Array.from(cssModules.keys());
  */
 async function buildCssModule(id: string): Promise<boolean> {
   const abs = cssModules.get(id)!;
-  let css = inlineImports(readFileSync(abs, "utf-8"), abs);
-  if (TW_CONFIG && needsTailwindPass(css)) {
-    const t0 = Date.now();
-    try {
-      css = await generateTailwind(TW_CONFIG, { text: css, from: abs });
-      say(`${stamp()} css ${id}: ${(css.length / 1024).toFixed(1)} KB through tailwind in ${Date.now() - t0} ms`);
-    } catch (e) {
-      fail(`${stamp()} css ${id}: tailwind pass failed — emitting the source verbatim`, e);
-    }
-  } else {
-    say(`${stamp()} css ${id}: ${(css.length / 1024).toFixed(1)} KB`);
-  }
+  let css = await viteCss(readFileSync(abs, "utf-8"), abs, id);
+  say(`${stamp()} css ${id}: ${(css.length / 1024).toFixed(1)} KB`);
   css = pruneVendorPrefixes(css);
   moduleDeps.set(id, []);
   if (cssEmitted.get(id) === css) return false;
@@ -1287,7 +1288,8 @@ async function syncNpmModules(): Promise<{ added: string[]; regrouped: string[] 
   };
 }
 
-const TW_CONFIG = findConfig(appRootArg ? APP_ROOT : APP_SRC_DIR, ID_ROOT);
+const TW4 = installedV4(SK_CONFIG_DIR) ? new Tailwind4(SK_CONFIG_DIR, DIST, WATCH) : null;
+const TW_CONFIG = TW4 ? null : findConfig(appRootArg ? APP_ROOT : APP_SRC_DIR, ID_ROOT);
 let twCss: string | null = null;
 
 async function buildTailwind(): Promise<boolean> {
@@ -1555,7 +1557,7 @@ async function incrementalBuild() {
 const cssWarnings = new CssWarnings({
   root: appRootArg ? APP_ROOT : SK_CONFIG_DIR,
   allow: parseCheckConfig(readSkConfig()?.check).allow,
-  tailwind: TW_CONFIG !== null,
+  tailwind: !!TW4 || TW_CONFIG !== null,
 });
 
 const frameworkWarnings = new FrameworkWarnings({
@@ -1565,6 +1567,8 @@ const frameworkWarnings = new FrameworkWarnings({
 
 /** CSS the engine does not apply and Vue or Svelte features that do not work, in the files that changed; each once per session. */
 function reportCss() {
+  const advisory = TW4?.advisory();
+  if (advisory) devAdvise(advisory);
   const components = [...prevBlocks.keys()].filter((f) => /\.(vue|svelte)$/i.test(f));
   for (const d of cssWarnings.update([...components, ...styleSheets])) warn(`${stamp()} ${diagnosticLine(d)}`);
   for (const d of frameworkWarnings.update(prevBlocks.keys())) warn(`${stamp()} ${diagnosticLine(d)}`);
@@ -1580,7 +1584,16 @@ if (WATCH) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let vendorTouched = false;
   const polled = new Set<string>();
+  const externalStyles = new Set<string>();
   function watchSources() {
+    if (TW4)
+      for (const path of [...styleSheets, ...TW4.takeSources()]) {
+        const rel = relative(APP_SRC_DIR, path);
+        if ((rel.startsWith("..") || isAbsolute(rel)) && !externalStyles.has(path)) {
+          externalStyles.add(path);
+          watchFile(path, { interval: 500 }, () => schedule(false)("change", path));
+        }
+      }
     // Recursive notifications can miss the first edit on macOS and edits on WSL mounts.
     if (process.platform !== "darwin" && !process.env.WSL_INTEROP) return;
     for (const file of polled) {
@@ -1605,6 +1618,7 @@ if (WATCH) {
     const name = String(file ?? "");
     if (name.endsWith(".tmp")) return;
     if (isRuntime) vendorTouched = true;
+    else if (name) TW4?.changed(resolve(APP_SRC_DIR, name));
     clearTimeout(timer);
     timer = setTimeout(async () => {
       const full = vendorTouched;

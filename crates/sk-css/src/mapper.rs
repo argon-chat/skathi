@@ -225,7 +225,7 @@ pub struct Extras {
     pub mask_images: Option<MaskImages>,
     pub mask_clips: Option<MaskClips>,
     pub mask_composite: Option<MaskCompositing>,
-    pub mask: MaskPatch,
+    pub mask: Option<Rc<MaskPatch>>,
     pub radius_inherit: RadiusInherit,
     /// `view-transition-name`; `Some(None)` is `none`, `auto` and `match-element` are kept as
     /// written.
@@ -262,6 +262,9 @@ pub enum MaskClips {
 pub enum MaskCompositing {
     Add,
     Exclude,
+    DestinationOut,
+    Subtract,
+    Intersect,
     Other,
 }
 
@@ -274,7 +277,11 @@ pub struct MaskPatch {
     pub size: Option<Rc<Vec<BackgroundSize>>>,
     pub position: Option<Rc<Vec<(TileLength, TileLength)>>>,
     pub repeat: Option<Rc<Vec<(bool, bool)>>>,
-    pub luminance: Option<bool>,
+    pub count: usize,
+    pub modes: Option<Rc<Vec<bool>>>,
+    pub origins: Option<Rc<Vec<MaskBox>>>,
+    pub clips: Option<Rc<Vec<MaskBox>>>,
+    pub composites: Option<Rc<Vec<MaskCompositing>>>,
 }
 
 impl MaskPatch {
@@ -282,6 +289,7 @@ impl MaskPatch {
         if other.images.is_some() {
             self.images = other.images.clone();
             self.urls = other.urls.clone();
+            self.count = other.count;
         }
         if other.size.is_some() {
             self.size = other.size.clone();
@@ -292,15 +300,43 @@ impl MaskPatch {
         if other.repeat.is_some() {
             self.repeat = other.repeat.clone();
         }
-        if other.luminance.is_some() {
-            self.luminance = other.luminance;
+        if other.modes.is_some() {
+            self.modes = other.modes.clone();
+        }
+        if other.origins.is_some() {
+            self.origins = other.origins.clone();
+        }
+        if other.clips.is_some() {
+            self.clips = other.clips.clone();
+        }
+        if other.composites.is_some() {
+            self.composites = other.composites.clone();
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaskBox {
+    Border,
+    Padding,
+    Content,
+    NoClip,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaskLayer {
+    pub origin: MaskBox,
+    pub clip: MaskBox,
+    pub composite: MaskCompositing,
+    pub luminance: bool,
+    pub start: usize,
+    pub end: usize,
 }
 
 /// The layers of a `mask`, bottom first, and whether they mask by luminance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaskStack {
+    pub groups: Vec<MaskLayer>,
     pub layers: Vec<PaintLayer>,
     pub luminance: bool,
 }
@@ -553,66 +589,65 @@ pub struct DecorationPatch {
     /// earlier rule's colour.
     pub color: Option<Option<Hsla>>,
     pub thickness: Option<f32>,
-    pub wavy: Option<bool>,
+    pub style: Option<gpui::DecorationStyle>,
+    lines: Option<(bool, bool)>,
 }
 
 impl DecorationPatch {
     pub(crate) fn refine(&mut self, other: &Self) {
+        if other.lines.is_some() {
+            self.lines = other.lines;
+        }
         if other.color.is_some() {
             self.color = other.color;
         }
         if other.thickness.is_some() {
             self.thickness = other.thickness;
         }
-        if other.wavy.is_some() {
-            self.wavy = other.wavy;
+        if other.style.is_some() {
+            self.style = other.style;
         }
     }
 
-    /// Applied to the decoration the whole cascade produced: the colour lives on gpui's decoration,
-    /// and `underline decoration-red-500` is separate rules in either order. A `none` decoration
-    /// (zero thickness, transparent) is left alone so a thickness cannot revive it.
+    /// A declared transparent zero-width line can be restyled. A cancelled line cannot.
     pub(crate) fn apply(&self, text: &mut gpui::TextStyleRefinement) {
-        let cancelled = |thickness: gpui::Pixels, color: Option<Hsla>| {
-            thickness == px(0.0) && color == Some(gpui::transparent_black())
-        };
-        if let Some(underline) = text.underline.as_mut() {
-            if !cancelled(underline.thickness, underline.color) {
-                if let Some(Some(color)) = self.color {
-                    underline.color = Some(color);
-                }
-                if let Some(thickness) = self.thickness {
-                    underline.thickness = px(thickness);
-                }
-                if let Some(wavy) = self.wavy {
-                    underline.wavy = wavy;
-                }
+        let (under_or_over, strike) = self.lines.unwrap_or((true, true));
+        if let Some(underline) = text.underline.as_mut().filter(|_| under_or_over) {
+            if let Some(color) = self.color {
+                underline.color = color;
+            }
+            if let Some(thickness) = self.thickness {
+                underline.thickness = px(thickness);
+            }
+            if let Some(style) = self.style {
+                underline.style = style;
             }
         }
-        if let Some(strikethrough) = text.strikethrough.as_mut() {
-            if !cancelled(strikethrough.thickness, strikethrough.color) {
-                if let Some(Some(color)) = self.color {
-                    strikethrough.color = Some(color);
-                }
-                if let Some(thickness) = self.thickness {
-                    strikethrough.thickness = px(thickness);
-                }
+        if let Some(strikethrough) = text.strikethrough.as_mut().filter(|_| strike) {
+            if let Some(color) = self.color {
+                strikethrough.color = color;
+            }
+            if let Some(thickness) = self.thickness {
+                strikethrough.thickness = px(thickness);
+            }
+            if let Some(style) = self.style {
+                strikethrough.style = style;
             }
         }
     }
 }
 
-/// gpui paints a zero-thickness line as nothing, so a declared line starts at CSS `auto`'s usual 1px.
 fn underline_line() -> gpui::UnderlineStyle {
     gpui::UnderlineStyle {
-        thickness: px(1.0),
+        thickness: px(underline_thickness()),
         ..Default::default()
     }
 }
 
 fn strike_line() -> gpui::StrikethroughStyle {
     gpui::StrikethroughStyle {
-        thickness: px(1.0),
+        style: Default::default(),
+        thickness: px(underline_thickness()),
         color: None,
     }
 }
@@ -890,7 +925,13 @@ impl Extras {
         if other.mask_composite.is_some() {
             self.mask_composite = other.mask_composite;
         }
-        self.mask.refine(&other.mask);
+        if let Some(patch) = &other.mask {
+            if let Some(ours) = self.mask.as_mut() {
+                Rc::make_mut(ours).refine(patch);
+            } else {
+                self.mask = Some(patch.clone());
+            }
+        }
         self.current_color.0 =
             (self.current_color.0 & !other.current_color_overrides.0) | other.current_color.0;
         self.current_color_overrides.0 |= other.current_color_overrides.0;
@@ -900,7 +941,23 @@ impl Extras {
     pub fn mask_ring(&self) -> bool {
         self.mask_images == Some(MaskImages::TwoOpaque)
             && self.mask_clips == Some(MaskClips::ContentThenBorder)
-            && self.mask_composite == Some(MaskCompositing::Exclude)
+            && matches!(
+                self.mask_composite,
+                Some(MaskCompositing::Exclude | MaskCompositing::DestinationOut)
+            )
+            && !self.mask.as_deref().is_some_and(|m| {
+                (0..2).any(|i| {
+                    cycled(m.modes.as_ref(), i) == Some(true)
+                        || matches!(
+                            cycled(m.size.as_ref(), i),
+                            Some(
+                                BackgroundSize::Explicit(Some(_), _)
+                                    | BackgroundSize::Explicit(_, Some(_))
+                            )
+                        )
+                        || cycled(m.repeat.as_ref(), i).is_some_and(|repeat| repeat != (true, true))
+                })
+            })
     }
 
     pub fn resolve_background_layers(&self) -> Vec<gpui::Background> {
@@ -929,17 +986,76 @@ impl Extras {
         if self.mask_ring() {
             return None;
         }
-        let m = &self.mask;
+        let m = self.mask.as_deref()?;
         let tiles = Tiles {
             size: m.size.as_ref(),
             position: m.position.as_ref(),
             repeat: m.repeat.as_ref(),
         };
-        let layers = tiles.stack(m.images.as_deref(), m.urls.as_deref());
-        (!layers.is_empty()).then(|| MaskStack {
+        if m.count == 0 {
+            return None;
+        }
+        let images = m.images.as_deref().map_or(&[][..], Vec::as_slice);
+        let urls = m.urls.as_deref().map_or(&[][..], Vec::as_slice);
+        if images.is_empty() && urls.is_empty() {
+            return None;
+        }
+        let mut layers = Vec::with_capacity(images.len() + urls.len());
+        let mut images = images.iter().rev().peekable();
+        let mut urls = urls.iter().rev().peekable();
+        let mut groups = Vec::with_capacity(m.count);
+        for i in (0..m.count).rev() {
+            let start = layers.len();
+            while let Some(layer) = images.next_if(|l| usize::from(l.index) == i) {
+                layers.push(PaintLayer::Gradient(tiles.gradient(layer)));
+            }
+            if let Some(url) = urls.next_if(|u| usize::from(u.index) == i) {
+                layers.push(tiles.image(url));
+            }
+            let origin = cycled(m.origins.as_ref(), i).unwrap_or(MaskBox::Border);
+            let clip = cycled(m.clips.as_ref(), i).unwrap_or(MaskBox::Border);
+            if origin != clip || m.position.is_some() {
+                let full = TileLength::Fraction(1.);
+                let (w, h) = match cycled(m.size.as_ref(), i) {
+                    Some(BackgroundSize::Explicit(w, h)) => (w.unwrap_or(full), h.unwrap_or(full)),
+                    _ => (full, full),
+                };
+                let (x, y) = cycled(m.position.as_ref(), i)
+                    .unwrap_or((TileLength::Fraction(0.), TileLength::Fraction(0.)));
+                for layer in &mut layers[start..] {
+                    if let PaintLayer::Gradient(bg) = layer {
+                        *bg = bg.tiled(
+                            (w.value(), h.value()),
+                            (w.is_fraction(), h.is_fraction()),
+                            (x.value(), y.value()),
+                            (x.is_fraction(), y.is_fraction()),
+                            cycled(m.repeat.as_ref(), i).unwrap_or((true, true)),
+                        );
+                    }
+                }
+            }
+            groups.push(MaskLayer {
+                origin,
+                clip,
+                composite: if groups.is_empty() {
+                    MaskCompositing::Add
+                } else {
+                    cycled(m.composites.as_ref(), i).unwrap_or(MaskCompositing::Add)
+                },
+                luminance: cycled(m.modes.as_ref(), i).unwrap_or(false),
+                start,
+                end: layers.len(),
+            });
+        }
+        Some(MaskStack {
+            luminance: groups[0].luminance,
+            groups,
             layers,
-            luminance: m.luminance == Some(true),
         })
+    }
+
+    fn mask_mut(&mut self) -> &mut MaskPatch {
+        Rc::make_mut(self.mask.get_or_insert_with(Default::default))
     }
 
     fn background_tiles(&self) -> Tiles<'_> {
@@ -1097,6 +1213,16 @@ fn channel(
 ) -> Channel {
     use lightningcss::properties::custom::CustomPropertyName;
     match p {
+        _ if !dynamic.is_empty()
+            && matches!(p.property_id().name(), "background-image" | "background")
+            && dynamic
+                .iter()
+                .any(|(name, _)| matches!(name.as_str(), "background-image" | "background")) =>
+        {
+            value_text(p).map_or(Channel::Static, |value| {
+                Channel::Dynamic(p.property_id().name().into(), value)
+            })
+        }
         Property::ImageRendering(lightningcss::properties::svg::ImageRendering::Auto) => {
             Channel::Custom(IMAGE_RENDERING.into(), "auto".into())
         }
@@ -1146,7 +1272,10 @@ fn channel(
                 }
             }
             CustomPropertyName::Unknown(name)
-                if has_substitution(&c.value) || has_current_color_function(&c.value) =>
+                if has_substitution(&c.value)
+                    || has_current_color_function(&c.value)
+                    || (name.0.eq_ignore_ascii_case("scrollbar-color")
+                        && mentions_current_color(&c.value)) =>
             {
                 match value_text(p) {
                     Some(v) => Channel::Dynamic(name.0.as_ref().to_string(), v),
@@ -1169,6 +1298,16 @@ fn channel(
         }
         Property::Unparsed(u)
             if matches!(u.property_id, PropertyId::ClipPath(_)) && !has_substitution(&u.value) =>
+        {
+            Channel::Static
+        }
+        Property::Unparsed(u)
+            if matches!(
+                u.property_id.name(),
+                "background" | "background-image" | "mask" | "mask-image"
+            ) && !has_substitution(&u.value)
+                && !is_css_wide_keyword(&u.value)
+                && !mentions_current_color(&u.value) =>
         {
             Channel::Static
         }
@@ -1281,7 +1420,7 @@ pub(crate) fn convert_block(block: &DeclarationBlock) -> Converted {
         for p in props {
             // `-moz-osx-font-smoothing`, `-webkit-touch-callout`: dropped without a word, as
             // Chromium drops them (`crate::prefix`).
-            if crate::prefix::property_dropped(p) {
+            if crate::prefix::property_dropped(p) || crate::prefix::mask_has_twin(p, props) {
                 continue;
             }
             if transitions.take(p, diagnostics) || animations.take(p, diagnostics) {
@@ -1498,6 +1637,7 @@ fn reset_box_property(name: &str, r: &mut StyleRefinement) -> bool {
             r.border_color = None;
             r.vn_border_colors = Default::default();
             r.border_style = None;
+            r.vn_border_styles = Default::default();
         }
         "border-width" => r.border_widths = Default::default(),
         "border-top-width" | "border-block-start-width" => r.border_widths.top = None,
@@ -1508,7 +1648,10 @@ fn reset_box_property(name: &str, r: &mut StyleRefinement) -> bool {
             r.border_color = None;
             r.vn_border_colors = Default::default();
         }
-        "border-style" => r.border_style = None,
+        "border-style" => {
+            r.border_style = None;
+            r.vn_border_styles = Default::default();
+        }
         "border-radius" => {
             r.corner_radii = Default::default();
             r.vn_corner_radii = Default::default();
@@ -1581,6 +1724,17 @@ pub(crate) fn apply_dynamic(
     let from_siblings = siblings.is_some();
     let value = siblings.unwrap_or(value);
     if reset_to_default(name, value.trim(), r) {
+        if matches!(name, "background" | "background-image") {
+            x.background_images = None;
+            x.background_urls = None;
+            x.background_key_color = None;
+        }
+        if name == "background" {
+            x.background_clip_text = None;
+            x.background_size = None;
+            x.background_repeat = None;
+            x.background_position = None;
+        }
         return;
     }
     let value = crate::rgb_space::rewrite(&value).unwrap_or(value);
@@ -1782,6 +1936,9 @@ pub fn verdict(name: &str, value: &str) -> Verdict {
         .iter()
         .chain(block.important_declarations.iter())
         .next();
+    if crate::prefix::inert_twin(name) {
+        return Verdict::Inert;
+    }
     if p.is_some_and(crate::prefix::property_dropped) {
         return Verdict::Dropped;
     }
@@ -1808,6 +1965,22 @@ pub fn verdict(name: &str, value: &str) -> Verdict {
             r != StyleRefinement::default() || x != Extras::default()
         }
         Some(Property::Custom(c)) if has_substitution(&c.value) => return Verdict::Applied,
+        Some(Property::Custom(c))
+            if name == "scrollbar-color" && mentions_current_color(&c.value) =>
+        {
+            let _scope = CurrentColorScope::enter(gpui::black(), gpui::black());
+            let mut x = Extras::default();
+            apply_dynamic(
+                name,
+                value,
+                &Vars::default(),
+                &crate::Env::default(),
+                &mut StyleRefinement::default(),
+                &mut x,
+                &mut diagnostics,
+            );
+            x.scrollbar_color.is_some()
+        }
         Some(Property::FontFamily(f)) if css_wide_family(f).is_some() => return Verdict::Applied,
         _ => {
             let style = parse_inline_style(&body, &mut diagnostics);
@@ -1880,7 +2053,9 @@ pub fn parse_inline_style(body: &str, diagnostics: &mut Vec<String>) -> InlineSt
                 };
                 let defer_haptics = variable_haptics(declarations);
                 for p in declarations {
-                    if crate::prefix::property_dropped(p) {
+                    if crate::prefix::property_dropped(p)
+                        || crate::prefix::mask_has_twin(p, declarations)
+                    {
                         continue;
                     }
                     if transitions.take(p, diagnostics) || animations.take(p, diagnostics) {
@@ -2235,7 +2410,7 @@ impl Drop for ColorSchemeScope {
     }
 }
 
-fn noting_light_dark<R>(f: impl FnOnce() -> R) -> (R, bool) {
+pub(crate) fn noting_light_dark<R>(f: impl FnOnce() -> R) -> (R, bool) {
     let outer = LIGHT_DARK_SEEN.with(|seen| seen.replace(false));
     let out = f();
     let seen = LIGHT_DARK_SEEN.with(|cell| {
@@ -2596,7 +2771,26 @@ pub fn set_font_metric_source(
 }
 
 thread_local! {
+    static UNDERLINE_SOURCE: std::cell::RefCell<Option<Box<dyn Fn(&gpui::Font,f32)->f32>>> = const {std::cell::RefCell::new(None)};
     static FONT_ASPECT_SOURCE: std::cell::RefCell<Option<Box<dyn Fn(&gpui::Font, gpui::FontAspect) -> f32>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Installs the host's underline thickness in CSS pixels.
+pub fn set_underline_thickness_source(source: impl Fn(&gpui::Font, f32) -> f32 + 'static) {
+    UNDERLINE_SOURCE.with(|slot| *slot.borrow_mut() = Some(Box::new(source)));
+    FONT_METRIC_GENERATION.with(|generation| generation.set(generation.get().wrapping_add(1)));
+}
+
+fn underline_thickness() -> f32 {
+    let size = em_basis();
+    FONT_FACE
+        .with(|face| {
+            let face = face.borrow();
+            let font = face.as_ref()?;
+            UNDERLINE_SOURCE.with(|slot| slot.borrow().as_ref().map(|source| source(font, size)))
+        })
+        .filter(|v| v.is_finite() && *v > 0.)
+        .unwrap_or(size / 16.)
 }
 
 /// Installs the host's `font-size-adjust` aspect values: a font's metric per em.
@@ -2809,14 +3003,22 @@ fn spacing_px(spacing: &lightningcss::properties::text::Spacing) -> Option<f32> 
     }
 }
 
-fn css_length_px(l: &CssLength) -> Option<f32> {
+pub(crate) fn css_length_px(l: &CssLength) -> Option<f32> {
     match l {
         CssLength::Value(v) => length_value_px(v),
         CssLength::Calc(c) => calc_px(c, &|v: &CssLength| css_length_px(v)),
     }
 }
 
-fn lp_leaf_px(lp: &LengthPercentage) -> Option<f32> {
+fn decoration_px(lp: &LengthPercentage) -> Option<f32> {
+    match lp {
+        DimensionPercentage::Dimension(l) => length_value_px(l),
+        DimensionPercentage::Percentage(p) => Some(p.0 * em_basis()),
+        DimensionPercentage::Calc(c) => calc_px(c, &decoration_px),
+    }
+}
+
+pub(crate) fn lp_leaf_px(lp: &LengthPercentage) -> Option<f32> {
     match lp {
         DimensionPercentage::Dimension(v) => length_value_px(v),
         // A percentage needs the containing block; a calc() that mixes one in is left unresolved
@@ -2943,10 +3145,21 @@ fn lpa_length(v: &LengthPercentageOrAuto) -> Option<Length> {
     }
 }
 
+fn intrinsic_size(basis: gpui::VnSizeBasis) -> Length {
+    Length::VnCalcSize(gpui::VnCalcSize {
+        basis,
+        scale: 1.,
+        offset: px(0.).into(),
+    })
+}
+
 fn size_length(v: &CssSize, axis: u8) -> Option<Length> {
     match v {
         CssSize::Auto => Some(Length::Auto),
         CssSize::LengthPercentage(lp) => lp_definite_on(lp, Some(axis)).map(Length::Definite),
+        CssSize::MinContent(_) => Some(intrinsic_size(gpui::VnSizeBasis::MinContent)),
+        CssSize::MaxContent(_) => Some(intrinsic_size(gpui::VnSizeBasis::MaxContent)),
+        CssSize::FitContent(_) => Some(intrinsic_size(gpui::VnSizeBasis::FitContent)),
         _ => None,
     }
 }
@@ -2956,6 +3169,9 @@ fn max_size_length(v: &lightningcss::properties::size::MaxSize, axis: u8) -> Opt
     match v {
         MaxSize::None => Some(Length::Auto),
         MaxSize::LengthPercentage(lp) => lp_definite_on(lp, Some(axis)).map(Length::Definite),
+        MaxSize::MinContent(_) => Some(intrinsic_size(gpui::VnSizeBasis::MinContent)),
+        MaxSize::MaxContent(_) => Some(intrinsic_size(gpui::VnSizeBasis::MaxContent)),
+        MaxSize::FitContent(_) => Some(intrinsic_size(gpui::VnSizeBasis::FitContent)),
         _ => None,
     }
 }
@@ -2965,7 +3181,14 @@ fn corner(
     relative: &mut Option<Option<gpui::VnCornerRadius>>,
     radius: &lightningcss::values::size::Size2D<LengthPercentage>,
 ) -> bool {
-    let (Some(x), Some(y)) = (lp_definite(&radius.0), lp_definite(&radius.1)) else {
+    let resolve = |value: &LengthPercentage| match value {
+        DimensionPercentage::Calc(c) if calc_term(c, &lp_leaf_px) == Some(f32::INFINITY) => {
+            Some(px(f32::MAX).into())
+        }
+        DimensionPercentage::Dimension(v) => length_value_px(v).map(|n| px(n.min(f32::MAX)).into()),
+        _ => lp_definite(value),
+    };
+    let (Some(x), Some(y)) = (resolve(&radius.0), resolve(&radius.1)) else {
         return false;
     };
     match (x, y) {
@@ -3297,7 +3520,11 @@ impl Tiles<'_> {
     fn gradient(&self, layer: &BackgroundLayer) -> gpui::Background {
         let index = layer.index as usize;
         let mut background = layer.background;
-        if let Some(BackgroundSize::Explicit(Some(w), Some(h))) = cycled(self.size, index) {
+        if let Some(BackgroundSize::Explicit(w, h)) = cycled(self.size, index)
+            && (w.is_some() || h.is_some())
+        {
+            let w = w.unwrap_or(TileLength::Fraction(1.));
+            let h = h.unwrap_or(TileLength::Fraction(1.));
             let position = cycled(self.position, index)
                 .unwrap_or((TileLength::Fraction(0.0), TileLength::Fraction(0.0)));
             let repeat = cycled(self.repeat, index).unwrap_or((true, true));
@@ -3323,20 +3550,20 @@ impl Tiles<'_> {
             stack.push((layer.index, PaintLayer::Gradient(self.gradient(layer))));
         }
         for u in urls.into_iter().flatten() {
-            let i = u.index as usize;
-            stack.push((
-                u.index,
-                PaintLayer::Image {
-                    url: u.url.clone(),
-                    size: cycled(self.size, i).unwrap_or(BackgroundSize::Explicit(None, None)),
-                    position: cycled(self.position, i)
-                        .unwrap_or((TileLength::Fraction(0.0), TileLength::Fraction(0.0))),
-                    repeat: cycled(self.repeat, i).unwrap_or((true, true)),
-                },
-            ));
+            stack.push((u.index, self.image(u)));
         }
         stack.sort_by_key(|(index, _)| *index);
         stack.into_iter().rev().map(|(_, layer)| layer).collect()
+    }
+    fn image(&self, u: &BackgroundUrl) -> PaintLayer {
+        let i = u.index as usize;
+        PaintLayer::Image {
+            url: u.url.clone(),
+            size: cycled(self.size, i).unwrap_or(BackgroundSize::Explicit(None, None)),
+            position: cycled(self.position, i)
+                .unwrap_or((TileLength::Fraction(0.), TileLength::Fraction(0.))),
+            repeat: cycled(self.repeat, i).unwrap_or((true, true)),
+        }
     }
 }
 
@@ -3479,6 +3706,10 @@ fn resolve_stop_positions(stops: &mut [Stop]) {
     }
 }
 
+// Distinct from a missing channel. The shader needs the position and both original
+// colours to apply the hint's exponential weight before hue and alpha interpolation.
+const HINT: f32 = -2e20;
+
 fn hint_stop(before: Hsla, after: Hsla, position: StopPosition) -> Stop {
     Stop {
         color: mix_hsla(before, after),
@@ -3544,6 +3775,7 @@ fn stop_position_angle(
 }
 
 fn collect_stops<P: Clone>(
+    method: Option<interpolation::Method>,
     items: &[lightningcss::values::gradient::GradientItem<P>],
     position_of: &dyn Fn(&P) -> Option<StopPosition>,
 ) -> Option<Vec<Stop>> {
@@ -3554,10 +3786,23 @@ fn collect_stops<P: Clone>(
     for item in items {
         match item {
             GradientItem::ColorStop(s) => {
-                let color = color(&s.color)?;
+                let color = match method {
+                    Some(m) => m.encode(&s.color)?,
+                    None => color(&s.color)?,
+                };
                 for hint in pending_hints.drain(..) {
                     if let Some(before) = stops.last().map(|s: &Stop| s.color) {
-                        stops.push(hint_stop(before, color, hint));
+                        if method.is_some() {
+                            stops.push(Stop {
+                                color: Hsla {
+                                    h: HINT,
+                                    ..Default::default()
+                                },
+                                position: Some(hint),
+                            });
+                        } else {
+                            stops.push(hint_stop(before, color, hint));
+                        }
                     }
                 }
                 stops.push(Stop {
@@ -3635,6 +3880,9 @@ fn with_resolved_stops(background: gpui::Background, stops: &[Stop]) -> gpui::Ba
         .collect();
     let mut background = background.with_stops(&packed);
     for (i, stop) in stops.iter().enumerate().take(gpui::GRADIENT_STOPS) {
+        if stop.color.h == HINT {
+            background = background.vn_with_hints();
+        }
         match stop.position {
             Some(StopPosition::Pixels(_)) => background = background.stop_in_pixels(i),
             Some(StopPosition::Calc(f, p)) => background = background.stop_at_calc(i, f, p),
@@ -3663,7 +3911,10 @@ fn band_stops(stops: &[Stop]) -> Vec<Vec<Stop>> {
     let mut bands = Vec::new();
     let mut start = 0;
     while start + 1 < stops.len() {
-        let end = (start + REAL_PER_BAND - 1).min(stops.len() - 1);
+        let mut end = (start + REAL_PER_BAND - 1).min(stops.len() - 1);
+        if stops[end].color.h == HINT {
+            end -= 1;
+        }
         let mut band: Vec<Stop> = Vec::with_capacity(gpui::GRADIENT_STOPS);
         if start > 0 {
             band.push(transparent(stops[start].position));
@@ -3730,65 +3981,61 @@ fn mask_compositing(c: lightningcss::properties::masking::MaskComposite) -> Mask
     match c {
         C::Add => MaskCompositing::Add,
         C::Exclude => MaskCompositing::Exclude,
-        C::Subtract | C::Intersect => MaskCompositing::Other,
+        C::Subtract => MaskCompositing::Subtract,
+        C::Intersect => MaskCompositing::Intersect,
     }
 }
 
-fn webkit_mask_compositing(keyword: &str) -> MaskCompositing {
-    match keyword.to_ascii_lowercase().as_str() {
-        "source-over" => MaskCompositing::Add,
-        "xor" | "destination-out" => MaskCompositing::Exclude,
-        _ => MaskCompositing::Other,
+fn webkit_mask_compositing(value: &str, x: &mut Extras, diagnostics: &mut Vec<String>) {
+    let mut list = Vec::new();
+    for keyword in value.split(',') {
+        let op = match keyword.trim().to_ascii_lowercase().as_str() {
+            "source-over" | "destination-over" | "add" => MaskCompositing::Add,
+            "source-in" | "destination-in" | "intersect" => MaskCompositing::Intersect,
+            "source-out" | "subtract" => MaskCompositing::Subtract,
+            "xor" | "exclude" => MaskCompositing::Exclude,
+            "destination-out" => MaskCompositing::DestinationOut,
+            _ => {
+                once(
+                    diagnostics,
+                    format!("unsupported -webkit-mask-composite: {keyword} — use mask-composite"),
+                );
+                return;
+            }
+        };
+        list.push(op);
     }
+    x.mask_composite = list.first().copied();
+    x.mask_mut().composites = Some(Rc::new(list));
 }
 
-fn advise_mask(x: &Extras, diagnostics: &mut Vec<String>) {
-    let excluded = x.mask_composite == Some(MaskCompositing::Exclude)
-        && x.mask_images
-            .is_some_and(|images| images != MaskImages::TwoOpaque);
-    if x.mask_composite == Some(MaskCompositing::Other) || excluded {
-        warn_once(
-            diagnostics,
-            "`mask-composite` other than `add` is not applied (v1): the mask layers are added. \
-             The one exception is the gradient-border ring (two opaque layers, the top one \
-             clipped to `content-box`, composited with `exclude`). Combine the layers into one \
-             image instead",
-        );
+fn mask_box(b: &lightningcss::properties::masking::GeometryBox) -> MaskBox {
+    use lightningcss::properties::masking::GeometryBox as B;
+    match b {
+        B::ContentBox => MaskBox::Content,
+        B::PaddingBox => MaskBox::Padding,
+        _ => MaskBox::Border,
     }
 }
-
-/// `-webkit-` mask properties are not read; `true` when `prefix` names only them. The ring
-/// (two opaque layers) is let through.
-fn webkit_mask(
-    prefix: lightningcss::vendor_prefix::VendorPrefix,
-    property: &str,
-    ring: bool,
-    diagnostics: &mut Vec<String>,
-) -> bool {
-    use lightningcss::vendor_prefix::VendorPrefix;
-    if prefix.contains(VendorPrefix::None) || prefix.is_empty() {
-        return false;
+fn mask_clip(c: &lightningcss::properties::masking::MaskClip) -> MaskBox {
+    use lightningcss::properties::masking::MaskClip;
+    match c {
+        MaskClip::GeometryBox(b) => mask_box(b),
+        MaskClip::NoClip => MaskBox::NoClip,
     }
-    if !ring {
-        warn_once(
-            diagnostics,
-            &format!(
-                "`-webkit-{property}` is not supported and is ignored — use `{property}`, which \
-                 takes the same values"
-            ),
-        );
-    }
-    true
 }
 
 fn collect_mask_images<'a>(
+    methods: &[Option<interpolation::Method>],
     images: impl Iterator<Item = &'a lightningcss::values::image::Image<'a>>,
     x: &mut Extras,
     diagnostics: &mut Vec<String>,
 ) {
     let mut layers: Vec<BackgroundLayer> = Vec::new();
     let mut urls: Vec<BackgroundUrl> = Vec::new();
-    for (index, image) in images.enumerate() {
+    x.mask_mut().count = 0;
+    for (index, image) in images.take(65536).enumerate() {
+        x.mask_mut().count = index + 1;
         let index = index.min(u16::MAX as usize) as u16;
         if let lightningcss::values::image::Image::Url(u) = image {
             let url = u.url.trim();
@@ -3807,7 +4054,11 @@ fn collect_mask_images<'a>(
             }
             continue;
         }
-        if let Some((backgrounds, _)) = gradient_layer(image, diagnostics) {
+        if let Some((backgrounds, _)) = gradient_layer(
+            image,
+            methods.get(index as usize).copied().flatten(),
+            diagnostics,
+        ) {
             layers.extend(
                 backgrounds
                     .into_iter()
@@ -3815,42 +4066,12 @@ fn collect_mask_images<'a>(
             );
         }
     }
-    x.mask.images = Some(Rc::new(layers));
-    x.mask.urls = Some(Rc::new(urls));
+    x.mask_mut().images = Some(Rc::new(layers));
+    x.mask_mut().urls = Some(Rc::new(urls));
 }
 
-fn mask_luminance<'a>(
-    modes: impl Iterator<Item = &'a lightningcss::properties::masking::MaskMode>,
-    diagnostics: &mut Vec<String>,
-) -> bool {
-    use lightningcss::properties::masking::MaskMode as M;
-    let modes: Vec<bool> = modes.map(|m| *m == M::Luminance).collect();
-    let luminance = modes.first().copied().unwrap_or(false);
-    if modes.iter().any(|&m| m != luminance) {
-        warn_once(
-            diagnostics,
-            "`mask-mode` differs between mask layers, which is not supported (v1): the first \
-             layer's mode applies to all of them. Give every layer the same mode",
-        );
-    }
-    luminance
-}
-
-fn advise_mask_clip<'a>(
-    clips: impl Iterator<Item = &'a lightningcss::properties::masking::MaskClip>,
-    diagnostics: &mut Vec<String>,
-) {
-    use lightningcss::properties::masking::{GeometryBox as B, MaskClip as C};
-    if clips
-        .into_iter()
-        .any(|c| *c != C::GeometryBox(B::BorderBox))
-    {
-        warn_once(
-            diagnostics,
-            "`mask-clip` other than `border-box` is not applied (v1): the mask is clipped at the \
-             border box. Size and position the mask layers to fit instead",
-        );
-    }
+fn mask_luminance(m: &lightningcss::properties::masking::MaskMode) -> bool {
+    *m == lightningcss::properties::masking::MaskMode::Luminance
 }
 
 fn mask_position(
@@ -3863,24 +4084,8 @@ fn mask_position(
     )
 }
 
-fn advise_mask_box<'a>(
-    boxes: impl Iterator<Item = &'a lightningcss::properties::masking::GeometryBox>,
-    property: &str,
-    diagnostics: &mut Vec<String>,
-) {
-    use lightningcss::properties::masking::GeometryBox as B;
-    if boxes.into_iter().any(|b| *b != B::BorderBox) {
-        warn_once(
-            diagnostics,
-            &format!(
-                "`{property}` other than `border-box` is not applied (v1): the mask is laid out \
-                 and clipped at the border box. Size and position the mask layers to fit instead"
-            ),
-        );
-    }
-}
-
 fn collect_background_images<'a>(
+    methods: &[Option<interpolation::Method>],
     images: impl Iterator<Item = &'a lightningcss::values::image::Image<'a>>,
     x: &mut Extras,
     diagnostics: &mut Vec<String>,
@@ -3897,7 +4102,11 @@ fn collect_background_images<'a>(
             }
             continue;
         }
-        let Some((backgrounds, key)) = gradient_layer(image, diagnostics) else {
+        let Some((backgrounds, key)) = gradient_layer(
+            image,
+            methods.get(index as usize).copied().flatten(),
+            diagnostics,
+        ) else {
             continue;
         };
         if x.background_key_color.is_none() || index == 0 {
@@ -4017,6 +4226,7 @@ impl PositionSide for lightningcss::values::position::VerticalPositionKeyword {
 
 fn gradient_layer(
     img: &lightningcss::values::image::Image<'_>,
+    method: Option<interpolation::Method>,
     diagnostics: &mut Vec<String>,
 ) -> Option<(Vec<gpui::Background>, Hsla)> {
     use lightningcss::values::gradient::{
@@ -4041,9 +4251,21 @@ fn gradient_layer(
         Image::None => return None,
     };
 
+    let method = method.or_else(|| match gradient {
+        Gradient::Linear(g) | Gradient::RepeatingLinear(g) => {
+            interpolation::Method::default_for(&g.items)
+        }
+        Gradient::Radial(g) | Gradient::RepeatingRadial(g) => {
+            interpolation::Method::default_for(&g.items)
+        }
+        Gradient::Conic(g) | Gradient::RepeatingConic(g) => {
+            interpolation::Method::default_for(&g.items)
+        }
+        _ => None,
+    });
     let (background, stops) = match gradient {
         Gradient::Linear(l) | Gradient::RepeatingLinear(l) => {
-            let stops = collect_stops(&l.items, &stop_position_lp)?;
+            let stops = collect_stops(method, &l.items, &stop_position_lp)?;
             let angle = match &l.direction {
                 LineDirection::Angle(a) => Some(a.to_degrees()),
                 LineDirection::Vertical(V::Top) => Some(0.0),
@@ -4073,7 +4295,7 @@ fn gradient_layer(
             (background, stops)
         }
         Gradient::Radial(r) | Gradient::RepeatingRadial(r) => {
-            let stops = collect_stops(&r.items, &stop_position_lp)?;
+            let stops = collect_stops(method, &r.items, &stop_position_lp)?;
             let (center, center_px) = gradient_center(&r.position);
             let extent = |e: &ShapeExtent| match e {
                 ShapeExtent::ClosestSide => 1u8,
@@ -4110,7 +4332,7 @@ fn gradient_layer(
             (background, stops)
         }
         Gradient::Conic(c) | Gradient::RepeatingConic(c) => {
-            let stops = collect_stops(&c.items, &stop_position_angle)?;
+            let stops = collect_stops(method, &c.items, &stop_position_angle)?;
             let (center, center_px) = gradient_center(&c.position);
             (
                 gpui::conic_gradient(c.angle.to_degrees(), &[]).at(center, center_px),
@@ -4131,9 +4353,11 @@ fn gradient_layer(
         gradient,
         Gradient::RepeatingLinear(_) | Gradient::RepeatingRadial(_) | Gradient::RepeatingConic(_)
     );
-    let background = background.repeating(repeating);
-
-    let key = if stops.len() == 1 {
+    let mut background = background.repeating(repeating);
+    let key = if let Some(method) = method {
+        background = background.vn_interpolation(method.space, method.hue);
+        method.key(stops[0].color)
+    } else if stops.len() == 1 {
         stops[0].color
     } else {
         mix_hsla(stops[0].color, stops[stops.len() - 1].color)
@@ -4415,7 +4639,7 @@ pub fn text_shadow_css(shadows: &[gpui::TextShadow], current_color: Hsla) -> Str
 
 /// A `box-shadow` list as `getComputedStyle` writes it: colour, the four lengths, then `inset`.
 /// `shadows` are mapped ones, whose `blur_radius` is half the authored blur.
-pub fn box_shadow_css(shadows: &[gpui::BoxShadow]) -> String {
+pub fn box_shadow_css(shadows: &[gpui::BoxShadow], current: Hsla) -> String {
     if shadows.is_empty() {
         return "none".into();
     }
@@ -4425,7 +4649,7 @@ pub fn box_shadow_css(shadows: &[gpui::BoxShadow]) -> String {
         .map(|s| {
             let mut out = format!(
                 "{} {}px {}px {}px {}px",
-                css_rgb(s.color),
+                css_rgb(s.resolved_color(|| current)),
                 round(s.offset.x),
                 round(s.offset.y),
                 round(s.blur_radius * 2.0),
@@ -4869,7 +5093,7 @@ fn is_css_wide_keyword(value: &lightningcss::properties::custom::TokenList<'_>) 
     })
 }
 
-fn single_ident_is(
+pub(crate) fn single_ident_is(
     value: &lightningcss::properties::custom::TokenList<'_>,
     expected: &str,
 ) -> bool {
@@ -5035,20 +5259,22 @@ pub(crate) fn has_substitution(value: &lightningcss::properties::custom::TokenLi
     })
 }
 
+fn mentions_current_color(value: &lightningcss::properties::custom::TokenList<'_>) -> bool {
+    use lightningcss::properties::custom::{Token, TokenOrValue};
+    value.0.iter().any(|token| match token {
+        TokenOrValue::Token(Token::Ident(id)) => id.eq_ignore_ascii_case("currentcolor"),
+        TokenOrValue::Color(lightningcss::values::color::CssColor::CurrentColor) => true,
+        TokenOrValue::Function(f) => mentions_current_color(&f.arguments),
+        _ => false,
+    })
+}
+
 /// `color-mix(in srgb, currentColor 40%, red)` and `oklch(from currentColor l c h)` depend on the
 /// element's computed `color`, so they are resolved per element like a `var()`.
 fn has_current_color_function(value: &lightningcss::properties::custom::TokenList<'_>) -> bool {
-    use lightningcss::properties::custom::{Token, TokenOrValue};
-    fn mentions(value: &lightningcss::properties::custom::TokenList<'_>) -> bool {
-        value.0.iter().any(|token| match token {
-            TokenOrValue::Token(Token::Ident(id)) => id.eq_ignore_ascii_case("currentcolor"),
-            TokenOrValue::Color(lightningcss::values::color::CssColor::CurrentColor) => true,
-            TokenOrValue::Function(f) => mentions(&f.arguments),
-            _ => false,
-        })
-    }
+    use lightningcss::properties::custom::TokenOrValue;
     value.0.iter().any(|token| match token {
-        TokenOrValue::Function(f) => mentions(&f.arguments),
+        TokenOrValue::Function(f) => mentions_current_color(&f.arguments),
         _ => false,
     })
 }
@@ -5433,6 +5659,16 @@ fn apply_property(
     x: &mut Extras,
     diagnostics: &mut Vec<String>,
 ) {
+    apply_with_interpolation(p, r, x, diagnostics, &[])
+}
+
+fn apply_with_interpolation(
+    p: &Property,
+    r: &mut StyleRefinement,
+    x: &mut Extras,
+    diagnostics: &mut Vec<String>,
+    methods: &[Option<interpolation::Method>],
+) {
     use Property::*;
     match p {
         Display(d) => {
@@ -5497,28 +5733,24 @@ fn apply_property(
                 None => unsupported(diagnostics, "align-items"),
             }
         }
+        PlaceContent(_) | PlaceSelf(_) | BorderInline(_) | BorderBlock(_)
+        | BorderInlineStart(_) | BorderInlineEnd(_) | BorderBlockStart(_) | BorderBlockEnd(_)
+        | BorderInlineWidth(_) | BorderInlineStyle(_) | BorderInlineColor(_)
+        | BorderBlockWidth(_) | BorderBlockStyle(_) | BorderBlockColor(_) => {
+            for id in p.property_id().longhands().into_iter().flatten() {
+                if let Some(longhand) = p.longhand(&id) {
+                    apply_property(&longhand, r, x, diagnostics);
+                }
+            }
+        }
         AlignSelf(v, _) => {
             use lightningcss::properties::align::AlignSelf as A;
-            let mapped = match v {
-                // `self-auto`: inherit the parent's align-items. gpui spells that as "unset", and a
-                // refinement cannot express "clear" — so leave the field alone rather than pin it
-                // to Stretch.
-                A::Auto => None,
-                A::Stretch => Some(gpui::AlignItems::Stretch),
-                A::BaselinePosition(_) => Some(gpui::AlignItems::Baseline),
-                A::SelfPosition { value, .. } => Some(self_position(value)),
-                A::Normal => None,
-            };
-            match mapped {
-                Some(m) => r.align_self = Some(m),
-                // `auto`/`normal` mean "defer to the parent", which is already what an unset
-                // refinement does — but say so, because a rule that MEANT to undo an earlier
-                // `self-center` will not.
-                None => unsupported(
-                    diagnostics,
-                    "align-self: auto/normal — cannot undo an earlier align-self",
-                ),
-            }
+            r.vn_align_self_auto = Some(matches!(v, A::Auto));
+            r.align_self = Some(match v {
+                A::Auto | A::Normal | A::Stretch => gpui::AlignItems::Stretch,
+                A::BaselinePosition(_) => gpui::AlignItems::Baseline,
+                A::SelfPosition { value, .. } => self_position(value),
+            });
         }
         AlignContent(v, _) => {
             use gpui::AlignContent as G;
@@ -5538,16 +5770,15 @@ fn apply_property(
                     ContentPosition::Start | ContentPosition::FlexStart => G::FlexStart,
                     ContentPosition::End | ContentPosition::FlexEnd => G::FlexEnd,
                 }),
-                _ => None,
+                A::Normal => Some(G::Stretch),
+                A::BaselinePosition(_) => Some(G::FlexStart),
             };
-            match mapped {
-                Some(m) => r.align_content = Some(m),
-                None => unsupported(diagnostics, "align-content"),
-            }
+            r.align_content = mapped;
         }
         JustifyContent(v, _) => {
             use gpui::JustifyContent as G;
             let mapped = match v {
+                lightningcss::properties::align::JustifyContent::Normal => Some(G::Stretch),
                 lightningcss::properties::align::JustifyContent::ContentDistribution(d) => {
                     use lightningcss::properties::align::ContentDistribution as CD;
                     Some(match d {
@@ -5668,17 +5899,36 @@ fn apply_property(
             use lightningcss::properties::transform::{Transform, Translate};
             r.vn_translate = match value {
                 Translate::None => Some(TransformSpec::IDENTITY),
-                Translate::XYZ { x, y, z } if css_length_px(z) == Some(0.0) => {
+                Translate::XYZ { x, y, z } => {
+                    if css_length_px(z) != Some(0.0) {
+                        once(
+                            diagnostics,
+                            "'translate' applies X and Y only. Omit the Z offset.".into(),
+                        );
+                    }
                     individual_transform(Transform::Translate(x.clone(), y.clone()), diagnostics)
                 }
-                Translate::XYZ { .. } => {
-                    once(
-                        diagnostics,
-                        "'translate' supports only X and Y offsets".into(),
-                    );
-                    None
-                }
             };
+        }
+        Scale(value) => {
+            use lightningcss::properties::transform::Scale;
+            use lightningcss::values::percentage::NumberOrPercentage;
+            let number = |value: &NumberOrPercentage| match value {
+                NumberOrPercentage::Number(n) => *n,
+                NumberOrPercentage::Percentage(p) => p.0,
+            };
+            r.vn_scale = Some(match value {
+                Scale::None => None,
+                Scale::XYZ { x, y, z } => {
+                    if number(z) != 1. {
+                        once(
+                            diagnostics,
+                            "'scale' applies X and Y only. Omit the Z factor.".into(),
+                        );
+                    }
+                    Some((number(x), number(y)))
+                }
+            });
         }
         Rotate(value) => {
             use lightningcss::properties::transform::{Rotate, Transform};
@@ -5766,81 +6016,52 @@ fn apply_property(
         }
         // Colour, style and thickness live on gpui's decoration, so they land here only if this
         // block produced a line; otherwise `Extras::decoration` applies them after the cascade.
+        TextDecorationColor(CssColor::CurrentColor, _) => {
+            x.decoration.color = Some(None);
+            x.decoration.apply(&mut r.text);
+        }
         TextDecorationColor(c, _) => match color(c) {
             Some(v) => {
                 x.decoration.color = Some(Some(v));
-                let mut hit = false;
-                if let Some(u) = r.text.underline.as_mut() {
-                    u.color = Some(v);
-                    hit = true;
-                }
-                if let Some(s) = r.text.strikethrough.as_mut() {
-                    s.color = Some(v);
-                    hit = true;
-                }
-                let _ = hit;
+                x.decoration.apply(&mut r.text);
             }
             None => unresolved_color(diagnostics, "text-decoration-color"),
         },
         TextDecorationStyle(s, _) => {
+            use gpui::DecorationStyle as D;
             use lightningcss::properties::text::TextDecorationStyle as S;
-            x.decoration.wavy = Some(matches!(s, S::Wavy));
-            if let Some(u) = r.text.underline.as_mut() {
-                u.wavy = matches!(s, S::Wavy);
-            }
-            if !matches!(s, S::Solid | S::Wavy) {
-                unsupported(
-                    diagnostics,
-                    "text-decoration-style — gpui draws a solid or a wavy line, so `double`, \
-                     `dotted` and `dashed` fall back to solid",
-                );
-            }
+            x.decoration.style = Some(match s {
+                S::Solid => D::Solid,
+                S::Dashed => D::Dashed,
+                S::Dotted => D::Dotted,
+                S::Double => D::Double,
+                S::Wavy => D::Wavy,
+            });
+            x.decoration.apply(&mut r.text);
         }
         TextDecorationThickness(t) => {
             use lightningcss::properties::text::TextDecorationThickness as T;
-            if let T::LengthPercentage(DimensionPercentage::Dimension(l)) = t {
-                if let Some(w) = length_value_px(l) {
-                    x.decoration.thickness = Some(w);
-                    if let Some(u) = r.text.underline.as_mut() {
-                        u.thickness = px(w);
-                    }
-                    if let Some(s) = r.text.strikethrough.as_mut() {
-                        s.thickness = px(w);
-                    }
-                }
-            }
+            x.decoration.thickness = match t {
+                T::LengthPercentage(v) => decoration_px(v).map(|px| px.max(0.)),
+                T::Auto | T::FromFont => Some(underline_thickness()),
+            };
+            x.decoration.apply(&mut r.text);
         }
-        // `text-decoration` shorthand: the line half is the part that renders, and it must run
-        // BEFORE colour/style so they have something to land on.
-        TextDecoration(d, _) => {
-            use lightningcss::properties::text::TextDecorationLine as TDL;
-            if d.line.contains(TDL::Underline) {
-                r.text.underline = Some(underline_line());
-            }
-            if d.line.contains(TDL::LineThrough) {
-                r.text.strikethrough = Some(strike_line());
-            }
-            x.decoration.color = Some(color(&d.color));
-            if let Some(c) = color(&d.color) {
-                if let Some(u) = r.text.underline.as_mut() {
-                    u.color = Some(c);
-                }
-                if let Some(s) = r.text.strikethrough.as_mut() {
-                    s.color = Some(c);
-                }
-            }
-            if d.line.is_empty() {
-                unsupported(
-                    diagnostics,
-                    "text-decoration: none — cannot undo an earlier underline",
-                );
+        TextDecoration(d, prefix) => {
+            for longhand in [
+                TextDecorationLine(d.line, *prefix),
+                TextDecorationStyle(d.style, *prefix),
+                TextDecorationColor(d.color.clone(), *prefix),
+                TextDecorationThickness(d.thickness.clone()),
+            ] {
+                apply_property(&longhand, r, x, diagnostics);
             }
         }
         Fill(p) => x.fill = Some(svg_paint(p, "fill", diagnostics)),
         Stroke(p) => x.stroke = Some(svg_paint(p, "stroke", diagnostics)),
         FillOpacity(_) | FillRule(_) | StrokeOpacity(_) | StrokeWidth(_) | StrokeLinecap(_)
         | StrokeLinejoin(_) | StrokeMiterlimit(_) | StrokeDasharray(_) | StrokeDashoffset(_)
-        | ShapeRendering(_) => {
+        | MaskType(_) | ShapeRendering(_) => {
             if let (Some(name), Some(value)) = (presentation_name(p), value_text(p)) {
                 let value = presentation_value(name, value);
                 let list = x.svg_presentation.get_or_insert_with(Default::default);
@@ -5849,13 +6070,7 @@ fn apply_property(
         }
         BoxSizing(v, _) => {
             use lightningcss::properties::size::BoxSizing as BS;
-            if matches!(v, BS::ContentBox) {
-                warn_once(
-                    diagnostics,
-                    "`box-sizing: content-box` is not supported (v1) — taffy sizes every box as \
-                     `border-box`, so padding and border stay INSIDE the declared width/height",
-                );
-            }
+            r.vn_content_box = Some(matches!(v, BS::ContentBox));
         }
         Top(v) => r.inset.top = lpa_length(v),
         Right(v) => r.inset.right = lpa_length(v),
@@ -5932,7 +6147,7 @@ fn apply_property(
                     x.background_key_color = Some(c);
                 }
             }
-            collect_background_images(layers.iter().map(|l| &l.image), x, diagnostics);
+            collect_background_images(methods, layers.iter().map(|l| &l.image), x, diagnostics);
             x.background_size = Some(Rc::new(
                 layers.iter().map(|l| background_size(&l.size)).collect(),
             ));
@@ -5950,7 +6165,7 @@ fn apply_property(
             ));
         }
         BackgroundImage(images) => {
-            collect_background_images(images.iter(), x, diagnostics);
+            collect_background_images(methods, images.iter(), x, diagnostics);
         }
         BackgroundSize(sizes) => {
             x.background_size = Some(Rc::new(sizes.iter().map(background_size).collect()));
@@ -6011,7 +6226,7 @@ fn apply_property(
                 );
             }
         }
-        Mask(layers, prefix) => {
+        Mask(layers, _) => {
             let images = mask_images(layers.iter().map(|l| &l.image));
             x.mask_images = Some(images);
             x.mask_clips = Some(mask_clips(layers.iter().map(|l| &l.clip)));
@@ -6020,80 +6235,60 @@ fn apply_property(
                     .first()
                     .map_or(MaskCompositing::Add, |l| mask_compositing(l.composite)),
             );
-            if webkit_mask(
-                *prefix,
-                "mask",
-                images == MaskImages::TwoOpaque,
-                diagnostics,
-            ) {
-                return;
-            }
-            collect_mask_images(layers.iter().map(|l| &l.image), x, diagnostics);
-            x.mask.size = Some(Rc::new(
+            collect_mask_images(methods, layers.iter().map(|l| &l.image), x, diagnostics);
+            x.mask_mut().size = Some(Rc::new(
                 layers.iter().map(|l| background_size(&l.size)).collect(),
             ));
-            x.mask.position = Some(Rc::new(
+            x.mask_mut().position = Some(Rc::new(
                 layers
                     .iter()
                     .map(|l| mask_position(&l.position, diagnostics))
                     .collect(),
             ));
-            x.mask.repeat = Some(Rc::new(
+            x.mask_mut().repeat = Some(Rc::new(
                 layers
                     .iter()
                     .map(|l| background_repeat(&l.repeat))
                     .collect(),
             ));
-            x.mask.luminance = Some(mask_luminance(layers.iter().map(|l| &l.mode), diagnostics));
-            if !(images == MaskImages::TwoOpaque
-                && x.mask_clips == Some(MaskClips::ContentThenBorder))
-            {
-                advise_mask_box(layers.iter().map(|l| &l.origin), "mask-origin", diagnostics);
-                advise_mask_clip(layers.iter().map(|l| &l.clip), diagnostics);
-            }
-            advise_mask(x, diagnostics);
+            x.mask_mut().modes = Some(Rc::new(
+                layers.iter().map(|l| mask_luminance(&l.mode)).collect(),
+            ));
+            x.mask_mut().origins = Some(Rc::new(
+                layers.iter().map(|l| mask_box(&l.origin)).collect(),
+            ));
+            x.mask_mut().clips = Some(Rc::new(layers.iter().map(|l| mask_clip(&l.clip)).collect()));
+            x.mask_mut().composites = Some(Rc::new(
+                layers
+                    .iter()
+                    .map(|l| mask_compositing(l.composite))
+                    .collect(),
+            ));
         }
-        MaskImage(images, prefix) => {
+        MaskImage(images, _) => {
             let kinds = mask_images(images.iter());
             x.mask_images = Some(kinds);
-            if webkit_mask(
-                *prefix,
-                "mask-image",
-                kinds == MaskImages::TwoOpaque,
-                diagnostics,
-            ) {
-                return;
-            }
-            collect_mask_images(images.iter(), x, diagnostics);
-            advise_mask(x, diagnostics);
+            collect_mask_images(methods, images.iter(), x, diagnostics);
         }
-        MaskClip(clips, prefix) => {
+        MaskClip(clips, _) => {
             let kinds = mask_clips(clips.iter());
             x.mask_clips = Some(kinds);
-            if !webkit_mask(*prefix, "mask-clip", true, diagnostics)
-                && kinds != MaskClips::ContentThenBorder
-            {
-                advise_mask_clip(clips.iter(), diagnostics);
-            }
+            x.mask_mut().clips = Some(Rc::new(clips.iter().map(mask_clip).collect()));
         }
-        MaskSize(sizes, prefix) => {
-            if !webkit_mask(*prefix, "mask-size", false, diagnostics) {
-                x.mask.size = Some(Rc::new(sizes.iter().map(background_size).collect()));
-            }
+        MaskSize(sizes, _) => {
+            x.mask_mut().size = Some(Rc::new(sizes.iter().map(background_size).collect()));
         }
-        MaskPosition(positions, prefix) => {
-            if !webkit_mask(*prefix, "mask-position", false, diagnostics) {
-                x.mask.position = Some(Rc::new(
-                    positions
-                        .iter()
-                        .map(|p| mask_position(p, diagnostics))
-                        .collect(),
-                ));
-            }
+        MaskPosition(positions, _) => {
+            x.mask_mut().position = Some(Rc::new(
+                positions
+                    .iter()
+                    .map(|p| mask_position(p, diagnostics))
+                    .collect(),
+            ));
         }
         MaskPositionX(list) => {
-            let previous = x.mask.position.clone();
-            x.mask.position = Some(Rc::new(
+            let previous = x.mask_mut().position.clone();
+            x.mask_mut().position = Some(Rc::new(
                 list.iter()
                     .enumerate()
                     .map(|(i, h)| {
@@ -6108,8 +6303,8 @@ fn apply_property(
             ));
         }
         MaskPositionY(list) => {
-            let previous = x.mask.position.clone();
-            x.mask.position = Some(Rc::new(
+            let previous = x.mask_mut().position.clone();
+            x.mask_mut().position = Some(Rc::new(
                 list.iter()
                     .enumerate()
                     .map(|(i, v)| {
@@ -6123,33 +6318,41 @@ fn apply_property(
                     .collect(),
             ));
         }
-        MaskRepeat(list, prefix) => {
-            if !webkit_mask(*prefix, "mask-repeat", false, diagnostics) {
-                x.mask.repeat = Some(Rc::new(list.iter().map(background_repeat).collect()));
-            }
+        MaskRepeat(list, _) => {
+            x.mask_mut().repeat = Some(Rc::new(list.iter().map(background_repeat).collect()));
         }
-        MaskOrigin(boxes, prefix) => {
-            if !webkit_mask(*prefix, "mask-origin", false, diagnostics) {
-                advise_mask_box(boxes.iter(), "mask-origin", diagnostics);
-            }
+        MaskOrigin(boxes, _) => {
+            x.mask_mut().origins = Some(Rc::new(boxes.iter().map(mask_box).collect()));
         }
-        MaskMode(modes) => x.mask.luminance = Some(mask_luminance(modes.iter(), diagnostics)),
+        WebKitMaskSourceType(modes, _) => {
+            use lightningcss::properties::masking::WebKitMaskSourceType;
+            x.mask_mut().modes = Some(Rc::new(
+                modes
+                    .iter()
+                    .map(|m| matches!(m, WebKitMaskSourceType::Luminance))
+                    .collect(),
+            ));
+        }
+        MaskMode(modes) => {
+            x.mask_mut().modes = Some(Rc::new(modes.iter().map(mask_luminance).collect()))
+        }
         MaskComposite(list) => {
+            x.mask_mut().composites = Some(Rc::new(
+                list.iter().copied().map(mask_compositing).collect(),
+            ));
             x.mask_composite = Some(
                 list.first()
                     .map_or(MaskCompositing::Add, |c| mask_compositing(*c)),
             );
-            advise_mask(x, diagnostics);
         }
         WebKitMaskComposite(list) => {
             use lightningcss::traits::ToCss;
-            let first = list
-                .first()
-                .and_then(|c| c.to_css_string(Default::default()).ok());
-            x.mask_composite = Some(webkit_mask_compositing(
-                first.as_deref().unwrap_or("source-over"),
-            ));
-            advise_mask(x, diagnostics);
+            let value = list
+                .iter()
+                .filter_map(|c| c.to_css_string(Default::default()).ok())
+                .collect::<Vec<_>>()
+                .join(",");
+            webkit_mask_compositing(&value, x, diagnostics);
         }
         BorderColor(v) => {
             all_border_colors(r, x, [&v.top, &v.right, &v.bottom, &v.left], diagnostics)
@@ -6171,28 +6374,28 @@ fn apply_property(
             r.border_widths.bottom = border_width_px(&v.bottom).map(|w| px(w).into());
             r.border_widths.left = border_width_px(&v.left).map(|w| px(w).into());
         }
-        BorderTopColor(c) => border_side_color(
+        BorderTopColor(c) | BorderBlockStartColor(c) => border_side_color(
             &mut r.vn_border_colors.top,
             CurrentColorTargets::BORDER_TOP,
             c,
             x,
             diagnostics,
         ),
-        BorderRightColor(c) => border_side_color(
+        BorderRightColor(c) | BorderInlineEndColor(c) => border_side_color(
             &mut r.vn_border_colors.right,
             CurrentColorTargets::BORDER_RIGHT,
             c,
             x,
             diagnostics,
         ),
-        BorderBottomColor(c) => border_side_color(
+        BorderBottomColor(c) | BorderBlockEndColor(c) => border_side_color(
             &mut r.vn_border_colors.bottom,
             CurrentColorTargets::BORDER_BOTTOM,
             c,
             x,
             diagnostics,
         ),
-        BorderLeftColor(c) => border_side_color(
+        BorderLeftColor(c) | BorderInlineStartColor(c) => border_side_color(
             &mut r.vn_border_colors.left,
             CurrentColorTargets::BORDER_LEFT,
             c,
@@ -6243,20 +6446,39 @@ fn apply_property(
             );
             set_border_style(r, b.style, SIDE_LEFT, diagnostics);
         }
-        BorderTopWidth(v) => r.border_widths.top = border_width_px(v).map(|w| px(w).into()),
-        BorderRightWidth(v) => r.border_widths.right = border_width_px(v).map(|w| px(w).into()),
-        BorderBottomWidth(v) => r.border_widths.bottom = border_width_px(v).map(|w| px(w).into()),
-        BorderLeftWidth(v) => r.border_widths.left = border_width_px(v).map(|w| px(w).into()),
+        BorderTopWidth(v) | BorderBlockStartWidth(v) => {
+            r.border_widths.top = border_width_px(v).map(|w| px(w).into())
+        }
+        BorderRightWidth(v) | BorderInlineEndWidth(v) => {
+            r.border_widths.right = border_width_px(v).map(|w| px(w).into())
+        }
+        BorderBottomWidth(v) | BorderBlockEndWidth(v) => {
+            r.border_widths.bottom = border_width_px(v).map(|w| px(w).into())
+        }
+        BorderLeftWidth(v) | BorderInlineStartWidth(v) => {
+            r.border_widths.left = border_width_px(v).map(|w| px(w).into())
+        }
+        BorderStyle(v) if v.top == v.right && v.top == v.bottom && v.top == v.left => {
+            set_border_style(r, v.top, SIDES_ALL, diagnostics);
+        }
         BorderStyle(v) => {
             set_border_style(r, v.left, SIDE_LEFT, diagnostics);
             set_border_style(r, v.bottom, SIDE_BOTTOM, diagnostics);
             set_border_style(r, v.right, SIDE_RIGHT, diagnostics);
             set_border_style(r, v.top, SIDE_TOP, diagnostics);
         }
-        BorderTopStyle(v) => set_border_style(r, *v, SIDE_TOP, diagnostics),
-        BorderRightStyle(v) => set_border_style(r, *v, SIDE_RIGHT, diagnostics),
-        BorderBottomStyle(v) => set_border_style(r, *v, SIDE_BOTTOM, diagnostics),
-        BorderLeftStyle(v) => set_border_style(r, *v, SIDE_LEFT, diagnostics),
+        BorderTopStyle(v) | BorderBlockStartStyle(v) => {
+            set_border_style(r, *v, SIDE_TOP, diagnostics)
+        }
+        BorderRightStyle(v) | BorderInlineEndStyle(v) => {
+            set_border_style(r, *v, SIDE_RIGHT, diagnostics)
+        }
+        BorderBottomStyle(v) | BorderBlockEndStyle(v) => {
+            set_border_style(r, *v, SIDE_BOTTOM, diagnostics)
+        }
+        BorderLeftStyle(v) | BorderInlineStartStyle(v) => {
+            set_border_style(r, *v, SIDE_LEFT, diagnostics)
+        }
         BorderRadius(v, _) => {
             let mut wrote = 0;
             if corner(
@@ -6289,7 +6511,7 @@ fn apply_property(
             }
             x.radius_inherit.write(wrote, false);
         }
-        BorderTopLeftRadius(v, _) => {
+        BorderTopLeftRadius(v, _) | BorderStartStartRadius(v) => {
             if corner(
                 &mut r.corner_radii.top_left,
                 &mut r.vn_corner_radii.top_left,
@@ -6298,7 +6520,7 @@ fn apply_property(
                 x.radius_inherit.write(RadiusInherit::TOP_LEFT, false);
             }
         }
-        BorderTopRightRadius(v, _) => {
+        BorderTopRightRadius(v, _) | BorderStartEndRadius(v) => {
             if corner(
                 &mut r.corner_radii.top_right,
                 &mut r.vn_corner_radii.top_right,
@@ -6307,7 +6529,7 @@ fn apply_property(
                 x.radius_inherit.write(RadiusInherit::TOP_RIGHT, false);
             }
         }
-        BorderBottomRightRadius(v, _) => {
+        BorderBottomRightRadius(v, _) | BorderEndEndRadius(v) => {
             if corner(
                 &mut r.corner_radii.bottom_right,
                 &mut r.vn_corner_radii.bottom_right,
@@ -6316,7 +6538,7 @@ fn apply_property(
                 x.radius_inherit.write(RadiusInherit::BOTTOM_RIGHT, false);
             }
         }
-        BorderBottomLeftRadius(v, _) => {
+        BorderBottomLeftRadius(v, _) | BorderEndStartRadius(v) => {
             if corner(
                 &mut r.corner_radii.bottom_left,
                 &mut r.vn_corner_radii.bottom_left,
@@ -6325,8 +6547,15 @@ fn apply_property(
                 x.radius_inherit.write(RadiusInherit::BOTTOM_LEFT, false);
             }
         }
+        GridTemplateColumns(lightningcss::properties::grid::TrackSizing::None) => {
+            r.grid_cols = Some(gpui::GridTemplate::default());
+            r.vn_grid_cols = Some(Vec::new());
+        }
         GridTemplateColumns(v) => match grid_template(v) {
-            Some(t) => r.grid_cols = Some(t),
+            Some(t) => {
+                r.grid_cols = Some(t);
+                r.vn_grid_cols = Some(Vec::new());
+            }
             None => match grid_tracks(v) {
                 Some((tracks, auto)) => {
                     r.vn_grid_cols = Some(tracks);
@@ -6342,8 +6571,15 @@ fn apply_property(
                 ),
             },
         },
+        GridTemplateRows(lightningcss::properties::grid::TrackSizing::None) => {
+            r.grid_rows = Some(gpui::GridTemplate::default());
+            r.vn_grid_rows = Some(Vec::new());
+        }
         GridTemplateRows(v) => match grid_template(v) {
-            Some(t) => r.grid_rows = Some(t),
+            Some(t) => {
+                r.grid_rows = Some(t);
+                r.vn_grid_rows = Some(Vec::new());
+            }
             None => match grid_tracks(v) {
                 Some((tracks, auto)) => {
                     r.vn_grid_rows = Some(tracks);
@@ -6468,6 +6704,7 @@ fn apply_property(
             }
         }
         JustifySelf(v) => {
+            r.vn_justify_self_auto = Some(matches!(v, J::Auto));
             use lightningcss::properties::align::JustifySelf as J;
             match v {
                 J::Auto | J::Normal | J::Stretch => {
@@ -6504,11 +6741,7 @@ fn apply_property(
                     out.width = px(0.0)
                 }
                 OS::LineStyle(ls) => {
-                    out.style = if matches!(ls, LineStyle::Dashed | LineStyle::Dotted) {
-                        gpui::BorderStyle::Dashed
-                    } else {
-                        gpui::BorderStyle::Solid
-                    }
+                    out.style = line_style(*ls, diagnostics);
                 }
             }
             let style = out.style;
@@ -6566,13 +6799,9 @@ fn apply_property(
                     x.outline.hidden = Some(true);
                 }
                 other => {
-                    out.style = if matches!(
-                        other,
-                        OS::LineStyle(LineStyle::Dashed) | OS::LineStyle(LineStyle::Dotted)
-                    ) {
-                        gpui::BorderStyle::Dashed
-                    } else {
-                        gpui::BorderStyle::Solid
+                    out.style = match other {
+                        OS::LineStyle(ls) => line_style(*ls, diagnostics),
+                        OS::Auto => gpui::BorderStyle::Solid,
                     };
                     x.outline.hidden = Some(false);
                     x.outline.style = Some(out.style);
@@ -6586,7 +6815,7 @@ fn apply_property(
             let mut out = Vec::new();
             for s in shadows.iter() {
                 let (Some(c), Some(x), Some(y)) = (
-                    color(&s.color),
+                    color(&s.color).or_else(|| is_current_color(&s.color).then(gpui::black)),
                     css_length_px(&s.x_offset),
                     css_length_px(&s.y_offset),
                 ) else {
@@ -6597,6 +6826,7 @@ fn apply_property(
                     continue;
                 };
                 out.push(gpui::BoxShadow {
+                    current_weight: if is_current_color(&s.color) { 1. } else { 0. },
                     color: c,
                     offset: gpui::point(px(x), px(y)),
                     // CSS's blur radius is twice the Gaussian's sigma; gpui's is the sigma.
@@ -6729,6 +6959,7 @@ fn apply_property(
             let mapped = match v {
                 CssTextAlign::Left | CssTextAlign::Start => Some(G::Left),
                 CssTextAlign::Center => Some(G::Center),
+                CssTextAlign::Justify => Some(G::Justify),
                 CssTextAlign::Right | CssTextAlign::End => Some(G::Right),
                 _ => None,
             };
@@ -6761,40 +6992,48 @@ fn apply_property(
                 TO::Ellipsis => {
                     r.text.text_overflow = Some(gpui::TextOverflow::Truncate("…".into()))
                 }
-                // A refinement cannot express "clear", so `text-clip` after an `text-ellipsis` is a
-                // no-op rather than a reset.
-                TO::Clip => unsupported(
-                    diagnostics,
-                    "text-overflow: clip — cannot undo an earlier ellipsis",
-                ),
+                TO::Clip => r.text.text_overflow = Some(gpui::TextOverflow::Clip),
             }
         }
         TextDecorationLine(v, _) => {
             use lightningcss::properties::text::TextDecorationLine as TDL;
-            if v.contains(TDL::Underline) {
-                r.text.underline = Some(underline_line());
+            x.decoration.lines = Some((
+                v.intersects(TDL::Underline | TDL::Overline),
+                v.contains(TDL::LineThrough),
+            ));
+            if v.intersects(TDL::Underline | TDL::Overline) {
+                let mut line = underline_line();
+                if v.contains(TDL::Overline) {
+                    line.lines = if v.contains(TDL::Underline) {
+                        gpui::DecorationLines::Both
+                    } else {
+                        gpui::DecorationLines::Over
+                    };
+                }
+                r.text.underline = Some(line);
+            }
+            if !v.intersects(TDL::Underline | TDL::Overline) {
+                r.text.underline = Some(gpui::UnderlineStyle {
+                    thickness: px(0.),
+                    color: Some(gpui::transparent_black()),
+                    ..Default::default()
+                });
             }
             if v.contains(TDL::LineThrough) {
                 r.text.strikethrough = Some(strike_line());
             }
-            if v.intersects(TDL::Overline | TDL::Blink) {
-                unsupported(diagnostics, "text-decoration-line: overline/blink");
+            if v.contains(TDL::Blink) {
+                unsupported(diagnostics, "text-decoration-line: blink");
             }
-            if v.is_empty() {
-                // `text-decoration-line: none` must undo an earlier line but a refinement cannot
-                // clear a field, so it is a decoration that paints nothing: zero thickness AND
-                // transparent, since gpui snaps a hairline up to a device pixel.
-                r.text.underline = Some(gpui::UnderlineStyle {
-                    thickness: px(0.0),
-                    color: Some(gpui::transparent_black()),
-                    wavy: false,
-                    offset: px(0.0),
-                });
+            // A refinement cannot clear a line. Keep it transparent even if the device snaps hairlines up.
+            if !v.contains(TDL::LineThrough) {
                 r.text.strikethrough = Some(gpui::StrikethroughStyle {
-                    thickness: px(0.0),
+                    thickness: px(0.),
                     color: Some(gpui::transparent_black()),
+                    ..Default::default()
                 });
             }
+            x.decoration.apply(&mut r.text);
         }
         Cursor(c) => {
             use gpui::CursorStyle as C;
@@ -7092,10 +7331,59 @@ fn apply_property(
                 }
             }
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
+                if matches!(
+                    name.0.as_ref(),
+                    "text-wrap" | "text-wrap-mode" | "text-wrap-style"
+                ) =>
+            {
+                let name = name.0.as_ref();
+                if is_css_wide_keyword(&c.value) {
+                    let initial = single_ident_is(&c.value, "initial");
+                    if name != "text-wrap-style" {
+                        r.text.white_space = initial.then_some(gpui::WhiteSpace::Normal);
+                    }
+                    if name != "text-wrap-mode" {
+                        r.text.vn_balance = initial.then_some(false);
+                    }
+                    return;
+                }
+                let value = value_text(p).unwrap_or_default().to_ascii_lowercase();
+                let mut mode = None;
+                let mut balance = None;
+                for token in value.split_ascii_whitespace() {
+                    match token {
+                        "wrap" | "nowrap" if name != "text-wrap-style" && mode.is_none() => {
+                            mode = Some(token == "nowrap");
+                        }
+                        "auto" | "pretty" | "balance" | "stable"
+                            if name != "text-wrap-mode" && balance.is_none() =>
+                        {
+                            balance = Some(token == "balance");
+                        }
+                        _ => return unsupported(diagnostics, name),
+                    }
+                }
+                if name != "text-wrap-style" {
+                    r.text.white_space = Some(if mode.unwrap_or(false) {
+                        gpui::WhiteSpace::Nowrap
+                    } else {
+                        gpui::WhiteSpace::Normal
+                    });
+                }
+                if name != "text-wrap-mode" {
+                    r.text.vn_balance = Some(balance.unwrap_or(false));
+                }
+            }
+            lightningcss::properties::custom::CustomPropertyName::Unknown(name)
                 if name.0.as_ref() == "text-underline-offset" =>
             {
-                if single_ident_is(&c.value, "auto") || is_css_wide_keyword(&c.value) {
-                } else if let Some(offset) = single_length_px(&c.value) {
+                if single_ident_is(&c.value, "auto") {
+                    x.underline_offset = Some(0.);
+                } else if is_css_wide_keyword(&c.value) {
+                } else if let Some(offset) = single_length_px(&c.value).or_else(|| {
+                    use lightningcss::traits::Parse;
+                    css_length_px(&CssLength::parse_string(&value_text(p)?).ok()?)
+                }) {
                     x.underline_offset = Some(offset);
                     if let Some(u) = r.text.underline.as_mut() {
                         u.offset = px(offset);
@@ -7373,22 +7661,27 @@ fn apply_property(
                     );
                 }
             }
-            // lightningcss has a `-webkit-mask-composite` property, but its name lookup strips the
-            // prefix first, finds the unprefixed `mask-composite` (which takes no prefix), and
-            // gives up.
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
-                if name
-                    .0
-                    .as_ref()
-                    .eq_ignore_ascii_case("-webkit-mask-composite") =>
+                if name.0.eq_ignore_ascii_case("-webkit-mask-composite")
+                    || name.0.eq_ignore_ascii_case("-webkit-mask-mode") =>
             {
-                use lightningcss::properties::custom::{Token, TokenOrValue};
-                let first = c.value.0.iter().find_map(|t| match t {
-                    TokenOrValue::Token(Token::Ident(id)) => Some(id.as_ref()),
-                    _ => None,
-                });
-                x.mask_composite = Some(webkit_mask_compositing(first.unwrap_or("source-over")));
-                advise_mask(x, diagnostics);
+                let value = value_text(p).unwrap_or_default();
+                if name.0.eq_ignore_ascii_case("-webkit-mask-composite") {
+                    webkit_mask_compositing(&value, x, diagnostics);
+                } else {
+                    let mut modes = Vec::new();
+                    for mode in value.split(',') {
+                        match mode.trim().to_ascii_lowercase().as_str() {
+                            "alpha" | "match-source" => modes.push(false),
+                            "luminance" => modes.push(true),
+                            _ => {
+                                once(diagnostics,format!("unsupported -webkit-mask-mode: {mode} — use alpha or luminance"));
+                                return;
+                            }
+                        }
+                    }
+                    x.mask_mut().modes = Some(Rc::new(modes));
+                }
             }
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
                 if name.0.eq_ignore_ascii_case("content-visibility") =>
@@ -7446,11 +7739,18 @@ fn apply_property(
             };
         }
         TextIndent(v) => {
-            if lp_definite(&v.value).is_none_or(|l| l != gpui::px(0.0).into()) {
-                warn_once(
-                    diagnostics,
-                    "`text-indent` is not applied (v1) — there is no first-line concept in the                      shaper. `padding-left` indents the whole block",
-                );
+            r.text.vn_text_indent = lp_definite(&v.value);
+        }
+        CaretColor(value) => {
+            use lightningcss::properties::ui::ColorOrAuto;
+            match value {
+                ColorOrAuto::Auto | ColorOrAuto::Color(CssColor::CurrentColor) => {
+                    r.text.vn_caret_color = Some(None)
+                }
+                ColorOrAuto::Color(c) => match color(c) {
+                    Some(c) => r.text.vn_caret_color = Some(Some(c)),
+                    None => unresolved_color(diagnostics, "caret-color"),
+                },
             }
         }
         ListStyle(v) => {
@@ -7688,12 +7988,20 @@ fn apply_calc_size(
 
 /// A value lightningcss left as tokens without a substitution in it; false when it is not one the
 /// mapper knows, which is to say invalid.
+mod interpolation;
+
 fn apply_unparsed(
     u: &lightningcss::properties::custom::UnparsedProperty,
     r: &mut StyleRefinement,
     x: &mut Extras,
     diagnostics: &mut Vec<String>,
 ) -> bool {
+    if matches!(
+        u.property_id.name(),
+        "background" | "background-image" | "mask" | "mask-image"
+    ) {
+        return interpolation::apply(u, r, x, diagnostics).is_some();
+    }
     if matches!(u.property_id, PropertyId::ImageRendering)
         && ["crisp-edges", "smooth", "high-quality"]
             .iter()
@@ -7772,10 +8080,18 @@ fn apply_unparsed(
     if matches!(single_ident_raw(&u.value), Some("inherit")) {
         let corners = match u.property_id {
             PropertyId::BorderRadius(_) => RadiusInherit::ALL,
-            PropertyId::BorderTopLeftRadius(_) => RadiusInherit::TOP_LEFT,
-            PropertyId::BorderTopRightRadius(_) => RadiusInherit::TOP_RIGHT,
-            PropertyId::BorderBottomRightRadius(_) => RadiusInherit::BOTTOM_RIGHT,
-            PropertyId::BorderBottomLeftRadius(_) => RadiusInherit::BOTTOM_LEFT,
+            PropertyId::BorderTopLeftRadius(_) | PropertyId::BorderStartStartRadius => {
+                RadiusInherit::TOP_LEFT
+            }
+            PropertyId::BorderTopRightRadius(_) | PropertyId::BorderStartEndRadius => {
+                RadiusInherit::TOP_RIGHT
+            }
+            PropertyId::BorderBottomRightRadius(_) | PropertyId::BorderEndEndRadius => {
+                RadiusInherit::BOTTOM_RIGHT
+            }
+            PropertyId::BorderBottomLeftRadius(_) | PropertyId::BorderEndStartRadius => {
+                RadiusInherit::BOTTOM_LEFT
+            }
             _ => 0,
         };
         x.radius_inherit.write(corners, true);
@@ -7834,6 +8150,7 @@ fn presentation_name(p: &Property) -> Option<&'static str> {
         StrokeMiterlimit(_) => "stroke-miterlimit",
         StrokeDasharray(_) => "stroke-dasharray",
         StrokeDashoffset(_) => "stroke-dashoffset",
+        MaskType(_) => "mask-type",
         ShapeRendering(_) => "shape-rendering",
         _ => return None,
     })
@@ -8140,6 +8457,14 @@ pub fn translate_css(spec: TransformSpec) -> String {
     format!("{} {}", length(spec.translate.0), length(spec.translate.1))
 }
 
+pub fn scale_css((x, y): (f32, f32)) -> String {
+    if x == y {
+        x.to_string()
+    } else {
+        format!("{x} {y}")
+    }
+}
+
 pub fn rotate_css(spec: TransformSpec) -> String {
     if spec.is_identity() {
         "none".into()
@@ -8375,17 +8700,38 @@ fn set_border_style(
         }
         return;
     }
-    r.border_style = Some(match s {
-        LineStyle::Dashed => gpui::BorderStyle::Dashed,
-        LineStyle::Solid => gpui::BorderStyle::Solid,
+    let style = line_style(s, diagnostics);
+    if sides == SIDES_ALL {
+        r.border_style = Some(style);
+    }
+    let v = &mut r.vn_border_styles;
+    for (bit, target) in [
+        (SIDE_TOP, &mut v.top),
+        (SIDE_RIGHT, &mut v.right),
+        (SIDE_BOTTOM, &mut v.bottom),
+        (SIDE_LEFT, &mut v.left),
+    ] {
+        if sides & bit != 0 {
+            *target = Some(Some(style.into()));
+        }
+    }
+}
+
+fn line_style(s: LineStyle, diagnostics: &mut Vec<String>) -> gpui::BorderStyle {
+    use gpui::BorderStyle as B;
+    match s {
+        LineStyle::Solid => B::Solid,
+        LineStyle::Dashed => B::Dashed,
+        LineStyle::Dotted => B::Dotted,
+        LineStyle::Double => B::Double,
         _ => {
             unsupported(
                 diagnostics,
-                "border-style (dotted/double/groove/ridge/inset/outset render as solid)",
+                "border or outline style (use solid, dashed, dotted or double)",
             );
-            gpui::BorderStyle::Solid
+            B::Solid
         }
-    });
+    }
 }
 
 fn lp_definite_of_lpa(v: &LengthPercentageOrAuto) -> Option<DefiniteLength> {
@@ -8697,13 +9043,22 @@ mod tests {
     }
 
     #[test]
-    fn border_style_dashed_and_solid_for_the_rest() {
+    fn border_styles_cascade_per_side() {
         assert_eq!(
             clean("border-style: dashed").border_style,
             Some(gpui::BorderStyle::Dashed)
         );
-        let (r, _) = map("border-style: dotted");
-        assert_eq!(r.border_style, Some(gpui::BorderStyle::Solid));
+        use gpui::BorderStyle as B;
+        let r=clean("border-style:dotted double dashed solid; border-inline-start-style:double; outline:4px dotted blue");
+        assert_eq!(r.vn_border_styles.top, Some(Some(B::Dotted.into())));
+        assert_eq!(r.vn_border_styles.right, Some(Some(B::Double.into())));
+        assert_eq!(r.vn_border_styles.bottom, Some(Some(B::Dashed.into())));
+        assert_eq!(r.vn_border_styles.left, Some(Some(B::Double.into())));
+        assert_eq!(r.vn_outline.unwrap().style, B::Dotted);
+        assert_eq!(
+            clean("outline-style:double").vn_outline.unwrap().style,
+            B::Double
+        );
     }
 
     #[test]
@@ -9532,7 +9887,17 @@ mod tests {
         assert!(d.is_empty(), "{d:?}");
         let layers = x.resolve_background_layers();
         let stops = layers[0].live_stops();
-        let colours: Vec<gpui::Rgba> = stops.iter().map(|s| s.color.into()).collect();
+        assert_eq!(stops[1].color.h, HINT);
+        assert!((stops[1].percentage - 0.30).abs() < 1e-5);
+        assert_eq!(layers[0], layers[0].color_space(gpui::ColorSpace::CssOklab));
+        let bright = Hsla::from(gpui::Rgba {
+            r: 1.5,
+            g: 0.5,
+            b: 0.5,
+            a: 1.,
+        });
+        let midpoint = hint_stop(bright, gpui::black(), StopPosition::Fraction(0.3));
+        let colours = [bright, midpoint.color, gpui::black()].map(gpui::Rgba::from);
         assert!(
             colours.iter().all(|c| [c.r, c.g, c.b]
                 .iter()
@@ -9747,6 +10112,53 @@ mod tests {
         assert_eq!(u.color.map(|c| c.a), Some(0.0));
         let strike = r.text.strikethrough.expect("cleared too");
         assert_eq!(strike.thickness, px(0.0));
+    }
+
+    #[test]
+    fn decoration_thickness_resolves_percentages_against_the_font() {
+        with_font_basis(20., || {
+            let r = clean("text-decoration: underline; text-decoration-thickness: calc(1px + 10%)");
+            assert_eq!(r.text.underline.unwrap().thickness, px(3.));
+        });
+    }
+
+    #[test]
+    fn only_declared_decoration_lines_can_be_restored() {
+        for tail in [
+            "text-decoration:underline line-through red 3px",
+            "text-decoration-color:red;text-decoration-thickness:3px",
+        ] {
+            let r = clean(&format!(
+                "text-decoration:underline line-through transparent 0px;{tail}"
+            ));
+            let u = r.text.underline.unwrap();
+            let strike = r.text.strikethrough.unwrap();
+            assert_eq!((u.color, u.thickness), (Some(gpui::red()), px(3.)));
+            assert_eq!((strike.color, strike.thickness), (u.color, u.thickness));
+        }
+        let r =
+            clean("text-decoration:none;text-decoration-color:red;text-decoration-thickness:3px");
+        assert_eq!(r.text.underline.unwrap().thickness, px(0.));
+        assert_eq!(r.text.strikethrough.unwrap().thickness, px(0.));
+    }
+
+    #[test]
+    fn decoration_style_and_thickness_apply_to_all_lines() {
+        use gpui::{DecorationLines, DecorationStyle};
+        for value in [
+            "text-decoration:underline overline line-through dotted red 3px",
+            "text-decoration-style:dotted;text-decoration-color:red;text-decoration-thickness:3px;text-decoration-line:underline overline line-through",
+        ] {
+            let r=clean(value);
+            let u=r.text.underline.unwrap();
+            let strike=r.text.strikethrough.unwrap();
+            assert_eq!(u.lines,DecorationLines::Both);
+            assert_eq!(u.style,DecorationStyle::Dotted);
+            assert_eq!(u.style,strike.style);
+            assert_eq!(u.thickness,px(3.));
+            assert_eq!(u.thickness,strike.thickness);
+            assert_eq!(u.color,strike.color);
+        }
     }
 
     #[test]
@@ -10057,13 +10469,14 @@ mod tests {
         assert_eq!(shadows[2].blur_radius, px(1.0), "sigma is half the blur");
         assert_eq!(shadows[2].offset.y, px(1.0));
         assert!(
-            box_shadow_css(&shadows).ends_with(" 0px 1px 2px 0px inset"),
+            box_shadow_css(&shadows, gpui::black()).ends_with(" 0px 1px 2px 0px inset"),
             "{}",
-            box_shadow_css(&shadows)
+            box_shadow_css(&shadows, gpui::black())
         );
         let mut d = Vec::new();
         let mut r = StyleRefinement::default();
         r.box_shadow = Some(vec![gpui::BoxShadow {
+            current_weight: 0.,
             color: Hsla::default(),
             offset: gpui::point(px(0.0), px(1.0)),
             blur_radius: px(2.0),
@@ -10902,6 +11315,15 @@ mod tests {
     }
 
     #[test]
+    fn prefixed_declarations_still_require_a_single_value() {
+        assert!(!accepts_declaration(
+            "-webkit-box-orient",
+            "vertical; color:red"
+        ));
+        assert!(accepts_declaration("-webkit-box-orient", "vertical"));
+    }
+
+    #[test]
     fn the_gradient_border_mask_is_a_ring_and_others_are_not() {
         let ring = "-webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
                     mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
@@ -10910,6 +11332,23 @@ mod tests {
         let (_, x, d) = map_full(ring);
         assert!(d.is_empty(), "{d:?}");
         assert!(x.mask_ring());
+        for value in [
+            "mask-mode:alpha,luminance",
+            "mask-size:auto 10px",
+            "mask-repeat:no-repeat",
+        ] {
+            let (_, x, _) = map_full(&format!("{ring}; {value}"));
+            assert!(x.resolve_mask_stack().is_some(), "{value}");
+            let op = "-webkit-mask-composite:destination-out";
+            for tail in [format!("{op};{value}"), format!("{value};{op}")] {
+                let (_, x, d) = map_full(&format!("mask:linear-gradient(white,white) content-box,linear-gradient(black,black);{tail}"));
+                assert!(d.is_empty(), "{d:?}");
+                assert_eq!(
+                    x.resolve_mask_stack().unwrap().groups[1].composite,
+                    MaskCompositing::DestinationOut
+                );
+            }
+        }
         for composite in [
             "-webkit-mask-composite: xor",
             "-webkit-mask-composite: destination-out",
@@ -10970,7 +11409,7 @@ mod tests {
             "mask: url(a.png) 4px 0 / 10px 20px repeat-x, \
              linear-gradient(to bottom, #000 80%, transparent) luminance",
         );
-        assert!(d.iter().any(|d| d.contains("mask-mode")), "{d:?}");
+        assert!(d.is_empty(), "{d:?}");
         let stack = x.resolve_mask_stack().expect("a mask");
         let [PaintLayer::Gradient(_), PaintLayer::Image {
             size,
@@ -10981,6 +11420,7 @@ mod tests {
         else {
             panic!("{:?}", stack.layers)
         };
+        assert!(stack.groups[0].luminance && !stack.groups[1].luminance);
         assert_eq!(*size, BackgroundSize::Explicit(Some(P(10.)), Some(P(20.))));
         assert_eq!(*position, (P(4.), P(0.)));
         assert_eq!(*repeat, (true, false));
@@ -10993,15 +11433,27 @@ mod tests {
     }
 
     #[test]
-    fn a_webkit_mask_is_ignored_and_the_ring_still_cuts() {
+    fn a_webkit_mask_applies_without_a_twin_and_the_ring_still_cuts() {
         for prefixed in [
             "-webkit-mask-image: url(icon.svg)",
             "-webkit-mask: url(icon.svg) center / contain no-repeat",
         ] {
             let (_, x, d) = map_full(prefixed);
-            assert_eq!(x.resolve_mask_stack(), None, "{prefixed}");
-            assert_eq!(d.len(), 1, "{prefixed}: {d:?}");
+            assert!(x.resolve_mask_stack().is_some(), "{prefixed}");
+            assert!(d.is_empty(), "{prefixed}: {d:?}");
         }
+        let (_,x,d)=map_full("-webkit-mask-image:url(icon.svg);-webkit-mask-mode:luminance;-webkit-mask-repeat:no-repeat");
+        assert!(
+            d.is_empty() && x.resolve_mask_stack().unwrap().luminance,
+            "{d:?}"
+        );
+        assert_eq!(
+            map_full("mask-image:url(a);-webkit-mask-image:url(b)")
+                .1
+                .resolve_mask_stack(),
+            map_full("mask-image:url(a)").1.resolve_mask_stack()
+        );
+        assert!(!map_full("-webkit-mask-composite:clear").2.is_empty());
         let (_, x, _) =
             map_full("mask-image: url(icon.svg); -webkit-mask-position: 0 0; mask-position: right");
         let stack = x.resolve_mask_stack().expect("a mask");

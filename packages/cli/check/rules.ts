@@ -1,8 +1,13 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type ts from "typescript";
 import { Builtins, LOCKED, LOCKED_OBJECTS, OBJECTS, REPLACEABLE, memberPath } from "./builtins";
 import { nodeRange, rangeOf, type Finding } from "./finding";
 import type { TypeScript, Unit } from "./program";
 
+const cryptoAlgorithms = new Map<string, string[]>(
+  Object.entries(JSON.parse(readFileSync(join(import.meta.dir, "webcrypto.json"), "utf8"))),
+);
 const DEFINE_CALLS = new Set([
   "Object.defineProperty",
   "Object.defineProperties",
@@ -52,6 +57,8 @@ export class Rules {
     private readonly typescript: TypeScript,
     private readonly checker: ts.TypeChecker,
     private readonly builtins: Builtins,
+    private readonly desktopCrypto = true,
+    private readonly curveCrypto = false,
   ) {}
 
   run(unit: Unit, file: ts.SourceFile, out: Finding[]): void {
@@ -430,6 +437,66 @@ export class Rules {
     }
     const callee = this.builtins.path(node.expression);
     if (callee === null) return;
+    if (t.isCallExpression(node) && method && /^(?:crypto\.)?subtle\.[^.]+$/.test(callee)) {
+      const name = method.name.text;
+      if (!cryptoAlgorithms.has(name) || name === "derivedKeyType") {
+        if (!(name in Object.prototype)) report("SK6015", `SubtleCrypto has no ${name} method`, ...span(method.name));
+        return;
+      }
+      if (this.curveCrypto)
+        for (const arg of args) {
+          if (!t.isObjectLiteralExpression(arg)) continue;
+          for (const p of arg.properties) {
+            const member = p.name ? this.builtins.memberName(p.name) : null;
+            if (
+              t.isPropertyAssignment(p) &&
+              (member === "namedCurve" || member === "crv") &&
+              t.isStringLiteralLike(p.initializer) &&
+              p.initializer.text === "P-256"
+            )
+              report(
+                "SK6016",
+                "P-256 is not recommended: its security is under review. Use P-384, Ed25519 or ML-DSA for signatures and X25519 or ML-KEM for key agreement",
+                ...span(p.initializer),
+              );
+          }
+        }
+      const check = (op: string, arg?: ts.Expression) => {
+        if (!arg) return;
+        let literal = arg;
+        if (t.isObjectLiteralExpression(arg)) {
+          const member = arg.properties.find((p) => p.name && this.builtins.memberName(p.name) === "name");
+          if (
+            !member ||
+            !t.isPropertyAssignment(member) ||
+            arg.properties.some((p) => t.isSpreadAssignment(p) || (p.name && t.isComputedPropertyName(p.name)))
+          )
+            return;
+          literal = member.initializer;
+        }
+        const supported = cryptoAlgorithms.get(op);
+        if (
+          this.desktopCrypto &&
+          t.isStringLiteralLike(literal) &&
+          supported &&
+          !supported.includes(literal.text.toUpperCase())
+        )
+          report(
+            "SK6015",
+            supported.length === 0
+              ? `${JSON.stringify(literal.text)} is unavailable: the desktop host has no algorithm for ${name}`
+              : `${JSON.stringify(literal.text)} is unavailable for ${name}. Supported algorithms include ${supported.join(", ")}`,
+            ...span(literal),
+          );
+      };
+      if (name !== "exportKey")
+        check(name, args[name === "importKey" ? 2 : name === "wrapKey" || name === "unwrapKey" ? 3 : 0]);
+      if (name === "deriveKey") check("derivedKeyType", args[2]);
+      if (name === "unwrapKey") check("importKey", args[4]);
+      if (name === "encapsulateKey") check("importKey", args[2]);
+      if (name === "decapsulateKey") check("importKey", args[3]);
+      return;
+    }
     if (callee === "Worker" && t.isNewExpression(node)) {
       if (args[0] && !this.bundledScript(args[0]))
         report(

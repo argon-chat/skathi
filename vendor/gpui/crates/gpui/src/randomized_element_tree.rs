@@ -2394,10 +2394,12 @@ fn render_rich_text(
                     underline: Some(UnderlineStyle {
                         thickness: px(1.0),
                         color: Some(text_style.highlight_color),
-                        wavy: false,
+                        style: crate::DecorationStyle::Solid,
+                        lines: Default::default(),
                         ..Default::default()
                     }),
                     strikethrough: Some(StrikethroughStyle {
+                        style: Default::default(),
                         thickness: px(1.0),
                         color: Some(text_style.color),
                     }),

@@ -6,12 +6,18 @@
     <Authors>Skathi</Authors>
     <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/argon-chat/skathi</RepositoryUrl>
+    <PackageProjectUrl>https://skathi.land/embedding/dotnet/</PackageProjectUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageTags>skathi;vue;svelte;desktop;ui;native</PackageTags>
     <IncludeBuildOutput>false</IncludeBuildOutput>
     <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
     <EnableDefaultItems>false</EnableDefaultItems>
   </PropertyGroup>
   <ItemGroup>
     <None Include="Skathi.Runtime.props" Pack="true" PackagePath="build/$(PackageId).props" />
+    <None Include="../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../logos/logo_single.png" Pack="true" PackagePath="icon.png" />
     <None Include="$(BaseIntermediateOutputPath)skathi.version" Pack="true" PackagePath="tools/" />
     <None Include="$(SkathiEngineDir)/$(SkathiLibrary)" Pack="true" PackagePath="tools/native/" />
     <None Include="$(SkathiEngineDir)/dev/$(SkathiLibrary)" Pack="true" PackagePath="tools/native/dev/" />

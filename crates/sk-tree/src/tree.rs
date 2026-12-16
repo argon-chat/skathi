@@ -224,6 +224,8 @@ pub struct Node {
     pub(crate) desc_gen: u32,
     /// Which other nodes decide how this one and its children match ([`sel`]).
     pub(crate) sel_flags: Cell<u8>,
+    peer_states: Cell<u8>,
+    sibling_offset: Cell<u32>,
     pub(crate) inline: Option<std::rc::Rc<sk_css::InlineStyle>>,
     pub computed: Option<sk_css::ComputedStates>,
     // Attachment at the last cascade: reinsertion has no before-change style.
@@ -379,6 +381,7 @@ pub struct TreeMem {
 #[derive(Default)]
 pub struct Tree {
     nodes: Vec<Option<Node>>,
+    pub(crate) details: crate::details::Details,
     free: Vec<u32>,
     freed: Vec<u32>,
     pub root: u32,
@@ -417,7 +420,7 @@ pub struct Tree {
     group_focus_deps: HashMap<u32, Vec<u32>>,
     generated_hover: HashMap<u32, Vec<u32>>,
     generated_focus: HashMap<u32, Vec<u32>>,
-    custom_watchers: HashMap<(u32, sk_css::Interaction), std::collections::HashSet<u32>>,
+    custom_watchers: HashMap<(u64, sk_css::Interaction), std::collections::HashSet<u32>>,
     custom_marks: std::collections::HashSet<u32>,
     names: Vec<String>,
     name_ids: HashMap<String, u32>,
@@ -501,7 +504,7 @@ impl Tree {
             return;
         }
         for &(anchor, state) in old {
-            let key = (anchor as u32, state);
+            let key = (anchor, state);
             if let Some(watchers) = self.custom_watchers.get_mut(&key) {
                 watchers.remove(&id);
                 if watchers.is_empty() {
@@ -511,19 +514,40 @@ impl Tree {
         }
         for &(anchor, state) in new {
             self.custom_watchers
-                .entry((anchor as u32, state))
+                .entry((anchor, state))
                 .or_default()
                 .insert(id);
         }
     }
 
     fn mark_custom_watchers(&mut self, anchor: u32, state: sk_css::Interaction) -> bool {
-        if let Some(watchers) = self.custom_watchers.get(&(anchor, state)) {
+        let mut changed = false;
+        if let Some(watchers) = self.custom_watchers.get(&(u64::from(anchor), state)) {
             self.custom_marks.extend(watchers);
-            self.dirty = true;
-            return true;
+            changed = true;
         }
-        false
+        if let Some(n) = self
+            .node(anchor)
+            .filter(|n| n.peer_states.get() & (1 << state as u8) != 0)
+        {
+            let key = (sk_css::PEER_PARENT | u64::from(n.parent), state);
+            if let Some(watchers) = self.custom_watchers.get(&key) {
+                let parent = n.parent;
+                let siblings = self
+                    .nodes
+                    .get(parent as usize)
+                    .and_then(Option::as_ref)
+                    .map_or(&[][..], |p| &p.children);
+                for id in siblings.iter().skip_while(|&&id| id != anchor).skip(1) {
+                    if watchers.contains(id) {
+                        self.custom_marks.insert(*id);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        self.dirty |= changed;
+        changed
     }
 
     pub(crate) fn mark_custom_path(&mut self, mut id: u32, root: u32, state: sk_css::Interaction) {
@@ -679,6 +703,8 @@ impl Tree {
             mark_gen: 0,
             desc_gen: 0,
             sel_flags: Cell::new(0),
+            peer_states: Cell::new(0),
+            sibling_offset: Cell::new(0),
             inline: None,
             computed: None,
             motion_attached: false,
@@ -893,6 +919,9 @@ impl Tree {
     fn child_list_changed(&mut self, parent: u32, at: usize, inserted: bool, was_bare: bool) {
         let Some(p) = self.node(parent) else { return };
         let flags = p.sel_flags.get();
+        if self.name(p.tag) == "fieldset" && self.prop(parent, "disabled").is_some() {
+            self.mark_restyle_subtree(parent);
+        }
         if flags & sel::EMPTY != 0 && self.is_bare(parent) != was_bare {
             self.mark_with_followers(parent);
         }
@@ -958,6 +987,7 @@ impl Tree {
         let Some(node) = self.nodes.get_mut(id as usize).and_then(Option::take) else {
             return;
         };
+        self.details.forget(id);
         self.style_nodes.remove(&id);
         self.viewport_inline.remove(&id);
         self.viewport_styles.remove(&id);
@@ -1021,7 +1051,29 @@ impl Tree {
     pub fn set_prop(&mut self, id: u32, key: u32, value: Option<String>) {
         let name = self.name(key);
         let menu_popup = name == "data-sk-menu-popup";
+        let interaction = match name {
+            ":checked" | "checked" => Some(sk_css::Interaction::Checked),
+            "disabled" => Some(sk_css::Interaction::Disabled),
+            _ => None,
+        };
         let reach = reach_of([(name, NameKind::Attr)]);
+        if let Some(state) = interaction {
+            self.mark_custom_watchers(id, state);
+            if state == sk_css::Interaction::Disabled
+                && self
+                    .node(id)
+                    .is_some_and(|n| self.name(n.tag) == "fieldset")
+            {
+                self.mark_restyle_subtree(id);
+                let mut stack = self.node(id).unwrap().children.clone();
+                while let Some(child) = stack.pop() {
+                    self.mark_custom_watchers(child, state);
+                    if let Some(node) = self.node(child) {
+                        stack.extend_from_slice(&node.children);
+                    }
+                }
+            }
+        }
         self.prop_writes = self.prop_writes.wrapping_add(1);
         let write = self.prop_writes;
         if let Some(n) = self.node_mut(id) {
@@ -2752,7 +2804,10 @@ pub(crate) fn script_anim_values(id: u32) -> Option<Vec<(String, String)>> {
                 .and_then(|n| n.computed.as_ref().map(|c| c.base.clone()))
         })
         .unwrap_or_default();
-        a.script_values(id, &base, now)
+        a.script_values_with_color(id, &base, now, || {
+            let overlay = a.overlay(node, &base, now);
+            read_tree(|t| crate::dom::current_color_in(t, node, overlay.as_ref(), now))
+        })
     })
 }
 
@@ -2955,7 +3010,12 @@ pub fn set_stylesheet_with_head(css: String, head: Vec<String>) -> bool {
 fn compile(sources: &[String]) -> sk_css::Engine {
     crate::fonts::note_sheet(&sources.join("\n"));
     let sheets: Vec<&str> = sources.iter().map(String::as_str).collect();
-    sk_css::Engine::compile_sheets(&sheets)
+    crate::css_namespace::compile(&sheets)
+}
+
+pub(crate) fn registered_property_changed() {
+    set_engine(compile(&sheet_sources()));
+    with_tree(|t| t.mark_dirty());
 }
 
 /// Web fonts were registered: sk-css chose every `font-family` against the fonts installed when it
@@ -3289,21 +3349,24 @@ impl<'t> NodeRef<'t> {
             return None;
         }
         let siblings = &self.tree.node(parent)?.children;
-        let pos = siblings.iter().position(|&c| c == self.id)?;
-        let range: Box<dyn Iterator<Item = u32>> = if forward {
-            Box::new(siblings[pos + 1..].iter().copied())
+        let cached = self.node().sibling_offset.get() as usize;
+        let pos = if siblings.get(cached) == Some(&self.id) {
+            cached
         } else {
-            Box::new(siblings[..pos].iter().rev().copied())
+            let pos = siblings.iter().position(|&c| c == self.id)?;
+            self.node().sibling_offset.set(pos as u32);
+            pos
         };
-        for id in range {
-            if self.tree.node(id).is_some_and(|n| n.kind == Kind::Element) {
-                return Some(NodeRef {
-                    tree: self.tree,
-                    id,
-                });
-            }
-        }
-        None
+        let element = |&&id: &&u32| self.tree.node(id).is_some_and(|n| n.kind == Kind::Element);
+        let id = if forward {
+            siblings[pos + 1..].iter().find(element)
+        } else {
+            siblings[..pos].iter().rev().find(element)
+        }?;
+        Some(NodeRef {
+            tree: self.tree,
+            id: *id,
+        })
     }
 
     fn note_sibling_question(&self, edge: u8, walk: u8) {
@@ -3359,6 +3422,19 @@ impl<'t> NodeRef<'t> {
 
 impl<'t> sk_css::MatchDom for NodeRef<'t> {
     const CASCADE_STATE: bool = true;
+    fn note_peer(&self, state: sk_css::Interaction) {
+        let flags = &self.node().peer_states;
+        flags.set(flags.get() | (1 << state as u8));
+    }
+    fn disabled(&self, watched: bool) -> bool {
+        if !watched {
+            self.note_read("disabled", NameKind::Attr);
+        }
+        crate::render::actually_disabled(self.tree, self.id)
+    }
+    fn watched_attr(&self, name: &str) -> Option<&str> {
+        self.tree.prop(self.id, name)
+    }
     fn generated_interaction(&self, state: sk_css::Interaction) -> bool {
         match state {
             sk_css::Interaction::Hover => is_hovered(self.id),
@@ -3546,6 +3622,256 @@ mod tests {
         let before = read_tree(|t| t.sub_rev(parent));
         with_tree(|t| t.remove(child));
         assert!(read_tree(|t| t.sub_rev(parent)) > before);
+    }
+
+    fn peer_row(count: usize) -> Vec<u32> {
+        set_stylesheet(".target { opacity: .2 } .peer:hover ~ .target { opacity: .8; transition: opacity 1s linear } .peer:checked ~ .target { opacity: .6 } .peer:disabled ~ .target { opacity: .4 }".into());
+        let row = with_tree(|t| {
+            let root = t.create_root();
+            let tag = t.intern("div");
+            let button = t.intern("button");
+            (0..count)
+                .map(|i| {
+                    let id = t.create_element(if i == 0 { button } else { tag });
+                    t.set_class(
+                        id,
+                        if i == 0 {
+                            "peer"
+                        } else if i == count - 1 {
+                            "target"
+                        } else {
+                            "other"
+                        },
+                    );
+                    t.insert(id, root, 0);
+                    id
+                })
+                .collect()
+        });
+        flush_motion_styles();
+        row
+    }
+
+    #[test]
+    fn peer_state_restyles_only_its_reader_and_starts_a_transition() {
+        let row = peer_row(12);
+        let (peer, other, target) = (row[0], row[1], row[11]);
+        let style = |id| read_tree(|t| t.node(id).unwrap().computed.as_ref().unwrap().base.clone());
+        let stable = style(other);
+        note_hover(peer, true);
+        with_tree(|t| assert!(t.touch_hover_styled(peer)));
+        flush_pending_style();
+        assert_eq!(style(target).opacity, Some(0.8));
+        let mid = motion_opacity_at(
+            target,
+            std::time::Instant::now() + std::time::Duration::from_millis(500),
+        )
+        .unwrap();
+        assert!((0.2..0.8).contains(&mid));
+        note_hover(peer, false);
+        with_tree(|t| assert!(t.touch_hover_styled(peer)));
+        flush_pending_style();
+        assert_eq!(style(target).opacity, Some(0.2));
+        for (attr, expected) in [("checked", 0.6), ("disabled", 0.4)] {
+            with_tree(|t| {
+                let key = t.intern(attr);
+                t.set_prop(peer, key, Some(String::new()));
+            });
+            flush_pending_style();
+            assert_eq!(style(target).opacity, Some(expected));
+            assert!(std::rc::Rc::ptr_eq(&stable, &style(other)));
+        }
+    }
+
+    #[test]
+    fn disabled_fieldset_updates_peers_except_in_the_first_legend() {
+        set_stylesheet(r".peer:disabled ~ .peer-disabled\:opacity-50 { opacity:.5 } .peer:enabled { opacity:.8 }".into());
+        let (fieldset, pairs) = with_tree(|t| {
+            let root = t.create_root();
+            let mut add = |tag, parent, class| {
+                let key = t.intern(tag);
+                let id = t.create_element(key);
+                t.set_class(id, class);
+                t.insert(id, parent, 0);
+                id
+            };
+            let fieldset = add("fieldset", root, "");
+            let first = add("legend", fieldset, "");
+            let second = add("legend", fieldset, "");
+            let pairs = [fieldset, first, second].map(|p| {
+                (
+                    add("input", p, "peer"),
+                    add("span", p, "peer-disabled:opacity-50"),
+                )
+            });
+            (fieldset, pairs)
+        });
+        flush_motion_styles();
+        let opacity =
+            |id| read_tree(|t| t.node(id).unwrap().computed.as_ref().unwrap().base.opacity);
+        for disabled in [true, false] {
+            with_tree(|t| {
+                let key = t.intern("disabled");
+                t.set_prop(fieldset, key, disabled.then(String::new));
+            });
+            flush_pending_style();
+            for (i, (peer, target)) in pairs.into_iter().enumerate() {
+                let off = disabled && i != 1;
+                assert_eq!(opacity(peer), (!off).then_some(0.8));
+                assert_eq!(opacity(target), off.then_some(0.5));
+            }
+        }
+    }
+
+    #[test]
+    fn a_general_sibling_tracks_the_deciding_peer_across_edits() {
+        set_stylesheet(".peer:checked:enabled ~ .target:not(:hover) { opacity:.6 }".into());
+        let (root, first, second, target) = with_tree(|t| {
+            let root = t.create_root();
+            let tag = t.intern("button");
+            let [first, second, target] = ["peer", "peer", "target"].map(|class| {
+                let id = t.create_element(tag);
+                t.set_class(id, class);
+                t.insert(id, root, 0);
+                id
+            });
+            (root, first, second, target)
+        });
+        flush_motion_styles();
+        let opacity = || {
+            flush_pending_style();
+            read_tree(|t| {
+                t.node(target)
+                    .unwrap()
+                    .computed
+                    .as_ref()
+                    .unwrap()
+                    .base
+                    .opacity
+            })
+        };
+        let check = |id, on: bool| {
+            with_tree(|t| {
+                let key = t.intern("checked");
+                t.set_prop(id, key, on.then(String::new));
+            })
+        };
+        assert_eq!(opacity(), None);
+        assert!(read_tree(|t| t.custom_watchers.contains_key(&(
+            sk_css::PEER_PARENT | u64::from(root),
+            sk_css::Interaction::Checked
+        ))));
+        check(first, true);
+        assert_eq!(opacity(), Some(0.6));
+        assert!(read_tree(|t| t.custom_watchers.contains_key(&(
+            u64::from(first),
+            sk_css::Interaction::Checked
+        ))));
+        check(first, false);
+        assert_eq!(opacity(), None);
+        let inserted = with_tree(|t| {
+            let tag = t.intern("button");
+            let new = t.create_element(tag);
+            t.set_class(new, "peer");
+            new
+        });
+        check(inserted, true);
+        with_tree(|t| t.insert(inserted, root, target));
+        assert_eq!(opacity(), Some(0.6));
+        with_tree(|t| t.remove(inserted));
+        assert_eq!(opacity(), None);
+        check(second, true);
+        assert_eq!(opacity(), Some(0.6));
+        check(first, true);
+        check(second, false);
+        assert_eq!(opacity(), Some(0.6));
+    }
+
+    #[test]
+    #[ignore]
+    fn many_peers_timing() {
+        set_stylesheet(r".peer:checked ~ .peer-checked\:x { opacity: .6 }".into());
+        let (first, last) = with_tree(|t| {
+            let root = t.create_root();
+            let input = t.intern("input");
+            let label = t.intern("label");
+            let ty = t.intern("type");
+            let mut first = 0;
+            let mut last = 0;
+            for i in 0..500 {
+                let peer = t.create_element(input);
+                if i == 0 {
+                    first = peer;
+                }
+                t.set_prop(peer, ty, Some("checkbox".into()));
+                t.set_class(peer, "peer");
+                t.insert(peer, root, 0);
+                last = t.create_element(label);
+                t.set_class(last, "peer-checked:x");
+                t.insert(last, root, 0);
+            }
+            (first, last)
+        });
+        let start = std::time::Instant::now();
+        flush_motion_styles();
+        let initial = start.elapsed();
+        let watches = read_tree(|t| t.custom_watchers.values().map(|s| s.len()).sum::<usize>());
+        let start = std::time::Instant::now();
+        with_tree(|t| {
+            let attr = t.intern(":checked");
+            t.set_prop(first, attr, Some(String::new()));
+        });
+        flush_pending_style();
+        let toggle = start.elapsed();
+        assert_eq!(
+            read_tree(|t| t
+                .node(last)
+                .unwrap()
+                .computed
+                .as_ref()
+                .unwrap()
+                .base
+                .opacity),
+            Some(0.6)
+        );
+        eprintln!("500 peers: initial {initial:?}, {watches} watchers, toggle {toggle:?}");
+    }
+
+    #[test]
+    fn negated_hover_recomputes_descendant_variable_readers() {
+        set_stylesheet(
+            ".owner {--x:.2} .owner:not(:hover) {--x:.8} .child {opacity:var(--x)}".into(),
+        );
+        let (owner, child) = with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let owner = t.create_element(div);
+            let child = t.create_element(div);
+            t.set_class(owner, "owner");
+            t.set_class(child, "child");
+            t.insert(owner, root, 0);
+            t.insert(child, owner, 0);
+            (owner, child)
+        });
+        flush_motion_styles();
+        let opacity = || {
+            read_tree(|t| {
+                t.node(child)
+                    .unwrap()
+                    .computed
+                    .as_ref()
+                    .unwrap()
+                    .base
+                    .opacity
+            })
+        };
+        assert_eq!(opacity(), Some(0.8));
+        for (hover, value) in [(true, 0.2), (false, 0.8)] {
+            note_hover(owner, hover);
+            with_tree(|t| assert!(t.touch_hover_styled(owner)));
+            flush_pending_style();
+            assert_eq!(opacity(), Some(value));
+        }
     }
 
     #[test]

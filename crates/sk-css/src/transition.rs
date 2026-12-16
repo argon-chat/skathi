@@ -68,6 +68,7 @@ pub enum TransitionProperty {
     /// through the matrix, which would shear.
     Translate,
     Rotate,
+    Scale,
     Transform,
     /// Excluded from `all`: a custom property is not an animatable property without an `@property`
     /// registration.
@@ -76,7 +77,7 @@ pub enum TransitionProperty {
     Other(Rc<str>),
 }
 
-pub const ANIMATABLE_COUNT: usize = 44;
+pub const ANIMATABLE_COUNT: usize = 45;
 
 impl TransitionProperty {
     /// By value: the enum carries an `Rc`, so it is neither `Sync` nor const-promotable.
@@ -126,6 +127,7 @@ impl TransitionProperty {
             AspectRatio,
             Translate,
             Rotate,
+            Scale,
             Transform,
         ]
     }
@@ -206,6 +208,7 @@ impl TransitionProperty {
             AspectRatio => "aspect-ratio",
             Translate => "translate",
             Rotate => "rotate",
+            Scale => "scale",
             Transform => "transform",
             Shading => "--shading",
             All => "all",
@@ -878,6 +881,7 @@ fn expand(id: &PropertyId) -> Expansion {
         "aspect-ratio" => one(AspectRatio),
         "translate" => one(Translate),
         "rotate" => one(Rotate),
+        "scale" => one(Scale),
         "transform" => one(Transform),
         // lightningcss parses an unknown property id — including a custom property — into
         // `PropertyId::Custom`, whose `name()` keeps the leading dashes.

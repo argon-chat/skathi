@@ -342,7 +342,7 @@ defineProps<{ name: string; status: string }>();
       },
     ],
     edgeCases: [
-      "New in 0.4.0: the app installs `tailwindcss` 3 itself (`bun add -d tailwindcss@3`). With a `tailwind.config.*` and no `tailwindcss`, or a Tailwind 4, `sk dev`, `sk build` and `sk check` stop and name that command.",
+      "For a config-based app, install Tailwind CSS 3 with `bun add -d tailwindcss@3`.",
       "The config is the nearest `tailwind.config.*` at or above the app's source folder, and its relative `content` globs resolve against the config's own folder.",
       "The utilities sheet loads before component `<style>` blocks, so a component rule of equal specificity wins over a utility class.",
     ],
@@ -350,18 +350,29 @@ defineProps<{ name: string; status: string }>();
   "feature-tailwind-4": {
     examples: [
       {
-        title: "Instead: configure Tailwind 3.4 from a config file",
-        lang: "ts",
-        code: `export default {
-  content: ["./src/**/*.{vue,ts}"],
-  theme: {
-    extend: {
-      colors: { surface: "#1e1e22" },
-    },
-  },
-};`,
-        note: 'Saved as `tailwind.config.js`, in place of a v4 `@import "tailwindcss"` and `@theme` sheet; install it with `bun add -d tailwindcss@3`.',
+        title: "Set a theme color in the app stylesheet",
+        lang: "css",
+        code: `@import "tailwindcss";
+
+@theme {
+  --color-surface: #1e1e22;
+}`,
+        note: "Use `bg-surface` on a card or `dark:bg-surface` for its dark appearance.",
       },
+      {
+        title: "Use the theme in a Vue or Svelte component",
+        lang: "css",
+        code: `@reference "./app.css";
+
+.card {
+  @apply rounded-lg bg-surface p-4 text-white;
+}`,
+        note: "Put this in the component's <style> block. The reference makes theme values available without duplicating the utilities.",
+      },
+    ],
+    edgeCases: [
+      "Keep class names complete in source so Tailwind can find them. Choose between `p-4` and `p-6` instead of assembling the name from a number.",
+      "Tailwind 4 takes its configuration from CSS. A Tailwind 3 app keeps using its config file.",
     ],
   },
 };

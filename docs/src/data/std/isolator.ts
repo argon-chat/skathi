@@ -69,7 +69,6 @@ const entries: Draft[] = [
     slug: "shared-pool",
     name: "SharedPool",
     kind: "class",
-    unreleased: true,
     notes: [
       "Grant it with `shared: { name: pool }` and import it in the isolate as `shared:<name>`. `limits.shared` caps the bytes an isolate’s pools map, 128 MiB by default and up to 1 GiB. Low and Moderate support pools; check `supports(level).shared`.",
     ],
@@ -80,7 +79,6 @@ const entries: Draft[] = [
     slug: "slot",
     name: "Slot",
     kind: "class",
-    unreleased: true,
     summary:
       "A slot of a SharedPool held by one side: bytes over the whole slot, its index, and the byteLength and tag its sender passed. send(byteLength, tag) hands it to the other side and release() frees it, and both empty every view over bytes first.",
   },

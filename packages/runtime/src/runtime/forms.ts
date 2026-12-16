@@ -45,6 +45,7 @@ defineDom("click", function (this: MirrorElement) {
 export const RUNTIME_FIRED_EVENTS = new Set<string>([
   "submit",
   "reset",
+  "toggle",
   "fullscreenchange",
   "gotpointercapture",
   "lostpointercapture",

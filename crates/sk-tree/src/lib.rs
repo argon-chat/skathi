@@ -34,6 +34,7 @@ mod inherit;
 mod inline_style;
 mod keyboard;
 pub use keyboard::observe_layout;
+mod details;
 mod effect_press;
 pub mod layer;
 mod live;
@@ -208,10 +209,16 @@ host_fn!(fn sk_set_element_text(g, args) {
     UNDEF
 });
 
-host_fn!(fn sk_insert(_g, args) {
+host_fn!(fn sk_insert(g, args) {
     let (child, parent, anchor) = (arg_id(args.arg(0)), arg_id(args.arg(1)), arg_id(args.arg(2)));
     perf::note_dom(perf::DomOp::Insert);
-    tree::with_tree(|t| t.insert(child, parent, anchor));
+    let close = tree::with_tree(|t| {
+        t.insert(child, parent, anchor);
+        details::inserted(t, child)
+    });
+    for id in close {
+        unsafe { details::set_open(g, id, false); }
+    }
     iframe::note_structure();
     UNDEF
 });
@@ -259,15 +266,22 @@ host_fn!(fn sk_set_prop(g, args) {
         unsafe { read_string(g, args.arg(2).0) }
     };
     perf::note_dom(perf::DomOp::Prop);
-    let (img_src, frame_attr) = tree::with_tree(|t| {
+    let (img_src, frame_attr, change) = tree::with_tree(|t| {
+        let details = matches!(t.name(key), "open" | "name")
+            && t.node(id).is_some_and(|n| t.name(n.tag) == "details");
+        let was_open = details && t.prop(id, "open").is_some();
         t.set_prop(id, key, value);
+        let change = details.then(|| details::changed(t, id, key, was_open));
         if t.name(key) == "checked" {
             toggle::attribute_changed(t, id);
         }
         let tag = t.node(id).map(|n| t.name(n.tag));
         let name = t.name(key);
-        (name == "src" && tag == Some("img"), tag == Some("iframe") && iframe::is_frame_attr(name))
+        (name == "src" && tag == Some("img"), tag == Some("iframe") && iframe::is_frame_attr(name), change)
     });
+    if let Some(change) = change {
+        unsafe { details::apply(g, change); }
+    }
     if frame_attr {
         iframe::note(id);
     }
@@ -566,6 +580,7 @@ pub fn install(rt: &JsRuntime) {
     pointer::install(rt);
     native_dom::install(rt);
     geometry_js::install(rt);
+    details::install(rt);
     toggle::install(rt);
     pointer_lock::install(rt);
     text_control::install(rt);

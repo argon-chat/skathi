@@ -1,5 +1,5 @@
 import { afterAll, describe, expect as bunExpect, test } from "bun:test";
-import { expect, launch, MACOS, WINDOWS } from "../src/index";
+import { type Bounds, expect, launch, MACOS, WINDOWS } from "../src/index";
 
 const target = await launch({ app: "hello", window: [900, 640], label: "dt-target" });
 // Launched second, so the handshake file it is pointed at already exists.
@@ -159,8 +159,23 @@ describe("the panels", () => {
       await expect(inspector.locator(".decl.dead").first()).toBeVisible();
       const dead = await inspector.query(".decl.dead .prop");
       bunExpect(dead.nodes.map((n) => n.text).sort()).toEqual(["background", "color"]);
-      const base = (await inspector.send("styles", { node: dead.nodes[0]!.id })).computed.base.join("\n");
-      bunExpect(base).toMatch(/strikethrough: Some\(\s*StrikethroughStyle \{\s*thickness: (?!0px)[\d.]+px/);
+      for (const { id, bounds, text } of dead.nodes) {
+        const { paintedTextLines }: { paintedTextLines: Bounds[] } = await inspector.send("styles", { node: id });
+        const { x, y, w, h } = bounds!;
+        for (const line of paintedTextLines) {
+          bunExpect(line.x).toBeGreaterThanOrEqual(x);
+          bunExpect(line.y).toBeGreaterThanOrEqual(y);
+          bunExpect(line.x + line.w).toBeLessThanOrEqual(x + w);
+          bunExpect(line.y + line.h).toBeLessThanOrEqual(y + h);
+        }
+        const struck = paintedTextLines.some((line) => {
+          const center = (line.y + line.h / 2 - y) / h;
+          return (
+            line.h > 0 && center > 0.25 && center < 0.75 && line.x <= x + w * 0.1 && line.x + line.w >= x + w * 0.9
+          );
+        });
+        bunExpect(struck, JSON.stringify({ text, bounds, paintedTextLines })).toBe(true);
+      }
     },
     T,
   );

@@ -251,7 +251,11 @@ pub(crate) fn tiles(
     Ok(out)
 }
 
-fn tile_size(area: (f32, f32), natural: Option<(f32, f32)>, bg_size: BackgroundSize) -> (f32, f32) {
+pub(crate) fn tile_size(
+    area: (f32, f32),
+    natural: Option<(f32, f32)>,
+    bg_size: BackgroundSize,
+) -> (f32, f32) {
     let (aw, ah) = area;
     match bg_size {
         BackgroundSize::Cover | BackgroundSize::Contain => match natural {

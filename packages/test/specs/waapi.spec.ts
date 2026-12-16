@@ -89,6 +89,24 @@ describe("el.animate()", () => {
     T,
   );
 
+  test(
+    "commitStyles resolves currentColor in a shadow against inherited color",
+    async () => {
+      const shadow = await app.eval(`(() => {
+      const box = document.getElementById("fade");
+      const animation = box.animate({boxShadow:["0 0 2px currentColor","0 0 6px currentColor"]},{duration:1000,fill:"both"});
+      animation.finish();
+      animation.commitStyles();
+      animation.cancel();
+      const value = box.style.boxShadow;
+      box.style.boxShadow = "";
+      return value;
+    })()`);
+      expect(shadow).toContain("rgb(255, 0, 0)");
+    },
+    T,
+  );
+
   test.skipIf(MACOS)(
     "fill: forwards holds the end; commitStyles and cancel keep it",
     async () => {

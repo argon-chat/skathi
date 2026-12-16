@@ -1,7 +1,4 @@
-//! `@media` conditions reduced to the features a native window can answer, plus the runtime [`Env`]
-//! they are evaluated against. Anything outside that set is rejected with an advisory and the block
-//! dropped, never compiled into a rule that cannot match.
-
+//! Media queries evaluated against the current window.
 use lightningcss::media_query::{
     MediaCondition, MediaFeature, MediaFeatureComparison, MediaFeatureId, MediaFeatureName,
     MediaFeatureValue, MediaList, MediaQuery, MediaType, Operator, Qualifier, QueryFeature,
@@ -10,6 +7,11 @@ use lightningcss::traits::ToCss;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Env {
+    pub contrast: Contrast,
+    pub forced_colors: bool,
+    pub inverted_colors: bool,
+    pub landscape: Option<bool>,
+    pub scripting: bool,
     pub viewport_width: f32,
     pub viewport_height: f32,
     pub dark: bool,
@@ -65,6 +67,7 @@ macro_rules! media_keywords {
     };
 }
 
+media_keywords!(Contrast { None => "no-preference", More => "more", Less => "less", Custom => "custom" });
 media_keywords!(PowerScheme { Balanced => "balanced", Saving => "saving", Performance => "performance" });
 media_keywords!(ComputePressure { Nominal => "nominal", Fair => "fair", Serious => "serious", Critical => "critical" });
 
@@ -99,6 +102,11 @@ impl Default for Env {
             coarse_pointer: false,
             safe_area_insets: [0.0; 4],
             reduce_transparency: false,
+            contrast: Contrast::default(),
+            forced_colors: false,
+            inverted_colors: false,
+            landscape: None,
+            scripting: true,
             device_size: (1920.0, 1080.0),
             dynamic_range_high: false,
             power_scheme: PowerScheme::Balanced,
@@ -152,6 +160,11 @@ impl Cmp {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Feature {
+    Landscape(bool),
+    Contrast(Contrast),
+    Forced(bool),
+    Inverted(bool),
+    Scripting(bool),
     Width(Cmp, f32),
     Height(Cmp, f32),
     ColorScheme(bool),
@@ -178,6 +191,15 @@ pub(crate) enum PointerKind {
 impl Feature {
     fn eval(&self, env: &Env) -> bool {
         match *self {
+            Feature::Landscape(want) => {
+                env.landscape
+                    .unwrap_or(env.viewport_width > env.viewport_height)
+                    == want
+            }
+            Feature::Contrast(want) => env.contrast == want,
+            Feature::Forced(want) => env.forced_colors == want,
+            Feature::Inverted(want) => env.inverted_colors == want,
+            Feature::Scripting(want) => env.scripting == want,
             Feature::Width(cmp, px) => cmp.eval(env.viewport_width, px),
             Feature::Height(cmp, px) => cmp.eval(env.viewport_height, px),
             Feature::ColorScheme(dark) => env.dark == dark,
@@ -214,6 +236,7 @@ impl Feature {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Cond {
+    Unknown,
     Always,
     Never,
     Feature(Feature),
@@ -233,13 +256,35 @@ impl Cond {
     }
 
     pub(crate) fn eval(&self, env: &Env) -> bool {
+        self.truth(env) == Some(true)
+    }
+    pub fn has_unknown(&self) -> bool {
         match self {
-            Cond::Always => true,
-            Cond::Never => false,
-            Cond::Feature(f) => f.eval(env),
-            Cond::Not(c) => !c.eval(env),
-            Cond::And(cs) => cs.iter().all(|c| c.eval(env)),
-            Cond::Or(cs) => cs.iter().any(|c| c.eval(env)),
+            Self::Unknown => true,
+            Self::Not(c) => c.has_unknown(),
+            Self::And(cs) | Self::Or(cs) => cs.iter().any(Self::has_unknown),
+            _ => false,
+        }
+    }
+    fn truth(&self, env: &Env) -> Option<bool> {
+        match self {
+            Self::Unknown => None,
+            Self::Always => Some(true),
+            Self::Never => Some(false),
+            Self::Feature(f) => Some(f.eval(env)),
+            Self::Not(c) => c.truth(env).map(|v| !v),
+            Self::And(cs) | Self::Or(cs) => {
+                let decisive = matches!(self, Self::Or(_));
+                let mut result = Some(!decisive);
+                for c in cs {
+                    match c.truth(env) {
+                        Some(v) if v == decisive => return Some(v),
+                        None => result = None,
+                        _ => {}
+                    }
+                }
+                result
+            }
         }
     }
 
@@ -267,18 +312,108 @@ impl Cond {
 pub(crate) type Unsupported = &'static str;
 
 pub(crate) const SUPPORTED: &str = "supported: `screen`/`all`/`print` media types, \
-     `width`/`min-width`/`max-width`, `height`/`min-height`/`max-height` (px lengths, \
+     `width`/`min-width`/`max-width`, `height`/`min-height`/`max-height` (px, rem and em lengths, \
      range and interval syntax), `device-width`/`device-height` (and their `min-`/`max-` forms), \
-     `prefers-color-scheme`, `prefers-reduced-motion`, `prefers-reduced-transparency`, \
+     `orientation`, `prefers-contrast`, `forced-colors`, `inverted-colors`, `scripting`, `prefers-color-scheme`, `prefers-reduced-motion`, `prefers-reduced-transparency`, \
      `resolution`/`min-resolution`/`max-resolution` (dppx/dpi/dpcm), `display-mode`, \
      `pointer`/`any-pointer`, `hover`/`any-hover`, `dynamic-range`/`video-dynamic-range`, \
      `currently-power-scheme`, `currently-compute-pressure`, \
      combined with `and`/`or`/`not`/`,`";
 
+pub(crate) fn repair_lists<'a>(
+    css: &'a str,
+    diagnostics: &mut Vec<String>,
+) -> std::borrow::Cow<'a, str> {
+    use lightningcss::stylesheet::ParserOptions;
+    use lightningcss_parser::{Parser, ParserInput, Token};
+    fn walk(input: &mut Parser, invalid: &mut Vec<std::ops::Range<usize>>) {
+        let mut start = None;
+        let mut members = Vec::new();
+        loop {
+            let at = input.position();
+            let Ok(token) = input.next_including_whitespace_and_comments() else {
+                break;
+            };
+            match token {
+                Token::AtKeyword(name) if name.eq_ignore_ascii_case("media") => {
+                    start = Some(input.position())
+                }
+                Token::Comma if start.is_some() => {
+                    members.push((start.replace(input.position()).unwrap(), at));
+                }
+                Token::Function(_) | Token::ParenthesisBlock | Token::SquareBracketBlock
+                    if start.is_some() =>
+                {
+                    let _: Result<_, lightningcss_parser::ParseError<'_, ()>> = input
+                        .parse_nested_block(|nested| {
+                            while nested.next_including_whitespace_and_comments().is_ok() {}
+                            Ok(())
+                        });
+                }
+                Token::Semicolon => {
+                    start = None;
+                    members.clear();
+                }
+                Token::CurlyBracketBlock => {
+                    if let Some(last) = start.take().filter(|_| !members.is_empty()) {
+                        members.push((last, at));
+                        for (a, b) in members.drain(..) {
+                            let mut raw = ParserInput::new(input.slice(a..b));
+                            let mut query = Parser::new(&mut raw);
+                            if !matches!(
+                                MediaList::parse(&mut query, &ParserOptions::default()),
+                                Ok(list) if list.media_queries.len() == 1
+                            ) {
+                                invalid.push(a.byte_index()..b.byte_index());
+                            }
+                        }
+                    }
+                    let _: Result<_, lightningcss_parser::ParseError<'_, ()>> = input
+                        .parse_nested_block(|nested| {
+                            walk(nested, invalid);
+                            Ok(())
+                        });
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut repaired = std::borrow::Cow::Borrowed(css);
+    if css.contains(',') && css.contains('@') {
+        let mut invalid = Vec::new();
+        let mut raw = ParserInput::new(css);
+        walk(&mut Parser::new(&mut raw), &mut invalid);
+        for range in invalid.into_iter().rev() {
+            crate::mapper::once(
+                diagnostics,
+                format!(
+                    "Invalid media query `{}` never matches. Check its syntax.",
+                    css[range.clone()].trim()
+                ),
+            );
+            repaired.to_mut().replace_range(range, " not all ");
+        }
+    }
+    repaired
+}
+
 pub(crate) fn parse_list(list: &MediaList<'_>) -> Result<Cond, Unsupported> {
+    parse_list_reporting(list, |_| {})
+}
+
+pub(crate) fn parse_list_reporting(
+    list: &MediaList<'_>,
+    mut report: impl FnMut(Unsupported),
+) -> Result<Cond, Unsupported> {
     let mut queries = Vec::with_capacity(list.media_queries.len());
     for q in &list.media_queries {
-        queries.push(parse_query(q)?);
+        match parse_query(q) {
+            Err(why) if list.media_queries.len() > 1 => {
+                report(why);
+                queries.push(Cond::Never);
+            }
+            query => queries.push(query?),
+        }
     }
     Ok(match queries.len() {
         0 => Cond::Always,
@@ -311,7 +446,14 @@ fn parse_query(q: &MediaQuery<'_>) -> Result<Cond, Unsupported> {
 
 fn parse_condition(c: &MediaCondition<'_>) -> Result<Cond, Unsupported> {
     Ok(match c {
-        MediaCondition::Feature(f) => parse_feature(f)?,
+        MediaCondition::Feature(f) => match parse_feature(f) {
+            Err(
+                "an unknown media feature"
+                | "an unsupported media feature"
+                | "a custom media feature (`--var`)",
+            ) => Cond::Unknown,
+            other => other?,
+        },
         MediaCondition::Not(inner) => Cond::Not(Box::new(parse_condition(inner)?)),
         MediaCondition::Operation {
             operator,
@@ -326,7 +468,7 @@ fn parse_condition(c: &MediaCondition<'_>) -> Result<Cond, Unsupported> {
                 Operator::Or => Cond::Or(parsed),
             }
         }
-        MediaCondition::Unknown(_) => return Err("tokens the media parser could not interpret"),
+        MediaCondition::Unknown(_) => Cond::Unknown,
     })
 }
 
@@ -339,10 +481,14 @@ fn standard(name: &MediaFeatureName<'_, MediaFeatureId>) -> Result<MediaFeatureI
 }
 
 fn length_px(value: &MediaFeatureValue<'_>) -> Result<f32, Unsupported> {
+    use lightningcss::values::length::{Length, LengthValue};
     match value {
+        MediaFeatureValue::Length(Length::Value(LengthValue::Em(n) | LengthValue::Rem(n))) => {
+            Ok(n * 16.)
+        }
         MediaFeatureValue::Length(l) => l
             .to_px()
-            .ok_or("a media length that is not convertible to px (`em`/`%`/`calc()`/`env()`)"),
+            .ok_or("a media length that is not convertible to px (`%`/`calc()`/`env()`)"),
         _ => Err("a media feature value of the wrong type"),
     }
 }
@@ -420,13 +566,58 @@ fn dynamic_range(value: &MediaFeatureValue<'_>) -> Result<Cond, Unsupported> {
     })))
 }
 
+fn binary(value: &MediaFeatureValue, yes: &str, no: &str) -> Result<bool, Unsupported> {
+    let v = ident(value)?;
+    if v.eq_ignore_ascii_case(yes) {
+        Ok(true)
+    } else if v.eq_ignore_ascii_case(no) {
+        Ok(false)
+    } else {
+        Err("an invalid media keyword")
+    }
+}
+
 fn parse_feature(f: &MediaFeature<'_>) -> Result<Cond, Unsupported> {
     use MediaFeatureId::{
         AnyHover, AnyPointer, DeviceHeight, DeviceWidth, DisplayMode as DisplayModeId,
         DynamicRange, Height, Hover as HoverId, Pointer as PointerId, PrefersColorScheme,
         PrefersReducedMotion, PrefersReducedTransparency, Resolution, VideoDynamicRange, Width,
     };
+    fn unsupported_range(id: MediaFeatureId) -> Result<Cond, Unsupported> {
+        Ok(match id {
+            DisplayModeId
+            | PointerId
+            | AnyPointer
+            | HoverId
+            | AnyHover
+            | DynamicRange
+            | VideoDynamicRange
+            | PrefersColorScheme
+            | PrefersReducedMotion
+            | PrefersReducedTransparency
+            | MediaFeatureId::Orientation
+            | MediaFeatureId::PrefersContrast
+            | MediaFeatureId::ForcedColors
+            | MediaFeatureId::InvertedColors
+            | MediaFeatureId::Scripting => {
+                return Err("a range comparison on a feature that has no numeric value")
+            }
+            _ => Cond::Unknown,
+        })
+    }
     match f {
+        QueryFeature::Range {
+            name: MediaFeatureName::Unknown(name),
+            ..
+        }
+        | QueryFeature::Interval {
+            name: MediaFeatureName::Unknown(name),
+            ..
+        } if name.eq_ignore_ascii_case("currently-power-scheme")
+            || name.eq_ignore_ascii_case("currently-compute-pressure") =>
+        {
+            return Err("a range on a discrete feature")
+        }
         QueryFeature::Plain {
             name: MediaFeatureName::Unknown(name),
             value,
@@ -459,6 +650,22 @@ fn parse_feature(f: &MediaFeature<'_>) -> Result<Cond, Unsupported> {
                 Cond::Feature(sized(id, Cmp::Eq, length_px(value)?))
             }
             Resolution => Cond::Feature(Feature::Resolution(Cmp::Eq, dppx(value)?)),
+            MediaFeatureId::Orientation => {
+                Cond::Feature(Feature::Landscape(binary(value, "landscape", "portrait")?))
+            }
+            MediaFeatureId::PrefersContrast => Cond::Feature(Feature::Contrast(
+                Contrast::from_keyword(ident(value)?).ok_or("invalid contrast")?,
+            )),
+            MediaFeatureId::ForcedColors => {
+                Cond::Feature(Feature::Forced(binary(value, "active", "none")?))
+            }
+            MediaFeatureId::InvertedColors => {
+                Cond::Feature(Feature::Inverted(binary(value, "inverted", "none")?))
+            }
+            MediaFeatureId::Scripting if ident(value)? == "initial-only" => Cond::Never,
+            MediaFeatureId::Scripting => {
+                Cond::Feature(Feature::Scripting(binary(value, "enabled", "none")?))
+            }
             DisplayModeId => display_mode(value)?,
             PointerId => pointer(value, false)?,
             AnyPointer => pointer(value, true)?,
@@ -485,7 +692,13 @@ fn parse_feature(f: &MediaFeature<'_>) -> Result<Cond, Unsupported> {
         QueryFeature::Boolean { name } => match standard(name)? {
             Width | Height | DeviceWidth | DeviceHeight => Cond::Always,
             PrefersReducedTransparency => Cond::Feature(Feature::ReducedTransparency(true)),
-            PrefersColorScheme => Cond::Always,
+            MediaFeatureId::Orientation | PrefersColorScheme => Cond::Always,
+            MediaFeatureId::PrefersContrast => {
+                Cond::Not(Box::new(Cond::Feature(Feature::Contrast(Contrast::None))))
+            }
+            MediaFeatureId::ForcedColors => Cond::Feature(Feature::Forced(true)),
+            MediaFeatureId::InvertedColors => Cond::Feature(Feature::Inverted(true)),
+            MediaFeatureId::Scripting => Cond::Feature(Feature::Scripting(true)),
             PrefersReducedMotion => Cond::Feature(Feature::ReducedMotion(true)),
             id @ (PointerId | AnyPointer) => Cond::Not(Box::new(Cond::Feature(Feature::Pointer {
                 any: id == AnyPointer,
@@ -507,7 +720,7 @@ fn parse_feature(f: &MediaFeature<'_>) -> Result<Cond, Unsupported> {
                 Cond::Feature(sized(id, Cmp::from(*operator), length_px(value)?))
             }
             Resolution => Cond::Feature(Feature::Resolution(Cmp::from(*operator), dppx(value)?)),
-            _ => return Err("a range comparison on a feature that has no numeric value"),
+            id => unsupported_range(id)?,
         },
         QueryFeature::Interval {
             name,
@@ -531,7 +744,7 @@ fn parse_feature(f: &MediaFeature<'_>) -> Result<Cond, Unsupported> {
                 )),
                 Cond::Feature(Feature::Resolution(Cmp::from(*end_operator), dppx(end)?)),
             ]),
-            _ => return Err("a range comparison on a feature that has no numeric value"),
+            id => unsupported_range(id)?,
         },
     })
 }
@@ -547,6 +760,7 @@ pub fn match_media_with_demand(query: &str, env: &Env) -> Result<(bool, bool), S
     use lightningcss::stylesheet::{ParserOptions, StyleSheet};
 
     let css = format!("@media {query} {{ }}");
+    let css = repair_lists(&css, &mut Vec::new());
     let sheet = StyleSheet::parse(&css, ParserOptions::default())
         .map_err(|e| format!("could not be parsed ({e})"))?;
     let Some(CssRule::Media(m)) = sheet.rules.0.first() else {
@@ -722,15 +936,57 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_features_are_rejected_not_silently_compiled() {
-        for prelude in [
-            "(hover: sometimes)",
-            "(orientation: landscape)",
-            "(prefers-contrast: more)",
-            "tv",
-            "(min-width: 40em)",
-            "(aspect-ratio: 16/9)",
+    fn media_features_and_unknown_truth() {
+        let mut env = Env {
+            viewport_width: 640.,
+            viewport_height: 640.,
+            ..Default::default()
+        };
+        for q in [
+            "(40rem <= width <= 40em)",
+            "(min-width:40em) and (max-width:40rem)",
+            "(orientation:portrait)",
+            "(scripting:enabled)",
+            "(unknown-feature) or (min-width:0)",
+            "(aspect-ratio > 1/1) or (min-width:0)",
+            "(1/1 < aspect-ratio < 2/1) or (min-width:0)",
+            "(min-aspect-ratio: 1/1) or (min-width:0)",
+            "not ((unknown-feature) and (width > 640px))",
         ] {
+            assert!(cond(q).unwrap().eval(&env), "{q}");
+        }
+        for q in [
+            "not (unknown-feature)",
+            "not ((unknown-feature) or (width > 640px))",
+            "(unknown-feature) and (width > 0px)",
+        ] {
+            assert!(!cond(q).unwrap().eval(&env));
+        }
+        let changed = Env {
+            contrast: Contrast::More,
+            forced_colors: true,
+            inverted_colors: true,
+            scripting: false,
+            landscape: Some(true),
+            ..env
+        };
+        for q in [
+            "(prefers-contrast:more)",
+            "(forced-colors:active)",
+            "(inverted-colors:inverted)",
+            "(scripting:none)",
+            "(orientation:landscape)",
+        ] {
+            assert!(!cond(q).unwrap().eval(&env));
+            assert!(cond(q).unwrap().eval(&changed));
+        }
+        env.viewport_width += 1.;
+        assert!(cond("(orientation:landscape)").unwrap().eval(&env));
+    }
+
+    #[test]
+    fn unsupported_features_are_rejected_not_silently_compiled() {
+        for prelude in ["(hover: sometimes)", "tv"] {
             assert!(cond(prelude).is_err(), "{prelude} should be rejected");
         }
     }

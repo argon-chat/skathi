@@ -65,6 +65,7 @@ pub(crate) fn apply_style(style: &mut gpui::StyleRefinement) {
     style.vn_transform = None;
     style.vn_translate = None;
     style.vn_rotate = None;
+    style.vn_scale = None;
     style.margin.top = Some(gpui::px(0.).into());
     style.margin.right = Some(gpui::px(0.).into());
     style.margin.bottom = Some(gpui::px(0.).into());

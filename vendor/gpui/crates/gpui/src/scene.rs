@@ -170,6 +170,8 @@ pub mod vn_layer_flags {
     /// Drawn where the capture was taken; [`super::Scene::vn_resolve_snapshots`]
     /// clears it, so no renderer sees it.
     pub const IN_PLACE: u32 = 4;
+    /// The brush run modulates coverage instead of replacing text color.
+    pub const MASK_STACK: u32 = 8;
 }
 
 /// vue-native fork: an isolated layer as it is opened: the clip it composites
@@ -222,6 +224,30 @@ impl VnIsolation {
         }
         VnIsolationIdentity::Clip(std::sync::Arc::as_ptr(&self.geometry) as usize)
     }
+}
+
+/// A CSS mask source. Bands of one gradient accumulate before compositing.
+#[derive(Clone)]
+pub struct VnMaskLayer {
+    /// Gradient or transparent black.
+    pub background: Background,
+    /// Image, frame, repeat axes and whether to fit the picture inside its tile.
+    pub image: Option<(
+        std::sync::Arc<crate::RenderImage>,
+        usize,
+        (bool, bool),
+        bool,
+    )>,
+    /// Gradient positioning area or image tile.
+    pub bounds: Bounds<Pixels>,
+    /// Clipping area and its radii.
+    pub clip: Option<(Bounds<Pixels>, Corners<Pixels>)>,
+    /// Porter-Duff source-over, source-out, in, xor or destination-out.
+    pub composite: u32,
+    /// Convert RGB to coverage.
+    pub luminance: bool,
+    /// More bands of this same source follow.
+    pub more: bool,
 }
 
 /// One text background and its positioning space. GPU layout matches HLSL.
@@ -681,6 +707,7 @@ struct VnOpenGroup {
     /// Once the mask is painting: the group's own lists, and whether the mask
     /// is luminance.
     mask: Option<(VnGroupLists, bool)>,
+    brushes: Option<(Rc<[VnMaskLayer]>, TransformationMatrix, f32)>,
 }
 
 #[expect(missing_docs)]
@@ -891,6 +918,7 @@ impl Scene {
             shared_key,
             context,
             mask: None,
+            brushes: None,
         });
     }
 
@@ -927,6 +955,7 @@ impl Scene {
             shared_key: None,
             context,
             mask: None,
+            brushes: None,
         });
     }
 
@@ -950,6 +979,87 @@ impl Scene {
         self.vn_swap_lists(&mut content);
         if let Some(open) = self.vn_open.last_mut() {
             open.mask = Some((content, luminance));
+        }
+    }
+
+    /// Attach the bottom-first brush run to the current mask.
+    pub fn vn_mask_layers(
+        &mut self,
+        layers: Rc<[VnMaskLayer]>,
+        inverse: TransformationMatrix,
+        scale: f32,
+    ) {
+        self.paint_operations
+            .push(PaintOperation::VnMaskLayers(layers.clone(), inverse, scale));
+        if let Some(open) = self.vn_open.last_mut() {
+            open.brushes = Some((layers, inverse, scale));
+        }
+    }
+
+    fn vn_append_mask(
+        &mut self,
+        layers: &[VnMaskLayer],
+        inverse: TransformationMatrix,
+        scale_factor: f32,
+    ) {
+        let start = self.vn_clip_segments.len();
+        self.vn_clip_segments
+            .resize(start + 2 * layers.len(), [0.; 4]);
+        for (i, l) in layers.iter().enumerate() {
+            let mut background = l.background;
+            let op = if l.composite == 4 { 256 } else { l.composite };
+            let mut flags = op | ((l.luminance as u32) << 2) | ((l.more as u32) << 3);
+            if let Some((rect, r)) = l.clip {
+                flags |= 16;
+                background.solid = Hsla {
+                    h: rect.left().0,
+                    s: rect.top().0,
+                    l: rect.right().0,
+                    a: rect.bottom().0,
+                };
+                self.vn_clip_segments[start + 2 * i + 1] = [
+                    r.top_left.0,
+                    r.top_right.0,
+                    r.bottom_right.0,
+                    r.bottom_left.0,
+                ];
+            }
+            let mut info = [0.; 4];
+            if let Some((image, frame, (rx, ry), fit)) = &l.image {
+                let mut drawn = (
+                    l.bounds.size.width.0 * scale_factor,
+                    l.bounds.size.height.0 * scale_factor,
+                );
+                // Keep the repeat period at the CSS tile size, even in the letterboxed axis.
+                let mut scale = (1., 1.);
+                if *fit && drawn.0 > 0. && drawn.1 > 0. {
+                    let natural = image.natural_size(*frame);
+                    let (w, h) = (natural.width.0 as f32, natural.height.0 as f32);
+                    if w > 0. && h > 0. {
+                        let ratio = (drawn.0 / w).min(drawn.1 / h);
+                        let fitted = (w * ratio, h * ratio);
+                        scale = (drawn.0 / fitted.0, drawn.1 / fitted.1);
+                        drawn = fitted;
+                    }
+                }
+                background.tile = [scale.0, scale.1, 0., 0.];
+                image.with_mask_coverage(*frame, l.luminance, drawn, |coverage| {
+                    flags |= 32 | ((*rx as u32) << 6) | ((*ry as u32) << 7);
+                    info[1] = coverage.size.0 as f32;
+                    info[2] = coverage.size.1 as f32;
+                    info[3] = (self.vn_clip_segments.len() - start) as f32;
+                    self.vn_clip_segments.extend_from_slice(&coverage.records);
+                });
+            }
+            info[0] = flags as f32;
+            self.vn_clip_segments[start + 2 * i] = info;
+            self.vn_text_backgrounds.push(VnTextBackground {
+                background,
+                bounds: l.bounds.scale(1.),
+                inverse,
+                scale_factor,
+                pad: 0.,
+            });
         }
     }
 
@@ -984,6 +1094,7 @@ impl Scene {
             return;
         }
         let (mut group, mask_group) = match open.mask {
+            Some((content, _)) if open.brushes.is_some() => (content, None),
             Some((content, luminance)) => (content, Some((group, luminance))),
             None => (group, None),
         };
@@ -1098,9 +1209,15 @@ impl Scene {
                         }),
                 );
         }
+        let mut flags = 0;
+        if let Some((layers, inverse, scale)) = open.brushes {
+            flags = vn_layer_flags::MASK_STACK;
+            self.vn_append_mask(&layers, inverse, scale);
+        }
         let text_count = self.vn_text_backgrounds.len() as u32 - text_start;
         self.vn_layers.push(VnLayer {
             group: group_index,
+            flags,
             segment_start,
             segment_count: geometry.segments.len() as u32,
             fill_rule: (geometry.fill_rule == crate::VnFillRule::EvenOdd) as u32 | mask_mode << 1,
@@ -1728,6 +1845,7 @@ impl Scene {
                 PaintOperation::VnEndIsolation => self.vn_pop_isolation(),
                 PaintOperation::VnSnapshot(paint) => self.vn_insert_snapshot(*paint),
                 PaintOperation::VnBeginMask(luminance) => self.vn_begin_mask(*luminance),
+                PaintOperation::VnMaskLayers(l, m, s) => self.vn_mask_layers(l.clone(), *m, *s),
                 PaintOperation::VnUnderlay(underlay, frame) => {
                     self.vn_insert_underlay_frame(*underlay, frame.clone());
                 }
@@ -1962,6 +2080,7 @@ pub(crate) enum PaintOperation {
     VnSnapshot(VnSnapshotPaint),
     /// vue-native fork: [`Scene::vn_begin_mask`].
     VnBeginMask(bool),
+    VnMaskLayers(Rc<[VnMaskLayer]>, TransformationMatrix, f32),
     /// vue-native fork: [`Scene::vn_insert_underlay`].
     VnUnderlay(VnUnderlay, Option<Rc<Cell<u64>>>),
     /// vue-native fork: the part of [`Scene::vn_insert_punch`] outside the
@@ -3381,6 +3500,26 @@ pub fn set_effect_clock_origin(origin: std::time::Instant) -> bool {
     EFFECT_CLOCK_ORIGIN.set(origin).is_ok()
 }
 
+/// The stroke painted by one text decoration primitive.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[repr(transparent)]
+pub struct DecorationStyle(u32);
+
+#[allow(non_upper_case_globals)]
+impl DecorationStyle {
+    /// Continuous.
+    pub const Solid: Self = Self(0);
+    /// Sinusoid.
+    pub const Wavy: Self = Self(1);
+    /// Rectangular dashes.
+    pub const Dashed: Self = Self(2);
+    /// Round dots.
+    pub const Dotted: Self = Self(3);
+    /// Parallel strokes.
+    pub const Double: Self = Self(4);
+}
+
 #[derive(Debug, Copy, Clone)]
 #[repr(C)]
 #[expect(missing_docs)]
@@ -3391,7 +3530,7 @@ pub struct Underline {
     pub content_mask: ContentMask<ScaledPixels>,
     pub color: Hsla,
     pub thickness: ScaledPixels,
-    pub wavy: PaddedBool32,
+    pub style: DecorationStyle,
     /// See [`Quad::transformation`]. An underline rides along with the text it
     /// decorates, so it takes the same ambient transform the glyph sprites do.
     pub transformation: TransformationMatrix,
@@ -3440,13 +3579,75 @@ impl From<Shadow> for Primitive {
 /// The style of a border.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
-#[repr(C)]
-pub enum BorderStyle {
-    /// A solid border.
-    #[default]
-    Solid = 0,
-    /// A dashed border.
-    Dashed = 1,
+#[repr(transparent)]
+pub struct BorderStyle(u32);
+
+/// One CSS longhand in a style refinement.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+pub struct BorderSideStyle(u8);
+
+impl From<BorderStyle> for BorderSideStyle {
+    fn from(style: BorderStyle) -> Self {
+        Self((style.0 & 3) as u8)
+    }
+}
+
+impl From<BorderSideStyle> for BorderStyle {
+    fn from(style: BorderSideStyle) -> Self {
+        Self(style.0.into())
+    }
+}
+
+#[allow(non_upper_case_globals)]
+impl BorderStyle {
+    /// Continuous stroke.
+    pub const Solid: Self = Self(0);
+    /// Rectangular dashes.
+    pub const Dashed: Self = Self(1);
+    /// Round dots.
+    pub const Dotted: Self = Self(2);
+    /// Two strokes with a gap.
+    pub const Double: Self = Self(3);
+
+    /// Choose double rules before device snapping so zoom cannot change the style.
+    pub fn for_widths(self, widths: Edges<Pixels>) -> Self {
+        if self.0 < Self::Double.0 {
+            return self;
+        }
+        let side = |shift: u32, width: Pixels| {
+            let style = if self.0 & 256 == 0 {
+                self
+            } else {
+                Self((self.0 >> shift) & 3)
+            };
+            if style == Self::Double && width.0 < 3. {
+                Self::Solid
+            } else {
+                style
+            }
+        };
+        Self::sides(Edges {
+            top: side(0, widths.top),
+            right: side(2, widths.right),
+            bottom: side(4, widths.bottom),
+            left: side(6, widths.left),
+        })
+    }
+
+    /// Uniform borders keep their scalar encoding. Otherwise use two bits per side.
+    pub fn sides(sides: Edges<Self>) -> Self {
+        let Edges {
+            top,
+            right,
+            bottom,
+            left,
+        } = sides;
+        if top == right && top == bottom && top == left {
+            return top;
+        }
+        Self(256 | top.0 | right.0 << 2 | bottom.0 << 4 | left.0 << 6)
+    }
 }
 
 /// A data type representing a 2 dimensional transformation that can be applied to an element.
@@ -4034,6 +4235,50 @@ mod tests {
     use super::*;
     use crate::{point, size};
 
+    #[test]
+    #[ignore = "release mask preparation benchmark"]
+    fn image_mask_frame_cost() {
+        let frame = image::Frame::new(image::RgbaImage::from_pixel(
+            2048,
+            2048,
+            image::Rgba([255, 255, 255, 128]),
+        ));
+        let image = std::sync::Arc::new(crate::RenderImage::new(vec![frame]));
+        for side in [2048., 512.] {
+            let layer = VnMaskLayer {
+                bounds: Bounds::new(
+                    Default::default(),
+                    crate::size(crate::px(side), crate::px(side)),
+                ),
+                clip: None,
+                background: Default::default(),
+                image: Some((image.clone(), 0, (false, false), false)),
+                composite: 0,
+                luminance: true,
+                more: false,
+            };
+            let mut scene = Scene::default();
+            let mut times = Vec::new();
+            for _ in 0..32 {
+                scene.vn_clip_segments.clear();
+                scene.vn_text_backgrounds.clear();
+                let t = std::time::Instant::now();
+                scene.vn_append_mask(
+                    std::slice::from_ref(&layer),
+                    TransformationMatrix::unit(),
+                    1.,
+                );
+                std::hint::black_box(&scene.vn_clip_segments);
+                times.push(t.elapsed());
+            }
+            times.sort();
+            eprintln!(
+                "{side}px median {:?}, {} bytes",
+                times[16],
+                scene.vn_clip_segments.len() * 16
+            );
+        }
+    }
     fn square(x: f32) -> Bounds<ScaledPixels> {
         Bounds {
             origin: point(ScaledPixels(x), ScaledPixels(0.)),
@@ -4057,7 +4302,7 @@ mod tests {
             content_mask: ContentMask::rect(square(x)),
             color: Hsla::default(),
             thickness: ScaledPixels(1.),
-            wavy: false.into(),
+            style: Default::default(),
             transformation: TransformationMatrix::unit(),
         }
     }
@@ -4180,6 +4425,31 @@ mod tests {
         scene.insert_primitive(quad(5.));
         scene.pop_layer();
         assert_eq!(batch_labels(&mut scene), ["underlines (1)", "quads (1)"]);
+    }
+
+    #[test]
+    fn double_rules_use_logical_width_per_side() {
+        use BorderStyle as B;
+        assert_eq!(B::Double.for_widths(Edges::all(px(2.))), B::Solid);
+        assert_eq!(B::Double.for_widths(Edges::all(px(3.))), B::Double);
+        let style = B::sides(Edges {
+            top: B::Double,
+            right: B::Dashed,
+            bottom: B::Double,
+            left: B::Dotted,
+        });
+        assert_eq!(
+            style.for_widths(Edges {
+                bottom: px(3.),
+                ..Edges::all(px(2.))
+            }),
+            B::sides(Edges {
+                top: B::Solid,
+                right: B::Dashed,
+                bottom: B::Double,
+                left: B::Dotted
+            })
+        );
     }
 
     #[test]
@@ -4702,7 +4972,7 @@ mod vn_color_group_tests {
             content_mask: mask,
             color: colour,
             thickness: ScaledPixels(1.),
-            wavy: false.into(),
+            style: Default::default(),
             transformation: TransformationMatrix::unit(),
         });
         let mono = MonochromeSprite {

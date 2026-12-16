@@ -2210,6 +2210,17 @@ declare global {
   var onerror: ((...args: unknown[]) => unknown) | null;
   function atob(data: string): string;
   function btoa(data: string): string;
+  namespace CSS {
+    function escape(value: string): string;
+    function supports(condition: string): boolean;
+    function supports(property: string, value: string): boolean;
+    function registerProperty(definition: {
+      name: string;
+      inherits: boolean;
+      syntax?: string;
+      initialValue?: string;
+    }): void;
+  }
   function getComputedStyle(elt: Element): CSSStyleDeclaration;
 
   interface CompositionEvent extends UIEvent {

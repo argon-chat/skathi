@@ -542,6 +542,34 @@ pub const fn yellow() -> Hsla {
 }
 
 impl Hsla {
+    /// Interpolate premultiplied RGB, retaining the brighter endpoint's HDR range.
+    pub fn mix_premultiplied(self, to: Hsla, t: f32) -> Hsla {
+        use crate::Interpolate;
+        let from = self;
+        if from == to {
+            return to;
+        }
+        let (a, b) = (Rgba::from(from), Rgba::from(to));
+        let alpha = f32::interpolate(a.a, b.a, t).clamp(0.0, 1.0);
+        if alpha <= 0.0 {
+            return Hsla {
+                a: 0.0,
+                ..if t < 0.5 { from } else { to }
+            };
+        }
+        let top = [a.r, a.g, a.b, b.r, b.g, b.b]
+            .into_iter()
+            .fold(1.0, f32::max);
+        let channel =
+            |x: f32, y: f32| (f32::interpolate(x * a.a, y * b.a, t) / alpha).clamp(0.0, top);
+        Hsla::from(Rgba {
+            r: channel(a.r, b.r),
+            g: channel(a.g, b.g),
+            b: channel(a.b, b.b),
+            a: alpha,
+        })
+    }
+
     /// Converts this HSLA color to an RGBA color.
     pub fn to_rgb(self) -> Rgba {
         self.into()
@@ -918,6 +946,8 @@ pub(crate) const BG_TILE_Y_FRACTION: u32 = 1 << 10;
 ///
 /// [`Style::vn_mask_ring`]: crate::Style::vn_mask_ring
 pub(crate) const BG_RING: u32 = 1 << 11;
+const BG_HUE_SHIFT: u32 = 12;
+const BG_HINTS: u32 = 1 << 14;
 /// `Background::flags` — bit `BG_STOP_PX_SHIFT + i` marks stop `i`'s
 /// `percentage` as an ABSOLUTE length in pixels along the gradient line rather
 /// than a fraction of it. `linear-gradient(white 1px, transparent 1px)` — the
@@ -972,6 +1002,22 @@ pub enum ColorSpace {
     Srgb = 0,
     /// The Oklab color space.
     Oklab = 1,
+    /// CSS stops already converted to Srgb.
+    CssSrgb = 2,
+    /// CSS stops already converted to LinearSrgb.
+    LinearSrgb = 3,
+    /// CSS stops already converted to Oklab.
+    CssOklab = 4,
+    /// CSS stops already converted to Lab.
+    Lab = 5,
+    /// CSS stops already converted to Oklch.
+    Oklch = 6,
+    /// CSS stops already converted to Lch.
+    Lch = 7,
+    /// CSS stops already converted to Hsl.
+    Hsl = 8,
+    /// CSS stops already converted to Hwb.
+    Hwb = 9,
 }
 
 impl Display for ColorSpace {
@@ -979,6 +1025,7 @@ impl Display for ColorSpace {
         match self {
             ColorSpace::Srgb => write!(f, "sRGB"),
             ColorSpace::Oklab => write!(f, "Oklab"),
+            other => write!(f, "{other:?}"),
         }
     }
 }
@@ -1203,6 +1250,9 @@ impl LinearColorStop {
 impl Background {
     /// vue-native fork: [`Hsla::vn_clip_light`] on every colour of this paint.
     pub fn vn_clip_light(&mut self, limit: f32) {
+        if self.color_space as u32 >= 2 {
+            return;
+        }
         self.solid = self.solid.vn_clip_light(limit);
         let live = (self.stop_count as usize).min(GRADIENT_STOPS);
         for stop in &mut self.colors[..live] {
@@ -1239,14 +1289,40 @@ impl Background {
         self
     }
 
-    /// Returns a new background color with the same hue, saturation, and lightness, but with a modified alpha value.
-    pub fn opacity(&self, factor: f32) -> Self {
-        let mut background = *self;
-        background.solid = background.solid.opacity(factor);
-        for stop in &mut background.colors {
-            *stop = stop.opacity(factor);
+    /// Weight the original stop pair around a transition hint.
+    pub fn vn_with_hints(mut self) -> Self {
+        self.flags |= BG_HINTS;
+        self
+    }
+
+    /// Interpolation space and polar hue method of a CSS gradient.
+    pub fn vn_interpolation(mut self, space: ColorSpace, hue: u32) -> Self {
+        self.color_space = space;
+        self.flags |= (hue & 3) << BG_HUE_SHIFT;
+        self
+    }
+
+    /// Multiplies the paint's alpha.
+    #[inline]
+    pub fn opacity(mut self, factor: f32) -> Self {
+        let factor = factor.clamp(0., 1.);
+        self.solid.a *= factor;
+        if self.stop_count == 0 {
+            return self;
         }
-        background
+        if (self.color_space as u32) < 2 && self.stop_count == 2 {
+            self.colors[0].color.a *= factor;
+            self.colors[1].color.a *= factor;
+            return self;
+        }
+        let n = (self.stop_count as usize).min(GRADIENT_STOPS);
+        for stop in &mut self.colors[..n] {
+            // Keep a missing alpha available for borrowing from either neighbour.
+            if stop.color.a >= 0. || factor == 0. {
+                stop.color.a *= factor;
+            }
+        }
+        self
     }
 
     /// Returns whether the background color is transparent.

@@ -204,6 +204,7 @@ float eased = curve.at(t);`,
   {
     slug: "since-press",
     name: "sincePress",
+    since: "0.13.0",
     summary: "Seconds since the latest press, clamped to zero if the shader clock lags behind the event.",
     usage: `float age = sincePress(input.time, press);`,
     notes: ["Pass a `[SkPress]` field. Before the first press the age is at least 10000 seconds."],
@@ -212,6 +213,7 @@ float eased = curve.at(t);`,
   {
     slug: "since-release",
     name: "sinceRelease",
+    since: "0.13.0",
     summary: "Seconds since the latest release or cancellation, clamped to zero.",
     usage: `float age = sinceRelease(input.time, up);`,
     notes: ["Pass a `[SkRelease]` field. Before the first release the age is at least 10000 seconds."],
@@ -221,6 +223,7 @@ float eased = curve.at(t);`,
     slug: "pressed",
     name: "pressed",
     summary: "Ease from 0 to 1 while held, then back to 0 from the level reached on release.",
+    since: "0.13.0",
     usage: `[SkPress] [SkAnimatedFor(0.12)] float4 press;
 [SkRelease] [SkAnimatedFor(0.25)] float3 up;
 

@@ -7,8 +7,6 @@
 //!   fold into the base bucket.
 //! - Selectors the matcher cannot run (`:has()`, unflattened nesting, `:nth-child(.. of S)`) panic
 //!   inside parcel_selectors, so they are probed and rejected at compile time with a diagnostic.
-//!   Selectors it can run but could only answer "no" for (`:visited`, ...) are reported by
-//!   [`audit_selector`], never compiled into a rule that silently never matches.
 
 mod animator;
 mod calc_size;
@@ -27,6 +25,7 @@ mod functions;
 pub mod haptics;
 mod has;
 mod keyframes;
+mod layers;
 mod mapper;
 mod media;
 mod path_data;
@@ -61,7 +60,7 @@ pub use animator::{
 };
 pub use corner_shape::to_css as corner_shape_css;
 pub use dynamic_range::{DynamicRangeLimit, CONSTRAINED_HEADROOM};
-pub use element::{Interaction, MatchDom};
+pub use element::{Interaction, MatchDom, PEER_PARENT};
 pub use font_axes::{
     font_style_css, font_variations, font_variations_css, font_width_css, font_width_percent,
 };
@@ -88,24 +87,25 @@ pub fn image_rendering(vars: &Vars) -> &'static str {
 pub use mapper::{
     accepts_declaration, font_aspect, noting_viewport_units, parse_inline, parse_inline_full,
     parse_inline_style, parse_inline_with_transitions, rem_basis, set_font_aspect_source,
-    set_font_metric_source, set_font_source, set_rem_basis, set_viewport_basis,
-    set_web_font_families, take_font_misses, uses_viewport_units, viewport_basis, BackgroundLayer,
-    BackgroundSize, BackgroundUrl, CurrentColorTargets, Decls, Extras, FontRelativeMetrics,
-    InlineMotion, InlinePriority, InlineStyle, ListMarker, MaskClips, MaskCompositing, MaskImages,
-    MaskPatch, MaskStack, ObjectFit, OverscrollBehavior, PaintLayer, RadiusInherit, ScrollbarWidth,
-    SvgPaint, TextFill, TextTransform, TileLength, TouchAction, UserSelect, VerticalAlign,
-    WhiteSpaceMode, WindowControl, WindowDrag, INITIAL_REM_BASIS, INITIAL_VIEWPORT_BASIS,
+    set_font_metric_source, set_font_source, set_rem_basis, set_underline_thickness_source,
+    set_viewport_basis, set_web_font_families, take_font_misses, uses_viewport_units,
+    viewport_basis, BackgroundLayer, BackgroundSize, BackgroundUrl, CurrentColorTargets, Decls,
+    Extras, FontRelativeMetrics, InlineMotion, InlinePriority, InlineStyle, ListMarker, MaskBox,
+    MaskClips, MaskCompositing, MaskImages, MaskLayer, MaskPatch, MaskStack, ObjectFit,
+    OverscrollBehavior, PaintLayer, RadiusInherit, ScrollbarWidth, SvgPaint, TextFill,
+    TextTransform, TileLength, TouchAction, UserSelect, VerticalAlign, WhiteSpaceMode,
+    WindowControl, WindowDrag, INITIAL_REM_BASIS, INITIAL_VIEWPORT_BASIS,
 };
 pub use mapper::{
-    backdrop_filter_css, box_shadow_css, parse_color, parse_color_in, rotate_css,
+    backdrop_filter_css, box_shadow_css, parse_color, parse_color_in, rotate_css, scale_css,
     set_composed_font_families, text_shadow_css, transform_css, translate_css,
 };
 pub use mapper::{svg_length_text, svg_user_length};
 pub use media::{
-    match_media, match_media_with_demand, ComputePressure, DisplayMode, Env, PowerScheme,
+    match_media, match_media_with_demand, ComputePressure, Contrast, DisplayMode, Env, PowerScheme,
 };
 #[doc(hidden)]
-pub use registered::CustomAnimationContext;
+pub use registered::{CustomAnimationContext, Registration};
 pub use rgb_space::{convert_rgb, from_linear, to_linear, RgbSpace};
 pub use text_box::{FieldSizing, LayoutValue, TextBoxEdge, TextBoxMetrics, TextBoxTrim};
 pub use transition::{
@@ -320,6 +320,8 @@ pub struct ComputedStates {
     pub placeholder: Option<Rc<StyleRefinement>>,
     /// Only `background-color` reaches the widget: gpui's selection is a quad behind the glyphs.
     pub selection: Option<Rc<StyleRefinement>>,
+    pub marker: Option<Rc<StyleRefinement>>,
+    pub details_content: Option<Rc<StyleRefinement>>,
     pub file_selector_button: Option<Rc<StyleRefinement>>,
     pub editor_parts: Option<Rc<Vec<EditorPartStyle>>>,
     pub range_track: Option<Rc<ControlPseudo>>,
@@ -393,6 +395,8 @@ pub enum PseudoElement {
     Placeholder,
     Selection,
     FileSelectorButton,
+    Marker,
+    DetailsContent,
     RangeTrack,
     RangeThumb,
     ColorSwatch,
@@ -680,8 +684,14 @@ impl ComputedStates {
     }
 }
 
+#[derive(Clone)]
 struct RuleEntry {
+    has_important: bool,
+    index: u32,
+    layer: u16,
     selector: Selector<'static>,
+    live: bool,
+    single_peer: bool,
     control_origin: Option<Box<Selector<'static>>>,
     normal: Option<Rc<StyleRefinement>>,
     important: Option<Rc<StyleRefinement>>,
@@ -695,6 +705,7 @@ struct RuleEntry {
     important_animation_patch: Option<keyframes::AnimationPatch>,
     normal_extras: Extras,
     important_extras: Extras,
+    has_extras: [bool; 2],
     normal_custom: Option<Rc<Decls>>,
     important_custom: Option<Rc<Decls>>,
     normal_dynamic: Option<Rc<Decls>>,
@@ -723,7 +734,28 @@ struct RuleEntry {
     decls: Option<Rc<Vec<(String, String, bool)>>>,
 }
 
+fn cascade<'a>(rules: &'a [&'a RuleEntry], important: bool) -> impl Iterator<Item = &'a RuleEntry> {
+    let reverse = important
+        && rules
+            .first()
+            .zip(rules.last())
+            .is_some_and(|(a, b)| a.layer != b.layer);
+    let (ordered, layered) = rules.split_at(if reverse { 0 } else { rules.len() });
+    ordered
+        .iter()
+        .chain(layered.chunk_by(|a, b| a.layer == b.layer).rev().flatten())
+        .copied()
+}
+
 impl RuleEntry {
+    fn sort_key(&self, ranks: &[u16]) -> (u16, u32, u32, u32) {
+        (
+            layers::priority(ranks, self.layer),
+            self.specificity,
+            self.order,
+            self.index,
+        )
+    }
     fn has_variable_inputs(&self) -> bool {
         self.normal_custom.is_some()
             || self.important_custom.is_some()
@@ -746,7 +778,13 @@ impl RuleEntry {
             .any(|declarations| !declarations.deferred.is_empty())
     }
 
+    fn has_extras(c: &mapper::Converted) -> [bool; 2] {
+        let empty = Extras::default();
+        [c.normal_extras != empty, c.important_extras != empty]
+    }
+
     fn set_declarations(&mut self, c: &mapper::Converted) {
+        self.has_extras = Self::has_extras(c);
         self.normal = c.normal.clone();
         self.important = c.important.clone();
         self.normal_transitions = c.normal_transitions.clone();
@@ -1053,8 +1091,11 @@ pub struct Engine {
     generated_states: bool,
     state_custom: bool,
     keyframes: std::collections::HashMap<Box<str>, Vec<KeyframesBlock>>,
-    haptic_patterns: std::collections::HashMap<String, Vec<(Option<u32>, Rc<haptics::Pattern>)>>,
-    percentage_properties: Vec<(Option<u32>, registered::PercentageRegistration)>,
+    haptic_patterns:
+        std::collections::HashMap<String, Vec<(Option<u32>, Rc<haptics::Pattern>, u16)>>,
+    properties: Vec<(Option<u32>, Rc<Registration>)>,
+    reset_blocks: Vec<std::ops::Range<u32>>,
+    active: std::cell::RefCell<Option<(Env, Rc<registered::Registry>)>>,
     viewport_blocks: Vec<ViewportBlock>,
     viewport_unkept: bool,
     functions: Rc<functions::Table>,
@@ -1062,6 +1103,8 @@ pub struct Engine {
     /// indices mean nothing across sheets and a rebase rewrites declarations in place.
     generation: u64,
     share: bool,
+    rollback: Option<Box<layers::Rollback>>,
+    layers: layers::Layers,
     collecting_ua: bool,
     uses_sibling_functions: bool,
     container_queries: Vec<container::Query>,
@@ -1091,6 +1134,7 @@ struct ViewportBlock {
 }
 
 struct KeyframesBlock {
+    layer: u16,
     condition: Option<u32>,
     block: Rc<keyframes::Keyframes>,
 }
@@ -1104,6 +1148,8 @@ struct RuleIndex {
     by_parent_id: std::collections::HashMap<Box<str>, Vec<u32>>,
     by_parent_class: std::collections::HashMap<Box<str>, Vec<u32>>,
     by_parent_tag: std::collections::HashMap<Box<str>, Vec<u32>>,
+    by_ancestor_class: KeyMap,
+    ancestor_hits: std::cell::RefCell<Vec<u32>>,
     any: Vec<u32>,
     enabled: bool,
 }
@@ -1125,6 +1171,7 @@ enum Bucket {
     Subject(Key),
     Root,
     Parent(Key),
+    AncestorClass(Box<str>),
     Any,
 }
 
@@ -1173,6 +1220,12 @@ fn bucket_of(sel: &Selector<'_>) -> Bucket {
             Some(Combinator::NextSibling | Combinator::LaterSibling) => {
                 let _ = compound_key!(iter);
                 next = iter.next_sequence();
+            }
+            Some(Combinator::Descendant) => {
+                return match compound_key!(iter) {
+                    (Some(Key::Class(k)), _) => Bucket::AncestorClass(k),
+                    _ => Bucket::Any,
+                };
             }
             Some(Combinator::Child) => {
                 return match compound_key!(iter) {
@@ -1268,6 +1321,7 @@ impl RuleIndex {
             Bucket::Parent(Key::Id(k)) => self.by_parent_id.entry(k).or_default().push(rule),
             Bucket::Parent(Key::Class(k)) => self.by_parent_class.entry(k).or_default().push(rule),
             Bucket::Parent(Key::Tag(k)) => self.by_parent_tag.entry(k).or_default().push(rule),
+            Bucket::AncestorClass(k) => self.by_ancestor_class.entry(k).or_default().push(rule),
             Bucket::Any => self.any.push(rule),
         }
     }
@@ -1280,6 +1334,7 @@ impl RuleIndex {
             &mut self.by_parent_id,
             &mut self.by_parent_class,
             &mut self.by_parent_tag,
+            &mut self.by_ancestor_class,
         ] {
             map.values_mut().for_each(Vec::shrink_to_fit);
             map.shrink_to_fit();
@@ -1461,12 +1516,16 @@ impl Engine {
             state_custom: false,
             keyframes: std::collections::HashMap::new(),
             haptic_patterns: Default::default(),
-            percentage_properties: Vec::new(),
+            properties: Vec::new(),
+            reset_blocks: Vec::new(),
+            active: Default::default(),
             viewport_blocks: Vec::new(),
             viewport_unkept: false,
             functions: Rc::default(),
             generation: next_generation(),
             share: share::enabled(),
+            rollback: None,
+            layers: Default::default(),
             collecting_ua: false,
             uses_sibling_functions: false,
             container_queries: Vec::new(),
@@ -1477,22 +1536,149 @@ impl Engine {
     }
 
     pub fn compile_sheets(sheets: &[&str]) -> Engine {
+        Self::compile_registered(sheets, &[])
+    }
+
+    pub fn compile_registered(sheets: &[&str], properties: &[Registration]) -> Engine {
         let mut engine = Self::empty();
         // The flag describes THIS sheet: a resize only recompiles when the sheet currently
         // installed actually resolves a viewport unit.
         mapper::reset_viewport_units_seen();
         let mut order = 0u32;
+        let sources: Vec<_> = sheets
+            .iter()
+            .map(|css| {
+                engine.uses_sibling_functions |= siblings::contains_function(css);
+                media::repair_lists(css, &mut engine.diagnostics)
+            })
+            .collect();
+        let parsed: Vec<_> = sources.iter().map(|css| parse_author_sheet(css)).collect();
+        engine.rollback = layers::Rollback::from_sheets(&parsed);
         engine.collect_ua(&mut order);
-        for css in sheets {
-            engine.uses_sibling_functions |= siblings::contains_function(css);
-            let parsed = parse_author_sheet(css);
+        for parsed in parsed {
             engine.diagnostics.extend(parsed.diagnostics);
             if let Some(sheet) = &parsed.sheet {
                 engine.collect(&sheet.rules.0, None, &mut order);
             }
         }
+        if !engine.layers.names.is_empty() {
+            let rank = engine.layers.finish(&engine.conditions);
+            for rule in &mut engine.rules {
+                rule.layer = rank(rule.layer);
+            }
+            for list in engine.keyframes.values_mut() {
+                for b in list {
+                    b.layer = rank(b.layer);
+                }
+            }
+            for list in engine.haptic_patterns.values_mut() {
+                for b in list {
+                    b.2 = rank(b.2);
+                }
+            }
+            for (_, reg) in &mut engine.properties {
+                Rc::make_mut(reg).layer = rank(reg.layer);
+            }
+            Rc::get_mut(&mut engine.functions)
+                .unwrap()
+                .order_layers(rank, engine.layers.conditional.clone());
+        }
+        for mut property in properties.iter().cloned() {
+            if let Some(raw) = property.viewport_initial.as_deref() {
+                property.initial = registered::compute(&property.syntax, raw);
+                engine.viewport_unkept = true;
+            }
+            engine.properties.push((None, Rc::new(property)));
+        }
+        engine.skip_resets();
         engine.shrink();
         engine
+    }
+
+    fn registry(&self, env: &Env) -> Option<Rc<registered::Registry>> {
+        if self.properties.is_empty() {
+            return None;
+        }
+        let mut active = self.active.borrow_mut();
+        if let Some((previous, registry)) = &mut *active {
+            if previous == env
+                || (self.layers.conditional.is_none()
+                    && self.properties.iter().all(|(c, _)| c.is_none()))
+            {
+                *previous = *env;
+                return Some(registry.clone());
+            }
+        }
+        let order = self.layers.ranks(env);
+        let ranks = order.as_deref().unwrap_or_default();
+        let mut registry = registered::Registry::new();
+        for (condition, property) in &self.properties {
+            if condition.is_none_or(|i| self.conditions[i as usize].eval(env)) {
+                if registry.get(&property.name).is_none_or(|old| {
+                    layers::priority(ranks, old.layer) <= layers::priority(ranks, property.layer)
+                }) {
+                    registry.insert(property.name.clone(), property.clone());
+                }
+            }
+        }
+        let registry = Rc::new(registry);
+        *active = Some((*env, registry.clone()));
+        Some(registry)
+    }
+
+    fn skip_resets(&mut self) {
+        if self.reset_blocks.is_empty() || self.layers.conditional.is_some() {
+            return;
+        }
+        let mut defaults = std::collections::HashMap::new();
+        for (condition, reg) in &self.properties {
+            defaults.insert(
+                &reg.name,
+                if !reg.inherits && condition.is_none() {
+                    Some(reg)
+                } else {
+                    None
+                },
+            );
+        }
+        for range in std::mem::take(&mut self.reset_blocks) {
+            let (earlier, rest) = self.rules.split_at_mut(range.start as usize);
+            let rules = &mut rest[..range.len()];
+            if rules.first().is_none_or(|r| r.layer != 1) {
+                continue;
+            }
+            let Some(list) = rules.first().and_then(|r| r.normal_custom.as_ref()) else {
+                continue;
+            };
+            if earlier.iter().any(|r| {
+                r.specificity == 0
+                    && r.normal_custom
+                        .iter()
+                        .chain(&r.important_custom)
+                        .any(|declarations| {
+                            declarations
+                                .iter()
+                                .any(|(name, _)| list.iter().any(|(key, _)| key == name))
+                        })
+            }) {
+                continue;
+            }
+            if list.iter().all(|(name, value)| {
+                name.starts_with("--tw-")
+                    && defaults.get(name).copied().flatten().is_some_and(|reg| {
+                        if vars::is_wide_initial(value) {
+                            true
+                        } else {
+                            registered::compute(&reg.syntax, value)
+                                .is_some_and(|v| Some(v) == reg.initial)
+                        }
+                    })
+            }) {
+                for rule in rules {
+                    rule.normal_custom = None;
+                }
+            }
+        }
     }
 
     fn shrink(&mut self) {
@@ -1527,7 +1713,11 @@ impl Engine {
     }
 
     pub fn classes_keyed_on_the_parent(&self) -> impl Iterator<Item = &str> {
-        self.index.by_parent_class.keys().map(|k| &**k)
+        self.index
+            .by_parent_class
+            .keys()
+            .chain(self.index.by_ancestor_class.keys())
+            .map(|k| &**k)
     }
 
     pub fn uses_group_states(&self) -> bool {
@@ -1562,20 +1752,9 @@ impl Engine {
         new_parent: &Rc<Vars>,
         env: &Env,
     ) -> (Rc<Vars>, Rc<VarChanges>) {
-        let filtered = (!self.percentage_properties.is_empty())
-            .then(|| {
-                changes.filter(|name| {
-                    self.percentage_properties
-                        .iter()
-                        .rev()
-                        .find(|(cond, reg)| {
-                            reg.name == name
-                                && cond.is_none_or(|c| self.conditions[c as usize].eval(env))
-                        })
-                        .is_none_or(|(_, reg)| reg.inherits)
-                })
-            })
-            .flatten();
+        let filtered = self.registry(env).and_then(|registry| {
+            changes.filter(|name| registry.get(name).is_none_or(|reg| reg.inherits))
+        });
         let all = filtered.is_none();
         let inherited = filtered.map(Rc::new).unwrap_or_else(|| changes.clone());
         (
@@ -1607,23 +1786,28 @@ impl Engine {
     /// The last block of that name whose condition holds in `env` (CSS duplicate-name rule). `Rc`
     /// because a running animation keeps the block it started with.
     pub fn keyframes(&self, name: &str, env: &Env) -> Option<Rc<keyframes::Keyframes>> {
+        let order = self.layers.ranks(env);
         self.keyframes
             .get(name)?
             .iter()
-            .rev()
-            .find_map(|entry| match entry.condition {
-                Some(c) if !self.conditions[c as usize].eval(env) => None,
-                _ => Some(entry.block.clone()),
+            .filter(|e| {
+                e.condition
+                    .is_none_or(|i| self.conditions[i as usize].eval(env))
             })
+            .max_by_key(|e| layers::priority(order.as_deref().unwrap_or_default(), e.layer))
+            .map(|e| e.block.clone())
     }
 
     pub fn haptic_pattern(&self, name: &str, env: &Env) -> Option<Rc<haptics::Pattern>> {
+        let order = self.layers.ranks(env);
         self.haptic_patterns
             .get(name)?
             .iter()
-            .rev()
-            .find(|(condition, _)| condition.is_none_or(|c| self.conditions[c as usize].eval(env)))
-            .map(|(_, pattern)| pattern.clone())
+            .filter(|(condition, _, _)| {
+                condition.is_none_or(|c| self.conditions[c as usize].eval(env))
+            })
+            .max_by_key(|e| layers::priority(order.as_deref().unwrap_or_default(), e.2))
+            .map(|(_, pattern, _)| pattern.clone())
     }
 
     pub fn keyframes_for(
@@ -1725,6 +1909,23 @@ impl Engine {
                 f(i, BUCKET_ROOT);
             }
         }
+        if !ix.by_ancestor_class.is_empty() {
+            let mut seen = ix.ancestor_hits.take();
+            for parent in std::iter::successors(node.parent(), MatchDom::parent) {
+                parent.each_class(&mut |class| {
+                    if let Some(rules) = ix.by_ancestor_class.get(class) {
+                        if !seen.contains(&rules[0]) {
+                            seen.push(rules[0]);
+                            for &i in rules {
+                                f(i, BUCKET_PARENT);
+                            }
+                        }
+                    }
+                });
+            }
+            seen.clear();
+            ix.ancestor_hits.replace(seen);
+        }
         if !(ix.by_parent_tag.is_empty()
             && ix.by_parent_class.is_empty()
             && ix.by_parent_id.is_empty())
@@ -1753,9 +1954,37 @@ impl Engine {
         parent: Option<&lightningcss::rules::style::StyleRule<'i>>,
     ) {
         for rule in rules {
+            let layer = self.layers.rank(self.collecting_ua);
             let nested;
             let style = match rule {
-                CssRule::Style(style) if parent.is_none() => style,
+                CssRule::LayerStatement(statement) => {
+                    for name in &statement.names {
+                        self.layers
+                            .register(Some(name), condition, &mut self.diagnostics);
+                    }
+                    continue;
+                }
+                CssRule::LayerBlock(block) => {
+                    let outer = self.layers.current;
+                    self.layers.current =
+                        self.layers
+                            .register(block.name.as_ref(), condition, &mut self.diagnostics);
+                    self.collect_scope(&block.rules.0, condition, order, starting, parent);
+                    self.layers.current = outer;
+                    continue;
+                }
+                CssRule::Style(style) => {
+                    if let Some(parent) = parent {
+                        let mut bound = style.clone();
+                        for sel in &mut bound.selectors.0 {
+                            *sel = state_groups::bind_parent(sel.clone(), &parent.selectors.0);
+                        }
+                        nested = bound;
+                        &nested
+                    } else {
+                        style
+                    }
+                }
                 CssRule::NestedDeclarations(rule) if parent.is_some() => {
                     let parent = parent.expect("nested declarations have a parent selector");
                     nested = lightningcss::rules::style::StyleRule {
@@ -1772,10 +2001,24 @@ impl Engine {
                     continue;
                 }
                 CssRule::Media(m) => {
-                    match media::parse_list(&m.query) {
+                    let text = media::list_text(&m.query);
+                    match media::parse_list_reporting(&m.query, |reason| {
+                        mapper::once(
+                            &mut self.diagnostics,
+                            format!(
+                                "@media {text} uses {reason}. That query never matches ({})",
+                                media::SUPPORTED
+                            ),
+                        );
+                    }) {
                         Ok(cond) => {
-                            let idx =
-                                self.push_condition(cond, condition, &media::list_text(&m.query));
+                            if cond.has_unknown() {
+                                mapper::once(&mut self.diagnostics,format!(
+                                    "@media {text} contains an unknown feature. Use a supported feature ({})",
+                                    media::SUPPORTED
+                                ));
+                            }
+                            let idx = self.push_condition(cond, condition, &text);
                             self.collect_scope(&m.rules.0, Some(idx), order, starting, parent);
                         }
                         Err(reason) => mapper::once(
@@ -1790,26 +2033,39 @@ impl Engine {
                     continue;
                 }
                 CssRule::Property(property) => {
-                    use lightningcss::values::syntax::{
-                        ParsedComponent, SyntaxComponentKind, SyntaxString,
-                    };
-                    let percentage = matches!(&property.syntax, SyntaxString::Components(parts)
-                        if parts.len() == 1 && matches!(parts[0].kind, SyntaxComponentKind::Percentage));
-                    if percentage {
-                        if let Some(ParsedComponent::Percentage(initial)) = &property.initial_value
-                        {
-                            self.percentage_properties.push((
-                                condition,
-                                registered::PercentageRegistration {
-                                    name: property.name.0.to_string(),
-                                    inherits: property.inherits,
-                                    initial: initial.0,
-                                },
-                            ));
+                    use lightningcss::traits::ToCss;
+                    let initial = match &property.initial_value {
+                        Some(value) => {
+                            if !value
+                                .to_css_string(Default::default())
+                                .is_ok_and(|css| registered::independent(&css))
+                            {
+                                continue;
+                            }
+                            let (computed, viewport) =
+                                mapper::noting_viewport_units(|| registered::serialize(value));
+                            self.viewport_unkept |= viewport;
+                            let Some(computed) = computed else { continue };
+                            Some(computed)
                         }
-                    } else {
-                        at_rule_ignored(rule, &mut self.diagnostics);
-                    }
+                        None if property.syntax
+                            == lightningcss::values::syntax::SyntaxString::Universal =>
+                        {
+                            None
+                        }
+                        None => continue,
+                    };
+                    self.properties.push((
+                        condition,
+                        Rc::new(Registration {
+                            layer,
+                            name: property.name.0.to_string(),
+                            inherits: property.inherits,
+                            syntax: property.syntax.clone(),
+                            initial,
+                            viewport_initial: None,
+                        }),
+                    ));
                     continue;
                 }
                 CssRule::Keyframes(kf) => {
@@ -1855,7 +2111,7 @@ impl Engine {
                             .haptic_patterns
                             .entry(name)
                             .or_default()
-                            .push((condition, pat)),
+                            .push((condition, pat, layer)),
                         Err(message) => mapper::once(&mut self.diagnostics, message),
                     }
                     continue;
@@ -1868,7 +2124,7 @@ impl Engine {
                     let cond = condition.map(|c| self.conditions[c as usize].clone());
                     let table = Rc::get_mut(&mut self.functions)
                         .expect("functions are collected before the engine is shared");
-                    table.add(&text, cond, &mut self.diagnostics);
+                    table.add(&text, layer, cond, &mut self.diagnostics);
                     self.uses_containers |= table.uses_containers();
                     continue;
                 }
@@ -1928,12 +2184,14 @@ impl Engine {
                 } else {
                     sel.clone().into_owned()
                 };
+                let owned = state_groups::forgive(owned, None);
                 // UA rules lose to every author rule; a split group keeps the specificity it had whole.
                 let specificity = if self.collecting_ua {
                     0
                 } else {
                     owned.specificity()
                 };
+                let owned = state_groups::forgive(owned, Some(&mut self.diagnostics));
                 let variants: Vec<Selector<'static>> = match state_groups::expand(&sel_text(&owned))
                 {
                     Some(texts) => texts
@@ -1944,12 +2202,15 @@ impl Engine {
                     None => vec![owned],
                 };
                 for owned in variants {
+                    let owned = state_groups::unwrap(owned);
                     let sel = &owned;
+                    let live = state_groups::live(sel);
+                    let single_peer = live && state_groups::single_peer(sel);
                     let Some((states, ancestor)) = classify_states(sel, &mut self.diagnostics)
                     else {
                         continue;
                     };
-                    let pseudo = sel.pseudo_element().and_then(pseudo_box);
+                    let pseudo = rule_pseudo(sel).and_then(pseudo_box);
                     let control_origin = if pseudo.is_some_and(|p| {
                         p.control_index().is_some() || matches!(p, PseudoElement::EditorPart(..))
                     }) {
@@ -2035,12 +2296,17 @@ impl Engine {
                     self.group_states |= ancestor.is_some();
                     self.generated_states |= generated && (states != 0 || ancestor.is_some());
                     self.state_custom |= pseudo.is_none()
-                        && (states != 0 || ancestor.is_some())
+                        && (live || states != 0 || ancestor.is_some())
                         && (converted.normal_custom.is_some()
                             || converted.important_custom.is_some());
                     self.index.file(sel, self.rules.len() as u32);
                     self.rules.push(RuleEntry {
+                        has_important: !style.declarations.important_declarations.is_empty(),
+                        layer,
+                        index: self.rules.len() as u32,
                         selector: owned,
+                        live,
+                        single_peer,
                         control_origin,
                         normal: converted.normal.clone(),
                         important: converted.important.clone(),
@@ -2056,6 +2322,7 @@ impl Engine {
                         important_animations: converted.important_animations.clone(),
                         normal_animation_patch: converted.normal_animation_patch.clone(),
                         important_animation_patch: converted.important_animation_patch.clone(),
+                        has_extras: RuleEntry::has_extras(&converted),
                         normal_extras: converted.normal_extras.clone(),
                         important_extras: converted.important_extras.clone(),
                         normal_custom: converted.normal_custom.clone(),
@@ -2083,6 +2350,21 @@ impl Engine {
                 }
             }
             let rules = first_rule..self.rules.len() as u32;
+            if converted.normal_custom.is_some() && style.selectors.0.len() == 4 {
+                let mut selectors = style
+                    .selectors
+                    .0
+                    .iter()
+                    .map(|s| sel_text(s).trim_start_matches(':').to_owned())
+                    .collect::<Vec<_>>();
+                selectors.sort_unstable();
+                if selectors == ["*", "after", "backdrop", "before"] {
+                    self.reset_blocks.push(rules.clone());
+                }
+            }
+            if let Some(rollback) = &mut self.rollback {
+                rollback.record(rules.clone(), &style.declarations);
+            }
             if viewport && !rules.is_empty() {
                 use lightningcss::traits::ToCss as _;
                 let declarations = style
@@ -2114,7 +2396,12 @@ impl Engine {
             for nested in &style.rules.0 {
                 if matches!(
                     nested,
-                    CssRule::StartingStyle(_) | CssRule::NestedDeclarations(_)
+                    CssRule::StartingStyle(_)
+                        | CssRule::NestedDeclarations(_)
+                        | CssRule::Style(_)
+                        | CssRule::Media(_)
+                        | CssRule::Supports(_)
+                        | CssRule::Container(_)
                 ) {
                     self.collect_scope(
                         std::slice::from_ref(nested),
@@ -2363,12 +2650,18 @@ impl Engine {
         let el = element::El(node, false);
         let mut matched: Vec<&RuleEntry> = Vec::new();
         let mut generated_dependencies = Vec::new();
+        let deps = std::cell::RefCell::new(element::Watches::default());
         let mut custom_dependencies = Vec::new();
         let mut inactive_custom = Vec::new();
         let mut tested = 0u64;
         let mut by_bucket = [0u32; 6];
         self.candidates(&node, &mut |i, bucket| {
             let rule = &self.rules[i as usize];
+            match rule.pseudo {
+                Some(PseudoElement::Marker) if !node.has_tag("li") => return,
+                Some(PseudoElement::DetailsContent) if !node.has_tag("details") => return,
+                _ => {}
+            }
             if let Some(c) = rule.condition {
                 if !self.conditions[c as usize].eval(env) {
                     return;
@@ -2383,16 +2676,31 @@ impl Engine {
             };
             let mut ctx: MatchingContext<'_, '_, element::Impl> =
                 MatchingContext::new(mode, None, None, QuirksMode::NoQuirks);
-            if matches_selector(
-                rule.control_origin.as_deref().unwrap_or(&rule.selector),
-                0,
-                None,
-                &el,
-                &mut ctx,
-                &mut |_, _| {},
-            ) && rule
-                .container
-                .is_none_or(|q| self.container_queries[q as usize].eval(parent_vars))
+            let selector = rule.control_origin.as_deref().unwrap_or(&rule.selector);
+            let hit = if rule.live {
+                let obs = element::Observer {
+                    deps: &deps,
+                    peer_subject: rule.single_peer.then(|| node.key()),
+                };
+                let hit = matches_selector(
+                    selector,
+                    0,
+                    None,
+                    &element::El(node, obs),
+                    &mut ctx,
+                    &mut |_, _| {},
+                );
+                if rule.single_peer {
+                    deps.borrow_mut().finish(node, hit);
+                }
+                hit
+            } else {
+                matches_selector(selector, 0, None, &el, &mut ctx, &mut |_, _| {})
+            };
+            if hit
+                && rule
+                    .container
+                    .is_none_or(|q| self.container_queries[q as usize].eval(parent_vars))
             {
                 let stateful = rule.states != 0 || rule.ancestor.is_some();
                 let generated = matches!(
@@ -2444,15 +2752,27 @@ impl Engine {
                 matched.push(rule);
             }
         });
+        let live_deps = deps.into_inner().into_vec();
+        if custom_dependencies.is_empty() {
+            custom_dependencies = live_deps;
+        } else {
+            custom_dependencies.extend(live_deps);
+        }
         let has_starting = !starting && matched.iter().any(|rule| rule.starting);
         if !starting {
             matched.retain(|rule| !rule.starting);
         }
-        let base = self.rules.as_ptr() as usize;
-        let index_of = |r: &RuleEntry| {
-            ((r as *const RuleEntry as usize - base) / std::mem::size_of::<RuleEntry>()) as u32
-        };
-        matched.sort_by_key(|r| (r.specificity, r.order, index_of(r)));
+        let index_of = |r: &RuleEntry| r.index;
+        let order = self.layers.ranks(env);
+        let ranks = order.as_deref().unwrap_or_default();
+        matched.sort_by_key(|r| r.sort_key(ranks));
+        let reverted;
+        if let Some(rollback) = &self.rollback {
+            reverted = rollback.apply(&matched, ranks);
+            for (i, rule) in &reverted {
+                matched[*i] = rule;
+            }
+        }
         let t1 = probe.then(std::time::Instant::now);
 
         let uses_siblings = (inline.is_some()
@@ -2506,10 +2826,18 @@ impl Engine {
 
         // Duplicates stay (`vars::resolve` is last-wins in push order). Borrowed because Tailwind's
         // universal block is ~40 declarations per element.
+        let priorities = if inline
+            .is_some_and(|s| s.priority.is_some() || s.important_motion.is_some())
+            || matched.iter().any(|r| r.has_important)
+        {
+            &[false, true][..]
+        } else {
+            &[false][..]
+        };
         let mut own_custom: Vec<&(String, String)> = Vec::new();
         let mut state_custom: [Vec<&(String, String)>; STATE_RUNGS] = Default::default();
-        for important_pass in [false, true] {
-            for r in &matched {
+        for &important_pass in priorities {
+            for r in cascade(&matched, important_pass) {
                 let declared = if important_pass {
                     &r.important_custom
                 } else {
@@ -2538,37 +2866,40 @@ impl Engine {
                 }
             }
         }
-        let mut registrations = Vec::new();
-        for (condition, registration) in &self.percentage_properties {
-            if condition.is_some_and(|c| !self.conditions[c as usize].eval(env)) {
-                continue;
+        let registrations = self.registry(env);
+        let resolve_vars = |decls: &[&(String, String)], size, diagnostics: &mut Vec<String>| {
+            if let Some(registry) = &registrations {
+                mapper::with_font_basis(size, || {
+                    vars::resolve_registered(parent_vars, decls, registry, env, diagnostics)
+                })
+            } else {
+                vars::resolve(parent_vars, decls, env, diagnostics)
             }
-            registrations
-                .retain(|r: &registered::PercentageRegistration| r.name != registration.name);
-            registrations.push(registration.clone());
-        }
-        let vars =
-            vars::resolve_registered(parent_vars, &own_custom, &registrations, env, diagnostics);
+        };
+        let (mut vars, schemed) = if registrations.is_some() {
+            mapper::noting_light_dark(|| resolve_vars(&own_custom, parent_font_size, diagnostics))
+        } else {
+            (
+                resolve_vars(&own_custom, parent_font_size, diagnostics),
+                false,
+            )
+        };
         let _color_scheme = mapper::ColorSchemeScope::enter(used_dark(&vars, env));
-        let state_vars: [Option<Rc<Vars>>; STATE_RUNGS] = std::array::from_fn(|rung| {
+        let resolve_state = |rung: usize, size, diagnostics: &mut Vec<String>| {
             if state_custom[rung].is_empty() {
                 return None;
             }
             let mut combined = own_custom.clone();
             combined.extend(state_custom[rung].iter().copied());
-            Some(vars::resolve_registered(
-                parent_vars,
-                &combined,
-                &registrations,
-                env,
-                diagnostics,
-            ))
-        });
+            Some(resolve_vars(&combined, size, diagnostics))
+        };
+        let mut state_vars: [Option<Rc<Vars>>; STATE_RUNGS] =
+            std::array::from_fn(|i| resolve_state(i, parent_font_size, diagnostics));
 
         let mut font_size: Option<f32> = None;
         let mut rung_font: [Option<f32>; STATE_RUNGS] = [None; STATE_RUNGS];
-        for important_pass in [false, true] {
-            for r in &matched {
+        for &important_pass in priorities {
+            for r in cascade(&matched, important_pass) {
                 if r.pseudo.is_some() || r.ancestor.is_some() {
                     continue;
                 }
@@ -2592,11 +2923,21 @@ impl Engine {
             }
         }
         let font_size = font_size.unwrap_or(parent_font_size);
+        if registrations.is_some() {
+            if (schemed || font_size != parent_font_size) && !own_custom.is_empty() {
+                vars = resolve_vars(&own_custom, font_size, diagnostics);
+            }
+            for (i, state) in state_vars.iter_mut().enumerate() {
+                let size = rung_font[i].unwrap_or(font_size);
+                if state.is_some() && size != parent_font_size {
+                    *state = resolve_state(i, size, diagnostics);
+                }
+            }
+        }
         let mut descriptor = gpui::TextStyleRefinement::default();
         let mut rung_descriptors: [gpui::TextStyleRefinement; STATE_RUNGS] = Default::default();
-        for important in [false, true] {
-            for rule in matched
-                .iter()
+        for &important in priorities {
+            for rule in cascade(&matched, important)
                 .filter(|rule| rule.pseudo.is_none() && rule.ancestor.is_none())
             {
                 let rung = rung_of(rule.states);
@@ -2640,16 +2981,15 @@ impl Engine {
         let mut extras = Extras::default();
         // Kept out of `base`: a `::after { content: "" }` must not give the originating element an
         // empty content string.
-        let mut before = (StyleRefinement::default(), Extras::default());
-        let mut after = (StyleRefinement::default(), Extras::default());
-        let mut placeholder = (StyleRefinement::default(), Extras::default());
-        let mut selection = (StyleRefinement::default(), Extras::default());
-        let mut file_button = (StyleRefinement::default(), Extras::default());
+        let mut before: Option<(StyleRefinement, Extras)> = None;
+        let mut after: Option<(StyleRefinement, Extras)> = None;
+        let mut placeholder: Option<(StyleRefinement, Extras)> = None;
+        let mut selection: Option<(StyleRefinement, Extras)> = None;
+        let mut parts: [Option<Box<(StyleRefinement, Extras)>>; 2] = Default::default();
+        let mut file_button: Option<(StyleRefinement, Extras)> = None;
         let mut controls: [Option<ControlFold>; 4] = Default::default();
         let mut editor_parts: Vec<(EditorPartKind, &'static str, (StyleRefinement, Extras))> =
             Vec::new();
-        let (mut any_before, mut any_after, mut any_placeholder) = (false, false, false);
-        let (mut any_selection, mut any_file_button) = (false, false);
         let mut rung_outline = [mapper::OutlinePatch::default(); STATE_RUNGS];
         let mut held_decoration: Option<mapper::DecorationPatch> = None;
         macro_rules! over_state_buckets {
@@ -2768,8 +3108,8 @@ impl Engine {
                 }
             }};
         }
-        for important_pass in [false, true] {
-            for r in &matched {
+        for &important_pass in priorities {
+            for r in cascade(&matched, important_pass) {
                 if let Some(decoration) = held_decoration.take() {
                     extras.decoration = decoration;
                 }
@@ -2837,17 +3177,22 @@ impl Engine {
                         );
                         continue;
                     }
-                    let (slot, seen) = match which {
-                        PseudoElement::Before => (&mut before, &mut any_before),
-                        PseudoElement::After => (&mut after, &mut any_after),
-                        PseudoElement::Placeholder => (&mut placeholder, &mut any_placeholder),
-                        PseudoElement::Selection => (&mut selection, &mut any_selection),
+                    let slot = match which {
+                        PseudoElement::Marker | PseudoElement::DetailsContent => {
+                            let index = usize::from(which == PseudoElement::DetailsContent);
+                            &mut **parts[index].get_or_insert_with(Default::default)
+                        }
+                        PseudoElement::Before => before.get_or_insert_with(Default::default),
+                        PseudoElement::After => after.get_or_insert_with(Default::default),
+                        PseudoElement::Placeholder => {
+                            placeholder.get_or_insert_with(Default::default)
+                        }
+                        PseudoElement::Selection => selection.get_or_insert_with(Default::default),
                         PseudoElement::FileSelectorButton => {
-                            (&mut file_button, &mut any_file_button)
+                            file_button.get_or_insert_with(Default::default)
                         }
                         _ => unreachable!("control pseudo-elements handled above"),
                     };
-                    *seen = true;
                     slot.1.refine(if important_pass {
                         &r.important_extras
                     } else {
@@ -2876,11 +3221,13 @@ impl Engine {
                 }
                 let radius_inherit = extras.radius_inherit;
                 let svg_before = state_rule.then(|| svg_base(&extras));
-                extras.refine(if important_pass {
-                    &r.important_extras
-                } else {
-                    &r.normal_extras
-                });
+                if r.has_extras[usize::from(important_pass)] {
+                    extras.refine(if important_pass {
+                        &r.important_extras
+                    } else {
+                        &r.normal_extras
+                    });
+                }
                 if state_rule {
                     keep_base_radius_inherit(&mut extras, radius_inherit, diagnostics);
                 }
@@ -3019,8 +3366,8 @@ impl Engine {
             }
         }
         let mut transition_components = transition::Collector::default();
-        for important in [false, true] {
-            for rule in &matched {
+        for &important in priorities {
+            for rule in cascade(&matched, important) {
                 if rule.pseudo.is_some() || rule.states != 0 || rule.ancestor.is_some() {
                     continue;
                 }
@@ -3106,21 +3453,30 @@ impl Engine {
                 &mut focus,
                 &mut focus_within,
             ];
-            for (i, bucket) in rungs.into_iter().enumerate() {
+            let seen = [
+                &mut any_active,
+                &mut any_hover,
+                &mut any_focus_visible,
+                &mut any_focus,
+                &mut any_focus_within,
+            ];
+            for (i, (bucket, seen)) in rungs.into_iter().zip(seen).enumerate() {
                 let size = rung_font[i].unwrap_or(font_size);
-                if size == font_size && rung_faces[i] == computed_font {
+                let scope = state_vars[i].as_ref().unwrap_or(&vars);
+                if state_vars[i].is_some() {
+                    *seen = true;
+                } else if size == font_size && rung_faces[i] == computed_font {
                     continue;
                 }
                 let mut again = StyleRefinement::default();
                 let mut scratch = Extras::default();
                 let mut quiet = Vec::new();
-                for important_pass in [false, true] {
-                    for r in matched
-                        .iter()
+                for &important_pass in priorities {
+                    for r in cascade(&matched, important_pass)
                         .filter(|r| r.pseudo.is_none() && r.ancestor.is_none() && r.states == 0)
                     {
                         r.half(important_pass).apply(
-                            &vars,
+                            scope,
                             env,
                             size,
                             parent_font_size,
@@ -3131,19 +3487,21 @@ impl Engine {
                             &mut quiet,
                         );
                     }
-                }
-                if let Some(inline) = inline {
-                    Half::of_inline(inline).apply(
-                        &vars,
-                        env,
-                        size,
-                        parent_font_size,
-                        &rung_faces[i],
-                        parent_font,
-                        &mut again,
-                        &mut scratch,
-                        &mut quiet,
-                    );
+                    if let Some((half, _)) =
+                        inline.and_then(|inline| Half::of_inline_at(inline, important_pass))
+                    {
+                        half.apply(
+                            scope,
+                            env,
+                            size,
+                            parent_font_size,
+                            &rung_faces[i],
+                            parent_font,
+                            &mut again,
+                            &mut scratch,
+                            &mut quiet,
+                        );
+                    }
                 }
                 again.refine(bucket);
                 *bucket = again;
@@ -3241,7 +3599,7 @@ impl Engine {
                 mapper::apply_current_color(refinement, CurrentColorTargets::default(), color);
             }
         }
-        for (refinement, own) in [&mut before, &mut after] {
+        for (refinement, own) in [&mut before, &mut after].into_iter().flatten() {
             if own.current_color != CurrentColorTargets::default()
                 || mapper::border_needs_current_color(refinement)
             {
@@ -3277,7 +3635,10 @@ impl Engine {
             &mut placeholder,
             &mut selection,
             &mut file_button,
-        ] {
+        ]
+        .into_iter()
+        .flatten()
+        {
             own.decoration.apply(&mut refinement.text);
         }
         for (_, _, (refinement, own)) in &mut editor_parts {
@@ -3285,11 +3646,17 @@ impl Engine {
         }
         mapper::compute_overflow(&mut base, &mut extras);
         mapper::apply_size_containment(&mut base, &extras);
-        mapper::compute_overflow(&mut before.0, &mut before.1);
-        mapper::compute_overflow(&mut after.0, &mut after.1);
         mapper::drop_static_insets(&mut base, &extras);
-        mapper::drop_static_insets(&mut before.0, &before.1);
-        mapper::drop_static_insets(&mut after.0, &after.1);
+        let pseudo_box = |(mut style, mut extras): (StyleRefinement, Extras)| {
+            let content = extras.content.clone()?;
+            mapper::compute_overflow(&mut style, &mut extras);
+            mapper::drop_static_insets(&mut style, &extras);
+            Some(Rc::new(PseudoBox {
+                content,
+                style: Rc::new(style),
+                extras,
+            }))
+        };
 
         let state_may_change_geometry = [
             any_hover.then_some(&hover),
@@ -3366,29 +3733,13 @@ impl Engine {
                 }
             },
             extras,
-            before: any_before
-                .then(|| before.1.content.clone())
-                .flatten()
-                .map(|content| {
-                    Rc::new(PseudoBox {
-                        content,
-                        style: Rc::new(before.0),
-                        extras: before.1,
-                    })
-                }),
-            after: any_after
-                .then(|| after.1.content.clone())
-                .flatten()
-                .map(|content| {
-                    Rc::new(PseudoBox {
-                        content,
-                        style: Rc::new(after.0),
-                        extras: after.1,
-                    })
-                }),
-            placeholder: any_placeholder.then(|| Rc::new(placeholder.0)),
-            selection: any_selection.then(|| Rc::new(selection.0)),
-            file_selector_button: any_file_button.then(|| Rc::new(file_button.0)),
+            before: before.and_then(pseudo_box),
+            after: after.and_then(pseudo_box),
+            placeholder: placeholder.map(|p| Rc::new(p.0)),
+            selection: selection.map(|p| Rc::new(p.0)),
+            marker: parts[0].take().map(|p| Rc::new(p.0)),
+            details_content: parts[1].take().map(|p| Rc::new(p.0)),
+            file_selector_button: file_button.map(|p| Rc::new(p.0)),
             editor_parts: (!editor_parts.is_empty()).then(|| {
                 Rc::new(
                     editor_parts
@@ -3451,7 +3802,9 @@ impl Engine {
             }
         }
         let animated_registrations: Vec<_> = registrations
-            .into_iter()
+            .iter()
+            .filter(|_| !states.animations.is_empty())
+            .flat_map(|r| r.values())
             .filter(|registration| {
                 states.animations.iter().any(|animation| {
                     self.keyframes(&animation.name, env).is_some_and(|frames| {
@@ -3465,6 +3818,7 @@ impl Engine {
                     })
                 })
             })
+            .filter_map(|reg| reg.animated())
             .collect();
         if !animated_registrations.is_empty() {
             states.custom_animation = Some(Rc::new(CustomAnimationContext::new(
@@ -3580,6 +3934,7 @@ impl Engine {
             .entry(name)
             .or_default()
             .push(KeyframesBlock {
+                layer: self.layers.rank(self.collecting_ua),
                 condition,
                 block: Rc::new(keyframes::Keyframes { steps, dynamic }),
             });
@@ -3799,6 +4154,9 @@ pub(crate) fn classify_states(
     sel: &Selector<'_>,
     diagnostics: &mut Vec<String>,
 ) -> Option<(u8, Option<AncestorState>)> {
+    if state_groups::live(sel) {
+        return Some((0, None));
+    }
     let mut states = 0u8;
     let mut ancestor: Option<AncestorState> = None;
     let mut iter = sel.iter();
@@ -3821,11 +4179,6 @@ pub(crate) fn classify_states(
                 | parcel_selectors::parser::Combinator::SlotAssignment
                 | parcel_selectors::parser::Combinator::Part
         );
-        let sibling = matches!(
-            combinator,
-            parcel_selectors::parser::Combinator::NextSibling
-                | parcel_selectors::parser::Combinator::LaterSibling
-        );
         let mut here = 0u8;
         for component in &mut iter {
             compound_len += 1;
@@ -3837,15 +4190,6 @@ pub(crate) fn classify_states(
         if same_element {
             states |= here;
             continue;
-        }
-        if sibling {
-            diagnostics.push(format!(
-                "a sibling-state selector (`+` / `~` with `:hover` on the LEFT) has nothing to \
-                 hang on — gpui's group mechanism keys off an ANCESTOR's hitbox. The rule was \
-                 dropped: {}",
-                sel_text(sel)
-            ));
-            return None;
         }
         if ancestor.is_some() {
             mapper::once(
@@ -3866,6 +4210,16 @@ pub(crate) fn classify_states(
     Some((states, ancestor))
 }
 
+// Selector::from(components) does not set parcel's pseudo-element flag.
+fn rule_pseudo<'a, 'i>(
+    sel: &'a Selector<'i>,
+) -> Option<&'a lightningcss::selector::PseudoElement<'i>> {
+    sel.iter().find_map(|part| match part {
+        Component::PseudoElement(pseudo) => Some(pseudo),
+        _ => None,
+    })
+}
+
 /// `::before` / `::after` give the generated box; any other pseudo-element styles part of a box and
 /// is `None`. Returns `false` when the rule must be dropped, so no rule compiles into an entry that
 /// never matches without saying so.
@@ -3878,6 +4232,8 @@ fn pseudo_box(
         PE::After => Some(PseudoElement::After),
         PE::Placeholder(_) => Some(PseudoElement::Placeholder),
         PE::Selection(_) => Some(PseudoElement::Selection),
+        PE::Marker => Some(PseudoElement::Marker),
+        PE::DetailsContent => Some(PseudoElement::DetailsContent),
         PE::FileSelectorButton(_) => Some(PseudoElement::FileSelectorButton),
         PE::CustomFunction { name, arguments } => {
             let kind = match name.as_ref() {
@@ -3918,7 +4274,7 @@ fn control_origin_selector(sel: &Selector<'_>) -> Option<Selector<'static>> {
     use lightningcss::selector::PseudoElement as PE;
     use lightningcss::traits::IntoOwned as _;
     let mut text = sel_text(sel);
-    match sel.pseudo_element()? {
+    match rule_pseudo(sel)? {
         PE::Custom { name } => {
             let marker = format!("::{name}");
             let start = text.rfind(&marker)?;
@@ -3965,7 +4321,13 @@ fn is_webkit_scrollbar(
 }
 
 pub(crate) fn audit_selector(sel: &Selector<'_>, diagnostics: &mut Vec<String>) -> bool {
-    audit_components(sel, sel.iter_raw_match_order(), false, false, diagnostics)
+    audit_components(
+        sel,
+        sel.iter_raw_match_order(),
+        false,
+        state_groups::live(sel),
+        diagnostics,
+    )
 }
 
 fn audit_live_selector(sel: &Selector<'_>, diagnostics: &mut Vec<String>) -> bool {
@@ -4060,7 +4422,18 @@ where
 
 fn matches_from_props(pc: &PseudoClass<'_>) -> bool {
     match pc {
-        PseudoClass::Disabled
+        PseudoClass::Required
+        | PseudoClass::Optional
+        | PseudoClass::ReadOnly(_)
+        | PseudoClass::ReadWrite(_)
+        | PseudoClass::Default
+        | PseudoClass::Open
+        | PseudoClass::PopoverOpen
+        | PseudoClass::Autofill(_)
+        | PseudoClass::Visited
+        | PseudoClass::Target
+        | PseudoClass::Dir { .. }
+        | PseudoClass::Disabled
         | PseudoClass::Enabled
         | PseudoClass::Checked
         | PseudoClass::Indeterminate
@@ -4239,12 +4612,22 @@ pub fn set_capture_rule_text(on: bool) {
     CAPTURE_RULE_TEXT.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+#[cfg(test)]
+thread_local! {
+    static AUDIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 fn capture_rule_text() -> bool {
+    #[cfg(test)]
+    if AUDIT.get() {
+        return true;
+    }
     CAPTURE_RULE_TEXT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[derive(Debug, Clone)]
 pub struct MatchedRule {
+    pub layer: Option<String>,
+    pub layer_rank: u16,
     pub selector: String,
     pub specificity: u32,
     pub order: u32,
@@ -4269,7 +4652,6 @@ fn state_name(states: u8) -> &'static str {
 
 impl Engine {
     pub fn matched_rules<D: MatchDom>(&self, node: D, env: &Env) -> Vec<MatchedRule> {
-        let el = element::El(node, false);
         let mut matched: Vec<&RuleEntry> = Vec::new();
         self.candidates(&node, &mut |i, _| {
             let rule = &self.rules[i as usize];
@@ -4289,7 +4671,7 @@ impl Engine {
                 rule.control_origin.as_deref().unwrap_or(&rule.selector),
                 0,
                 None,
-                &el,
+                &element::El(node, rule.live),
                 &mut ctx,
                 &mut |_, _| {},
             ) && rule
@@ -4299,10 +4681,18 @@ impl Engine {
                 matched.push(rule);
             }
         });
-        matched.sort_by_key(|r| (r.specificity, r.order));
+        let order = self.layers.ranks(env);
+        let ranks = order.as_deref().unwrap_or_default();
+        matched.sort_by_key(|r| r.sort_key(ranks));
         matched
             .into_iter()
             .map(|r| MatchedRule {
+                layer_rank: layers::priority(ranks, r.layer),
+                layer: self
+                    .layers
+                    .names
+                    .get((r.layer as usize).wrapping_sub(1))
+                    .cloned(),
                 selector: sel_text(&r.selector),
                 specificity: r.specificity,
                 order: r.order,
@@ -4314,6 +4704,8 @@ impl Engine {
                     PseudoElement::After => "::after",
                     PseudoElement::Placeholder => "::placeholder",
                     PseudoElement::Selection => "::selection",
+                    PseudoElement::Marker => "::marker",
+                    PseudoElement::DetailsContent => "::details-content",
                     PseudoElement::FileSelectorButton => "::file-selector-button",
                     PseudoElement::RangeTrack => "::-webkit-slider-runnable-track",
                     PseudoElement::RangeThumb => "::-webkit-slider-thumb",
@@ -4365,12 +4757,15 @@ pub fn query_all_in<D: MatchDom>(
     let sheet = StyleSheet::parse(&src, ParserOptions::default())
         .map_err(|e| format!("selector parse error: {e}"))?;
     let mut diagnostics: Vec<String> = Vec::new();
-    let mut selectors: Vec<&Selector<'_>> = Vec::new();
+    let mut selectors: Vec<Selector<'_>> = Vec::new();
     for rule in &sheet.rules.0 {
         let CssRule::Style(style) = rule else {
             return Err(format!("`{sel}` is not a selector"));
         };
         for s in &style.selectors.0 {
+            let owned = state_groups::forgive(s.clone(), None);
+            let owned = state_groups::forgive(owned, Some(&mut diagnostics));
+            let s = &owned;
             if !probe_runnable(s) {
                 return Err(format!(
                     "selector rejected (matcher cannot run it — :has()/nesting?): {}",
@@ -4381,7 +4776,7 @@ pub fn query_all_in<D: MatchDom>(
                 if !audit_live_selector(s, &mut diagnostics) {
                     return Err(join_diagnostics(&diagnostics));
                 }
-                selectors.push(s);
+                selectors.push(owned);
                 continue;
             }
             let (states, ancestor) = match classify_states(s, &mut diagnostics) {
@@ -4399,7 +4794,7 @@ pub fn query_all_in<D: MatchDom>(
                     sel_text(s)
                 ));
             }
-            selectors.push(s);
+            selectors.push(owned);
         }
     }
     if selectors.is_empty() {
@@ -5151,7 +5546,7 @@ mod tests {
         assert!(s.focus.is_none());
     }
 
-    fn group_doc() -> Doc {
+    fn group_doc() -> Doc<'static> {
         Doc {
             nodes: vec![
                 ("", "", 0, vec![]),
@@ -5329,7 +5724,11 @@ mod tests {
             out.push(format!(
                 "{} | {} {} {} {:?} {:?} {:?} | {:?} | {:?} | {:?} {:?} | {:?} {:?} | {:?} {:?} | {:?} | {:?} | \
                  {:?} {:?} | {:?} {:?} | {:?} | {:?}",
-                sel_text(&r.selector),
+                if r.layer == 0 || r.layer == u16::MAX {
+                    sel_text(&r.selector)
+                } else {
+                    format!("@{} {}", r.layer, sel_text(&r.selector))
+                },
                 r.specificity,
                 r.order,
                 r.states,
@@ -5872,7 +6271,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unsupported_media_feature_drops_the_block() {
+    fn contrast_more_does_not_match_by_default() {
         let engine = Engine::compile("@media (prefers-contrast: more) { .box { opacity: 0.9 } }");
         assert_eq!(
             engine
@@ -5948,17 +6347,14 @@ mod tests {
         }
     }
 
-    /// A ladder state inside `:not()` silently INVERTS: the matcher answers "would match" for
-    /// `:hover`, so `:not(:hover)` could only ever be false.
     #[test]
-    fn a_ladder_state_inside_a_functional_pseudo_is_rejected() {
-        let engine = audited(".box:not(:hover)");
+    fn negated_hover_uses_the_live_state() {
         assert_eq!(
-            engine
+            audited(".box:not(:hover)")
                 .compute(box_node(), None, &Env::default())
                 .base
                 .opacity,
-            None
+            Some(0.5)
         );
     }
 
@@ -6078,6 +6474,35 @@ mod tests {
     }
 
     #[test]
+    fn decoration_thickness_uses_the_computed_font_and_em() {
+        set_underline_thickness_source(|_, size| size * 0.075);
+        for (value, expected) in [
+            ("", 3.),
+            ("text-decoration-thickness:auto", 3.),
+            ("text-decoration-thickness:from-font", 3.),
+            ("text-decoration-thickness:10%", 4.),
+        ] {
+            let sheet = format!(
+                ".box {{ text-decoration-line: underline overline line-through }} \
+                 .box {{ {value} }} .box {{ font-size:40px }}"
+            );
+            let (base, d) = computed_with_env(&sheet, &Env::default());
+            assert!(d.is_empty(), "{d:?}");
+            assert_eq!(
+                base.text.underline.unwrap().thickness,
+                gpui::px(expected),
+                "{value}"
+            );
+            assert_eq!(
+                base.text.strikethrough.unwrap().thickness,
+                gpui::px(expected),
+                "{value}"
+            );
+        }
+        set_underline_thickness_source(|_, _| 0.);
+    }
+
+    #[test]
     fn decoration_longhands_reach_a_line_from_another_rule() {
         for sheet in [
             ".box { text-decoration-line: underline } .box { text-decoration-color: #ff0000 } .box { text-decoration-thickness: 2px }",
@@ -6131,6 +6556,260 @@ mod tests {
         }
         let engine = Engine::compile(".box:has(input[disabled]) { opacity: 0.5 }");
         assert!(engine.diagnostics.is_empty(), "{:?}", engine.diagnostics);
+    }
+
+    #[test]
+    #[ignore]
+    fn vars_timing() {
+        let engine = Engine::compile(
+            r#"@property --a{syntax:"<percentage>";inherits:false;initial-value:2%}.box{--a:30%;--b:var(--a)}"#,
+        );
+        for _ in 0..5 {
+            let start = Instant::now();
+            for _ in 0..20000 {
+                std::hint::black_box(engine.compute(box_node(), None, &Env::default()).vars);
+            }
+            eprintln!("variables {:?}", start.elapsed());
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn resolve_timing() {
+        let engine = Engine::compile(
+            ".box { --a: .4; opacity: var(--a); font-size: 18px }
+             div.box {color:red} .box:hover {opacity:.8}",
+        );
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            for _ in 0..20000 {
+                std::hint::black_box(engine.compute(box_node(), None, &Env::default()));
+            }
+            eprintln!("resolve {:?}", start.elapsed());
+        }
+    }
+
+    #[test]
+    fn layer_order_and_nested_blocks() {
+        let old = mapper::rem_basis();
+        mapper::set_rem_basis(32.);
+        let sheet = Engine::compile("@media (min-width:40rem){.box{opacity:.7}}");
+        let value = sheet
+            .compute(
+                box_node(),
+                None,
+                &Env {
+                    viewport_width: 640.,
+                    ..Default::default()
+                },
+            )
+            .base
+            .opacity;
+        mapper::set_rem_basis(old);
+        assert_eq!(value, Some(0.7));
+        let env = Env::default();
+        for css in [
+            "@layer a,b; @layer b{div{opacity:.7}} @layer a{.box.box{opacity:.1}}",
+            "@layer a{.box{opacity:.1}} @layer b{div{opacity:.7}} @layer a.late{.box{opacity:.2}}",
+            "@layer a.b; @layer a{div{opacity:.7} @layer b{.box{opacity:.1}}}",
+            "@layer{.box{opacity:.1}} @layer{div{opacity:.7}}",
+            "div{opacity:.7} @layer a{.box{opacity:.1}}",
+            "@media print{@layer a{}} @layer b{@media screen{div{opacity:.1}}} @layer a{.box{opacity:.7}}",
+            "@layer a{div{opacity:.7}} @layer b{div{opacity:.3} .box{opacity:revert-layer}}",
+        ] {
+            assert_eq!(
+                Engine::compile(css).compute(box_node(),None,&env).base.opacity,
+                Some(0.7),"{css}"
+            );
+        }
+        let engine = Engine::compile_sheets(&[
+            "@layer base,utilities;",
+            "@layer utilities{.text-3xl{font-size:1.875rem}}",
+            "@layer base{input,select,textarea{font-size:max(1rem,1em)}}",
+        ]);
+        assert_eq!(
+            engine
+                .compute(
+                    Node {
+                        tag: "input",
+                        class: "text-3xl",
+                        attrs: &[]
+                    },
+                    None,
+                    &env
+                )
+                .font_size,
+            30.
+        );
+    }
+
+    #[test]
+    fn media_lists_recover_individual_queries() {
+        let env = Env::default();
+        for bad in [
+            "tv",
+            "(hover: sometimes)",
+            "screen and ???",
+            "(unknown-feature)",
+        ] {
+            for query in [format!("{bad}, screen"), format!("screen, {bad}")] {
+                let css = format!("@layer a {{ @media {query} {{ div {{ opacity: .7 }} }} }}");
+                let engine = Engine::compile(&css);
+                assert!(!engine.diagnostics.is_empty(), "{bad}");
+                assert_eq!(
+                    engine.compute(box_node(), None, &env).base.opacity,
+                    Some(0.7),
+                    "{query}"
+                );
+                assert_eq!(match_media(&query, &env), Ok(true));
+            }
+            assert_eq!(match_media(&format!("{bad}, print"), &env), Ok(false));
+        }
+    }
+
+    #[test]
+    fn layer_positions_follow_global_conditions() {
+        let engine = Engine::compile(
+            "@media (width > 640px){@layer a.nested;}
+             @layer b{div{opacity:.7}} @layer a{.box{opacity:.1}}",
+        );
+        for (width, expected) in [(400., 0.1), (800., 0.7), (801., 0.7), (400., 0.1)] {
+            let env = env_at(width, false, false);
+            assert_eq!(
+                engine.compute(box_node(), None, &env).base.opacity,
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn layer_rollback_reaches_the_previous_base_from_a_state() {
+        let engine = Engine::compile(
+            "@layer a{div{opacity:.7}}
+             @layer b{.box{opacity:.3} .box:hover{opacity:revert-layer}}",
+        );
+        let state = engine.compute(box_node(), None, &Env::default());
+        assert_eq!(state.base.opacity, Some(0.3));
+        assert_eq!(state.hover.unwrap().opacity, Some(0.7));
+        let important = Engine::compile(
+            "@layer a{div{opacity:.7}}
+             @layer b{div{opacity:.3;opacity:revert-layer!important}}
+             @layer c{div{opacity:.2!important}}",
+        );
+        assert_eq!(
+            important
+                .compute(box_node(), None, &Env::default())
+                .base
+                .opacity,
+            Some(0.7)
+        );
+        let plain = Engine::compile("/* revert-layer */div{--x:'revert-layer'}");
+        assert!(plain.rollback.is_none());
+    }
+
+    #[test]
+    fn important_layers_reverse_across_the_cascade() {
+        let css = "@layer a,b;
+        @layer a{
+            div{--x:.6!important;opacity:var(--x)!important;font-size:23px!important;
+                transition:opacity 1s!important;animation:turn 2s!important}
+            div:hover{opacity:.4!important}
+        }
+        @layer b{
+            .box{--x:.2!important;opacity:.1!important;font-size:14px!important;
+                 transition:width 1s!important;animation:spin 3s!important}
+            .box:hover{opacity:.3!important}
+        }
+        .box{opacity:.9!important}";
+        let state = Engine::compile(css).compute(box_node(), None, &Env::default());
+        assert_eq!(state.base.opacity, Some(0.6));
+        assert_eq!(state.font_size, 23.);
+        assert_eq!(state.hover.unwrap().opacity, Some(0.4));
+        assert_eq!(state.transitions[0].property, TransitionProperty::Opacity);
+        assert_eq!(&*state.animations[0].name, "turn");
+        assert_eq!(
+            base_with_inline(css, "opacity:.8!important").opacity,
+            Some(0.8)
+        );
+    }
+
+    #[test]
+    fn layer_rank_changes_the_engine_digest() {
+        let a = Engine::compile("@layer a,b; @layer a{div{opacity:.2}}");
+        let b = Engine::compile("@layer b,a; @layer a{div{opacity:.2}}");
+        assert_ne!(engine_digest(&a), engine_digest(&b));
+    }
+
+    #[test]
+    fn important_layers_choose_font_metrics_and_part_styles() {
+        let _metrics = test_font_metrics();
+        let engine = Engine::compile(
+            "@layer a {
+                div{font-family:'SK Metric Wide'!important;font-size:10px;width:1ch!important}
+                div:hover{font-size:20px}
+                div::before{content:'a';opacity:.7!important}
+                input::-moz-range-thumb{width:17px!important}
+                input::mark(bold){font-weight:700!important}
+            }
+            @layer b {
+                div{font-family:'SK Metric Narrow'!important;width:2ch!important}
+                div::before{opacity:.2!important}
+                input::-moz-range-thumb{width:35px!important}
+                input::mark(bold){font-weight:400!important}
+            }",
+        );
+        let states = cascade(&engine, &doc(), &Env::default());
+        let div = &states[0];
+        assert_eq!(div.base.size.width, Some(gpui::px(8.).into()));
+        assert_eq!(
+            div.hover.as_ref().unwrap().size.width,
+            Some(gpui::px(16.).into())
+        );
+        assert_eq!(div.before.as_ref().unwrap().style.opacity, Some(0.7));
+        let input = &states[3];
+        let thumb = input.range_thumb.as_ref().unwrap();
+        assert_eq!(thumb.base.size.width, Some(gpui::px(17.).into()));
+        let parts = input.editor_parts.as_ref().unwrap();
+        assert_eq!(
+            parts[0].style.text.font_weight,
+            Some(gpui::FontWeight::BOLD)
+        );
+    }
+
+    #[test]
+    fn names_prefer_the_stronger_layer() {
+        let env = Env::default();
+        let engine = Engine::compile(
+            r#"@layer a,b;
+        @layer b{@property --x{syntax:"<percentage>";inherits:false;initial-value:30%}
+        @keyframes turn{to{opacity:.7}} @function --alpha(){result:.5}
+        @haptic-pattern --Tap{fallback:tick;0ms{intensity:.3}}}
+        @layer a{@property --x{syntax:"<percentage>";inherits:false;initial-value:10%}
+        @keyframes turn{to{opacity:.2}} @function --alpha(){result:.1}
+        @haptic-pattern --Tap{fallback:tick;0ms{intensity:.8}}}
+        .box{opacity:--alpha()}"#,
+        );
+        let state = engine.compute(box_node(), None, &env);
+        assert_eq!(
+            state.vars.get("--x").and_then(registered::percentage),
+            Some(0.3)
+        );
+        assert_eq!(state.base.opacity, Some(0.5));
+        assert_eq!(
+            engine.haptic_pattern("--Tap", &env).unwrap().pulses[0].intensity,
+            0.3
+        );
+        assert_eq!(
+            engine
+                .keyframes("turn", &env)
+                .unwrap()
+                .steps
+                .last()
+                .unwrap()
+                .style
+                .opacity,
+            Some(0.7)
+        );
     }
 
     #[test]
@@ -6508,10 +7187,11 @@ mod tests {
         assert_eq!(base.margin.top, Some(gpui::px(40.0).into()));
     }
 
-    struct Doc {
+    mod tailwind;
+    struct Doc<'a> {
         nodes: Vec<(
             &'static str,
-            &'static str,
+            &'a str,
             usize,
             Vec<(&'static str, &'static str)>,
         )>,
@@ -6519,7 +7199,7 @@ mod tests {
 
     #[derive(Clone, Copy)]
     struct DocRef<'d> {
-        doc: &'d Doc,
+        doc: &'d Doc<'d>,
         i: usize,
     }
 
@@ -6607,7 +7287,7 @@ mod tests {
         }
     }
 
-    fn doc() -> Doc {
+    fn doc() -> Doc<'static> {
         Doc {
             nodes: vec![
                 ("", "", 0, vec![]),
@@ -6619,7 +7299,7 @@ mod tests {
         }
     }
 
-    fn refs(d: &Doc) -> Vec<DocRef<'_>> {
+    fn refs<'a>(d: &'a Doc) -> Vec<DocRef<'a>> {
         (1..d.nodes.len()).map(|i| DocRef { doc: d, i }).collect()
     }
 
@@ -7040,6 +7720,40 @@ mod tests {
     }
 
     #[test]
+    fn scoped_generated_boxes_follow_ancestor_hover_after_unwrapping() {
+        let engine = Engine::compile(
+            r#".card.scoped:hover .poster:where(.scoped)::after {content:""; display:block; height:13px}"#,
+        );
+        let mut d = doc();
+        d.nodes[1].1 = "card scoped";
+        d.nodes[2].1 = "poster scoped";
+        let r = refs(&d)[1];
+        let compute = |hovered| {
+            engine.compute(
+                CascadeRef(LiveRef {
+                    r,
+                    hovered,
+                    focused: 0,
+                    keyboard: false,
+                }),
+                None,
+                &Env::default(),
+            )
+        };
+        let idle = compute(&[]);
+        assert!(idle.after.is_none());
+        assert!(idle
+            .generated_dependencies
+            .as_ref()
+            .is_some_and(|deps| deps.contains(&(1, Interaction::Hover))));
+        assert_eq!(
+            compute(&[1]).after.unwrap().style.size.height,
+            Some(gpui::px(13.).into())
+        );
+        assert!(compute(&[]).after.is_none());
+    }
+
+    #[test]
     fn generated_boxes_match_live_origin_and_ancestor_states_in_cascade_order() {
         let engine = Engine::compile(
             r#".nav:hover .tab::after { content: "hover"; width: 7px }
@@ -7297,11 +8011,11 @@ mod tests {
         assert!(query_all(".nav:has(.tab)", &c).is_err());
         assert!(query_all("a::first-line", &c).is_err());
         assert!(query_all("a::before", &c).is_ok());
-        assert!(query_all("a:visited", &c).is_err());
+        assert!(query_all("a:visited", &c).unwrap().matched.is_empty());
         assert!(query_all(".a { color: red } .b", &c).is_err());
     }
 
-    fn nested_doc() -> Doc {
+    fn nested_doc() -> Doc<'static> {
         Doc {
             nodes: vec![
                 ("", "", 0, vec![]),
@@ -7360,7 +8074,7 @@ mod tests {
         );
     }
 
-    fn themed_doc() -> Doc {
+    fn themed_doc() -> Doc<'static> {
         Doc {
             nodes: vec![
                 ("", "", 0, vec![]),
@@ -7850,6 +8564,7 @@ mod tests {
                 Interaction::Focus => self.focused == i,
                 Interaction::FocusVisible => self.focused == i && self.keyboard,
                 Interaction::FocusWithin => within(),
+                Interaction::Checked | Interaction::Disabled => false,
             })
         }
         fn key(&self) -> u64 {
@@ -7890,6 +8605,44 @@ mod tests {
         }
         fn is_root(&self) -> bool {
             self.r.is_root()
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn variant_resolve_timing() {
+        let mut sheet = String::from(
+            r".group:hover .group-hover\:x { opacity:.8 }
+               :is(:where(.group):hover .group-hover\:x) { color: red }
+               .peer:checked ~ .peer-checked\:x { background: blue }
+               .not-hover\:x:not(:hover) { padding: 2px }
+               :where(.stack *) { margin-top: 4px }",
+        );
+        for i in 0..64 {
+            sheet.push_str(&format!(":where(.stack-{i} *) {{ padding: {i}px }}"));
+        }
+        let engine = Engine::compile(&sheet);
+        let mut d = doc();
+        d.nodes[1].1 = "group stack";
+        d.nodes[2] = (
+            "input",
+            "peer",
+            1,
+            vec![("type", "checkbox"), (":checked", "")],
+        );
+        d.nodes[3].1 = "group-hover:x peer-checked:x not-hover:x";
+        let target = LiveRef {
+            r: DocRef { doc: &d, i: 3 },
+            hovered: &[1],
+            focused: 0,
+            keyboard: false,
+        };
+        for _ in 0..7 {
+            let start = std::time::Instant::now();
+            for _ in 0..20000 {
+                std::hint::black_box(engine.compute(target, None, &Env::default()));
+            }
+            eprintln!("variant resolve {:?}", start.elapsed());
         }
     }
 
@@ -8494,7 +9247,7 @@ mod tests {
              .mix { color: #ff0000 } \
              .rel { color: rgb(from currentColor r g b / 50%); \
                     background-color: color-mix(in srgb, currentColor, transparent) } \
-             .var { --c: currentColor; box-shadow: 0 0 1px color-mix(in srgb, var(--c), #00ff00) } \
+             .var { --c: currentColor; box-shadow: 0 0 1px color-mix(in srgb, var(--c), #00ff00), 0 0 0 8px color-mix(in oklab, currentcolor 50%, transparent) } \
              .scroll { overflow: auto; scrollbar-color: color-mix(in srgb, currentColor, white) red }",
         );
         assert!(engine.diagnostics.is_empty(), "{:?}", engine.diagnostics);
@@ -8526,6 +9279,9 @@ mod tests {
             [c.r, c.g, c.b, c.a].map(|v| (v * 255.0).round() as u8)
         };
 
+        let shadow = compute(3);
+        let half = shadow.base.box_shadow.as_ref().unwrap()[1].resolved_color(|| green);
+        assert_eq!(rgba(Some(half)), [0, 255, 0, 128]);
         let mix = compute(1);
         assert_eq!(
             rgba(mix.base.border_color),
@@ -8746,6 +9502,34 @@ mod tests {
 
     const SPIN: &str = "@keyframes spin { from { opacity: 0 } to { opacity: 1 } } \
                         .box { animation: spin 1000ms linear }";
+
+    #[test]
+    fn background_gradients_cascade_in_declaration_order() {
+        let layers = |decl: &str| {
+            animated(&format!(
+                ".box{{--img:linear-gradient(black,white);{decl}}}"
+            ))
+            .extras
+            .resolve_background_layers()
+        };
+        let var = "background-image:var(--img)";
+        for literal in [
+            "background-image:linear-gradient(in oklch,red,blue)",
+            "background-image:linear-gradient(red,blue)",
+            "background:linear-gradient(red,blue)",
+        ] {
+            assert_ne!(layers(literal), layers(var));
+            assert_eq!(layers(&format!("{var};{literal}")), layers(literal));
+            assert_eq!(layers(&format!("{literal};{var}")), layers(var));
+        }
+    }
+
+    #[test]
+    fn background_reset_clears_the_fill_and_gradient() {
+        let cs=animated(".box{background:red;background-image:linear-gradient(in srgb,red,blue);background:initial}");
+        assert!(cs.base.background.is_none());
+        assert!(cs.extras.resolve_background_layers().is_empty());
+    }
 
     #[test]
     fn an_animation_runs_from_the_sheets_keyframes() {
@@ -10015,6 +10799,200 @@ mod tests {
             live.refine(states.focus.as_ref().unwrap());
             assert_eq!(live.text.color, Some(gpui::rgb(0x008000).into()));
         }
+    }
+
+    #[test]
+    fn registered_values_compute_before_substitution() {
+        let engine = Engine::compile(
+            r#"
+        @property --x{syntax:"<length>";inherits:false;initial-value:0}
+        @property --y{syntax:"<length>";inherits:true;initial-value:1px}
+        @property --c{syntax:"<color>";inherits:false;initial-value:red}
+        @property --u{syntax:"*";inherits:false}
+        @property --v{syntax:"*";inherits:false;initial-value:hello}
+        :root{--x:12px;--y:3px;--u:foo}
+        .page{font-size:20px;--y:2em;--y:red;--y:4px garbage;--z:var(--y);--tw:var(--u,yes)}
+        .btn{--bad:blue;--x:var(--bad);--y:var(--bad);width:calc(2px + var(--x))}
+        "#,
+        );
+        let states = cascade(&engine, &themed_doc(), &Env::default());
+        let child = &states[1].vars;
+        assert_eq!(child.get("--x"), Some("0px"));
+        assert_eq!(child.get("--u"), None);
+        assert_eq!(child.get("--tw"), Some("yes"));
+        assert_eq!(child.get("--z"), Some("40px"));
+        let leaf = &states[2].vars;
+        assert_eq!(leaf.get("--y"), Some("40px"));
+        assert_eq!(leaf.get("--x"), Some("0px"));
+        assert_eq!(leaf.get("--v"), Some("hello"));
+        assert_eq!(leaf.get("--u"), None);
+        assert_eq!(
+            leaf.get("--c").and_then(mapper::parse_color),
+            mapper::parse_color("red")
+        );
+        assert_eq!(states[2].base.size.width, Some(gpui::px(2.).into()));
+    }
+
+    #[test]
+    fn registered_values_use_the_element_scheme_and_state_font() {
+        let engine = Engine::compile(
+            r#"
+            @property --w { syntax:"<length>"; inherits:false; initial-value:0px }
+            @property --c { syntax:"<color>"; inherits:false; initial-value:black }
+            @property --s { syntax:"<color>"; inherits:false; initial-value:black }
+            .box { font-size:20px; width:var(--w); color-scheme:dark;
+                   --c:light-dark(red, blue); --s:CanvasText }
+            .box:hover { --w:2em }
+            .box:active { font-size:30px; --w:2em }
+        "#,
+        );
+        let state = engine.compute(box_node(), None, &Env::default());
+        assert_eq!(state.hover.unwrap().size.width, Some(gpui::px(40.).into()));
+        assert_eq!(state.active.unwrap().size.width, Some(gpui::px(60.).into()));
+        assert_eq!(
+            state.vars.get("--c").and_then(mapper::parse_color),
+            mapper::parse_color("blue")
+        );
+        assert!(state
+            .vars
+            .get("--s")
+            .unwrap()
+            .eq_ignore_ascii_case("CanvasText"));
+    }
+
+    #[test]
+    fn registered_initials_are_independent_and_shared() {
+        for unit in ["em", "rem", "ex", "ch", "lh", "cqw", "cqi"] {
+            let value = format!("2{unit}");
+            assert!(Registration::new("--w", "<length>", false, Some(&value)).is_none());
+            let engine = Engine::compile(&format!(
+                r#"@property --w {{ syntax:"<length>"; inherits:false; initial-value:{value} }}"#
+            ));
+            assert!(engine.registry(&Env::default()).is_none(), "{unit}");
+        }
+        assert!(Registration::new("--w", "*", false, Some("var(--x)")).is_none());
+        for v in ["2in", "2vw", "2px"] {
+            assert!(
+                Registration::new("--w", "<length>", false, Some(v)).is_some(),
+                "{v}"
+            );
+        }
+        let engine = Engine::compile(
+            r#"@property --w {syntax:"<length>";inherits:false;initial-value:2px}"#,
+        );
+        let a = engine.compute(box_node(), None, &Env::default());
+        assert_eq!(a.vars.get("--w"), Some("2px"));
+        assert!(a.vars.is_empty());
+        assert_eq!(a.vars.iter().count(), a.vars.len());
+    }
+
+    #[test]
+    fn registered_viewport_initials_recompute_after_resize() {
+        let old = viewport_basis();
+        set_viewport_basis(500., 500.);
+        let width = Registration::new("--w", "<length>", false, Some("2vw")).unwrap();
+        let sheet = r#"@property --h {syntax:"<length>";inherits:false;initial-value:2vh}"#;
+        for size in [500., 1000.] {
+            set_viewport_basis(size, size);
+            let mut engine = Engine::compile_registered(&[sheet], std::slice::from_ref(&width));
+            let state = engine.compute(box_node(), None, &Env::default());
+            assert_eq!(state.vars.get("--w"), state.vars.get("--h"));
+            assert_eq!(
+                state.vars.get("--w"),
+                Some(format!("{}px", size / 50.).as_str())
+            );
+            assert!(!engine.rebase_viewport());
+        }
+        set_viewport_basis(old.0, old.1);
+    }
+
+    #[test]
+    fn registered_layers_follow_conditions_and_share_definitions() {
+        let engine = Engine::compile(
+            r#"
+            @media (width > 640px) { @layer a; }
+            @layer b { @property --w { syntax:"<length>";inherits:false;initial-value:1px } }
+            @layer a { @property --w { syntax:"<length>";inherits:false;initial-value:2px } }
+        "#,
+        );
+        let narrow = engine.registry(&env_at(400., false, false)).unwrap();
+        let wide = engine.registry(&env_at(720., false, false)).unwrap();
+        let wider = engine.registry(&env_at(800., false, false)).unwrap();
+        assert_eq!(narrow["--w"].initial.as_deref(), Some("2px"));
+        assert_eq!(wide["--w"].initial.as_deref(), Some("1px"));
+        assert!(Rc::ptr_eq(&wide["--w"], &wider["--w"]));
+    }
+
+    #[test]
+    fn universal_resets_respect_originating_layer_and_source_order() {
+        let reset = "*, ::before, ::after, ::backdrop { --tw-ring-offset-width: 0px }";
+        for css in [
+            format!("@layer utilities{{.ring-offset-4{{--tw-ring-offset-width:4px}}}} {reset}"),
+            format!("@layer properties{{*{{--tw-ring-offset-width:4px}} {reset}}}"),
+        ] {
+            let engine = Engine::compile(&format!(
+                r#"
+                @property --tw-ring-offset-width{{syntax:"<length>";inherits:false;initial-value:0px}}
+                {css}"#
+            ));
+            let node = Node {
+                tag: "div",
+                class: "ring-2 ring-offset-4",
+                attrs: &[],
+            };
+            let state = engine.compute(node, None, &Env::default());
+            assert_eq!(state.vars.get("--tw-ring-offset-width"), Some("0px"));
+        }
+    }
+
+    #[test]
+    fn registered_media_and_universal_reset() {
+        let condition = "(((-webkit-hyphens: none)) and (not (margin-trim: inline))) or
+            ((-moz-orient: inline) and (not (color: rgb(from red r g b))))";
+        let reset = "*, ::before, ::after, ::backdrop { --tw-x:0; --tw-y: initial; }";
+        let engine = Engine::compile(&format!(
+            r#"
+        @media (width > 800px){{@property --a{{syntax:"<length>";inherits:false;initial-value:0}}}}
+        @layer properties{{@supports {condition}{{{reset}}}}}
+        @property --tw-x{{syntax:"<length>";inherits:false;initial-value:0}}
+        @property --tw-y{{syntax:"*";inherits:false}}
+        "#
+        ));
+        let ordinary = Engine::compile(
+            r#"@property --tw-x{syntax:"<length>";inherits:false;initial-value:0}
+        @layer base{.box{--tw-x:3px}} *{--tw-x:0}"#,
+        );
+        assert_eq!(
+            ordinary
+                .compute(box_node(), None, &Env::default())
+                .vars
+                .get("--tw-x"),
+            Some("0px")
+        );
+        assert!(supports_condition_text(condition));
+        assert!(!engine.rules.iter().any(|r| r
+            .normal_custom
+            .as_ref()
+            .is_some_and(|ds| ds.iter().any(|(n, _)| n == "--tw-x"))));
+        let env = Env::default();
+        assert_eq!(
+            engine.compute(box_node(), None, &env).vars.get("--a"),
+            Some("0px")
+        );
+        assert_eq!(
+            engine
+                .compute(
+                    box_node(),
+                    None,
+                    &Env {
+                        viewport_width: 400.,
+                        ..env
+                    }
+                )
+                .vars
+                .get("--a"),
+            None
+        );
     }
 
     #[test]

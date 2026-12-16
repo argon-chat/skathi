@@ -50,6 +50,8 @@ pub(crate) use platform::*;
 #[cfg(feature = "wayland")]
 pub(crate) use text_system::*;
 #[cfg(feature = "wayland")]
+pub use wayland::on_wayland_surface;
+#[cfg(feature = "wayland")]
 pub(crate) use wayland::*;
 
 use std::rc::Rc;

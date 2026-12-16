@@ -324,10 +324,9 @@ fn style_queries_read_custom_properties() {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         let refs: Vec<&(String, String)> = custom.iter().collect();
-        crate::vars::resolve_registered(
+        crate::vars::resolve(
             &Rc::new(Vars::default()),
             &refs,
-            &[],
             &Env::default(),
             &mut Vec::new(),
         )

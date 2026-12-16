@@ -813,8 +813,8 @@ export const COMMANDS: CommandSpec[] = [
     args: {
       area: str('"local" (default) or "session"'),
       op: str('"list" (default), "set", "remove" or "clear"'),
-      key: str("the entry to set or remove"),
-      value: str("the value, for op=set"),
+      key: str("the entry to set or remove, using the spelling from list"),
+      value: str("the value, for op=set. Use \\ud800 for a lone surrogate and \\\\ud800 for literal text"),
     },
     cli: (rest, flags) =>
       compact({
@@ -983,9 +983,9 @@ export const COMMANDS: CommandSpec[] = [
   {
     cmd: "power",
     description:
-      "Read the active power scheme and CPU pressure, or override either for this app. `system` restores the native value.",
+      "List awake holds with their reason, level, owner, age in milliseconds and backend. Read or override the power scheme and CPU pressure for this app. `system` restores the native value.",
     usage: [
-      "  power                              current state and overrides",
+      "  power                              live holds, current state and overrides",
       "  power --scheme saving --pressure serious",
       "  power --scheme system --pressure system",
     ],
@@ -998,6 +998,14 @@ export const COMMANDS: CommandSpec[] = [
         scheme: stringFlag(flags.scheme),
         pressure: stringFlag(flags.pressure),
       }),
+  },
+  {
+    cmd: "media",
+    description:
+      "Emulate orientation, prefers-contrast, forced-colors, inverted-colors or scripting. Use system to restore the native value.",
+    usage: ["  media --feature prefers-contrast --value more", "  media --feature orientation --value system"],
+    args: { feature: str("Media feature name"), value: str("Feature keyword or system") },
+    cli: (_rest, flags) => compact({ feature: stringFlag(flags.feature), value: stringFlag(flags.value) }),
   },
   {
     cmd: "effects",

@@ -120,6 +120,7 @@ fn compile_new(argument: &str) -> Option<usize> {
                 Some((0, None))
             );
             if !stateless
+                || crate::state_groups::live(selector)
                 || !crate::probe_runnable(selector)
                 || !crate::audit_selector(selector, &mut probe)
             {

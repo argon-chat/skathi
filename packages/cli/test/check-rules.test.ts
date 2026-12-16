@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { Edition } from "../cli/config";
 import type { CheckReport } from "../check/schema";
 import { parseCheckConfig } from "../check/config";
 import { allowedOf } from "../check/permissions";
@@ -6,6 +7,32 @@ import { analyzeLoose, analyzeRules, analyzeUnit, lines, only } from "./check-fi
 
 let cached: CheckReport | undefined;
 const report = () => (cached ??= analyzeRules());
+
+test("Web Crypto checks literal algorithms per operation and leaves dynamic names and local receivers alone", () => {
+  expect(lines(analyzeUnit(["crypto.ts"]), "crypto.ts").filter((line) => line.endsWith("SK6015"))).toEqual([
+    "6:SK6015",
+    "7:SK6015",
+    "8:SK6015",
+    "10:SK6015",
+    "12:SK6015",
+    "16:SK6015",
+    "17:SK6015",
+    "18:SK6015",
+    "20:SK6015",
+  ]);
+});
+
+test("Web Crypto algorithm names are checked only for the desktop edition; a missing method is reported in every edition", () => {
+  const found = lines(analyzeUnit(["crypto.ts"], { edition: "iot" }), "crypto.ts");
+  expect(found.filter((line) => line.endsWith("SK6015"))).toEqual(["12:SK6015"]);
+});
+
+test("a literal P-256 curve is discouraged only where the edition implements ECDSA and ECDH", () => {
+  const sk6016 = (edition: Edition) =>
+    lines(analyzeUnit(["crypto-curves.ts"], { edition }), "crypto-curves.ts").filter((l) => l.endsWith("SK6016"));
+  expect(sk6016("iot")).toEqual(["2:SK6016", "3:SK6016"]);
+  expect(sk6016("desktop")).toEqual([]);
+});
 
 describe("SK1xxx: what breaks under AOT", () => {
   test("built-in members replaced, deleted or added to a locked object, also through a destructured alias or a symbol key (SK1001)", () => {

@@ -183,9 +183,11 @@ fn visit(
                 match name.as_str() {
                     // These are consumed by the bundler or carry descriptors instead of CSS properties.
                     "import" | "charset" | "font-face" => {}
-                    "layer" if body.is_none() => {}
-                    "layer" if tailwind => visit(nodes, tailwind, false, Targets::default(), out),
-                    "tailwind" | "apply" | "variants" | "screen" if tailwind => {}
+                    "layer" => visit(nodes, tailwind, false, Targets::default(), out),
+                    "tailwind" | "apply" | "variants" | "screen" | "theme" | "utility"
+                    | "variant" | "custom-variant" | "reference" | "source" | "plugin"
+                    | "config"
+                        if tailwind => {}
                     "supports" => {
                         if crate::supports_condition_text(params) {
                             visit(nodes, tailwind, false, Targets::default(), out);
@@ -209,8 +211,7 @@ fn visit(
                         let engine = collect(&src);
                         if let Some(reason) = engine.diagnostics.first() {
                             let help = match name.as_str() {
-                                "property" => "Skathi registers custom properties with percentage syntax and a percentage initial value. Use an ordinary custom property for other syntaxes.",
-                                "layer" => "Move the rules out of the layer, preserving their cascade order.",
+                                "property" => "Check the syntax, inheritance flag and initial value of this custom property.",
                                 "scope" => "Scope these rules with a class selector.",
                                 "container" | "media" | "haptic-pattern" => reason.as_str(),
                                 _ => "Move the styling into a supported rule.",
@@ -219,7 +220,11 @@ fn visit(
                                 out,
                                 at,
                                 "SK4004",
-                                format!("this `@{name}` rule is ignored"),
+                                if name == "media" {
+                                    format!("Check this media query: {params}")
+                                } else {
+                                    format!("this `@{name}` rule is ignored")
+                                },
                                 help,
                             );
                         } else if matches!(name.as_str(), "media" | "container" | "scope" | "layer")
@@ -235,7 +240,8 @@ fn visit(
 
 fn collect(source: &str) -> Engine {
     let mut engine = Engine::empty();
-    match StyleSheet::parse(source, ParserOptions::default()) {
+    let source = crate::media::repair_lists(source, &mut engine.diagnostics);
+    match StyleSheet::parse(&source, ParserOptions::default()) {
         Ok(sheet) => engine.collect(&sheet.rules.0, None, &mut 0),
         Err(e) => engine.diagnostics.push(e.to_string()),
     }
@@ -358,12 +364,20 @@ fn declaration(
     use catalog::Status;
     use mapper::Verdict;
     let value = raw.trim();
+    if crate::prefix::inert_twin(name) {
+        return;
+    }
     let lower = value.to_ascii_lowercase();
+    let base = name
+        .strip_prefix("-webkit-")
+        .filter(|base| catalog::webkit_applied(base))
+        .unwrap_or(name);
+    let entry = catalog::entry(base);
     if lower == "inherit"
-        && !mapper::inherits(name)
+        && !mapper::inherits(base)
         && !name.contains("radius")
         && !name.starts_with("corner-")
-        && catalog::entry(name).is_some_and(|e| e.status != catalog::Status::Unsupported)
+        && entry.is_some_and(|e| e.status != catalog::Status::Unsupported)
     {
         emit(
             out,
@@ -371,6 +385,16 @@ fn declaration(
             "SK4002",
             format!("the renderer does not apply `{name}: inherit`"),
             mapper::INHERIT_DROPPED,
+        );
+        return;
+    }
+    if lower == "revert-layer" {
+        emit(
+            out,
+            at,
+            "SK4002",
+            format!("Check the cascade for `{name}: revert-layer`"),
+            "Use explicit longhands when resetting a shorthand across layers.",
         );
         return;
     }
@@ -391,13 +415,9 @@ fn declaration(
             format!("Write `font-smoothing: {value}`."),
         );
     }
-    let base = name
-        .strip_prefix("-webkit-")
-        .filter(|base| catalog::webkit_applied(base))
-        .unwrap_or(name);
-    let entry = catalog::entry(base);
     if entry.is_some_and(|e| e.status == Status::Unsupported) {
-        if matches!(lower.as_str(), "none" | "auto" | "normal")
+        if (matches!(lower.as_str(), "none" | "auto" | "normal")
+            && !(base == "text-justify" && lower == "none"))
             || matches!(
                 (base, lower.as_str()),
                 ("direction", "ltr")
@@ -592,8 +612,31 @@ mod tests {
             tag: None,
             tailwind: false,
         });
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].code, "SK4004");
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn explicit_justification_modes_get_an_advisory() {
+        for mode in ["inter-word", "inter-character", "none"] {
+            let notes = inspect(&Block {
+                nodes: vec![decl("text-justify", mode, 0)],
+                tag: None,
+                tailwind: false,
+            });
+            assert!(notes.iter().any(|n| n.code == "SK4001"), "{mode}");
+        }
+    }
+
+    #[test]
+    fn prefixed_masks_keep_the_cascade_advisory() {
+        for keyword in ["inherit", "revert-layer"] {
+            let notes = inspect(&Block {
+                nodes: vec![decl("-webkit-mask-image", keyword, 0)],
+                tag: None,
+                tailwind: false,
+            });
+            assert!(notes.iter().any(|n| n.code == "SK4002"), "{keyword}");
+        }
     }
 
     #[test]

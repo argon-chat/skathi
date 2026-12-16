@@ -338,7 +338,7 @@ const CODES: CodeInfo[] = [
     severity: "warning",
     title: "a CSS at-rule Skathi does not support",
     explanation:
-      "The native stylesheet collector ignores this at-rule or query. For @property only percentage syntax with a percentage initial value is supported. The diagnostic identifies the relevant rule.",
+      "The native stylesheet collector ignores this at-rule or query. Check the syntax and initial value of a registered custom property. The diagnostic identifies the relevant rule.",
     example: "@scope (.card) {\n  img { border-radius: 4px; }\n}",
     fix: "Move the rules out of the block, or write the query with what the help line names.",
   },
@@ -613,6 +613,24 @@ const CODES: CodeInfo[] = [
       'A rule whose host is "*", "0.0.0.0/0" or "[::/0]", or "*." over a single label ("*.com", "*.local"), lets the app\'s code, and every package in it, connect to hosts on the internet and on the local network alike: other machines\' services, routers, printers. The rules are not a sandbox for fetch or WebSocket, which no rule limits, but they are what keeps a socket from reaching where the app was never meant to. The warning is reported where a socket class of `skathi:network` is imported. A suffix of two labels or more, such as "*.co.uk", is not reported, though it may be as wide.',
     example: '"permissions": { "network": { "tcp": ["*:443"] } }',
     fix: 'Name the hosts or subnets the app talks to: "broker.example.com:8883", "192.168.1.0/24:502", "*.plant.local:1883". Allow SK6014 once any host is what you mean, as in a terminal app that lets the user type an address.',
+  },
+  {
+    code: "SK6015",
+    severity: "error",
+    title: "unsupported Web Crypto operation",
+    explanation:
+      "The host implements symmetric cryptography and hashing. Calling an unavailable method or choosing an algorithm that does not support the operation fails at runtime.",
+    example: 'await crypto.subtle.digest("MD5", data)',
+    fix: "Use a supported method and algorithm. See the SubtleCrypto web reference for the list.",
+  },
+  {
+    code: "SK6016",
+    severity: "warning",
+    title: "P-256 is not recommended",
+    explanation:
+      'The security of the P-256 curve is under review, and no details have been published. Keys on it still work. Reported for a literal `namedCurve: "P-256"` or JWK `crv: "P-256"` passed to a SubtleCrypto method, in apps for an edition whose host implements ECDSA and ECDH. The host also logs the advice once, the first time the app uses such a key.',
+    example: 'await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"])',
+    fix: 'Use P-384, Ed25519 or ML-DSA for signatures and X25519 or ML-KEM for key agreement: { name: "ECDSA", namedCurve: "P-384" }, "Ed25519", "X25519". Allow SK6016 where a peer only speaks P-256.',
   },
   {
     code: "SK7001",

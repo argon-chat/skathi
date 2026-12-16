@@ -214,6 +214,7 @@ fn view_of(t: &Tree, parent: u32, root: u32, win: WinKey) -> View {
                     cs.base.vn_transform.is_some()
                         || cs.base.vn_translate.is_some()
                         || cs.base.vn_rotate.is_some()
+                        || cs.base.vn_scale.flatten().is_some()
                         || cs.extras.sticky == Some(true)
                 })
             {

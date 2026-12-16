@@ -24,6 +24,7 @@ pub(crate) mod isolator;
 pub(crate) mod memory;
 mod network;
 mod os;
+mod power;
 mod process;
 mod runtime;
 mod serial;
@@ -67,6 +68,7 @@ pub(crate) const MODULES: &[&str] = &[
     "network",
     "numeric",
     "os",
+    "power",
     "process",
     "runtime",
     "serial",
@@ -86,6 +88,7 @@ pub(crate) fn carried() -> impl Iterator<Item = &'static str> {
         "gpu" => cfg!(feature = "webgpu"),
         "hid" => cfg!(feature = "hid"),
         "network" => cfg!(any(feature = "network", feature = "sockets")),
+        "power" => cfg!(feature = "power"),
         "process" => cfg!(feature = "process"),
         "serial" => cfg!(feature = "serial"),
         "usb" => cfg!(feature = "usb"),
@@ -107,6 +110,7 @@ pub(crate) const WORKER_MODULES: &[&str] = &[
     "network",
     "numeric",
     "os",
+    "power",
     "process",
     "runtime",
     "text",
@@ -138,6 +142,7 @@ pub(super) const ISOLATE_MODULES: &[&str] = &[
     "encoding",
     "image",
     "numeric",
+    "power",
     "text",
     "time",
     "toml",
@@ -166,13 +171,15 @@ pub(crate) fn install(rt: &JsRuntime) {
     }
     use sk_runtime::redjs::webapi::worker;
     // SAFETY: the init hook runs on the worker's thread with its context locked, before its script.
-    worker::set_worker_init(|_, g| unsafe {
+    worker::set_worker_init(|info, g| unsafe {
+        power::set_worker(info.id);
         install_profile(g, Profile::Worker, &[]);
     });
     // No JS runs here: the context's VM is destroyed right after, and the finalizers of its host
     // objects then close what a JS object owns.
     worker::set_worker_exit(|_, id| {
         support::tasks::forget(id);
+        power::worker_exit();
         runtime::gc::forget(id);
         fs::forget_thread();
         process::forget_thread();
@@ -212,6 +219,7 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile, grants: &
                     "collections" => collections::install(g, std),
                     "encoding" => encoding::install(g, std),
                     "image" => image::install(g, std),
+                    "power" => power::install(g, std, profile),
                     "text" => text::install(g, std),
                     "toml" => toml::install(g, std),
                     "units" => units::install(g, std),
@@ -248,6 +256,7 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile, grants: &
         intrinsics::install(g, std);
         memory::install(g, std);
         network::install(g, std, profile);
+        power::install(g, std, profile);
         process::install(g, std);
         if main {
             serial::install(g, std);

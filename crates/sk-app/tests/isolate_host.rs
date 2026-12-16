@@ -1,4 +1,7 @@
-use sk_app::{embed::Builder, isolator::run_helper_if_requested};
+use sk_app::{
+    embed::{crypto, set_crypto_registry, Builder},
+    isolator::run_helper_if_requested,
+};
 use std::{
     env,
     process::{self, Command},
@@ -7,6 +10,13 @@ use std::{
 };
 
 fn main() {
+    static ECHO: crypto::Algorithm = crypto::Algorithm {
+        digest: Some(|_, bytes| Ok(crypto::Bytes::new(bytes.to_vec()))),
+        ..crypto::Algorithm::new("ECHO")
+    };
+    let mut registry = crypto::Registry::default();
+    registry.register(&ECHO);
+    set_crypto_registry(registry).unwrap();
     let exe = env::current_exe().unwrap();
     let case = exe.file_stem().unwrap().to_string_lossy();
     if env::args_os()
@@ -81,6 +91,8 @@ fn main() {
         let start = Instant::now();
         let limits = if case == "silent" {
             ",limits:{startTime:300}"
+        } else if case == "process" && cfg!(feature = "power") {
+            ",modules:['skathi:power']"
         } else {
             ""
         };
@@ -89,7 +101,12 @@ fn main() {
             .eval(&format!(
                 r#"
             __sk_std.isolator.isolator.create({{level:'{level}'{limits}}})
-            .then(async i=>{{globalThis.live=i;await i.evaluate('1');return 'live'}},
+            .then(async i=>{{
+                globalThis.live=i;
+                const digest=async()=>new Uint8Array(await crypto.subtle.digest('ECHO',new Uint8Array([17])))[0];
+                if(await digest()!==17 || await i.evaluate('('+digest+')()')!==17) throw Error('missing echo algorithm');
+                return 'live';
+            }},
               e=>{{if(e.name!=='IsolateError'||!e.message)throw e;return e.code+' '+e.message}})
         "#
             ))
@@ -107,6 +124,36 @@ fn main() {
                 assert_eq!(outcome.split_whitespace().next(), Some(expected));
                 if case == "silent" {
                     assert!(start.elapsed() < Duration::from_secs(5))
+                }
+                #[cfg(feature = "power")]
+                if case == "process" {
+                    use sk_desktop::power::{holds, Owner};
+                    let wait = |script: &str| {
+                        let promise = js.eval(script).unwrap();
+                        js.protect(promise);
+                        loop {
+                            host.runtime().pump(sk_runtime::redjs::web::PUMP_MICROTASKS | sk_runtime::redjs::web::PUMP_TIMERS);
+                            let (state, value) = js.promise_info(promise).unwrap();
+                            if state != 0 {
+                                assert_eq!(state, 1, "{}", js.to_rust_string(value).unwrap_or_default());
+                                let result = js.read_string(value).unwrap();
+                                js.unprotect(promise);
+                                break result;
+                            }
+                            thread::sleep(Duration::from_millis(1));
+                        }
+                    };
+                    let outcome = wait(r#"live.evaluate("import('skathi:power').then(({power}) => power.keepAwake({level:'display',reason:'helper export'}).then(h=>h.reason,e=>e.name))")"#);
+                    assert_eq!(outcome,"helper export");
+                    let listed = holds();
+                    assert_eq!(listed.len(),1);
+                    assert!(matches!(listed[0].owner,Owner::Isolate(_)));
+                    assert_eq!(listed[0].reason,outcome);
+                    if env::var_os("SK_TEST_SWAY").is_some() {
+                        assert_eq!(listed[0].backend, "wayland");
+                    }
+                    assert_eq!(wait("live.terminate().then(e=>e.reason)"),"terminated");
+                    assert!(holds().is_empty());
                 }
                 process::exit(23);
             }

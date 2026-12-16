@@ -25,7 +25,7 @@ test-support = ["gpui/test-support", "dep:image"]
 
 [dependencies]
 harfrust = "0.5.2"
-ttf-parser = "0.25"
+skrifa = { workspace = true }
 gpui = { workspace = true }
 anyhow = { workspace = true }
 bytemuck = { workspace = true }

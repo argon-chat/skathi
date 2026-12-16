@@ -175,6 +175,8 @@ const BG_TILE_X_FRACTION: u32 = 512u;
 const BG_TILE_Y_FRACTION: u32 = 1024u;
 // vue-native fork: the background fills only the quad's border area.
 const BG_RING: u32 = 2048u;
+const BG_HUE_SHIFT: u32 = 12u;
+const BG_HINTS: u32 = 16384u;
 const BG_STOP_PX_SHIFT: u32 = 16u;
 const BG_STOP_CALC_SHIFT: u32 = 24u;
 
@@ -614,8 +616,131 @@ fn prepare_gradient_color(background: Background) -> GradientColor {
 // One colour stop, in the interpolation colour space. `hsla_to_rgba` yields
 // gamma-encoded sRGB, which is already CSS's default interpolation space and
 // what the UNORM target stores.
+fn css_to_ok(rgb: vec3<f32>) -> vec3<f32> {
+    var lms: vec3<f32> = vec3<f32>(dot(rgb, vec3<f32>(0.41222147, 0.53633254, 0.05144599)),
+        dot(rgb, vec3<f32>(0.2119035, 0.68069955, 0.10739696)),
+        dot(rgb, vec3<f32>(0.08830246, 0.28171884, 0.6299787)));
+    var v: vec3<f32> = sign(lms) * pow(abs(lms), vec3<f32>(1.0 / 3.0));
+    return vec3<f32>(dot(v, vec3<f32>(0.21045426, 0.79361779, -0.00407205)),
+        dot(v, vec3<f32>(1.9779985, -2.4285922, 0.45059371)),
+        dot(v, vec3<f32>(0.02590404, 0.78277177, -0.80867577)));
+}
+
+fn css_from_ok(lab: vec3<f32>) -> vec3<f32> {
+    var v: vec3<f32> = vec3<f32>(lab.x) + lab.y * vec3<f32>(0.39633778, -0.10556135, -0.08948418)
+        + lab.z * vec3<f32>(0.21580376, -0.06385417, -1.29148555);
+    var lms: vec3<f32> = v * v * v;
+    return vec3<f32>(dot(lms, vec3<f32>(4.07674166, -3.30771159, 0.23096993)),
+        dot(lms, vec3<f32>(-1.268438, 2.6097574, -0.3413194)),
+        dot(lms, vec3<f32>(-0.00419609, -0.70341861, 1.7076147)));
+}
+
+// CSS Color 4 local MINDE in OKLCH, keeping hue as a unit vector.
+fn css_gamut(rgb: vec3<f32>) -> vec3<f32> {
+    var clipped: vec3<f32> = saturate(rgb);
+    if (all(rgb == clipped)) { return clipped; }
+    var lab: vec3<f32> = css_to_ok(rgb);
+    if (lab.x >= 1.0) { return vec3<f32>(1.0); }
+    if (lab.x <= 0.0) { return vec3<f32>(0.0); }
+    if (distance(css_to_ok(clipped), lab) < 0.02) { return clipped; }
+    var lo: f32 = 0.0;
+    var hi: f32 = length(lab.yz);
+    var axis: vec2<f32> = lab.yz / max(hi, 1e-8);
+    var inside: bool = true;
+    for (var j: u32 = 0u; j < 32u; j++) {
+        if (hi - lo <= 0.0001) { break; }
+        var mid: f32 = (lo + hi) * 0.5;
+        var candidate: vec3<f32> = vec3<f32>(lab.x, axis * mid);
+        var test_rgb: vec3<f32> = css_from_ok(candidate);
+        if (inside && all(test_rgb == saturate(test_rgb))) {
+            lo = mid;
+            continue;
+        }
+        clipped = saturate(test_rgb);
+        var delta: f32 = distance(css_to_ok(clipped), candidate);
+        if (delta < 0.02) {
+            if (0.02 - delta < 0.0001) { break; }
+            inside = false;
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return clipped;
+}
+
+fn css_lab_inverse(v: f32) -> f32 {
+    if (v > 6.0 / 29.0) { return v * v * v; }
+    return (116.0 * v - 16.0) * (27.0 / 24389.0);
+}
+
+fn css_rgb(value: vec3<f32>, space: u32) -> vec3<f32> {
+    var v: vec3<f32> = value;
+    if (space >= 8u) {
+        var k: vec3<f32> = abs(fract(vec3<f32>(v.z / 360.0) + vec3<f32>(0.0, 0.66666667, 0.33333333)) * 6.0 - vec3<f32>(3.0));
+        var hue: vec3<f32> = saturate(k - vec3<f32>(1.0));
+        var x: f32 = 0.01 * v.x;
+        var y: f32 = 0.01 * v.y;
+        if (space == 8u) {
+            return vec3<f32>(y) + (hue * 2.0 - vec3<f32>(1.0)) * (x * min(y, 1.0 - y));
+        }
+        if (x + y >= 1.0) { return vec3<f32>(x / (x + y)); }
+        return hue * (1.0 - x - y) + vec3<f32>(x);
+    }
+    if (space >= 6u) {
+        var h: f32 = v.z * 0.01745329252;
+        v = vec3<f32>(v.x, v.y * cos(h), v.y * sin(h));
+    }
+    var rgb: vec3<f32> = v;
+    if (space == 2u) {
+        rgb = sign(v) * srgb_to_linear(abs(v));
+    } else if (space == 4u || space == 6u) {
+        rgb = css_from_ok(v);
+    } else if (space == 5u || space == 7u) {
+        var fy: f32 = (v.x + 16.0) / 116.0;
+        var xyz: vec3<f32> = vec3<f32>(css_lab_inverse(fy + v.y / 500.0) * 0.96429568,
+            css_lab_inverse(fy), css_lab_inverse(fy - v.z / 200.0) * 0.8251046);
+        // Bradford D50 to D65 and XYZ to linear sRGB.
+        rgb = vec3<f32>(dot(xyz, vec3<f32>(3.13413585, -1.61738600, -0.49066222)),
+            dot(xyz, vec3<f32>(-0.97879548, 1.91625438, 0.03344287)),
+            dot(xyz, vec3<f32>(0.07195539, -0.22897676, 1.40538604)));
+    }
+    return linear_to_srgb(css_gamut(rgb));
+}
+
+fn css_borrow(a: f32, b: f32) -> f32 {
+    if (a > -1e19) { return a; }
+    if (b > -1e19) { return b; }
+    return 0.0;
+}
+
+fn css_pair(left: vec4<f32>, right: vec4<f32>, t: f32, space: u32, method: u32) -> vec4<f32> {
+    var a: vec4<f32> = vec4<f32>(css_borrow(left.x, right.x), css_borrow(left.y, right.y),
+        css_borrow(left.z, right.z), css_borrow(left.w, right.w));
+    var b: vec4<f32> = vec4<f32>(css_borrow(right.x, left.x), css_borrow(right.y, left.y),
+        css_borrow(right.z, left.z), css_borrow(right.w, left.w));
+    var alpha: f32 = mix(a.a, b.a, t);
+    if (alpha <= 0.0) { return vec4<f32>(0.0); }
+    var v: vec3<f32> = mix(a.xyz * a.a, b.xyz * b.a, t) / alpha;
+    if (space >= 6u && (left.z > -1e19 || right.z > -1e19)) {
+        var d: f32 = b.z - a.z;
+        if ((method == 0u && d > 180.0) || (method == 1u && d > 0.0 && d < 180.0) || (method == 3u && d > 0.0)) {
+            d -= 360.0;
+        } else if ((method == 0u && d < -180.0) || (method == 1u && d > -180.0 && d <= 0.0) || (method == 2u && d < 0.0)) {
+            d += 360.0;
+        }
+        v.z = a.z + t * d;
+    }
+    if (space >= 2u) { v = css_rgb(v, space); }
+    return vec4<f32>(v, alpha);
+}
+
 fn gradient_stop_color(background: Background, i: u32) -> vec4<f32> {
     var stops = background.colors;
+    if (background.color_space >= 2u) {
+        var c: Hsla = stops[i].color;
+        return vec4<f32>(c.h, c.s, c.l, c.a);
+    }
     var c = hsla_to_rgba(stops[i].color);
     if (background.color_space == 1u) {
         return linear_srgb_to_oklab(srgba_to_linear(c));
@@ -677,26 +802,47 @@ fn gradient_ramp(background: Background, t_in: f32, line_length: f32) -> vec4<f3
         }
     }
 
-    var color = gradient_stop_color(background, 0u);
-    var prev = first;
-    for (var i = 1u; i < GRADIENT_STOPS; i = i + 1u) {
-        if (i >= n) {
-            break;
-        }
-        let p = gradient_stop_position(background, i, line_length);
-        if (t > prev) {
-            let seg = p - prev;
-            var local = 0.0;
-            if (seg > 1e-6) {
-                local = saturate((t - prev) / seg);
-            } else if (t >= p) {
+    var low: u32 = 0u;
+    var high: u32 = min(1u, n - 1u);
+    var prev: f32 = first;
+    var local: f32 = 0.0;
+    if ((background.flags & BG_HINTS) != 0u) {
+        var start: u32 = 0u;
+        for (var j: u32 = 1u; j < GRADIENT_STOPS; j++) {
+            if (j >= n) { break; }
+            if (background.colors[j].color.h < -1.5e20) { continue; }
+            var end_pos: f32 = gradient_stop_position(background, j, line_length);
+            low = start;
+            high = j;
+            local = 0.0;
+            if (t + 1e-6 >= end_pos) {
                 local = 1.0;
+            } else if (t > prev) {
+                local = (t - prev) / (end_pos - prev);
+                if (j > start + 1u) {
+                    var hint: f32 = (gradient_stop_position(background, j - 1u, line_length) - prev) / (end_pos - prev);
+                    if (hint <= 0.0) { local = 1.0; }
+                    else if (hint >= 1.0) { local = 0.0; }
+                    else { local = pow(local, -1.0 / log2(hint)); }
+                }
             }
-            color = mix(color, gradient_stop_color(background, i), local);
+            if (t + 1e-6 < end_pos) { break; }
+            start = j;
+            prev = end_pos;
         }
-        prev = p;
+    } else {
+        for (var i: u32 = 1u; i < GRADIENT_STOPS; i++) {
+            if (i >= n || t + 1e-6 < prev) { break; }
+            var pos: f32 = gradient_stop_position(background, i, line_length);
+            low = i - 1u;
+            high = i;
+            local = 1.0;
+            if (pos > prev + 1e-6) { local = saturate((t - prev) / (pos - prev)); }
+            prev = pos;
+        }
     }
-
+    var color: vec4<f32> = css_pair(gradient_stop_color(background, low), gradient_stop_color(background, high),
+        local, background.color_space, (background.flags >> BG_HUE_SHIFT) & 3u);
     if (background.color_space == 1u) {
         return linear_to_srgba(oklab_to_linear_srgb(color));
     }
@@ -966,6 +1112,53 @@ fn plain_rect_coverage(local_position: vec2<f32>, local_step: vec2<f32>, bounds:
     return coverage.x * coverage.y;
 }
 
+// The two half-corners belong to the side. Fit an integral number of
+// gaps, with a dot centred on both joins.
+fn inset_edge(q: vec2<f32>, r: f32, shape: u32, inset: vec2<f32>) -> f32 {
+    let edge = max(q.x + inset.x, q.y + inset.y);
+    if (shape != 0u) {
+        return max(edge, shaped_corner_piece(-q, r, shape, inset));
+    }
+    let d = q + r;
+    if (d.x > 0.0 && d.y > 0.0 && r > max(inset.x, inset.y)) {
+        return -quarter_ellipse_sdf(d, r - inset);
+    }
+    return edge;
+}
+
+fn dot_coverage(along: f32, depth: f32, span: f32, w: f32, r0: f32, r1: f32) -> f32 {
+    var radius: f32 = 0.5 * w;
+    var start: f32 = max(radius, r0);
+    var end_pos: f32 = max(start, span - max(radius, r1));
+    var a: f32 = start - radius;
+    var b: f32 = max(0.0, r1 - radius);
+    var arc0: f32 = 0.7853981634 * a;
+    var arc1: f32 = 0.7853981634 * b;
+    var total: f32 = arc0 + end_pos - start + arc1;
+    var s: f32 = arc0 + along - start;
+    if (along < start && a > 0.0) {
+        s = arc0 - a * atan2(start - along, max(0.0, r0 - depth));
+    } else if (along > end_pos && b > 0.0) {
+        s = total - arc1 + b * atan2(along - end_pos, max(0.0, r1 - depth));
+    }
+    if (total <= w && a == 0.0 && b == 0.0) {
+        return saturate(radius + 0.5 - distance(vec2<f32>(along, depth), vec2<f32>(span * 0.5, radius)));
+    }
+    var count: f32 = max(1.0, floor(total / (2.0 * w) + 0.5));
+    var pitch: f32 = max(1e-5, total / count);
+    var at: f32 = select(clamp(floor(s / pitch + 0.5), 0.0, count) * pitch, total * 0.5, total <= w);
+    var center: vec2<f32> = vec2<f32>(start + at - arc0, radius);
+    if (at < arc0) {
+        var angle: f32 = (arc0 - at) / max(a, 1e-5);
+        center = vec2<f32>(start - a * sin(angle), r0 - a * cos(angle));
+    } else if (at > total - arc1) {
+        var angle: f32 = (at - total + arc1) / max(b, 1e-5);
+        center = vec2<f32>(end_pos + b * sin(angle), r1 - b * cos(angle));
+    }
+    return saturate(radius + 0.5 - distance(vec2<f32>(along, depth), center));
+}
+
+
 // vue-native fork: `fs_quad` before the content mask's corners; it returns from
 // a handful of places, and the wrapper below takes them all.
 fn quad_color(input: QuadVarying) -> vec4<f32> {
@@ -1033,6 +1226,17 @@ fn quad_color(input: QuadVarying) -> vec4<f32> {
     // Vector from the corner of the quad bounds to the point, after mirroring
     // the point into the bottom right quadrant. Both components are <= 0.
     let corner_to_point = abs(center_to_point) - half_size;
+
+    if (unrounded && quad.border_style == 0u && input.border_color.a == 1.0) {
+        let edge = corner_to_point + reduced_border;
+        let inner = max(edge.x, edge.y);
+        if (inner < -antialias_threshold) {
+            return blend_color(interior_color, 1.0);
+        }
+        if (inner >= antialias_threshold && max(corner_to_point.x, corner_to_point.y) <= -antialias_threshold) {
+            return input.border_color;
+        }
+    }
 
     // vue-native fork: the nearest corner's CSS `corner-shape`, 0 when round.
     // Only a point near a rounded corner loads it; see `load_quad`.
@@ -1127,8 +1331,49 @@ fn quad_color(input: QuadVarying) -> vec4<f32> {
     if (border_sdf < antialias_threshold) {
         var border_color = input.border_color;
 
-        // Dashed border logic when border_style == 1
-        if (quad.border_style == 1) {
+        var style: u32 = quad.border_style;
+        if (style >= 2u) {
+            var horizontal: bool = corner_to_point.x * border.y <= corner_to_point.y * border.x;
+            var side: u32 = 0u;
+            var w: f32 = border.y;
+            var along: f32 = point.x;
+            var depth: f32 = -corner_to_point.y;
+            var span: f32 = size.x;
+            var r0: f32 = quad.corner_radii.top_left;
+            var r1: f32 = quad.corner_radii.top_right;
+            if (horizontal) {
+                if (center_to_point.y >= 0.0) {
+                    side = 2u;
+                    r0 = quad.corner_radii.bottom_left;
+                    r1 = quad.corner_radii.bottom_right;
+                }
+            } else {
+                w = border.x;
+                along = point.y;
+                depth = -corner_to_point.x;
+                span = size.y;
+                side = 3u;
+                r1 = quad.corner_radii.bottom_left;
+                if (center_to_point.x >= 0.0) {
+                    side = 1u;
+                    r0 = quad.corner_radii.top_right;
+                    r1 = quad.corner_radii.bottom_right;
+                }
+            }
+            if (style >= 256u) { style = (style >> (side * 2u)) & 3u; }
+            if (style == 2u && w > 0.0) {
+                border_color.a *= dot_coverage(along, depth, span, w, r0, r1);
+            } else if (style == 3u) {
+                if (corner_radius == 0.0) {
+                    border_color.a *= saturate(0.5 + abs(depth - w * 0.5) - w / 6.0);
+                } else {
+                    let outer = inset_edge(corner_to_point, corner_radius, corner_shape, border / 3.0);
+                    let inner = inset_edge(corner_to_point, corner_radius, corner_shape, border * (2.0 / 3.0));
+                    border_color.a *= saturate(0.5 + max(outer, -inner));
+                }
+            }
+        }
+        if (style == 1u) {
             // Position along the perimeter in "dash space", where each dash
             // period has length 1
             var t = 0.0;
@@ -1156,30 +1401,8 @@ fn quad_color(input: QuadVarying) -> vec4<f32> {
             let dv_numerator = 1.0 / dash_period_per_width;
 
             if (unrounded) {
-                // When corners aren't rounded, the dashes are separately laid
-                // out on each straight line, rather than around the whole
-                // perimeter. This way each line starts and ends with a dash.
-                let is_horizontal =
-                        corner_center_to_point.x <
-                        corner_center_to_point.y;
-
-                // When applying dashed borders to just some, not all, the sides.
-                // The way we chose border widths above sometimes comes with a 0 width value.
-                // So we choose again to avoid division by zero.
-                // TODO: A better solution exists taking a look at the whole file.
-                // this does not fix single dashed borders at the corners
-                let dashed_border = vec2<f32>(
-                        max(
-                            quad.border_widths.bottom,
-                            quad.border_widths.top,
-                        ),
-                        max(
-                            quad.border_widths.right,
-                            quad.border_widths.left,
-                        )
-                   );
-
-                let border_width = select(dashed_border.y, dashed_border.x, is_horizontal);
+                let is_horizontal = corner_to_point.x * border.y <= corner_to_point.y * border.x;
+                let border_width = max(select(border.x, border.y, is_horizontal), 1e-5);
                 dash_velocity = dv_numerator / border_width;
                 t = select(point.y, point.x, is_horizontal) * dash_velocity;
                 max_t = select(size.y, size.x, is_horizontal) * dash_velocity;
@@ -1789,7 +2012,7 @@ struct Underline {
     content_mask_shapes: CornerShapes,
     color: Hsla,
     thickness: f32,
-    wavy: u32,
+    style: u32,
     // vue-native fork: CSS `transform`. The Rust `#[repr(C)]` layout in
     // gpui/src/scene.rs IS this layout, so the field must stay last and in
     // sync. The vertex stage applies it and the fragment stage works in the
@@ -1822,6 +2045,20 @@ fn vs_underline(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) 
     return out;
 }
 
+fn decoration_coverage(style: u32, pos: vec2<f32>, width: f32, t: f32) -> f32 {
+    if (style == 2u) {
+        var dash: f32 = min(width, 3.0 * t);
+        var intervals: f32 = max(1.0, floor((width - dash) / (5.0 * t) + 0.5));
+        var pitch: f32 = max(0.001, (width - dash) / intervals);
+        var x: f32 = pos.x - 0.5 * dash;
+        return saturate(0.5 + 0.5 * dash - abs(x - pitch * floor(x / pitch + 0.5)));
+    }
+    if (style == 3u) {
+        return dot_coverage(pos.x, pos.y, width, t, 0.0, 0.0);
+    }
+    return saturate(0.5 + abs(pos.y - 1.5 * t) - 0.5 * t);
+}
+
 @fragment
 fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
     const WAVE_FREQUENCY: f32 = 2.0;
@@ -1835,9 +2072,14 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
     let underline = load_underline(input.underline_id);
     let mask = content_mask_coverage(input.position.xy, underline.content_mask,
                                      underline.content_mask_radii, underline.content_mask_shapes);
-    if (underline.wavy == 0u)
+    if (underline.style >= 2u) {
+        let coverage = decoration_coverage(underline.style, input.local_position - underline.bounds.origin,
+                                           underline.bounds.size.x, underline.thickness);
+        return blend_color(input.color, mask * coverage);
+    }
+    if (underline.style == 0u)
     {
-        return blend_color(input.color, input.color.a * mask);
+        return blend_color(input.color, mask);
     }
 
     let half_thickness = underline.thickness * 0.5;
@@ -1853,7 +2095,7 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
     let distance_from_top_border = distance_in_pixels - half_thickness;
     let distance_from_bottom_border = distance_in_pixels + half_thickness;
     let alpha = saturate(0.5 - max(-distance_from_bottom_border, distance_from_top_border));
-    return blend_color(input.color, alpha * input.color.a * mask);
+    return blend_color(input.color, alpha * mask);
 }
 
 // --- monochrome sprites --- //

@@ -1,8 +1,206 @@
-//! Interaction states inside `:is()` / `:where()`. The cascade buckets a rule by the states it
-//! needs, which a list of alternatives cannot say, so a group holding a state is split into one
-//! rule per argument: `:where(a, b):where(:hover)` becomes `:where(a):where(:hover)` and
-//! `:where(b):where(:hover)`. A one-argument group is the same as its argument, so its states are
-//! the element's own.
+//! Normalize forgiving lists before indexing, keeping the specificity of each unsplit selector.
+
+use super::{element, ladder_state, Selector};
+use lightningcss::selector::PseudoClass;
+use parcel_selectors::parser::{Combinator, Component};
+
+type Part<'i> = Component<'i, element::Impl>;
+
+fn rebuild<'i>(parts: &[Part<'i>]) -> Selector<'i> {
+    let mut parse = Vec::with_capacity(parts.len());
+    let mut end = parts.len();
+    for (i, c) in parts.iter().enumerate().rev() {
+        if matches!(c, Component::Combinator(_)) {
+            parse.extend_from_slice(&parts[i + 1..end]);
+            parse.push(c.clone());
+            end = i;
+        }
+    }
+    parse.extend_from_slice(&parts[..end]);
+    Selector::from(parse)
+}
+
+// Discard invalid alternatives before computing the specificity of a forgiving list.
+pub(super) fn forgive<'i>(
+    mut sel: Selector<'i>,
+    diagnostics: Option<&mut Vec<String>>,
+) -> Selector<'i> {
+    let mut diagnostics = diagnostics;
+    let mut changed = false;
+    for c in sel.iter_mut_raw_match_order() {
+        let forgiving = matches!(c, Component::Where(_) | Component::Is(_));
+        if let Component::Where(list) | Component::Is(list) | Component::Negation(list) = c {
+            let args = std::mem::take(list)
+                .into_vec()
+                .into_iter()
+                .filter_map(|s| {
+                    let s = forgive(s, diagnostics.as_deref_mut());
+                    let valid = !forgiving
+                        || match diagnostics.as_deref_mut() {
+                            Some(out) => super::audit_live_selector(&s, out),
+                            // Lightning CSS preserves unknown pseudo-classes as custom tokens.
+                            None => !s.iter_raw_match_order().any(|c| {
+                                matches!(c,
+                            Component::NonTSPseudoClass(PseudoClass::Custom { name })
+                                if !crate::has::is_marker(name.as_ref()))
+                            }),
+                        };
+                    valid.then_some(s)
+                })
+                .collect::<Vec<_>>();
+            if args.is_empty() && forgiving {
+                *c = Component::Negation(
+                    vec![Selector::from(Component::ExplicitUniversalType)].into(),
+                );
+            } else {
+                *list = args.into_boxed_slice();
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        rebuild(sel.iter_raw_match_order().as_slice())
+    } else {
+        sel
+    }
+}
+
+pub(super) fn bind_parent<'i>(mut sel: Selector<'i>, parents: &[Selector<'i>]) -> Selector<'i> {
+    for c in sel.iter_mut_raw_match_order() {
+        match c {
+            Component::Nesting => *c = Component::Is(parents.to_vec().into()),
+            Component::Where(list) | Component::Is(list) | Component::Negation(list) => {
+                for arg in list.iter_mut() {
+                    *arg = bind_parent(arg.clone(), parents);
+                }
+            }
+            _ => {}
+        }
+    }
+    rebuild(sel.iter_raw_match_order().as_slice())
+}
+
+pub(super) fn unwrap<'i>(sel: Selector<'i>) -> Selector<'i> {
+    if !sel
+        .iter_raw_match_order()
+        .any(|c| matches!(c,Component::Where(l)|Component::Is(l) if l.len()==1))
+    {
+        return sel;
+    }
+    let raw = sel.iter_raw_match_order().as_slice();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < raw.len() {
+        let end = raw[at..]
+            .iter()
+            .position(|c| matches!(c, Component::Combinator(_)))
+            .map_or(raw.len(), |i| at + i);
+        let mut prefix = None;
+        for c in &raw[at..end] {
+            if let Component::Where(list) | Component::Is(list) = c {
+                if let [argument] = list.as_ref() {
+                    let inner = unwrap(argument.clone());
+                    let parts = inner.iter_raw_match_order().as_slice();
+                    if (end - at == 1
+                        && (end == raw.len()
+                            || !parts.iter().any(|c| matches!(c, Component::Combinator(_)))))
+                        || parts.iter().all(|c| {
+                            matches!(
+                                c,
+                                Component::Class(_)
+                                    | Component::ID(_)
+                                    | Component::NonTSPseudoClass(_)
+                            )
+                        })
+                    {
+                        out.extend_from_slice(parts);
+                        continue;
+                    }
+                    // X:is(A *) can move A outside only at the left edge of the selector.
+                    if end == raw.len()
+                        && prefix.is_none()
+                        && matches!(
+                            parts,
+                            [
+                                Component::ExplicitUniversalType,
+                                Component::Combinator(_),
+                                ..
+                            ]
+                        )
+                    {
+                        prefix = Some(parts[1..].to_vec());
+                        continue;
+                    }
+                }
+            }
+            out.push(c.clone());
+        }
+        out.extend(prefix.into_iter().flatten());
+        if let Some(c) = raw.get(end) {
+            out.push(c.clone());
+        }
+        at = end + 1;
+    }
+    rebuild(&out)
+}
+
+// With one ~ between two compounds the last peer inspected on success is
+// the only one whose current states are needed to keep the selector true.
+pub(super) fn single_peer(sel: &Selector<'_>) -> bool {
+    fn compound(sel: &Selector<'_>) -> bool {
+        sel.iter_raw_match_order().all(|c| match c {
+            Component::Combinator(_) => false,
+            Component::Negation(list)
+            | Component::Is(list)
+            | Component::Where(list)
+            | Component::Any(_, list) => list.iter().all(compound),
+            _ => true,
+        })
+    }
+    let mut peer = false;
+    for part in sel.iter_raw_match_order() {
+        match part {
+            Component::Combinator(Combinator::LaterSibling) if !peer => peer = true,
+            Component::Combinator(Combinator::PseudoElement) => {}
+            Component::Combinator(_) => return false,
+            Component::Negation(list)
+            | Component::Is(list)
+            | Component::Where(list)
+            | Component::Any(_, list)
+                if !list.iter().all(compound) =>
+            {
+                return false
+            }
+            _ => {}
+        }
+    }
+    peer
+}
+
+pub(super) fn live(sel: &Selector<'_>) -> bool {
+    fn scan(sel: &Selector<'_>, mut sibling: bool, nested: bool) -> bool {
+        sel.iter_raw_match_order().any(|c| match c {
+            Component::Combinator(Combinator::NextSibling | Combinator::LaterSibling) => {
+                sibling = true;
+                false
+            }
+            Component::NonTSPseudoClass(pc) => {
+                ((sibling || nested) && ladder_state(pc) != 0)
+                    || (sibling
+                        && matches!(
+                            pc,
+                            PseudoClass::Checked | PseudoClass::Disabled | PseudoClass::Enabled
+                        ))
+            }
+            Component::Negation(l)
+            | Component::Is(l)
+            | Component::Where(l)
+            | Component::Any(_, l) => l.iter().any(|s| scan(s, sibling, true)),
+            _ => false,
+        })
+    }
+    scan(sel, false, false)
+}
 
 const GROUPS: [&str; 6] = ["is", "where", "matches", "any", "-webkit-any", "-moz-any"];
 const STATES: [&str; 5] = ["hover", "active", "focus", "focus-visible", "focus-within"];

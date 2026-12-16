@@ -555,6 +555,22 @@ fn paint_line(
         .filter(|paint| !paint.fill.backgrounds.is_empty())
         .cloned();
     let lines = layout.visual_lines(wrap_boundaries, line_height, leading);
+    let mut paint_underline = |range: Range<usize>,
+                               origin: Point<Pixels>,
+                               width: Pixels,
+                               style: &UnderlineStyle,
+                               window: &mut Window| {
+        if style.lines != crate::DecorationLines::Under {
+            let top = origin.y
+                - style.offset
+                - layout.descent * UNDERLINE_DESCENT_OFFSET_FACTOR
+                - layout.ascent;
+            window.paint_underline(point(origin.x, top), width, style);
+        }
+        if style.lines != crate::DecorationLines::Over {
+            paint_underline(range, origin, width, style, window);
+        }
+    };
     let line_underline_y =
         |line: LineBox| line.baseline + layout.descent * UNDERLINE_DESCENT_OFFSET_FACTOR;
     let mut paint_pass = |shadow_ix: Option<usize>, window: &mut Window| -> Result<()> {
@@ -751,7 +767,11 @@ fn paint_line(
                                 underline_range.end = style_run_start + style_run.len as usize;
                             }
                         }
-                        if let Some(run_underline) = style_run.underline.as_ref() {
+                        if let Some(run_underline) = style_run
+                            .underline
+                            .as_ref()
+                            .filter(|line| !line.color.is_some_and(|c| c.is_transparent()))
+                        {
                             current_underline.get_or_insert((
                                 // vue-native fork: `text-underline-offset` rides on
                                 // `UnderlineStyle::offset`, added to upstream's shared
@@ -762,9 +782,7 @@ fn paint_line(
                                 ),
                                 UnderlineStyle {
                                     color: Some(run_underline.color.unwrap_or(style_run.color)),
-                                    thickness: run_underline.thickness,
-                                    wavy: run_underline.wavy,
-                                    offset: run_underline.offset,
+                                    ..*run_underline
                                 },
                                 style_run_start..style_run_start + style_run.len as usize,
                             ));
@@ -774,7 +792,11 @@ fn paint_line(
                         {
                             finished_strikethrough = current_strikethrough.take();
                         }
-                        if let Some(run_strikethrough) = style_run.strikethrough.as_ref() {
+                        if let Some(run_strikethrough) = style_run
+                            .strikethrough
+                            .as_ref()
+                            .filter(|line| !line.color.is_some_and(|c| c.is_transparent()))
+                        {
                             current_strikethrough.get_or_insert((
                                 point(
                                     glyph_origin.x,
@@ -783,7 +805,7 @@ fn paint_line(
                                 ),
                                 StrikethroughStyle {
                                     color: Some(run_strikethrough.color.unwrap_or(style_run.color)),
-                                    thickness: run_strikethrough.thickness,
+                                    ..*run_strikethrough
                                 },
                             ));
                         }
@@ -1160,7 +1182,7 @@ fn aligned_origin_x(
     let line_width = end_of_line - last_glyph_x;
 
     match align {
-        TextAlign::Left => origin.x,
+        TextAlign::Left | TextAlign::Justify => origin.x,
         TextAlign::Center => (origin.x * 2.0 + align_width - line_width) / 2.0,
         TextAlign::Right => origin.x + align_width - line_width,
     }
@@ -1789,12 +1811,14 @@ mod tests {
             let first_style = UnderlineStyle {
                 thickness: px(1.),
                 color: Some(hsla(0., 1., 0.5, 1.)),
-                wavy: true,
+                style: crate::DecorationStyle::Wavy,
+                lines: Default::default(),
                 offset: px(0.),
             };
             let last_style = UnderlineStyle {
                 color: Some(hsla(0.5, 1., 0.5, 1.)),
-                wavy: false,
+                style: crate::DecorationStyle::Solid,
+                lines: Default::default(),
                 ..first_style
             };
             let fallback_style = UnderlineStyle {
@@ -1939,11 +1963,13 @@ mod tests {
             let first_style = UnderlineStyle {
                 thickness: px(1.),
                 color: Some(black()),
-                wavy: true,
+                style: crate::DecorationStyle::Wavy,
+                lines: Default::default(),
                 offset: px(0.),
             };
             let last_style = UnderlineStyle {
-                wavy: false,
+                style: crate::DecorationStyle::Solid,
+                lines: Default::default(),
                 ..first_style
             };
             let decoration = DecorationRun {
@@ -2020,7 +2046,8 @@ mod tests {
             let style = UnderlineStyle {
                 thickness: px(1.),
                 color: Some(black()),
-                wavy: true,
+                style: crate::DecorationStyle::Wavy,
+                lines: Default::default(),
                 offset: px(0.),
             };
             for zero_advance in [false, true] {
@@ -2414,7 +2441,7 @@ mod tests {
             assert_eq!(actual.content_mask, expected.content_mask);
             assert_eq!(actual.color, expected.color);
             assert_eq!(actual.thickness, expected.thickness);
-            assert_eq!(actual.wavy, expected.wavy);
+            assert_eq!(actual.style, expected.style);
             assert_eq!(actual.order, expected.order);
             assert_eq!(actual.pad, expected.pad);
         }
@@ -2430,7 +2457,8 @@ mod tests {
             let style = UnderlineStyle {
                 thickness: px(1.),
                 color: Some(black()),
-                wavy: false,
+                style: crate::DecorationStyle::Solid,
+                lines: Default::default(),
                 offset: px(0.),
             };
             let plain = DecorationRun {

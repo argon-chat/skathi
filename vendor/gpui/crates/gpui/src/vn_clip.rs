@@ -358,7 +358,7 @@ pub struct VnClipMask {
     /// The mask.
     pub mask: crate::VnMask,
     /// The element's border box, in its own frame.
-    pub bounds: crate::Bounds<crate::Pixels>,
+    pub boxes: crate::VnMaskBoxes,
     /// The element transform in force at the element.
     pub transform: TransformationMatrix,
 }
@@ -367,7 +367,7 @@ impl std::fmt::Debug for VnClipMask {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VnClipMask")
             .field("mask", &self.mask)
-            .field("bounds", &self.bounds)
+            .field("boxes", &self.boxes)
             .finish()
     }
 }

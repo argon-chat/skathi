@@ -795,6 +795,159 @@ mod tests {
         Ok(())
     }
 
+    fn render_mask(layers: Vec<gpui::VnMaskLayer>) -> Result<image::RgbaImage> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(bounds(0., 0., SIDE, SIDE), rgb(0x0000ff)));
+        scene.vn_push_isolation(isolation(rectangle(0., 0., SIDE, SIDE), None, false));
+        scene.insert_primitive(quad(bounds(0., 0., SIDE, SIDE), rgb(0xff0000)));
+        scene.vn_begin_mask(false);
+        scene.vn_mask_layers(layers.into(), TransformationMatrix::unit(), 1.);
+        scene.vn_pop_isolation();
+        render(&mut renderer, scene)
+    }
+
+    fn image_layer(
+        pixels: image::RgbaImage,
+        side: f32,
+        repeat_y: bool,
+        fit: bool,
+    ) -> gpui::VnMaskLayer {
+        use gpui::px;
+        let mask = gpui::RenderImage::new(vec![image::Frame::new(pixels)]);
+        gpui::VnMaskLayer {
+            bounds: Bounds::new(point(px(0.), px(0.)), size(px(side), px(side))),
+            clip: None,
+            image: Some((Arc::new(mask), 0, (false, repeat_y), fit)),
+            more: false,
+            luminance: false,
+            composite: 0,
+            background: Default::default(),
+        }
+    }
+
+    #[test]
+    fn dithered_mask_subtraction_cannot_reduce_the_next_source() -> Result<()> {
+        let pixels = image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 255, 255, 128]));
+        let top = image_layer(pixels, SIDE, false, false);
+        let opaque = gpui::VnMaskLayer {
+            image: None,
+            background: linear_gradient(
+                90.,
+                linear_color_stop(gpui::white(), 0.),
+                linear_color_stop(gpui::white(), 1.),
+            ),
+            ..top.clone()
+        };
+        let image = render_mask(vec![
+            opaque.clone(),
+            gpui::VnMaskLayer {
+                composite: 1,
+                ..opaque
+            },
+            top,
+        ])?;
+        assert!(image.pixels().all(|pixel| pixel.0[0] >= 128));
+        Ok(())
+    }
+
+    #[test]
+    fn packed_mask_preserves_sparse_and_opaque_words() -> Result<()> {
+        let covered = |x: u32| x % 8 == 0 || x % 8 >= 4;
+        let pixels = image::RgbaImage::from_fn(SIDE as u32, SIDE as u32, |x, _| {
+            image::Rgba([255, 255, 255, if covered(x) { 255 } else { 0 }])
+        });
+        let image = render_mask(vec![image_layer(pixels, SIDE, false, false)])?;
+        for x in 0..SIDE as u32 {
+            assert_close(
+                pixel(&image, x, 16),
+                if covered(x) {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 255, 255]
+                },
+                "packed mask",
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fitted_mask_repeats_the_tile_including_its_transparent_margins() -> Result<()> {
+        let pixels = image::RgbaImage::from_pixel(100, 50, image::Rgba([255; 4]));
+        let image = render_mask(vec![image_layer(pixels, 32., true, true)])?;
+        for y in 0..64 {
+            assert_close(
+                pixel(&image, 16, y),
+                if (8..24).contains(&(y % 32)) {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 255, 255]
+                },
+                "fitted mask",
+            );
+            assert_close(pixel(&image, 48, y), [0, 0, 255, 255], "no x repeat");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn gradient_masks_composite_in_css_order() -> Result<()> {
+        use gpui::{VnMaskLayer, px};
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(bounds(0., 0., SIDE, SIDE), rgb(0x0000ff)));
+        for op in 0..5 {
+            for n in 2..=3 {
+                let x = op as f32 * 12.;
+                let y = (n - 2) as f32 * 32.;
+                scene.vn_push_isolation(isolation(rectangle(x, y, 12., 32.), None, false));
+                scene.insert_primitive(quad(bounds(x, y, 12., 32.), rgb(0xff0000)));
+                scene.vn_begin_mask(false);
+                let mut layers = Vec::new();
+                for a in [0.4, 0.6, 0.8].into_iter().skip(3 - n) {
+                    let color = gpui::white().opacity(a);
+                    layers.push(VnMaskLayer {
+                        bounds: Bounds::new(point(px(x), px(y)), size(px(12.), px(32.))),
+                        clip: None,
+                        image: None,
+                        more: false,
+                        luminance: false,
+                        composite: if layers.is_empty() { 0 } else { op },
+                        background: linear_gradient(
+                            90.,
+                            linear_color_stop(color, 0.),
+                            linear_color_stop(color, 1.),
+                        ),
+                    });
+                }
+                scene.vn_mask_layers(layers.into(), TransformationMatrix::unit(), 1.);
+                scene.vn_pop_isolation();
+            }
+        }
+        let image = render(&mut renderer, scene)?;
+        for (i, pair) in [
+            [0.92, 0.952],
+            [0.32, 0.512],
+            [0.48, 0.192],
+            [0.44, 0.488],
+            [0.12, 0.032],
+        ]
+        .iter()
+        .enumerate()
+        {
+            for (j, a) in pair.iter().enumerate() {
+                let r = (a * 255.0_f32).round() as u8;
+                assert_close(
+                    pixel(&image, 6 + 12 * i as u32, 16 + 32 * j as u32),
+                    [r, 0, 255 - r, 255],
+                    "mask stack",
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn mask_scene() -> Scene {
         let mut scene = Scene::default();
         scene.insert_primitive(quad(bounds(0., 0., SIDE, SIDE), rgb(0x0000ff)));

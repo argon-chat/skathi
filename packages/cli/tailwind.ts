@@ -1,35 +1,23 @@
-// Tailwind CSS integration, shared by build.ts (dev) and prod.ts. The app installs tailwindcss; it is loaded from
-// next to its config only when there is one.
-//
-// Tailwind 3 only: v4 emits `calc(var(--spacing) * 4)`, `color-mix`, `@property`, `@layer` and `@theme`, which
-// sk-css cannot resolve completely yet; v3 emits literal declarations that render.
-//
-// We ask for `@tailwind base; @tailwind utilities`, not `components`. `base` carries the
-// `*, ::before, ::after { --tw-*: … }` seeds that make compound utilities (shadows, rings,
-// transforms, `space-*`) resolve; its ::before/::after halves are dropped with one advisory.
-
 import { existsSync, readFileSync } from "fs";
 import { createRequire } from "module";
 import { basename, dirname, join, resolve as resolvePath } from "path";
 
 import postcss from "postcss";
 import type TailwindPlugin from "tailwindcss";
+import { missingIntegration } from "./tailwind4";
 import { packageDir } from "./runtime-path";
 
 const INSTALL = "bun add -d tailwindcss@3";
 
-/** Why the app with `configPath` cannot run Tailwind, or null when its tailwindcss is a 3.x. */
+/** Why the app with `configPath` cannot run Tailwind, or null when its compiler is available. */
 export function tailwindProblem(configPath: string): string | null {
   const dir = packageDir("tailwindcss", dirname(configPath));
   if (!dir) return `this app has ${basename(configPath)} but "tailwindcss" is not installed: ${INSTALL}`;
   const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { version?: unknown };
   const version = String(pkg.version ?? "");
-  if (!version.startsWith("3.")) {
-    return (
-      `this app has tailwindcss ${version}, and Skathi supports Tailwind CSS 3 only (the renderer does not resolve ` +
-      `v4's var()-based utilities, color-mix() and @property yet): ${INSTALL}`
-    );
-  }
+  if (version.startsWith("4.")) return missingIntegration(dirname(configPath));
+  if (!version.startsWith("3."))
+    return "To generate utilities, run " + INSTALL + " or bun add -d tailwindcss@4 @tailwindcss/postcss.";
   return null;
 }
 

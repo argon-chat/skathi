@@ -196,33 +196,42 @@ unsafe fn local(g: G, args: &HostArgs) -> Js<embed::IsolateLocal> {
     }
 }
 
+unsafe fn units(g: G, value: u64, what: &str) -> Js<Vec<u16>> {
+    unsafe {
+        if kind(g, value) != KIND_STRING {
+            return type_error(g, &format!("{what} must be a string"));
+        }
+        read_string16(g, value).ok_or(crate::stdlib::support::Thrown)
+    }
+}
+
 std_fn!(fn local_get(g, args) {
     let area = local(g, &args)?;
-    let key = string(g, args.arg(0).0, "key")?;
-    Ok(run(g, move || area.get(&key), |g, value| {
-        Ok(value.map_or(NULL, |v| js_string(g, &v)))
+    let key = units(g, args.arg(0).0, "key")?;
+    Ok(run(g, move || area.get_utf16(key), |g, value| {
+        Ok(value.map_or(NULL, |v| js_string16(g, &v)))
     }))
 });
 
 std_fn!(fn local_set(g, args) {
     let area = local(g, &args)?;
-    let key = string(g, args.arg(0).0, "key")?;
-    let value = string(g, args.arg(1).0, "value")?;
-    Ok(run(g, move || area.set(&key, &value), |_, ()| Ok(UNDEF)))
+    let key = units(g, args.arg(0).0, "key")?;
+    let value = units(g, args.arg(1).0, "value")?;
+    Ok(run(g, move || area.set_utf16(key, value), |_, ()| Ok(UNDEF)))
 });
 
 std_fn!(fn local_delete(g, args) {
     let area = local(g, &args)?;
-    let key = string(g, args.arg(0).0, "key")?;
-    Ok(run(g, move || area.delete(&key), |_, removed| Ok(enc_bool(removed))))
+    let key = units(g, args.arg(0).0, "key")?;
+    Ok(run(g, move || area.delete_utf16(key), |_, removed| Ok(enc_bool(removed))))
 });
 
 std_fn!(fn local_keys(g, args) {
     let area = local(g, &args)?;
-    Ok(run(g, move || area.keys(), |g, keys| {
+    Ok(run(g, move || area.keys_utf16(), |g, keys| {
         let arr = new_array(g);
         for (i, key) in keys.iter().enumerate() {
-            set_i(g, arr, i as u32, js_string(g, key));
+            set_i(g, arr, i as u32, js_string16(g, key));
         }
         Ok(arr)
     }))
