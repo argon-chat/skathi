@@ -6671,6 +6671,7 @@ dependencies = [
  "core-foundation",
  "futures-lite",
  "libc",
+ "memchr",
  "oo7",
  "ring",
  "security-framework",

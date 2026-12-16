@@ -65,7 +65,7 @@ fn write_json_string(out: &mut String, s: &str) {
 /// Reads what [`encode`] wrote; unknown members are skipped so a future version can add one.
 pub fn decode(text: &str) -> Result<Vec<(String, String)>, String> {
     let b = text.as_bytes();
-    let mut p = Parser { b, i: 0 };
+    let mut p = Parser { text, b, i: 0 };
     p.ws();
     p.expect(b'{')?;
     let mut entries: Option<Vec<(String, String)>> = None;
@@ -94,6 +94,7 @@ pub fn decode(text: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 struct Parser<'a> {
+    text: &'a str,
     b: &'a [u8],
     i: usize,
 }
@@ -200,12 +201,9 @@ impl<'a> Parser<'a> {
                 }
                 _ => {
                     let start = self.i - 1;
-                    while self.i < self.b.len() && (self.b[self.i] & 0xc0) == 0x80 {
-                        self.i += 1;
-                    }
-                    out.push_str(
-                        std::str::from_utf8(&self.b[start..self.i]).map_err(|e| e.to_string())?,
-                    );
+                    self.i += memchr::memchr2(b'"', b'\\', &self.b[self.i..])
+                        .ok_or_else(|| String::from("unterminated string"))?;
+                    out.push_str(&self.text[start..self.i]);
                 }
             }
         }
@@ -478,6 +476,14 @@ mod tests {
             (String::new(), "empty key".into()),
             ("json".into(), r#"{"nested":["a","b"],"n":1}"#.into()),
         ]);
+    }
+
+    #[test]
+    fn long_utf8_runs_end_at_escapes_and_quotes() {
+        let run = "漢😀".repeat(4096);
+        round_trip(vec![(run.clone(), format!("{run}\"{run}\\{run}\n{run}"))]);
+        let truncated = format!(r#"{{"entries":[["k","{run}"#);
+        assert!(decode(&truncated).is_err());
     }
 
     #[test]

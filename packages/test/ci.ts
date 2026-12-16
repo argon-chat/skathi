@@ -63,6 +63,13 @@ const SERIAL = new Set([
   "std",
 ]);
 
+if (process.platform === "linux") {
+  // A second lavapipe host competes for the delivery budget of the awaited reads.
+  SERIAL.add("indexeddb");
+  // A focus change can restore the old Wayland size during resizeTo().
+  SERIAL.add("window-geometry");
+}
+
 // Keep the heavy offscreen Metal renders from competing on the macOS runner.
 if (process.platform === "darwin") {
   // The frame timing sample otherwise overlaps the fluid simulation's Metal workload.
