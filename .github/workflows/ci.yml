@@ -188,6 +188,10 @@ jobs:
         env:
           SK_WEBCRYPTO_WPT: ${{ github.workspace }}/.wpt/WebCryptoAPI
         run: cargo test --locked -p sk-runtime --test webcrypto --target ${{ matrix.target }} -- --ignored
+      - name: Web Crypto platform tests (iot algorithms)
+        env:
+          SK_WEBCRYPTO_WPT: ${{ github.workspace }}/.wpt/WebCryptoAPI
+        run: cargo test --locked -p sk-iot-crypto --test wpt --target ${{ matrix.target }} -- --ignored
       - name: Tests
         run: cargo test --locked --workspace --target ${{ matrix.target }}
       - if: runner.os == 'Windows'
@@ -541,7 +545,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
-      - run: cargo deny check licenses bans
+      - run: cargo deny check licenses bans advisories
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4

@@ -1,4 +1,6 @@
 {
+  "decapsulateBits": [],
+  "decapsulateKey": [],
   "decrypt": [
     "AES-GCM",
     "AES-CTR",
@@ -25,6 +27,8 @@
     "SHA-384",
     "SHA-512"
   ],
+  "encapsulateBits": [],
+  "encapsulateKey": [],
   "encrypt": [
     "AES-GCM",
     "AES-CTR",

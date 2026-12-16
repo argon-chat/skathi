@@ -18,6 +18,10 @@ fn main() {
         ("deriveBits", Op::Derive),
         ("deriveKey", Op::Derive),
         ("derivedKeyType", Op::Length),
+        ("encapsulateKey", Op::Encapsulate),
+        ("encapsulateBits", Op::Encapsulate),
+        ("decapsulateKey", Op::Decapsulate),
+        ("decapsulateBits", Op::Decapsulate),
     ] {
         let names = registry
             .algorithms()
@@ -32,7 +36,7 @@ fn main() {
             })
             .map(|a| a.name)
             .collect::<Vec<_>>();
-        if !names.is_empty() {
+        if !names.is_empty() || matches!(op, Op::Encapsulate | Op::Decapsulate) {
             methods.insert(name, names);
         }
     }

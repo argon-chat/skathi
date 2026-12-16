@@ -15,3 +15,6 @@ export function local(crypto: { subtle: { digest(name: string): void } }) {
 }
 void subtle.deriveKey("HKDF", key, "PBKDF2", false, ["deriveBits"]);
 void subtle.deriveKey("PBKDF2", key, { name: "HKDF" }, false, ["deriveBits"]);
+void subtle.encapsulateBits("ML-KEM-768", key);
+void subtle.decapsulateKey(nameFromApp, key, data, "AES-GCM", false, ["encrypt"]);
+void subtle.encapsulateKey(nameFromApp, key, "RSA-OAEP", false, ["encrypt"]);

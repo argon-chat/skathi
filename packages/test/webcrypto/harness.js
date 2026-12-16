@@ -6,7 +6,8 @@ function subsetTest(register, ...args) {
 function setup() {}
 function done() {}
 function promise_test(run, name) {
-  if (/ECDH| and RSA-OAEP$|generate wrong key step|(?:en|de)capsulate(?:Key|Bits)/.test(name)) return;
+  const skip = globalThis.wptSkip ?? /ECDH| and RSA-OAEP$|generate wrong key step|(?:en|de)capsulate(?:Key|Bits)/;
+  if (skip.test(name)) return;
   cases.push({ run, name });
 }
 function assert_unreached(reason) {
