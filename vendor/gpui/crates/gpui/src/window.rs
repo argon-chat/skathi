@@ -4999,6 +4999,11 @@ impl Window {
             .render_to_image(&self.rendered_frame.scene)
     }
 
+    /// Text decorations submitted in the last frame, in device pixels.
+    pub fn vn_painted_text_lines(&self) -> &[Underline] {
+        &self.rendered_frame.scene.underlines
+    }
+
     /// Effects actually submitted in the last frame, including isolated content layers.
     pub fn vn_painted_effects(&self) -> impl Iterator<Item = &EffectQuad> {
         let scene = &self.rendered_frame.scene;
