@@ -939,6 +939,16 @@ mod tests {
     }
 
     #[test]
+    fn svg_fallback_checks_the_cmap_even_for_glyphs_without_an_outline() {
+        let mut db = Database::new();
+        db.load_font_data(include_bytes!("../test_fonts/GpuiTestColor.ttf").to_vec());
+        let families = &["GpuiTestColor"];
+        let id = select_emoji_font('A', &[], &db, families).unwrap();
+        assert_eq!(select_emoji_font('B', &[], &db, families), None);
+        assert_eq!(select_emoji_font('A', &[id], &db, families), None);
+    }
+
+    #[test]
     fn test_is_emoji_presentation() {
         let cases = [
             ("a", false),
