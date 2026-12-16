@@ -40,7 +40,7 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
   });
 
   test("component styles and style attributes are reported at their place in the file", () => {
-    expect(css(report(), "src/App.vue")).toEqual(["6:40:SK4001", "13:3:SK4002", "15:1:SK4003"]);
+    expect(css(report(), "src/App.vue")).toEqual(["6:40:SK4001", "13:3:SK4002"]);
     expect(css(report(), "src/Widget.svelte")).toEqual(["5:11:SK4001", "9:5:SK4002"]);
   });
 
@@ -124,9 +124,11 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
 
   test("selectors: only what the matcher cannot answer", () => {
     const count = (selector: string) => fileFindings("selector.css", `${selector} { color: red }`, false).length;
-    expect(count(".a:not(:hover)")).toBe(1);
+    expect(count(".a:not(:hover)")).toBe(0);
+    expect(count(".peer:hover ~ .tab, .tab:is(:where(.group):focus *), :is(.a, :unknown)")).toBe(0);
+    expect(count("input:required:read-write, details:open::details-content, li::marker")).toBe(0);
     expect(count("li:nth-child(2 of .x)")).toBe(1);
-    expect(count("input:-webkit-autofill")).toBe(1);
+    expect(count("input:-webkit-autofill")).toBe(0);
     expect(count("p::first-line, p:first-letter")).toBe(2);
     expect(count(".a:hover:not(.b), .c:is(.d) .e:focus-within")).toBe(0);
     expect(count('[data-state="open"]:hover, .peer-open\\:block, input::-moz-placeholder')).toBe(0);
@@ -143,7 +145,7 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
   test("a dependency's CSS is one SK4005 per package, and nothing without deps", () => {
     const fancy = report().diagnostics.filter((d) => d.package?.name === "fancy-ui");
     expect(fancy.map((d) => d.code)).toEqual(["SK4005"]);
-    expect(fancy[0]!.related.map((r) => r.range.start.line + 1)).toEqual([2, 4]);
+    expect(fancy[0]!.related.map((r) => r.range.start.line + 1)).toEqual([2]);
     expect(analyzeCss({ deps: false }).diagnostics.filter((d) => d.package)).toEqual([]);
   });
 

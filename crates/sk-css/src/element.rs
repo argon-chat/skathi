@@ -29,6 +29,9 @@ pub trait MatchDom: Copy {
     fn each_class(&self, f: &mut dyn FnMut(&str));
     fn has_scope(&self, name: &str) -> bool;
     fn attr(&self, name: &str) -> Option<&str>;
+    fn watched_attr(&self, name: &str) -> Option<&str> {
+        self.attr(name)
+    }
     fn is_empty(&self) -> bool;
     fn is_root(&self) -> bool;
     fn each_child(&self, _f: &mut dyn FnMut(Self)) {}
@@ -83,6 +86,8 @@ pub enum Interaction {
     Focus,
     FocusVisible,
     FocusWithin,
+    Checked,
+    Disabled,
 }
 
 /// Present is true whatever the value, except that Vue writes `:disabled="false"` as the string
@@ -101,11 +106,18 @@ fn is_toggle_input<D: MatchDom>(node: &D) -> bool {
 
 /// A checkbox's, radio's or option's state lives in the host's `:checked` property; any other
 /// element keeps matching its `checked` attribute, so a `<button :checked>` switch still styles.
-fn checked<D: MatchDom>(node: &D) -> bool {
+fn checked<D: MatchDom>(node: &D, watched: bool) -> bool {
+    let get = |key| {
+        if watched {
+            node.watched_attr(key)
+        } else {
+            node.attr(key)
+        }
+    };
     if is_toggle_input(node) || node.has_tag("option") {
-        node.attr(":checked").is_some()
+        get(":checked").is_some()
     } else {
-        !node.has_tag("input") && boolean_attr(node, "checked")
+        !node.has_tag("input") && get("checked").is_some_and(|v| v != "false")
     }
 }
 
@@ -117,23 +129,130 @@ fn indeterminate<D: MatchDom>(node: &D) -> bool {
         && node.attr(":indeterminate").is_some()
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct El<D: MatchDom>(pub D, pub bool);
+fn input_is<D: MatchDom>(node: &D, kinds: &[&str]) -> bool {
+    let kind = node.attr("type").unwrap_or("text").trim();
+    kinds.iter().any(|k| kind.eq_ignore_ascii_case(k))
+}
 
-impl<D: MatchDom> PartialEq for El<D> {
+fn supports_required<D: MatchDom>(node: &D) -> bool {
+    node.has_tag("textarea")
+        || node.has_tag("select")
+        || (node.has_tag("input")
+            && !input_is(
+                node,
+                &[
+                    "hidden", "range", "color", "button", "submit", "image", "reset",
+                ],
+            ))
+}
+
+fn writable<D: MatchDom>(node: &D) -> bool {
+    if node.has_tag("textarea")
+        || (node.has_tag("input")
+            && supports_required(node)
+            && !input_is(node, &["radio", "checkbox", "file"]))
+    {
+        return !boolean_attr(node, "disabled") && !boolean_attr(node, "readonly");
+    }
+    for el in std::iter::successors(Some(*node), |n| n.parent()).take(1024) {
+        if let Some(value) = el.attr("contenteditable") {
+            if value.eq_ignore_ascii_case("false") {
+                return false;
+            }
+            if value.is_empty()
+                || value.eq_ignore_ascii_case("true")
+                || value.eq_ignore_ascii_case("plaintext-only")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn submit<D: MatchDom>(node: &D) -> bool {
+    node.has_tag("button") && !input_is(node, &["button", "reset"])
+        || node.has_tag("input") && input_is(node, &["submit", "image"])
+}
+
+fn default_control<D: MatchDom>(node: &D) -> bool {
+    if is_toggle_input(node) {
+        return boolean_attr(node, "checked");
+    }
+    if node.has_tag("option") {
+        return boolean_attr(node, "selected");
+    }
+    if !submit(node) {
+        return false;
+    }
+    let Some(form) = std::iter::successors(node.parent(), |n| n.parent())
+        .take(1024)
+        .find(|n| n.has_tag("form"))
+    else {
+        return false;
+    };
+    fn first_submit<D: MatchDom>(element: D, depth: usize) -> Option<u64> {
+        if depth == 0 {
+            return None;
+        }
+        let mut first = None;
+        element.each_child(&mut |n| {
+            if first.is_none() && !n.has_tag("form") {
+                first = if submit(&n) {
+                    Some(n.key())
+                } else {
+                    first_submit(n, depth - 1)
+                };
+            }
+        });
+        first
+    }
+    first_submit(form, 1024) == Some(node.key())
+}
+
+pub(crate) trait Observe: Copy {
+    fn live(self) -> bool;
+    fn watch(self, _key: u64, _state: Interaction) -> bool {
+        false
+    }
+}
+
+impl Observe for bool {
+    fn live(self) -> bool {
+        self
+    }
+}
+
+impl Observe for &std::cell::RefCell<&mut Vec<(u64, Interaction)>> {
+    fn live(self) -> bool {
+        true
+    }
+    fn watch(self, key: u64, state: Interaction) -> bool {
+        let mut deps = self.borrow_mut();
+        if !deps.contains(&(key, state)) {
+            deps.push((key, state));
+        }
+        true
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct El<D: MatchDom, W: Observe = bool>(pub D, pub W);
+
+impl<D: MatchDom, W: Observe> PartialEq for El<D, W> {
     fn eq(&self, other: &Self) -> bool {
         self.0.tag_eq(&other.0)
     }
 }
-impl<D: MatchDom> Eq for El<D> {}
+impl<D: MatchDom, W: Observe> Eq for El<D, W> {}
 
-impl<D: MatchDom> std::fmt::Debug for El<D> {
+impl<D: MatchDom, W: Observe> std::fmt::Debug for El<D, W> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "El")
     }
 }
 
-impl<'i, D: MatchDom> parcel_selectors::Element<'i> for El<D> {
+impl<'i, D: MatchDom, W: Observe> parcel_selectors::Element<'i> for El<D, W> {
     type Impl = Impl;
 
     fn opaque(&self) -> OpaqueElement {
@@ -209,7 +328,8 @@ impl<'i, D: MatchDom> parcel_selectors::Element<'i> for El<D> {
         F: FnMut(&Self, ElementSelectorFlags),
     {
         let holds = |state| {
-            if self.1 {
+            self.1.watch(self.0.key(), state);
+            if self.1.live() {
                 self.0.generated_interaction(state)
             } else {
                 self.0.interaction(state).unwrap_or(true)
@@ -221,9 +341,30 @@ impl<'i, D: MatchDom> parcel_selectors::Element<'i> for El<D> {
             PseudoClass::Focus => holds(Interaction::Focus),
             PseudoClass::FocusVisible => holds(Interaction::FocusVisible),
             PseudoClass::FocusWithin => holds(Interaction::FocusWithin),
-            PseudoClass::Disabled => boolean_attr(&self.0, "disabled"),
-            PseudoClass::Enabled => !boolean_attr(&self.0, "disabled"),
-            PseudoClass::Checked => checked(&self.0),
+            PseudoClass::Disabled | PseudoClass::Enabled => {
+                let disabled = if self.1.watch(self.0.key(), Interaction::Disabled) {
+                    self.0
+                        .watched_attr("disabled")
+                        .is_some_and(|v| v != "false")
+                } else {
+                    boolean_attr(&self.0, "disabled")
+                };
+                disabled == matches!(pc, PseudoClass::Disabled)
+            }
+            PseudoClass::Checked => {
+                checked(&self.0, self.1.watch(self.0.key(), Interaction::Checked))
+            }
+            PseudoClass::Required | PseudoClass::Optional => {
+                supports_required(&self.0)
+                    && boolean_attr(&self.0, "required") == matches!(pc, PseudoClass::Required)
+            }
+            PseudoClass::ReadOnly(_) => !writable(&self.0),
+            PseudoClass::ReadWrite(_) => writable(&self.0),
+            PseudoClass::Default => default_control(&self.0),
+            PseudoClass::Open => self.0.has_tag("details") && boolean_attr(&self.0, "open"),
+            PseudoClass::Dir { direction } => {
+                matches!(direction, lightningcss::selector::Direction::Ltr)
+            }
             PseudoClass::Indeterminate => indeterminate(&self.0),
             PseudoClass::Fullscreen(_) => self.0.attr(":fullscreen").is_some(),
             PseudoClass::ActiveViewTransition => active_view_transition(&self.0).is_some(),

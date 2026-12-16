@@ -340,7 +340,7 @@ const ANIMATIONS = [
 ];
 const SVG_FILTER =
   "Works on a shape inside SVG through its own style or filter attribute. For an app box, use `--shading`.";
-const STATE_LIMIT = "Not supported inside `:not()`, `:is()`, `:where()` or `:has()`.";
+const STATE_LIMIT = "User-action states inside `:has()` are unsupported.";
 const STATES = ["pseudo-hover", "pseudo-active", "pseudo-focus", "pseudo-focus-visible", "pseudo-focus-within"];
 const FORM_STATE_ALT = "Key the style on an attribute or a class.";
 const SHADOW_DOM_LIMIT = "There is no shadow DOM, so it matches nothing.";
@@ -2691,10 +2691,10 @@ const generated = section("Generated content and lists", [
     workaround: 'Use `::before { content: "…" }`.',
     related: ["list-style-type"],
   }),
-  pe("::marker", NO, "Selects the marker box of a list item.", {
-    workaround: 'Use `::before { content: "…" }`.',
+  pe("::marker", PART, "Styles the text of the list marker on a li element.", {
     related: ["list-style-type", "pseudo-before"],
   }),
+  pe("::details-content", OK, "Styles the contents of open details outside its first summary."),
   nativeProp("object-fit", "Sets how an image or video is resized to fit its box.", { related: ["object-position"] }),
   nativeProp("object-position", "Sets where an image or video sits inside its box.", { related: ["object-fit"] }),
   nativeProp("image-rendering", "Sets the scaling algorithm used for images, such as smooth or pixelated.", {
@@ -2789,7 +2789,8 @@ const selectors = section("Selectors", [
         v(":hover, :active on an ancestor", OK),
         v(":focus, :focus-visible, :focus-within on an ancestor", OK, undefined, "0.3.0"),
       ],
-      limitations: ["Only one ancestor per state.", "Not supported left of `+` or `~`."],
+      limitations: ["Only one ancestor per state."],
+      notes: ["Sibling selectors track interaction states on a preceding element, including negated states."],
       related: STATES,
     },
   ),
@@ -2823,10 +2824,10 @@ const selectors = section("Selectors", [
   pc(":not()", OK, "Matches elements that do not match any of the selectors given.", {
     related: ["pseudo-is", "pseudo-where"],
   }),
-  pc(":is()", OK, "Matches elements that match any of the selectors given.", {
+  pc(":is()", OK, "Matches any supported argument and ignores invalid alternatives.", {
     related: ["pseudo-where", "pseudo-not"],
   }),
-  pc(":where()", OK, "Matches elements that match any of the selectors given, with zero specificity.", {
+  pc(":where()", OK, "Matches any supported argument with zero specificity and ignores invalid alternatives.", {
     related: ["pseudo-is", "pseudo-not"],
   }),
   pc(":has()", PART, "Matches elements that have a descendant or sibling matching the selector given.", {
@@ -2841,13 +2842,19 @@ const selectors = section("Selectors", [
   pc(":scope", OK, "Matches the element a selector is scoped to, such as the element `querySelector()` is called on.", {
     notes: ["Supported in `querySelector()`."],
   }),
+  pc(":required", OK, "Matches required controls that support the required attribute."),
+  pc(":optional", OK, "Matches controls that support the required attribute and omit it."),
+  pc(":read-only", OK, "Matches elements the user cannot edit."),
+  pc(":read-write", OK, "Matches editable inputs, textareas and editable content."),
+  pc(":default", OK, "Matches the default submit button, initially checked controls and initially selected options."),
+  pc(":open", PART, "Matches an open details element."),
+  pc(":dir()", PART, "Matches ltr. The layout direction is left to right."),
+  ...[":visited", ":target", ":autofill", ":popover-open"].map((name) =>
+    pc(name, PART, "Accepted in selectors and never matches."),
+  ),
   ...(
     [
       [":placeholder-shown", "Matches an input or textarea that is showing its placeholder."],
-      [":read-only", "Matches elements the user cannot edit."],
-      [":required", "Matches form fields that are required."],
-      [":default", "Matches the default option of a group of form controls."],
-      [":autofill", "Matches an input whose value the browser has autofilled."],
       [":valid", "Matches form fields whose content validates."],
       [":invalid", "Matches form fields whose content does not validate."],
       [":user-valid", "Matches form fields that validate after the user has interacted with them."],
@@ -2857,14 +2864,9 @@ const selectors = section("Selectors", [
   ...(
     [
       [":link", "Matches links that have not been visited."],
-      [":visited", "Matches links that have been visited."],
       [":any-link", "Matches every element that is the source anchor of a link."],
-      [":target", "Matches the element whose id matches the URL fragment."],
       [":lang()", "Matches elements by their content language."],
-      [":dir()", "Matches elements by their text direction."],
       [":modal", "Matches an element in a modal state, such as a dialog opened with `showModal()`."],
-      [":popover-open", "Matches a popover element that is showing."],
-      [":open", "Matches elements in an open state, such as an open `<details>` or `<dialog>`."],
       [":defined", "Matches elements that are defined, including registered custom elements."],
     ] as const
   ).map(([name, summary]) => pc(name, NO, summary)),

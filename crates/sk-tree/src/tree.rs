@@ -1021,7 +1021,15 @@ impl Tree {
     pub fn set_prop(&mut self, id: u32, key: u32, value: Option<String>) {
         let name = self.name(key);
         let menu_popup = name == "data-sk-menu-popup";
+        let interaction = match name {
+            ":checked" | "checked" => Some(sk_css::Interaction::Checked),
+            "disabled" => Some(sk_css::Interaction::Disabled),
+            _ => None,
+        };
         let reach = reach_of([(name, NameKind::Attr)]);
+        if let Some(state) = interaction {
+            self.mark_custom_watchers(id, state);
+        }
         self.prop_writes = self.prop_writes.wrapping_add(1);
         let write = self.prop_writes;
         if let Some(n) = self.node_mut(id) {
@@ -3295,20 +3303,16 @@ impl<'t> NodeRef<'t> {
         }
         let siblings = &self.tree.node(parent)?.children;
         let pos = siblings.iter().position(|&c| c == self.id)?;
-        let range: Box<dyn Iterator<Item = u32>> = if forward {
-            Box::new(siblings[pos + 1..].iter().copied())
+        let element = |&&id: &&u32| self.tree.node(id).is_some_and(|n| n.kind == Kind::Element);
+        let id = if forward {
+            siblings[pos + 1..].iter().find(element)
         } else {
-            Box::new(siblings[..pos].iter().rev().copied())
-        };
-        for id in range {
-            if self.tree.node(id).is_some_and(|n| n.kind == Kind::Element) {
-                return Some(NodeRef {
-                    tree: self.tree,
-                    id,
-                });
-            }
-        }
-        None
+            siblings[..pos].iter().rev().find(element)
+        }?;
+        Some(NodeRef {
+            tree: self.tree,
+            id: *id,
+        })
     }
 
     fn note_sibling_question(&self, edge: u8, walk: u8) {
@@ -3364,6 +3368,9 @@ impl<'t> NodeRef<'t> {
 
 impl<'t> sk_css::MatchDom for NodeRef<'t> {
     const CASCADE_STATE: bool = true;
+    fn watched_attr(&self, name: &str) -> Option<&str> {
+        self.tree.prop(self.id, name)
+    }
     fn generated_interaction(&self, state: sk_css::Interaction) -> bool {
         match state {
             sk_css::Interaction::Hover => is_hovered(self.id),
@@ -3551,6 +3558,80 @@ mod tests {
         let before = read_tree(|t| t.sub_rev(parent));
         with_tree(|t| t.remove(child));
         assert!(read_tree(|t| t.sub_rev(parent)) > before);
+    }
+
+    fn peer_row(count: usize) -> Vec<u32> {
+        set_stylesheet(".target { opacity: .2 } .peer:hover ~ .target { opacity: .8; transition: opacity 1s linear } .peer:checked ~ .target { opacity: .6 } .peer:disabled ~ .target { opacity: .4 }".into());
+        let row = with_tree(|t| {
+            let root = t.create_root();
+            let tag = t.intern("div");
+            (0..count)
+                .map(|i| {
+                    let id = t.create_element(tag);
+                    t.set_class(
+                        id,
+                        if i == 0 {
+                            "peer"
+                        } else if i == count - 1 {
+                            "target"
+                        } else {
+                            "other"
+                        },
+                    );
+                    t.insert(id, root, 0);
+                    id
+                })
+                .collect()
+        });
+        flush_motion_styles();
+        row
+    }
+
+    #[test]
+    fn peer_state_restyles_only_its_reader_and_starts_a_transition() {
+        let row = peer_row(12);
+        let (peer, other, target) = (row[0], row[1], row[11]);
+        let style = |id| read_tree(|t| t.node(id).unwrap().computed.as_ref().unwrap().base.clone());
+        let stable = style(other);
+        note_hover(peer, true);
+        with_tree(|t| assert!(t.touch_hover_styled(peer)));
+        flush_pending_style();
+        assert_eq!(style(target).opacity, Some(0.8));
+        let mid = motion_opacity_at(
+            target,
+            std::time::Instant::now() + std::time::Duration::from_millis(500),
+        )
+        .unwrap();
+        assert!((0.2..0.8).contains(&mid));
+        note_hover(peer, false);
+        with_tree(|t| assert!(t.touch_hover_styled(peer)));
+        flush_pending_style();
+        assert_eq!(style(target).opacity, Some(0.2));
+        for (attr, expected) in [("checked", 0.6), ("disabled", 0.4)] {
+            with_tree(|t| {
+                let key = t.intern(attr);
+                t.set_prop(peer, key, Some(String::new()));
+            });
+            flush_pending_style();
+            assert_eq!(style(target).opacity, Some(expected));
+            assert!(std::rc::Rc::ptr_eq(&stable, &style(other)));
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn peer_pointer_timing() {
+        let row = peer_row(1000);
+        let start = std::time::Instant::now();
+        for &id in &row {
+            for over in [true, false] {
+                note_hover(id, over);
+                if with_tree(|t| t.touch_hover_styled(id)) {
+                    flush_pending_style();
+                }
+            }
+        }
+        eprintln!("1000 siblings, enter and leave {:?}", start.elapsed());
     }
 
     #[test]

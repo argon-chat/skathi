@@ -2866,6 +2866,51 @@ fn build_node<V: 'static>(
                                 crate::fonts::want_for_text(t, id, label);
                                 kids.push(transformed_text(label, case).into_any_element());
                             }
+                        } else if t.name(node.tag) == "details" {
+                            let children = laid_out_children(t, node);
+                            let summary =
+                                children.iter().copied().find(|&c| summarizes_details(t, c));
+                            let mut build = |c| {
+                                build_node(
+                                    t,
+                                    c,
+                                    root,
+                                    window,
+                                    cx,
+                                    now,
+                                    drag,
+                                    case,
+                                    ws,
+                                    align,
+                                    stacking.clone(),
+                                )
+                            };
+                            if let Some(c) = summary {
+                                kids.push(build(c));
+                            }
+                            if t.prop(id, "open").is_some_and(|s| s != "false") {
+                                let mut content = div();
+                                if let Some(r) = node
+                                    .computed
+                                    .as_ref()
+                                    .and_then(|cs| cs.details_content.as_ref())
+                                {
+                                    content.style().refine(r);
+                                }
+                                if !node.text.is_empty() {
+                                    content = content.child(transformed_text(&node.text, case));
+                                }
+                                kids.push(
+                                    content
+                                        .children(
+                                            children
+                                                .into_iter()
+                                                .filter(|&c| Some(c) != summary)
+                                                .map(build),
+                                        )
+                                        .into_any_element(),
+                                );
+                            }
                         } else if !node.text.is_empty() {
                             // Inline text from `setElementText` (an element whose only child is text).
                             let collapsed = processed_text(
@@ -3632,6 +3677,9 @@ fn list_marker_for(
     style.flex_shrink = Some(0.0);
     style.size.width = Some(gpui::Length::Definite(gpui::rems(1.25).into()));
     style.text.text_align = Some(gpui::TextAlign::Right);
+    if let Some(marker) = node.computed.as_ref().and_then(|cs| cs.marker.as_ref()) {
+        style.text.refine(&marker.text);
+    }
     style.padding.right = Some(gpui::rems(0.35).into());
     if !inside {
         // `outside`: the marker sits in the item's padding area, not taking content width.

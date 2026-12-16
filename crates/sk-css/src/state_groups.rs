@@ -4,6 +4,142 @@
 //! `:where(b):where(:hover)`. A one-argument group is the same as its argument, so its states are
 //! the element's own.
 
+use super::{element, ladder_state, Selector};
+use lightningcss::selector::PseudoClass;
+use parcel_selectors::parser::{Combinator, Component};
+
+type Part<'i> = Component<'i, element::Impl>;
+
+fn rebuild<'i>(parts: &[Part<'i>]) -> Selector<'i> {
+    let mut parse = Vec::with_capacity(parts.len());
+    let mut end = parts.len();
+    for (i, c) in parts.iter().enumerate().rev() {
+        if matches!(c, Component::Combinator(_)) {
+            parse.extend_from_slice(&parts[i + 1..end]);
+            parse.push(c.clone());
+            end = i;
+        }
+    }
+    parse.extend_from_slice(&parts[..end]);
+    Selector::from(parse)
+}
+
+// Discard invalid alternatives before computing the specificity of a forgiving list.
+pub(super) fn forgive<'i>(mut sel: Selector<'i>) -> Selector<'i> {
+    let mut changed = false;
+    for c in sel.iter_mut_raw_match_order() {
+        let forgiving = matches!(c, Component::Where(_) | Component::Is(_));
+        if let Component::Where(list) | Component::Is(list) | Component::Negation(list) = c {
+            let args = std::mem::take(list)
+                .into_vec()
+                .into_iter()
+                .map(forgive)
+                .filter(|s| !forgiving || super::audit_live_selector(s, &mut Vec::new()))
+                .collect::<Vec<_>>();
+            if args.is_empty() && forgiving {
+                *c = Component::Negation(
+                    vec![Selector::from(Component::ExplicitUniversalType)].into(),
+                );
+            } else {
+                *list = args.into_boxed_slice();
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        rebuild(sel.iter_raw_match_order().as_slice())
+    } else {
+        sel
+    }
+}
+
+pub(super) fn unwrap<'i>(sel: Selector<'i>) -> Selector<'i> {
+    if !sel
+        .iter_raw_match_order()
+        .any(|c| matches!(c,Component::Where(l)|Component::Is(l) if l.len()==1))
+    {
+        return sel;
+    }
+    let raw = sel.iter_raw_match_order().as_slice();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < raw.len() {
+        let end = raw[at..]
+            .iter()
+            .position(|c| matches!(c, Component::Combinator(_)))
+            .map_or(raw.len(), |i| at + i);
+        let mut prefix = None;
+        for c in &raw[at..end] {
+            if let Component::Where(list) | Component::Is(list) = c {
+                if let [argument] = list.as_ref() {
+                    let inner = unwrap(argument.clone());
+                    let parts = inner.iter_raw_match_order().as_slice();
+                    if end - at == 1
+                        || parts.iter().all(|c| {
+                            matches!(
+                                c,
+                                Component::Class(_)
+                                    | Component::ID(_)
+                                    | Component::NonTSPseudoClass(_)
+                            )
+                        })
+                    {
+                        out.extend_from_slice(parts);
+                        continue;
+                    }
+                    // X:is(A *) can move A outside only at the left edge of the selector.
+                    if end == raw.len()
+                        && prefix.is_none()
+                        && matches!(
+                            parts,
+                            [
+                                Component::ExplicitUniversalType,
+                                Component::Combinator(_),
+                                ..
+                            ]
+                        )
+                    {
+                        prefix = Some(parts[1..].to_vec());
+                        continue;
+                    }
+                }
+            }
+            out.push(c.clone());
+        }
+        out.extend(prefix.into_iter().flatten());
+        if let Some(c) = raw.get(end) {
+            out.push(c.clone());
+        }
+        at = end + 1;
+    }
+    rebuild(&out)
+}
+
+pub(super) fn live(sel: &Selector<'_>) -> bool {
+    fn scan(sel: &Selector<'_>, mut sibling: bool, nested: bool) -> bool {
+        sel.iter_raw_match_order().any(|c| match c {
+            Component::Combinator(Combinator::NextSibling | Combinator::LaterSibling) => {
+                sibling = true;
+                false
+            }
+            Component::NonTSPseudoClass(pc) => {
+                ((sibling || nested) && ladder_state(pc) != 0)
+                    || (sibling
+                        && matches!(
+                            pc,
+                            PseudoClass::Checked | PseudoClass::Disabled | PseudoClass::Enabled
+                        ))
+            }
+            Component::Negation(l)
+            | Component::Is(l)
+            | Component::Where(l)
+            | Component::Any(_, l) => l.iter().any(|s| scan(s, sibling, true)),
+            _ => false,
+        })
+    }
+    scan(sel, false, false)
+}
+
 const GROUPS: [&str; 6] = ["is", "where", "matches", "any", "-webkit-any", "-moz-any"];
 const STATES: [&str; 5] = ["hover", "active", "focus", "focus-visible", "focus-within"];
 const MAX_VARIANTS: usize = 64;

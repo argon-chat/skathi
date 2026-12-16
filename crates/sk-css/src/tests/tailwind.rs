@@ -197,3 +197,172 @@ fn resolved_tailwind_declarations() {
         "Inspect changed groups and use SK_UPDATE_TAILWIND=1 to accept a new baseline"
     );
 }
+
+#[test]
+fn trail_variants_use_the_native_cascade() {
+    fixture();
+    let engine = Engine::compile(&generate(&["--page"]));
+    let mut d = doc();
+    d.nodes[1].1 = "group";
+    d.nodes[2].1 = "peer";
+    d.nodes[3].1 = "peer-hover:opacity-70 peer-focus:opacity-60";
+    d.nodes[4] = (
+        "input",
+        "required:opacity-90 not-focus:p-2",
+        1,
+        vec![("required", "")],
+    );
+    let env = Env::default();
+    let vars = cascade(&engine, &d, &env)[0].vars.clone();
+    let probe = |i, hovered: &[usize], focused| {
+        engine.compute_node(
+            CascadeRef(LiveRef {
+                r: DocRef { doc: &d, i },
+                hovered,
+                focused,
+                keyboard: true,
+            }),
+            None,
+            &vars,
+            None,
+            &env,
+            &mut Vec::new(),
+        )
+    };
+    assert_eq!(probe(3, &[2], 0).base.opacity, Some(0.7));
+    assert_eq!(probe(3, &[], 2).base.opacity, Some(0.6));
+    assert_eq!(probe(4, &[], 0).base.opacity, Some(0.9));
+    assert_ne!(
+        probe(4, &[], 0).base.padding.left,
+        probe(4, &[], 4).base.padding.left
+    );
+    d.nodes[3].1 = "group-hover:opacity-80 group-focus:opacity-90";
+    let states = cascade(&engine, &d, &env);
+    assert_eq!(states[2].group_hover.as_ref().unwrap().1.opacity, Some(0.8));
+    assert_eq!(
+        states[2]
+            .group_focus
+            .as_ref()
+            .unwrap()
+            .focus
+            .as_ref()
+            .unwrap()
+            .1
+            .opacity,
+        Some(0.9)
+    );
+}
+
+#[test]
+fn wrappers_keep_specificity_and_index_keys() {
+    for selector in [
+        ":is(:where(.group):hover .tab)",
+        ".tab:is(:where(.group):hover *)",
+        ".tab:where(.group:hover *)",
+        ":where(.group > :not(:last-child))",
+        ":is(.group > *)",
+    ] {
+        let engine = Engine::compile(&format!("{selector} {{opacity:.4}}"));
+        let mut d = doc();
+        d.nodes[1].1 = "group";
+        let state = &cascade(&engine, &d, &Env::default())[1];
+        assert_eq!(
+            state
+                .group_hover
+                .as_ref()
+                .and_then(|(_, s)| s.opacity)
+                .or(state.base.opacity),
+            Some(0.4),
+            "{selector}"
+        );
+        assert!(
+            !matches!(
+                bucket_of(&engine.rules.last().unwrap().selector),
+                Bucket::Any
+            ),
+            "{selector}"
+        );
+    }
+    let engine=Engine::compile(".tab{opacity:.7} :where(#id,.tab){opacity:.3} :is(.tab,#bad:unknown){opacity:.6} .tab{opacity:.5}");
+    assert_eq!(
+        cascade(&engine, &doc(), &Env::default())[1].base.opacity,
+        Some(0.5)
+    );
+    let engine = Engine::compile(":is(.tab,#id){opacity:.3} .tab{opacity:.7}");
+    assert_eq!(
+        cascade(&engine, &doc(), &Env::default())[1].base.opacity,
+        Some(0.3)
+    );
+}
+
+#[test]
+fn named_and_negated_states() {
+    let mut d = doc();
+    d.nodes[1].1 = "group";
+    d.nodes[2].1 = "peer/name";
+    for (selector, hovered, focused) in [
+        (r":where(.peer\/name):hover ~ .tab", &[2][..], 0),
+        (".tab:not(*:hover)", &[], 0),
+        (".tab:not(:focus)", &[], 0),
+        (".tab:is(:where(.group):not(:hover) *)", &[], 0),
+        (r".tab:is(:where(.peer\/name):not(:checked) ~ *)", &[], 0),
+        (".tab:where(:focus *)", &[], 1),
+    ] {
+        let engine = Engine::compile(&format!("{selector}{{opacity:.3}}"));
+        let state = engine.compute_node(
+            CascadeRef(LiveRef {
+                r: DocRef { doc: &d, i: 3 },
+                hovered,
+                focused,
+                keyboard: true,
+            }),
+            None,
+            &Rc::default(),
+            None,
+            &Env::default(),
+            &mut Vec::new(),
+        );
+        assert_eq!(
+            state
+                .group_focus
+                .as_ref()
+                .and_then(|g| g.focus.as_ref())
+                .and_then(|(_, s)| s.opacity)
+                .or(state.base.opacity),
+            Some(0.3),
+            "{selector}"
+        );
+    }
+}
+
+#[test]
+fn attribute_states_and_parts_follow_control_types() {
+    let mut d = doc();
+    d.nodes[1].0 = "form";
+    d.nodes[2] = ("button", "", 1, vec![]);
+    d.nodes[3] = ("textarea", "", 1, vec![("readonly", "")]);
+    d.nodes[4] = (
+        "input",
+        "",
+        1,
+        vec![("required", ""), ("type", "checkbox"), ("checked", "")],
+    );
+    let q = |s| query_all(s, &refs(&d)).unwrap().matched;
+    assert_eq!(q(":required"), [3]);
+    assert_eq!(q(":optional"), [2]);
+    assert_eq!(q(":default"), [1, 3]);
+    assert_eq!(q(":read-only"), [0, 1, 2, 3]);
+    assert!(q(":read-write, :visited, :target, :autofill, :popover-open, :dir(rtl)").is_empty());
+    assert_eq!(q(":is(:unknown,textarea):dir(ltr)"), [2]);
+    d.nodes[2] = ("li", "", 1, vec![]);
+    d.nodes[3] = ("details", "", 1, vec![("open", "")]);
+    d.nodes[4] = ("input", "", 1, vec![]);
+    assert_eq!(query_all(":read-write", &refs(&d)).unwrap().matched, [3]);
+    let engine = Engine::compile("li::marker{color:red} details:open::details-content{opacity:.3}");
+    let states = cascade(&engine, &d, &Env::default());
+    assert!(states[1].marker.as_ref().unwrap().text.color.is_some());
+    assert_eq!(
+        states[2].details_content.as_ref().unwrap().opacity,
+        Some(0.3)
+    );
+}
