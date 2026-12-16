@@ -5257,7 +5257,7 @@ mod tests {
         assert!(s.focus.is_none());
     }
 
-    fn group_doc() -> Doc {
+    fn group_doc() -> Doc<'static> {
         Doc {
             nodes: vec![
                 ("", "", 0, vec![]),
@@ -6729,10 +6729,10 @@ mod tests {
     }
 
     mod tailwind;
-    struct Doc {
+    struct Doc<'a> {
         nodes: Vec<(
             &'static str,
-            &'static str,
+            &'a str,
             usize,
             Vec<(&'static str, &'static str)>,
         )>,
@@ -6740,7 +6740,7 @@ mod tests {
 
     #[derive(Clone, Copy)]
     struct DocRef<'d> {
-        doc: &'d Doc,
+        doc: &'d Doc<'d>,
         i: usize,
     }
 
@@ -6828,7 +6828,7 @@ mod tests {
         }
     }
 
-    fn doc() -> Doc {
+    fn doc() -> Doc<'static> {
         Doc {
             nodes: vec![
                 ("", "", 0, vec![]),
@@ -6840,7 +6840,7 @@ mod tests {
         }
     }
 
-    fn refs(d: &Doc) -> Vec<DocRef<'_>> {
+    fn refs<'a>(d: &'a Doc) -> Vec<DocRef<'a>> {
         (1..d.nodes.len()).map(|i| DocRef { doc: d, i }).collect()
     }
 
@@ -7522,7 +7522,7 @@ mod tests {
         assert!(query_all(".a { color: red } .b", &c).is_err());
     }
 
-    fn nested_doc() -> Doc {
+    fn nested_doc() -> Doc<'static> {
         Doc {
             nodes: vec![
                 ("", "", 0, vec![]),
@@ -7581,7 +7581,7 @@ mod tests {
         );
     }
 
-    fn themed_doc() -> Doc {
+    fn themed_doc() -> Doc<'static> {
         Doc {
             nodes: vec![
                 ("", "", 0, vec![]),

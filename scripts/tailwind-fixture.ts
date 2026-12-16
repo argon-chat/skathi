@@ -1,9 +1,29 @@
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 
-const base = join(import.meta.dir, "../apps/tailwind4");
-const out = join(import.meta.dir, "../crates/sk-css/tests/tailwind");
+const app = join(import.meta.dir, "../apps/tailwind4");
+const key = createHash("sha256")
+  .update(readFileSync(join(app, "bun.lock")))
+  .update(readFileSync(import.meta.path))
+  .digest("hex");
+const out = join(
+  process.env.BUN_INSTALL_CACHE_DIR ?? join(homedir(), ".bun", "install", "cache"),
+  "skathi-tailwind",
+  key,
+);
+if (["flat.css", "nested.css", "candidates.txt"].every((file) => existsSync(join(out, file)))) {
+  console.log(out);
+  process.exit(0);
+}
+mkdirSync(out, { recursive: true });
+const base = join(out, "app");
+mkdirSync(base, { recursive: true });
+for (const file of ["package.json", "bun.lock"]) copyFileSync(join(app, file), join(base, file));
+execFileSync(process.execPath, ["install", "--frozen-lockfile"], { cwd: base, stdio: ["ignore", 2, 2] });
 const load = createRequire(join(base, "package.json"));
 const tw = load("@tailwindcss/node") as {
   __unstable__loadDesignSystem(
@@ -45,8 +65,7 @@ for (const name of [
 const candidates = [...classes, ...Array.from(variants, (v) => v + ":opacity-50")];
 const compiler = await tw.compile(css, { base, onDependency() {} });
 const nested = compiler.build(candidates);
-mkdirSync(out, { recursive: true });
 writeFileSync(join(out, "nested.css"), nested);
 writeFileSync(join(out, "flat.css"), tw.optimize(nested, { minify: false }).code);
 writeFileSync(join(out, "candidates.txt"), candidates.join("\n") + "\n");
-console.log(classes.length, variants.size);
+console.log(out);
