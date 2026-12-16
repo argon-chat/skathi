@@ -190,6 +190,7 @@ pub(crate) fn serialize(value: &ParsedComponent) -> Option<String> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PercentageRegistration {
+    pub layer: u16,
     pub name: String,
     pub initial: f32,
 }
