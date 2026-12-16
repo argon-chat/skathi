@@ -267,7 +267,7 @@ fn stops_borrow_missing_components_per_segment() {
         );
         let bg = style.extras.resolve_background_layers();
         assert_eq!(bg.len(), 1, "{c} {d:?}");
-        let stop = bg[0].live_stops()[1].color;
+        let stop = bg[0].opacity(0.05).live_stops()[1].color;
         assert!(
             [stop.h, stop.s, stop.l, stop.a][component] < -1e19,
             "{c} {stop:?}"

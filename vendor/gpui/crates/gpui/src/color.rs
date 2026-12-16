@@ -1273,13 +1273,26 @@ impl Background {
     }
 
     /// Multiplies the paint's alpha.
-    pub fn opacity(&self, factor: f32) -> Self {
-        let mut background = *self;
-        background.solid = background.solid.opacity(factor);
-        for stop in &mut background.colors {
-            *stop = stop.opacity(factor);
+    #[inline]
+    pub fn opacity(mut self, factor: f32) -> Self {
+        let factor = factor.clamp(0., 1.);
+        self.solid.a *= factor;
+        if self.stop_count == 0 {
+            return self;
         }
-        background
+        if (self.color_space as u32) < 2 && self.stop_count == 2 {
+            self.colors[0].color.a *= factor;
+            self.colors[1].color.a *= factor;
+            return self;
+        }
+        let n = (self.stop_count as usize).min(GRADIENT_STOPS);
+        for stop in &mut self.colors[..n] {
+            // Keep a missing alpha available for borrowing from either neighbour.
+            if stop.color.a >= 0. || factor == 0. {
+                stop.color.a *= factor;
+            }
+        }
+        self
     }
 
     /// Returns whether the background color is transparent.
