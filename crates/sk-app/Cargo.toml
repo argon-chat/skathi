@@ -111,7 +111,7 @@ webview = ["dep:sk-webview"]
 # `appTray`. Off, it reports `available: false` and `set()` throws NotSupportedError.
 tray = ["sk-desktop/tray"]
 # `appNotifications`. Off, `capabilities()` reports `available: false` and `show()` rejects with NotSupportedError.
-notifications = ["gpui_platform/notifications", "dep:zbus", "dep:async-io"]
+notifications = ["gpui_platform/notifications", "dep:ashpd", "dep:zbus", "dep:async-io"]
 # File pickers, Save As, `<input type=file>` and native questions. Off, each answers NotSupportedError,
 # and a permission request is answered from `"permissions.media"` of sk.config.json without a window.
 dialogs = ["sk-desktop/dialogs"]
@@ -128,7 +128,7 @@ power = ["sk-desktop/power"]
 # Linux: AT-SPI for screen readers.
 accessibility = ["gpui_platform/accessibility"]
 # Linux: gpui's XDG desktop portals (open URI, appearance settings).
-xdg-portal = ["gpui_platform/xdg-portal"]
+xdg-portal = ["gpui_platform/xdg-portal", "dep:ashpd", "ashpd/settings"]
 # Linux: the Secret Service, for gpui and the storage key.
 keyring = ["gpui_platform/keyring", "sk-storage?/keyring"]
 
@@ -276,7 +276,7 @@ libc = "0.2"
 mach2 = "0.7"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "settings"] }
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io"], optional = true }
 # CloseNotification needs the sender and body of standard FDO errors, which zbus 6 discards.
 zbus = { version = "5", default-features = false, features = ["async-io"], optional = true }
 async-io = { version = "2", optional = true }

@@ -1000,6 +1000,14 @@ export const COMMANDS: CommandSpec[] = [
       }),
   },
   {
+    cmd: "media",
+    description:
+      "Emulate orientation, prefers-contrast, forced-colors, inverted-colors or scripting. Use system to restore the native value.",
+    usage: ["  media --feature prefers-contrast --value more", "  media --feature orientation --value system"],
+    args: { feature: str("Media feature name"), value: str("Feature keyword or system") },
+    cli: (_rest, flags) => compact({ feature: stringFlag(flags.feature), value: stringFlag(flags.value) }),
+  },
+  {
     cmd: "effects",
     description:
       "`--shading` effects: the effects.json schemas the host loaded (built-ins and the app's own), and " +

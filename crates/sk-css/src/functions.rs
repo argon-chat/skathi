@@ -15,6 +15,7 @@ use crate::vars::{self, VarError};
 #[derive(Default)]
 pub(crate) struct Table {
     defs: Vec<Def>,
+    order: Option<Rc<crate::layers::Conditional>>,
     containers: bool,
     pressure: bool,
 }
@@ -46,8 +47,15 @@ enum When {
 }
 
 impl Table {
-    pub fn order_layers(&mut self, rank: impl Fn(u16) -> u16) {
-        self.defs.sort_by_key(|d| rank(d.layer));
+    pub fn order_layers(
+        &mut self,
+        rank: impl Fn(u16) -> u16,
+        order: Option<Rc<crate::layers::Conditional>>,
+    ) {
+        self.order = order;
+        for d in &mut self.defs {
+            d.layer = rank(d.layer);
+        }
     }
     pub(crate) fn is_empty(&self) -> bool {
         self.defs.is_empty()
@@ -82,10 +90,11 @@ impl Table {
     }
 
     fn find(&self, name: &str, env: &crate::Env) -> Option<&Def> {
+        let order = self.order.as_ref().map(|o| o.ranks(env));
         self.defs
             .iter()
-            .rev()
-            .find(|d| &*d.name == name && d.condition.as_ref().is_none_or(|c| c.eval(env)))
+            .filter(|d| &*d.name == name && d.condition.as_ref().is_none_or(|c| c.eval(env)))
+            .max_by_key(|d| crate::layers::priority(order.as_deref().unwrap_or_default(), d.layer))
     }
 }
 

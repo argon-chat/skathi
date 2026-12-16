@@ -320,10 +320,100 @@ pub(crate) const SUPPORTED: &str = "supported: `screen`/`all`/`print` media type
      `currently-power-scheme`, `currently-compute-pressure`, \
      combined with `and`/`or`/`not`/`,`";
 
+pub(crate) fn repair_lists<'a>(
+    css: &'a str,
+    diagnostics: &mut Vec<String>,
+) -> std::borrow::Cow<'a, str> {
+    use lightningcss::stylesheet::ParserOptions;
+    use lightningcss_parser::{Parser, ParserInput, Token};
+    fn walk(input: &mut Parser, invalid: &mut Vec<std::ops::Range<usize>>) {
+        let mut start = None;
+        let mut members = Vec::new();
+        loop {
+            let at = input.position();
+            let Ok(token) = input.next_including_whitespace_and_comments() else {
+                break;
+            };
+            match token {
+                Token::AtKeyword(name) if name.eq_ignore_ascii_case("media") => {
+                    start = Some(input.position())
+                }
+                Token::Comma if start.is_some() => {
+                    members.push((start.replace(input.position()).unwrap(), at));
+                }
+                Token::Function(_) | Token::ParenthesisBlock | Token::SquareBracketBlock
+                    if start.is_some() =>
+                {
+                    let _: Result<_, lightningcss_parser::ParseError<'_, ()>> = input
+                        .parse_nested_block(|nested| {
+                            while nested.next_including_whitespace_and_comments().is_ok() {}
+                            Ok(())
+                        });
+                }
+                Token::Semicolon => {
+                    start = None;
+                    members.clear();
+                }
+                Token::CurlyBracketBlock => {
+                    if let Some(last) = start.take().filter(|_| !members.is_empty()) {
+                        members.push((last, at));
+                        for (a, b) in members.drain(..) {
+                            let mut raw = ParserInput::new(input.slice(a..b));
+                            let mut query = Parser::new(&mut raw);
+                            if !matches!(
+                                MediaList::parse(&mut query, &ParserOptions::default()),
+                                Ok(list) if list.media_queries.len() == 1
+                            ) {
+                                invalid.push(a.byte_index()..b.byte_index());
+                            }
+                        }
+                    }
+                    let _: Result<_, lightningcss_parser::ParseError<'_, ()>> = input
+                        .parse_nested_block(|nested| {
+                            walk(nested, invalid);
+                            Ok(())
+                        });
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut repaired = std::borrow::Cow::Borrowed(css);
+    if css.contains(',') && css.contains('@') {
+        let mut invalid = Vec::new();
+        let mut raw = ParserInput::new(css);
+        walk(&mut Parser::new(&mut raw), &mut invalid);
+        for range in invalid.into_iter().rev() {
+            crate::mapper::once(
+                diagnostics,
+                format!(
+                    "Invalid media query `{}` never matches. Check its syntax.",
+                    css[range.clone()].trim()
+                ),
+            );
+            repaired.to_mut().replace_range(range, " not all ");
+        }
+    }
+    repaired
+}
+
 pub(crate) fn parse_list(list: &MediaList<'_>) -> Result<Cond, Unsupported> {
+    parse_list_reporting(list, |_| {})
+}
+
+pub(crate) fn parse_list_reporting(
+    list: &MediaList<'_>,
+    mut report: impl FnMut(Unsupported),
+) -> Result<Cond, Unsupported> {
     let mut queries = Vec::with_capacity(list.media_queries.len());
     for q in &list.media_queries {
-        queries.push(parse_query(q)?);
+        match parse_query(q) {
+            Err(why) if list.media_queries.len() > 1 => {
+                report(why);
+                queries.push(Cond::Never);
+            }
+            query => queries.push(query?),
+        }
     }
     Ok(match queries.len() {
         0 => Cond::Always,
@@ -670,6 +760,7 @@ pub fn match_media_with_demand(query: &str, env: &Env) -> Result<(bool, bool), S
     use lightningcss::stylesheet::{ParserOptions, StyleSheet};
 
     let css = format!("@media {query} {{ }}");
+    let css = repair_lists(&css, &mut Vec::new());
     let sheet = StyleSheet::parse(&css, ParserOptions::default())
         .map_err(|e| format!("could not be parsed ({e})"))?;
     let Some(CssRule::Media(m)) = sheet.rules.0.first() else {

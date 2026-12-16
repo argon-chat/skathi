@@ -356,6 +356,19 @@ mod tests {
     }
 
     #[test]
+    fn important_effects_prefer_the_earliest_layer() {
+        let mut rules = [
+            decl(".a", "frost(0.1)", true, true),
+            decl(".b", "frost(0.2)", true, true),
+            decl(".c", "frost(0.3)", true, true),
+        ];
+        rules[0].layer = 1;
+        rules[1].layer = 2;
+        assert_eq!(winner(&rules).unwrap().value, rules[0].value);
+        rules[1].layer = 1;
+        assert_eq!(winner(&rules).unwrap().value, rules[1].value);
+    }
+    #[test]
     fn the_last_base_declaration_wins_unless_an_earlier_one_is_important() {
         let plain = [
             decl(".a", "frost(0.2)", false, true),

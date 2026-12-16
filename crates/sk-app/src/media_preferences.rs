@@ -12,7 +12,11 @@ pub fn environment() -> Env {
     START.call_once(watch);
     let high = HIGH.load(Ordering::Relaxed);
     let env = Env {
-        contrast: if high { Contrast::More } else { Contrast::None },
+        contrast: if high {
+            forced_contrast()
+        } else {
+            Contrast::None
+        },
         forced_colors: cfg!(target_os = "windows") && high,
         inverted_colors: INVERTED.load(Ordering::Relaxed),
         ..Default::default()
@@ -30,6 +34,43 @@ pub fn environment() -> Env {
         }
     });
     env
+}
+
+#[cfg(not(target_os = "windows"))]
+fn forced_contrast() -> Contrast {
+    Contrast::More
+}
+
+#[cfg(target_os = "windows")]
+fn forced_contrast() -> Contrast {
+    use windows::Win32::Graphics::Gdi::{GetSysColor, COLOR_WINDOW, COLOR_WINDOWTEXT};
+    // SAFETY: both indices are system palette constants.
+    unsafe { palette_contrast(GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT)) }
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn palette_contrast(background: u32, text: u32) -> Contrast {
+    fn luminance(color: u32) -> f32 {
+        let linear = |shift: u32| {
+            let v = ((color >> shift) & 255) as f32 / 255.;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(0) + 0.7152 * linear(8) + 0.0722 * linear(16)
+    }
+    let a = luminance(background);
+    let b = luminance(text);
+    let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+    if ratio >= 7. {
+        Contrast::More
+    } else if ratio <= 2.5 {
+        Contrast::Less
+    } else {
+        Contrast::Custom
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -54,7 +95,10 @@ fn watch() {
         Ordering::Relaxed,
     );
     if subscribed {
-        thread_local! {static SETTINGS:std::cell::OnceCell<AccessibilitySettings>=const{std::cell::OnceCell::new()};}
+        thread_local! {
+            static SETTINGS: std::cell::OnceCell<AccessibilitySettings> =
+                const { std::cell::OnceCell::new() };
+        }
         SETTINGS.with(|s| {
             let _ = s.set(settings);
         });
@@ -92,7 +136,7 @@ fn watch() {
     update();
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "xdg-portal"))]
 fn watch() {
     use ashpd::desktop::settings::{Contrast, Settings};
     use futures::StreamExt;
@@ -124,7 +168,11 @@ fn watch() {
         });
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(
+    target_os = "windows",
+    target_os = "macos",
+    all(target_os = "linux", feature = "xdg-portal")
+)))]
 fn watch() {}
 
 #[cfg(sk_devtools)]
@@ -137,7 +185,9 @@ struct Overrides {
     scripting: Option<bool>,
 }
 #[cfg(sk_devtools)]
-thread_local! {static OVERRIDE:std::cell::Cell<Overrides>=Default::default();}
+thread_local! {
+    static OVERRIDE: std::cell::Cell<Overrides> = Default::default();
+}
 
 #[cfg(sk_devtools)]
 pub fn command(feature: &str, value: &str) -> Result<crate::json::Json, &'static str> {
@@ -173,4 +223,32 @@ pub fn command(feature: &str, value: &str) -> Result<crate::json::Json, &'static
     OVERRIDE.set(settings);
     sk_runtime::frames::wake();
     Ok(crate::json::Json::Bool(true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn forced_palette_distinguishes_contrast_levels() {
+        assert_eq!(palette_contrast(0, 0xffffff), Contrast::More);
+        assert_eq!(palette_contrast(0xffffff, 0x777777), Contrast::Custom);
+        assert_eq!(palette_contrast(0xcccccc, 0xffffff), Contrast::Less);
+    }
+    #[cfg(sk_devtools)]
+    #[test]
+    fn media_overrides_change_matching_and_reset() {
+        for (name, value) in [
+            ("orientation", "landscape"),
+            ("scripting", "none"),
+            ("forced-colors", "active"),
+            ("inverted-colors", "inverted"),
+            ("prefers-contrast", "less"),
+        ] {
+            assert!(command(name, value).is_ok());
+            assert!(sk_css::match_media(&format!("({name}:{value})"), &environment()).unwrap());
+            assert!(command(name, "system").is_ok());
+        }
+        assert!(environment().scripting);
+        assert!(environment().landscape.is_none());
+    }
 }

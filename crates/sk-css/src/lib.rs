@@ -742,8 +742,13 @@ fn cascade<'a>(rules: &'a [&'a RuleEntry], important: bool) -> impl Iterator<Ite
 }
 
 impl RuleEntry {
-    fn sort_key(&self) -> (u16, u32, u32, u32) {
-        (self.layer, self.specificity, self.order, self.index)
+    fn sort_key(&self, ranks: &[u16]) -> (u16, u32, u32, u32) {
+        (
+            layers::priority(ranks, self.layer),
+            self.specificity,
+            self.order,
+            self.index,
+        )
     }
     fn has_variable_inputs(&self) -> bool {
         self.normal_custom.is_some()
@@ -1084,7 +1089,7 @@ pub struct Engine {
     /// indices mean nothing across sheets and a rebase rewrites declarations in place.
     generation: u64,
     share: bool,
-    rollback: bool,
+    rollback: Option<Box<layers::Rollback>>,
     layers: layers::Layers,
     collecting_ua: bool,
     uses_sibling_functions: bool,
@@ -1492,7 +1497,7 @@ impl Engine {
             functions: Rc::default(),
             generation: next_generation(),
             share: share::enabled(),
-            rollback: false,
+            rollback: None,
             layers: Default::default(),
             collecting_ua: false,
             uses_sibling_functions: false,
@@ -1509,31 +1514,36 @@ impl Engine {
         // installed actually resolves a viewport unit.
         mapper::reset_viewport_units_seen();
         let mut order = 0u32;
-        engine.rollback = sheets.iter().any(|sheet| {
-            sheet
-                .as_bytes()
-                .windows(12)
-                .any(|s| s.eq_ignore_ascii_case(b"revert-layer"))
-        });
+        let sources: Vec<_> = sheets
+            .iter()
+            .map(|css| {
+                engine.uses_sibling_functions |= siblings::contains_function(css);
+                media::repair_lists(css, &mut engine.diagnostics)
+            })
+            .collect();
+        let parsed: Vec<_> = sources.iter().map(|css| parse_author_sheet(css)).collect();
+        engine.rollback = layers::Rollback::from_sheets(&parsed);
         engine.collect_ua(&mut order);
-        for css in sheets {
-            engine.uses_sibling_functions |= siblings::contains_function(css);
-            let parsed = parse_author_sheet(css);
+        for parsed in parsed {
             engine.diagnostics.extend(parsed.diagnostics);
             if let Some(sheet) = &parsed.sheet {
                 engine.collect(&sheet.rules.0, None, &mut order);
             }
         }
         if !engine.layers.names.is_empty() {
-            let rank = engine.layers.finish();
+            let rank = engine.layers.finish(&engine.conditions);
             for rule in &mut engine.rules {
                 rule.layer = rank(rule.layer);
             }
             for list in engine.keyframes.values_mut() {
-                list.sort_by_key(|b| rank(b.layer));
+                for b in list {
+                    b.layer = rank(b.layer);
+                }
             }
             for list in engine.haptic_patterns.values_mut() {
-                list.sort_by_key(|b| rank(b.2));
+                for b in list {
+                    b.2 = rank(b.2);
+                }
             }
             for (_, reg) in &mut engine.percentage_properties {
                 reg.layer = rank(reg.layer);
@@ -1543,7 +1553,7 @@ impl Engine {
                 .sort_by_key(|(_, reg)| reg.layer);
             Rc::get_mut(&mut engine.functions)
                 .unwrap()
-                .order_layers(rank);
+                .order_layers(rank, engine.layers.conditional.clone());
         }
         engine.shrink();
         engine
@@ -1661,24 +1671,27 @@ impl Engine {
     /// The last block of that name whose condition holds in `env` (CSS duplicate-name rule). `Rc`
     /// because a running animation keeps the block it started with.
     pub fn keyframes(&self, name: &str, env: &Env) -> Option<Rc<keyframes::Keyframes>> {
+        let order = self.layers.ranks(env);
         self.keyframes
             .get(name)?
             .iter()
-            .rev()
-            .find_map(|entry| match entry.condition {
-                Some(c) if !self.conditions[c as usize].eval(env) => None,
-                _ => Some(entry.block.clone()),
+            .filter(|e| {
+                e.condition
+                    .is_none_or(|i| self.conditions[i as usize].eval(env))
             })
+            .max_by_key(|e| layers::priority(order.as_deref().unwrap_or_default(), e.layer))
+            .map(|e| e.block.clone())
     }
 
     pub fn haptic_pattern(&self, name: &str, env: &Env) -> Option<Rc<haptics::Pattern>> {
+        let order = self.layers.ranks(env);
         self.haptic_patterns
             .get(name)?
             .iter()
-            .rev()
-            .find(|(condition, _, _)| {
+            .filter(|(condition, _, _)| {
                 condition.is_none_or(|c| self.conditions[c as usize].eval(env))
             })
+            .max_by_key(|e| layers::priority(order.as_deref().unwrap_or_default(), e.2))
             .map(|(_, pattern, _)| pattern.clone())
     }
 
@@ -1814,15 +1827,16 @@ impl Engine {
             let style = match rule {
                 CssRule::LayerStatement(statement) => {
                     for name in &statement.names {
-                        self.layers.register(Some(name), &mut self.diagnostics);
+                        self.layers
+                            .register(Some(name), condition, &mut self.diagnostics);
                     }
                     continue;
                 }
                 CssRule::LayerBlock(block) => {
                     let outer = self.layers.current;
-                    self.layers.current = self
-                        .layers
-                        .register(block.name.as_ref(), &mut self.diagnostics);
+                    self.layers.current =
+                        self.layers
+                            .register(block.name.as_ref(), condition, &mut self.diagnostics);
                     self.collect_scope(&block.rules.0, condition, order, starting, parent);
                     self.layers.current = outer;
                     continue;
@@ -1844,13 +1858,24 @@ impl Engine {
                     continue;
                 }
                 CssRule::Media(m) => {
-                    match media::parse_list(&m.query) {
+                    let text = media::list_text(&m.query);
+                    match media::parse_list_reporting(&m.query, |reason| {
+                        mapper::once(
+                            &mut self.diagnostics,
+                            format!(
+                                "@media {text} uses {reason}. That query never matches ({})",
+                                media::SUPPORTED
+                            ),
+                        );
+                    }) {
                         Ok(cond) => {
                             if cond.has_unknown() {
-                                mapper::once(&mut self.diagnostics,format!("@media {} contains an unknown feature. Use a supported feature ({})", media::list_text(&m.query),media::SUPPORTED));
+                                mapper::once(&mut self.diagnostics,format!(
+                                    "@media {text} contains an unknown feature. Use a supported feature ({})",
+                                    media::SUPPORTED
+                                ));
                             }
-                            let idx =
-                                self.push_condition(cond, condition, &media::list_text(&m.query));
+                            let idx = self.push_condition(cond, condition, &text);
                             self.collect_scope(&m.rules.0, Some(idx), order, starting, parent);
                         }
                         Err(reason) => mapper::once(
@@ -1958,8 +1983,8 @@ impl Engine {
             });
             self.uses_containers |= cq;
             let first_rule = self.rules.len() as u32;
-            let decls = (capture_rule_text() || self.rollback)
-                .then(|| Rc::new(mapper::decl_pairs(&style.declarations)));
+            let decls =
+                capture_rule_text().then(|| Rc::new(mapper::decl_pairs(&style.declarations)));
             let declares_transition =
                 converted.normal_transitions.is_some() || converted.important_transitions.is_some();
             let declares_extras = {
@@ -2162,6 +2187,9 @@ impl Engine {
                 }
             }
             let rules = first_rule..self.rules.len() as u32;
+            if let Some(rollback) = &mut self.rollback {
+                rollback.record(rules.clone(), &style.declarations);
+            }
             if viewport && !rules.is_empty() {
                 use lightningcss::traits::ToCss as _;
                 let declarations = style
@@ -2528,10 +2556,12 @@ impl Engine {
             matched.retain(|rule| !rule.starting);
         }
         let index_of = |r: &RuleEntry| r.index;
-        matched.sort_by_key(|r| r.sort_key());
+        let order = self.layers.ranks(env);
+        let ranks = order.as_deref().unwrap_or_default();
+        matched.sort_by_key(|r| r.sort_key(ranks));
         let reverted;
-        if self.rollback {
-            reverted = layers::rollback(&matched);
+        if let Some(rollback) = &self.rollback {
+            reverted = rollback.apply(&matched, ranks);
             for (i, rule) in &reverted {
                 matched[*i] = rule;
             }
@@ -2632,6 +2662,16 @@ impl Engine {
         let mut registrations = Vec::new();
         for (condition, registration) in &self.percentage_properties {
             if condition.is_some_and(|c| !self.conditions[c as usize].eval(env)) {
+                continue;
+            }
+            if registrations
+                .iter()
+                .any(|r: &registered::PercentageRegistration| {
+                    r.name == registration.name
+                        && layers::priority(ranks, r.layer)
+                            > layers::priority(ranks, registration.layer)
+                })
+            {
                 continue;
             }
             registrations
@@ -4332,7 +4372,9 @@ pub fn set_capture_rule_text(on: bool) {
 }
 
 #[cfg(test)]
-thread_local! {static AUDIT:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
+thread_local! {
+    static AUDIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 fn capture_rule_text() -> bool {
     #[cfg(test)]
     if AUDIT.get() {
@@ -4399,11 +4441,13 @@ impl Engine {
                 matched.push(rule);
             }
         });
-        matched.sort_by_key(|r| r.sort_key());
+        let order = self.layers.ranks(env);
+        let ranks = order.as_deref().unwrap_or_default();
+        matched.sort_by_key(|r| r.sort_key(ranks));
         matched
             .into_iter()
             .map(|r| MatchedRule {
-                layer_rank: r.layer,
+                layer_rank: layers::priority(ranks, r.layer),
                 layer: self
                     .layers
                     .names
@@ -5435,7 +5479,11 @@ mod tests {
             out.push(format!(
                 "{} | {} {} {} {:?} {:?} {:?} | {:?} | {:?} | {:?} {:?} | {:?} {:?} | {:?} {:?} | {:?} | {:?} | \
                  {:?} {:?} | {:?} {:?} | {:?} | {:?}",
-                if r.layer==0 || r.layer==u16::MAX {sel_text(&r.selector)}else{format!("@{} {}",r.layer,sel_text(&r.selector))},
+                if r.layer == 0 || r.layer == u16::MAX {
+                    sel_text(&r.selector)
+                } else {
+                    format!("@{} {}", r.layer, sel_text(&r.selector))
+                },
                 r.specificity,
                 r.order,
                 r.states,
@@ -6242,7 +6290,10 @@ mod tests {
     #[test]
     #[ignore]
     fn resolve_timing() {
-        let engine=Engine::compile(".box { --a: .4; opacity: var(--a); font-size: 18px } div.box {color:red} .box:hover {opacity:.8}");
+        let engine = Engine::compile(
+            ".box { --a: .4; opacity: var(--a); font-size: 18px }
+             div.box {color:red} .box:hover {opacity:.8}",
+        );
         for _ in 0..5 {
             let start = std::time::Instant::now();
             for _ in 0..20000 {
@@ -6277,9 +6328,14 @@ mod tests {
             "@layer a.b; @layer a{div{opacity:.7} @layer b{.box{opacity:.1}}}",
             "@layer{.box{opacity:.1}} @layer{div{opacity:.7}}",
             "div{opacity:.7} @layer a{.box{opacity:.1}}",
-            "@media print{@layer a{}} @layer b{@media screen{div{opacity:.7}}} @layer a{.box{opacity:.1}}",
+            "@media print{@layer a{}} @layer b{@media screen{div{opacity:.1}}} @layer a{.box{opacity:.7}}",
             "@layer a{div{opacity:.7}} @layer b{div{opacity:.3} .box{opacity:revert-layer}}",
-        ]{assert_eq!(Engine::compile(css).compute(box_node(),None,&env).base.opacity,Some(0.7),"{css}");}
+        ] {
+            assert_eq!(
+                Engine::compile(css).compute(box_node(),None,&env).base.opacity,
+                Some(0.7),"{css}"
+            );
+        }
         let engine = Engine::compile_sheets(&[
             "@layer base,utilities;",
             "@layer utilities{.text-3xl{font-size:1.875rem}}",
@@ -6302,10 +6358,82 @@ mod tests {
     }
 
     #[test]
+    fn media_lists_recover_individual_queries() {
+        let env = Env::default();
+        for bad in [
+            "tv",
+            "(hover: sometimes)",
+            "screen and ???",
+            "(unknown-feature)",
+        ] {
+            for query in [format!("{bad}, screen"), format!("screen, {bad}")] {
+                let css = format!("@layer a {{ @media {query} {{ div {{ opacity: .7 }} }} }}");
+                let engine = Engine::compile(&css);
+                assert!(!engine.diagnostics.is_empty(), "{bad}");
+                assert_eq!(
+                    engine.compute(box_node(), None, &env).base.opacity,
+                    Some(0.7),
+                    "{query}"
+                );
+                assert_eq!(match_media(&query, &env), Ok(true));
+            }
+            assert_eq!(match_media(&format!("{bad}, print"), &env), Ok(false));
+        }
+    }
+
+    #[test]
+    fn layer_positions_follow_global_conditions() {
+        let engine = Engine::compile(
+            "@media (width > 640px){@layer a.nested;}
+             @layer b{div{opacity:.7}} @layer a{.box{opacity:.1}}",
+        );
+        for (width, expected) in [(400., 0.1), (800., 0.7), (801., 0.7), (400., 0.1)] {
+            let env = env_at(width, false, false);
+            assert_eq!(
+                engine.compute(box_node(), None, &env).base.opacity,
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn layer_rollback_reaches_the_previous_base_from_a_state() {
+        let engine = Engine::compile(
+            "@layer a{div{opacity:.7}}
+             @layer b{.box{opacity:.3} .box:hover{opacity:revert-layer}}",
+        );
+        let state = engine.compute(box_node(), None, &Env::default());
+        assert_eq!(state.base.opacity, Some(0.3));
+        assert_eq!(state.hover.unwrap().opacity, Some(0.7));
+        let important = Engine::compile(
+            "@layer a{div{opacity:.7}}
+             @layer b{div{opacity:.3;opacity:revert-layer!important}}
+             @layer c{div{opacity:.2!important}}",
+        );
+        assert_eq!(
+            important
+                .compute(box_node(), None, &Env::default())
+                .base
+                .opacity,
+            Some(0.7)
+        );
+        let plain = Engine::compile("/* revert-layer */div{--x:'revert-layer'}");
+        assert!(plain.rollback.is_none());
+    }
+
+    #[test]
     fn important_layers_reverse_across_the_cascade() {
-        let css="@layer a,b;
-        @layer a{div{--x:.6!important;opacity:var(--x)!important;font-size:23px!important;transition:opacity 1s!important;animation:turn 2s!important} div:hover{opacity:.4!important}}
-        @layer b{.box{--x:.2!important;opacity:.1!important;font-size:14px!important;transition:width 1s!important;animation:spin 3s!important} .box:hover{opacity:.3!important}}
+        let css = "@layer a,b;
+        @layer a{
+            div{--x:.6!important;opacity:var(--x)!important;font-size:23px!important;
+                transition:opacity 1s!important;animation:turn 2s!important}
+            div:hover{opacity:.4!important}
+        }
+        @layer b{
+            .box{--x:.2!important;opacity:.1!important;font-size:14px!important;
+                 transition:width 1s!important;animation:spin 3s!important}
+            .box:hover{opacity:.3!important}
+        }
         .box{opacity:.9!important}";
         let state = Engine::compile(css).compute(box_node(), None, &Env::default());
         assert_eq!(state.base.opacity, Some(0.6));
@@ -6320,14 +6448,59 @@ mod tests {
     }
 
     #[test]
+    fn layer_rank_changes_the_engine_digest() {
+        let a = Engine::compile("@layer a,b; @layer a{div{opacity:.2}}");
+        let b = Engine::compile("@layer b,a; @layer a{div{opacity:.2}}");
+        assert_ne!(engine_digest(&a), engine_digest(&b));
+    }
+
+    #[test]
+    fn important_layers_choose_font_metrics_and_part_styles() {
+        let _metrics = test_font_metrics();
+        let engine = Engine::compile(
+            "@layer a {
+                div{font-family:'SK Metric Wide'!important;font-size:10px;width:1ch!important}
+                div:hover{font-size:20px}
+                div::before{content:'a';opacity:.7!important}
+                input::-moz-range-thumb{width:17px!important}
+                input::mark(bold){font-weight:700!important}
+            }
+            @layer b {
+                div{font-family:'SK Metric Narrow'!important;width:2ch!important}
+                div::before{opacity:.2!important}
+                input::-moz-range-thumb{width:35px!important}
+                input::mark(bold){font-weight:400!important}
+            }",
+        );
+        let states = cascade(&engine, &doc(), &Env::default());
+        let div = &states[0];
+        assert_eq!(div.base.size.width, Some(gpui::px(8.).into()));
+        assert_eq!(
+            div.hover.as_ref().unwrap().size.width,
+            Some(gpui::px(16.).into())
+        );
+        assert_eq!(div.before.as_ref().unwrap().style.opacity, Some(0.7));
+        let input = &states[3];
+        let thumb = input.range_thumb.as_ref().unwrap();
+        assert_eq!(thumb.base.size.width, Some(gpui::px(17.).into()));
+        let parts = input.editor_parts.as_ref().unwrap();
+        assert_eq!(
+            parts[0].style.text.font_weight,
+            Some(gpui::FontWeight::BOLD)
+        );
+    }
+
+    #[test]
     fn names_prefer_the_stronger_layer() {
         let env = Env::default();
         let engine = Engine::compile(
             r#"@layer a,b;
         @layer b{@property --x{syntax:"<percentage>";inherits:false;initial-value:30%}
-        @keyframes turn{to{opacity:.7}} @function --alpha(){result:.5} @haptic-pattern --Tap{fallback:tick;0ms{intensity:.3}}}
+        @keyframes turn{to{opacity:.7}} @function --alpha(){result:.5}
+        @haptic-pattern --Tap{fallback:tick;0ms{intensity:.3}}}
         @layer a{@property --x{syntax:"<percentage>";inherits:false;initial-value:10%}
-        @keyframes turn{to{opacity:.2}} @function --alpha(){result:.1} @haptic-pattern --Tap{fallback:tick;0ms{intensity:.8}}}
+        @keyframes turn{to{opacity:.2}} @function --alpha(){result:.1}
+        @haptic-pattern --Tap{fallback:tick;0ms{intensity:.8}}}
         .box{opacity:--alpha()}"#,
         );
         let state = engine.compute(box_node(), None, &env);
