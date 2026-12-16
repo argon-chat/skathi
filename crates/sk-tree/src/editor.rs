@@ -883,6 +883,13 @@ unsafe fn dom_rect(g: *mut c_void, b: gpui::Bounds<gpui::Pixels>) -> u64 {
 /// Lines past this many are answered from their estimated boxes rather than laid out for a read.
 const LAY_OUT_FOR_READ: usize = 512;
 
+fn geometry_for_read(shared: &EditorShared) -> std::cell::Ref<'_, sk_elements::editor::Geometry> {
+    if crate::layout_owed() {
+        crate::sync_layout_by(crate::perf::SyncCaller::Bounds);
+    }
+    shared.geometry.borrow()
+}
+
 /// Before a geometry read about lines off screen: lays them out in a frame drawn now, as a
 /// browser's forced reflow does. Long spans keep their estimates.
 fn lay_out_for_read(id: u32, shared: &EditorShared, lines: std::ops::Range<usize>) {
@@ -911,7 +918,7 @@ host_fn!(fn rects_for(g, args) {
         let (Ok(from), Ok(to)) = (position(g, args.arg(0).0), position(g, args.arg(1).0)) else {
             return UNDEF;
         };
-        let lines = shared.geometry.borrow().lines_of(from.min(to), to.max(from));
+        let lines = geometry_for_read(&shared).lines_of(from.min(to), to.max(from));
         lay_out_for_read(id, &shared, lines);
         let geometry = shared.geometry.borrow();
         let rects: Vec<_> = geometry
@@ -932,7 +939,7 @@ host_fn!(fn caret_rect(g, args) {
     unsafe {
         let (id, shared) = editor_or_throw!(g, args.this().0);
         let head = shared.core.borrow().selection().head;
-        let lines = shared.geometry.borrow().lines_of(head, head);
+        let lines = geometry_for_read(&shared).lines_of(head, head);
         lay_out_for_read(id, &shared, lines);
         let geometry = shared.geometry.borrow();
         let b = geometry
@@ -952,7 +959,7 @@ host_fn!(fn position_at(g, args) {
         };
         let p = gpui::point(gpui::px(x as f32), gpui::px(y as f32));
         let line = {
-            let geometry = shared.geometry.borrow();
+            let geometry = geometry_for_read(&shared);
             geometry.client_to_content(p).map(|c| geometry.line_at_y(c.y))
         };
         if let Some(n) = line {
