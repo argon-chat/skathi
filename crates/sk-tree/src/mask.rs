@@ -116,15 +116,17 @@ fn brushes(
                                         TileLength::Fraction(f) => f * free,
                                     })
                                 };
-                                layer.bounds = Bounds::new(
-                                    area.origin
-                                        + point(
-                                            offset(position.0, w - tw),
-                                            offset(position.1, h - th),
-                                        ),
-                                    size(px(tw), px(th)),
-                                );
-                                layer.image = Some((image, repeat.0, repeat.1));
+                                if tw > 0. && th > 0. {
+                                    layer.bounds = Bounds::new(
+                                        area.origin
+                                            + point(
+                                                offset(position.0, w - tw),
+                                                offset(position.1, h - th),
+                                            ),
+                                        size(px(tw), px(th)),
+                                    );
+                                    layer.image = Some((image, repeat.0, repeat.1));
+                                }
                             }
                         }
                     }

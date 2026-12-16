@@ -2,7 +2,7 @@ use super::*;
 use color::{ColorSpaceTag as Space, DynamicColor};
 use gpui::ColorSpace;
 use lightningcss::properties::custom::{Function, TokenList, TokenOrValue};
-use lightningcss::traits::{IntoOwned, ParseWithOptions, ToCss};
+use lightningcss::traits::{IntoOwned, Parse, ParseWithOptions, ToCss};
 use lightningcss::values::color::FloatColor;
 
 // lightningcss serializes these three functions as hex, losing every explicit none.
@@ -197,6 +197,9 @@ pub(super) fn apply(
                 }
                 *methods.last_mut()? = Some(Method::parse(words.get(i + 1..i + n)?)?);
                 words.drain(i..i + n);
+                if !words.is_empty() && CssColor::parse_string(words[0]).is_ok() {
+                    return None;
+                }
                 out.push_str(&source[start.byte_index()..open.byte_index()]);
                 if !words.is_empty() {
                     out.push_str(&words.join(" "));
@@ -222,6 +225,7 @@ pub(super) fn apply(
 #[test]
 fn interpolation_syntax() {
     for (s, yes) in [
+        ("linear-gradient(in srgb red, blue)", false),
         ("linear-gradient(in lab, red, red)", true),
         (
             "radial-gradient(circle at center in hwb increasing hue,red,blue)",

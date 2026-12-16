@@ -91,6 +91,36 @@ createApp({
         400,
         "mask-image:linear-gradient(black,black),none,linear-gradient(black,black);mask-composite:intersect,subtract",
       ),
+      cell(150, 378, "width:102px;height:20px;background:linear-gradient(to right in srgb,red,25%,blue)"),
+      cell(260, 378, "width:101px;height:20px;background:linear-gradient(to right in srgb,red,blue 50%,lime 50%)"),
+      cell(
+        370,
+        378,
+        "width:101px;height:20px;background:linear-gradient(to right in oklch longer hue,oklch(.65 .1 none),oklch(.65 .1 none))",
+      ),
+      cell(480, 378, "width:101px;height:20px;background:oklch(.65 .1 0)"),
+      cell(
+        150,
+        470,
+        "width:60px;height:40px;mask-image:linear-gradient(white,white);mask-size:auto 10px;mask-repeat:no-repeat",
+      ),
+      cell(
+        255,
+        470,
+        "width:60px;height:40px;border:6px solid black;mask-image:linear-gradient(black,black),linear-gradient(black,black);mask-mode:luminance;mask-clip:content-box,border-box;mask-composite:exclude",
+      ),
+      h("div", { style: "position:absolute;left:540px;top:470px;width:50px;height:40px;overflow:hidden" }, [
+        cell(
+          -60,
+          0,
+          "width:60px;height:40px;transform:translateX(60px);mask-image:linear-gradient(white,white);mask-clip:no-clip",
+        ),
+      ]),
+      cell(
+        215,
+        470,
+        "width:35px;height:40px;mask-image:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10'%3E%3Crect width='10' height='10'/%3E%3C/svg%3E\");mask-size:0px 10px",
+      ),
       h("div", {
         id: "rings",
         onClick: () => (red.value = !red.value),

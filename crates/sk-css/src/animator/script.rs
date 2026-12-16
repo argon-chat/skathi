@@ -364,8 +364,11 @@ fn apply_script_keyframes(
             Slot::Missing => initial(&property).map_or(Slot::Missing, Slot::Value),
             slot => slot,
         };
-        let value =
-            |k: Option<&Keyframe>| k.map_or_else(implicit, |k| slot_of(&k.style, &property));
+        let value = |k: Option<&Keyframe>| {
+            k.map_or_else(implicit, |k| {
+                super::keyframe_slot(&k.style, &property, base)
+            })
+        };
         let zeros = list.iter().filter(|(o, _)| *o == 0.0).count();
         let ones = list.iter().filter(|(o, _)| *o == 1.0).count();
         let lone = if p < 0.0 && zeros > 1 {
@@ -697,6 +700,29 @@ mod tests {
             .end_time(),
             0.0
         );
+    }
+
+    #[test]
+    fn implicit_shadow_colours_use_the_target_in_keyframes() {
+        let (mut animator, start) = animator();
+        animator.script_set(
+            1,
+            7,
+            frames(&[
+                (0., "box-shadow:0 0 2px"),
+                (1., "box-shadow:0 0 6px currentColor"),
+            ]),
+            timing(1000.),
+        );
+        animator.script_clock(1, playing(0.));
+        let mut base = StyleRefinement::default();
+        base.text.color = Some(gpui::red());
+        let shadow = animator
+            .overlay(7, &base, at(start, 500))
+            .unwrap()
+            .box_shadow
+            .unwrap();
+        assert_eq!(shadow[0].color, gpui::red());
     }
 
     #[test]

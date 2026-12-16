@@ -115,3 +115,21 @@ test.skipIf(!SCREENSHOTS)("SVG mask mode, image coverage and a transparent middl
   sample(at, 370, 475, [255, 255, 255]);
   sample(at, 490, 450, [255, 255, 255]);
 });
+
+test.skipIf(!SCREENSHOTS)("gradient hints, coincident stops and missing polar hues", async () => {
+  const at = await capture();
+  sample(at, 175, 388, [128, 0, 128]);
+  sample(at, 207, 388, [64, 0, 191]);
+  sample(at, 310, 388, [0, 255, 0]);
+  sample(at, 420, 388, at(530, 388));
+});
+
+test.skipIf(!SCREENSHOTS)("mask size and luminance take effect before ring optimization", async () => {
+  const at = await capture();
+  sample(at, 180, 475, [0, 0, 0]);
+  sample(at, 180, 490, [255, 255, 255]);
+  sample(at, 257, 490, [255, 255, 255]);
+  sample(at, 560, 490, [0, 0, 0]);
+  sample(at, 595, 490, [255, 255, 255]);
+  sample(at, 230, 490, [255, 255, 255]);
+});

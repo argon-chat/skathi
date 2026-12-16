@@ -203,7 +203,7 @@ fn fs_vn_layer(input: VnLayerVarying) -> @location(0) vec4<f32> {
     if ((layer.flags & 1u) != 0u) {
         return vn_snapshot_color(layer, position);
     }
-    let coverage = vn_clip_coverage(position, layer.segment_start, layer.segment_count, layer.fill_rule & 1u)
+    var coverage = vn_clip_coverage(position, layer.segment_start, layer.segment_count, layer.fill_rule & 1u)
         * content_mask_coverage(position, layer.content_mask, layer.content_mask_radii, layer.content_mask_shapes);
     var color = textureLoad(t_sprite, vec2<i32>(position), 0);
     if (layer.text_count != 0u) {
@@ -248,7 +248,7 @@ fn fs_vn_layer(input: VnLayerVarying) -> @location(0) vec4<f32> {
             let premultiplied = vec4<f32>(layer_color.rgb * layer_color.a, layer_color.a);
             fill = premultiplied + fill * (1.0 - premultiplied.a);
         }
-        if (mask_stack) { color *= dst; }
+        if (mask_stack) { coverage *= dst; }
         else { color = fill * color.a; }
     }
     if (layer.matrix_mode != 0u) {

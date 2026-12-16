@@ -942,6 +942,19 @@ impl Extras {
         self.mask_images == Some(MaskImages::TwoOpaque)
             && self.mask_clips == Some(MaskClips::ContentThenBorder)
             && self.mask_composite == Some(MaskCompositing::Exclude)
+            && !self.mask.as_deref().is_some_and(|m| {
+                (0..2).any(|i| {
+                    cycled(m.modes.as_ref(), i) == Some(true)
+                        || matches!(
+                            cycled(m.size.as_ref(), i),
+                            Some(
+                                BackgroundSize::Explicit(Some(_), _)
+                                    | BackgroundSize::Explicit(_, Some(_))
+                            )
+                        )
+                        || cycled(m.repeat.as_ref(), i).is_some_and(|repeat| repeat != (true, true))
+                })
+            })
     }
 
     pub fn resolve_background_layers(&self) -> Vec<gpui::Background> {
@@ -1280,6 +1293,7 @@ fn channel(
                 u.property_id.name(),
                 "background" | "background-image" | "mask" | "mask-image"
             ) && !has_substitution(&u.value)
+                && !is_css_wide_keyword(&u.value)
                 && !mentions_current_color(&u.value) =>
         {
             Channel::Static
@@ -1693,6 +1707,17 @@ pub(crate) fn apply_dynamic(
     let from_siblings = siblings.is_some();
     let value = siblings.unwrap_or(value);
     if reset_to_default(name, value.trim(), r) {
+        if matches!(name, "background" | "background-image") {
+            x.background_images = None;
+            x.background_urls = None;
+            x.background_key_color = None;
+        }
+        if name == "background" {
+            x.background_clip_text = None;
+            x.background_size = None;
+            x.background_repeat = None;
+            x.background_position = None;
+        }
         return;
     }
     let value = crate::rgb_space::rewrite(&value).unwrap_or(value);
@@ -1857,9 +1882,6 @@ pub enum Verdict {
 
 pub fn verdict(name: &str, value: &str) -> Verdict {
     let name = name.trim();
-    if crate::prefix::inert_twin(name) {
-        return Verdict::Inert;
-    }
     if name.starts_with("--") {
         return if value.contains(';') {
             Verdict::Invalid
@@ -1897,6 +1919,9 @@ pub fn verdict(name: &str, value: &str) -> Verdict {
         .iter()
         .chain(block.important_declarations.iter())
         .next();
+    if crate::prefix::inert_twin(name) {
+        return Verdict::Inert;
+    }
     if p.is_some_and(crate::prefix::property_dropped) {
         return Verdict::Dropped;
     }
@@ -3449,7 +3474,11 @@ impl Tiles<'_> {
     fn gradient(&self, layer: &BackgroundLayer) -> gpui::Background {
         let index = layer.index as usize;
         let mut background = layer.background;
-        if let Some(BackgroundSize::Explicit(Some(w), Some(h))) = cycled(self.size, index) {
+        if let Some(BackgroundSize::Explicit(w, h)) = cycled(self.size, index)
+            && (w.is_some() || h.is_some())
+        {
+            let w = w.unwrap_or(TileLength::Fraction(1.));
+            let h = h.unwrap_or(TileLength::Fraction(1.));
             let position = cycled(self.position, index)
                 .unwrap_or((TileLength::Fraction(0.0), TileLength::Fraction(0.0)));
             let repeat = cycled(self.repeat, index).unwrap_or((true, true));
@@ -3631,6 +3660,10 @@ fn resolve_stop_positions(stops: &mut [Stop]) {
     }
 }
 
+// Distinct from a missing channel. The shader needs the position and both original
+// colours to apply the hint's exponential weight before hue and alpha interpolation.
+const HINT: f32 = -2e20;
+
 fn hint_stop(before: Hsla, after: Hsla, position: StopPosition) -> Stop {
     Stop {
         color: mix_hsla(before, after),
@@ -3713,7 +3746,17 @@ fn collect_stops<P: Clone>(
                 };
                 for hint in pending_hints.drain(..) {
                     if let Some(before) = stops.last().map(|s: &Stop| s.color) {
-                        stops.push(hint_stop(before, color, hint));
+                        if method.is_some() {
+                            stops.push(Stop {
+                                color: Hsla {
+                                    h: HINT,
+                                    ..Default::default()
+                                },
+                                position: Some(hint),
+                            });
+                        } else {
+                            stops.push(hint_stop(before, color, hint));
+                        }
                     }
                 }
                 stops.push(Stop {
@@ -3791,6 +3834,9 @@ fn with_resolved_stops(background: gpui::Background, stops: &[Stop]) -> gpui::Ba
         .collect();
     let mut background = background.with_stops(&packed);
     for (i, stop) in stops.iter().enumerate().take(gpui::GRADIENT_STOPS) {
+        if stop.color.h == HINT {
+            background = background.vn_with_hints();
+        }
         match stop.position {
             Some(StopPosition::Pixels(_)) => background = background.stop_in_pixels(i),
             Some(StopPosition::Calc(f, p)) => background = background.stop_at_calc(i, f, p),
@@ -3819,7 +3865,10 @@ fn band_stops(stops: &[Stop]) -> Vec<Vec<Stop>> {
     let mut bands = Vec::new();
     let mut start = 0;
     while start + 1 < stops.len() {
-        let end = (start + REAL_PER_BAND - 1).min(stops.len() - 1);
+        let mut end = (start + REAL_PER_BAND - 1).min(stops.len() - 1);
+        if stops[end].color.h == HINT {
+            end -= 1;
+        }
         let mut band: Vec<Stop> = Vec::with_capacity(gpui::GRADIENT_STOPS);
         if start > 0 {
             band.push(transparent(stops[start].position));
@@ -11140,6 +11189,15 @@ mod tests {
     }
 
     #[test]
+    fn prefixed_declarations_still_require_a_single_value() {
+        assert!(!accepts_declaration(
+            "-webkit-box-orient",
+            "vertical; color:red"
+        ));
+        assert!(accepts_declaration("-webkit-box-orient", "vertical"));
+    }
+
+    #[test]
     fn the_gradient_border_mask_is_a_ring_and_others_are_not() {
         let ring = "-webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
                     mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
@@ -11148,6 +11206,14 @@ mod tests {
         let (_, x, d) = map_full(ring);
         assert!(d.is_empty(), "{d:?}");
         assert!(x.mask_ring());
+        for value in [
+            "mask-mode:alpha,luminance",
+            "mask-size:auto 10px",
+            "mask-repeat:no-repeat",
+        ] {
+            let (_, x, _) = map_full(&format!("{ring}; {value}"));
+            assert!(x.resolve_mask_stack().is_some(), "{value}");
+        }
         for composite in [
             "-webkit-mask-composite: xor",
             "-webkit-mask-composite: destination-out",

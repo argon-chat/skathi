@@ -365,6 +365,15 @@ fn slot_box_shadow(r: &StyleRefinement, current: Hsla) -> Slot {
     }
 }
 
+fn keyframe_slot(r: &StyleRefinement, p: &TransitionProperty, base: &StyleRefinement) -> Slot {
+    let current = || r.text.color.or(base.text.color).unwrap_or_else(gpui::black);
+    match p {
+        TransitionProperty::BoxShadow => slot_box_shadow(r, current()),
+        TransitionProperty::TextShadow => slot_text_shadow(r, current()),
+        _ => slot_of(r, p),
+    }
+}
+
 fn slot_of(r: &StyleRefinement, p: &TransitionProperty) -> Slot {
     use TransitionProperty::*;
     match p {
@@ -3457,11 +3466,11 @@ fn apply_keyframes(
         };
         let from = segment
             .from
-            .map(|k| slot_of(&k.style, &property))
+            .map(|k| keyframe_slot(&k.style, &property, base))
             .unwrap_or_else(implicit);
         let to = segment
             .to
-            .map(|k| slot_of(&k.style, &property))
+            .map(|k| keyframe_slot(&k.style, &property, base))
             .unwrap_or_else(implicit);
         let (from, to) = size_pair(&from, &to, &property, keywords).unwrap_or((from, to));
         let Some((a, b)) = keyframe_pair(from, to, segment.t, out, base, &property) else {

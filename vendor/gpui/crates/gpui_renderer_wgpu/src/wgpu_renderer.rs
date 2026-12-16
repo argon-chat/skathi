@@ -3058,6 +3058,54 @@ mod tests {
     }
 
     #[test]
+    fn gradients_interpolate_around_hints_and_across_hard_stops() -> anyhow::Result<()> {
+        use gpui::{PlatformHeadlessRenderer, point, px};
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let mut scene = Scene::default();
+        let stop = |h, s, l, t| linear_color_stop(Hsla { h, s, l, a: 1. }, t);
+        let red = stop(1., 0., 0., 0.);
+        let blue = stop(0., 0., 1., 1.);
+        let hint = gpui::linear_gradient_stops(90., &[red, stop(-2e20, 0., 0., 0.25), blue])
+            .vn_interpolation(ColorSpace::CssSrgb, 0)
+            .vn_with_hints();
+        let hard =
+            gpui::linear_gradient_stops(90., &[red, stop(0., 0., 1., 0.5), stop(0., 1., 0., 0.5)])
+                .vn_interpolation(ColorSpace::CssSrgb, 0);
+        let missing = linear_gradient(90., stop(0.65, 0.1, -1e20, 0.), stop(0.65, 0.1, -1e20, 1.))
+            .vn_interpolation(ColorSpace::Oklch, 1);
+        for (y, width, background) in [(0., 102., hint), (10., 101., hard), (20., 101., missing)] {
+            let bounds =
+                Bounds::new(point(px(0.), px(y)), gpui::size(px(width), px(10.))).scale(1.);
+            scene.insert_primitive(Quad {
+                bounds,
+                content_mask: ContentMask::rect(bounds),
+                background,
+                ..Default::default()
+            });
+        }
+        scene.finish();
+        let image = renderer.render_scene_to_image(
+            &scene,
+            gpui::size(gpui::DevicePixels(102), gpui::DevicePixels(30)),
+        )?;
+        let sample = |x, y, expected: [u8; 4]| {
+            let pixel = image.get_pixel(x, y).0;
+            assert!(
+                pixel
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(v, w)| v.abs_diff(w) <= 3),
+                "{x},{y}: {pixel:?} vs {expected:?}"
+            );
+        };
+        sample(25, 5, [128, 0, 128, 255]);
+        sample(57, 5, [64, 0, 191, 255]);
+        sample(50, 15, [0, 255, 0, 255]);
+        sample(50, 25, image.get_pixel(0, 25).0);
+        Ok(())
+    }
+
+    #[test]
     fn hdr_output_keeps_sdr_at_sdr_white_and_passes_hdr_tiles_to_their_headroom()
     -> anyhow::Result<()> {
         use gpui::PlatformHeadlessRenderer as _;

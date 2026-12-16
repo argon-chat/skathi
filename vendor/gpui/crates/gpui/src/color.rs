@@ -1259,7 +1259,13 @@ impl Background {
         self
     }
 
-    /// CSS stop components are in interpolation space, with polar hue last.
+    /// Weight the original stop pair around a transition hint.
+    pub fn vn_with_hints(mut self) -> Self {
+        self.flags |= 1 << 14;
+        self
+    }
+
+    /// Interpolation space and polar hue method of a CSS gradient.
     pub fn vn_interpolation(mut self, space: ColorSpace, hue: u32) -> Self {
         self.color_space = space;
         self.flags |= (hue & 3) << 12;

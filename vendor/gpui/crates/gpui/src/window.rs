@@ -6998,11 +6998,11 @@ impl Window {
             return f(self, cx);
         };
         let node = Arc::new(crate::VnClipNode {
-            geometry: self.vn_box_geometry(if mask.no_clip {
-                self.content_mask().bounds
+            geometry: if mask.no_clip {
+                self.vn_box_geometry(self.content_mask().bounds, TransformationMatrix::unit())
             } else {
-                bounds
-            }),
+                self.vn_box_geometry(bounds, self.element_transform)
+            },
             color_matrix: None,
             capture: None,
             mask: Some(crate::VnClipMask {
@@ -7063,7 +7063,11 @@ impl Window {
     }
 
     /// The border box `bounds` as a clip shape through the element transform.
-    fn vn_box_geometry(&self, bounds: Bounds<Pixels>) -> Arc<crate::VnClipGeometry> {
+    fn vn_box_geometry(
+        &self,
+        bounds: Bounds<Pixels>,
+        transform: TransformationMatrix,
+    ) -> Arc<crate::VnClipGeometry> {
         let (x, y) = (bounds.origin.x.0, bounds.origin.y.0);
         let (right, bottom) = (x + bounds.size.width.0, y + bounds.size.height.0);
         let outline = crate::VnClipOutline {
@@ -7079,7 +7083,7 @@ impl Window {
         Arc::new(crate::VnClipGeometry::new(
             &outline,
             self.scale_factor,
-            self.element_transform,
+            transform,
         ))
     }
 

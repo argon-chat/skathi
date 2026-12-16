@@ -1897,7 +1897,7 @@ float4 css_pair(float4 left, float4 right, float t, uint space, uint method) {
   float alpha = mix(a.a, b.a, t);
   if (alpha <= 0.0) { return float4(0.0); }
   float3 v = mix(a.xyz * a.a, b.xyz * b.a, t) / alpha;
-  if (space >= 6u) {
+  if (space >= 6u && (left.z > -1e19 || right.z > -1e19)) {
     float d = b.z - a.z;
     if ((method == 0u && d > 180.0) || (method == 1u && d > 0.0 && d < 180.0) || (method == 3u && d > 0.0)) {
       d -= 360.0;
@@ -1958,14 +1958,40 @@ float4 gradient_ramp(Background background, float t, float line_length) {
   uint high = min(1u, n - 1u);
   float prev = first;
   float local = 0.0;
-  for (uint i = 1u; i < 8u; i++) {
-    if (i >= n || t <= prev) { break; }
-    float pos = gradient_stop_position(background, i, line_length);
-    low = i - 1u;
-    high = i;
-    local = 1.0;
-    if (pos > prev + 1e-6) { local = saturate((t - prev) / (pos - prev)); }
-    prev = pos;
+  if ((background.flags & 16384u) != 0u) {
+    uint start = 0u;
+    for (uint j = 1u; j < 8u; j++) {
+      if (j >= n) { break; }
+      if (background.colors[j].color.h < -1.5e20) { continue; }
+      float end_pos = gradient_stop_position(background, j, line_length);
+      low = start;
+      high = j;
+      local = 0.0;
+      if (t + 1e-6 >= end_pos) {
+        local = 1.0;
+      } else if (t > prev) {
+        local = (t - prev) / (end_pos - prev);
+        if (j > start + 1u) {
+          float hint = (gradient_stop_position(background, j - 1u, line_length) - prev) / (end_pos - prev);
+          if (hint <= 0.0) { local = 1.0; }
+          else if (hint >= 1.0) { local = 0.0; }
+          else { local = pow(local, -1.0 / log2(hint)); }
+        }
+      }
+      if (t + 1e-6 < end_pos) { break; }
+      start = j;
+      prev = end_pos;
+    }
+  } else {
+    for (uint i = 1u; i < 8u; i++) {
+      if (i >= n || t + 1e-6 < prev) { break; }
+      float pos = gradient_stop_position(background, i, line_length);
+      low = i - 1u;
+      high = i;
+      local = 1.0;
+      if (pos > prev + 1e-6) { local = saturate((t - prev) / (pos - prev)); }
+      prev = pos;
+    }
   }
   float4 color = css_pair(gradient_stop_color(background, low), gradient_stop_color(background, high),
     local, background.color_space, (background.flags >> 12u) & 3u);
@@ -2640,7 +2666,7 @@ fragment float4 vn_layer_fragment(
       float4 premultiplied = float4(layer_color.rgb * layer_color.a, layer_color.a);
       fill = premultiplied + fill * (1. - premultiplied.a);
     }
-    if (mask_stack) { color *= dst; }
+    if (mask_stack) { coverage *= dst; }
     else { color = fill * color.a; }
   }
   if (matrix_mode != 0u) {

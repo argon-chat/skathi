@@ -364,6 +364,9 @@ fn declaration(
     use catalog::Status;
     use mapper::Verdict;
     let value = raw.trim();
+    if crate::prefix::inert_twin(name) {
+        return;
+    }
     let lower = value.to_ascii_lowercase();
     if lower == "inherit"
         && !mapper::inherits(name)
@@ -396,9 +399,6 @@ fn declaration(
             "" | "inherit" | "initial" | "unset" | "revert" | "revert-layer"
         )
     {
-        return;
-    }
-    if crate::prefix::inert_twin(name) {
         return;
     }
     if name == "-webkit-font-smoothing" {
@@ -614,6 +614,18 @@ mod tests {
         assert!(out.is_empty());
     }
 
+    #[test]
+    fn inert_mask_keywords_are_silent() {
+        let notes = inspect(&Block {
+            nodes: vec![
+                decl("-webkit-mask-image", "revert-layer", 0),
+                decl("-webkit-mask-image", "inherit", 10),
+            ],
+            tag: None,
+            tailwind: false,
+        });
+        assert!(notes.is_empty());
+    }
     #[test]
     fn colours_above_white_that_clip_are_reported() {
         let codes = |name: &str, value: &str| {

@@ -9476,6 +9476,13 @@ mod tests {
                         .box { animation: spin 1000ms linear }";
 
     #[test]
+    fn background_reset_clears_the_fill_and_gradient() {
+        let cs=animated(".box{background:red;background-image:linear-gradient(in srgb,red,blue);background:initial}");
+        assert!(cs.base.background.is_none());
+        assert!(cs.extras.resolve_background_layers().is_empty());
+    }
+
+    #[test]
     fn an_animation_runs_from_the_sheets_keyframes() {
         let engine = Engine::compile(SPIN);
         let cs = engine.compute(box_node(), None, &Env::default());
