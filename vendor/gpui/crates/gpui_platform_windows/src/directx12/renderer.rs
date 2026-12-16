@@ -4615,7 +4615,7 @@ mod tests {
     fn native_faded_cards_frame_cost() -> Result<()> {
         let (width, height) = (1920u32, 1200u32);
         let whole = mask(width as f32, height as f32);
-        let scene = |grouped: bool| {
+        let scene = |grouped: bool, shadowed: bool| {
             let mut scene = Scene::default();
             scene.insert_primitive(quad(
                 bounds(0., 0., width as f32, height as f32),
@@ -4635,6 +4635,26 @@ mod tests {
                 };
                 if grouped {
                     scene.vn_push_isolation(fade(0., 0., width as f32, height as f32, 0.5));
+                }
+                if shadowed {
+                    // Blurred 18 px: it reaches the cards 16 px away.
+                    let mut color: Hsla = rgb(0x000000).into();
+                    color.a = 0.5 * if grouped { 1. } else { 0.5 };
+                    scene.insert_primitive(Shadow {
+                        order: 0,
+                        blur_radius: ScaledPixels(18.),
+                        bounds: bounds(x, y + 6., 220., 180.),
+                        corner_radii: Default::default(),
+                        content_mask: whole,
+                        color,
+                        shape_bounds: bounds(x, y + 6., 220., 180.),
+                        shape_corner_radii: Default::default(),
+                        inset: 0,
+                        pad: 0,
+                        transformation: TransformationMatrix::unit(),
+                        element_bounds: bounds(x, y, 220., 180.),
+                        corner_shapes: Default::default(),
+                    });
                 }
                 scene.insert_primitive(faded(bounds(x, y, 220., 180.), 0x3050a0));
                 scene.insert_primitive(faded(bounds(x + 12., y + 12., 48., 48.), 0xffffff));
@@ -4670,8 +4690,17 @@ mod tests {
         let mut gate_value = 0u64;
         let mut uploads = UploadPool::default();
         let mut previous = 0;
-        for grouped in [false, true, false, true] {
-            let scene = scene(grouped);
+        for (grouped, shadowed) in [
+            (false, false),
+            (true, false),
+            (false, true),
+            (true, true),
+            (false, false),
+            (true, false),
+            (false, true),
+            (true, true),
+        ] {
+            let scene = scene(grouped, shadowed);
             let (mut gpu_seconds, mut cpu_seconds) = (0., 0.);
             let frames = 300;
             for frame_index in 0..frames + 20 {
@@ -4733,12 +4762,17 @@ mod tests {
                     gpu_seconds += stamps[1].saturating_sub(stamps[0]) as f64 / frequency;
                 }
             }
+            let mut sets = [0usize; VN_PRERENDER_SETS];
+            for index in 0..scene.vn_layers.len() {
+                if let Some(set) = scene.vn_layer_prerendered(index) {
+                    sets[set] += 1;
+                }
+            }
             println!(
-                "grouped {grouped}: layers {}, prerendered {}, GPU {:.3} ms, CPU record {:.3} ms per frame",
+                "grouped {grouped}, shadowed {shadowed}: layers {}, prerendered {} (per set \
+                 {sets:?}), GPU {:.3} ms, CPU record {:.3} ms per frame",
                 scene.vn_layers.len(),
-                (0..scene.vn_layers.len())
-                    .filter(|&index| scene.vn_layer_prerendered(index).is_some())
-                    .count(),
+                sets.iter().sum::<usize>(),
                 gpu_seconds * 1000. / frames as f64,
                 cpu_seconds * 1000. / frames as f64
             );
