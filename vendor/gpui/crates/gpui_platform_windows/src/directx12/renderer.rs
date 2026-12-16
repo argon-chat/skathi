@@ -2554,6 +2554,14 @@ impl Encoding<'_> {
         }
         let mut drawn = Ok(());
         'draw: for &index in layers {
+            // Each group draws only where its composite samples: an
+            // antialiased edge past its ink stays out of its neighbours'.
+            let rect = intersect(round_out(&scene.vn_layers[index].bounds, 0), union);
+            if is_empty(&rect) {
+                continue;
+            }
+            self.clip = rect;
+            unsafe { self.list.RSSetScissorRects(&[rect]) };
             let source = scene.vn_layers[index].group as usize;
             for batch in scene.vn_batches(source) {
                 let VnBatch::Primitives(batch) = batch else {
@@ -4687,6 +4695,16 @@ mod tests {
         // The queue waits on this gate until the frame's three command lists
         // are all submitted, so the GPU never idles between the timestamps.
         let gate: ID3D12Fence = unsafe { gpu.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
+        // An error between a frame's lists must not leave the queue waiting.
+        struct ReleaseGate(ID3D12Fence);
+        impl Drop for ReleaseGate {
+            fn drop(&mut self) {
+                if let Err(error) = unsafe { self.0.Signal(u64::MAX) } {
+                    log::error!("Releasing benchmark gate: {error}");
+                }
+            }
+        }
+        let _release_gate = ReleaseGate(gate.clone());
         let mut gate_value = 0u64;
         let mut uploads = UploadPool::default();
         let mut previous = 0;

@@ -42,6 +42,9 @@ pub(super) struct VnLayerState {
     /// parent's pass (`Scene::vn_prerendered_layers`).
     shared_targets: Vec<Option<TargetTexture>>,
     shared_depth_used: usize,
+    /// How many groups are being drawn inline into their parent's target,
+    /// at their parent's depth, whose shared targets are still to be read.
+    inline: usize,
     idle_frames: u32,
     /// The captures' pixels by id (`Scene::vn_captures`); they outlive a
     /// resize and go with the device.
@@ -178,7 +181,7 @@ impl WgpuRendererCore {
             return Ok(());
         }
         let Some(layers) = draw.layers else {
-            return self.draw_group(draw, group, depth, encoder, frame, None, instance_offset);
+            return self.draw_group_inline(draw, group, depth, encoder, frame, instance_offset);
         };
         let masked = layer.fill_rule >> 1 != 0;
         if depth + usize::from(masked) >= MAX_DEPTH {
@@ -186,10 +189,10 @@ impl WgpuRendererCore {
                 "`clip-path` shapes and masks nested more than {MAX_DEPTH} deep are not applied \
                  below that depth — the content inside paints unclipped"
             ));
-            return self.draw_group(draw, group, depth, encoder, frame, None, instance_offset);
+            return self.draw_group_inline(draw, group, depth, encoder, frame, instance_offset);
         }
         let Some(pipeline) = self.vn_layer_pipeline(layer.flags) else {
-            return self.draw_group(draw, group, depth, encoder, frame, None, instance_offset);
+            return self.draw_group_inline(draw, group, depth, encoder, frame, instance_offset);
         };
 
         let target =
@@ -483,6 +486,24 @@ impl WgpuRendererCore {
             .clone()
     }
 
+    /// `group` drawn into its parent's target, at its parent's depth: it must
+    /// not prerender into the shared targets its parent's later layers are
+    /// still in.
+    fn draw_group_inline(
+        &mut self,
+        draw: &GroupDraw<'_>,
+        group: usize,
+        depth: usize,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &FrameTarget,
+        instance_offset: &mut u64,
+    ) -> Result<()> {
+        self.resources.vn_layers.inline += 1;
+        let drawn = self.draw_group(draw, group, depth, encoder, frame, None, instance_offset);
+        self.resources.vn_layers.inline -= 1;
+        drawn
+    }
+
     /// Each shared set of `group`'s prerendered layers
     /// (`Scene::vn_prerendered_layers`) into a target of its own, cleared
     /// once, in one pass: by set, the target's bind group, or `None` where the
@@ -496,7 +517,7 @@ impl WgpuRendererCore {
         frame: &FrameTarget,
     ) -> Result<[Option<wgpu::BindGroup>; VN_PRERENDER_SETS]> {
         let mut targets: [Option<wgpu::BindGroup>; VN_PRERENDER_SETS] = Default::default();
-        if draw.layers.is_none() || depth >= MAX_DEPTH {
+        if draw.layers.is_none() || depth >= MAX_DEPTH || self.resources.vn_layers.inline > 0 {
             return Ok(targets);
         }
         for (set, target) in targets.iter_mut().enumerate() {
@@ -518,7 +539,15 @@ impl WgpuRendererCore {
                     "vn_shared_layers",
                 );
                 for &index in layers {
-                    let source = draw.scene.vn_layers[index].group as usize;
+                    let layer = &draw.scene.vn_layers[index];
+                    // Each group draws only where its composite samples: an
+                    // antialiased edge past its ink stays out of its
+                    // neighbours'.
+                    let Some([x, y, width, height]) = shared_scissor(layer, frame) else {
+                        continue;
+                    };
+                    pass.set_scissor_rect(x, y, width, height);
+                    let source = layer.group as usize;
                     for batch in draw.scene.vn_batches(source) {
                         let gpui::VnBatch::Primitives(batch) = batch else {
                             continue;
@@ -1254,4 +1283,28 @@ mod tests {
         );
         Ok(())
     }
+}
+
+/// Where layer `layer`'s composite samples a shared target the size of
+/// `frame`, which its group draws inside of, as `[x, y, width, height]`;
+/// `None` when that is nothing.
+fn shared_scissor(layer: &gpui::VnLayer, frame: &FrameTarget) -> Option<[u32; 4]> {
+    let bounds = layer.bounds;
+    let (width, height) = (frame.texture.width() as f32, frame.texture.height() as f32);
+    let left = bounds.origin.x.0.floor().clamp(0., width);
+    let top = bounds.origin.y.0.floor().clamp(0., height);
+    let right = (bounds.origin.x.0 + bounds.size.width.0)
+        .ceil()
+        .clamp(0., width);
+    let bottom = (bounds.origin.y.0 + bounds.size.height.0)
+        .ceil()
+        .clamp(0., height);
+    (right > left && bottom > top).then(|| {
+        [
+            left as u32,
+            top as u32,
+            (right - left) as u32,
+            (bottom - top) as u32,
+        ]
+    })
 }

@@ -17,8 +17,8 @@ use objc2_core_foundation::CFRetained;
 use objc2_core_video::CVMetalTexture;
 use objc2_metal::{
     MTLBlendFactor, MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandEncoder, MTLOrigin,
-    MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPipelineState, MTLSize, MTLTexture,
-    MTLTextureUsage,
+    MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPipelineState, MTLScissorRect, MTLSize,
+    MTLTexture, MTLTextureUsage,
 };
 use std::{collections::HashMap, mem, ptr};
 
@@ -44,6 +44,9 @@ pub(super) struct VnLayerState {
     /// parent's pass (`Scene::vn_prerendered_layers`).
     shared_targets: Vec<Option<Texture>>,
     shared_depth_used: usize,
+    /// How many groups are being drawn inline into their parent's target,
+    /// at their parent's depth, whose shared targets are still to be read.
+    inline: usize,
     idle_frames: u32,
     /// What captures keep (`Scene::vn_captures`), by id; they outlive a resize.
     snapshots: HashMap<u64, Snapshot>,
@@ -138,7 +141,10 @@ impl MetalRenderer {
         let inline = |this: &mut Self,
                       writer: &mut InstanceBufferWriter,
                       surfaces: &mut Vec<CFRetained<CVMetalTexture>>| {
-            this.draw_group(
+            // Drawn at its parent's depth, the group must not prerender into
+            // the shared targets its parent's later layers are still in.
+            this.vn_layers.inline += 1;
+            let drawn = this.draw_group(
                 draw,
                 group,
                 depth,
@@ -147,7 +153,9 @@ impl MetalRenderer {
                 None,
                 writer,
                 surfaces,
-            )
+            );
+            this.vn_layers.inline -= 1;
+            drawn
         };
         let Some(bindings) = draw.layers else {
             return inline(self, writer, surface_textures);
@@ -439,7 +447,7 @@ impl MetalRenderer {
         frame: &FrameTarget,
     ) -> Result<[Option<Texture>; VN_PRERENDER_SETS]> {
         let mut targets: [Option<Texture>; VN_PRERENDER_SETS] = Default::default();
-        if draw.layers.is_none() || depth >= MAX_DEPTH {
+        if draw.layers.is_none() || depth >= MAX_DEPTH || self.vn_layers.inline > 0 {
             return Ok(targets);
         }
         for (set, target) in targets.iter_mut().enumerate() {
@@ -460,7 +468,14 @@ impl MetalRenderer {
                 Some(TRANSPARENT),
             )?;
             for &index in layers {
-                let source = draw.scene.vn_layers[index].group as usize;
+                let layer = &draw.scene.vn_layers[index];
+                // Each group draws only where its composite samples: an
+                // antialiased edge past its ink stays out of its neighbours'.
+                let Some(scissor) = shared_scissor(layer, &texture) else {
+                    continue;
+                };
+                encoder.setScissorRect(scissor);
+                let source = layer.group as usize;
                 for batch in draw.scene.vn_batches(source) {
                     let VnBatch::Primitives(batch) = batch else {
                         continue;
@@ -585,6 +600,27 @@ fn encode_composite_into(
             index,
         );
     }
+}
+
+/// Where layer `layer`'s composite samples a shared target `texture`, which
+/// its group draws inside of; `None` when that is nothing.
+fn shared_scissor(layer: &gpui::VnLayer, texture: &Texture) -> Option<MTLScissorRect> {
+    let bounds = layer.bounds;
+    let (width, height) = (texture.width() as f32, texture.height() as f32);
+    let left = bounds.origin.x.0.floor().clamp(0., width);
+    let top = bounds.origin.y.0.floor().clamp(0., height);
+    let right = (bounds.origin.x.0 + bounds.size.width.0)
+        .ceil()
+        .clamp(0., width);
+    let bottom = (bounds.origin.y.0 + bounds.size.height.0)
+        .ceil()
+        .clamp(0., height);
+    (right > left && bottom > top).then(|| MTLScissorRect {
+        x: left as usize,
+        y: top as usize,
+        width: (right - left) as usize,
+        height: (bottom - top) as usize,
+    })
 }
 
 #[cfg(test)]

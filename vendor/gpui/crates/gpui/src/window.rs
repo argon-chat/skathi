@@ -6143,6 +6143,19 @@ impl Window {
             .next_frame
             .hit_test(self.mouse_position, self.scale_factor);
 
+        // vue-native fork: the fades a deferred draw reopens, which the scene
+        // orders by what they can grow to.
+        let deferred_fades = self
+            .next_frame
+            .deferred_draws
+            .iter()
+            .flat_map(|draw| {
+                std::iter::successors(draw.vn_clip.as_deref(), |node| node.parent.as_deref())
+            })
+            .filter_map(|node| node.opacity.map(|opacity| opacity.group_id))
+            .collect::<SmallVec<[u64; 8]>>();
+        self.next_frame.scene.vn_note_deferred_fades(deferred_fades);
+
         // Now actually paint the elements.
         #[cfg(feature = "profiler")]
         let paint_start = Instant::now();
@@ -7308,8 +7321,13 @@ impl Window {
             group_id,
             value: opacity,
         });
+        // A group without a key is told apart from its siblings by its
+        // geometry (`VnIsolation::identity`), so it takes geometry of its own.
         let geometry = match &self.vn_group_geometry {
-            Some(geometry) if geometry.bounds == content_mask.bounds => geometry.clone(),
+            Some(geometry) if group_id != 0 && geometry.bounds == content_mask.bounds => {
+                geometry.clone()
+            }
+            _ if group_id == 0 => Arc::new(crate::VnClipGeometry::rect(content_mask.bounds)),
             _ => {
                 let geometry = Arc::new(crate::VnClipGeometry::rect(content_mask.bounds));
                 self.vn_group_geometry = Some(geometry.clone());

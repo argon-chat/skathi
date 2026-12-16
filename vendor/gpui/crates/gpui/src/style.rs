@@ -4836,7 +4836,7 @@ mod vn_clip_path_tests {
             for _ in 0..frames {
                 cx.update_window(window.into(), |_, window, cx| {
                     window.refresh();
-                    window.draw(cx);
+                    window.draw(cx).clear(cx);
                 })
                 .unwrap();
             }
