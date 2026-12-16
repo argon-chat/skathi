@@ -171,6 +171,8 @@ pub struct MetalRenderer {
     presents: u64,
     /// vue-native: those whose outcome has not been reported yet.
     presented: Arc<Mutex<presented::Presents>>,
+    command_failed: Arc<AtomicBool>,
+    device_lost: Arc<AtomicBool>,
     /// vue-native: when the display link's drawable for this frame is to reach the screen.
     frame_target: Option<u64>,
     submitted_target: Option<u64>,
@@ -438,6 +440,8 @@ impl MetalRenderer {
             headless_render_target: None,
             presents: 0,
             presented: Arc::default(),
+            command_failed: Arc::default(),
+            device_lost: Arc::default(),
             frame_target: None,
             submitted_target: None,
             drawable_ready: None,
@@ -755,6 +759,9 @@ impl MetalRenderer {
 
     pub fn draw(&mut self, scene: &Scene) {
         self.submitted_target = None;
+        if self.device_lost.load(Ordering::Acquire) {
+            return;
+        }
         let layer = match &self.layer {
             Some(l) => l.clone(),
             None => {
@@ -904,6 +911,10 @@ impl MetalRenderer {
         texture: &ProtocolObject<dyn MTLTexture>,
         viewport_size: Size<DevicePixels>,
     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
+        anyhow::ensure!(
+            !self.device_lost.load(Ordering::Acquire),
+            "Metal device lost"
+        );
         let mut writer = InstanceBufferWriter::new(
             &self.device,
             &self.instance_buffer_pool,
@@ -937,8 +948,33 @@ impl MetalRenderer {
         let instance_buffer_pool = self.instance_buffer_pool.clone();
         let atlas_frame = self.sprite_atlas.begin_frame();
         let frame_resources = Cell::new(Some((writer.finish(), surface_textures, atlas_frame)));
+        let command_failed = self.command_failed.clone();
+        let device_lost = self.device_lost.clone();
         let block = RcBlock::new(
-            move |_: ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+            move |command: ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                // SAFETY: Metal keeps the command buffer alive during its completion callback.
+                let command = unsafe { command.as_ref() };
+                if command.status() == objc2_metal::MTLCommandBufferStatus::Error {
+                    if let Some(error) = command.error() {
+                        use objc2_metal::MTLCommandBufferError as Code;
+                        let code = Code(error.code() as usize);
+                        if matches!(code, Code::DeviceRemoved | Code::AccessRevoked) {
+                            device_lost.store(true, Ordering::Release);
+                        }
+                        if !command_failed.swap(true, Ordering::Relaxed) {
+                            log::error!(
+                                "Metal command buffer failed, domain={} code={}: {error}",
+                                error.domain(),
+                                error.code()
+                            );
+                            eprintln!(
+                                "[metal-error] domain={} code={}: {error:?}",
+                                error.domain(),
+                                error.code()
+                            );
+                        }
+                    }
+                }
                 if let Some((instance_buffer, _surface_textures, atlas_frame)) =
                     frame_resources.take()
                 {

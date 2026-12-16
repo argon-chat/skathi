@@ -5397,6 +5397,33 @@ fn follow_moved_view(window_state: &Rc<Mutex<MacWindowState>>) {
     );
 }
 
+fn probe_start() -> Option<(std::time::Instant, bool)> {
+    let mode = std::env::var("SK_FRAME_PROBE").ok()?;
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    Some((
+        std::time::Instant::now(),
+        mode == "slow" && COUNT.fetch_add(1, Ordering::Relaxed) < 280,
+    ))
+}
+
+fn probe_end(start: Option<(std::time::Instant, bool)>, path: &'static str) {
+    if let Some((t, slow)) = start {
+        if slow {
+            while t.elapsed().as_micros() < 16_800 {
+                std::hint::spin_loop();
+            }
+        }
+        let e = std::time::Instant::now();
+        DispatchQueue::main().exec_async(move || {
+            eprintln!(
+                "[probe] {path} {} {}",
+                e.duration_since(t).as_micros(),
+                e.elapsed().as_micros()
+            );
+        });
+    }
+}
+
 extern "C" fn step(view: *mut c_void) {
     let view = view as *mut AnyObject;
     let window_state = unsafe { get_window_state(&*view) };
@@ -5413,11 +5440,13 @@ extern "C" fn step(view: *mut c_void) {
             |(at, source)| (Some(at), source),
         );
         drop(lock);
+        let probe = probe_start();
         callback(RequestFrameOptions {
             signal_at,
             signal_source,
             ..Default::default()
         });
+        probe_end(probe, "cv");
         let Some(mut lock) = live_state(&window_state) else {
             return;
         };
@@ -5483,12 +5512,14 @@ fn metal_frame(
     let force_render = std::mem::take(&mut lock.force_next_frame);
     drop(lock);
     metal_frames.begin_frame();
+    let probe = probe_start();
     callback(RequestFrameOptions {
         force_render,
         signal_at,
         signal_source: FrameRequestSource::NativeCallback,
         ..Default::default()
     });
+    probe_end(probe, "metal");
     let mut lock = window_state.lock();
     // A frame with nothing to draw leaves its drawable unused; releasing it
     // lets the link hand it out again.
@@ -5516,11 +5547,13 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
     };
     drop(lock);
     frames.begin_frame();
+    let probe = probe_start();
     callback(RequestFrameOptions {
         signal_at,
         signal_source: FrameRequestSource::NativeCallback,
         ..Default::default()
     });
+    probe_end(probe, "ca");
     if let Some(mut lock) = live_state(window_state) {
         lock.request_frame_callback = Some(callback);
     }

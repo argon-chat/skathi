@@ -2,13 +2,13 @@
 // encoding its cases' results into pixels, read back from a screenshot and compared case by case.
 
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileAppEffects, writeEffectFiles } from "../../cli/effects/compile";
 import { resolveCompiler } from "../../cli/effects/redslangc";
 import { type Case, decode, effectHeight, misses, tableEffect } from "../../cli/test/shader-table";
-import { launch, MACOS, readPng, SCREENSHOTS, SkCommandError, type SkApp } from "../src/index";
+import { launch, readPng, SCREENSHOTS, SkCommandError, type SkApp } from "../src/index";
 
 const W = 300;
 const TILES = 8;
@@ -21,28 +21,9 @@ export interface Table {
   imports: string[];
   declarations?: string;
   cases: Case[];
-  macCasesPerEffect?: number;
 }
 
-export async function shaderTable(table: Table): Promise<void> {
-  const count = table.cases.length;
-  if (!count) throw new Error("empty shader table");
-  // A large switch over nested noise functions can hang the virtual Metal device.
-  const limit = MACOS && table.macCasesPerEffect ? table.macCasesPerEffect * TILES : count;
-  const frames = Math.ceil(count / limit);
-  const perFrame = Math.ceil(count / frames);
-  for (let start = 0; start < count; start += perFrame) {
-    const cases = table.cases.slice(start, start + perFrame);
-    const range = perFrame < count ? ` (${table.label}, ${start + 1}–${start + cases.length})` : "";
-    await shaderFrame({ ...table, cases }, range, frames > 1 ? 1 : HOSTS);
-  }
-}
-
-async function shaderFrame(
-  { label, imports, declarations = "", cases }: Table,
-  range: string,
-  attempts: number,
-): Promise<void> {
+export async function shaderTable({ label, imports, declarations = "", cases }: Table): Promise<void> {
   const per = Math.ceil(cases.length / TILES);
   const chunks = Array.from({ length: TILES }, (_, i) => cases.slice(i * per, (i + 1) * per));
   const compiler = (await resolveCompiler().catch(() => null))?.path ?? null;
@@ -95,12 +76,13 @@ async function shaderFrame(
     throw last;
   }
 
+  // Decodes only a frame that two screenshots in a row agree on, from a fresh host after a failed render.
   test.skipIf(!compiler || !SCREENSHOTS)(
-    `${imports[imports.length - 1]} matches the float64 reference on the GPU, case by case${range}`,
+    `${imports[imports.length - 1]} matches the float64 reference on the GPU, case by case`,
     async () => {
       let tiles: number[][][] | null = null;
       let fault: unknown = null;
-      for (let host = 0; host < attempts && !tiles; host++) {
+      for (let host = 0; host < HOSTS && !tiles; host++) {
         const app = await launch({
           app: "packages/test/fixtures/shader-table/src/main.ts",
           window: [W, TILES * TILE_HEIGHT],
@@ -113,6 +95,16 @@ async function shaderFrame(
           if (!(e instanceof SkCommandError)) throw e;
           fault = e;
         } finally {
+          if (process.platform === "darwin") {
+            console.log(
+              "Metal",
+              label,
+              readFileSync(app.hostLog, "utf8")
+                .split("\n")
+                .filter((l) => l.includes("[metal-error]"))
+                .join("\n"),
+            );
+          }
           await app.close();
         }
       }

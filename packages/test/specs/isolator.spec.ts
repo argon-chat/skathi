@@ -976,7 +976,7 @@ test("realm response pressure keeps frames moving", async () => {
   }
 }, 30000);
 
-test("isolate and TCP replies run between frames and in a hidden window", async () => {
+async function measureReplies(mode: string) {
   const server = Bun.listen({
     hostname: "127.0.0.1",
     port: 0,
@@ -986,15 +986,14 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
       },
     },
   });
-  let host: typeof app | undefined;
+  const host = await launch({
+    app: "packages/test/apps/isolator/src/main.ts",
+    label: "isolator-waves",
+    env: MACOS ? { SK_FRAME_PROBE: mode, SK_WINDOW_FOCUS: mode === "slow" ? "normal" : "never" } : {},
+    window: [160, 100],
+  });
   try {
-    // A second Metal window covering the sample can occupy the main queue for the entire frame.
-    if (MACOS) await app.eval("__SK_WINDOW__.appWindow.hide(); true");
-    host = await launch({
-      app: "packages/test/apps/isolator/src/main.ts",
-      label: "isolator-waves",
-      window: [160, 100],
-    });
+    if (MACOS) console.log("windows", mode, JSON.stringify(await host.send("windows", { native: true })));
     const results = await runAt(
       "vm",
       `
@@ -1040,8 +1039,39 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
       intervals: number;
       p95: number;
     };
+    console.log("waves", mode, JSON.stringify(sample));
+    if (MACOS)
+      console.log(
+        readFileSync(host.hostLog, "utf8")
+          .split("\n")
+          .filter((l) => l.includes("[probe]"))
+          .join("\n"),
+      );
+    return sample;
+  } finally {
+    server.stop(true);
+    await host.close();
+  }
+}
+
+test("isolate and TCP replies run between frames and in a hidden window", async () => {
+  const samples = [await measureReplies("two")];
+  if (MACOS) {
+    await app.eval("__SK_WINDOW__.appWindow.hide(), true");
+    try {
+      const deadline = Date.now() + 5000;
+      while (await app.eval("__SK_WINDOW__.appWindow.isVisible()")) {
+        if (Date.now() > deadline) throw new Error("fixture still visible");
+      }
+      console.log("other window", JSON.stringify(await app.send("windows", { native: true })));
+      samples.push(await measureReplies("one"));
+      if (process.env.GITHUB_ACTIONS) samples.push(await measureReplies("slow"));
+    } finally {
+      await app.eval("__SK_WINDOW__.appWindow.show(), true");
+    }
+  }
+  for (const sample of samples) {
     const detail = JSON.stringify(sample);
-    console.log("[isolator] sequential replies", detail);
     expect(sample.visibleFrames).toHaveLength(4);
     expect(sample.hiddenMs).toHaveLength(4);
     for (const frames of sample.visibleFrames) expect(frames, detail).toBeLessThan(30);
@@ -1049,13 +1079,6 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
     expect(sample.jobs, detail).toBe(1000);
     expect(sample.intervals, detail).toBeGreaterThan(10);
     expect(sample.p95, detail).toBeLessThan(100);
-  } finally {
-    server.stop(true);
-    try {
-      await host?.close();
-    } finally {
-      if (MACOS) await app.eval("__SK_WINDOW__.appWindow.show(); true");
-    }
   }
 }, 60000);
 
