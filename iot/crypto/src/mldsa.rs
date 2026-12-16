@@ -40,7 +40,8 @@ macro_rules! ml_dsa {
             }
             #[allow(deprecated)]
             fn expanded(key: &Self::Key) -> Zeroizing<Vec<u8>> {
-                Zeroizing::new(key.to_expanded().to_vec())
+                let bytes = Zeroizing::new(key.to_expanded());
+                Zeroizing::new(bytes.to_vec())
             }
         }
 

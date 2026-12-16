@@ -28,7 +28,8 @@ macro_rules! ml_kem {
             #[allow(deprecated)]
             fn expanded(key: &Self::Key) -> Zeroizing<Vec<u8>> {
                 use ml_kem::ExpandedKeyEncoding;
-                Zeroizing::new(key.to_expanded_bytes().to_vec())
+                let bytes = Zeroizing::new(key.to_expanded_bytes());
+                Zeroizing::new(bytes.to_vec())
             }
         }
 

@@ -184,6 +184,22 @@ fn lattice_keys_encapsulate_sign_and_check_their_jwk() {
 }
 
 #[test]
+fn hybrid_kem_names_are_not_supported() {
+    run(
+        &context(sk_iot_crypto::registry()),
+        r#"
+      const kem=await subtle.generateKey("ML-KEM-768",true,["encapsulateBits","decapsulateBits"]);
+      for(const name of ["X25519MLKEM768","x25519mlkem768"]){
+        await rejects(subtle.generateKey(name,true,["encapsulateBits","decapsulateBits"]),"NotSupportedError");
+        await rejects(subtle.importKey("raw-public",bytes(1),name,true,["encapsulateBits"]),"NotSupportedError");
+        await rejects(subtle.encapsulateBits(name,kem.publicKey),"NotSupportedError");
+        await rejects(subtle.decapsulateBits(name,kem.privateKey,bytes(1)),"NotSupportedError");
+      }
+    "#,
+    );
+}
+
+#[test]
 fn a_cloned_key_pair_signs_in_a_worker() {
     run(
         &context(sk_iot_crypto::registry()),
