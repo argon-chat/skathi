@@ -1,8 +1,4 @@
-//! Interaction states inside `:is()` / `:where()`. The cascade buckets a rule by the states it
-//! needs, which a list of alternatives cannot say, so a group holding a state is split into one
-//! rule per argument: `:where(a, b):where(:hover)` becomes `:where(a):where(:hover)` and
-//! `:where(b):where(:hover)`. A one-argument group is the same as its argument, so its states are
-//! the element's own.
+//! Normalize forgiving lists before indexing, keeping the specificity of each unsplit selector.
 
 use super::{element, ladder_state, Selector};
 use lightningcss::selector::PseudoClass;
@@ -51,6 +47,21 @@ pub(super) fn forgive<'i>(mut sel: Selector<'i>) -> Selector<'i> {
     } else {
         sel
     }
+}
+
+pub(super) fn bind_parent<'i>(mut sel: Selector<'i>, parents: &[Selector<'i>]) -> Selector<'i> {
+    for c in sel.iter_mut_raw_match_order() {
+        match c {
+            Component::Nesting => *c = Component::Is(parents.to_vec().into()),
+            Component::Where(list) | Component::Is(list) | Component::Negation(list) => {
+                for arg in list.iter_mut() {
+                    *arg = bind_parent(arg.clone(), parents);
+                }
+            }
+            _ => {}
+        }
+    }
+    rebuild(sel.iter_raw_match_order().as_slice())
 }
 
 pub(super) fn unwrap<'i>(sel: Selector<'i>) -> Selector<'i> {

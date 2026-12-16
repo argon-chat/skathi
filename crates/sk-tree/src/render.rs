@@ -2868,8 +2868,11 @@ fn build_node<V: 'static>(
                             }
                         } else if t.name(node.tag) == "details" {
                             let children = laid_out_children(t, node);
-                            let summary =
-                                children.iter().copied().find(|&c| summarizes_details(t, c));
+                            let summary = children.iter().copied().find(|&c| {
+                                t.node(c).is_some_and(|n| {
+                                    n.kind == Kind::Element && t.name(n.tag) == "summary"
+                                })
+                            });
                             let mut build = |c| {
                                 build_node(
                                     t,

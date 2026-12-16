@@ -1139,6 +1139,7 @@ struct RuleIndex {
     by_parent_id: std::collections::HashMap<Box<str>, Vec<u32>>,
     by_parent_class: std::collections::HashMap<Box<str>, Vec<u32>>,
     by_parent_tag: std::collections::HashMap<Box<str>, Vec<u32>>,
+    by_ancestor_class: KeyMap,
     any: Vec<u32>,
     enabled: bool,
 }
@@ -1160,6 +1161,7 @@ enum Bucket {
     Subject(Key),
     Root,
     Parent(Key),
+    AncestorClass(Box<str>),
     Any,
 }
 
@@ -1208,6 +1210,12 @@ fn bucket_of(sel: &Selector<'_>) -> Bucket {
             Some(Combinator::NextSibling | Combinator::LaterSibling) => {
                 let _ = compound_key!(iter);
                 next = iter.next_sequence();
+            }
+            Some(Combinator::Descendant) => {
+                return match compound_key!(iter) {
+                    (Some(Key::Class(k)), _) => Bucket::AncestorClass(k),
+                    _ => Bucket::Any,
+                };
             }
             Some(Combinator::Child) => {
                 return match compound_key!(iter) {
@@ -1303,6 +1311,7 @@ impl RuleIndex {
             Bucket::Parent(Key::Id(k)) => self.by_parent_id.entry(k).or_default().push(rule),
             Bucket::Parent(Key::Class(k)) => self.by_parent_class.entry(k).or_default().push(rule),
             Bucket::Parent(Key::Tag(k)) => self.by_parent_tag.entry(k).or_default().push(rule),
+            Bucket::AncestorClass(k) => self.by_ancestor_class.entry(k).or_default().push(rule),
             Bucket::Any => self.any.push(rule),
         }
     }
@@ -1315,6 +1324,7 @@ impl RuleIndex {
             &mut self.by_parent_id,
             &mut self.by_parent_class,
             &mut self.by_parent_tag,
+            &mut self.by_ancestor_class,
         ] {
             map.values_mut().for_each(Vec::shrink_to_fit);
             map.shrink_to_fit();
@@ -1885,6 +1895,13 @@ impl Engine {
                 f(i, BUCKET_ROOT);
             }
         }
+        for (class, rules) in &ix.by_ancestor_class {
+            if std::iter::successors(node.parent(), MatchDom::parent).any(|p| p.has_class(class)) {
+                for &i in rules {
+                    f(i, BUCKET_PARENT);
+                }
+            }
+        }
         if !(ix.by_parent_tag.is_empty()
             && ix.by_parent_class.is_empty()
             && ix.by_parent_id.is_empty())
@@ -1932,7 +1949,18 @@ impl Engine {
                     self.layers.current = outer;
                     continue;
                 }
-                CssRule::Style(style) if parent.is_none() => style,
+                CssRule::Style(style) => {
+                    if let Some(parent) = parent {
+                        let mut bound = style.clone();
+                        for sel in &mut bound.selectors.0 {
+                            *sel = state_groups::bind_parent(sel.clone(), &parent.selectors.0);
+                        }
+                        nested = bound;
+                        &nested
+                    } else {
+                        style
+                    }
+                }
                 CssRule::NestedDeclarations(rule) if parent.is_some() => {
                     let parent = parent.expect("nested declarations have a parent selector");
                     nested = lightningcss::rules::style::StyleRule {
@@ -2340,7 +2368,12 @@ impl Engine {
             for nested in &style.rules.0 {
                 if matches!(
                     nested,
-                    CssRule::StartingStyle(_) | CssRule::NestedDeclarations(_)
+                    CssRule::StartingStyle(_)
+                        | CssRule::NestedDeclarations(_)
+                        | CssRule::Style(_)
+                        | CssRule::Media(_)
+                        | CssRule::Supports(_)
+                        | CssRule::Container(_)
                 ) {
                     self.collect_scope(
                         std::slice::from_ref(nested),

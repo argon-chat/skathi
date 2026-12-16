@@ -201,7 +201,12 @@ fn resolved_tailwind_declarations() {
 #[test]
 fn trail_variants_use_the_native_cascade() {
     fixture();
-    let engine = Engine::compile(&generate(&["--page"]));
+    for args in [&["--page"][..], &["--page", "--nested"]] {
+        check_variants(&Engine::compile(&generate(args)));
+    }
+}
+
+fn check_variants(engine: &Engine) {
     let mut d = doc();
     d.nodes[1].1 = "group";
     d.nodes[2].1 = "peer";
@@ -261,6 +266,7 @@ fn wrappers_keep_specificity_and_index_keys() {
         ".tab:where(.group:hover *)",
         ":where(.group > :not(:last-child))",
         ":is(.group > *)",
+        ":is(.group *)",
     ] {
         let engine = Engine::compile(&format!("{selector} {{opacity:.4}}"));
         let mut d = doc();
@@ -283,7 +289,9 @@ fn wrappers_keep_specificity_and_index_keys() {
             "{selector}"
         );
     }
-    let engine=Engine::compile(".tab{opacity:.7} :where(#id,.tab){opacity:.3} :is(.tab,#bad:unknown){opacity:.6} .tab{opacity:.5}");
+    let engine = Engine::compile(
+        ".tab{opacity:.7} :where(#id,.tab){opacity:.3} :is(.tab,#bad:unknown){opacity:.6} .tab{opacity:.5}"
+    );
     assert_eq!(
         cascade(&engine, &doc(), &Env::default())[1].base.opacity,
         Some(0.5)

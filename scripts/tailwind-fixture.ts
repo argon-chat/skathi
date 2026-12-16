@@ -104,7 +104,8 @@ if (process.argv.includes("--page")) {
   const page = readFileSync(join(app, "src/App.vue"), "utf8");
   const classes = Array.from(page.matchAll(/class="([^"]+)"/g), (m) => m[1]!.split(/\s+/)).flat();
   const compiler = await tw.compile(readFileSync(join(app, "src/app.css"), "utf8"), { base, onDependency() {} });
-  console.log(tw.optimize(compiler.build(classes), { minify: false }).code);
+  const css = compiler.build(classes);
+  console.log(process.argv.includes("--nested") ? css : tw.optimize(css, { minify: false }).code);
   process.exit(0);
 }
 console.log(out);
