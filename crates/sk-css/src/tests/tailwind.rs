@@ -241,6 +241,10 @@ fn check_variants(engine: &Engine) {
         probe(4, &[], 0).base.padding.left,
         probe(4, &[], 4).base.padding.left
     );
+    d.nodes[4] = ("details", "open:opacity-80", 1, vec![]);
+    assert_ne!(cascade(engine, &d, &env)[3].base.opacity, Some(0.8));
+    d.nodes[4].3.push(("open", ""));
+    assert_eq!(cascade(engine, &d, &env)[3].base.opacity, Some(0.8));
     d.nodes[3].1 = "group-hover:opacity-80 group-focus:opacity-90";
     let states = cascade(&engine, &d, &env);
     assert_eq!(states[2].group_hover.as_ref().unwrap().1.opacity, Some(0.8));
@@ -373,6 +377,64 @@ fn attribute_states_and_parts_follow_control_types() {
         states[2].details_content.as_ref().unwrap().opacity,
         Some(0.3)
     );
+    d.nodes[3].3.clear();
+    assert!(cascade(&engine, &d, &Env::default())[2]
+        .details_content
+        .is_none());
+    assert!(query_all(":open", &refs(&d)).unwrap().matched.is_empty());
+}
+
+#[test]
+fn complex_arguments_match_their_own_ancestry() {
+    let mut d = doc();
+    d.nodes[1].1 = "a card";
+    d.nodes[2].1 = "x dark";
+    d.nodes[3] = ("h2", "b title", 2, vec![]);
+    for sheet in [
+        ".x :is(.a .b) {opacity:.4}",
+        ".x > :is(.a .b) {opacity:.4}",
+        ".x > :where(.a .b) {opacity:.4}",
+        ".card .title { .dark & {opacity:.4} }",
+    ] {
+        let engine = Engine::compile(sheet);
+        assert_eq!(
+            cascade(&engine, &d, &Env::default())[2].base.opacity,
+            Some(0.4),
+            "{sheet}"
+        );
+    }
+}
+
+#[test]
+fn unsupported_alternatives_still_contribute_specificity() {
+    let engine =
+        Engine::compile(":is(.tab, #b:nth-child(2 of .x)){opacity:.3} .tab.tab{opacity:.7}");
+    assert!(!engine.diagnostics.is_empty());
+    assert_eq!(
+        cascade(&engine, &doc(), &Env::default())[1].base.opacity,
+        Some(0.3)
+    );
+}
+
+#[test]
+fn editable_ancestors_do_not_make_checkbox_inputs_writable() {
+    let mut d = doc();
+    d.nodes[1].3.push(("contenteditable", "true"));
+    d.nodes[4] = ("input", "", 1, vec![("type", "checkbox")]);
+    assert_eq!(query_all(":read-only", &refs(&d)).unwrap().matched, [3]);
+}
+
+#[test]
+fn bare_pseudo_parts_do_not_share_ineligible_styles() {
+    let mut d = doc();
+    d.nodes[2].0 = "div";
+    d.nodes[3].0 = "li";
+    d.nodes[4].0 = "details";
+    let engine = Engine::compile("::marker{color:red} ::details-content{opacity:.5}");
+    let states = cascade(&engine, &d, &Env::default());
+    assert!(states[1].marker.is_none() && states[1].details_content.is_none());
+    assert!(states[2].marker.is_some() && states[2].details_content.is_none());
+    assert!(states[3].marker.is_none() && states[3].details_content.is_some());
 }
 
 #[test]

@@ -82,6 +82,7 @@ export function syncListenerFlag(self: MirrorNode, name: string): void {
       (isLabel(n) ||
         isFileInput(n) ||
         isColorInput(n) ||
+        (n.kind === 1 && n.tag === "summary") ||
         isToggleInput(n) ||
         isLink(n) ||
         isSubmitButton(n) ||

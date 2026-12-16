@@ -256,6 +256,9 @@ impl<'t> MatchDom for LiveRef<'t> {
     fn has_scope(&self, name: &str) -> bool {
         self.node.has_scope(name)
     }
+    fn disabled(&self, watched: bool) -> bool {
+        self.node.disabled(watched)
+    }
     fn attr(&self, name: &str) -> Option<&str> {
         self.node.attr(name)
     }

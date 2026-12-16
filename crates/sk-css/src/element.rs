@@ -29,6 +29,10 @@ pub trait MatchDom: Copy {
     fn each_class(&self, f: &mut dyn FnMut(&str));
     fn has_scope(&self, name: &str) -> bool;
     fn attr(&self, name: &str) -> Option<&str>;
+    fn disabled(&self, _watched: bool) -> bool {
+        boolean_attr(self, "disabled")
+    }
+    fn note_peer(&self, _state: Interaction) {}
     fn watched_attr(&self, name: &str) -> Option<&str> {
         self.attr(name)
     }
@@ -152,7 +156,10 @@ fn writable<D: MatchDom>(node: &D) -> bool {
             && supports_required(node)
             && !input_is(node, &["radio", "checkbox", "file"]))
     {
-        return !boolean_attr(node, "disabled") && !boolean_attr(node, "readonly");
+        return !node.disabled(false) && !boolean_attr(node, "readonly");
+    }
+    if node.has_tag("input") {
+        return false;
     }
     for el in std::iter::successors(Some(*node), |n| n.parent()).take(1024) {
         if let Some(value) = el.attr("contenteditable") {
@@ -212,7 +219,7 @@ fn default_control<D: MatchDom>(node: &D) -> bool {
 
 pub(crate) trait Observe: Copy {
     fn live(self) -> bool;
-    fn watch(self, _key: u64, _state: Interaction) -> bool {
+    fn watch<D: MatchDom>(self, _node: D, _state: Interaction) -> bool {
         false
     }
 }
@@ -223,14 +230,73 @@ impl Observe for bool {
     }
 }
 
-impl Observe for &std::cell::RefCell<&mut Vec<(u64, Interaction)>> {
+/// A failed general sibling selector can start matching at any earlier peer.
+pub const PEER_PARENT: u64 = 1 << 63;
+
+#[derive(Default)]
+pub(crate) struct Watches {
+    direct: Vec<(u64, Interaction)>,
+    seen: std::collections::HashSet<(u64, Interaction)>,
+    peer: Option<u64>,
+    states: [Option<Interaction>; Interaction::Disabled as usize + 1],
+    multiple: bool,
+}
+
+impl Watches {
+    fn add(&mut self, key: u64, state: Interaction) {
+        let pair = (key, state);
+        if self.direct.len() < 8 {
+            if !self.direct.contains(&pair) {
+                self.direct.push(pair);
+            }
+        } else {
+            if self.seen.is_empty() {
+                self.seen.extend(self.direct.iter().copied());
+            }
+            if self.seen.insert(pair) {
+                self.direct.push(pair);
+            }
+        }
+    }
+
+    pub fn finish<D: MatchDom>(&mut self, node: D, hit: bool) {
+        if let Some(key) = self.peer.take() {
+            let key = if !hit && self.multiple {
+                node.parent().map_or(key, |p| PEER_PARENT | p.key())
+            } else {
+                key
+            };
+            for state in std::mem::take(&mut self.states).into_iter().flatten() {
+                self.add(key, state);
+            }
+        }
+        self.multiple = false;
+    }
+
+    pub fn into_vec(self) -> Vec<(u64, Interaction)> {
+        self.direct
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Observer<'a> {
+    pub deps: &'a std::cell::RefCell<Watches>,
+    pub peer_subject: Option<u64>,
+}
+
+impl Observe for Observer<'_> {
     fn live(self) -> bool {
         true
     }
-    fn watch(self, key: u64, state: Interaction) -> bool {
-        let mut deps = self.borrow_mut();
-        if !deps.contains(&(key, state)) {
-            deps.push((key, state));
+    fn watch<D: MatchDom>(self, node: D, state: Interaction) -> bool {
+        let mut deps = self.deps.borrow_mut();
+        if self.peer_subject.is_some_and(|id| id != node.key()) {
+            node.note_peer(state);
+            deps.multiple |= deps.peer.is_some_and(|id| id != node.key());
+            deps.peer = Some(node.key());
+            deps.states[state as usize] = Some(state);
+        } else {
+            deps.add(node.key(), state);
         }
         true
     }
@@ -328,7 +394,7 @@ impl<'i, D: MatchDom, W: Observe> parcel_selectors::Element<'i> for El<D, W> {
         F: FnMut(&Self, ElementSelectorFlags),
     {
         let holds = |state| {
-            self.1.watch(self.0.key(), state);
+            self.1.watch(self.0, state);
             if self.1.live() {
                 self.0.generated_interaction(state)
             } else {
@@ -342,18 +408,11 @@ impl<'i, D: MatchDom, W: Observe> parcel_selectors::Element<'i> for El<D, W> {
             PseudoClass::FocusVisible => holds(Interaction::FocusVisible),
             PseudoClass::FocusWithin => holds(Interaction::FocusWithin),
             PseudoClass::Disabled | PseudoClass::Enabled => {
-                let disabled = if self.1.watch(self.0.key(), Interaction::Disabled) {
-                    self.0
-                        .watched_attr("disabled")
-                        .is_some_and(|v| v != "false")
-                } else {
-                    boolean_attr(&self.0, "disabled")
-                };
+                let watched = self.1.watch(self.0, Interaction::Disabled);
+                let disabled = self.0.disabled(watched);
                 disabled == matches!(pc, PseudoClass::Disabled)
             }
-            PseudoClass::Checked => {
-                checked(&self.0, self.1.watch(self.0.key(), Interaction::Checked))
-            }
+            PseudoClass::Checked => checked(&self.0, self.1.watch(self.0, Interaction::Checked)),
             PseudoClass::Required | PseudoClass::Optional => {
                 supports_required(&self.0)
                     && boolean_attr(&self.0, "required") == matches!(pc, PseudoClass::Required)
@@ -361,7 +420,7 @@ impl<'i, D: MatchDom, W: Observe> parcel_selectors::Element<'i> for El<D, W> {
             PseudoClass::ReadOnly(_) => !writable(&self.0),
             PseudoClass::ReadWrite(_) => writable(&self.0),
             PseudoClass::Default => default_control(&self.0),
-            PseudoClass::Open => self.0.has_tag("details") && boolean_attr(&self.0, "open"),
+            PseudoClass::Open => self.0.has_tag("details") && self.0.attr("open").is_some(),
             PseudoClass::Dir { direction } => {
                 matches!(direction, lightningcss::selector::Direction::Ltr)
             }

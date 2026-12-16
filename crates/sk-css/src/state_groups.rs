@@ -21,7 +21,11 @@ fn rebuild<'i>(parts: &[Part<'i>]) -> Selector<'i> {
 }
 
 // Discard invalid alternatives before computing the specificity of a forgiving list.
-pub(super) fn forgive<'i>(mut sel: Selector<'i>) -> Selector<'i> {
+pub(super) fn forgive<'i>(
+    mut sel: Selector<'i>,
+    diagnostics: Option<&mut Vec<String>>,
+) -> Selector<'i> {
+    let mut diagnostics = diagnostics;
     let mut changed = false;
     for c in sel.iter_mut_raw_match_order() {
         let forgiving = matches!(c, Component::Where(_) | Component::Is(_));
@@ -29,8 +33,20 @@ pub(super) fn forgive<'i>(mut sel: Selector<'i>) -> Selector<'i> {
             let args = std::mem::take(list)
                 .into_vec()
                 .into_iter()
-                .map(forgive)
-                .filter(|s| !forgiving || super::audit_live_selector(s, &mut Vec::new()))
+                .filter_map(|s| {
+                    let s = forgive(s, diagnostics.as_deref_mut());
+                    let valid = !forgiving
+                        || match diagnostics.as_deref_mut() {
+                            Some(out) => super::audit_live_selector(&s, out),
+                            // Lightning CSS preserves unknown pseudo-classes as custom tokens.
+                            None => !s.iter_raw_match_order().any(|c| {
+                                matches!(c,
+                            Component::NonTSPseudoClass(PseudoClass::Custom { name })
+                                if !crate::has::is_marker(name.as_ref()))
+                            }),
+                        };
+                    valid.then_some(s)
+                })
                 .collect::<Vec<_>>();
             if args.is_empty() && forgiving {
                 *c = Component::Negation(
@@ -85,7 +101,9 @@ pub(super) fn unwrap<'i>(sel: Selector<'i>) -> Selector<'i> {
                 if let [argument] = list.as_ref() {
                     let inner = unwrap(argument.clone());
                     let parts = inner.iter_raw_match_order().as_slice();
-                    if end - at == 1
+                    if (end - at == 1
+                        && (end == raw.len()
+                            || !parts.iter().any(|c| matches!(c, Component::Combinator(_)))))
                         || parts.iter().all(|c| {
                             matches!(
                                 c,
@@ -124,6 +142,39 @@ pub(super) fn unwrap<'i>(sel: Selector<'i>) -> Selector<'i> {
         at = end + 1;
     }
     rebuild(&out)
+}
+
+// With one ~ between two compounds the last peer inspected on success is
+// the only one whose current states are needed to keep the selector true.
+pub(super) fn single_peer(sel: &Selector<'_>) -> bool {
+    fn compound(sel: &Selector<'_>) -> bool {
+        sel.iter_raw_match_order().all(|c| match c {
+            Component::Combinator(_) => false,
+            Component::Negation(list)
+            | Component::Is(list)
+            | Component::Where(list)
+            | Component::Any(_, list) => list.iter().all(compound),
+            _ => true,
+        })
+    }
+    let mut peer = false;
+    for part in sel.iter_raw_match_order() {
+        match part {
+            Component::Combinator(Combinator::LaterSibling) if !peer => peer = true,
+            Component::Combinator(Combinator::PseudoElement) => {}
+            Component::Combinator(_) => return false,
+            Component::Negation(list)
+            | Component::Is(list)
+            | Component::Where(list)
+            | Component::Any(_, list)
+                if !list.iter().all(compound) =>
+            {
+                return false
+            }
+            _ => {}
+        }
+    }
+    peer
 }
 
 pub(super) fn live(sel: &Selector<'_>) -> bool {

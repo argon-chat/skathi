@@ -35,7 +35,8 @@ export function activate(target: MirrorNode, bubbles: boolean): void {
   if (!isMirrorNode(target)) return;
   for (let n: MirrorNode | null = target; n; n = n.parentNode) {
     if (hasActivationBehaviour(n)) {
-      if (isFileInput(n)) showFilePicker(fileInputOps(n), null);
+      if (n.tag === "summary") __sk_activate_summary(n.__skId);
+      else if (isFileInput(n)) showFilePicker(fileInputOps(n), null);
       else if (isColorInput(n)) showColorPicker(n, null);
       else if (isLabel(n)) activateLabel(n, target);
       else if (isLink(n)) followLink(n);

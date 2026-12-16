@@ -1490,7 +1490,8 @@ fn keyboard_activates(id: u32, space: bool) -> bool {
                 .unwrap_or_default()
         };
         match t.name(node.tag) {
-            "button" | "summary" => true,
+            "button" => true,
+            "summary" => summarizes_details(t, id),
             "a" | "area" => !space && t.prop(id, "href").is_some(),
             "input" => match ty().as_str() {
                 "button" | "submit" | "reset" | "image" | "color" => true,
@@ -1647,7 +1648,7 @@ fn default_tab_index(t: &Tree, id: u32) -> Option<isize> {
     focusable.then_some(0)
 }
 
-fn summarizes_details(t: &Tree, id: u32) -> bool {
+pub(crate) fn summarizes_details(t: &Tree, id: u32) -> bool {
     let Some(parent) = t.node(id).and_then(|n| t.node(n.parent)) else {
         return false;
     };
@@ -1684,7 +1685,9 @@ pub(crate) fn actually_disabled(t: &Tree, id: u32) -> bool {
                 t.node(c)
                     .is_some_and(|k| k.kind == Kind::Element && t.name(k.tag) == "legend")
             });
-            return first_legend != Some(child);
+            if first_legend != Some(child) {
+                return true;
+            }
         }
         (child, cur) = (cur, p.parent);
     }
@@ -2553,7 +2556,9 @@ fn build_node<V: 'static>(
                     && !matches!(t.name(node.tag), "input" | "textarea" | "select" | "li")
                     && !paints_children(t, node);
                 crate::mask::apply(d.style(), id, &extras, leaf);
-                apply_inline_row(d.style(), t, node, align);
+                if t.name(node.tag) != "details" {
+                    apply_inline_row(d.style(), t, node, align);
+                }
                 apply_inline_item_minimum(d.style(), t, node);
                 apply_inline_align(d.style(), t, node, &extras, align);
                 align_control_content(d.style(), t, node);
@@ -2866,94 +2871,94 @@ fn build_node<V: 'static>(
                                 crate::fonts::want_for_text(t, id, label);
                                 kids.push(transformed_text(label, case).into_any_element());
                             }
-                        } else if t.name(node.tag) == "details" {
-                            let children = laid_out_children(t, node);
-                            let summary = children.iter().copied().find(|&c| {
-                                t.node(c).is_some_and(|n| {
-                                    n.kind == Kind::Element && t.name(n.tag) == "summary"
-                                })
-                            });
-                            let mut build = |c| {
-                                build_node(
-                                    t,
-                                    c,
-                                    root,
-                                    window,
-                                    cx,
-                                    now,
-                                    drag,
-                                    case,
-                                    ws,
-                                    align,
-                                    stacking.clone(),
-                                )
-                            };
-                            if let Some(c) = summary {
-                                kids.push(build(c));
-                            }
-                            if t.prop(id, "open").is_some_and(|s| s != "false") {
-                                let mut content = div();
-                                if let Some(r) = node
-                                    .computed
-                                    .as_ref()
-                                    .and_then(|cs| cs.details_content.as_ref())
-                                {
-                                    content.style().refine(r);
-                                }
-                                if !node.text.is_empty() {
-                                    content = content.child(transformed_text(&node.text, case));
-                                }
-                                kids.push(
-                                    content
-                                        .children(
-                                            children
-                                                .into_iter()
-                                                .filter(|&c| Some(c) != summary)
-                                                .map(build),
-                                        )
-                                        .into_any_element(),
-                                );
-                            }
-                        } else if !node.text.is_empty() {
-                            // Inline text from `setElementText` (an element whose only child is text).
-                            let collapsed = processed_text(
-                                &node.text,
-                                ws.unwrap_or(sk_css::WhiteSpaceMode::Normal),
-                            );
-                            crate::fonts::want_for_text(t, id, &collapsed);
-                            let text = trim_own_edges(t, node, &collapsed, ws);
-                            if !text.is_empty() {
-                                let lead = text.as_ptr() as usize - collapsed.as_ptr() as usize;
-                                let text = crate::selection::text_element(
-                                    t, id, &node.text, ws, lead, text, case,
-                                );
-                                kids.push(crate::text_box::Trim::wrap(text_trim, text));
-                            }
                         } else {
-                            let children = laid_out_children(t, node);
-                            let _row = BuildingChildren::enter(t, node, &children);
-                            let sole_text = children.len() == 1
-                                && t.node(children[0])
-                                    .is_some_and(|child| child.kind == Kind::Text);
-                            kids.extend(children.into_iter().map(|c| {
-                                let element = build_node(
-                                    t,
-                                    c,
-                                    root,
-                                    window,
-                                    cx,
-                                    now,
-                                    drag,
-                                    case,
-                                    ws,
-                                    align,
-                                    stacking.clone(),
-                                );
-                                crate::text_box::Trim::wrap(
-                                    text_trim.filter(|_| sole_text),
-                                    element,
-                                )
-                            }));
+                            let mut children = laid_out_children(t, node);
+                            let details = t.name(node.tag) == "details";
+                            let open = details && t.prop(id, "open").is_some();
+                            if details {
+                                let summary = node.children.iter().copied().find(|&c| {
+                                    t.node(c).is_some_and(|n| {
+                                        n.kind == Kind::Element && t.name(n.tag) == "summary"
+                                    })
+                                });
+                                if let Some(c) = summary {
+                                    if let Some(at) = children.iter().position(|&id| id == c) {
+                                        children.remove(at);
+                                        kids.push(build_node(
+                                            t,
+                                            c,
+                                            root,
+                                            window,
+                                            cx,
+                                            now,
+                                            drag,
+                                            case,
+                                            ws,
+                                            align,
+                                            stacking.clone(),
+                                        ));
+                                    }
+                                } else {
+                                    kids.push(crate::details::default_summary(id, open));
+                                }
+                            }
+                            if !details || open {
+                                let start = kids.len();
+                                let _row = BuildingChildren::enter(t, node, &children);
+                                if !node.text.is_empty() {
+                                    // Inline text from `setElementText` (an element whose only child is text).
+                                    let collapsed = processed_text(
+                                        &node.text,
+                                        ws.unwrap_or(sk_css::WhiteSpaceMode::Normal),
+                                    );
+                                    crate::fonts::want_for_text(t, id, &collapsed);
+                                    let text = trim_own_edges(t, node, &collapsed, ws);
+                                    if !text.is_empty() {
+                                        let lead =
+                                            text.as_ptr() as usize - collapsed.as_ptr() as usize;
+                                        let text = crate::selection::text_element(
+                                            t, id, &node.text, ws, lead, text, case,
+                                        );
+                                        kids.push(crate::text_box::Trim::wrap(text_trim, text));
+                                    }
+                                } else {
+                                    let sole_text = children.len() == 1
+                                        && t.node(children[0])
+                                            .is_some_and(|child| child.kind == Kind::Text);
+                                    kids.extend(children.into_iter().map(|c| {
+                                        let element = build_node(
+                                            t,
+                                            c,
+                                            root,
+                                            window,
+                                            cx,
+                                            now,
+                                            drag,
+                                            case,
+                                            ws,
+                                            align,
+                                            stacking.clone(),
+                                        );
+                                        crate::text_box::Trim::wrap(
+                                            text_trim.filter(|_| sole_text),
+                                            element,
+                                        )
+                                    }));
+                                }
+                                if details {
+                                    let mut content = div();
+                                    if let Some(r) = node
+                                        .computed
+                                        .as_ref()
+                                        .and_then(|cs| cs.details_content.as_ref())
+                                    {
+                                        content.style().refine(r);
+                                    }
+                                    apply_inline_row(content.style(), t, node, align);
+                                    let content = content.children(kids.drain(start..));
+                                    kids.push(content.into_any_element());
+                                }
+                            }
                         }
                         if let Some(pb) = after {
                             crate::fonts::want_for_pseudo(t, id, &pb);
@@ -7473,10 +7478,19 @@ mod tests {
                 id
             })
         };
+        let details = el("details", &[]);
+        let first = el("summary", &[]);
+        let second = el("summary", &[]);
+        with_tree(|t| {
+            t.insert(first, details, 0);
+            t.insert(second, details, 0);
+        });
         let cases = [
+            (first, true, true),
+            (second, false, false),
             (el("button", &[]), true, true),
             (el("button", &[("type", "reset")]), true, true),
-            (el("summary", &[]), true, true),
+            (el("summary", &[]), false, false),
             (el("a", &[("href", "#x")]), true, false),
             (el("a", &[]), false, false),
             (el("area", &[("href", "#x")]), true, false),

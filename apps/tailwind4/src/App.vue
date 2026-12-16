@@ -15,5 +15,9 @@
       <span class="rounded-e-full">North</span><span class="text-clip -underline-offset-2">South</span>
     </div>
     <input required class="text-3xl caret-red-500 required:opacity-90 not-focus:p-2" value="Ridge trail" />
+    <details class="open:opacity-80">
+      <summary>Route notes</summary>
+      Follow the ridge markers.
+    </details>
   </main>
 </template>
