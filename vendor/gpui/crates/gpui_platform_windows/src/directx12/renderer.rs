@@ -1913,16 +1913,18 @@ fn layer_depth(scene: &Scene, group: usize, depth: usize) -> Result<usize> {
     Ok(required)
 }
 
-/// How many shared targets drawing `group` at `depth` needs: one past the
-/// deepest group drawn with prerendered layers (`Encoding::prerender`).
+/// How many shared target slots drawing `group` at `depth` needs: every set
+/// of the deepest group drawn with prerendered layers (`Encoding::prerender`),
+/// whose slots are `depth * VN_PRERENDER_SETS + set`.
 /// [`layer_depth`] has checked the scene's ranges and nesting.
 fn shared_depth(scene: &Scene, group: usize, depth: usize) -> usize {
     if depth > MAX_LAYER_DEPTH || group >= scene.vn_group_count() {
         return 0;
     }
-    let mut required = if depth < MAX_LAYER_DEPTH && !scene.vn_prerendered_layers(group).is_empty()
-    {
-        depth + 1
+    let prerenders =
+        (0..VN_PRERENDER_SETS).any(|set| !scene.vn_prerendered_layers(group, set).is_empty());
+    let mut required = if depth < MAX_LAYER_DEPTH && prerenders {
+        (depth + 1) * VN_PRERENDER_SETS
     } else {
         0
     };
@@ -1937,7 +1939,7 @@ fn shared_depth(scene: &Scene, group: usize, depth: usize) -> usize {
             // A prerendered group is plain: it holds no layers of its own.
             if layer.group == 0
                 || layer.snapshot_id().is_some()
-                || scene.vn_layer_prerendered(index)
+                || scene.vn_layer_prerendered(index).is_some()
             {
                 continue;
             }
@@ -2440,8 +2442,11 @@ impl Encoding<'_> {
             match batch {
                 VnBatch::Layers(range) => {
                     for index in range {
-                        match &shared {
-                            Some(shared) if scene.vn_layer_prerendered(index) => {
+                        let source = scene
+                            .vn_layer_prerendered(index)
+                            .and_then(|set| shared[set].as_ref());
+                        match source {
+                            Some(shared) => {
                                 let layer = scene
                                     .vn_layers
                                     .get(index)
@@ -2460,21 +2465,40 @@ impl Encoding<'_> {
         }
         Ok(())
     }
-    /// vue-native: draws the groups of `group`'s prerendered layers
-    /// (`Scene::vn_prerendered_layers`) into the shared target of `depth`,
+    /// vue-native: draws each shared set of `group`'s prerendered layers
+    /// (`Scene::vn_prerendered_layers`) into a shared target of its own,
     /// cleared once where their composites sample, before `group` draws, and
-    /// returns that target ready to sample; the current target is bound again
-    /// afterwards. The groups are plain and paint apart, so one target holds
-    /// them all, and `group` composites each in its place without a pass of
-    /// its own.
-    fn prerender(&mut self, group: usize, depth: usize) -> Result<Option<Arc<Target>>> {
+    /// returns those targets, by set, ready to sample; the current target is
+    /// bound again afterwards. A set's groups are plain and paint apart, so
+    /// one target holds them all, and `group` composites each in its place
+    /// without a pass of its own.
+    fn prerender(
+        &mut self,
+        group: usize,
+        depth: usize,
+    ) -> Result<[Option<Arc<Target>>; VN_PRERENDER_SETS]> {
+        let mut targets: [Option<Arc<Target>>; VN_PRERENDER_SETS] = Default::default();
+        if depth >= MAX_LAYER_DEPTH {
+            return Ok(targets);
+        }
+        for (set, slot) in targets.iter_mut().enumerate() {
+            *slot = self.prerender_set(group, depth, set)?;
+        }
+        Ok(targets)
+    }
+    fn prerender_set(
+        &mut self,
+        group: usize,
+        depth: usize,
+        set: usize,
+    ) -> Result<Option<Arc<Target>>> {
         let scene = self.scene;
-        let set = scene.vn_prerendered_layers(group);
-        if set.is_empty() || depth >= MAX_LAYER_DEPTH {
+        let layers = scene.vn_prerendered_layers(group, set);
+        if layers.is_empty() {
             return Ok(None);
         }
-        let mut rects = Vec::with_capacity(set.len());
-        for &index in set {
+        let mut rects = Vec::with_capacity(layers.len());
+        for &index in layers {
             let layer = scene
                 .vn_layers
                 .get(index)
@@ -2492,21 +2516,22 @@ impl Encoding<'_> {
         }) else {
             return Ok(None);
         };
-        if self.shared_layers.len() <= depth {
-            self.shared_layers.resize_with(depth + 1, || None);
+        let slot = depth * VN_PRERENDER_SETS + set;
+        if self.shared_layers.len() <= slot {
+            self.shared_layers.resize_with(slot + 1, || None);
         }
-        let target = match &self.shared_layers[depth] {
+        let target = match &self.shared_layers[slot] {
             Some(target) => target.clone(),
             None => {
                 let target = ResizeHeaps::target(
                     self.resize_heaps.as_deref_mut(),
-                    Scratch::Shared(depth),
+                    Scratch::Shared(slot),
                     self.gpu,
                     self.format,
                     self.width,
                     self.height,
                 )?;
-                self.shared_layers[depth] = Some(target.clone());
+                self.shared_layers[slot] = Some(target.clone());
                 target
             }
         };
@@ -2528,7 +2553,7 @@ impl Encoding<'_> {
             }
         }
         let mut drawn = Ok(());
-        'draw: for &index in set {
+        'draw: for &index in layers {
             let source = scene.vn_layers[index].group as usize;
             for batch in scene.vn_batches(source) {
                 let VnBatch::Primitives(batch) = batch else {
@@ -4478,7 +4503,7 @@ mod tests {
         let mut scene = Scene::default();
         // Two cards apart, each a red box under a blue one; a green box
         // painted between them under the second; and a third card over the
-        // first, which cannot share the first one's target.
+        // first, which goes to a second shared target.
         for x in [0., 32.] {
             if x > 0. {
                 scene.insert_primitive(quad(bounds(x, 0., 24., 24.), rgb(0x00ff00), content_mask));
@@ -4496,8 +4521,8 @@ mod tests {
         scene.insert_primitive(quad(bounds(0., 16., 24., 24.), rgb(0xffffff), content_mask));
         scene.vn_pop_isolation();
         scene.finish();
-        assert_eq!(scene.vn_prerendered_layers(0), &[0, 1]);
-        assert!(!scene.vn_layer_prerendered(2));
+        assert_eq!(scene.vn_prerendered_layers(0, 0), &[0, 1]);
+        assert_eq!(scene.vn_prerendered_layers(0, 1), &[2]);
         let image = renderer.render_to_image(&scene, WindowBackgroundAppearance::Transparent)?;
         let assert_close = |x: u32, y: u32, expected: [u8; 4], what: &str| {
             let actual = image.get_pixel(x, y).0;
@@ -4522,9 +4547,9 @@ mod tests {
             [0; 4],
             "nothing was painted there"
         );
-        // The two cards share one target; the third draws through its own.
-        assert_eq!(renderer.layers.len(), 1);
-        assert_eq!(renderer.shared_layers.iter().flatten().count(), 1);
+        // The two cards share one target and the third has a second.
+        assert!(renderer.layers.is_empty());
+        assert_eq!(renderer.shared_layers.iter().flatten().count(), 2);
         draw_repeatedly(&mut renderer, &Scene::default(), SCRATCH_RELEASE_FRAMES)?;
         assert!(
             renderer.layers.is_empty() && renderer.shared_layers.is_empty(),
@@ -4557,7 +4582,7 @@ mod tests {
             scene.vn_pop_isolation();
         }
         scene.finish();
-        assert_eq!(scene.vn_prerendered_layers(0).len(), 48);
+        assert_eq!(scene.vn_prerendered_layers(0, 0).len(), 48);
         let image = renderer.render_to_image(&scene, WindowBackgroundAppearance::Transparent)?;
         for index in 0..48 {
             let (x, y) = card(index);
@@ -4711,7 +4736,9 @@ mod tests {
             println!(
                 "grouped {grouped}: layers {}, prerendered {}, GPU {:.3} ms, CPU record {:.3} ms per frame",
                 scene.vn_layers.len(),
-                scene.vn_prerendered_layers(0).len(),
+                (0..scene.vn_layers.len())
+                    .filter(|&index| scene.vn_layer_prerendered(index).is_some())
+                    .count(),
                 gpu_seconds * 1000. / frames as f64,
                 cpu_seconds * 1000. / frames as f64
             );

@@ -9,7 +9,7 @@ use super::backdrop::{
 };
 use super::{GroupDraw, InstanceBinding, VN_LAYER_SHADERS, WgpuRendererCore, continue_pass};
 use anyhow::Result;
-use gpui::{Scene, VnLayer, VnTextBackground, vn_layer_flags};
+use gpui::{Scene, VN_PRERENDER_SETS, VnLayer, VnTextBackground, vn_layer_flags};
 use std::{collections::HashMap, mem::size_of};
 
 /// Deeper groups draw inline, unclipped by their shape, as on DirectX.
@@ -447,7 +447,13 @@ impl WgpuRendererCore {
     }
 
     /// The shared target for `depth`, made only for the depths that use one.
-    fn vn_shared_target(&mut self, depth: usize, frame: &FrameTarget) -> wgpu::TextureView {
+    fn vn_shared_target(
+        &mut self,
+        depth: usize,
+        set: usize,
+        frame: &FrameTarget,
+    ) -> wgpu::TextureView {
+        let slot = depth * VN_PRERENDER_SETS + set;
         let (width, height) = (frame.texture.width(), frame.texture.height());
         let state = &mut self.resources.vn_layers;
         if state
@@ -458,11 +464,11 @@ impl WgpuRendererCore {
         {
             state.shared_targets.clear();
         }
-        if state.shared_targets.len() <= depth {
-            state.shared_targets.resize_with(depth + 1, || None);
+        if state.shared_targets.len() <= slot {
+            state.shared_targets.resize_with(slot + 1, || None);
         }
-        state.shared_depth_used = state.shared_depth_used.max(depth + 1);
-        state.shared_targets[depth]
+        state.shared_depth_used = state.shared_depth_used.max(slot + 1);
+        state.shared_targets[slot]
             .get_or_insert_with(|| {
                 create_target_texture(
                     &self.resources.device,
@@ -477,9 +483,10 @@ impl WgpuRendererCore {
             .clone()
     }
 
-    /// The groups of `group`'s prerendered layers (`Scene::vn_prerendered_layers`)
-    /// into one target, cleared once, in one pass: the target's bind group,
-    /// or `None` when it has none or they cannot be composited from it.
+    /// Each shared set of `group`'s prerendered layers
+    /// (`Scene::vn_prerendered_layers`) into a target of its own, cleared
+    /// once, in one pass: by set, the target's bind group, or `None` where the
+    /// set is empty or its layers cannot be composited from it.
     pub(super) fn prerender_vn_layers(
         &mut self,
         draw: &GroupDraw<'_>,
@@ -487,43 +494,44 @@ impl WgpuRendererCore {
         depth: usize,
         encoder: &mut wgpu::CommandEncoder,
         frame: &FrameTarget,
-    ) -> Result<Option<wgpu::BindGroup>> {
-        let layers = draw.scene.vn_prerendered_layers(group);
-        if layers.is_empty() || draw.layers.is_none() || depth >= MAX_DEPTH {
-            return Ok(None);
+    ) -> Result<[Option<wgpu::BindGroup>; VN_PRERENDER_SETS]> {
+        let mut targets: [Option<wgpu::BindGroup>; VN_PRERENDER_SETS] = Default::default();
+        if draw.layers.is_none() || depth >= MAX_DEPTH {
+            return Ok(targets);
         }
-        for &index in layers {
-            if self
-                .vn_layer_pipeline(draw.scene.vn_layers[index].flags)
-                .is_none()
+        for (set, target) in targets.iter_mut().enumerate() {
+            let layers = draw.scene.vn_prerendered_layers(group, set);
+            if layers.is_empty()
+                || layers.iter().any(|&index| {
+                    self.vn_layer_pipeline(draw.scene.vn_layers[index].flags)
+                        .is_none()
+                })
             {
-                return Ok(None);
+                continue;
             }
-        }
-        let view = self.vn_shared_target(depth, frame);
-        {
-            let mut pass = draw.begin_pass(
-                encoder,
-                &view,
-                Some(wgpu::Color::TRANSPARENT),
-                "vn_shared_layers",
-            );
-            for &index in layers {
-                let source = draw.scene.vn_layers[index].group as usize;
-                for batch in draw.scene.vn_batches(source) {
-                    let gpui::VnBatch::Primitives(batch) = batch else {
-                        continue;
-                    };
-                    let left = self.draw_plain_batch(draw, batch, &mut pass)?;
-                    debug_assert!(left.is_none(), "a prerendered group is plain: {left:?}");
+            let view = self.vn_shared_target(depth, set, frame);
+            {
+                let mut pass = draw.begin_pass(
+                    encoder,
+                    &view,
+                    Some(wgpu::Color::TRANSPARENT),
+                    "vn_shared_layers",
+                );
+                for &index in layers {
+                    let source = draw.scene.vn_layers[index].group as usize;
+                    for batch in draw.scene.vn_batches(source) {
+                        let gpui::VnBatch::Primitives(batch) = batch else {
+                            continue;
+                        };
+                        let left = self.draw_plain_batch(draw, batch, &mut pass)?;
+                        debug_assert!(left.is_none(), "a prerendered group is plain: {left:?}");
+                    }
                 }
+                draw.end_pass(&mut pass);
             }
-            draw.end_pass(&mut pass);
+            *target = Some(self.create_texture_bind_group("vn_shared_layer_texture", &view));
         }
-        Ok(Some(self.create_texture_bind_group(
-            "vn_shared_layer_texture",
-            &view,
-        )))
+        Ok(targets)
     }
 
     /// Layer `index`'s composite from `source`, the bind group of the target
@@ -734,7 +742,7 @@ mod tests {
         let mut scene = Scene::default();
         // Two cards apart, each a red box under a blue one; a green box
         // painted between them under the second; and a third card over the
-        // first, which cannot share the first one's target.
+        // first, which goes to a second shared target.
         for x in [0., 32.] {
             if x > 0. {
                 scene.insert_primitive(quad(bounds(x, 0., 24., 24.), rgb(0x00ff00)));
@@ -748,8 +756,8 @@ mod tests {
         scene.insert_primitive(quad(bounds(0., 16., 24., 24.), rgb(0xffffff)));
         scene.vn_pop_isolation();
         scene.finish();
-        assert_eq!(scene.vn_prerendered_layers(0), &[0, 1]);
-        assert!(!scene.vn_layer_prerendered(2));
+        assert_eq!(scene.vn_prerendered_layers(0, 0), &[0, 1]);
+        assert_eq!(scene.vn_prerendered_layers(0, 1), &[2]);
         let image = render_transparent(&mut renderer, &scene)?;
 
         assert_close(pixel(&image, 4, 4), [128, 0, 0, 128], "first card's red");

@@ -1186,8 +1186,9 @@ impl MetalRenderer {
                 VnBatch::Layers(range) => {
                     let mut open = true;
                     for index in range {
-                        if let Some(prerendered) = &prerendered
-                            && scene.vn_layer_prerendered(index)
+                        if let Some(prerendered) = scene
+                            .vn_layer_prerendered(index)
+                            .and_then(|set| prerendered[set].as_ref())
                         {
                             if !open {
                                 command_encoder = new_command_encoder_for_texture(

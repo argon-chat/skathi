@@ -4799,6 +4799,59 @@ mod vn_clip_path_tests {
             .unwrap();
     }
 
+    /// 48 cards, each a box with a border and two children, at `opacity`.
+    struct Cards(f32);
+
+    impl Render for Cards {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let opacity = self.0;
+            div().flex().flex_wrap().children((0..48).map(move |index| {
+                div()
+                    .id(index)
+                    .size(px(140.))
+                    .m(px(8.))
+                    .bg(Hsla::blue())
+                    .border_1()
+                    .border_color(Hsla::white())
+                    .opacity(opacity)
+                    .child(div().size(px(32.)).bg(Hsla::white()))
+                    .child(div().w(px(100.)).h(px(12.)).bg(Hsla::green()))
+            }))
+        }
+    }
+
+    /// `cargo test --release -p skathi-gpui --features test-support --lib cards_window_cost -- --ignored --nocapture`
+    #[gpui::test]
+    #[ignore = "a benchmark"]
+    fn faded_cards_window_cost(cx: &mut TestAppContext) {
+        for opacity in std::env::var("CARDS_OPACITY")
+            .map_or(vec![1., 0.5, 1., 0.5, 1., 0.5, 1., 0.5, 1., 0.5], |v| {
+                vec![v.parse::<f32>().unwrap()]
+            })
+        {
+            let window = cx.open_window(size(px(1280.), px(800.)), move |_, _| Cards(opacity));
+            cx.run_until_parked();
+            let frames = std::env::var("CARDS_FRAMES").map_or(2000, |v| v.parse().unwrap());
+            let start = std::time::Instant::now();
+            for _ in 0..frames {
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx);
+                })
+                .unwrap();
+            }
+            let layers = window
+                .update(cx, |_, window, _| {
+                    window.rendered_frame.scene.vn_layers.len()
+                })
+                .unwrap();
+            println!(
+                "opacity {opacity}: layers {layers}, {:.1} us per frame",
+                start.elapsed().as_secs_f64() * 1e6 / frames as f64
+            );
+        }
+    }
+
     /// A faded box with a punched hole in it, as an iframe's box is.
     struct FadedPunch;
 

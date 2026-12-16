@@ -1632,9 +1632,9 @@ impl WgpuRendererCore {
         // pass before this group's (`Scene::vn_prerendered_layers`).
         let prerendered = self.prerender_vn_layers(draw, group, depth, encoder, frame)?;
         let shared = |index: usize| {
-            prerendered
-                .as_ref()
-                .filter(|_| scene.vn_layer_prerendered(index))
+            scene
+                .vn_layer_prerendered(index)
+                .and_then(|set| prerendered[set].as_ref())
         };
         {
             let mut pass = draw.begin_pass(encoder, &frame.view, clear, "main_pass");

@@ -2129,6 +2129,9 @@ pub struct Window {
     /// off their content ([`Window::vn_with_effect_content`] paints it at 1 and
     /// composites the group at that opacity), multiplied. 1 outside any.
     vn_group_opacity: f32,
+    /// vue-native fork: the shape every opacity group opens with, the
+    /// viewport's rectangle, kept while the viewport stays the same.
+    vn_group_geometry: Option<Arc<crate::VnClipGeometry>>,
     /// vue-native fork: the colour [`Window::paint_image`] tints with
     /// ([`Window::with_image_tint`]); transparent outside a tint scope.
     element_image_tint: Hsla,
@@ -3583,6 +3586,7 @@ impl Window {
             vn_light_base: None,
             vn_light_scoped: false,
             vn_group_opacity: 1.0,
+            vn_group_geometry: None,
             element_image_tint: Hsla::transparent_black(),
             element_image_headroom: (1.0, false),
             vn_frames_submitted: 0,
@@ -6908,6 +6912,14 @@ impl Window {
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let Some(matrix) = matrix else { return f(self) };
+        self.vn_with_color_matrix_layer(matrix, f)
+    }
+
+    fn vn_with_color_matrix_layer<R>(
+        &mut self,
+        matrix: crate::VnColorMatrix,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
         let bounds = self.snapped_content_mask().bounds;
         let left = bounds.origin.x.0;
         let top = bounds.origin.y.0;
@@ -7296,8 +7308,16 @@ impl Window {
             group_id,
             value: opacity,
         });
+        let geometry = match &self.vn_group_geometry {
+            Some(geometry) if geometry.bounds == content_mask.bounds => geometry.clone(),
+            _ => {
+                let geometry = Arc::new(crate::VnClipGeometry::rect(content_mask.bounds));
+                self.vn_group_geometry = Some(geometry.clone());
+                geometry
+            }
+        };
         let node = Arc::new(crate::VnClipNode {
-            geometry: Arc::new(crate::VnClipGeometry::rect(content_mask.bounds)),
+            geometry,
             color_matrix: None,
             capture: None,
             mask: None,
@@ -7351,14 +7371,20 @@ impl Window {
         group: Option<(f32, u64)>,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        self.vn_with_color_matrix(matrix, |window| {
-            let Some((opacity, element)) = group else {
-                return f(window);
-            };
-            let opened = window.vn_push_group_opacity(opacity, element);
-            let result = f(window);
-            window.vn_pop_group_opacity(opened);
-            result
+        // Every element's prepaint passes through here, so without a matrix
+        // it calls `f` itself rather than through another closure: each level
+        // of the element tree's recursion costs stack.
+        let Some(matrix) = matrix else {
+            let opened =
+                group.map(|(opacity, element)| self.vn_push_group_opacity(opacity, element));
+            let result = f(self);
+            if let Some(opened) = opened {
+                self.vn_pop_group_opacity(opened);
+            }
+            return result;
+        };
+        self.vn_with_color_matrix_layer(matrix, |window| {
+            window.vn_with_color_matrix_grouped(None, group, f)
         })
     }
 

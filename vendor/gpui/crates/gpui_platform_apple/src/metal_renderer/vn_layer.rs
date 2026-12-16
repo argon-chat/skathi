@@ -11,7 +11,7 @@ use super::{
     new_command_encoder_for_texture,
 };
 use anyhow::{Context as _, Result};
-use gpui::{Scene, VnBatch, vn_layer_flags};
+use gpui::{Scene, VN_PRERENDER_SETS, VnBatch, vn_layer_flags};
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_core_foundation::CFRetained;
 use objc2_core_video::CVMetalTexture;
@@ -391,7 +391,13 @@ impl MetalRenderer {
     }
 
     /// The shared target for `depth`, made only for the depths that use one.
-    fn vn_shared_target(&mut self, depth: usize, frame: &FrameTarget) -> Result<Texture> {
+    fn vn_shared_target(
+        &mut self,
+        depth: usize,
+        set: usize,
+        frame: &FrameTarget,
+    ) -> Result<Texture> {
+        let slot = depth * VN_PRERENDER_SETS + set;
         let (width, height) = (frame.texture.width(), frame.texture.height());
         let state = &mut self.vn_layers;
         if state
@@ -402,11 +408,11 @@ impl MetalRenderer {
         {
             state.shared_targets.clear();
         }
-        if state.shared_targets.len() <= depth {
-            state.shared_targets.resize(depth + 1, None);
+        if state.shared_targets.len() <= slot {
+            state.shared_targets.resize(slot + 1, None);
         }
-        state.shared_depth_used = state.shared_depth_used.max(depth + 1);
-        let slot = &mut state.shared_targets[depth];
+        state.shared_depth_used = state.shared_depth_used.max(slot + 1);
+        let slot = &mut state.shared_targets[slot];
         if slot.is_none() {
             *slot = Some(create_target_texture(
                 &self.device,
@@ -420,9 +426,10 @@ impl MetalRenderer {
         slot.clone().context("shared layer target missing")
     }
 
-    /// The groups of `group`'s prerendered layers (`Scene::vn_prerendered_layers`)
-    /// into one target, cleared once, in one pass: `None` when it has none
-    /// or they cannot be composited from it.
+    /// Each shared set of `group`'s prerendered layers
+    /// (`Scene::vn_prerendered_layers`) into a target of its own, cleared
+    /// once, in one pass: by set, `None` where the set is empty or its layers
+    /// cannot be composited from it.
     pub(super) fn prerender_vn_layers(
         &mut self,
         draw: &GroupDraw<'_>,
@@ -430,39 +437,43 @@ impl MetalRenderer {
         depth: usize,
         command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
         frame: &FrameTarget,
-    ) -> Result<Option<Texture>> {
-        let layers = draw.scene.vn_prerendered_layers(group);
-        if layers.is_empty() || draw.layers.is_none() || depth >= MAX_DEPTH {
-            return Ok(None);
+    ) -> Result<[Option<Texture>; VN_PRERENDER_SETS]> {
+        let mut targets: [Option<Texture>; VN_PRERENDER_SETS] = Default::default();
+        if draw.layers.is_none() || depth >= MAX_DEPTH {
+            return Ok(targets);
         }
-        for &index in layers {
-            if self
-                .vn_composite_pipeline(draw.scene.vn_layers[index].flags)
-                .is_none()
+        for (set, target) in targets.iter_mut().enumerate() {
+            let layers = draw.scene.vn_prerendered_layers(group, set);
+            if layers.is_empty()
+                || layers.iter().any(|&index| {
+                    self.vn_composite_pipeline(draw.scene.vn_layers[index].flags)
+                        .is_none()
+                })
             {
-                return Ok(None);
+                continue;
             }
-        }
-        let target = self.vn_shared_target(depth, frame)?;
-        let encoder = new_command_encoder_for_texture(
-            command_buffer,
-            &target,
-            draw.viewport_size,
-            Some(TRANSPARENT),
-        )?;
-        for &index in layers {
-            let source = draw.scene.vn_layers[index].group as usize;
-            for batch in draw.scene.vn_batches(source) {
-                let VnBatch::Primitives(batch) = batch else {
-                    continue;
-                };
-                let left =
-                    self.draw_plain_batch(batch, draw.instances, draw.viewport_size, &encoder);
-                debug_assert!(left.is_none(), "a prerendered group is plain: {left:?}");
+            let texture = self.vn_shared_target(depth, set, frame)?;
+            let encoder = new_command_encoder_for_texture(
+                command_buffer,
+                &texture,
+                draw.viewport_size,
+                Some(TRANSPARENT),
+            )?;
+            for &index in layers {
+                let source = draw.scene.vn_layers[index].group as usize;
+                for batch in draw.scene.vn_batches(source) {
+                    let VnBatch::Primitives(batch) = batch else {
+                        continue;
+                    };
+                    let left =
+                        self.draw_plain_batch(batch, draw.instances, draw.viewport_size, &encoder);
+                    debug_assert!(left.is_none(), "a prerendered group is plain: {left:?}");
+                }
             }
+            encoder.endEncoding();
+            *target = Some(texture);
         }
-        encoder.endEncoding();
-        Ok(Some(target))
+        Ok(targets)
     }
 
     /// Layer `index`'s composite from `source`, where `group`'s prerendered
@@ -791,7 +802,7 @@ mod tests {
     fn faded_cards_frame_cost() -> Result<()> {
         let frame = size(DevicePixels(1920), DevicePixels(1200));
         let whole = ContentMask::rect(bounds(0., 0., 1920., 1200.));
-        let scene = |grouped: bool| {
+        let scene = |grouped: bool, shadowed: bool| {
             let mut scene = Scene::default();
             scene.insert_primitive(Quad {
                 content_mask: whole.clone(),
@@ -821,6 +832,26 @@ mod tests {
                         ..isolation(rectangle(0., 0., 1920., 1200.), None, false)
                     });
                 }
+                if shadowed {
+                    // Blurred 18 px: it reaches the cards 16 px away.
+                    let mut color: gpui::Hsla = rgb(0x000000).into();
+                    color.a = 0.5 * if grouped { 1. } else { 0.5 };
+                    scene.insert_primitive(gpui::Shadow {
+                        order: 0,
+                        blur_radius: ScaledPixels(18.),
+                        bounds: bounds(x, y + 6., 220., 180.),
+                        corner_radii: Default::default(),
+                        content_mask: whole.clone(),
+                        color,
+                        shape_bounds: bounds(x, y + 6., 220., 180.),
+                        shape_corner_radii: Default::default(),
+                        inset: 0,
+                        pad: 0,
+                        transformation: TransformationMatrix::unit(),
+                        element_bounds: bounds(x, y, 220., 180.),
+                        corner_shapes: Default::default(),
+                    });
+                }
                 scene.insert_primitive(faded(bounds(x, y, 220., 180.), 0x3050a0));
                 scene.insert_primitive(faded(bounds(x + 12., y + 12., 48., 48.), 0xffffff));
                 scene.insert_primitive(faded(bounds(x + 12., y + 72., 196., 20.), 0xe0e0e0));
@@ -832,8 +863,17 @@ mod tests {
             scene
         };
         let mut renderer = MetalRenderer::new_headless(Default::default())?;
-        for grouped in [false, true, false, true] {
-            let scene = scene(grouped);
+        for (grouped, shadowed) in [
+            (false, false),
+            (true, false),
+            (false, true),
+            (true, true),
+            (false, false),
+            (true, false),
+            (false, true),
+            (true, true),
+        ] {
+            let scene = scene(grouped, shadowed);
             let (mut gpu, mut cpu) = (0., 0.);
             let frames = 300;
             for frame_index in 0..frames + 20 {
@@ -847,8 +887,12 @@ mod tests {
                 }
             }
             println!(
-                "grouped {grouped}: layers {}, GPU {:.3} ms, CPU encode {:.3} ms per frame",
+                "grouped {grouped}, shadowed {shadowed}: layers {} (shared {}), GPU {:.3} ms, \
+                 CPU encode {:.3} ms per frame",
                 scene.vn_layers.len(),
+                (0..scene.vn_layers.len())
+                    .filter(|&index| scene.vn_layer_prerendered(index).is_some())
+                    .count(),
                 gpu * 1000. / frames as f64,
                 cpu * 1000. / frames as f64
             );
@@ -898,7 +942,7 @@ mod tests {
         let mut scene = Scene::default();
         // Two cards apart, each a red box under a blue one; a green box
         // painted between them under the second; and a third card over the
-        // first, which cannot share the first one's target.
+        // first, which goes to a second shared target.
         for x in [0., 32.] {
             if x > 0. {
                 scene.insert_primitive(quad(bounds(x, 0., 24., 24.), rgb(0x00ff00)));
@@ -912,8 +956,8 @@ mod tests {
         scene.insert_primitive(quad(bounds(0., 16., 24., 24.), rgb(0xffffff)));
         scene.vn_pop_isolation();
         scene.finish();
-        assert_eq!(scene.vn_prerendered_layers(0), &[0, 1]);
-        assert!(!scene.vn_layer_prerendered(2));
+        assert_eq!(scene.vn_prerendered_layers(0, 0), &[0, 1]);
+        assert_eq!(scene.vn_prerendered_layers(0, 1), &[2]);
         let image = render_transparent(&mut renderer, &scene)?;
 
         assert_close(pixel(&image, 4, 4), [128, 0, 0, 128], "first card's red");
