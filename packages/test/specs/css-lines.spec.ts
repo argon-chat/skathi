@@ -94,3 +94,25 @@ test.skipIf(!SCREENSHOTS)(
     expect(strike[2]! - strike[0]!).toBeGreaterThan(5);
   },
 );
+
+test.skipIf(!SCREENSHOTS)("a textarea selects the same word at its natural and justified positions", async () => {
+  await app.locator("#words").focus();
+  const word = async (start: number, row: number) => {
+    await app.eval(`(document.getElementById("words").setSelectionRange(${start},${start + 2}),0)`);
+    const at = await capture();
+    const selected = scan(96, (dx) =>
+      scan(12, (dy) => {
+        const [r, , b] = at(120 + dx, 175 + row * 22 + dy);
+        return b > r + 30;
+      }).some(Boolean),
+    );
+    return [selected.indexOf(true), selected.lastIndexOf(true)] as const;
+  };
+  const [a, b] = await word(3, 0);
+  const [x, y] = await word(9, 1);
+  expect(a).toBeGreaterThan(0);
+  expect(b).toBeLessThan(80);
+  expect(y).toBeGreaterThanOrEqual(92);
+  expect(x).toBeGreaterThan(a);
+  expect(Math.abs(y - x - (b - a))).toBeLessThanOrEqual(1);
+});

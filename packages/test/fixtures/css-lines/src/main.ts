@@ -22,6 +22,13 @@ createApp({
           ),
         ),
       ),
+      h("textarea", {
+        id: "words",
+        rows: 3,
+        value: "mm mm\nmm mm mmmmmm",
+        style:
+          "position:absolute;left:120px;top:170px;width:96px;height:66px;padding:0;border:none;font-size:16px;line-height:22px;text-align:justify;background:white;color:black",
+      }),
       box(416, 8, "outline:4px dotted black"),
       box(416, 64, "outline:6px double black"),
       box(414, 128, "border:4px dotted black;transform:rotate(30deg)"),

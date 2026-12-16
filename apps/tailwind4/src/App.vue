@@ -11,15 +11,15 @@
       <span class="size-10 place-self-center rounded-full bg-brand scale-90">A</span>
       <span class="box-content rounded-ss-lg scale-x-75 indent-2 text-balance">Ridge trail conditions</span>
     </div>
-    <div class="divide-x-reverse divide-y-reverse divide-x divide-y">
-      <span class="rounded-e-full">North</span><span class="text-clip -underline-offset-2">South</span>
-    </div>
-    <input required class="text-3xl caret-red-500 required:opacity-90 not-focus:p-2" value="Ridge trail" />
     <div class="flex gap-4 divide-x divide-dotted">
       <span class="border-2 border-dotted overline decoration-dashed">Trailhead</span>
       <span class="border-4 border-double underline decoration-double">Ridge</span>
       <span class="underline decoration-dotted text-justify">Follow the path to the lake</span>
     </div>
+    <div class="divide-x-reverse divide-y-reverse divide-x divide-y divide-double">
+      <span class="rounded-e-full">North</span><span class="text-clip -underline-offset-2">South</span>
+    </div>
+    <input required class="text-3xl caret-red-500 required:opacity-90 not-focus:p-2" value="Ridge trail" />
     <details class="open:opacity-80">
       <summary>Route notes</summary>
       Follow the ridge markers.
