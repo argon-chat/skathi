@@ -171,6 +171,17 @@ impl AsyncApp {
         &self.foreground_executor
     }
 
+    // A native modal loop can pump the executor inside an App update.
+    pub(crate) async fn available(&self) -> bool {
+        std::future::poll_fn(|task| {
+            let Some(app) = self.app.upgrade() else {
+                return std::task::Poll::Ready(false);
+            };
+            app.poll_available(task)
+        })
+        .await
+    }
+
     /// Invoke the given function in the context of the app, then flush any effects produced during its invocation.
     #[inline(always)]
     pub fn update<R>(&self, f: impl FnOnce(&mut App) -> R) -> R {

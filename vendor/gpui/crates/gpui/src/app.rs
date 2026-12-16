@@ -84,6 +84,7 @@ pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(200);
 #[doc(hidden)]
 pub struct AppCell {
     app: RefCell<App>,
+    waiters: RefCell<Vec<std::task::Waker>>,
     borrow_origin: Cell<Option<(&'static std::panic::Location<'static>, &'static str)>>,
 }
 
@@ -122,7 +123,30 @@ impl std::fmt::Debug for AppBorrowError {
 
 impl std::error::Error for AppBorrowError {}
 
+struct BorrowEnd<'a>(&'a AppCell);
+
+impl Drop for BorrowEnd<'_> {
+    fn drop(&mut self) {
+        if !self.0.waiters.borrow().is_empty() && !self.0.is_borrowed() {
+            for waker in self.0.waiters.take() {
+                waker.wake();
+            }
+        }
+    }
+}
+
 impl AppCell {
+    fn poll_available(&self, cx: &std::task::Context<'_>) -> std::task::Poll<bool> {
+        if !self.is_borrowed() {
+            return std::task::Poll::Ready(!self.app.borrow().quitting);
+        }
+        let mut waiters = self.waiters.borrow_mut();
+        if !waiters.iter().any(|w| w.will_wake(cx.waker())) {
+            waiters.push(cx.waker().clone());
+        }
+        std::task::Poll::Pending
+    }
+
     #[doc(hidden)]
     #[track_caller]
     pub fn borrow(&self) -> AppRef<'_> {
@@ -147,7 +171,10 @@ impl AppCell {
             self.borrow_origin
                 .set(Some((std::panic::Location::caller(), "shared")));
         }
-        AppRef(borrow)
+        AppRef {
+            borrow,
+            _end: BorrowEnd(self),
+        }
     }
 
     /// Whether a borrow is live: a platform callback arriving now re-entered an App update.
@@ -181,14 +208,20 @@ impl AppCell {
         };
         self.borrow_origin
             .set(Some((std::panic::Location::caller(), "mutable")));
-        Ok(AppRefMut(borrow))
+        Ok(AppRefMut {
+            borrow,
+            _end: BorrowEnd(self),
+        })
     }
 }
 
 #[doc(hidden)]
-pub struct AppRef<'a>(Ref<'a, App>);
+pub struct AppRef<'a> {
+    borrow: Ref<'a, App>,
+    _end: BorrowEnd<'a>,
+}
 
-impl_deref!(['a] AppRef<'a> => mut 0: Ref<'a, App>);
+impl_deref!(['a] AppRef<'a> => mut borrow: Ref<'a, App>);
 
 impl Drop for AppRef<'_> {
     fn drop(&mut self) {
@@ -200,9 +233,12 @@ impl Drop for AppRef<'_> {
 }
 
 #[doc(hidden)]
-pub struct AppRefMut<'a>(RefMut<'a, App>);
+pub struct AppRefMut<'a> {
+    borrow: RefMut<'a, App>,
+    _end: BorrowEnd<'a>,
+}
 
-impl_deref!(['a] AppRefMut<'a> => mut 0: RefMut<'a, App>);
+impl_deref!(['a] AppRefMut<'a> => mut borrow: RefMut<'a, App>);
 
 impl Drop for AppRefMut<'_> {
     fn drop(&mut self) {
@@ -1111,6 +1147,7 @@ impl App {
 
         let app = Rc::new_cyclic(|this| AppCell {
             borrow_origin: Cell::new(None),
+            waiters: RefCell::default(),
             app: RefCell::new(App {
                 this: this.clone(),
                 platform: platform.clone(),
@@ -1778,12 +1815,8 @@ impl App {
             return Task::ready(Err(anyhow::anyhow!("app is quitting")));
         }
         self.spawn(async move |cx: &mut AsyncApp| {
-            cx.update(|cx| {
-                if cx.quitting {
-                    anyhow::bail!("app is quitting");
-                }
-                cx.open_window_sync(options, build_root_view)
-            })
+            anyhow::ensure!(cx.available().await, "app is quitting");
+            cx.update(|cx| cx.open_window_sync(options, build_root_view))
         })
     }
 

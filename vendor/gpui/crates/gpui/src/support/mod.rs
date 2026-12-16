@@ -330,12 +330,21 @@ where
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static LOGGED_ERRORS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[inline(never)]
 fn log_error_with_caller(
     caller: core::panic::Location<'_>,
     arguments: fmt::Arguments<'_>,
     level: log::Level,
 ) {
+    #[cfg(test)]
+    if level == log::Level::Error {
+        LOGGED_ERRORS.set(LOGGED_ERRORS.get() + 1);
+    }
     #[cfg(not(windows))]
     let file = caller.file();
     #[cfg(windows)]

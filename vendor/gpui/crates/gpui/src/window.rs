@@ -382,10 +382,14 @@ pub(crate) fn draw_in_progress() -> bool {
 }
 
 /// A frame's callbacks or draw can close its window, leaving nothing to present or schedule.
-fn window_closed(cx: &crate::AsyncApp, id: WindowId) -> bool {
+fn window_unavailable(cx: &crate::AsyncApp, id: WindowId) -> bool {
     cx.app
         .upgrade()
-        .is_some_and(|app| !app.is_borrowed() && !app.borrow().windows.contains_key(id))
+        .is_none_or(|app| app.is_borrowed() || !app.borrow().windows.contains_key(id))
+}
+
+async fn window_available(cx: &crate::AsyncApp, id: WindowId) -> bool {
+    cx.available().await && !window_unavailable(cx, id)
 }
 
 /// vue-native fork: how a window's frame request went, for an embedder's frame meter.
@@ -2629,8 +2633,11 @@ fn report_bounds_changed(
     cx.foreground_executor()
         .clone()
         .spawn(async move {
+            let live = window_available(&cx, handle.window_id()).await;
             deferred.set(false);
-            // Fails only when the window closed meanwhile; then there is nothing to report.
+            if !live {
+                return;
+            }
             handle
                 .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
                 .ok();
@@ -2834,6 +2841,9 @@ impl Window {
             cx.foreground_executor()
                 .spawn(async move {
                     while activation_receiver.recv().await.is_ok() {
+                        if !window_available(&async_cx, handle.window_id()).await {
+                            break;
+                        }
                         handle
                             .update(&mut async_cx, |_, window, _| window.refresh())
                             .with_context(|| {
@@ -2851,6 +2861,9 @@ impl Window {
             cx.foreground_executor()
                 .spawn(async move {
                     while deactivation_receiver.recv().await.is_ok() {
+                        if !window_available(&async_cx, handle.window_id()).await {
+                            break;
+                        }
                         handle
                             .update(&mut async_cx, |_, window, _| window.refresh())
                             .with_context(|| {
@@ -2868,6 +2881,9 @@ impl Window {
             cx.foreground_executor()
                 .spawn(async move {
                     while let Ok(request) = action_receiver.recv().await {
+                        if !window_available(&async_cx, handle.window_id()).await {
+                            break;
+                        }
                         handle
                             .update(&mut async_cx, |_, window, cx| {
                                 window.handle_a11y_action(request, cx);
@@ -2891,6 +2907,9 @@ impl Window {
                 // Native destruction can re-enter while the app is borrowed.
                 // Schedule both operations without borrowing the app here.
                 cx.spawn(async move |cx| {
+                    if !cx.available().await {
+                        return;
+                    }
                     cx.update(|cx| {
                         // App-driven closure may already have removed the window.
                         if cx.windows.contains_key(window_id) {
@@ -2966,6 +2985,9 @@ impl Window {
                     deferred_force_render |= request_frame_options.force_render;
                     #[cfg(feature = "profiler")]
                     profiler::journal::record_reentrant_frame_skipped(window_id, Instant::now());
+                    return;
+                }
+                if window_unavailable(&cx, handle.window_id()) {
                     return;
                 }
                 // Take the deferred flag first: `||` short-circuits, and leaving
@@ -3101,7 +3123,7 @@ impl Window {
                             )
                         })
                         .log_err();
-                    if window_closed(&cx, handle.window_id()) {
+                    if window_unavailable(&cx, handle.window_id()) {
                         return;
                     }
                 }
@@ -3148,7 +3170,7 @@ impl Window {
                         })
                         .log_err();
                 }
-                if window_closed(&cx, handle.window_id()) {
+                if window_unavailable(&cx, handle.window_id()) {
                     return;
                 }
 
@@ -3250,7 +3272,7 @@ impl Window {
                 // synchronously invoke this callback while App is already borrowed.
                 foreground_executor
                     .spawn(async move {
-                        if window_closed(&cx, handle.window_id()) {
+                        if !window_available(&cx, handle.window_id()).await {
                             return;
                         }
                         handle
@@ -3372,11 +3394,8 @@ impl Window {
                         cx.foreground_executor()
                             .clone()
                             .spawn(async move {
-                                // A native modal loop can pump the executor before the App borrow ends.
-                                while cx.app.upgrade().is_some_and(|app| app.is_borrowed()) {
-                                    cx.background_executor()
-                                        .timer(Duration::from_millis(16))
-                                        .await;
+                                if !window_available(&cx, handle.window_id()).await {
+                                    return;
                                 }
                                 let _ = handle.update(&mut cx, |_, window, cx| {
                                     window.dispatch_cancelled_releases(&pending, cx);
@@ -4622,6 +4641,9 @@ impl Window {
 
         let window = self.handle;
         cx.defer(move |cx| {
+            if !cx.windows.contains_key(window.window_id()) {
+                return;
+            }
             window
                 .update(cx, |_, window, cx| {
                     let node_id = window.focus_node_id_in_rendered_frame(focus_id);
@@ -13845,24 +13867,30 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_a_window_closed_by_its_own_frame_logs_no_error(cx: &mut TestAppContext) {
-        struct Errors;
-        thread_local!(static ERRORS: Cell<usize> = const { Cell::new(0) });
-        impl log::Log for Errors {
-            fn enabled(&self, metadata: &log::Metadata) -> bool {
-                metadata.level() == log::Level::Error
-            }
-            fn log(&self, record: &log::Record) {
-                if self.enabled(record.metadata()) {
-                    ERRORS.with(|errors| errors.set(errors.get() + 1));
-                }
-            }
-            fn flush(&self) {}
-        }
-        if log::set_logger(&Errors).is_ok() {
-            log::set_max_level(log::LevelFilter::Error);
-        }
+    fn nested_modal_loop_defers_callbacks_until_the_last_borrow_ends(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| EmptyView);
+        let platform = cx.test_window(window.into());
+        let before = crate::support::LOGGED_ERRORS.get();
+        let app = cx.app.clone();
+        let outer = app.borrow();
+        let inner = app.borrow();
+        platform.simulate_decorations_change(crate::Decorations::Client {
+            tiling: Default::default(),
+        });
+        platform.simulate_close();
+        cx.run_until_parked();
+        drop(inner);
+        cx.run_until_parked();
+        assert!(outer.windows.contains_key(window.window_id()));
+        drop(outer);
+        cx.run_until_parked();
+        assert!(!app.borrow().windows.contains_key(window.window_id()));
+        assert_eq!(crate::support::LOGGED_ERRORS.get(), before);
+    }
 
+    #[gpui::test]
+    fn test_a_window_closed_by_its_own_frame_logs_no_error(cx: &mut TestAppContext) {
+        use crate::support::LOGGED_ERRORS;
         let window = cx.add_window(|_, _| EmptyView);
         let platform_window = cx.test_window(window.into());
         window
@@ -13871,7 +13899,7 @@ mod tests {
                 window.on_next_frame(|window, _| window.remove_window());
             })
             .expect("window exists");
-        let before = ERRORS.with(Cell::get);
+        let before = LOGGED_ERRORS.get();
         platform_window.simulate_decorations_change(crate::Decorations::Client {
             tiling: Default::default(),
         });
@@ -13881,7 +13909,7 @@ mod tests {
         });
         assert!(!cx.app.borrow().windows.contains_key(window.window_id()));
         cx.run_until_parked();
-        assert_eq!(ERRORS.with(Cell::get), before);
+        assert_eq!(LOGGED_ERRORS.get(), before);
     }
 
     #[cfg(feature = "profiler")]

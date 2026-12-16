@@ -257,58 +257,68 @@ if (MACOS || WINDOWS) {
       T,
     );
 
-    test.skipIf(!MACOS)(
-      "shown while the main window is in fullscreen, the menu joins it and leaves with it",
-      async () => {
-        const fullscreen = async (on: boolean) => {
-          await app.eval(`(() => {
+    for (const during of [true, false]) {
+      test.skipIf(!MACOS)(
+        during
+          ? "shown as the main window enters fullscreen, the menu joins it and leaves with it"
+          : "shown while the main window is in fullscreen, the menu joins it and leaves with it",
+        async () => {
+          const fullscreen = async (on: boolean) => {
+            await app.eval(`(() => {
             const w = __SK_WINDOW__.appWindow;
             globalThis.__menuFullscreen = null;
-            w.addEventListener("fullscreenchange", () => { globalThis.__menuFullscreen = w.isFullscreen() }, { once: true });
+            const changed = () => {
+              if (w.isFullscreen() !== ${on}) return;
+              w.removeEventListener("fullscreenchange", changed);
+              globalThis.__menuFullscreen = w.isFullscreen();
+            };
+            w.addEventListener("fullscreenchange", changed);
             w.setFullscreen(${on});
+            if (${on && during}) __SK_TEST_MENU__.S.visible = true;
             return "ok";
           })()`);
-          await until(
-            `fullscreenchange (${on})`,
-            async () => (await app.eval("globalThis.__menuFullscreen")) === on,
-            15_000,
-          );
-        };
-        const joined = () =>
-          until(
-            "the shown child to share the main window's Space",
-            async () => {
-              const child = await menu();
-              if (!child?.shown || !child.ownedByMain) return null;
-              const windows = await nativeWindows();
-              const main = windows.find((w) => w.kind === "main")?.native?.is_on_active_space;
-              const popup = windows.find((w) => w.title === "Menu")?.native;
-              // A session that does not switch to the fullscreen Space reports both off it.
-              if (typeof main !== "boolean" || !popup?.is_visible || popup.is_on_active_space !== main) return null;
-              return { child, main, popup: popup.is_on_active_space };
-            },
-            15_000,
-          );
-        await state("M.S.visible = false");
-        await until("the menu to detach", async () => {
-          const m = await menu();
-          return m && !m.shown && !m.ownedByMain;
-        });
-        await fullscreen(true);
-        try {
-          await state("M.S.visible = true");
-          const { child, main, popup } = await joined();
-          expect(child.foreground).toBe(false);
-          expect(popup).toBe(main);
-        } finally {
-          await fullscreen(false);
-        }
-        const { child: after } = await joined();
-        expect(after.shown).toBe(true);
-        expect(after.ownedByMain).toBe(true);
-      },
-      60_000,
-    );
+            await until(
+              `fullscreenchange (${on})`,
+              async () => (await app.eval("globalThis.__menuFullscreen")) === on,
+              15_000,
+            );
+          };
+          const joined = () =>
+            until(
+              "the shown child to share the main window's Space",
+              async () => {
+                const child = await menu();
+                if (!child?.shown || !child.ownedByMain) return null;
+                const windows = await nativeWindows();
+                const main = windows.find((w) => w.kind === "main")?.native?.is_on_active_space;
+                const popup = windows.find((w) => w.title === "Menu")?.native;
+                // A session that does not switch to the fullscreen Space reports both off it.
+                if (typeof main !== "boolean" || !popup?.is_visible || popup.is_on_active_space !== main) return null;
+                return { child, main, popup: popup.is_on_active_space };
+              },
+              15_000,
+            );
+          await state("M.S.visible = false");
+          await until("the menu to detach", async () => {
+            const m = await menu();
+            return m && !m.shown && !m.ownedByMain;
+          });
+          try {
+            await fullscreen(true);
+            if (!during) await state("M.S.visible = true");
+            const { child, main, popup } = await joined();
+            expect(child.foreground).toBe(false);
+            expect(popup).toBe(main);
+          } finally {
+            await fullscreen(false);
+          }
+          const { child: after } = await joined();
+          expect(after.shown).toBe(true);
+          expect(after.ownedByMain).toBe(true);
+        },
+        60_000,
+      );
+    }
 
     test(
       "closing the menu window leaves the main window working",

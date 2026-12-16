@@ -112,6 +112,7 @@ struct Show {
     asked: Option<Instant>,
     drawn: bool,
     shown: bool,
+    first_place: Option<(Option<f32>, Option<f32>, f32, f32)>,
 }
 
 impl Show {
@@ -126,6 +127,7 @@ impl Show {
         if self.epoch != epoch {
             return None;
         }
+        self.first_place = None;
         self.shown = true;
         if !self.drawn {
             return None;
@@ -180,8 +182,6 @@ struct Popout {
     content_protection: bool,
     /// `EnumDisplayMonitors` index a cover window covers; `None` = the main window's.
     monitor: Option<usize>,
-    /// `(x, y, width, height)` in CSS px a window created hidden takes on its first show; `None` once placed and for cover windows.
-    first_place: Option<(Option<f32>, Option<f32>, f32, f32)>,
     /// Last declarative geometry; unrelated prop updates preserve user placement.
     requested_bounds: [Option<f32>; 4],
     show: Show,
@@ -219,7 +219,9 @@ fn want_child(id: WindowId) {
     }) else {
         return;
     };
-    if !crate::popout_mac::attach(view, main_view(), always_on_top) {
+    if crate::window::fullscreen_changing()
+        || !crate::popout_mac::attach(view, main_view(), always_on_top)
+    {
         pend_child(id);
     }
 }
@@ -244,7 +246,7 @@ fn drop_child(id: WindowId, view: usize) {
 /// From a task: `addChildWindow:` can call back into gpui.
 #[cfg(target_os = "macos")]
 pub(crate) fn attach_pending(cx: &mut App) {
-    if PENDING_CHILDREN.with(|p| p.borrow().is_empty()) {
+    if PENDING_CHILDREN.with(|p| p.borrow().is_empty()) || crate::window::fullscreen_changing() {
         return;
     }
     cx.spawn(async move |_| {
@@ -820,7 +822,7 @@ host_fn!(fn sk_window_set_options(g, args) {
         w.monitor = opts.monitor;
         let bounds_moved = w.requested_bounds != opts.bounds && !w.cover;
         w.requested_bounds = opts.bounds;
-        if let Some((x, y, width, height)) = w.first_place.as_mut() {
+        if let Some((x, y, width, height)) = w.show.first_place.as_mut() {
             if bounds_moved {
                 *x = opts.bounds[0].or(*x);
                 *y = opts.bounds[1].or(*y);
@@ -1764,15 +1766,16 @@ fn open_now(
                     ignore_mouse_events: opts.ignore_mouse_events,
                     content_protection: opts.content_protection,
                     monitor: opts.monitor,
-                    // gpui never applied the bounds of a window created hidden; they apply on its first show (not for cover windows).
                     requested_bounds: opts.bounds,
-                    first_place: ((!opts.visible || hidden_first) && !opts.cover).then_some((
-                        opts.x,
-                        opts.y,
-                        opts.width,
-                        opts.height,
-                    )),
-                    show: Show::default(),
+                    show: Show {
+                        first_place: ((!opts.visible || hidden_first) && !opts.cover).then_some((
+                            opts.x,
+                            opts.y,
+                            opts.width,
+                            opts.height,
+                        )),
+                        ..Show::default()
+                    },
                     last_show_ms: 0.0,
                     scale: first_frame.0,
                     viewport: first_frame.1,
@@ -1809,6 +1812,8 @@ fn open_now(
                 let still_shown =
                     POPOUTS.with(|p| p.borrow().iter().any(|w| w.id == id && w.visible));
                 if still_shown {
+                    // The initial draw can publish its metrics before POPOUTS contains this window.
+                    let _ = handle.update(cx, |_, window, _| report_metrics(key, node, window));
                     report_show(cx, id, on_event, opened_at.elapsed());
                     #[cfg(target_os = "macos")]
                     if !opts.taskbar {
@@ -1890,7 +1895,7 @@ fn show_now(id: WindowId, cx: &mut App) {
             w.hwnd,
             w.cover,
             w.activate,
-            w.first_place.take(),
+            w.show.first_place,
             w.monitor,
             w.always_on_top,
             w.show.epoch,
@@ -2296,14 +2301,20 @@ mod tests {
 
     #[test]
     fn a_cancelled_show_cannot_consume_the_first_draw_after_reopening() {
-        let mut show = Show::default();
+        let bounds = (Some(50.), Some(30.), 320., 160.);
+        let mut show = Show {
+            first_place: Some(bounds),
+            ..Show::default()
+        };
         show.request(true);
         let stale = show.epoch;
         show.request(false);
         show.request(true);
         assert!(!show.draw());
         assert!(show.complete(stale).is_none());
+        assert_eq!(show.first_place, Some(bounds));
         assert!(show.complete(show.epoch).is_some());
+        assert_eq!(show.first_place, None);
     }
 
     #[test]
