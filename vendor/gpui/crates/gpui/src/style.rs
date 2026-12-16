@@ -682,6 +682,9 @@ pub struct Style {
 
     /// The border style of this element
     pub border_style: BorderStyle,
+    /// CSS longhands cascade independently.
+    #[refineable]
+    pub vn_border_styles: Edges<Option<BorderStyle>>,
 
     /// The radius of the corners of this element
     #[refineable]
@@ -1183,6 +1186,8 @@ impl std::hash::Hash for TabSize {
 /// ([`TextStyle::wrap`]). Part of the line layout cache's key.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TextWrap {
+    /// Expand word spaces on soft-wrapped lines.
+    pub justify: bool,
     /// Balance at most six soft lines.
     pub balance: bool,
     /// Offset of the first line in logical pixels.
@@ -1208,6 +1213,7 @@ impl TextWrap {
     /// keeps for its callers, a text field among them (a `<textarea>` is
     /// `overflow-wrap: break-word` in every browser's UA sheet).
     pub const BREAK_WORD: Self = Self {
+        justify: false,
         balance: false,
         indent: px(0.),
         overflow_wrap: OverflowWrap::BreakWord,
@@ -1265,6 +1271,8 @@ pub enum TextAlign {
 
     /// Align the text to the right of the element
     Right,
+    /// Spread words across each soft-wrapped line.
+    Justify,
 }
 
 /// Paints a mask's layers into the border box it is given. With a tint (always
@@ -1501,6 +1509,7 @@ impl TextStyle {
     /// vue-native fork: the line-breaking rules of this style.
     pub fn wrap(&self) -> TextWrap {
         TextWrap {
+            justify: self.text_align == TextAlign::Justify,
             balance: self.vn_balance,
             indent: px(0.),
             overflow_wrap: self.overflow_wrap,
@@ -2531,6 +2540,10 @@ impl Style {
         if self.is_border_visible() {
             let border_widths = self.border_widths.to_pixels(rem_size);
             let colors = self.vn_resolved_border_colors();
+            let style = BorderStyle::sides(
+                self.vn_border_styles
+                    .map(|s| s.unwrap_or(self.border_style)),
+            );
             if colors.top == colors.right
                 && colors.top == colors.bottom
                 && colors.top == colors.left
@@ -2542,7 +2555,7 @@ impl Style {
                         Hsla::transparent_black(),
                         border_widths,
                         colors.top,
-                        self.border_style,
+                        style,
                     )
                     .corner_shapes(self.vn_corner_shapes),
                 );
@@ -2584,7 +2597,7 @@ impl Style {
                                 Hsla::transparent_black(),
                                 border_widths,
                                 color,
-                                self.border_style,
+                                style,
                             )
                             .corner_shapes(self.vn_corner_shapes),
                         );
@@ -2752,6 +2765,7 @@ impl Default for Style {
             border_color: None,
             vn_border_colors: Edges::default(),
             border_style: BorderStyle::default(),
+            vn_border_styles: Edges::default(),
             corner_radii: Corners::default(),
             box_shadow: Default::default(),
             vn_shadow_under_box: false,
@@ -2802,6 +2816,37 @@ impl Default for Style {
     }
 }
 
+/// The stroke painted by one text decoration primitive.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[repr(u32)]
+pub enum DecorationStyle {
+    /// Continuous.
+    #[default]
+    Solid,
+    /// Sinusoid.
+    Wavy,
+    /// Rectangular dashes.
+    Dashed,
+    /// Round dots.
+    Dotted,
+    /// Parallel strokes.
+    Double,
+}
+
+/// The edges decorated by an underline run.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+pub enum DecorationLines {
+    /// Below the baseline.
+    #[default]
+    Under,
+    /// Above the ascent.
+    Over,
+    /// Both edges.
+    Both,
+}
+
 /// The properties that can be applied to an underline.
 #[derive(Refineable, Copy, Clone, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
@@ -2812,8 +2857,12 @@ pub struct UnderlineStyle {
     /// The color of the underline.
     pub color: Option<Hsla>,
 
-    /// Whether the underline should be wavy, like in a spell checker.
-    pub wavy: bool,
+    /// The line pattern.
+    #[serde(default)]
+    pub style: DecorationStyle,
+    /// The decorated text edges.
+    #[serde(default)]
+    pub lines: DecorationLines,
 
     /// How far BELOW its default position the line sits — CSS
     /// `text-underline-offset`. Zero keeps the position the font's own metrics
@@ -2825,6 +2874,9 @@ pub struct UnderlineStyle {
 #[derive(Refineable, Copy, Clone, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 pub struct StrikethroughStyle {
+    /// The line pattern.
+    #[serde(default)]
+    pub style: DecorationStyle,
     /// The thickness of the strikethrough.
     pub thickness: Pixels,
 
@@ -3345,6 +3397,7 @@ mod tests {
         let style_b = HighlightStyle {
             color: Some(red()),
             strikethrough: Some(StrikethroughStyle {
+                style: Default::default(),
                 thickness: px(2.),
                 color: Some(blue()),
             }),
@@ -3355,7 +3408,8 @@ mod tests {
             underline: Some(UnderlineStyle {
                 thickness: px(2.),
                 color: Some(red()),
-                wavy: true,
+                style: crate::DecorationStyle::Wavy,
+                lines: Default::default(),
                 offset: px(0.),
             }),
         };
@@ -3378,6 +3432,7 @@ mod tests {
         let style_d = HighlightStyle {
             color: Some(blue().alpha(0.7)),
             strikethrough: Some(StrikethroughStyle {
+                style: Default::default(),
                 thickness: px(4.),
                 color: Some(crate::red()),
             }),
@@ -3388,7 +3443,8 @@ mod tests {
             underline: Some(UnderlineStyle {
                 thickness: px(4.),
                 color: None,
-                wavy: false,
+                style: crate::DecorationStyle::Solid,
+                lines: Default::default(),
                 offset: px(0.),
             }),
         };
@@ -3396,6 +3452,7 @@ mod tests {
         let expected_style = HighlightStyle {
             color: Some(red().blend(blue().alpha(0.7))),
             strikethrough: Some(StrikethroughStyle {
+                style: Default::default(),
                 thickness: px(4.),
                 color: Some(red()),
             }),
@@ -3407,7 +3464,8 @@ mod tests {
             underline: Some(UnderlineStyle {
                 thickness: px(4.),
                 color: None,
-                wavy: false,
+                style: crate::DecorationStyle::Solid,
+                lines: Default::default(),
                 offset: px(0.),
             }),
         };

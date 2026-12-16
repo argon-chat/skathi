@@ -966,6 +966,38 @@ fn plain_rect_coverage(local_position: vec2<f32>, local_step: vec2<f32>, bounds:
     return coverage.x * coverage.y;
 }
 
+// The two half-corners belong to the side. Fit an integral number of
+// gaps, with a dot centred on both joins.
+fn dot_coverage(along: f32, depth: f32, span: f32, w: f32, r0: f32, r1: f32) -> f32 {
+    var radius: f32 = 0.5 * w;
+    var start: f32 = max(radius, r0);
+    var end_pos: f32 = max(start, span - max(radius, r1));
+    var a: f32 = start - radius;
+    var b: f32 = max(0.0, r1 - radius);
+    var arc0: f32 = 0.7853981634 * a;
+    var arc1: f32 = 0.7853981634 * b;
+    var total: f32 = arc0 + end_pos - start + arc1;
+    var s: f32 = arc0 + along - start;
+    if (along < start && a > 0.0) {
+        s = arc0 - a * atan2(start - along, max(0.0, r0 - depth));
+    } else if (along > end_pos && b > 0.0) {
+        s = total - arc1 + b * atan2(along - end_pos, max(0.0, r1 - depth));
+    }
+    var count: f32 = max(1.0, floor(total / (2.0 * w) + 0.5));
+    var pitch: f32 = max(1e-5, total / count);
+    var at: f32 = clamp(floor(s / pitch + 0.5), 0.0, count) * pitch;
+    var center: vec2<f32> = vec2<f32>(start + at - arc0, radius);
+    if (at < arc0) {
+        var angle: f32 = (arc0 - at) / max(a, 1e-5);
+        center = vec2<f32>(start - a * sin(angle), r0 - a * cos(angle));
+    } else if (at > total - arc1) {
+        var angle: f32 = (at - total + arc1) / max(b, 1e-5);
+        center = vec2<f32>(end_pos + b * sin(angle), r1 - b * cos(angle));
+    }
+    return saturate(radius + 0.5 - distance(vec2<f32>(along, depth), center));
+}
+
+
 // vue-native fork: `fs_quad` before the content mask's corners; it returns from
 // a handful of places, and the wrapper below takes them all.
 fn quad_color(input: QuadVarying) -> vec4<f32> {
@@ -1127,8 +1159,43 @@ fn quad_color(input: QuadVarying) -> vec4<f32> {
     if (border_sdf < antialias_threshold) {
         var border_color = input.border_color;
 
-        // Dashed border logic when border_style == 1
-        if (quad.border_style == 1) {
+        var style: u32 = quad.border_style;
+        if (style >= 2u) {
+            var horizontal: bool = corner_to_point.x * border.y <= corner_to_point.y * border.x;
+            var side: u32 = 0u;
+            var w: f32 = border.y;
+            var along: f32 = point.x;
+            var depth: f32 = -corner_to_point.y;
+            var span: f32 = size.x;
+            var r0: f32 = quad.corner_radii.top_left;
+            var r1: f32 = quad.corner_radii.top_right;
+            if (horizontal) {
+                if (center_to_point.y >= 0.0) {
+                    side = 2u;
+                    r0 = quad.corner_radii.bottom_left;
+                    r1 = quad.corner_radii.bottom_right;
+                }
+            } else {
+                w = border.x;
+                along = point.y;
+                depth = -corner_to_point.x;
+                span = size.y;
+                side = 3u;
+                r1 = quad.corner_radii.bottom_left;
+                if (center_to_point.x >= 0.0) {
+                    side = 1u;
+                    r0 = quad.corner_radii.top_right;
+                    r1 = quad.corner_radii.bottom_right;
+                }
+            }
+            if (style >= 256u) { style = (style >> (side * 2u)) & 3u; }
+            if (style == 2u && w > 0.0) {
+                border_color.a *= dot_coverage(along, depth, span, w, r0, r1);
+            } else if (style == 3u && w >= 3.0) {
+                border_color.a *= saturate(0.5 + abs(-outer_sdf - w * 0.5) - w / 6.0);
+            }
+        }
+        if (style == 1u) {
             // Position along the perimeter in "dash space", where each dash
             // period has length 1
             var t = 0.0;
@@ -1789,7 +1856,7 @@ struct Underline {
     content_mask_shapes: CornerShapes,
     color: Hsla,
     thickness: f32,
-    wavy: u32,
+    style: u32,
     // vue-native fork: CSS `transform`. The Rust `#[repr(C)]` layout in
     // gpui/src/scene.rs IS this layout, so the field must stay last and in
     // sync. The vertex stage applies it and the fragment stage works in the
@@ -1822,6 +1889,20 @@ fn vs_underline(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) 
     return out;
 }
 
+fn decoration_coverage(style: u32, pos: vec2<f32>, width: f32, t: f32) -> f32 {
+    if (style == 2u) {
+        var dash: f32 = min(width, 3.0 * t);
+        var intervals: f32 = max(1.0, floor((width - dash) / (5.0 * t) + 0.5));
+        var pitch: f32 = max(0.001, (width - dash) / intervals);
+        var x: f32 = pos.x - 0.5 * dash;
+        return saturate(0.5 + 0.5 * dash - abs(x - pitch * floor(x / pitch + 0.5)));
+    }
+    if (style == 3u) {
+        return dot_coverage(pos.x, pos.y, width, t, 0.0, 0.0);
+    }
+    return saturate(0.5 + abs(pos.y - 1.5 * t) - 0.5 * t);
+}
+
 @fragment
 fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
     const WAVE_FREQUENCY: f32 = 2.0;
@@ -1835,7 +1916,12 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
     let underline = load_underline(input.underline_id);
     let mask = content_mask_coverage(input.position.xy, underline.content_mask,
                                      underline.content_mask_radii, underline.content_mask_shapes);
-    if (underline.wavy == 0u)
+    if (underline.style >= 2u) {
+        let coverage = decoration_coverage(underline.style, input.local_position - underline.bounds.origin,
+                                           underline.bounds.size.x, underline.thickness);
+        return blend_color(input.color, input.color.a * mask * coverage);
+    }
+    if (underline.style == 0u)
     {
         return blend_color(input.color, input.color.a * mask);
     }

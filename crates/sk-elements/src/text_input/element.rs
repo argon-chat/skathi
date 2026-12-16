@@ -52,6 +52,7 @@ pub(crate) struct TextPrepaint {
 #[derive(Clone, PartialEq)]
 pub(crate) struct ShapeKey {
     revision: u64,
+    justify: bool,
     masked: bool,
     placeholder: Option<SharedString>,
     font_size: Pixels,
@@ -86,6 +87,7 @@ impl TextElement {
     ) -> ShapeKey {
         ShapeKey {
             revision: state.revision(),
+            justify: self.options.text_align == TextAlign::Justify,
             masked: self.options.masked,
             placeholder,
             font_size: self.options.font_size,
@@ -161,7 +163,14 @@ impl Element for TextElement {
                         .filter(|(cached, _, _)| *cached == key)
                         .map(|&(_, width, rows)| (width, rows));
                     let (text_width, rows) = cached.unwrap_or_else(|| {
-                        let lines = shape(display.clone(), font_size, &key.runs, wrap, window);
+                        let lines = shape(
+                            display.clone(),
+                            font_size,
+                            &key.runs,
+                            wrap,
+                            key.justify,
+                            window,
+                        );
                         let text_width = lines
                             .iter()
                             .map(|line| line.line.width())
@@ -244,7 +253,14 @@ impl Element for TextElement {
             (display, is_placeholder, key, reuse)
         });
         let shaped = (!reuse).then(|| {
-            let lines = shape(display, key.font_size, &key.runs, wrap_width, window);
+            let lines = shape(
+                display,
+                key.font_size,
+                &key.runs,
+                wrap_width,
+                key.justify,
+                window,
+            );
             (lines, key)
         });
 
@@ -491,7 +507,8 @@ fn runs(
         underline: underline.then_some(UnderlineStyle {
             color: Some(color),
             thickness: px(1.0),
-            wavy: false,
+            style: gpui::DecorationStyle::Solid,
+            lines: Default::default(),
             offset: px(0.0),
         }),
         strikethrough: None,
@@ -518,11 +535,13 @@ fn shape(
     font_size: Pixels,
     runs: &[TextRun],
     wrap_width: Option<Pixels>,
+    justify: bool,
     window: &mut Window,
 ) -> Vec<LineBox> {
     let text = display.clone();
     let style = window.text_style();
     let rules = gpui::TextWrap {
+        justify,
         tab_size: style.tab_size,
         line_box: style.line_box(),
         ..gpui::TextWrap::BREAK_WORD

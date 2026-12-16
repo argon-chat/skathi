@@ -50,7 +50,7 @@ fn count_shape(started: std::time::Instant) {
 }
 
 /// A laid out and styled line of text
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct LineLayout {
     /// The font size for this line
     pub font_size: Pixels,
@@ -485,6 +485,69 @@ impl LineLayout {
             }
         }
         self.width += indent;
+    }
+
+    // Keep the continuous x coordinates used by painting, hit testing and selection.
+    fn justify(&mut self, text: &str, wrapping: &Wrapping, width: Pixels, hyphen: Pixels) {
+        let mut shifts = SmallVec::<[(usize, Pixels); 16]>::new();
+        let mut start = px(0.);
+        let mut first = 0;
+        let mut row = 0;
+        let mut space = None;
+        let mut seen_word = false;
+        let glyphs = self.runs.iter().enumerate().flat_map(|(run_ix, run)| {
+            run.glyphs
+                .iter()
+                .enumerate()
+                .map(move |(glyph_ix, g)| (WrapBoundary { run_ix, glyph_ix }, g))
+        });
+        for (i, (at, g)) in glyphs.enumerate() {
+            if wrapping.boundaries[row] == at {
+                if shifts.len() > first {
+                    let end = space.unwrap_or(g.position.x);
+                    let extra = if wrapping.hyphens.binary_search(&row).is_ok() {
+                        hyphen
+                    } else {
+                        px(0.)
+                    };
+                    let slack = (width - (end - start) - extra).max(px(0.));
+                    let step = slack / (shifts.len() - first) as f32;
+                    for (_, amount) in &mut shifts[first..] {
+                        *amount = step;
+                    }
+                    first = shifts.len();
+                }
+                row += 1;
+                if row == wrapping.boundaries.len() {
+                    break;
+                }
+                start = g.position.x;
+                space = None;
+                seen_word = false;
+            }
+            if text.as_bytes().get(g.index) == Some(&b' ') {
+                space.get_or_insert(g.position.x);
+            } else {
+                if space.take().is_some() && seen_word {
+                    shifts.push((i, px(0.)));
+                }
+                seen_word = true;
+            }
+        }
+        let mut shifts = shifts.into_iter().peekable();
+        let mut dx = px(0.);
+        for (i, g) in self
+            .runs
+            .iter_mut()
+            .flat_map(|r| &mut r.glyphs.glyphs)
+            .enumerate()
+        {
+            if let Some((_, step)) = shifts.next_if(|(at, _)| *at == i) {
+                dx += step;
+            }
+            g.position.x += dx;
+        }
+        self.width += dx;
     }
 
     /// The index for the character at the given x coordinate
@@ -1629,18 +1692,27 @@ impl LineLayoutCache {
         } else {
             drop(state);
             let text = SharedString::from(text);
-            let unwrapped_layout =
+            let mut unwrapped_layout =
                 self.layout_line_with::<&SharedString>(&text, font_size, runs, spans, None, rules);
             let wrapping = if let Some(wrap_width) = wrap_width {
                 let hyphen_width = self.hyphen_width(&text, font_size, runs, rules);
-                unwrapped_layout.wrap(
+                let breaks = unwrapped_layout.wrap(
                     text.as_ref(),
                     wrap_width,
                     max_lines,
                     rules,
                     hyphen_width,
                     &mut self.wrap_scratch.borrow_mut(),
-                )
+                );
+                if rules.justify && !breaks.boundaries.is_empty() {
+                    Arc::make_mut(&mut unwrapped_layout).justify(
+                        &text,
+                        &breaks,
+                        wrap_width,
+                        hyphen_width,
+                    );
+                }
+                breaks
             } else {
                 Wrapping::default()
             };
@@ -2927,6 +2999,78 @@ pub(super) mod tests {
         );
         assert!(!Arc::ptr_eq(&plain, &larger));
         assert_eq!(larger.width, px(8. + 24.));
+    }
+
+    #[test]
+    #[ignore]
+    fn justification_timing() {
+        let text = "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp";
+        let system = proportional();
+        let runs = sized_runs(&[(text.len(), None, None)]);
+        let lines = system
+            .shape_text(text.into(), px(16.), &runs, Some(px(52.)), None)
+            .unwrap();
+        let original = &lines[0].layout.unwrapped_layout;
+        let wrapping = Wrapping {
+            boundaries: lines[0].layout.wrap_boundaries.clone(),
+            ..Wrapping::default()
+        };
+        for _ in 0..5 {
+            let now = std::time::Instant::now();
+            for _ in 0..100_000 {
+                let mut copy = original.clone();
+                Arc::make_mut(&mut copy).justify(text, &wrapping, px(52.), px(0.));
+                std::hint::black_box(copy);
+            }
+            eprintln!("justify {:?}", now.elapsed());
+        }
+    }
+
+    #[test]
+    fn justified_lines_share_breaks_but_not_positions_with_start_alignment() {
+        let system = proportional();
+        let text = "aa bb cc dd ee ff\naa bb\naaaaaa bb";
+        let runs = sized_runs(&[(3, None, None), (text.len() - 3, None, None)]);
+        let shape = |justify| {
+            system
+                .shape_text_with(
+                    text.into(),
+                    px(16.),
+                    &runs,
+                    Some(px(52.)),
+                    None,
+                    TextWrap {
+                        justify,
+                        ..TextWrap::BREAK_WORD
+                    },
+                )
+                .unwrap()
+        };
+        let plain = shape(false);
+        let lines = shape(true);
+        assert_eq!(lines.len(), 3);
+        for (line, start) in lines.iter().zip(&plain) {
+            assert_eq!(line.wrap_boundaries(), start.wrap_boundaries());
+        }
+        let line = &lines[0];
+        let pos = |i| line.position_for_index(i, px(20.)).unwrap();
+        for row in 0..2 {
+            let i = row * 6;
+            assert_eq!(pos(i + 3), point(px(36.), px(20. * row as f32)));
+            assert_eq!(pos(i + 5).x, px(52.));
+            assert_eq!(pos(i + 3).x - pos(i + 2).x, px(20.));
+            assert_eq!(
+                line.closest_index_for_position(pos(i + 3) + point(px(1.), px(4.)), px(20.)),
+                Ok(i + 3)
+            );
+        }
+        assert_eq!(pos(15), point(px(24.), px(40.)));
+        assert_eq!(lines[1].position_for_index(3, px(20.)).unwrap().x, px(24.));
+        assert_eq!(lines[2].position_for_index(5, px(20.)).unwrap().x, px(40.));
+        assert_eq!(
+            shape(false)[0].position_for_index(3, px(20.)).unwrap().x,
+            px(24.)
+        );
     }
 
     #[test]

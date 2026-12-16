@@ -15,6 +15,11 @@
       <span class="rounded-e-full">North</span><span class="text-clip -underline-offset-2">South</span>
     </div>
     <input required class="text-3xl caret-red-500 required:opacity-90 not-focus:p-2" value="Ridge trail" />
+    <div class="flex gap-4 divide-x divide-dotted">
+      <span class="border-2 border-dotted overline decoration-dashed">Trailhead</span>
+      <span class="border-4 border-double underline decoration-double">Ridge</span>
+      <span class="underline decoration-dotted text-justify">Follow the path to the lake</span>
+    </div>
     <details class="open:opacity-80">
       <summary>Route notes</summary>
       Follow the ridge markers.

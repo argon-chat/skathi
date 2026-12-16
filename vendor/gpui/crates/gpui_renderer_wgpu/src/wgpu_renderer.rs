@@ -3287,6 +3287,116 @@ mod tests {
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+mod line_tests {
+    use super::*;
+    use gpui::{
+        BorderStyle, ContentMask, Corners, DecorationStyle, Edges, PlatformHeadlessRenderer, Quad,
+        Underline, point, size,
+    };
+
+    #[test]
+    fn border_dots_double_strokes_and_decorations() -> Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let mut scene = Scene::default();
+        let bounds = |x, y, w, h| {
+            Bounds::new(
+                point(ScaledPixels(x), ScaledPixels(y)),
+                size(ScaledPixels(w), ScaledPixels(h)),
+            )
+        };
+        let frame = bounds(0., 0., 384., 240.);
+        let mask = ContentMask::rect(frame);
+        scene.insert_primitive(Quad {
+            bounds: frame,
+            background: gpui::white().into(),
+            content_mask: mask,
+            ..Default::default()
+        });
+        let widths = [1, 2, 4, 8];
+        for (i, w) in widths.into_iter().enumerate() {
+            for row in 0..4 {
+                scene.insert_primitive(Quad {
+                    bounds: bounds((i * 96) as f32, (row * 40) as f32, 88., 36.),
+                    content_mask: mask,
+                    border_widths: Edges::all(ScaledPixels(w as f32)),
+                    corner_radii: Corners::all(ScaledPixels(if row % 2 == 0 { 0. } else { 14. })),
+                    border_style: if row < 2 {
+                        BorderStyle::Dotted
+                    } else {
+                        BorderStyle::Double
+                    },
+                    border_color: gpui::black(),
+                    ..Default::default()
+                });
+            }
+        }
+        let styles = [
+            DecorationStyle::Solid,
+            DecorationStyle::Wavy,
+            DecorationStyle::Dashed,
+            DecorationStyle::Dotted,
+            DecorationStyle::Double,
+        ];
+        for (i, style) in styles.into_iter().enumerate() {
+            for (x, t) in [(0., 2.), (192., 4.)] {
+                scene.insert_primitive(Underline {
+                    order: 0,
+                    pad: 0,
+                    bounds: bounds(
+                        x,
+                        160. + 16. * i as f32,
+                        176.,
+                        if matches!(style, DecorationStyle::Double | DecorationStyle::Wavy) {
+                            3. * t
+                        } else {
+                            t
+                        },
+                    ),
+                    content_mask: mask,
+                    color: gpui::black(),
+                    thickness: ScaledPixels(t),
+                    style,
+                    transformation: Default::default(),
+                });
+            }
+        }
+        scene.finish();
+        let image =
+            renderer.render_scene_to_image(&scene, size(DevicePixels(384), DevicePixels(240)))?;
+        let dark = |x, y| image.get_pixel(x, y).0[0] < 128;
+        let bands = |pixels: Vec<bool>| pixels.windows(2).filter(|p| p[0] != p[1]).count();
+        for (i, w) in widths.into_iter().enumerate() {
+            let x = i as u32 * 96;
+            for y in [0, 40] {
+                let changes = bands((16..72).map(|dx| dark(x + dx, y + w / 2)).collect());
+                assert!(
+                    (changes as i32 - 56 / w as i32).abs() <= 3,
+                    "dots {x},{y} {changes}"
+                );
+                assert_eq!(dark(x, y), y == 0 && w <= 2);
+            }
+            for y in [80, 120] {
+                let changes = bands((0..w).map(|dy| dark(x + 44, y + dy)).collect());
+                assert_eq!(changes, if w < 3 { 0 } else { 2 }, "double {x},{y}");
+                assert!(dark(x + 44, y));
+            }
+        }
+        for (x, t) in [(0, 2), (192, 4)] {
+            let transitions = |y| bands((0..176).map(|i| dark(x + i, y)).collect());
+            assert_eq!(transitions(160), 0);
+            assert!(transitions(176 + t) > 5);
+            let dashes = transitions(192 + t / 2);
+            assert!(dashes >= 12);
+            assert!(transitions(208 + t / 2) > dashes * 2);
+            for j in 0..3 * t {
+                assert_eq!(dark(x + 32, 224 + j), j < t || j >= 2 * t);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
 mod text_shadow_tests {
     use super::*;
     use gpui::{

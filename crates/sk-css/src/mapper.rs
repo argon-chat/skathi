@@ -553,7 +553,7 @@ pub struct DecorationPatch {
     /// earlier rule's colour.
     pub color: Option<Option<Hsla>>,
     pub thickness: Option<f32>,
-    pub wavy: Option<bool>,
+    pub style: Option<gpui::DecorationStyle>,
 }
 
 impl DecorationPatch {
@@ -564,8 +564,8 @@ impl DecorationPatch {
         if other.thickness.is_some() {
             self.thickness = other.thickness;
         }
-        if other.wavy.is_some() {
-            self.wavy = other.wavy;
+        if other.style.is_some() {
+            self.style = other.style;
         }
     }
 
@@ -584,8 +584,8 @@ impl DecorationPatch {
                 if let Some(thickness) = self.thickness {
                     underline.thickness = px(thickness);
                 }
-                if let Some(wavy) = self.wavy {
-                    underline.wavy = wavy;
+                if let Some(style) = self.style {
+                    underline.style = style;
                 }
             }
         }
@@ -596,6 +596,9 @@ impl DecorationPatch {
                 }
                 if let Some(thickness) = self.thickness {
                     strikethrough.thickness = px(thickness);
+                }
+                if let Some(style) = self.style {
+                    strikethrough.style = style;
                 }
             }
         }
@@ -612,6 +615,7 @@ fn underline_line() -> gpui::UnderlineStyle {
 
 fn strike_line() -> gpui::StrikethroughStyle {
     gpui::StrikethroughStyle {
+        style: Default::default(),
         thickness: px(1.0),
         color: None,
     }
@@ -1501,6 +1505,7 @@ fn reset_box_property(name: &str, r: &mut StyleRefinement) -> bool {
             r.border_color = None;
             r.vn_border_colors = Default::default();
             r.border_style = None;
+            r.vn_border_styles = Default::default();
         }
         "border-width" => r.border_widths = Default::default(),
         "border-top-width" | "border-block-start-width" => r.border_widths.top = None,
@@ -1511,7 +1516,10 @@ fn reset_box_property(name: &str, r: &mut StyleRefinement) -> bool {
             r.border_color = None;
             r.vn_border_colors = Default::default();
         }
-        "border-style" => r.border_style = None,
+        "border-style" => {
+            r.border_style = None;
+            r.vn_border_styles = Default::default();
+        }
         "border-radius" => {
             r.corner_radii = Default::default();
             r.vn_corner_radii = Default::default();
@@ -5824,81 +5832,44 @@ fn apply_property(
         // block produced a line; otherwise `Extras::decoration` applies them after the cascade.
         TextDecorationColor(CssColor::CurrentColor, _) => {
             x.decoration.color = Some(None);
-            if let Some(line) = &mut r.text.underline {
-                line.color = None;
-            }
-            if let Some(line) = &mut r.text.strikethrough {
-                line.color = None;
-            }
+            x.decoration.apply(&mut r.text);
         }
         TextDecorationColor(c, _) => match color(c) {
             Some(v) => {
                 x.decoration.color = Some(Some(v));
-                let mut hit = false;
-                if let Some(u) = r.text.underline.as_mut() {
-                    u.color = Some(v);
-                    hit = true;
-                }
-                if let Some(s) = r.text.strikethrough.as_mut() {
-                    s.color = Some(v);
-                    hit = true;
-                }
-                let _ = hit;
+                x.decoration.apply(&mut r.text);
             }
             None => unresolved_color(diagnostics, "text-decoration-color"),
         },
         TextDecorationStyle(s, _) => {
+            use gpui::DecorationStyle as D;
             use lightningcss::properties::text::TextDecorationStyle as S;
-            x.decoration.wavy = Some(matches!(s, S::Wavy));
-            if let Some(u) = r.text.underline.as_mut() {
-                u.wavy = matches!(s, S::Wavy);
-            }
-            if !matches!(s, S::Solid | S::Wavy) {
-                unsupported(
-                    diagnostics,
-                    "text-decoration-style — gpui draws a solid or a wavy line, so `double`, \
-                     `dotted` and `dashed` fall back to solid",
-                );
-            }
+            x.decoration.style = Some(match s {
+                S::Solid => D::Solid,
+                S::Dashed => D::Dashed,
+                S::Dotted => D::Dotted,
+                S::Double => D::Double,
+                S::Wavy => D::Wavy,
+            });
+            x.decoration.apply(&mut r.text);
         }
         TextDecorationThickness(t) => {
             use lightningcss::properties::text::TextDecorationThickness as T;
-            if let T::LengthPercentage(DimensionPercentage::Dimension(l)) = t {
-                if let Some(w) = length_value_px(l) {
-                    x.decoration.thickness = Some(w);
-                    if let Some(u) = r.text.underline.as_mut() {
-                        u.thickness = px(w);
-                    }
-                    if let Some(s) = r.text.strikethrough.as_mut() {
-                        s.thickness = px(w);
-                    }
-                }
-            }
+            x.decoration.thickness = match t {
+                T::LengthPercentage(DimensionPercentage::Dimension(l)) => length_value_px(l),
+                T::Auto => Some(1.0),
+                _ => None,
+            };
+            x.decoration.apply(&mut r.text);
         }
-        // `text-decoration` shorthand: the line half is the part that renders, and it must run
-        // BEFORE colour/style so they have something to land on.
-        TextDecoration(d, _) => {
-            use lightningcss::properties::text::TextDecorationLine as TDL;
-            if d.line.contains(TDL::Underline) {
-                r.text.underline = Some(underline_line());
-            }
-            if d.line.contains(TDL::LineThrough) {
-                r.text.strikethrough = Some(strike_line());
-            }
-            x.decoration.color = Some(color(&d.color));
-            if let Some(c) = color(&d.color) {
-                if let Some(u) = r.text.underline.as_mut() {
-                    u.color = Some(c);
-                }
-                if let Some(s) = r.text.strikethrough.as_mut() {
-                    s.color = Some(c);
-                }
-            }
-            if d.line.is_empty() {
-                unsupported(
-                    diagnostics,
-                    "text-decoration: none — cannot undo an earlier underline",
-                );
+        TextDecoration(d, prefix) => {
+            for longhand in [
+                TextDecorationLine(d.line, *prefix),
+                TextDecorationStyle(d.style, *prefix),
+                TextDecorationColor(d.color.clone(), *prefix),
+                TextDecorationThickness(d.thickness.clone()),
+            ] {
+                apply_property(&longhand, r, x, diagnostics);
             }
         }
         Fill(p) => x.fill = Some(svg_paint(p, "fill", diagnostics)),
@@ -6314,6 +6285,9 @@ fn apply_property(
         BorderLeftWidth(v) | BorderInlineStartWidth(v) => {
             r.border_widths.left = border_width_px(v).map(|w| px(w).into())
         }
+        BorderStyle(v) if v.top == v.right && v.top == v.bottom && v.top == v.left => {
+            set_border_style(r, v.top, SIDES_ALL, diagnostics);
+        }
         BorderStyle(v) => {
             set_border_style(r, v.left, SIDE_LEFT, diagnostics);
             set_border_style(r, v.bottom, SIDE_BOTTOM, diagnostics);
@@ -6594,11 +6568,7 @@ fn apply_property(
                     out.width = px(0.0)
                 }
                 OS::LineStyle(ls) => {
-                    out.style = if matches!(ls, LineStyle::Dashed | LineStyle::Dotted) {
-                        gpui::BorderStyle::Dashed
-                    } else {
-                        gpui::BorderStyle::Solid
-                    }
+                    out.style = line_style(*ls, diagnostics);
                 }
             }
             let style = out.style;
@@ -6656,13 +6626,9 @@ fn apply_property(
                     x.outline.hidden = Some(true);
                 }
                 other => {
-                    out.style = if matches!(
-                        other,
-                        OS::LineStyle(LineStyle::Dashed) | OS::LineStyle(LineStyle::Dotted)
-                    ) {
-                        gpui::BorderStyle::Dashed
-                    } else {
-                        gpui::BorderStyle::Solid
+                    out.style = match other {
+                        OS::LineStyle(ls) => line_style(*ls, diagnostics),
+                        OS::Auto => gpui::BorderStyle::Solid,
                     };
                     x.outline.hidden = Some(false);
                     x.outline.style = Some(out.style);
@@ -6819,6 +6785,7 @@ fn apply_property(
             let mapped = match v {
                 CssTextAlign::Left | CssTextAlign::Start => Some(G::Left),
                 CssTextAlign::Center => Some(G::Center),
+                CssTextAlign::Justify => Some(G::Justify),
                 CssTextAlign::Right | CssTextAlign::End => Some(G::Right),
                 _ => None,
             };
@@ -6856,30 +6823,39 @@ fn apply_property(
         }
         TextDecorationLine(v, _) => {
             use lightningcss::properties::text::TextDecorationLine as TDL;
-            if v.contains(TDL::Underline) {
-                r.text.underline = Some(underline_line());
+            if v.intersects(TDL::Underline | TDL::Overline) {
+                let mut line = underline_line();
+                if v.contains(TDL::Overline) {
+                    line.lines = if v.contains(TDL::Underline) {
+                        gpui::DecorationLines::Both
+                    } else {
+                        gpui::DecorationLines::Over
+                    };
+                }
+                r.text.underline = Some(line);
+            }
+            if !v.intersects(TDL::Underline | TDL::Overline) {
+                r.text.underline = Some(gpui::UnderlineStyle {
+                    thickness: px(0.),
+                    color: Some(gpui::transparent_black()),
+                    ..Default::default()
+                });
             }
             if v.contains(TDL::LineThrough) {
                 r.text.strikethrough = Some(strike_line());
             }
-            if v.intersects(TDL::Overline | TDL::Blink) {
-                unsupported(diagnostics, "text-decoration-line: overline/blink");
+            if v.contains(TDL::Blink) {
+                unsupported(diagnostics, "text-decoration-line: blink");
             }
-            if v.is_empty() {
-                // `text-decoration-line: none` must undo an earlier line but a refinement cannot
-                // clear a field, so it is a decoration that paints nothing: zero thickness AND
-                // transparent, since gpui snaps a hairline up to a device pixel.
-                r.text.underline = Some(gpui::UnderlineStyle {
-                    thickness: px(0.0),
-                    color: Some(gpui::transparent_black()),
-                    wavy: false,
-                    offset: px(0.0),
-                });
+            // A refinement cannot clear a line. Keep it transparent even if the device snaps hairlines up.
+            if !v.contains(TDL::LineThrough) {
                 r.text.strikethrough = Some(gpui::StrikethroughStyle {
-                    thickness: px(0.0),
+                    thickness: px(0.),
                     color: Some(gpui::transparent_black()),
+                    ..Default::default()
                 });
             }
+            x.decoration.apply(&mut r.text);
         }
         Cursor(c) => {
             use gpui::CursorStyle as C;
@@ -8532,17 +8508,38 @@ fn set_border_style(
         }
         return;
     }
-    r.border_style = Some(match s {
-        LineStyle::Dashed => gpui::BorderStyle::Dashed,
-        LineStyle::Solid => gpui::BorderStyle::Solid,
+    let style = line_style(s, diagnostics);
+    if sides == SIDES_ALL {
+        r.border_style = Some(style);
+    }
+    let v = &mut r.vn_border_styles;
+    for (bit, target) in [
+        (SIDE_TOP, &mut v.top),
+        (SIDE_RIGHT, &mut v.right),
+        (SIDE_BOTTOM, &mut v.bottom),
+        (SIDE_LEFT, &mut v.left),
+    ] {
+        if sides & bit != 0 {
+            *target = Some(Some(style));
+        }
+    }
+}
+
+fn line_style(s: LineStyle, diagnostics: &mut Vec<String>) -> gpui::BorderStyle {
+    use gpui::BorderStyle as B;
+    match s {
+        LineStyle::Solid => B::Solid,
+        LineStyle::Dashed => B::Dashed,
+        LineStyle::Dotted => B::Dotted,
+        LineStyle::Double => B::Double,
         _ => {
             unsupported(
                 diagnostics,
-                "border-style (dotted/double/groove/ridge/inset/outset render as solid)",
+                "border or outline style (use solid, dashed, dotted or double)",
             );
-            gpui::BorderStyle::Solid
+            B::Solid
         }
-    });
+    }
 }
 
 fn lp_definite_of_lpa(v: &LengthPercentageOrAuto) -> Option<DefiniteLength> {
@@ -8854,13 +8851,22 @@ mod tests {
     }
 
     #[test]
-    fn border_style_dashed_and_solid_for_the_rest() {
+    fn border_styles_cascade_per_side() {
         assert_eq!(
             clean("border-style: dashed").border_style,
             Some(gpui::BorderStyle::Dashed)
         );
-        let (r, _) = map("border-style: dotted");
-        assert_eq!(r.border_style, Some(gpui::BorderStyle::Solid));
+        use gpui::BorderStyle as B;
+        let r=clean("border-style:dotted double dashed solid; border-inline-start-style:double; outline:4px dotted blue");
+        assert_eq!(r.vn_border_styles.top, Some(Some(B::Dotted)));
+        assert_eq!(r.vn_border_styles.right, Some(Some(B::Double)));
+        assert_eq!(r.vn_border_styles.bottom, Some(Some(B::Dashed)));
+        assert_eq!(r.vn_border_styles.left, Some(Some(B::Double)));
+        assert_eq!(r.vn_outline.unwrap().style, B::Dotted);
+        assert_eq!(
+            clean("outline-style:double").vn_outline.unwrap().style,
+            B::Double
+        );
     }
 
     #[test]
@@ -9904,6 +9910,25 @@ mod tests {
         assert_eq!(u.color.map(|c| c.a), Some(0.0));
         let strike = r.text.strikethrough.expect("cleared too");
         assert_eq!(strike.thickness, px(0.0));
+    }
+
+    #[test]
+    fn decoration_style_and_thickness_apply_to_all_lines() {
+        use gpui::{DecorationLines, DecorationStyle};
+        for value in [
+            "text-decoration:underline overline line-through dotted red 3px",
+            "text-decoration-style:dotted;text-decoration-color:red;text-decoration-thickness:3px;text-decoration-line:underline overline line-through",
+        ] {
+            let r=clean(value);
+            let u=r.text.underline.unwrap();
+            let strike=r.text.strikethrough.unwrap();
+            assert_eq!(u.lines,DecorationLines::Both);
+            assert_eq!(u.style,DecorationStyle::Dotted);
+            assert_eq!(u.style,strike.style);
+            assert_eq!(u.thickness,px(3.));
+            assert_eq!(u.thickness,strike.thickness);
+            assert_eq!(u.color,strike.color);
+        }
     }
 
     #[test]

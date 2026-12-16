@@ -1383,7 +1383,7 @@ impl TextInputState {
         // `CARET_WIDTH` is reserved as in `clamp_scroll` so a caret at the end of a right-aligned field fits.
         let slack = (bounds.size.width - self.content_width - CARET_WIDTH).max(px(0.0));
         self.align_offset = match text_align {
-            gpui::TextAlign::Left => px(0.0),
+            gpui::TextAlign::Left | gpui::TextAlign::Justify => px(0.0),
             gpui::TextAlign::Center => slack / 2.0,
             gpui::TextAlign::Right => slack,
         };

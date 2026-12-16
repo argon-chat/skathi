@@ -5468,7 +5468,10 @@ impl Window {
     ) -> Bounds<ScaledPixels> {
         let scale_factor = self.scale_factor();
         let thickness = self.snap_stroke(style.thickness);
-        let height = if style.wavy {
+        let height = if matches!(
+            style.style,
+            crate::DecorationStyle::Wavy | crate::DecorationStyle::Double
+        ) {
             ScaledPixels(thickness.0 * 3.)
         } else {
             thickness
@@ -5548,7 +5551,7 @@ impl Window {
                 .unwrap_or_default()
                 .opacity(self.element_opacity()),
             thickness: self.snap_stroke(style.thickness),
-            wavy: style.wavy.into(),
+            style: style.style,
             // vue-native fork: an underline inside a transformed box turns
             // with it, like every other primitive pushed here.
             transformation: self.element_transform,
@@ -8871,24 +8874,19 @@ impl Window {
     ) {
         self.invalidator.debug_assert_paint();
 
-        let scale_factor = self.scale_factor();
-        let height = style.thickness;
-        let bounds = Bounds {
-            origin: origin.map(|c| ScaledPixels(round_to_device_pixel(c.0, scale_factor))),
-            size: size(self.snap_stroke(width), self.snap_stroke(height)),
-        };
-        let opacity = self.element_opacity();
-
-        self.next_frame.scene.insert_primitive(Underline {
-            order: 0,
-            pad: 0,
-            bounds,
-            content_mask: self.snapped_content_mask(),
-            thickness: self.snap_stroke(style.thickness),
-            color: style.color.unwrap_or_default().opacity(opacity),
-            wavy: false.into(),
-            transformation: self.element_transform,
-        });
+        let thickness = self.snap_stroke(style.thickness);
+        let mut line = self.underline(
+            origin,
+            width,
+            &UnderlineStyle {
+                thickness: style.thickness,
+                color: style.color,
+                style: style.style,
+                ..Default::default()
+            },
+        );
+        line.bounds.origin.y -= (line.bounds.size.height - thickness) * 0.5;
+        self.next_frame.scene.insert_primitive(line);
     }
 
     /// Paints a monochrome (non-emoji) glyph into the scene for the next frame at the current z-index.
@@ -16066,18 +16064,25 @@ mod tests {
             for origin in [-101, -3, -2, -1, 0, 1, 2, 3, 101] {
                 for width in [0, 1, 3, 84] {
                     for thickness in [0, 1, 4, 7] {
-                        for wavy in [false, true] {
+                        use crate::DecorationStyle::*;
+                        for pattern in [Solid, Wavy, Double, Dotted, Dashed] {
                             let style = UnderlineStyle {
                                 thickness: px(thickness as f32 / 4.),
                                 color: Some(hsla(0.25, 0.5, 0.75, 0.5)),
-                                wavy,
+                                style: pattern,
+                                lines: Default::default(),
                                 offset: px(0.),
                             };
                             let bounds = Bounds::new(
                                 point(snap(origin), snap(-origin)),
                                 size(
                                     stroke(width),
-                                    stroke(thickness) * if wavy { 3. } else { 1. },
+                                    stroke(thickness)
+                                        * if matches!(pattern, Wavy | Double) {
+                                            3.
+                                        } else {
+                                            1.
+                                        },
                                 ),
                             );
                             let origin = point(px(origin as f32 / 4.), px(-origin as f32 / 4.));
@@ -16091,7 +16096,7 @@ mod tests {
                             if let Some(underline) = original.first() {
                                 assert_eq!(underline.bounds, bounds);
                                 assert_eq!(underline.thickness, stroke(thickness));
-                                assert_eq!(underline.wavy, wavy.into());
+                                assert_eq!(underline.style, pattern);
                                 assert_eq!(underline.color, hsla(0.25, 0.5, 0.75, 0.5));
                             }
 
@@ -16156,7 +16161,8 @@ mod tests {
             let style = UnderlineStyle {
                 thickness: px(1.),
                 color: None,
-                wavy: true,
+                style: crate::DecorationStyle::Wavy,
+                lines: Default::default(),
                 offset: px(0.),
             };
             let origin = point(px(2.888_183_8), px(15.357_917));
@@ -16200,7 +16206,8 @@ mod tests {
             let style = UnderlineStyle {
                 thickness: px(2.),
                 color: Some(hsla(0.25, 0.5, 0.75, 0.5)),
-                wavy: true,
+                style: crate::DecorationStyle::Wavy,
+                lines: Default::default(),
                 offset: px(0.),
             };
             let origin = point(px(-1.25), px(9.25));
@@ -16253,7 +16260,8 @@ mod tests {
             let style = UnderlineStyle {
                 thickness: px(1.),
                 color: None,
-                wavy: true,
+                style: crate::DecorationStyle::Wavy,
+                lines: Default::default(),
                 offset: px(0.),
             };
             let origin = point(px(-4.), px(-1.));
@@ -16506,7 +16514,7 @@ mod tests {
     fn assert_same_underline_geometry(actual: &Underline, expected: &Underline) {
         assert_eq!(actual.bounds, expected.bounds);
         assert_eq!(actual.thickness, expected.thickness);
-        assert_eq!(actual.wavy, expected.wavy);
+        assert_eq!(actual.style, expected.style);
         assert_eq!(actual.color, expected.color);
         assert_eq!(actual.pad, expected.pad);
     }

@@ -965,6 +965,38 @@ QuadVertexOutput quad_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_I
     return output;
 }
 
+// The two half-corners belong to the side. Fit an integral number of
+// gaps, with a dot centred on both joins.
+float dot_coverage(float along, float depth, float span, float w, float r0, float r1) {
+    float radius = 0.5 * w;
+    float start = max(radius, r0);
+    float end_pos = max(start, span - max(radius, r1));
+    float a = start - radius;
+    float b = max(0.0, r1 - radius);
+    float arc0 = 0.7853981634 * a;
+    float arc1 = 0.7853981634 * b;
+    float total = arc0 + end_pos - start + arc1;
+    float s = arc0 + along - start;
+    if (along < start && a > 0.0) {
+        s = arc0 - a * atan2(start - along, max(0.0, r0 - depth));
+    } else if (along > end_pos && b > 0.0) {
+        s = total - arc1 + b * atan2(along - end_pos, max(0.0, r1 - depth));
+    }
+    float count = max(1.0, floor(total / (2.0 * w) + 0.5));
+    float pitch = max(1e-5, total / count);
+    float at = clamp(floor(s / pitch + 0.5), 0.0, count) * pitch;
+    float2 center = float2(start + at - arc0, radius);
+    if (at < arc0) {
+        float angle = (arc0 - at) / max(a, 1e-5);
+        center = float2(start - a * sin(angle), r0 - a * cos(angle));
+    } else if (at > total - arc1) {
+        float angle = (at - total + arc1) / max(b, 1e-5);
+        center = float2(end_pos + b * sin(angle), r1 - b * cos(angle));
+    }
+    return saturate(radius + 0.5 - distance(float2(along, depth), center));
+}
+
+
 // vue-native fork: `quad_fragment` before the content mask's corners; it returns
 // from a handful of places, and the wrapper below takes them all.
 float4 quad_color(QuadFragmentInput input) {
@@ -1105,8 +1137,43 @@ float4 quad_color(QuadFragmentInput input) {
     float4 color = interior_color;
     if (border_sdf < antialias_threshold) {
         float4 border_color = input.border_color;
-        // Dashed border logic when border_style == 1
-        if (quad.border_style == 1) {
+        uint style = quad.border_style;
+        if (style >= 2u) {
+            bool horizontal = corner_to_point.x * border.y <= corner_to_point.y * border.x;
+            uint side = 0u;
+            float w = border.y;
+            float along = the_point.x;
+            float depth = -corner_to_point.y;
+            float span = size.x;
+            float r0 = quad.corner_radii.top_left;
+            float r1 = quad.corner_radii.top_right;
+            if (horizontal) {
+                if (center_to_point.y >= 0.0) {
+                    side = 2u;
+                    r0 = quad.corner_radii.bottom_left;
+                    r1 = quad.corner_radii.bottom_right;
+                }
+            } else {
+                w = border.x;
+                along = the_point.y;
+                depth = -corner_to_point.x;
+                span = size.y;
+                side = 3u;
+                r1 = quad.corner_radii.bottom_left;
+                if (center_to_point.x >= 0.0) {
+                    side = 1u;
+                    r0 = quad.corner_radii.top_right;
+                    r1 = quad.corner_radii.bottom_right;
+                }
+            }
+            if (style >= 256u) { style = (style >> (side * 2u)) & 3u; }
+            if (style == 2u && w > 0.0) {
+                border_color.a *= dot_coverage(along, depth, span, w, r0, r1);
+            } else if (style == 3u && w >= 3.0) {
+                border_color.a *= saturate(0.5 + abs(-outer_sdf - w * 0.5) - w / 6.0);
+            }
+        }
+        if (style == 1u) {
             // Position along the perimeter in "dash space", where each dash
             // period has length 1
             float t = 0.0;
@@ -1876,7 +1943,7 @@ struct Underline {
     CornerShapes content_mask_shapes;
     Hsla color;
     float thickness;
-    uint wavy;
+    uint style;
     // See `struct Quad`. An underline rides with the text it decorates.
     TransformationMatrix transformation;
 };
@@ -1919,6 +1986,20 @@ UnderlineVertexOutput underline_vertex(uint vertex_id: SV_VertexID, uint instanc
     return output;
 }
 
+float decoration_coverage(uint style, float2 pos, float width, float t) {
+    if (style == 2u) {
+        float dash = min(width, 3.0 * t);
+        float intervals = max(1.0, floor((width - dash) / (5.0 * t) + 0.5));
+        float pitch = max(0.001, (width - dash) / intervals);
+        float x = pos.x - 0.5 * dash;
+        return saturate(0.5 + 0.5 * dash - abs(x - pitch * floor(x / pitch + 0.5)));
+    }
+    if (style == 3u) {
+        return dot_coverage(pos.x, pos.y, width, t, 0.0, 0.0);
+    }
+    return saturate(0.5 + abs(pos.y - 1.5 * t) - 0.5 * t);
+}
+
 float4 underline_fragment(UnderlineFragmentInput input): SV_Target {
     const float WAVE_FREQUENCY = 2.0;
     const float WAVE_HEIGHT_RATIO = 0.8;
@@ -1926,7 +2007,11 @@ float4 underline_fragment(UnderlineFragmentInput input): SV_Target {
     Underline underline = underlines[input.underline_id];
     float mask = content_mask_coverage(input.position.xy, underline.content_mask,
                                        underline.content_mask_radii, underline.content_mask_shapes);
-    if (underline.wavy) {
+    if (underline.style >= 2u) {
+        mask *= decoration_coverage(underline.style, input.local_position - underline.bounds.origin,
+                                    underline.bounds.size.x, underline.thickness);
+    }
+    if (underline.style == 1u) {
         float half_thickness = underline.thickness * 0.5;
         float2 origin = underline.bounds.origin;
 

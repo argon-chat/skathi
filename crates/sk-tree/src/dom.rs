@@ -487,6 +487,7 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
                 .find_map(|n| n.computed.as_ref().and_then(|cs| cs.base.text.text_align));
             match declared {
                 None => "start",
+                Some(gpui::TextAlign::Justify) => "justify",
                 Some(gpui::TextAlign::Center) => "center",
                 Some(gpui::TextAlign::Right) => "right",
                 Some(_) => "left",

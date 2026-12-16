@@ -3278,7 +3278,7 @@ pub struct Underline {
     pub content_mask: ContentMask<ScaledPixels>,
     pub color: Hsla,
     pub thickness: ScaledPixels,
-    pub wavy: PaddedBool32,
+    pub style: crate::DecorationStyle,
     /// See [`Quad::transformation`]. An underline rides along with the text it
     /// decorates, so it takes the same ambient transform the glyph sprites do.
     pub transformation: TransformationMatrix,
@@ -3327,13 +3327,33 @@ impl From<Shadow> for Primitive {
 /// The style of a border.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
-#[repr(C)]
-pub enum BorderStyle {
-    /// A solid border.
-    #[default]
-    Solid = 0,
-    /// A dashed border.
-    Dashed = 1,
+#[repr(transparent)]
+pub struct BorderStyle(u32);
+
+#[allow(non_upper_case_globals)]
+impl BorderStyle {
+    /// Continuous stroke.
+    pub const Solid: Self = Self(0);
+    /// Rectangular dashes.
+    pub const Dashed: Self = Self(1);
+    /// Round dots.
+    pub const Dotted: Self = Self(2);
+    /// Two strokes with a gap.
+    pub const Double: Self = Self(3);
+
+    /// Uniform borders keep their scalar encoding. Otherwise use two bits per side.
+    pub fn sides(sides: Edges<Self>) -> Self {
+        let Edges {
+            top,
+            right,
+            bottom,
+            left,
+        } = sides;
+        if top == right && top == bottom && top == left {
+            return top;
+        }
+        Self(256 | top.0 | right.0 << 2 | bottom.0 << 4 | left.0 << 6)
+    }
 }
 
 /// A data type representing a 2 dimensional transformation that can be applied to an element.
@@ -3944,7 +3964,7 @@ mod tests {
             content_mask: ContentMask::rect(square(x)),
             color: Hsla::default(),
             thickness: ScaledPixels(1.),
-            wavy: false.into(),
+            style: Default::default(),
             transformation: TransformationMatrix::unit(),
         }
     }
@@ -4588,7 +4608,7 @@ mod vn_color_group_tests {
             content_mask: mask,
             color: colour,
             thickness: ScaledPixels(1.),
-            wavy: false.into(),
+            style: Default::default(),
             transformation: TransformationMatrix::unit(),
         });
         let mono = MonochromeSprite {

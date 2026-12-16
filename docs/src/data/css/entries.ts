@@ -1205,7 +1205,10 @@ const typography = section("Typography and text", [
     related: ["keyword-currentcolor"],
   }),
   nativeProp("text-align", "Sets the horizontal alignment of the lines of text in a block.", {
-    values: [v("left", OK), v("right", OK), v("center", OK), v("start", OK), v("end", OK), v("justify", NO)],
+    values: [v("left", OK), v("right", OK), v("center", OK), v("start", OK), v("end", OK), v("justify", OK)],
+    notes: [
+      "Justification expands word spaces on wrapped lines. The final line and lines ending in a forced break keep their natural spacing.",
+    ],
     related: ["text-align-last", "text-justify"],
   }),
   prop("text-align-last", NO, "Sets the alignment of the last line of a block.", { related: ["text-align"] }),
@@ -1219,39 +1222,23 @@ const typography = section("Typography and text", [
     "text-decoration",
     "Draws lines on text, setting their kind, style, color and thickness in one declaration.",
     {
-      limitations: [
-        "Underline and line-through are drawn; overline is not.",
-        "A style such as `wavy` or a thickness written in the shorthand is ignored without an advisory; set `text-decoration-style` and `text-decoration-thickness` as longhands.",
-      ],
       notes: ["Use `text-decoration-line: none` to undo a decoration."],
       related: ["text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness"],
     },
   ),
-  prop("text-decoration-line", PART, "Sets which lines are drawn on text: underline, overline or line-through.", {
+  prop("text-decoration-line", OK, "Sets which lines are drawn on text: underline, overline or line-through.", {
     values: [
       v("underline", OK),
       v("line-through", OK),
       v("none", OK, "Undoes an earlier decoration."),
-      v("overline", NO),
+      v("overline", OK),
     ],
-    limitations: ["Underline and line-through are drawn; overline is not."],
     related: ["text-decoration"],
   }),
-  prop(
-    "text-decoration-style",
-    PART,
-    "Sets the style of text decoration lines: solid, double, dotted, dashed or wavy.",
-    {
-      values: [
-        v("solid", OK),
-        v("wavy", OK),
-        v("dotted", PART, "Drawn solid."),
-        v("dashed", PART, "Drawn solid."),
-        v("double", PART, "Drawn solid."),
-      ],
-      related: ["text-decoration"],
-    },
-  ),
+  prop("text-decoration-style", OK, "Sets the style of text decoration lines: solid, double, dotted, dashed or wavy.", {
+    values: [v("solid", OK), v("wavy", OK), v("dotted", OK), v("dashed", OK), v("double", OK)],
+    related: ["text-decoration"],
+  }),
   nativeProp("text-decoration-color", "Sets the color of text decoration lines.", {
     animates: "interpolated",
     related: ["text-decoration"],
@@ -1713,16 +1700,14 @@ const backgrounds = section("Backgrounds and borders", [
     aliases: ["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"],
   }),
   sh("border-style", PART, "Sets the line style of an element's border.", {
-    limitations: [
-      "All four sides share one line style: in `border-style: dashed solid` every side draws dashed, and across the side longhands the last one declared wins.",
-    ],
+    notes: ["Each side has its own style. A double border thinner than three device pixels draws solid."],
     values: [
       v("solid", OK),
       v("dashed", OK),
       v("none", OK),
       v("hidden", OK),
-      v("dotted", PART, "Drawn solid."),
-      v("double", PART, "Drawn solid."),
+      v("dotted", OK),
+      v("double", OK),
       v("groove", PART, "Drawn solid."),
       v("ridge", PART, "Drawn solid."),
       v("inset", PART, "Drawn solid."),
@@ -1811,7 +1796,7 @@ const backgrounds = section("Backgrounds and borders", [
         "outline-style": "Sets the line style of an element's outline.",
         "outline-offset": "Sets the space between an element's outline and its border.",
       }[name] ?? "",
-      { limitations: ["`dotted` draws dashed."], related: OUTLINES.filter((s) => s !== name) },
+      { related: OUTLINES.filter((s) => s !== name) },
     ),
   ),
   prop(

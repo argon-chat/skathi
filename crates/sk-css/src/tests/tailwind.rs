@@ -681,3 +681,62 @@ fn caret_color_tracks_the_control_and_color_scheme() {
         );
     }
 }
+
+#[test]
+fn trail_lines() {
+    use gpui::{BorderStyle as B, DecorationStyle as D};
+    for args in [&["--page"][..], &["--page", "--nested"]] {
+        let engine = Engine::compile(&generate(args));
+        let mut d = doc();
+        d.nodes[2].1 = "border-2 border-dotted overline decoration-dashed";
+        d.nodes[3].1 = "border-4 border-double underline decoration-double";
+        d.nodes[4].1 = "underline decoration-dotted text-justify";
+        let states = cascade(&engine, &d, &Env::default());
+        let a = &states[1].base;
+        let b = &states[2].base;
+        let c = &states[3].base;
+        assert_eq!(a.vn_border_styles.top, Some(Some(B::Dotted)));
+        assert_eq!(b.vn_border_styles.bottom, Some(Some(B::Double)));
+        assert_eq!(a.text.underline.unwrap().lines, gpui::DecorationLines::Over);
+        assert_eq!(a.text.underline.unwrap().style, D::Dashed);
+        assert_eq!(b.text.underline.unwrap().style, D::Double);
+        assert_eq!(c.text.underline.unwrap().style, D::Dotted);
+        assert_eq!(c.text.text_align, Some(gpui::TextAlign::Justify));
+    }
+}
+
+#[test]
+#[ignore]
+fn border_paint_timing() {
+    use gpui::{px, Bounds, Corners, Edges};
+    for (name, css) in [
+        ("solid", "background: red; border: 2px solid blue"),
+        ("gradient", "background:linear-gradient(to right,red,blue)"),
+        ("dotted", "border:4px dotted blue"),
+        ("double", "border:4px double blue"),
+    ] {
+        let style = mapper::parse_inline_style(css, &mut Vec::new());
+        let r = style.refinement.as_deref().cloned().unwrap_or_default();
+        let extras = &style.extras;
+        let gradient = extras
+            .background_images
+            .as_deref()
+            .and_then(|v| v.first())
+            .map(|g| g.background);
+        let bg = gradient.unwrap_or_else(|| gpui::rgb(0xff0000).into());
+        for _ in 0..5 {
+            let now = std::time::Instant::now();
+            for _ in 0..100_000 {
+                std::hint::black_box(gpui::quad(
+                    Bounds::new(gpui::point(px(10.), px(10.)), gpui::size(px(50.), px(40.))),
+                    Corners::default(),
+                    std::hint::black_box(bg).opacity(0.9),
+                    Edges::all(px(2.)),
+                    r.border_color.unwrap_or_else(gpui::black),
+                    r.border_style.unwrap_or_default(),
+                ));
+            }
+            eprintln!("{name} {:?}", now.elapsed());
+        }
+    }
+}

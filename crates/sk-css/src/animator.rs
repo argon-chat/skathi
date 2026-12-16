@@ -3005,7 +3005,8 @@ mod tests {
             r.text.underline = Some(gpui::UnderlineStyle {
                 thickness: px(3.0),
                 color: Some(c),
-                wavy: true,
+                style: gpui::DecorationStyle::Wavy,
+                lines: Default::default(),
                 offset: px(2.0),
             });
             r
@@ -3033,7 +3034,7 @@ mod tests {
             px(3.0),
             "the base's thickness survives the overlay"
         );
-        assert!(u.wavy, "…and so does its waviness");
+        assert_eq!(u.style, gpui::DecorationStyle::Wavy);
         assert_eq!(u.offset, px(2.0), "…and its offset");
         let c = u.color.expect("with a colour of its own");
         assert!(c != red && c != blue, "interpolated, not snapped: {c:?}");
