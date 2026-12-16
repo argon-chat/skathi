@@ -9,6 +9,11 @@ use gpui::{
     Bounds, CoverageMask, DevicePixels, FontId, GlyphOutline, HintMetrics, RenderGlyphParams,
     TextRendering, VerticalHint,
 };
+use skrifa::{
+    FontRef, GlyphId, MetadataProvider, Tag,
+    instance::{Location, Size},
+    outline::{DrawSettings, OutlineGlyphCollection, OutlinePen, pen::PathStyle},
+};
 use windows::{
     Win32::Graphics::{Direct2D::Common::*, DirectWrite::*},
     core::*,
@@ -141,14 +146,21 @@ fn fetch_outline(
     glyph: u16,
     ppem: f32,
 ) -> Result<GlyphOutline> {
-    let Some(ParsedFace { face: parsed, .. }) = parsed else {
+    let Some(parsed) = parsed else {
         return directwrite_outline(face, glyph, ppem);
     };
     let mut sink = TtfSink {
         outline: GlyphOutline::default(),
-        scale: ppem / parsed.units_per_em() as f32,
+        scale: ppem / f32::from(parsed.units_per_em),
     };
-    parsed.outline_glyph(ttf_parser::GlyphId(glyph), &mut sink);
+    let Some(outline) = parsed.glyphs.get(GlyphId::new(u32::from(glyph))) else {
+        return directwrite_outline(face, glyph, ppem);
+    };
+    let settings = DrawSettings::unhinted(Size::unscaled(), &parsed.location)
+        .with_path_style(PathStyle::HarfBuzz);
+    if outline.draw(settings, &mut sink).is_err() {
+        return directwrite_outline(face, glyph, ppem);
+    }
     sink.outline.close();
     Ok(sink.outline)
 }
@@ -158,7 +170,7 @@ struct TtfSink {
     scale: f32,
 }
 
-impl ttf_parser::OutlineBuilder for TtfSink {
+impl OutlinePen for TtfSink {
     fn move_to(&mut self, x: f32, y: f32) {
         self.outline.move_to(x * self.scale, -y * self.scale);
     }
@@ -230,7 +242,9 @@ impl FontFile {
 /// A face's font data parsed at the face's axis values, for a face DirectWrite does not simulate.
 struct ParsedFace {
     // Declared first: dropped before the file it borrows.
-    face: ttf_parser::Face<'static>,
+    glyphs: OutlineGlyphCollection<'static>,
+    location: Location,
+    units_per_em: u16,
     _file: Rc<FontFile>,
 }
 
@@ -241,19 +255,26 @@ impl ParsedFace {
         }
         // SAFETY: `_file` keeps the bytes mapped for as long as the parsed face lives.
         let bytes: &'static [u8] = unsafe { std::mem::transmute(file.bytes()) };
-        let mut parsed = ttf_parser::Face::parse(bytes, file.index).ok()?;
+        let parsed = FontRef::from_index(bytes, file.index).ok()?;
+        let mut location = Location::default();
         if let Ok(face) = face.cast::<IDWriteFontFace5>() {
             let count = unsafe { face.GetFontAxisValueCount() } as usize;
             let mut axes = vec![DWRITE_FONT_AXIS_VALUE::default(); count];
             if count > 0 && unsafe { face.GetFontAxisValues(&mut axes) }.is_ok() {
-                for axis in axes {
-                    let tag = ttf_parser::Tag::from_bytes(&axis.axisTag.0.to_le_bytes());
-                    parsed.set_variation(tag, axis.value);
-                }
+                location = parsed.axes().location(
+                    axes.iter()
+                        .map(|axis| (Tag::new(&axis.axisTag.0.to_le_bytes()), axis.value)),
+                );
             }
         }
+        let units_per_em = parsed.metrics(Size::unscaled(), &location).units_per_em;
+        if units_per_em == 0 {
+            return None;
+        }
         Some(Self {
-            face: parsed,
+            glyphs: parsed.outline_glyphs(),
+            location,
+            units_per_em,
             _file: file,
         })
     }
