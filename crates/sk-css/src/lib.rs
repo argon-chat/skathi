@@ -2402,6 +2402,7 @@ impl Engine {
                         | CssRule::Media(_)
                         | CssRule::Supports(_)
                         | CssRule::Container(_)
+                        | CssRule::LayerBlock(_)
                 ) {
                     self.collect_scope(
                         std::slice::from_ref(nested),
@@ -8029,6 +8030,34 @@ mod tests {
     }
 
     #[test]
+    fn nesting_preserves_selector_positions_specificity_and_declaration_order() {
+        let doc = nested_doc();
+        for (css, index) in [
+            (".tab { & + .inner { opacity:.4 } }", 4),
+            (".tab { .inner & { opacity:.4 } }", 5),
+            ("a { &.tab { opacity:.4 } }", 3),
+            (".page { .nav { > .inner { & > a { opacity:.4 } } } }", 5),
+            (".page, #other { .tab { opacity:.4 } } .page .nav .tab { opacity:.8 }", 3),
+            (".tab { opacity:.2; & { opacity:.8 } opacity:.4 }", 3),
+            (".nav { @layer base { opacity:.4 } }", 2),
+            (".nav { @media (width >= 0px) { @supports (display:flex) { > a { opacity:.4 } } } }", 3),
+        ] {
+            let engine = Engine::compile(css);
+            let states = cascade(&engine, &doc, &Env::default());
+            assert_eq!(states[index-1].base.opacity, Some(0.4), "{css} {:?}", engine.diagnostics);
+        }
+        let engine = Engine::compile(".tab { &:hover { opacity:.4 } }");
+        assert_eq!(
+            cascade(&engine, &doc, &Env::default())[2]
+                .hover
+                .as_ref()
+                .unwrap()
+                .opacity,
+            Some(0.4)
+        );
+    }
+
+    #[test]
     fn scope_anchors_a_query_at_the_element_it_was_called_on() {
         let d = nested_doc();
         let all = refs(&d);
@@ -11055,6 +11084,55 @@ mod tests {
                 TileLength::Fraction(expected),
                 "{important}"
             );
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn registered_frame_timing() {
+        use std::hint::black_box;
+        for (label, effect) in [
+            ("transition", "transition: --offset 10s linear"),
+            ("keyframe", "animation: travel 10s linear infinite"),
+        ] {
+            let engine = Engine::compile(&format!(
+                r#"
+                @property --offset {{ syntax: "<percentage>"; inherits: false; initial-value: 0%; }}
+                @keyframes travel {{ to {{ --offset: -200%; }} }}
+                .box {{ background-position: var(--offset) 0; {effect}; }}
+            "#
+            ));
+            let env = Env::default();
+            let old = engine.compute(box_node(), None, &env);
+            let inline = parse_inline_style("--offset:-200%", &mut Vec::new());
+            let states = if label == "transition" {
+                engine.compute_node(
+                    box_node(),
+                    Some(&inline),
+                    &Rc::new(Vars::default()),
+                    None,
+                    &env,
+                    &mut Vec::new(),
+                )
+            } else {
+                engine.compute(box_node(), None, &env)
+            };
+            for _ in 0..6 {
+                let now = Instant::now();
+                let mut animator = Animator::new();
+                animator.on_computed(1, Some(&old), &states, now);
+                animator.on_computed_animations(1, &states, now, &|name| {
+                    engine.keyframes_for(name, &states.vars, &env, &mut Vec::new())
+                });
+                let start = Instant::now();
+                for i in 0..5000 {
+                    let t = now + Duration::from_millis(i);
+                    animator.tick(t);
+                    black_box(animator.overlay(1, &states.base, t));
+                    black_box(animator.animated_extras(1, t));
+                }
+                eprintln!("{label} {:?}", start.elapsed());
+            }
         }
     }
 

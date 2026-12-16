@@ -148,6 +148,18 @@ fn container_type_and_name_compute_and_contain_the_size() {
 }
 
 #[test]
+fn nesting_inside_container_queries_keeps_the_parent() {
+    sized(1, 450., 100.);
+    let chain = chain(&[(1, INLINE, &[])]);
+    for selector in [".x", ".other"] {
+        let engine = Engine::compile(&format!(
+            "{selector} {{ @container (width > 400px) {{ opacity:.2; &.x {{ opacity:.5 }} }} }}"
+        ));
+        assert_eq!(opacity(&engine, &chain), (selector == ".x").then_some(0.5));
+    }
+}
+
+#[test]
 fn a_width_query_follows_the_nearest_inline_container() {
     let engine = Engine::compile("@container (min-width: 400px) { .x { opacity: 0.5 } }");
     assert!(engine.diagnostics.is_empty(), "{:?}", engine.diagnostics);

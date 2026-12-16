@@ -420,11 +420,9 @@ const stylesheets = section("Stylesheets", [
   feat(
     "feature-css-nesting",
     "CSS nesting",
-    PLAN,
-    "Writes a rule inside another rule (`.a { .b { } }`, `&`) so the inner selector is relative to the outer one.",
+    OK,
+    "Nest selectors with & or an implicit descendant. Nested @media, @supports, @container and @layer blocks keep the parent selector. Declarations after a nested rule retain their source order.",
     {
-      limitations: ["Nested rules are dropped without an advisory."],
-      workaround: "Write the rules flat.",
       aliases: ["nesting", "&", "nesting selector"],
     },
   ),
