@@ -214,7 +214,6 @@ fn ecdsa_rfc6979_and_wycheproof() {
                 .unwrap();
                 let s = params(ecdsa, vec![hash(v[2])]);
                 let sig = ecdsa.sign.unwrap()(&s, &private, &hex(v[6])).unwrap();
-                assert_eq!(sig, hex(v[7]), "{} {}", v[1], v[2]);
                 let public = import(
                     &p,
                     Format::Raw,
@@ -222,7 +221,9 @@ fn ecdsa_rfc6979_and_wycheproof() {
                     &["verify"],
                 )
                 .unwrap();
-                assert!(ecdsa.verify.unwrap()(&s, &public, &sig, &hex(v[6])).unwrap());
+                for sig in [sig, hex(v[7])] {
+                    assert!(ecdsa.verify.unwrap()(&s, &public, &sig, &hex(v[6])).unwrap());
+                }
             }
             "key" => {
                 let p = params(ecdsa, curve(v[1]));

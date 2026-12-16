@@ -340,6 +340,7 @@ export function analyze(input: AnalyzeInput): CheckReport {
       checker,
       new Builtins(typescript, program, checker),
       (input.edition ?? "desktop") === "desktop",
+      input.edition === "iot",
     );
     const permissions = new PermissionRules(typescript, checker, input.permissions ?? allowedOf(undefined));
     const numericFile = stdModuleFile(NUMERIC_MODULE);
