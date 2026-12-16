@@ -73,7 +73,10 @@ impl Kind {
     fn private(self, seed: &[u8; 32]) -> Box<dyn KeyMaterial> {
         match self {
             Kind::Ed => Box::new(EdPrivate(SigningKey::from_bytes(seed))),
-            Kind::X => Box::new(XPrivate(StaticSecret::from(*seed))),
+            Kind::X => {
+                let copy = zeroize::Zeroizing::new(*seed);
+                Box::new(XPrivate(StaticSecret::from(*copy)))
+            }
         }
     }
 }
@@ -145,8 +148,12 @@ fn bytes32(data: &[u8]) -> Result<[u8; 32]> {
 fn import(p: &Params, f: Format, data: KeyData, opts: Options, kind: Kind) -> Result<KeyHandle> {
     let public =
         |opts: Options, bytes: [u8; 32]| key(p, KeyKind::Public, opts, Box::new(Public(bytes)));
-    let private = |opts: Options, seed: &[u8]| -> Result<KeyHandle> {
-        let seed = zeroize::Zeroizing::new(bytes32(seed)?);
+    let private = |opts: Options, data: &[u8]| -> Result<KeyHandle> {
+        let mut seed = zeroize::Zeroizing::new([0; 32]);
+        if data.len() != seed.len() {
+            return Err(Error::data("The key must be 32 bytes"));
+        }
+        seed.copy_from_slice(data);
         key(p, KeyKind::Private, opts, kind.private(&seed))
     };
     match (f, data) {

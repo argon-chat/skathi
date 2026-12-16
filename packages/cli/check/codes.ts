@@ -624,6 +624,15 @@ const CODES: CodeInfo[] = [
     fix: "Use a supported method and algorithm. See the SubtleCrypto web reference for the list.",
   },
   {
+    code: "SK6016",
+    severity: "warning",
+    title: "P-256 is not recommended",
+    explanation:
+      'The security of the P-256 curve is under review, and no details have been published. Keys on it still work. Reported for a literal `namedCurve: "P-256"` or JWK `crv: "P-256"` passed to a SubtleCrypto method, in apps for an edition whose host implements ECDSA and ECDH. The host also logs the advice once, the first time the app uses such a key.',
+    example: 'await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"])',
+    fix: 'Use P-384, Ed25519 or ML-DSA for signatures and X25519 or ML-KEM for key agreement: { name: "ECDSA", namedCurve: "P-384" }, "Ed25519", "X25519". Allow SK6016 where a peer only speaks P-256.',
+  },
+  {
     code: "SK7001",
     severity: "error",
     title: "two `skathi:numeric` types meet in one operator",

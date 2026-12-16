@@ -31,27 +31,29 @@ Set `edition` in sk.config.json. Without it, the app is a desktop app.
 
 The engine is the same: the renderer, CSS, text layout, the JS engine and your components behave the same in both editions. What differs is the set of system services around it.
 
-| Part                                                                 | desktop        | iot                                  |
-| -------------------------------------------------------------------- | -------------- | ------------------------------------ |
-| Rendering, CSS, text, Canvas 2D                                      | yes            | yes                                  |
-| `fetch`, WebSocket, `localStorage`, IndexedDB, `navigator.clipboard` | yes            | yes                                  |
-| Web Audio, `<lottie>`                                                | yes            | yes                                  |
-| `<video>`                                                            | yes            | yes, when GStreamer is on the system |
-| `skathi:ffi`, `skathi:fs`, `skathi:process`                          | yes            | yes                                  |
-| `skathi:serial`, `skathi:hid`, `skathi:usb`                          | yes            | yes                                  |
-| `navigator.connection`, `skathi:network` with `TcpSocket`            | yes            | yes                                  |
-| Web Crypto Ed25519, X25519, ECDSA and ECDH (P-256, P-384, P-521)     | no             | yes                                  |
-| WebGPU (`navigator.gpu`) and `skathi:gpu`                            | yes            | no                                   |
-| Spatial audio                                                        | Windows        | no                                   |
-| `appTray`, `appHotkeys`, `appNotifications`                          | yes            | no                                   |
-| File pickers, `<input type=file>`, Save As, native questions         | yes            | no                                   |
-| `navigator.share`, passkeys, `navigator.mediaSession`, app badge     | yes            | no                                   |
-| Screen capture (`appCapture`)                                        | Windows, macOS | no                                   |
-| Gamepads (`navigator.getGamepads`, `skathi:gamepad`)                 | yes            | no                                   |
-| `<iframe>` (the system webview)                                      | Windows, macOS | no                                   |
-| Screen Wake Lock, power profile                                      | yes            | no                                   |
-| Linux: the Secret Service, desktop portals, AT-SPI                   | yes            | no; Wayland only                     |
-| Devtools                                                             | yes            | yes                                  |
+| Part                                                                             | desktop        | iot                                  |
+| -------------------------------------------------------------------------------- | -------------- | ------------------------------------ |
+| Rendering, CSS, text, Canvas 2D                                                  | yes            | yes                                  |
+| `fetch`, WebSocket, `localStorage`, IndexedDB, `navigator.clipboard`             | yes            | yes                                  |
+| Web Audio, `<lottie>`                                                            | yes            | yes                                  |
+| `<video>`                                                                        | yes            | yes, when GStreamer is on the system |
+| `skathi:ffi`, `skathi:fs`, `skathi:process`                                      | yes            | yes                                  |
+| `skathi:serial`, `skathi:hid`, `skathi:usb`                                      | yes            | yes                                  |
+| `navigator.connection`, `skathi:network` with `TcpSocket`                        | yes            | yes                                  |
+| Web Crypto Ed25519, X25519, ECDSA and ECDH (P-384, P-521; P-256 not recommended) | no             | yes                                  |
+| WebGPU (`navigator.gpu`) and `skathi:gpu`                                        | yes            | no                                   |
+| Spatial audio                                                                    | Windows        | no                                   |
+| `appTray`, `appHotkeys`, `appNotifications`                                      | yes            | no                                   |
+| File pickers, `<input type=file>`, Save As, native questions                     | yes            | no                                   |
+| `navigator.share`, passkeys, `navigator.mediaSession`, app badge                 | yes            | no                                   |
+| Screen capture (`appCapture`)                                                    | Windows, macOS | no                                   |
+| Gamepads (`navigator.getGamepads`, `skathi:gamepad`)                             | yes            | no                                   |
+| `<iframe>` (the system webview)                                                  | Windows, macOS | no                                   |
+| Screen Wake Lock, power profile                                                  | yes            | no                                   |
+| Linux: the Secret Service, desktop portals, AT-SPI                               | yes            | no; Wayland only                     |
+| Devtools                                                                         | yes            | yes                                  |
+
+> **Warning:** P-256 is not recommended. Its security is under review upstream, and no details have been published. P-256 keys still work, and the host logs this advice the first time an app uses one. Use P-384, Ed25519 or ML-DSA for signatures, and X25519 or ML-KEM for key agreement.
 
 Without GStreamer, a `<video>` in the iot edition fires `error` and the rest of the app runs as usual. In the API reference, entries an edition leaves out carry a label such as <span class="edition-label edition-label-flag">Desktop only</span>; entries without a label are in every edition.
 

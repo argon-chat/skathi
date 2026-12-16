@@ -180,6 +180,7 @@ pub static ECDSA: Algorithm = Algorithm {
     export: Some(export),
     sign: Some(sign),
     verify: Some(verify),
+    advisory: Some(advisory),
     ..Algorithm::new("ECDSA")
 };
 
@@ -193,8 +194,18 @@ pub static ECDH: Algorithm = Algorithm {
     import: Some(|p, f, data, opts| import(p, f, data, opts, &ECDH_RULES)),
     export: Some(export),
     derive_bits: Some(derive),
+    advisory: Some(advisory),
     ..Algorithm::new("ECDH")
 };
+
+/// Said once per process, the first time a P-256 key is created or used.
+pub const P256_ADVISORY: &str =
+    "P-256 is not recommended: its security is under review. Use P-384, \
+     Ed25519 or ML-DSA for signatures and X25519 or ML-KEM for key agreement.";
+
+fn advisory(params: &KeyParams) -> Option<&'static str> {
+    (params.named_curve == Some(Curve::P256.name())).then_some(P256_ADVISORY)
+}
 
 fn params(curve: Curve) -> KeyParams {
     KeyParams {
@@ -394,7 +405,7 @@ macro_rules! hashed {
     };
 }
 
-fn sign_with<C, D>(d: &[u8], data: &[u8]) -> Result<Bytes>
+fn sign_with<C, D>(d: &[u8], data: &[u8], ad: &[u8]) -> Result<Bytes>
 where
     C: EcdsaCurve + CurveArithmetic,
     D: Digest + BlockSizeUser,
@@ -403,7 +414,7 @@ where
     let secret = elliptic_curve::SecretKey::<C>::from_slice(d)
         .map_err(|_| Error::operation("Invalid private key"))?;
     let scalar = Zeroizing::new(NonZeroScalar::<C>::from(&secret));
-    let (sig, _) = sign_prehashed_rfc6979::<C, D>(&scalar, &D::digest(data), &[]);
+    let (sig, _) = sign_prehashed_rfc6979::<C, D>(&scalar, &D::digest(data), ad);
     Ok(Bytes::new(sig.to_bytes().to_vec()))
 }
 
@@ -424,10 +435,18 @@ where
     verify_prehashed::<C>(&q.to_projective(), &D::digest(data), &sig).is_ok()
 }
 
+// RFC 6979 section 3.6: fresh additional data keeps the nonce secret even if the
+// deterministic derivation is faulted or observed through a side channel.
 fn sign(p: &Params, k: &KeyHandle, data: &[u8]) -> Result<Bytes> {
+    let mut ad = Zeroizing::new([0u8; 32]);
+    getrandom::fill(&mut *ad).map_err(|_| Error::operation("No randomness for the signature"))?;
+    sign_hedged(p, k, data, &*ad)
+}
+
+fn sign_hedged(p: &Params, k: &KeyHandle, data: &[u8], ad: &[u8]) -> Result<Bytes> {
     let key = k.material::<Private>()?;
     let h = hash(p)?;
-    curve!(key.curve, C => hashed!(h, sign_with, C, &key.d, data))
+    curve!(key.curve, C => hashed!(h, sign_with, C, &key.d, data, ad))
 }
 
 fn verify(p: &Params, k: &KeyHandle, sig: &[u8], data: &[u8]) -> Result<bool> {
@@ -441,12 +460,12 @@ fn derive(p: &Params, k: &KeyHandle, length: Option<u32>) -> Result<Bytes> {
         .key("public")
         .ok_or_else(|| Error::access("Missing peer key"))?;
     let theirs = peer.material::<Public>()?;
-    if length.is_some_and(|n| n as usize > theirs.curve.size() * 8) {
-        return Err(Error::operation("The length exceeds the shared secret"));
-    }
     let ours = k.material::<Private>()?;
     if ours.curve != theirs.curve {
         return Err(Error::access("The keys are on different curves"));
+    }
+    if length.is_some_and(|n| n as usize > theirs.curve.size() * 8) {
+        return Err(Error::operation("The length exceeds the shared secret"));
     }
     let shared = curve!(ours.curve, C => {
         let secret = elliptic_curve::SecretKey::<C>::from_slice(&ours.d).map_err(|_| Error::operation("Invalid private key"))?;
@@ -454,4 +473,68 @@ fn derive(p: &Params, k: &KeyHandle, length: Option<u32>) -> Result<Bytes> {
         Bytes::new(secret.diffie_hellman(&public).raw_secret_bytes().to_vec())
     });
     Ok(crate::truncate(&shared, length))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn hash(name: &str) -> Params {
+        let h = ["SHA-1", "SHA-256", "SHA-384", "SHA-512"]
+            .into_iter()
+            .find(|n| *n == name)
+            .unwrap();
+        Params {
+            algorithm: &ECDSA,
+            fields: vec![("hash", Value::Hash(h))],
+        }
+    }
+
+    fn signer(curve: Curve, d: &[u8]) -> KeyHandle {
+        let opts = Options {
+            extractable: false,
+            usages: Usages::from_names(["sign"]).unwrap(),
+        };
+        let k = private(curve, d).unwrap();
+        KeyHandle::new(&ECDSA, params(curve), KeyKind::Private, opts, Box::new(k)).unwrap()
+    }
+
+    #[test]
+    fn without_additional_data_signatures_match_rfc6979() {
+        let mut checked = 0;
+        for l in include_str!("../testdata/ecdsa.txt").lines() {
+            let v: Vec<&str> = l.split('|').collect();
+            if v[0] != "rfc6979" {
+                continue;
+            }
+            let curve = Curve::named(Some(v[1])).unwrap();
+            let sig = sign_hedged(&hash(v[2]), &signer(curve, &hex(v[3])), &hex(v[6]), &[]);
+            assert_eq!(*sig.unwrap(), hex(v[7]), "{} {}", v[1], v[2]);
+            checked += 1;
+        }
+        assert_eq!(checked, 24);
+    }
+
+    #[test]
+    fn signatures_of_one_message_differ_and_both_verify() {
+        for curve in [Curve::P256, Curve::P384, Curve::P521] {
+            let k = generate_private(curve).unwrap();
+            let q = k.point.clone();
+            let key = signer(curve, &k.d);
+            let p = hash("SHA-256");
+            let (a, b) = (sign(&p, &key, b"m").unwrap(), sign(&p, &key, b"m").unwrap());
+            assert_ne!(a, b);
+            for sig in [a, b] {
+                let ok = curve!(curve, C => verify_with::<C, sha2::Sha256>(&q, b"m", &sig));
+                assert!(ok);
+            }
+        }
+    }
 }

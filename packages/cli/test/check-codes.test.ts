@@ -44,6 +44,7 @@ describe("the code registry", () => {
     add(analyzeCss().diagnostics);
     add(analyzeFrameworks().diagnostics);
     add(analyzeUnit(["broken.ts", "missing.ts", "crypto.ts"]).diagnostics);
+    add(analyzeUnit(["crypto-curves.ts"], { edition: "iot" }).diagnostics);
     add(analyzeLoose().diagnostics);
     for (const app of ["check-badconfig", "check-unresolved"]) {
       add((await runCheck({ target: join(FIXTURES, app), toolVersion: "test" })).diagnostics);
