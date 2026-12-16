@@ -51,6 +51,7 @@ if (MACOS || WINDOWS) {
             key: n?.is_key_window,
             canBecomeKey: n?.can_become_key,
             visible: n?.is_visible,
+            activeSpace: n?.is_on_active_space,
             panel: n?.workspace_panel,
             level: n?.level,
           }),
@@ -62,11 +63,12 @@ if (MACOS || WINDOWS) {
       await sleep(50);
     }
   }
-  async function native(kind: "main" | "Menu" | "Control"): Promise<Native> {
+  async function nativeWindows() {
     const { windows } = await app.send("windows", { native: true });
-    const w = (windows as { kind: string; title: string; native?: Native }[]).find((w) =>
-      kind === "main" ? w.kind === "main" : w.title === kind,
-    );
+    return windows as { kind: string; title: string; native?: Native }[];
+  }
+  async function native(kind: "main" | "Menu" | "Control"): Promise<Native> {
+    const w = (await nativeWindows()).find((w) => (kind === "main" ? w.kind === "main" : w.title === kind));
     if (!w?.native) throw new Error(`no native state for ${kind}`);
     return w.native;
   }
@@ -258,38 +260,50 @@ if (MACOS || WINDOWS) {
     test.skipIf(!MACOS)(
       "shown while the main window is in fullscreen, the menu joins it and leaves with it",
       async () => {
-        await set("S.visible = false");
-        await app.eval('__SK_WINDOW__.appWindow.setFullscreen(true), "ok"');
-        await until(
-          "fullscreen",
-          async () => (await app.eval("__SK_WINDOW__.appWindow.isFullscreen()")) === true,
-          15_000,
-        );
-        await sleep(1500);
-        try {
-          await set("S.visible = true");
-          const m = await until(
-            "the menu to be a shown child",
+        const fullscreen = async (on: boolean) => {
+          await app.eval(`(() => {
+            const w = __SK_WINDOW__.appWindow;
+            globalThis.__menuFullscreen = null;
+            w.addEventListener("fullscreenchange", () => { globalThis.__menuFullscreen = w.isFullscreen() }, { once: true });
+            w.setFullscreen(${on});
+            return "ok";
+          })()`);
+          await until(
+            `fullscreenchange (${on})`,
+            async () => (await app.eval("globalThis.__menuFullscreen")) === on,
+            15_000,
+          );
+        };
+        const joined = () =>
+          until(
+            "the shown child to share the main window's Space",
             async () => {
-              const x = await menu();
-              return x?.shown && x.ownedByMain ? x : null;
+              const child = await menu();
+              if (!child?.shown || !child.ownedByMain) return null;
+              const windows = await nativeWindows();
+              const main = windows.find((w) => w.kind === "main")?.native?.is_on_active_space;
+              const popup = windows.find((w) => w.title === "Menu")?.native;
+              // A session that does not switch to the fullscreen Space reports both off it.
+              if (typeof main !== "boolean" || !popup?.is_visible || popup.is_on_active_space !== main) return null;
+              return { child, main, popup: popup.is_on_active_space };
             },
             15_000,
           );
-          expect(m.foreground).toBe(false);
-          // A session that does not switch to the fullscreen space reports both off the active one.
-          const [main, popup] = [await native("main"), await native("Menu")].map((n) => n.is_on_active_space);
+        await state("M.S.visible = false");
+        await until("the menu to detach", async () => {
+          const m = await menu();
+          return m && !m.shown && !m.ownedByMain;
+        });
+        await fullscreen(true);
+        try {
+          await state("M.S.visible = true");
+          const { child, main, popup } = await joined();
+          expect(child.foreground).toBe(false);
           expect(popup).toBe(main);
         } finally {
-          await app.eval('__SK_WINDOW__.appWindow.setFullscreen(false), "ok"');
+          await fullscreen(false);
         }
-        await until(
-          "windowed",
-          async () => (await app.eval("__SK_WINDOW__.appWindow.isFullscreen()")) === false,
-          15_000,
-        );
-        await sleep(1500);
-        const after = (await menu())!;
+        const { child: after } = await joined();
         expect(after.shown).toBe(true);
         expect(after.ownedByMain).toBe(true);
       },

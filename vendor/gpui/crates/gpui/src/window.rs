@@ -3250,6 +3250,9 @@ impl Window {
                 // synchronously invoke this callback while App is already borrowed.
                 foreground_executor
                     .spawn(async move {
+                        if window_closed(&cx, handle.window_id()) {
+                            return;
+                        }
                         handle
                             .update(&mut cx, |_, window, cx| window.appearance_changed(cx))
                             .with_context(|| {
@@ -13869,11 +13872,15 @@ mod tests {
             })
             .expect("window exists");
         let before = ERRORS.with(Cell::get);
+        platform_window.simulate_decorations_change(crate::Decorations::Client {
+            tiling: Default::default(),
+        });
         platform_window.simulate_frame_request(RequestFrameOptions {
             require_presentation: true,
             ..Default::default()
         });
         assert!(!cx.app.borrow().windows.contains_key(window.window_id()));
+        cx.run_until_parked();
         assert_eq!(ERRORS.with(Cell::get), before);
     }
 
