@@ -34,7 +34,7 @@ const css = (r: CheckReport, file: string) =>
 
 describe("CSS the engine does not apply (SK4xxx)", () => {
   test("unsupported properties, values, selectors and at-rules in a stylesheet", () => {
-    expect(css(report(), "src/main.css")).toEqual(["3:3:SK4001", "4:3:SK4002", "6:1:SK4004", "16:1:SK4003"]);
+    expect(css(report(), "src/main.css")).toEqual(["3:3:SK4001", "6:1:SK4004", "16:1:SK4003"]);
     expect(css(report(), "src/more.css")).toEqual(["1:1:SK4003"]);
     expect(css(report(), "index.html")).toEqual(["5:7:SK4004"]);
   });
@@ -57,7 +57,7 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
     expect(code("backdrop-filter", "saturate(180%) blur(8px)")).toBeNull();
     expect(code("filter", "url(#shadow)")).toBeNull();
     expect(code("filter", "drop-shadow(0 1px 2px red)")).toBe("SK4006");
-    expect(code("width", "FIT-CONTENT")).toBe("SK4002");
+    expect(code("width", "FIT-CONTENT")).toBeNull();
     expect(code("float", "--side(left)")).toBe("SK4001");
     expect(code("float", "inherit")).toBeNull();
     expect(code("-webkit-text-size-adjust", "100%")).toBeNull();

@@ -7,6 +7,13 @@
         Creek trail · Closed
       </div>
     </div>
-    <input required class="text-3xl required:opacity-90 not-focus:p-2" value="Ridge trail" />
+    <div class="flex w-fit divide-x divide-y border-x-2 rounded-s-lg place-content-center">
+      <span class="size-10 place-self-center rounded-full bg-brand scale-90">A</span>
+      <span class="box-content rounded-ss-lg scale-x-75 indent-2 text-balance">Ridge trail conditions</span>
+    </div>
+    <div class="divide-x-reverse divide-y-reverse divide-x divide-y">
+      <span class="rounded-e-full">North</span><span class="text-clip -underline-offset-2">South</span>
+    </div>
+    <input required class="text-3xl caret-red-500 required:opacity-90 not-focus:p-2" value="Ridge trail" />
   </main>
 </template>

@@ -374,3 +374,224 @@ fn attribute_states_and_parts_follow_control_types() {
         Some(0.3)
     );
 }
+
+#[test]
+fn trail_layout_and_text_utilities() {
+    fixture();
+    let engine = Engine::compile(&generate(&["--page"]));
+    let mut d = doc();
+    d.nodes[1].1 = "flex w-fit border-x-2 rounded-s-lg place-content-center";
+    d.nodes[2].1 = "size-10 place-self-center rounded-full scale-90";
+    d.nodes[3].1 = "box-content rounded-ss-lg scale-x-75 indent-2 text-balance";
+    d.nodes[4].1 = "caret-red-500 text-clip -underline-offset-2";
+    let states = cascade(&engine, &d, &Env::default());
+    let root = &states[0].base;
+    assert_eq!(root.border_widths.left, Some(gpui::px(2.).into()));
+    assert_eq!(root.border_widths.right, root.border_widths.left);
+    assert_eq!(root.corner_radii.top_left, Some(gpui::px(8.).into()));
+    assert_eq!(root.align_content, Some(gpui::AlignContent::Center));
+    assert!(
+        matches!(root.size.width, Some(gpui::Length::VnCalcSize(c)) if c.basis == gpui::VnSizeBasis::FitContent)
+    );
+    let badge = &states[1].base;
+    assert_eq!(badge.vn_scale, Some(Some((0.9, 0.9))));
+    assert_eq!(badge.vn_justify_self, Some(gpui::AlignSelf::Center));
+    let mut style = gpui::Style::default();
+    style.refine(badge);
+    assert_eq!(
+        style
+            .corner_radii_for(gpui::size(gpui::px(40.), gpui::px(40.)), gpui::px(16.))
+            .top_left,
+        gpui::px(20.)
+    );
+    let label = &states[2].base;
+    assert_eq!(label.vn_scale, Some(Some((0.75, 1.))));
+    assert_eq!(label.vn_content_box, Some(true));
+    assert_eq!(label.text.vn_text_indent, Some(gpui::px(8.).into()));
+    assert_eq!(label.text.vn_balance, Some(true));
+    assert_eq!(label.corner_radii.top_left, root.corner_radii.top_left);
+    let input = &states[3];
+    assert!(input.base.text.vn_caret_color.flatten().is_some());
+    assert_eq!(
+        input.base.text.text_overflow,
+        Some(gpui::TextOverflow::Clip)
+    );
+    assert_eq!(input.extras.underline_offset, Some(-2.));
+    for reverse in [false, true] {
+        d.nodes[1].1 = if reverse {
+            "divide-x divide-y divide-x-reverse divide-y-reverse"
+        } else {
+            "divide-x divide-y"
+        };
+        let row = cascade(&engine, &d, &Env::default());
+        let child = &row[1].base.border_widths;
+        let (start, end) = if reverse { (1., 0.) } else { (0., 1.) };
+        assert_eq!(child.left, Some(gpui::px(start).into()));
+        assert_eq!(child.right, Some(gpui::px(end).into()));
+        assert_eq!(child.top, Some(gpui::px(start).into()));
+        assert_eq!(child.bottom, Some(gpui::px(end).into()));
+    }
+}
+
+#[test]
+fn individual_scale_composes_and_animates() {
+    use gpui::{point, px, size, Bounds};
+    let cs = animated(".box { --x:200%; transform-origin:0 0; translate: 10px 20px 2px; rotate:90deg; scale:var(--x) 3 4; transform:translateX(1px) }");
+    let mut style = gpui::Style::default();
+    style.refine(&cs.base);
+    let m = style.transform_matrix(
+        Bounds::new(point(px(0.), px(0.)), size(px(80.), px(40.))),
+        1.,
+    );
+    let p = m.apply(point(px(1.), px(1.)));
+    assert!(
+        (f32::from(p.x) - 7.).abs() < 0.001 && (f32::from(p.y) - 24.).abs() < 0.001,
+        "{p:?}"
+    );
+    let old = animated(".box { scale:none }");
+    let new = animated(".box { scale: 2; transition:scale 1s linear }");
+    let mut a = Animator::new();
+    let now = Instant::now();
+    a.on_computed(1, Some(&old), &new, now);
+    let engine = Engine::compile(
+        "@keyframes grow { from {scale:1} to {scale:200% 3} } .box { animation:grow 1s linear }",
+    );
+    let cs = engine.compute(box_node(), None, &Env::default());
+    a.on_computed_animations(2, &cs, now, &|name| engine.keyframes(name, &Env::default()));
+    for (id, base, y) in [(1, &new.base, 1.5), (2, &cs.base, 2.)] {
+        let half = a
+            .overlay(id, base, now + Duration::from_millis(500))
+            .unwrap()
+            .vn_scale
+            .flatten()
+            .unwrap();
+        assert!(
+            (half.0 - 1.5).abs() < 0.001 && (half.1 - y).abs() < 0.001,
+            "{half:?}"
+        );
+    }
+}
+
+#[test]
+fn logical_edges_and_text_resets_follow_the_cascade() {
+    let a = animated(
+        ".box {border-inline: 3px dashed red;
+          border-block-width: 1px 2px;
+          border-block-style:solid;
+          border-inline-end-color:blue;
+          border-start-end-radius: 9px;
+          border-end-start-radius:5px;
+          place-self:center end;
+          place-content:space-between center}",
+    );
+    let b = animated(
+        ".box {border-left:3px dashed red;
+          border-right:3px dashed blue;
+          border-top:1px solid;
+          border-bottom:2px solid;
+          border-top-right-radius:9px;
+          border-bottom-left-radius:5px;
+          align-self:center;
+          justify-self:end;
+          align-content:space-between;
+          justify-content:center}",
+    );
+    assert_eq!(a.base.border_widths, b.base.border_widths);
+    assert_eq!(a.base.vn_border_colors.left, b.base.vn_border_colors.left);
+    assert_eq!(a.base.vn_border_colors.right, b.base.vn_border_colors.right);
+    assert_eq!(a.base.corner_radii, b.base.corner_radii);
+    assert_eq!(a.base.align_self, b.base.align_self);
+    assert_eq!(a.base.vn_justify_self, b.base.vn_justify_self);
+    assert_eq!(a.base.align_content, b.base.align_content);
+    assert_eq!(a.base.justify_content, b.base.justify_content);
+    let cs = animated(
+        ".box { text-overflow:ellipsis;
+          text-decoration: underline red;
+          grid-template-columns: 1fr 2fr;
+          align-self:center;
+          } .box { text-overflow:clip;
+          text-indent:-4px;
+          text-decoration-color:currentColor;
+          grid-template-columns:none;
+          align-self:auto;
+          text-wrap:nowrap }",
+    );
+    assert_eq!(cs.base.text.text_overflow, Some(gpui::TextOverflow::Clip));
+    assert_eq!(cs.base.text.underline.as_ref().unwrap().color, None);
+    assert_eq!(
+        cs.base.text.white_space,
+        animated(".box{white-space:nowrap}").base.text.white_space
+    );
+    assert_eq!(cs.base.text.vn_text_indent, Some(gpui::px(-4.).into()));
+    assert_eq!(cs.base.vn_align_self_auto, Some(true));
+    assert!(cs.base.vn_grid_cols.as_ref().unwrap().is_empty());
+}
+
+#[test]
+fn huge_radii_are_reduced_before_paint() {
+    use gpui::{px, size};
+    let radius = |r: &StyleRefinement, w: f32, h: f32| {
+        let mut style = gpui::Style::default();
+        style.refine(r);
+        style.corner_radii_for(size(px(w), px(h)), px(16.))
+    };
+    for value in ["calc(infinity * 1px)", "3.40282e38px", "9999px"] {
+        let cs = animated(&format!(
+            ".box {{ border-radius:{value}; outline:2px solid; corner-shape:bevel }}"
+        ));
+        for (w, h) in [(40., 40.), (140., 40.), (40., 1.)] {
+            let r = radius(&cs.base, w, h);
+            assert_eq!(r.top_left, px(h / 2.), "{value}");
+            assert_eq!(r.bottom_right, r.top_left);
+        }
+    }
+    for value in ["3.40282e38%", "3.40282e38rem"] {
+        let cs = animated(&format!(".box {{ border-radius:{value} }}"));
+        assert_eq!(radius(&cs.base, 400., 400.).top_left, px(200.), "{value}");
+    }
+    let mixed =
+        animated(".box {border-start-start-radius:3.40282e38px; border-top-right-radius:2px}");
+    let r = radius(&mixed.base, 80., 40.);
+    assert_eq!(r.top_left, px(40.));
+    assert!(r.top_right < px(0.001));
+    let ellipse = animated(".box {border-radius:3.40282e38px / 1.70141e38px}");
+    assert_eq!(radius(&ellipse.base, 80., 40.).top_left, px(20.));
+    let old = animated(".box {border-radius:0}");
+    let new =
+        animated(".box {border-radius:calc(infinity * 1px);transition:border-radius 1s linear}");
+    let mut a = Animator::new();
+    let now = Instant::now();
+    a.on_computed(1, Some(&old), &new, now);
+    let half = a
+        .overlay(1, &new.base, now + Duration::from_millis(500))
+        .unwrap();
+    assert_eq!(radius(&half, 80., 40.).top_left, px(20.));
+}
+
+#[test]
+fn caret_color_tracks_the_control_and_color_scheme() {
+    let engine = Engine::compile(
+        "input, textarea { color: green; caret-color: red }
+         @media (prefers-color-scheme: dark) { input, textarea { caret-color: blue } }
+         .auto { caret-color: auto }",
+    );
+    let mut d = doc();
+    for tag in ["input", "textarea"] {
+        d.nodes[4].0 = tag;
+        d.nodes[4].1 = "field";
+        for (dark, color) in [(false, "red"), (true, "blue")] {
+            let states = cascade(&engine, &d, &env_at(640., dark, false));
+            assert_eq!(
+                states[3].base.text.vn_caret_color,
+                Some(animated(&format!(".box{{color:{color}}}")).base.text.color)
+            );
+        }
+        d.nodes[4].1 = "auto";
+        let states = cascade(&engine, &d, &env_at(640., false, false));
+        let text = &states[3].base.text;
+        assert_eq!(
+            text.vn_caret_color.flatten().or(text.color),
+            animated(".box{color:green}").base.text.color
+        );
+    }
+}

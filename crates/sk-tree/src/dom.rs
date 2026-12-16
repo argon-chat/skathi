@@ -352,6 +352,7 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
             | "text-shadow"
             | "translate"
             | "rotate"
+            | "scale"
             | "overflow"
             | "overflow-x"
             | "overflow-y"
@@ -462,6 +463,12 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
             .and_then(|style| style.vn_translate)
             .or(cs.base.vn_translate)
             .map_or_else(|| "none".into(), sk_css::translate_css),
+        "scale" => overlay
+            .as_ref()
+            .and_then(|style| style.vn_scale)
+            .or(cs.base.vn_scale)
+            .flatten()
+            .map_or_else(|| "none".into(), sk_css::scale_css),
         "rotate" => overlay
             .as_ref()
             .and_then(|style| style.vn_rotate)
@@ -504,7 +511,7 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
                 },
             }
         }
-        "scale" | "perspective" | "filter" => "none".into(),
+        "perspective" | "filter" => "none".into(),
         "will-change" => "auto".into(),
         "contain" => "none".into(),
         "container-type" => match cs.extras.container_type.unwrap_or(0) {
@@ -1088,6 +1095,27 @@ mod tests {
         assert_eq!(prop(single, "animation-name"), "none");
         assert_eq!(prop(single, "animation-duration"), "0.25s");
         assert_eq!(prop(single, "animation-fill-mode"), "forwards");
+    }
+
+    #[test]
+    fn computed_scale_preserves_identity_and_independent_axes() {
+        let nodes = tree::with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            ["off", "identity", "axes"].map(|class| {
+                let id = t.create_element(div);
+                t.set_class(id, class);
+                t.insert(id, root, 0);
+                id
+            })
+        });
+        tree::set_engine(sk_css::Engine::compile(
+            ".off{scale:none}.identity{scale:100%}.axes{scale:125% 2}",
+        ));
+        tree::restyle_all();
+        for (id, expected) in nodes.into_iter().zip(["none", "1", "1.25 2"]) {
+            assert_eq!(prop(id, "scale"), expected);
+        }
     }
 
     #[test]

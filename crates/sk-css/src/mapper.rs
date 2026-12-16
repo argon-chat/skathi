@@ -578,8 +578,8 @@ impl DecorationPatch {
         };
         if let Some(underline) = text.underline.as_mut() {
             if !cancelled(underline.thickness, underline.color) {
-                if let Some(Some(color)) = self.color {
-                    underline.color = Some(color);
+                if let Some(color) = self.color {
+                    underline.color = color;
                 }
                 if let Some(thickness) = self.thickness {
                     underline.thickness = px(thickness);
@@ -591,8 +591,8 @@ impl DecorationPatch {
         }
         if let Some(strikethrough) = text.strikethrough.as_mut() {
             if !cancelled(strikethrough.thickness, strikethrough.color) {
-                if let Some(Some(color)) = self.color {
-                    strikethrough.color = Some(color);
+                if let Some(color) = self.color {
+                    strikethrough.color = color;
                 }
                 if let Some(thickness) = self.thickness {
                     strikethrough.thickness = px(thickness);
@@ -2962,10 +2962,21 @@ fn lpa_length(v: &LengthPercentageOrAuto) -> Option<Length> {
     }
 }
 
+fn intrinsic_size(basis: gpui::VnSizeBasis) -> Length {
+    Length::VnCalcSize(gpui::VnCalcSize {
+        basis,
+        scale: 1.,
+        offset: px(0.).into(),
+    })
+}
+
 fn size_length(v: &CssSize, axis: u8) -> Option<Length> {
     match v {
         CssSize::Auto => Some(Length::Auto),
         CssSize::LengthPercentage(lp) => lp_definite_on(lp, Some(axis)).map(Length::Definite),
+        CssSize::MinContent(_) => Some(intrinsic_size(gpui::VnSizeBasis::MinContent)),
+        CssSize::MaxContent(_) => Some(intrinsic_size(gpui::VnSizeBasis::MaxContent)),
+        CssSize::FitContent(_) => Some(intrinsic_size(gpui::VnSizeBasis::FitContent)),
         _ => None,
     }
 }
@@ -2975,6 +2986,9 @@ fn max_size_length(v: &lightningcss::properties::size::MaxSize, axis: u8) -> Opt
     match v {
         MaxSize::None => Some(Length::Auto),
         MaxSize::LengthPercentage(lp) => lp_definite_on(lp, Some(axis)).map(Length::Definite),
+        MaxSize::MinContent(_) => Some(intrinsic_size(gpui::VnSizeBasis::MinContent)),
+        MaxSize::MaxContent(_) => Some(intrinsic_size(gpui::VnSizeBasis::MaxContent)),
+        MaxSize::FitContent(_) => Some(intrinsic_size(gpui::VnSizeBasis::FitContent)),
         _ => None,
     }
 }
@@ -2984,7 +2998,14 @@ fn corner(
     relative: &mut Option<Option<gpui::VnCornerRadius>>,
     radius: &lightningcss::values::size::Size2D<LengthPercentage>,
 ) -> bool {
-    let (Some(x), Some(y)) = (lp_definite(&radius.0), lp_definite(&radius.1)) else {
+    let resolve = |value: &LengthPercentage| match value {
+        DimensionPercentage::Calc(c) if calc_term(c, &lp_leaf_px) == Some(f32::INFINITY) => {
+            Some(px(f32::MAX).into())
+        }
+        DimensionPercentage::Dimension(v) => length_value_px(v).map(|n| px(n.min(f32::MAX)).into()),
+        _ => lp_definite(value),
+    };
+    let (Some(x), Some(y)) = (resolve(&radius.0), resolve(&radius.1)) else {
         return false;
     };
     match (x, y) {
@@ -5518,28 +5539,24 @@ fn apply_property(
                 None => unsupported(diagnostics, "align-items"),
             }
         }
+        PlaceContent(_) | PlaceSelf(_) | BorderInline(_) | BorderBlock(_)
+        | BorderInlineStart(_) | BorderInlineEnd(_) | BorderBlockStart(_) | BorderBlockEnd(_)
+        | BorderInlineWidth(_) | BorderInlineStyle(_) | BorderInlineColor(_)
+        | BorderBlockWidth(_) | BorderBlockStyle(_) | BorderBlockColor(_) => {
+            for id in p.property_id().longhands().into_iter().flatten() {
+                if let Some(longhand) = p.longhand(&id) {
+                    apply_property(&longhand, r, x, diagnostics);
+                }
+            }
+        }
         AlignSelf(v, _) => {
             use lightningcss::properties::align::AlignSelf as A;
-            let mapped = match v {
-                // `self-auto`: inherit the parent's align-items. gpui spells that as "unset", and a
-                // refinement cannot express "clear" — so leave the field alone rather than pin it
-                // to Stretch.
-                A::Auto => None,
-                A::Stretch => Some(gpui::AlignItems::Stretch),
-                A::BaselinePosition(_) => Some(gpui::AlignItems::Baseline),
-                A::SelfPosition { value, .. } => Some(self_position(value)),
-                A::Normal => None,
-            };
-            match mapped {
-                Some(m) => r.align_self = Some(m),
-                // `auto`/`normal` mean "defer to the parent", which is already what an unset
-                // refinement does — but say so, because a rule that MEANT to undo an earlier
-                // `self-center` will not.
-                None => unsupported(
-                    diagnostics,
-                    "align-self: auto/normal — cannot undo an earlier align-self",
-                ),
-            }
+            r.vn_align_self_auto = Some(matches!(v, A::Auto));
+            r.align_self = Some(match v {
+                A::Auto | A::Normal | A::Stretch => gpui::AlignItems::Stretch,
+                A::BaselinePosition(_) => gpui::AlignItems::Baseline,
+                A::SelfPosition { value, .. } => self_position(value),
+            });
         }
         AlignContent(v, _) => {
             use gpui::AlignContent as G;
@@ -5559,16 +5576,15 @@ fn apply_property(
                     ContentPosition::Start | ContentPosition::FlexStart => G::FlexStart,
                     ContentPosition::End | ContentPosition::FlexEnd => G::FlexEnd,
                 }),
-                _ => None,
+                A::Normal => Some(G::Stretch),
+                A::BaselinePosition(_) => Some(G::FlexStart),
             };
-            match mapped {
-                Some(m) => r.align_content = Some(m),
-                None => unsupported(diagnostics, "align-content"),
-            }
+            r.align_content = mapped;
         }
         JustifyContent(v, _) => {
             use gpui::JustifyContent as G;
             let mapped = match v {
+                lightningcss::properties::align::JustifyContent::Normal => Some(G::Stretch),
                 lightningcss::properties::align::JustifyContent::ContentDistribution(d) => {
                     use lightningcss::properties::align::ContentDistribution as CD;
                     Some(match d {
@@ -5689,17 +5705,36 @@ fn apply_property(
             use lightningcss::properties::transform::{Transform, Translate};
             r.vn_translate = match value {
                 Translate::None => Some(TransformSpec::IDENTITY),
-                Translate::XYZ { x, y, z } if css_length_px(z) == Some(0.0) => {
+                Translate::XYZ { x, y, z } => {
+                    if css_length_px(z) != Some(0.0) {
+                        once(
+                            diagnostics,
+                            "'translate' applies X and Y only. Omit the Z offset.".into(),
+                        );
+                    }
                     individual_transform(Transform::Translate(x.clone(), y.clone()), diagnostics)
                 }
-                Translate::XYZ { .. } => {
-                    once(
-                        diagnostics,
-                        "'translate' supports only X and Y offsets".into(),
-                    );
-                    None
-                }
             };
+        }
+        Scale(value) => {
+            use lightningcss::properties::transform::Scale;
+            use lightningcss::values::percentage::NumberOrPercentage;
+            let number = |value: &NumberOrPercentage| match value {
+                NumberOrPercentage::Number(n) => *n,
+                NumberOrPercentage::Percentage(p) => p.0,
+            };
+            r.vn_scale = Some(match value {
+                Scale::None => None,
+                Scale::XYZ { x, y, z } => {
+                    if number(z) != 1. {
+                        once(
+                            diagnostics,
+                            "'scale' applies X and Y only. Omit the Z factor.".into(),
+                        );
+                    }
+                    Some((number(x), number(y)))
+                }
+            });
         }
         Rotate(value) => {
             use lightningcss::properties::transform::{Rotate, Transform};
@@ -5787,6 +5822,15 @@ fn apply_property(
         }
         // Colour, style and thickness live on gpui's decoration, so they land here only if this
         // block produced a line; otherwise `Extras::decoration` applies them after the cascade.
+        TextDecorationColor(CssColor::CurrentColor, _) => {
+            x.decoration.color = Some(None);
+            if let Some(line) = &mut r.text.underline {
+                line.color = None;
+            }
+            if let Some(line) = &mut r.text.strikethrough {
+                line.color = None;
+            }
+        }
         TextDecorationColor(c, _) => match color(c) {
             Some(v) => {
                 x.decoration.color = Some(Some(v));
@@ -5870,13 +5914,7 @@ fn apply_property(
         }
         BoxSizing(v, _) => {
             use lightningcss::properties::size::BoxSizing as BS;
-            if matches!(v, BS::ContentBox) {
-                warn_once(
-                    diagnostics,
-                    "`box-sizing: content-box` is not supported (v1) — taffy sizes every box as \
-                     `border-box`, so padding and border stay INSIDE the declared width/height",
-                );
-            }
+            r.vn_content_box = Some(matches!(v, BS::ContentBox));
         }
         Top(v) => r.inset.top = lpa_length(v),
         Right(v) => r.inset.right = lpa_length(v),
@@ -6192,28 +6230,28 @@ fn apply_property(
             r.border_widths.bottom = border_width_px(&v.bottom).map(|w| px(w).into());
             r.border_widths.left = border_width_px(&v.left).map(|w| px(w).into());
         }
-        BorderTopColor(c) => border_side_color(
+        BorderTopColor(c) | BorderBlockStartColor(c) => border_side_color(
             &mut r.vn_border_colors.top,
             CurrentColorTargets::BORDER_TOP,
             c,
             x,
             diagnostics,
         ),
-        BorderRightColor(c) => border_side_color(
+        BorderRightColor(c) | BorderInlineEndColor(c) => border_side_color(
             &mut r.vn_border_colors.right,
             CurrentColorTargets::BORDER_RIGHT,
             c,
             x,
             diagnostics,
         ),
-        BorderBottomColor(c) => border_side_color(
+        BorderBottomColor(c) | BorderBlockEndColor(c) => border_side_color(
             &mut r.vn_border_colors.bottom,
             CurrentColorTargets::BORDER_BOTTOM,
             c,
             x,
             diagnostics,
         ),
-        BorderLeftColor(c) => border_side_color(
+        BorderLeftColor(c) | BorderInlineStartColor(c) => border_side_color(
             &mut r.vn_border_colors.left,
             CurrentColorTargets::BORDER_LEFT,
             c,
@@ -6264,20 +6302,36 @@ fn apply_property(
             );
             set_border_style(r, b.style, SIDE_LEFT, diagnostics);
         }
-        BorderTopWidth(v) => r.border_widths.top = border_width_px(v).map(|w| px(w).into()),
-        BorderRightWidth(v) => r.border_widths.right = border_width_px(v).map(|w| px(w).into()),
-        BorderBottomWidth(v) => r.border_widths.bottom = border_width_px(v).map(|w| px(w).into()),
-        BorderLeftWidth(v) => r.border_widths.left = border_width_px(v).map(|w| px(w).into()),
+        BorderTopWidth(v) | BorderBlockStartWidth(v) => {
+            r.border_widths.top = border_width_px(v).map(|w| px(w).into())
+        }
+        BorderRightWidth(v) | BorderInlineEndWidth(v) => {
+            r.border_widths.right = border_width_px(v).map(|w| px(w).into())
+        }
+        BorderBottomWidth(v) | BorderBlockEndWidth(v) => {
+            r.border_widths.bottom = border_width_px(v).map(|w| px(w).into())
+        }
+        BorderLeftWidth(v) | BorderInlineStartWidth(v) => {
+            r.border_widths.left = border_width_px(v).map(|w| px(w).into())
+        }
         BorderStyle(v) => {
             set_border_style(r, v.left, SIDE_LEFT, diagnostics);
             set_border_style(r, v.bottom, SIDE_BOTTOM, diagnostics);
             set_border_style(r, v.right, SIDE_RIGHT, diagnostics);
             set_border_style(r, v.top, SIDE_TOP, diagnostics);
         }
-        BorderTopStyle(v) => set_border_style(r, *v, SIDE_TOP, diagnostics),
-        BorderRightStyle(v) => set_border_style(r, *v, SIDE_RIGHT, diagnostics),
-        BorderBottomStyle(v) => set_border_style(r, *v, SIDE_BOTTOM, diagnostics),
-        BorderLeftStyle(v) => set_border_style(r, *v, SIDE_LEFT, diagnostics),
+        BorderTopStyle(v) | BorderBlockStartStyle(v) => {
+            set_border_style(r, *v, SIDE_TOP, diagnostics)
+        }
+        BorderRightStyle(v) | BorderInlineEndStyle(v) => {
+            set_border_style(r, *v, SIDE_RIGHT, diagnostics)
+        }
+        BorderBottomStyle(v) | BorderBlockEndStyle(v) => {
+            set_border_style(r, *v, SIDE_BOTTOM, diagnostics)
+        }
+        BorderLeftStyle(v) | BorderInlineStartStyle(v) => {
+            set_border_style(r, *v, SIDE_LEFT, diagnostics)
+        }
         BorderRadius(v, _) => {
             let mut wrote = 0;
             if corner(
@@ -6310,7 +6364,7 @@ fn apply_property(
             }
             x.radius_inherit.write(wrote, false);
         }
-        BorderTopLeftRadius(v, _) => {
+        BorderTopLeftRadius(v, _) | BorderStartStartRadius(v) => {
             if corner(
                 &mut r.corner_radii.top_left,
                 &mut r.vn_corner_radii.top_left,
@@ -6319,7 +6373,7 @@ fn apply_property(
                 x.radius_inherit.write(RadiusInherit::TOP_LEFT, false);
             }
         }
-        BorderTopRightRadius(v, _) => {
+        BorderTopRightRadius(v, _) | BorderStartEndRadius(v) => {
             if corner(
                 &mut r.corner_radii.top_right,
                 &mut r.vn_corner_radii.top_right,
@@ -6328,7 +6382,7 @@ fn apply_property(
                 x.radius_inherit.write(RadiusInherit::TOP_RIGHT, false);
             }
         }
-        BorderBottomRightRadius(v, _) => {
+        BorderBottomRightRadius(v, _) | BorderEndEndRadius(v) => {
             if corner(
                 &mut r.corner_radii.bottom_right,
                 &mut r.vn_corner_radii.bottom_right,
@@ -6337,7 +6391,7 @@ fn apply_property(
                 x.radius_inherit.write(RadiusInherit::BOTTOM_RIGHT, false);
             }
         }
-        BorderBottomLeftRadius(v, _) => {
+        BorderBottomLeftRadius(v, _) | BorderEndStartRadius(v) => {
             if corner(
                 &mut r.corner_radii.bottom_left,
                 &mut r.vn_corner_radii.bottom_left,
@@ -6346,8 +6400,15 @@ fn apply_property(
                 x.radius_inherit.write(RadiusInherit::BOTTOM_LEFT, false);
             }
         }
+        GridTemplateColumns(lightningcss::properties::grid::TrackSizing::None) => {
+            r.grid_cols = Some(gpui::GridTemplate::default());
+            r.vn_grid_cols = Some(Vec::new());
+        }
         GridTemplateColumns(v) => match grid_template(v) {
-            Some(t) => r.grid_cols = Some(t),
+            Some(t) => {
+                r.grid_cols = Some(t);
+                r.vn_grid_cols = Some(Vec::new());
+            }
             None => match grid_tracks(v) {
                 Some((tracks, auto)) => {
                     r.vn_grid_cols = Some(tracks);
@@ -6363,8 +6424,15 @@ fn apply_property(
                 ),
             },
         },
+        GridTemplateRows(lightningcss::properties::grid::TrackSizing::None) => {
+            r.grid_rows = Some(gpui::GridTemplate::default());
+            r.vn_grid_rows = Some(Vec::new());
+        }
         GridTemplateRows(v) => match grid_template(v) {
-            Some(t) => r.grid_rows = Some(t),
+            Some(t) => {
+                r.grid_rows = Some(t);
+                r.vn_grid_rows = Some(Vec::new());
+            }
             None => match grid_tracks(v) {
                 Some((tracks, auto)) => {
                     r.vn_grid_rows = Some(tracks);
@@ -6489,6 +6557,7 @@ fn apply_property(
             }
         }
         JustifySelf(v) => {
+            r.vn_justify_self_auto = Some(matches!(v, J::Auto));
             use lightningcss::properties::align::JustifySelf as J;
             match v {
                 J::Auto | J::Normal | J::Stretch => {
@@ -6782,12 +6851,7 @@ fn apply_property(
                 TO::Ellipsis => {
                     r.text.text_overflow = Some(gpui::TextOverflow::Truncate("…".into()))
                 }
-                // A refinement cannot express "clear", so `text-clip` after an `text-ellipsis` is a
-                // no-op rather than a reset.
-                TO::Clip => unsupported(
-                    diagnostics,
-                    "text-overflow: clip — cannot undo an earlier ellipsis",
-                ),
+                TO::Clip => r.text.text_overflow = Some(gpui::TextOverflow::Clip),
             }
         }
         TextDecorationLine(v, _) => {
@@ -7113,10 +7177,49 @@ fn apply_property(
                 }
             }
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
+                if matches!(
+                    name.0.as_ref(),
+                    "text-wrap" | "text-wrap-mode" | "text-wrap-style"
+                ) =>
+            {
+                let name = name.0.as_ref();
+                let value = value_text(p).unwrap_or_default().to_ascii_lowercase();
+                let mut mode = None;
+                let mut balance = None;
+                for token in value.split_ascii_whitespace() {
+                    match token {
+                        "wrap" | "nowrap" if name != "text-wrap-style" && mode.is_none() => {
+                            mode = Some(token == "nowrap");
+                        }
+                        "auto" | "pretty" | "balance" | "stable"
+                            if name != "text-wrap-mode" && balance.is_none() =>
+                        {
+                            balance = Some(token == "balance");
+                        }
+                        _ => return unsupported(diagnostics, name),
+                    }
+                }
+                if name != "text-wrap-style" {
+                    r.text.white_space = Some(if mode.unwrap_or(false) {
+                        gpui::WhiteSpace::Nowrap
+                    } else {
+                        gpui::WhiteSpace::Normal
+                    });
+                }
+                if name != "text-wrap-mode" {
+                    r.text.vn_balance = Some(balance.unwrap_or(false));
+                }
+            }
+            lightningcss::properties::custom::CustomPropertyName::Unknown(name)
                 if name.0.as_ref() == "text-underline-offset" =>
             {
-                if single_ident_is(&c.value, "auto") || is_css_wide_keyword(&c.value) {
-                } else if let Some(offset) = single_length_px(&c.value) {
+                if single_ident_is(&c.value, "auto") {
+                    x.underline_offset = Some(0.);
+                } else if is_css_wide_keyword(&c.value) {
+                } else if let Some(offset) = single_length_px(&c.value).or_else(|| {
+                    use lightningcss::traits::Parse;
+                    css_length_px(&CssLength::parse_string(&value_text(p)?).ok()?)
+                }) {
                     x.underline_offset = Some(offset);
                     if let Some(u) = r.text.underline.as_mut() {
                         u.offset = px(offset);
@@ -7467,11 +7570,18 @@ fn apply_property(
             };
         }
         TextIndent(v) => {
-            if lp_definite(&v.value).is_none_or(|l| l != gpui::px(0.0).into()) {
-                warn_once(
-                    diagnostics,
-                    "`text-indent` is not applied (v1) — there is no first-line concept in the                      shaper. `padding-left` indents the whole block",
-                );
+            r.text.vn_text_indent = lp_definite(&v.value);
+        }
+        CaretColor(value) => {
+            use lightningcss::properties::ui::ColorOrAuto;
+            match value {
+                ColorOrAuto::Auto | ColorOrAuto::Color(CssColor::CurrentColor) => {
+                    r.text.vn_caret_color = Some(None)
+                }
+                ColorOrAuto::Color(c) => match color(c) {
+                    Some(c) => r.text.vn_caret_color = Some(Some(c)),
+                    None => unresolved_color(diagnostics, "caret-color"),
+                },
             }
         }
         ListStyle(v) => {
@@ -7793,10 +7903,18 @@ fn apply_unparsed(
     if matches!(single_ident_raw(&u.value), Some("inherit")) {
         let corners = match u.property_id {
             PropertyId::BorderRadius(_) => RadiusInherit::ALL,
-            PropertyId::BorderTopLeftRadius(_) => RadiusInherit::TOP_LEFT,
-            PropertyId::BorderTopRightRadius(_) => RadiusInherit::TOP_RIGHT,
-            PropertyId::BorderBottomRightRadius(_) => RadiusInherit::BOTTOM_RIGHT,
-            PropertyId::BorderBottomLeftRadius(_) => RadiusInherit::BOTTOM_LEFT,
+            PropertyId::BorderTopLeftRadius(_) | PropertyId::BorderStartStartRadius => {
+                RadiusInherit::TOP_LEFT
+            }
+            PropertyId::BorderTopRightRadius(_) | PropertyId::BorderStartEndRadius => {
+                RadiusInherit::TOP_RIGHT
+            }
+            PropertyId::BorderBottomRightRadius(_) | PropertyId::BorderEndEndRadius => {
+                RadiusInherit::BOTTOM_RIGHT
+            }
+            PropertyId::BorderBottomLeftRadius(_) | PropertyId::BorderEndStartRadius => {
+                RadiusInherit::BOTTOM_LEFT
+            }
             _ => 0,
         };
         x.radius_inherit.write(corners, true);
@@ -8159,6 +8277,14 @@ pub fn translate_css(spec: TransformSpec) -> String {
         TransformLength::Fraction(value) => format!("{}%", value * 100.0),
     };
     format!("{} {}", length(spec.translate.0), length(spec.translate.1))
+}
+
+pub fn scale_css((x, y): (f32, f32)) -> String {
+    if x == y {
+        x.to_string()
+    } else {
+        format!("{x} {y}")
+    }
 }
 
 pub fn rotate_css(spec: TransformSpec) -> String {

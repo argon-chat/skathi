@@ -477,6 +477,16 @@ pub struct ShapedGlyph {
 }
 
 impl LineLayout {
+    // Subsequent lines subtract the first glyph's x when painting and hit testing.
+    fn indent_first_line(&mut self, indent: Pixels) {
+        for run in &mut self.runs {
+            for glyph in &mut run.glyphs.glyphs {
+                glyph.position.x += indent;
+            }
+        }
+        self.width += indent;
+    }
+
     /// The index for the character at the given x coordinate
     pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
         if x >= self.width {
@@ -692,6 +702,39 @@ impl LineLayout {
     /// `hyphen_width` is the width of the hyphen a soft-hyphen break shows: a
     /// line that ends in one must fit it.
     pub(crate) fn wrap(
+        &self,
+        text: &str,
+        wrap_width: Pixels,
+        max_lines: Option<usize>,
+        rules: TextWrap,
+        hyphen_width: Pixels,
+        scratch: &mut WrapScratch,
+    ) -> Wrapping {
+        let fit = |width, scratch: &mut WrapScratch| {
+            self.wrap_at(text, width, max_lines, rules, hyphen_width, scratch)
+        };
+        let mut best = fit(wrap_width, scratch);
+        if !rules.balance || !(1..=5).contains(&best.boundaries.len()) || max_lines.is_some() {
+            return best;
+        }
+        let (mut low, mut high) = (px(0.), wrap_width);
+        for _ in 0..16 {
+            if high - low <= px(0.25) {
+                break;
+            }
+            let mid = (low + high) / 2.;
+            let trial = fit(mid, scratch);
+            if trial.boundaries.len() == best.boundaries.len() && trial.overflow == px(0.) {
+                best = trial;
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        best
+    }
+
+    fn wrap_at(
         &self,
         text: &str,
         wrap_width: Pixels,
@@ -1671,6 +1714,7 @@ impl LineLayoutCache {
     {
         let _font_generation = self.clear_if_font_generation_changed();
         let wrap = TextWrap {
+            indent: rules.indent,
             tab_size: rules.tab_size,
             line_box: rules.line_box,
             font_size_adjust: rules.font_size_adjust,
@@ -1748,6 +1792,9 @@ impl LineLayoutCache {
                 self.snap_extents(&mut layout, font_size, runs);
             }
             self.place_fallback_runs(&mut layout, font_size, runs, spans, rules.line_box);
+            if rules.indent != px(0.) && !text.is_empty() {
+                layout.indent_first_line(rules.indent);
+            }
 
             let key = Arc::new(CacheKey {
                 text,
@@ -3390,6 +3437,7 @@ pub(super) mod tests {
             tab_size: crate::TabSize::INITIAL,
             line_box: Default::default(),
             font_size_adjust: None,
+            ..TextWrap::default()
         }
     }
 
@@ -3404,6 +3452,7 @@ pub(super) mod tests {
             normal: None,
         },
         font_size_adjust: None,
+        ..TextWrap::BREAK_WORD
     };
 
     /// Where `text` breaks at `width`, and how wide its widest overflowing line is.
@@ -3425,6 +3474,53 @@ pub(super) mod tests {
 
     fn min_content(text: &str, rules: TextWrap) -> Pixels {
         monospaced(text).min_content_width(text, rules, HYPHEN)
+    }
+
+    #[test]
+    fn balance_preserves_the_line_count_and_stops_after_six() {
+        let balanced = TextWrap {
+            balance: true,
+            ..NORMAL
+        };
+        for (words, count) in [(6, 2), (9, 3), (26, 7)] {
+            let text = vec!["aa"; words].join(" ");
+            let original = wrap(&text, 110., NORMAL).0;
+            let mut breaks = wrap(&text, 110., balanced).0;
+            assert_eq!(breaks.len() + 1, count);
+            if count > 6 {
+                assert_eq!(breaks, original);
+            } else {
+                assert_ne!(breaks, original);
+                breaks.push(text.len() + 1);
+                let mut start = 0;
+                for end in breaks {
+                    assert_eq!(end - start, 9);
+                    start = end;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn indent_changes_only_the_first_line_available_width() {
+        let text = "ab cd ef gh ij kl mn op";
+        for (indent, first) in [(30., 3), (-30., 9)] {
+            let mut layout = monospaced(text);
+            layout.indent_first_line(px(indent));
+            let breaks = layout
+                .wrap(
+                    text,
+                    px(50.),
+                    None,
+                    NORMAL,
+                    HYPHEN,
+                    &mut WrapScratch::default(),
+                )
+                .boundaries;
+            assert_eq!(layout.runs[0].glyphs[0].position.x, px(indent));
+            assert_eq!(breaks[0].glyph_ix, first);
+            assert_eq!(breaks[1].glyph_ix - first, 6);
+        }
     }
 
     #[test]

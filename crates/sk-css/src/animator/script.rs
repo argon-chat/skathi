@@ -297,6 +297,9 @@ impl Animator {
                     (TransitionProperty::Translate, Animatable::Transform(spec)) => {
                         Some(crate::translate_css(spec))
                     }
+                    (TransitionProperty::Scale, Animatable::Transform(spec)) => {
+                        Some(crate::scale_css(spec.scale))
+                    }
                     (TransitionProperty::Rotate, Animatable::Transform(spec)) => {
                         Some(crate::rotate_css(spec))
                     }

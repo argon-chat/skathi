@@ -481,9 +481,13 @@ fn slot_of(r: &StyleRefinement, p: &TransitionProperty) -> Slot {
             .vn_effect
             .clone()
             .map_or(Slot::Missing, |e| Slot::Value(Animatable::Effect(e))),
-        Translate | Rotate | Transform => match p {
+        Translate | Rotate | Scale | Transform => match p {
             Translate => r.vn_translate,
             Rotate => r.vn_rotate,
+            Scale => r.vn_scale.map(|scale| TransformSpec {
+                scale: scale.unwrap_or((1., 1.)),
+                ..TransformSpec::IDENTITY
+            }),
             _ => r.vn_transform,
         }
         .map_or(Slot::Missing, |t| Slot::Value(Animatable::Transform(t))),
@@ -707,11 +711,12 @@ fn install(r: &mut StyleRefinement, base: &StyleRefinement, p: &TransitionProper
             }
             _ => {}
         },
-        Translate | Rotate | Transform => {
+        Translate | Rotate | Scale | Transform => {
             if let Animatable::Transform(spec) = v {
                 match p {
                     Translate => r.vn_translate = Some(spec),
                     Rotate => r.vn_rotate = Some(spec),
+                    Scale => r.vn_scale = Some(Some(spec.scale)),
                     _ => r.vn_transform = Some(spec),
                 }
             }
@@ -792,6 +797,7 @@ fn clear(r: &mut StyleRefinement, p: &TransitionProperty) {
         }
         Translate => r.vn_translate = None,
         Rotate => r.vn_rotate = None,
+        Scale => r.vn_scale = None,
         Transform => r.vn_transform = None,
         All | Other(_) => {}
     }
@@ -866,6 +872,7 @@ fn copy_property(dst: &mut StyleRefinement, src: &StyleRefinement, p: &Transitio
         }
         Translate => dst.vn_translate = src.vn_translate,
         Rotate => dst.vn_rotate = src.vn_rotate,
+        Scale => dst.vn_scale = src.vn_scale,
         Transform => dst.vn_transform = src.vn_transform,
         All | Other(_) => {}
     }
@@ -924,7 +931,9 @@ fn initial(p: &TransitionProperty) -> Option<Animatable> {
         FlexDirection => Some(Animatable::FlexDirection(gpui::FlexDirection::Row)),
         FlexWrap => Some(Animatable::FlexWrap(gpui::FlexWrap::NoWrap)),
         OverflowX | OverflowY => Some(Animatable::Overflow(gpui::Overflow::Visible)),
-        Translate | Rotate | Transform => Some(Animatable::Transform(TransformSpec::IDENTITY)),
+        Translate | Rotate | Scale | Transform => {
+            Some(Animatable::Transform(TransformSpec::IDENTITY))
+        }
         ObjectPosition => Some(Animatable::ObjectPosition(gpui::ObjectPosition::default())),
         CornerTopLeftShape
         | CornerTopRightShape

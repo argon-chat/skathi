@@ -96,7 +96,7 @@ pub use mapper::{
     WhiteSpaceMode, WindowControl, WindowDrag, INITIAL_REM_BASIS, INITIAL_VIEWPORT_BASIS,
 };
 pub use mapper::{
-    backdrop_filter_css, box_shadow_css, parse_color, parse_color_in, rotate_css,
+    backdrop_filter_css, box_shadow_css, parse_color, parse_color_in, rotate_css, scale_css,
     set_composed_font_families, text_shadow_css, transform_css, translate_css,
 };
 pub use mapper::{svg_length_text, svg_user_length};

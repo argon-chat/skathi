@@ -260,8 +260,11 @@ function section(category: Category, drafts: readonly Draft[], fromCatalog = fal
 }
 
 const SIZE_NOTE =
-  "Lengths, percentages, `auto`, `none` and `calc()` are supported. Bare intrinsic sizing keywords are skipped without an advisory.";
+  "Lengths, percentages, `auto`, `none` and `calc()` are supported. Use `min-content`, `max-content` or `fit-content` to size the box from its contents.";
 const SIZING_VALUES = [
+  v("min-content", OK),
+  v("max-content", OK),
+  v("fit-content", OK),
   v(
     "calc-size()",
     OK,
@@ -518,8 +521,8 @@ const boxModel = section("Box model and sizing", [
     related: ["height", "min-height"],
   }),
   nativeProp("box-sizing", "Sets whether an element's declared width and height include its padding and border.", {
-    notes: ["Every box is `border-box`."],
-    values: [v("border-box", OK), v("content-box", NO, "Padding and border stay inside the declared size.")],
+    notes: ["With `content-box`, padding and borders add to the declared dimensions."],
+    values: [v("border-box", OK), v("content-box", OK)],
   }),
   nativeProp("aspect-ratio", "Sets a preferred width-to-height ratio for an element's box.", {
     values: [
@@ -657,22 +660,19 @@ const layout = section("Layout", [
     },
   ),
   nativeProp("align-self", "Overrides `align-items` for one flex or grid item.", {
-    limitations: ["`align-self: auto` and `align-self: normal` cannot undo an earlier value."],
+    values: [v("auto", OK, "Uses the alignment set by the parent."), v("normal", OK)],
     related: ["align-items", "place-self"],
   }),
   nativeProp(
     "align-content",
     "Distributes the lines of a flex container or the tracks of a grid along the cross or block axis.",
     {
-      values: [
-        v("normal", NO, "Prints an advisory and is not applied."),
-        v("baseline values", NO, "Print an advisory and are not applied."),
-      ],
+      values: [v("normal", OK), v("baseline values", PART, "Uses start alignment.")],
       related: ["align-items", "place-content"],
     },
   ),
   nativeProp("justify-content", "Distributes flex items or grid tracks along the main or inline axis.", {
-    values: [v("left", NO), v("right", NO), v("normal", NO)],
+    values: [v("left", NO), v("right", NO), v("normal", OK)],
     related: ["justify-items", "justify-self", "place-content"],
   }),
   nativeProp("justify-items", "Sets the default inline-axis alignment of the items of a grid container.", {
@@ -685,12 +685,10 @@ const layout = section("Layout", [
   nativeSh("place-items", "Sets `align-items` and `justify-items` in one declaration.", {
     related: ["align-items", "justify-items"],
   }),
-  sh("place-content", PLAN, "Sets `align-content` and `justify-content` in one declaration.", {
-    workaround: "Use the `align-*` / `justify-*` longhands.",
+  nativeSh("place-content", "Sets `align-content` and `justify-content` in one declaration.", {
     related: ["align-content", "justify-content"],
   }),
-  sh("place-self", PLAN, "Sets `align-self` and `justify-self` in one declaration.", {
-    workaround: "Use the `align-*` / `justify-*` longhands.",
+  nativeSh("place-self", "Sets `align-self` and `justify-self` in one declaration.", {
     related: ["align-self", "justify-self"],
   }),
   nativeSh("gap", "Sets the gaps between rows and columns in flex and grid layouts.", {
@@ -716,12 +714,12 @@ const layout = section("Layout", [
         "Lengths, `%`, `fr`, `auto`, `min-content`, `max-content`, `minmax()` and `repeat()` including `auto-fill` / `auto-fit` are supported.",
       ],
       values: [
+        v("none", OK, "Clears the explicit tracks."),
         v("fit-content()", NO),
         v("named lines", PART, "Track sizes are applied. The line names are ignored, so place items by line number."),
         v("subgrid", NO),
         v("masonry", NO),
       ],
-      limitations: ["`none` cannot undo an earlier track list."],
       related: [
         axis === "columns" ? "grid-template-rows" : "grid-template-columns",
         "grid-template",
@@ -933,8 +931,8 @@ const spacing = section("Spacing and logical properties", [
     related: ["inset", "inset-inline"],
     aliases: ["inset-block-start", "inset-block-end"],
   }),
-  sh("border-inline", PLAN, "Sets the borders at the start and end of the inline axis.", {
-    workaround: "Use the physical sides.",
+  nativeSh("border-inline", "Sets the borders at the start and end of the inline axis.", {
+    notes: ["Logical sides follow horizontal left-to-right layout. The border style applies to the whole box."],
     related: ["border", "border-block"],
     aliases: [
       "border-inline-start",
@@ -942,10 +940,16 @@ const spacing = section("Spacing and logical properties", [
       "border-inline-width",
       "border-inline-style",
       "border-inline-color",
+      "border-inline-start-width",
+      "border-inline-end-width",
+      "border-inline-start-style",
+      "border-inline-end-style",
+      "border-inline-start-color",
+      "border-inline-end-color",
     ],
   }),
-  sh("border-block", PLAN, "Sets the borders at the start and end of the block axis.", {
-    workaround: "Use the physical sides.",
+  nativeSh("border-block", "Sets the borders at the start and end of the block axis.", {
+    notes: ["Logical sides follow horizontal left-to-right layout. The border style applies to the whole box."],
     related: ["border", "border-inline"],
     aliases: [
       "border-block-start",
@@ -953,12 +957,19 @@ const spacing = section("Spacing and logical properties", [
       "border-block-width",
       "border-block-style",
       "border-block-color",
+      "border-block-start-width",
+      "border-block-end-width",
+      "border-block-start-style",
+      "border-block-end-style",
+      "border-block-start-color",
+      "border-block-end-color",
     ],
   }),
-  prop("border-start-start-radius", PLAN, "Rounds the corner where the block-start and inline-start edges meet.", {
-    workaround: "Use the physical sides.",
-    related: ["border-radius"],
-  }),
+  ...(["start-start", "start-end", "end-start", "end-end"] as const).map((corner) =>
+    nativeProp(`border-${corner}-radius`, `Rounds the ${corner} corner in horizontal left-to-right layout.`, {
+      related: ["border-radius"],
+    }),
+  ),
 ]);
 
 const typography = section("Typography and text", [
@@ -1199,10 +1210,10 @@ const typography = section("Typography and text", [
   }),
   prop("text-align-last", NO, "Sets the alignment of the last line of a block.", { related: ["text-align"] }),
   prop("text-justify", NO, "Sets how justified text distributes its spacing.", { related: ["text-align"] }),
-  nativeProp("text-indent", "Accepts a zero indent. The first line starts at the block's edge.", {
-    values: [v("0", OK, "Text starts at the edge of the block."), v("nonzero indent", NO)],
-    workaround: "`padding-left` indents the whole block.",
-  }),
+  nativeProp(
+    "text-indent",
+    "Offsets the first line of a block by a length or a percentage. Negative values move it outside the starting edge.",
+  ),
   nativeProp("text-transform", "Changes the case of text: uppercase, lowercase or capitalized."),
   nativeSh(
     "text-decoration",
@@ -1248,7 +1259,7 @@ const typography = section("Typography and text", [
   nativeProp("text-decoration-thickness", "Sets the thickness of text decoration lines.", {
     related: ["text-decoration", "text-underline-offset"],
   }),
-  nativeProp("text-underline-offset", "Sets how far an underline sits from its text.", {
+  nativeProp("text-underline-offset", "Offsets an underline from the text. Negative lengths raise it.", {
     related: ["text-decoration", "text-underline-position"],
   }),
   nativeProp("text-decoration-skip-ink", "Accepts `none`. Underlines run continuously across glyph ink.", {
@@ -1275,20 +1286,20 @@ const typography = section("Typography and text", [
     related: ["white-space-collapse", "text-wrap", "tab-size"],
   }),
   prop("white-space-collapse", NO, "Sets how white space in text is collapsed.", {
-    workaround: "Use `white-space: nowrap` for no wrapping.",
     related: ["white-space"],
   }),
-  sh("text-wrap", NO, "Sets whether and how text wraps.", {
-    workaround: "Use `white-space: nowrap` for no wrapping.",
+  nativeSh("text-wrap", "Sets whether and how text wraps.", {
     related: ["text-wrap-mode", "text-wrap-style", "white-space"],
   }),
-  prop("text-wrap-mode", NO, "Sets whether text wraps.", {
-    workaround: "Use `white-space: nowrap` for no wrapping.",
+  nativeProp("text-wrap-mode", "Sets whether text wraps.", {
     related: ["text-wrap", "white-space"],
   }),
-  prop("text-wrap-style", NO, "Sets how wrapped text is balanced across lines.", {
-    workaround: "Use `white-space: nowrap` for no wrapping.",
+  nativeProp("text-wrap-style", "Sets how wrapped text is balanced across lines.", {
     related: ["text-wrap"],
+    values: [
+      v("balance", OK, "Balances up to six lines. Longer blocks wrap normally."),
+      v("pretty", PART, "Uses normal wrapping."),
+    ],
     aliases: ["text-wrap: balance", "text-wrap: pretty"],
   }),
   nativeProp("word-break", "Sets where lines may break inside words.", { related: ["overflow-wrap"] }),
@@ -1304,7 +1315,7 @@ const typography = section("Typography and text", [
     limitations: ["Breaks only at soft hyphens (`&shy;`): there is no dictionary."],
   }),
   nativeProp("text-overflow", "Sets how text that overflows its box is signalled, for example with an ellipsis.", {
-    values: [v("ellipsis", OK), v("clip", PART, "Cannot undo an earlier ellipsis."), v("a custom string", NO)],
+    values: [v("ellipsis", OK), v("clip", OK, "Removes an earlier ellipsis."), v("a custom string", NO)],
     related: ["line-clamp", "white-space", "overflow"],
   }),
   nativeSh("line-clamp", "Limits a block's content to a number of lines.", {
@@ -1721,11 +1732,11 @@ const backgrounds = section("Backgrounds and borders", [
     aliases: ["border-top-style", "border-right-style", "border-bottom-style", "border-left-style"],
   }),
   sh("border-radius", PART, "Rounds the corners of an element's border box.", {
-    notes: ["Lengths and `%` are supported, on the shorthand and the corner longhands."],
-    limitations: [
-      "An elliptical corner is drawn as a circle of the smaller radius.",
-      "Each corner is capped at half the box's shorter side, even when its neighboring corners are `0`.",
+    notes: [
+      "Lengths and `%` are supported, on the shorthand and the corner longhands.",
+      "Overlapping radii shrink proportionally. Very large equal radii produce a circle or a pill.",
     ],
+    limitations: ["An elliptical corner is drawn as a circle of the smaller radius."],
     animates: "interpolated",
     related: ["corner-shape", "border-start-start-radius"],
     aliases: [
@@ -1743,7 +1754,7 @@ const backgrounds = section("Backgrounds and borders", [
       "The `corner` and `corner-top-left`-style shorthands that set radius and shape together are not supported, as in browsers.",
     ],
     limitations: [
-      "Corners stay circular: an elliptical radius is drawn as a circle of the smaller radius, capped at half the box's shorter side. The cap also keeps opposite concave corners from overlapping.",
+      "Corners stay circular: an elliptical radius is drawn as a circle of the smaller radius.",
       "A blurred `box-shadow` around a shaped corner is approximated. It is exact for straight edges and round corners.",
       "Between `scoop` and `bevel` (`superellipse()` from -1 to 0), the inner border edge and the overflow clip approximate the curve with a superellipse.",
       "Dashed borders space their dashes along an estimated length of a shaped corner.",
@@ -2043,7 +2054,7 @@ const transforms = section("Transforms", [
   nativeProp("translate", "Moves an element, independently of `transform`.", {
     since: "0.7.0",
     animates: "interpolated",
-    limitations: ["Supports X and Y offsets. A nonzero Z offset is unsupported."],
+    limitations: ["X and Y apply. A nonzero Z offset produces an advisory."],
     related: ["transform", "rotate", "scale", "at-starting-style"],
   }),
   nativeProp("rotate", "Rotates an element, independently of `transform`.", {
@@ -2052,8 +2063,11 @@ const transforms = section("Transforms", [
     limitations: ["Supports rotation around the Z axis."],
     related: ["transform", "translate", "scale", "function-sibling-index"],
   }),
-  prop("scale", PLAN, "Scales an element, independently of `transform`.", {
-    workaround: "Use `transform`.",
+  nativeProp("scale", "Scales both axes together or separately using numbers or percentages.", {
+    animates: "interpolated",
+    notes: [
+      "Applied after translation and rotation and before the transform list. A Z factor other than one produces an advisory.",
+    ],
     related: ["transform", "translate", "rotate"],
   }),
   prop("transform-box", NO, "Sets the box that `transform` and `transform-origin` relate to.", {
@@ -2450,7 +2464,11 @@ const interaction = section("Interaction", [
   prop("accent-color", PART, "Sets the accent color of form controls, such as the filled part of a range input.", {
     limitations: ["Range inputs, checkboxes and radio buttons read it; other controls keep their default color."],
   }),
-  prop("caret-color", NO, "Sets the color of the text insertion caret.", { related: ["caret-shape"] }),
+  nativeProp(
+    "caret-color",
+    "Sets the insertion caret color in inputs, textareas and editors. `auto` uses the text color.",
+    { related: ["caret-shape"] },
+  ),
   prop("caret-shape", NO, "Sets the shape of the text insertion caret: bar, block or underscore.", {
     related: ["caret-color"],
   }),

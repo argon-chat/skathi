@@ -1346,6 +1346,9 @@ macro_rules! layout_style {
 
 layout_style! {
     display: crate::Display,
+    vn_content_box: bool,
+    vn_align_self_auto: bool,
+    vn_justify_self_auto: bool,
     overflow: Point<crate::Overflow>,
     scrollbar_width: AbsoluteLength,
     position: crate::Position,
@@ -1438,32 +1441,33 @@ impl LayoutStyle {
         fn to_grid_repeat<T: taffy::style::CheapCloneStr>(
             unit: &Option<GridTemplate>,
         ) -> Vec<taffy::GridTemplateComponent<T>> {
-            unit.map(|template| {
-                match template.min_size {
-                    // grid-template-*: repeat(<number>, minmax(0, 1fr));
-                    crate::GridTemplateMinSize::Zero => {
-                        vec![repeat(
-                            template.repeat,
-                            vec![minmax(length(0.0_f32), fr(1.0_f32))],
-                        )]
+            unit.filter(|t| t.repeat > 0)
+                .map(|template| {
+                    match template.min_size {
+                        // grid-template-*: repeat(<number>, minmax(0, 1fr));
+                        crate::GridTemplateMinSize::Zero => {
+                            vec![repeat(
+                                template.repeat,
+                                vec![minmax(length(0.0_f32), fr(1.0_f32))],
+                            )]
+                        }
+                        // grid-template-*: repeat(<number>, minmax(min-content, 1fr));
+                        crate::GridTemplateMinSize::MinContent => {
+                            vec![repeat(
+                                template.repeat,
+                                vec![minmax(min_content(), fr(1.0_f32))],
+                            )]
+                        }
+                        // grid-template-*: repeat(<number>, minmax(0, max-content))
+                        crate::GridTemplateMinSize::MaxContent => {
+                            vec![repeat(
+                                template.repeat,
+                                vec![minmax(length(0.0_f32), max_content())],
+                            )]
+                        }
                     }
-                    // grid-template-*: repeat(<number>, minmax(min-content, 1fr));
-                    crate::GridTemplateMinSize::MinContent => {
-                        vec![repeat(
-                            template.repeat,
-                            vec![minmax(min_content(), fr(1.0_f32))],
-                        )]
-                    }
-                    // grid-template-*: repeat(<number>, minmax(0, max-content))
-                    crate::GridTemplateMinSize::MaxContent => {
-                        vec![repeat(
-                            template.repeat,
-                            vec![minmax(length(0.0_f32), max_content())],
-                        )]
-                    }
-                }
-            })
-            .unwrap_or_default()
+                })
+                .unwrap_or_default()
         }
 
         // An ARBITRARY track list (`1fr auto`, `minmax(0,1fr) 200px`), which
@@ -1512,7 +1516,7 @@ impl LayoutStyle {
                     to_track_size_max(t.max, scale_factor),
                 )
             };
-            tracks.as_ref().map(|list| {
+            tracks.as_ref().filter(|list| !list.is_empty()).map(|list| {
                 // vue-native fork: one `repeat(auto-fill | auto-fit, …)` run,
                 // which taffy expands against the container at layout time.
                 let run = auto
@@ -1543,6 +1547,11 @@ impl LayoutStyle {
 
         taffy::style::Style {
             display: self.display.into(),
+            box_sizing: if self.vn_content_box {
+                taffy::style::BoxSizing::ContentBox
+            } else {
+                taffy::style::BoxSizing::BorderBox
+            },
             overflow: self.overflow.into(),
             scrollbar_width: self.scrollbar_width.to_taffy(rem_size, scale_factor),
             position: self.position.into(),
@@ -1569,7 +1578,10 @@ impl LayoutStyle {
             padding: self.padding.to_taffy(rem_size, scale_factor),
             border: border_widths_to_taffy(&self.border_widths, rem_size, scale_factor),
             align_items: self.align_items.map(Into::into).unwrap_or_default(),
-            align_self: self.align_self.map(|x| x.into()),
+            align_self: self
+                .align_self
+                .filter(|_| !self.vn_align_self_auto)
+                .map(Into::into),
             align_content: self.align_content.map(Into::into).unwrap_or_default(),
             justify_content: self.justify_content.map(Into::into).unwrap_or_default(),
             gap: self.gap.to_taffy(rem_size, scale_factor),
@@ -1637,7 +1649,10 @@ impl LayoutStyle {
                 crate::GridAutoFlow::ColumnDense => taffy::GridAutoFlow::ColumnDense,
             },
             justify_items: self.vn_justify_items.map(Into::into).unwrap_or_default(),
-            justify_self: self.vn_justify_self.map(|x| x.into()),
+            justify_self: self
+                .vn_justify_self
+                .filter(|_| !self.vn_justify_self_auto)
+                .map(Into::into),
             grid_row: self
                 .grid_location
                 .as_ref()
@@ -2714,6 +2729,95 @@ mod tests {
                 ),
                 (x, y, width, 80.0)
             );
+        }
+    }
+
+    #[test]
+    fn content_box_adds_padding_and_border_to_the_declared_size() {
+        for (content, expected) in [(false, 40.), (true, 54.)] {
+            let mut style = Style {
+                vn_content_box: content,
+                ..Default::default()
+            };
+            style.size = crate::size(crate::px(40.).into(), crate::px(40.).into());
+            style.padding = crate::Edges::all(crate::px(5.).into());
+            style.border_widths = crate::Edges::all(crate::px(2.).into());
+            let mut tree = TaffyTree::<()>::new();
+            let id = tree
+                .new_leaf(LayoutStyle::new(&style, Pixels(16.), 1.).to_taffy())
+                .unwrap();
+            tree.compute_layout(
+                id,
+                TaffySize {
+                    width: TaffyAvailableSpace::MaxContent,
+                    height: TaffyAvailableSpace::MaxContent,
+                },
+            )
+            .unwrap();
+            let size = tree.layout(id).unwrap().size;
+            assert_eq!((size.width, size.height), (expected, expected));
+        }
+    }
+
+    #[test]
+    fn intrinsic_sizes_survive_block_flex_and_grid_layout() {
+        use crate::{Display, VnCalcSize, VnSizeBasis as B};
+        for display in [Display::Block, Display::Flex, Display::Grid] {
+            for basis in [B::MinContent, B::MaxContent, B::FitContent] {
+                for slot in 0..3 {
+                    let mut style = Style::default();
+                    let value = Length::VnCalcSize(VnCalcSize {
+                        basis,
+                        scale: 1.,
+                        offset: crate::px(0.).into(),
+                    });
+                    let target = match slot {
+                        0 => &mut style.size,
+                        1 => &mut style.min_size,
+                        _ => &mut style.max_size,
+                    };
+                    *target = crate::size(value, value);
+                    let mut tree = TaffyTree::<()>::new();
+                    let child = tree
+                        .new_leaf(LayoutStyle::new(&style, Pixels(16.), 1.).to_taffy())
+                        .unwrap();
+                    let parent = Style {
+                        display,
+                        ..Default::default()
+                    };
+                    let root = tree
+                        .new_with_children(
+                            LayoutStyle::new(&parent, Pixels(16.), 1.).to_taffy(),
+                            &[child],
+                        )
+                        .unwrap();
+                    tree.compute_layout_with_measure(
+                        root,
+                        TaffySize {
+                            width: TaffyAvailableSpace::MaxContent,
+                            height: TaffyAvailableSpace::MaxContent,
+                        },
+                        |input, _, _, style| {
+                            taffy::compute_leaf_layout(
+                                input,
+                                style,
+                                resolve_calc_handle,
+                                |known, _| TaffySize {
+                                    width: known.width.unwrap_or(60.),
+                                    height: known.height.unwrap_or(24.),
+                                },
+                            )
+                        },
+                    )
+                    .unwrap();
+                    let actual = tree.layout(child).unwrap().size;
+                    assert_eq!(
+                        (actual.width, actual.height),
+                        (60., 24.),
+                        "{display:?} {basis:?} {slot}"
+                    );
+                }
+            }
         }
     }
 

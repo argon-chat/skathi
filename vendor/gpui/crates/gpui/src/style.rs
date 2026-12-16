@@ -318,29 +318,34 @@ pub fn vn_take_ellipse_drawn_as_circle() -> bool {
 ///   takes the smaller one. `50%` on a box that is not square comes out as a
 ///   pill where a browser draws an ellipse, and
 ///   [`vn_take_ellipse_drawn_as_circle`] reports it.
-/// - Each radius is finally clamped to half the shorter side, which the
-///   shaders need because they pick a corner by quadrant. CSS lets a lone
-///   large corner reach past the middle of the box.
 pub fn vn_resolve_corner_radii(
     lengths: &Corners<AbsoluteLength>,
     relative: &Corners<Option<VnCornerRadius>>,
     size: Size<Pixels>,
     rem_size: Pixels,
 ) -> Corners<Pixels> {
-    let (width, height) = (
-        f32::from(size.width).max(0.),
-        f32::from(size.height).max(0.),
-    );
-    let pair = |length: &AbsoluteLength, relative: &Option<VnCornerRadius>| -> (f32, f32) {
-        match relative {
-            Some(radius) => (
-                f32::from(radius.x.to_pixels(px(width).into(), rem_size)).max(0.),
-                f32::from(radius.y.to_pixels(px(height).into(), rem_size)).max(0.),
-            ),
-            None => {
-                let radius = f32::from(length.to_pixels(rem_size)).max(0.);
-                (radius, radius)
+    // Both resolving a percentage and adding two finite CSS radii can overflow f32.
+    let width = f64::from(f32::from(size.width)).max(0.);
+    let height = f64::from(f32::from(size.height)).max(0.);
+    let absolute = |length: AbsoluteLength| match length {
+        AbsoluteLength::Pixels(p) => f64::from(f32::from(p)),
+        AbsoluteLength::Rems(r) => f64::from(r.0) * f64::from(f32::from(rem_size)),
+    };
+    let resolve = |length: DefiniteLength, side: f64| {
+        match length {
+            DefiniteLength::Absolute(a) => absolute(a),
+            DefiniteLength::Fraction(f) => f64::from(f) * side,
+            DefiniteLength::Calc { fraction, pixels } => {
+                f64::from(fraction) * side + f64::from(f32::from(pixels))
             }
+        }
+        .max(0.)
+    };
+    let pair = |length: &AbsoluteLength, relative: &Option<VnCornerRadius>| match relative {
+        Some(radius) => (resolve(radius.x, width), resolve(radius.y, height)),
+        None => {
+            let radius = absolute(*length).max(0.);
+            (radius, radius)
         }
     };
     let top_left = pair(&lengths.top_left, &relative.top_left);
@@ -348,14 +353,14 @@ pub fn vn_resolve_corner_radii(
     let bottom_right = pair(&lengths.bottom_right, &relative.bottom_right);
     let bottom_left = pair(&lengths.bottom_left, &relative.bottom_left);
 
-    let ratio = |side: f32, a: f32, b: f32| if a + b > side { side / (a + b) } else { 1. };
+    let ratio = |side: f64, a: f64, b: f64| if a + b > side { side / (a + b) } else { 1. };
     let factor = ratio(width, top_left.0, top_right.0)
         .min(ratio(width, bottom_left.0, bottom_right.0))
         .min(ratio(height, top_left.1, bottom_left.1))
         .min(ratio(height, top_right.1, bottom_right.1));
 
-    let circle = |(x, y): (f32, f32)| {
-        let (x, y) = (x * factor, y * factor);
+    let circle = |(x, y): (f64, f64)| {
+        let (x, y) = ((x * factor) as f32, (y * factor) as f32);
         let radius = x.min(y);
         if radius > 0. && (x - y).abs() > 0.5 {
             VN_ELLIPSE_DRAWN_AS_CIRCLE.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -368,7 +373,6 @@ pub fn vn_resolve_corner_radii(
         bottom_right: circle(bottom_right),
         bottom_left: circle(bottom_left),
     }
-    .clamp_radii_for_quad_size(size)
 }
 
 /// vue-native fork: the box a `clip-path` is laid against (CSS Masking 1
@@ -535,6 +539,12 @@ pub struct VnBaselineShift {
 pub struct Style {
     /// What layout strategy should be used?
     pub display: Display,
+    /// Size the content area before adding padding and borders.
+    pub vn_content_box: bool,
+    /// Defer cross-axis alignment to the parent.
+    pub vn_align_self_auto: bool,
+    /// Defer inline grid alignment to the parent.
+    pub vn_justify_self_auto: bool,
 
     /// Should the element be painted on screen?
     pub visibility: Visibility,
@@ -759,6 +769,8 @@ pub struct Style {
     pub vn_translate: Option<TransformSpec>,
     /// Independent CSS rotation applied outside the transform list.
     pub vn_rotate: Option<TransformSpec>,
+    /// Independent scaling before the transform list. The inner None denotes CSS none.
+    pub vn_scale: Option<Option<(f32, f32)>>,
     /// Whether the consumer omits this box's content while retaining the box itself.
     pub vn_content_hidden: Option<bool>,
 
@@ -1170,6 +1182,10 @@ impl std::hash::Hash for TabSize {
 /// ([`TextStyle::wrap`]). Part of the line layout cache's key.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TextWrap {
+    /// Balance at most six soft lines.
+    pub balance: bool,
+    /// Offset of the first line in logical pixels.
+    pub indent: Pixels,
     /// CSS `overflow-wrap`.
     pub overflow_wrap: OverflowWrap,
     /// CSS `word-break`.
@@ -1191,6 +1207,8 @@ impl TextWrap {
     /// keeps for its callers, a text field among them (a `<textarea>` is
     /// `overflow-wrap: break-word` in every browser's UA sheet).
     pub const BREAK_WORD: Self = Self {
+        balance: false,
+        indent: px(0.),
         overflow_wrap: OverflowWrap::BreakWord,
         word_break: WordBreak::Normal,
         hyphens: Hyphens::Manual,
@@ -1218,6 +1236,8 @@ impl TextWrap {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 pub enum TextOverflow {
+    /// Clip at the box edge without a truncation marker.
+    Clip,
     /// Truncate the text at the end when it doesn't fit, and represent this truncation by
     /// displaying the provided string (e.g., "very long te…").
     Truncate(SharedString),
@@ -1374,6 +1394,12 @@ pub struct TextStyle {
 
     /// The text should be truncated if it overflows the width of the element
     pub text_overflow: Option<TextOverflow>,
+    /// Use balanced line breaks for short paragraphs.
+    pub vn_balance: bool,
+    /// Indentation of the first formatted line.
+    pub vn_text_indent: DefiniteLength,
+    /// Explicit caret color, or the text color for CSS auto.
+    pub vn_caret_color: Option<Option<Hsla>>,
 
     /// How the text should be aligned within the element
     pub text_align: TextAlign,
@@ -1447,6 +1473,9 @@ impl Default for TextStyle {
             strikethrough: None,
             white_space: WhiteSpace::Normal,
             text_overflow: None,
+            vn_balance: false,
+            vn_text_indent: px(0.).into(),
+            vn_caret_color: None,
             text_align: TextAlign::default(),
             line_clamp: None,
             letter_spacing: px(0.),
@@ -1471,6 +1500,8 @@ impl TextStyle {
     /// vue-native fork: the line-breaking rules of this style.
     pub fn wrap(&self) -> TextWrap {
         TextWrap {
+            balance: self.vn_balance,
+            indent: px(0.),
             overflow_wrap: self.overflow_wrap,
             word_break: self.word_break,
             hyphens: self.hyphens,
@@ -2110,7 +2141,11 @@ impl Style {
         scale_factor: f32,
     ) -> TransformationMatrix {
         let origin = self.transform_origin();
-        [self.vn_translate, self.vn_rotate, self.vn_transform]
+        let scale = self.vn_scale.flatten().map(|scale| TransformSpec {
+            scale,
+            ..TransformSpec::IDENTITY
+        });
+        [self.vn_translate, self.vn_rotate, scale, self.vn_transform]
             .into_iter()
             .flatten()
             .filter(|transform| !transform.is_identity())
@@ -2696,6 +2731,9 @@ impl Default for Style {
             // Alignment
             align_items: None,
             align_self: None,
+            vn_content_box: false,
+            vn_align_self_auto: false,
+            vn_justify_self_auto: false,
             align_content: None,
             justify_content: None,
             // Flexbox
@@ -2725,6 +2763,7 @@ impl Default for Style {
             vn_transform_origin: None,
             vn_translate: None,
             vn_rotate: None,
+            vn_scale: None,
             vn_content_hidden: None,
             text: TextStyleRefinement::default(),
             mouse_cursor: None,

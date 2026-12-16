@@ -1184,7 +1184,14 @@ impl WindowTextSystem {
                 &spans,
                 wrap_width,
                 max_wrap_lines.map(|max| max.saturating_sub(wrapped_lines)),
-                rules,
+                if lines.is_empty() {
+                    rules
+                } else {
+                    TextWrap {
+                        indent: px(0.),
+                        ..rules
+                    }
+                },
             );
             wrapped_lines += layout.wrap_boundaries.len();
 

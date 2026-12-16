@@ -4354,6 +4354,7 @@ pub(crate) fn z_applies(extras: &sk_css::Extras, parent_display: Option<gpui::Di
 pub(crate) fn effect_context(extras: &sk_css::Extras, style: &gpui::StyleRefinement) -> bool {
     style.opacity.is_some_and(|o| o < 1.0)
         || !matches!(style.vn_clip_path, None | Some(gpui::VnClipPath::None))
+        || style.vn_scale.flatten().is_some()
         || [style.vn_transform, style.vn_translate, style.vn_rotate]
             .into_iter()
             .flatten()
@@ -6435,7 +6436,11 @@ fn build_input<V: 'static>(
         text_color,
         placeholder_color,
         selection_color,
-        caret_color: text_color,
+        caret_color: text_style
+            .as_ref()
+            .and_then(|ts| ts.vn_caret_color)
+            .flatten()
+            .unwrap_or(text_color),
         font_size,
         // `readonly` and `disabled` differ in HTML, but for the editor both mean no typing and no
         // caret (selection and copy still work), so both map onto the widget's one flag.

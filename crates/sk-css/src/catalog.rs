@@ -69,15 +69,15 @@ const fn e(
 
 use Status::*;
 
-const SIZING_KEYWORDS: &[&str] = &["min-content", "max-content", "fit-content", "stretch"];
-const SIZING_NOTE: &str = "Intrinsic sizing keywords are ignored; use flex or grid sizing";
+const SIZING_KEYWORDS: &[&str] = &["stretch"];
+const SIZING_NOTE: &str = "The stretch sizing keyword is not supported";
 
 #[rustfmt::skip]
 pub const CATALOG: &[Entry] = &[
     e("accent-color", Supported, &["auto", "red"], &[], ""),
-    e("align-content", Partial, &["center", "space-between"], &["normal", "baseline"], "`normal` and baseline alignment are not mapped"),
+    e("align-content", Supported, &["center", "normal", "baseline", "space-between"], &[], ""),
     e("align-items", Partial, &["center", "baseline"], &["normal"], "`normal` is not mapped; `stretch` is the default"),
-    e("align-self", Partial, &["center", "stretch"], &["auto", "normal"], "`auto` and `normal` cannot undo an earlier value"),
+    e("align-self", Supported, &["center", "stretch", "auto", "normal"], &[], ""),
     e("anchor-name", Unsupported, &[], &["--a"], ""),
     e("animation", Supported, &["spin 1s linear infinite", "none"], &[], ""),
     e("animation-composition", Unsupported, &[], &["add"], ""),
@@ -110,20 +110,20 @@ pub const CATALOG: &[Entry] = &[
     e("background-position-y", Supported, &["center", "10px"], &[], ""),
     e("background-repeat", Supported, &["repeat", "no-repeat"], &[], ""),
     e("background-size", Supported, &["cover", "10px 20px"], &[], ""),
-    e("block-size", Partial, &["auto", "10px", "calc-size(auto, size)"], SIZING_KEYWORDS, SIZING_NOTE),
+    e("block-size", Partial, &["auto", "10px", "calc-size(auto, size)", "min-content", "max-content", "fit-content"], SIZING_KEYWORDS, SIZING_NOTE),
     e("border", Supported, &["1px solid red", "none"], &[], ""),
-    e("border-block", Unsupported, &[], &["1px solid red"], ""),
-    e("border-block-color", Unsupported, &[], &["red"], ""),
-    e("border-block-end", Unsupported, &[], &["1px solid red"], ""),
-    e("border-block-end-color", Unsupported, &[], &["red"], ""),
-    e("border-block-end-style", Unsupported, &[], &["solid"], ""),
-    e("border-block-end-width", Unsupported, &[], &["1px"], ""),
-    e("border-block-start", Unsupported, &[], &["1px solid red"], ""),
-    e("border-block-start-color", Unsupported, &[], &["red"], ""),
-    e("border-block-start-style", Unsupported, &[], &["solid"], ""),
-    e("border-block-start-width", Unsupported, &[], &["1px"], ""),
-    e("border-block-style", Unsupported, &[], &["solid"], ""),
-    e("border-block-width", Unsupported, &[], &["1px"], ""),
+    e("border-block", Supported, &["1px solid red"], &[], ""),
+    e("border-block-color", Supported, &["red"], &[], ""),
+    e("border-block-end", Supported, &["1px solid red"], &[], ""),
+    e("border-block-end-color", Supported, &["red"], &[], ""),
+    e("border-block-end-style", Supported, &["solid"], &[], ""),
+    e("border-block-end-width", Supported, &["1px"], &[], ""),
+    e("border-block-start", Supported, &["1px solid red"], &[], ""),
+    e("border-block-start-color", Supported, &["red"], &[], ""),
+    e("border-block-start-style", Supported, &["solid"], &[], ""),
+    e("border-block-start-width", Supported, &["1px"], &[], ""),
+    e("border-block-style", Supported, &["solid"], &[], ""),
+    e("border-block-width", Supported, &["1px"], &[], ""),
     e("border-bottom", Supported, &["1px solid red", "none"], &[], ""),
     e("border-bottom-color", Supported, &["red", "transparent"], &[], ""),
     e("border-bottom-left-radius", Supported, &["4px", "50%"], &[], ""),
@@ -132,26 +132,26 @@ pub const CATALOG: &[Entry] = &[
     e("border-bottom-width", Supported, &["0", "2px"], &[], ""),
     e("border-collapse", Unsupported, &[], &["collapse"], "Tables lay out as blocks"),
     e("border-color", Supported, &["red", "transparent"], &[], ""),
-    e("border-end-end-radius", Unsupported, &[], &["4px"], ""),
-    e("border-end-start-radius", Unsupported, &[], &["4px"], ""),
+    e("border-end-end-radius", Supported, &["4px"], &[], ""),
+    e("border-end-start-radius", Supported, &["4px"], &[], ""),
     e("border-image", Unsupported, &[], &["url(a.png) 10"], ""),
     e("border-image-outset", Unsupported, &[], &["1px"], ""),
     e("border-image-repeat", Unsupported, &[], &["stretch"], ""),
     e("border-image-slice", Unsupported, &[], &["10"], ""),
     e("border-image-source", Unsupported, &[], &["url(a.png)"], ""),
     e("border-image-width", Unsupported, &[], &["1px"], ""),
-    e("border-inline", Unsupported, &[], &["1px solid red"], ""),
-    e("border-inline-color", Unsupported, &[], &["red"], ""),
-    e("border-inline-end", Unsupported, &[], &["1px solid red"], ""),
-    e("border-inline-end-color", Unsupported, &[], &["red"], ""),
-    e("border-inline-end-style", Unsupported, &[], &["solid"], ""),
-    e("border-inline-end-width", Unsupported, &[], &["1px"], ""),
-    e("border-inline-start", Unsupported, &[], &["1px solid red"], ""),
-    e("border-inline-start-color", Unsupported, &[], &["red"], ""),
-    e("border-inline-start-style", Unsupported, &[], &["solid"], ""),
-    e("border-inline-start-width", Unsupported, &[], &["1px"], ""),
-    e("border-inline-style", Unsupported, &[], &["solid"], ""),
-    e("border-inline-width", Unsupported, &[], &["1px"], ""),
+    e("border-inline", Supported, &["1px solid red"], &[], ""),
+    e("border-inline-color", Supported, &["red"], &[], ""),
+    e("border-inline-end", Supported, &["1px solid red"], &[], ""),
+    e("border-inline-end-color", Supported, &["red"], &[], ""),
+    e("border-inline-end-style", Supported, &["solid"], &[], ""),
+    e("border-inline-end-width", Supported, &["1px"], &[], ""),
+    e("border-inline-start", Supported, &["1px solid red"], &[], ""),
+    e("border-inline-start-color", Supported, &["red"], &[], ""),
+    e("border-inline-start-style", Supported, &["solid"], &[], ""),
+    e("border-inline-start-width", Supported, &["1px"], &[], ""),
+    e("border-inline-style", Supported, &["solid"], &[], ""),
+    e("border-inline-width", Supported, &["1px"], &[], ""),
     e("border-left", Supported, &["1px solid red", "none"], &[], ""),
     e("border-left-color", Supported, &["red", "transparent"], &[], ""),
     e("border-left-style", Supported, &["none", "solid"], &[], ""),
@@ -162,8 +162,8 @@ pub const CATALOG: &[Entry] = &[
     e("border-right-style", Supported, &["none", "solid"], &[], ""),
     e("border-right-width", Supported, &["0", "2px"], &[], ""),
     e("border-spacing", Unsupported, &[], &["2px"], "Tables lay out as blocks"),
-    e("border-start-end-radius", Unsupported, &[], &["4px"], ""),
-    e("border-start-start-radius", Unsupported, &[], &["4px"], ""),
+    e("border-start-end-radius", Supported, &["4px"], &[], ""),
+    e("border-start-start-radius", Supported, &["4px"], &[], ""),
     e("border-style", Supported, &["none", "solid"], &[], ""),
     e("border-top", Supported, &["1px solid red", "none"], &[], ""),
     e("border-top-color", Supported, &["red", "transparent"], &[], ""),
@@ -183,10 +183,10 @@ pub const CATALOG: &[Entry] = &[
     e("box-orient", Unsupported, &[], &["vertical"], ""),
     e("box-pack", Unsupported, &[], &["center"], ""),
     e("box-shadow", Partial, &["none", "0 2px 4px red"], &["1px 2px"], "A shadow coloured `currentColor` or a system colour is dropped"),
-    e("box-sizing", Partial, &["border-box"], &["content-box"], "Every box is `border-box`"),
+    e("box-sizing", Supported, &["content-box", "border-box"], &[], ""),
     e("caption-side", Unsupported, &[], &["bottom"], "Tables lay out as blocks"),
     e("caret", Unsupported, &[], &["auto"], ""),
-    e("caret-color", Unsupported, &[], &["red"], ""),
+    e("caret-color", Supported, &["auto", "red", "currentColor"], &[], ""),
     e("caret-shape", Unsupported, &[], &["block"], ""),
     e("clear", Unsupported, &[], &["both"], "Use flex or grid"),
     e("clip", Partial, &["rect(0, 0, 0, 0)"], &["rect(0, 10px, 10px, 0)"], "Only the empty rect of the visually-hidden idiom"),
@@ -303,8 +303,8 @@ pub const CATALOG: &[Entry] = &[
     e("grid-row-start", Partial, &["auto", "2"], &["a"], "Named lines are not mapped"),
     e("grid-template", Unsupported, &[], &["none"], "Use `grid-template-columns` / `-rows`"),
     e("grid-template-areas", Unsupported, &[], &["\"a b\""], "Place items by line number"),
-    e("grid-template-columns", Partial, &["1fr 1fr", "repeat(3, 10px)"], &["none"], "`none` cannot undo an earlier track list"),
-    e("grid-template-rows", Partial, &["1fr 1fr", "repeat(3, 10px)"], &["none"], "`none` cannot undo an earlier track list"),
+    e("grid-template-columns", Partial, &["1fr 1fr", "repeat(3, 10px)", "none"], &["fit-content(2em)"], "Track fit-content() is not supported"),
+    e("grid-template-rows", Partial, &["1fr 1fr", "repeat(3, 10px)", "none"], &["fit-content(2em)"], "Track fit-content() is not supported"),
     e("haptic", Supported, &["none", "press tick 0.4", "step tick 0.2, boundary edge 0.7", "activate pattern(--confirm)"], &[], "Skathi gesture feedback."),
     e("haptic-effect", Supported, &["tick", "hint, align", "pattern(--confirm)", "none"], &[], "Semantic effect or named pulse sequence."),
     e("haptic-intensity", Supported, &["0", "0.4, 1"], &[], "Zero silences the effect. Positive values use the controller's intensity capability."),
@@ -314,13 +314,13 @@ pub const CATALOG: &[Entry] = &[
     e("haptic-texture", Supported, &["none", "ink", "pencil", "brush", "eraser"], &[], "Continuous texture on a contacting compatible pen."),
     e("haptic-texture-intensity", Supported, &["0", "0.35"], &[], "Strength of the pen texture on devices that support intensity."),
     e("haptic-trigger", Supported, &["none", "press", "step, boundary", "hover, activate, change, snap"], &[], "Non-inherited list of gestures."),
-    e("height", Partial, &["auto", "10px", "calc-size(auto, size + 10px)"], SIZING_KEYWORDS, SIZING_NOTE),
+    e("height", Partial, &["auto", "10px", "calc-size(auto, size + 10px)", "min-content", "max-content", "fit-content"], SIZING_KEYWORDS, SIZING_NOTE),
     e("hyphenate-character", Unsupported, &[], &["\"-\""], ""),
     e("hyphens", Partial, &["none", "manual"], &["auto"], "`auto` breaks only at soft hyphens"),
     e("image-orientation", Unsupported, &[], &["from-image"], ""),
     e("image-rendering", Partial, &["auto", "pixelated"], &["crisp-edges"], "Sets the sampling filter on native surfaces."),
     e("initial-letter", Unsupported, &[], &["2"], ""),
-    e("inline-size", Partial, &["auto", "10px", "calc-size(fit-content, size)"], SIZING_KEYWORDS, SIZING_NOTE),
+    e("inline-size", Partial, &["auto", "10px", "calc-size(fit-content, size)", "min-content", "max-content", "fit-content"], SIZING_KEYWORDS, SIZING_NOTE),
     e("inset", Supported, &["auto", "0"], &[], ""),
     e("inset-block", Supported, &["auto", "0"], &[], ""),
     e("inset-block-end", Supported, &["auto", "0"], &[], ""),
@@ -331,7 +331,7 @@ pub const CATALOG: &[Entry] = &[
     e("interactivity", Unsupported, &[], &["inert"], ""),
     e("interpolate-size", Supported, &["numeric-only", "allow-keywords"], &[], ""),
     e("isolation", Supported, &["auto", "isolate"], &[], ""),
-    e("justify-content", Partial, &["center", "space-between"], &["normal", "left"], "`normal`, `left` and `right` are not mapped"),
+    e("justify-content", Partial, &["center", "space-between", "normal"], &["left"], "Physical left and right alignment are not supported"),
     e("justify-items", Supported, &["normal", "center"], &[], ""),
     e("justify-self", Supported, &["auto", "center"], &[], ""),
     e("left", Supported, &["auto", "10px"], &[], ""),
@@ -388,14 +388,14 @@ pub const CATALOG: &[Entry] = &[
     e("mask-size", Supported, &["auto", "contain", "16px 16px"], &[], ""),
     e("mask-source-type", Unsupported, &[], &["none"], ""),
     e("mask-type", Unsupported, &[], &["luminance"], ""),
-    e("max-block-size", Partial, &["none", "10px", "calc-size(fit-content, size)"], SIZING_KEYWORDS, SIZING_NOTE),
-    e("max-height", Partial, &["none", "10px", "calc-size(fit-content, size * .5)"], SIZING_KEYWORDS, SIZING_NOTE),
-    e("max-inline-size", Partial, &["none", "10px", "calc-size(max-content, size)"], SIZING_KEYWORDS, SIZING_NOTE),
-    e("max-width", Partial, &["none", "10px", "calc-size(max-content, size)"], SIZING_KEYWORDS, SIZING_NOTE),
-    e("min-block-size", Partial, &["auto", "10px", "calc-size(min-content, size)"], SIZING_KEYWORDS, SIZING_NOTE),
-    e("min-height", Partial, &["auto", "10px", "calc-size(min-content, size)"], SIZING_KEYWORDS, SIZING_NOTE),
-    e("min-inline-size", Partial, &["auto", "10px", "calc-size(min-content, size)"], SIZING_KEYWORDS, SIZING_NOTE),
-    e("min-width", Partial, &["auto", "10px", "calc-size(min-content, size)"], SIZING_KEYWORDS, SIZING_NOTE),
+    e("max-block-size", Partial, &["none", "10px", "calc-size(fit-content, size)", "min-content", "max-content", "fit-content"], SIZING_KEYWORDS, SIZING_NOTE),
+    e("max-height", Partial, &["none", "10px", "calc-size(fit-content, size * .5)", "min-content", "max-content", "fit-content"], SIZING_KEYWORDS, SIZING_NOTE),
+    e("max-inline-size", Partial, &["none", "10px", "calc-size(max-content, size)", "min-content", "max-content", "fit-content"], SIZING_KEYWORDS, SIZING_NOTE),
+    e("max-width", Partial, &["none", "10px", "calc-size(max-content, size)", "min-content", "max-content", "fit-content"], SIZING_KEYWORDS, SIZING_NOTE),
+    e("min-block-size", Partial, &["auto", "10px", "calc-size(min-content, size)", "min-content", "max-content", "fit-content"], SIZING_KEYWORDS, SIZING_NOTE),
+    e("min-height", Partial, &["auto", "10px", "calc-size(min-content, size)", "min-content", "max-content", "fit-content"], SIZING_KEYWORDS, SIZING_NOTE),
+    e("min-inline-size", Partial, &["auto", "10px", "calc-size(min-content, size)", "min-content", "max-content", "fit-content"], SIZING_KEYWORDS, SIZING_NOTE),
+    e("min-width", Partial, &["auto", "10px", "calc-size(min-content, size)", "min-content", "max-content", "fit-content"], SIZING_KEYWORDS, SIZING_NOTE),
     e("mix-blend-mode", Partial, &["normal", "plus-lighter"], &["multiply"], "`plus-lighter` blends the old and new view transition images"),
     e("-moz-osx-font-smoothing", Dropped, &[], &["grayscale"], ""),
     e("object-fit", Supported, &["cover", "contain"], &[], ""),
@@ -432,9 +432,9 @@ pub const CATALOG: &[Entry] = &[
     e("paint-order", Unsupported, &[], &["stroke"], ""),
     e("perspective", Unsupported, &[], &["100px"], ""),
     e("perspective-origin", Unsupported, &[], &["center"], ""),
-    e("place-content", Unsupported, &[], &["center"], "Use the `align-*` / `justify-*` longhands"),
+    e("place-content", Supported, &["center", "start end"], &[], ""),
     e("place-items", Supported, &["center", "start end"], &[], ""),
-    e("place-self", Unsupported, &[], &["center"], "Use the `align-*` / `justify-*` longhands"),
+    e("place-self", Supported, &["center", "auto end"], &[], ""),
     e("pointer-events", Partial, &["none", "auto"], &["visiblePainted"], "Only `none` and `auto`"),
     e("position", Supported, &["absolute", "sticky"], &[], ""),
     e("position-anchor", Unsupported, &[], &["--a"], ""),
@@ -447,7 +447,7 @@ pub const CATALOG: &[Entry] = &[
     e("row-gap", Supported, &["0", "10px"], &[], ""),
     e("rx", Supported, &["5px", "50%"], &[], ""),
     e("ry", Supported, &["5px", "50%"], &[], ""),
-    e("scale", Unsupported, &[], &["2"], "Use `transform`"),
+    e("scale", Partial, &["2", "50% 2", "none"], &["1 2 3"], "X and Y axes"),
     e("scroll-behavior", Supported, &["auto", "smooth"], &[], ""),
     e("scroll-margin", Supported, &["0", "10px"], &[], ""),
     e("scroll-margin-block", Supported, &["0", "10px"], &[], ""),
@@ -497,7 +497,7 @@ pub const CATALOG: &[Entry] = &[
     e("text-box-edge", Partial, &["auto", "text", "cap", "ex", "text alphabetic", "cap alphabetic", "ex alphabetic"], &["ideographic", "ideographic-ink"], "Uses the font's ascent, descent, cap height and x-height"),
     e("text-box-trim", Partial, &["none", "trim-start", "trim-end", "trim-both"], &[], "Applies to direct block text"),
     e("text-decoration", Partial, &["underline", "line-through red"], &["none"], "`none` cannot undo an earlier line; use `text-decoration-line: none`"),
-    e("text-decoration-color", Supported, &["red", "transparent"], &[], ""),
+    e("text-decoration-color", Supported, &["currentColor", "red"], &[], ""),
     e("text-decoration-line", Supported, &["none", "underline"], &[], ""),
     e("text-decoration-skip-ink", Partial, &["none"], &["auto"], "The underline is one unbroken line"),
     e("text-decoration-style", Supported, &["solid", "wavy"], &[], ""),
@@ -506,19 +506,19 @@ pub const CATALOG: &[Entry] = &[
     e("text-emphasis-color", Unsupported, &[], &["red"], ""),
     e("text-emphasis-position", Unsupported, &[], &["under"], ""),
     e("text-emphasis-style", Unsupported, &[], &["dot"], ""),
-    e("text-indent", Partial, &["0"], &["10px"], "There is no first line to indent; use `padding-left`"),
+    e("text-indent", Supported, &["0", "-2px", "10%"], &[], ""),
     e("text-justify", Unsupported, &[], &["inter-word"], ""),
     e("text-orientation", Unsupported, &[], &["upright"], ""),
-    e("text-overflow", Partial, &["ellipsis"], &["clip"], "`clip` cannot undo an earlier ellipsis"),
+    e("text-overflow", Supported, &["ellipsis", "clip"], &[], ""),
     e("text-rendering", Unsupported, &[], &["optimizeLegibility"], ""),
     e("text-shadow", Supported, &["none", "1px 1px 2px red"], &[], ""),
     e("text-size-adjust", Ignored, &["none", "100%"], &[], ""),
     e("text-transform", Supported, &["none", "uppercase"], &[], ""),
-    e("text-underline-offset", Supported, &["auto", "2px"], &[], ""),
+    e("text-underline-offset", Supported, &["auto", "2px", "-3px"], &[], ""),
     e("text-underline-position", Unsupported, &[], &["under"], "The underline is one unbroken line"),
-    e("text-wrap", Unsupported, &[], &["balance"], ""),
-    e("text-wrap-mode", Unsupported, &[], &["nowrap"], ""),
-    e("text-wrap-style", Unsupported, &[], &["balance"], ""),
+    e("text-wrap", Supported, &["wrap", "nowrap", "balance", "pretty"], &[], ""),
+    e("text-wrap-mode", Supported, &["wrap", "nowrap"], &[], ""),
+    e("text-wrap-style", Supported, &["auto", "balance", "pretty"], &[], ""),
     e("top", Supported, &["auto", "10px"], &[], ""),
     e("touch-action", Supported, &["none", "manipulation", "pan-x pinch-zoom", "pan-left pan-y"], &[], ""),
     e("transform", Partial, &["none", "translate(1px) rotate(10deg)"], &["rotateX(10deg)", "rotateY(10deg)", "translateZ(1px)", "perspective(100px)", "rotate3d(1, 1, 0, 45deg)", "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)"], "2D only: rotation about the X or Y axis, depth and `perspective()` are not applied"),
@@ -551,7 +551,7 @@ pub const CATALOG: &[Entry] = &[
     e("-webkit-touch-callout", Dropped, &[], &["none"], ""),
     e("white-space", Supported, &["normal", "nowrap"], &[], ""),
     e("white-space-collapse", Unsupported, &[], &["preserve"], ""),
-    e("width", Partial, &["auto", "10px", "calc-size(fit-content, size + 2em)"], SIZING_KEYWORDS, SIZING_NOTE),
+    e("width", Partial, &["auto", "10px", "calc-size(fit-content, size + 2em)", "min-content", "max-content", "fit-content"], SIZING_KEYWORDS, SIZING_NOTE),
     e("will-change", Supported, &["transform", "auto", "opacity"], &[], ""),
     e("window-drag", Supported, &["drag", "no-drag"], &[], ""),
     e("word-break", Supported, &["normal", "break-all"], &[], ""),
@@ -569,8 +569,7 @@ pub fn entry(name: &str) -> Option<&'static Entry> {
     CATALOG.iter().find(|e| e.name.eq_ignore_ascii_case(name))
 }
 
-/// `CSS.supports(property, value)`: the mapper applies the declaration, and the catalog does not list
-/// the value as one it ignores (`width: fit-content` is accepted and changes nothing).
+/// A declaration must pass both the mapper and the catalog value checks.
 pub fn supports(name: &str, value: &str) -> bool {
     if !accepts_declaration(name, value) {
         return false;
@@ -771,8 +770,8 @@ mod tests {
         assert!(supports("width", "var(--w)"));
         assert!(supports("--anything", "at all"));
         assert!(supports("-webkit-user-select", "none"));
-        assert!(!supports("width", "fit-content"));
-        assert!(!supports("WIDTH", " Fit-Content "));
+        assert!(supports("width", "fit-content"));
+        assert!(supports("WIDTH", " Fit-Content "));
         assert!(!supports("animation-timing-function", "linear(0, 1)"));
         assert!(!supports("transition", "opacity 1s linear(0, 1)"));
         assert!(!supports("float", "left"));
@@ -789,7 +788,7 @@ mod tests {
         assert!(cond(
             "(-webkit-backdrop-filter: blur(2px)) or (backdrop-filter: blur(2px))"
         ));
-        assert!(!cond("(width: fit-content)"));
+        assert!(cond("(width: fit-content)"));
         assert!(!cond("(-moz-appearance: none)"));
         assert!(!cond("display: flex; color: red"));
         assert!(!cond(""));
@@ -802,7 +801,7 @@ mod tests {
         assert_eq!(list.len(), CATALOG.len());
         let width = list.iter().find(|p| p["name"] == "width").unwrap();
         assert_eq!(width["status"], "partial");
-        assert_eq!(width["refused"][0], "min-content");
+        assert_eq!(width["refused"][0], "stretch");
         let float = list.iter().find(|p| p["name"] == "float").unwrap();
         assert!(float["advisory"].as_str().is_some_and(|a| !a.is_empty()));
     }

@@ -211,11 +211,15 @@ impl Element for TextElement {
         if self.options.inherit_color {
             let inherited = window.text_style().color;
             self.options.text_color = inherited;
-            self.options.caret_color = inherited;
             self.options.placeholder_color = gpui::Hsla {
                 a: inherited.a * 0.45,
                 ..inherited
             };
+        }
+        if let Some(color) = window.text_style().vn_caret_color {
+            self.options.caret_color = color.unwrap_or(self.options.text_color);
+        } else if self.options.inherit_color {
+            self.options.caret_color = self.options.text_color;
         }
         let wrap_width = self
             .options

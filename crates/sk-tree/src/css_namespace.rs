@@ -230,7 +230,7 @@ mod tests {
                     CSS.supports('animation-timing-function', 'linear(0, 1)'), CSS.supports('width', 'fit-content'), \
                     CSS.supports('float: left'), CSS.supports('transition-timing-function: LINEAR(0, 0.5 50%, 1)'), \
                     CSS.supports('transition-timing-function', 'linear'), CSS.escape(1)].join()"),
-                "true,true,true,true,false,false,false,false,true,\\31 "
+                "true,true,true,true,false,true,false,false,true,\\31 "
             );
             assert_eq!(
                 js("(() => { try { CSS.supports(); } catch (e) { return e.name; } })()"),
