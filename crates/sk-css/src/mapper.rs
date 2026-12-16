@@ -8520,7 +8520,7 @@ fn set_border_style(
         (SIDE_LEFT, &mut v.left),
     ] {
         if sides & bit != 0 {
-            *target = Some(Some(style));
+            *target = Some(Some(style.into()));
         }
     }
 }
@@ -8858,10 +8858,10 @@ mod tests {
         );
         use gpui::BorderStyle as B;
         let r=clean("border-style:dotted double dashed solid; border-inline-start-style:double; outline:4px dotted blue");
-        assert_eq!(r.vn_border_styles.top, Some(Some(B::Dotted)));
-        assert_eq!(r.vn_border_styles.right, Some(Some(B::Double)));
-        assert_eq!(r.vn_border_styles.bottom, Some(Some(B::Dashed)));
-        assert_eq!(r.vn_border_styles.left, Some(Some(B::Double)));
+        assert_eq!(r.vn_border_styles.top, Some(Some(B::Dotted.into())));
+        assert_eq!(r.vn_border_styles.right, Some(Some(B::Double.into())));
+        assert_eq!(r.vn_border_styles.bottom, Some(Some(B::Dashed.into())));
+        assert_eq!(r.vn_border_styles.left, Some(Some(B::Double.into())));
         assert_eq!(r.vn_outline.unwrap().style, B::Dotted);
         assert_eq!(
             clean("outline-style:double").vn_outline.unwrap().style,

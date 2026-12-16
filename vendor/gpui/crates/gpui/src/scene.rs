@@ -3330,6 +3330,23 @@ impl From<Shadow> for Primitive {
 #[repr(transparent)]
 pub struct BorderStyle(u32);
 
+/// One CSS longhand in a style refinement.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+pub struct BorderSideStyle(u8);
+
+impl From<BorderStyle> for BorderSideStyle {
+    fn from(style: BorderStyle) -> Self {
+        Self((style.0 & 3) as u8)
+    }
+}
+
+impl From<BorderSideStyle> for BorderStyle {
+    fn from(style: BorderSideStyle) -> Self {
+        Self(style.0.into())
+    }
+}
+
 #[allow(non_upper_case_globals)]
 impl BorderStyle {
     /// Continuous stroke.

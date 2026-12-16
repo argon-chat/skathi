@@ -684,7 +684,7 @@ pub struct Style {
     pub border_style: BorderStyle,
     /// CSS longhands cascade independently.
     #[refineable]
-    pub vn_border_styles: Edges<Option<BorderStyle>>,
+    pub vn_border_styles: Edges<Option<crate::BorderSideStyle>>,
 
     /// The radius of the corners of this element
     #[refineable]
@@ -2542,7 +2542,7 @@ impl Style {
             let colors = self.vn_resolved_border_colors();
             let style = BorderStyle::sides(
                 self.vn_border_styles
-                    .map(|s| s.unwrap_or(self.border_style)),
+                    .map(|s| s.map_or(self.border_style, BorderStyle::from)),
             );
             if colors.top == colors.right
                 && colors.top == colors.bottom

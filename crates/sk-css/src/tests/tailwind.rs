@@ -695,8 +695,8 @@ fn trail_lines() {
         let a = &states[1].base;
         let b = &states[2].base;
         let c = &states[3].base;
-        assert_eq!(a.vn_border_styles.top, Some(Some(B::Dotted)));
-        assert_eq!(b.vn_border_styles.bottom, Some(Some(B::Double)));
+        assert_eq!(a.vn_border_styles.top, Some(Some(B::Dotted.into())));
+        assert_eq!(b.vn_border_styles.bottom, Some(Some(B::Double.into())));
         assert_eq!(a.text.underline.unwrap().lines, gpui::DecorationLines::Over);
         assert_eq!(a.text.underline.unwrap().style, D::Dashed);
         assert_eq!(b.text.underline.unwrap().style, D::Double);
