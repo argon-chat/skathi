@@ -976,7 +976,7 @@ test("realm response pressure keeps frames moving", async () => {
   }
 }, 30000);
 
-async function measureReplies(slowFrame: boolean) {
+async function measureReplies(slowFrame: boolean, control = false) {
   const server = Bun.listen({
     hostname: "127.0.0.1",
     port: 0,
@@ -992,7 +992,7 @@ async function measureReplies(slowFrame: boolean) {
     host = await launch({
       app: "packages/test/apps/isolator/src/main.ts",
       label: "isolator-waves",
-      env: { SK_WINDOW_FOCUS: foreground ? "normal" : "never" },
+      env: { ...(control ? { SK_FRAME_CONTROL: "1" } : {}), SK_WINDOW_FOCUS: foreground ? "normal" : "never" },
       window: [160, 100],
     });
     if (MACOS && (!slowFrame || foreground)) {
@@ -1101,6 +1101,8 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
         if (Date.now() > deadline) throw new Error("fixture still visible");
       }
       samples.push(await measureReplies(true));
+      if (process.env.GITHUB_ACTIONS === "true")
+        console.info("Slow frame control", JSON.stringify(await measureReplies(true, true)));
     } finally {
       await app.eval("__SK_WINDOW__.appWindow.show(), true");
     }

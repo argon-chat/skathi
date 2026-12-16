@@ -725,6 +725,10 @@ impl MetalRenderer {
     pub fn next_drawable_ready(&mut self, size: Size<DevicePixels>) -> Arc<AtomicBool> {
         let ready = Arc::new(AtomicBool::new(false));
         self.drawable_ready = Some((size, Arc::downgrade(&ready)));
+        if std::env::var_os("SK_PROBE_REVEAL").is_some() {
+            eprintln!("popup timeout armed");
+            self.errors.timed_out.store(true, Ordering::Release);
+        }
         ready
     }
 
