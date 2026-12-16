@@ -158,9 +158,9 @@ pub(crate) enum StorageOp {
     ClearDatabases,
     CacheUsage,
     ClearCache,
-    Get(String),
-    Set(String, String),
-    Delete(String),
+    Get(Vec<u16>),
+    Set(Vec<u16>, Vec<u16>),
+    Delete(Vec<u16>),
     Keys,
     Clear,
     Usage,
@@ -168,9 +168,9 @@ pub(crate) enum StorageOp {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) enum StorageReply {
-    Value(Option<String>),
+    Value(Option<Vec<u16>>),
     Deleted(bool),
-    Keys(Vec<String>),
+    Keys(Vec<Vec<u16>>),
     Done,
     Bytes(u64),
 }
@@ -360,20 +360,27 @@ impl Disk {
             }
             #[cfg(feature = "indexeddb")]
             StorageOp::DatabaseUsage | StorageOp::ClearDatabases => unreachable!(),
-            StorageOp::Get(k) => StorageReply::Value(area.get(&k)),
-            StorageOp::Keys => StorageReply::Keys(area.keys()),
+            StorageOp::Get(k) => {
+                StorageReply::Value(area.get_utf16(&k.into()).map(|v| v.units().to_vec()))
+            }
+            StorageOp::Keys => StorageReply::Keys(
+                area.keys_utf16()
+                    .iter()
+                    .map(|k| k.units().to_vec())
+                    .collect(),
+            ),
             StorageOp::Usage => StorageReply::Bytes(area.usage() as u64),
             StorageOp::Set(k, v) => {
-                area.set(
-                    &k,
-                    v,
+                area.set_utf16(
+                    &k.into(),
+                    v.into(),
                     quotas
                         .local
                         .unwrap_or(sk_runtime::redjs::webapi::storage::MAX_AREA_BYTES),
                 )?;
                 StorageReply::Done
             }
-            StorageOp::Delete(k) => StorageReply::Deleted(area.delete(&k)?),
+            StorageOp::Delete(k) => StorageReply::Deleted(area.delete_utf16(&k.into())?),
             StorageOp::Clear => {
                 area.clear()?;
                 local.flush()?;
@@ -429,24 +436,42 @@ impl IsolateLocal {
     }
 
     pub fn get(&self, key: &str) -> Result<Option<String>, String> {
-        match self.run(StorageOp::Get(key.into()))? {
+        Ok(self
+            .get_utf16(key.encode_utf16().collect())?
+            .map(|v| String::from_utf16_lossy(&v)))
+    }
+    pub(crate) fn get_utf16(&self, key: Vec<u16>) -> Result<Option<Vec<u16>>, String> {
+        match self.run(StorageOp::Get(key))? {
             StorageReply::Value(v) => Ok(v),
             _ => Err(INVALID.into()),
         }
     }
     pub fn set(&self, key: &str, value: &str) -> Result<(), String> {
-        match self.run(StorageOp::Set(key.into(), value.into()))? {
+        self.set_utf16(key.encode_utf16().collect(), value.encode_utf16().collect())
+    }
+    pub(crate) fn set_utf16(&self, key: Vec<u16>, value: Vec<u16>) -> Result<(), String> {
+        match self.run(StorageOp::Set(key, value))? {
             StorageReply::Done => Ok(()),
             _ => Err(INVALID.into()),
         }
     }
     pub fn delete(&self, key: &str) -> Result<bool, String> {
-        match self.run(StorageOp::Delete(key.into()))? {
+        self.delete_utf16(key.encode_utf16().collect())
+    }
+    pub(crate) fn delete_utf16(&self, key: Vec<u16>) -> Result<bool, String> {
+        match self.run(StorageOp::Delete(key))? {
             StorageReply::Deleted(v) => Ok(v),
             _ => Err(INVALID.into()),
         }
     }
     pub fn keys(&self) -> Result<Vec<String>, String> {
+        Ok(self
+            .keys_utf16()?
+            .iter()
+            .map(|k| String::from_utf16_lossy(k))
+            .collect())
+    }
+    pub(crate) fn keys_utf16(&self) -> Result<Vec<Vec<u16>>, String> {
         match self.run(StorageOp::Keys)? {
             StorageReply::Keys(v) => Ok(v),
             _ => Err(INVALID.into()),

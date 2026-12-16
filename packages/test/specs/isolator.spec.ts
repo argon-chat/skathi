@@ -2527,24 +2527,38 @@ test.each(LEVELS)(
                 : "__SK_TEST_STORAGE__.folder",
             ),
           );
+          const units = String.raw`["\ud800", "\udc00", "\udc00\ud800", "\ud800\udc00", "\ufffd"]`;
+          const probe = `(() => {
+            const keys = ${units};
+            if (${first}) for (const k of keys) localStorage.setItem(k, k);
+            return keys.every(k => localStorage.getItem(k) === k && Object.keys(localStorage).includes(k));
+          })()`;
+          expect(await host.eval(probe)).toBe(true);
+          if (first) await host.eval("__SK_TEST_STORAGE__.flush()");
           const result = await runAt(
             level,
             `
  const id="restart-${level}".padEnd(64,"a"),part=isolator.partition(id),url="http://127.0.0.1:${server.port}/restart";
  if(${first})await part.delete();
- const i=await create({partition:id,storage:{local:true,session:true,indexedDB:true},net:{fetch:[url],cache:true}});
+ const keys=${units};
+ const quota=2*("savedyes".length+2*keys.join("").length);
+ const i=await create({partition:id,storage:{local:{quota},session:true,indexedDB:true},net:{fetch:[url],cache:true}});
  try{
  await i.evaluate(${JSON.stringify(databaseSource)});
  await i.evaluate("openDb().then(()=>true)");
  if(${first})await i.evaluate("localStorage.saved='yes';sessionStorage.tmp='temp';writeRow('kept')");
+ const exact=await i.evaluate(${JSON.stringify(probe)});
+ const full=await i.evaluate("(()=>{try{localStorage.x=''}catch(e){return e.name==='QuotaExceededError'}return false})()");
+ const names=await part.local.keys();
+ const shared=await Promise.all(keys.map(async k=>names.includes(k) && await part.local.get(k)===k));
  const body=await i.evaluate("fetch("+JSON.stringify(url)+").then(r=>r.text())");
- return [body,await i.evaluate("localStorage.saved"),await i.evaluate("readRow()"),await i.evaluate("sessionStorage.getItem('tmp')")];
+ return [exact,full,shared.every(Boolean),body,await i.evaluate("localStorage.saved"),await i.evaluate("readRow()"),await i.evaluate("sessionStorage.getItem('tmp')")];
  }finally{await i.terminate();if(!${first})await part.delete()}
  `,
             30000,
             host,
           );
-          expect(result).toEqual(["1", "yes", "kept", first ? "temp" : null]);
+          expect(result).toEqual([true, true, true, "1", "yes", "kept", first ? "temp" : null]);
           if (first && sealed) {
             const key = Buffer.from(("restart-" + level).padEnd(64, "a")).toString("hex");
             const data = join(folder, "isolates", key);

@@ -3,10 +3,12 @@
 //! `localStorage.sealed` is an 8-byte header (`VNSTOR`, format version, provider id) plus the ciphertext
 //! of the same JSON, so a file sealed by one provider refuses to open under another.
 
+use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::crypt::SecretProvider;
+use sk_runtime::redjs::webapi::storage::{StorageEntry, StorageString};
 
 pub const PLAIN_NAME: &str = "localStorage.json";
 pub const SEALED_NAME: &str = "localStorage.sealed";
@@ -49,26 +51,38 @@ pub fn encode_as(format: &str, entries: &[(String, String)]) -> String {
 fn write_json_string(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
+        push_json_char(out, c);
     }
     out.push('"');
 }
 
-/// Reads what [`encode`] wrote; unknown members are skipped so a future version can add one.
+fn push_json_char(out: &mut String, c: char) {
+    match c {
+        '"' => out.push_str("\\\""),
+        '\\' => out.push_str("\\\\"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        c if (c as u32) < 0x20 => write!(out, "\\u{:04x}", c as u32).unwrap(),
+        c => out.push(c),
+    }
+}
+
+/// Returns Unicode text, replacing unpaired surrogates. Use [`decode_utf16`] for Web Storage.
 pub fn decode(text: &str) -> Result<Vec<(String, String)>, String> {
+    Ok(decode_utf16(text)?
+        .into_iter()
+        .map(|(k, v)| (k.to_string_lossy(), v.to_string_lossy()))
+        .collect())
+}
+
+/// Reads Web Storage entries without normalizing unpaired UTF-16 code units.
+pub fn decode_utf16(text: &str) -> Result<Vec<StorageEntry>, String> {
     let b = text.as_bytes();
     let mut p = Parser { text, b, i: 0 };
     p.ws();
     p.expect(b'{')?;
-    let mut entries: Option<Vec<(String, String)>> = None;
+    let mut entries = None;
     loop {
         p.ws();
         if p.eat(b'}') {
@@ -78,7 +92,7 @@ pub fn decode(text: &str) -> Result<Vec<(String, String)>, String> {
         p.ws();
         p.expect(b':')?;
         p.ws();
-        if name == "entries" {
+        if name.units().iter().copied().eq("entries".encode_utf16()) {
             entries = Some(p.entries()?);
         } else {
             p.skip_value()?;
@@ -126,7 +140,7 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    fn entries(&mut self) -> Result<Vec<(String, String)>, String> {
+    fn entries(&mut self) -> Result<Vec<StorageEntry>, String> {
         self.expect(b'[')?;
         let mut out = Vec::new();
         loop {
@@ -153,49 +167,31 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn string(&mut self) -> Result<String, String> {
+    fn string(&mut self) -> Result<StorageString, String> {
         self.expect(b'"')?;
-        let mut out = String::new();
+        let mut out = Vec::new();
         loop {
             let Some(&c) = self.b.get(self.i) else {
                 return Err(String::from("unterminated string"));
             };
             self.i += 1;
             match c {
-                b'"' => return Ok(out),
+                b'"' => return Ok(out.into()),
                 b'\\' => {
                     let Some(&e) = self.b.get(self.i) else {
                         return Err(String::from("unterminated escape"));
                     };
                     self.i += 1;
                     match e {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\u{8}'),
-                        b'f' => out.push('\u{c}'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => {
-                            let hi = self.hex4()?;
-                            // A surrogate pair is two escapes; anything else (a lone surrogate
-                            // included) becomes U+FFFD so one bad character cannot cost the area.
-                            let ch = if (0xd800..0xdc00).contains(&hi)
-                                && self.b.get(self.i) == Some(&b'\\')
-                                && self.b.get(self.i + 1) == Some(&b'u')
-                            {
-                                self.i += 2;
-                                let lo = self.hex4()?;
-                                char::from_u32(
-                                    0x10000 + ((hi as u32 - 0xd800) << 10) + (lo as u32 - 0xdc00),
-                                )
-                                .unwrap_or('\u{fffd}')
-                            } else {
-                                char::from_u32(hi as u32).unwrap_or('\u{fffd}')
-                            };
-                            out.push(ch);
-                        }
+                        b'"' => out.push('"' as u16),
+                        b'\\' => out.push('\\' as u16),
+                        b'/' => out.push('/' as u16),
+                        b'b' => out.push('\u{8}' as u16),
+                        b'f' => out.push('\u{c}' as u16),
+                        b'n' => out.push('\n' as u16),
+                        b'r' => out.push('\r' as u16),
+                        b't' => out.push('\t' as u16),
+                        b'u' => out.push(self.hex4()?),
                         other => return Err(format!("unknown escape \\{}", other as char)),
                     }
                 }
@@ -203,7 +199,12 @@ impl<'a> Parser<'a> {
                     let start = self.i - 1;
                     self.i += memchr::memchr2(b'"', b'\\', &self.b[self.i..])
                         .ok_or_else(|| String::from("unterminated string"))?;
-                    out.push_str(&self.text[start..self.i]);
+                    let run = &self.text[start..self.i];
+                    if out.is_empty() && self.b[self.i] == b'"' {
+                        self.i += 1;
+                        return Ok(run.into());
+                    }
+                    out.extend(run.encode_utf16());
                 }
             }
         }
@@ -334,12 +335,53 @@ fn atomic(
 
 const CHUNKED: u8 = 2;
 const CHUNK: usize = 256 << 10;
-type Entry = (std::sync::Arc<str>, std::sync::Arc<str>);
+
+/// Writes the version 1 JSON format, escaping unpaired UTF-16 code units.
+pub fn encode_utf16(entries: &[StorageEntry]) -> String {
+    let mut bytes = Vec::new();
+    write_entries(&mut bytes, entries).expect("writing to a Vec");
+    String::from_utf8(bytes).expect("JSON is UTF-8")
+}
+
+fn write_entries(out: &mut dyn Write, entries: &[StorageEntry]) -> std::io::Result<()> {
+    out.write_all(br#"{"format":"vue-native/storage","version":1,"entries":["#)?;
+    let mut buf = String::new();
+    for (i, (key, value)) in entries.iter().enumerate() {
+        if i != 0 {
+            out.write_all(b",")?;
+        }
+        out.write_all(b"[")?;
+        write_units(out, &mut buf, key)?;
+        out.write_all(b",")?;
+        write_units(out, &mut buf, value)?;
+        out.write_all(b"]")?;
+    }
+    out.write_all(b"]}\n")?;
+    out.flush()
+}
+
+fn write_units(out: &mut dyn Write, buf: &mut String, s: &StorageString) -> std::io::Result<()> {
+    buf.push('"');
+    for unit in char::decode_utf16(s.units().iter().copied()) {
+        match unit {
+            Ok(c) => push_json_char(buf, c),
+            Err(e) => write!(buf, "\\u{:04x}", e.unpaired_surrogate()).unwrap(),
+        }
+        if buf.len() >= 8192 {
+            out.write_all(buf.as_bytes())?;
+            buf.clear();
+        }
+    }
+    buf.push('"');
+    out.write_all(buf.as_bytes())?;
+    buf.clear();
+    Ok(())
+}
 
 pub(crate) fn write_partition(
     folder: &Path,
     encrypted: bool,
-    entries: &[Entry],
+    entries: &[StorageEntry],
 ) -> Result<(), String> {
     use std::io::{BufWriter, Error};
     let path = if encrypted {
@@ -347,17 +389,7 @@ pub(crate) fn write_partition(
     } else {
         plain_path(folder)
     };
-    let encode = |out: &mut dyn Write| -> std::io::Result<()> {
-        out.write_all(br#"{"format":"vue-native/storage","version":1,"entries":["#)?;
-        for (i, (key, value)) in entries.iter().enumerate() {
-            if i != 0 {
-                out.write_all(b",")?;
-            }
-            serde_json::to_writer(&mut *out, &(key.as_ref(), value.as_ref()))?;
-        }
-        out.write_all(b"]}\n")?;
-        out.flush()
-    };
+    let encode = |out: &mut dyn Write| write_entries(out, entries);
     atomic(&path, |file| {
         if !encrypted {
             return encode(&mut BufWriter::with_capacity(CHUNK, file));
@@ -479,6 +511,29 @@ mod tests {
     }
 
     #[test]
+    fn escaped_code_units_survive_as_keys_and_values() {
+        let json = r#"{"version":1,"entries":[["\ud800","\ud800"],["\udc00","\udc00"],
+            ["\udc00\ud800","\udc00\ud800"],["\ud800\udc00","\ud800\udc00"],
+            ["\ud800\u0061","\ud800\u0061"],["\ufffd","\ufffd"],["after","after"]]}"#;
+        let entries = decode_utf16(json).unwrap();
+        let cases: &[&[u16]] = &[
+            &[0xd800],
+            &[0xdc00],
+            &[0xdc00, 0xd800],
+            &[0xd800, 0xdc00],
+            &[0xd800, b'a' as u16],
+            &[0xfffd],
+        ];
+        assert_eq!(entries.last(), Some(&("after".into(), "after".into())));
+        assert_eq!(entries.len(), cases.len() + 1);
+        for ((key, value), expected) in entries.iter().zip(cases) {
+            assert_eq!(key.units(), *expected);
+            assert_eq!(value.units(), *expected);
+        }
+        assert_eq!(decode_utf16(&encode_utf16(&entries)).unwrap(), entries);
+    }
+
+    #[test]
     fn long_utf8_runs_end_at_escapes_and_quotes() {
         let run = "漢😀".repeat(4096);
         round_trip(vec![(run.clone(), format!("{run}\"{run}\\{run}\n{run}"))]);
@@ -558,7 +613,7 @@ mod tests {
         let p = crate::crypt::provider().unwrap();
         let dir = std::env::temp_dir().join(format!("sk-storage-chunks-{}", std::process::id()));
         let value = "\u{1}".repeat(128 << 10);
-        write_partition(&dir, true, &[("key".into(), value.clone().into())]).unwrap();
+        write_partition(&dir, true, &[("key".into(), value.as_str().into())]).unwrap();
         let sealed = std::fs::read(sealed_path(&dir)).unwrap();
         assert_eq!(
             decode(&unseal(p, &sealed).unwrap()).unwrap(),

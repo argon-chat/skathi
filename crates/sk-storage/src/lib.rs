@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use sk_runtime::redjs::webapi::storage::{self as api, StorageHost};
+use sk_runtime::redjs::webapi::storage::{self as api, StorageEntry, StorageHost};
 use sk_runtime::redjs::webapi::util::*;
 use sk_runtime::{host, host_fn, JsRuntime};
 
@@ -38,7 +38,7 @@ struct State {
     encrypted: bool,
     /// Whether the app said which format it wants; makes encryption sticky across restarts.
     encryption_explicit: bool,
-    snapshot: Vec<(String, String)>,
+    snapshot: Vec<StorageEntry>,
     loaded: bool,
     dirty: bool,
     retry_after: Option<Instant>,
@@ -64,7 +64,7 @@ impl FileStorage {
     }
 
     /// Reads the area from `folder` in whichever format is there; `migrate` when it must be re-written.
-    fn read_folder(&self, st: &mut State) -> (Vec<(String, String)>, bool) {
+    fn read_folder(&self, st: &mut State) -> (Vec<StorageEntry>, bool) {
         let plain = file::plain_path(&st.folder);
         let sealed = file::sealed_path(&st.folder);
 
@@ -105,7 +105,7 @@ impl FileStorage {
         }
     }
 
-    fn read_one(&self, st: &mut State, path: &Path) -> Option<Vec<(String, String)>> {
+    fn read_one(&self, st: &mut State, path: &Path) -> Option<Vec<StorageEntry>> {
         let sealed = path.extension().is_some_and(|e| e == "sealed");
         let raw = match std::fs::read(path) {
             Ok(raw) => raw,
@@ -151,7 +151,7 @@ impl FileStorage {
                 }
             }
         };
-        match file::decode(&text) {
+        match file::decode_utf16(&text) {
             Ok(entries) => Some(entries),
             Err(e) => {
                 self.note(
@@ -178,7 +178,7 @@ impl FileStorage {
         if !st.dirty {
             return Ok(false);
         }
-        let json = file::encode(&st.snapshot);
+        let json = file::encode_utf16(&st.snapshot);
         let (path, bytes) = if st.encrypted {
             let p = crypt::provider()
                 .ok_or_else(|| String::from("this platform has no encryption provider"))?;
@@ -213,8 +213,25 @@ fn retire(st: &mut State) -> Result<(), String> {
     Ok(())
 }
 
+fn widen(entries: &[(String, String)]) -> Vec<StorageEntry> {
+    entries
+        .iter()
+        .map(|(k, v)| (k.as_str().into(), v.as_str().into()))
+        .collect()
+}
+
 impl StorageHost for FileStorage {
     fn load(&self) -> Vec<(String, String)> {
+        self.load_utf16()
+            .iter()
+            .map(|(k, v)| (k.to_string_lossy(), v.to_string_lossy()))
+            .collect()
+    }
+    fn store(&self, entries: &[(String, String)]) {
+        self.store_utf16(&widen(entries))
+    }
+
+    fn load_utf16(&self) -> Vec<StorageEntry> {
         let mut st = self.state.lock().unwrap();
         if st.folder.as_os_str().is_empty() {
             st.folder = default_folder(None);
@@ -226,7 +243,7 @@ impl StorageHost for FileStorage {
         entries
     }
 
-    fn store(&self, entries: &[(String, String)]) {
+    fn store_utf16(&self, entries: &[StorageEntry]) {
         let mut st = self.state.lock().unwrap();
         st.snapshot = entries.to_vec();
         st.loaded = true;
@@ -420,8 +437,8 @@ fn encrypt_local_storage_with(
     }
     let plain = file::plain_path(folder);
     let sealed = file::sealed_path(folder);
-    let read_sealed = |bytes: &[u8]| -> Result<Vec<(String, String)>, String> {
-        file::decode(&file::unseal(provider, bytes)?)
+    let read_sealed = |bytes: &[u8]| -> Result<Vec<StorageEntry>, String> {
+        file::decode_utf16(&file::unseal(provider, bytes)?)
     };
     let mut changed = false;
     match std::fs::read(&sealed) {
@@ -436,9 +453,9 @@ fn encrypt_local_storage_with(
             };
             let text = std::str::from_utf8(&source)
                 .map_err(|e| format!("reading {}: {e}", plain.display()))?;
-            let entries =
-                file::decode(text).map_err(|e| format!("reading {}: {e}", plain.display()))?;
-            let bytes = file::seal(provider, &file::encode(&entries))?;
+            let entries = file::decode_utf16(text)
+                .map_err(|e| format!("reading {}: {e}", plain.display()))?;
+            let bytes = file::seal(provider, &file::encode_utf16(&entries))?;
             file::write_atomic(&sealed, &bytes)
                 .map_err(|e| format!("sealing {}: {e}", plain.display()))?;
             let written = std::fs::read(&sealed)
@@ -677,7 +694,7 @@ mod tests {
             encrypted: true,
             loaded: true,
             dirty: true,
-            snapshot: entries.clone(),
+            snapshot: widen(&entries),
             retire: Some(plain.clone()),
             ..State::default()
         };
@@ -746,13 +763,16 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&base).unwrap();
-        let entries = vec![("settings".to_string(), "private value π".to_string())];
-        std::fs::write(file::plain_path(&base), file::encode(&entries)).unwrap();
+        let entries = vec![
+            ("settings".into(), "private value π".into()),
+            (vec![0xd800].into(), vec![0xdc00, 0xd800].into()),
+        ];
+        std::fs::write(file::plain_path(&base), file::encode_utf16(&entries)).unwrap();
         assert!(encrypt_local_storage_with(&base, &Protector).unwrap());
         assert!(!file::plain_path(&base).exists());
         let sealed = std::fs::read(file::sealed_path(&base)).unwrap();
         assert_eq!(
-            file::decode(&file::unseal(&Protector, &sealed).unwrap()).unwrap(),
+            file::decode_utf16(&file::unseal(&Protector, &sealed).unwrap()).unwrap(),
             entries
         );
         assert!(!sealed
@@ -766,7 +786,7 @@ mod tests {
         .unwrap();
         assert!(encrypt_local_storage_with(&base, &Protector).unwrap());
         assert_eq!(std::fs::read(file::sealed_path(&base)).unwrap(), sealed);
-        std::fs::write(file::plain_path(&base), file::encode(&entries)).unwrap();
+        std::fs::write(file::plain_path(&base), file::encode_utf16(&entries)).unwrap();
         std::fs::write(file::sealed_path(&base), b"broken ciphertext").unwrap();
         assert!(encrypt_local_storage_with(&base, &Protector).is_err());
         assert!(file::plain_path(&base).is_file());

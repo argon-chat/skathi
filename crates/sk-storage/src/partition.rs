@@ -288,7 +288,7 @@ impl Local {
         let queued = Arc::new(AtomicBool::new(false));
         let dirty = tx.clone();
         let notified = queued.clone();
-        let area = Arc::new(StorageArea::from_entries(entries, move || {
+        let area = Arc::new(StorageArea::from_utf16(entries, move || {
             // A queued flush must never displace a later dirty notification.
             if !notified.swap(true, Ordering::AcqRel) {
                 let _ = dirty.send(Write::Dirty);
@@ -302,7 +302,7 @@ impl Local {
                 let mut pending = migrate;
                 let mut due = Instant::now() + Duration::from_secs(1);
                 let write = || {
-                    let snapshot = source.snapshot();
+                    let snapshot = source.snapshot_utf16();
                     before_write();
                     let mut st = file.state.lock().unwrap();
                     crate::file::write_partition(&st.folder, st.encrypted, &snapshot)?;
