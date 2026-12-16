@@ -15,7 +15,7 @@ import { X509Certificate } from "node:crypto";
 import { createSecureServer } from "node:http2";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { launch, testHost } from "../src/index";
+import { launch, MACOS, testHost } from "../src/index";
 
 const app = await launch({
   app: "packages/test/apps/isolator/src/main.ts",
@@ -986,12 +986,15 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
       },
     },
   });
-  const host = await launch({
-    app: "packages/test/apps/isolator/src/main.ts",
-    label: "isolator-waves",
-    window: [160, 100],
-  });
+  let host: typeof app | undefined;
   try {
+    // A second Metal window covering the sample can occupy the main queue for the entire frame.
+    if (MACOS) await app.eval("__SK_WINDOW__.appWindow.hide(); true");
+    host = await launch({
+      app: "packages/test/apps/isolator/src/main.ts",
+      label: "isolator-waves",
+      window: [160, 100],
+    });
     const results = await runAt(
       "vm",
       `
@@ -1038,6 +1041,7 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
       p95: number;
     };
     const detail = JSON.stringify(sample);
+    console.log("[isolator] sequential replies", detail);
     expect(sample.visibleFrames).toHaveLength(4);
     expect(sample.hiddenMs).toHaveLength(4);
     for (const frames of sample.visibleFrames) expect(frames, detail).toBeLessThan(30);
@@ -1047,7 +1051,11 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
     expect(sample.p95, detail).toBeLessThan(100);
   } finally {
     server.stop(true);
-    await host.close();
+    try {
+      await host?.close();
+    } finally {
+      if (MACOS) await app.eval("__SK_WINDOW__.appWindow.show(); true");
+    }
   }
 }, 60000);
 
