@@ -41,7 +41,7 @@ impl VnEffectFrame {
     }
 }
 
-const TRANSPARENT: MTLClearColor = MTLClearColor {
+pub(super) const TRANSPARENT: MTLClearColor = MTLClearColor {
     red: 0.,
     green: 0.,
     blue: 0.,

@@ -120,6 +120,13 @@ pub struct Scene {
     /// vue-native fork: where each group's primitives are after `finish`:
     /// the root at 0, then the groups a [`VnLayer::group`] names.
     vn_group_ranges: Vec<VnGroupRanges>,
+    /// vue-native fork: by group, the layers among its batches whose groups
+    /// a renderer may draw together into one target before the group's pass
+    /// ([`Scene::vn_prerendered_layers`]).
+    vn_prerender_sets: Vec<Vec<usize>>,
+    /// vue-native fork: beside each of [`Scene::vn_layers`], whether it is in
+    /// its group's prerender set.
+    vn_prerendered: Vec<bool>,
     /// vue-native fork: the groups painted for [`VnIsolation::capture`],
     /// which the renderer draws first and keeps as snapshots.
     pub vn_captures: Vec<VnCapture>,
@@ -498,6 +505,16 @@ struct VnGroupLists {
 }
 
 impl VnGroupLists {
+    /// Whether the group draws only its own primitives: nothing that reads
+    /// the target under it, composites a group of its own, or erases.
+    fn is_plain(&self) -> bool {
+        self.backdrop_blur_rects.is_empty()
+            && self.effect_quads.is_empty()
+            && self.surfaces.is_empty()
+            && self.native_views.is_empty()
+            && self.vn_layers.is_empty()
+    }
+
     fn is_empty(&self) -> bool {
         self.shadows.is_empty()
             && self.quads.is_empty()
@@ -515,7 +532,9 @@ impl VnGroupLists {
 
     /// The device pixels everything in the group touches, before any clip of
     /// a composite it holds.
-    fn ink(&self) -> Option<Bounds<ScaledPixels>> {
+    /// What the lists paint; an animated sprite counts everywhere its
+    /// animation takes it (`animations`, the scene's).
+    fn ink(&self, animations: &[SpriteAnimation]) -> Option<Bounds<ScaledPixels>> {
         fn seen(
             ink: &mut Option<Bounds<ScaledPixels>>,
             bounds: Bounds<ScaledPixels>,
@@ -578,12 +597,20 @@ impl VnGroupLists {
             );
         }
         for sprite in &self.monochrome_sprites {
-            seen(
-                &mut ink,
-                sprite.bounds,
-                Some(&sprite.transformation),
-                &sprite.content_mask,
-            );
+            match animations.get(sprite.animation.0 as usize) {
+                Some(animation) => seen(
+                    &mut ink,
+                    animation.travel(sprite.bounds),
+                    None,
+                    &sprite.content_mask,
+                ),
+                None => seen(
+                    &mut ink,
+                    sprite.bounds,
+                    Some(&sprite.transformation),
+                    &sprite.content_mask,
+                ),
+            }
         }
         for sprite in &self.subpixel_sprites {
             seen(
@@ -740,6 +767,8 @@ impl Scene {
         self.vn_color_groups.clear();
         self.vn_contexts.clear();
         self.vn_group_ranges.clear();
+        self.vn_prerender_sets.clear();
+        self.vn_prerendered.clear();
         self.vn_captures.clear();
         self.vn_underlays.clear();
         self.vn_underlay_frames.clear();
@@ -1103,7 +1132,7 @@ impl Scene {
             // pixels here must neither filter them alone nor composite twice.
             // A fade cut to its ink grows by what joined it.
             if open.isolation.opacity.is_some()
-                && let Some(ink) = group.ink()
+                && let Some(ink) = group.ink(&self.animations)
                 && let Some(layer) = self
                     .vn_layers
                     .iter_mut()
@@ -1136,14 +1165,13 @@ impl Scene {
         let geometry = &open.isolation.geometry;
         let mask = open.isolation.content_mask;
         let bounds = vn_composite_reach(&open.isolation);
-        // A group that only fades covers no more than what it painted, and
-        // grows when draws deferred from inside it join it (`existing_group`
-        // above). Not while an animation can move a sprite after the scene is
-        // built.
-        let bounds = match group.ink() {
+        // A group that only fades covers no more than what it painted (an
+        // animated sprite all the way it travels), and grows when draws
+        // deferred from inside it join it (`existing_group` above).
+        let reach = bounds;
+        let bounds = match group.ink(&self.animations) {
             Some(ink)
                 if open.isolation.opacity.is_some()
-                    && self.animations.is_empty()
                     && open.isolation.color_matrix.is_none()
                     && open.isolation.text_paint.is_none()
                     && mask_group.is_none() =>
@@ -1238,7 +1266,81 @@ impl Scene {
             ..VnLayer::default()
         });
         self.vn_layer_effects.push(None);
-        self.vn_place_composite(self.vn_layers.len() - 1, bounds, false);
+        // A keyed fade can grow up to its reach, so it is ordered by its
+        // reach: what paints above it there stays above once it grows.
+        let keyed = open
+            .isolation
+            .opacity
+            .is_some_and(|opacity| opacity.group_id != 0);
+        let footprint = if keyed { reach } else { bounds };
+        self.vn_place_composite(self.vn_layers.len() - 1, footprint, false);
+    }
+
+    /// vue-native fork: the layers among `group`'s batches whose own groups
+    /// read nothing but their primitives and paint where no other of them
+    /// does, so a renderer can draw them all into one target, cleared once,
+    /// before `group`'s pass, and composite each from it at its place in the
+    /// pass. A target per group instead costs a clear, a pass and a target
+    /// switch for every one.
+    pub fn vn_prerendered_layers(&self, group: usize) -> &[usize] {
+        self.vn_prerender_sets
+            .get(group)
+            .map_or(&[], |set| set.as_slice())
+    }
+
+    /// vue-native fork: whether layer `index` is in its group's
+    /// [`Self::vn_prerendered_layers`].
+    pub fn vn_layer_prerendered(&self, index: usize) -> bool {
+        self.vn_prerendered.get(index).copied().unwrap_or(false)
+    }
+
+    /// `plain_ink`, by group index less one: what a group paints, when it
+    /// reads nothing but its primitives.
+    fn vn_plan_prerender(&mut self, plain_ink: &[Option<Bounds<ScaledPixels>>]) {
+        self.vn_prerender_sets.clear();
+        self.vn_prerendered = vec![false; self.vn_layers.len()];
+        if plain_ink.iter().all(Option::is_none) {
+            return;
+        }
+        let captured: Vec<usize> = self.vn_captures.iter().map(|c| c.group as usize).collect();
+        let mut sets = Vec::with_capacity(self.vn_group_ranges.len());
+        for group in 0..self.vn_group_ranges.len() {
+            let mut set = Vec::new();
+            let mut taken: Vec<Bounds<ScaledPixels>> = Vec::new();
+            for batch in self.vn_batches(group) {
+                let VnBatch::Layers(range) = batch else {
+                    continue;
+                };
+                for index in range {
+                    let layer = &self.vn_layers[index];
+                    let source = layer.group as usize;
+                    let Some(Some(ink)) = source.checked_sub(1).and_then(|i| plain_ink.get(i))
+                    else {
+                        continue;
+                    };
+                    if self.vn_layer_effects[index].is_some()
+                        || layer.snapshot_id().is_some()
+                        || layer.fill_rule >> 1 != 0
+                        || captured.contains(&source)
+                    {
+                        continue;
+                    }
+                    // What the composite samples, and what the group draws
+                    // into the shared target, stay clear of every other.
+                    let extent = ink.union(&layer.bounds);
+                    if taken.iter().any(|other| other.intersects(&extent)) {
+                        continue;
+                    }
+                    taken.push(extent);
+                    set.push(index);
+                }
+            }
+            sets.push(set);
+        }
+        for &index in sets.iter().flatten() {
+            self.vn_prerendered[index] = true;
+        }
+        self.vn_prerender_sets = sets;
     }
 
     fn vn_close_effect(&mut self, mut group: VnGroupLists, effect: VnEffectPaint) {
@@ -1691,13 +1793,24 @@ impl Scene {
             let primitive = Primitive::EffectQuad(quad, None);
             let bounds = primitive.clipped_bounds();
             if !bounds.is_empty() {
-                // Its own order, before the group's composite that is placed
-                // in these lists when the group closes.
                 self.vn_split_layers();
-                let kind = primitive.kind();
-                let order = self
-                    .primitive_bounds
-                    .insert(bounds, kind, kind.max_shared_kind());
+                // A group reopened for a deferred draw has its composite in
+                // these lists already: the punch shares its order, which sorts
+                // it before the composite and before what painted above it.
+                let composite = self.vn_open[outer].existing_group.and_then(|index| {
+                    self.vn_layers
+                        .iter()
+                        .rev()
+                        .find(|layer| layer.group as usize == index + 1)
+                        .map(|layer| layer.order)
+                });
+                // Otherwise its own order, before the group's composite that
+                // is placed in these lists when the group closes.
+                let order = composite.unwrap_or_else(|| {
+                    let kind = primitive.kind();
+                    self.primitive_bounds
+                        .insert(bounds, kind, kind.max_shared_kind())
+                });
                 self.push_primitive(primitive, order);
             }
         }
@@ -1849,7 +1962,12 @@ impl Scene {
                 PaintOperation::VnUnderlay(underlay, frame) => {
                     self.vn_insert_underlay_frame(*underlay, frame.clone());
                 }
-                PaintOperation::VnPunchThrough(quad) => self.vn_punch_through(*quad),
+                PaintOperation::VnPunchThrough(quad) => {
+                    // Recorded again, so a replay of this scene erases outside too.
+                    self.paint_operations
+                        .push(PaintOperation::VnPunchThrough(*quad));
+                    self.vn_punch_through(*quad);
+                }
             }
         }
         self.vn_light_limit = light_limit;
@@ -1873,28 +1991,37 @@ impl Scene {
         root.sort();
         self.vn_swap_lists(&mut root);
         // Then each isolated group, sorted on its own, after the root.
+        let mut plain_ink = Vec::new();
         if self.vn_groups.is_empty() {
             self.vn_group_ranges.clear();
         } else {
             let mut ranges = vec![self.vn_whole_ranges()];
             for (index, mut group) in mem::take(&mut self.vn_groups).into_iter().enumerate() {
+                plain_ink.push(
+                    group
+                        .is_plain()
+                        .then(|| group.ink(&self.animations).map(vn_round_out))
+                        .flatten(),
+                );
                 if let Some(capture) = self
                     .vn_captures
                     .iter_mut()
                     .find(|c| c.group as usize == index + 1)
                 {
-                    capture.ink = group.ink().map_or_else(Bounds::default, |ink| {
-                        Bounds::from_corners(
-                            point(
-                                ScaledPixels(ink.origin.x.0.floor()),
-                                ScaledPixels(ink.origin.y.0.floor()),
-                            ),
-                            point(
-                                ScaledPixels((ink.origin.x.0 + ink.size.width.0).ceil()),
-                                ScaledPixels((ink.origin.y.0 + ink.size.height.0).ceil()),
-                            ),
-                        )
-                    });
+                    capture.ink = group
+                        .ink(&self.animations)
+                        .map_or_else(Bounds::default, |ink| {
+                            Bounds::from_corners(
+                                point(
+                                    ScaledPixels(ink.origin.x.0.floor()),
+                                    ScaledPixels(ink.origin.y.0.floor()),
+                                ),
+                                point(
+                                    ScaledPixels((ink.origin.x.0 + ink.size.width.0).ceil()),
+                                    ScaledPixels((ink.origin.y.0 + ink.size.height.0).ceil()),
+                                ),
+                            )
+                        });
                 }
                 group.sort();
                 ranges.push(self.vn_append(group));
@@ -1902,6 +2029,7 @@ impl Scene {
             self.vn_group_ranges = ranges;
         }
         self.vn_note_underlay_reads();
+        self.vn_plan_prerender(&plain_ink);
 
         // Sorting moved the sprites, so animations learn where theirs ended up.
         if !self.animations.is_empty() {
@@ -4006,6 +4134,39 @@ impl SpriteAnimation {
     pub(crate) fn under(self, outer: TransformationMatrix) -> Self {
         Self { outer, ..self }
     }
+
+    /// vue-native fork: everywhere a sprite at `bounds` can be drawn over the
+    /// animation's period: the circle its corners sweep at the largest scale,
+    /// moved over the range of the translation, under the CSS `transform`.
+    pub(crate) fn travel(&self, bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
+        let (scale, from, to) = self.transformation.reach();
+        let center = self.center.scale(self.scale_factor);
+        let radius = [
+            bounds.origin,
+            bounds.top_right(),
+            bounds.bottom_left(),
+            bounds.bottom_right(),
+        ]
+        .iter()
+        .map(|corner| (corner.x.0 - center.x.0).hypot(corner.y.0 - center.y.0))
+        .fold(0., f32::max)
+            * scale;
+        let swept = Bounds::from_corners(
+            point(
+                ScaledPixels(center.x.0 + from.x.0 * self.scale_factor - radius),
+                ScaledPixels(center.y.0 + from.y.0 * self.scale_factor - radius),
+            ),
+            point(
+                ScaledPixels(center.x.0 + to.x.0 * self.scale_factor + radius),
+                ScaledPixels(center.y.0 + to.y.0 * self.scale_factor + radius),
+            ),
+        );
+        if self.outer.is_unit() {
+            swept
+        } else {
+            transformed_bounds(swept, self.outer)
+        }
+    }
 }
 
 impl From<MonochromeSprite> for Primitive {
@@ -4537,6 +4698,170 @@ mod vn_color_group_tests {
             capture: None,
             opacity: None,
         }
+    }
+
+    fn punch() -> EffectQuad {
+        EffectQuad {
+            order: 0,
+            effect_id: crate::effect_id::PUNCH,
+            bounds: Bounds {
+                origin: point(ScaledPixels(10.), ScaledPixels(10.)),
+                size: size(ScaledPixels(40.), ScaledPixels(40.)),
+            },
+            content_mask: ContentMask {
+                bounds: rectangle(),
+                ..Default::default()
+            },
+            corner_radii: Corners::default(),
+            params: [0.; crate::EFFECT_PARAM_SLOTS],
+            opacity: 1.,
+            time: 0.,
+            bleed: ScaledPixels(0.),
+            backdrop_blur_radius: ScaledPixels(0.),
+            scale: 1.,
+            flags: 0,
+            corner_shapes: CornerShapes::default(),
+            backdrop_reach: ScaledPixels(0.),
+            pad: 0,
+        }
+    }
+
+    /// The punches outside every group, by opacity.
+    fn outer_punches(scene: &Scene) -> Vec<f32> {
+        scene
+            .vn_batches(0)
+            .filter_map(|batch| match batch {
+                VnBatch::Primitives(PrimitiveBatch::EffectQuads { range, .. }) => Some(range),
+                _ => None,
+            })
+            .flat_map(|range| scene.effect_quads[range].iter().map(|q| q.opacity))
+            .collect()
+    }
+
+    #[test]
+    fn a_keyed_fade_is_ordered_by_what_it_can_grow_to() {
+        let at = |x: f32| Quad {
+            bounds: Bounds {
+                origin: point(ScaledPixels(x), ScaledPixels(0.)),
+                size: size(ScaledPixels(10.), ScaledPixels(10.)),
+            },
+            content_mask: ContentMask {
+                bounds: rectangle(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut fade = filter(1);
+        fade.color_matrix = None;
+        fade.opacity = Some(crate::VnOpacity {
+            group_id: 1,
+            value: 0.5,
+        });
+        let mut scene = Scene::default();
+        scene.vn_push_isolation(fade);
+        scene.insert_primitive(at(0.));
+        scene.vn_pop_isolation();
+        // Outside the fade's ink but inside its reach, where a draw deferred
+        // from inside the fade can still grow it.
+        scene.insert_primitive(at(80.));
+        scene.finish();
+        let layer = scene.vn_layers[0];
+        assert_eq!(layer.bounds.size.width, ScaledPixels(10.));
+        let above = scene.vn_batches(0).find_map(|batch| match batch {
+            VnBatch::Primitives(PrimitiveBatch::Quads(range)) => Some(scene.quads[range][0].order),
+            _ => None,
+        });
+        assert!(
+            above.is_some_and(|order| order > layer.order),
+            "{above:?} {:?}",
+            layer.order
+        );
+    }
+
+    #[test]
+    fn a_fade_covers_where_its_animated_sprite_travels() {
+        let mut fade = filter(1);
+        fade.color_matrix = None;
+        fade.opacity = Some(crate::VnOpacity {
+            group_id: 1,
+            value: 0.5,
+        });
+        let sprite = MonochromeSprite {
+            order: 0,
+            raw_coverage: false.into(),
+            tile: AtlasTile {
+                texture_id: AtlasTextureId {
+                    index: 0,
+                    kind: crate::AtlasTextureKind::Monochrome,
+                },
+                tile_id: crate::TileId(0),
+                padding: 0,
+                bounds: Bounds::default(),
+            },
+            bounds: Bounds {
+                origin: point(ScaledPixels(40.), ScaledPixels(40.)),
+                size: size(ScaledPixels(20.), ScaledPixels(20.)),
+            },
+            content_mask: ContentMask {
+                bounds: rectangle(),
+                ..Default::default()
+            },
+            color: Hsla::white(),
+            transformation: TransformationMatrix::unit(),
+            animation: SpriteAnimationId::NONE,
+            pad: 0,
+        };
+        let mut scene = Scene::default();
+        scene.vn_push_isolation(fade);
+        scene.insert_animated_sprite(
+            sprite,
+            SpriteAnimation::new(
+                crate::TimedTransformation::rotation(
+                    std::time::Duration::from_secs(1),
+                    crate::Transformation::default(),
+                ),
+                point(Pixels(50.), Pixels(50.)),
+                1.,
+            ),
+        );
+        scene.vn_pop_isolation();
+        scene.finish();
+        assert_eq!(scene.vn_layers.len(), 1);
+        // The corners sweep a circle of radius 10√2 around the centre, not the
+        // 20 px square the sprite is in when the scene is built.
+        let bounds = scene.vn_layers[0].bounds;
+        assert_eq!(bounds.origin, point(ScaledPixels(35.), ScaledPixels(35.)));
+        assert_eq!(bounds.size, size(ScaledPixels(30.), ScaledPixels(30.)));
+    }
+
+    #[test]
+    fn a_punch_through_a_fade_survives_replaying_a_replay() {
+        let mut fade = filter(1);
+        fade.color_matrix = None;
+        fade.opacity = Some(crate::VnOpacity {
+            group_id: 1,
+            value: 0.5,
+        });
+        let mut scene = Scene::default();
+        scene.vn_push_isolation(fade);
+        scene.vn_insert_punch(punch());
+        scene.vn_pop_isolation();
+        let operations = 0..scene.len();
+        scene.finish();
+        assert_eq!(outer_punches(&scene), vec![0.5]);
+
+        let mut first = Scene::default();
+        first.replay(operations.clone(), &scene);
+        let operations = 0..first.len();
+        first.finish();
+        assert_eq!(outer_punches(&first), vec![0.5]);
+
+        // A cached subtree is replayed from the scene its last replay built.
+        let mut second = Scene::default();
+        second.replay(operations, &first);
+        second.finish();
+        assert_eq!(outer_punches(&second), vec![0.5]);
+        assert_eq!(second.vn_layers.len(), 1);
     }
 
     #[test]
