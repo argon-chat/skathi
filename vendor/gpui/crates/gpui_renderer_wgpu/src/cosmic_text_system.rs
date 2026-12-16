@@ -1613,12 +1613,14 @@ fn stretch_percent(stretch: Stretch) -> f32 {
     }
 }
 
+fn has_color_tables(has: impl Fn(&[u8; 4]) -> bool) -> bool {
+    (has(b"COLR") && has(b"CPAL")) || (has(b"CBDT") && has(b"CBLC")) || has(b"sbix")
+}
+
 fn has_color_glyphs(db: &cosmic_text::fontdb::Database, id: cosmic_text::fontdb::ID) -> bool {
     db.with_face_data(id, |data, face_index| {
         skrifa::FontRef::from_index(data, face_index).is_ok_and(|face| {
-            [b"COLR", b"CBDT", b"sbix"]
-                .iter()
-                .any(|tag| face.table_data(skrifa::Tag::new(tag)).is_some())
+            has_color_tables(|tag| face.table_data(skrifa::Tag::new(tag)).is_some())
         })
     })
     .unwrap_or(false)
@@ -1655,6 +1657,16 @@ mod tests {
         ])?;
         assert_eq!(text_system.all_font_names(), ["IBM Plex Sans", "Lilex"]);
         Ok(())
+    }
+
+    #[test]
+    fn color_fonts_need_both_the_data_and_its_companion_table() {
+        for [data, companion] in [[b"COLR", b"CPAL"], [b"CBDT", b"CBLC"]] {
+            assert!(!has_color_tables(|tag| tag == data));
+            assert!(!has_color_tables(|tag| tag == companion));
+            assert!(has_color_tables(|tag| tag == data || tag == companion));
+        }
+        assert!(has_color_tables(|tag| tag == b"sbix"));
     }
 
     #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]

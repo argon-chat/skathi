@@ -42,10 +42,10 @@ fn is_emoji_presentation(c: char) -> bool {
 
 fn font_has_char(db: &usvg::fontdb::Database, id: usvg::fontdb::ID, ch: char) -> bool {
     db.with_face_data(id, |font_data, face_index| {
-        skrifa::FontRef::from_index(font_data, face_index)
-            .ok()
-            .and_then(|face| face.charmap().map(ch))
-            .is_some()
+        skrifa::FontRef::from_index(font_data, face_index).is_ok_and(|face| {
+            let cmap = face.charmap();
+            !cmap.is_symbol() && cmap.map(ch).is_some()
+        })
     })
     .unwrap_or(false)
 }
