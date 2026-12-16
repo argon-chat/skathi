@@ -218,6 +218,15 @@ for (const [framework, entry] of [
         y = Math.round(bounds.y + bounds.h - 3);
       await app.send("mouse", { x, y, kind: "click", button: 2 });
       const [popup] = await popups(app, 1);
+      if (MACOS) {
+        const deadline = Date.now() + 5000;
+        for (;;) {
+          const { windows } = await app.send("windows", { native: true });
+          const panel = windows.find((w: MenuWindow) => w.id === popup!.id)?.native;
+          if (panel?.is_visible && panel.alpha === 1 && panel.ignores_mouse_events === false) break;
+          if (Date.now() > deadline) throw new Error("menu did not reveal: " + JSON.stringify(panel));
+        }
+      }
       const shortcut = app.locator('[role="menuitem"] kbd[aria-label="F2"]');
       expect(await shortcut.count()).toBe(1);
       expect((await shortcut.boundingBox()).w).toBeGreaterThan(8);

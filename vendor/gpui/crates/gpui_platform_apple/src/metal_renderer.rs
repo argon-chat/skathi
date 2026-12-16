@@ -828,7 +828,6 @@ impl MetalRenderer {
             }
             self.backdrop = Default::default();
             self.vn_layers = Default::default();
-            self.drawable_ready = None;
             self.warm_backdrop();
             log::info!("Metal command queue resumed after timeout");
         }
@@ -3236,7 +3235,9 @@ mod tests {
         renderer.update_drawable_size(wanted);
         renderer.set_display_link_attached(true);
         let ready = renderer.next_drawable_ready(wanted);
+        renderer.errors.timed_out.store(true, Ordering::Release);
         renderer.draw(&Scene::default());
+        assert!(!renderer.errors.timed_out.load(Ordering::Acquire));
         assert!(!ready.load(Ordering::Acquire));
         renderer.set_frame_drawable(Some(stale));
         renderer.draw(&Scene::default());

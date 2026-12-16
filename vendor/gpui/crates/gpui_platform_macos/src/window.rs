@@ -3238,6 +3238,8 @@ impl PlatformWindow for MacWindow {
                 .occlusionState()
                 .contains(NSWindowOcclusionState::Visible),
             "is_visible": window.isVisible(),
+            "alpha": window.alphaValue(),
+            "ignores_mouse_events": window.ignoresMouseEvents(),
             "has_shadow": window.hasShadow(),
             "is_key_window": window.isKeyWindow(),
             "is_main_window": window.isMainWindow(),
