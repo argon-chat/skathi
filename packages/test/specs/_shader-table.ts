@@ -24,6 +24,7 @@ export interface Table {
 }
 
 export async function shaderTable({ label, imports, declarations = "", cases }: Table): Promise<void> {
+  const stress = process.platform === "darwin" && label === "shader-noise-2";
   const per = Math.ceil(cases.length / TILES);
   const chunks = Array.from({ length: TILES }, (_, i) => cases.slice(i * per, (i + 1) * per));
   const compiler = (await resolveCompiler().catch(() => null))?.path ?? null;
@@ -34,7 +35,10 @@ export async function shaderTable({ label, imports, declarations = "", cases }: 
     chunks.forEach((chunk, i) =>
       writeFileSync(
         join(scratch, "shaders", `table${i}.slang`),
-        tableEffect(`table${i}`, chunk, imports, declarations),
+        tableEffect(`table${i}`, chunk, imports, declarations).replace(
+          "uint2(input.px);",
+          stress ? "uint2(input.px) % uint2(64, 3);" : "uint2(input.px);",
+        ),
       ),
     );
     writeEffectFiles(effectsDir, (await compileAppEffects(scratch, compiler)).files);
@@ -82,7 +86,7 @@ export async function shaderTable({ label, imports, declarations = "", cases }: 
     async () => {
       let tiles: number[][][] | null = null;
       let fault: unknown = null;
-      for (let host = 0; host < HOSTS && !tiles; host++) {
+      for (let host = 0; host < (stress ? 1 : HOSTS) && !tiles; host++) {
         const app = await launch({
           app: "packages/test/fixtures/shader-table/src/main.ts",
           window: [W, TILES * TILE_HEIGHT],
@@ -92,15 +96,18 @@ export async function shaderTable({ label, imports, declarations = "", cases }: 
         try {
           tiles = await stableTiles(app);
         } catch (e) {
+          if (stress) {
+            console.info("Metal initial read", String(e));
+            await app.eval(
+              'document.querySelectorAll("#root > div").forEach(el => {el.style.display="none"}); document.getElementById("root").style.background="#00ff00";true',
+            );
+            const green = readPng(await app.screenshot(undefined, "render_to_image")).at(2, 2);
+            console.info("Metal same host after fault", green);
+            expect(green).toEqual([0, 255, 0]);
+            throw e;
+          }
           if (!(e instanceof SkCommandError)) throw e;
           fault = e;
-          if (process.platform === "darwin") {
-            console.info(
-              "Metal readback after fault",
-              label,
-              await app.screenshot(undefined, "render_to_image").then(() => "completed", String),
-            );
-          }
         } finally {
           if (process.platform === "darwin") {
             console.log(
