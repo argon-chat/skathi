@@ -162,6 +162,12 @@ describe("the panels", () => {
       for (const { id, bounds, text } of dead.nodes) {
         const { paintedTextLines }: { paintedTextLines: Bounds[] } = await inspector.send("styles", { node: id });
         const { x, y, w, h } = bounds!;
+        for (const line of paintedTextLines) {
+          bunExpect(line.x).toBeGreaterThanOrEqual(x);
+          bunExpect(line.y).toBeGreaterThanOrEqual(y);
+          bunExpect(line.x + line.w).toBeLessThanOrEqual(x + w);
+          bunExpect(line.y + line.h).toBeLessThanOrEqual(y + h);
+        }
         const struck = paintedTextLines.some((line) => {
           const center = (line.y + line.h / 2 - y) / h;
           return (

@@ -1114,6 +1114,18 @@ fn plain_rect_coverage(local_position: vec2<f32>, local_step: vec2<f32>, bounds:
 
 // The two half-corners belong to the side. Fit an integral number of
 // gaps, with a dot centred on both joins.
+fn inset_edge(q: vec2<f32>, r: f32, shape: u32, inset: vec2<f32>) -> f32 {
+    let edge = max(q.x + inset.x, q.y + inset.y);
+    if (shape != 0u) {
+        return max(edge, shaped_corner_piece(-q, r, shape, inset));
+    }
+    let d = q + r;
+    if (d.x > 0.0 && d.y > 0.0 && r > max(inset.x, inset.y)) {
+        return -quarter_ellipse_sdf(d, r - inset);
+    }
+    return edge;
+}
+
 fn dot_coverage(along: f32, depth: f32, span: f32, w: f32, r0: f32, r1: f32) -> f32 {
     var radius: f32 = 0.5 * w;
     var start: f32 = max(radius, r0);
@@ -1129,9 +1141,12 @@ fn dot_coverage(along: f32, depth: f32, span: f32, w: f32, r0: f32, r1: f32) -> 
     } else if (along > end_pos && b > 0.0) {
         s = total - arc1 + b * atan2(along - end_pos, max(0.0, r1 - depth));
     }
+    if (total <= w && a == 0.0 && b == 0.0) {
+        return saturate(radius + 0.5 - distance(vec2<f32>(along, depth), vec2<f32>(span * 0.5, radius)));
+    }
     var count: f32 = max(1.0, floor(total / (2.0 * w) + 0.5));
     var pitch: f32 = max(1e-5, total / count);
-    var at: f32 = clamp(floor(s / pitch + 0.5), 0.0, count) * pitch;
+    var at: f32 = select(clamp(floor(s / pitch + 0.5), 0.0, count) * pitch, total * 0.5, total <= w);
     var center: vec2<f32> = vec2<f32>(start + at - arc0, radius);
     if (at < arc0) {
         var angle: f32 = (arc0 - at) / max(a, 1e-5);
@@ -1349,7 +1364,13 @@ fn quad_color(input: QuadVarying) -> vec4<f32> {
             if (style == 2u && w > 0.0) {
                 border_color.a *= dot_coverage(along, depth, span, w, r0, r1);
             } else if (style == 3u) {
-                border_color.a *= saturate(0.5 + abs(-outer_sdf - w * 0.5) - w / 6.0);
+                if (corner_radius == 0.0) {
+                    border_color.a *= saturate(0.5 + abs(depth - w * 0.5) - w / 6.0);
+                } else {
+                    let outer = inset_edge(corner_to_point, corner_radius, corner_shape, border / 3.0);
+                    let inner = inset_edge(corner_to_point, corner_radius, corner_shape, border * (2.0 / 3.0));
+                    border_color.a *= saturate(0.5 + max(outer, -inner));
+                }
             }
         }
         if (style == 1u) {
@@ -1380,30 +1401,8 @@ fn quad_color(input: QuadVarying) -> vec4<f32> {
             let dv_numerator = 1.0 / dash_period_per_width;
 
             if (unrounded) {
-                // When corners aren't rounded, the dashes are separately laid
-                // out on each straight line, rather than around the whole
-                // perimeter. This way each line starts and ends with a dash.
-                let is_horizontal =
-                        corner_center_to_point.x <
-                        corner_center_to_point.y;
-
-                // When applying dashed borders to just some, not all, the sides.
-                // The way we chose border widths above sometimes comes with a 0 width value.
-                // So we choose again to avoid division by zero.
-                // TODO: A better solution exists taking a look at the whole file.
-                // this does not fix single dashed borders at the corners
-                let dashed_border = vec2<f32>(
-                        max(
-                            quad.border_widths.bottom,
-                            quad.border_widths.top,
-                        ),
-                        max(
-                            quad.border_widths.right,
-                            quad.border_widths.left,
-                        )
-                   );
-
-                let border_width = select(dashed_border.y, dashed_border.x, is_horizontal);
+                let is_horizontal = corner_to_point.x * border.y <= corner_to_point.y * border.x;
+                let border_width = max(select(border.x, border.y, is_horizontal), 1e-5);
                 dash_velocity = dv_numerator / border_width;
                 t = select(point.y, point.x, is_horizontal) * dash_velocity;
                 max_t = select(size.y, size.x, is_horizontal) * dash_velocity;
@@ -2076,11 +2075,11 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
     if (underline.style >= 2u) {
         let coverage = decoration_coverage(underline.style, input.local_position - underline.bounds.origin,
                                            underline.bounds.size.x, underline.thickness);
-        return blend_color(input.color, input.color.a * mask * coverage);
+        return blend_color(input.color, mask * coverage);
     }
     if (underline.style == 0u)
     {
-        return blend_color(input.color, input.color.a * mask);
+        return blend_color(input.color, mask);
     }
 
     let half_thickness = underline.thickness * 0.5;
@@ -2096,7 +2095,7 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
     let distance_from_top_border = distance_in_pixels - half_thickness;
     let distance_from_bottom_border = distance_in_pixels + half_thickness;
     let alpha = saturate(0.5 - max(-distance_from_bottom_border, distance_from_top_border));
-    return blend_color(input.color, alpha * input.color.a * mask);
+    return blend_color(input.color, alpha * mask);
 }
 
 // --- monochrome sprites --- //

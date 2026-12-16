@@ -1704,7 +1704,7 @@ const backgrounds = section("Backgrounds and borders", [
     aliases: ["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"],
   }),
   sh("border-style", PART, "Sets the line style of an element's border.", {
-    notes: ["Each side has its own style. A double border thinner than three device pixels draws solid."],
+    notes: ["Each side has its own style. A double border thinner than three CSS pixels draws solid."],
     values: [
       v("solid", OK),
       v("dashed", OK),
@@ -1951,7 +1951,7 @@ const effects = section("Effects", [
   prop("-webkit-mask", PART, "The `-webkit-` spellings of the mask properties.", {
     slug: "webkit-mask",
     notes: [
-      "The unprefixed declaration wins when both occur in one block.",
+      "The unprefixed declaration wins when both occur in one block at the same importance.",
       "`-webkit-mask-composite` maps `source-over`, `source-out`, `source-in` and `xor` to `add`, `subtract`, `intersect` and `exclude`. Only a two-layer border ring accepts `destination-out`.",
     ],
     aliases: [
@@ -3474,7 +3474,7 @@ const vendorPrefixes = section("Vendor prefixes", [
       ],
       limitations: [
         "Every other vendor-prefixed property (`-moz-`, `-ms-`, `-o-`, and the remaining `-webkit-` ones such as `-webkit-touch-callout` or `-webkit-tap-highlight-color`) is dropped without an advisory, as Chromium drops what it does not know.",
-        "`-webkit-mask-*` applies when the same block has no unprefixed twin.",
+        "`-webkit-mask-*` applies when the same block has no unprefixed twin at the same importance.",
         "The legacy flexbox does not lay out: `display: -webkit-box` lays out as `block`, `-webkit-box-orient`, `-webkit-box-align` and `-webkit-box-pack` are accepted and change nothing, and the other `-webkit-box-*` properties are not applied. Use `display: flex`.",
       ],
       workaround: "Write unprefixed properties.",

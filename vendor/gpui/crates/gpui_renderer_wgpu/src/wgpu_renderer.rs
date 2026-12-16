@@ -3470,7 +3470,7 @@ mod line_tests {
                 size(ScaledPixels(w), ScaledPixels(h)),
             )
         };
-        let frame = bounds(0., 0., 384., 240.);
+        let frame = bounds(0., 0., 384., 320.);
         let mask = ContentMask::rect(frame);
         scene.insert_primitive(Quad {
             bounds: frame,
@@ -3504,13 +3504,17 @@ mod line_tests {
             DecorationStyle::Double,
         ];
         for (i, style) in styles.into_iter().enumerate() {
-            for (x, t) in [(0., 2.), (192., 4.)] {
+            for (x, t, y, alpha) in [
+                (0., 2., 160., 1.),
+                (192., 4., 160., 1.),
+                (0., 4., 240., 0.5),
+            ] {
                 scene.insert_primitive(Underline {
                     order: 0,
                     pad: 0,
                     bounds: bounds(
                         x,
-                        160. + 16. * i as f32,
+                        y + 16. * i as f32,
                         176.,
                         if matches!(style, DecorationStyle::Double | DecorationStyle::Wavy) {
                             3. * t
@@ -3519,16 +3523,52 @@ mod line_tests {
                         },
                     ),
                     content_mask: mask,
-                    color: gpui::black(),
+                    color: gpui::black().opacity(alpha),
                     thickness: ScaledPixels(t),
                     style,
                     transformation: Default::default(),
                 });
             }
         }
+        let dashed_top = BorderStyle::sides(Edges {
+            top: BorderStyle::Dashed,
+            ..Edges::all(BorderStyle::Solid)
+        });
+        for (rect, style, top, left, bottom) in [
+            (
+                bounds(180., 244., 10., 20.),
+                BorderStyle::Dotted,
+                6.,
+                0.,
+                0.,
+            ),
+            (
+                bounds(200., 244., 48., 52.),
+                BorderStyle::Double,
+                6.,
+                18.,
+                6.,
+            ),
+            (bounds(256., 244., 120., 32.), dashed_top, 2., 2., 8.),
+            (bounds(256., 284., 120., 32.), dashed_top, 2., 2., 2.),
+        ] {
+            scene.insert_primitive(Quad {
+                bounds: rect,
+                content_mask: mask,
+                border_widths: Edges {
+                    left: ScaledPixels(left),
+                    top: ScaledPixels(top),
+                    right: ScaledPixels(left),
+                    bottom: ScaledPixels(bottom),
+                },
+                border_style: style,
+                border_color: gpui::black(),
+                ..Default::default()
+            });
+        }
         scene.finish();
         let image =
-            renderer.render_scene_to_image(&scene, size(DevicePixels(384), DevicePixels(240)))?;
+            renderer.render_scene_to_image(&scene, size(DevicePixels(384), DevicePixels(320)))?;
         let dark = |x, y| image.get_pixel(x, y).0[0] < 128;
         let bands = |pixels: Vec<bool>| pixels.windows(2).filter(|p| p[0] != p[1]).count();
         for (i, w) in widths.into_iter().enumerate() {
@@ -3557,6 +3597,19 @@ mod line_tests {
             for j in 0..3 * t {
                 assert_eq!(dark(x + 32, 224 + j), j < t || j >= 2 * t);
             }
+        }
+        assert!(!dark(180, 246) && dark(185, 246) && !dark(189, 246));
+        assert!(dark(202, 248) && !dark(207, 248) && dark(214, 248));
+        for x in 262..370 {
+            assert_eq!(dark(x, 244), dark(x, 284), "top dash at {x}");
+        }
+        for y in (240..320).step_by(16) {
+            let min = (y..y + 16)
+                .flat_map(|row| (0..176).map(move |x| (x, row)))
+                .map(|(x, row)| image.get_pixel(x, row).0[0])
+                .min()
+                .unwrap();
+            assert!((125..=130).contains(&min), "decoration {y}: {min}");
         }
         Ok(())
     }

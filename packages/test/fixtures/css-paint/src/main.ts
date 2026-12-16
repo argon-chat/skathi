@@ -99,6 +99,19 @@ createApp({
         "width:101px;height:20px;background:linear-gradient(to right in oklch longer hue,oklch(.65 .1 none),oklch(.65 .1 none))",
       ),
       cell(480, 378, "width:101px;height:20px;background:oklch(.65 .1 0)"),
+      ...["border-box", "padding-box"].map((clip, i) =>
+        cell(
+          10 + 45 * i,
+          470,
+          "width:40px;height:40px;mask-image:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='50'%3E%3Crect width='100' height='50'/%3E%3C/svg%3E\");mask-size:40px 40px;mask-clip:" +
+            clip,
+        ),
+      ),
+      cell(
+        100,
+        470,
+        "width:40px;height:40px;mask:linear-gradient(white,white) content-box,linear-gradient(black,black) luminance;-webkit-mask-composite:destination-out",
+      ),
       cell(
         150,
         470,

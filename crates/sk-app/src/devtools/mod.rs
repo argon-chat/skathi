@@ -1684,18 +1684,11 @@ fn painted_text_lines(id: u32) -> Json {
             .iter()
             .filter_map(|line| {
                 let b = line.bounds.intersect(&line.content_mask.bounds);
-                let left = b.left().0 / scale;
-                let top = b.top().0 / scale;
-                let right = b.right().0 / scale;
-                let bottom = b.bottom().0 / scale;
-                if b.is_empty()
-                    || line.color.a <= 0.
-                    || line.thickness.0 <= 0.
-                    || right <= x
-                    || left >= x + w
-                    || bottom <= y
-                    || top >= y + h
-                {
+                let left = (b.left().0 / scale).max(x);
+                let top = (b.top().0 / scale).max(y);
+                let right = (b.right().0 / scale).min(x + w);
+                let bottom = (b.bottom().0 / scale).min(y + h);
+                if right <= left || bottom <= top || line.color.a <= 0. || line.thickness.0 <= 0. {
                     return None;
                 }
                 Some(bounds_json(Some((left, top, right - left, bottom - top))))

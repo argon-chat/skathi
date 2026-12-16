@@ -93,6 +93,7 @@ fn brushes(
                 MaskCompositing::Subtract => 1,
                 MaskCompositing::Intersect => 2,
                 MaskCompositing::Exclude => 3,
+                MaskCompositing::DestinationOut => 4,
                 _ => 0,
             },
             luminance: group.luminance,
@@ -113,8 +114,8 @@ fn brushes(
                             Load::Pending => (),
                             Load::Failed => failed(url),
                             Load::Ready(image) => {
-                                let natural =
-                                    Image::Raster(image.clone(), is_svg(&src, url)).natural();
+                                let svg = is_svg(&src, url);
+                                let natural = Image::Raster(image.clone(), svg).natural();
                                 let w = f32::from(area.size.width);
                                 let h = f32::from(area.size.height);
                                 let (tw, th) =
@@ -135,7 +136,7 @@ fn brushes(
                                         size(px(tw), px(th)),
                                     );
                                     let frame = mask_frame(&image, window, cx);
-                                    layer.image = Some((image, frame, repeat.0, repeat.1));
+                                    layer.image = Some((image, frame, *repeat, svg));
                                 }
                             }
                         }

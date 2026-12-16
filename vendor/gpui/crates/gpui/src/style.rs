@@ -1323,6 +1323,7 @@ impl std::fmt::Debug for VnMask {
         f.debug_struct("VnMask")
             .field("luminance", &self.luminance)
             .field("tint_leaf", &self.tint_leaf)
+            .field("no_clip", &self.no_clip)
             .field("key", &self.key)
             .finish_non_exhaustive()
     }
@@ -1330,7 +1331,10 @@ impl std::fmt::Debug for VnMask {
 
 impl PartialEq for VnMask {
     fn eq(&self, other: &Self) -> bool {
-        (self.luminance, self.tint_leaf, self.key) == (other.luminance, other.tint_leaf, other.key)
+        self.luminance == other.luminance
+            && self.tint_leaf == other.tint_leaf
+            && self.no_clip == other.no_clip
+            && self.key == other.key
     }
 }
 
@@ -4559,6 +4563,14 @@ mod vn_clip_path_tests {
                 assert!(!hits(150., 10.));
             })
             .unwrap();
+    }
+
+    #[test]
+    fn mask_clipping_participates_in_style_equality() {
+        let mask = quad_mask(false);
+        let mut unclipped = mask.clone();
+        unclipped.no_clip = true;
+        assert_ne!(mask, unclipped);
     }
 
     fn quad_mask(tint_leaf: bool) -> crate::VnMask {

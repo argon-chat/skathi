@@ -9494,6 +9494,27 @@ mod tests {
                         .box { animation: spin 1000ms linear }";
 
     #[test]
+    fn background_gradients_cascade_in_declaration_order() {
+        let layers = |decl: &str| {
+            animated(&format!(
+                ".box{{--img:linear-gradient(black,white);{decl}}}"
+            ))
+            .extras
+            .resolve_background_layers()
+        };
+        let var = "background-image:var(--img)";
+        for literal in [
+            "background-image:linear-gradient(in oklch,red,blue)",
+            "background-image:linear-gradient(red,blue)",
+            "background:linear-gradient(red,blue)",
+        ] {
+            assert_ne!(layers(literal), layers(var));
+            assert_eq!(layers(&format!("{var};{literal}")), layers(literal));
+            assert_eq!(layers(&format!("{literal};{var}")), layers(var));
+        }
+    }
+
+    #[test]
     fn background_reset_clears_the_fill_and_gradient() {
         let cs=animated(".box{background:red;background-image:linear-gradient(in srgb,red,blue);background:initial}");
         assert!(cs.base.background.is_none());

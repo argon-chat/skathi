@@ -117,6 +117,18 @@ float plain_rect_coverage(float2 local_position, float2 local_step,
 
 // The two half-corners belong to the side. Fit an integral number of
 // gaps, with a dot centred on both joins.
+float inset_edge(float2 q, float r, uint shape, float2 inset) {
+  float edge = max(q.x + inset.x, q.y + inset.y);
+  if (shape != 0u) {
+    return max(edge, shaped_corner_piece(-q, r, shape, inset));
+  }
+  float2 d = q + r;
+  if (d.x > 0.0 && d.y > 0.0 && r > max(inset.x, inset.y)) {
+    return -quarter_ellipse_sdf(d, r - inset);
+  }
+  return edge;
+}
+
 float dot_coverage(float along, float depth, float span, float w, float r0, float r1) {
   float radius = 0.5 * w;
   float start = max(radius, r0);
@@ -132,9 +144,12 @@ float dot_coverage(float along, float depth, float span, float w, float r0, floa
   } else if (along > end_pos && b > 0.0) {
     s = total - arc1 + b * atan2(along - end_pos, max(0.0, r1 - depth));
   }
+  if (total <= w && a == 0.0 && b == 0.0) {
+    return saturate(radius + 0.5 - distance(float2(along, depth), float2(span * 0.5, radius)));
+  }
   float count = max(1.0, floor(total / (2.0 * w) + 0.5));
   float pitch = max(1e-5, total / count);
-  float at = clamp(floor(s / pitch + 0.5), 0.0, count) * pitch;
+  float at = total <= w ? total * 0.5 : clamp(floor(s / pitch + 0.5), 0.0, count) * pitch;
   float2 center = float2(start + at - arc0, radius);
   if (at < arc0) {
     float angle = (arc0 - at) / max(a, 1e-5);
@@ -385,7 +400,13 @@ float4 quad_color(Quad quad, float2 local_position, float2 local_step,
       if (style == 2u && w > 0.0) {
         border_color.a *= dot_coverage(along, depth, span, w, r0, r1);
       } else if (style == 3u) {
-        border_color.a *= saturate(0.5 + abs(-outer_sdf - w * 0.5) - w / 6.0);
+        if (corner_radius == 0.0) {
+          border_color.a *= saturate(0.5 + abs(depth - w * 0.5) - w / 6.0);
+        } else {
+          float outer = inset_edge(corner_to_point, corner_radius, corner_shape, border / 3.0);
+          float inner = inset_edge(corner_to_point, corner_radius, corner_shape, border * (2.0 / 3.0));
+          border_color.a *= saturate(0.5 + max(outer, -inner));
+        }
       }
     }
     if (style == 1u) {
@@ -416,19 +437,8 @@ float4 quad_color(Quad quad, float2 local_position, float2 local_step,
       const float dv_numerator = 1.0 / dash_period_per_width;
 
       if (unrounded) {
-        // When corners aren't rounded, the dashes are separately laid
-        // out on each straight line, rather than around the whole
-        // perimeter. This way each line starts and ends with a dash.
-        bool is_horizontal = corner_center_to_point.x < corner_center_to_point.y;
-
-        // Choosing the right border width for dashed borders.
-        // TODO: A better solution exists taking a look at the whole file.
-        // this does not fix single dashed borders at the corners
-        float2 dashed_border = float2(
-        fmax(quad.border_widths.bottom, quad.border_widths.top),
-        fmax(quad.border_widths.right, quad.border_widths.left));
-
-        float border_width = is_horizontal ? dashed_border.x : dashed_border.y;
+        bool is_horizontal = corner_to_point.x * border.y <= corner_to_point.y * border.x;
+        float border_width = max(is_horizontal ? border.y : border.x, 1e-5);
         dash_velocity = dv_numerator / border_width;
         t = is_horizontal ? point.x : point.y;
         t *= dash_velocity;
@@ -2610,12 +2620,12 @@ vertex VnLayerVertexOutput vn_layer_vertex(
 // Winding number of the edges crossing the ray to the right (half-open in y,
 // so a vertex on the ray counts once), blended across the nearest edge. The
 // CPU twin is `gpui::VnClipGeometry::coverage`.
-float vn_clip_coverage(float2 p, constant float4 *segments, uint start,
+float vn_clip_coverage(float2 p, constant uint4 *segments, uint start,
                        uint count, uint fill_rule) {
   int winding = 0;
   float nearest = 3.0e38;
   for (uint i = 0; i < count; i++) {
-    float4 s = segments[start + i];
+    float4 s = as_type<float4>(segments[start + i]);
     float2 a = s.xy;
     float2 b = s.zw;
     if ((a.y <= p.y) != (b.y <= p.y)) {
@@ -2646,17 +2656,19 @@ float3 vn_linear_to_srgb(float3 c) {
   return select(1.055 * pow(c, float3(1. / 2.4)) - 0.055, c * 12.92, c < 0.0031308);
 }
 
-float4 mask_record(constant float4 *segments, uint base, uint i) { return segments[base + i]; }
+float4 mask_record(constant uint4 *segments, uint base, uint i) { return as_type<float4>(segments[base + i]); }
 
-float mask_texel(constant float4 *segments, uint base, uint index) {
-  uint bits = as_type<uint>(mask_record(segments, base, index / 16u)[(index / 4u) % 4u]);
+float mask_texel(constant uint4 *segments, uint base, uint index) {
+  uint bits = segments[base + index / 16u][(index / 4u) % 4u];
   return float((bits >> ((index % 4u) * 8u)) & 255u) / 255.0;
 }
 
-float mask_image(constant float4 *segments, uint base, float4 info, uint flags, float2 uv) {
+float mask_image(constant uint4 *segments, uint base, float4 info, uint flags, float2 uv, float2 fit) {
   if (((flags & 64u) == 0u && (uv.x < 0.0 || uv.x >= 1.0)) ||
     ((flags & 128u) == 0u && (uv.y < 0.0 || uv.y >= 1.0))) { return 0.0; }
-  float2 q = clamp(fract(uv) * info.yz - float2(0.5), float2(0.0), info.yz - float2(1.0));
+  float2 sample_uv = (fract(uv) - 0.5) * fit + 0.5;
+  if (sample_uv.x < 0.0 || sample_uv.y < 0.0 || sample_uv.x >= 1.0 || sample_uv.y >= 1.0) { return 0.0; }
+  float2 q = clamp(sample_uv * info.yz - float2(0.5), float2(0.0), info.yz - float2(1.0));
   uint x = uint(q.x);
   uint y = uint(q.y);
   uint stride = uint(info.y);
@@ -2685,7 +2697,7 @@ float mask_box_coverage(float2 pt, Hsla rect, float4 radii, float scale) {
 fragment float4 vn_layer_fragment(
     VnLayerVertexOutput input [[stage_in]],
     constant VnLayer *layers [[buffer(VnLayerInputIndex_Layers)]],
-    constant float4 *segments [[buffer(VnLayerInputIndex_Segments)]],
+    constant uint4 *segments [[buffer(VnLayerInputIndex_Segments)]],
     constant VnTextBackground *text_backgrounds
     [[buffer(VnLayerInputIndex_TextBackgrounds)]],
     texture2d<float> source [[texture(VnLayerInputIndex_Texture)]],
@@ -2741,12 +2753,13 @@ fragment float4 vn_layer_fragment(
         float src = layer_color.a;
         if ((flags & 32u) != 0u) {
           float2 uv = (local - float2(text.bounds.origin.x, text.bounds.origin.y)) / max(float2(text.bounds.size.width, text.bounds.size.height), float2(1e-6));
-          src = mask_image(segments, base + uint(info.w) * 1u, info, flags, uv);
+          src = mask_image(segments, base + uint(info.w) * 1u, info, flags, uv, float2(text.background.tile[0], text.background.tile[1]));
         } else if (text.background.stop_count == 0u) {
           src = 0.0;
         } else if ((flags & 4u) != 0u) {
           src *= dot(layer_color.rgb, float3(0.2126, 0.7152, 0.0722));
         }
+        src = saturate(src);
         band = src + band * (1.0 - src);
         if ((flags & 8u) != 0u) { continue; }
         src = band;
@@ -2755,7 +2768,8 @@ fragment float4 vn_layer_fragment(
           src *= mask_box_coverage(local, text.background.solid, mask_record(segments, base, 2u * i + 1u), text.scale_factor);
         }
         uint op = flags & 3u;
-        if (op == 1u) { dst = src * (1.0 - dst); }
+        if ((flags & 256u) != 0u) { dst *= 1.0 - src; }
+        else if (op == 1u) { dst = src * (1.0 - dst); }
         else if (op == 2u) { dst = src * dst; }
         else if (op == 3u) { dst = src * (1.0 - dst) + dst * (1.0 - src); }
         else { dst = src + dst * (1.0 - src); }

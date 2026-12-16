@@ -124,6 +124,16 @@ test.skipIf(!SCREENSHOTS)("gradient hints, coincident stops and missing polar hu
   sample(at, 420, 388, at(530, 388));
 });
 
+test.skipIf(!SCREENSHOTS)("grouped SVG masks fit the tile and destination-out respects luminance", async () => {
+  const at = await capture();
+  for (const x of [30, 75]) {
+    sample(at, x, 475, [255, 255, 255]);
+    sample(at, x, 490, [0, 0, 0]);
+    sample(at, x, 505, [255, 255, 255]);
+  }
+  sample(at, 120, 490, [255, 255, 255]);
+});
+
 test.skipIf(!SCREENSHOTS)("mask size and luminance take effect before ring optimization", async () => {
   const at = await capture();
   sample(at, 180, 475, [0, 0, 0]);

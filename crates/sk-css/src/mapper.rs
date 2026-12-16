@@ -262,6 +262,7 @@ pub enum MaskClips {
 pub enum MaskCompositing {
     Add,
     Exclude,
+    DestinationOut,
     Subtract,
     Intersect,
     Other,
@@ -589,10 +590,14 @@ pub struct DecorationPatch {
     pub color: Option<Option<Hsla>>,
     pub thickness: Option<f32>,
     pub style: Option<gpui::DecorationStyle>,
+    lines: Option<(bool, bool)>,
 }
 
 impl DecorationPatch {
     pub(crate) fn refine(&mut self, other: &Self) {
+        if other.lines.is_some() {
+            self.lines = other.lines;
+        }
         if other.color.is_some() {
             self.color = other.color;
         }
@@ -604,37 +609,29 @@ impl DecorationPatch {
         }
     }
 
-    /// Applied to the decoration the whole cascade produced: the colour lives on gpui's decoration,
-    /// and `underline decoration-red-500` is separate rules in either order. A `none` decoration
-    /// (zero thickness, transparent) is left alone so a thickness cannot revive it.
+    /// A declared transparent zero-width line can be restyled. A cancelled line cannot.
     pub(crate) fn apply(&self, text: &mut gpui::TextStyleRefinement) {
-        let cancelled = |thickness: gpui::Pixels, color: Option<Hsla>| {
-            thickness == px(0.0) && color == Some(gpui::transparent_black())
-        };
-        if let Some(underline) = text.underline.as_mut() {
-            if !cancelled(underline.thickness, underline.color) {
-                if let Some(color) = self.color {
-                    underline.color = color;
-                }
-                if let Some(thickness) = self.thickness {
-                    underline.thickness = px(thickness);
-                }
-                if let Some(style) = self.style {
-                    underline.style = style;
-                }
+        let (under_or_over, strike) = self.lines.unwrap_or((true, true));
+        if let Some(underline) = text.underline.as_mut().filter(|_| under_or_over) {
+            if let Some(color) = self.color {
+                underline.color = color;
+            }
+            if let Some(thickness) = self.thickness {
+                underline.thickness = px(thickness);
+            }
+            if let Some(style) = self.style {
+                underline.style = style;
             }
         }
-        if let Some(strikethrough) = text.strikethrough.as_mut() {
-            if !cancelled(strikethrough.thickness, strikethrough.color) {
-                if let Some(color) = self.color {
-                    strikethrough.color = color;
-                }
-                if let Some(thickness) = self.thickness {
-                    strikethrough.thickness = px(thickness);
-                }
-                if let Some(style) = self.style {
-                    strikethrough.style = style;
-                }
+        if let Some(strikethrough) = text.strikethrough.as_mut().filter(|_| strike) {
+            if let Some(color) = self.color {
+                strikethrough.color = color;
+            }
+            if let Some(thickness) = self.thickness {
+                strikethrough.thickness = px(thickness);
+            }
+            if let Some(style) = self.style {
+                strikethrough.style = style;
             }
         }
     }
@@ -944,7 +941,10 @@ impl Extras {
     pub fn mask_ring(&self) -> bool {
         self.mask_images == Some(MaskImages::TwoOpaque)
             && self.mask_clips == Some(MaskClips::ContentThenBorder)
-            && self.mask_composite == Some(MaskCompositing::Exclude)
+            && matches!(
+                self.mask_composite,
+                Some(MaskCompositing::Exclude | MaskCompositing::DestinationOut)
+            )
             && !self.mask.as_deref().is_some_and(|m| {
                 (0..2).any(|i| {
                     cycled(m.modes.as_ref(), i) == Some(true)
@@ -1213,6 +1213,16 @@ fn channel(
 ) -> Channel {
     use lightningcss::properties::custom::CustomPropertyName;
     match p {
+        _ if !dynamic.is_empty()
+            && matches!(p.property_id().name(), "background-image" | "background")
+            && dynamic
+                .iter()
+                .any(|(name, _)| matches!(name.as_str(), "background-image" | "background")) =>
+        {
+            value_text(p).map_or(Channel::Static, |value| {
+                Channel::Dynamic(p.property_id().name().into(), value)
+            })
+        }
         Property::ImageRendering(lightningcss::properties::svg::ImageRendering::Auto) => {
             Channel::Custom(IMAGE_RENDERING.into(), "auto".into())
         }
@@ -3000,6 +3010,14 @@ pub(crate) fn css_length_px(l: &CssLength) -> Option<f32> {
     }
 }
 
+fn decoration_px(lp: &LengthPercentage) -> Option<f32> {
+    match lp {
+        DimensionPercentage::Dimension(l) => length_value_px(l),
+        DimensionPercentage::Percentage(p) => Some(p.0 * em_basis()),
+        DimensionPercentage::Calc(c) => calc_px(c, &decoration_px),
+    }
+}
+
 pub(crate) fn lp_leaf_px(lp: &LengthPercentage) -> Option<f32> {
     match lp {
         DimensionPercentage::Dimension(v) => length_value_px(v),
@@ -3976,12 +3994,7 @@ fn webkit_mask_compositing(value: &str, x: &mut Extras, diagnostics: &mut Vec<St
             "source-in" | "destination-in" | "intersect" => MaskCompositing::Intersect,
             "source-out" | "subtract" => MaskCompositing::Subtract,
             "xor" | "exclude" => MaskCompositing::Exclude,
-            "destination-out"
-                if x.mask_images == Some(MaskImages::TwoOpaque)
-                    && x.mask_clips == Some(MaskClips::ContentThenBorder) =>
-            {
-                MaskCompositing::Exclude
-            }
+            "destination-out" => MaskCompositing::DestinationOut,
             _ => {
                 once(
                     diagnostics,
@@ -6029,10 +6042,8 @@ fn apply_with_interpolation(
         TextDecorationThickness(t) => {
             use lightningcss::properties::text::TextDecorationThickness as T;
             x.decoration.thickness = match t {
-                T::LengthPercentage(DimensionPercentage::Dimension(l)) => length_value_px(l),
-                T::LengthPercentage(DimensionPercentage::Percentage(p)) => Some(p.0 * em_basis()),
+                T::LengthPercentage(v) => decoration_px(v).map(|px| px.max(0.)),
                 T::Auto | T::FromFont => Some(underline_thickness()),
-                _ => None,
             };
             x.decoration.apply(&mut r.text);
         }
@@ -6986,6 +6997,10 @@ fn apply_with_interpolation(
         }
         TextDecorationLine(v, _) => {
             use lightningcss::properties::text::TextDecorationLine as TDL;
+            x.decoration.lines = Some((
+                v.intersects(TDL::Underline | TDL::Overline),
+                v.contains(TDL::LineThrough),
+            ));
             if v.intersects(TDL::Underline | TDL::Overline) {
                 let mut line = underline_line();
                 if v.contains(TDL::Overline) {
@@ -10100,6 +10115,34 @@ mod tests {
     }
 
     #[test]
+    fn decoration_thickness_resolves_percentages_against_the_font() {
+        with_font_basis(20., || {
+            let r = clean("text-decoration: underline; text-decoration-thickness: calc(1px + 10%)");
+            assert_eq!(r.text.underline.unwrap().thickness, px(3.));
+        });
+    }
+
+    #[test]
+    fn only_declared_decoration_lines_can_be_restored() {
+        for tail in [
+            "text-decoration:underline line-through red 3px",
+            "text-decoration-color:red;text-decoration-thickness:3px",
+        ] {
+            let r = clean(&format!(
+                "text-decoration:underline line-through transparent 0px;{tail}"
+            ));
+            let u = r.text.underline.unwrap();
+            let strike = r.text.strikethrough.unwrap();
+            assert_eq!((u.color, u.thickness), (Some(gpui::red()), px(3.)));
+            assert_eq!((strike.color, strike.thickness), (u.color, u.thickness));
+        }
+        let r =
+            clean("text-decoration:none;text-decoration-color:red;text-decoration-thickness:3px");
+        assert_eq!(r.text.underline.unwrap().thickness, px(0.));
+        assert_eq!(r.text.strikethrough.unwrap().thickness, px(0.));
+    }
+
+    #[test]
     fn decoration_style_and_thickness_apply_to_all_lines() {
         use gpui::{DecorationLines, DecorationStyle};
         for value in [
@@ -11296,6 +11339,15 @@ mod tests {
         ] {
             let (_, x, _) = map_full(&format!("{ring}; {value}"));
             assert!(x.resolve_mask_stack().is_some(), "{value}");
+            let op = "-webkit-mask-composite:destination-out";
+            for tail in [format!("{op};{value}"), format!("{value};{op}")] {
+                let (_, x, d) = map_full(&format!("mask:linear-gradient(white,white) content-box,linear-gradient(black,black);{tail}"));
+                assert!(d.is_empty(), "{d:?}");
+                assert_eq!(
+                    x.resolve_mask_stack().unwrap().groups[1].composite,
+                    MaskCompositing::DestinationOut
+                );
+            }
         }
         for composite in [
             "-webkit-mask-composite: xor",

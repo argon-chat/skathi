@@ -322,6 +322,28 @@ fn computed_font(t: &Tree, id: u32) -> Option<gpui::Font> {
     None
 }
 
+pub(crate) fn current_color_in(
+    t: &Tree,
+    id: u32,
+    overlay: Option<&gpui::StyleRefinement>,
+    now: std::time::Instant,
+) -> gpui::Hsla {
+    std::iter::successors(Some(id), |&at| {
+        Some(t.node(at)?.parent).filter(|&p| p != 0 && p != at)
+    })
+    .take(1024)
+    .find_map(|at| {
+        let base = &t.node(at)?.computed.as_ref()?.base;
+        let animated = if at == id {
+            overlay.and_then(|s| s.text.color)
+        } else {
+            tree::animation_overlay(at, base, now).and_then(|s| s.text.color)
+        };
+        animated.or(base.text.color)
+    })
+    .unwrap_or_else(gpui::black)
+}
+
 fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
     let default = sk_css::ComputedStates::default();
     let cs = t.node(id)?.computed.as_ref().unwrap_or(&default);
@@ -360,23 +382,7 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
     )
     .then(|| tree::animation_overlay(id, &cs.base, std::time::Instant::now()))
     .flatten();
-    let current_color = || {
-        let now = std::time::Instant::now();
-        std::iter::successors(Some(id), |&at| {
-            Some(t.node(at)?.parent).filter(|&p| p != 0 && p != at)
-        })
-        .take(1024)
-        .find_map(|at| {
-            let base = &t.node(at)?.computed.as_ref()?.base;
-            let animated = if at == id {
-                overlay.as_ref().and_then(|s| s.text.color)
-            } else {
-                tree::animation_overlay(at, base, now).and_then(|s| s.text.color)
-            };
-            animated.or(base.text.color)
-        })
-        .unwrap_or_else(gpui::black)
-    };
+    let current_color = || current_color_in(t, id, overlay.as_ref(), std::time::Instant::now());
     Some(match name {
         "display" => match overlay
             .as_ref()

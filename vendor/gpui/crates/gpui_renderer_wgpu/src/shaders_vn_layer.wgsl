@@ -163,14 +163,17 @@ fn mask_record(base: u32, i: u32) -> vec4<f32> {
 }
 
 fn mask_texel(base: u32, index: u32) -> f32 {
-    var bits: u32 = bitcast<u32>(mask_record(base, index / 16u)[(index / 4u) % 4u]);
+    var cursor = instance_cursor(base + index / 4u);
+    let bits = read_word(&cursor);
     return f32((bits >> ((index % 4u) * 8u)) & 255u) / 255.0;
 }
 
-fn mask_image(base: u32, info: vec4<f32>, flags: u32, uv: vec2<f32>) -> f32 {
+fn mask_image(base: u32, info: vec4<f32>, flags: u32, uv: vec2<f32>, fit: vec2<f32>) -> f32 {
     if (((flags & 64u) == 0u && (uv.x < 0.0 || uv.x >= 1.0)) ||
         ((flags & 128u) == 0u && (uv.y < 0.0 || uv.y >= 1.0))) { return 0.0; }
-    var q: vec2<f32> = clamp(fract(uv) * info.yz - vec2<f32>(0.5), vec2<f32>(0.0), info.yz - vec2<f32>(1.0));
+    let sample_uv = (fract(uv) - 0.5) * fit + 0.5;
+    if (sample_uv.x < 0.0 || sample_uv.y < 0.0 || sample_uv.x >= 1.0 || sample_uv.y >= 1.0) { return 0.0; }
+    var q: vec2<f32> = clamp(sample_uv * info.yz - vec2<f32>(0.5), vec2<f32>(0.0), info.yz - vec2<f32>(1.0));
     var x: u32 = u32(q.x);
     var y: u32 = u32(q.y);
     var stride: u32 = u32(info.y);
@@ -225,12 +228,13 @@ fn fs_vn_layer(input: VnLayerVarying) -> @location(0) vec4<f32> {
                 var src: f32 = layer_color.a;
                 if ((flags & 32u) != 0u) {
                     var uv: vec2<f32> = (local - text.bounds.origin) / max(text.bounds.size, vec2<f32>(1e-6));
-                    src = mask_image(base + u32(info.w) * 4u, info, flags, uv);
+                    src = mask_image(base + u32(info.w) * 4u, info, flags, uv, vec2<f32>(text.background.tile[0], text.background.tile[1]));
                 } else if (text.background.stop_count == 0u) {
                     src = 0.0;
                 } else if ((flags & 4u) != 0u) {
                     src *= dot(layer_color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
                 }
+                src = saturate(src);
                 band = src + band * (1.0 - src);
                 if ((flags & 8u) != 0u) { continue; }
                 src = band;
@@ -239,7 +243,8 @@ fn fs_vn_layer(input: VnLayerVarying) -> @location(0) vec4<f32> {
                     src *= mask_box_coverage(local, text.background.solid, mask_record(base, 2u * i + 1u), text.scale_factor);
                 }
                 var op: u32 = flags & 3u;
-                if (op == 1u) { dst = src * (1.0 - dst); }
+                if ((flags & 256u) != 0u) { dst *= 1.0 - src; }
+                else if (op == 1u) { dst = src * (1.0 - dst); }
                 else if (op == 2u) { dst = src * dst; }
                 else if (op == 3u) { dst = src * (1.0 - dst) + dst * (1.0 - src); }
                 else { dst = src + dst * (1.0 - src); }

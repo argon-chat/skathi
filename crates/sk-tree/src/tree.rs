@@ -2804,7 +2804,10 @@ pub(crate) fn script_anim_values(id: u32) -> Option<Vec<(String, String)>> {
                 .and_then(|n| n.computed.as_ref().map(|c| c.base.clone()))
         })
         .unwrap_or_default();
-        a.script_values(id, &base, now)
+        a.script_values_with_color(id, &base, now, || {
+            let overlay = a.overlay(node, &base, now);
+            read_tree(|t| crate::dom::current_color_in(t, node, overlay.as_ref(), now))
+        })
     })
 }
 

@@ -277,6 +277,18 @@ impl Animator {
         base: &StyleRefinement,
         now: Instant,
     ) -> Option<Vec<(String, String)>> {
+        self.script_values_with_color(id, base, now, || {
+            base.text.color.unwrap_or_else(gpui::black)
+        })
+    }
+
+    pub fn script_values_with_color(
+        &self,
+        id: u32,
+        base: &StyleRefinement,
+        now: Instant,
+        current: impl Fn() -> Hsla,
+    ) -> Option<Vec<(String, String)>> {
         let node = *self.script_nodes.get(&id)?;
         let a = self.scripts.get(&node)?.iter().find(|a| a.id == id)?;
         let mut out = Vec::new();
@@ -291,6 +303,7 @@ impl Animator {
             progress,
             self.keywords.contains(&node),
         );
+        let current = || r.text.color.unwrap_or_else(&current);
         for property in TransitionProperty::keyframed() {
             if let Slot::Value(v) = slot_of(&r, &property) {
                 let css = match (&property, v) {
@@ -303,7 +316,7 @@ impl Animator {
                     (TransitionProperty::Rotate, Animatable::Transform(spec)) => {
                         Some(crate::rotate_css(spec))
                     }
-                    (_, v) => css_value(v),
+                    (_, v) => css_value(v, current),
                 };
                 if let Some(css) = css {
                     out.push((property.name().to_string(), css));
@@ -407,7 +420,7 @@ fn apply_script_keyframes(
     }
 }
 
-fn css_value(v: Animatable) -> Option<String> {
+fn css_value(v: Animatable, current: impl FnOnce() -> Hsla) -> Option<String> {
     Some(match v {
         Animatable::Number(n) => format!("{n}"),
         Animatable::Color(c) => css_color(c),
@@ -435,7 +448,7 @@ fn css_value(v: Animatable) -> Option<String> {
         }
         Animatable::CornerShape(s) => crate::corner_shape::to_css(s),
         Animatable::TextShadows(shadows) => crate::text_shadow_css(shadows.list(), shadows.current),
-        Animatable::BoxShadows(shadows) => crate::box_shadow_css(&shadows.list(), gpui::black()),
+        Animatable::BoxShadows(shadows) => crate::box_shadow_css(&shadows.list(), current()),
         Animatable::Size(form) => form.length().to_string(),
         Animatable::Display(_)
         | Animatable::ContentHidden(_)
@@ -724,6 +737,13 @@ mod tests {
             .unwrap();
         assert_eq!(shadow[0].resolved_color(gpui::red), gpui::red());
         assert_eq!(shadow[0].resolved_color(gpui::blue), gpui::blue());
+        let values = animator.script_values(1, &base, at(start, 500)).unwrap();
+        assert!(
+            values
+                .iter()
+                .any(|(name, value)| name == "box-shadow" && value.starts_with("rgb(255, 0, 0)")),
+            "{values:?}"
+        );
     }
 
     #[test]
@@ -1068,7 +1088,7 @@ mod border_css_regression {
             Hsla::transparent_black(),
         ];
         assert_eq!(
-            css_value(Animatable::BorderColors(colors)),
+            css_value(Animatable::BorderColors(colors), gpui::black),
             Some(colors.map(css_color).join(" "))
         );
     }

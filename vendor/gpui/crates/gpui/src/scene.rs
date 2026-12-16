@@ -223,13 +223,18 @@ impl VnIsolation {
 pub struct VnMaskLayer {
     /// Gradient or transparent black.
     pub background: Background,
-    /// Optional image with its tile and repeat axes.
-    pub image: Option<(std::sync::Arc<crate::RenderImage>, usize, bool, bool)>,
+    /// Image, frame, repeat axes and whether to fit the picture inside its tile.
+    pub image: Option<(
+        std::sync::Arc<crate::RenderImage>,
+        usize,
+        (bool, bool),
+        bool,
+    )>,
     /// Gradient positioning area or image tile.
     pub bounds: Bounds<Pixels>,
     /// Clipping area and its radii.
     pub clip: Option<(Bounds<Pixels>, Corners<Pixels>)>,
-    /// Porter-Duff source-over, out, in or xor.
+    /// Porter-Duff source-over, source-out, in, xor or destination-out.
     pub composite: u32,
     /// Convert RGB to coverage.
     pub luminance: bool,
@@ -962,7 +967,8 @@ impl Scene {
             .resize(start + 2 * layers.len(), [0.; 4]);
         for (i, l) in layers.iter().enumerate() {
             let mut background = l.background;
-            let mut flags = l.composite | ((l.luminance as u32) << 2) | ((l.more as u32) << 3);
+            let op = if l.composite == 4 { 256 } else { l.composite };
+            let mut flags = op | ((l.luminance as u32) << 2) | ((l.more as u32) << 3);
             if let Some((rect, r)) = l.clip {
                 flags |= 16;
                 background.solid = Hsla {
@@ -979,11 +985,24 @@ impl Scene {
                 ];
             }
             let mut info = [0.; 4];
-            if let Some((image, frame, rx, ry)) = &l.image {
-                let drawn = (
+            if let Some((image, frame, (rx, ry), fit)) = &l.image {
+                let mut drawn = (
                     l.bounds.size.width.0 * scale_factor,
                     l.bounds.size.height.0 * scale_factor,
                 );
+                // Keep the repeat period at the CSS tile size, even in the letterboxed axis.
+                let mut scale = (1., 1.);
+                if *fit && drawn.0 > 0. && drawn.1 > 0. {
+                    let natural = image.natural_size(*frame);
+                    let (w, h) = (natural.width.0 as f32, natural.height.0 as f32);
+                    if w > 0. && h > 0. {
+                        let ratio = (drawn.0 / w).min(drawn.1 / h);
+                        let fitted = (w * ratio, h * ratio);
+                        scale = (drawn.0 / fitted.0, drawn.1 / fitted.1);
+                        drawn = fitted;
+                    }
+                }
+                background.tile = [scale.0, scale.1, 0., 0.];
                 image.with_mask_coverage(*frame, l.luminance, drawn, |coverage| {
                     flags |= 32 | ((*rx as u32) << 6) | ((*ry as u32) << 7);
                     info[1] = coverage.size.0 as f32;
@@ -4120,7 +4139,7 @@ mod tests {
                 ),
                 clip: None,
                 background: Default::default(),
-                image: Some((image.clone(), 0, false, false)),
+                image: Some((image.clone(), 0, (false, false), false)),
                 composite: 0,
                 luminance: true,
                 more: false,

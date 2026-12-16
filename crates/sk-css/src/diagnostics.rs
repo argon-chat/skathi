@@ -368,11 +368,16 @@ fn declaration(
         return;
     }
     let lower = value.to_ascii_lowercase();
+    let base = name
+        .strip_prefix("-webkit-")
+        .filter(|base| catalog::webkit_applied(base))
+        .unwrap_or(name);
+    let entry = catalog::entry(base);
     if lower == "inherit"
-        && !mapper::inherits(name)
+        && !mapper::inherits(base)
         && !name.contains("radius")
         && !name.starts_with("corner-")
-        && catalog::entry(name).is_some_and(|e| e.status != catalog::Status::Unsupported)
+        && entry.is_some_and(|e| e.status != catalog::Status::Unsupported)
     {
         emit(
             out,
@@ -410,11 +415,6 @@ fn declaration(
             format!("Write `font-smoothing: {value}`."),
         );
     }
-    let base = name
-        .strip_prefix("-webkit-")
-        .filter(|base| catalog::webkit_applied(base))
-        .unwrap_or(name);
-    let entry = catalog::entry(base);
     if entry.is_some_and(|e| e.status == Status::Unsupported) {
         if (matches!(lower.as_str(), "none" | "auto" | "normal")
             && !(base == "text-justify" && lower == "none"))
@@ -629,16 +629,16 @@ mod tests {
 
     #[test]
     fn prefixed_masks_keep_the_cascade_advisory() {
-        let notes = inspect(&Block {
-            nodes: vec![
-                decl("-webkit-mask-image", "revert-layer", 0),
-                decl("-webkit-mask-image", "inherit", 10),
-            ],
-            tag: None,
-            tailwind: false,
-        });
-        assert!(notes.iter().any(|n| n.code == "SK4002"));
+        for keyword in ["inherit", "revert-layer"] {
+            let notes = inspect(&Block {
+                nodes: vec![decl("-webkit-mask-image", keyword, 0)],
+                tag: None,
+                tailwind: false,
+            });
+            assert!(notes.iter().any(|n| n.code == "SK4002"), "{keyword}");
+        }
     }
+
     #[test]
     fn colours_above_white_that_clip_are_reported() {
         let codes = |name: &str, value: &str| {
