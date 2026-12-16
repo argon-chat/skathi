@@ -451,11 +451,14 @@ jobs:
       - name: shadcn app dependencies
         run: bun install --frozen-lockfile --cwd apps/shadcn
       - uses: ./.github/actions/css-checker
-      # Two cargo runs: one would build sk-app once, with the union of both hosts' features.
+      # Build the hosts separately to keep Cargo from unifying their features.
       - name: The iot host
         run: cargo build --locked -p sk-iot-host --target aarch64-unknown-linux-gnu
       - name: The desktop host
         run: cargo build --locked -p sk-app --target aarch64-unknown-linux-gnu
+      # Otherwise layer-picture compiles dev dependencies alongside timing-sensitive specs.
+      - name: Prebuild the surface example for layer-picture
+        run: cargo build --locked -p sk-app --target aarch64-unknown-linux-gnu --example surface
       # Headless sway, no X server: the iot host speaks only Wayland. Windows float, so they keep the size
       # a spec asks for. It runs until the job ends.
       - name: Wayland compositor
