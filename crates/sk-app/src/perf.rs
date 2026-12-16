@@ -248,7 +248,6 @@ fn roll_frame(now: Instant) {
 /// gpui's report of one frame request, charged to the pump frame in progress.
 #[cfg(sk_devtools)]
 fn on_frame_work(frame: gpui::FrameWork) {
-    crate::background::trace('D');
     ROLL.with(|r| {
         let mut r = r.borrow_mut();
         if r.filled == 0 {

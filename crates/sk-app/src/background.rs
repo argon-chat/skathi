@@ -61,20 +61,6 @@ thread_local! {
     static AUDIBLE: Cell<bool> = const { Cell::new(false) };
 }
 
-pub(crate) fn trace(mark: char) {
-    static TRACE: std::sync::LazyLock<Option<Instant>> =
-        std::sync::LazyLock::new(|| std::env::var_os("SK_WAVES").map(|_| Instant::now()));
-    if let Some(start) = *TRACE {
-        static EVENTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-        let mut events = EVENTS.lock().unwrap();
-        events.push(format!("{mark}{}", start.elapsed().as_micros()));
-        if events.len() == 64 {
-            eprintln!("[waves] {}", events.join(" "));
-            events.clear();
-        }
-    }
-}
-
 pub fn note_frame() {
     LAST_FRAME.with(|c| c.set(Some(Instant::now())));
     let was_active = ACTIVE.with(|a| a.replace(false));
@@ -145,7 +131,6 @@ pub fn after_wake() {
 /// A native module's result or event is queued for JS: run a wave now, from the message loop,
 /// instead of at the next frame (up to a refresh interval away). Callable from any thread.
 pub fn prompt() {
-    trace('p');
     PROMPTED.store(true, Ordering::Release);
     PROMPT.wake();
 }
@@ -168,7 +153,6 @@ async fn flagged(flag: &AtomicBool, waker: &AtomicWaker) {
 pub fn start(cx: &mut App) {
     cx.spawn(async move |cx| loop {
         flagged(&PROMPTED, &PROMPT).await;
-        trace('r');
         let Some(handle) = crate::MAIN_WINDOW.with(|w| w.get()) else {
             continue;
         };
@@ -250,11 +234,6 @@ fn prompt_wave(window: &mut gpui::Window, cx: &mut App) {
     {
         return;
     }
-    trace(if crate::window::page_hidden() {
-        'h'
-    } else {
-        'w'
-    });
     let budget = (!crate::window::page_hidden()).then_some(500);
     sk_runtime::redjs::web::set_thread_pump_budget_us(budget);
     BETWEEN_FRAMES.set(budget.is_some());
