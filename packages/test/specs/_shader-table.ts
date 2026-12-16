@@ -2,13 +2,13 @@
 // encoding its cases' results into pixels, read back from a screenshot and compared case by case.
 
 import { afterAll, expect, test } from "bun:test";
-import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileAppEffects, writeEffectFiles } from "../../cli/effects/compile";
 import { resolveCompiler } from "../../cli/effects/redslangc";
 import { type Case, decode, effectHeight, misses, tableEffect } from "../../cli/test/shader-table";
-import { launch, readPng, SCREENSHOTS, SkCommandError, type SkApp } from "../src/index";
+import { launch, MACOS, readPng, SCREENSHOTS, SkCommandError, type SkApp } from "../src/index";
 
 const W = 300;
 const TILES = 8;
@@ -21,12 +21,21 @@ export interface Table {
   imports: string[];
   declarations?: string;
   cases: Case[];
+  macCasesPerEffect?: number;
 }
 
-export async function shaderTable({ label, imports, declarations = "", cases }: Table): Promise<void> {
-  const stress = process.platform === "darwin" && label === "shader-noise-2";
-  const per = Math.ceil(cases.length / TILES);
-  const chunks = Array.from({ length: TILES }, (_, i) => cases.slice(i * per, (i + 1) * per));
+export async function shaderTable({
+  label,
+  imports,
+  declarations = "",
+  cases,
+  macCasesPerEffect,
+}: Table): Promise<void> {
+  // Long divergent noise switches can exhaust the virtual Metal GPU's watchdog.
+  const limit = MACOS ? macCasesPerEffect : undefined;
+  const per = limit ?? Math.ceil(cases.length / TILES);
+  const tileCount = limit ? Math.ceil(cases.length / per) : TILES;
+  const chunks = Array.from({ length: tileCount }, (_, i) => cases.slice(i * per, (i + 1) * per));
   const compiler = (await resolveCompiler().catch(() => null))?.path ?? null;
   const scratch = mkdtempSync(join(tmpdir(), `sk-${label}-`));
   const effectsDir = join(scratch, "effects");
@@ -35,19 +44,16 @@ export async function shaderTable({ label, imports, declarations = "", cases }: 
     chunks.forEach((chunk, i) =>
       writeFileSync(
         join(scratch, "shaders", `table${i}.slang`),
-        tableEffect(`table${i}`, chunk, imports, declarations).replace(
-          "uint2(input.px);",
-          stress ? "uint2(input.px) % uint2(64, 3);" : "uint2(input.px);",
-        ),
+        tableEffect(`table${i}`, chunk, imports, declarations),
       ),
     );
     writeEffectFiles(effectsDir, (await compileAppEffects(scratch, compiler)).files);
   }
   afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-  async function results(app: SkApp, scale: number): Promise<number[][][]> {
+  async function results(app: SkApp, scale: number, page: Case[][]): Promise<number[][][]> {
     const shot = readPng(await app.screenshot(undefined, "render_to_image"));
-    return chunks.map((chunk, i) => {
+    return page.map((chunk, i) => {
       const top = Math.round(i * TILE_HEIGHT * scale);
       if (effectHeight(chunk.length) > TILE_HEIGHT * scale) throw new Error(`tile ${i} is too short for its cases`);
       try {
@@ -58,20 +64,18 @@ export async function shaderTable({ label, imports, declarations = "", cases }: 
     });
   }
 
-  async function stableTiles(app: SkApp): Promise<number[][][]> {
+  async function stableTiles(app: SkApp, page: Case[][]): Promise<number[][][]> {
     const scale = Number(await app.eval("devicePixelRatio"));
     let last: unknown = null;
     const deadline = Date.now() + 25_000;
     while (Date.now() < deadline) {
       try {
-        const first = await results(app, scale);
-        const second = await results(app, scale);
+        const first = await results(app, scale, page);
+        const second = await results(app, scale, page);
         const unstable = first.flatMap((t, i) => (Bun.deepEquals(t, second[i]) ? [] : [i]));
         if (unstable.length) throw new Error(`tiles ${unstable.join(", ")} differ between two screenshots in a row`);
         return first;
       } catch (e) {
-        // A failed render does not heal: a virtual Metal device ignores every later submission from
-        // a process whose command buffer faulted.
         if (e instanceof SkCommandError) throw e;
         last = e;
         await new Promise((r) => setTimeout(r, 200));
@@ -86,39 +90,25 @@ export async function shaderTable({ label, imports, declarations = "", cases }: 
     async () => {
       let tiles: number[][][] | null = null;
       let fault: unknown = null;
-      for (let host = 0; host < (stress ? 1 : HOSTS) && !tiles; host++) {
+      for (let host = 0; host < (limit ? 1 : HOSTS) && !tiles; host++) {
         const app = await launch({
           app: "packages/test/fixtures/shader-table/src/main.ts",
           window: [W, TILES * TILE_HEIGHT],
           label,
-          env: { SK_EFFECTS_DIR: effectsDir, SK_WINDOW_FOCUS: "never", SK_LOG: "gpui_platform_apple=info" },
+          env: { SK_EFFECTS_DIR: effectsDir, SK_WINDOW_FOCUS: "never" },
         });
         try {
-          tiles = await stableTiles(app);
-        } catch (e) {
-          if (stress) {
-            console.info("Metal initial read", String(e));
-            await app.eval(
-              'document.querySelectorAll("#root > div").forEach(el => {el.style.display="none"}); document.getElementById("root").style.background="#00ff00";true',
-            );
-            const green = readPng(await app.screenshot(undefined, "render_to_image")).at(2, 2);
-            console.info("Metal same host after fault", green);
-            expect(green).toEqual([0, 255, 0]);
-            throw e;
+          const frames: number[][][] = [];
+          for (let offset = 0; offset < chunks.length; offset += TILES) {
+            const page = chunks.slice(offset, offset + TILES);
+            if (offset) await app.eval(`__skTable(${offset},${page.length});true`);
+            frames.push(...(await stableTiles(app, page)));
           }
+          tiles = frames;
+        } catch (e) {
           if (!(e instanceof SkCommandError)) throw e;
           fault = e;
         } finally {
-          if (process.platform === "darwin") {
-            console.log(
-              "Metal",
-              label,
-              readFileSync(app.hostLog, "utf8")
-                .split("\n")
-                .filter((l) => l.includes("Metal command") || l.includes("Metal device lost"))
-                .join("\n"),
-            );
-          }
           await app.close();
         }
       }
