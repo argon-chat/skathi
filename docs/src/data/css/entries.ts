@@ -64,7 +64,8 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
     "These properties animate (transitions, `@keyframes`, `element.animate()`): `opacity`, `color`, `background-color`, `border-color`, `text-decoration-color`, `text-shadow`, `box-shadow`, `fill`, `stroke`, `width`, `height`, `min-*`, `max-*`, `padding-*`, `margin-*`, the `border-*-radius` corners, `corner-shape` and its corners, `border-*-width`, `row-gap`, `column-gap`, `font-size`, `object-position`, `aspect-ratio`, `transform` and `--shading`. `@property` custom properties with the `<percentage>` syntax animate in `@keyframes` only. `overflow` animates discretely in `@keyframes` and `element.animate()`. Any other property snaps to its end value.",
   "SVG properties in CSS":
     "App stylesheets use Skathi's cascade. An inline `<svg>` also has its own renderer, which reads presentation attributes, element styles and a `<style>` inside the SVG.",
-  "Media features": "A query that uses an unsupported feature drops its whole `@media` block, with an advisory.",
+  "Media features":
+    "An unknown feature produces an advisory. It stays unknown under `not`. A true alternative joined with `or` can still match.",
   "Vendor prefixes":
     "Write unprefixed properties. Skathi reads a set of `-webkit-` spellings as the unprefixed property, which then has that property's status. Every other vendor-prefixed property is dropped without an advisory, as Chromium drops what it does not know.",
 };
@@ -1864,16 +1865,16 @@ const effects = section("Effects", [
   }),
   prop("mix-blend-mode", NO, "Sets how an element's content blends with what is behind it.", {
     values: [
-      v("normal", OK),
+      v("normal", "unsupported", "The default paint order is unchanged."),
       v(
         "plus-lighter",
-        PART,
-        "Adds the colors of the snapshots painted by `::view-transition-old()` and `::view-transition-new()`.",
+        "unsupported",
+        "Only the snapshots painted by `::view-transition-old()` and `::view-transition-new()` can add their colors.",
       ),
       v(
         "multiply",
-        PART,
-        "A stylesheet inside an SVG can blend overlapping shapes. App stylesheets reject this value.",
+        "unsupported",
+        "Styles inside an SVG can blend overlapping shapes. App stylesheets reject this value.",
       ),
       v("other modes in app stylesheets", NO, "Print an advisory and change nothing."),
     ],

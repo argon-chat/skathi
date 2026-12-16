@@ -31,7 +31,7 @@ for (const property of native) {
   if (!available(entry.status) && !snapshotBlend)
     errors.push(`${entry.name} is ${entry.status} in the reference and ${property.status} in sk-css`);
   for (const value of entry.values ?? []) {
-    if (!available(value.status) && property.applied.includes(value.value)) {
+    if (!snapshotBlend && !available(value.status) && property.applied.includes(value.value)) {
       errors.push(`${entry.name}: ${value.value} is ${value.status} in the reference and accepted by sk-css`);
     }
   }

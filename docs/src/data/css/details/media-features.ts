@@ -423,7 +423,7 @@ density.addEventListener("change", onDensityChange);`,
       },
     ],
     edgeCases: [
-      "An unsupported feature in any query of a comma-separated list drops the whole block, not only that query as a browser does.",
+      "A comma-separated list matches if any query is true, even when another query tests an unknown feature.",
       "`or` works inside a query: `(width > 300px) or (prefers-reduced-motion: reduce)`.",
     ],
   },
@@ -431,16 +431,16 @@ density.addEventListener("change", onDensityChange);`,
   "media-orientation": {
     examples: [
       {
-        title: "Instead: stack panels in a tall, narrow window",
+        title: "Stack panels in a portrait window",
         lang: "css",
-        code: `@media (max-width: 700px) and (min-height: 700px) {
+        code: `@media (orientation: portrait) {
   .split {
     flex-direction: column;
   }
 }`,
       },
     ],
-    edgeCases: ['`matchMedia("(orientation: landscape)").matches` is `false`, with an advisory.'],
+    edgeCases: ["A square window matches `portrait`. Landscape requires a width greater than the height."],
   },
 
   "media-aspect-ratio": {
@@ -526,8 +526,6 @@ density.addEventListener("change", onDensityChange);`,
   },
 
   "media-custom-media": {
-    edgeCases: [
-      "A query that uses a custom media name, such as `@media (--narrow)`, drops its whole block with an advisory.",
-    ],
+    edgeCases: ["A custom media name such as `(--narrow)` evaluates to unknown and produces an advisory."],
   },
 };
