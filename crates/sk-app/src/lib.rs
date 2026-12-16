@@ -1208,6 +1208,17 @@ fn run_app() {
         notifications::set_display(cx.compositor_name());
         #[cfg(target_os = "macos")]
         shutdown::observe_appkit_termination();
+        #[cfg(target_os = "macos")]
+        {
+            let loss = gpui::observe_metal_device_loss();
+            cx.spawn(async move |cx| {
+                if let Ok(reason) = loss.await {
+                    shutdown::failed(format!("Metal device lost. Restart the app. {reason}"));
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+        }
         // `--devtools`: the app is the inspector, from this executable.
         #[cfg(sk_devtools)]
         let devtools_mode = inspector::is_devtools_host();

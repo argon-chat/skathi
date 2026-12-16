@@ -135,7 +135,9 @@ enum DisplayLinkMode {
 #[derive(Default)]
 struct CommandErrors {
     first: OnceLock<String>,
+    timed_out: AtomicBool,
     device_lost: AtomicBool,
+    window: bool,
 }
 
 impl CommandErrors {
@@ -148,15 +150,26 @@ impl CommandErrors {
         let code = Code(error.code() as usize);
         // SAFETY: Metal exports this immutable NSError domain for the process lifetime.
         let domain = unsafe { objc2_metal::MTLCommandBufferErrorDomain };
-        let lost = matches!(code, Code::DeviceRemoved | Code::AccessRevoked)
-            && error.domain().isEqualToString(domain);
+        let metal = error.domain().isEqualToString(domain);
         self.first.get_or_init(|| {
             let reason = format!("domain={} code={}: {error}", error.domain(), error.code());
-            log::error!("Metal command buffer failed, {reason}");
+            if log::log_enabled!(log::Level::Error) {
+                log::error!("Metal command buffer failed, {reason}");
+            } else {
+                eprintln!("Metal command buffer failed, {reason}");
+            }
             reason
         });
-        if lost {
-            self.device_lost.store(true, Ordering::Release);
+        if metal && matches!(code, Code::DeviceRemoved | Code::AccessRevoked) {
+            self.lose_device(&error.to_string());
+        } else if metal && code == Code::Timeout {
+            self.timed_out.store(true, Ordering::Release);
+        }
+    }
+
+    fn lose_device(&self, detail: &str) {
+        if !self.device_lost.swap(true, Ordering::AcqRel) && self.window {
+            gpui::report_metal_device_loss(format!("{} ({detail})", self.reason()));
         }
     }
 
@@ -445,6 +458,10 @@ impl MetalRenderer {
         // SAFETY: The successful create call transfers ownership of this non-null cache.
         let core_video_texture_cache = unsafe { CFRetained::from_raw(cache) };
 
+        let errors = Arc::new(CommandErrors {
+            window: layer.is_some(),
+            ..Default::default()
+        });
         let mut renderer = Self {
             device,
             layer,
@@ -475,7 +492,7 @@ impl MetalRenderer {
             headless_render_target: None,
             presents: 0,
             presented: Arc::default(),
-            errors: Arc::default(),
+            errors,
             frame_target: None,
             submitted_target: None,
             drawable_ready: None,
@@ -791,9 +808,36 @@ impl MetalRenderer {
         // nothing to do
     }
 
+    fn queue_available(&mut self) -> bool {
+        if self.errors.device_lost.load(Ordering::Acquire) {
+            return false;
+        }
+        if self.errors.timed_out.swap(false, Ordering::AcqRel) {
+            // A watchdog timeout can poison subsequent submissions. Fence the failed
+            // work before reusing its targets, without running the offending shader.
+            let Some(probe) = self.command_queue.commandBuffer() else {
+                self.errors.lose_device("no command buffer after timeout");
+                return false;
+            };
+            probe.commit();
+            probe.waitUntilCompleted();
+            if probe.status() != objc2_metal::MTLCommandBufferStatus::Completed {
+                self.errors
+                    .lose_device(&format!("queue check failed: {:?}", probe.error()));
+                return false;
+            }
+            self.backdrop = Default::default();
+            self.vn_layers = Default::default();
+            self.drawable_ready = None;
+            self.warm_backdrop();
+            log::info!("Metal command queue resumed after timeout");
+        }
+        !self.errors.device_lost.load(Ordering::Acquire)
+    }
+
     pub fn draw(&mut self, scene: &Scene) {
         self.submitted_target = None;
-        if self.errors.device_lost.load(Ordering::Acquire) {
+        if !self.queue_available() {
             return;
         }
         let layer = match &self.layer {
@@ -946,7 +990,7 @@ impl MetalRenderer {
         viewport_size: Size<DevicePixels>,
     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
         anyhow::ensure!(
-            !self.errors.device_lost.load(Ordering::Acquire),
+            self.queue_available(),
             "Metal device lost after {}",
             self.errors.reason()
         );
@@ -2561,6 +2605,20 @@ mod tests {
         CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
         CVPixelBufferUnlockBaseAddress, kCVPixelBufferIOSurfacePropertiesKey,
     };
+
+    #[test]
+    fn timeout_checks_the_queue_before_reusing_the_renderer() -> Result<()> {
+        let mut renderer = MetalRenderer::new_headless(Default::default())?;
+        let size = size(DevicePixels(8), DevicePixels(8));
+        let scene = Scene::default();
+        renderer.errors.timed_out.store(true, Ordering::Release);
+        renderer.render_scene_to_image(&scene, size)?;
+        assert!(!renderer.errors.timed_out.load(Ordering::Acquire));
+        renderer.errors.lose_device("device removed");
+        let err = renderer.render_scene_to_image(&scene, size).unwrap_err();
+        assert!(err.to_string().contains("Metal device lost"));
+        Ok(())
+    }
 
     #[test]
     fn calc_stops_place_a_hard_edge_at_a_fraction_plus_a_length() -> Result<()> {

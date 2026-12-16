@@ -2455,6 +2455,27 @@ pub struct D3D12TextureHandle {
     pub ready_value: u64,
 }
 
+#[cfg(target_vendor = "apple")]
+static METAL_LOSS: std::sync::Mutex<Option<futures::channel::oneshot::Sender<String>>> =
+    std::sync::Mutex::new(None);
+
+/// Receives the first unrecoverable renderer failure on the application's UI task.
+#[cfg(target_vendor = "apple")]
+pub fn observe_metal_device_loss() -> futures::channel::oneshot::Receiver<String> {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    *METAL_LOSS.lock().unwrap_or_else(|p| p.into_inner()) = Some(tx);
+    rx
+}
+
+#[doc(hidden)]
+#[cfg(target_vendor = "apple")]
+pub fn report_metal_device_loss(reason: String) {
+    let observer = METAL_LOSS.lock().unwrap_or_else(|p| p.into_inner()).take();
+    if let Some(observer) = observer {
+        let _ = observer.send(reason);
+    }
+}
+
 /// vue-native fork: the Metal device and a command queue the renderer draws
 /// with (`id<MTLDevice>`, `id<MTLCommandQueue>`), retained by `keep_alive`.
 /// `generation` changes when a renderer comes up on another device.
