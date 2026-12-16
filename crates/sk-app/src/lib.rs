@@ -550,6 +550,7 @@ fn pump_frame(window: &mut Window, cx: &mut App) {
     }
     #[cfg(windows)]
     sk_tree::latch_surface_frames(window);
+    background::trace('F');
     perf::frame();
     background::note_frame();
     if sk_runtime::bridge::poisoned() {
@@ -584,6 +585,7 @@ fn pump_frame(window: &mut Window, cx: &mut App) {
     // first: an observer must see the layout their restyle gives.
     sk_tree::settle_container_queries(window, cx);
     sk_tree::update_layout_observers(window, cx);
+    background::trace('E');
     // The background tick measures the stall from here, so a slow frame is not mistaken for a parked one.
     background::note_frame();
 }

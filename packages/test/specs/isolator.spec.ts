@@ -976,7 +976,7 @@ test("realm response pressure keeps frames moving", async () => {
   }
 }, 30000);
 
-test("isolate and TCP replies run between frames and in a hidden window", async () => {
+async function measureReplies(mode: string) {
   const server = Bun.listen({
     hostname: "127.0.0.1",
     port: 0,
@@ -989,9 +989,15 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
   const host = await launch({
     app: "packages/test/apps/isolator/src/main.ts",
     label: "isolator-waves",
+    env:
+      process.platform === "darwin"
+        ? { SK_WAVES: "1", SK_PERF: "1", SK_WINDOW_FOCUS: mode === "front" ? "normal" : "never" }
+        : {},
     window: [160, 100],
   });
   try {
+    if (process.platform === "darwin")
+      console.log("windows", mode, JSON.stringify(await host.send("windows", { native: true })));
     const results = await runAt(
       "vm",
       `
@@ -1037,6 +1043,34 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
       intervals: number;
       p95: number;
     };
+    console.log("waves", mode, JSON.stringify(sample));
+    if (process.platform === "darwin")
+      console.log(
+        readFileSync(host.hostLog, "utf8")
+          .split("\n")
+          .filter((l) => l.includes("[waves]") || l.includes("[sk-perf]"))
+          .join("\n"),
+      );
+    return sample;
+  } finally {
+    server.stop(true);
+    await host.close();
+  }
+}
+
+test("isolate and TCP replies run between frames and in a hidden window", async () => {
+  const samples = [await measureReplies("two")];
+  if (process.platform === "darwin") {
+    await app.eval("__SK_WINDOW__.appWindow.hide(), true");
+    try {
+      console.log("other window", JSON.stringify(await app.send("windows", { native: true })));
+      samples.push(await measureReplies("one"));
+      if (process.env.GITHUB_ACTIONS) samples.push(await measureReplies("front"));
+    } finally {
+      await app.eval("__SK_WINDOW__.appWindow.show(), true");
+    }
+  }
+  for (const sample of samples) {
     const detail = JSON.stringify(sample);
     expect(sample.visibleFrames).toHaveLength(4);
     expect(sample.hiddenMs).toHaveLength(4);
@@ -1045,9 +1079,6 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
     expect(sample.jobs, detail).toBe(1000);
     expect(sample.intervals, detail).toBeGreaterThan(10);
     expect(sample.p95, detail).toBeLessThan(100);
-  } finally {
-    server.stop(true);
-    await host.close();
   }
 }, 60000);
 
