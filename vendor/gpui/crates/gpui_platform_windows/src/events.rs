@@ -2160,6 +2160,7 @@ impl WindowsWindowInner {
             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
             return Some(0);
         };
+        let started = std::time::Instant::now();
         let mut request_frame = self.state.callbacks.request_frame.take()?;
 
         self.state.direct_manipulation.update();
@@ -2197,6 +2198,13 @@ impl WindowsWindowInner {
         log::trace!(target: "gpui_platform_windows::vsync", "{} paint-end hwnd={:?}", crate::present_feedback::qpc_ns(crate::present_feedback::qpc()), handle);
         unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
+        let period = std::time::Duration::from_nanos(
+            gpui::present_feedback::vblank_clock().map_or(16_666_667, |clock| clock.period_ns),
+        );
+        if started.elapsed() >= period {
+            let mut queue = self.main_receiver.clone();
+            gpui::queue::run_foreground_turn(|| queue.try_pop().ok().flatten());
+        }
         Some(0)
     }
 

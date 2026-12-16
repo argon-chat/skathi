@@ -87,6 +87,8 @@ pub(crate) enum SystemPowerEvent {
 }
 
 pub(crate) struct LinuxCommon {
+    #[cfg(feature = "wayland")]
+    pub(crate) ready: gpui::PriorityQueueReceiver<RunnableVariant>,
     pub(crate) background_executor: BackgroundExecutor,
     pub(crate) foreground_executor: ForegroundExecutor,
     pub(crate) text_system: Arc<dyn PlatformTextSystem>,
@@ -130,6 +132,8 @@ impl LinuxCommon {
         let background_executor = BackgroundExecutor::new(dispatcher.clone());
 
         let common = LinuxCommon {
+            #[cfg(feature = "wayland")]
+            ready: main_receiver.receiver.clone(),
             background_executor,
             foreground_executor: ForegroundExecutor::new(dispatcher),
             text_system,

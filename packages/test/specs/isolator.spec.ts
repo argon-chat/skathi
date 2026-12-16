@@ -15,7 +15,7 @@ import { X509Certificate } from "node:crypto";
 import { createSecureServer } from "node:http2";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { launch, MACOS, testHost, WAYLAND } from "../src/index";
+import { launch, MACOS, testHost, WAYLAND, WINDOWS } from "../src/index";
 
 const app = await launch({
   app: "packages/test/apps/isolator/src/main.ts",
@@ -1011,8 +1011,12 @@ async function measureReplies(slowFrame: boolean) {
       const tcp=await __SK_TEST_TCP__.connect({host:"127.0.0.1",port:${server.port}});
       tcp.setNoDelay(true);
       const reader=tcp.readable.getReader(),writer=tcp.writable.getWriter();
-      const times=[],visibleFrames=[],hiddenMs=[],jobs=[];
-      let active=true;
+      const times=[],visibleFrames=[],hiddenMs=[],jobs=[],maxFrames=[0,0,0,0,0];
+      const cadence=()=>{
+        const deltas=times.slice(1).map((t,j)=>t-times[j]).sort((a,b)=>a-b);
+        return {intervals:deltas.length,median:deltas[Math.floor(deltas.length/2)],p95:deltas[Math.floor(deltas.length*.95)]};
+      };
+      let active=true,idle;
       function frame(t){
         if(!active)return;
         times.push(t);
@@ -1028,13 +1032,31 @@ async function measureReplies(slowFrame: boolean) {
         await new Promise(r=>requestAnimationFrame(r));requestAnimationFrame(frame);
         for(const hidden of [false,true]){
           if(hidden){active=false;__SK_WINDOW__.appWindow.hide();await new Promise(r=>setTimeout(r,400))}
-          for(const work of [...live.map(i=>()=>i.evaluate("1")),async()=>{await writer.write("x");await reader.read()}]){
+          for(let index=0;index<=live.length;index++){
             const start=performance.now(),n=times.length;
-            for(let k=0;k<40;k++)await work();
+            for(let k=0;k<40;k++){
+              const before=times.length;
+              if(index<live.length){
+                await live[index].evaluate("1");
+                if(!hidden)maxFrames[index]=Math.max(maxFrames[index],times.length-before);
+              }else{
+                await writer.write("x");
+                const written=times.length;
+                await reader.read();
+                if(!hidden){
+                  maxFrames[3]=Math.max(maxFrames[3],written-before);
+                  maxFrames[4]=Math.max(maxFrames[4],times.length-written);
+                }
+              }
+            }
             if(hidden)hiddenMs.push(performance.now()-start);
             else visibleFrames.push(times.length-n);
           }
           if(!hidden){
+            times.length=0;
+            const idleStart=performance.now();
+            while(performance.now()-idleStart<1000)await new Promise(r=>requestAnimationFrame(r));
+            idle=cadence();
             times.length=0;
             const start=performance.now();
             while(jobs.length<1000){
@@ -1045,8 +1067,7 @@ async function measureReplies(slowFrame: boolean) {
             await Promise.all(jobs);
           }
         }
-        const intervals=times.slice(1).map((t,j)=>t-times[j]).sort((a,b)=>a-b);
-        return {visibleFrames,hiddenMs,jobs:jobs.length,intervals:intervals.length,p95:intervals[Math.floor(intervals.length*.95)]};
+        return {visibleFrames,maxFrames,hiddenMs,jobs:jobs.length,idle,...cadence()};
       }finally{active=false;await tcp.close();await Promise.all(live.map(i=>i.terminate()))}
     `,
       45000,
@@ -1054,8 +1075,11 @@ async function measureReplies(slowFrame: boolean) {
     );
     const sample = results as {
       visibleFrames: number[];
+      maxFrames: number[];
       hiddenMs: number[];
       jobs: number;
+      idle: { intervals: number; median: number; p95: number };
+      median: number;
       intervals: number;
       p95: number;
     };
@@ -1080,7 +1104,7 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
     } finally {
       await app.eval("__SK_WINDOW__.appWindow.show(), true");
     }
-  } else if (WAYLAND) {
+  } else if (WAYLAND || WINDOWS) {
     samples.push(await measureReplies(true));
   }
   if (process.env.GITHUB_ACTIONS && samples.length > 1) {
@@ -1088,14 +1112,28 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
       MACOS ? "Reply frames (covered, slow)" : "Reply frames (quiet, slow)",
       JSON.stringify(samples.map((s) => s.visibleFrames)),
     );
+    console.info(
+      "Max frames per reply (vm, realm, process, write, read)",
+      JSON.stringify(samples.map((s) => s.maxFrames)),
+    );
+    console.info(
+      "Frame intervals in ms",
+      JSON.stringify(samples.map(({ idle, median, p95 }) => ({ idle, busy: { median, p95 } }))),
+    );
   }
-  for (const sample of samples) {
+  for (const [index, sample] of samples.entries()) {
     const detail = JSON.stringify(sample);
+    if (index === 1) {
+      expect(sample.maxFrames).toHaveLength(5);
+      for (const frames of sample.maxFrames) expect(frames, detail).toBeLessThanOrEqual(1);
+    }
     expect(sample.visibleFrames).toHaveLength(4);
     expect(sample.hiddenMs).toHaveLength(4);
     for (const frames of sample.visibleFrames) expect(frames, detail).toBeLessThan(30);
     for (const ms of sample.hiddenMs) expect(ms, detail).toBeLessThan(1800);
     expect(sample.jobs, detail).toBe(1000);
+    expect(sample.idle.intervals, detail).toBeGreaterThan(10);
+    expect(sample.idle.p95, detail).toBeLessThan(100);
     expect(sample.intervals, detail).toBeGreaterThan(10);
     expect(sample.p95, detail).toBeLessThan(100);
   }

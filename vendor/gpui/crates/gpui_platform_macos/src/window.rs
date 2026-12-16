@@ -764,7 +764,6 @@ enum FrameSource {
 
 struct MacWindowState {
     handle: AnyWindowHandle,
-    pending_turn: Arc<AtomicBool>,
     foreground_executor: ForegroundExecutor,
     background_executor: BackgroundExecutor,
     /// The window the view is in. vue-native: an embedding program may move the
@@ -1089,14 +1088,6 @@ impl MacWindowState {
             || (self.draws_while_occluded && window.isVisible() && !window.isMiniaturized())
     }
 
-    // An overdue display link can keep firing ahead of the main dispatch queue.
-    // Leave the link armed, but skip ticks until the queue reaches this frame's end.
-    fn finish_paced_frame(&self) {
-        let pending = self.pending_turn.clone();
-        pending.store(true, Ordering::Relaxed);
-        DispatchQueue::main().exec_async(move || pending.store(false, Ordering::Relaxed));
-    }
-
     fn start_display_link(&mut self, window_state: &Rc<Mutex<MacWindowState>>) {
         self.stop_display_link();
         if self.closed.load(Ordering::Acquire) || !self.draws() {
@@ -1416,7 +1407,6 @@ impl MacWindow {
                 (foreground_executor.clone(), background_executor.clone());
             let state = Rc::new(Mutex::new(MacWindowState {
                 handle,
-                pending_turn: Arc::default(),
                 foreground_executor,
                 background_executor,
                 native_window,
@@ -5423,9 +5413,6 @@ extern "C" fn step(view: *mut c_void) {
             .and_then(WindowFrameSource::take_signal),
         _ => None,
     };
-    if lock.pending_turn.load(Ordering::Relaxed) {
-        return;
-    }
     if let Some(mut callback) = lock.request_frame_callback.take() {
         let (signal_at, signal_source) = signal.map_or(
             (None, FrameRequestSource::NativeCallback),
@@ -5440,10 +5427,10 @@ extern "C" fn step(view: *mut c_void) {
         let Some(mut lock) = live_state(&window_state) else {
             return;
         };
-        lock.finish_paced_frame();
         lock.request_frame_callback = Some(callback);
         drop(lock);
         native_views::check_pointer_after_frame(&window_state);
+        crate::AppleDispatcher::finish_frame();
     }
 }
 
@@ -5494,9 +5481,6 @@ fn metal_frame(
             (update.targetPresentationTimestamp() * 1e9) as u64);
     }
     metal_frames.note_update();
-    if lock.pending_turn.load(Ordering::Relaxed) {
-        return;
-    }
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };
@@ -5519,11 +5503,11 @@ fn metal_frame(
     if lock.closed.load(Ordering::Acquire) {
         return;
     }
-    lock.finish_paced_frame();
     lock.request_frame_callback = Some(callback);
     metal_frames.end_frame(used_drawable);
     drop(lock);
     native_views::check_pointer_after_frame(window_state);
+    crate::AppleDispatcher::finish_frame();
 }
 
 fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
@@ -5535,9 +5519,6 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
         return;
     };
     let frames = frames.clone();
-    if lock.pending_turn.load(Ordering::Relaxed) {
-        return;
-    }
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };
@@ -5549,11 +5530,11 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
         ..Default::default()
     });
     if let Some(mut lock) = live_state(window_state) {
-        lock.finish_paced_frame();
         lock.request_frame_callback = Some(callback);
     }
     frames.end_frame();
     native_views::check_pointer_after_frame(window_state);
+    crate::AppleDispatcher::finish_frame();
 }
 
 /// Draws immediately after a key press instead of waiting up to a full refresh

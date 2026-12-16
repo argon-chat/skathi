@@ -14,6 +14,19 @@ use rand::{Rng, SeedableRng, rngs::SmallRng};
 
 use crate::Priority;
 
+/// Run ready foreground work between overdue paints. Never wait for more work or a refresh.
+#[doc(hidden)]
+pub fn run_foreground_turn(mut next: impl FnMut() -> Option<crate::RunnableVariant>) {
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_millis(2) {
+        let Some(task) = next() else { break };
+        let meta = task.metadata();
+        crate::profiler::update_running_task(meta.spawned, meta.location);
+        task.run();
+        crate::profiler::save_task_timing();
+    }
+}
+
 struct PriorityQueues<T> {
     high_priority: VecDeque<T>,
     medium_priority: VecDeque<T>,

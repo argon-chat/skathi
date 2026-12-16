@@ -2106,7 +2106,29 @@ impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
         // The callback's timestamp uses a clock the protocol leaves unspecified,
         // so frame timing measures from receipt, as the other platforms do.
         if let wl_callback::Event::Done { .. } = event {
-            window.frame_callback_fired(PlatformFrameSignal::capture(Instant::now));
+            let signal_at = PlatformFrameSignal::capture(Instant::now);
+            // calloop may already have moved foreground tasks into its idle list.
+            // Queue an overdue callback behind them, retaining the original signal.
+            if window.overran() {
+                let surface_id = surface_id.clone();
+                let executor = client.borrow().common.borrow().foreground_executor.clone();
+                let client = Rc::downgrade(&client);
+                executor
+                    .spawn(async move {
+                        let Some(client) = client.upgrade() else {
+                            return;
+                        };
+                        let mut queue = client.borrow().common.borrow().ready.clone();
+                        gpui::queue::run_foreground_turn(|| queue.try_pop().ok().flatten());
+                        let window = get_window(&mut client.borrow_mut(), &surface_id);
+                        if let Some(window) = window {
+                            window.frame_callback_fired(signal_at);
+                        }
+                    })
+                    .detach();
+            } else {
+                window.frame_callback_fired(signal_at);
+            }
         }
     }
 }
