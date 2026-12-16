@@ -4869,7 +4869,7 @@ fn is_css_wide_keyword(value: &lightningcss::properties::custom::TokenList<'_>) 
     })
 }
 
-fn single_ident_is(
+pub(crate) fn single_ident_is(
     value: &lightningcss::properties::custom::TokenList<'_>,
     expected: &str,
 ) -> bool {

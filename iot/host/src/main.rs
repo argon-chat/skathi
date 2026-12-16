@@ -4,6 +4,10 @@ static GLOBAL: sk_app::HostAllocator = sk_app::HostAllocator;
 
 #[cfg(target_os = "linux")]
 fn main() {
+    if let Err(e) = sk_app::embed::set_crypto_registry(sk_iot_crypto::registry()) {
+        eprintln!("[skathi] {e}");
+        std::process::exit(1);
+    }
     if let Err(e) = sk_app::embed::Builder::new().edition("iot").run_host_exe() {
         eprintln!("[skathi] {e}");
         std::process::exit(1);

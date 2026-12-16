@@ -23,6 +23,12 @@ describe("the table itself", () => {
 
 describe("MCP parity", () => {
   const tools = mcpTools();
+  test("media emulation has the same wire request from ctl and MCP", () => {
+    const args = splitArgs(["media", "--feature", "prefers-contrast", "--value", "more"]);
+    const request = buildRequest(args.positional, args.flags);
+    const tool = tools.find((t) => t.name === "sk_media")!;
+    expect(request).toEqual(tool.build({ feature: "prefers-contrast", value: "more" }));
+  });
 
   test("build() emits the wire cmd and drops what the caller left out", () => {
     const rules = tools.find((t) => t.name === "sk_rules")!;

@@ -240,7 +240,8 @@ fn visit(
 
 fn collect(source: &str) -> Engine {
     let mut engine = Engine::empty();
-    match StyleSheet::parse(source, ParserOptions::default()) {
+    let source = crate::media::repair_lists(source, &mut engine.diagnostics);
+    match StyleSheet::parse(&source, ParserOptions::default()) {
         Ok(sheet) => engine.collect(&sheet.rules.0, None, &mut 0),
         Err(e) => engine.diagnostics.push(e.to_string()),
     }

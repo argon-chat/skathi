@@ -130,6 +130,7 @@ impl JsRuntime {
         apply_pump_budget();
         #[cfg(feature = "webgpu")]
         redjs_webgpu::register();
+        redjs::webapi::crypto::set_advisory_sink(crate::host::crypto_advisory);
         let registry = crypto_registry();
         let ctx = match loader {
             Some(loader) => {

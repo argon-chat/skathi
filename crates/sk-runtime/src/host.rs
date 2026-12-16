@@ -240,6 +240,11 @@ unsafe fn warn_once(g: *mut c_void, key: String, line: &str) -> bool {
     }
 }
 
+/// Sink for Web Crypto key advisories, which redjs already says once per process.
+pub(crate) unsafe fn crypto_advisory(g: *mut c_void, msg: &str) {
+    unsafe { warn_once(g, format!("crypto:{msg}"), &format!("[skathi] {msg}")) };
+}
+
 pub fn has_warned(key: &str) -> bool {
     WARNED.with(|w| w.borrow().contains(key))
 }

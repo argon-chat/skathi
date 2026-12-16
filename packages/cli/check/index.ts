@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { installedV4, entry as tailwindEntry, noEntry } from "../tailwind4";
 import { requireAppDependencies } from "../cli/app-deps";
-import { loadAppConfig } from "../cli/config";
+import { loadAppConfig, type Edition } from "../cli/config";
 import { appShadersDir, compileAppEffects, EffectsError, hasAppEffects } from "../effects/compile";
 import { checkAppShaders } from "../effects/gpu-shader";
 import { resolveCompiler, ShaderCompilerError } from "../effects/redslangc";
@@ -70,6 +70,8 @@ export interface AnalyzeInput {
   tailwind?: boolean;
   /** What sk.config.json "permissions" allows; nothing when left out. */
   permissions?: Allowed | undefined;
+  /** The host edition; algorithm names are checked against the desktop host's Web Crypto table. */
+  edition?: Edition;
 }
 
 export function loadTypeScript(appRoot: string): TypeScript {
@@ -181,6 +183,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
     allow: checkConfig.allow,
     permissions: allowedOf(config.raw.permissions),
     deps: options.deps ?? true,
+    edition: config.edition,
     findings,
   });
 }
@@ -342,7 +345,13 @@ export function analyze(input: AnalyzeInput): CheckReport {
     });
     if (built.configNote) progress.warn(built.configNote);
     const { program, checker } = built;
-    const rules = new Rules(typescript, checker, new Builtins(typescript, program, checker));
+    const rules = new Rules(
+      typescript,
+      checker,
+      new Builtins(typescript, program, checker),
+      (input.edition ?? "desktop") === "desktop",
+      input.edition === "iot",
+    );
     const permissions = new PermissionRules(typescript, checker, input.permissions ?? allowedOf(undefined));
     const numericFile = stdModuleFile(NUMERIC_MODULE);
     const numeric = program.getSourceFile(numericFile) ? new NumericRules(typescript, checker, numericFile) : null;

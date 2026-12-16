@@ -78,6 +78,32 @@ fn tailwind_timing() {
 }
 
 #[test]
+fn imported_utilities_participate_in_the_cascade() {
+    let output = std::process::Command::new("bun")
+        .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .args([
+            "-e",
+            r#"
+            import {inlineCssImports} from './packages/cli/vitecompat';
+            const css = '@layer base, utilities; @import "./utilities.css" layer(utilities);'
+                + '@layer base { .box.box { opacity: .1 } }';
+            const file = process.cwd() + '/crates/sk-css/tests/tailwind/main.css';
+            console.log(inlineCssImports(css, file, process.cwd(), console.error));
+        "#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let engine = Engine::compile(&String::from_utf8(output.stdout).unwrap());
+    let state = engine.compute(box_node(), None, &Env::default());
+    assert_eq!(state.base.opacity, Some(0.7));
+}
+
+#[test]
 fn resolved_tailwind_declarations() {
     let dir = fixture();
     let sheet = std::fs::read_to_string(dir.join("flat.css")).unwrap();
@@ -131,35 +157,29 @@ fn resolved_tailwind_declarations() {
     }
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tailwind/unapplied.txt");
-    let mut actual = std::collections::BTreeMap::<_, usize>::new();
+    let mut groups = std::collections::BTreeMap::new();
     for declaration in &failed {
         let (property, _) = declaration.split_once(':').unwrap();
-        *actual.entry(property).or_default() += 1;
+        let (count, hash) = groups
+            .entry(property)
+            .or_insert((0usize, 0xcbf29ce484222325u64));
+        *count += 1;
+        // FNV-1a over the sorted, newline-delimited declarations is stable across targets.
+        for byte in declaration.bytes().chain([b'\n']) {
+            *hash = (*hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+        }
     }
-    eprintln!("{} unapplied declarations", failed.len());
+    eprintln!("{} unapplied property groups", groups.len());
+    let actual = groups
+        .iter()
+        .map(|(name, (count, hash))| format!("{name} {count} {hash:016x}\n"))
+        .collect::<String>();
     if std::env::var_os("SK_UPDATE_TAILWIND").is_some() {
-        let text = actual
-            .iter()
-            .map(|(name, count)| format!("{name} {count}\n"))
-            .collect::<String>();
-        std::fs::write(&path, text).unwrap();
+        std::fs::write(&path, &actual).unwrap();
     }
-    let baseline = std::fs::read_to_string(path).unwrap();
-    let expected = baseline
-        .lines()
-        .map(|line| {
-            let (name, n) = line.split_once(' ').unwrap();
-            (name, n.parse::<usize>().unwrap())
-        })
-        .collect::<std::collections::BTreeMap<_, _>>();
-    for (name, count) in &actual {
-        let before = expected.get(name).copied().unwrap_or_default();
-        assert!(
-            *count <= before,
-            "{name} has {count} unapplied declarations, up from {before}"
-        );
-    }
-    if actual != expected {
-        eprintln!("Fewer failures. Run with SK_UPDATE_TAILWIND=1 to refresh the baseline.");
-    }
+    assert_eq!(
+        actual,
+        std::fs::read_to_string(path).unwrap().replace("\r\n", "\n"),
+        "Inspect changed groups and use SK_UPDATE_TAILWIND=1 to accept a new baseline"
+    );
 }

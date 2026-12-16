@@ -1,4 +1,4 @@
-# cargo deny check licenses bans
+# cargo deny check licenses bans advisories
 # The host is shipped as a binary under MIT OR Apache-2.0, so every crate in it must allow that:
 # permissive licenses, plus MPL-2.0 (file-level copyleft: lightningcss, cssparser, symphonia).
 # No GPL, AGPL or LGPL crate: Zed's own crates are mostly GPL-3.0, only the gpui family is Apache-2.0.
@@ -41,3 +41,19 @@ confidence-threshold = 0.9
 [[licenses.exceptions]]
 crate = "sk-iot-host"
 allow = ["BUSL-1.1"]
+
+[[licenses.exceptions]]
+crate = "sk-iot-crypto"
+allow = ["BUSL-1.1"]
+
+[advisories]
+yanked = "deny"
+ignore = [
+  { id = "RUSTSEC-2026-0293", reason = "ringbuf 0.4 comes only through firewheel 0.10 (Web Audio), which never calls Consumer::skip or Consumer::clear; the fix is in ringbuf 0.5, which firewheel 0.15 uses" },
+  { id = "RUSTSEC-2024-0436", reason = "paste is a build-time proc-macro reached through image -> exr -> pulp; no runtime code" },
+  { id = "RUSTSEC-2026-0206", reason = "rustybuzz shapes Canvas 2D text in redjs; moving to its successor harfrust is a separate change" },
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser comes through fontdb (cosmic-text, redjs) and rustybuzz; it goes with the move to harfrust and skrifa" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names comes through zbus 5 (accesskit_unix, ashpd, oo7) on Linux; no release of those leaves zbus 5 yet" },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant comes through zbus 5 (accesskit_unix, ashpd, oo7) on Linux; no release of those leaves zbus 5 yet" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive comes through zbus 5 (accesskit_unix, ashpd, oo7) on Linux; no release of those leaves zbus 5 yet" },
+]

@@ -37,6 +37,7 @@ members = [
     "crates/skathi",        # the facade an embedder depends on
     "crates/skathi-macros", # #[skathi::module] and #[skathi::data]
     "iot/host",             # the iot edition's host (Business Source License, iot/LICENSE)
+    "iot/crypto",           # the iot edition's asymmetric Web Crypto algorithms (Business Source License)
 ]
 # Vendor crates must resolve against their own workspace roots (gpui's, redjs's).
 # regen-bindings needs bindgen/libclang; excluded to keep that out of the lockfile.
