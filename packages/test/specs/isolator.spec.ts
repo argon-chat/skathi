@@ -15,7 +15,7 @@ import { X509Certificate } from "node:crypto";
 import { createSecureServer } from "node:http2";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { launch, MACOS, testHost } from "../src/index";
+import { launch, MACOS, testHost, WAYLAND } from "../src/index";
 
 const app = await launch({
   app: "packages/test/apps/isolator/src/main.ts",
@@ -986,21 +986,22 @@ async function measureReplies(slowFrame: boolean) {
       },
     },
   });
+  const foreground = MACOS && slowFrame && process.env.GITHUB_ACTIONS === "true";
   let host: typeof app | undefined;
   try {
     host = await launch({
       app: "packages/test/apps/isolator/src/main.ts",
       label: "isolator-waves",
-      env: { SK_WINDOW_FOCUS: slowFrame ? "normal" : "never" },
+      env: { SK_WINDOW_FOCUS: foreground ? "normal" : "never" },
       window: [160, 100],
     });
-    if (MACOS && !slowFrame) {
+    if (MACOS && (!slowFrame || foreground)) {
       const deadline = Date.now() + 5000;
       for (;;) {
         const { windows } = await host.send("windows", { native: true });
         const state = windows[0]?.native;
-        if (state?.is_visible && !state.is_miniaturized && state.occlusion_state_visible === false) break;
-        if (Date.now() > deadline) throw new Error("sample is not covered: " + JSON.stringify(state));
+        if (state?.is_visible && !state.is_miniaturized && state.occlusion_state_visible === foreground) break;
+        if (Date.now() > deadline) throw new Error("unexpected sample occlusion: " + JSON.stringify(state));
       }
     }
     const results = await runAt(
@@ -1079,12 +1080,14 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
     } finally {
       await app.eval("__SK_WINDOW__.appWindow.show(), true");
     }
-    if (process.env.GITHUB_ACTIONS) {
-      console.info(
-        "Reply frames (covered, slow)",
-        samples.map((s) => s.visibleFrames),
-      );
-    }
+  } else if (WAYLAND) {
+    samples.push(await measureReplies(true));
+  }
+  if (process.env.GITHUB_ACTIONS && samples.length > 1) {
+    console.info(
+      MACOS ? "Reply frames (covered, slow)" : "Reply frames (quiet, slow)",
+      JSON.stringify(samples.map((s) => s.visibleFrames)),
+    );
   }
   for (const sample of samples) {
     const detail = JSON.stringify(sample);

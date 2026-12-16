@@ -201,6 +201,7 @@ pub struct WaylandWindowState {
     hovered: bool,
     redraw_requested: bool,
     presentation: PresentationState,
+    overrun_until: Option<Instant>,
     pending_frame_callback: Option<wl_callback::WlCallback>,
     in_progress_configure: Option<InProgressConfigure>,
     resize_throttle: bool,
@@ -735,6 +736,7 @@ impl WaylandWindowState {
             hovered: false,
             redraw_requested: false,
             presentation: PresentationState::Unpresented,
+            overrun_until: None,
             pending_frame_callback: None,
             in_progress_window_controls: None,
             window_controls: WindowControls::default(),
@@ -822,9 +824,28 @@ impl PresentationState {
     }
 }
 
+fn overrun_until(start: Instant, elapsed: Duration, period: Duration) -> Option<Instant> {
+    if period.is_zero() || elapsed < period {
+        return None;
+    }
+    let frames = elapsed.as_nanos() / period.as_nanos();
+    Some(start + period * u32::try_from(frames + 1).ok()?)
+}
+
 #[cfg(test)]
 mod presentation_state_tests {
-    use super::PresentationState;
+    use super::{Duration, Instant, PresentationState, overrun_until};
+
+    #[test]
+    fn only_a_callback_before_the_next_refresh_after_an_overrun_is_skipped() {
+        let start = Instant::now();
+        let period = Duration::from_millis(8);
+        let deadline = |ms| overrun_until(start, Duration::from_millis(ms), period);
+        assert_eq!(deadline(7), None);
+        assert_eq!(deadline(8), Some(start + period * 2));
+        assert_eq!(deadline(19), Some(start + period * 3));
+        assert_eq!(overrun_until(start, period, Duration::ZERO), None);
+    }
 
     #[test]
     fn failure_tracks_whether_the_surface_has_presented() {
@@ -1050,6 +1071,7 @@ impl WaylandWindowStatePtr {
     }
 
     pub fn frame(&self, signal_at: Option<Instant>, signal_source: FrameRequestSource) {
+        let start = Instant::now();
         self.frame_loop.set(FrameLoop::Ticking);
         let mut state = self.state.borrow_mut();
         state.resize_throttle = false;
@@ -1073,14 +1095,20 @@ impl WaylandWindowStatePtr {
         self.update_ime_enabled();
         drop(callbacks);
 
-        self.complete_frame();
+        self.complete_frame(start);
     }
 
-    fn complete_frame(&self) {
+    fn complete_frame(&self, start: Instant) {
         let mut state = self.state.borrow_mut();
 
         let frame_loop = self.frame_loop.get();
         if frame_loop == FrameLoop::AwaitingCallback {
+            let period = state
+                .display
+                .as_ref()
+                .and_then(|(_, output)| output.refresh_interval)
+                .unwrap_or(Duration::from_micros(16_667));
+            state.overrun_until = overrun_until(start, start.elapsed(), period);
             return;
         }
 
@@ -1123,8 +1151,22 @@ impl WaylandWindowStatePtr {
     pub fn frame_callback_fired(&self, signal_at: Option<Instant>) {
         // Another wl_surface commit may have carried this callback while a retry
         // timer owned the render-loop wakeup.
-        self.state.borrow_mut().pending_frame_callback = None;
+        let mut state = self.state.borrow_mut();
+        state.pending_frame_callback = None;
         if self.frame_loop.get() == FrameLoop::AwaitingCallback {
+            // An overdue frame can consume every event-loop turn. Ask the compositor
+            // for the next tick without drawing, leaving this turn for input and tasks.
+            if state
+                .overrun_until
+                .take()
+                .is_some_and(|end| Instant::now() < end)
+            {
+                state.pending_frame_callback =
+                    Some(state.surface.frame(&state.globals.qh, state.surface.id()));
+                state.surface.commit();
+                return;
+            }
+            drop(state);
             self.frame(signal_at, FrameRequestSource::NativeCallback);
         }
     }
