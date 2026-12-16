@@ -1932,7 +1932,7 @@ const effects = section("Effects", [
     }),
   ),
   nativeProp("mask-mode", "Sets whether a mask image uses its alpha channel or its luminance.", {
-    values: [v("alpha", OK), v("luminance", OK), v("match-source", PART, "Treated as `alpha`.")],
+    values: [v("alpha", OK), v("luminance", OK), v("match-source", OK, "Uses alpha for CSS image sources.")],
     notes: ["A short list of modes repeats across the mask images."],
     related: ["mask", "mask-type"],
   }),
@@ -1959,14 +1959,20 @@ const effects = section("Effects", [
   sh("mask-border", NO, "Uses an image as a mask for an element's border area.", {
     aliases: ["mask-border-source", "mask-border-slice"],
   }),
-  prop("-webkit-mask", NO, "The `-webkit-` spellings of the mask properties.", {
+  prop("-webkit-mask", PART, "The `-webkit-` spellings of the mask properties.", {
     slug: "webkit-mask",
-    notes: ["Ignored except for the two-layer gradient border."],
-    workaround: "Use the unprefixed property.",
+    notes: [
+      "The unprefixed declaration wins when both occur in one block.",
+      "`-webkit-mask-composite` maps `source-over`, `source-out`, `source-in` and `xor` to `add`, `subtract`, `intersect` and `exclude`. Only a two-layer border ring accepts `destination-out`.",
+    ],
     aliases: [
       "-webkit-mask-*",
       "-webkit-mask-image",
       "-webkit-mask-size",
+      "-webkit-mask-source-type",
+      "-webkit-mask-mode",
+      "-webkit-mask-clip",
+      "-webkit-mask-origin",
       "-webkit-mask-position",
       "-webkit-mask-repeat",
       "-webkit-mask-composite",
@@ -3479,7 +3485,7 @@ const vendorPrefixes = section("Vendor prefixes", [
       ],
       limitations: [
         "Every other vendor-prefixed property (`-moz-`, `-ms-`, `-o-`, and the remaining `-webkit-` ones such as `-webkit-touch-callout` or `-webkit-tap-highlight-color`) is dropped without an advisory, as Chromium drops what it does not know.",
-        "`-webkit-mask-*` is the exception: it is dropped with an advisory to use the unprefixed `mask-*`.",
+        "`-webkit-mask-*` applies when the same block has no unprefixed twin.",
         "The legacy flexbox does not lay out: `display: -webkit-box` lays out as `block`, `-webkit-box-orient`, `-webkit-box-align` and `-webkit-box-pack` are accepted and change nothing, and the other `-webkit-box-*` properties are not applied. Use `display: flex`.",
       ],
       workaround: "Write unprefixed properties.",

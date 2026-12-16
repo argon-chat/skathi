@@ -195,11 +195,12 @@ describe("gradient masks and tiling", () => {
 
 describe("advisories", () => {
   test.skipIf(!SCREENSHOTS)(
-    "`-webkit-mask-image` leaves the box visible without an advisory",
+    "`-webkit-mask-image` masks the box without an unprefixed declaration",
     async () => {
       const b = await box("#webkit");
-      const s = await until((s) => green(s.at(b.x + 2, b.y + 2)));
-      expect(green(s.at(b.x + 2, b.y + 2)), said(s, b.x + 2, b.y + 2)).toBe(true);
+      const s = await until((s) => green(s.at(b.x + 6, b.y + 6)) && white(s.at(b.x + 2, b.y + 2)));
+      expect(green(s.at(b.x + 6, b.y + 6)), said(s, b.x + 6, b.y + 6)).toBe(true);
+      expect(white(s.at(b.x + 2, b.y + 2)), said(s, b.x + 2, b.y + 2)).toBe(true);
       const logs = JSON.stringify((await app.logs()).entries);
       expect(logs).not.toContain("-webkit-mask-image");
     },

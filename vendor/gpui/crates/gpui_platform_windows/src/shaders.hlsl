@@ -91,6 +91,8 @@ struct LinearColorStop {
 #define BG_TILE_Y_FRACTION  1024u
 // vue-native fork: the background fills only the quad's border area.
 #define BG_RING             2048u
+#define BG_HUE_SHIFT 12u
+#define BG_HINTS 16384u
 #define BG_STOP_PX_SHIFT    16u
 #define BG_STOP_CALC_SHIFT  24u
 
@@ -635,9 +637,9 @@ float3 css_rgb(float3 value, uint space) {
         float3 xyz = float3(css_lab_inverse(fy + v.y / 500.0) * 0.96429568,
             css_lab_inverse(fy), css_lab_inverse(fy - v.z / 200.0) * 0.8251046);
         // Bradford D50 to D65 and XYZ to linear sRGB.
-        rgb = float3(dot(xyz, float3(3.1338561, -1.6168667, -0.4906146)),
-            dot(xyz, float3(-0.9787684, 1.9161415, 0.033454)),
-            dot(xyz, float3(0.0719453, -0.2289914, 1.4052427)));
+        rgb = float3(dot(xyz, float3(3.13413585, -1.61738600, -0.49066222)),
+            dot(xyz, float3(-0.97879548, 1.91625438, 0.03344287)),
+            dot(xyz, float3(0.07195539, -0.22897676, 1.40538604)));
     }
     return linear_to_srgb(css_gamut(rgb));
 }
@@ -725,10 +727,10 @@ float4 gradient_ramp(Background background, float t, float line_length) {
     uint high = min(1u, n - 1u);
     float prev = first;
     float local = 0.0;
-    if ((background.flags & 16384u) != 0u) {
+    if ((background.flags & BG_HINTS) != 0u) {
         uint start = 0u;
         [loop]
-        for (uint j = 1u; j < 8u; j++) {
+        for (uint j = 1u; j < GRADIENT_STOPS; j++) {
             if (j >= n) { break; }
             if (background.colors[j].color.h < -1.5e20) { continue; }
             float end_pos = gradient_stop_position(background, j, line_length);
@@ -751,7 +753,7 @@ float4 gradient_ramp(Background background, float t, float line_length) {
             prev = end_pos;
         }
     } else {
-        for (uint i = 1u; i < 8u; i++) {
+        for (uint i = 1u; i < GRADIENT_STOPS; i++) {
             if (i >= n || t + 1e-6 < prev) { break; }
             float pos = gradient_stop_position(background, i, line_length);
             low = i - 1u;
@@ -762,7 +764,7 @@ float4 gradient_ramp(Background background, float t, float line_length) {
         }
     }
     float4 color = css_pair(gradient_stop_color(background, low), gradient_stop_color(background, high),
-        local, background.color_space, (background.flags >> 12u) & 3u);
+        local, background.color_space, (background.flags >> BG_HUE_SHIFT) & 3u);
     if (background.color_space == 1u) {
         return oklab_to_srgb(color);
     }
@@ -2564,7 +2566,7 @@ float mask_image(uint base, float4 info, uint flags, float2 uv) {
         lerp(mask_texel(base, a + dy), mask_texel(base, b + dy), frac(q.x)), frac(q.y));
 }
 
-float mask_box_coverage(float2 pt, Hsla rect, float4 radii) {
+float mask_box_coverage(float2 pt, Hsla rect, float4 radii, float scale) {
     float2 lo = float2(rect.h, rect.s);
     float2 hi = float2(rect.l, rect.a);
     float2 q = pt - (lo + hi) * 0.5;
@@ -2575,7 +2577,7 @@ float mask_box_coverage(float2 pt, Hsla rect, float4 radii) {
         if (q.x >= 0.0) { radius = radii.z; }
     }
     float2 edge = abs(q) - (hi - lo) * 0.5 + (float2)(radius);
-    return saturate(0.5 + radius - length(max(edge, (float2)(0.0))) - min(max(edge.x, edge.y), 0.0));
+    return saturate(0.5 + (radius - length(max(edge, (float2)(0.0))) - min(max(edge.x, edge.y), 0.0)) * scale);
 }
 
 float4 vn_layer_fragment(VnLayerFragmentInput input): SV_Target {
@@ -2618,7 +2620,7 @@ float4 vn_layer_fragment(VnLayerFragmentInput input): SV_Target {
                 src = band;
                 band = 0.0;
                 if ((flags & 16u) != 0u) {
-                    src *= mask_box_coverage(position, text.background.solid, mask_record(base, 2u * i + 1u));
+                    src *= mask_box_coverage(position, text.background.solid, mask_record(base, 2u * i + 1u), text.scale_factor);
                 }
                 uint op = flags & 3u;
                 if (op == 1u) { dst = src * (1.0 - dst); }

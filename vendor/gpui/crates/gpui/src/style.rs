@@ -934,9 +934,9 @@ pub enum Visibility {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 pub struct BoxShadow {
-    /// Resolve against the inherited or animated text color at paint time.
+    /// Weight of the inherited or animated text color in this shadow.
     #[serde(default)]
-    pub current_color: bool,
+    pub current_weight: f32,
     /// What color should the shadow have?
     pub color: Hsla,
     /// How should it be offset from its element?
@@ -964,10 +964,10 @@ pub struct TextShadow {
 impl BoxShadow {
     /// The used color of this shadow.
     pub fn resolved_color(&self, current: impl FnOnce() -> Hsla) -> Hsla {
-        if self.current_color {
-            current()
-        } else {
-            self.color
+        match self.current_weight {
+            0. => self.color,
+            1. => current(),
+            t => self.color.mix_premultiplied(current(), t),
         }
     }
 
@@ -977,7 +977,7 @@ impl BoxShadow {
     pub fn new(offset_x: Pixels, offset_y: Pixels, color: Hsla) -> Self {
         Self {
             color,
-            current_color: false,
+            current_weight: 0.,
             offset: point(offset_x, offset_y),
             blur_radius: px(0.),
             spread_radius: px(0.),
@@ -3680,7 +3680,7 @@ mod vn_mask_ring_tests {
                 .border_color(Hsla::white())
                 .bg(Hsla::red())
                 .shadow(vec![BoxShadow {
-                    current_color: false,
+                    current_weight: 0.,
                     color: Hsla::black(),
                     offset: point(px(0.), px(4.)),
                     blur_radius: px(8.),
@@ -4241,7 +4241,7 @@ mod vn_clip_path_tests {
                 .border_2()
                 .border_color(Hsla::white())
                 .shadow(vec![BoxShadow {
-                    current_color: false,
+                    current_weight: 0.,
                     color: Hsla::black(),
                     offset: point(px(0.), px(4.)),
                     blur_radius: px(8.),

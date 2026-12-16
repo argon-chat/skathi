@@ -3500,7 +3500,7 @@ fn apply_self_blur(
         (true, Some(color)) if !color.is_transparent() => {
             style.background = Some(gpui::Fill::Color(gpui::transparent_black().into()));
             style.box_shadow = Some(vec![gpui::BoxShadow {
-                current_color: false,
+                current_weight: 0.,
                 color,
                 offset: gpui::point(gpui::px(0.0), gpui::px(0.0)),
                 blur_radius: gpui::px(radius),
@@ -3548,7 +3548,7 @@ fn apply_drop_shadow(
         .box_shadow
         .get_or_insert_with(Vec::new)
         .push(gpui::BoxShadow {
-            current_color: false,
+            current_weight: 0.,
             color,
             offset: gpui::point(gpui::px(shadow.dx), gpui::px(shadow.dy)),
             blur_radius: gpui::px(shadow.blur),

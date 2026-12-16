@@ -175,6 +175,8 @@ const BG_TILE_X_FRACTION: u32 = 512u;
 const BG_TILE_Y_FRACTION: u32 = 1024u;
 // vue-native fork: the background fills only the quad's border area.
 const BG_RING: u32 = 2048u;
+const BG_HUE_SHIFT: u32 = 12u;
+const BG_HINTS: u32 = 16384u;
 const BG_STOP_PX_SHIFT: u32 = 16u;
 const BG_STOP_CALC_SHIFT: u32 = 24u;
 
@@ -699,9 +701,9 @@ fn css_rgb(value: vec3<f32>, space: u32) -> vec3<f32> {
         var xyz: vec3<f32> = vec3<f32>(css_lab_inverse(fy + v.y / 500.0) * 0.96429568,
             css_lab_inverse(fy), css_lab_inverse(fy - v.z / 200.0) * 0.8251046);
         // Bradford D50 to D65 and XYZ to linear sRGB.
-        rgb = vec3<f32>(dot(xyz, vec3<f32>(3.1338561, -1.6168667, -0.4906146)),
-            dot(xyz, vec3<f32>(-0.9787684, 1.9161415, 0.033454)),
-            dot(xyz, vec3<f32>(0.0719453, -0.2289914, 1.4052427)));
+        rgb = vec3<f32>(dot(xyz, vec3<f32>(3.13413585, -1.61738600, -0.49066222)),
+            dot(xyz, vec3<f32>(-0.97879548, 1.91625438, 0.03344287)),
+            dot(xyz, vec3<f32>(0.07195539, -0.22897676, 1.40538604)));
     }
     return linear_to_srgb(css_gamut(rgb));
 }
@@ -804,9 +806,9 @@ fn gradient_ramp(background: Background, t_in: f32, line_length: f32) -> vec4<f3
     var high: u32 = min(1u, n - 1u);
     var prev: f32 = first;
     var local: f32 = 0.0;
-    if ((background.flags & 16384u) != 0u) {
+    if ((background.flags & BG_HINTS) != 0u) {
         var start: u32 = 0u;
-        for (var j: u32 = 1u; j < 8u; j++) {
+        for (var j: u32 = 1u; j < GRADIENT_STOPS; j++) {
             if (j >= n) { break; }
             if (background.colors[j].color.h < -1.5e20) { continue; }
             var end_pos: f32 = gradient_stop_position(background, j, line_length);
@@ -829,7 +831,7 @@ fn gradient_ramp(background: Background, t_in: f32, line_length: f32) -> vec4<f3
             prev = end_pos;
         }
     } else {
-        for (var i: u32 = 1u; i < 8u; i++) {
+        for (var i: u32 = 1u; i < GRADIENT_STOPS; i++) {
             if (i >= n || t + 1e-6 < prev) { break; }
             var pos: f32 = gradient_stop_position(background, i, line_length);
             low = i - 1u;
@@ -840,7 +842,7 @@ fn gradient_ramp(background: Background, t_in: f32, line_length: f32) -> vec4<f3
         }
     }
     var color: vec4<f32> = css_pair(gradient_stop_color(background, low), gradient_stop_color(background, high),
-        local, background.color_space, (background.flags >> 12u) & 3u);
+        local, background.color_space, (background.flags >> BG_HUE_SHIFT) & 3u);
     if (background.color_space == 1u) {
         return linear_to_srgba(oklab_to_linear_srgb(color));
     }

@@ -3,6 +3,7 @@
 -webkit-box-decoration-break 2 52f854c8f422298c
 -webkit-hyphens 1 246f1c40c9a5e37b
 -webkit-line-clamp 1 d635f926e45d1d7e
+-webkit-mask-image 1 e62c9b24934cc79e
 -webkit-text-decoration-color 289 a2c4977983a1636e
 backdrop-filter 1 d21a015fb4ce5294
 backface-visibility 2 20a6975053c29545

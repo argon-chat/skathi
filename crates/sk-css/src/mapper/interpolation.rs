@@ -90,6 +90,23 @@ impl Method {
         Some(Self { space, hue, tag })
     }
 
+    pub fn default_for<P>(
+        items: &[lightningcss::values::gradient::GradientItem<P>],
+    ) -> Option<Self> {
+        use lightningcss::values::gradient::GradientItem;
+        items
+            .iter()
+            .any(|item| {
+                matches!(item, GradientItem::ColorStop(s) if matches!(s.color,
+            CssColor::LAB(_) | CssColor::Predefined(_) | CssColor::Float(_)))
+            })
+            .then_some(Self {
+                space: ColorSpace::CssOklab,
+                tag: Space::Oklab,
+                hue: 0,
+            })
+    }
+
     pub fn encode(self, c: &CssColor) -> Option<Hsla> {
         let text = if let CssColor::Float(c) = c {
             let (name, args) = floating(c);
@@ -124,6 +141,15 @@ impl Method {
         }
         if powerless {
             v[2] = -1e20;
+        } else if matches!(
+            self.tag,
+            Space::Oklch | Space::Lch | Space::Hsl | Space::Hwb
+        ) && v[2] > -1e19
+        {
+            v[2] = v[2].rem_euclid(360.);
+            if v[2] >= 360. {
+                v[2] = 0.;
+            }
         }
         Some(Hsla {
             h: v[0],
@@ -272,5 +298,52 @@ fn stops_borrow_missing_components_per_segment() {
             [stop.h, stop.s, stop.l, stop.a][component] < -1e19,
             "{c} {stop:?}"
         );
+    }
+}
+
+#[test]
+fn polar_stops_wrap_before_selecting_the_hue_arc() {
+    for space in ["oklch", "lch", "hsl", "hwb"] {
+        for method in ["shorter", "longer", "increasing", "decreasing"] {
+            let m = Method::parse(&[space, method, "hue"]).unwrap();
+            for (angle, expected) in [(400, 40.), (-350, 10.)] {
+                let text = match space {
+                    "oklch" => format!("oklch(.7 .15 {angle})"),
+                    "lch" => format!("lch(70 40 {angle})"),
+                    "hsl" => format!("hsl({angle} 100% 50%)"),
+                    _ => format!("hwb({angle} 0% 0%)"),
+                };
+                let hue = m.encode(&CssColor::parse_string(&text).unwrap()).unwrap().l;
+                assert!((hue - expected).abs() < 0.15, "{text} {method} got {hue}");
+            }
+        }
+    }
+}
+
+#[test]
+fn one_modern_stop_changes_the_default_space() {
+    let gradient = |value: &str| {
+        let style = parse_inline_style(&format!("background-image:{value}"), &mut Vec::new());
+        style.extras.resolve_background_layers()[0]
+    };
+    let default = gradient("linear-gradient(to right,oklch(.64 .25 17),oklch(.51 .26 277))");
+    assert_eq!(
+        default,
+        gradient("linear-gradient(to right in oklab,oklch(.64 .25 17),oklch(.51 .26 277))")
+    );
+    for kind in ["radial", "conic", "linear"] {
+        for stop in [
+            "lab(65 20 20)",
+            "lch(50 30 30)",
+            "color(srgb 1 0 0)",
+            "oklab(.6 .1 .1)",
+        ] {
+            let bg = gradient(&format!("{kind}-gradient(blue,{stop})"));
+            assert_eq!(bg, bg.color_space(ColorSpace::CssOklab));
+        }
+        let bg = gradient(&format!(
+            "{kind}-gradient(red,#fff,hwb(40 10% 10%),hsl(80 50% 50%))"
+        ));
+        assert_eq!(bg, bg.color_space(ColorSpace::Srgb));
     }
 }

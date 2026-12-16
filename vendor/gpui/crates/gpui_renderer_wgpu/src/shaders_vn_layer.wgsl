@@ -182,7 +182,7 @@ fn mask_image(base: u32, info: vec4<f32>, flags: u32, uv: vec2<f32>) -> f32 {
         mix(mask_texel(base, a + dy), mask_texel(base, b + dy), fract(q.x)), fract(q.y));
 }
 
-fn mask_box_coverage(pt: vec2<f32>, rect: Hsla, radii: vec4<f32>) -> f32 {
+fn mask_box_coverage(pt: vec2<f32>, rect: Hsla, radii: vec4<f32>, scale: f32) -> f32 {
     var lo: vec2<f32> = vec2<f32>(rect.h, rect.s);
     var hi: vec2<f32> = vec2<f32>(rect.l, rect.a);
     var q: vec2<f32> = pt - (lo + hi) * 0.5;
@@ -193,7 +193,7 @@ fn mask_box_coverage(pt: vec2<f32>, rect: Hsla, radii: vec4<f32>) -> f32 {
         if (q.x >= 0.0) { radius = radii.z; }
     }
     var edge: vec2<f32> = abs(q) - (hi - lo) * 0.5 + vec2<f32>(radius);
-    return saturate(0.5 + radius - length(max(edge, vec2<f32>(0.0))) - min(max(edge.x, edge.y), 0.0));
+    return saturate(0.5 + (radius - length(max(edge, vec2<f32>(0.0))) - min(max(edge.x, edge.y), 0.0)) * scale);
 }
 
 @fragment
@@ -236,7 +236,7 @@ fn fs_vn_layer(input: VnLayerVarying) -> @location(0) vec4<f32> {
                 src = band;
                 band = 0.0;
                 if ((flags & 16u) != 0u) {
-                    src *= mask_box_coverage(local, text.background.solid, mask_record(base, 2u * i + 1u));
+                    src *= mask_box_coverage(local, text.background.solid, mask_record(base, 2u * i + 1u), text.scale_factor);
                 }
                 var op: u32 = flags & 3u;
                 if (op == 1u) { dst = src * (1.0 - dst); }

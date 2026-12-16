@@ -2,6 +2,20 @@ use crate::{DevicePixels, Pixels, Result, SharedString, Size, size};
 use smallvec::SmallVec;
 
 use image::{Delay, Frame};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+pub(crate) struct MaskCoverage {
+    frame: usize,
+    pub size: (u32, u32),
+    pub records: Vec<[f32; 4]>,
+}
+
+#[derive(Default)]
+struct MaskCache {
+    frames: OnceLock<(Instant, Vec<Duration>)>,
+    coverage: [parking_lot::Mutex<Option<MaskCoverage>>; 2],
+}
 use std::{
     borrow::Cow,
     fmt,
@@ -60,6 +74,7 @@ pub struct RenderImage {
     /// The scale factor of this image on render.
     pub(crate) scale_factor: f32,
     data: SmallVec<[Frame; 1]>,
+    mask: OnceLock<Box<MaskCache>>,
     /// vue-native: one frame of a moving picture (a video, an animation). The
     /// host's [`crate::ImageResampler`] is not asked about it: its next frame
     /// is a new image, and a placeholder whose atlas tile the GPU fills has no
@@ -90,6 +105,7 @@ impl RenderImage {
             id: ImageId(NEXT_ID.fetch_add(1, SeqCst)),
             scale_factor: 1.0,
             data: data.into(),
+            mask: OnceLock::new(),
             dynamic: false,
             gpu_size: None,
             natural: None,
@@ -150,10 +166,100 @@ impl RenderImage {
             id: self.id,
             scale_factor: self.scale_factor,
             data: data.into(),
+            mask: OnceLock::new(),
             dynamic: self.dynamic,
             gpu_size: None,
             natural: None,
         }
+    }
+
+    /// Frame of an animated CSS mask, starting when first painted.
+    pub fn mask_frame(&self) -> usize {
+        self.mask_frame_at(Instant::now())
+    }
+
+    fn mask_frame_at(&self, now: Instant) -> usize {
+        if self.data.len() < 2 {
+            return 0;
+        }
+        let (start, ends) = self
+            .mask
+            .get_or_init(Default::default)
+            .frames
+            .get_or_init(|| {
+                let mut end = Duration::ZERO;
+                (
+                    now,
+                    self.data
+                        .iter()
+                        .map(|f| {
+                            end += Duration::from(f.delay()).max(Duration::from_millis(1));
+                            end
+                        })
+                        .collect(),
+                )
+            });
+        let t = now.saturating_duration_since(*start).as_nanos() % ends.last().unwrap().as_nanos();
+        ends.partition_point(|end| end.as_nanos() <= t)
+    }
+
+    pub(crate) fn with_mask_coverage(
+        &self,
+        frame: usize,
+        lum: bool,
+        drawn: (f32, f32),
+        f: impl FnOnce(&MaskCoverage),
+    ) {
+        let Some(src) = self.data.get(frame).map(Frame::buffer) else {
+            return;
+        };
+        let axis = |n: u32, d: f32| n.min((d.ceil() as u32).clamp(1, 2048));
+        let size = (axis(src.width(), drawn.0), axis(src.height(), drawn.1));
+        if size.0 == 0 || size.1 == 0 {
+            return;
+        }
+        let mut slot = self.mask.get_or_init(Default::default).coverage[lum as usize].lock();
+        if let Some(hit) = slot
+            .as_ref()
+            .filter(|hit| hit.size == size && hit.frame == frame)
+        {
+            f(hit);
+            return;
+        }
+        // RenderImage stores straight BGRA. Filter coverage, including alpha, before packing.
+        let mut gray = image::GrayImage::from_fn(src.width(), src.height(), |x, y| {
+            let [b, g, r, a] = src.get_pixel(x, y).0;
+            image::Luma([if lum {
+                ((0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) * a as f32 / 255.)
+                    .round() as u8
+            } else {
+                a
+            }])
+        });
+        if size != src.dimensions() {
+            gray = image::imageops::resize(
+                &gray,
+                size.0,
+                size.1,
+                image::imageops::FilterType::Triangle,
+            );
+        }
+        let records = gray
+            .as_raw()
+            .chunks(16)
+            .map(|block| {
+                let mut packed = [0u32; 4];
+                for (j, &alpha) in block.iter().enumerate() {
+                    packed[j / 4] |= u32::from(alpha) << (8 * (j % 4));
+                }
+                packed.map(f32::from_bits)
+            })
+            .collect();
+        f(slot.insert(MaskCoverage {
+            frame,
+            size,
+            records,
+        }));
     }
 
     /// Convert this image into a byte slice.
@@ -215,6 +321,38 @@ impl fmt::Debug for RenderImage {
 mod tests {
     use super::*;
     use smallvec::SmallVec;
+
+    #[test]
+    fn mask_frames_filter_straight_alpha_and_reuse_coverage() {
+        let frame = |alpha| {
+            Frame::from_parts(
+                image::RgbaImage::from_fn(2, 2, |x, y| {
+                    image::Rgba([255, 255, 255, if x == y { alpha } else { 0 }])
+                }),
+                0,
+                0,
+                Delay::from_numer_denom_ms(25, 1),
+            )
+        };
+        let im = RenderImage::new(vec![frame(128), frame(255)]);
+        let now = Instant::now();
+        for (ms, i) in [(0, 0), (24, 0), (25, 1), (50, 0)] {
+            assert_eq!(im.mask_frame_at(now + Duration::from_millis(ms)), i);
+        }
+        let sample = |frame, lum, d| {
+            let mut out = None;
+            im.with_mask_coverage(frame, lum, (d, d), |c| {
+                out = Some((c.records[0][0].to_bits() & 255, c.records.as_ptr()))
+            });
+            out.unwrap()
+        };
+        let first = sample(0, true, 2.);
+        assert_eq!(first.0, 128);
+        assert_eq!(sample(0, false, 2.).0, 128);
+        assert_eq!(sample(0, true, 2.), first);
+        assert_eq!(sample(0, true, 1.).0, 64);
+        assert_eq!(sample(1, true, 1.).0, 128);
+    }
 
     #[test]
     fn gpu_image_keeps_intrinsics_without_a_cpu_placeholder() {

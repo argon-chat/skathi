@@ -60,6 +60,15 @@ pub(crate) fn apply(
     });
 }
 
+fn mask_frame(image: &gpui::RenderImage, window: &Window, cx: &App) -> usize {
+    if image.frame_count() > 1 && !cx.reduce_motion() {
+        window.request_animation_frame();
+        image.mask_frame()
+    } else {
+        0
+    }
+}
+
 fn brushes(
     id: u32,
     stack: &MaskStack,
@@ -125,7 +134,8 @@ fn brushes(
                                             ),
                                         size(px(tw), px(th)),
                                     );
-                                    layer.image = Some((image, repeat.0, repeat.1));
+                                    let frame = mask_frame(&image, window, cx);
+                                    layer.image = Some((image, frame, repeat.0, repeat.1));
                                 }
                             }
                         }
@@ -296,8 +306,9 @@ impl Image {
                 );
             }
             Image::Raster(image, _) => {
+                let frame = mask_frame(image, window, cx);
                 let paint = |window: &mut Window| {
-                    window.paint_image(area, tile, Corners::default(), image.clone(), 0, false)
+                    window.paint_image(area, tile, Corners::default(), image.clone(), frame, false)
                 };
                 let _ = match tint {
                     Some(tint) => window.with_image_tint(tint, paint),

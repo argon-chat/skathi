@@ -722,7 +722,8 @@ mod tests {
             .unwrap()
             .box_shadow
             .unwrap();
-        assert_eq!(shadow[0].color, gpui::red());
+        assert_eq!(shadow[0].resolved_color(gpui::red), gpui::red());
+        assert_eq!(shadow[0].resolved_color(gpui::blue), gpui::blue());
     }
 
     #[test]

@@ -1407,7 +1407,7 @@ pub(crate) fn convert_block(block: &DeclarationBlock) -> Converted {
         for p in props {
             // `-moz-osx-font-smoothing`, `-webkit-touch-callout`: dropped without a word, as
             // Chromium drops them (`crate::prefix`).
-            if crate::prefix::property_dropped(p) {
+            if crate::prefix::property_dropped(p) || crate::prefix::mask_has_twin(p, props) {
                 continue;
             }
             if transitions.take(p, diagnostics) || animations.take(p, diagnostics) {
@@ -2036,7 +2036,9 @@ pub fn parse_inline_style(body: &str, diagnostics: &mut Vec<String>) -> InlineSt
                 };
                 let defer_haptics = variable_haptics(declarations);
                 for p in declarations {
-                    if crate::prefix::property_dropped(p) {
+                    if crate::prefix::property_dropped(p)
+                        || crate::prefix::mask_has_twin(p, declarations)
+                    {
                         continue;
                     }
                     if transitions.take(p, diagnostics) || animations.take(p, diagnostics) {
@@ -3940,16 +3942,32 @@ fn mask_compositing(c: lightningcss::properties::masking::MaskComposite) -> Mask
     }
 }
 
-fn webkit_mask_compositing(keyword: &str) -> MaskCompositing {
-    match keyword.to_ascii_lowercase().as_str() {
-        "source-over" => MaskCompositing::Add,
-        "xor" | "destination-out" => MaskCompositing::Exclude,
-        _ => MaskCompositing::Other,
+fn webkit_mask_compositing(value: &str, x: &mut Extras, diagnostics: &mut Vec<String>) {
+    let mut list = Vec::new();
+    for keyword in value.split(',') {
+        let op = match keyword.trim().to_ascii_lowercase().as_str() {
+            "source-over" | "destination-over" | "add" => MaskCompositing::Add,
+            "source-in" | "destination-in" | "intersect" => MaskCompositing::Intersect,
+            "source-out" | "subtract" => MaskCompositing::Subtract,
+            "xor" | "exclude" => MaskCompositing::Exclude,
+            "destination-out"
+                if x.mask_images == Some(MaskImages::TwoOpaque)
+                    && x.mask_clips == Some(MaskClips::ContentThenBorder) =>
+            {
+                MaskCompositing::Exclude
+            }
+            _ => {
+                once(
+                    diagnostics,
+                    format!("unsupported -webkit-mask-composite: {keyword} — use mask-composite"),
+                );
+                return;
+            }
+        };
+        list.push(op);
     }
-}
-
-fn webkit_mask(prefix: lightningcss::vendor_prefix::VendorPrefix) -> bool {
-    !prefix.is_empty() && !prefix.contains(lightningcss::vendor_prefix::VendorPrefix::None)
+    x.mask_composite = list.first().copied();
+    x.mask_mut().composites = Some(Rc::new(list));
 }
 
 fn mask_box(b: &lightningcss::properties::masking::GeometryBox) -> MaskBox {
@@ -4194,6 +4212,18 @@ fn gradient_layer(
         Image::None => return None,
     };
 
+    let method = method.or_else(|| match gradient {
+        Gradient::Linear(g) | Gradient::RepeatingLinear(g) => {
+            interpolation::Method::default_for(&g.items)
+        }
+        Gradient::Radial(g) | Gradient::RepeatingRadial(g) => {
+            interpolation::Method::default_for(&g.items)
+        }
+        Gradient::Conic(g) | Gradient::RepeatingConic(g) => {
+            interpolation::Method::default_for(&g.items)
+        }
+        _ => None,
+    });
     let (background, stops) = match gradient {
         Gradient::Linear(l) | Gradient::RepeatingLinear(l) => {
             let stops = collect_stops(method, &l.items, &stop_position_lp)?;
@@ -6195,7 +6225,7 @@ fn apply_with_interpolation(
                 );
             }
         }
-        Mask(layers, prefix) => {
+        Mask(layers, _) => {
             let images = mask_images(layers.iter().map(|l| &l.image));
             x.mask_images = Some(images);
             x.mask_clips = Some(mask_clips(layers.iter().map(|l| &l.clip)));
@@ -6204,9 +6234,6 @@ fn apply_with_interpolation(
                     .first()
                     .map_or(MaskCompositing::Add, |l| mask_compositing(l.composite)),
             );
-            if webkit_mask(*prefix) {
-                return;
-            }
             collect_mask_images(methods, layers.iter().map(|l| &l.image), x, diagnostics);
             x.mask_mut().size = Some(Rc::new(
                 layers.iter().map(|l| background_size(&l.size)).collect(),
@@ -6237,35 +6264,26 @@ fn apply_with_interpolation(
                     .collect(),
             ));
         }
-        MaskImage(images, prefix) => {
+        MaskImage(images, _) => {
             let kinds = mask_images(images.iter());
             x.mask_images = Some(kinds);
-            if webkit_mask(*prefix) {
-                return;
-            }
             collect_mask_images(methods, images.iter(), x, diagnostics);
         }
-        MaskClip(clips, prefix) => {
+        MaskClip(clips, _) => {
             let kinds = mask_clips(clips.iter());
             x.mask_clips = Some(kinds);
-            if !webkit_mask(*prefix) {
-                x.mask_mut().clips = Some(Rc::new(clips.iter().map(mask_clip).collect()));
-            }
+            x.mask_mut().clips = Some(Rc::new(clips.iter().map(mask_clip).collect()));
         }
-        MaskSize(sizes, prefix) => {
-            if !webkit_mask(*prefix) {
-                x.mask_mut().size = Some(Rc::new(sizes.iter().map(background_size).collect()));
-            }
+        MaskSize(sizes, _) => {
+            x.mask_mut().size = Some(Rc::new(sizes.iter().map(background_size).collect()));
         }
-        MaskPosition(positions, prefix) => {
-            if !webkit_mask(*prefix) {
-                x.mask_mut().position = Some(Rc::new(
-                    positions
-                        .iter()
-                        .map(|p| mask_position(p, diagnostics))
-                        .collect(),
-                ));
-            }
+        MaskPosition(positions, _) => {
+            x.mask_mut().position = Some(Rc::new(
+                positions
+                    .iter()
+                    .map(|p| mask_position(p, diagnostics))
+                    .collect(),
+            ));
         }
         MaskPositionX(list) => {
             let previous = x.mask_mut().position.clone();
@@ -6299,15 +6317,20 @@ fn apply_with_interpolation(
                     .collect(),
             ));
         }
-        MaskRepeat(list, prefix) => {
-            if !webkit_mask(*prefix) {
-                x.mask_mut().repeat = Some(Rc::new(list.iter().map(background_repeat).collect()));
-            }
+        MaskRepeat(list, _) => {
+            x.mask_mut().repeat = Some(Rc::new(list.iter().map(background_repeat).collect()));
         }
-        MaskOrigin(boxes, prefix) => {
-            if !webkit_mask(*prefix) {
-                x.mask_mut().origins = Some(Rc::new(boxes.iter().map(mask_box).collect()));
-            }
+        MaskOrigin(boxes, _) => {
+            x.mask_mut().origins = Some(Rc::new(boxes.iter().map(mask_box).collect()));
+        }
+        WebKitMaskSourceType(modes, _) => {
+            use lightningcss::properties::masking::WebKitMaskSourceType;
+            x.mask_mut().modes = Some(Rc::new(
+                modes
+                    .iter()
+                    .map(|m| matches!(m, WebKitMaskSourceType::Luminance))
+                    .collect(),
+            ));
         }
         MaskMode(modes) => {
             x.mask_mut().modes = Some(Rc::new(modes.iter().map(mask_luminance).collect()))
@@ -6323,12 +6346,12 @@ fn apply_with_interpolation(
         }
         WebKitMaskComposite(list) => {
             use lightningcss::traits::ToCss;
-            let first = list
-                .first()
-                .and_then(|c| c.to_css_string(Default::default()).ok());
-            x.mask_composite = Some(webkit_mask_compositing(
-                first.as_deref().unwrap_or("source-over"),
-            ));
+            let value = list
+                .iter()
+                .filter_map(|c| c.to_css_string(Default::default()).ok())
+                .collect::<Vec<_>>()
+                .join(",");
+            webkit_mask_compositing(&value, x, diagnostics);
         }
         BorderColor(v) => {
             all_border_colors(r, x, [&v.top, &v.right, &v.bottom, &v.left], diagnostics)
@@ -6807,7 +6830,7 @@ fn apply_with_interpolation(
                     continue;
                 };
                 out.push(gpui::BoxShadow {
-                    current_color: is_current_color(&s.color),
+                    current_weight: if is_current_color(&s.color) { 1. } else { 0. },
                     color: c,
                     offset: gpui::point(px(x), px(y)),
                     // CSS's blur radius is twice the Gaussian's sigma; gpui's is the sigma.
@@ -7628,21 +7651,27 @@ fn apply_with_interpolation(
                     );
                 }
             }
-            // lightningcss has a `-webkit-mask-composite` property, but its name lookup strips the
-            // prefix first, finds the unprefixed `mask-composite` (which takes no prefix), and
-            // gives up.
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
-                if name
-                    .0
-                    .as_ref()
-                    .eq_ignore_ascii_case("-webkit-mask-composite") =>
+                if name.0.eq_ignore_ascii_case("-webkit-mask-composite")
+                    || name.0.eq_ignore_ascii_case("-webkit-mask-mode") =>
             {
-                use lightningcss::properties::custom::{Token, TokenOrValue};
-                let first = c.value.0.iter().find_map(|t| match t {
-                    TokenOrValue::Token(Token::Ident(id)) => Some(id.as_ref()),
-                    _ => None,
-                });
-                x.mask_composite = Some(webkit_mask_compositing(first.unwrap_or("source-over")));
+                let value = value_text(p).unwrap_or_default();
+                if name.0.eq_ignore_ascii_case("-webkit-mask-composite") {
+                    webkit_mask_compositing(&value, x, diagnostics);
+                } else {
+                    let mut modes = Vec::new();
+                    for mode in value.split(',') {
+                        match mode.trim().to_ascii_lowercase().as_str() {
+                            "alpha" | "match-source" => modes.push(false),
+                            "luminance" => modes.push(true),
+                            _ => {
+                                once(diagnostics,format!("unsupported -webkit-mask-mode: {mode} — use alpha or luminance"));
+                                return;
+                            }
+                        }
+                    }
+                    x.mask_mut().modes = Some(Rc::new(modes));
+                }
             }
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
                 if name.0.eq_ignore_ascii_case("content-visibility") =>
@@ -9818,7 +9847,17 @@ mod tests {
         assert!(d.is_empty(), "{d:?}");
         let layers = x.resolve_background_layers();
         let stops = layers[0].live_stops();
-        let colours: Vec<gpui::Rgba> = stops.iter().map(|s| s.color.into()).collect();
+        assert_eq!(stops[1].color.h, HINT);
+        assert!((stops[1].percentage - 0.30).abs() < 1e-5);
+        assert_eq!(layers[0], layers[0].color_space(gpui::ColorSpace::CssOklab));
+        let bright = Hsla::from(gpui::Rgba {
+            r: 1.5,
+            g: 0.5,
+            b: 0.5,
+            a: 1.,
+        });
+        let midpoint = hint_stop(bright, gpui::black(), StopPosition::Fraction(0.3));
+        let colours = [bright, midpoint.color, gpui::black()].map(gpui::Rgba::from);
         assert!(
             colours.iter().all(|c| [c.r, c.g, c.b]
                 .iter()
@@ -10350,7 +10389,7 @@ mod tests {
         let mut d = Vec::new();
         let mut r = StyleRefinement::default();
         r.box_shadow = Some(vec![gpui::BoxShadow {
-            current_color: false,
+            current_weight: 0.,
             color: Hsla::default(),
             offset: gpui::point(px(0.0), px(1.0)),
             blur_radius: px(2.0),
@@ -11298,15 +11337,27 @@ mod tests {
     }
 
     #[test]
-    fn a_webkit_mask_is_ignored_and_the_ring_still_cuts() {
+    fn a_webkit_mask_applies_without_a_twin_and_the_ring_still_cuts() {
         for prefixed in [
             "-webkit-mask-image: url(icon.svg)",
             "-webkit-mask: url(icon.svg) center / contain no-repeat",
         ] {
             let (_, x, d) = map_full(prefixed);
-            assert_eq!(x.resolve_mask_stack(), None, "{prefixed}");
+            assert!(x.resolve_mask_stack().is_some(), "{prefixed}");
             assert!(d.is_empty(), "{prefixed}: {d:?}");
         }
+        let (_,x,d)=map_full("-webkit-mask-image:url(icon.svg);-webkit-mask-mode:luminance;-webkit-mask-repeat:no-repeat");
+        assert!(
+            d.is_empty() && x.resolve_mask_stack().unwrap().luminance,
+            "{d:?}"
+        );
+        assert_eq!(
+            map_full("mask-image:url(a);-webkit-mask-image:url(b)")
+                .1
+                .resolve_mask_stack(),
+            map_full("mask-image:url(a)").1.resolve_mask_stack()
+        );
+        assert!(!map_full("-webkit-mask-composite:clear").2.is_empty());
         let (_, x, _) =
             map_full("mask-image: url(icon.svg); -webkit-mask-position: 0 0; mask-position: right");
         let stack = x.resolve_mask_stack().expect("a mask");

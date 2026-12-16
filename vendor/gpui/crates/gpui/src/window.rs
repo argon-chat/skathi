@@ -17703,7 +17703,7 @@ mod vn_shadow_tests {
     impl Render for Ring {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let shadow = |inset: bool| BoxShadow {
-                current_color: false,
+                current_weight: 0.,
                 color: Hsla::white().opacity(0.5),
                 offset: point(px(0.), px(0.)),
                 blur_radius: px(0.),

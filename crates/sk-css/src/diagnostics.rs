@@ -615,7 +615,7 @@ mod tests {
     }
 
     #[test]
-    fn inert_mask_keywords_are_silent() {
+    fn prefixed_masks_keep_the_cascade_advisory() {
         let notes = inspect(&Block {
             nodes: vec![
                 decl("-webkit-mask-image", "revert-layer", 0),
@@ -624,7 +624,7 @@ mod tests {
             tag: None,
             tailwind: false,
         });
-        assert!(notes.is_empty());
+        assert!(notes.iter().any(|n| n.code == "SK4002"));
     }
     #[test]
     fn colours_above_white_that_clip_are_reported() {

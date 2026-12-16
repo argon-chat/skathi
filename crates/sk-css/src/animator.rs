@@ -218,6 +218,7 @@ const MAX_ANIMATED_BOX_SHADOWS: usize = 6;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Shadow {
     color: Hsla,
+    current_weight: f32,
     x: Pixels,
     y: Pixels,
     blur: Pixels,
@@ -232,14 +233,15 @@ struct BoxShadows {
 }
 
 impl BoxShadows {
-    fn new(list: &[gpui::BoxShadow], current: Hsla) -> Option<Self> {
+    fn new(list: &[gpui::BoxShadow]) -> Option<Self> {
         if list.len() > MAX_ANIMATED_BOX_SHADOWS {
             return None;
         }
         let mut shadows = [Shadow::default(); MAX_ANIMATED_BOX_SHADOWS];
         for (slot, s) in shadows.iter_mut().zip(list) {
             *slot = Shadow {
-                color: s.resolved_color(|| current),
+                color: s.color,
+                current_weight: s.current_weight,
                 x: s.offset.x,
                 y: s.offset.y,
                 blur: s.blur_radius,
@@ -257,7 +259,7 @@ impl BoxShadows {
         self.shadows[..self.len]
             .iter()
             .map(|s| gpui::BoxShadow {
-                current_color: false,
+                current_weight: s.current_weight,
                 color: s.color,
                 offset: gpui::point(s.x, s.y),
                 blur_radius: s.blur,
@@ -355,10 +357,10 @@ fn slot_text_shadow(r: &StyleRefinement, current: Hsla) -> Slot {
     }
 }
 
-fn slot_box_shadow(r: &StyleRefinement, current: Hsla) -> Slot {
+fn slot_box_shadow(r: &StyleRefinement) -> Slot {
     match &r.box_shadow {
         None => Slot::Missing,
-        Some(list) => BoxShadows::new(list, current)
+        Some(list) => BoxShadows::new(list)
             .map_or(Slot::Opaque(Opaque::LongBoxShadowList), |shadows| {
                 Slot::Value(Animatable::BoxShadows(shadows))
             }),
@@ -368,7 +370,7 @@ fn slot_box_shadow(r: &StyleRefinement, current: Hsla) -> Slot {
 fn keyframe_slot(r: &StyleRefinement, p: &TransitionProperty, base: &StyleRefinement) -> Slot {
     let current = || r.text.color.or(base.text.color).unwrap_or_else(gpui::black);
     match p {
-        TransitionProperty::BoxShadow => slot_box_shadow(r, current()),
+        TransitionProperty::BoxShadow => slot_box_shadow(r),
         TransitionProperty::TextShadow => slot_text_shadow(r, current()),
         _ => slot_of(r, p),
     }
@@ -415,7 +417,7 @@ fn slot_of(r: &StyleRefinement, p: &TransitionProperty) -> Slot {
                 .or_else(|| r.text.strikethrough.as_ref().and_then(|st| st.color)),
         ),
         TextShadow => slot_text_shadow(r, r.text.color.unwrap_or_else(gpui::black)),
-        BoxShadow => slot_box_shadow(r, r.text.color.unwrap_or_else(gpui::black)),
+        BoxShadow => slot_box_shadow(r),
         BackdropFilter => match (r.backdrop_blur, r.backdrop_saturation) {
             (None, None) => Slot::Missing,
             (radius, saturation) => Slot::Value(Animatable::Backdrop(
@@ -531,7 +533,7 @@ fn slot_inherited(
             }
             slot => slot,
         },
-        BoxShadow => slot_box_shadow(r, r.text.color.or(inherited).unwrap_or_else(gpui::black)),
+        BoxShadow => slot_box_shadow(r),
         TextShadow => slot_text_shadow(r, r.text.color.or(inherited).unwrap_or_else(gpui::black)),
         _ => slot_of(r, p),
     }
@@ -952,7 +954,7 @@ fn initial(p: &TransitionProperty) -> Option<Animatable> {
         | CornerBottomLeftShape => Some(Animatable::CornerShape(gpui::CornerShape::ROUND)),
         Shading => Some(Animatable::Effect(EffectSpec::NONE)),
         TextShadow => TextShadows::new(&[], gpui::black()).map(Animatable::TextShadows),
-        BoxShadow => BoxShadows::new(&[], gpui::black()).map(Animatable::BoxShadows),
+        BoxShadow => BoxShadows::new(&[]).map(Animatable::BoxShadows),
         BackdropFilter => Some(Animatable::Backdrop(gpui::px(0.0), 1.0)),
         _ => None,
     }
@@ -1115,8 +1117,16 @@ fn lerp_box_shadows(from: BoxShadows, to: BoxShadows, t: f32) -> BoxShadows {
             pad(&from)
         };
         let px = |x: Pixels, y: Pixels| Pixels::interpolate(x, y, t);
+        let current_weight = f32::interpolate(a.current_weight, b.current_weight, t);
+        // Keep the fixed part normalized so interrupted transitions can interpolate it again.
+        let fixed_t = if current_weight == 1. {
+            0.
+        } else {
+            t * (1. - b.current_weight) / (1. - current_weight)
+        };
         out.shadows[index] = Shadow {
-            color: lerp_color(a.color, b.color, t),
+            current_weight,
+            color: lerp_color(a.color, b.color, fixed_t),
             x: px(a.x, b.x),
             y: px(a.y, b.y),
             blur: px(a.blur, b.blur).max(gpui::px(0.)),
@@ -1161,31 +1171,8 @@ fn lerp_effect(a: EffectSpec, mut b: EffectSpec, t: f32) -> EffectSpec {
     b
 }
 
-/// Mixes premultiplied: mixing raw HSLA swings through the hues in between and makes `transparent`
-/// -> white pass through gray. Channels are clamped because an overshooting easing can leave range:
-/// to SDR white, or to the brighter end's brightest channel when one is above it.
 fn lerp_color(from: Hsla, to: Hsla, t: f32) -> Hsla {
-    if from == to {
-        return to;
-    }
-    let (a, b) = (gpui::Rgba::from(from), gpui::Rgba::from(to));
-    let alpha = f32::interpolate(a.a, b.a, t).clamp(0.0, 1.0);
-    if alpha <= 0.0 {
-        return Hsla {
-            a: 0.0,
-            ..if t < 0.5 { from } else { to }
-        };
-    }
-    let top = [a.r, a.g, a.b, b.r, b.g, b.b]
-        .into_iter()
-        .fold(1.0, f32::max);
-    let channel = |x: f32, y: f32| (f32::interpolate(x * a.a, y * b.a, t) / alpha).clamp(0.0, top);
-    Hsla::from(gpui::Rgba {
-        r: channel(a.r, b.r),
-        g: channel(a.g, b.g),
-        b: channel(a.b, b.b),
-        a: alpha,
-    })
+    from.mix_premultiplied(to, t)
 }
 
 #[derive(Clone, Debug)]
@@ -2368,7 +2355,7 @@ mod tests {
             r
         }
         let shadow = |x: f32, blur: f32, spread: f32, color: Hsla, inset: bool| gpui::BoxShadow {
-            current_color: false,
+            current_weight: 0.,
             color,
             offset: gpui::point(px(x), px(2.0 * x)),
             blur_radius: px(blur),

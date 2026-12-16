@@ -543,7 +543,7 @@ pub const CATALOG: &[Entry] = &[
     e("-webkit-app-region", Supported, &["drag", "no-drag"], &[], ""),
     e("-webkit-box-reflect", Unsupported, &[], &["below"], ""),
     e("-webkit-line-clamp", Partial, &["2"], &["none"], "`none` cannot undo an earlier clamp"),
-    e("-webkit-mask-composite", Ignored, &["source-over"], &[], ""),
+    e("-webkit-mask-composite", Partial, &["source-over", "source-out", "source-in", "xor"], &["clear"], "destination-out is supported for a two-layer border ring."),
     e("-webkit-tap-highlight-color", Dropped, &[], &["transparent"], ""),
     e("-webkit-text-fill-color", Supported, &["red", "transparent"], &[], ""),
     e("-webkit-text-stroke", Unsupported, &[], &["1px red"], ""),

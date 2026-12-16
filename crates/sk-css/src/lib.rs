@@ -9222,7 +9222,7 @@ mod tests {
              .mix { color: #ff0000 } \
              .rel { color: rgb(from currentColor r g b / 50%); \
                     background-color: color-mix(in srgb, currentColor, transparent) } \
-             .var { --c: currentColor; box-shadow: 0 0 1px color-mix(in srgb, var(--c), #00ff00) } \
+             .var { --c: currentColor; box-shadow: 0 0 1px color-mix(in srgb, var(--c), #00ff00), 0 0 0 8px color-mix(in oklab, currentcolor 50%, transparent) } \
              .scroll { overflow: auto; scrollbar-color: color-mix(in srgb, currentColor, white) red }",
         );
         assert!(engine.diagnostics.is_empty(), "{:?}", engine.diagnostics);
@@ -9254,6 +9254,9 @@ mod tests {
             [c.r, c.g, c.b, c.a].map(|v| (v * 255.0).round() as u8)
         };
 
+        let shadow = compute(3);
+        let half = shadow.base.box_shadow.as_ref().unwrap()[1].resolved_color(|| green);
+        assert_eq!(rgba(Some(half)), [0, 255, 0, 128]);
         let mix = compute(1);
         assert_eq!(
             rgba(mix.base.border_color),

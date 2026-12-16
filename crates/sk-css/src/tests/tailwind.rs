@@ -695,8 +695,11 @@ fn trail_paint() {
         d.nodes[4].1 = "mask-radial-from-50% mask-conic-from-75%";
         let states = cascade(&engine, &d, &Env::default());
         let ring = states[1].base.box_shadow.as_ref().expect("rings");
-        assert!(ring.iter().any(|s| s.current_color && s.inset), "{ring:?}");
-        assert!(ring.iter().any(|s| s.current_color && !s.inset));
+        assert!(
+            ring.iter().any(|s| s.current_weight == 1. && s.inset),
+            "{ring:?}"
+        );
+        assert!(ring.iter().any(|s| s.current_weight == 1. && !s.inset));
         let bg = states[2].extras.background_images.as_ref().expect("linear");
         assert_eq!(bg[0].background.live_stops().len(), 2);
         for state in &states[2..] {

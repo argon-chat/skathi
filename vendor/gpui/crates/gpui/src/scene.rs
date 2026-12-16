@@ -224,7 +224,7 @@ pub struct VnMaskLayer {
     /// Gradient or transparent black.
     pub background: Background,
     /// Optional image with its tile and repeat axes.
-    pub image: Option<(std::sync::Arc<crate::RenderImage>, bool, bool)>,
+    pub image: Option<(std::sync::Arc<crate::RenderImage>, usize, bool, bool)>,
     /// Gradient positioning area or image tile.
     pub bounds: Bounds<Pixels>,
     /// Clipping area and its radii.
@@ -979,32 +979,18 @@ impl Scene {
                 ];
             }
             let mut info = [0.; 4];
-            if let Some((image, rx, ry)) = &l.image
-                && let Some(bytes) = image.as_bytes(0)
-            {
-                flags |= 32 | ((*rx as u32) << 6) | ((*ry as u32) << 7);
-                let size = image.size(0);
-                info[1] = size.width.0 as f32;
-                info[2] = size.height.0 as f32;
-                info[3] = (self.vn_clip_segments.len() - start) as f32;
-                // Only mixed stacks need the source pixels here. Pack sixteen alpha samples per record.
-                for block in bytes.chunks(64) {
-                    let mut packed = [0u32; 4];
-                    for (j, pixel) in block.chunks_exact(4).enumerate() {
-                        let alpha = if l.luminance {
-                            ((0.2126 * pixel[2] as f32
-                                + 0.7152 * pixel[1] as f32
-                                + 0.0722 * pixel[0] as f32)
-                                * pixel[3] as f32
-                                / 255.)
-                                .round() as u32
-                        } else {
-                            u32::from(pixel[3])
-                        };
-                        packed[j / 4] |= alpha << (8 * (j % 4));
-                    }
-                    self.vn_clip_segments.push(packed.map(f32::from_bits));
-                }
+            if let Some((image, frame, rx, ry)) = &l.image {
+                let drawn = (
+                    l.bounds.size.width.0 * scale_factor,
+                    l.bounds.size.height.0 * scale_factor,
+                );
+                image.with_mask_coverage(*frame, l.luminance, drawn, |coverage| {
+                    flags |= 32 | ((*rx as u32) << 6) | ((*ry as u32) << 7);
+                    info[1] = coverage.size.0 as f32;
+                    info[2] = coverage.size.1 as f32;
+                    info[3] = (self.vn_clip_segments.len() - start) as f32;
+                    self.vn_clip_segments.extend_from_slice(&coverage.records);
+                });
             }
             info[0] = flags as f32;
             self.vn_clip_segments[start + 2 * i] = info;
@@ -4035,6 +4021,50 @@ mod tests {
     use super::*;
     use crate::{point, size};
 
+    #[test]
+    #[ignore = "release mask preparation benchmark"]
+    fn image_mask_frame_cost() {
+        let frame = image::Frame::new(image::RgbaImage::from_pixel(
+            2048,
+            2048,
+            image::Rgba([255, 255, 255, 128]),
+        ));
+        let image = std::sync::Arc::new(crate::RenderImage::new(vec![frame]));
+        for side in [2048., 512.] {
+            let layer = VnMaskLayer {
+                bounds: Bounds::new(
+                    Default::default(),
+                    crate::size(crate::px(side), crate::px(side)),
+                ),
+                clip: None,
+                background: Default::default(),
+                image: Some((image.clone(), 0, false, false)),
+                composite: 0,
+                luminance: true,
+                more: false,
+            };
+            let mut scene = Scene::default();
+            let mut times = Vec::new();
+            for _ in 0..32 {
+                scene.vn_clip_segments.clear();
+                scene.vn_text_backgrounds.clear();
+                let t = std::time::Instant::now();
+                scene.vn_append_mask(
+                    std::slice::from_ref(&layer),
+                    TransformationMatrix::unit(),
+                    1.,
+                );
+                std::hint::black_box(&scene.vn_clip_segments);
+                times.push(t.elapsed());
+            }
+            times.sort();
+            eprintln!(
+                "{side}px median {:?}, {} bytes",
+                times[16],
+                scene.vn_clip_segments.len() * 16
+            );
+        }
+    }
     fn square(x: f32) -> Bounds<ScaledPixels> {
         Bounds {
             origin: point(ScaledPixels(x), ScaledPixels(0.)),

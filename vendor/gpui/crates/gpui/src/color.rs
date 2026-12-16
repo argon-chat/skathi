@@ -542,6 +542,34 @@ pub const fn yellow() -> Hsla {
 }
 
 impl Hsla {
+    /// Interpolate premultiplied RGB, retaining the brighter endpoint's HDR range.
+    pub fn mix_premultiplied(self, to: Hsla, t: f32) -> Hsla {
+        use crate::Interpolate;
+        let from = self;
+        if from == to {
+            return to;
+        }
+        let (a, b) = (Rgba::from(from), Rgba::from(to));
+        let alpha = f32::interpolate(a.a, b.a, t).clamp(0.0, 1.0);
+        if alpha <= 0.0 {
+            return Hsla {
+                a: 0.0,
+                ..if t < 0.5 { from } else { to }
+            };
+        }
+        let top = [a.r, a.g, a.b, b.r, b.g, b.b]
+            .into_iter()
+            .fold(1.0, f32::max);
+        let channel =
+            |x: f32, y: f32| (f32::interpolate(x * a.a, y * b.a, t) / alpha).clamp(0.0, top);
+        Hsla::from(Rgba {
+            r: channel(a.r, b.r),
+            g: channel(a.g, b.g),
+            b: channel(a.b, b.b),
+            a: alpha,
+        })
+    }
+
     /// Converts this HSLA color to an RGBA color.
     pub fn to_rgb(self) -> Rgba {
         self.into()
@@ -918,6 +946,8 @@ pub(crate) const BG_TILE_Y_FRACTION: u32 = 1 << 10;
 ///
 /// [`Style::vn_mask_ring`]: crate::Style::vn_mask_ring
 pub(crate) const BG_RING: u32 = 1 << 11;
+const BG_HUE_SHIFT: u32 = 12;
+const BG_HINTS: u32 = 1 << 14;
 /// `Background::flags` — bit `BG_STOP_PX_SHIFT + i` marks stop `i`'s
 /// `percentage` as an ABSOLUTE length in pixels along the gradient line rather
 /// than a fraction of it. `linear-gradient(white 1px, transparent 1px)` — the
@@ -1261,14 +1291,14 @@ impl Background {
 
     /// Weight the original stop pair around a transition hint.
     pub fn vn_with_hints(mut self) -> Self {
-        self.flags |= 1 << 14;
+        self.flags |= BG_HINTS;
         self
     }
 
     /// Interpolation space and polar hue method of a CSS gradient.
     pub fn vn_interpolation(mut self, space: ColorSpace, hue: u32) -> Self {
         self.color_space = space;
-        self.flags |= (hue & 3) << 12;
+        self.flags |= (hue & 3) << BG_HUE_SHIFT;
         self
     }
 
