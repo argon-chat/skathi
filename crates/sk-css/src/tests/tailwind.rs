@@ -161,9 +161,11 @@ fn resolved_tailwind_declarations() {
                     continue;
                 }
                 let resolved = state.vars.resolve_value(&raw, &env);
-                if !resolved
-                    .is_some_and(|v| matches!(mapper::verdict(&name, &v), mapper::Verdict::Applied))
-                {
+                if !resolved.is_some_and(|v| match mapper::verdict(&name, &v) {
+                    mapper::Verdict::Applied => true,
+                    mapper::Verdict::Inert => crate::prefix::inert_twin(&name),
+                    _ => false,
+                }) {
                     failed.insert(format!("{name}: {}", raw.replace(['\n', '\r'], " ")));
                 }
             }
@@ -679,5 +681,87 @@ fn caret_color_tracks_the_control_and_color_scheme() {
             text.vn_caret_color.flatten().or(text.color),
             animated(".box{color:green}").base.text.color
         );
+    }
+}
+
+#[test]
+fn trail_paint() {
+    for args in [&["--page"][..], &["--page", "--nested"]] {
+        let engine = Engine::compile(&generate(args));
+        let mut d = doc();
+        d.nodes[1].1 = "text-indigo-500";
+        d.nodes[2].1 = "ring-2 inset-ring-2";
+        d.nodes[3].1 = "bg-linear-to-r from-indigo-500 to-pink-500 mask-t-from-50% mask-x-from-75%";
+        d.nodes[4].1 = "mask-radial-from-50% mask-conic-from-75%";
+        let states = cascade(&engine, &d, &Env::default());
+        let ring = states[1].base.box_shadow.as_ref().expect("rings");
+        assert!(ring.iter().any(|s| s.current_color && s.inset), "{ring:?}");
+        assert!(ring.iter().any(|s| s.current_color && !s.inset));
+        let bg = states[2].extras.background_images.as_ref().expect("linear");
+        assert_eq!(bg[0].background.live_stops().len(), 2);
+        for state in &states[2..] {
+            let mask = state.extras.resolve_mask_stack().expect("mask");
+            assert!(mask.layers.len() >= 2, "{mask:?}");
+            assert!(
+                mask.groups
+                    .iter()
+                    .skip(1)
+                    .all(|l| l.composite == MaskCompositing::Intersect),
+                "{mask:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn paint_timing() {
+    use gpui::{px, Bounds, Corners, Edges};
+    let cases = [
+        ("solid", "background: red; border: 2px solid blue"),
+        ("gradient", "background:linear-gradient(to right,red,blue)"),
+        (
+            "oklch",
+            "background:linear-gradient(to right in oklch,red,blue)",
+        ),
+        (
+            "mask",
+            concat!(
+                "mask-image:linear-gradient(red, transparent),",
+                "radial-gradient(black,transparent);mask-composite:intersect"
+            ),
+        ),
+    ];
+    for (name, css) in cases {
+        let style = mapper::parse_inline_style(css, &mut Vec::new());
+        let r = style.refinement.as_deref().cloned().unwrap_or_default();
+        let extras = &style.extras;
+        let gradient = extras
+            .background_images
+            .as_deref()
+            .and_then(|v| v.first())
+            .map(|g| g.background);
+        if name == "oklch" && gradient.is_none() {
+            continue;
+        }
+        let bg = gradient.unwrap_or_else(|| gpui::rgb(0xff0000).into());
+        for _ in 0..5 {
+            let now = std::time::Instant::now();
+            for _ in 0..100_000 {
+                if name == "mask" {
+                    std::hint::black_box(std::hint::black_box(extras).resolve_mask_stack());
+                } else {
+                    std::hint::black_box(gpui::quad(
+                        Bounds::new(gpui::point(px(10.), px(10.)), gpui::size(px(50.), px(40.))),
+                        Corners::default(),
+                        std::hint::black_box(bg).opacity(0.9),
+                        Edges::all(px(2.)),
+                        r.border_color.unwrap_or_else(gpui::black),
+                        r.border_style.unwrap_or_default(),
+                    ));
+                }
+            }
+            eprintln!("{name} {:?}", now.elapsed());
+        }
     }
 }

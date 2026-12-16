@@ -6989,21 +6989,25 @@ impl Window {
     /// through it again ([`Window::vn_reopen_clip_layers`]).
     pub fn vn_with_mask<R>(
         &mut self,
-        mask: Option<&crate::VnMask>,
+        style: &crate::Style,
         bounds: Bounds<Pixels>,
         cx: &mut App,
         f: impl FnOnce(&mut Self, &mut App) -> R,
     ) -> R {
-        let Some(mask) = mask.filter(|mask| mask.paint.is_some()) else {
+        let Some(mask) = style.vn_mask.as_ref().filter(|mask| mask.paint.is_some()) else {
             return f(self, cx);
         };
         let node = Arc::new(crate::VnClipNode {
-            geometry: self.vn_box_geometry(bounds),
+            geometry: self.vn_box_geometry(if mask.no_clip {
+                self.content_mask().bounds
+            } else {
+                bounds
+            }),
             color_matrix: None,
             capture: None,
             mask: Some(crate::VnClipMask {
                 mask: mask.clone(),
-                bounds,
+                boxes: style.vn_mask_boxes(bounds, self.rem_size()),
                 transform: self.element_transform,
             }),
             parent: self.vn_clip_stack.clone(),
@@ -7041,10 +7045,21 @@ impl Window {
         let opacity = mem::replace(&mut self.element_opacity, 1.);
         let tint = mem::replace(&mut self.element_image_tint, Hsla::transparent_black());
         let transform = mem::replace(&mut self.element_transform, clip.transform);
-        paint(clip.bounds, None, self, cx);
+        paint(clip.boxes, None, self, cx);
         self.element_opacity = opacity;
         self.element_image_tint = tint;
         self.element_transform = transform;
+    }
+
+    /// Composites mask sources directly in the open isolation's final pass.
+    pub fn vn_mask_layers(&mut self, layers: Vec<crate::VnMaskLayer>) {
+        let inverse = self
+            .element_transform
+            .inverse()
+            .unwrap_or_else(TransformationMatrix::unit);
+        self.next_frame
+            .scene
+            .vn_mask_layers(layers.into(), inverse, self.scale_factor);
     }
 
     /// The border box `bounds` as a clip shape through the element transform.
@@ -7956,6 +7971,7 @@ impl Window {
             corner_radii,
             Corners::default(),
             shadows,
+            None,
             SHADOW_OUTSIDE_BOX,
         );
     }
@@ -7974,6 +7990,7 @@ impl Window {
             corner_radii,
             Corners::default(),
             shadows,
+            None,
             SHADOW_UNDER_BOX,
         );
     }
@@ -7986,6 +8003,7 @@ impl Window {
         corner_radii: Corners<Pixels>,
         corner_shapes: Corners<CornerShape>,
         shadows: &[BoxShadow],
+        current: Option<Hsla>,
         under_box: bool,
     ) {
         let kind = if under_box {
@@ -7993,7 +8011,7 @@ impl Window {
         } else {
             SHADOW_OUTSIDE_BOX
         };
-        self.paint_outer_shadows(bounds, corner_radii, corner_shapes, shadows, kind);
+        self.paint_outer_shadows(bounds, corner_radii, corner_shapes, shadows, current, kind);
     }
 
     fn paint_outer_shadows(
@@ -8002,6 +8020,7 @@ impl Window {
         corner_radii: Corners<Pixels>,
         corner_shapes: Corners<CornerShape>,
         shadows: &[BoxShadow],
+        current: Option<Hsla>,
         kind: u32,
     ) {
         self.invalidator.debug_assert_paint();
@@ -8036,7 +8055,9 @@ impl Window {
                 bounds: shape_bounds.dilate(blur_radius * 3.),
                 content_mask,
                 corner_radii: element_corner_radii,
-                color: shadow.color.opacity(opacity),
+                color: shadow
+                    .resolved_color(|| current.unwrap_or_else(|| self.text_style().color))
+                    .opacity(opacity),
                 shape_bounds,
                 shape_corner_radii: shadow_corner_radii.scale(scale_factor),
                 inset: kind,
@@ -8057,7 +8078,7 @@ impl Window {
         corner_radii: Corners<Pixels>,
         shadows: &[BoxShadow],
     ) {
-        self.vn_paint_inset_shadows(bounds, corner_radii, Corners::default(), shadows);
+        self.vn_paint_inset_shadows(bounds, corner_radii, Corners::default(), shadows, None);
     }
 
     /// vue-native fork: [`Self::paint_inset_shadows`] for a box with CSS `corner-shape`. A
@@ -8069,6 +8090,7 @@ impl Window {
         corner_radii: Corners<Pixels>,
         corner_shapes: Corners<CornerShape>,
         shadows: &[BoxShadow],
+        current: Option<Hsla>,
     ) {
         self.invalidator.debug_assert_paint();
 
@@ -8106,7 +8128,9 @@ impl Window {
                 bounds: element_bounds,
                 content_mask,
                 corner_radii: element_corner_radii,
-                color: shadow.color.opacity(opacity),
+                color: shadow
+                    .resolved_color(|| current.unwrap_or_else(|| self.text_style().color))
+                    .opacity(opacity),
                 shape_bounds: self.cover_bounds(hole),
                 shape_corner_radii: hole_corner_radii.scale(scale_factor),
                 inset: SHADOW_INSET,
@@ -17675,6 +17699,7 @@ mod vn_shadow_tests {
     impl Render for Ring {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let shadow = |inset: bool| BoxShadow {
+                current_color: false,
                 color: Hsla::white().opacity(0.5),
                 offset: point(px(0.), px(0.)),
                 blur_radius: px(0.),

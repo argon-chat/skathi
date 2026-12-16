@@ -232,14 +232,14 @@ struct BoxShadows {
 }
 
 impl BoxShadows {
-    fn new(list: &[gpui::BoxShadow]) -> Option<Self> {
+    fn new(list: &[gpui::BoxShadow], current: Hsla) -> Option<Self> {
         if list.len() > MAX_ANIMATED_BOX_SHADOWS {
             return None;
         }
         let mut shadows = [Shadow::default(); MAX_ANIMATED_BOX_SHADOWS];
         for (slot, s) in shadows.iter_mut().zip(list) {
             *slot = Shadow {
-                color: s.color,
+                color: s.resolved_color(|| current),
                 x: s.offset.x,
                 y: s.offset.y,
                 blur: s.blur_radius,
@@ -257,6 +257,7 @@ impl BoxShadows {
         self.shadows[..self.len]
             .iter()
             .map(|s| gpui::BoxShadow {
+                current_color: false,
                 color: s.color,
                 offset: gpui::point(s.x, s.y),
                 blur_radius: s.blur,
@@ -354,10 +355,10 @@ fn slot_text_shadow(r: &StyleRefinement, current: Hsla) -> Slot {
     }
 }
 
-fn slot_box_shadow(r: &StyleRefinement) -> Slot {
+fn slot_box_shadow(r: &StyleRefinement, current: Hsla) -> Slot {
     match &r.box_shadow {
         None => Slot::Missing,
-        Some(list) => BoxShadows::new(list)
+        Some(list) => BoxShadows::new(list, current)
             .map_or(Slot::Opaque(Opaque::LongBoxShadowList), |shadows| {
                 Slot::Value(Animatable::BoxShadows(shadows))
             }),
@@ -405,7 +406,7 @@ fn slot_of(r: &StyleRefinement, p: &TransitionProperty) -> Slot {
                 .or_else(|| r.text.strikethrough.as_ref().and_then(|st| st.color)),
         ),
         TextShadow => slot_text_shadow(r, r.text.color.unwrap_or_else(gpui::black)),
-        BoxShadow => slot_box_shadow(r),
+        BoxShadow => slot_box_shadow(r, r.text.color.unwrap_or_else(gpui::black)),
         BackdropFilter => match (r.backdrop_blur, r.backdrop_saturation) {
             (None, None) => Slot::Missing,
             (radius, saturation) => Slot::Value(Animatable::Backdrop(
@@ -521,6 +522,7 @@ fn slot_inherited(
             }
             slot => slot,
         },
+        BoxShadow => slot_box_shadow(r, r.text.color.or(inherited).unwrap_or_else(gpui::black)),
         TextShadow => slot_text_shadow(r, r.text.color.or(inherited).unwrap_or_else(gpui::black)),
         _ => slot_of(r, p),
     }
@@ -941,7 +943,7 @@ fn initial(p: &TransitionProperty) -> Option<Animatable> {
         | CornerBottomLeftShape => Some(Animatable::CornerShape(gpui::CornerShape::ROUND)),
         Shading => Some(Animatable::Effect(EffectSpec::NONE)),
         TextShadow => TextShadows::new(&[], gpui::black()).map(Animatable::TextShadows),
-        BoxShadow => BoxShadows::new(&[]).map(Animatable::BoxShadows),
+        BoxShadow => BoxShadows::new(&[], gpui::black()).map(Animatable::BoxShadows),
         BackdropFilter => Some(Animatable::Backdrop(gpui::px(0.0), 1.0)),
         _ => None,
     }
@@ -2357,6 +2359,7 @@ mod tests {
             r
         }
         let shadow = |x: f32, blur: f32, spread: f32, color: Hsla, inset: bool| gpui::BoxShadow {
+            current_color: false,
             color,
             offset: gpui::point(px(x), px(2.0 * x)),
             blur_radius: px(blur),

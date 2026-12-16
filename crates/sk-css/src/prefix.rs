@@ -87,6 +87,11 @@ pub const WEBKIT_APPLIED: &[&str] = &[
 
 const PREFIXES: [&str; 4] = ["-webkit-", "-moz-", "-ms-", "-o-"];
 
+pub(crate) fn inert_twin(name: &str) -> bool {
+    name.eq_ignore_ascii_case("-webkit-box-orient")
+        || starts_with_ignore_case(name, "-webkit-mask-")
+}
+
 pub fn dropped(name: &str) -> bool {
     let Some(prefix) = PREFIXES.iter().find(|p| starts_with_ignore_case(name, p)) else {
         return false;

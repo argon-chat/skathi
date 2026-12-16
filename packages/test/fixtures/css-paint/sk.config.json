@@ -1,0 +1,10 @@
+{
+  "name": "sk-test-css-paint",
+  "window": {
+    "title": "CSS paint",
+    "width": 600,
+    "height": 520,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

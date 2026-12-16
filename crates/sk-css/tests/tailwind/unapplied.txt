@@ -1,16 +1,8 @@
 -moz-osx-font-smoothing 2 d10393fb7473db95
 -webkit-backdrop-filter 1 2eaf0fcde7563dac
 -webkit-box-decoration-break 2 52f854c8f422298c
--webkit-box-orient 2 5687e64d44d5985d
 -webkit-hyphens 1 246f1c40c9a5e37b
 -webkit-line-clamp 1 d635f926e45d1d7e
--webkit-mask-composite 2 8f3b8423a8a28b84
--webkit-mask-image 2 34a92e5ec4abee16
--webkit-mask-origin 6 a07f1597e9044d4f
--webkit-mask-position 9 51fdef848b59575c
--webkit-mask-repeat 6 9d285a17de455e92
--webkit-mask-size 3 73890cb671993f03
--webkit-mask-source-type 3 bfe2a6b5bbe285c1
 -webkit-text-decoration-color 289 a2c4977983a1636e
 backdrop-filter 1 d21a015fb4ce5294
 backface-visibility 2 20a6975053c29545
@@ -24,7 +16,6 @@ border-collapse 2 c818cc6ad5242b0f
 border-spacing 1 675c643a23cb3f1a
 border-style 2 febbbcdbc43683be
 box-decoration-break 2 84288d39315714ac
-box-shadow 1 0f252dc9d71851dc
 break-after 8 fcd4b936d1fcada7
 break-before 8 6399c9be405101f5
 break-inside 4 a3718eb8a7f2e706
@@ -49,11 +40,7 @@ height 1 4c2a5d2f36ae9367
 hyphens 1 426166700b4e0163
 justify-content 1 e3bb4bf1bd5c7fb8
 list-style-image 1 877a6f9b506d8465
-mask-clip 6 66683e76903b3cab
-mask-composite 2 d17060ac9d6a916e
 mask-image 1 4bd3eb1aaf8ca396
-mask-origin 6 0dd0ea0898894b03
-mask-type 2 e7ef128c55487edd
 max-block-size 1 4450c9d8a43edef0
 max-height 1 b82778f8f16ae25e
 min-block-size 1 44fc9bb70052c4b2

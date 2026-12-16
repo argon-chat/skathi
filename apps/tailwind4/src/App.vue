@@ -15,6 +15,11 @@
       <span class="rounded-e-full">North</span><span class="text-clip -underline-offset-2">South</span>
     </div>
     <input required class="text-3xl caret-red-500 required:opacity-90 not-focus:p-2" value="Ridge trail" />
+    <div class="flex gap-4 text-indigo-500">
+      <span class="ring-2 inset-ring-2">Lookout</span>
+      <span class="bg-linear-to-r from-indigo-500 to-pink-500 mask-t-from-50% mask-x-from-75%">Elevation</span>
+      <span class="bg-brand mask-radial-from-50% mask-conic-from-75%">Compass</span>
+    </div>
     <details class="open:opacity-80">
       <summary>Route notes</summary>
       Follow the ridge markers.

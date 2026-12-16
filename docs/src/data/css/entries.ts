@@ -301,7 +301,8 @@ const MASKS = [
   "mask-composite",
 ];
 const GRADIENT_NOTE = "Color hints and two-position color stops are supported.";
-const GRADIENT_LIMIT = "An `in <colorspace>` interpolation is not supported.";
+const GRADIENT_SPACE =
+  "Choose `in srgb`, `srgb-linear`, `lab`, `oklab`, `lch`, `oklch`, `hsl` or `hwb`. Polar spaces take `shorter hue`, `longer hue`, `increasing hue` or `decreasing hue`.";
 const GRADIENTS = [
   "function-linear-gradient",
   "function-radial-gradient",
@@ -1471,8 +1472,8 @@ const color = section("Color", [
     related: ["function-rgb", "function-hwb"],
   }),
   kw("keyword-transparent", "transparent", OK, "A fully transparent color."),
-  kw("keyword-currentcolor", "currentColor", PART, "Uses the element's `color` value as a color in another property.", {
-    limitations: ["Not supported inside `box-shadow`."],
+  kw("keyword-currentcolor", "currentColor", OK, "Uses the element's `color` value as a color in another property.", {
+    notes: ["Box and text shadows follow changes to the text color."],
     related: ["color", "box-shadow"],
   }),
   ...(
@@ -1624,8 +1625,7 @@ const backgrounds = section("Backgrounds and borders", [
     ] as const
   ).map(([name, summary]) =>
     fn(name, OK, summary, {
-      notes: [GRADIENT_NOTE],
-      limitations: [GRADIENT_LIMIT],
+      notes: [GRADIENT_NOTE, GRADIENT_SPACE],
       related: GRADIENTS.filter((s) => s !== `function-${name.slice(0, -2)}`),
       aliases: ["gradient"],
     }),
@@ -1824,13 +1824,10 @@ const backgrounds = section("Backgrounds and borders", [
 const effects = section("Effects", [
   nativeProp("box-shadow", "Adds shadows around or inside an element's box.", {
     notes: [
-      "Several shadows, `inset`, spread and `none` are supported.",
+      "Several shadows, `inset`, spread and `none` are supported. The color defaults to `currentColor`.",
       "Shadow lists interpolate shadow by shadow, the shorter list padded with transparent shadows; a pair where only one is `inset` snaps.",
     ],
-    limitations: [
-      "`currentColor` is not supported inside `box-shadow`.",
-      "A list of more than six shadows snaps instead of animating.",
-    ],
+    limitations: ["A list of more than six shadows snaps instead of animating."],
     animates: "interpolated",
     related: ["text-shadow", "keyword-currentcolor"],
   }),
@@ -1936,28 +1933,26 @@ const effects = section("Effects", [
   ),
   nativeProp("mask-mode", "Sets whether a mask image uses its alpha channel or its luminance.", {
     values: [v("alpha", OK), v("luminance", OK), v("match-source", PART, "Treated as `alpha`.")],
-    limitations: ["One mode applies to all the layers."],
+    notes: ["A short list of modes repeats across the mask images."],
     related: ["mask", "mask-type"],
   }),
   nativeProp("mask-clip", "Sets the area a mask applies to.", {
-    values: [v("border-box", OK), v("content-box", PART, "Only in the gradient-border ring.")],
+    values: [v("border-box", OK), v("padding-box", OK), v("content-box", OK), v("no-clip", OK)],
     related: ["mask", "mask-origin"],
   }),
   nativeProp("mask-origin", "Sets the box mask images are positioned from.", {
-    values: [v("border-box", OK)],
-    limitations: ["Only `border-box` is supported."],
+    values: [v("border-box", OK), v("padding-box", OK), v("content-box", OK)],
+    notes: ["On a CSS box, `fill-box`, `stroke-box` and `view-box` use the border box."],
     related: ["mask", "mask-clip"],
   }),
-  prop("mask-composite", PART, "Sets how mask layers combine with each other.", {
-    values: [
-      v("add", OK),
-      v("exclude", PART, "Only in the gradient-border ring: two layers, the top one clipped."),
-      v("subtract", NO, "Prints an advisory; the layers are added."),
-      v("intersect", NO, "Prints an advisory; the layers are added."),
+  nativeProp("mask-composite", "Combines each mask image with the layers below it.", {
+    values: [v("add", OK), v("subtract", OK), v("intersect", OK), v("exclude", OK)],
+    notes: [
+      "`subtract` keeps the part of the upper mask outside the lower masks. `exclude` keeps both non-overlapping parts.",
     ],
     related: ["mask"],
   }),
-  prop("mask-type", PART, "Sets whether an SVG `<mask>` element uses luminance or alpha.", {
+  prop("mask-type", OK, "Sets whether an SVG `<mask>` element uses luminance or alpha.", {
     notes: ["Set `mask-type: alpha` on the SVG mask to use opacity, including opaque black.", SVG_STYLE_ONLY],
     related: ["mask-mode"],
   }),
@@ -1966,7 +1961,7 @@ const effects = section("Effects", [
   }),
   prop("-webkit-mask", NO, "The `-webkit-` spellings of the mask properties.", {
     slug: "webkit-mask",
-    limitations: ["Dropped with an advisory."],
+    notes: ["Ignored except for the two-layer gradient border."],
     workaround: "Use the unprefixed property.",
     aliases: [
       "-webkit-mask-*",

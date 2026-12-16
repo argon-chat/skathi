@@ -170,6 +170,8 @@ pub mod vn_layer_flags {
     /// Drawn where the capture was taken; [`super::Scene::vn_resolve_snapshots`]
     /// clears it, so no renderer sees it.
     pub const IN_PLACE: u32 = 4;
+    /// The brush run modulates coverage instead of replacing text color.
+    pub const MASK_STACK: u32 = 8;
 }
 
 /// vue-native fork: an isolated layer as it is opened: the clip it composites
@@ -214,6 +216,25 @@ impl VnIsolation {
         }
         VnIsolationIdentity::Clip(std::sync::Arc::as_ptr(&self.geometry) as usize)
     }
+}
+
+/// A CSS mask source. Bands of one gradient accumulate before compositing.
+#[derive(Clone)]
+pub struct VnMaskLayer {
+    /// Gradient or transparent black.
+    pub background: Background,
+    /// Optional image with its tile and repeat axes.
+    pub image: Option<(std::sync::Arc<crate::RenderImage>, bool, bool)>,
+    /// Gradient positioning area or image tile.
+    pub bounds: Bounds<Pixels>,
+    /// Clipping area and its radii.
+    pub clip: Option<(Bounds<Pixels>, Corners<Pixels>)>,
+    /// Porter-Duff source-over, out, in or xor.
+    pub composite: u32,
+    /// Convert RGB to coverage.
+    pub luminance: bool,
+    /// More bands of this same source follow.
+    pub more: bool,
 }
 
 /// One text background and its positioning space. GPU layout matches HLSL.
@@ -642,6 +663,7 @@ struct VnOpenGroup {
     /// Once the mask is painting: the group's own lists, and whether the mask
     /// is luminance.
     mask: Option<(VnGroupLists, bool)>,
+    brushes: Option<(Rc<[VnMaskLayer]>, TransformationMatrix, f32)>,
 }
 
 #[expect(missing_docs)]
@@ -852,6 +874,7 @@ impl Scene {
             shared_key,
             context,
             mask: None,
+            brushes: None,
         });
     }
 
@@ -887,6 +910,7 @@ impl Scene {
             shared_key: None,
             context,
             mask: None,
+            brushes: None,
         });
     }
 
@@ -910,6 +934,87 @@ impl Scene {
         self.vn_swap_lists(&mut content);
         if let Some(open) = self.vn_open.last_mut() {
             open.mask = Some((content, luminance));
+        }
+    }
+
+    /// Attach the bottom-first brush run to the current mask.
+    pub fn vn_mask_layers(
+        &mut self,
+        layers: Rc<[VnMaskLayer]>,
+        inverse: TransformationMatrix,
+        scale: f32,
+    ) {
+        self.paint_operations
+            .push(PaintOperation::VnMaskLayers(layers.clone(), inverse, scale));
+        if let Some(open) = self.vn_open.last_mut() {
+            open.brushes = Some((layers, inverse, scale));
+        }
+    }
+
+    fn vn_append_mask(
+        &mut self,
+        layers: &[VnMaskLayer],
+        inverse: TransformationMatrix,
+        scale_factor: f32,
+    ) {
+        let start = self.vn_clip_segments.len();
+        self.vn_clip_segments
+            .resize(start + 2 * layers.len(), [0.; 4]);
+        for (i, l) in layers.iter().enumerate() {
+            let mut background = l.background;
+            let mut flags = l.composite | ((l.luminance as u32) << 2) | ((l.more as u32) << 3);
+            if let Some((rect, r)) = l.clip {
+                flags |= 16;
+                background.solid = Hsla {
+                    h: rect.left().0,
+                    s: rect.top().0,
+                    l: rect.right().0,
+                    a: rect.bottom().0,
+                };
+                self.vn_clip_segments[start + 2 * i + 1] = [
+                    r.top_left.0,
+                    r.top_right.0,
+                    r.bottom_right.0,
+                    r.bottom_left.0,
+                ];
+            }
+            let mut info = [0.; 4];
+            if let Some((image, rx, ry)) = &l.image
+                && let Some(bytes) = image.as_bytes(0)
+            {
+                flags |= 32 | ((*rx as u32) << 6) | ((*ry as u32) << 7);
+                let size = image.size(0);
+                info[1] = size.width.0 as f32;
+                info[2] = size.height.0 as f32;
+                info[3] = (self.vn_clip_segments.len() - start) as f32;
+                // Only mixed stacks need the source pixels here. Pack sixteen alpha samples per record.
+                for block in bytes.chunks(64) {
+                    let mut packed = [0u32; 4];
+                    for (j, pixel) in block.chunks_exact(4).enumerate() {
+                        let alpha = if l.luminance {
+                            ((0.2126 * pixel[2] as f32
+                                + 0.7152 * pixel[1] as f32
+                                + 0.0722 * pixel[0] as f32)
+                                * pixel[3] as f32
+                                / 255.)
+                                .round() as u32
+                        } else {
+                            u32::from(pixel[3])
+                        };
+                        packed[j / 4] |= alpha << (8 * (j % 4));
+                    }
+                    self.vn_clip_segments.push(packed.map(f32::from_bits));
+                }
+            }
+            info[0] = flags as f32;
+            self.vn_clip_segments[start + 2 * i] = info;
+            self.vn_text_backgrounds.push(VnTextBackground {
+                background,
+                bounds: l.bounds.scale(1.),
+                inverse,
+                scale_factor,
+                pad: 0.,
+            });
         }
     }
 
@@ -939,6 +1044,7 @@ impl Scene {
             return;
         }
         let (mut group, mask_group) = match open.mask {
+            Some((content, _)) if open.brushes.is_some() => (content, None),
             Some((content, luminance)) => (content, Some((group, luminance))),
             None => (group, None),
         };
@@ -1034,9 +1140,15 @@ impl Scene {
                         }),
                 );
         }
+        let mut flags = 0;
+        if let Some((layers, inverse, scale)) = open.brushes {
+            flags = vn_layer_flags::MASK_STACK;
+            self.vn_append_mask(&layers, inverse, scale);
+        }
         let text_count = self.vn_text_backgrounds.len() as u32 - text_start;
         self.vn_layers.push(VnLayer {
             group: group_index,
+            flags,
             segment_start,
             segment_count: geometry.segments.len() as u32,
             fill_rule: (geometry.fill_rule == crate::VnFillRule::EvenOdd) as u32 | mask_mode << 1,
@@ -1619,6 +1731,7 @@ impl Scene {
                 PaintOperation::VnEndIsolation => self.vn_pop_isolation(),
                 PaintOperation::VnSnapshot(paint) => self.vn_insert_snapshot(*paint),
                 PaintOperation::VnBeginMask(luminance) => self.vn_begin_mask(*luminance),
+                PaintOperation::VnMaskLayers(l, m, s) => self.vn_mask_layers(l.clone(), *m, *s),
                 PaintOperation::VnUnderlay(underlay, frame) => {
                     self.vn_insert_underlay_frame(*underlay, frame.clone());
                 }
@@ -1852,6 +1965,7 @@ pub(crate) enum PaintOperation {
     VnSnapshot(VnSnapshotPaint),
     /// vue-native fork: [`Scene::vn_begin_mask`].
     VnBeginMask(bool),
+    VnMaskLayers(Rc<[VnMaskLayer]>, TransformationMatrix, f32),
     /// vue-native fork: [`Scene::vn_insert_underlay`].
     VnUnderlay(VnUnderlay, Option<Rc<Cell<u64>>>),
 }

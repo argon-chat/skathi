@@ -972,6 +972,22 @@ pub enum ColorSpace {
     Srgb = 0,
     /// The Oklab color space.
     Oklab = 1,
+    /// CSS stops already converted to Srgb.
+    CssSrgb = 2,
+    /// CSS stops already converted to LinearSrgb.
+    LinearSrgb = 3,
+    /// CSS stops already converted to Oklab.
+    CssOklab = 4,
+    /// CSS stops already converted to Lab.
+    Lab = 5,
+    /// CSS stops already converted to Oklch.
+    Oklch = 6,
+    /// CSS stops already converted to Lch.
+    Lch = 7,
+    /// CSS stops already converted to Hsl.
+    Hsl = 8,
+    /// CSS stops already converted to Hwb.
+    Hwb = 9,
 }
 
 impl Display for ColorSpace {
@@ -979,6 +995,7 @@ impl Display for ColorSpace {
         match self {
             ColorSpace::Srgb => write!(f, "sRGB"),
             ColorSpace::Oklab => write!(f, "Oklab"),
+            other => write!(f, "{other:?}"),
         }
     }
 }
@@ -1203,6 +1220,9 @@ impl LinearColorStop {
 impl Background {
     /// vue-native fork: [`Hsla::vn_clip_light`] on every colour of this paint.
     pub fn vn_clip_light(&mut self, limit: f32) {
+        if self.color_space as u32 >= 2 {
+            return;
+        }
         self.solid = self.solid.vn_clip_light(limit);
         let live = (self.stop_count as usize).min(GRADIENT_STOPS);
         for stop in &mut self.colors[..live] {
@@ -1239,7 +1259,14 @@ impl Background {
         self
     }
 
-    /// Returns a new background color with the same hue, saturation, and lightness, but with a modified alpha value.
+    /// CSS stop components are in interpolation space, with polar hue last.
+    pub fn vn_interpolation(mut self, space: ColorSpace, hue: u32) -> Self {
+        self.color_space = space;
+        self.flags |= (hue & 3) << 12;
+        self
+    }
+
+    /// Multiplies the paint's alpha.
     pub fn opacity(&self, factor: f32) -> Self {
         let mut background = *self;
         background.solid = background.solid.opacity(factor);

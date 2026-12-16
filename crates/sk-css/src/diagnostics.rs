@@ -398,6 +398,9 @@ fn declaration(
     {
         return;
     }
+    if crate::prefix::inert_twin(name) {
+        return;
+    }
     if name == "-webkit-font-smoothing" {
         emit(
             out,

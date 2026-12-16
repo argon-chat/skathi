@@ -225,7 +225,7 @@ pub struct Extras {
     pub mask_images: Option<MaskImages>,
     pub mask_clips: Option<MaskClips>,
     pub mask_composite: Option<MaskCompositing>,
-    pub mask: MaskPatch,
+    pub mask: Option<Rc<MaskPatch>>,
     pub radius_inherit: RadiusInherit,
     /// `view-transition-name`; `Some(None)` is `none`, `auto` and `match-element` are kept as
     /// written.
@@ -262,6 +262,8 @@ pub enum MaskClips {
 pub enum MaskCompositing {
     Add,
     Exclude,
+    Subtract,
+    Intersect,
     Other,
 }
 
@@ -274,7 +276,11 @@ pub struct MaskPatch {
     pub size: Option<Rc<Vec<BackgroundSize>>>,
     pub position: Option<Rc<Vec<(TileLength, TileLength)>>>,
     pub repeat: Option<Rc<Vec<(bool, bool)>>>,
-    pub luminance: Option<bool>,
+    pub count: usize,
+    pub modes: Option<Rc<Vec<bool>>>,
+    pub origins: Option<Rc<Vec<MaskBox>>>,
+    pub clips: Option<Rc<Vec<MaskBox>>>,
+    pub composites: Option<Rc<Vec<MaskCompositing>>>,
 }
 
 impl MaskPatch {
@@ -282,6 +288,7 @@ impl MaskPatch {
         if other.images.is_some() {
             self.images = other.images.clone();
             self.urls = other.urls.clone();
+            self.count = other.count;
         }
         if other.size.is_some() {
             self.size = other.size.clone();
@@ -292,15 +299,43 @@ impl MaskPatch {
         if other.repeat.is_some() {
             self.repeat = other.repeat.clone();
         }
-        if other.luminance.is_some() {
-            self.luminance = other.luminance;
+        if other.modes.is_some() {
+            self.modes = other.modes.clone();
+        }
+        if other.origins.is_some() {
+            self.origins = other.origins.clone();
+        }
+        if other.clips.is_some() {
+            self.clips = other.clips.clone();
+        }
+        if other.composites.is_some() {
+            self.composites = other.composites.clone();
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaskBox {
+    Border,
+    Padding,
+    Content,
+    NoClip,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaskLayer {
+    pub origin: MaskBox,
+    pub clip: MaskBox,
+    pub composite: MaskCompositing,
+    pub luminance: bool,
+    pub start: usize,
+    pub end: usize,
 }
 
 /// The layers of a `mask`, bottom first, and whether they mask by luminance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaskStack {
+    pub groups: Vec<MaskLayer>,
     pub layers: Vec<PaintLayer>,
     pub luminance: bool,
 }
@@ -890,7 +925,13 @@ impl Extras {
         if other.mask_composite.is_some() {
             self.mask_composite = other.mask_composite;
         }
-        self.mask.refine(&other.mask);
+        if let Some(patch) = &other.mask {
+            if let Some(ours) = self.mask.as_mut() {
+                Rc::make_mut(ours).refine(patch);
+            } else {
+                self.mask = Some(patch.clone());
+            }
+        }
         self.current_color.0 =
             (self.current_color.0 & !other.current_color_overrides.0) | other.current_color.0;
         self.current_color_overrides.0 |= other.current_color_overrides.0;
@@ -929,17 +970,76 @@ impl Extras {
         if self.mask_ring() {
             return None;
         }
-        let m = &self.mask;
+        let m = self.mask.as_deref()?;
         let tiles = Tiles {
             size: m.size.as_ref(),
             position: m.position.as_ref(),
             repeat: m.repeat.as_ref(),
         };
-        let layers = tiles.stack(m.images.as_deref(), m.urls.as_deref());
-        (!layers.is_empty()).then(|| MaskStack {
+        if m.count == 0 {
+            return None;
+        }
+        let images = m.images.as_deref().map_or(&[][..], Vec::as_slice);
+        let urls = m.urls.as_deref().map_or(&[][..], Vec::as_slice);
+        if images.is_empty() && urls.is_empty() {
+            return None;
+        }
+        let mut layers = Vec::with_capacity(images.len() + urls.len());
+        let mut images = images.iter().rev().peekable();
+        let mut urls = urls.iter().rev().peekable();
+        let mut groups = Vec::with_capacity(m.count);
+        for i in (0..m.count).rev() {
+            let start = layers.len();
+            while let Some(layer) = images.next_if(|l| usize::from(l.index) == i) {
+                layers.push(PaintLayer::Gradient(tiles.gradient(layer)));
+            }
+            if let Some(url) = urls.next_if(|u| usize::from(u.index) == i) {
+                layers.push(tiles.image(url));
+            }
+            let origin = cycled(m.origins.as_ref(), i).unwrap_or(MaskBox::Border);
+            let clip = cycled(m.clips.as_ref(), i).unwrap_or(MaskBox::Border);
+            if origin != clip || m.position.is_some() {
+                let full = TileLength::Fraction(1.);
+                let (w, h) = match cycled(m.size.as_ref(), i) {
+                    Some(BackgroundSize::Explicit(w, h)) => (w.unwrap_or(full), h.unwrap_or(full)),
+                    _ => (full, full),
+                };
+                let (x, y) = cycled(m.position.as_ref(), i)
+                    .unwrap_or((TileLength::Fraction(0.), TileLength::Fraction(0.)));
+                for layer in &mut layers[start..] {
+                    if let PaintLayer::Gradient(bg) = layer {
+                        *bg = bg.tiled(
+                            (w.value(), h.value()),
+                            (w.is_fraction(), h.is_fraction()),
+                            (x.value(), y.value()),
+                            (x.is_fraction(), y.is_fraction()),
+                            cycled(m.repeat.as_ref(), i).unwrap_or((true, true)),
+                        );
+                    }
+                }
+            }
+            groups.push(MaskLayer {
+                origin,
+                clip,
+                composite: if groups.is_empty() {
+                    MaskCompositing::Add
+                } else {
+                    cycled(m.composites.as_ref(), i).unwrap_or(MaskCompositing::Add)
+                },
+                luminance: cycled(m.modes.as_ref(), i).unwrap_or(false),
+                start,
+                end: layers.len(),
+            });
+        }
+        Some(MaskStack {
+            luminance: groups[0].luminance,
+            groups,
             layers,
-            luminance: m.luminance == Some(true),
         })
+    }
+
+    fn mask_mut(&mut self) -> &mut MaskPatch {
+        Rc::make_mut(self.mask.get_or_insert_with(Default::default))
     }
 
     fn background_tiles(&self) -> Tiles<'_> {
@@ -1172,6 +1272,15 @@ fn channel(
         }
         Property::Unparsed(u)
             if matches!(u.property_id, PropertyId::ClipPath(_)) && !has_substitution(&u.value) =>
+        {
+            Channel::Static
+        }
+        Property::Unparsed(u)
+            if matches!(
+                u.property_id.name(),
+                "background" | "background-image" | "mask" | "mask-image"
+            ) && !has_substitution(&u.value)
+                && !mentions_current_color(&u.value) =>
         {
             Channel::Static
         }
@@ -1748,6 +1857,9 @@ pub enum Verdict {
 
 pub fn verdict(name: &str, value: &str) -> Verdict {
     let name = name.trim();
+    if crate::prefix::inert_twin(name) {
+        return Verdict::Inert;
+    }
     if name.starts_with("--") {
         return if value.contains(';') {
             Verdict::Invalid
@@ -3363,20 +3475,20 @@ impl Tiles<'_> {
             stack.push((layer.index, PaintLayer::Gradient(self.gradient(layer))));
         }
         for u in urls.into_iter().flatten() {
-            let i = u.index as usize;
-            stack.push((
-                u.index,
-                PaintLayer::Image {
-                    url: u.url.clone(),
-                    size: cycled(self.size, i).unwrap_or(BackgroundSize::Explicit(None, None)),
-                    position: cycled(self.position, i)
-                        .unwrap_or((TileLength::Fraction(0.0), TileLength::Fraction(0.0))),
-                    repeat: cycled(self.repeat, i).unwrap_or((true, true)),
-                },
-            ));
+            stack.push((u.index, self.image(u)));
         }
         stack.sort_by_key(|(index, _)| *index);
         stack.into_iter().rev().map(|(_, layer)| layer).collect()
+    }
+    fn image(&self, u: &BackgroundUrl) -> PaintLayer {
+        let i = u.index as usize;
+        PaintLayer::Image {
+            url: u.url.clone(),
+            size: cycled(self.size, i).unwrap_or(BackgroundSize::Explicit(None, None)),
+            position: cycled(self.position, i)
+                .unwrap_or((TileLength::Fraction(0.), TileLength::Fraction(0.))),
+            repeat: cycled(self.repeat, i).unwrap_or((true, true)),
+        }
     }
 }
 
@@ -3584,6 +3696,7 @@ fn stop_position_angle(
 }
 
 fn collect_stops<P: Clone>(
+    method: Option<interpolation::Method>,
     items: &[lightningcss::values::gradient::GradientItem<P>],
     position_of: &dyn Fn(&P) -> Option<StopPosition>,
 ) -> Option<Vec<Stop>> {
@@ -3594,7 +3707,10 @@ fn collect_stops<P: Clone>(
     for item in items {
         match item {
             GradientItem::ColorStop(s) => {
-                let color = color(&s.color)?;
+                let color = match method {
+                    Some(m) => m.encode(&s.color)?,
+                    None => color(&s.color)?,
+                };
                 for hint in pending_hints.drain(..) {
                     if let Some(before) = stops.last().map(|s: &Stop| s.color) {
                         stops.push(hint_stop(before, color, hint));
@@ -3770,7 +3886,8 @@ fn mask_compositing(c: lightningcss::properties::masking::MaskComposite) -> Mask
     match c {
         C::Add => MaskCompositing::Add,
         C::Exclude => MaskCompositing::Exclude,
-        C::Subtract | C::Intersect => MaskCompositing::Other,
+        C::Subtract => MaskCompositing::Subtract,
+        C::Intersect => MaskCompositing::Intersect,
     }
 }
 
@@ -3782,53 +3899,37 @@ fn webkit_mask_compositing(keyword: &str) -> MaskCompositing {
     }
 }
 
-fn advise_mask(x: &Extras, diagnostics: &mut Vec<String>) {
-    let excluded = x.mask_composite == Some(MaskCompositing::Exclude)
-        && x.mask_images
-            .is_some_and(|images| images != MaskImages::TwoOpaque);
-    if x.mask_composite == Some(MaskCompositing::Other) || excluded {
-        warn_once(
-            diagnostics,
-            "`mask-composite` other than `add` is not applied (v1): the mask layers are added. \
-             The one exception is the gradient-border ring (two opaque layers, the top one \
-             clipped to `content-box`, composited with `exclude`). Combine the layers into one \
-             image instead",
-        );
-    }
+fn webkit_mask(prefix: lightningcss::vendor_prefix::VendorPrefix) -> bool {
+    !prefix.is_empty() && !prefix.contains(lightningcss::vendor_prefix::VendorPrefix::None)
 }
 
-/// `-webkit-` mask properties are not read; `true` when `prefix` names only them. The ring
-/// (two opaque layers) is let through.
-fn webkit_mask(
-    prefix: lightningcss::vendor_prefix::VendorPrefix,
-    property: &str,
-    ring: bool,
-    diagnostics: &mut Vec<String>,
-) -> bool {
-    use lightningcss::vendor_prefix::VendorPrefix;
-    if prefix.contains(VendorPrefix::None) || prefix.is_empty() {
-        return false;
+fn mask_box(b: &lightningcss::properties::masking::GeometryBox) -> MaskBox {
+    use lightningcss::properties::masking::GeometryBox as B;
+    match b {
+        B::ContentBox => MaskBox::Content,
+        B::PaddingBox => MaskBox::Padding,
+        _ => MaskBox::Border,
     }
-    if !ring {
-        warn_once(
-            diagnostics,
-            &format!(
-                "`-webkit-{property}` is not supported and is ignored — use `{property}`, which \
-                 takes the same values"
-            ),
-        );
+}
+fn mask_clip(c: &lightningcss::properties::masking::MaskClip) -> MaskBox {
+    use lightningcss::properties::masking::MaskClip;
+    match c {
+        MaskClip::GeometryBox(b) => mask_box(b),
+        MaskClip::NoClip => MaskBox::NoClip,
     }
-    true
 }
 
 fn collect_mask_images<'a>(
+    methods: &[Option<interpolation::Method>],
     images: impl Iterator<Item = &'a lightningcss::values::image::Image<'a>>,
     x: &mut Extras,
     diagnostics: &mut Vec<String>,
 ) {
     let mut layers: Vec<BackgroundLayer> = Vec::new();
     let mut urls: Vec<BackgroundUrl> = Vec::new();
-    for (index, image) in images.enumerate() {
+    x.mask_mut().count = 0;
+    for (index, image) in images.take(65536).enumerate() {
+        x.mask_mut().count = index + 1;
         let index = index.min(u16::MAX as usize) as u16;
         if let lightningcss::values::image::Image::Url(u) = image {
             let url = u.url.trim();
@@ -3847,7 +3948,11 @@ fn collect_mask_images<'a>(
             }
             continue;
         }
-        if let Some((backgrounds, _)) = gradient_layer(image, diagnostics) {
+        if let Some((backgrounds, _)) = gradient_layer(
+            image,
+            methods.get(index as usize).copied().flatten(),
+            diagnostics,
+        ) {
             layers.extend(
                 backgrounds
                     .into_iter()
@@ -3855,42 +3960,12 @@ fn collect_mask_images<'a>(
             );
         }
     }
-    x.mask.images = Some(Rc::new(layers));
-    x.mask.urls = Some(Rc::new(urls));
+    x.mask_mut().images = Some(Rc::new(layers));
+    x.mask_mut().urls = Some(Rc::new(urls));
 }
 
-fn mask_luminance<'a>(
-    modes: impl Iterator<Item = &'a lightningcss::properties::masking::MaskMode>,
-    diagnostics: &mut Vec<String>,
-) -> bool {
-    use lightningcss::properties::masking::MaskMode as M;
-    let modes: Vec<bool> = modes.map(|m| *m == M::Luminance).collect();
-    let luminance = modes.first().copied().unwrap_or(false);
-    if modes.iter().any(|&m| m != luminance) {
-        warn_once(
-            diagnostics,
-            "`mask-mode` differs between mask layers, which is not supported (v1): the first \
-             layer's mode applies to all of them. Give every layer the same mode",
-        );
-    }
-    luminance
-}
-
-fn advise_mask_clip<'a>(
-    clips: impl Iterator<Item = &'a lightningcss::properties::masking::MaskClip>,
-    diagnostics: &mut Vec<String>,
-) {
-    use lightningcss::properties::masking::{GeometryBox as B, MaskClip as C};
-    if clips
-        .into_iter()
-        .any(|c| *c != C::GeometryBox(B::BorderBox))
-    {
-        warn_once(
-            diagnostics,
-            "`mask-clip` other than `border-box` is not applied (v1): the mask is clipped at the \
-             border box. Size and position the mask layers to fit instead",
-        );
-    }
+fn mask_luminance(m: &lightningcss::properties::masking::MaskMode) -> bool {
+    *m == lightningcss::properties::masking::MaskMode::Luminance
 }
 
 fn mask_position(
@@ -3903,24 +3978,8 @@ fn mask_position(
     )
 }
 
-fn advise_mask_box<'a>(
-    boxes: impl Iterator<Item = &'a lightningcss::properties::masking::GeometryBox>,
-    property: &str,
-    diagnostics: &mut Vec<String>,
-) {
-    use lightningcss::properties::masking::GeometryBox as B;
-    if boxes.into_iter().any(|b| *b != B::BorderBox) {
-        warn_once(
-            diagnostics,
-            &format!(
-                "`{property}` other than `border-box` is not applied (v1): the mask is laid out \
-                 and clipped at the border box. Size and position the mask layers to fit instead"
-            ),
-        );
-    }
-}
-
 fn collect_background_images<'a>(
+    methods: &[Option<interpolation::Method>],
     images: impl Iterator<Item = &'a lightningcss::values::image::Image<'a>>,
     x: &mut Extras,
     diagnostics: &mut Vec<String>,
@@ -3937,7 +3996,11 @@ fn collect_background_images<'a>(
             }
             continue;
         }
-        let Some((backgrounds, key)) = gradient_layer(image, diagnostics) else {
+        let Some((backgrounds, key)) = gradient_layer(
+            image,
+            methods.get(index as usize).copied().flatten(),
+            diagnostics,
+        ) else {
             continue;
         };
         if x.background_key_color.is_none() || index == 0 {
@@ -4057,6 +4120,7 @@ impl PositionSide for lightningcss::values::position::VerticalPositionKeyword {
 
 fn gradient_layer(
     img: &lightningcss::values::image::Image<'_>,
+    method: Option<interpolation::Method>,
     diagnostics: &mut Vec<String>,
 ) -> Option<(Vec<gpui::Background>, Hsla)> {
     use lightningcss::values::gradient::{
@@ -4083,7 +4147,7 @@ fn gradient_layer(
 
     let (background, stops) = match gradient {
         Gradient::Linear(l) | Gradient::RepeatingLinear(l) => {
-            let stops = collect_stops(&l.items, &stop_position_lp)?;
+            let stops = collect_stops(method, &l.items, &stop_position_lp)?;
             let angle = match &l.direction {
                 LineDirection::Angle(a) => Some(a.to_degrees()),
                 LineDirection::Vertical(V::Top) => Some(0.0),
@@ -4113,7 +4177,7 @@ fn gradient_layer(
             (background, stops)
         }
         Gradient::Radial(r) | Gradient::RepeatingRadial(r) => {
-            let stops = collect_stops(&r.items, &stop_position_lp)?;
+            let stops = collect_stops(method, &r.items, &stop_position_lp)?;
             let (center, center_px) = gradient_center(&r.position);
             let extent = |e: &ShapeExtent| match e {
                 ShapeExtent::ClosestSide => 1u8,
@@ -4150,7 +4214,7 @@ fn gradient_layer(
             (background, stops)
         }
         Gradient::Conic(c) | Gradient::RepeatingConic(c) => {
-            let stops = collect_stops(&c.items, &stop_position_angle)?;
+            let stops = collect_stops(method, &c.items, &stop_position_angle)?;
             let (center, center_px) = gradient_center(&c.position);
             (
                 gpui::conic_gradient(c.angle.to_degrees(), &[]).at(center, center_px),
@@ -4171,9 +4235,11 @@ fn gradient_layer(
         gradient,
         Gradient::RepeatingLinear(_) | Gradient::RepeatingRadial(_) | Gradient::RepeatingConic(_)
     );
-    let background = background.repeating(repeating);
-
-    let key = if stops.len() == 1 {
+    let mut background = background.repeating(repeating);
+    let key = if let Some(method) = method {
+        background = background.vn_interpolation(method.space, method.hue);
+        method.key(stops[0].color)
+    } else if stops.len() == 1 {
         stops[0].color
     } else {
         mix_hsla(stops[0].color, stops[stops.len() - 1].color)
@@ -4455,7 +4521,7 @@ pub fn text_shadow_css(shadows: &[gpui::TextShadow], current_color: Hsla) -> Str
 
 /// A `box-shadow` list as `getComputedStyle` writes it: colour, the four lengths, then `inset`.
 /// `shadows` are mapped ones, whose `blur_radius` is half the authored blur.
-pub fn box_shadow_css(shadows: &[gpui::BoxShadow]) -> String {
+pub fn box_shadow_css(shadows: &[gpui::BoxShadow], current: Hsla) -> String {
     if shadows.is_empty() {
         return "none".into();
     }
@@ -4465,7 +4531,7 @@ pub fn box_shadow_css(shadows: &[gpui::BoxShadow]) -> String {
         .map(|s| {
             let mut out = format!(
                 "{} {}px {}px {}px {}px",
-                css_rgb(s.color),
+                css_rgb(s.resolved_color(|| current)),
                 round(s.offset.x),
                 round(s.offset.y),
                 round(s.blur_radius * 2.0),
@@ -5475,6 +5541,16 @@ fn apply_property(
     x: &mut Extras,
     diagnostics: &mut Vec<String>,
 ) {
+    apply_with_interpolation(p, r, x, diagnostics, &[])
+}
+
+fn apply_with_interpolation(
+    p: &Property,
+    r: &mut StyleRefinement,
+    x: &mut Extras,
+    diagnostics: &mut Vec<String>,
+    methods: &[Option<interpolation::Method>],
+) {
     use Property::*;
     match p {
         Display(d) => {
@@ -5905,7 +5981,7 @@ fn apply_property(
         Stroke(p) => x.stroke = Some(svg_paint(p, "stroke", diagnostics)),
         FillOpacity(_) | FillRule(_) | StrokeOpacity(_) | StrokeWidth(_) | StrokeLinecap(_)
         | StrokeLinejoin(_) | StrokeMiterlimit(_) | StrokeDasharray(_) | StrokeDashoffset(_)
-        | ShapeRendering(_) => {
+        | MaskType(_) | ShapeRendering(_) => {
             if let (Some(name), Some(value)) = (presentation_name(p), value_text(p)) {
                 let value = presentation_value(name, value);
                 let list = x.svg_presentation.get_or_insert_with(Default::default);
@@ -5991,7 +6067,7 @@ fn apply_property(
                     x.background_key_color = Some(c);
                 }
             }
-            collect_background_images(layers.iter().map(|l| &l.image), x, diagnostics);
+            collect_background_images(methods, layers.iter().map(|l| &l.image), x, diagnostics);
             x.background_size = Some(Rc::new(
                 layers.iter().map(|l| background_size(&l.size)).collect(),
             ));
@@ -6009,7 +6085,7 @@ fn apply_property(
             ));
         }
         BackgroundImage(images) => {
-            collect_background_images(images.iter(), x, diagnostics);
+            collect_background_images(methods, images.iter(), x, diagnostics);
         }
         BackgroundSize(sizes) => {
             x.background_size = Some(Rc::new(sizes.iter().map(background_size).collect()));
@@ -6079,70 +6155,62 @@ fn apply_property(
                     .first()
                     .map_or(MaskCompositing::Add, |l| mask_compositing(l.composite)),
             );
-            if webkit_mask(
-                *prefix,
-                "mask",
-                images == MaskImages::TwoOpaque,
-                diagnostics,
-            ) {
+            if webkit_mask(*prefix) {
                 return;
             }
-            collect_mask_images(layers.iter().map(|l| &l.image), x, diagnostics);
-            x.mask.size = Some(Rc::new(
+            collect_mask_images(methods, layers.iter().map(|l| &l.image), x, diagnostics);
+            x.mask_mut().size = Some(Rc::new(
                 layers.iter().map(|l| background_size(&l.size)).collect(),
             ));
-            x.mask.position = Some(Rc::new(
+            x.mask_mut().position = Some(Rc::new(
                 layers
                     .iter()
                     .map(|l| mask_position(&l.position, diagnostics))
                     .collect(),
             ));
-            x.mask.repeat = Some(Rc::new(
+            x.mask_mut().repeat = Some(Rc::new(
                 layers
                     .iter()
                     .map(|l| background_repeat(&l.repeat))
                     .collect(),
             ));
-            x.mask.luminance = Some(mask_luminance(layers.iter().map(|l| &l.mode), diagnostics));
-            if !(images == MaskImages::TwoOpaque
-                && x.mask_clips == Some(MaskClips::ContentThenBorder))
-            {
-                advise_mask_box(layers.iter().map(|l| &l.origin), "mask-origin", diagnostics);
-                advise_mask_clip(layers.iter().map(|l| &l.clip), diagnostics);
-            }
-            advise_mask(x, diagnostics);
+            x.mask_mut().modes = Some(Rc::new(
+                layers.iter().map(|l| mask_luminance(&l.mode)).collect(),
+            ));
+            x.mask_mut().origins = Some(Rc::new(
+                layers.iter().map(|l| mask_box(&l.origin)).collect(),
+            ));
+            x.mask_mut().clips = Some(Rc::new(layers.iter().map(|l| mask_clip(&l.clip)).collect()));
+            x.mask_mut().composites = Some(Rc::new(
+                layers
+                    .iter()
+                    .map(|l| mask_compositing(l.composite))
+                    .collect(),
+            ));
         }
         MaskImage(images, prefix) => {
             let kinds = mask_images(images.iter());
             x.mask_images = Some(kinds);
-            if webkit_mask(
-                *prefix,
-                "mask-image",
-                kinds == MaskImages::TwoOpaque,
-                diagnostics,
-            ) {
+            if webkit_mask(*prefix) {
                 return;
             }
-            collect_mask_images(images.iter(), x, diagnostics);
-            advise_mask(x, diagnostics);
+            collect_mask_images(methods, images.iter(), x, diagnostics);
         }
         MaskClip(clips, prefix) => {
             let kinds = mask_clips(clips.iter());
             x.mask_clips = Some(kinds);
-            if !webkit_mask(*prefix, "mask-clip", true, diagnostics)
-                && kinds != MaskClips::ContentThenBorder
-            {
-                advise_mask_clip(clips.iter(), diagnostics);
+            if !webkit_mask(*prefix) {
+                x.mask_mut().clips = Some(Rc::new(clips.iter().map(mask_clip).collect()));
             }
         }
         MaskSize(sizes, prefix) => {
-            if !webkit_mask(*prefix, "mask-size", false, diagnostics) {
-                x.mask.size = Some(Rc::new(sizes.iter().map(background_size).collect()));
+            if !webkit_mask(*prefix) {
+                x.mask_mut().size = Some(Rc::new(sizes.iter().map(background_size).collect()));
             }
         }
         MaskPosition(positions, prefix) => {
-            if !webkit_mask(*prefix, "mask-position", false, diagnostics) {
-                x.mask.position = Some(Rc::new(
+            if !webkit_mask(*prefix) {
+                x.mask_mut().position = Some(Rc::new(
                     positions
                         .iter()
                         .map(|p| mask_position(p, diagnostics))
@@ -6151,8 +6219,8 @@ fn apply_property(
             }
         }
         MaskPositionX(list) => {
-            let previous = x.mask.position.clone();
-            x.mask.position = Some(Rc::new(
+            let previous = x.mask_mut().position.clone();
+            x.mask_mut().position = Some(Rc::new(
                 list.iter()
                     .enumerate()
                     .map(|(i, h)| {
@@ -6167,8 +6235,8 @@ fn apply_property(
             ));
         }
         MaskPositionY(list) => {
-            let previous = x.mask.position.clone();
-            x.mask.position = Some(Rc::new(
+            let previous = x.mask_mut().position.clone();
+            x.mask_mut().position = Some(Rc::new(
                 list.iter()
                     .enumerate()
                     .map(|(i, v)| {
@@ -6183,22 +6251,26 @@ fn apply_property(
             ));
         }
         MaskRepeat(list, prefix) => {
-            if !webkit_mask(*prefix, "mask-repeat", false, diagnostics) {
-                x.mask.repeat = Some(Rc::new(list.iter().map(background_repeat).collect()));
+            if !webkit_mask(*prefix) {
+                x.mask_mut().repeat = Some(Rc::new(list.iter().map(background_repeat).collect()));
             }
         }
         MaskOrigin(boxes, prefix) => {
-            if !webkit_mask(*prefix, "mask-origin", false, diagnostics) {
-                advise_mask_box(boxes.iter(), "mask-origin", diagnostics);
+            if !webkit_mask(*prefix) {
+                x.mask_mut().origins = Some(Rc::new(boxes.iter().map(mask_box).collect()));
             }
         }
-        MaskMode(modes) => x.mask.luminance = Some(mask_luminance(modes.iter(), diagnostics)),
+        MaskMode(modes) => {
+            x.mask_mut().modes = Some(Rc::new(modes.iter().map(mask_luminance).collect()))
+        }
         MaskComposite(list) => {
+            x.mask_mut().composites = Some(Rc::new(
+                list.iter().copied().map(mask_compositing).collect(),
+            ));
             x.mask_composite = Some(
                 list.first()
                     .map_or(MaskCompositing::Add, |c| mask_compositing(*c)),
             );
-            advise_mask(x, diagnostics);
         }
         WebKitMaskComposite(list) => {
             use lightningcss::traits::ToCss;
@@ -6208,7 +6280,6 @@ fn apply_property(
             x.mask_composite = Some(webkit_mask_compositing(
                 first.as_deref().unwrap_or("source-over"),
             ));
-            advise_mask(x, diagnostics);
         }
         BorderColor(v) => {
             all_border_colors(r, x, [&v.top, &v.right, &v.bottom, &v.left], diagnostics)
@@ -6676,7 +6747,7 @@ fn apply_property(
             let mut out = Vec::new();
             for s in shadows.iter() {
                 let (Some(c), Some(x), Some(y)) = (
-                    color(&s.color),
+                    color(&s.color).or_else(|| is_current_color(&s.color).then(gpui::black)),
                     css_length_px(&s.x_offset),
                     css_length_px(&s.y_offset),
                 ) else {
@@ -6687,6 +6758,7 @@ fn apply_property(
                     continue;
                 };
                 out.push(gpui::BoxShadow {
+                    current_color: is_current_color(&s.color),
                     color: c,
                     offset: gpui::point(px(x), px(y)),
                     // CSS's blur radius is twice the Gaussian's sigma; gpui's is the sigma.
@@ -7522,7 +7594,6 @@ fn apply_property(
                     _ => None,
                 });
                 x.mask_composite = Some(webkit_mask_compositing(first.unwrap_or("source-over")));
-                advise_mask(x, diagnostics);
             }
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
                 if name.0.eq_ignore_ascii_case("content-visibility") =>
@@ -7829,12 +7900,20 @@ fn apply_calc_size(
 
 /// A value lightningcss left as tokens without a substitution in it; false when it is not one the
 /// mapper knows, which is to say invalid.
+mod interpolation;
+
 fn apply_unparsed(
     u: &lightningcss::properties::custom::UnparsedProperty,
     r: &mut StyleRefinement,
     x: &mut Extras,
     diagnostics: &mut Vec<String>,
 ) -> bool {
+    if matches!(
+        u.property_id.name(),
+        "background" | "background-image" | "mask" | "mask-image"
+    ) {
+        return interpolation::apply(u, r, x, diagnostics).is_some();
+    }
     if matches!(u.property_id, PropertyId::ImageRendering)
         && ["crisp-edges", "smooth", "high-quality"]
             .iter()
@@ -7983,6 +8062,7 @@ fn presentation_name(p: &Property) -> Option<&'static str> {
         StrokeMiterlimit(_) => "stroke-miterlimit",
         StrokeDasharray(_) => "stroke-dasharray",
         StrokeDashoffset(_) => "stroke-dashoffset",
+        MaskType(_) => "mask-type",
         ShapeRendering(_) => "shape-rendering",
         _ => return None,
     })
@@ -10214,13 +10294,14 @@ mod tests {
         assert_eq!(shadows[2].blur_radius, px(1.0), "sigma is half the blur");
         assert_eq!(shadows[2].offset.y, px(1.0));
         assert!(
-            box_shadow_css(&shadows).ends_with(" 0px 1px 2px 0px inset"),
+            box_shadow_css(&shadows, gpui::black()).ends_with(" 0px 1px 2px 0px inset"),
             "{}",
-            box_shadow_css(&shadows)
+            box_shadow_css(&shadows, gpui::black())
         );
         let mut d = Vec::new();
         let mut r = StyleRefinement::default();
         r.box_shadow = Some(vec![gpui::BoxShadow {
+            current_color: false,
             color: Hsla::default(),
             offset: gpui::point(px(0.0), px(1.0)),
             blur_radius: px(2.0),
@@ -11127,7 +11208,7 @@ mod tests {
             "mask: url(a.png) 4px 0 / 10px 20px repeat-x, \
              linear-gradient(to bottom, #000 80%, transparent) luminance",
         );
-        assert!(d.iter().any(|d| d.contains("mask-mode")), "{d:?}");
+        assert!(d.is_empty(), "{d:?}");
         let stack = x.resolve_mask_stack().expect("a mask");
         let [PaintLayer::Gradient(_), PaintLayer::Image {
             size,
@@ -11138,6 +11219,7 @@ mod tests {
         else {
             panic!("{:?}", stack.layers)
         };
+        assert!(stack.groups[0].luminance && !stack.groups[1].luminance);
         assert_eq!(*size, BackgroundSize::Explicit(Some(P(10.)), Some(P(20.))));
         assert_eq!(*position, (P(4.), P(0.)));
         assert_eq!(*repeat, (true, false));
@@ -11157,7 +11239,7 @@ mod tests {
         ] {
             let (_, x, d) = map_full(prefixed);
             assert_eq!(x.resolve_mask_stack(), None, "{prefixed}");
-            assert_eq!(d.len(), 1, "{prefixed}: {d:?}");
+            assert!(d.is_empty(), "{prefixed}: {d:?}");
         }
         let (_, x, _) =
             map_full("mask-image: url(icon.svg); -webkit-mask-position: 0 0; mask-position: right");

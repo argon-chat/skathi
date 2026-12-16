@@ -2623,25 +2623,27 @@ impl Interactivity {
                         window.with_element_opacity(style.opacity, |window| {
                             // vue-native fork: the light limit too, for the same reason.
                             let outer_light = window.vn_enter_light_limit(style.vn_light_limit);
-                            let result = window.with_text_style(
-                                style.text_style_for_bounds(bounds, window),
-                                |window| {
-                                    // vue-native fork: `clip-path` cuts the hit test
-                                    // of the element and its subtree, as `Style::paint`
-                                    // cuts their painting.
-                                    let clip = style.vn_clip_mask(bounds, window.rem_size());
-                                    let outline = style.vn_clip_outline(bounds, window.rem_size());
-                                    window.with_content_mask(clip, |window| {
-                                        window.vn_with_clip_shape(outline.as_ref(), |window| {
-                                            window.vn_with_mask(
-                                                style.vn_mask.as_ref(),
-                                                bounds,
-                                                cx,
-                                                |window, cx| {
-                                                    window.vn_with_color_matrix(
-                                                        style.vn_color_matrix,
-                                                        |window| {
-                                                            window.with_content_mask(
+                            let result =
+                                window.with_text_style(
+                                    style.text_style_for_bounds(bounds, window),
+                                    |window| {
+                                        // vue-native fork: `clip-path` cuts the hit test
+                                        // of the element and its subtree, as `Style::paint`
+                                        // cuts their painting.
+                                        let clip = style.vn_clip_mask(bounds, window.rem_size());
+                                        let outline =
+                                            style.vn_clip_outline(bounds, window.rem_size());
+                                        window.with_content_mask(clip, |window| {
+                                            window.vn_with_clip_shape(outline.as_ref(), |window| {
+                                                window.vn_with_mask(
+                                                    &style,
+                                                    bounds,
+                                                    cx,
+                                                    |window, cx| {
+                                                        window.vn_with_color_matrix(
+                                                            style.vn_color_matrix,
+                                                            |window| {
+                                                                window.with_content_mask(
                             style.overflow_mask(bounds, window.rem_size()),
                             |window| {
                                 let hitbox = if self.should_insert_hitbox(&style, window, cx) {
@@ -2682,14 +2684,14 @@ impl Interactivity {
                                 (result, element_state)
                             },
                         )
-                                                        },
-                                                    )
-                                                },
-                                            )
+                                                            },
+                                                        )
+                                                    },
+                                                )
+                                            })
                                         })
-                                    })
-                                },
-                            );
+                                    },
+                                );
                             window.vn_leave_light_limit(outer_light);
                             result
                         })
