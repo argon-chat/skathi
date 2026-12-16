@@ -69,6 +69,7 @@ impl Registration {
             return None;
         }
         Some(PercentageRegistration {
+            layer: self.layer,
             name: self.name.clone(),
             initial: percentage(self.initial.as_deref()?)?,
         })
