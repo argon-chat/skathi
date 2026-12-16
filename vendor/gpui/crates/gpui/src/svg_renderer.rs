@@ -6,6 +6,7 @@ use crate::{
 use image::Frame;
 use parking_lot::Mutex;
 use resvg::tiny_skia::Pixmap;
+use skrifa::MetadataProvider;
 use smallvec::SmallVec;
 use std::{
     hash::Hash,
@@ -41,10 +42,10 @@ fn is_emoji_presentation(c: char) -> bool {
 
 fn font_has_char(db: &usvg::fontdb::Database, id: usvg::fontdb::ID, ch: char) -> bool {
     db.with_face_data(id, |font_data, face_index| {
-        ttf_parser::Face::parse(font_data, face_index)
-            .ok()
-            .and_then(|face| face.glyph_index(ch))
-            .is_some()
+        skrifa::FontRef::from_index(font_data, face_index).is_ok_and(|face| {
+            let cmap = face.charmap();
+            !cmap.is_symbol() && cmap.map(ch).is_some()
+        })
     })
     .unwrap_or(false)
 }
@@ -935,6 +936,16 @@ mod tests {
         // "removal index (is 5) should be < len (is 5)".
         usvg::Tree::from_data(svg.as_bytes(), &options)
             .expect("SVG with mixed-font text should parse");
+    }
+
+    #[test]
+    fn svg_fallback_checks_the_cmap_even_for_glyphs_without_an_outline() {
+        let mut db = Database::new();
+        db.load_font_data(include_bytes!("../test_fonts/GpuiTestColor.ttf").to_vec());
+        let families = &["GpuiTestColor"];
+        let id = select_emoji_font('A', &[], &db, families).unwrap();
+        assert_eq!(select_emoji_font('B', &[], &db, families), None);
+        assert_eq!(select_emoji_font('A', &[id], &db, families), None);
     }
 
     #[test]
