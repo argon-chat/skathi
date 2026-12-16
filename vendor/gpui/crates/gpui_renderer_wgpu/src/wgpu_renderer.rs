@@ -3323,7 +3323,7 @@ mod line_tests {
                     border_style: if row < 2 {
                         BorderStyle::Dotted
                     } else {
-                        BorderStyle::Double
+                        BorderStyle::Double.for_widths(Edges::all(gpui::px(w as f32)))
                     },
                     border_color: gpui::black(),
                     ..Default::default()

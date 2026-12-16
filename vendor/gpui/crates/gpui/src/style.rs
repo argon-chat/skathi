@@ -1186,7 +1186,7 @@ impl std::hash::Hash for TabSize {
 /// ([`TextStyle::wrap`]). Part of the line layout cache's key.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TextWrap {
-    /// Expand word spaces on soft-wrapped lines.
+    /// Distribute spare width on soft-wrapped lines.
     pub justify: bool,
     /// Balance at most six soft lines.
     pub balance: bool,

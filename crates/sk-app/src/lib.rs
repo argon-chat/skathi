@@ -1596,6 +1596,10 @@ fn run_app() {
                 sk_tree::set_sync_layout(sync_layout);
                 let text_system = cx.text_system().clone();
                 sk_css::set_font_source(move || text_system.all_font_names());
+                let decoration_system = cx.text_system().clone();
+                sk_css::set_underline_thickness_source(move |font, size| {
+                    decoration_system.underline_thickness(decoration_system.resolve_font(font), gpui::px(size)).0
+                });
                 let aspect_system = cx.text_system().clone();
                 sk_css::set_font_aspect_source(move |font, aspect| {
                     aspect_system.font_aspect(aspect_system.resolve_font(font), aspect)

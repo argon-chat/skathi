@@ -1207,12 +1207,15 @@ const typography = section("Typography and text", [
   nativeProp("text-align", "Sets the horizontal alignment of the lines of text in a block.", {
     values: [v("left", OK), v("right", OK), v("center", OK), v("start", OK), v("end", OK), v("justify", OK)],
     notes: [
-      "Justification expands word spaces on wrapped lines. The final line and lines ending in a forced break keep their natural spacing.",
+      "Justification expands word separators, including nonbreaking spaces, and gaps around Han characters and kana. Tabs keep their stops. A final line, a line ending in a forced break or a line with no gaps keeps its natural spacing.",
     ],
     related: ["text-align-last", "text-justify"],
   }),
   prop("text-align-last", NO, "Sets the alignment of the last line of a block.", { related: ["text-align"] }),
-  prop("text-justify", NO, "Sets how justified text distributes its spacing.", { related: ["text-align"] }),
+  prop("text-justify", NO, "Sets how justified text distributes its spacing.", {
+    notes: ["The renderer always chooses gaps automatically. Explicit justification modes are unsupported."],
+    related: ["text-align"],
+  }),
   nativeProp(
     "text-indent",
     "Offsets the first line of a block by a length or a percentage. Negative values move it outside the starting edge.",
@@ -1244,6 +1247,7 @@ const typography = section("Typography and text", [
     related: ["text-decoration"],
   }),
   nativeProp("text-decoration-thickness", "Sets the thickness of text decoration lines.", {
+    notes: ["`auto` and `from-font` use the selected font's underline thickness. Percentages are relative to 1em."],
     related: ["text-decoration", "text-underline-offset"],
   }),
   nativeProp("text-underline-offset", "Offsets an underline from the text. Negative lengths raise it.", {

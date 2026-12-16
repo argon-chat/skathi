@@ -3271,19 +3271,21 @@ pub fn set_effect_clock_origin(origin: std::time::Instant) -> bool {
 /// The stroke painted by one text decoration primitive.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
-#[repr(u32)]
-pub enum DecorationStyle {
+#[repr(transparent)]
+pub struct DecorationStyle(u32);
+
+#[allow(non_upper_case_globals)]
+impl DecorationStyle {
     /// Continuous.
-    #[default]
-    Solid,
+    pub const Solid: Self = Self(0);
     /// Sinusoid.
-    Wavy,
+    pub const Wavy: Self = Self(1);
     /// Rectangular dashes.
-    Dashed,
+    pub const Dashed: Self = Self(2);
     /// Round dots.
-    Dotted,
+    pub const Dotted: Self = Self(3);
     /// Parallel strokes.
-    Double,
+    pub const Double: Self = Self(4);
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -3375,6 +3377,31 @@ impl BorderStyle {
     pub const Dotted: Self = Self(2);
     /// Two strokes with a gap.
     pub const Double: Self = Self(3);
+
+    /// Choose double rules before device snapping so zoom cannot change the style.
+    pub fn for_widths(self, widths: Edges<Pixels>) -> Self {
+        if self.0 < Self::Double.0 {
+            return self;
+        }
+        let side = |shift: u32, width: Pixels| {
+            let style = if self.0 & 256 == 0 {
+                self
+            } else {
+                Self((self.0 >> shift) & 3)
+            };
+            if style == Self::Double && width.0 < 3. {
+                Self::Solid
+            } else {
+                style
+            }
+        };
+        Self::sides(Edges {
+            top: side(0, widths.top),
+            right: side(2, widths.right),
+            bottom: side(4, widths.bottom),
+            left: side(6, widths.left),
+        })
+    }
 
     /// Uniform borders keep their scalar encoding. Otherwise use two bits per side.
     pub fn sides(sides: Edges<Self>) -> Self {
@@ -4122,6 +4149,31 @@ mod tests {
         scene.insert_primitive(quad(5.));
         scene.pop_layer();
         assert_eq!(batch_labels(&mut scene), ["underlines (1)", "quads (1)"]);
+    }
+
+    #[test]
+    fn double_rules_use_logical_width_per_side() {
+        use BorderStyle as B;
+        assert_eq!(B::Double.for_widths(Edges::all(px(2.))), B::Solid);
+        assert_eq!(B::Double.for_widths(Edges::all(px(3.))), B::Double);
+        let style = B::sides(Edges {
+            top: B::Double,
+            right: B::Dashed,
+            bottom: B::Double,
+            left: B::Dotted,
+        });
+        assert_eq!(
+            style.for_widths(Edges {
+                bottom: px(3.),
+                ..Edges::all(px(2.))
+            }),
+            B::sides(Edges {
+                top: B::Solid,
+                right: B::Dashed,
+                bottom: B::Double,
+                left: B::Dotted
+            })
+        );
     }
 
     #[test]

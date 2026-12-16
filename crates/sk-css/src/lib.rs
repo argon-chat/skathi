@@ -87,13 +87,14 @@ pub fn image_rendering(vars: &Vars) -> &'static str {
 pub use mapper::{
     accepts_declaration, font_aspect, noting_viewport_units, parse_inline, parse_inline_full,
     parse_inline_style, parse_inline_with_transitions, rem_basis, set_font_aspect_source,
-    set_font_metric_source, set_font_source, set_rem_basis, set_viewport_basis,
-    set_web_font_families, take_font_misses, uses_viewport_units, viewport_basis, BackgroundLayer,
-    BackgroundSize, BackgroundUrl, CurrentColorTargets, Decls, Extras, FontRelativeMetrics,
-    InlineMotion, InlinePriority, InlineStyle, ListMarker, MaskClips, MaskCompositing, MaskImages,
-    MaskPatch, MaskStack, ObjectFit, OverscrollBehavior, PaintLayer, RadiusInherit, ScrollbarWidth,
-    SvgPaint, TextFill, TextTransform, TileLength, TouchAction, UserSelect, VerticalAlign,
-    WhiteSpaceMode, WindowControl, WindowDrag, INITIAL_REM_BASIS, INITIAL_VIEWPORT_BASIS,
+    set_font_metric_source, set_font_source, set_rem_basis, set_underline_thickness_source,
+    set_viewport_basis, set_web_font_families, take_font_misses, uses_viewport_units,
+    viewport_basis, BackgroundLayer, BackgroundSize, BackgroundUrl, CurrentColorTargets, Decls,
+    Extras, FontRelativeMetrics, InlineMotion, InlinePriority, InlineStyle, ListMarker, MaskClips,
+    MaskCompositing, MaskImages, MaskPatch, MaskStack, ObjectFit, OverscrollBehavior, PaintLayer,
+    RadiusInherit, ScrollbarWidth, SvgPaint, TextFill, TextTransform, TileLength, TouchAction,
+    UserSelect, VerticalAlign, WhiteSpaceMode, WindowControl, WindowDrag, INITIAL_REM_BASIS,
+    INITIAL_VIEWPORT_BASIS,
 };
 pub use mapper::{
     backdrop_filter_css, box_shadow_css, parse_color, parse_color_in, rotate_css, scale_css,
@@ -6460,6 +6461,35 @@ mod tests {
                 .width,
             gpui::px(0.0)
         );
+    }
+
+    #[test]
+    fn decoration_thickness_uses_the_computed_font_and_em() {
+        set_underline_thickness_source(|_, size| size * 0.075);
+        for (value, expected) in [
+            ("", 3.),
+            ("text-decoration-thickness:auto", 3.),
+            ("text-decoration-thickness:from-font", 3.),
+            ("text-decoration-thickness:10%", 4.),
+        ] {
+            let sheet = format!(
+                ".box {{ text-decoration-line: underline overline line-through }} \
+                 .box {{ {value} }} .box {{ font-size:40px }}"
+            );
+            let (base, d) = computed_with_env(&sheet, &Env::default());
+            assert!(d.is_empty(), "{d:?}");
+            assert_eq!(
+                base.text.underline.unwrap().thickness,
+                gpui::px(expected),
+                "{value}"
+            );
+            assert_eq!(
+                base.text.strikethrough.unwrap().thickness,
+                gpui::px(expected),
+                "{value}"
+            );
+        }
+        set_underline_thickness_source(|_, _| 0.);
     }
 
     #[test]

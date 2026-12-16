@@ -605,10 +605,9 @@ impl DecorationPatch {
     }
 }
 
-/// gpui paints a zero-thickness line as nothing, so a declared line starts at CSS `auto`'s usual 1px.
 fn underline_line() -> gpui::UnderlineStyle {
     gpui::UnderlineStyle {
-        thickness: px(1.0),
+        thickness: px(underline_thickness()),
         ..Default::default()
     }
 }
@@ -616,7 +615,7 @@ fn underline_line() -> gpui::UnderlineStyle {
 fn strike_line() -> gpui::StrikethroughStyle {
     gpui::StrikethroughStyle {
         style: Default::default(),
-        thickness: px(1.0),
+        thickness: px(underline_thickness()),
         color: None,
     }
 }
@@ -2623,7 +2622,26 @@ pub fn set_font_metric_source(
 }
 
 thread_local! {
+    static UNDERLINE_SOURCE: std::cell::RefCell<Option<Box<dyn Fn(&gpui::Font,f32)->f32>>> = const {std::cell::RefCell::new(None)};
     static FONT_ASPECT_SOURCE: std::cell::RefCell<Option<Box<dyn Fn(&gpui::Font, gpui::FontAspect) -> f32>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Installs the host's underline thickness in CSS pixels.
+pub fn set_underline_thickness_source(source: impl Fn(&gpui::Font, f32) -> f32 + 'static) {
+    UNDERLINE_SOURCE.with(|slot| *slot.borrow_mut() = Some(Box::new(source)));
+    FONT_METRIC_GENERATION.with(|generation| generation.set(generation.get().wrapping_add(1)));
+}
+
+fn underline_thickness() -> f32 {
+    let size = em_basis();
+    FONT_FACE
+        .with(|face| {
+            let face = face.borrow();
+            let font = face.as_ref()?;
+            UNDERLINE_SOURCE.with(|slot| slot.borrow().as_ref().map(|source| source(font, size)))
+        })
+        .filter(|v| v.is_finite() && *v > 0.)
+        .unwrap_or(size / 16.)
 }
 
 /// Installs the host's `font-size-adjust` aspect values: a font's metric per em.
@@ -5857,7 +5875,8 @@ fn apply_property(
             use lightningcss::properties::text::TextDecorationThickness as T;
             x.decoration.thickness = match t {
                 T::LengthPercentage(DimensionPercentage::Dimension(l)) => length_value_px(l),
-                T::Auto => Some(1.0),
+                T::LengthPercentage(DimensionPercentage::Percentage(p)) => Some(p.0 * em_basis()),
+                T::Auto | T::FromFont => Some(underline_thickness()),
                 _ => None,
             };
             x.decoration.apply(&mut r.text);

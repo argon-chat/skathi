@@ -476,6 +476,48 @@ pub struct ShapedGlyph {
     pub is_emoji: bool,
 }
 
+fn word_separator(ch: char) -> bool {
+    matches!(
+        ch,
+        ' ' | '\u{a0}' | '\u{1361}' | '\u{10100}' | '\u{10101}' | '\u{1039f}' | '\u{1091f}'
+    )
+}
+
+fn cjk_gap(a: char, b: char) -> bool {
+    use icu_properties::{
+        CodePointMapData,
+        props::{LineBreak, Script},
+    };
+    if a.is_ascii() && b.is_ascii() {
+        return false;
+    }
+    let scripts = CodePointMapData::<Script>::new();
+    let cjk = |ch| {
+        matches!(
+            scripts.get(ch),
+            Script::Han | Script::Hiragana | Script::Katakana
+        )
+    };
+    if !cjk(a) && !cjk(b) {
+        return false;
+    }
+    let lb = CodePointMapData::<LineBreak>::new();
+    !matches!(
+        lb.get(a),
+        LineBreak::OpenPunctuation | LineBreak::WordJoiner | LineBreak::Glue
+    ) && !matches!(
+        lb.get(b),
+        LineBreak::ClosePunctuation
+            | LineBreak::CloseParenthesis
+            | LineBreak::Exclamation
+            | LineBreak::InfixNumeric
+            | LineBreak::Nonstarter
+            | LineBreak::WordJoiner
+            | LineBreak::Glue
+    ) && a != '\u{fffc}'
+        && b != '\u{fffc}'
+}
+
 impl LineLayout {
     // Subsequent lines subtract the first glyph's x when painting and hit testing.
     fn indent_first_line(&mut self, indent: Pixels) {
@@ -494,7 +536,8 @@ impl LineLayout {
         let mut first = 0;
         let mut row = 0;
         let mut space = None;
-        let mut seen_word = false;
+        let mut previous: Option<char> = None;
+        let mut last_index = None;
         let glyphs = self.runs.iter().enumerate().flat_map(|(run_ix, run)| {
             run.glyphs
                 .iter()
@@ -523,15 +566,37 @@ impl LineLayout {
                 }
                 start = g.position.x;
                 space = None;
-                seen_word = false;
+                previous = None;
             }
-            if text.as_bytes().get(g.index) == Some(&b' ') {
+            if last_index == Some(g.index) {
+                continue;
+            }
+            last_index = Some(g.index);
+            let Some(ch) = text.get(g.index..).and_then(|s| s.chars().next()) else {
+                continue;
+            };
+            if ch == '\t' {
+                // Earlier expansion would move the tab stop itself.
+                shifts.truncate(first);
+                space = None;
+                previous = None;
+            } else if word_separator(ch) {
                 space.get_or_insert(g.position.x);
             } else {
-                if space.take().is_some() && seen_word {
-                    shifts.push((i, px(0.)));
+                let after_space = space.take().is_some();
+                if let Some(prev) = previous {
+                    if !(prev.is_ascii() && ch.is_ascii())
+                        && !unicode_segmentation::GraphemeCursor::new(g.index, text.len(), true)
+                            .is_boundary(text, 0)
+                            .unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    if after_space || cjk_gap(prev, ch) {
+                        shifts.push((i, px(0.)));
+                    }
                 }
-                seen_word = true;
+                previous = Some(ch);
             }
         }
         let mut shifts = shifts.into_iter().peekable();
@@ -3024,6 +3089,94 @@ pub(super) mod tests {
             }
             eprintln!("justify {:?}", now.elapsed());
         }
+    }
+
+    #[test]
+    fn justified_unicode_separators_and_ideographs_share_the_slack() {
+        let system = proportional();
+        let positions = |text: &str, width: f32| {
+            let runs = sized_runs(&[(text.len(), None, None)]);
+            let lines = system
+                .shape_text_with(
+                    text.to_owned().into(),
+                    px(16.),
+                    &runs,
+                    Some(px(width)),
+                    None,
+                    TextWrap {
+                        justify: true,
+                        ..TextWrap::BREAK_WORD
+                    },
+                )
+                .unwrap();
+            let line = &lines[0];
+            text.char_indices()
+                .map(|(i, _)| line.position_for_index(i, px(20.)).unwrap().x.0)
+                .collect::<Vec<_>>()
+        };
+        for separator in [
+            '\u{a0}',
+            '\u{1361}',
+            '\u{10100}',
+            '\u{10101}',
+            '\u{1039f}',
+            '\u{1091f}',
+        ] {
+            let text = format!("aa{separator}bb cccc");
+            assert_eq!(positions(&text, 52.)[3], 36., "{text}");
+        }
+        for text in ["天地玄黃宇宙洪荒", "あいうえおかきく", "アイウエオカキク"]
+        {
+            assert_eq!(&positions(text, 38.)[..5], &[0., 10., 20., 30., 38.]);
+        }
+        assert_eq!(
+            &positions("ab中日cd中文", 38.)[..5],
+            &[0., 8., 19., 30., 38.]
+        );
+        assert_eq!(&positions("ab中\u{301}日月", 38.)[..4], &[0., 8., 22., 30.]);
+        assert_eq!(&positions("abcdefgh", 38.)[..4], &[0., 8., 16., 24.]);
+    }
+
+    #[test]
+    fn justification_preserves_tab_stops_and_inline_atom_width() {
+        let system = proportional();
+        let rules = TextWrap {
+            justify: true,
+            tab_size: TabSize::Length(px(40.)),
+            ..TextWrap::BREAK_WORD
+        };
+        let text = "a b\tc d eeee";
+        let runs = sized_runs(&[(text.len(), None, None)]);
+        let lines = system
+            .shape_text_with(text.into(), px(16.), &runs, Some(px(76.)), None, rules)
+            .unwrap();
+        let pos = |i| lines[0].position_for_index(i, px(20.)).unwrap().x;
+        assert_eq!(pos(2), px(16.));
+        assert_eq!(pos(4), px(40.));
+        assert_eq!(pos(6), px(68.));
+
+        let atom = InlineBox {
+            width: px(20.),
+            ascent: px(12.),
+            descent: px(4.),
+        };
+        let text = "a \u{fffc}b cccc";
+        let runs = sized_runs(&[
+            (2, None, None),
+            (3, None, Some(atom)),
+            (text.len() - 5, None, None),
+        ]);
+        let lines = system
+            .shape_text_with(text.into(), px(16.), &runs, Some(px(56.)), None, rules)
+            .unwrap();
+        let line = &lines[0];
+        let pos = |i| line.position_for_index(i, px(20.)).unwrap();
+        assert_eq!(pos(2).x, px(28.));
+        assert_eq!(pos(5).x - pos(2).x, atom.width);
+        assert_eq!(
+            line.closest_index_for_position(pos(2) + point(px(18.), px(2.)), px(20.)),
+            Ok(5)
+        );
     }
 
     #[test]

@@ -1169,7 +1169,7 @@ float4 quad_color(QuadFragmentInput input) {
             if (style >= 256u) { style = (style >> (side * 2u)) & 3u; }
             if (style == 2u && w > 0.0) {
                 border_color.a *= dot_coverage(along, depth, span, w, r0, r1);
-            } else if (style == 3u && w >= 3.0) {
+            } else if (style == 3u) {
                 border_color.a *= saturate(0.5 + abs(-outer_sdf - w * 0.5) - w / 6.0);
             }
         }

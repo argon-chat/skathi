@@ -413,7 +413,8 @@ fn declaration(
         .unwrap_or(name);
     let entry = catalog::entry(base);
     if entry.is_some_and(|e| e.status == Status::Unsupported) {
-        if matches!(lower.as_str(), "none" | "auto" | "normal")
+        if (matches!(lower.as_str(), "none" | "auto" | "normal")
+            && !(base == "text-justify" && lower == "none"))
             || matches!(
                 (base, lower.as_str()),
                 ("direction", "ltr")
@@ -609,6 +610,18 @@ mod tests {
             tailwind: false,
         });
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn explicit_justification_modes_get_an_advisory() {
+        for mode in ["inter-word", "inter-character", "none"] {
+            let notes = inspect(&Block {
+                nodes: vec![decl("text-justify", mode, 0)],
+                tag: None,
+                tailwind: false,
+            });
+            assert!(notes.iter().any(|n| n.code == "SK4001"), "{mode}");
+        }
     }
 
     #[test]

@@ -502,7 +502,7 @@ pub const CATALOG: &[Entry] = &[
     e("text-decoration-line", Supported, &["overline", "underline overline", "none", "underline"], &[], ""),
     e("text-decoration-skip-ink", Partial, &["none"], &["auto"], "The underline is one unbroken line"),
     e("text-decoration-style", Supported, &["dashed", "dotted", "double", "solid", "wavy"], &[], ""),
-    e("text-decoration-thickness", Supported, &["1px", "2px"], &[], ""),
+    e("text-decoration-thickness", Supported, &["1px", "2px","auto","from-font","10%"], &[], ""),
     e("text-emphasis", Unsupported, &[], &["dot"], ""),
     e("text-emphasis-color", Unsupported, &[], &["red"], ""),
     e("text-emphasis-position", Unsupported, &[], &["under"], ""),

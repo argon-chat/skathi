@@ -8194,7 +8194,7 @@ impl Window {
             border_color: quad.border_color.opacity(opacity),
             corner_radii: quad.corner_radii.scale(self.scale_factor()),
             border_widths: snapped_border_widths,
-            border_style: quad.border_style,
+            border_style: quad.border_style.for_widths(quad.border_widths),
             transformation: self.element_transform,
             corner_shapes: CornerShapes::new(&quad.corner_shapes),
         };
@@ -16064,8 +16064,8 @@ mod tests {
             for origin in [-101, -3, -2, -1, 0, 1, 2, 3, 101] {
                 for width in [0, 1, 3, 84] {
                     for thickness in [0, 1, 4, 7] {
-                        use crate::DecorationStyle::*;
-                        for pattern in [Solid, Wavy, Double, Dotted, Dashed] {
+                        use crate::DecorationStyle as D;
+                        for pattern in [D::Solid, D::Wavy, D::Double, D::Dotted, D::Dashed] {
                             let style = UnderlineStyle {
                                 thickness: px(thickness as f32 / 4.),
                                 color: Some(hsla(0.25, 0.5, 0.75, 0.5)),
@@ -16078,7 +16078,7 @@ mod tests {
                                 size(
                                     stroke(width),
                                     stroke(thickness)
-                                        * if matches!(pattern, Wavy | Double) {
+                                        * if matches!(pattern, D::Wavy | D::Double) {
                                             3.
                                         } else {
                                             1.
