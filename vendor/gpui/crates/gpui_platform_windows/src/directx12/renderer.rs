@@ -592,6 +592,10 @@ struct Renderer {
     skip_draws: bool,
     present_no_wait: bool,
     layers: Vec<Arc<Target>>,
+    /// vue-native: per nesting depth, the target a group's prerendered layers
+    /// are drawn into together (`Scene::vn_prerendered_layers`), made only
+    /// for the depths that use one.
+    shared_layers: Vec<Option<Arc<Target>>>,
     snapshot: Option<Arc<Target>>,
     /// vue-native: the snapshot with the underlay sources under it, while the scene has some.
     underlaid: Option<Arc<Target>>,
@@ -759,6 +763,7 @@ impl Renderer {
             skip_draws: false,
             present_no_wait: false,
             layers: Vec::new(),
+            shared_layers: Vec::new(),
             snapshot: None,
             underlaid: None,
             blur: Vec::new(),
@@ -858,6 +863,7 @@ impl Renderer {
         self.hdr = output;
         // Every scratch target and snapshot had the old format.
         self.layers.clear();
+        self.shared_layers.clear();
         self.snapshot = None;
         self.underlaid = None;
         self.blur.clear();
@@ -1007,6 +1013,7 @@ impl Renderer {
 
     fn clear_scratch(&mut self) {
         self.layers.clear();
+        self.shared_layers.clear();
         self.snapshot = None;
         self.underlaid = None;
         self.blur.clear();
@@ -1190,6 +1197,15 @@ impl Renderer {
             depth = depth.max(layer_depth(scene, capture.group as usize, 1)?);
         }
         trim_scratch(&mut self.layers, depth, &mut self.idle_frames.layers);
+        let mut shared = shared_depth(scene, 0, 0);
+        for capture in &scene.vn_captures {
+            shared = shared.max(shared_depth(scene, capture.group as usize, 1));
+        }
+        trim_scratch(
+            &mut self.shared_layers,
+            shared,
+            &mut self.idle_frames.shared_layers,
+        );
         self.vn_age_snapshots(scene);
         let needs_backdrop = Self::prepare_pipelines(scene, self.format, &mut pipelines)?;
         // An HDR window draws its scene into a half-float target of its own and
@@ -1405,6 +1421,7 @@ impl Renderer {
                 width: self.width,
                 height: self.height,
                 layers: &mut self.layers,
+                shared_layers: &mut self.shared_layers,
                 resize_heaps: self.resize_heaps.as_mut(),
                 snapshot: &mut self.snapshot,
                 underlaid: &mut self.underlaid,
@@ -1792,6 +1809,7 @@ const SCRATCH_RELEASE_FRAMES: u32 = 90;
 #[derive(Default)]
 struct ScratchIdle {
     layers: u32,
+    shared_layers: u32,
     backdrop: u32,
     linear: u32,
 }
@@ -1893,6 +1911,43 @@ fn layer_depth(scene: &Scene, group: usize, depth: usize) -> Result<usize> {
         }
     }
     Ok(required)
+}
+
+/// How many shared targets drawing `group` at `depth` needs: one past the
+/// deepest group drawn with prerendered layers (`Encoding::prerender`).
+/// [`layer_depth`] has checked the scene's ranges and nesting.
+fn shared_depth(scene: &Scene, group: usize, depth: usize) -> usize {
+    if depth > MAX_LAYER_DEPTH || group >= scene.vn_group_count() {
+        return 0;
+    }
+    let mut required = if depth < MAX_LAYER_DEPTH && !scene.vn_prerendered_layers(group).is_empty()
+    {
+        depth + 1
+    } else {
+        0
+    };
+    for batch in scene.vn_batches(group) {
+        let VnBatch::Layers(range) = batch else {
+            continue;
+        };
+        for index in range {
+            let Some(layer) = scene.vn_layers.get(index) else {
+                continue;
+            };
+            // A prerendered group is plain: it holds no layers of its own.
+            if layer.group == 0
+                || layer.snapshot_id().is_some()
+                || scene.vn_layer_prerendered(index)
+            {
+                continue;
+            }
+            required = required.max(shared_depth(scene, layer.group as usize, depth + 1));
+            if layer.fill_rule >> 1 != 0 {
+                required = required.max(shared_depth(scene, layer.group as usize + 1, depth + 2));
+            }
+        }
+    }
+    required
 }
 
 fn retain<T: Any + Send + Sync>(retained: &Retained, value: T) {
@@ -2173,6 +2228,7 @@ struct Encoding<'a> {
     width: u32,
     height: u32,
     layers: &'a mut Vec<Arc<Target>>,
+    shared_layers: &'a mut Vec<Option<Arc<Target>>>,
     resize_heaps: Option<&'a mut ResizeHeaps>,
     snapshot: &'a mut Option<Arc<Target>>,
     underlaid: &'a mut Option<Arc<Target>>,
@@ -2379,17 +2435,117 @@ impl Encoding<'_> {
     }
     fn group(&mut self, group: usize, depth: usize) -> Result<()> {
         let scene = self.scene;
+        let shared = self.prerender(group, depth)?;
         for batch in scene.vn_batches(group) {
             match batch {
                 VnBatch::Layers(range) => {
                     for index in range {
-                        self.layer(index, depth)?;
+                        match &shared {
+                            Some(shared) if scene.vn_layer_prerendered(index) => {
+                                let layer = scene
+                                    .vn_layers
+                                    .get(index)
+                                    .context("D3D12 layer index is out of range")?;
+                                if is_empty(&intersect(round_out(&layer.bounds, 0), self.clip)) {
+                                    continue;
+                                }
+                                self.composite(index, layer.flags, &shared.sampled(), None)?;
+                            }
+                            _ => self.layer(index, depth)?,
+                        }
                     }
                 }
                 VnBatch::Primitives(batch) => self.batch(batch)?,
             }
         }
         Ok(())
+    }
+    /// vue-native: draws the groups of `group`'s prerendered layers
+    /// (`Scene::vn_prerendered_layers`) into the shared target of `depth`,
+    /// cleared once where their composites sample, before `group` draws, and
+    /// returns that target ready to sample; the current target is bound again
+    /// afterwards. The groups are plain and paint apart, so one target holds
+    /// them all, and `group` composites each in its place without a pass of
+    /// its own.
+    fn prerender(&mut self, group: usize, depth: usize) -> Result<Option<Arc<Target>>> {
+        let scene = self.scene;
+        let set = scene.vn_prerendered_layers(group);
+        if set.is_empty() || depth >= MAX_LAYER_DEPTH {
+            return Ok(None);
+        }
+        let mut rects = Vec::with_capacity(set.len());
+        for &index in set {
+            let layer = scene
+                .vn_layers
+                .get(index)
+                .context("D3D12 layer index is out of range")?;
+            let rect = intersect(round_out(&layer.bounds, 0), self.clip);
+            if !is_empty(&rect) {
+                rects.push(rect);
+            }
+        }
+        let Some(union) = rects.iter().copied().reduce(|a, b| RECT {
+            left: a.left.min(b.left),
+            top: a.top.min(b.top),
+            right: a.right.max(b.right),
+            bottom: a.bottom.max(b.bottom),
+        }) else {
+            return Ok(None);
+        };
+        if self.shared_layers.len() <= depth {
+            self.shared_layers.resize_with(depth + 1, || None);
+        }
+        let target = match &self.shared_layers[depth] {
+            Some(target) => target.clone(),
+            None => {
+                let target = ResizeHeaps::target(
+                    self.resize_heaps.as_deref_mut(),
+                    Scratch::Shared(depth),
+                    self.gpu,
+                    self.format,
+                    self.width,
+                    self.height,
+                )?;
+                self.shared_layers[depth] = Some(target.clone());
+                target
+            }
+        };
+        let parent = self.target.clone();
+        let parent_clip = self.clip;
+        self.target = target.clone();
+        self.clip = union;
+        self.bind_target(&target)?;
+        // One rectangle per clear: a single clear given more than 32 of them
+        // fails fast inside the D3D12 stack (seen with 33 and up), and the
+        // calls cost no GPU time over one clear of their union.
+        for rect in &rects {
+            unsafe {
+                self.list.ClearRenderTargetView(
+                    target.rtv(),
+                    &[0.0; 4],
+                    Some(std::slice::from_ref(rect)),
+                );
+            }
+        }
+        let mut drawn = Ok(());
+        'draw: for &index in set {
+            let source = scene.vn_layers[index].group as usize;
+            for batch in scene.vn_batches(source) {
+                let VnBatch::Primitives(batch) = batch else {
+                    continue;
+                };
+                drawn = self.batch(batch);
+                if drawn.is_err() {
+                    break 'draw;
+                }
+            }
+        }
+        self.clip = parent_clip;
+        self.target = parent.clone();
+        drawn?;
+        self.bind_target(&parent)?;
+        target.to(self.list, SHADER_READ, self.changes);
+        Ok(Some(target))
     }
     fn layer(&mut self, index: usize, depth: usize) -> Result<()> {
         let layer = *self
@@ -3705,6 +3861,7 @@ mod tests {
             skip_draws: false,
             present_no_wait: false,
             layers: Vec::new(),
+            shared_layers: Vec::new(),
             snapshot: None,
             underlaid: None,
             blur: Vec::new(),
@@ -4279,12 +4436,286 @@ mod tests {
             [0; 4],
             "pixels outside the triangle clip must remain transparent"
         );
-        assert_eq!(renderer.layers.len(), 2);
+        // The colour matrix's plain group is drawn into the shared target of
+        // the text scope's depth before the text scope draws.
+        assert_eq!(renderer.layers.len(), 1);
+        assert_eq!(renderer.shared_layers.iter().flatten().count(), 1);
         draw_repeatedly(&mut renderer, &Scene::default(), SCRATCH_RELEASE_FRAMES)?;
         assert!(
-            renderer.layers.is_empty(),
+            renderer.layers.is_empty() && renderer.shared_layers.is_empty(),
             "closed isolated groups must release their scratch targets"
         );
+        Ok(())
+    }
+
+    fn fade(x: f32, y: f32, width: f32, height: f32, value: f32) -> VnIsolation {
+        let (right, bottom) = (x + width, y + height);
+        VnIsolation {
+            geometry: Arc::new(VnClipGeometry {
+                fill_rule: VnFillRule::NonZero,
+                segments: vec![
+                    [x, y, right, y],
+                    [right, y, right, bottom],
+                    [right, bottom, x, bottom],
+                    [x, bottom, x, y],
+                ],
+                bounds: bounds(x, y, width, height),
+            }),
+            color_matrix: None,
+            text_paint: None,
+            content_mask: mask(right, bottom),
+            capture: None,
+            opacity: Some(VnOpacity { group_id: 0, value }),
+        }
+    }
+
+    /// gpui_wgpu's and gpui_apple's `fades_drawn_in_one_shared_pass_composite_in_paint_order`.
+    #[::core::prelude::v1::test]
+    #[ignore = "requires a native D3D12 hardware adapter; run explicitly for renderer qualification"]
+    fn native_fades_drawn_in_one_shared_pass_composite_in_paint_order() -> Result<()> {
+        let mut renderer = offscreen(64, 64)?;
+        let content_mask = mask(64., 64.);
+        let mut scene = Scene::default();
+        // Two cards apart, each a red box under a blue one; a green box
+        // painted between them under the second; and a third card over the
+        // first, which cannot share the first one's target.
+        for x in [0., 32.] {
+            if x > 0. {
+                scene.insert_primitive(quad(bounds(x, 0., 24., 24.), rgb(0x00ff00), content_mask));
+            }
+            scene.vn_push_isolation(fade(0., 0., 64., 64., 0.5));
+            scene.insert_primitive(quad(bounds(x, 0., 24., 24.), rgb(0xff0000), content_mask));
+            scene.insert_primitive(quad(
+                bounds(x + 8., 0., 8., 24.),
+                rgb(0x0000ff),
+                content_mask,
+            ));
+            scene.vn_pop_isolation();
+        }
+        scene.vn_push_isolation(fade(0., 0., 64., 64., 0.5));
+        scene.insert_primitive(quad(bounds(0., 16., 24., 24.), rgb(0xffffff), content_mask));
+        scene.vn_pop_isolation();
+        scene.finish();
+        assert_eq!(scene.vn_prerendered_layers(0), &[0, 1]);
+        assert!(!scene.vn_layer_prerendered(2));
+        let image = renderer.render_to_image(&scene, WindowBackgroundAppearance::Transparent)?;
+        let assert_close = |x: u32, y: u32, expected: [u8; 4], what: &str| {
+            let actual = image.get_pixel(x, y).0;
+            assert!(
+                actual
+                    .iter()
+                    .zip(expected)
+                    .all(|(actual, expected)| actual.abs_diff(expected) <= 2),
+                "{what}: {actual:?}, expected {expected:?}"
+            );
+        };
+        assert_close(4, 4, [128, 0, 0, 128], "first card's red");
+        assert_close(12, 4, [0, 0, 128, 128], "blue over red, faded once");
+        // Over the opaque green, the second card blends half and half.
+        assert_close(36, 4, [128, 128, 0, 255], "red over green");
+        assert_close(44, 4, [0, 128, 128, 255], "blue over green");
+        // The third card over the first: white at half over the half-red.
+        assert_close(4, 20, [191, 128, 128, 191], "third over first");
+        assert_close(4, 36, [128, 128, 128, 128], "third alone");
+        assert_eq!(
+            image.get_pixel(60, 60).0,
+            [0; 4],
+            "nothing was painted there"
+        );
+        // The two cards share one target; the third draws through its own.
+        assert_eq!(renderer.layers.len(), 1);
+        assert_eq!(renderer.shared_layers.iter().flatten().count(), 1);
+        draw_repeatedly(&mut renderer, &Scene::default(), SCRATCH_RELEASE_FRAMES)?;
+        assert!(
+            renderer.layers.is_empty() && renderer.shared_layers.is_empty(),
+            "a shared target is released like the other scratch targets"
+        );
+        Ok(())
+    }
+
+    /// More fades in one shared target than a single clear takes rectangles.
+    #[::core::prelude::v1::test]
+    #[ignore = "requires a native D3D12 hardware adapter; run explicitly for renderer qualification"]
+    fn native_many_shared_fades_each_composite_their_own_card() -> Result<()> {
+        let mut renderer = offscreen(64, 64)?;
+        let content_mask = mask(64., 64.);
+        let mut scene = Scene::default();
+        let card = |index: u32| (index % 8 * 8, index / 8 * 8);
+        for index in 0..48 {
+            let (x, y) = card(index);
+            scene.vn_push_isolation(fade(0., 0., 64., 64., 0.5));
+            scene.insert_primitive(quad(
+                bounds(x as f32, y as f32, 6., 6.),
+                rgb(0xff0000),
+                content_mask,
+            ));
+            scene.insert_primitive(quad(
+                bounds(x as f32 + 2., y as f32, 2., 6.),
+                rgb(0x0000ff),
+                content_mask,
+            ));
+            scene.vn_pop_isolation();
+        }
+        scene.finish();
+        assert_eq!(scene.vn_prerendered_layers(0).len(), 48);
+        let image = renderer.render_to_image(&scene, WindowBackgroundAppearance::Transparent)?;
+        for index in 0..48 {
+            let (x, y) = card(index);
+            for (dx, expected) in [(0, [128, 0, 0, 128]), (2, [0, 0, 128, 128])] {
+                let actual = image.get_pixel(x + dx, y + 1).0;
+                assert!(
+                    actual
+                        .iter()
+                        .zip(expected)
+                        .all(|(actual, expected)| actual.abs_diff(expected) <= 2),
+                    "card {index} at +{dx}: {actual:?}, expected {expected:?}"
+                );
+            }
+            assert_eq!(
+                image.get_pixel(x + 7, y + 7).0,
+                [0; 4],
+                "gap of card {index}"
+            );
+        }
+        assert_eq!(image.get_pixel(4, 60).0, [0; 4], "below the cards");
+        Ok(())
+    }
+
+    /// 48 faded cards, as gpui_apple's `faded_cards_frame_cost`: the GPU time
+    /// per frame (timestamp queries around the frame's command list) grouped
+    /// and with the opacity in each primitive, and the CPU time recording it.
+    /// `cargo test --release -p skathi-gpui-windows --lib faded_cards -- --ignored --nocapture`
+    #[::core::prelude::v1::test]
+    #[ignore = "a benchmark; requires a native D3D12 hardware adapter"]
+    fn native_faded_cards_frame_cost() -> Result<()> {
+        let (width, height) = (1920u32, 1200u32);
+        let whole = mask(width as f32, height as f32);
+        let scene = |grouped: bool| {
+            let mut scene = Scene::default();
+            scene.insert_primitive(quad(
+                bounds(0., 0., width as f32, height as f32),
+                rgb(0x202020),
+                whole,
+            ));
+            for index in 0..48 {
+                let (x, y) = (
+                    (index % 8) as f32 * 236. + 12.,
+                    (index / 8) as f32 * 196. + 12.,
+                );
+                let alpha = if grouped { 1. } else { 0.5 };
+                let faded = |rect, color: u32| {
+                    let mut color = rgb(color);
+                    color.a = alpha;
+                    quad(rect, color, whole)
+                };
+                if grouped {
+                    scene.vn_push_isolation(fade(0., 0., width as f32, height as f32, 0.5));
+                }
+                scene.insert_primitive(faded(bounds(x, y, 220., 180.), 0x3050a0));
+                scene.insert_primitive(faded(bounds(x + 12., y + 12., 48., 48.), 0xffffff));
+                scene.insert_primitive(faded(bounds(x + 12., y + 72., 196., 20.), 0xe0e0e0));
+                if grouped {
+                    scene.vn_pop_isolation();
+                }
+            }
+            scene.finish();
+            scene
+        };
+        let mut renderer = offscreen(width, height)?;
+        let gpu = renderer.gpu.clone();
+        let target = Target::new_in(&gpu, FORMAT, width, height, 1)?;
+        let mut queries = None;
+        unsafe {
+            gpu.device.CreateQueryHeap(
+                &D3D12_QUERY_HEAP_DESC {
+                    Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+                    Count: 2,
+                    NodeMask: 0,
+                },
+                &mut queries,
+            )?;
+        }
+        let queries: ID3D12QueryHeap = queries.context("timestamp query heap")?;
+        let readback =
+            gpu.create_buffer(16, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST)?;
+        let frequency = unsafe { gpu.queue.GetTimestampFrequency()? } as f64;
+        // The queue waits on this gate until the frame's three command lists
+        // are all submitted, so the GPU never idles between the timestamps.
+        let gate: ID3D12Fence = unsafe { gpu.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
+        let mut gate_value = 0u64;
+        let mut uploads = UploadPool::default();
+        let mut previous = 0;
+        for grouped in [false, true, false, true] {
+            let scene = scene(grouped);
+            let (mut gpu_seconds, mut cpu_seconds) = (0., 0.);
+            let frames = 300;
+            for frame_index in 0..frames + 20 {
+                gate_value += 1;
+                gpu.submit_after(
+                    vec![Arc::new(queries.clone()) as KeepAlive],
+                    Some((&gate, gate_value)),
+                    |list| {
+                        unsafe { list.EndQuery(&queries, D3D12_QUERY_TYPE_TIMESTAMP, 0) };
+                        Ok(())
+                    },
+                )?;
+                uploads.begin(gpu.completed_value(), previous)?;
+                let start = Instant::now();
+                renderer.render(
+                    &scene,
+                    WindowBackgroundAppearance::Transparent,
+                    target.clone(),
+                    false,
+                    &mut uploads,
+                )?;
+                let encoded = start.elapsed().as_secs_f64();
+                uploads.finish();
+                previous = gpu.submit(
+                    vec![
+                        Arc::new(queries.clone()) as KeepAlive,
+                        Arc::new(readback.clone()) as KeepAlive,
+                    ],
+                    |list| {
+                        unsafe {
+                            list.EndQuery(&queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+                            list.ResolveQueryData(
+                                &queries,
+                                D3D12_QUERY_TYPE_TIMESTAMP,
+                                0,
+                                2,
+                                &readback,
+                                0,
+                            );
+                        }
+                        Ok(())
+                    },
+                )?;
+                unsafe { gate.Signal(gate_value)? };
+                gpu.wait_for(previous)?;
+                let mut mapped = ptr::null_mut();
+                let mut stamps = [0u64; 2];
+                unsafe {
+                    readback.Map(
+                        0,
+                        Some(&D3D12_RANGE { Begin: 0, End: 16 }),
+                        Some(&mut mapped),
+                    )?;
+                    ptr::copy_nonoverlapping(mapped as *const u64, stamps.as_mut_ptr(), 2);
+                    readback.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
+                }
+                if frame_index >= 20 {
+                    cpu_seconds += encoded;
+                    gpu_seconds += stamps[1].saturating_sub(stamps[0]) as f64 / frequency;
+                }
+            }
+            println!(
+                "grouped {grouped}: layers {}, prerendered {}, GPU {:.3} ms, CPU record {:.3} ms per frame",
+                scene.vn_layers.len(),
+                scene.vn_prerendered_layers(0).len(),
+                gpu_seconds * 1000. / frames as f64,
+                cpu_seconds * 1000. / frames as f64
+            );
+        }
         Ok(())
     }
 
