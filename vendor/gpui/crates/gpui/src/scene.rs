@@ -3268,6 +3268,24 @@ pub fn set_effect_clock_origin(origin: std::time::Instant) -> bool {
     EFFECT_CLOCK_ORIGIN.set(origin).is_ok()
 }
 
+/// The stroke painted by one text decoration primitive.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[repr(u32)]
+pub enum DecorationStyle {
+    /// Continuous.
+    #[default]
+    Solid,
+    /// Sinusoid.
+    Wavy,
+    /// Rectangular dashes.
+    Dashed,
+    /// Round dots.
+    Dotted,
+    /// Parallel strokes.
+    Double,
+}
+
 #[derive(Debug, Copy, Clone)]
 #[repr(C)]
 #[expect(missing_docs)]
@@ -3278,7 +3296,7 @@ pub struct Underline {
     pub content_mask: ContentMask<ScaledPixels>,
     pub color: Hsla,
     pub thickness: ScaledPixels,
-    pub style: crate::DecorationStyle,
+    pub style: DecorationStyle,
     /// See [`Quad::transformation`]. An underline rides along with the text it
     /// decorates, so it takes the same ambient transform the glyph sprites do.
     pub transformation: TransformationMatrix,

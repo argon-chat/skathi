@@ -2816,24 +2816,6 @@ impl Default for Style {
     }
 }
 
-/// The stroke painted by one text decoration primitive.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(JsonSchema))]
-#[repr(u32)]
-pub enum DecorationStyle {
-    /// Continuous.
-    #[default]
-    Solid,
-    /// Sinusoid.
-    Wavy,
-    /// Rectangular dashes.
-    Dashed,
-    /// Round dots.
-    Dotted,
-    /// Parallel strokes.
-    Double,
-}
-
 /// The edges decorated by an underline run.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
@@ -2859,7 +2841,7 @@ pub struct UnderlineStyle {
 
     /// The line pattern.
     #[serde(default)]
-    pub style: DecorationStyle,
+    pub style: crate::DecorationStyle,
     /// The decorated text edges.
     #[serde(default)]
     pub lines: DecorationLines,
@@ -2876,7 +2858,7 @@ pub struct UnderlineStyle {
 pub struct StrikethroughStyle {
     /// The line pattern.
     #[serde(default)]
-    pub style: DecorationStyle,
+    pub style: crate::DecorationStyle,
     /// The thickness of the strikethrough.
     pub thickness: Pixels,
 
