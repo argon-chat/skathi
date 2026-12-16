@@ -2972,17 +2972,15 @@ impl Engine {
         let mut extras = Extras::default();
         // Kept out of `base`: a `::after { content: "" }` must not give the originating element an
         // empty content string.
-        let mut before = (StyleRefinement::default(), Extras::default());
-        let mut after = (StyleRefinement::default(), Extras::default());
-        let mut placeholder = (StyleRefinement::default(), Extras::default());
-        let mut selection = (StyleRefinement::default(), Extras::default());
+        let mut before: Option<(StyleRefinement, Extras)> = None;
+        let mut after: Option<(StyleRefinement, Extras)> = None;
+        let mut placeholder: Option<(StyleRefinement, Extras)> = None;
+        let mut selection: Option<(StyleRefinement, Extras)> = None;
         let mut parts: [Option<Box<(StyleRefinement, Extras)>>; 2] = Default::default();
-        let mut file_button = (StyleRefinement::default(), Extras::default());
+        let mut file_button: Option<(StyleRefinement, Extras)> = None;
         let mut controls: [Option<ControlFold>; 4] = Default::default();
         let mut editor_parts: Vec<(EditorPartKind, &'static str, (StyleRefinement, Extras))> =
             Vec::new();
-        let (mut any_before, mut any_after, mut any_placeholder) = (false, false, false);
-        let (mut any_selection, mut any_file_button) = (false, false);
         let mut rung_outline = [mapper::OutlinePatch::default(); STATE_RUNGS];
         let mut held_decoration: Option<mapper::DecorationPatch> = None;
         macro_rules! over_state_buckets {
@@ -3170,25 +3168,22 @@ impl Engine {
                         );
                         continue;
                     }
-                    let mut seen_part = false;
-                    let (slot, seen) = match which {
+                    let slot = match which {
                         PseudoElement::Marker | PseudoElement::DetailsContent => {
                             let index = usize::from(which == PseudoElement::DetailsContent);
-                            (
-                                &mut **parts[index].get_or_insert_with(Default::default),
-                                &mut seen_part,
-                            )
+                            &mut **parts[index].get_or_insert_with(Default::default)
                         }
-                        PseudoElement::Before => (&mut before, &mut any_before),
-                        PseudoElement::After => (&mut after, &mut any_after),
-                        PseudoElement::Placeholder => (&mut placeholder, &mut any_placeholder),
-                        PseudoElement::Selection => (&mut selection, &mut any_selection),
+                        PseudoElement::Before => before.get_or_insert_with(Default::default),
+                        PseudoElement::After => after.get_or_insert_with(Default::default),
+                        PseudoElement::Placeholder => {
+                            placeholder.get_or_insert_with(Default::default)
+                        }
+                        PseudoElement::Selection => selection.get_or_insert_with(Default::default),
                         PseudoElement::FileSelectorButton => {
-                            (&mut file_button, &mut any_file_button)
+                            file_button.get_or_insert_with(Default::default)
                         }
                         _ => unreachable!("control pseudo-elements handled above"),
                     };
-                    *seen = true;
                     slot.1.refine(if important_pass {
                         &r.important_extras
                     } else {
@@ -3593,7 +3588,7 @@ impl Engine {
                 mapper::apply_current_color(refinement, CurrentColorTargets::default(), color);
             }
         }
-        for (refinement, own) in [&mut before, &mut after] {
+        for (refinement, own) in [&mut before, &mut after].into_iter().flatten() {
             if own.current_color != CurrentColorTargets::default()
                 || mapper::border_needs_current_color(refinement)
             {
@@ -3629,7 +3624,10 @@ impl Engine {
             &mut placeholder,
             &mut selection,
             &mut file_button,
-        ] {
+        ]
+        .into_iter()
+        .flatten()
+        {
             own.decoration.apply(&mut refinement.text);
         }
         for (_, _, (refinement, own)) in &mut editor_parts {
@@ -3637,11 +3635,17 @@ impl Engine {
         }
         mapper::compute_overflow(&mut base, &mut extras);
         mapper::apply_size_containment(&mut base, &extras);
-        mapper::compute_overflow(&mut before.0, &mut before.1);
-        mapper::compute_overflow(&mut after.0, &mut after.1);
         mapper::drop_static_insets(&mut base, &extras);
-        mapper::drop_static_insets(&mut before.0, &before.1);
-        mapper::drop_static_insets(&mut after.0, &after.1);
+        let pseudo_box = |(mut style, mut extras): (StyleRefinement, Extras)| {
+            let content = extras.content.clone()?;
+            mapper::compute_overflow(&mut style, &mut extras);
+            mapper::drop_static_insets(&mut style, &extras);
+            Some(Rc::new(PseudoBox {
+                content,
+                style: Rc::new(style),
+                extras,
+            }))
+        };
 
         let state_may_change_geometry = [
             any_hover.then_some(&hover),
@@ -3718,31 +3722,13 @@ impl Engine {
                 }
             },
             extras,
-            before: any_before
-                .then(|| before.1.content.clone())
-                .flatten()
-                .map(|content| {
-                    Rc::new(PseudoBox {
-                        content,
-                        style: Rc::new(before.0),
-                        extras: before.1,
-                    })
-                }),
-            after: any_after
-                .then(|| after.1.content.clone())
-                .flatten()
-                .map(|content| {
-                    Rc::new(PseudoBox {
-                        content,
-                        style: Rc::new(after.0),
-                        extras: after.1,
-                    })
-                }),
-            placeholder: any_placeholder.then(|| Rc::new(placeholder.0)),
-            selection: any_selection.then(|| Rc::new(selection.0)),
+            before: before.and_then(pseudo_box),
+            after: after.and_then(pseudo_box),
+            placeholder: placeholder.map(|p| Rc::new(p.0)),
+            selection: selection.map(|p| Rc::new(p.0)),
             marker: parts[0].take().map(|p| Rc::new(p.0)),
             details_content: parts[1].take().map(|p| Rc::new(p.0)),
-            file_selector_button: any_file_button.then(|| Rc::new(file_button.0)),
+            file_selector_button: file_button.map(|p| Rc::new(p.0)),
             editor_parts: (!editor_parts.is_empty()).then(|| {
                 Rc::new(
                     editor_parts
