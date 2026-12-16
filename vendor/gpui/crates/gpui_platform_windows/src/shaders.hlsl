@@ -1206,6 +1206,17 @@ float4 quad_color(QuadFragmentInput input) {
     // the point into the bottom right quadrant. Both components are <= 0.
     float2 corner_to_point = abs(center_to_point) - half_size;
 
+    if (unrounded && quad.border_style == 0u && input.border_color.a == 1.0) {
+        float2 edge = corner_to_point + reduced_border;
+        float inner = max(edge.x, edge.y);
+        if (inner < -antialias_threshold) {
+            return interior_color;
+        }
+        if (inner >= antialias_threshold && max(corner_to_point.x, corner_to_point.y) <= -antialias_threshold) {
+            return input.border_color;
+        }
+    }
+
     // vue-native fork: the nearest corner's CSS `corner-shape`, 0 when round.
     // Only a point near a rounded corner reads it, straight from the buffer:
     // a `quad.` read would load it for every pixel of every quad.

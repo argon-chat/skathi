@@ -9,7 +9,6 @@ using namespace metal;
 #define BG_RING 2048u
 #define BG_HUE_SHIFT 12u
 #define BG_HINTS 16384u
-#define GRADIENT_STOPS 8u
 
 float4 hsla_to_rgba(Hsla hsla);
 float3 srgb_to_linear(float3 color);
@@ -254,6 +253,17 @@ float4 quad_color(Quad quad, float2 local_position, float2 local_step,
   // Vector from the corner of the quad bounds to the point, after mirroring
   // the point into the bottom right quadrant. Both components are <= 0.
   float2 corner_to_point = fabs(center_to_point) - half_size;
+
+  if (unrounded && quad.border_style == 0u && input_border_color.a == 1.0) {
+    float2 edge = corner_to_point + reduced_border;
+    float inner = max(edge.x, edge.y);
+    if (inner < -antialias_threshold) {
+      return interior_color;
+    }
+    if (inner >= antialias_threshold && max(corner_to_point.x, corner_to_point.y) <= -antialias_threshold) {
+      return input_border_color;
+    }
+  }
 
   // vue-native fork: the nearest corner's CSS `corner-shape`, 0 when round,
   // read only near a rounded corner.
@@ -2028,7 +2038,7 @@ float gradient_stop_position(Background background, uint i, float line_length) {
 // See the HLSL twin in `gpui_windows/src/shaders.hlsl` for the reasoning; a
 // coincident pair of stops (a hard stop) falls out of the same arithmetic.
 float4 gradient_ramp(Background background, float t, float line_length) {
-  uint n = min(background.stop_count, GRADIENT_STOPS);
+  uint n = min(background.stop_count, uint(GRADIENT_STOPS));
   if (n == 0u) {
     return float4(0.0);
   }

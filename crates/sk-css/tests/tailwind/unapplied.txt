@@ -54,7 +54,6 @@ resize 4 5f1a3f8e5cd83696
 scale 1 a384d8879dbb796f
 scrollbar-gutter 3 2d1d6482da5fea52
 table-layout 2 3aca29b8703f8312
-text-decoration-thickness 1 88f86f6a07010132
 transform 2 3e1c3e92daec3766
 transform-box 5 fda6417bae73507a
 transform-style 2 7256d118475eaf74

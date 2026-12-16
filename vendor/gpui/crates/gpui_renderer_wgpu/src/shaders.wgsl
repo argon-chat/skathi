@@ -1212,6 +1212,17 @@ fn quad_color(input: QuadVarying) -> vec4<f32> {
     // the point into the bottom right quadrant. Both components are <= 0.
     let corner_to_point = abs(center_to_point) - half_size;
 
+    if (unrounded && quad.border_style == 0u && input.border_color.a == 1.0) {
+        let edge = corner_to_point + reduced_border;
+        let inner = max(edge.x, edge.y);
+        if (inner < -antialias_threshold) {
+            return blend_color(interior_color, 1.0);
+        }
+        if (inner >= antialias_threshold && max(corner_to_point.x, corner_to_point.y) <= -antialias_threshold) {
+            return input.border_color;
+        }
+    }
+
     // vue-native fork: the nearest corner's CSS `corner-shape`, 0 when round.
     // Only a point near a rounded corner loads it; see `load_quad`.
     var corner_shape = 0u;

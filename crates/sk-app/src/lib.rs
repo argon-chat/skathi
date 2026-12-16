@@ -1598,7 +1598,7 @@ fn run_app() {
                 sk_css::set_font_source(move || text_system.all_font_names());
                 let decoration_system = cx.text_system().clone();
                 sk_css::set_underline_thickness_source(move |font, size| {
-                    decoration_system.underline_thickness(decoration_system.resolve_font(font), gpui::px(size)).0
+                    f32::from(decoration_system.underline_thickness(decoration_system.resolve_font(font), gpui::px(size)))
                 });
                 let aspect_system = cx.text_system().clone();
                 sk_css::set_font_aspect_source(move |font, aspect| {

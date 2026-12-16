@@ -3059,7 +3059,12 @@ mod tests {
         let resolve = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
         let read = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
         let target = r.render_target.as_ref().unwrap();
-        for (name, style) in [("solid", BorderStyle::Solid), ("gamut", BorderStyle::Solid)] {
+        for (name, style) in [
+            ("solid", BorderStyle::Solid),
+            ("dotted", BorderStyle::Dotted),
+            ("double", BorderStyle::Double),
+            ("gamut", BorderStyle::Solid),
+        ] {
             let mut scene = Scene::default();
             if name == "gamut" {
                 let mut quad = solid_quad(0., 0., 1280., 720., gpui::white());
