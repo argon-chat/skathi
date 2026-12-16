@@ -2184,7 +2184,7 @@ impl Engine {
                     else {
                         continue;
                     };
-                    let pseudo = sel.pseudo_element().and_then(pseudo_box);
+                    let pseudo = rule_pseudo(sel).and_then(pseudo_box);
                     let control_origin = if pseudo.is_some_and(|p| {
                         p.control_index().is_some() || matches!(p, PseudoElement::EditorPart(..))
                     }) {
@@ -4179,6 +4179,16 @@ pub(crate) fn classify_states(
     Some((states, ancestor))
 }
 
+// Selector::from(components) does not set parcel's pseudo-element flag.
+fn rule_pseudo<'a, 'i>(
+    sel: &'a Selector<'i>,
+) -> Option<&'a lightningcss::selector::PseudoElement<'i>> {
+    sel.iter().find_map(|part| match part {
+        Component::PseudoElement(pseudo) => Some(pseudo),
+        _ => None,
+    })
+}
+
 /// `::before` / `::after` give the generated box; any other pseudo-element styles part of a box and
 /// is `None`. Returns `false` when the rule must be dropped, so no rule compiles into an entry that
 /// never matches without saying so.
@@ -4233,7 +4243,7 @@ fn control_origin_selector(sel: &Selector<'_>) -> Option<Selector<'static>> {
     use lightningcss::selector::PseudoElement as PE;
     use lightningcss::traits::IntoOwned as _;
     let mut text = sel_text(sel);
-    match sel.pseudo_element()? {
+    match rule_pseudo(sel)? {
         PE::Custom { name } => {
             let marker = format!("::{name}");
             let start = text.rfind(&marker)?;
@@ -7646,6 +7656,40 @@ mod tests {
         let engine = Engine::compile(r#".nav:hover::after { content: "x" }"#);
         let d = doc();
         assert!(cascade(&engine, &d, &Env::default())[0].after.is_none());
+    }
+
+    #[test]
+    fn scoped_generated_boxes_follow_ancestor_hover_after_unwrapping() {
+        let engine = Engine::compile(
+            r#".card.scoped:hover .poster:where(.scoped)::after {content:""; display:block; height:13px}"#,
+        );
+        let mut d = doc();
+        d.nodes[1].1 = "card scoped";
+        d.nodes[2].1 = "poster scoped";
+        let r = refs(&d)[1];
+        let compute = |hovered| {
+            engine.compute(
+                CascadeRef(LiveRef {
+                    r,
+                    hovered,
+                    focused: 0,
+                    keyboard: false,
+                }),
+                None,
+                &Env::default(),
+            )
+        };
+        let idle = compute(&[]);
+        assert!(idle.after.is_none());
+        assert!(idle
+            .generated_dependencies
+            .as_ref()
+            .is_some_and(|deps| deps.contains(&(1, Interaction::Hover))));
+        assert_eq!(
+            compute(&[1]).after.unwrap().style.size.height,
+            Some(gpui::px(13.).into())
+        );
+        assert!(compute(&[]).after.is_none());
     }
 
     #[test]
