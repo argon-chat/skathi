@@ -1844,6 +1844,44 @@ mod tests {
         assert!(!a.started(start + ms(110)));
     }
 
+    #[cfg(feature = "storages")]
+    #[test]
+    fn storage_request_fits_the_original_string_budget() {
+        let value = "é漢😀\n".repeat(8192);
+        let mut original = vec![STORAGE];
+        serde_json::to_writer(&mut original, &serde_json::json!({"Set":["k",value]})).unwrap();
+        let budget = Arc::new(Budget::default());
+        assert!(budget.reserve(BYTE_LIMIT - original.len()));
+        let op = StorageOp::Set(
+            vec![107].into(),
+            value.encode_utf16().collect::<Vec<_>>().into(),
+        );
+        let mut bytes = vec![STORAGE];
+        serde_json::to_writer(&mut bytes, &op).unwrap();
+        assert_eq!(bytes, original);
+        let mut charge = Charge::new(&budget);
+        assert!(charge.add(bytes.len()));
+        assert!(!charge.add(1));
+        let StorageOp::Set(_, v) = serde_json::from_slice(&bytes[1..]).unwrap() else {
+            panic!()
+        };
+        assert_eq!(v.0.to_string_lossy(), value);
+
+        let reply = Ok::<_, String>(StorageReply::Keys(vec![
+            vec![0xd800].into(),
+            vec![0xdc00].into(),
+        ]));
+        let bytes = serde_json::to_vec(&reply).unwrap();
+        assert_eq!(bytes, br#"{"Ok":{"Keys":["\ud800","\udc00"]}}"#);
+        let Ok(StorageReply::Keys(keys)) =
+            serde_json::from_slice::<Result<StorageReply, String>>(&bytes).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(keys[0].0.units().as_ref(), &[0xd800]);
+        assert_eq!(keys[1].0.units().as_ref(), &[0xdc00]);
+    }
+
     #[test]
     fn certificate_control_bypasses_a_full_isolate_budget() {
         let budget = Arc::new(Budget::default());

@@ -44,6 +44,7 @@ struct State {
     retry_after: Option<Instant>,
     error: Option<String>,
     retire: Option<PathBuf>,
+    damaged: Option<PathBuf>,
 }
 
 pub struct FileStorage {
@@ -115,52 +116,28 @@ impl FileStorage {
                 return Some(Vec::new());
             }
         };
-        let text = if sealed {
-            match crypt::provider() {
-                None => {
-                    self.note(
-                        st,
-                        format!(
-                            "{} is encrypted and this platform has no decryption provider — \
-                             starting empty, and NOT overwriting it",
-                            path.display()
-                        ),
-                    );
-                    return Some(Vec::new());
-                }
-                Some(p) => match file::unseal(p, &raw) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        self.note(
-                            st,
-                            format!("could not decrypt {}: {e} — starting empty", path.display()),
-                        );
-                        return Some(Vec::new());
-                    }
-                },
-            }
-        } else {
-            match String::from_utf8(raw) {
-                Ok(t) => t,
-                Err(e) => {
-                    self.note(
-                        st,
-                        format!("{} is not UTF-8: {e} — starting empty", path.display()),
-                    );
-                    return Some(Vec::new());
-                }
-            }
-        };
-        match file::decode_utf16(&text) {
-            Ok(entries) => Some(entries),
-            Err(e) => {
+        let data = if sealed {
+            let Some(provider) = crypt::provider() else {
                 self.note(
                     st,
-                    format!("could not read {}: {e} — starting empty", path.display()),
+                    "This platform has no localStorage decryption provider".into(),
                 );
-                Some(Vec::new())
-            }
+                return Some(Vec::new());
+            };
+            file::unseal_bytes(provider, &raw)
+        } else {
+            Ok(raw)
+        };
+        let (entries, damaged) = match data {
+            Ok(bytes) => file::recover(&bytes),
+            Err(_) => (Vec::new(), true),
+        };
+        if damaged {
+            let count = entries.len();
+            self.note(st, format!("localStorage was damaged. Recovered {count} entries. The original will be saved before writing."));
+            st.damaged = Some(path.to_owned());
         }
+        Some(entries)
     }
 
     fn write_due(&self, st: &mut State, now: Instant) -> Result<bool, String> {
@@ -186,6 +163,7 @@ impl FileStorage {
         } else {
             (file::plain_path(&st.folder), json.into_bytes())
         };
+        preserve_damaged(st)?;
         file::write_atomic(&path, &bytes)
             .map_err(|e| format!("could not write {}: {e}", path.display()))?;
         retire(st)?;
@@ -194,6 +172,14 @@ impl FileStorage {
         st.error = None;
         Ok(true)
     }
+}
+
+fn preserve_damaged(st: &mut State) -> Result<(), String> {
+    if let Some(path) = &st.damaged {
+        file::backup(path).map_err(|e| format!("Could not preserve damaged localStorage: {e}"))?;
+        st.damaged = None;
+    }
+    Ok(())
 }
 
 fn retire(st: &mut State) -> Result<(), String> {
@@ -222,10 +208,7 @@ fn widen(entries: &[(String, String)]) -> Vec<StorageEntry> {
 
 impl StorageHost for FileStorage {
     fn load(&self) -> Vec<(String, String)> {
-        self.load_utf16()
-            .iter()
-            .map(|(k, v)| (k.to_string_lossy(), v.to_string_lossy()))
-            .collect()
+        api::utf8_snapshot(&self.load_utf16())
     }
     fn store(&self, entries: &[(String, String)]) {
         self.store_utf16(&widen(entries))
@@ -428,22 +411,41 @@ pub fn encrypt_local_storage_at(folder: &Path) -> Result<bool, String> {
     encrypt_local_storage_with(folder, provider)
 }
 
+/// Move plaintext into the encrypted envelope before startup. The normal load handles recovery.
+pub fn prepare_encrypted_local_storage(folder: &Path) -> Result<(), String> {
+    let provider =
+        crypt::provider().ok_or("localStorage encryption is unavailable on this platform")?;
+    if file::plain_path(folder)
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
+        migrate_local_storage(folder, provider, false)?;
+    }
+    Ok(())
+}
+
 fn encrypt_local_storage_with(
     folder: &Path,
     provider: &dyn crypt::SecretProvider,
+) -> Result<bool, String> {
+    migrate_local_storage(folder, provider, true)
+}
+
+fn migrate_local_storage(
+    folder: &Path,
+    provider: &dyn crypt::SecretProvider,
+    validate_source: bool,
 ) -> Result<bool, String> {
     if !folder.is_absolute() {
         return Err("localStorage encryption requires an absolute profile directory".into());
     }
     let plain = file::plain_path(folder);
     let sealed = file::sealed_path(folder);
-    let read_sealed = |bytes: &[u8]| -> Result<Vec<StorageEntry>, String> {
-        file::decode_utf16(&file::unseal(provider, bytes)?)
-    };
     let mut changed = false;
     match std::fs::read(&sealed) {
         Ok(bytes) => {
-            read_sealed(&bytes).map_err(|e| format!("verifying {}: {e}", sealed.display()))?;
+            file::decode_utf16(&file::unseal(provider, &bytes)?)
+                .map_err(|e| format!("verifying {}: {e}", sealed.display()))?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let source = match std::fs::read(&plain) {
@@ -451,16 +453,16 @@ fn encrypt_local_storage_with(
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
                 Err(error) => return Err(format!("reading {}: {error}", plain.display())),
             };
-            let text = std::str::from_utf8(&source)
-                .map_err(|e| format!("reading {}: {e}", plain.display()))?;
-            let entries = file::decode_utf16(text)
-                .map_err(|e| format!("reading {}: {e}", plain.display()))?;
-            let bytes = file::seal(provider, &file::encode_utf16(&entries))?;
+            if validate_source {
+                let text = std::str::from_utf8(&source).map_err(|e| e.to_string())?;
+                file::decode_utf16(text)?;
+            }
+            let bytes = file::seal_bytes(provider, &source)?;
             file::write_atomic(&sealed, &bytes)
                 .map_err(|e| format!("sealing {}: {e}", plain.display()))?;
             let written = std::fs::read(&sealed)
                 .map_err(|e| format!("verifying {}: {e}", sealed.display()))?;
-            if read_sealed(&written)? != entries {
+            if file::unseal_bytes(provider, &written)? != source {
                 return Err(
                     "encrypted localStorage did not round-trip; keeping plaintext source".into(),
                 );
@@ -901,17 +903,25 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_app_storage_recovers_but_a_partition_refuses_to_open() {
+    fn invalid_utf8_is_recoverable_in_both_backends() {
         let _g = serial();
         let t = Temp::new("unreadable");
         std::fs::create_dir_all(&t.0).unwrap();
         std::fs::write(file::plain_path(&t.0), [0xff]).unwrap();
-        assert!(partition::Local::open(t.0.clone(), Some(false)).is_err());
+        assert!(partition::Local::open(t.0.clone(), Some(false))
+            .unwrap()
+            .area
+            .keys()
+            .is_empty());
         assert!(read_back(&t.0, false).is_empty());
         let next = vec![("key".into(), "new".into())];
         storage().store(&next);
         flush().unwrap();
         assert_eq!(read_back(&t.0, false), next);
+        assert_eq!(
+            std::fs::read(file::plain_path(&t.0).with_added_extension("corrupt")).unwrap(),
+            [0xff]
+        );
     }
 
     #[test]
@@ -1076,6 +1086,38 @@ mod tests {
     }
 
     #[test]
+    fn failed_backup_preserves_the_original_and_retries_before_replacement() {
+        let _g = serial();
+        let t = Temp::new("recover");
+        std::fs::create_dir_all(&t.0).unwrap();
+        let path = file::plain_path(&t.0);
+        let backup = path.with_added_extension("corrupt");
+        let broken = br#"{"entries":[["a","1"],["bad","\u+123"],["z","2"]]}"#;
+        std::fs::write(&path, broken).unwrap();
+        let mut entries = read_back(&t.0, false);
+        assert_eq!(
+            entries,
+            [("a".into(), "1".into()), ("z".into(), "2".into())]
+        );
+        assert!(!backup.exists());
+        std::fs::create_dir(&backup).unwrap();
+        entries.push(("new".into(), "3".into()));
+        storage().store(&entries);
+        assert!(flush().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), broken);
+        std::fs::remove_dir(&backup).unwrap();
+        flush().unwrap();
+        assert_eq!(std::fs::read(&backup).unwrap(), broken);
+        assert_eq!(read_back(&t.0, false), entries);
+        std::fs::write(&path, []).unwrap();
+        assert!(read_back(&t.0, false).is_empty());
+        storage().store(&entries);
+        flush().unwrap();
+        assert!(std::fs::read(&backup).unwrap().is_empty());
+        assert_eq!(read_back(&t.0, false), entries);
+    }
+
+    #[test]
     fn moving_the_folder_after_the_area_is_live_takes_the_data_with_it() {
         let _g = serial();
         let a = Temp::new("move-a");
@@ -1099,6 +1141,25 @@ mod tests {
         let blocked = t.0.join("not-a-dir");
         std::fs::write(&blocked, b"x").unwrap();
         assert!(set_storage_folder(&blocked, Some(false)).is_err());
+    }
+
+    #[test]
+    fn startup_preserves_the_original_for_recovery_inside_the_seal() {
+        let p = crypt::envelope::FixedKey::new(8);
+        let t = Temp::new("recover-startup");
+        std::fs::create_dir_all(&t.0).unwrap();
+        let base = std::fs::canonicalize(&t.0).unwrap();
+        let raw = b"{\"entries\":[[\"kept\",\"value\"],[\"bad\",\"\xff";
+        std::fs::write(file::plain_path(&base), raw).unwrap();
+        assert!(migrate_local_storage(&base, &p, false).unwrap());
+        assert!(!file::plain_path(&base).exists());
+        let sealed = std::fs::read(file::sealed_path(&base)).unwrap();
+        let plain = file::unseal_bytes(&p, &sealed).unwrap();
+        assert_eq!(plain, raw);
+        assert_eq!(
+            file::recover(&plain),
+            (vec![("kept".into(), "value".into())], true)
+        );
     }
 
     #[test]

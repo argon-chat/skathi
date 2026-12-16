@@ -474,6 +474,26 @@ describe("the new commands", () => {
   );
 
   test(
+    "storage distinguishes escaped surrogate keys from literal text and U+FFFD",
+    async () => {
+      const area = "session";
+      const names = ["key\\ud800", "key\\\\ud800", "key�", "key😀"];
+      try {
+        for (const key of names) await app.send("storage", { area, op: "set", key, value: key });
+        const listed = await app.send("storage", { area, op: "list" });
+        for (const key of names) bunExpect(listed.entries).toContainEqual({ key, value: key });
+        bunExpect(await app.eval(String.raw`sessionStorage.getItem("key\ud800") === "key\ud800"`)).toBe(true);
+        await app.send("storage", { area, op: "remove", key: names[0] });
+        bunExpect(await app.eval(String.raw`sessionStorage.getItem("key\ud800")`)).toBe(null);
+        bunExpect(await app.eval(String.raw`sessionStorage.getItem("key\\ud800")`)).toBe("key\\ud800");
+      } finally {
+        for (const key of names) await app.send("storage", { area, op: "remove", key });
+      }
+    },
+    T,
+  );
+
+  test(
     "`net` records what the app fetched, including its failures",
     async () => {
       // Port 9 is `discard`; nothing is listening, so this is a connect failure — which is the entry

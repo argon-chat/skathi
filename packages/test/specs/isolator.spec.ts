@@ -2527,7 +2527,7 @@ test.each(LEVELS)(
                 : "__SK_TEST_STORAGE__.folder",
             ),
           );
-          const units = String.raw`["\ud800", "\udc00", "\udc00\ud800", "\ud800\udc00", "\ufffd"]`;
+          const units = String.raw`["\ud800", "\udc00", "\udc00\ud800", "\ud800\udc00", "\ufffd", "\u0000", "\ufffe", "\uffff", "\ud800\ud800\udc00"]`;
           const probe = `(() => {
             const keys = ${units};
             if (${first}) for (const k of keys) localStorage.setItem(k, k);

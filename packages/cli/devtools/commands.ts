@@ -813,8 +813,8 @@ export const COMMANDS: CommandSpec[] = [
     args: {
       area: str('"local" (default) or "session"'),
       op: str('"list" (default), "set", "remove" or "clear"'),
-      key: str("the entry to set or remove"),
-      value: str("the value, for op=set"),
+      key: str("the entry to set or remove, using the spelling from list"),
+      value: str("the value, for op=set. Use \\ud800 for a lone surrogate and \\\\ud800 for literal text"),
     },
     cli: (rest, flags) =>
       compact({

@@ -75,6 +75,7 @@ sk-app.opt-level = 3
 sk-capi.opt-level = 3
 sk-iot-host.opt-level = 3
 sk-runtime.opt-level = 3
+sk-storage.opt-level = 3
 sk-tree.opt-level = 3
 sk-css.opt-level = 3
 sk-elements.opt-level = 3

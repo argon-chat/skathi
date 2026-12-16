@@ -3204,12 +3204,14 @@ fn cmd_storage(
             ))
         }
     };
-    let quoted_area = json::quote(area);
-    let js = match op.unwrap_or("list") {
-        "list" => format!(
-            "(function(){{var a=globalThis.{global};if(!a)return null;var o=[];\
-             for(var i=0;i<a.length;i++){{var k=a.key(i);o.push({{key:k,value:a.getItem(k)}});}}\
-             return {{area:{quoted_area},length:a.length,entries:o}};}})()"
+    let action = match op.unwrap_or("list") {
+        "list" => String::from(
+            "const entries = [];
+             for (let i = 0; i < a.length; i++) {
+                 const k = a.key(i);
+                 entries.push({key: show(k), value: show(a.getItem(k))});
+             }
+             return {area, length: a.length, entries};",
         ),
         "set" => {
             let Some(k) = key else {
@@ -3218,8 +3220,8 @@ fn cmd_storage(
             let k = json::quote(k);
             let v = json::quote(value.unwrap_or(""));
             format!(
-                "(function(){{var a=globalThis.{global};if(!a)return null;a.setItem({k},{v});\
-                 return {{area:{quoted_area},key:{k},value:a.getItem({k})}};}})()"
+                "const k = read({k}); a.setItem(k, read({v}));
+                     return {{area, key: show(k), value: show(a.getItem(k))}};"
             )
         }
         "remove" => {
@@ -3228,20 +3230,35 @@ fn cmd_storage(
             };
             let k = json::quote(k);
             format!(
-                "(function(){{var a=globalThis.{global};if(!a)return null;a.removeItem({k});\
-                 return {{area:{quoted_area},key:{k},removed:true}};}})()"
+                "const k = read({k}); a.removeItem(k);
+                     return {{area, key: show(k), removed: true}};"
             )
         }
-        "clear" => format!(
-            "(function(){{var a=globalThis.{global};if(!a)return null;a.clear();\
-             return {{area:{quoted_area},cleared:true,length:a.length}};}})()"
-        ),
+        "clear" => String::from("a.clear(); return {area, cleared: true, length: a.length};"),
         other => {
             return err(format!(
                 "unknown storage op {other:?} — use \"list\", \"set\", \"remove\" or \"clear\""
             ))
         }
     };
+    // Escape before eval's JSON result crosses the UTF-8 boundary. Double literal
+    // backslashes only where they could be mistaken for a surrogate escape.
+    let js = format!(
+        r#"(function(a, area) {{
+        if (!a) return null;
+        function show(s) {{
+            return s.replace(/(?<!\\)(\\*)([\ud800-\udfff]|u[dD][89a-fA-F][0-9a-fA-F]{{2}})/gu,
+                (_, slashes, c) => slashes.repeat(2) + (c.length === 1 ? "\\u" + c.charCodeAt(0).toString(16) : c));
+        }}
+        function read(s) {{
+            return s.replace(/(?<!\\)(\\+)u([dD][89a-fA-F][0-9a-fA-F]{{2}})/g,
+                (_, slashes, hex) => "\\".repeat(slashes.length >> 1) +
+                    (slashes.length % 2 ? String.fromCharCode(parseInt(hex, 16)) : "u" + hex));
+        }}
+        {action}
+    }})(globalThis.{global}, {})"#,
+        json::quote(area)
+    );
     let reply = cmd_eval(&js);
     let Some(parsed) = json::parse(&reply) else {
         return reply;

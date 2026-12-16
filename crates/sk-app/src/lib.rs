@@ -1416,7 +1416,7 @@ fn run_app() {
                         .unwrap_or_else(|| sk_storage::default_folder(boot_mode::app_name().as_deref()));
                     sk_storage::set_storage_folder(&directory, encrypted)?;
                     if encrypted == Some(true) {
-                        sk_storage::encrypt_local_storage_at(&directory)?;
+                        sk_storage::prepare_encrypted_local_storage(&directory)?;
                     }
                 }
             }

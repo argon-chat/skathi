@@ -279,8 +279,10 @@ impl Local {
         let (entries, migrate) = {
             let mut state = file.state.lock().unwrap();
             let loaded = file.read_folder(&mut state);
-            if let Some(error) = state.error.take() {
-                return Err(error);
+            if state.damaged.is_none() {
+                if let Some(error) = state.error.take() {
+                    return Err(error);
+                }
             }
             loaded
         };
@@ -305,6 +307,7 @@ impl Local {
                     let snapshot = source.snapshot_utf16();
                     before_write();
                     let mut st = file.state.lock().unwrap();
+                    crate::preserve_damaged(&mut st)?;
                     crate::file::write_partition(&st.folder, st.encrypted, &snapshot)?;
                     crate::retire(&mut st)
                 };
@@ -459,6 +462,52 @@ mod tests {
                 .as_deref(),
             Some("second")
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn partitions_recover_before_replacing_the_area() {
+        let dir = std::env::temp_dir().join(format!("sk-partition-recover-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = crate::file::plain_path(&dir);
+        let raw = br#"{"entries":[["a","1"],["b","cut"#;
+        fs::write(&path, raw).unwrap();
+        {
+            let local = Local::open(dir.clone(), Some(false)).unwrap();
+            assert_eq!(local.area.keys(), ["a"]);
+            local.area.set("c", "3".into(), 128).unwrap();
+            local.flush().unwrap();
+        }
+        assert_eq!(fs::read(path.with_added_extension("corrupt")).unwrap(), raw);
+        assert_eq!(
+            Local::open(dir.clone(), None).unwrap().area.keys(),
+            ["a", "c"]
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_authentication_keeps_ciphertext_without_loading_any_entries() {
+        let dir =
+            std::env::temp_dir().join(format!("sk-partition-damaged-seal-{}", std::process::id()));
+        let path = crate::file::sealed_path(&dir);
+        {
+            let local = Local::open(dir.clone(), Some(true)).unwrap();
+            local.area.set("secret", "hidden".into(), 128).unwrap();
+            local.flush().unwrap();
+        }
+        let mut raw = fs::read(&path).unwrap();
+        *raw.last_mut().unwrap() ^= 1;
+        fs::write(&path, &raw).unwrap();
+        {
+            let local = Local::open(dir.clone(), None).unwrap();
+            assert!(local.area.keys().is_empty());
+            local.area.set("new", "3".into(), 128).unwrap();
+            local.flush().unwrap();
+        }
+        assert_eq!(fs::read(path.with_added_extension("corrupt")).unwrap(), raw);
+        assert_eq!(Local::open(dir.clone(), None).unwrap().area.keys(), ["new"]);
         fs::remove_dir_all(dir).unwrap();
     }
 

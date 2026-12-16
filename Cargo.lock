@@ -6669,12 +6669,14 @@ name = "sk-storage"
 version = "0.13.0"
 dependencies = [
  "core-foundation",
+ "encoding_rs",
  "futures-lite",
  "libc",
  "memchr",
  "oo7",
  "ring",
  "security-framework",
+ "serde",
  "serde_json",
  "sk-runtime",
  "sk-windows",
