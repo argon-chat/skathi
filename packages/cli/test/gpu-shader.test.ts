@@ -715,6 +715,9 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
       vertex: "bloomVertex",
       fragment: "bloomFragment",
     });
+  });
+
+  test("a compute pass exposes the kernel and its buffer writers", async () => {
     const kernel = await compile(join(FIXTURES, "kernel.slang"));
     expect(kernel.descriptor.pass).toEqual({
       kind: "compute",
@@ -724,7 +727,12 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
     });
     // The buffers that hold a struct, where bindGroup takes a writer of it; arrays of numbers take none.
     expect(kernel.descriptor.bufferStructs).toEqual({ life: { life: "Life", rule: "Rule" } });
-    // A struct bound as uniform and as storage data: its writer's buffer needs both usages.
+    // What a dev host compares with the set it reads, so an older import does not load a newer set.
+    expect(kernel.descriptor.revision).toBe(kernel.reflection.header.sourceSha256);
+    expect(kernel.dts).toContain('readonly "life": { readonly "life": "Life"; readonly "rule": "Rule" };');
+  });
+
+  test("a struct bound as both uniform and storage needs both usages", async () => {
     const twice = await compile(
       write(
         join(scratch, "twice.slang"),
@@ -733,11 +741,9 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
       ),
     );
     expect(twice.descriptor.structs.Data?.bound).toEqual(["storage", "uniform"]);
-    // What a dev host compares with the set it reads, so an older import does not load a newer set.
-    expect(kernel.descriptor.revision).toBe(kernel.reflection.header.sourceSha256);
-    expect(kernel.dts).toContain('readonly "life": { readonly "life": "Life"; readonly "rule": "Rule" };');
-    // A struct without fields binds nothing: no group, and no index taken from the blocks after it, even a block
-    // named like the group it would have had.
+  });
+
+  test("a pass without fields leaves group zero to the first block", async () => {
     const bare = await compile(
       write(
         join(scratch, "bare.slang"),
@@ -747,7 +753,9 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
     );
     expect(bare.reflection.groups.map((g) => [g.name, g.group])).toEqual([["bare", 0]]);
     expect(bare.descriptor.pass).toMatchObject({ group: null });
-    // A field or a local named like a generated entry point is not at module scope, so nothing clashes.
+  });
+
+  test("fields and locals can share names with generated entry points", async () => {
     const fields = await compile(
       write(
         join(scratch, "fields.slang"),
@@ -778,21 +786,31 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
     expect([...rule.slice(0, 2)]).toEqual([3, 2]);
   });
 
-  test("a pass used wrongly is refused where it is declared", async () => {
-    const lines = async (source: string) => (await refusal(`import sk.gpu;\n${source}`)).map(([line]) => line);
+  const lines = async (source: string) => (await refusal(`import sk.gpu;\n${source}`)).map(([line]) => line);
+
+  test("a kernel needs a workgroup and a fullscreen pass cannot have one", async () => {
     expect(await lines("struct K : IComputeKernel\n{\n  uint w;\n  void run(uint3 id) {}\n};\n")).toEqual([2]);
     expect(
       await lines("[SkWorkgroup(8)]\nstruct P : IFullscreenPass\n{\n  float4 shade(PassInput i) { return 0; }\n};\n"),
     ).toEqual([3]);
+  });
+
+  test("pass methods must match their interface", async () => {
     expect(
       await lines("struct P : IFullscreenPass\n{\n  float4 tint;\n  float3 shade(PassInput i) { return 0; }\n};\n"),
     ).toEqual([5]);
     expect(
       await lines("[SkWorkgroup(8)]\nstruct K : IComputeKernel\n{\n  uint w;\n  void run(uint2 id) {}\n};\n"),
     ).toEqual([6]);
+  });
+
+  test("a workgroup cannot have a zero dimension", async () => {
     expect(
       await lines("[SkWorkgroup(0)]\nstruct K : IComputeKernel\n{\n  uint w;\n  void run(uint3 id) {}\n};\n"),
     ).toEqual([3]);
+  });
+
+  test("pass names must not clash with module declarations", async () => {
     expect(
       await lines(
         "float pVertex() { return 1; }\nstruct P : IFullscreenPass\n{\n  float4 shade(PassInput i) { return pVertex(); }\n};\n",
@@ -803,7 +821,9 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
         "struct F { float4 x; };\nParameterBlock<F> p;\nstruct P : IFullscreenPass\n{\n  float4 tint;\n  float4 shade(PassInput i) { return tint * p.x; }\n};\n",
       ),
     ).toEqual([4]);
-    // Past WebGPU's default workgroup limits, on a kernel struct and on a compute function.
+  });
+
+  test("a kernel or compute function must fit WebGPU workgroup limits", async () => {
     expect(
       await lines("[SkWorkgroup(64, 64)]\nstruct K : IComputeKernel\n{\n  uint w;\n  void run(uint3 id) {}\n};\n"),
     ).toEqual([3]);
@@ -812,7 +832,9 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
         'struct F { uint w; };\nParameterBlock<F> f;\n[SkShader("compute")] [SkWorkgroup(1, 1, 65)]\nvoid g(uint3 id : SV_DispatchThreadID) {}\n',
       ),
     ).toEqual([5]);
-    // A name the build declares for the pass, and the file's own errors at their lines, the block above it all.
+  });
+
+  test("generated names and source errors are reported at their original lines", async () => {
     expect(
       await lines(
         "struct FullscreenVarying { float4 p; };\nstruct P : IFullscreenPass\n{\n  float4 shade(PassInput i) { return 0; }\n};\n",
