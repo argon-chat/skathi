@@ -79,13 +79,10 @@ pub(super) fn show(
     });
     // Outside this update: the platform's show may draw, and the draw takes the app.
     cx.spawn(async move |cx| {
-        let current = move || {
-            super::POPOUTS.with(|p| {
-                p.borrow()
-                    .iter()
-                    .any(|w| w.id == id && w.epoch == epoch && w.visible)
-            })
-        };
+        let current = move || super::show_current(id, epoch);
+        if !current() {
+            return;
+        }
         let (send, completed) = futures::channel::oneshot::channel();
         let queued = AnyWindowHandle::from(handle).update(cx, |_, window, _| {
             let queued = window.show_window(activate, current, move |shown| {

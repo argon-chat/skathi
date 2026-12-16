@@ -106,6 +106,38 @@ fn publish_env(id: u64, node: u32, window: &Window, cx: &App) {
     sk_tree::set_env_for(id, env);
 }
 
+#[derive(Default)]
+struct Show {
+    epoch: u64,
+    asked: Option<Instant>,
+    drawn: bool,
+    shown: bool,
+}
+
+impl Show {
+    fn request(&mut self, visible: bool) {
+        self.epoch += 1;
+        self.asked = visible.then(Instant::now);
+        self.drawn = false;
+        self.shown = false;
+    }
+
+    fn complete(&mut self, epoch: u64) -> Option<Duration> {
+        if self.epoch != epoch {
+            return None;
+        }
+        self.shown = true;
+        if !self.drawn {
+            return None;
+        }
+        Some(self.asked.take()?.elapsed())
+    }
+
+    fn draw(&mut self) -> bool {
+        self.asked.is_some() && !std::mem::replace(&mut self.drawn, true) && self.shown
+    }
+}
+
 struct Popout {
     node: u32,
     id: WindowId,
@@ -152,11 +184,8 @@ struct Popout {
     first_place: Option<(Option<f32>, Option<f32>, f32, f32)>,
     /// Last declarative geometry; unrelated prop updates preserve user placement.
     requested_bounds: [Option<f32>; 4],
-    show_asked: Option<Instant>,
-    show_drawn: bool,
+    show: Show,
     last_show_ms: f64,
-    /// Bumped by every show and hide, so a deferred tidy-up can tell the window was shown since.
-    epoch: u64,
     /// As of its latest frame.
     scale: f32,
     /// Client area in CSS px, as of its latest frame.
@@ -1743,10 +1772,8 @@ fn open_now(
                         opts.width,
                         opts.height,
                     )),
-                    show_asked: None,
-                    show_drawn: false,
+                    show: Show::default(),
                     last_show_ms: 0.0,
-                    epoch: 0,
                     scale: first_frame.0,
                     viewport: first_frame.1,
                 })
@@ -1857,9 +1884,7 @@ fn show_now(id: WindowId, cx: &mut App) {
     let Some((handle, hwnd, cover, activate, first, monitor, on_top, epoch)) = POPOUTS.with(|p| {
         let mut p = p.borrow_mut();
         let w = p.iter_mut().find(|w| w.id == id)?;
-        w.epoch += 1;
-        w.show_asked = Some(Instant::now());
-        w.show_drawn = false;
+        w.show.request(true);
         Some((
             w.handle,
             w.hwnd,
@@ -1868,7 +1893,7 @@ fn show_now(id: WindowId, cx: &mut App) {
             w.first_place.take(),
             w.monitor,
             w.always_on_top,
-            w.epoch,
+            w.show.epoch,
         ))
     }) else {
         return;
@@ -1901,18 +1926,28 @@ fn show_now(id: WindowId, cx: &mut App) {
     let activate = activate && !crate::quiet::never_focus();
     // Outside this update: the draw takes the app.
     cx.spawn(async move |cx| {
+        if !show_current(id, epoch) {
+            return;
+        }
         if let Some(r) = target {
             popout_win::set_rect(hwnd, r);
             // A frame drawn while it was being placed is not the show's.
             cx.update(|_| {
                 POPOUTS.with(|p| {
-                    if let Some(w) = p.borrow_mut().iter_mut().find(|w| w.id == id) {
-                        w.show_drawn = false;
+                    if let Some(w) = p
+                        .borrow_mut()
+                        .iter_mut()
+                        .find(|w| w.id == id && w.show.epoch == epoch)
+                    {
+                        w.show.drawn = false;
                     }
                 })
             });
         }
         popout_win::paint_now(hwnd);
+        if !show_current(id, epoch) {
+            return;
+        }
         popout_win::show(hwnd, activate);
         // Whatever became topmost while it was hidden would stay above it.
         if on_top {
@@ -1932,17 +1967,22 @@ fn warm_small(hwnd: isize) {
     }
 }
 
-/// If the first frame was not drawn before the show, [`frame_drawn`] reports it later.
+fn show_current(id: WindowId, epoch: u64) -> bool {
+    POPOUTS.with(|p| {
+        p.borrow()
+            .iter()
+            .any(|w| w.id == id && w.show.epoch == epoch && w.visible)
+    })
+}
+
 fn shown(id: WindowId, epoch: u64, cx: &mut App) {
-    let Some((on_event, asked, drawn)) = POPOUTS.with(|p| {
-        let p = p.borrow();
-        let w = p.iter().find(|w| w.id == id && w.epoch == epoch)?;
-        Some((w.on_event, w.show_asked, w.show_drawn))
-    }) else {
-        return;
-    };
-    if let (Some(asked), true) = (asked, drawn) {
-        report_show(cx, id, on_event, Instant::now().duration_since(asked));
+    let report = POPOUTS.with(|p| {
+        let mut p = p.borrow_mut();
+        let w = p.iter_mut().find(|w| w.id == id && w.visible)?;
+        Some((w.on_event, w.show.complete(epoch)?))
+    });
+    if let Some((on_event, took)) = report {
+        report_show(cx, id, on_event, took);
     }
 }
 
@@ -1951,7 +1991,6 @@ fn report_show(cx: &mut App, id: WindowId, on_event: u64, took: Duration) {
     let viewport = POPOUTS.with(|p| {
         let mut p = p.borrow_mut();
         let w = p.iter_mut().find(|w| w.id == id)?;
-        w.show_asked = None;
         w.last_show_ms = ms;
         Some((w.viewport, w.scale))
     });
@@ -1979,16 +2018,7 @@ fn frame_drawn(id: u64, window: &Window, cx: &mut App) {
         w.scale = window.scale_factor();
         let size = window.viewport_size();
         w.viewport = (f32::from(size.width), f32::from(size.height));
-        w.show_asked?;
-        if std::mem::replace(&mut w.show_drawn, true) {
-            return None;
-        }
-        // Drawn while hidden (usual): `shown` reports instead.
-        #[cfg(target_os = "windows")]
-        let visible = popout_win::is_visible(w.hwnd);
-        #[cfg(not(target_os = "windows"))]
-        let visible = window.vn_is_shown();
-        visible.then_some((w.id, w.epoch))
+        w.show.draw().then_some((w.id, w.show.epoch))
     });
     if let Some((wid, epoch)) = report {
         cx.defer(move |cx| shown(wid, epoch, cx));
@@ -2002,9 +2032,8 @@ fn hide_now(id: WindowId, cx: &mut App) {
     let Some((hwnd, epoch, on_event, cover)) = POPOUTS.with(|p| {
         let mut p = p.borrow_mut();
         let w = p.iter_mut().find(|w| w.id == id)?;
-        w.epoch += 1;
-        w.show_asked = None;
-        Some((w.hwnd, w.epoch, w.on_event, w.cover))
+        w.show.request(false);
+        Some((w.hwnd, w.show.epoch, w.on_event, w.cover))
     }) else {
         return;
     };
@@ -2052,7 +2081,7 @@ fn still_hidden(id: WindowId, epoch: u64, cx: &mut App) -> bool {
     let Some((handle, hwnd)) = POPOUTS.with(|p| {
         let p = p.borrow();
         let w = p.iter().find(|w| w.id == id)?;
-        (w.epoch == epoch && !w.visible).then_some((w.handle, w.hwnd))
+        (w.show.epoch == epoch && !w.visible).then_some((w.handle, w.hwnd))
     }) else {
         return false;
     };
@@ -2248,6 +2277,35 @@ pub fn install(rt: &JsRuntime) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn report_show_once_after_native_show_and_draw_in_either_order() {
+        let mut show = Show::default();
+        show.request(true);
+        assert!(!show.draw());
+        assert!(!show.draw());
+        assert!(show.complete(show.epoch).is_some());
+        assert!(!show.draw());
+        assert!(show.complete(show.epoch).is_none());
+
+        show.request(true);
+        assert!(show.complete(show.epoch).is_none());
+        assert!(show.draw());
+        assert!(show.complete(show.epoch).is_some());
+        assert!(!show.draw());
+    }
+
+    #[test]
+    fn a_cancelled_show_cannot_consume_the_first_draw_after_reopening() {
+        let mut show = Show::default();
+        show.request(true);
+        let stale = show.epoch;
+        show.request(false);
+        show.request(true);
+        assert!(!show.draw());
+        assert!(show.complete(stale).is_none());
+        assert!(show.complete(show.epoch).is_some());
+    }
+
     #[test]
     fn live_partial_bounds_preserve_frame_and_untouched_dimensions() {
         let window = [90, 70, 530, 420];
