@@ -42,15 +42,11 @@ impl Vars {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.iter().next().is_none()
+        self.entries.is_empty() && self.local.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        if self.registry.is_none() {
-            self.entries.len()
-        } else {
-            self.iter().count()
-        }
+        self.entries.len() + self.local.len()
     }
 
     fn registration(&self, name: &str) -> Option<&crate::Registration> {
@@ -80,17 +76,6 @@ impl Vars {
             .iter()
             .chain(&self.local)
             .map(|(k, v)| (&**k, &**v))
-            .chain(
-                self.registry
-                    .iter()
-                    .flat_map(|r| r.values())
-                    .filter_map(|reg| {
-                        let value = reg.initial.as_deref()?;
-                        self.stored(&reg.name)
-                            .is_none()
-                            .then_some((reg.name.as_str(), value))
-                    }),
-            )
     }
 }
 

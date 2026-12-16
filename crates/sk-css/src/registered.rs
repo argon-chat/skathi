@@ -15,6 +15,7 @@ pub struct Registration {
     pub(crate) inherits: bool,
     pub(crate) syntax: SyntaxString,
     pub(crate) initial: Option<String>,
+    pub(crate) viewport_initial: Option<String>,
 }
 impl Eq for Registration {}
 
@@ -35,8 +36,16 @@ impl Registration {
             return None;
         }
         let syntax = SyntaxString::parse_string(syntax).ok()?;
+        let mut viewport_initial = None;
         let initial = match initial {
-            Some(raw) => Some(compute(&syntax, raw)?),
+            Some(raw) if independent(raw) => {
+                let (computed, viewport) = mapper::noting_viewport_units(|| compute(&syntax, raw));
+                if viewport {
+                    viewport_initial = Some(raw.to_owned());
+                }
+                Some(computed?)
+            }
+            Some(_) => return None,
             None if syntax == SyntaxString::Universal => None,
             None => return None,
         };
@@ -46,12 +55,17 @@ impl Registration {
             syntax,
             inherits,
             initial,
+            viewport_initial,
         })
     }
 
     pub(crate) fn animated(&self) -> Option<PercentageRegistration> {
-        if !matches!(&self.syntax,SyntaxString::Components(parts) if parts.len()==1 && parts[0].kind==SyntaxComponentKind::Percentage && parts[0].multiplier==Multiplier::None)
-        {
+        if !matches!(
+            &self.syntax,
+            SyntaxString::Components(parts) if parts.len()==1
+                && parts[0].kind==SyntaxComponentKind::Percentage
+                && parts[0].multiplier==Multiplier::None
+        ) {
             return None;
         }
         Some(PercentageRegistration {
@@ -59,6 +73,66 @@ impl Registration {
             initial: percentage(self.initial.as_deref()?)?,
         })
     }
+}
+
+pub(crate) fn independent(raw: &str) -> bool {
+    use lightningcss_parser::{Parser, ParserInput, Token};
+    fn check(input: &mut Parser) -> bool {
+        while let Ok(token) = input.next() {
+            match token {
+                Token::Dimension { unit, .. }
+                    if matches!(
+                        unit.to_ascii_lowercase().as_str(),
+                        "em" | "rem"
+                            | "lh"
+                            | "rlh"
+                            | "ex"
+                            | "rex"
+                            | "ch"
+                            | "rch"
+                            | "cap"
+                            | "rcap"
+                            | "ic"
+                            | "ric"
+                            | "cqw"
+                            | "cqh"
+                            | "cqi"
+                            | "cqb"
+                            | "cqmin"
+                            | "cqmax"
+                    ) =>
+                {
+                    return false
+                }
+                Token::Function(name)
+                    if matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "var"
+                            | "attr"
+                            | "anchor"
+                            | "anchor-size"
+                            | "sibling-index"
+                            | "sibling-count"
+                    ) || name.starts_with("--") =>
+                {
+                    return false
+                }
+                Token::Function(_)
+                | Token::ParenthesisBlock
+                | Token::SquareBracketBlock
+                | Token::CurlyBracketBlock => {
+                    let result: Result<_, lightningcss_parser::ParseError<'_, ()>> =
+                        input.parse_nested_block(|inner| Ok(check(inner)));
+                    if !matches!(result, Ok(true)) {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+    check(&mut Parser::new(&mut ParserInput::new(raw)))
 }
 
 pub(crate) fn compute(syntax: &SyntaxString, raw: &str) -> Option<String> {
@@ -82,6 +156,10 @@ pub(crate) fn serialize(value: &ParsedComponent) -> Option<String> {
         P::LengthPercentage(l) if mapper::lp_leaf_px(l).is_some() => {
             Some(format!("{}px", mapper::lp_leaf_px(l)?))
         }
+        P::Color(
+            lightningcss::values::color::CssColor::CurrentColor
+            | lightningcss::values::color::CssColor::System(_),
+        ) => value.to_css_string(Default::default()).ok(),
         P::Color(c) => {
             let [r, g, b, a] = mapper::srgb(c)?;
             Some(format!(

@@ -1,6 +1,6 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve, relative, isAbsolute, sep } from "node:path";
+import { dirname, extname, join, resolve, relative, isAbsolute, sep } from "node:path";
 import { packageDir } from "./runtime-path";
 import { rebaseCssUrls } from "./vitecompat";
 
@@ -28,13 +28,87 @@ type Compiler = {
       customCssResolver(id: string, base: string): Promise<string | undefined>;
     },
   ): Promise<{
+    features: number;
     root: Source | "none" | null;
     sources: Source[];
     build(candidates: string[]): string;
   }>;
   optimize(css: string, options: { minify: false }): { code: string };
 };
-type Oxide = { Scanner: new (options: { sources: Source[] }) => { scan(): string[] } };
+// Tailwind's Features.Utilities bit. The published enum is erased at runtime.
+const UTILITIES = 16;
+type Changed = { file: string; extension: string };
+type Scanner = {
+  files: string[];
+  scan(): string[];
+  scanFiles(files: Changed[]): string[];
+  getCandidatesWithPositions(file: Changed): { candidate: string }[];
+};
+type Oxide = { Scanner: new (options: { sources: Source[] }) => Scanner };
+
+function change(file: string): Changed {
+  return { file, extension: extname(file).slice(1) };
+}
+
+class Candidates {
+  private pending = new Set<string>();
+  private owners = new Map<string, Set<string>>();
+  private counts = new Map<string, number>();
+  private current: string[];
+  private known: Set<string>;
+
+  constructor(
+    private scanner: Scanner,
+    private sources: Source[],
+    watch: boolean,
+  ) {
+    this.current = scanner.scan();
+    this.known = new Set(this.current);
+    if (watch) {
+      for (const file of scanner.files) this.index(change(resolve(file)));
+    }
+  }
+
+  private index(input: Changed) {
+    const keys = new Set(this.scanner.getCandidatesWithPositions(input).map(({ candidate }) => candidate));
+    this.owners.set(input.file, keys);
+    for (const key of keys) this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+  }
+
+  changed(file: string) {
+    if (!this.owners.has(file)) {
+      let include = false;
+      for (const { base, pattern, negated } of this.sources) {
+        const path = relative(base, file);
+        if (!path.startsWith("..") && !isAbsolute(path) && new Bun.Glob(pattern).match(path.split(sep).join("/"))) {
+          if (negated) return;
+          include = true;
+        }
+      }
+      if (!include) return;
+    }
+    this.pending.add(file);
+  }
+
+  read() {
+    if (this.pending.size === 0) return this.current;
+    const files: Changed[] = [];
+    for (const file of this.pending) {
+      for (const key of this.owners.get(file) ?? []) {
+        const n = this.counts.get(key)!;
+        if (n === 1) this.counts.delete(key);
+        else this.counts.set(key, n - 1);
+      }
+      this.owners.delete(file);
+      if (statSync(file, { throwIfNoEntry: false })?.isFile()) files.push(change(file));
+    }
+    this.pending.clear();
+    // Oxide only returns candidates it has never seen. A removed class can reappear.
+    for (const key of this.scanner.scanFiles(files)) this.known.add(key);
+    for (const input of files) this.index(input);
+    return (this.current = [...this.known].filter((key) => this.counts.has(key)).sort());
+  }
+}
 
 export function installedV4(root: string) {
   const dir = packageDir("tailwindcss", root);
@@ -62,6 +136,19 @@ export function missingIntegration(root: string) {
 }
 
 export class Tailwind4 {
+  private scans = new Map<string, Candidates>();
+  private discovered = new Set<string>();
+
+  takeSources() {
+    const files = this.discovered;
+    this.discovered = new Set();
+    return files;
+  }
+
+  changed(file: string) {
+    for (const scan of this.scans.values()) scan.changed(resolve(file));
+  }
+
   private hasEntry = false;
   private tools: ReturnType<typeof integration> = null;
   private warned = false;
@@ -94,8 +181,18 @@ export class Tailwind4 {
     const cacheable = this.watch && entry.test(text);
     const cached = cacheable && this.entries.get(file);
     const modified = (path: string) => statSync(path, { throwIfNoEntry: false })?.mtimeMs;
-    const scan = (sources: Source[]) => new tools.oxide.Scanner({ sources }).scan();
-    const emit = (css: string) => rebaseCssUrls(css, join(this.root, "index.css"), this.root, assets);
+    const scan = (sources: Source[]) => {
+      const key = JSON.stringify(sources);
+      let index = this.scans.get(key);
+      if (!index) {
+        const scanner = new tools.oxide.Scanner({ sources });
+        index = new Candidates(scanner, sources, this.watch);
+        if (this.watch) for (const path of scanner.files) this.discovered.add(resolve(path));
+        this.scans.set(key, index);
+      }
+      return index.read();
+    };
+    const emit = (css: string) => rebaseCssUrls(css, file, this.root, assets);
     if (
       cached &&
       text === cached.text &&
@@ -106,15 +203,15 @@ export class Tailwind4 {
       return emit(cached.css);
     }
     const dependencies = new Map<string, number>();
-    const compiled = await tools.node.compile(rebaseCssUrls(text, file, this.root, assets), {
-      base: this.root,
+    const compiled = await tools.node.compile(text, {
+      base: dir,
       from: file,
       shouldRewriteUrls: true,
       onDependency(path) {
         dependency(path);
         if (cacheable) dependencies.set(path, modified(path) ?? NaN);
       },
-      customCssResolver: async (id, base) => {
+      customCssResolver: async (id) => {
         const alias =
           aliases instanceof Map
             ? (aliases as ReadonlyMap<string, unknown>).get(id)
@@ -122,13 +219,12 @@ export class Tailwind4 {
               ? (aliases as Record<string, unknown>)[id]
               : undefined;
         if (typeof alias === "string") return resolve(this.root, alias);
-        if (id.startsWith(".") && resolve(base) === this.root) {
-          const target = resolve(dir, id);
-          if (existsSync(target)) return target;
-        }
         return undefined;
       },
     });
+    if (!(compiled.features & UTILITIES)) {
+      return emit(tools.node.optimize(compiled.build([]), { minify: false }).code);
+    }
     const sources =
       compiled.root === "none" ? [] : [compiled.root ?? { base: this.root, pattern: "**/*", negated: false }];
     sources.push(...compiled.sources);

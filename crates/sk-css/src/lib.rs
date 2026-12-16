@@ -1081,7 +1081,7 @@ pub struct Engine {
     keyframes: std::collections::HashMap<Box<str>, Vec<KeyframesBlock>>,
     haptic_patterns:
         std::collections::HashMap<String, Vec<(Option<u32>, Rc<haptics::Pattern>, u16)>>,
-    properties: Vec<(Option<u32>, Registration)>,
+    properties: Vec<(Option<u32>, Rc<Registration>)>,
     reset_blocks: Vec<std::ops::Range<u32>>,
     active: std::cell::RefCell<Option<(Env, Rc<registered::Registry>)>>,
     viewport_blocks: Vec<ViewportBlock>,
@@ -1554,16 +1554,19 @@ impl Engine {
                 }
             }
             for (_, reg) in &mut engine.properties {
-                reg.layer = rank(reg.layer);
+                Rc::make_mut(reg).layer = rank(reg.layer);
             }
-            engine.properties.sort_by_key(|(_, reg)| reg.layer);
             Rc::get_mut(&mut engine.functions)
                 .unwrap()
                 .order_layers(rank, engine.layers.conditional.clone());
         }
-        engine
-            .properties
-            .extend(properties.iter().cloned().map(|p| (None, p)));
+        for mut property in properties.iter().cloned() {
+            if let Some(raw) = property.viewport_initial.as_deref() {
+                property.initial = registered::compute(&property.syntax, raw);
+                engine.viewport_unkept = true;
+            }
+            engine.properties.push((None, Rc::new(property)));
+        }
         engine.skip_resets();
         engine.shrink();
         engine
@@ -1574,15 +1577,25 @@ impl Engine {
             return None;
         }
         let mut active = self.active.borrow_mut();
-        if let Some((previous, registry)) = &*active {
-            if previous == env {
+        if let Some((previous, registry)) = &mut *active {
+            if previous == env
+                || (self.layers.conditional.is_none()
+                    && self.properties.iter().all(|(c, _)| c.is_none()))
+            {
+                *previous = *env;
                 return Some(registry.clone());
             }
         }
+        let order = self.layers.ranks(env);
+        let ranks = order.as_deref().unwrap_or_default();
         let mut registry = registered::Registry::new();
         for (condition, property) in &self.properties {
             if condition.is_none_or(|i| self.conditions[i as usize].eval(env)) {
-                registry.insert(property.name.clone(), Rc::new(property.clone()));
+                if registry.get(&property.name).is_none_or(|old| {
+                    layers::priority(ranks, old.layer) <= layers::priority(ranks, property.layer)
+                }) {
+                    registry.insert(property.name.clone(), property.clone());
+                }
             }
         }
         let registry = Rc::new(registry);
@@ -1591,7 +1604,7 @@ impl Engine {
     }
 
     fn skip_resets(&mut self) {
-        if self.reset_blocks.is_empty() {
+        if self.reset_blocks.is_empty() || self.layers.conditional.is_some() {
             return;
         }
         let mut defaults = std::collections::HashMap::new();
@@ -1606,10 +1619,27 @@ impl Engine {
             );
         }
         for range in std::mem::take(&mut self.reset_blocks) {
-            let rules = &mut self.rules[range.start as usize..range.end as usize];
+            let (earlier, rest) = self.rules.split_at_mut(range.start as usize);
+            let rules = &mut rest[..range.len()];
+            if rules.first().is_none_or(|r| r.layer != 1) {
+                continue;
+            }
             let Some(list) = rules.first().and_then(|r| r.normal_custom.as_ref()) else {
                 continue;
             };
+            if earlier.iter().any(|r| {
+                r.specificity == 0
+                    && r.normal_custom
+                        .iter()
+                        .chain(&r.important_custom)
+                        .any(|declarations| {
+                            declarations
+                                .iter()
+                                .any(|(name, _)| list.iter().any(|(key, _)| key == name))
+                        })
+            }) {
+                continue;
+            }
             if list.iter().all(|(name, value)| {
                 name.starts_with("--tw-")
                     && defaults.get(name).copied().flatten().is_some_and(|reg| {
@@ -1948,24 +1978,39 @@ impl Engine {
                     continue;
                 }
                 CssRule::Property(property) => {
-                    let initial = property
-                        .initial_value
-                        .as_ref()
-                        .and_then(registered::serialize);
-                    if initial.is_some()
-                        || property.syntax == lightningcss::values::syntax::SyntaxString::Universal
-                    {
-                        self.properties.push((
-                            condition,
-                            Registration {
-                                layer,
-                                name: property.name.0.to_string(),
-                                inherits: property.inherits,
-                                syntax: property.syntax.clone(),
-                                initial,
-                            },
-                        ));
-                    }
+                    use lightningcss::traits::ToCss;
+                    let initial = match &property.initial_value {
+                        Some(value) => {
+                            if !value
+                                .to_css_string(Default::default())
+                                .is_ok_and(|css| registered::independent(&css))
+                            {
+                                continue;
+                            }
+                            let (computed, viewport) =
+                                mapper::noting_viewport_units(|| registered::serialize(value));
+                            self.viewport_unkept |= viewport;
+                            let Some(computed) = computed else { continue };
+                            Some(computed)
+                        }
+                        None if property.syntax
+                            == lightningcss::values::syntax::SyntaxString::Universal =>
+                        {
+                            None
+                        }
+                        None => continue,
+                    };
+                    self.properties.push((
+                        condition,
+                        Rc::new(Registration {
+                            layer,
+                            name: property.name.0.to_string(),
+                            inherits: property.inherits,
+                            syntax: property.syntax.clone(),
+                            initial,
+                            viewport_initial: None,
+                        }),
+                    ));
                     continue;
                 }
                 CssRule::Keyframes(kf) => {
@@ -2736,16 +2781,25 @@ impl Engine {
                 vars::resolve(parent_vars, decls, env, diagnostics)
             }
         };
-        let mut vars = resolve_vars(&own_custom, parent_font_size, diagnostics);
+        let (mut vars, schemed) = if registrations.is_some() {
+            mapper::noting_light_dark(|| resolve_vars(&own_custom, parent_font_size, diagnostics))
+        } else {
+            (
+                resolve_vars(&own_custom, parent_font_size, diagnostics),
+                false,
+            )
+        };
         let _color_scheme = mapper::ColorSchemeScope::enter(used_dark(&vars, env));
-        let state_vars: [Option<Rc<Vars>>; STATE_RUNGS] = std::array::from_fn(|rung| {
+        let resolve_state = |rung: usize, size, diagnostics: &mut Vec<String>| {
             if state_custom[rung].is_empty() {
                 return None;
             }
             let mut combined = own_custom.clone();
             combined.extend(state_custom[rung].iter().copied());
-            Some(resolve_vars(&combined, parent_font_size, diagnostics))
-        });
+            Some(resolve_vars(&combined, size, diagnostics))
+        };
+        let mut state_vars: [Option<Rc<Vars>>; STATE_RUNGS] =
+            std::array::from_fn(|i| resolve_state(i, parent_font_size, diagnostics));
 
         let mut font_size: Option<f32> = None;
         let mut rung_font: [Option<f32>; STATE_RUNGS] = [None; STATE_RUNGS];
@@ -2774,8 +2828,16 @@ impl Engine {
             }
         }
         let font_size = font_size.unwrap_or(parent_font_size);
-        if font_size != parent_font_size && registrations.is_some() && !own_custom.is_empty() {
-            vars = resolve_vars(&own_custom, font_size, diagnostics);
+        if registrations.is_some() {
+            if (schemed || font_size != parent_font_size) && !own_custom.is_empty() {
+                vars = resolve_vars(&own_custom, font_size, diagnostics);
+            }
+            for (i, state) in state_vars.iter_mut().enumerate() {
+                let size = rung_font[i].unwrap_or(font_size);
+                if state.is_some() && size != parent_font_size {
+                    *state = resolve_state(i, size, diagnostics);
+                }
+            }
         }
         let mut descriptor = gpui::TextStyleRefinement::default();
         let mut rung_descriptors: [gpui::TextStyleRefinement; STATE_RUNGS] = Default::default();
@@ -3290,9 +3352,19 @@ impl Engine {
                 &mut focus,
                 &mut focus_within,
             ];
-            for (i, bucket) in rungs.into_iter().enumerate() {
+            let seen = [
+                &mut any_active,
+                &mut any_hover,
+                &mut any_focus_visible,
+                &mut any_focus,
+                &mut any_focus_within,
+            ];
+            for (i, (bucket, seen)) in rungs.into_iter().zip(seen).enumerate() {
                 let size = rung_font[i].unwrap_or(font_size);
-                if size == font_size && rung_faces[i] == computed_font {
+                let scope = state_vars[i].as_ref().unwrap_or(&vars);
+                if state_vars[i].is_some() {
+                    *seen = true;
+                } else if size == font_size && rung_faces[i] == computed_font {
                     continue;
                 }
                 let mut again = StyleRefinement::default();
@@ -3303,7 +3375,7 @@ impl Engine {
                         .filter(|r| r.pseudo.is_none() && r.ancestor.is_none() && r.states == 0)
                     {
                         r.half(important_pass).apply(
-                            &vars,
+                            scope,
                             env,
                             size,
                             parent_font_size,
@@ -3318,7 +3390,7 @@ impl Engine {
                         inline.and_then(|inline| Half::of_inline_at(inline, important_pass))
                     {
                         half.apply(
-                            &vars,
+                            scope,
                             env,
                             size,
                             parent_font_size,
@@ -10516,14 +10588,126 @@ mod tests {
     }
 
     #[test]
+    fn registered_values_use_the_element_scheme_and_state_font() {
+        let engine = Engine::compile(
+            r#"
+            @property --w { syntax:"<length>"; inherits:false; initial-value:0px }
+            @property --c { syntax:"<color>"; inherits:false; initial-value:black }
+            @property --s { syntax:"<color>"; inherits:false; initial-value:black }
+            .box { font-size:20px; width:var(--w); color-scheme:dark;
+                   --c:light-dark(red, blue); --s:CanvasText }
+            .box:hover { --w:2em }
+            .box:active { font-size:30px; --w:2em }
+        "#,
+        );
+        let state = engine.compute(box_node(), None, &Env::default());
+        assert_eq!(state.hover.unwrap().size.width, Some(gpui::px(40.).into()));
+        assert_eq!(state.active.unwrap().size.width, Some(gpui::px(60.).into()));
+        assert_eq!(
+            state.vars.get("--c").and_then(mapper::parse_color),
+            mapper::parse_color("blue")
+        );
+        assert!(state
+            .vars
+            .get("--s")
+            .unwrap()
+            .eq_ignore_ascii_case("CanvasText"));
+    }
+
+    #[test]
+    fn registered_initials_are_independent_and_shared() {
+        for unit in ["em", "rem", "ex", "ch", "lh", "cqw", "cqi"] {
+            let value = format!("2{unit}");
+            assert!(Registration::new("--w", "<length>", false, Some(&value)).is_none());
+            let engine = Engine::compile(&format!(
+                r#"@property --w {{ syntax:"<length>"; inherits:false; initial-value:{value} }}"#
+            ));
+            assert!(engine.registry(&Env::default()).is_none(), "{unit}");
+        }
+        assert!(Registration::new("--w", "*", false, Some("var(--x)")).is_none());
+        for v in ["2in", "2vw", "2px"] {
+            assert!(
+                Registration::new("--w", "<length>", false, Some(v)).is_some(),
+                "{v}"
+            );
+        }
+        let engine = Engine::compile(
+            r#"@property --w {syntax:"<length>";inherits:false;initial-value:2px}"#,
+        );
+        let a = engine.compute(box_node(), None, &Env::default());
+        assert_eq!(a.vars.get("--w"), Some("2px"));
+        assert!(a.vars.is_empty());
+        assert_eq!(a.vars.iter().count(), a.vars.len());
+    }
+
+    #[test]
+    fn registered_viewport_initials_recompute_after_resize() {
+        let old = viewport_basis();
+        set_viewport_basis(500., 500.);
+        let width = Registration::new("--w", "<length>", false, Some("2vw")).unwrap();
+        let sheet = r#"@property --h {syntax:"<length>";inherits:false;initial-value:2vh}"#;
+        for size in [500., 1000.] {
+            set_viewport_basis(size, size);
+            let mut engine = Engine::compile_registered(&[sheet], std::slice::from_ref(&width));
+            let state = engine.compute(box_node(), None, &Env::default());
+            assert_eq!(state.vars.get("--w"), state.vars.get("--h"));
+            assert_eq!(
+                state.vars.get("--w"),
+                Some(format!("{}px", size / 50.).as_str())
+            );
+            assert!(!engine.rebase_viewport());
+        }
+        set_viewport_basis(old.0, old.1);
+    }
+
+    #[test]
+    fn registered_layers_follow_conditions_and_share_definitions() {
+        let engine = Engine::compile(
+            r#"
+            @media (width > 640px) { @layer a; }
+            @layer b { @property --w { syntax:"<length>";inherits:false;initial-value:1px } }
+            @layer a { @property --w { syntax:"<length>";inherits:false;initial-value:2px } }
+        "#,
+        );
+        let narrow = engine.registry(&env_at(400., false, false)).unwrap();
+        let wide = engine.registry(&env_at(720., false, false)).unwrap();
+        let wider = engine.registry(&env_at(800., false, false)).unwrap();
+        assert_eq!(narrow["--w"].initial.as_deref(), Some("2px"));
+        assert_eq!(wide["--w"].initial.as_deref(), Some("1px"));
+        assert!(Rc::ptr_eq(&wide["--w"], &wider["--w"]));
+    }
+
+    #[test]
+    fn universal_resets_respect_originating_layer_and_source_order() {
+        let reset = "*, ::before, ::after, ::backdrop { --tw-ring-offset-width: 0px }";
+        for css in [
+            format!("@layer utilities{{.ring-offset-4{{--tw-ring-offset-width:4px}}}} {reset}"),
+            format!("@layer properties{{*{{--tw-ring-offset-width:4px}} {reset}}}"),
+        ] {
+            let engine = Engine::compile(&format!(
+                r#"
+                @property --tw-ring-offset-width{{syntax:"<length>";inherits:false;initial-value:0px}}
+                {css}"#
+            ));
+            let node = Node {
+                tag: "div",
+                class: "ring-2 ring-offset-4",
+                attrs: &[],
+            };
+            let state = engine.compute(node, None, &Env::default());
+            assert_eq!(state.vars.get("--tw-ring-offset-width"), Some("0px"));
+        }
+    }
+
+    #[test]
     fn registered_media_and_universal_reset() {
-        let condition="(((-webkit-hyphens: none)) and (not (margin-trim: inline))) or ((-moz-orient: inline) and (not (color: rgb(from red r g b))))";
+        let condition = "(((-webkit-hyphens: none)) and (not (margin-trim: inline))) or
+            ((-moz-orient: inline) and (not (color: rgb(from red r g b))))";
         let reset = "*, ::before, ::after, ::backdrop { --tw-x:0; --tw-y: initial; }";
         let engine = Engine::compile(&format!(
             r#"
         @media (width > 800px){{@property --a{{syntax:"<length>";inherits:false;initial-value:0}}}}
-        @supports {condition}{{{reset}}}
-        {reset}
+        @layer properties{{@supports {condition}{{{reset}}}}}
         @property --tw-x{{syntax:"<length>";inherits:false;initial-value:0}}
         @property --tw-y{{syntax:"*";inherits:false}}
         "#

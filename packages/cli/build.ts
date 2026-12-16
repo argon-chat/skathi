@@ -1587,7 +1587,7 @@ if (WATCH) {
   const externalStyles = new Set<string>();
   function watchSources() {
     if (TW4)
-      for (const path of styleSheets) {
+      for (const path of [...styleSheets, ...TW4.takeSources()]) {
         const rel = relative(APP_SRC_DIR, path);
         if ((rel.startsWith("..") || isAbsolute(rel)) && !externalStyles.has(path)) {
           externalStyles.add(path);
@@ -1618,6 +1618,7 @@ if (WATCH) {
     const name = String(file ?? "");
     if (name.endsWith(".tmp")) return;
     if (isRuntime) vendorTouched = true;
+    else if (name) TW4?.changed(resolve(APP_SRC_DIR, name));
     clearTimeout(timer);
     timer = setTimeout(async () => {
       const full = vendorTouched;

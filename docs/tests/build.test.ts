@@ -86,7 +86,7 @@ describe("built documentation (run bun run build first)", () => {
 
   test("a CSS entry with a working value has an available status", () => {
     for (const entry of entries) {
-      if (entry.values?.some((v) => v.status === "supported" || v.status === "partial")) {
+      if (entry.values?.some((v) => !v.defaultOnly && (v.status === "supported" || v.status === "partial"))) {
         expect(["supported", "partial"], entry.name).toContain(entry.status);
       }
     }

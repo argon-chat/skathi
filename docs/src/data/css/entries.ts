@@ -71,6 +71,7 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
 };
 
 export interface ValueSupport {
+  defaultOnly?: boolean;
   value: string;
   status: Status;
   note?: string;
@@ -212,9 +213,7 @@ function section(category: Category, drafts: readonly Draft[], fromCatalog = fal
     const native = (d.kind === "property" || d.kind === "shorthand") && nativeProperties.get(d.name);
     const nativeStatus = native && declarationStatus(native);
     const available =
-      d.name !== "mix-blend-mode" &&
-      (nativeStatus === OK || nativeStatus === PART) &&
-      (d.status === PLAN || d.status === NO || d.status === "on-hold")
+      (nativeStatus === OK || nativeStatus === PART) && (d.status === PLAN || d.status === "on-hold")
         ? nativeStatus
         : d.status;
     const limited = (native && native.status === PART) || d.values?.some((value) => value.status !== OK);
@@ -1865,7 +1864,7 @@ const effects = section("Effects", [
   }),
   prop("mix-blend-mode", NO, "Sets how an element's content blends with what is behind it.", {
     values: [
-      v("normal", "unsupported", "The default paint order is unchanged."),
+      { ...v("normal", OK, "The default paint order is unchanged."), defaultOnly: true },
       v(
         "plus-lighter",
         "unsupported",

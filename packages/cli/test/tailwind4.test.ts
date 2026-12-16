@@ -94,6 +94,49 @@ test.each([false, true])(
   90000,
 );
 
+test("plugin and explicit sources are relative to the stylesheet", async () => {
+  const app = appWith();
+  mkdirSync(join(app, "shared"));
+  writeFileSync(join(app, "shared/Badge.vue"), '<template><div class="p-9 badge"/></template>');
+  writeFileSync(join(app, "src/x.js"), 'export default ({addUtilities}) => addUtilities({".badge": {opacity: ".45"}})');
+  const file = join(app, "src/app.css");
+  const styles = await new Tailwind4(app).process(
+    '@import "tailwindcss" source(none); @plugin "./x.js"; @source "../shared";',
+    file,
+    {},
+    new Map(),
+    () => {},
+  );
+  expect(styles).toContain(".p-9");
+  expect(styles).toContain(".badge");
+  expect(styles).not.toContain(".p-4");
+});
+
+test("component references do not scan, and incremental scans track each owner", async () => {
+  const app = appWith();
+  const tw = new Tailwind4(app, undefined, true);
+  const card = join(app, "src/Card.vue");
+  const main = join(app, "src/main.ts");
+  const sheet = () => tw.process('@import "tailwindcss";', join(app, "src/app.css"), {}, new Map(), () => {});
+  await tw.process('@reference "./app.css"; .card { @apply p-5; }', card, {}, new Map(), () => {});
+  writeFileSync(card, '<template><div class="p-4 p-7"/></template>');
+  expect(await sheet()).toContain(".p-7");
+  writeFileSync(card, '<template><div class="p-9"/></template>');
+  tw.changed(card);
+  const next = await sheet();
+  expect(next).toContain(".p-9");
+  expect(next).not.toContain(".p-7");
+  expect(next).toContain(".p-4");
+  writeFileSync(main, 'console.log("p-7")');
+  tw.changed(main);
+  const back = await sheet();
+  expect(back).toContain(".p-7");
+  expect(back).not.toContain(".p-4");
+  rmSync(card);
+  tw.changed(card);
+  expect(await sheet()).not.toContain(".p-9");
+});
+
 test("aliases, imported assets and compiler dependencies", async () => {
   const app = appWith();
   mkdirSync(join(app, "theme"));

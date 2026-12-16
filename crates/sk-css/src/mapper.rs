@@ -1146,7 +1146,10 @@ fn channel(
                 }
             }
             CustomPropertyName::Unknown(name)
-                if has_substitution(&c.value) || has_current_color_function(&c.value) =>
+                if has_substitution(&c.value)
+                    || has_current_color_function(&c.value)
+                    || (name.0.eq_ignore_ascii_case("scrollbar-color")
+                        && mentions_current_color(&c.value)) =>
             {
                 match value_text(p) {
                     Some(v) => Channel::Dynamic(name.0.as_ref().to_string(), v),
@@ -1808,6 +1811,22 @@ pub fn verdict(name: &str, value: &str) -> Verdict {
             r != StyleRefinement::default() || x != Extras::default()
         }
         Some(Property::Custom(c)) if has_substitution(&c.value) => return Verdict::Applied,
+        Some(Property::Custom(c))
+            if name == "scrollbar-color" && mentions_current_color(&c.value) =>
+        {
+            let _scope = CurrentColorScope::enter(gpui::black(), gpui::black());
+            let mut x = Extras::default();
+            apply_dynamic(
+                name,
+                value,
+                &Vars::default(),
+                &crate::Env::default(),
+                &mut StyleRefinement::default(),
+                &mut x,
+                &mut diagnostics,
+            );
+            x.scrollbar_color.is_some()
+        }
         Some(Property::FontFamily(f)) if css_wide_family(f).is_some() => return Verdict::Applied,
         _ => {
             let style = parse_inline_style(&body, &mut diagnostics);
@@ -2235,7 +2254,7 @@ impl Drop for ColorSchemeScope {
     }
 }
 
-fn noting_light_dark<R>(f: impl FnOnce() -> R) -> (R, bool) {
+pub(crate) fn noting_light_dark<R>(f: impl FnOnce() -> R) -> (R, bool) {
     let outer = LIGHT_DARK_SEEN.with(|seen| seen.replace(false));
     let out = f();
     let seen = LIGHT_DARK_SEEN.with(|cell| {
@@ -5035,20 +5054,22 @@ pub(crate) fn has_substitution(value: &lightningcss::properties::custom::TokenLi
     })
 }
 
+fn mentions_current_color(value: &lightningcss::properties::custom::TokenList<'_>) -> bool {
+    use lightningcss::properties::custom::{Token, TokenOrValue};
+    value.0.iter().any(|token| match token {
+        TokenOrValue::Token(Token::Ident(id)) => id.eq_ignore_ascii_case("currentcolor"),
+        TokenOrValue::Color(lightningcss::values::color::CssColor::CurrentColor) => true,
+        TokenOrValue::Function(f) => mentions_current_color(&f.arguments),
+        _ => false,
+    })
+}
+
 /// `color-mix(in srgb, currentColor 40%, red)` and `oklch(from currentColor l c h)` depend on the
 /// element's computed `color`, so they are resolved per element like a `var()`.
 fn has_current_color_function(value: &lightningcss::properties::custom::TokenList<'_>) -> bool {
-    use lightningcss::properties::custom::{Token, TokenOrValue};
-    fn mentions(value: &lightningcss::properties::custom::TokenList<'_>) -> bool {
-        value.0.iter().any(|token| match token {
-            TokenOrValue::Token(Token::Ident(id)) => id.eq_ignore_ascii_case("currentcolor"),
-            TokenOrValue::Color(lightningcss::values::color::CssColor::CurrentColor) => true,
-            TokenOrValue::Function(f) => mentions(&f.arguments),
-            _ => false,
-        })
-    }
+    use lightningcss::properties::custom::TokenOrValue;
     value.0.iter().any(|token| match token {
-        TokenOrValue::Function(f) => mentions(&f.arguments),
+        TokenOrValue::Function(f) => mentions_current_color(&f.arguments),
         _ => false,
     })
 }

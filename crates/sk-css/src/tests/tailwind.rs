@@ -128,6 +128,20 @@ fn resolved_tailwind_declarations() {
         doc.nodes[4].1 = class;
         let node = DocRef { doc: &doc, i: 4 };
         let state = engine.compute_node(node, None, &parent, None, &env, &mut Vec::new());
+        if matches!(class, "from-current" | "via-current" | "to-current") {
+            let stop = class.strip_suffix("-current").unwrap();
+            let name = format!("--tw-gradient-{stop}");
+            assert!(
+                state
+                    .vars
+                    .get(&name)
+                    .is_some_and(|v| v.eq_ignore_ascii_case("currentcolor")),
+                "{class}"
+            );
+        }
+        if matches!(class, "scrollbar-thumb-current" | "scrollbar-track-current") {
+            assert!(state.extras.scrollbar_color.is_some(), "{class}");
+        }
         if class == "bg-linear-30" {
             let position = state.vars.get("--tw-gradient-position").unwrap();
             assert_eq!(

@@ -16,7 +16,8 @@ export function tailwindProblem(configPath: string): string | null {
   const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { version?: unknown };
   const version = String(pkg.version ?? "");
   if (version.startsWith("4.")) return missingIntegration(dirname(configPath));
-  if (!version.startsWith("3.")) return "Install Tailwind CSS 3 or 4 to generate utilities.";
+  if (!version.startsWith("3."))
+    return "To generate utilities, run " + INSTALL + " or bun add -d tailwindcss@4 @tailwindcss/postcss.";
   return null;
 }
 
