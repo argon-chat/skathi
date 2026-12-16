@@ -2,7 +2,7 @@
 // encoding its cases' results into pixels, read back from a screenshot and compared case by case.
 
 import { afterAll, expect, test } from "bun:test";
-import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileAppEffects, writeEffectFiles } from "../../cli/effects/compile";
@@ -95,16 +95,6 @@ export async function shaderTable({ label, imports, declarations = "", cases }: 
           if (!(e instanceof SkCommandError)) throw e;
           fault = e;
         } finally {
-          if (process.platform === "darwin") {
-            console.log(
-              "Metal",
-              label,
-              readFileSync(app.hostLog, "utf8")
-                .split("\n")
-                .filter((l) => l.includes("[metal-error]"))
-                .join("\n"),
-            );
-          }
           await app.close();
         }
       }

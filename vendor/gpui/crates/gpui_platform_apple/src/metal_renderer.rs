@@ -41,7 +41,7 @@ use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use parking_lot::Mutex;
 
 use std::sync::{
-    Weak,
+    OnceLock, Weak,
     atomic::{AtomicBool, Ordering},
 };
 use std::{cell::Cell, mem, mem::MaybeUninit, ops::Range, ptr, slice, sync::Arc};
@@ -132,6 +132,42 @@ enum DisplayLinkMode {
     },
 }
 
+#[derive(Default)]
+struct CommandErrors {
+    first: OnceLock<String>,
+    device_lost: AtomicBool,
+}
+
+impl CommandErrors {
+    fn completed(&self, command: &ProtocolObject<dyn MTLCommandBuffer>) {
+        if command.status() != objc2_metal::MTLCommandBufferStatus::Error {
+            return;
+        }
+        let Some(error) = command.error() else { return };
+        use objc2_metal::MTLCommandBufferError as Code;
+        let code = Code(error.code() as usize);
+        // SAFETY: Metal exports this immutable NSError domain for the process lifetime.
+        let domain = unsafe { objc2_metal::MTLCommandBufferErrorDomain };
+        let lost = matches!(code, Code::DeviceRemoved | Code::AccessRevoked)
+            && error.domain().isEqualToString(domain);
+        self.first.get_or_init(|| {
+            let reason = format!("domain={} code={}: {error}", error.domain(), error.code());
+            log::error!("Metal command buffer failed, {reason}");
+            reason
+        });
+        if lost {
+            self.device_lost.store(true, Ordering::Release);
+        }
+    }
+
+    fn reason(&self) -> &str {
+        self.first
+            .get()
+            .map(String::as_str)
+            .unwrap_or("unknown command buffer error")
+    }
+}
+
 pub struct MetalRenderer {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     layer: Option<Retained<CAMetalLayer>>,
@@ -171,8 +207,7 @@ pub struct MetalRenderer {
     presents: u64,
     /// vue-native: those whose outcome has not been reported yet.
     presented: Arc<Mutex<presented::Presents>>,
-    command_failed: Arc<AtomicBool>,
-    device_lost: Arc<AtomicBool>,
+    errors: Arc<CommandErrors>,
     /// vue-native: when the display link's drawable for this frame is to reach the screen.
     frame_target: Option<u64>,
     submitted_target: Option<u64>,
@@ -440,8 +475,7 @@ impl MetalRenderer {
             headless_render_target: None,
             presents: 0,
             presented: Arc::default(),
-            command_failed: Arc::default(),
-            device_lost: Arc::default(),
+            errors: Arc::default(),
             frame_target: None,
             submitted_target: None,
             drawable_ready: None,
@@ -759,7 +793,7 @@ impl MetalRenderer {
 
     pub fn draw(&mut self, scene: &Scene) {
         self.submitted_target = None;
-        if self.device_lost.load(Ordering::Acquire) {
+        if self.errors.device_lost.load(Ordering::Acquire) {
             return;
         }
         let layer = match &self.layer {
@@ -912,8 +946,9 @@ impl MetalRenderer {
         viewport_size: Size<DevicePixels>,
     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
         anyhow::ensure!(
-            !self.device_lost.load(Ordering::Acquire),
-            "Metal device lost"
+            !self.errors.device_lost.load(Ordering::Acquire),
+            "Metal device lost after {}",
+            self.errors.reason()
         );
         let mut writer = InstanceBufferWriter::new(
             &self.device,
@@ -948,33 +983,11 @@ impl MetalRenderer {
         let instance_buffer_pool = self.instance_buffer_pool.clone();
         let atlas_frame = self.sprite_atlas.begin_frame();
         let frame_resources = Cell::new(Some((writer.finish(), surface_textures, atlas_frame)));
-        let command_failed = self.command_failed.clone();
-        let device_lost = self.device_lost.clone();
+        let errors = self.errors.clone();
         let block = RcBlock::new(
             move |command: ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
                 // SAFETY: Metal keeps the command buffer alive during its completion callback.
-                let command = unsafe { command.as_ref() };
-                if command.status() == objc2_metal::MTLCommandBufferStatus::Error {
-                    if let Some(error) = command.error() {
-                        use objc2_metal::MTLCommandBufferError as Code;
-                        let code = Code(error.code() as usize);
-                        if matches!(code, Code::DeviceRemoved | Code::AccessRevoked) {
-                            device_lost.store(true, Ordering::Release);
-                        }
-                        if !command_failed.swap(true, Ordering::Relaxed) {
-                            log::error!(
-                                "Metal command buffer failed, domain={} code={}: {error}",
-                                error.domain(),
-                                error.code()
-                            );
-                            eprintln!(
-                                "[metal-error] domain={} code={}: {error:?}",
-                                error.domain(),
-                                error.code()
-                            );
-                        }
-                    }
-                }
+                errors.completed(unsafe { command.as_ref() });
                 if let Some((instance_buffer, _surface_textures, atlas_frame)) =
                     frame_resources.take()
                 {
@@ -1087,7 +1100,10 @@ impl MetalRenderer {
         command_buffer.commit();
         command_buffer.waitUntilCompleted();
         if let Some(error) = command_buffer.error() {
-            anyhow::bail!("Metal offscreen render failed: {error}");
+            anyhow::bail!(
+                "Metal offscreen render failed: {error}. First failure: {}",
+                self.errors.reason()
+            );
         }
         Ok(target_texture)
     }
