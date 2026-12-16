@@ -153,7 +153,7 @@ struct Popout {
     /// Last declarative geometry; unrelated prop updates preserve user placement.
     requested_bounds: [Option<f32>; 4],
     show_asked: Option<Instant>,
-    show_drawn: Option<Instant>,
+    show_drawn: bool,
     last_show_ms: f64,
     /// Bumped by every show and hide, so a deferred tidy-up can tell the window was shown since.
     epoch: u64,
@@ -1744,7 +1744,7 @@ fn open_now(
                         opts.height,
                     )),
                     show_asked: None,
-                    show_drawn: None,
+                    show_drawn: false,
                     last_show_ms: 0.0,
                     epoch: 0,
                     scale: first_frame.0,
@@ -1854,12 +1854,12 @@ const TIDY_AFTER: Duration = Duration::from_millis(500);
 /// show its previous picture until the next vsync. A cover window is placed on its monitor first so
 /// that frame is already monitor-sized.
 fn show_now(id: WindowId, cx: &mut App) {
-    let Some((handle, hwnd, cover, activate, first, monitor, on_top)) = POPOUTS.with(|p| {
+    let Some((handle, hwnd, cover, activate, first, monitor, on_top, epoch)) = POPOUTS.with(|p| {
         let mut p = p.borrow_mut();
         let w = p.iter_mut().find(|w| w.id == id)?;
         w.epoch += 1;
         w.show_asked = Some(Instant::now());
-        w.show_drawn = None;
+        w.show_drawn = false;
         Some((
             w.handle,
             w.hwnd,
@@ -1868,6 +1868,7 @@ fn show_now(id: WindowId, cx: &mut App) {
             w.first_place.take(),
             w.monitor,
             w.always_on_top,
+            w.epoch,
         ))
     }) else {
         return;
@@ -1876,6 +1877,7 @@ fn show_now(id: WindowId, cx: &mut App) {
         #[cfg(not(target_os = "windows"))]
         posix::show(
             id,
+            epoch,
             handle,
             cover,
             first.and_then(|(x, y, _, _)| x.zip(y)),
@@ -1905,7 +1907,7 @@ fn show_now(id: WindowId, cx: &mut App) {
             cx.update(|_| {
                 POPOUTS.with(|p| {
                     if let Some(w) = p.borrow_mut().iter_mut().find(|w| w.id == id) {
-                        w.show_drawn = None;
+                        w.show_drawn = false;
                     }
                 })
             });
@@ -1916,7 +1918,7 @@ fn show_now(id: WindowId, cx: &mut App) {
         if on_top {
             crate::window::set_always_on_top_hwnd(hwnd, true);
         }
-        cx.update(|cx| shown(id, cx));
+        cx.update(|cx| shown(id, epoch, cx));
     })
     .detach();
 }
@@ -1931,15 +1933,15 @@ fn warm_small(hwnd: isize) {
 }
 
 /// If the first frame was not drawn before the show, [`frame_drawn`] reports it later.
-fn shown(id: WindowId, cx: &mut App) {
+fn shown(id: WindowId, epoch: u64, cx: &mut App) {
     let Some((on_event, asked, drawn)) = POPOUTS.with(|p| {
         let p = p.borrow();
-        let w = p.iter().find(|w| w.id == id)?;
+        let w = p.iter().find(|w| w.id == id && w.epoch == epoch)?;
         Some((w.on_event, w.show_asked, w.show_drawn))
     }) else {
         return;
     };
-    if let (Some(asked), Some(_)) = (asked, drawn) {
+    if let (Some(asked), true) = (asked, drawn) {
         report_show(cx, id, on_event, Instant::now().duration_since(asked));
     }
 }
@@ -1977,21 +1979,19 @@ fn frame_drawn(id: u64, window: &Window, cx: &mut App) {
         w.scale = window.scale_factor();
         let size = window.viewport_size();
         w.viewport = (f32::from(size.width), f32::from(size.height));
-        let asked = w.show_asked?;
-        if w.show_drawn.is_some() {
+        w.show_asked?;
+        if std::mem::replace(&mut w.show_drawn, true) {
             return None;
         }
-        let now = Instant::now();
-        w.show_drawn = Some(now);
         // Drawn while hidden (usual): `shown` reports instead.
         #[cfg(target_os = "windows")]
         let visible = popout_win::is_visible(w.hwnd);
         #[cfg(not(target_os = "windows"))]
         let visible = window.vn_is_shown();
-        visible.then_some((w.id, w.on_event, now.duration_since(asked)))
+        visible.then_some((w.id, w.epoch))
     });
-    if let Some((wid, on_event, took)) = report {
-        cx.defer(move |cx| report_show(cx, wid, on_event, took));
+    if let Some((wid, epoch)) = report {
+        cx.defer(move |cx| shown(wid, epoch, cx));
     }
 }
 
