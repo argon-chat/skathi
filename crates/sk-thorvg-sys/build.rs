@@ -350,6 +350,8 @@ fn prepare_sources(src: &Path, out: &Path, files: &mut [PathBuf]) {
                     | "ecma-objects.cpp"
                     | "ecma-builtins.cpp"
                     | "ecma-function-object.cpp"
+                    | "ecma-builtin-array.cpp"
+                    | "ecma-builtin-typedarray-prototype.cpp"
                     | "ecma-builtin-array-prototype.cpp"
                     | "ecma-builtin-helpers-sort.cpp"
                     | "ecma-builtin-helpers.cpp"
@@ -430,10 +432,29 @@ fn overlay(path: &Path, out: &Path) -> PathBuf {
             "\n  ecma_native_function_t *native_function_p = (ecma_native_function_t *) func_obj_p;",
             "\n  if (ECMA_IS_VALUE_ERROR(sk_native_checkpoint(&func_obj_p))) return ECMA_VALUE_ERROR;\n  ecma_native_function_t *native_function_p = (ecma_native_function_t *) func_obj_p;",
         ),
-        "ecma-builtin-array-prototype.cpp" => replace(
-            "  ECMA_CHECK_STACK_USAGE ();",
-            "  if (ECMA_IS_VALUE_ERROR(sk_native_checkpoint(&target))) return ECMA_VALUE_ERROR;\n  ECMA_CHECK_STACK_USAGE ();",
+        "ecma-builtin-array.cpp" => replace(
+            "ecma_value_t k_value = ecma_op_object_get_by_index (array_like_obj_p, k);",
+            "if (ECMA_IS_VALUE_ERROR(sk_native_checkpoint(&k))) goto construct_cleanup;\n    ecma_value_t k_value = ecma_op_object_get_by_index (array_like_obj_p, k);",
         ),
+        "ecma-builtin-array-prototype.cpp" | "ecma-builtin-typedarray-prototype.cpp" => {
+            // A sort comparison can stringify two entire arrays. Use the conversion's
+            // existing error path to release the string builder and separator.
+            replace(
+                "ecma_string_t *next_string_p = ",
+                "ecma_string_t *next_string_p = ECMA_IS_VALUE_ERROR(sk_native_checkpoint(&k)) ? NULL : ",
+            );
+            if name == "ecma-builtin-array-prototype.cpp" {
+                replace(
+                    "  ECMA_CHECK_STACK_USAGE ();",
+                    "  if (ECMA_IS_VALUE_ERROR(sk_native_checkpoint(&target))) return ECMA_VALUE_ERROR;\n  ECMA_CHECK_STACK_USAGE ();",
+                );
+            } else {
+                replace(
+                    "ecma_value_t next_element = ecma_builtin_typedarray_prototype_to_locale_string_helper",
+                    "ecma_value_t next_element = ECMA_IS_VALUE_ERROR(sk_native_checkpoint(&k)) ? ECMA_VALUE_ERROR : ecma_builtin_typedarray_prototype_to_locale_string_helper",
+                );
+            }
+        }
         "ecma-builtin-helpers-sort.cpp" => replace(
             "      compare_value = sort_cb (",
             "      if (ECMA_IS_VALUE_ERROR(sk_native_checkpoint(&k))) return ECMA_VALUE_ERROR;\n      compare_value = sort_cb (",
@@ -463,12 +484,29 @@ fn overlay(path: &Path, out: &Path) -> PathBuf {
             );
         }
         "ecma-builtin-helpers.cpp" => {
+            replace(
+                "ecma_value_t get_value = ecma_op_object_find_by_index (obj_p, array_index);",
+                "if (ECMA_IS_VALUE_ERROR(sk_native_checkpoint(&array_index))) return ECMA_VALUE_ERROR;\n      ecma_value_t get_value = ecma_op_object_find_by_index (obj_p, array_index);",
+            );
             for ptr in ["current_p", "str_current_p"] {
                 let compare = format!("if (memcmp ({ptr}, search_str_utf8_p, search_str_size) == 0)");
                 replace(&compare, &format!("if (sk_search_expired(search_str_size)) break;\n    {compare}"));
             }
         }
         "ecma-builtin-string-prototype.cpp" => {
+            replace(
+                "ecma_string_t *get_arg_string_p = ecma_op_to_string (argument_list_p[arg_index]);",
+                "ecma_string_t *get_arg_string_p = ECMA_IS_VALUE_ERROR(sk_native_checkpoint(&arg_index)) ? NULL : ecma_op_to_string (argument_list_p[arg_index]);",
+            );
+            replace(
+                "auto substr_p = ecma_new_ecma_string_from_utf8 (last_str_begin_p,",
+                r#"if (ECMA_IS_VALUE_ERROR(sk_native_checkpoint(&array_length))) {
+        ecma_deref_object(array_p);
+        result = ECMA_VALUE_ERROR;
+        goto cleanup_buffers;
+      }
+      auto substr_p = ecma_new_ecma_string_from_utf8 (last_str_begin_p,"#,
+            );
             replace(
                 "  JMEM_DEFINE_LOCAL_ARRAY (str_buffer, total_size, lit_utf8_byte_t);",
                 "  if (total_size > skHeapLimit) return sk_reject_allocation();\n  JMEM_DEFINE_LOCAL_ARRAY (str_buffer, total_size, lit_utf8_byte_t);",
