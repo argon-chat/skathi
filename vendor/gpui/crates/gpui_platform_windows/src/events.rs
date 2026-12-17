@@ -404,6 +404,11 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
+        // SAFETY: WM_WINDOWPOSCHANGING supplies this WINDOWPOS for the duration of the message.
+        let flags = unsafe { (*(lparam.0 as *const WINDOWPOS)).flags };
+        if flags.contains(SWP_SHOWWINDOW) {
+            self.remember_cursor();
+        }
         let interactive = self.size_move_loop.get();
         let constraints = self.state.size_constraints.get();
         if !interactive && constraints.aspect.is_none() {
@@ -731,9 +736,19 @@ impl WindowsWindowInner {
         }
         self.restore_cursor_after_hide();
 
-        let x = lparam.signed_loword() as f32;
-        let y = lparam.signed_hiword() as f32;
-        let new_position = logical_point(x, y, scale_factor);
+        let x = i32::from(lparam.signed_loword());
+        let y = i32::from(lparam.signed_hiword());
+        let mut screen = POINT { x, y };
+        // SAFETY: the client point belongs to the window handling this message.
+        if unsafe { ClientToScreen(handle, &mut screen) }.as_bool()
+            && !self
+                .state
+                .mouse_motion
+                .moved(screen, pressed_button.is_some())
+        {
+            return Some(1);
+        }
+        let new_position = logical_point(x as f32, y as f32, scale_factor);
         self.dispatch_mouse_move(new_position, pressed_button)
     }
 
@@ -744,13 +759,6 @@ impl WindowsWindowInner {
     ) -> Option<isize> {
         self.state.mouse_press.moved(new_position);
 
-        // Suppress synthetic WM_MOUSEMOVE events that Windows fires when a window
-        // repaints under the cursor (e.g. command palette opening). These are not
-        // real mouse movements and should not move the editor cursor or clobber
-        // selections. A real move always has a different position OR a button held.
-        if pressed_button.is_none() && Some(new_position) == self.state.mouse_position.get() {
-            return Some(1);
-        }
         let Some(mut func) = self.state.callbacks.input.take() else {
             return Some(1);
         };
@@ -978,6 +986,7 @@ impl WindowsWindowInner {
     fn handle_mouse_leave_msg(&self) -> Option<isize> {
         self.state.hovered.set(false);
         self.state.mouse_position.set(None);
+        self.state.mouse_motion.reset(None);
         // The next window's `WM_SETCURSOR` picks its own cursor, so we just clear
         // the flag for tight `is_cursor_visible()` semantics.
         self.state.cursor_visible.store(true, Ordering::Relaxed);
@@ -1780,13 +1789,15 @@ impl WindowsWindowInner {
         self.start_tracking_mouse(handle, TME_LEAVE | TME_NONCLIENT);
         self.restore_cursor_after_hide();
 
-        let mut func = self.state.callbacks.input.take()?;
-        let scale_factor = self.state.scale_factor.get();
-
         let mut cursor_point = POINT {
             x: lparam.signed_loword().into(),
             y: lparam.signed_hiword().into(),
         };
+        if !self.state.mouse_motion.moved(cursor_point, false) {
+            return None;
+        }
+        let mut func = self.state.callbacks.input.take()?;
+        let scale_factor = self.state.scale_factor.get();
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
         let input = PlatformInput::MouseMove(MouseMoveEvent {
             position: logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor),
@@ -2020,11 +2031,21 @@ impl WindowsWindowInner {
         Some(0)
     }
 
+    fn remember_cursor(&self) {
+        let mut cursor = POINT::default();
+        // SAFETY: the output is a writable POINT on this thread.
+        let position = unsafe { GetCursorPos(&mut cursor) }.ok().map(|_| cursor);
+        self.state.mouse_motion.reset(position);
+    }
+
     fn handle_window_visibility_changed(
         self: &Rc<Self>,
         handle: HWND,
         wparam: WPARAM,
     ) -> Option<isize> {
+        if wparam.0 == 1 {
+            self.remember_cursor();
+        }
         self.report_visibility();
         if wparam.0 == 1 {
             self.draw_window(handle, false);

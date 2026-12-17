@@ -5,6 +5,7 @@ use gpui::{
     Point, Size, point, px,
 };
 use windows::Win32::{
+    Foundation::POINT,
     System::SystemServices::*,
     UI::{
         Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
@@ -13,6 +14,21 @@ use windows::Win32::{
         },
     },
 };
+
+// Windows may synthesize a move when a window appears or moves under the cursor.
+#[derive(Default)]
+pub(super) struct MouseMotion(Cell<Option<POINT>>);
+
+impl MouseMotion {
+    pub(super) fn reset(&self, screen: Option<POINT>) {
+        self.0.set(screen);
+    }
+
+    pub(super) fn moved(&self, screen: POINT, dragging: bool) -> bool {
+        let previous = self.0.replace(Some(screen));
+        dragging || previous != Some(screen)
+    }
+}
 
 pub(super) fn primary_button_down() -> bool {
     // GetAsyncKeyState reports physical buttons even when Windows swaps their roles.
@@ -186,6 +202,23 @@ mod tests {
     use gpui::{point, px};
     use std::{cell::RefCell, rc::Rc};
     use windows::Win32::UI::WindowsAndMessaging::{HTCAPTION, WM_MBUTTONDOWN, WM_RBUTTONDOWN};
+
+    #[test]
+    fn showing_or_moving_a_window_under_the_pointer_is_not_a_mouse_move() {
+        let motion = MouseMotion::default();
+        let cursor = POINT { x: -350, y: 120 };
+        motion.reset(Some(cursor));
+        assert!(!motion.moved(cursor, false));
+        let next = POINT {
+            x: cursor.x + 1,
+            ..cursor
+        };
+        assert!(motion.moved(next, false));
+        assert!(!motion.moved(next, false));
+        assert!(motion.moved(next, true));
+        motion.reset(None);
+        assert!(motion.moved(next, false));
+    }
 
     #[test]
     fn inactive_client_click_activates_once_on_release() {
