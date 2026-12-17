@@ -1712,10 +1712,11 @@ test.each(LEVELS)(
         return new Response(null, { status: 404 });
       },
       websocket: {
-        backpressureLimit: 256 << 20,
+        backpressureLimit: 8 << 20,
         message(socket, message) {
-          if (message === "flood") for (let n = 0; n < 6; n++) socket.send(new Uint8Array(16 << 20));
-          else socket.send(message);
+          if (message !== "flood") return;
+          const chunk = new Uint8Array(1 << 20);
+          for (let n = 0; n < 6; n++) socket.send(chunk);
         },
       },
     });
@@ -1738,14 +1739,17 @@ test.each(LEVELS)(
       const flooded=await create({net:{websocket:["ws://"+base+"/*"]}});
       const blob=await create({modules:["skathi:fs"],fs:{read:[__SK_TEST_FILES__.dirs.data]}});
       try {
+        // Leave room for several unread messages without racing a full 64 MiB transfer against the realm watchdog.
+        const held=await flooded.evaluate("globalThis.held = new Blob([new Uint8Array(60<<20)]); held.size");
         const waiting=flooded.evaluate("new Promise(r=>{const s=new WebSocket('ws://"+base+"/flood');s.onopen=()=>{s.send('flood');const until=performance.now()+8000;while(performance.now()<until){}r('survived')}})").catch(e=>e.code);
         const made=blob.evaluate("new Blob([new Uint8Array(80<<20)]).size").catch(e=>e.code);
-        return [checks,await ended(flooded),await waiting,await ended(blob),await made];
+        return [checks,held,await ended(flooded),await waiting,await ended(blob),await made];
       } finally { await flooded.terminate(); await blob.terminate(); }
     `,
       );
       expect(result).toEqual([
         ["open", "open", "TypeError", "TypeError", "TypeError"],
+        60 << 20,
         "memory",
         "memory",
         "memory",
