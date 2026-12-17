@@ -1,4 +1,4 @@
-export type Ask = { kind: "run"; port: number } | { kind: "listen" };
+export type Ask = { kind: "run" | "echo"; port: number } | { kind: "listen" };
 
 export interface Report {
   fs: { read: string; walked: string[]; watched: boolean };
@@ -13,7 +13,7 @@ export interface Report {
   network: { echo: string; online: string; type: string };
 }
 
-export type Reply = { report: Report } | { listening: true } | { heard: string[] };
+export type Reply = { report: Report } | { echo: string } | { listening: true } | { heard: string[] };
 
 export interface Held {
   pid: number;

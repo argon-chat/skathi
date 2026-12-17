@@ -28,10 +28,10 @@ function next<T>(worker: Pick<Worker<unknown, T>, "onmessage" | "onerror">): Pro
   });
 }
 
-async function run(port: number) {
+async function run(port: number, kind: "run" | "echo" = "run") {
   const worker = io();
   const replied = next(worker);
-  worker.postMessage({ kind: "run", port });
+  worker.postMessage({ kind, port });
   const reply = await replied;
   worker.terminate();
   return reply;
@@ -63,6 +63,7 @@ Object.assign(globalThis, {
       return state.result;
     },
     run: (port: number) => report(run(port)),
+    echo: (port: number) => report(run(port, "echo")),
     listen: () => report(listen()),
     hold: () => report(hold()),
     release: () => state.held?.terminate(),
