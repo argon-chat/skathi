@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, statSync } from "node:fs";
-import { dlopen, FFIType } from "bun:ffi";
+import { dlopen, FFIType, ptr } from "bun:ffi";
 import { artifactPath, launch, MACOS, readPng, SCREENSHOTS, WINDOWS, type Bounds, type SkApp } from "../src/index";
 
 type MenuWindow = { id: number; kind: string; owner?: number; screen: Bounds };
@@ -32,6 +32,24 @@ for (const [framework, entry] of [
         env: { SK_PROBE_REVEAL: "1", SK_LOG: "gpui_platform_apple=info" },
         window: [300, 140],
       });
+      if (WINDOWS) {
+        // A newly shown popup under the system pointer gets a WM_MOUSEMOVE after the test move.
+        const user32 = dlopen("user32.dll", {
+          GetCursorPos: { args: [FFIType.ptr], returns: FFIType.i32 },
+          GetWindowRect: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+        });
+        try {
+          const point = new Int32Array(2),
+            rect = new Int32Array(4);
+          if (!user32.symbols.GetCursorPos(ptr(point)) || !user32.symbols.GetWindowRect(await app.hwnd(), ptr(rect))) {
+            throw new Error("Cannot locate the pointer and the menu fixture");
+          }
+          const side = point[0]! < (rect[0]! + rect[2]!) / 2 ? 0.85 : 0.15;
+          await app.eval(`moveTo(screen.availLeft + Math.round((screen.availWidth - outerWidth) * ${side}), screenY)`);
+        } finally {
+          user32.close();
+        }
+      }
     }, 120_000);
     afterAll(async () => {
       await app?.close();
