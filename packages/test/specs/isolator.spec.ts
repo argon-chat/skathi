@@ -1120,8 +1120,9 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
     );
     console.info(
       "Frame intervals in ms",
-      JSON.stringify(samples.map(({ idle, median, p95 }) => ({ idle, busy: { median, p95 } }))),
+      JSON.stringify(samples.map(({ idle, intervals, median, p95 }) => ({ idle, busy: { intervals, median, p95 } }))),
     );
+    console.info("Hidden reply chains in ms", JSON.stringify(samples.map((s) => s.hiddenMs)));
   }
   for (const [index, sample] of samples.entries()) {
     const detail = JSON.stringify(sample);
