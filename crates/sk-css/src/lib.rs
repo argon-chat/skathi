@@ -935,14 +935,14 @@ impl RuleEntry {
                 refinement: self.important.as_ref(),
                 font: self.important_font.as_ref(),
                 dynamic: self.important_dynamic.as_deref().map(Vec::as_slice),
-                outline: self.important_extras.outline,
+                extras: &self.important_extras,
             }
         } else {
             Half {
                 refinement: self.normal.as_ref(),
                 font: self.normal_font.as_ref(),
                 dynamic: self.normal_dynamic.as_deref().map(Vec::as_slice),
-                outline: self.normal_extras.outline,
+                extras: &self.normal_extras,
             }
         }
     }
@@ -980,7 +980,7 @@ struct Half<'a> {
     refinement: Option<&'a Rc<StyleRefinement>>,
     font: Option<&'a mapper::FontDecls>,
     dynamic: Option<&'a [(String, String)]>,
-    outline: mapper::OutlinePatch,
+    extras: &'a Extras,
 }
 
 impl<'a> Half<'a> {
@@ -989,7 +989,7 @@ impl<'a> Half<'a> {
             refinement: inline.refinement.as_ref(),
             font: inline.font.as_ref(),
             dynamic: (!inline.dynamic.is_empty()).then_some(inline.dynamic.as_slice()),
-            outline: inline.extras.outline,
+            extras: &inline.extras,
         }
     }
 
@@ -1009,7 +1009,7 @@ impl<'a> Half<'a> {
                         refinement: half.refinement.as_ref(),
                         font: half.font.as_ref(),
                         dynamic: half.dynamic.as_deref().map(Vec::as_slice),
-                        outline: half.extras.outline,
+                        extras: &half.extras,
                     },
                     &half.extras,
                 ))
@@ -1021,6 +1021,18 @@ impl<'a> Half<'a> {
 
     fn is_empty(&self) -> bool {
         self.refinement.is_none() && self.font.is_none() && self.dynamic.is_none()
+    }
+
+    fn seed_grid_lines(&self, bucket: &mut StyleRefinement, base: &StyleRefinement) {
+        if base.grid_location.is_some()
+            && bucket.grid_location.is_none()
+            && (self.extras.grid_lines != 0
+                || self
+                    .dynamic
+                    .is_some_and(|ds| ds.iter().any(|(name, _)| mapper::grid_lines(name) != 0)))
+        {
+            bucket.grid_location.clone_from(&base.grid_location);
+        }
     }
 
     fn font_relative(&self) -> bool {
@@ -1042,9 +1054,19 @@ impl<'a> Half<'a> {
     ) {
         let outline = bucket.vn_outline;
         if let Some(r) = self.refinement {
+            let previous = if r.grid_location.is_some() && self.extras.grid_lines != 0 {
+                bucket.grid_location.take()
+            } else {
+                None
+            };
             bucket.refine(r);
+            if let (Some(previous), Some(lines)) = (previous, &mut bucket.grid_location) {
+                mapper::complete_grid_lines(self.extras.grid_lines, lines, &previous);
+            }
         }
-        self.outline.merge_over(outline, &mut bucket.vn_outline);
+        self.extras
+            .outline
+            .merge_over(outline, &mut bucket.vn_outline);
         if let Some(list) = self.font {
             for p in list.iter() {
                 let at = if mapper::sets_font_size(p) {
@@ -3158,7 +3180,8 @@ impl Engine {
                         continue;
                     }
                     let (mut scratch, mut quiet) = (extras.clone(), Vec::new());
-                    rung_outline[index].refine(&$half.outline);
+                    rung_outline[index].refine(&$half.extras.outline);
+                    $half.seed_grid_lines(bucket, &base);
                     $half.apply(
                         state_vars[index].as_ref().unwrap_or(&vars),
                         env,
@@ -3173,6 +3196,7 @@ impl Engine {
                 }
                 for (_, bucket) in group.buckets_mut() {
                     let (mut scratch, mut quiet) = (extras.clone(), Vec::new());
+                    $half.seed_grid_lines(bucket, &base);
                     $half.apply(
                         &vars,
                         env,
@@ -3228,7 +3252,7 @@ impl Engine {
                         },
                     );
                     if folded {
-                        rung_outline[index].refine(&half.outline);
+                        rung_outline[index].refine(&half.extras.outline);
                     }
                 }
                 for (rung, (key, bucket)) in group.rungs_mut() {
@@ -3409,6 +3433,7 @@ impl Engine {
                     let Some(bucket) = group.bucket(a.states, key) else {
                         continue;
                     };
+                    half.seed_grid_lines(bucket, &base);
                     let svg_before = svg_base(&extras);
                     half.apply(
                         &vars,
@@ -3442,33 +3467,24 @@ impl Engine {
                         }
                     }
                 }
-                let bucket = match rung {
-                    None => &mut base,
-                    Some(0) => {
-                        any_active = true;
-                        &mut active
-                    }
-                    Some(1) => {
-                        any_hover = true;
-                        &mut hover
-                    }
-                    Some(2) => {
-                        any_focus_visible = true;
-                        &mut focus_visible
-                    }
-                    Some(3) => {
-                        any_focus = true;
-                        &mut focus
-                    }
-                    _ => {
-                        any_focus_within = true;
-                        &mut focus_within
-                    }
+                let bucket = if let Some(index) = rung {
+                    let (seen, bucket) = match index {
+                        0 => (&mut any_active, &mut active),
+                        1 => (&mut any_hover, &mut hover),
+                        2 => (&mut any_focus_visible, &mut focus_visible),
+                        3 => (&mut any_focus, &mut focus),
+                        _ => (&mut any_focus_within, &mut focus_within),
+                    };
+                    *seen = true;
+                    half.seed_grid_lines(bucket, &base);
+                    bucket
+                } else {
+                    &mut base
                 };
                 // Static previews have a map for each rung. A live element has already cascaded
                 // the custom declarations from every matching state into its computed map.
                 if let Some(index) = rung {
-                    rung_outline[index].refine(&half.outline);
+                    rung_outline[index].refine(&half.extras.outline);
                 }
                 let scope = rung.and_then(|i| state_vars[i].as_ref()).unwrap_or(&vars);
                 let basis = rung.and_then(|i| rung_font[i]).unwrap_or(font_size);
@@ -9800,6 +9816,50 @@ mod tests {
 
     const SPIN: &str = "@keyframes spin { from { opacity: 0 } to { opacity: 1 } } \
                         .box { animation: spin 1000ms linear }";
+
+    #[test]
+    fn dynamic_positions_and_decoration_color_respect_later_declarations() {
+        let state = animated(
+            ".box { --n:3; order:calc(var(--n) * -1); order:5; \
+             grid-column-start:calc(var(--n) * -1); grid-column:2 / 4; \
+             z-index:var(--n); z-index:calc(10 * -1); \
+             text-decoration-line:underline; -webkit-text-decoration-color:var(--c, blue); \
+             text-decoration-color:red }",
+        );
+        assert_eq!(state.base.vn_order, Some(5));
+        assert_eq!(state.extras.z(), Some(-10));
+        use gpui::GridPlacement::Line;
+        assert_eq!(
+            state.base.grid_location.as_ref().unwrap().column,
+            Line(2)..Line(4)
+        );
+        let red = animated(".box {text-decoration:underline red}");
+        assert_eq!(state.base.text.underline, red.base.text.underline);
+    }
+
+    #[test]
+    fn separate_grid_declarations_only_replace_their_own_lines() {
+        use gpui::GridPlacement::{Auto, Line, Span};
+        let state = animated(
+            ".box {grid-area: 1 / 2 / 3 / 4; --end: 2} \
+             .box:hover {opacity:0.5} \
+             .box {grid-column-end:calc(var(--end) * -1)} \
+             .box {grid-row-start:auto} \
+             .box:hover {grid-column-start:span 2}",
+        );
+        let base = state.base.grid_location.as_ref().unwrap();
+        assert_eq!(base.column, Line(2)..Line(-2));
+        assert_eq!(base.row, Auto..Line(3));
+        let hover = state
+            .hover
+            .as_ref()
+            .unwrap()
+            .grid_location
+            .as_ref()
+            .unwrap();
+        assert_eq!(hover.column, Span(2)..Line(-2));
+        assert_eq!(hover.row, base.row);
+    }
 
     #[test]
     fn background_gradients_cascade_in_declaration_order() {

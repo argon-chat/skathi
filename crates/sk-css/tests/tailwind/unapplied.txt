@@ -3,7 +3,6 @@
 -webkit-hyphens 1 246f1c40c9a5e37b
 -webkit-line-clamp 1 d635f926e45d1d7e
 -webkit-mask-image 1 e62c9b24934cc79e
--webkit-text-decoration-color 289 a2c4977983a1636e
 backdrop-filter 1 d21a015fb4ce5294
 backface-visibility 2 20a6975053c29545
 background-attachment 3 647d910d8d212033
@@ -27,10 +26,6 @@ font-variant-numeric 1 035198ff0d301a53
 font-variation-settings 1 39a03a616402bad7
 forced-color-adjust 2 3c5433d5ec091a3e
 grid-auto-flow 1 85c2f19f40a11da7
-grid-column-end 13 e0d6f67219227719
-grid-column-start 13 28bf8fff9f89aeee
-grid-row-end 13 b32c21e55bfed827
-grid-row-start 13 56632c53117b6584
 grid-template-columns 1 efb4fbbe603a2756
 grid-template-rows 1 4ad8d48f5c07f83a
 height 1 4c2a5d2f36ae9367
@@ -43,7 +38,6 @@ max-height 1 b82778f8f16ae25e
 min-block-size 1 44fc9bb70052c4b2
 min-height 1 e0a3de9dd01b6394
 mix-blend-mode 16 5ca371f9342153e5
-order 12 cd219ff2a20d11c6
 perspective 6 6bb753dd2135150e
 perspective-origin 9 cdc85f31347d3fd5
 resize 4 5f1a3f8e5cd83696
@@ -52,4 +46,3 @@ table-layout 2 3aca29b8703f8312
 transform 2 3e1c3e92daec3766
 transform-style 2 7256d118475eaf74
 translate 1 308dcc55d682491b
-z-index 6 27761c3f4d7f8ef2

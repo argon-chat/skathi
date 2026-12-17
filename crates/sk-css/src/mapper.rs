@@ -196,6 +196,7 @@ pub struct Extras {
     pub vertical_align: Option<VerticalAlign>,
     pub decoration: DecorationPatch,
     pub outline: OutlinePatch,
+    pub grid_lines: u8,
     /// `currentColor` is the computed `color`, unknown while a declaration is mapped (no inherited
     /// text property is folded), so targets are recorded and substituted after the cascade.
     pub current_color: CurrentColorTargets,
@@ -895,6 +896,7 @@ impl Extras {
         }
         self.decoration.refine(&other.decoration);
         self.outline.refine(&other.outline);
+        self.grid_lines |= other.grid_lines;
         if other.clone_decoration.is_some() {
             self.clone_decoration = other.clone_decoration;
         }
@@ -1281,7 +1283,12 @@ fn channel(
                 let later = p.property_id();
                 let later = later.name();
                 let color = paint_channels(later);
-                (color != 0 && color & paint_channels(name) != 0) || overlaps_shorthand(name, later)
+                (color != 0 && color & paint_channels(name) != 0)
+                    || overlaps_shorthand(name, later)
+                    || (matches!(later, "order" | "z-index") && name == later)
+                    || (grid_lines(later) & grid_lines(name) != 0)
+                    || (matches!(later, "text-decoration" | "text-decoration-color")
+                        && matches!(name.as_str(), "text-decoration" | "text-decoration-color"))
             }) =>
         {
             value_text(p).map_or(Channel::Static, |value| {
@@ -1291,6 +1298,7 @@ fn channel(
         Property::ImageRendering(lightningcss::properties::svg::ImageRendering::Auto) => {
             Channel::Custom(IMAGE_RENDERING.into(), "auto".into())
         }
+        Property::Unparsed(u) if integer_position(u) => Channel::Static,
         Property::Unparsed(u)
             if matches!(u.property_id, PropertyId::ImageRendering)
                 && (single_ident_is(&u.value, "pixelated")
@@ -6789,6 +6797,7 @@ fn apply_with_interpolation(
                 );
                 return;
             };
+            x.grid_lines |= grid_lines(p.property_id().name());
             let loc = r.grid_location.get_or_insert_default();
             match p {
                 GridColumnStart(_) => loc.column.start = placement,
@@ -6799,6 +6808,7 @@ fn apply_with_interpolation(
         }
         GridColumn(v) => match (grid_line(&v.start), grid_line(&v.end)) {
             (Some(s), Some(e)) => {
+                x.grid_lines |= grid_lines(p.property_id().name());
                 let loc = r.grid_location.get_or_insert_default();
                 loc.column = s..e;
             }
@@ -6809,6 +6819,7 @@ fn apply_with_interpolation(
         },
         GridRow(v) => match (grid_line(&v.start), grid_line(&v.end)) {
             (Some(s), Some(e)) => {
+                x.grid_lines |= grid_lines(p.property_id().name());
                 let loc = r.grid_location.get_or_insert_default();
                 loc.row = s..e;
             }
@@ -6825,6 +6836,7 @@ fn apply_with_interpolation(
                 grid_line(&v.column_end),
             ) {
                 (Some(rs), Some(re), Some(cs), Some(ce)) => {
+                    x.grid_lines |= grid_lines(p.property_id().name());
                     let loc = r.grid_location.get_or_insert_default();
                     loc.row = rs..re;
                     loc.column = cs..ce;
@@ -8197,6 +8209,51 @@ fn apply_calc_size(
 /// mapper knows, which is to say invalid.
 mod interpolation;
 
+const COLUMN_START: u8 = 1;
+const COLUMN_END: u8 = 2;
+const ROW_START: u8 = 4;
+const ROW_END: u8 = 8;
+
+pub(crate) fn grid_lines(name: &str) -> u8 {
+    match name {
+        "grid-column-start" => COLUMN_START,
+        "grid-column-end" => COLUMN_END,
+        "grid-row-start" => ROW_START,
+        "grid-row-end" => ROW_END,
+        "grid-column" => COLUMN_START | COLUMN_END,
+        "grid-row" => ROW_START | ROW_END,
+        "grid-area" => COLUMN_START | COLUMN_END | ROW_START | ROW_END,
+        _ => 0,
+    }
+}
+
+// gpui refines the entire location at once. An omitted line must survive an explicit auto on another.
+pub(crate) fn complete_grid_lines(
+    mask: u8,
+    lines: &mut gpui::GridLocation,
+    earlier: &gpui::GridLocation,
+) {
+    if mask & COLUMN_START == 0 {
+        lines.column.start = earlier.column.start;
+    }
+    if mask & COLUMN_END == 0 {
+        lines.column.end = earlier.column.end;
+    }
+    if mask & ROW_START == 0 {
+        lines.row.start = earlier.row.start;
+    }
+    if mask & ROW_END == 0 {
+        lines.row.end = earlier.row.end;
+    }
+}
+
+fn integer_position(u: &lightningcss::properties::custom::UnparsedProperty) -> bool {
+    (matches!(u.property_id, PropertyId::Order(_) | PropertyId::ZIndex)
+        || grid_lines(u.property_id.name()) != 0)
+        && !has_substitution(&u.value)
+        && !is_css_wide_keyword(&u.value)
+}
+
 fn set_paint_inheritance(r: &mut StyleRefinement, channels: u8, inherit: bool) {
     if channels == 0 {
         return;
@@ -8358,6 +8415,23 @@ fn apply_unparsed(
                 ),
             );
         }
+        return true;
+    }
+    if integer_position(u) {
+        let Some(value) = value_text(&Property::Unparsed(u.clone()))
+            .and_then(|v| crate::siblings::integer_math(&v))
+        else {
+            return false;
+        };
+        let Ok(parsed) =
+            Property::parse_string(u.property_id.clone(), &value, ParserOptions::default())
+        else {
+            return false;
+        };
+        if matches!(parsed, Property::Unparsed(_)) {
+            return false;
+        }
+        apply_property(&parsed, r, x, diagnostics);
         return true;
     }
     false
@@ -10032,6 +10106,35 @@ mod tests {
         let (x, _) = extras("position: fixed; position: relative");
         assert_eq!(x.fixed, Some(false));
         assert!(x.may_defer());
+    }
+
+    #[test]
+    fn calculated_integers_use_the_property_grammar_and_source_order() {
+        let (r, x, diagnostics) = map_full(
+            "order:calc(3 * -1);order:5;z-index:calc(-5 / 2);grid-column:calc(3 * -1) / span calc(1 + 1)",
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(r.vn_order, Some(5));
+        assert_eq!(x.z(), Some(-2));
+        use gpui::GridPlacement::{Line, Span};
+        assert_eq!(r.grid_location.unwrap().column, Line(-3)..Span(2));
+        assert!(crate::catalog::supports("order", "calc(2 * -1)"));
+        assert!(!crate::catalog::supports("order", "calc(-2px)"));
+        assert!(!crate::catalog::supports("grid-row-start", "span calc(-1)"));
+        assert!(!crate::catalog::supports("grid-row-start", "calc(1 - 1)"));
+    }
+
+    #[test]
+    fn webkit_decoration_color_shares_the_standard_cascade() {
+        let red = clean("text-decoration:underline red");
+        for decl in [
+            "-webkit-text-decoration-color:red",
+            "text-decoration-color:blue;-webkit-text-decoration-color:red",
+            "-webkit-text-decoration-color:blue;text-decoration-color:red",
+        ] {
+            let r = clean(&format!("text-decoration-line:underline;{decl}"));
+            assert_eq!(r.text.underline, red.text.underline);
+        }
     }
 
     #[test]

@@ -573,6 +573,21 @@ fn trail_lines() {
 }
 
 #[test]
+fn negative_tailwind_positions_use_integer_calculations() {
+    use gpui::GridPlacement::Line;
+    let engine = Engine::compile(&std::fs::read_to_string(fixture().join("flat.css")).unwrap());
+    let mut d = doc();
+    d.nodes[4].1 = "-col-start-3 -col-end-1 -row-start-4 -row-end-2 -order-12 -z-10";
+    let states = cascade(&engine, &d, &Env::default());
+    let item = &states[3];
+    assert_eq!(item.base.vn_order, Some(-12));
+    assert_eq!(item.extras.z(), Some(-10));
+    let lines = item.base.grid_location.as_ref().unwrap();
+    assert_eq!(lines.column, Line(-3)..Line(-1));
+    assert_eq!(lines.row, Line(-4)..Line(-2));
+}
+
+#[test]
 fn trail_layout_and_text_utilities() {
     fixture();
     let engine = Engine::compile(&generate(&["--page"]));

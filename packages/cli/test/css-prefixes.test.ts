@@ -57,6 +57,7 @@ describe("css-prefixes.ts", () => {
       "body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale }",
       ".clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical }",
       ".bar { -webkit-app-region: drag; -webkit-touch-callout: none }",
+      ".link { -webkit-text-decoration-color: red; text-decoration-color: red }",
       "::-webkit-scrollbar { width: 6px }",
       "@-webkit-keyframes spin { to { -webkit-transform: rotate(1turn); -moz-transform: rotate(1turn) } }",
     ].join("\n");
@@ -72,6 +73,7 @@ describe("css-prefixes.ts", () => {
       "-webkit-line-clamp: 2",
       "-webkit-box-orient: vertical",
       "-webkit-app-region: drag",
+      "-webkit-text-decoration-color: red",
       "::-webkit-scrollbar",
       "@-webkit-keyframes spin",
       "-webkit-transform: rotate(1turn)",
