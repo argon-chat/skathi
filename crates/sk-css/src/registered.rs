@@ -366,7 +366,7 @@ impl CustomAnimationContext {
         functions: Rc<crate::functions::Table>,
         parent_vars: Rc<Vars>,
         registrations: Vec<String>,
-        own: &[&(String, String)],
+        dependent: &[Option<&(String, String)>],
         states: &crate::ComputedStates,
         matched: &[&crate::RuleEntry],
         inline: Option<&crate::InlineStyle>,
@@ -419,20 +419,13 @@ impl CustomAnimationContext {
                 important_custom.extend(custom.iter().map(|(name, _)| name.clone()));
             }
         }
-        let mut seen = std::collections::HashSet::new();
-        let dependent = own
-            .iter()
-            .rev()
-            .filter(|(name, raw)| seen.insert(name.as_str()) && vars::references(raw, |_| true))
-            .map(|pair| (**pair).clone())
-            .collect();
         Self {
             functions,
             parent_vars,
             registrations,
             chain: crate::container::current_chain(),
             vars: states.vars.clone(),
-            dependent,
+            dependent: dependent.iter().flatten().copied().cloned().collect(),
             important_custom,
             cascade,
             base: states.base.clone(),
@@ -457,7 +450,13 @@ impl CustomAnimationContext {
         let refs: Vec<_> = self.dependent.iter().chain(samples).collect();
         let mut quiet = Vec::new();
         let vars = vars::resolve_from(
-            &self.vars, &refs, &self.env, &mut quiet, &self.vars, samples,
+            &self.vars,
+            &refs,
+            &self.env,
+            &mut quiet,
+            &self.vars,
+            samples,
+            &mut Vec::new(),
         );
         let mut style = (*self.base).clone();
         let mut extras = self.extras.clone();

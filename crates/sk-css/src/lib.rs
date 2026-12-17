@@ -3005,20 +3005,34 @@ impl Engine {
             }
         }
         let registrations = self.registry(env);
-        let resolve_vars = |decls: &[&(String, String)], size, diagnostics: &mut Vec<String>| {
+        let mut dependent = Vec::new();
+        let resolve_vars = |decls: &[_],
+                            size,
+                            diagnostics: &mut Vec<String>,
+                            reads: &mut Vec<_>| {
             if let Some(registry) = &registrations {
                 mapper::with_font_basis(size, || {
-                    vars::resolve_registered(parent_vars, decls, registry, env, diagnostics)
+                    vars::resolve_registered(parent_vars, decls, reads, registry, env, diagnostics)
                 })
             } else {
-                vars::resolve(parent_vars, decls, env, diagnostics)
+                vars::resolve_from(
+                    parent_vars,
+                    decls,
+                    env,
+                    diagnostics,
+                    parent_vars,
+                    &[],
+                    reads,
+                )
             }
         };
         let (mut vars, schemed) = if registrations.is_some() {
-            mapper::noting_light_dark(|| resolve_vars(&own_custom, parent_font_size, diagnostics))
+            mapper::noting_light_dark(|| {
+                resolve_vars(&own_custom, parent_font_size, diagnostics, &mut dependent)
+            })
         } else {
             (
-                resolve_vars(&own_custom, parent_font_size, diagnostics),
+                resolve_vars(&own_custom, parent_font_size, diagnostics, &mut dependent),
                 false,
             )
         };
@@ -3029,7 +3043,7 @@ impl Engine {
             }
             let mut combined = own_custom.clone();
             combined.extend(state_custom[rung].iter().copied());
-            Some(resolve_vars(&combined, size, diagnostics))
+            Some(resolve_vars(&combined, size, diagnostics, &mut Vec::new()))
         };
         let mut state_vars: [Option<Rc<Vars>>; STATE_RUNGS] =
             std::array::from_fn(|i| resolve_state(i, parent_font_size, diagnostics));
@@ -3063,7 +3077,7 @@ impl Engine {
         let font_size = font_size.unwrap_or(parent_font_size);
         if registrations.is_some() {
             if (schemed || font_size != parent_font_size) && !own_custom.is_empty() {
-                vars = resolve_vars(&own_custom, font_size, diagnostics);
+                vars = resolve_vars(&own_custom, font_size, diagnostics, &mut dependent);
             }
             for (i, state) in state_vars.iter_mut().enumerate() {
                 let size = rung_font[i].unwrap_or(font_size);
@@ -4005,7 +4019,7 @@ impl Engine {
                 self.functions.clone(),
                 parent_vars.clone(),
                 animated,
-                &own_custom,
+                &dependent,
                 &states,
                 &matched,
                 inline,
@@ -10130,6 +10144,31 @@ mod tests {
         );
         let mixed = a.animated_variable(1, "--t", mid).unwrap();
         assert!(mixed.contains("10px") && mixed.contains("45deg"), "{mixed}");
+    }
+
+    #[test]
+    fn replay_skips_functions_that_read_no_custom_properties() {
+        let state = |n| {
+            animated(&format!(
+                r#"
+            @property --n{{syntax:"<number>";inherits:false;initial-value:0}}
+            @function --constant(){{result:12px;}}
+            .box{{--n:{n};--fixed:--constant();width:var(--fixed);transition:--n 1s linear}}
+        "#
+            ))
+        };
+        let (old, new) = (state(0), state(1));
+        let mut a = Animator::new();
+        let now = Instant::now();
+        a.on_computed(1, Some(&old), &new, now);
+        functions::EVALUATIONS.set(0);
+        let mid = now + Duration::from_millis(500);
+        assert_eq!(
+            a.animated_variable(1, "--fixed", mid).as_deref(),
+            Some("12px")
+        );
+        assert_eq!(a.animated_variable(1, "--n", mid).as_deref(), Some("0.5"));
+        assert_eq!(functions::EVALUATIONS.get(), 0);
     }
 
     #[test]
