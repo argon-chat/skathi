@@ -6594,6 +6594,7 @@ dependencies = [
  "sk-thorvg-sys",
  "skathi-gpui",
  "skathi-gpui-platform",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

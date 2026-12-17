@@ -48,8 +48,11 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 # `examples/compare.rs --png` writes a frame per file per backend; encoder only.
 image = { version = "0.25", default-features = false, features = ["png"] }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-rustix = { version = "1", features = ["thread"] }
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", features = ["thread", "time"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_SystemInformation"] }
 
 [[example]]
 name = "normalize-neutrality"

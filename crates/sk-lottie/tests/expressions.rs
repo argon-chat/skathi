@@ -1,7 +1,9 @@
 #![cfg(feature = "thorvg")]
 
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
 use sk_lottie::{Animation, Backend, LottieError, LottieState};
 
@@ -17,6 +19,44 @@ fn alpha(animation: &mut Animation, frame: u32) -> u8 {
         panic!("frame {frame}: {:?}", animation.error());
     };
     pixels[(25 * 100 + 50) * 4 + 3]
+}
+
+#[cfg(unix)]
+fn thread_cpu() -> Duration {
+    use rustix::time::{clock_gettime, ClockId};
+    clock_gettime(ClockId::ThreadCPUTime).try_into().unwrap()
+}
+
+#[cfg(windows)]
+fn thread_cpu() -> Duration {
+    use windows_sys::Win32::{
+        Foundation::FILETIME,
+        System::Threading::{GetCurrentThread, GetThreadTimes},
+    };
+    let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: the pseudo-handle refers to this thread and the four outputs are distinct.
+    let ok = unsafe {
+        GetThreadTimes(
+            GetCurrentThread(),
+            &mut start,
+            &mut end,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    assert_ne!(ok, 0);
+    let ticks = |v: FILETIME| (u64::from(v.dwHighDateTime) << 32) | u64::from(v.dwLowDateTime);
+    Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
+}
+
+#[cfg(windows)]
+fn accounting_tick() -> Duration {
+    use windows_sys::Win32::System::SystemInformation::GetSystemTimeAdjustment;
+    let (mut adjustment, mut increment, mut disabled) = (0, 0, 0);
+    // SAFETY: all three outputs are valid for the duration of the call.
+    let ok = unsafe { GetSystemTimeAdjustment(&mut adjustment, &mut increment, &mut disabled) };
+    assert_ne!(ok, 0);
+    Duration::from_nanos(u64::from(increment) * 100)
 }
 
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -39,7 +79,7 @@ fn a_runaway_expression_only_stops_its_own_animation() {
             "Math.sin = null; while (true) {}",
         ] {
             let runaway = document(code);
-            let start = Instant::now();
+            let start = thread_cpu();
             assert!(
                 matches!(
                     Animation::load_with(Backend::ThorVg, &runaway),
@@ -47,12 +87,13 @@ fn a_runaway_expression_only_stops_its_own_animation() {
                 ),
                 "{code}"
             );
-            // Allow for scheduler jitter and debug-build parsing around the VM budget.
-            let elapsed = start.elapsed();
-            assert!(
-                elapsed < Duration::from_millis(100),
-                "{code} took {elapsed:?}"
-            );
+            // A CPU-clock recheck is at most one budget away, including the first one.
+            let budget = Duration::from_millis(8);
+            let elapsed = thread_cpu() - start;
+            // Windows can bill the entire tick that straddled the start of the load.
+            #[cfg(windows)]
+            let elapsed = elapsed.saturating_sub(accounting_tick());
+            assert!(elapsed <= budget + budget, "{code} used {elapsed:?} of CPU");
             assert!(alpha(&mut other, 60) > dim);
             assert_eq!(alpha(&mut other, 0), dim);
         }
