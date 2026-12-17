@@ -3,23 +3,64 @@
 // the canvas tools: shapes, lasso selection, the eyedropper, symmetry, layer merging and SVG export.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { create } from "../../cli/cli/create";
-import { appDataDir, launch, needs, readPng, REPO, SCREENSHOTS, type SkApp, WORK_DIR } from "../src/index";
+import { appDataDir, launch, MACOS, needs, readPng, REPO, SCREENSHOTS, type SkApp, WORK_DIR } from "../src/index";
 
 const RUNS = SCREENSHOTS && (await needs("webgpu"));
 mkdirSync(WORK_DIR, { recursive: true });
 const dir = mkdtempSync(join(WORK_DIR, "draw-template-"));
 const profile = `sk-test-${basename(dir)}`;
 create(dir, { name: "Drawing", template: "draw" });
+const patchCopy = (file: string, before: string, after: string) => {
+  const path = join(dir, "src", file);
+  const source = readFileSync(path, "utf8");
+  if (!source.includes(before)) throw new Error("Missing Draw probe in " + file);
+  writeFileSync(path, source.replace(before, after));
+};
+patchCopy(
+  "surface.ts",
+  "function fit() {",
+  `const trace: unknown[] = [];
+  Object.assign(globalThis, { __drawTrace: trace });
+  function mark(phase: string, saved?: View) {
+    trace.push({phase,t:Math.round(performance.now()),w:innerWidth,h:innerHeight,size,view:{...view},saved});
+  }
+  addEventListener("resize", () => mark("resize"));
+  function fit() {
+    mark("fit");`,
+);
+patchCopy(
+  "surface.ts",
+  "renderer?.resize(w, h, devicePixelRatio || 1);",
+  `
+    renderer?.resize(w, h, devicePixelRatio || 1);
+    mark("fitted");`,
+);
+patchCopy("surface.ts", "getView: () => ({ ...view }),", "mark, getView: () => ({ ...view }),");
+patchCopy(
+  "recordingSession.ts",
+  "surface.setView(last.view);",
+  `
+      surface.mark("restore",last.view);
+      surface.setView(last.view);
+      surface.mark("restored");`,
+);
+patchCopy(
+  "recordingSession.ts",
+  "book.addStrokes(stroke.strokes, stroke.layer);",
+  `
+        surface.mark("draft");
+        book.addStrokes(stroke.strokes, stroke.layer);`,
+);
 const entry = relative(REPO, join(dir, "src/main.ts")).replaceAll("\\", "/");
-const host = () =>
+const host = (control = false) =>
   launch({
     app: entry,
     label: "draw-template",
     window: [1000, 700],
-    env: { SK_APP_NAME: profile },
+    env: { SK_APP_NAME: profile, ...(control ? { SK_DRAW_GCD: "1" } : {}) },
   });
 let app!: SkApp;
 if (RUNS) app = await host();
@@ -39,7 +80,7 @@ afterAll(async () => {
   }
 });
 
-async function crashAndRestart() {
+async function crashAndRestart(control = false) {
   const pid = app.pid;
   await app.close();
   const deadline = Date.now() + 8_000;
@@ -52,7 +93,7 @@ async function crashAndRestart() {
     if (Date.now() >= deadline) throw new Error(`Host ${pid} survived the forced shutdown.`);
     await Bun.sleep(50);
   }
-  app = await host();
+  app = await host(control);
 }
 
 /** The editor, whatever a failed test or attempt left behind: a host that is gone, an open replay. */
@@ -582,25 +623,28 @@ describe.if(RUNS)("the draw template", () => {
     await attrIs("strokes", String(partial + 1));
     await app.expectNoErrors();
   }, 150_000);
-  test("a hard kill during pen contact restores the durable live checkpoint", async () => {
-    await backToEditor();
-    await app.eval('__SK_WINDOW__.appWindow.theme = "light"');
-    await click("#menu");
-    await click("#new-drawing");
-    await attrIs("strokes", "0");
-    await click("#recording");
-    await click("#record-new");
-    await click("#record-start");
-    await attrIs("recording", "recording");
-    await press("p");
-    await click("#swatch-0");
-    await line(300, 240, 460, 240);
-    await attrIs("strokes", "1");
-    await inkIs([[390, 240]], [true]);
-    await app.send("pen", { kind: "down", x: 300, y: 370, pressure: 0.8 });
-    await app.send("pen", { kind: "move", fromX: 300, fromY: 370, x: 525, y: 370, pressure: 0.8, steps: 36 });
-    await until(async () => {
-      await app.eval(`(() => {
+  for (const control of MACOS ? [false, true] : [false])
+    test(
+      "a hard kill during pen contact restores the durable live checkpoint" + (control ? " (GCD control)" : ""),
+      async () => {
+        await backToEditor();
+        await app.eval('__SK_WINDOW__.appWindow.theme = "light"');
+        await click("#menu");
+        await click("#new-drawing");
+        await attrIs("strokes", "0");
+        await click("#recording");
+        if ((await attr("recording")) === "stopped") await click("#record-new");
+        await click("#record-start");
+        await attrIs("recording", "recording");
+        await press("p");
+        await click("#swatch-0");
+        await line(300, 240, 460, 240);
+        await attrIs("strokes", "1");
+        await inkIs([[390, 240]], [true]);
+        await app.send("pen", { kind: "down", x: 300, y: 370, pressure: 0.8 });
+        await app.send("pen", { kind: "move", fromX: 300, fromY: 370, x: 525, y: 370, pressure: 0.8, steps: 36 });
+        await until(async () => {
+          await app.eval(`(() => {
         globalThis.__checkpoint = null;
         const req = indexedDB.open('skathi-draw-events');
         req.onsuccess = () => {
@@ -608,26 +652,38 @@ describe.if(RUNS)("the draw template", () => {
           draft.onsuccess = () => { globalThis.__checkpoint = !!draft.result; db.close(); };
         };
       })()`);
-      return until(
-        async () => await app.eval("globalThis.__checkpoint"),
-        (v) => typeof v === "boolean",
-      );
-    }, Boolean);
-    // No pointerup and no window.close(). Only the incremental journal can supply this stroke.
-    await attrIs("strokes", "1");
-    await crashAndRestart();
-    await attrIs("recording", "recording");
-    await attrIs("strokes", "2");
-    await attrIs("ready", "true");
-    await inkIs(
-      [
-        [390, 240],
-        [390, 370],
-      ],
-      [true, true],
+          return until(
+            async () => await app.eval("globalThis.__checkpoint"),
+            (v) => typeof v === "boolean",
+          );
+        }, Boolean);
+        // No pointerup and no window.close(). Only the incremental journal can supply this stroke.
+        await attrIs("strokes", "1");
+        const viewport = await app.eval("[innerWidth,innerHeight].join()");
+        await crashAndRestart(control);
+        try {
+          await attrIs("recording", "recording");
+          await attrIs("strokes", "2");
+          await attrIs("ready", "true");
+          await inkIs(
+            [
+              [390, 240],
+              [390, 370],
+            ],
+            [true, true],
+          );
+        } finally {
+          console.info(
+            "Draw restore",
+            control ? "GCD" : "paced",
+            viewport,
+            await app.eval("JSON.stringify({trace:__drawTrace,final:[innerWidth,innerHeight]})"),
+          );
+        }
+        await crashAndRestart();
+        await attrIs("strokes", "2");
+        await app.expectNoErrors();
+      },
+      60_000,
     );
-    await crashAndRestart();
-    await attrIs("strokes", "2");
-    await app.expectNoErrors();
-  }, 60_000);
 });
