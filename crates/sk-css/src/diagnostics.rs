@@ -406,6 +406,7 @@ fn declaration(
     let entry = catalog::entry(base);
     if lower == "inherit"
         && !mapper::inherits(base)
+        && !mapper::inherits_paint(base)
         && !name.contains("radius")
         && !name.starts_with("corner-")
         && entry.is_some_and(|e| e.status != catalog::Status::Unsupported)

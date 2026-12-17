@@ -464,6 +464,19 @@ fn trail_layout_extras() {
     for args in [&["--page"][..], &["--page", "--nested"]] {
         let engine = Engine::compile(&generate(args));
         let mut d = doc();
+        d.nodes[1].1 = "bg-brand border-red-500 outline-blue-500";
+        d.nodes[3].1 = "border-inherit bg-inherit outline-inherit";
+        let mut colors = cascade(&engine, &d, &Env::default());
+        let parent = colors[0].base.clone();
+        resolve_inherited_paint(&mut colors[2], Some(&parent), None);
+        let child = &colors[2].base;
+        assert!(parent.background.is_some());
+        assert_eq!(child.background, parent.background);
+        assert_eq!(child.vn_border_colors, parent.vn_border_colors);
+        assert_eq!(
+            child.vn_outline.unwrap().color,
+            parent.vn_outline.unwrap().color
+        );
         d.nodes[2].1 =
             "overflow-auto scrollbar-gutter-both transform-content bg-clip-content outline-2 -outline-offset-2";
         let states = cascade(&engine, &d, &Env::default());

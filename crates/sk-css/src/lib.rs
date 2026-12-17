@@ -616,6 +616,101 @@ fn keep_base_svg_paint(extras: &mut Extras, before: SvgBase, diagnostics: &mut V
     extras.svg_presentation = presentation;
 }
 
+fn inherit_paint(
+    style: &mut Rc<StyleRefinement>,
+    parent: Option<&StyleRefinement>,
+    current: Option<gpui::Hsla>,
+) {
+    let sides = &style.vn_inherit_border;
+    let inherit = [sides.top, sides.right, sides.bottom, sides.left];
+    if !inherit.contains(&Some(true))
+        && style.vn_inherit_background != Some(true)
+        && style.vn_inherit_outline != Some(true)
+    {
+        return;
+    }
+    let current = current.unwrap_or_else(gpui::black);
+    let r = Rc::make_mut(style);
+    if r.vn_inherit_background == Some(true) {
+        r.background = parent
+            .and_then(|p| p.background.clone())
+            .or_else(|| Some(gpui::Fill::Color(gpui::transparent_black().into())));
+    }
+    if r.vn_inherit_outline == Some(true) {
+        if let Some(ring) = &mut r.vn_outline {
+            ring.color = parent
+                .and_then(|p| p.vn_outline)
+                .map_or(current, |o| o.color);
+        }
+    }
+    let uniform = parent.and_then(|p| p.border_color).unwrap_or(current);
+    let colors = parent.map(|p| &p.vn_border_colors);
+    let b = &mut r.vn_border_colors;
+    for (flag, (slot, color)) in inherit.into_iter().zip([
+        (&mut b.top, colors.and_then(|b| b.top)),
+        (&mut b.right, colors.and_then(|b| b.right)),
+        (&mut b.bottom, colors.and_then(|b| b.bottom)),
+        (&mut b.left, colors.and_then(|b| b.left)),
+    ]) {
+        if flag == Some(true) {
+            *slot = Some(Some(color.flatten().unwrap_or(uniform)));
+        }
+    }
+    if inherit[0] == Some(true) {
+        r.border_color = b.top.flatten();
+    }
+}
+
+/// Fill explicit color inheritance after a cached rule fold, including generated boxes.
+pub fn resolve_inherited_paint(
+    states: &mut ComputedStates,
+    parent: Option<&StyleRefinement>,
+    current: Option<gpui::Hsla>,
+) {
+    inherit_paint(&mut states.base, parent, current);
+    for style in [
+        &mut states.hover,
+        &mut states.active,
+        &mut states.focus,
+        &mut states.focus_visible,
+        &mut states.focus_within,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        inherit_paint(style, parent, current);
+    }
+    for (_, style) in [&mut states.group_hover, &mut states.group_active]
+        .into_iter()
+        .flatten()
+    {
+        inherit_paint(style, parent, current);
+    }
+    if let Some(group) = &mut states.group_focus {
+        let group = Rc::make_mut(group);
+        for (_, style) in [
+            &mut group.focus,
+            &mut group.focus_visible,
+            &mut group.focus_within,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            inherit_paint(style, parent, current);
+        }
+    }
+    for slot in [&mut states.before, &mut states.after]
+        .into_iter()
+        .flatten()
+    {
+        let mut style = slot.style.clone();
+        inherit_paint(&mut style, Some(&states.base), states.color);
+        if !Rc::ptr_eq(&style, &slot.style) {
+            Rc::make_mut(slot).style = style;
+        }
+    }
+}
+
 pub fn resolve_inherited_radii(
     states: &mut ComputedStates,
     parent: InheritedRadii,
@@ -3679,6 +3774,8 @@ impl Engine {
                 background_layers: r.background_layers.clone(),
                 border_color: r.border_color,
                 vn_border_colors: r.vn_border_colors.clone(),
+                vn_inherit_background: r.vn_inherit_background,
+                vn_inherit_border: r.vn_inherit_border.clone(),
                 opacity: r.opacity,
                 text: gpui::TextStyleRefinement {
                     color: r.text.color,
@@ -9393,6 +9490,44 @@ mod tests {
         );
         let before = states.before.as_ref().expect("a ::before box");
         assert_eq!(before.style.background, Some(gpui::Fill::Color(red.into())));
+    }
+
+    #[test]
+    fn inherited_colors_respect_later_longhands_and_cached_parent_values() {
+        let engine = Engine::compile(".nav { border-color:red green blue pink; background:cyan; outline:1px solid purple }
+         .tab { color:yellow; background-color:inherit; border-color:inherit; outline: 2px solid; outline-color:inherit }
+         .router-link-active { border-left-color: black }
+         .tab::after { content:''; background-color:inherit }
+         .field { background-color:inherit; background:red; outline-color:inherit; outline:1px solid blue }");
+        assert!(engine.diagnostics.is_empty(), "{:?}", engine.diagnostics);
+        let mut styles = cascade(&engine, &doc(), &Env::default());
+        let parent = styles[0].base.clone();
+        for child in &mut styles[1..] {
+            resolve_inherited_paint(child, Some(&parent), None);
+        }
+        let first = &styles[1];
+        assert_eq!(first.base.background, parent.background);
+        assert!(first.base.background.is_some());
+        assert_eq!(
+            first.after.as_ref().unwrap().style.background,
+            parent.background
+        );
+        assert_eq!(
+            first.base.vn_outline.unwrap().color,
+            parent.vn_outline.unwrap().color
+        );
+        assert_eq!(first.base.vn_outline.unwrap().width, gpui::px(2.));
+        assert_eq!(first.base.vn_border_colors.left, Some(Some(gpui::black())));
+        assert_eq!(
+            first.base.vn_border_colors.bottom,
+            parent.vn_border_colors.bottom
+        );
+        assert_eq!(styles[2].base.vn_border_colors, parent.vn_border_colors);
+        assert_ne!(styles[3].base.background, parent.background);
+        assert_ne!(
+            styles[3].base.vn_outline.unwrap().color,
+            parent.vn_outline.unwrap().color
+        );
     }
 
     #[test]

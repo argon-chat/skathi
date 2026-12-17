@@ -235,6 +235,41 @@ describe("box-shadow outside the border box (CSS Backgrounds 3 §7.1)", () => {
 });
 
 test.skipIf(!SCREENSHOTS)(
+  "inherited background, border and outline follow changes to the parent",
+  async () => {
+    await app.eval(`(() => {
+      const pad=document.createElement("div");
+      pad.id="inherit-box";
+      pad.style.cssText="position:fixed;left:300px;top:200px;width:150px;height:110px;z-index:200;background:red;border-color:blue;outline-color:red";
+      const box=document.createElement("div");
+      box.style.cssText="position:absolute;top:20px;left:20px;width:70px;height:70px;box-sizing:border-box;border:8px solid;outline:6px solid;background-color:inherit;border-color:inherit;outline-color:inherit";
+      pad.appendChild(box);
+      document.body.appendChild(pad);
+      return 0;
+    })()`);
+    try {
+      const pad = await box("#inherit-box");
+      for (const swap of [false, true]) {
+        if (swap)
+          await app.eval(`(() => {
+          const s=document.getElementById("inherit-box").style;
+          s.backgroundColor="blue";s.borderColor="red";s.outlineColor="white";
+          return 0;
+        })()`);
+        const s = await shoot();
+        const sample = (x: number) => s.at(pad.x + x, pad.y + 55);
+        bunExpect((swap ? blue : red)(sample(45))).toBe(true);
+        bunExpect((swap ? red : blue)(sample(24))).toBe(true);
+        bunExpect((swap ? white : red)(sample(17))).toBe(true);
+      }
+    } finally {
+      await app.eval('document.getElementById("inherit-box").remove(),0');
+    }
+  },
+  T,
+);
+
+test.skipIf(!SCREENSHOTS)(
   "background-clip keeps each layer in its own box",
   async () => {
     await app.eval(`(() => {

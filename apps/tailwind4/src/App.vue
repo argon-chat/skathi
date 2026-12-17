@@ -25,8 +25,10 @@
       <span class="bg-linear-to-r from-indigo-500 to-pink-500 mask-t-from-50% mask-x-from-75%">Elevation</span>
       <span class="bg-brand mask-radial-from-50% mask-conic-from-75%">Compass</span>
     </div>
-    <div class="overflow-auto scrollbar-gutter-both transform-content bg-clip-content outline-2 -outline-offset-2">
-      Contour lines
+    <div
+      class="overflow-auto scrollbar-gutter-both transform-content bg-clip-content bg-brand border-red-500 outline-blue-500 outline-2 -outline-offset-2"
+    >
+      <span class="border-inherit bg-inherit outline-inherit">Contour lines</span>
     </div>
     <details class="open:opacity-80">
       <summary>Route notes</summary>

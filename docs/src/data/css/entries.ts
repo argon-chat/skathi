@@ -3405,11 +3405,9 @@ const valuesAndUnits = section("Values and units", [
   fn("attr()", NO, "Uses the value of an attribute of the element in a property value.", { related: ["content"] }),
   kw("keyword-inherit", "inherit", PART, "Makes a property take its value from the parent element.", {
     notes: [
-      "Works on `border-radius` and its corners, on custom properties, and on properties that inherit anyway, such as `color` and `font-size`.",
+      "Works on `background-color`, `outline-color`, `border-color` and its sides, `border-radius` and its corners, on custom properties, and on properties that inherit anyway, such as `color` and `font-size`.",
     ],
-    limitations: [
-      "It does not undo a value that an earlier rule sets on the same element, and on other properties that do not inherit, such as `background-color`, it changes nothing. Neither case prints an advisory.",
-    ],
+    limitations: ["For other non-inherited properties, write the parent's value directly."],
     related: ["keyword-initial", "keyword-unset", "keyword-revert"],
   }),
   kw("keyword-initial", "initial", PART, "Sets a property to its initial value.", {

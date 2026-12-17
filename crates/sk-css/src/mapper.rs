@@ -1250,10 +1250,14 @@ fn channel(
     use lightningcss::properties::custom::CustomPropertyName;
     match p {
         _ if !dynamic.is_empty()
-            && matches!(p.property_id().name(), "background-image" | "background")
-            && dynamic
-                .iter()
-                .any(|(name, _)| matches!(name.as_str(), "background-image" | "background")) =>
+            && dynamic.iter().any(|(name, _)| {
+                let later = p.property_id();
+                let later = later.name();
+                let color = paint_channels(later);
+                (color != 0 && color & paint_channels(name) != 0)
+                    || (matches!(later, "background-image" | "background")
+                        && matches!(name.as_str(), "background-image" | "background"))
+            }) =>
         {
             value_text(p).map_or(Channel::Static, |value| {
                 Channel::Dynamic(p.property_id().name().into(), value)
@@ -1344,6 +1348,11 @@ fn channel(
             ) && !has_substitution(&u.value)
                 && !is_css_wide_keyword(&u.value)
                 && !mentions_current_color(&u.value) =>
+        {
+            Channel::Static
+        }
+        Property::Unparsed(u)
+            if inherits_paint(u.property_id.name()) && single_ident_is(&u.value, "inherit") =>
         {
             Channel::Static
         }
@@ -1760,6 +1769,7 @@ pub(crate) fn apply_dynamic(
     let from_siblings = siblings.is_some();
     let value = siblings.unwrap_or(value);
     if reset_to_default(name, value.trim(), r) {
+        set_paint_inheritance(r, paint_channels(name), false);
         if matches!(name, "background" | "background-image") {
             x.background_images = None;
             x.background_urls = None;
@@ -5769,6 +5779,9 @@ fn apply_with_interpolation(
     methods: &[Option<interpolation::Method>],
 ) {
     use Property::*;
+    if !matches!(p, Unparsed(_)) {
+        set_paint_inheritance(r, paint_channels(p.property_id().name()), false);
+    }
     match p {
         Display(d) => {
             use lightningcss::properties::display::{Display as D, DisplayOutside};
@@ -8099,6 +8112,45 @@ fn apply_calc_size(
 /// mapper knows, which is to say invalid.
 mod interpolation;
 
+fn set_paint_inheritance(r: &mut StyleRefinement, channels: u8, inherit: bool) {
+    if channels == 0 {
+        return;
+    }
+    let sides = &mut r.vn_inherit_border;
+    for (i, flag) in [
+        &mut sides.top,
+        &mut sides.right,
+        &mut sides.bottom,
+        &mut sides.left,
+        &mut r.vn_inherit_background,
+        &mut r.vn_inherit_outline,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if channels & (1 << i) != 0 {
+            *flag = Some(inherit);
+        }
+    }
+}
+
+fn paint_channels(name: &str) -> u8 {
+    match name {
+        "border-color" | "border" => 15,
+        "border-top" | "border-top-color" | "border-block-start-color" => 1,
+        "border-right" | "border-right-color" | "border-inline-end-color" => 2,
+        "border-bottom" | "border-bottom-color" | "border-block-end-color" => 4,
+        "border-left" | "border-left-color" | "border-inline-start-color" => 8,
+        "background-color" | "background" => 16,
+        "outline-color" | "outline" => 32,
+        _ => 0,
+    }
+}
+
+pub(crate) fn inherits_paint(name: &str) -> bool {
+    name.ends_with("-color") && paint_channels(name) != 0
+}
+
 fn apply_unparsed(
     u: &lightningcss::properties::custom::UnparsedProperty,
     r: &mut StyleRefinement,
@@ -8186,7 +8238,15 @@ fn apply_unparsed(
         clip_path_unsupported(diagnostics, what.as_deref().unwrap_or("this value"));
         return true;
     }
-    if matches!(single_ident_raw(&u.value), Some("inherit")) {
+    if single_ident_is(&u.value, "inherit") {
+        let name = u.property_id.name();
+        if inherits_paint(name) {
+            if name == "outline-color" {
+                outline_mut(r);
+            }
+            set_paint_inheritance(r, paint_channels(name), true);
+            return true;
+        }
         let corners = match u.property_id {
             PropertyId::BorderRadius(_) => RadiusInherit::ALL,
             PropertyId::BorderTopLeftRadius(_) | PropertyId::BorderStartStartRadius => {
@@ -8879,7 +8939,7 @@ pub(crate) fn drop_static_insets(r: &mut StyleRefinement, x: &Extras) {
 }
 
 pub const INHERIT_DROPPED: &str =
-    "`inherit` is not resolved for a property that does not inherit (only for border-radius and corner-shape). Write the parent's value.";
+    "`inherit` is not resolved for this property. Write the parent's value.";
 
 /// The properties whose unset value is the parent's, so that ignoring `inherit` is honouring it.
 pub(crate) fn inherits(name: &str) -> bool {

@@ -1741,6 +1741,7 @@ impl Tree {
         // `currentColor` resolves against the computed `color`, inherited when none is declared, so
         // the effective colour rides down beside the vars map.
         let inherited_text = Inherited {
+            paint: parent_computed.map(|c| c.base.clone()),
             color: parent_computed.and_then(|c| c.color),
             font_size: parent_computed.map_or(ROOT_PARENT_FONT_SIZE, |c| c.font_size),
             font: parent_computed
@@ -1796,9 +1797,20 @@ impl Tree {
         // descendant back in (reka's `data-[state=open]:pointer-events-auto` overlay).
         let inert = states.extras.pointer_events_none.unwrap_or(parent_inert);
         states.extras.pointer_events_none = Some(inert);
+        sk_css::resolve_inherited_paint(
+            &mut states,
+            parent_text.paint.as_deref(),
+            parent_text.color,
+        );
         let radii = sk_css::resolve_inherited_radii(&mut states, parent_radii);
         if let Some(starting) = &mut states.starting_style {
-            sk_css::resolve_inherited_radii(std::rc::Rc::make_mut(starting), parent_radii);
+            let starting = std::rc::Rc::make_mut(starting);
+            sk_css::resolve_inherited_paint(
+                starting,
+                parent_text.paint.as_deref(),
+                parent_text.color,
+            );
+            sk_css::resolve_inherited_radii(starting, parent_radii);
         }
         (states, radii)
     }
@@ -1887,6 +1899,7 @@ impl Tree {
                 && old.extras.pointer_events_none == states.extras.pointer_events_none
                 && old.extras.container_type == states.extras.container_type
                 && old.extras.container_name == states.extras.container_name
+                && same_box_colors(&old.base, &states.base)
                 && sk_css::InheritedRadii::of(&old.base) == child_radii;
             if hands_down_the_same {
                 stored.push((id, states));
@@ -2100,6 +2113,7 @@ impl Tree {
                             };
                         let inert = states.extras.pointer_events_none == Some(true);
                         let text = Inherited {
+                            paint: Some(states.base.clone()),
                             color: states.color,
                             font_size: states.font_size,
                             font: states.computed_font.clone(),
@@ -2135,6 +2149,7 @@ impl Tree {
                                 && old.computed_font == states.computed_font
                                 && old.extras.pointer_events_none
                                     == states.extras.pointer_events_none
+                                && same_box_colors(&old.base, &states.base)
                                 && sk_css::InheritedRadii::of(&old.base) == radii
                             {
                                 CascadeChange::Variables(old.vars.clone(), changes)
@@ -3307,8 +3322,20 @@ const REM_BASIS_PASSES: usize = 3;
 
 const ROOT_PARENT_FONT_SIZE: f32 = 16.0;
 
+fn same_box_colors(a: &gpui::StyleRefinement, b: &gpui::StyleRefinement) -> bool {
+    a.border_color == b.border_color
+        && a.vn_border_colors == b.vn_border_colors
+        && a.vn_outline.map(|o| o.color) == b.vn_outline.map(|o| o.color)
+        && a.background.as_ref().and_then(|f| match f {
+            gpui::Fill::Color(c) => c.as_solid(),
+        }) == b.background.as_ref().and_then(|f| match f {
+            gpui::Fill::Color(c) => c.as_solid(),
+        })
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Inherited {
+    paint: Option<std::rc::Rc<gpui::StyleRefinement>>,
     color: Option<gpui::Hsla>,
     font_size: f32,
     font: gpui::Font,

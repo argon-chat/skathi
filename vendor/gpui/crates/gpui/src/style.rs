@@ -706,6 +706,14 @@ pub struct Style {
     /// Color clip followed by the image clips in paint order. Empty uses the border box.
     pub vn_background_clips: Vec<VnClipBox>,
 
+    /// CSS color inheritance is resolved per longhand after the cascade.
+    #[refineable]
+    pub vn_inherit_border: Edges<bool>,
+    /// Take the parent's computed background color.
+    pub vn_inherit_background: bool,
+    /// Take the parent's computed outline color.
+    pub vn_inherit_outline: bool,
+
     /// The border color of this element
     pub border_color: Option<Hsla>,
 
@@ -2962,6 +2970,9 @@ impl Default for Style {
             background: None,
             background_layers: Vec::new(),
             vn_background_clips: Vec::new(),
+            vn_inherit_border: Edges::default(),
+            vn_inherit_background: false,
+            vn_inherit_outline: false,
             border_color: None,
             vn_border_colors: Edges::default(),
             border_style: BorderStyle::default(),
