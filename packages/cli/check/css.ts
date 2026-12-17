@@ -239,11 +239,38 @@ function utilityFindings(file: string, text: string, lines: Lines): Finding[] {
   return found;
 }
 
+function omitPreflightDefaults(root: Root) {
+  const controlPart =
+    /^::-webkit-(?:datetime-edit(?:-[a-z-]+)?|date-and-time-value|calendar-picker-indicator|search-decoration|(?:inner|outer)-spin-button)$/;
+  root.walkAtRules("layer", (layer) => {
+    if (layer.params !== "base" || !layer.nodes?.some((n) => n.type === "rule" && n.selectors.includes("::backdrop")))
+      return;
+    layer.walkRules((rule) => {
+      if (rule.selectors.every((selector) => controlPart.test(selector))) {
+        rule.remove();
+        return;
+      }
+      const target = rule.selectors.join(",");
+      rule.walkDecls((decl) => {
+        if (decl.parent !== rule) return;
+        const key = decl.prop + ":" + decl.value;
+        if (
+          (target === "table" && key === "border-collapse:collapse") ||
+          (target === "textarea" && key === "resize:vertical") ||
+          (target === "sub,sup" && key === "position:relative") ||
+          (target === "html,:host" && (decl.prop === "-webkit-font-smoothing" || key === "transform-style:flat"))
+        )
+          decl.remove();
+      });
+    });
+  });
+}
+
 /** CSS findings at source locations before Vue/Svelte scope rewriting. */
 export function fileFindings(
   file: string,
   source: string,
-  tailwind: boolean,
+  tailwind: boolean | "compiled",
   emittedMessages?: ReadonlySet<string>,
 ): Finding[] {
   const out: Finding[] = [];
@@ -256,13 +283,18 @@ export function fileFindings(
     } catch {
       continue;
     }
-    if (tailwind)
+    if (tailwind === "compiled") omitPreflightDefaults(root);
+    else if (tailwind)
       root.walkDecls((d) => {
         if (needsV4(d.value)) d.remove();
       });
     const nodes = syntax(root.nodes, file, block);
     if (!nodes.length) continue;
-    for (const { start, end, ...diagnostic } of inspectCss({ nodes, tag: block.tag ?? null, tailwind })) {
+    for (const { start, end, ...diagnostic } of inspectCss({
+      nodes,
+      tag: block.tag ?? null,
+      tailwind: tailwind === true,
+    })) {
       if (!block.inline && emittedMessages && !emittedMessages.has(diagnostic.message)) continue;
       out.push({ ...diagnostic, file, range: lines.range(block.offset + start, block.offset + end), related: [] });
     }
@@ -359,7 +391,9 @@ export function cssFindings(input: {
   const floor = input.packages.runtimeFloor();
   const hostHasIt = floor !== null && (floor[0] > 0 || floor[1] >= 6);
   const wanted = (found: Finding[]) => (hostHasIt ? found.filter((f) => f.code !== "SK4007") : found);
-  const emitted = input.compiled && wanted(fileFindings(input.compiled.entry + ".css", input.compiled.css, false));
+  const emitted =
+    input.compiled &&
+    wanted(fileFindings(input.compiled.entry + ".css", input.compiled.css, input.tailwind ? "compiled" : false));
   const messages = emitted && new Set(emitted.map((finding) => finding.message));
   const located = new Set<string>();
   let skippedDependency = false;
