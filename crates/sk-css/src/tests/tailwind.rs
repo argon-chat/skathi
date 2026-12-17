@@ -440,11 +440,32 @@ fn bare_pseudo_parts_do_not_share_ineligible_styles() {
 }
 
 #[test]
+fn transform_box_changes_percentage_translation_and_origin_at_device_scale() {
+    use gpui::{point, px, size, Bounds};
+    let bounds = Bounds::new(point(px(10.), px(10.)), size(px(100.), px(60.)));
+    for (name, width, left) in [
+        ("content-box", 66., 22.),
+        ("fill-box", 66., 22.),
+        ("border-box", 100., 10.),
+        ("view-box", 100., 10.),
+        ("stroke-box", 100., 10.),
+    ] {
+        let cs=animated(&format!(".box {{ border:2px solid; padding: 0 20px 0 10px; transform-box:{name}; transform-origin:0 0; translate:50% 0; scale:2 }}"));
+        let mut style = gpui::Style::default();
+        style.refine(&cs.base);
+        let matrix = style.transform_matrix(bounds, 2.);
+        let at = matrix.apply(point(px(left * 2.), px(24.)));
+        assert_eq!(at.x, px(left * 2. + width), "{name}");
+    }
+}
+
+#[test]
 fn trail_layout_extras() {
     for args in [&["--page"][..], &["--page", "--nested"]] {
         let engine = Engine::compile(&generate(args));
         let mut d = doc();
-        d.nodes[2].1 = "overflow-auto scrollbar-gutter-both outline-2 -outline-offset-2";
+        d.nodes[2].1 =
+            "overflow-auto scrollbar-gutter-both transform-content outline-2 -outline-offset-2";
         let states = cascade(&engine, &d, &Env::default());
         let state = &states[1];
         assert_eq!(
@@ -452,6 +473,10 @@ fn trail_layout_extras() {
             Some(crate::ScrollbarGutter::Both)
         );
         assert_eq!(state.base.vn_outline.unwrap().offset, gpui::px(-2.));
+        assert_eq!(
+            state.base.vn_transform_box,
+            Some(gpui::VnTransformBox::Content)
+        );
     }
 }
 

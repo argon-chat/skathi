@@ -523,7 +523,7 @@ pub const CATALOG: &[Entry] = &[
     e("top", Supported, &["auto", "10px"], &[], ""),
     e("touch-action", Supported, &["none", "manipulation", "pan-x pinch-zoom", "pan-left pan-y"], &[], ""),
     e("transform", Partial, &["none", "translate(1px) rotate(10deg)"], &["rotateX(10deg)", "rotateY(10deg)", "translateZ(1px)", "perspective(100px)", "rotate3d(1, 1, 0, 45deg)", "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)"], "2D only: rotation about the X or Y axis, depth and `perspective()` are not applied"),
-    e("transform-box", Unsupported, &[], &["border-box"], ""),
+    e("transform-box", Supported, &["border-box", "content-box", "fill-box", "stroke-box", "view-box"], &[], ""),
     e("transform-origin", Supported, &["center", "0 0"], &[], ""),
     e("transition", Partial, &["opacity 1s ease", "display 1s allow-discrete", "none"], &[], "`linear()` easing is not parsed"),
     e("transition-behavior", Partial, &["normal", "allow-discrete", "normal, allow-discrete"], &[], "Discrete display, content visibility, cursor, flex flow and overflow"),

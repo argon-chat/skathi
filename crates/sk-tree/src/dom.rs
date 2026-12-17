@@ -197,6 +197,7 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "touch-action",
     "transform",
     "transform-origin",
+    "transform-box",
     "zoom",
     "translate",
     "rotate",
@@ -469,10 +470,34 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
         // The function list, not the `matrix()` a browser resolves to: it is what the cascade holds,
         // and floating-ui only tests it against `"none"`.
         "transform" => transform_text(cs.base.vn_transform),
-        // Resolved against the border box, as a browser's computed value is: Svelte's `flip` divides it
-        // by the size.
+        "transform-box" => {
+            use gpui::VnTransformBox as T;
+            match cs.base.vn_transform_box.unwrap_or_default() {
+                T::Content => "content-box",
+                T::Border => "border-box",
+                T::Fill => "fill-box",
+                T::Stroke => "stroke-box",
+                T::View => "view-box",
+            }
+            .into()
+        }
         "transform-origin" => {
-            let (w, h) = crate::render::bounds_of(id).map_or((0.0, 0.0), |(_, _, w, h)| (w, h));
+            let (mut w, mut h) =
+                crate::render::bounds_of(id).map_or((0.0, 0.0), |(_, _, w, h)| (w, h));
+            if matches!(
+                cs.base.vn_transform_box,
+                Some(gpui::VnTransformBox::Content | gpui::VnTransformBox::Fill)
+            ) {
+                use gpui::{px, Refineable as _};
+                let mut style = gpui::Style::default();
+                style.refine(&cs.base);
+                let reference = style.transform_reference_box(
+                    gpui::Bounds::new(gpui::Point::default(), gpui::size(px(w), px(h))),
+                    px(sk_css::rem_basis()),
+                );
+                w = reference.size.width.into();
+                h = reference.size.height.into();
+            }
             let at = |len: gpui::TransformLength, size: f32| match len {
                 gpui::TransformLength::Pixels(px) => px,
                 gpui::TransformLength::Fraction(f) => f * size,

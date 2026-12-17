@@ -2062,7 +2062,8 @@ const transforms = section("Transforms", [
     ],
     related: ["transform", "translate", "rotate"],
   }),
-  prop("transform-box", NO, "Sets the box that `transform` and `transform-origin` relate to.", {
+  prop("transform-box", OK, "Sets the reference box for percentage translations and `transform-origin`.", {
+    notes: ["For CSS layout boxes, `fill-box` uses the content box. `stroke-box` and `view-box` use the border box."],
     related: ["transform-origin"],
   }),
   prop("offset-path", NO, "Sets a path for an element to follow, for motion along a path.", {

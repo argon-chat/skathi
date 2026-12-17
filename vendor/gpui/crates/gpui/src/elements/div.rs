@@ -2612,7 +2612,11 @@ impl Interactivity {
                 // hitbox that did not know its element was rotated would be
                 // clickable where nothing is drawn. Same matrix, from the same
                 // `Style`, so the picture and the hit test cannot drift.
-                let own_transform = style.transform_matrix(bounds, window.scale_factor());
+                let own_transform = style.transform_matrix_with_rem(
+                    bounds,
+                    window.scale_factor(),
+                    window.rem_size(),
+                );
                 let transformation = if style.vn_capture.is_some() {
                     crate::TransformationMatrix::unit()
                 } else {
@@ -2884,7 +2888,11 @@ impl Interactivity {
                     tab_group = self.tab_index;
                 }
 
-                let own_transform = style.transform_matrix(bounds, window.scale_factor());
+                let own_transform = style.transform_matrix_with_rem(
+                    bounds,
+                    window.scale_factor(),
+                    window.rem_size(),
+                );
                 window.vn_with_capture(style.vn_capture, bounds, own_transform, |window| {
                     window.vn_set_effect_element(global_id);
                     let group = style.vn_opacity_group(self.vn_has_children);

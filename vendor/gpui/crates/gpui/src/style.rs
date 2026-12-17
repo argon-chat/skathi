@@ -390,6 +390,23 @@ pub fn vn_resolve_corner_radii(
     .clamp_radii_for_quad_size(size)
 }
 
+/// CSS reference box for percentage translations and transform origins.
+#[derive(Copy, Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+pub enum VnTransformBox {
+    /// The content rectangle.
+    Content,
+    /// The outer border rectangle.
+    Border,
+    /// The fill bounds, mapped to content for layout boxes.
+    Fill,
+    /// The stroke bounds, mapped to the border for layout boxes.
+    Stroke,
+    /// The SVG viewport, mapped to the border for layout boxes.
+    #[default]
+    View,
+}
+
 /// vue-native fork: the box a `clip-path` is laid against (CSS Masking 1
 /// §5.1, `<geometry-box>`). `fill-box` is the content box and `stroke-box` and
 /// `view-box` the border box, as for any element with a CSS box.
@@ -780,6 +797,8 @@ pub struct Style {
     /// when it was inserted and the pointer is mapped back through the inverse,
     /// so a rotated button is clickable where it is *drawn*.
     pub vn_transform: Option<TransformSpec>,
+    /// The reference box shared by the transform list and individual transforms.
+    pub vn_transform_box: VnTransformBox,
     /// A declared `transform-origin`. Cascades on its own, so it outranks the origin carried by a
     /// `vn_transform` from a rule that did not declare one.
     pub vn_transform_origin: Option<(TransformLength, TransformLength)>,
@@ -2174,7 +2193,17 @@ impl Style {
         (rect, corner_radii)
     }
 
-    /// The computed `transform-origin`, relative to the border box.
+    /// Resolves `transform-box` for an element with a CSS layout box.
+    pub fn transform_reference_box(&self, bounds: Bounds<Pixels>, rem: Pixels) -> Bounds<Pixels> {
+        match self.vn_transform_box {
+            VnTransformBox::Content | VnTransformBox::Fill => {
+                self.vn_clip_box(VnClipBox::Content, bounds, rem).0
+            }
+            _ => bounds,
+        }
+    }
+
+    /// The computed `transform-origin`, relative to the reference box.
     pub fn transform_origin(&self) -> (TransformLength, TransformLength) {
         self.vn_transform_origin
             .or(self.vn_transform.map(|t| t.origin))
@@ -2192,6 +2221,16 @@ impl Style {
         bounds: Bounds<Pixels>,
         scale_factor: f32,
     ) -> TransformationMatrix {
+        self.transform_matrix_with_rem(bounds, scale_factor, px(16.))
+    }
+
+    pub(crate) fn transform_matrix_with_rem(
+        &self,
+        bounds: Bounds<Pixels>,
+        scale_factor: f32,
+        rem: Pixels,
+    ) -> TransformationMatrix {
+        let bounds = self.transform_reference_box(bounds, rem);
         let origin = self.transform_origin();
         let scale = self.vn_scale.flatten().map(|scale| TransformSpec {
             scale,
@@ -2248,7 +2287,7 @@ impl Style {
         let transformation = if self.vn_capture.is_some() {
             TransformationMatrix::unit()
         } else {
-            self.transform_matrix(bounds, window.scale_factor())
+            self.transform_matrix_with_rem(bounds, window.scale_factor(), window.rem_size())
         };
         let clip = self.vn_clip_mask(bounds, window.rem_size());
         let outline = self.vn_clip_outline(bounds, window.rem_size());
@@ -2909,6 +2948,7 @@ impl Default for Style {
             vn_effect_quality: crate::EffectQuality::Auto,
             vn_effect_fade: None,
             vn_transform: None,
+            vn_transform_box: VnTransformBox::View,
             vn_transform_origin: None,
             vn_translate: None,
             vn_rotate: None,

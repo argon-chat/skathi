@@ -5989,6 +5989,17 @@ fn apply_with_interpolation(
                 }
             };
         }
+        TransformBox(value) => {
+            use gpui::VnTransformBox as T;
+            use lightningcss::properties::transform::TransformBox as B;
+            r.vn_transform_box = Some(match value {
+                B::BorderBox => T::Border,
+                B::ContentBox => T::Content,
+                B::FillBox => T::Fill,
+                B::StrokeBox => T::Stroke,
+                B::ViewBox => T::View,
+            });
+        }
         // Seeded with the initial `50% 50%` so declaring the origin alone does not spell
         // `transform: none`.
         TransformOrigin(pos, _) => {
