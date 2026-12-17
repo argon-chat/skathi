@@ -151,3 +151,33 @@ test("a registered length drives layout and reports its transition lifecycle on 
   );
   expect((await track.boundingBox()).w).toBe(30);
 }, 20_000);
+
+test("a runtime stylesheet keeps nested conditions and declaration order across container changes", async () => {
+  await resetPointer();
+  await app.eval(`(() => {
+    const sheet = document.createElement("style");
+    globalThis.nestedSheet = sheet;
+    sheet.textContent = [
+      "@layer dynamic { #parent { container-type: inline-size; } }",
+      "#parent {",
+      "  @media (width > 0px) { @supports (display: flex) {",
+      "    @container (width >= 50px) {",
+      "      & > .child { width: 15px; & { width: 25px; } width: 35px; }",
+      "    }",
+      "  } }",
+      "  @container (width < 50px) { .child { width: 18px; } }",
+      "}"
+    ].join(" ");
+    document.head.appendChild(sheet);
+  })()`);
+  const width = async () => String((await app.locator("#child").boundingBox()).w);
+  try {
+    await eventually(width, "35");
+    await app.eval('document.getElementById("parent").style.width = "40px"');
+    await eventually(width, "18");
+  } finally {
+    await app.eval(`document.getElementById("parent").style.removeProperty("width");
+      nestedSheet.remove(); delete globalThis.nestedSheet;`);
+  }
+  await eventually(width, "60");
+}, 20_000);
