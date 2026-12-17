@@ -1,3 +1,4 @@
+use crate::metal_renderer::CommandErrors;
 use anyhow::{Context as _, Result, ensure};
 use block2::RcBlock;
 use etagere::AtlasAllocator;
@@ -52,11 +53,13 @@ impl MetalAtlas {
     pub(crate) fn new(
         device: Retained<ProtocolObject<dyn MTLDevice>>,
         command_queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+        errors: Arc<CommandErrors>,
         supports_shared_storage: bool,
     ) -> Self {
         let state = AtlasState::new(MetalAtlasTextures {
             device,
             command_queue,
+            errors,
             supports_shared_storage,
             monochrome_textures: AtlasTextureList::default(),
             polychrome_textures: AtlasTextureList::default(),
@@ -124,6 +127,7 @@ impl MetalAtlas {
         texture.upload_queued(
             &state.backend.device,
             &state.backend.command_queue,
+            &state.backend.errors,
             tile.bounds,
             bytes,
             layout,
@@ -154,6 +158,7 @@ struct MetalAtlasTextures {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     /// vue-native fork: the renderer's queue, for `write_bytes` blits.
     command_queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    errors: Arc<CommandErrors>,
     supports_shared_storage: bool,
     monochrome_textures: AtlasTextureList<MetalAtlasTexture>,
     polychrome_textures: AtlasTextureList<MetalAtlasTexture>,
@@ -320,6 +325,7 @@ impl PlatformAtlas for MetalAtlas {
         });
         // SAFETY: Metal retains the block until it has run.
         unsafe { command.addCompletedHandler(RcBlock::as_ptr(&release)) };
+        state.backend.errors.observe(&command);
         command.commit();
         Ok(Some(tile))
     }
@@ -699,6 +705,7 @@ impl MetalAtlasTexture {
         &self,
         device: &ProtocolObject<dyn MTLDevice>,
         queue: &ProtocolObject<dyn MTLCommandQueue>,
+        errors: &Arc<CommandErrors>,
         bounds: Bounds<DevicePixels>,
         bytes: &[u8],
         layout: UploadLayout,
@@ -751,6 +758,7 @@ impl MetalAtlasTexture {
             );
         }
         encoder.endEncoding();
+        errors.observe(&command);
         command.commit();
         Ok(())
     }
@@ -1543,6 +1551,7 @@ mod tests {
         Some(MetalAtlas::new(
             device,
             command_queue,
+            Arc::default(),
             supports_shared_storage,
         ))
     }

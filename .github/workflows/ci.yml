@@ -263,6 +263,8 @@ jobs:
             metal_renderer::tests::hdr_output_preserves_signed_surfaces -- --exact --nocapture
           cargo test --locked -p skathi-gpui-apple --lib --target ${{ matrix.target }} \
             metal_renderer::tests::drawable_readiness_requires_a_completed_frame_of_the_requested_size -- --exact
+          cargo test --locked -p skathi-gpui-apple --lib --target ${{ matrix.target }} \
+            metal_renderer::tests::timeout_checks_the_queue_before_reusing_the_renderer -- --exact
           cargo test --locked -p skathi-gpui-macos --lib --target ${{ matrix.target }} \
             events::mouse_tests::appkit_drag_release_uses_its_buttons_press_count -- --exact
 

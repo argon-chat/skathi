@@ -133,51 +133,64 @@ enum DisplayLinkMode {
 }
 
 #[derive(Default)]
-struct CommandErrors {
-    first: OnceLock<String>,
+pub(crate) struct CommandErrors {
+    reported: Mutex<std::collections::BTreeSet<(String, isize)>>,
     timed_out: AtomicBool,
-    device_lost: AtomicBool,
+    device_lost: OnceLock<String>,
     window: bool,
 }
 
 impl CommandErrors {
+    pub(crate) fn observe(self: &Arc<Self>, command: &ProtocolObject<dyn MTLCommandBuffer>) {
+        let errors = self.clone();
+        let done = RcBlock::new(
+            move |command: ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                // SAFETY: Metal keeps the buffer alive through its completion callback.
+                errors.completed(unsafe { command.as_ref() });
+            },
+        );
+        // SAFETY: Metal copies the block, which owns its observer.
+        unsafe { command.addCompletedHandler(RcBlock::as_ptr(&done)) };
+    }
+
     fn completed(&self, command: &ProtocolObject<dyn MTLCommandBuffer>) {
         if command.status() != objc2_metal::MTLCommandBufferStatus::Error {
             return;
         }
-        let Some(error) = command.error() else { return };
+        let Some(error) = command.error() else {
+            self.lose_device("command failed without an NSError");
+            return;
+        };
         use objc2_metal::MTLCommandBufferError as Code;
         let code = Code(error.code() as usize);
         // SAFETY: Metal exports this immutable NSError domain for the process lifetime.
         let domain = unsafe { objc2_metal::MTLCommandBufferErrorDomain };
         let metal = error.domain().isEqualToString(domain);
-        self.first.get_or_init(|| {
-            let reason = format!("domain={} code={}: {error}", error.domain(), error.code());
+        let name = error.domain().to_string();
+        let reason = format!("domain={name} code={}: {error}", error.code());
+        if self.reported.lock().insert((name, error.code())) {
             if log::log_enabled!(log::Level::Error) {
                 log::error!("Metal command buffer failed, {reason}");
             } else {
                 eprintln!("Metal command buffer failed, {reason}");
             }
-            reason
-        });
-        if metal && matches!(code, Code::DeviceRemoved | Code::AccessRevoked) {
-            self.lose_device(&error.to_string());
-        } else if metal && code == Code::Timeout {
+        }
+        if metal && code == Code::Timeout {
             self.timed_out.store(true, Ordering::Release);
+        } else if metal
+            && matches!(
+                code,
+                Code::Internal | Code::PageFault | Code::DeviceRemoved | Code::AccessRevoked
+            )
+        {
+            self.lose_device(&reason);
         }
     }
 
     fn lose_device(&self, detail: &str) {
-        if !self.device_lost.swap(true, Ordering::AcqRel) && self.window {
-            gpui::report_metal_device_loss(format!("{} ({detail})", self.reason()));
+        if self.device_lost.set(detail.to_owned()).is_ok() && self.window {
+            gpui::report_metal_device_loss(detail.to_owned());
         }
-    }
-
-    fn reason(&self) -> &str {
-        self.first
-            .get()
-            .map(String::as_str)
-            .unwrap_or("unknown command buffer error")
     }
 }
 
@@ -221,6 +234,7 @@ pub struct MetalRenderer {
     /// vue-native: those whose outcome has not been reported yet.
     presented: Arc<Mutex<presented::Presents>>,
     errors: Arc<CommandErrors>,
+    last_recovery: Option<std::time::Instant>,
     /// vue-native: when the display link's drawable for this frame is to reach the screen.
     frame_target: Option<u64>,
     submitted_target: Option<u64>,
@@ -435,6 +449,10 @@ impl MetalRenderer {
                 Arc::new(Kept(device.clone(), command_queue.clone())),
             );
         }
+        let errors = Arc::new(CommandErrors {
+            window: layer.is_some(),
+            ..Default::default()
+        });
         let supports_shared_storage = cfg!(target_os = "ios") || is_apple_gpu;
         #[expect(
             clippy::arc_with_non_send_sync,
@@ -443,6 +461,7 @@ impl MetalRenderer {
         let sprite_atlas = Arc::new(MetalAtlas::new(
             device.clone(),
             command_queue.clone(),
+            errors.clone(),
             supports_shared_storage,
         ));
         let mut cache = ptr::null_mut();
@@ -458,10 +477,6 @@ impl MetalRenderer {
         // SAFETY: The successful create call transfers ownership of this non-null cache.
         let core_video_texture_cache = unsafe { CFRetained::from_raw(cache) };
 
-        let errors = Arc::new(CommandErrors {
-            window: layer.is_some(),
-            ..Default::default()
-        });
         let mut renderer = Self {
             device,
             layer,
@@ -493,6 +508,7 @@ impl MetalRenderer {
             presents: 0,
             presented: Arc::default(),
             errors,
+            last_recovery: None,
             frame_target: None,
             submitted_target: None,
             drawable_ready: None,
@@ -814,29 +830,49 @@ impl MetalRenderer {
     }
 
     fn queue_available(&mut self) -> bool {
-        if self.errors.device_lost.load(Ordering::Acquire) {
+        if self.errors.device_lost.get().is_some() {
             return false;
         }
         if self.errors.timed_out.swap(false, Ordering::AcqRel) {
+            if self
+                .last_recovery
+                .is_some_and(|last| last.elapsed() < std::time::Duration::from_secs(60))
+            {
+                self.errors
+                    .lose_device("repeated Metal timeouts within one minute");
+                return false;
+            }
             // A watchdog timeout can poison subsequent submissions. Fence the failed
             // work before reusing its targets, without running the offending shader.
             let Some(probe) = self.command_queue.commandBuffer() else {
                 self.errors.lose_device("no command buffer after timeout");
                 return false;
             };
+            let (done, completion) = std::sync::mpsc::sync_channel(1);
+            let block = RcBlock::new(
+                move |command: ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                    // SAFETY: the command is live until this callback returns.
+                    let ok = unsafe { command.as_ref() }.status()
+                        == objc2_metal::MTLCommandBufferStatus::Completed;
+                    let _ = done.try_send(ok);
+                },
+            );
+            self.errors.observe(&probe);
+            // SAFETY: Metal retains the handler. A late completion only sees a closed channel.
+            unsafe { probe.addCompletedHandler(RcBlock::as_ptr(&block)) };
             probe.commit();
-            probe.waitUntilCompleted();
-            if probe.status() != objc2_metal::MTLCommandBufferStatus::Completed {
+            if completion.recv_timeout(std::time::Duration::from_millis(100)) != Ok(true) {
                 self.errors
-                    .lose_device(&format!("queue check failed: {:?}", probe.error()));
+                    .lose_device("Metal queue probe failed or exceeded 100 ms");
                 return false;
             }
+            self.last_recovery = Some(std::time::Instant::now());
             self.backdrop = Default::default();
             self.vn_layers = Default::default();
             self.warm_backdrop();
             log::info!("Metal command queue resumed after timeout");
         }
-        !self.errors.device_lost.load(Ordering::Acquire)
+        self.errors.device_lost.get().is_none()
     }
 
     pub fn draw(&mut self, scene: &Scene) {
@@ -996,7 +1032,11 @@ impl MetalRenderer {
         anyhow::ensure!(
             self.queue_available(),
             "Metal device lost after {}",
-            self.errors.reason()
+            self.errors
+                .device_lost
+                .get()
+                .map(String::as_str)
+                .unwrap_or("unknown command buffer error")
         );
         let mut writer = InstanceBufferWriter::new(
             &self.device,
@@ -1148,10 +1188,7 @@ impl MetalRenderer {
         command_buffer.commit();
         command_buffer.waitUntilCompleted();
         if let Some(error) = command_buffer.error() {
-            anyhow::bail!(
-                "Metal offscreen render failed: {error}. First failure: {}",
-                self.errors.reason()
-            );
+            anyhow::bail!("Metal offscreen render failed: {error}");
         }
         Ok(target_texture)
     }
@@ -2618,9 +2655,11 @@ mod tests {
         renderer.errors.timed_out.store(true, Ordering::Release);
         renderer.render_scene_to_image(&scene, size)?;
         assert!(!renderer.errors.timed_out.load(Ordering::Acquire));
-        renderer.errors.lose_device("device removed");
+        renderer.errors.timed_out.store(true, Ordering::Release);
         let err = renderer.render_scene_to_image(&scene, size).unwrap_err();
         assert!(err.to_string().contains("Metal device lost"));
+        assert!(err.to_string().contains("repeated Metal timeouts"));
+        assert!(!renderer.queue_available());
         Ok(())
     }
 

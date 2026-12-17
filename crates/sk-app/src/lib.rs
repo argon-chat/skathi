@@ -1213,6 +1213,9 @@ fn run_app() {
             let loss = gpui::observe_metal_device_loss();
             cx.spawn(async move |cx| {
                 if let Ok(reason) = loss.await {
+                    if js::device_loss_handled(&reason) {
+                        return;
+                    }
                     shutdown::failed(format!("Metal device lost. Restart the app. {reason}"));
                     cx.update(|cx| cx.quit());
                 }
